@@ -18,8 +18,8 @@
     "zh_CN": "虚拟文档树"
   },
   "description": {
-    "default": "Virtual document tree + file editor suite for SiYuan Notes (successor of siyuan-virtual-tree)",
-    "zh_CN": "思源笔记虚拟文档树 + 文件编辑器套件(原 siyuan-virtual-tree 的继任版本,功能已全部并入)"
+    "default": "Virtual document tree + file editor suite for SiYuan Notes",
+    "zh_CN": "思源笔记虚拟文档树 + 文件编辑器套件"
   },
   "readme": {
     "default": "README.md",
