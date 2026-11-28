@@ -1,0 +1,11 @@
+# pnpm 11 用 allowBuilds 逐个声明依赖的构建脚本是否放行(默认全禁,供应链安全)。
+# - esbuild: 放行,它的 postinstall 只做二进制校验/落位
+# - 其余包都自带预编译产物(.node / 预构建 dist),插件构建只做「整目录复制」,
+#   不需要在本机重编译,故显式 false,避免每次 install 报 ignored builds 错误。
+allowBuilds:
+  esbuild: true
+  "@parcel/watcher": false
+  core-js: false
+  node-pty: false
+  x-data-spreadsheet: false
+  zeromq: false

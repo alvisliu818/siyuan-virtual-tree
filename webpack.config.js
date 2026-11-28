@@ -73,61 +73,25 @@ const SIYUAN_PLUGIN_DIR = process.env.SYFI_PLUGIN_DIR
 
 // node-pty 依赖目录。node-pty 是原生模块(内含平台相关的 .node/.dll),
 // 无法被 webpack 打包,只能原样复制到插件目录,由运行时 require 加载。
-// PnP:根依赖的 node-pty 带构建脚本,install 时自动 unplug 到磁盘(含全套
-// prebuilds),直接作为复制源;scripts/node_modules 保留为 npm 子项目时代的
-// 兜底(terminal-server 外部服务模式仍用它,缺依赖时它自己会提示 npm install)。
+// pnpm 下根依赖的 node-pty 是 node_modules/ 里的物理软链(含全套 prebuilds),
+// 直接作为复制源;scripts/node_modules 保留为早年 npm 子项目的兜底
+// (terminal-server 外部服务模式仍用它,缺依赖时它自己会提示安装)。
 const NODE_PTY_SRC = resolvePkgDir("node-pty")
     || path.resolve(__dirname, "scripts", "node_modules", "node-pty");
 const NODE_PTY_DEST = "node_modules/node-pty";
 
 /**
- * 定位一个依赖包在磁盘上的目录。
+ * 定位一个依赖包在磁盘上的目录(整目录复制用)。
  *
- * 2026-10 迁移 Yarn 4 PnP 后,包默认装在全局 cache 的 zip 里,而下面这些包
- * (basedpyright/vditor/vscode-oniguruma/cmake-ts/zeromq)的内容要**整目录复制**
- * 进产物,zip 里的文件无法被 CopyPlugin 拷贝。因此约定:
- *   - 复制源包必须 `yarn unplug <pkg>` 解压到 .yarn/unplugged/(带构建脚本的包
- *     如 zeromq/esbuild 会自动 unplug;纯内容包要手动,cmake-ts 已加进 devDeps
- *     以便 unplug 匹配);
- *   - 这里按「npm 布局 → PnP 解析(unplug 后返回磁盘真实路径)→ 扫 unplug 目录」
- *     三级定位,任一命中即返回,都失败返回 null(调用方决定降级或报错)。
+ * 下面这些包(basedpyright/vditor/vscode-oniguruma/cmake-ts/zeromq/node-pty)的内容要
+ * **原样复制**进产物,webpack 无法把它们打进 bundle。2026-11 包管理器从 Yarn PnP 迁到
+ * pnpm 后依赖都是物理目录:根 node_modules/<pkg> 是指向 .pnpm/<pkg>@<ver>/node_modules/<pkg>
+ * 的软链,直接可读;要复制的包全是本仓直接依赖,根软链一定存在。
+ * 找不到返回 null,由调用方降级(告警跳过)或报错。
  */
 function resolvePkgDir(name) {
     const direct = path.resolve(__dirname, "node_modules", name);
-    if (fs.existsSync(direct)) return direct; // npm 布局(向后兼容)
-    const pnpCjs = path.resolve(__dirname, ".pnp.cjs");
-    if (!fs.existsSync(pnpCjs)) return null;
-    try {
-        const pnpApi = require(pnpCjs);
-        const resolved = pnpApi.resolveRequest(`${name}/package.json`, __filename);
-        if (resolved && fs.existsSync(resolved)) return path.dirname(resolved);
-    } catch {
-        // 解析失败(包不在依赖树)→ 走兜底
-    }
-    // 兜底:扫 unplug 目录(命名形如 <pkg>-npm-<ver>-<hash>,scoped 包把 / 换 -)。
-    // unplugged 的实际位置由 .yarnrc.yml 的 pnpUnpluggedFolder 决定,已指向
-    // 全局 E:/HOME/Code/.yarn-global/unplugged;项目内路径保留作旧布局兼容,
-    // 换机器或回退配置时仍能找到包。
-    const globalRoot = path.resolve(__dirname, "..", "..", ".yarn-global");
-    const unpluggedRoots = [path.resolve(__dirname, ".yarn", "unplugged")];
-    // 全局目录下每个项目各有独立的 unplugged* 子目录(见 .yarnrc.yml 的
-    // pnpUnpluggedFolder)。扫所有 unplugged* 而不是硬编码某个项目名,
-    // 换项目/改目录名时不用再动这里。
-    if (fs.existsSync(globalRoot)) {
-        for (const dir of fs.readdirSync(globalRoot)) {
-            if (dir.startsWith("unplugged")) unpluggedRoots.push(path.join(globalRoot, dir));
-        }
-    }
-    const prefix = `${name.replace(/^@/, "").replace(/\//g, "-")}-npm-`;
-    for (const unpluggedRoot of unpluggedRoots) {
-        if (!fs.existsSync(unpluggedRoot)) continue;
-        for (const dir of fs.readdirSync(unpluggedRoot)) {
-            if (!dir.startsWith(prefix)) continue;
-            const candidate = path.join(unpluggedRoot, dir, "node_modules", name);
-            if (fs.existsSync(candidate)) return candidate;
-        }
-    }
-    return null;
+    return fs.existsSync(direct) ? direct : null;
 }
 
 // basedpyright(pyright 的开源 fork,MIT)语言服务器依赖目录。它是**运行时**用
@@ -219,30 +183,91 @@ function nodePtyPatterns() {
 
 /**
  * 生成 zeromq 的复制规则(Jupyter 后端用)。
- * zeromq.js v6 的 JS 层在 lib/,原生层在 build/<platform>/<arch>/<abi|msvc 变体>/addon.node,
- * 运行时由 zeromq 自己按 ABI 探测选择,因此 build 整目录复制(总共约 3M,不再细分)。
- * 排除 .pdb。宿主仓库没装 zeromq 时返回空(不影响构建)。
+ * zeromq.js v6 的 JS 层在 lib/,原生层在 build/<platform>/<arch>/<abi 或 msvc 变体>/addon.node,
+ * 运行时由 cmake-ts 的 loader 按「平台+架构+ABI/N-API」探测选择。
+ *
+ * 只复制**构建机当前平台+架构**那一份(win32 全平台 8M、三平台合计 33M → 单份 3.8M),
+ * 与 nodePtyPatterns 的策略一致:addon 是 PE/ELF/Mach-O 原生二进制,跨平台不能通用。
+ * 需要通用包时把 ZEROMQ_ALL_PLATFORMS 改成 true。
+ *
+ * cmake-ts 是 zeromq 的 dependencies(lib/load-addon.js 运行时 require
+ * "cmake-ts/build/loader" 定位 .node,缺了整个 zeromq 加载失败 → 所有 Jupyter/conda
+ * 内核起不来,实测踩过),必须一起复制。
  */
+const ZEROMQ_ALL_PLATFORMS = false;
 function zeromqPatterns() {
     const src = resolvePkgDir("zeromq");
     if (!src) return [];
-    // cmake-ts 是 zeromq 的 dependencies(lib/load-addon.js 运行时 require
-    // "cmake-ts/build/loader" 来定位预编译 .node,缺了整个 zeromq 加载失败 →
-    // 所有 Jupyter/conda 内核起不来(实测踩过))。PnP 下它不再是 zeromq 的
-    // 物理邻居,必须独立解析;它无构建脚本,已加进 devDeps 以便 yarn unplug。
     const cmakeSrc = resolvePkgDir("cmake-ts");
     if (!cmakeSrc) {
         console.warn("[webpack] 找不到 cmake-ts(zeromq 运行时依赖),跳过 zeromq 复制 —— Jupyter 内核将不可用");
         return [];
     }
-    return [
+    const natRoot = path.join(src, "build");
+    const patterns = [
         {from: path.join(src, "package.json"), to: `${ZEROMQ_DEST}/`},
-        {from: path.join(src, "lib"), to: `${ZEROMQ_DEST}/lib`, globOptions: {ignore: ["**/*.map"]}},
-        {from: path.join(src, "build"), to: `${ZEROMQ_DEST}/build`, globOptions: {ignore: ["**/*.pdb"]}},
+        {from: path.join(src, "lib"), to: `${ZEROMQ_DEST}/lib`},
+        // loader 的索引:哪怕只带一个平台也要有(它按 os/arch/abi 拼候选路径)
+        {from: path.join(natRoot, "manifest.json"), to: `${ZEROMQ_DEST}/build/`},
+    ];
+    if (ZEROMQ_ALL_PLATFORMS) {
+        for (const p of fs.readdirSync(natRoot, {withFileTypes: true})) {
+            if (!p.isDirectory()) continue;
+            patterns.push({from: path.join(natRoot, p.name), to: `${ZEROMQ_DEST}/build/${p.name}`});
+        }
+    } else {
+        const platDir = path.join(natRoot, process.platform);
+        // 构建机平台没有预编译 → 整目录带上,运行时自己判断
+        if (!fs.existsSync(platDir)) {
+            patterns.push({from: natRoot, to: `${ZEROMQ_DEST}/build`});
+        } else if (fs.existsSync(path.join(platDir, process.arch))) {
+            patterns.push({
+                from: path.join(platDir, process.arch),
+                to: `${ZEROMQ_DEST}/build/${process.platform}/${process.arch}`,
+            });
+        } else {
+            patterns.push({from: platDir, to: `${ZEROMQ_DEST}/build/${process.platform}`});
+        }
+    }
+    patterns.push(
         // loader 只依赖 Node 内置模块,复制包本体(package.json + build)即可
         {from: path.join(cmakeSrc, "package.json"), to: "node_modules/cmake-ts/"},
-        {from: path.join(cmakeSrc, "build"), to: "node_modules/cmake-ts/build", globOptions: {ignore: ["**/*.map"]}},
-    ];
+        {from: path.join(cmakeSrc, "build"), to: "node_modules/cmake-ts/build"},
+    );
+    return patterns;
+}
+
+/**
+ * 产物清理:删掉复制进来的调试符号(*.map)与点开头条目。
+ *
+ * 只作用于生产产物 dist/(整目录由构建独占),不动开发模式写入的插件目录。
+ */
+class PruneCopiedNoisePlugin {
+    apply(compiler) {
+        compiler.hooks.afterEmit.tap("PruneCopiedNoise", () => {
+            const out = compiler.options.output.path;
+            if (!out || !fs.existsSync(out)) return;
+            let removed = 0;
+            const walk = (dir) => {
+                for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+                    const full = path.join(dir, entry.name);
+                    const underNodeModules = path.relative(out, full).split(path.sep).includes("node_modules");
+                    const isDot = entry.name.startsWith(".");
+                    // 只清 node_modules 里复制进来的 sourcemap;pyright/dist/*.map 是刻意保留的
+                    // (排查 basedpyright 自身崩溃时要用),不能一起删。
+                    const isMap = underNodeModules && entry.isFile() && entry.name.endsWith(".map");
+                    if (isDot || isMap) {
+                        fs.rmSync(full, {recursive: true, force: true});
+                        removed++;
+                        continue;
+                    }
+                    if (entry.isDirectory()) walk(full);
+                }
+            };
+            walk(out);
+            if (removed > 0) console.log(`[webpack] 产物清理:移除 ${removed} 个调试符号/点开头条目`);
+        });
+    }
 }
 
 module.exports = (env, argv) => {
@@ -314,6 +339,12 @@ module.exports = (env, argv) => {
                 ],
             }),
         );
+        // 复制类依赖带进来的调试符号/本地标记在产物里没有价值,统一清掉:
+        //   - node_modules 下的 *.map(zeromq/lib、cmake-ts/build 合计约 3.7M)
+        //   - 点开头条目(Yarn/pnpm 解包标记等;思源同步不传输,集市索引会判 fail,见 bazaar#2604)
+        // copy-webpack-plugin v14 的 globOptions.ignore 在 Windows 绝对路径上匹配不到
+        // 根级点文件与 .map(实测都无效),所以在这里按真实文件系统兜底。
+        plugins.push(new PruneCopiedNoisePlugin());
     } else {
         // 开发模式:复制 i18n、plugin.json、icon.png 到思源插件目录
         plugins.push(

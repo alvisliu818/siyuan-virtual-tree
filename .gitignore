@@ -54,14 +54,12 @@ tools/_trash-*
 tools/_diag*
 tools/_reload.mjs
 
-# ===== Yarn 4 PnP(2026-10 迁移,包管理全局 yarn,产物全部可再生不入库) =====
-# cache 在 globalFolder(E:/HOME/Code/.yarn-global),不进仓;unplugged 为
-# node-pty/zeromq/esbuild 及复制源包(basedpyright 等)的磁盘解压形态,体积大
-.pnp.cjs
-.pnp.loader.mjs
-.yarn/
-yarn.lock
-# webpack 文件系统缓存(PnP 迁移后从 node_modules/.cache 挪出,node_modules 不应再出现)
+# ===== pnpm(2026-11 从 Yarn PnP 迁移) =====
+# 依赖与锁文件:pnpm-lock.yaml 入库(可复现),node_modules/ 见文件顶部规则。
+# pnpm 的虚拟 store 在 node_modules/.pnpm(已随 node_modules 忽略);
+# 若配置了 global virtual store 之类的仓外目录,也不要入库。
+.pnpm-store/
+# webpack 文件系统缓存(从 node_modules/.cache 挪出,避免装依赖时被清)
 .webpack-cache/
 # 全局搜索服务接入时的一次性实机诊断脚本/截图(验证完即弃,同 tools/_diag* 约定)
 tests/e2e/_*
