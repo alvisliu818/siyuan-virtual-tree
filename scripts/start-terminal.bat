@@ -20,7 +20,7 @@ if errorlevel 1 (
 REM 检查依赖是否已安装(node_modules 目录是否存在)
 if not exist "node_modules" (
     echo [初始化] 首次运行,正在安装依赖...
-    call npm install
+    call pnpm install
     if errorlevel 1 (
         echo [错误] 依赖安装失败
         echo        Windows 安装 node-pty 可能需要 Visual Studio Build Tools

@@ -17,7 +17,7 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 # 检查依赖是否已安装
 if (-not (Test-Path "node_modules")) {
     Write-Host "[初始化] 首次运行,正在安装依赖..." -ForegroundColor Yellow
-    npm install
+    pnpm install
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[错误] 依赖安装失败" -ForegroundColor Red
         Write-Host "       Windows 安装 node-pty 可能需要 Visual Studio Build Tools" -ForegroundColor Yellow
