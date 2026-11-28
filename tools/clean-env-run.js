@@ -22,6 +22,7 @@
  */
 const fs = require("fs");
 const path = require("path");
+const {pathToFileURL} = require("url");
 const {spawn} = require("child_process");
 
 const [entry, ...rest] = process.argv.slice(2);
@@ -64,7 +65,14 @@ if (pathKey && env[pathKey]) {
         .join(";");
 }
 const pnpOption = buildPnpOption();
-if (pnpOption) env.NODE_OPTIONS = pnpOption;
+if (pnpOption) {
+    // webpack-cli 等入口是 ESM,只挂 CJS 的 --require 不够(ERR_MODULE_NOT_FOUND):
+    // 有 .pnp.loader.mjs 就把 ESM loader 一起带上(与 yarn node 的注入保持一致)。
+    const pnpLoader = path.join(projectRoot, ".pnp.loader.mjs");
+    env.NODE_OPTIONS = fs.existsSync(pnpLoader)
+        ? `${pnpOption} --experimental-loader ${pathToFileURL(pnpLoader).href}`
+        : pnpOption;
+}
 
 // ---- 入口解析:磁盘文件优先,PnP 请求说明符兜底 ----
 let entryFile = path.resolve(entry);

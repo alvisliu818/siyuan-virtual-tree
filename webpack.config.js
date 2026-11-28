@@ -169,6 +169,11 @@ const ONIG_WASM = path.join(requirePkgDir("vscode-oniguruma"), "release", "onig.
  *                                        "Import could not be resolved"
  *   dist/*.map                     ~8M   调试符号,排查 basedpyright 自身崩溃时有用
  * 相比这些,体积不构成取舍理由。
+ *
+ * 唯一例外是**点开头的条目**:Yarn 在解包目录里留了 `.ready` 状态标记(空文件),
+ * 它只是「构建脚本已执行」的本地标记,运行时毫无作用。思源的数据同步会忽略点
+ * 开头的文件/目录,这类残留进了 package.zip 会让集市索引检查直接判失败
+ * (bazaar#2604: pyright/.ready),所以这里统一过滤掉所有点开头条目。
  */
 function pyrightPatterns() {
     const src = resolvePkgDir("basedpyright");
@@ -176,7 +181,12 @@ function pyrightPatterns() {
         console.warn("[webpack] 找不到 basedpyright(npm node_modules 或 yarn unplug 均未命中),跳过 pyright 复制 —— Python LSP 将不可用");
         return [];
     }
-    return [{from: src, to: PYRIGHT_DEST}];
+    // 按顶层条目逐个复制(而不是整目录 from)才能可靠跳过点开头条目:
+    // copy-webpack-plugin 的 globOptions.ignore 在 Windows 绝对路径下匹配不到
+    // 根级点文件(实测 .ready 仍被复制),逐条目过滤没有这个问题。
+    return fs.readdirSync(src, {withFileTypes: true})
+        .filter(entry => !entry.name.startsWith("."))
+        .map(entry => ({from: path.join(src, entry.name), to: `${PYRIGHT_DEST}/${entry.name}`}));
 }
 
 /**
