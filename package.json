@@ -1,13 +1,13 @@
 {
   "name": "siyuan-virtual-tree",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "description": "VSCode-like file editor & Obsidian-like file manager for SiYuan, powered by Monaco Editor.",
   "main": "index.js",
   "scripts": {
-    "dev": "yarn webpack --config webpack.config.js --mode development",
-    "build": "yarn webpack --config webpack.config.js --mode production && node tools/clean-env-run.js scripts/deploy.js",
+    "dev": "webpack --config webpack.config.js --mode development",
+    "build": "node tools/clean-env-run.js node_modules/webpack/bin/webpack.js --config webpack.config.js --mode production && node tools/clean-env-run.js scripts/deploy.js",
     "zip": "node scripts/zip-dist.js",
-    "package": "yarn build && yarn zip"
+    "package": "pnpm build && pnpm zip"
   },
   "keywords": [
     "siyuan",
@@ -101,5 +101,6 @@
     "webpack@5.112.2": {
       "unplugged": true
     }
-  }
+  },
+  "packageManager": "pnpm@11.17.0"
 }
