@@ -36,7 +36,7 @@ let WebSocketServer;
 try {
     ({WebSocketServer} = require("ws"));
 } catch (e) {
-    console.error("[terminal-server] 缺少依赖 ws,请先运行: npm install");
+    console.error("[terminal-server] 缺少依赖 ws,请先运行: pnpm install");
     process.exit(1);
 }
 
@@ -44,7 +44,7 @@ let pty;
 try {
     pty = require("node-pty");
 } catch (e) {
-    console.error("[terminal-server] 缺少依赖 node-pty,请先运行: npm install");
+    console.error("[terminal-server] 缺少依赖 node-pty,请先运行: pnpm install");
     console.error("  Windows 可能需要安装 Visual Studio Build Tools:");
     console.error("  npm install --global windows-build-tools");
     process.exit(1);
