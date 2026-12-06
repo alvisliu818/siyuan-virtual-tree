@@ -2935,7 +2935,7 @@ export default class FileEditorPlugin extends Plugin {
         wordbookOpenBtn.className = "b3-button b3-button--outline";
         wordbookOpenBtn.textContent = "打开生词本…";
         wordbookOpenBtn.addEventListener("click", () => openWordbookDialog());
-        addRow("dictionary", "生词本", "收录查过的单词，按 SM-2 简化算法安排复习；忘记的词 10 分钟后再次出现，数据保存在 wordbook.json", wordbookOpenBtn);
+        addRow("dictionary", "生词本", "收录查过的单词，也可手动添加单词或短语；支持编辑释义/语境、搜索、导出 Markdown；按 SM-2 简化算法安排复习，忘记的词 10 分钟后再次出现，数据保存在 wordbook.json", wordbookOpenBtn);
 
         const cssSnippetsBtn = document.createElement("button");
         cssSnippetsBtn.className = "b3-button b3-button--outline";
