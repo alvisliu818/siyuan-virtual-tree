@@ -98,7 +98,8 @@ import {openEmptyDirsDialog} from "./components/empty-dirs-dialog";
 import {openVaultLintDialog} from "./components/vault-lint-dialog";
 import {openTriageDialog} from "./components/triage-dialog";
 import {openLinkConvertDialog} from "./components/link-convert-dialog";
-import {openDrawioDialog} from "./components/drawio-dialog";import {openBrokenLinksDialog} from "./components/broken-links-dialog";
+import {openDrawioDialog} from "./components/drawio-dialog";
+import {openWebBrowserDialog} from "./components/web-browser-dialog";import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
@@ -705,6 +706,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openTriage",
             hotkey: "",
             callback: () => openTriageDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openBrowser",
+            hotkey: "",
+            callback: () => openWebBrowserDialog(this as any),
         });
 
         // 命令:打开终端
@@ -1377,6 +1383,11 @@ export default class FileEditorPlugin extends Plugin {
         openDrawioDialog(path);
     }
 
+    // 命令/脚本用:打开内置网页浏览器,可带起始网址
+    openWebBrowser(url = ""): void {
+        openWebBrowserDialog(this as any, url);
+    }
+
     // 打开音视频播放器 Tab("打开方式"用)
     openMedia(path: string): void {
         void addRecent(this as any, path);
@@ -1755,6 +1766,12 @@ export default class FileEditorPlugin extends Plugin {
         triageBtn.textContent = "打开待处理中心…";
         triageBtn.addEventListener("click", () => openTriageDialog(this as any));
         addRow("openFiles", "待处理中心", "聚合同步冲突副本与库巡检结果，按来源分组展示，可跳转处理或忽略 7/30 天；不自动改动文件", triageBtn);
+
+        const browserBtn = document.createElement("button");
+        browserBtn.className = "b3-button b3-button--outline";
+        browserBtn.textContent = "打开网页浏览器…";
+        browserBtn.addEventListener("click", () => openWebBrowserDialog(this as any));
+        addRow("openFiles", "网页浏览器", "在对话框 iframe 里打开 http/https 网页，带地址栏和收藏；部分站点禁止 iframe 嵌入时用「外部打开」", browserBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";
