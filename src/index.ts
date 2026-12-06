@@ -754,7 +754,7 @@ export default class FileEditorPlugin extends Plugin {
         this.addCommand({
             langKey: "openRecorder",
             hotkey: "",
-            callback: () => openMediaRecorderDialog(),
+            callback: () => openMediaRecorderDialog(this),
         });
         this.addCommand({
             langKey: "openStyleSettings",
@@ -1595,7 +1595,7 @@ export default class FileEditorPlugin extends Plugin {
 
     // 命令/脚本用:打开媒体录制(麦克风/摄像头/屏幕)
     openMediaRecorder(): void {
-        openMediaRecorderDialog();
+        openMediaRecorderDialog(this);
     }
 
     // 文件树/脚本用:在只读 PDF 页签中打开
@@ -1625,7 +1625,7 @@ export default class FileEditorPlugin extends Plugin {
 
     // 兼容旧入口
     openAudioRecorder(): void {
-        openMediaRecorderDialog();
+        openMediaRecorderDialog(this);
     }
 
     // 打开音视频播放器 Tab("打开方式"用)
@@ -2040,7 +2040,7 @@ export default class FileEditorPlugin extends Plugin {
         const recorderBtn = document.createElement("button");
         recorderBtn.className = "b3-button b3-button--outline";
         recorderBtn.textContent = "打开媒体录制…";
-        recorderBtn.addEventListener("click", () => openMediaRecorderDialog());
+        recorderBtn.addEventListener("click", () => openMediaRecorderDialog(this));
         addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源 assets 并可复制资源链接；屏幕录制走系统选择器", recorderBtn);
 
         const styleBtn = document.createElement("button");
