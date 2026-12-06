@@ -126,6 +126,8 @@ import {scanDuplicateAttachments as scanDuplicateAttachmentsData} from "./utils/
 import {openDuplicateAttachmentsDialog} from "./components/duplicate-attachments-dialog";
 import {openDocHighlightsDialog} from "./components/doc-highlights-dialog";
 import {openDocCleanDialog} from "./components/doc-clean-dialog";
+import {openImageInfoDialog} from "./components/image-info-dialog";
+import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
 import {cleanMarkdown as cleanMarkdownTextData, type DocCleanOp} from "./utils/doc-clean";
 import {openLinkFromEditor} from "./utils/wikilink";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
@@ -1460,6 +1462,16 @@ export default class FileEditorPlugin extends Plugin {
     openImage(path: string): void {
         void addRecent(this as any, path);
         openImageTab(this as any, path);
+    }
+
+    // 脚本/文件树用:打开图片信息(尺寸/EXIF)
+    openImageInfo(path: string): void {
+        openImageInfoDialog(this, path);
+    }
+
+    // 脚本/测试用:读取图片尺寸与 EXIF
+    readImageMetadata(path: string): ReturnType<typeof readImageMetadataData> {
+        return readImageMetadataData(path);
     }
 
     // 打开 Office 查看 Tab("打开方式"用)
