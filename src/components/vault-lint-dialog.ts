@@ -4,6 +4,7 @@ import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {mkdir, writeFile} from "../api/file";
 import {openFileTab} from "../tabs/editor-tab";
+import {applyLintFixes, undoLastLintFix, type FixKind} from "../utils/vault-lint-fix";
 import {
     DEFAULT_LINT_OPTIONS,
     RULE_LABELS,
@@ -54,6 +55,8 @@ export function openVaultLintDialog(plugin: Plugin): void {
             <div class="syfe-orphan__actions">
                 <button class="b3-button b3-button--text" id="syfe-lint-scan">开始扫描</button>
                 <button class="b3-button b3-button--text" id="syfe-lint-report">导出报告</button>
+                <button class="b3-button b3-button--text" id="syfe-lint-fix">修复…</button>
+                <button class="b3-button b3-button--text" id="syfe-lint-undo">撤销上次修复</button>
                 <button class="b3-button b3-button--text" id="syfe-lint-settings">设置</button>
                 <span class="syfe-orphan__status" id="syfe-lint-status"></span>
             </div>
@@ -75,6 +78,8 @@ export function openVaultLintDialog(plugin: Plugin): void {
     const settingsEl = dialog.element.querySelector("#syfe-lint-settings-panel") as HTMLElement;
     const scanBtn = dialog.element.querySelector("#syfe-lint-scan") as HTMLButtonElement;
     const reportBtn = dialog.element.querySelector("#syfe-lint-report") as HTMLButtonElement;
+    const fixBtn = dialog.element.querySelector("#syfe-lint-fix") as HTMLButtonElement;
+    const undoBtn = dialog.element.querySelector("#syfe-lint-undo") as HTMLButtonElement;
     const settingsBtn = dialog.element.querySelector("#syfe-lint-settings") as HTMLButtonElement;
     const daysInput = dialog.element.querySelector("#syfe-lint-days") as HTMLInputElement;
     const keysInput = dialog.element.querySelector("#syfe-lint-keys") as HTMLInputElement;
@@ -156,6 +161,8 @@ export function openVaultLintDialog(plugin: Plugin): void {
         scanning = true;
         scanBtn.disabled = true;
         reportBtn.disabled = true;
+        fixBtn.disabled = true;
+        undoBtn.disabled = true;
         statusEl.textContent = "扫描中…";
         listEl.innerHTML = `<div class="syfe-orphan__empty">正在读取笔记…</div>`;
         chipsEl.innerHTML = "";
@@ -179,6 +186,8 @@ export function openVaultLintDialog(plugin: Plugin): void {
             scanning = false;
             scanBtn.disabled = false;
             reportBtn.disabled = false;
+            fixBtn.disabled = false;
+            undoBtn.disabled = false;
         }
     };
 
@@ -203,6 +212,66 @@ export function openVaultLintDialog(plugin: Plugin): void {
         }
     };
 
+    const openFixDialog = () => {
+        if (!result) {
+            showMessage("请先扫描一次", 2500, "info");
+            return;
+        }
+        const count = (kind: FixKind) => result!.issues.filter(i => i.rule === kind).length;
+        const options: Array<{kind: FixKind; label: string; hint: string; checked: boolean}> = [
+            {kind: "empty-note", label: "空笔记移入回收目录", hint: "移动到 /data/trash/vault-lint/<时间>/files，可撤销", checked: true},
+            {kind: "orphan-attachment", label: "孤立附件移入回收目录", hint: "没有任何笔记引用的附件；先确认不需要再执行", checked: true},
+            {kind: "broken-link", label: "补建断链目标", hint: "在来源笔记同目录创建同名空笔记；带扩展名的目标跳过", checked: false},
+        ];
+        const dlg = new Dialog({
+            title: "修复库问题",
+            content: `<div class="b3-dialog__content syfe-lint__fix">
+                <div class="syfe-orphan__hint">只处理能安全自动修的三类；重名、陈旧、缺字段、标签写法仍需人工判断。执行后可在巡检面板点「撤销上次修复」还原。</div>
+                <div class="syfe-lint__fix-list"></div>
+                <div class="syfe-lint__fix-actions">
+                    <button class="b3-button b3-button--text" id="syfe-lint-fix-cancel">取消</button>
+                    <button class="b3-button b3-button--outline" id="syfe-lint-fix-apply">执行修复</button>
+                </div>
+            </div>`,
+            width: "560px",
+            height: "360px",
+        });
+        const list = dlg.element.querySelector(".syfe-lint__fix-list") as HTMLElement;
+        const picked = new Set<FixKind>();
+        for (const opt of options) {
+            const n = count(opt.kind);
+            if (!n) continue;
+            const row = document.createElement("label");
+            row.className = "syfe-lint__fix-row";
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.checked = opt.checked;
+            if (opt.checked) picked.add(opt.kind);
+            cb.addEventListener("change", () => {
+                if (cb.checked) picked.add(opt.kind);
+                else picked.delete(opt.kind);
+            });
+            const text = document.createElement("span");
+            text.innerHTML = `<b>${opt.label}（${n}）</b><br><span class="syfe-orphan__status">${opt.hint}</span>`;
+            row.append(cb, text);
+            list.appendChild(row);
+        }
+        if (!list.children.length) {
+            list.innerHTML = `<div class="syfe-orphan__empty">没有可自动修复的问题。</div>`;
+        }
+        dlg.element.querySelector("#syfe-lint-fix-cancel")?.addEventListener("click", () => dlg.destroy());
+        (dlg.element.querySelector("#syfe-lint-fix-apply") as HTMLButtonElement)?.addEventListener("click", async () => {
+            if (!picked.size) {
+                showMessage("没有选中任何修复项", 2500, "info");
+                return;
+            }
+            dlg.destroy();
+            const r = await applyLintFixes(result!, [...picked]);
+            showMessage(r.done > 0 ? `修复完成：处理 ${r.done} 项，可撤销` : "没有可修复的条目", 3500, "info");
+            await scan();
+        });
+    };
+
     settingsBtn.addEventListener("click", () => {
         const open = settingsEl.style.display !== "none";
         settingsEl.style.display = open ? "none" : "flex";
@@ -223,6 +292,16 @@ export function openVaultLintDialog(plugin: Plugin): void {
     });
     scanBtn.addEventListener("click", () => void scan());
     reportBtn.addEventListener("click", () => void exportReport());
+    fixBtn.addEventListener("click", () => openFixDialog());
+    undoBtn.addEventListener("click", async () => {
+        const r = await undoLastLintFix();
+        if (!r) {
+            showMessage("没有可撤销的修复记录", 2500, "info");
+            return;
+        }
+        showMessage(`已撤销：放回 ${r.restored} 个文件，删除 ${r.removed} 个补建笔记`, 3500, "info");
+        await scan();
+    });
 
     void loadSettings(plugin).then(s => {
         settings = s;
