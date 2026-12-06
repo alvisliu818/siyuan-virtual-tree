@@ -112,6 +112,12 @@ import {setPendingRef} from "./utils/file-ref";
 import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
 import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
+import {
+    getCurrentViewRules as getCurrentViewRulesData,
+    resolveCurrentViewMode as resolveCurrentViewModeData,
+    saveCurrentViewRules as saveCurrentViewRulesData,
+    type ViewRule,
+} from "./utils/current-view";
 import {openCurrentViewDialog} from "./components/current-view-dialog";
 import {initAttachmentLocation, getAttachmentAssetsDirPath, setAttachmentDir} from "./utils/attachment-location";
 import {initTracetime, stopTracetime, flushTracetime as flushTracetimeData, getTracetimeStats as readTracetimeStats, clearTracetime as clearTracetimeData} from "./utils/tracetime";
@@ -1380,6 +1386,19 @@ export default class FileEditorPlugin extends Plugin {
     // 脚本/测试用:按 Markdown 链接语义打开链接(支持 file://、双链目标与 #Symbol/#L42)
     openLinkAt(rawUrl: string, fromPath = ""): Promise<void> {
         return openLinkFromEditor(this as any, fromPath, rawUrl);
+    }
+
+    // 脚本/测试用:当前视图规则与匹配结果
+    getCurrentViewRules(): ViewRule[] {
+        return getCurrentViewRulesData();
+    }
+
+    resolveCurrentViewMode(path: string, text = ""): string | undefined {
+        return resolveCurrentViewModeData(path, text);
+    }
+
+    async setCurrentViewRules(rules: ViewRule[]): Promise<void> {
+        await saveCurrentViewRulesData(this, rules);
     }
 
     // 保存所有打开的插件 Markdown/代码页签(跳过未修改的)

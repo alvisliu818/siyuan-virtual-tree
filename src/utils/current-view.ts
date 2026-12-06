@@ -1,11 +1,20 @@
-// 打开 Markdown 时按路径规则自动选择视图模式(current-view 的最小版)。
-// 规则格式: 每行 "模式 路径规则",模式支持 live/source/reading(实时/源码/阅读)。
-// 路径规则默认按不区分大小写的子串匹配;以 re: 开头时按正则匹配。
+// 打开 Markdown 时按规则自动选择视图模式(current-view 增强版)。
+// 规则格式: 每行 "模式 条件",条件支持:
+//   /data/归档/            路径子串(不区分大小写)
+//   path:/data/归档/       路径子串(显式)
+//   re:^/data/日记/        路径正则
+//   folder:/Templates/     所在目录子串
+//   tag:done               frontmatter tags 命中
+//   fm:status=archived     frontmatter 字段等于值
+// 优先级: frontmatter > 路径 > 标签 > 目录;同类型内按书写顺序,第一条命中生效。
 import type {Plugin} from "siyuan";
+import {dirname} from "./path";
 
 export type CurrentViewMode = "live" | "source" | "reading";
+export type ViewRuleKind = "path" | "frontmatter" | "tag" | "folder";
 
 export interface ViewRule {
+    /** 原始条件,例如 "/data/", "tag:done", "fm:status=archived" */
     pattern: string;
     mode: CurrentViewMode;
 }
@@ -28,16 +37,116 @@ function normalizeMode(raw: string): CurrentViewMode | null {
     return MODE_ALIASES[String(raw || "").trim().toLowerCase()] || MODE_ALIASES[String(raw || "").trim()] || null;
 }
 
-function isRegexPattern(pattern: string): boolean {
-    return pattern.startsWith("re:");
+export function viewRuleKind(pattern: string): ViewRuleKind {
+    const p = String(pattern || "").trim();
+    if (/^fm:/i.test(p)) return "frontmatter";
+    if (/^tag:/i.test(p)) return "tag";
+    if (/^folder:/i.test(p)) return "folder";
+    return "path";
 }
 
-function regexOf(pattern: string): RegExp | null {
+function pathPatternOf(pattern: string): string {
+    return String(pattern || "").replace(/^path:/i, "");
+}
+
+function pathRegexOf(pattern: string): RegExp | null {
     try {
-        return new RegExp(pattern.slice(3));
+        return new RegExp(pathPatternOf(pattern).slice(3));
     } catch {
         return null;
     }
+}
+
+function frontmatterOf(text: string): string | null {
+    const s = String(text || "").replace(/^\uFEFF/, "");
+    const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(s);
+    return m ? m[1] : null;
+}
+
+function stripYamlValue(raw: string): string {
+    let v = String(raw || "").trim();
+    if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("'") && v.endsWith("'"))) {
+        v = v.slice(1, -1);
+    }
+    return v.trim();
+}
+
+function splitList(raw: string): string[] {
+    const v = stripYamlValue(raw);
+    if (!v) return [];
+    const body = v.startsWith("[") && v.endsWith("]") ? v.slice(1, -1) : v;
+    return body.split(/[,，]/).map(s => s.trim().replace(/^#/, "")).filter(Boolean);
+}
+
+/** 解析 frontmatter 里简单的标量字段 + tags 列表;不引 YAML 库。 */
+function parseFrontmatter(text: string): {fields: Map<string, string>; tags: Set<string>} {
+    const fields = new Map<string, string>();
+    const tags = new Set<string>();
+    const fm = frontmatterOf(text);
+    if (fm === null) return {fields, tags};
+    const lines = fm.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const m = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(line);
+        if (!m) continue;
+        const key = m[1].toLowerCase();
+        const raw = m[2].trim();
+        fields.set(key, stripYamlValue(raw));
+        if (key !== "tag" && key !== "tags") continue;
+        if (raw) {
+            for (const t of splitList(raw)) tags.add(t.toLowerCase());
+            continue;
+        }
+        // tags:\n  - a\n  - b
+        for (let j = i + 1; j < lines.length; j++) {
+            const next = lines[j];
+            if (!next.trim()) continue;
+            if (!/^\s*-\s+/.test(next)) break;
+            const t = stripYamlValue(next.replace(/^\s*-\s+/, "")).replace(/^#/, "");
+            if (t) tags.add(t.toLowerCase());
+        }
+    }
+    return {fields, tags};
+}
+
+function matchRule(rule: ViewRule, path: string, text: string, parsed?: {fields: Map<string, string>; tags: Set<string>}): boolean {
+    const p = String(path || "").replace(/\\/g, "/");
+    const pattern = String(rule.pattern || "").trim();
+    const kind = viewRuleKind(pattern);
+    if (kind === "path") {
+        const raw = pathPatternOf(pattern);
+        if (raw.startsWith("re:")) {
+            const re = pathRegexOf(raw);
+            return !!re && re.test(p);
+        }
+        return p.toLowerCase().includes(raw.toLowerCase());
+    }
+    if (kind === "folder") {
+        const dir = dirname(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() + "/";
+        let want = pattern.replace(/^folder:/i, "").replace(/\\/g, "/").toLowerCase().replace(/^\/+|\/+$/g, "");
+        if (!want) return false;
+        want = `/${want}/`;
+        return dir.includes(want);
+    }
+    const fm = parsed || parseFrontmatter(text);
+    if (kind === "tag") {
+        const want = pattern.replace(/^tag:/i, "").replace(/^#/, "").toLowerCase();
+        return !!want && fm.tags.has(want);
+    }
+    const cond = pattern.replace(/^fm:/i, "");
+    const eq = cond.indexOf("=");
+    if (eq < 0) {
+        return fm.fields.has(cond.trim().toLowerCase());
+    }
+    const field = cond.slice(0, eq).trim().toLowerCase();
+    const want = stripYamlValue(cond.slice(eq + 1)).toLowerCase();
+    const got = (fm.fields.get(field) || "").toLowerCase();
+    return !!field && got === want;
+}
+
+/** 当前规则表(副本) */
+export function getCurrentViewRules(): ViewRule[] {
+    return rules.map(r => ({pattern: r.pattern, mode: r.mode}));
 }
 
 export function initCurrentViewRules(plugin: Plugin): Promise<void> {
@@ -48,9 +157,11 @@ export function initCurrentViewRules(plugin: Plugin): Promise<void> {
             for (const item of src.rules) {
                 const mode = normalizeMode(item?.mode);
                 const pattern = String(item?.pattern || "").trim();
-                if (mode && pattern && (!isRegexPattern(pattern) || regexOf(pattern))) {
-                    rules.push({pattern, mode});
+                if (!mode || !pattern) continue;
+                if (viewRuleKind(pattern) === "path" && pathPatternOf(pattern).startsWith("re:")) {
+                    if (!pathRegexOf(pattern)) continue;
                 }
+                rules.push({pattern, mode});
             }
         }
     }).catch(() => {
@@ -61,10 +172,6 @@ export function initCurrentViewRules(plugin: Plugin): Promise<void> {
 export async function saveCurrentViewRules(plugin: Plugin, next: ViewRule[]): Promise<void> {
     await plugin.saveData(STORAGE_KEY, {version: 1, rules: next});
     rules = next.map(r => ({pattern: r.pattern, mode: r.mode}));
-}
-
-export function getCurrentViewRules(): ViewRule[] {
-    return rules.map(r => ({pattern: r.pattern, mode: r.mode}));
 }
 
 export function formatCurrentViewRules(list: ViewRule[]): string {
@@ -90,11 +197,16 @@ export function parseCurrentViewRules(text: string): {rules: ViewRule[]; errors:
             continue;
         }
         if (!pattern) {
-            errors.push(`缺少路径规则: ${line}`);
+            errors.push(`缺少条件: ${line}`);
             continue;
         }
-        if (isRegexPattern(pattern) && !regexOf(pattern)) {
+        const kind = viewRuleKind(pattern);
+        if (kind === "path" && pathPatternOf(pattern).startsWith("re:") && !pathRegexOf(pattern)) {
             errors.push(`正则无效: ${pattern}`);
+            continue;
+        }
+        if (kind === "frontmatter" && !/^fm:[^=\s]+/i.test(pattern)) {
+            errors.push(`frontmatter 条件应为 fm:字段 或 fm:字段=值: ${line}`);
             continue;
         }
         out.push({pattern, mode});
@@ -102,16 +214,18 @@ export function parseCurrentViewRules(text: string): {rules: ViewRule[]; errors:
     return {rules: out, errors};
 }
 
-// 命中第一条规则;没有命中返回 undefined(继续走全局默认模式)。
-export function resolveCurrentViewMode(path: string): CurrentViewMode | undefined {
+// 按 frontmatter > 路径 > 标签 > 目录的优先级命中;没有命中返回 undefined。
+// text 省略时只检查路径/目录规则(tag/fm 需要正文才能判断)。
+export function resolveCurrentViewMode(path: string, text = ""): CurrentViewMode | undefined {
     const p = String(path || "");
     if (!p) return undefined;
-    for (const rule of rules) {
-        if (isRegexPattern(rule.pattern)) {
-            const re = regexOf(rule.pattern);
-            if (re && re.test(p)) return rule.mode;
-        } else if (p.toLowerCase().includes(rule.pattern.toLowerCase())) {
-            return rule.mode;
+    const hasText = String(text || "").length > 0;
+    const parsed = hasText ? parseFrontmatter(text) : undefined;
+    for (const kind of ["frontmatter", "path", "tag", "folder"] as ViewRuleKind[]) {
+        if (!hasText && (kind === "frontmatter" || kind === "tag")) continue;
+        for (const rule of rules) {
+            if (viewRuleKind(rule.pattern) !== kind) continue;
+            if (matchRule(rule, p, text, parsed)) return rule.mode;
         }
     }
     return undefined;
