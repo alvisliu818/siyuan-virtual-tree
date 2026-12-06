@@ -130,7 +130,7 @@ import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog
 import {setPendingRef} from "./utils/file-ref";
 import {retrieveRelevantNotes} from "./utils/ai-rag";
 import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
-import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs} from "./utils/open-tab-settings";
+import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, type NewTabPlacement} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
     getCurrentViewRules as getCurrentViewRulesData,
@@ -1701,6 +1701,15 @@ export default class FileEditorPlugin extends Plugin {
         return isPreviewTabs();
     }
 
+    // 脚本/测试用:新页签位置 end / start / afterCurrent
+    async setNewTabPlacement(value: NewTabPlacement): Promise<void> {
+        await saveNewTabPlacement(this as any, value);
+    }
+
+    getNewTabPlacement(): NewTabPlacement {
+        return getNewTabPlacement();
+    }
+
     // 设置/命令用:打开「未引用附件」扫描面板
     openUnusedAttachments(): void {
         openUnusedAttachmentsDialog(this as any);
@@ -2359,12 +2368,34 @@ export default class FileEditorPlugin extends Plugin {
                 previewCheck.checked = !previewCheck.checked;
             });
         });
+        const placementSelect = document.createElement("select");
+        placementSelect.className = "b3-select fn__size200";
+        const placements: Array<[NewTabPlacement, string]> = [
+            ["end", "末尾"],
+            ["start", "开头"],
+            ["afterCurrent", "当前页签之后"],
+        ];
+        for (const [value, label] of placements) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            placementSelect.append(option);
+        }
+        placementSelect.value = getNewTabPlacement();
+        placementSelect.addEventListener("change", () => {
+            const value = placementSelect.value as NewTabPlacement;
+            void saveNewTabPlacement(this, value).catch(() => {
+                placementSelect.value = getNewTabPlacement();
+            });
+        });
         openTabLabel.append(
             openTabCheck, document.createTextNode(" 总是新开页签"),
             document.createElement("br"),
             previewCheck, document.createTextNode(" 文件树单击用预览页签（标题斜体；双击或与页签交互后常驻）"),
+            document.createElement("br"),
+            document.createTextNode("新页签位置："), placementSelect,
         );
-        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。默认都关闭，保持原有去重行为", openTabLabel);
+        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头或当前页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。默认末尾、其余关闭，保持原有去重行为", openTabLabel);
 
         const viewRulesBtn = document.createElement("button");
         viewRulesBtn.className = "b3-button b3-button--outline";

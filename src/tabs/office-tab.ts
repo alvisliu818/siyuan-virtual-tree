@@ -1,4 +1,5 @@
-import {openTab, confirm, showMessage} from "siyuan";
+import {confirm, showMessage} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
@@ -71,7 +72,7 @@ export function openOfficeTab(plugin: IPluginForOfficeTab, path: string, opts?: 
     }
     // 新开分栏:openNewTab 绕过思源 openFile 的复用分支(allModels.custom /
     // getUnInitTab 都无视 position),position 才能走到 wnd.split,见 tabs/split-open.ts
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id: plugin.name + OFFICE_TAB_TYPE,

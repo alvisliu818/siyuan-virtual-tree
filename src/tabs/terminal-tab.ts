@@ -1,4 +1,5 @@
-import {openTab, showMessage} from "siyuan";
+import {showMessage} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {isMobileFrontend} from "../utils/platform";
 import {Terminal} from "@xterm/xterm";
 import {FitAddon} from "@xterm/addon-fit";
@@ -106,7 +107,7 @@ export function openTerminalTab(plugin: IPluginForTerminalTab, cwd?: string, she
         }
         return;
     }
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id: plugin.name + TERMINAL_TAB_TYPE,

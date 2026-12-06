@@ -4,7 +4,8 @@
 // 与对话框(版本历史里的「差异比较」)共用 diff-view / diff 两层,两处结果一致;
 // 对话框里的「在页签中打开」会把当前左右选择带过来(见 openDiffTab)。
 
-import {openTab, showMessage} from "siyuan";
+import {showMessage} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {DIFF_TAB_TYPE} from "../constants";
 import {basename} from "../utils/path";
 import {getModel} from "../editor/model-manager";
@@ -59,7 +60,7 @@ export function openDiffTab(
         if (tab?.headElement) (tab.headElement as HTMLElement).click();
         return;
     }
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id: plugin.name + DIFF_TAB_TYPE,

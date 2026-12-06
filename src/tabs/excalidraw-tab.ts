@@ -3,7 +3,8 @@
 // 迁移自 Obsidian excalidraw 的「看得见」能力:解析 Excalidraw JSON,用 SVG 画矩形/
 // 椭圆/菱形/线/箭头/手绘/文本,支持滚轮缩放、拖拽平移、适应窗口。编辑态可选中/
 // 拖拽元素、添加矩形/椭圆/箭头、删除并写回原 JSON;没有引入任何第三方依赖。
-import {openTab, showMessage} from "siyuan";
+import {showMessage} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {EXCALIDRAW_TAB_TYPE} from "../constants";
 import {basename} from "../utils/path";
@@ -277,7 +278,7 @@ export function openExcalidrawTab(plugin: IPluginForExcalidrawTab, path: string,
             return;
         }
     }
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id: plugin.name + EXCALIDRAW_TAB_TYPE,

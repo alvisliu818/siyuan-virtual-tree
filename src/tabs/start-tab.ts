@@ -1,7 +1,8 @@
 // 新标签页:接管思源顶部「+」后打开的启动台。
 // 内容:顶部文件搜索框(索引文件名,↑↓ 选择、回车打开)+ 固定区 + 最近打开 + 收藏。
 // 固定/收藏数据来自 src/start-page.ts;最近打开来自 src/recent-files.ts(含思源文档)。
-import {openTab, showMessage} from "siyuan";
+import {showMessage} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {getNativeRequire} from "../utils/native-require";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
@@ -277,7 +278,7 @@ export function openStartTab(plugin: IPluginForStartTab, opts?: {position?: "rig
             }
         }
     }
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id: plugin.name + START_TAB_TYPE,
