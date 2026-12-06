@@ -8044,3 +8044,78 @@ button.syfe-editor__arrow--exp:hover {
     color: var(--b3-theme-error);
     border-color: var(--b3-theme-error);
 }
+
+/* --- 失效双链 --- */
+.syfe-broken {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-broken__hint {
+    padding: 8px 10px;
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.syfe-broken__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-broken__status {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-broken__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-broken__item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-broken__main {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-broken__link {
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    color: var(--b3-theme-error);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-broken__meta {
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-broken__empty {
+    padding: 20px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
