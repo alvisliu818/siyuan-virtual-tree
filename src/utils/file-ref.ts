@@ -25,6 +25,10 @@ export interface FileRef {
     line?: number;
     /** 音视频时间点(秒) */
     t?: number;
+    /** 音视频 A-B 循环终点(秒) */
+    end?: number;
+    /** 是否直接开启 A-B 循环 */
+    loop?: boolean;
     /** 链接显示文字(缺省用文件名) */
     label?: string;
 }
@@ -106,6 +110,8 @@ export function buildFileRefUrl(ref: FileRef): string {
     const q: string[] = [];
     if (ref.line && ref.line > 0) q.push("line=" + ref.line);
     if (ref.t !== undefined && isFinite(ref.t)) q.push("t=" + fmtTime(ref.t));
+    if (ref.end !== undefined && isFinite(ref.end) && ref.end > (ref.t || 0)) q.push("end=" + fmtTime(ref.end));
+    if (ref.loop && ref.end !== undefined && ref.end > (ref.t || 0)) q.push("loop=1");
     let url = base;
     if (q.length > 0) url += (url.indexOf("?") >= 0 ? "&" : "?") + q.join("&");
     if (ref.anchor) url += "#" + ref.anchor;
@@ -164,6 +170,11 @@ export function parseFileRef(raw: string): FileRef | null {
         if (isFinite(line) && line > 0) ref.line = Math.floor(line);
         const t = parseTime(params.get("t") || "");
         if (t !== undefined) ref.t = t;
+        const end = parseTime(params.get("end") || "");
+        if (end !== undefined && end > (ref.t ?? 0)) {
+            ref.end = end;
+            ref.loop = params.get("loop") === "1";
+        }
         // 兼容 #t=12.5 这种常见的媒体时间锚点写法
         const anchorT = /^(?:t=)?([\d.:]+)$/.exec(anchor || "");
         if (t === undefined && anchorT) {

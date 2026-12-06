@@ -75,6 +75,7 @@ export interface Cm6MarkdownOptions {
     /** 裸时间戳按钮:整篇笔记只有一个媒体嵌入时开启,点击回调秒数 */
     showMediaTimestamps?: boolean;
     onOpenMediaTime?(seconds: number): void;
+    onOpenMediaLoop?(start: number, end: number): void;
     /** 只读阅读态:保留全部富渲染(代码块/公式/表格/图片/属性面板)与行号,
      *  但禁止点击进入编辑、不挂 Monaco 代码块编辑器,活动行/历史/拖拽/
      *  自动补全等编辑态 UI 一律不挂 */
@@ -973,7 +974,7 @@ export function createCm6MarkdownEditor(
                 },
             }),
             ...(opts.foldAnywhere ? [cm6FoldAnywhere()] : []),
-            ...(opts.showMediaTimestamps && opts.onOpenMediaTime ? [cm6MediaTimestamps(opts.onOpenMediaTime)] : []),
+            ...(opts.showMediaTimestamps && opts.onOpenMediaTime ? [cm6MediaTimestamps(opts.onOpenMediaTime, opts.onOpenMediaLoop)] : []),
             ...(opts.centeredCursor && !readOnly ? [cm6CenteredCursor()] : []),
             // 只读阅读态 = **完全相同的 CM6 编辑器**(所有扩展两态一致),只额外
             // 加 3 个 facet 禁止编辑。「禁止点击进入编辑」由富渲染层按
