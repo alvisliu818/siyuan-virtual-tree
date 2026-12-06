@@ -80,7 +80,7 @@ export function openAiChatDialog(plugin: Plugin): void {
     const configStatus = dialog.element.querySelector("#syfe-ai-config-status") as HTMLElement;
 
     let cfg: AiConfig = {...DEFAULT_AI_CONFIG};
-    let history: AiMessage[] = [];
+    let history: Array<{role: "user" | "assistant"; content: string}> = [];
     let busy = false;
 
     const renderConfig = () => {
