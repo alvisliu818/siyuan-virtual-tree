@@ -8,6 +8,7 @@ import type {Plugin} from "siyuan";
 const STORAGE_KEY = "dock-organizer.json";
 let hidden = new Set<string>();
 let orders: Record<string, string[]> = {};
+let groups: Record<string, string> = {};
 let baselineOrders: Record<string, string[]> = {};
 let observer: MutationObserver | null = null;
 let applyTimer: number | undefined;
@@ -18,6 +19,7 @@ export interface DockItemInfo {
     type: string;
     label: string;
     hidden: boolean;
+    group: string;
     pluginOwned: boolean;
     container: string;
     containerLabel: string;
@@ -82,6 +84,7 @@ export function listDockItems(): DockItemInfo[] {
                 type,
                 label: labelOf(el),
                 hidden: hidden.has(type),
+                group: groups[type] || "",
                 pluginOwned: type.startsWith("siyuan-virtual-tree"),
                 container: key,
                 containerLabel: containerLabel(key),
@@ -128,11 +131,24 @@ export function applyDockVisibility(): void {
     if (disposed) return;
     applyOrder(orders);
     for (const container of dockContainers()) {
-        for (const el of dockItemsOf(container)) {
+        let prevGroup = "";
+        let visibleIndex = 0;
+        dockItemsOf(container).forEach(el => {
             const type = (el.dataset.type || "").trim();
-            if (!type) continue;
-            el.classList.toggle("syfe-dock-hidden", hidden.has(type));
-        }
+            if (!type) return;
+            const userHidden = hidden.has(type);
+            el.classList.toggle("syfe-dock-hidden", userHidden);
+            const isHidden = userHidden || el.classList.contains("fn__none");
+            if (isHidden) {
+                // 隐藏项不参与分组边界,否则组首被隐藏时下一条同组图标会丢掉分隔线。
+                el.classList.remove("syfe-dock-group-start");
+                return;
+            }
+            const group = (groups[type] || "").trim();
+            el.classList.toggle("syfe-dock-group-start", !!group && visibleIndex > 0 && group !== prevGroup);
+            prevGroup = group;
+            visibleIndex++;
+        });
     }
 }
 
@@ -144,8 +160,8 @@ function scheduleApply(): void {
     }, 120);
 }
 
-function statePayload(): {version: number; hidden: string[]; orders: Record<string, string[]>} {
-    return {version: 2, hidden: [...hidden], orders};
+function statePayload(): {version: number; hidden: string[]; orders: Record<string, string[]>; groups: Record<string, string>} {
+    return {version: 3, hidden: [...hidden], orders, groups};
 }
 
 function updateState(plugin: Plugin): void {
@@ -161,6 +177,14 @@ export async function setDockItemHidden(plugin: Plugin, type: string, value: boo
     if (!type) return;
     if (value) hidden.add(type);
     else hidden.delete(type);
+    updateState(plugin);
+}
+
+export async function setDockItemGroup(plugin: Plugin, type: string, group: string): Promise<void> {
+    if (!type) return;
+    const clean = String(group || "").trim().slice(0, 32);
+    if (clean) groups[type] = clean;
+    else delete groups[type];
     updateState(plugin);
 }
 
@@ -190,6 +214,7 @@ export async function initDockOrganizer(plugin: Plugin): Promise<void> {
     disposed = false;
     hidden = new Set<string>();
     orders = {};
+    groups = {};
     baselineOrders = captureOrders();
     try {
         const raw = await plugin.loadData(STORAGE_KEY);
@@ -202,6 +227,11 @@ export async function initDockOrganizer(plugin: Plugin): Promise<void> {
                 if (Array.isArray(value)) {
                     orders[key] = value.filter((x: any): x is string => typeof x === "string" && !!x.trim());
                 }
+            }
+        }
+        if (src?.groups && typeof src.groups === "object") {
+            for (const [key, value] of Object.entries(src.groups)) {
+                if (typeof value === "string" && value.trim()) groups[key] = value.trim().slice(0, 32);
             }
         }
     } catch {
@@ -239,7 +269,7 @@ export function disposeDockOrganizer(): void {
     }
     for (const container of dockContainers()) {
         for (const el of dockItemsOf(container)) {
-            el.classList.remove("syfe-dock-hidden");
+            el.classList.remove("syfe-dock-hidden", "syfe-dock-group-start");
         }
     }
 }

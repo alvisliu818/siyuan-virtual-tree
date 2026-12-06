@@ -3,6 +3,7 @@ import {Dialog, showMessage} from "siyuan";
 import {
     listDockItems,
     moveDockItem,
+    setDockItemGroup,
     setDockItemHidden,
     showAllDockItems,
     type DockItemInfo,
@@ -23,6 +24,7 @@ function renderRow(item: DockItemInfo): string {
         <input type="checkbox" class="b3-switch" data-dock-type="${type}"${item.hidden ? " checked" : ""} />
         <span class="syfe-dock-organizer__name">${escapeHTML(item.label)}${item.pluginOwned ? `<em>本插件</em>` : ""}</span>
     </label>
+    <input class="b3-text-field syfe-dock-organizer__group" data-dock-group="${type}" value="${escapeHTML(item.group)}" placeholder="分组" maxlength="32" title="相邻同名图标之间显示分隔线" />
     <code class="syfe-dock-organizer__type">${type}</code>
     <span class="syfe-dock-organizer__movebtns">
         <button class="b3-button b3-button--text syfe-dock-organizer__move" data-dock-move="up" data-dock-type="${type}" title="上移"${item.canUp ? "" : " disabled"}>↑</button>
@@ -37,7 +39,7 @@ export function openDockOrganizerDialog(plugin: any): void {
         width: "560px",
         height: "68vh",
         content: `<div class="syfe-dock-organizer">
-    <div class="syfe-dock-organizer__hint">勾选要隐藏的停靠栏图标，用 ↑ / ↓ 调整同侧顺序；插件升级或重新布局后仍会保持。隐藏本插件自己的图标后，仍可从「设置 → 外观」重新打开本对话框。</div>
+    <div class="syfe-dock-organizer__hint">勾选要隐藏的停靠栏图标，用 ↑ / ↓ 调整同侧顺序；给相邻图标填同一个分组名，组首会显示分隔线。插件升级或重新布局后仍会保持。隐藏本插件自己的图标后，仍可从「设置 → 外观」重新打开本对话框。</div>
     <div class="syfe-dock-organizer__list" id="syfe-dock-list"></div>
     <div class="syfe-dock-organizer__foot">
         <button class="b3-button b3-button--outline" id="syfe-dock-show-all">全部显示</button>
@@ -70,6 +72,11 @@ export function openDockOrganizerDialog(plugin: any): void {
 
     list.addEventListener("change", (e: Event) => {
         const input = e.target as HTMLInputElement;
+        const groupType = input?.dataset?.dockGroup;
+        if (groupType) {
+            void setDockItemGroup(plugin, groupType, input.value);
+            return;
+        }
         const type = input?.dataset?.dockType;
         if (!type) return;
         void setDockItemHidden(plugin, type, input.checked).then(() => {
