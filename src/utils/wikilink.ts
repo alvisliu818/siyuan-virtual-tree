@@ -433,7 +433,7 @@ async function openMediaTimestampLink(
         showMessage(`无法解析媒体嵌入:${mediaEmbeddingLabel(picked.binding)}`, 4000, "error");
         return true;
     }
-    setPendingRef(resolved.path, {path: resolved.path, t: target.seconds});
+    setPendingRef(resolved.path, {path: resolved.path, t: target.seconds, end: target.end, loop: target.loop});
     openFileTab(plugin as any, resolved.path);
     return true;
 }

@@ -573,10 +573,22 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         if (pendingRef?.t !== undefined) {
             consumePendingRef(target);
             const t0 = pendingRef.t as number;
+            const end0 = pendingRef.end;
             media.addEventListener("loadedmetadata", () => {
                 if (loadSeq !== loadEpoch) return;
+                if (end0 !== undefined && end0 > t0) {
+                    loopA = t0;
+                    loopB = end0;
+                    abLoop = pendingRef.loop === true;
+                }
                 seekTo(t0, true);
-                showMessage(`已跳转到 ${formatDuration(t0)}`, 2500, "info");
+                syncToolbar();
+                showMessage(
+                    end0 !== undefined && end0 > t0
+                        ? `${pendingRef.loop ? "A-B 循环" : "已跳转到"} ${formatDuration(t0)} – ${formatDuration(end0)}`
+                        : `已跳转到 ${formatDuration(t0)}`,
+                    2500, "info",
+                );
             }, {once: true});
         }
 
@@ -845,9 +857,21 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const media = currentMedia();
         if (!media) return;
         const t = ref.t as number;
+        const end = ref.end !== undefined && ref.end > t ? ref.end : undefined;
         const go = () => {
+            if (end !== undefined) {
+                loopA = t;
+                loopB = end;
+                abLoop = ref.loop === true;
+                syncToolbar();
+            }
             seekTo(t, true);
-            showMessage(`已跳转到 ${formatDuration(t)}`, 2500, "info");
+            showMessage(
+                end !== undefined
+                    ? `${ref.loop ? "A-B 循环" : "已跳转到"} ${formatDuration(t)} – ${formatDuration(end)}`
+                    : `已跳转到 ${formatDuration(t)}`,
+                2500, "info",
+            );
         };
         if (media.readyState >= 1) go();
         else media.addEventListener("loadedmetadata", go, {once: true});

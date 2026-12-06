@@ -229,14 +229,27 @@ function processWikilinks(tab: MarkdownTabInstance): void {
 // enterVditor(live/reading)与 enterCm6Reading 两条渲染路径都要挂(CM6 阅读态不走 enterVditor)。
 // 裸时间戳按钮:整篇笔记只有一个媒体嵌入时,点击用链接式时间戳同一条链路打开。
 // 内容变化后可能变成多个嵌入,这里再判一次,避免跳错录音。
-function openBareMediaTime(tab: MarkdownTabInstance, plugin: IPluginForMarkdownTab, path: string, seconds: number): void {
+function openBareMediaTime(
+    tab: MarkdownTabInstance,
+    plugin: IPluginForMarkdownTab,
+    path: string,
+    seconds: number,
+    end?: number,
+    loop = false,
+): void {
     const text = tab._cm6?.getValue?.() ?? tab._model?.getValue() ?? "";
     const embeds = findMediaEmbeddings(text);
     if (embeds.length !== 1) {
         showMessage(embeds.length ? "笔记里有多个媒体，请用 #audio-time=...&audio=别名 链接" : "笔记里没有媒体嵌入", 4000, "error");
         return;
     }
-    void openLinkFromEditor(plugin as any, path, `#${embeds[0].kind}-time=${Math.max(0, Number(seconds) || 0)}`);
+    const kind = embeds[0].kind;
+    const params = [`${kind}-time=${Math.max(0, Number(seconds) || 0)}`];
+    if (end !== undefined && isFinite(end) && end > seconds) {
+        params.push(`${kind}-end=${Math.max(0, Number(end) || 0)}`);
+        if (loop) params.push(`${kind}-loop=1`);
+    }
+    void openLinkFromEditor(plugin as any, path, `#${params.join("&")}`);
 }
 
 function attachLinkClickDelegate(tab: MarkdownTabInstance, plugin: IPluginForMarkdownTab, path: string): void {
@@ -1551,6 +1564,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     app: plugin.app,
                     showMediaTimestamps: findMediaEmbeddings(self._model?.getValue() ?? "").length === 1,
                     onOpenMediaTime: (sec: number) => openBareMediaTime(self, plugin, path, sec),
+                    onOpenMediaLoop: (start: number, end: number) => openBareMediaTime(self, plugin, path, start, end, true),
                     // cm6 富渲染:图片地址 → blob URL(与 vditor 预览同一条解析链)
                     resolveImageSrc: resolveCmImageSrc,
                     onSave: save,
@@ -1647,6 +1661,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     app: plugin.app,
                     showMediaTimestamps: findMediaEmbeddings(self._model?.getValue() ?? "").length === 1,
                     onOpenMediaTime: (sec: number) => openBareMediaTime(self, plugin, path, sec),
+                    onOpenMediaLoop: (start: number, end: number) => openBareMediaTime(self, plugin, path, start, end, true),
                     resolveImageSrc: resolveCmImageSrc,
                     onSave: () => undefined,    // 只读态不落盘
                     onInput: () => undefined,   // 只读态 docChanged 已被事务过滤器丢弃

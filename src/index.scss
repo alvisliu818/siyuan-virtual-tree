@@ -10186,6 +10186,10 @@ button.syfe-editor__arrow--exp:hover {
     background: var(--b3-theme-primary);
     color: var(--b3-theme-on-primary, #fff);
 }
+.syfe-cm-media-loop {
+    border-bottom-style: solid;
+    font-weight: 600;
+}
 
 /* 预览页签:标题斜体,提示不是常驻页签 */
 .syfe-tab-preview .item__text,

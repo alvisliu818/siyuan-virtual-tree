@@ -16,6 +16,10 @@ export type MediaTimeKind = "audio" | "video";
 export interface MediaTimeTarget {
     kind: MediaTimeKind;
     seconds: number;
+    /** A-B 循环终点;只有与 seconds 组成有效区间时才保留 */
+    end?: number;
+    /** 是否直接开启 A-B 循环 */
+    loop?: boolean;
     alias?: string;
 }
 
@@ -60,7 +64,11 @@ export function parseMediaTimeHash(hash: string): MediaTimeTarget | null {
     const seconds = parseMediaTime(timeRaw || "");
     if (seconds === null) return null;
     const alias = rawParams.get(kind) || undefined;
-    return {kind, seconds, alias};
+    const endRaw = rawParams.get(`${kind}-end`) ?? rawParams.get("end") ?? "";
+    const end = parseMediaTime(endRaw);
+    const validEnd = end !== null && end > seconds ? end : undefined;
+    const loop = validEnd !== undefined && (rawParams.get(`${kind}-loop`) === "1" || rawParams.get("loop") === "1");
+    return {kind, seconds, alias, end: validEnd, loop};
 }
 
 const WIKI_EMBED_RE = /!\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
