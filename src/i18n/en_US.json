@@ -11,5 +11,6 @@
     "openSpacedRepetition": "Start Spaced Repetition",
     "openSqlConsole": "SQL Query",
     "openDiagnostics": "Plugin Diagnostics",
-    "openCssSnippets": "CSS Snippets"
+    "openCssSnippets": "CSS Snippets",
+    "openEmptyDirs": "Empty Folders"
 }
