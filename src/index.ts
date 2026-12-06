@@ -1,4 +1,4 @@
-import {Plugin, showMessage} from "siyuan";
+import {Menu, Plugin, showMessage} from "siyuan";
 import {
     WORKSPACE_ROOT,
     DEFAULT_TERMINAL_SERVER_URL,
@@ -70,10 +70,10 @@ import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, runLanSyncTask, parseLanSyncTasks, formatLanSyncReport} from "./api/lan-sync";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
-import {runOdSyncTask, parseOdSyncTasks, startOdAutoSync, stopOdAutoSync} from "./api/onedrive-sync";
+import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync} from "./api/onedrive-sync";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOneDriveDialog} from "./components/onedrive-dialog";
-import {initOneDriveStore} from "./api/onedrive";
+import {initOneDriveStore, isOneDriveConfigured} from "./api/onedrive";
 import {initOutlookMailStore} from "./api/outlook-mail";
 import {initImapMailStore} from "./api/imap-mail";
 import {openImapMailDialog} from "./components/imap-mail-dialog";
@@ -195,6 +195,8 @@ export default class FileEditorPlugin extends Plugin {
     private marketTopBarIconInput?: HTMLInputElement;
     // 顶栏「习惯与目标」图标(显隐跟随 plannerEnabled)
     private plannerTopBarIconEl?: HTMLElement;
+    // 顶栏「OneDrive 同步」图标:点击弹出同步任务快捷菜单
+    private odTopBarIconEl?: HTMLElement;
     // 习惯与目标(并入自 siyuan-planner)总开关
     private plannerEnabledInput?: HTMLInputElement;
     // planner 细分设置控件(键见 buildSettingItems 的 plannerSpec;变更即时写 planner.json)
@@ -635,6 +637,13 @@ export default class FileEditorPlugin extends Plugin {
             },
         });
 
+        // 命令:打开 OneDrive 同步快捷入口
+        this.addCommand({
+            langKey: "oneDriveSync",
+            hotkey: "",
+            callback: () => this.openOdSyncMenu(),
+        });
+
         // 顶栏图标:习惯与目标(勾形)。显隐跟随 plannerEnabled,onLayoutReady/saveSettings 里同步
         this.plannerTopBarIconEl = this.addTopBar({
             icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>`,
@@ -656,6 +665,18 @@ export default class FileEditorPlugin extends Plugin {
             title: "扩展市场",
             position: "right",
             callback: () => openExtensionMarket(this),
+        });
+
+        // 顶栏图标:OneDrive 云同步。点击弹出任务快捷菜单(立即同步/预览/管理/账号)
+        this.odTopBarIconEl = this.addTopBar({
+            icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18h10a4 4 0 0 0 .7-7.94A6 6 0 0 0 6.2 9.2 4.4 4.4 0 0 0 7 18Z"/><path d="M9.5 14.2 12 11.7l2.5 2.5"/><path d="M12 11.7V17"/></svg>`,
+            title: "OneDrive 同步",
+            position: "right",
+            callback: (event: MouseEvent) => {
+                // 防止同一次点击继续冒泡到 document,把刚打开的菜单又关掉
+                event.stopPropagation();
+                this.openOdSyncMenu(event);
+            },
         });
 
         // 设置面板(VS Code 式:左分类树 + 右内容,自绘 Dialog)
@@ -687,6 +708,84 @@ export default class FileEditorPlugin extends Plugin {
     private applyPlannerTopBarIcon(): void {
         if (!this.plannerTopBarIconEl) return;
         this.plannerTopBarIconEl.style.display = this.config.plannerEnabled === false ? "none" : "";
+    }
+
+    // OneDrive 同步快捷入口:顶栏图标/命令面板共用。
+    // 有任务时列出「立即同步」,无任务或未授权时给配置入口 —— 不让用户再去设置页里翻。
+    private openOdSyncMenu(event?: MouseEvent): void {
+        const menu = new Menu();
+        const tasks = parseOdSyncTasks(this.config?.odSyncTasks);
+        if (!isOneDriveConfigured()) {
+            menu.addItem({
+                icon: "iconCloud",
+                label: "配置 OneDrive 账号…",
+                click: () => openOneDriveDialog(),
+            });
+        } else if (tasks.length === 0) {
+            menu.addItem({
+                icon: "iconCloud",
+                label: "新建 OneDrive 同步任务…",
+                click: () => openOdSyncDialog(this),
+            });
+            menu.addItem({
+                icon: "iconSettings",
+                label: "OneDrive 账号…",
+                click: () => openOneDriveDialog(),
+            });
+        } else {
+            for (const task of tasks) {
+                menu.addItem({
+                    icon: "iconRefresh",
+                    label: `立即同步 · ${task.name || task.id}`,
+                    click: () => void this.runOdSyncFromEntry(task.id),
+                });
+            }
+            menu.addSeparator();
+            menu.addItem({
+                icon: "iconSettings",
+                label: "管理同步任务…",
+                click: () => openOdSyncDialog(this),
+            });
+            menu.addItem({
+                icon: "iconCloud",
+                label: "OneDrive 账号…",
+                click: () => openOneDriveDialog(),
+            });
+        }
+        const rect = this.odTopBarIconEl?.getBoundingClientRect();
+        const x = event?.clientX ?? rect?.left ?? 80;
+        const y = event?.clientY ?? (rect ? rect.bottom + 4 : 80);
+        const show = () => menu.open({x, y});
+        // 顶栏点击回调里同步 open 会被同一次点击的 document 监听器立刻关掉;
+        // 等当前事件循环结束再弹,命令面板/程序化调用则直接打开。
+        if (event) setTimeout(show, 0);
+        else show();
+    }
+
+    // 顶栏「立即同步」:直接跑指定任务,完成后把 lastSyncTs 落盘并提示摘要。
+    // 详细差异仍可在「管理同步任务…」里预览/查看。
+    private async runOdSyncFromEntry(id: string): Promise<void> {
+        const tasks = parseOdSyncTasks(this.config?.odSyncTasks);
+        const task = tasks.find(t => t.id === id);
+        if (!task) {
+            showMessage(`没有 OneDrive 同步任务「${id}」`, 4000, "error");
+            return;
+        }
+        showMessage(`OneDrive 同步开始:${task.name || task.id}`, 3000, "info");
+        try {
+            const report = await runOdSyncTask(this as any, task, false);
+            task.lastSyncTs = Date.now();
+            await saveOdSyncTasks(this as any, tasks);
+            const summary = `推送 ${report.pushed.length} · 拉取 ${report.pulled.length} · 删除远端 ${report.deletedRemote.length} · 跳过 ${report.skipped.length}`;
+            const conflict = report.conflicts.length + report.conflictCopies.length;
+            showMessage(
+                `OneDrive 同步完成:${summary}${conflict ? ` · 冲突 ${conflict}` : ""}`,
+                8000,
+                "info",
+            );
+        } catch (e) {
+            showMessage(`OneDrive 同步失败:${(e as Error)?.message || e}`, 8000, "error");
+        }
     }
 
     // 读取 planner 设置控件值:开关=布尔,数字=夹紧到 [min,max],下拉=字符串
