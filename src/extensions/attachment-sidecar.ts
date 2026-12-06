@@ -47,6 +47,8 @@ export interface AttachmentSidecarOptions {
     source?: string;
     description?: string;
     includeExif?: boolean;
+    openNote?: boolean;
+    silent?: boolean;
 }
 
 async function fileSize(path: string): Promise<number> {
@@ -75,8 +77,10 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
         const name = basename(sidecar);
         const entries = await readDir(dir);
         if (entries.some(e => e.name === name && !e.isDir)) {
-            (plugin as any).openMarkdown(sidecar);
-            showMessage("附件元数据笔记已存在,已打开", 2000, "info");
+            if (options.openNote !== false) (plugin as any).openMarkdown(sidecar);
+            if (!options.silent) {
+                showMessage(options.openNote !== false ? "附件元数据笔记已存在,已打开" : "附件元数据笔记已存在", 2000, "info");
+            }
             return sidecar;
         }
     } catch {
@@ -147,8 +151,8 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
     ].join("\n");
     try {
         await writeFile(sidecar, body);
-        (plugin as any).openMarkdown(sidecar);
-        showMessage("已生成附件元数据笔记", 2500, "info");
+        if (options.openNote !== false) (plugin as any).openMarkdown(sidecar);
+        if (!options.silent) showMessage("已生成附件元数据笔记", 2500, "info");
         return sidecar;
     } catch (e) {
         showMessage(`生成元数据笔记失败: ${(e as Error)?.message || e}`, 5000, "error");

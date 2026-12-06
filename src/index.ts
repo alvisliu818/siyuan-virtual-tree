@@ -2046,7 +2046,7 @@ export default class FileEditorPlugin extends Plugin {
         importAttachBtn.className = "b3-button b3-button--outline";
         importAttachBtn.textContent = "导入附件…";
         importAttachBtn.addEventListener("click", () => openAttachmentImportDialog(this));
-        addRow("openFiles", "导入附件", "从 Obsidian attachment-manager 迁移：选择或拖入图片/PDF/Office/音视频等单个文件，上传到当前附件保存目录并生成同名 .md 元数据笔记；可填标签、来源、描述，图片可写入尺寸与 EXIF，原文件不改动", importAttachBtn);
+        addRow("openFiles", "导入附件", "从 Obsidian attachment-manager 迁移：选择或拖入一个/多个图片、PDF、Office、音视频等文件，逐个上传到当前附件保存目录并生成同名 .md 元数据笔记；可填标签、来源、描述，图片可写入尺寸与 EXIF，原文件不改动", importAttachBtn);
 
         const dupAttachBtn = document.createElement("button");
         dupAttachBtn.className = "b3-button b3-button--outline";
