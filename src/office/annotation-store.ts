@@ -1,13 +1,23 @@
-import {readTextFile, removeFile, writeBinaryFile} from "../api/file";
+import {
+    flushTransaction,
+    lsNotebooks,
+    postJSON,
+    querySQL,
+    setBlockAttrs,
+} from "../api/file";
+import {getOfficeAnnotationNotebook} from "../utils/config";
 
-// Office 标注(Word / PPT)的旁车存储。
+// Office 标注的思源文档存储。
 //
-// 为什么不写进 docx/pptx:
-// - Word 引擎是 mammoth → HTML → docx 的有损往返,没有原始 OOXML 锚点,
-//   往原文件里塞 comments.xml 会在下一次保存时被 docx 库重建覆盖;
-// - PPT 引擎只回写 slide XML,不维护 comments 部件。
-// 因此标注独立保存在同目录的 `<文件名>.annotations.json`,由插件读写;
-// 旁车会跟随 OneDrive/本地目录一起同步,不依赖思源数据库。
+// 参考 siyuan-plugin-browser 的网页标注:
+//   - 每条标注 = 标注文档里的一个列表项(引述/位置) + 其下嵌套的批注列表项;
+//   - 锚点信息(target/quote/prefix/suffix/颜色等)写在锚点块的 custom-syfe-ann 属性里;
+//   - 批注正文就是嵌套列表项的内容,用户可以在思源里直接编辑;
+//   - 重新打开 Word/PPT 时按 custom-syfe-ann 查回标注,恢复高亮和侧栏。
+//
+// 一个 Office 文件对应一个标注文档:
+//   /Office标注/<Word|PPT> · <文件名>（<路径短哈希>）
+// 文档放在「新建思源文档」设置的笔记本里;未设置时用第一个未关闭的笔记本。
 
 export type AnnColor = "yellow" | "green" | "blue" | "pink" | "purple";
 
@@ -27,16 +37,113 @@ export interface OfficeAnnotation {
     updatedAt: number;
     /** 目标不存在时仍能在侧栏显示的人类可读位置 */
     label?: string;
+    /** 思源标注锚点块 id(运行时字段,不写进属性 JSON) */
+    anchorBlockId?: string;
+    /** 思源批注内容块 id(运行时字段,不写进属性 JSON) */
+    noteId?: string;
+    /** 标注文档 id(运行时字段) */
+    docId?: string;
 }
 
-interface AnnotationFile {
-    version: 1;
-    updatedAt: number;
-    annotations: OfficeAnnotation[];
+interface OfficeAnnDoc {
+    docId: string;
+    hpath: string;
 }
 
-export function annotationSidecarPath(path: string): string {
-    return `${path}.annotations.json`;
+interface BlockRow {
+    id: string;
+    type: string;
+    content: string;
+    ial: string;
+    parent_id: string;
+}
+
+const DOC_ROOT = "/Office标注";
+const ATTR = "custom-syfe-ann";
+const docPending = new Map<string, Promise<OfficeAnnDoc>>();
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function escSql(s: string): string {
+    return s.replace(/'/g, "''");
+}
+
+function htmlUnescape(s: string): string {
+    return String(s)
+        .replace(/&#123;/g, "{")
+        .replace(/&#125;/g, "}")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, "\"")
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, "&");
+}
+
+function escMd(s: string): string {
+    return String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/([\[\]])/g, "\\$&");
+}
+
+function oneLine(s: string): string {
+    return String(s || "").replace(/\s+/g, " ").trim();
+}
+
+function pad2(n: number): string {
+    return n < 10 ? "0" + n : "" + n;
+}
+
+function fmtDate(ts: number): string {
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function basename(path: string): string {
+    return (path.split(/[\\/]/).pop() || "未命名").trim();
+}
+
+function safeSegment(s: string): string {
+    const clean = String(s || "")
+        .replace(/[\\/:*?"<>|#]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    return (clean || "未命名").slice(0, 48);
+}
+
+/** 路径短哈希:同名文件放在不同目录时也各有一份标注文档 */
+function shortHash(s: string): string {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16).padStart(8, "0").slice(0, 8);
+}
+
+function kindLabel(path: string): string {
+    const ext = (path.split(".").pop() || "").toLowerCase();
+    if (ext === "pptx" || ext === "ppt") return "PPT";
+    return "Word";
+}
+
+function docHPath(path: string): string {
+    const title = `${kindLabel(path)} · ${safeSegment(basename(path))}（${shortHash(path.toLowerCase())}）`;
+    // 不再按 Word/PPT 分两层:createDocWithMd 会把每一层路径都建成真实文档,
+    // 结果多出一个空的「Word」文档;扁平一层只留当前文件的标注文档。
+    return `${DOC_ROOT}/${title}`;
+}
+
+function metaMarkdown(path: string): string {
+    const source = path.replace(/`/g, "'");
+    return [
+        `- 来源：\`${source}\``,
+        `- 类型：${kindLabel(path)} 文档`,
+        `- 创建于：${fmtDate(Date.now())}`,
+    ].join("\n");
 }
 
 export function newAnnotationId(): string {
@@ -48,10 +155,21 @@ function asColor(v: unknown): AnnColor {
     return c === "green" || c === "blue" || c === "pink" || c === "purple" ? c : "yellow";
 }
 
-function normalizeAnnotation(raw: any): OfficeAnnotation | null {
+function parseAttr(ial: string): any | null {
+    const m = new RegExp(`${ATTR}="([^"]*)"`).exec(String(ial || ""));
+    if (!m) return null;
+    try {
+        const parsed = JSON.parse(htmlUnescape(m[1]));
+        return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function normalizeAnnotation(raw: any, docId: string, anchorBlockId: string, noteId: string, note: string): OfficeAnnotation | null {
     if (!raw || typeof raw !== "object") return null;
-    const quote = String(raw.quote || "");
     const target = String(raw.target || "");
+    const quote = String(raw.quote || "");
     if (!target || (!quote && raw.kind !== "slide")) return null;
     const now = Date.now();
     return {
@@ -62,43 +180,268 @@ function normalizeAnnotation(raw: any): OfficeAnnotation | null {
         prefix: String(raw.prefix || ""),
         suffix: String(raw.suffix || ""),
         start: Number.isFinite(Number(raw.start)) ? Number(raw.start) : undefined,
-        note: String(raw.note || ""),
+        note,
         color: asColor(raw.color),
         createdAt: Number(raw.createdAt) || now,
         updatedAt: Number(raw.updatedAt) || now,
         label: raw.label ? String(raw.label) : undefined,
+        anchorBlockId,
+        noteId: noteId || undefined,
+        docId,
     };
 }
 
-export async function loadOfficeAnnotations(path: string): Promise<OfficeAnnotation[]> {
+function anchorAttrs(ann: OfficeAnnotation): Record<string, string> {
+    return {
+        [ATTR]: JSON.stringify({
+            id: ann.id,
+            target: ann.target,
+            kind: ann.kind,
+            quote: ann.quote,
+            prefix: ann.prefix,
+            suffix: ann.suffix,
+            ...(ann.start === undefined ? {} : {start: ann.start}),
+            color: ann.color,
+            createdAt: ann.createdAt,
+            updatedAt: ann.updatedAt,
+            ...(ann.label ? {label: ann.label} : {}),
+            ...(ann.noteId ? {noteId: ann.noteId} : {}),
+        }),
+    };
+}
+
+function anchorMarkdown(ann: OfficeAnnotation): string {
+    const title = ann.kind === "slide"
+        ? oneLine(ann.label || ann.quote || "整页")
+        : `“${oneLine(ann.quote).slice(0, 300)}”`;
+    return `- ${escMd(title)}\n    - （批注）`;
+}
+
+function noteMarkdown(note: string): string {
+    const text = String(note || "").replace(/\r/g, "");
+    if (!text.trim()) return "- ";
+    // 保持一个列表项;段内换行用 kramdown 硬换行
+    return "- " + text.replace(/\n/g, "  \n");
+}
+
+async function pickNotebook(): Promise<string> {
+    const list = (await lsNotebooks()).filter((n: any) => n && !n.closed);
+    if (!list.length) throw new Error("没有打开的笔记本，无法创建标注文档");
+    const configured = getOfficeAnnotationNotebook();
+    const found = list.find((n: any) => String(n.id) === configured);
+    return String(found?.id || list[0].id);
+}
+
+async function findDoc(path: string): Promise<OfficeAnnDoc | null> {
+    const hpath = docHPath(path);
+    const rows = await querySQL(
+        `SELECT id FROM blocks WHERE type='d' AND hpath='${escSql(hpath)}' LIMIT 1`,
+    );
+    const docId = String(rows?.[0]?.id || "");
+    if (!docId) {
+        // 用户可能在思源里删掉了标注文档
+        return null;
+    }
+    return {docId, hpath};
+}
+
+async function getDocTopBlocks(docId: string): Promise<any[]> {
     try {
-        const text = await readTextFile(annotationSidecarPath(path));
-        if (!text || !text.trim()) return [];
-        const parsed = JSON.parse(text) as Partial<AnnotationFile>;
-        const list = Array.isArray(parsed?.annotations) ? parsed.annotations : [];
-        return list.map(normalizeAnnotation).filter((a): a is OfficeAnnotation => !!a);
+        const data = await postJSON<any>("/api/block/getChildBlocks", {id: docId});
+        return Array.isArray(data) ? data : [];
     } catch {
-        // 旁车不存在 / JSON 损坏 / 远端暂不可读:都按无标注处理,不阻塞文档打开
         return [];
     }
 }
 
-export async function saveOfficeAnnotations(path: string, annotations: OfficeAnnotation[]): Promise<void> {
-    const sidecar = annotationSidecarPath(path);
-    // 删到一条不剩时直接移除旁车,不留空文件参与同步
-    if (!annotations.length) {
-        try {
-            await removeFile(sidecar);
-        } catch {
-            // 旁车本来就不存在
-        }
-        return;
+async function waitDocBlocks(docId: string, timeoutMs = 3000): Promise<void> {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        if ((await getDocTopBlocks(docId)).length) return;
+        await sleep(100);
     }
-    const payload: AnnotationFile = {
-        version: 1,
-        updatedAt: Date.now(),
-        annotations,
+}
+
+async function ensureDoc(path: string): Promise<OfficeAnnDoc> {
+    const cached = await findDoc(path);
+    if (cached) return cached;
+    const pending = docPending.get(path);
+    if (pending) return pending;
+
+    const hpath = docHPath(path);
+    const task = (async (): Promise<OfficeAnnDoc> => {
+        const notebook = await pickNotebook();
+        const raw = await postJSON<any>("/api/filetree/createDocWithMd", {
+            notebook,
+            path: hpath,
+            markdown: metaMarkdown(path),
+            // 内核只有 listDocTree=true 时才会把新建文档广播给原生文档树
+            listDocTree: true,
+        });
+        const docId = String(typeof raw === "string" ? raw : raw?.id || raw?.root_id || raw || "");
+        if (!docId || docId === "[object Object]") throw new Error("创建标注文档失败:内核未返回文档 id");
+        await flushTransaction();
+        await waitDocBlocks(docId);
+        return {docId, hpath};
+    })();
+    docPending.set(path, task);
+    try {
+        return await task;
+    } finally {
+        docPending.delete(path);
+    }
+}
+
+async function rowsOfDoc(docId: string): Promise<BlockRow[]> {
+    const rows = await querySQL(
+        `SELECT id, type, content, ial, parent_id FROM blocks WHERE root_id='${escSql(docId)}' ORDER BY sort`,
+    );
+    return Array.isArray(rows) ? rows as BlockRow[] : [];
+}
+
+/** 锚点列表项下的批注块(嵌套列表项;兼容直接子项) */
+function noteRowOf(rows: BlockRow[], anchor: BlockRow): BlockRow | null {
+    if (anchor.type !== "i") return null;
+    const nestedList = rows.find((r) => r.parent_id === anchor.id && r.type === "l");
+    if (nestedList) {
+        const item = rows.find((r) => r.parent_id === nestedList.id);
+        if (item) return item;
+    }
+    return rows.find((r) => r.parent_id === anchor.id && r.type === "i") || null;
+}
+
+async function readAnnotations(doc: OfficeAnnDoc): Promise<OfficeAnnotation[]> {
+    const rows = await rowsOfDoc(doc.docId);
+    const out: OfficeAnnotation[] = [];
+    for (const row of rows) {
+        const raw = parseAttr(row.ial);
+        if (!raw) continue;
+        const noteRow = noteRowOf(rows, row);
+        const note = noteRow ? String(noteRow.content || "") : "";
+        const ann = normalizeAnnotation(raw, doc.docId, row.id, String(noteRow?.id || raw.noteId || ""), note);
+        if (ann) out.push(ann);
+    }
+    return out;
+}
+
+/** 读取标注;没有对应标注文档时返回空数组(不主动创建文档) */
+export async function loadOfficeAnnotations(path: string): Promise<OfficeAnnotation[]> {
+    try {
+        const doc = await findDoc(path);
+        if (!doc) return [];
+        return await readAnnotations(doc);
+    } catch (e) {
+        console.warn("[siyuan-virtual-tree] 读取 Office 标注失败:", e);
+        return [];
+    }
+}
+
+async function updateNoteBlock(noteId: string, note: string): Promise<void> {
+    if (!noteId) return;
+    await postJSON("/api/block/updateBlock", {
+        id: noteId,
+        dataType: "markdown",
+        data: noteMarkdown(note),
+    });
+}
+
+async function insertAnchor(docId: string, ann: OfficeAnnotation): Promise<{anchorId: string; noteId: string}> {
+    const tops = await getDocTopBlocks(docId);
+    const previousID = String(tops?.[tops.length - 1]?.id || "");
+    const data = await postJSON<any>("/api/block/insertBlock", {
+        parentID: docId,
+        dataType: "markdown",
+        data: anchorMarkdown(ann),
+        ...(previousID ? {previousID} : {}),
+    });
+    const ops = (Array.isArray(data) ? data[0] : data)?.doOperations || [];
+    const html = String(ops?.[0]?.data || "");
+    const tagRe = /<div\b([^>]*)>/g;
+    const byType: Record<string, string[]> = {};
+    let m: RegExpExecArray | null;
+    while ((m = tagRe.exec(html))) {
+        const id = /data-node-id="([^"]+)"/.exec(m[1]);
+        const type = /data-type="([^"]+)"/.exec(m[1]);
+        if (id && type) (byType[type[1]] = byType[type[1]] || []).push(id[1]);
+    }
+    const listId = (byType["NodeList"] || [])[0] || "";
+    const items = byType["NodeListItem"] || [];
+    const anchorId = items[0] || listId;
+    const noteId = items[1] || "";
+    if (!anchorId) throw new Error("内核未返回标注块 id");
+    return {anchorId, noteId};
+}
+
+async function findAnchor(docId: string, id: string): Promise<{anchorId: string; noteId: string} | null> {
+    const rows = await rowsOfDoc(docId);
+    for (const row of rows) {
+        const raw = parseAttr(row.ial);
+        if (!raw || String(raw.id || "") !== id) continue;
+        return {anchorId: row.id, noteId: String(noteRowOf(rows, row)?.id || raw.noteId || "")};
+    }
+    return null;
+}
+
+/** 新建一条标注:锚点列表项 + 嵌套批注块,写 attr */
+export async function createOfficeAnnotation(path: string, ann: OfficeAnnotation): Promise<OfficeAnnotation> {
+    const doc = await ensureDoc(path);
+    const next: OfficeAnnotation = {
+        ...ann,
+        id: ann.id || newAnnotationId(),
+        createdAt: ann.createdAt || Date.now(),
+        updatedAt: ann.updatedAt || Date.now(),
+        docId: doc.docId,
     };
-    const bytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
-    await writeBinaryFile(sidecar, bytes);
+    const ids = await insertAnchor(doc.docId, next);
+    next.anchorBlockId = ids.anchorId;
+    next.noteId = ids.noteId;
+    if (!next.noteId) throw new Error("标注已创建,但没有批注内容块");
+    if (next.note) await updateNoteBlock(next.noteId, next.note);
+    await setBlockAttrs(ids.anchorId, anchorAttrs(next));
+    return next;
+}
+
+/** 更新标注:批注块内容、颜色/锚点属性 */
+export async function updateOfficeAnnotation(
+    path: string,
+    ann: OfficeAnnotation,
+    options: {updateNote?: boolean} = {},
+): Promise<void> {
+    const doc = ann.docId ? {docId: ann.docId, hpath: docHPath(path)} : await findDoc(path);
+    if (!doc) throw new Error("找不到标注文档");
+    let anchorId = String(ann.anchorBlockId || "");
+    let noteId = String(ann.noteId || "");
+    if (!anchorId) {
+        const found = await findAnchor(doc.docId, ann.id);
+        if (!found) throw new Error("找不到标注锚点块");
+        anchorId = found.anchorId;
+        noteId = noteId || found.noteId;
+    }
+    ann.anchorBlockId = anchorId;
+    ann.noteId = noteId || undefined;
+    ann.docId = doc.docId;
+    if (options.updateNote !== false && noteId) await updateNoteBlock(noteId, ann.note);
+    await setBlockAttrs(anchorId, anchorAttrs(ann));
+}
+
+/** 删除标注:删批注块和锚点块 */
+export async function deleteOfficeAnnotation(path: string, ann: OfficeAnnotation): Promise<void> {
+    const doc = ann.docId ? {docId: ann.docId, hpath: docHPath(path)} : await findDoc(path);
+    if (!doc) return;
+    let anchorId = String(ann.anchorBlockId || "");
+    let noteId = String(ann.noteId || "");
+    if (!anchorId) {
+        const found = await findAnchor(doc.docId, ann.id);
+        if (!found) return;
+        anchorId = found.anchorId;
+        noteId = noteId || found.noteId;
+    }
+    if (noteId) {
+        try {
+            await postJSON("/api/block/deleteBlock", {id: noteId});
+        } catch {
+            // 批注块可能已经被用户删掉
+        }
+    }
+    await postJSON("/api/block/deleteBlock", {id: anchorId});
 }
