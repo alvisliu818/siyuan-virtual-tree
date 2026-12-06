@@ -217,6 +217,7 @@ export default class FileEditorPlugin extends Plugin {
     private markdownEditorSelect?: HTMLSelectElement;
     private markdownReadingEngineSelect?: HTMLSelectElement;
     private cm6CodeBlockMonacoInput?: HTMLInputElement;
+    private cm6FoldAnywhereInput?: HTMLInputElement;
     private cm6GutterOpacityInput?: HTMLInputElement;
     private cm6HighlightActiveLineInput?: HTMLInputElement;
     private newTabReplacePlusInput?: HTMLInputElement;
@@ -1567,6 +1568,12 @@ export default class FileEditorPlugin extends Plugin {
         this.cm6CodeBlockMonacoInput.className = "b3-switch";
         addRow("openFiles", "CM6 代码块 Monaco 渲染", "Markdown 编辑器 = cm6 时生效:代码块渲染为 Monaco 主题配色卡片(点击进 Monaco 编辑,与代码文件同一套主题和语义着色);关闭后代码块回落为编辑器原生源码行", this.cm6CodeBlockMonacoInput);
 
+        // 任意位置折叠:标题 / 列表 / 围栏代码 / frontmatter(obsidian fold-anywhere)
+        this.cm6FoldAnywhereInput = document.createElement("input");
+        this.cm6FoldAnywhereInput.type = "checkbox";
+        this.cm6FoldAnywhereInput.className = "b3-switch";
+        addRow("openFiles", "CM6 任意位置折叠", "Markdown 编辑器 = cm6 时生效:标题折到下一个同级标题、列表按缩进折子树、围栏代码折到收围栏、frontmatter 折到结尾;折叠槽可点击,快捷键 Ctrl-Shift-[ / ]  与 foldKeymap 一致", this.cm6FoldAnywhereInput);
+
         // CM6 行号不透明度(0-1,越小越浅)
         this.cm6GutterOpacityInput = document.createElement("input");
         this.cm6GutterOpacityInput.type = "number";
@@ -2368,6 +2375,7 @@ export default class FileEditorPlugin extends Plugin {
         if (this.markdownEditorSelect) this.markdownEditorSelect.value = this.config.markdownEditor || "vditor";
         if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = this.config.markdownReadingEngine || "vditor";
         if (this.cm6CodeBlockMonacoInput) this.cm6CodeBlockMonacoInput.checked = this.config.cm6CodeBlockMonaco !== false;
+        if (this.cm6FoldAnywhereInput) this.cm6FoldAnywhereInput.checked = this.config.cm6FoldAnywhere !== false;
         if (this.cm6GutterOpacityInput) this.cm6GutterOpacityInput.value = String(this.config.cm6GutterOpacity ?? 0.4);
         if (this.cm6HighlightActiveLineInput) this.cm6HighlightActiveLineInput.checked = this.config.cm6HighlightActiveLine === true;
         if (this.globalReadingModeInput) this.globalReadingModeInput.checked = this.config.globalReadingMode !== false;
@@ -2483,6 +2491,7 @@ export default class FileEditorPlugin extends Plugin {
             markdownEditor: (this.markdownEditorSelect?.value as "vditor" | "cm6" | "structured") || "vditor",
             markdownReadingEngine: (this.markdownReadingEngineSelect?.value as "vditor" | "cm6" | "structured") || "vditor",
             cm6CodeBlockMonaco: this.cm6CodeBlockMonacoInput?.checked ?? true,
+            cm6FoldAnywhere: this.cm6FoldAnywhereInput?.checked ?? true,
             // 这两项只在「代码编辑器 / settings.json」里配置,旧版面板无控件;
             // 保存时从生效值回写,避免整份 config 重建把它们抹回默认值
             cm6AutoCloseFence: getResolved("markdown.cm6AutoCloseFence") !== false,
