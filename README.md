@@ -139,3 +139,4 @@ pnpm package    # 构建 + 打包(一条命令)
 - 本项目不提供双重授权或商业例外许可;第三方素材/依赖各自的许可证见其原始仓库。
 - **任意位置折叠**:从 Obsidian fold-anywhere 迁移,Markdown 编辑器 = cm6 时可在标题、列表、围栏代码和 frontmatter 上折叠;折叠槽点击或 Ctrl-Shift-[ / ] 操作,默认开启,设置 → 文件与打开 → CM6 任意位置折叠
 - **未引用附件**:从 Obsidian attachment-manager 迁移,设置 → 文件与链接 → 未引用附件,扫描图片/PDF/Office/音视频等二进制文件,列出没有被 Markdown 或思源文档引用过的附件,按体积排序;只读扫描,不删除
+- **记住光标位置**:从 Obsidian scrolling 迁移,关闭再打开 Markdown 时回到上次光标行(CM6 编辑/阅读态);只记录行号,不记录像素,设置 → 文件与打开 → 记住光标位置,默认开启
