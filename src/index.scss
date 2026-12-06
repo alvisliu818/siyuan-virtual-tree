@@ -8376,6 +8376,75 @@ button.syfe-editor__arrow--exp:hover {
     color: var(--b3-theme-on-surface);
 }
 
+/* --- 外观变量 --- */
+.syfe-style {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-style__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.syfe-style__row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+}
+
+.syfe-style__label {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.syfe-style__label span {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-style__control {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 280px;
+}
+
+.syfe-style__color {
+    width: 36px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: transparent;
+}
+
+.syfe-style__control .syfe-style__text {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-style__actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
 /* --- 模板（Templater） --- */
 .syfe-tpl {
     display: flex;

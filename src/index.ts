@@ -88,6 +88,7 @@ import {initCssSnippets, openCssSnippetsDialog} from "./extensions/css-snippets"
 import {initTemplates, openTemplatesDialog} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
+import {initStyleSettings} from "./utils/style-settings";
 import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
@@ -102,6 +103,7 @@ import {openLinkConvertDialog} from "./components/link-convert-dialog";
 import {openDrawioDialog} from "./components/drawio-dialog";
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
+import {openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -531,6 +533,7 @@ export default class FileEditorPlugin extends Plugin {
             await initTemplates(this);
             await initSpacedRepetition(this);
             await initScrollPositions(this);
+            await initStyleSettings(this);
             initDiagnostics();
         } catch (e) {
             console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice/CSS/模板/复习配置失败:", e);
@@ -721,6 +724,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openRecorder",
             hotkey: "",
             callback: () => openMediaRecorderDialog(),
+        });
+        this.addCommand({
+            langKey: "openStyleSettings",
+            hotkey: "",
+            callback: () => openStyleSettingsDialog(),
         });
 
         // 命令:打开终端
@@ -1408,6 +1416,11 @@ export default class FileEditorPlugin extends Plugin {
         openPdfTab(this as any, path);
     }
 
+    // 命令/脚本用:打开外观变量编辑器
+    openStyleSettings(): void {
+        openStyleSettingsDialog();
+    }
+
     // 兼容旧入口
     openAudioRecorder(): void {
         openMediaRecorderDialog();
@@ -1803,6 +1816,12 @@ export default class FileEditorPlugin extends Plugin {
         recorderBtn.textContent = "打开媒体录制…";
         recorderBtn.addEventListener("click", () => openMediaRecorderDialog());
         addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源 assets 并可复制资源链接；屏幕录制走系统选择器", recorderBtn);
+
+        const styleBtn = document.createElement("button");
+        styleBtn.className = "b3-button b3-button--outline";
+        styleBtn.textContent = "编辑外观变量…";
+        styleBtn.addEventListener("click", () => openStyleSettingsDialog());
+        addRow("openFiles", "外观变量", "可视化覆盖主题主色、背景、字体、字号、行高、圆角等常用 CSS 变量，实时生效并持久化；清空即恢复默认", styleBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";
