@@ -21,7 +21,7 @@
 - **CSS 片段**:从 Obsidian css-editor 迁移的外观能力,设置 → 外观 → CSS 片段,新建/编辑/启用片段并立即注入界面;只影响外观,不改文档内容
 - **未链接文件**:从 Obsidian find-unlinked-files 迁移,设置 → 文件与链接 → 未链接文件,扫描挂载根下没有被其他 Markdown 用 wikilink/相对链接引用过的文件,结果可直接打开
 - **失效双链**:从 Obsidian vault-lint 迁移的 broken links 检查,设置 → 文件与链接 → 检查失效双链,列出 Markdown 里无法解析的裸名 `[[链接]]`,可打开来源定位
-- **文件属性**:从 Obsidian file-props 迁移,设置 → 文件与链接 → 编辑文件属性,按 key/value 行编辑 Markdown 顶部 YAML frontmatter;默认带出当前可见笔记
+- **文件属性**:从 Obsidian file-props 迁移,设置 → 文件与链接 → 编辑文件属性,按 key/value 行编辑 Markdown 顶部 YAML frontmatter;默认带出当前可见笔记。属性值里的 `[文字](链接)` 会显示为可点击链接,支持外链与当前文件相对路径(frontmatter-markdown-links 的最小版)
 - **SQL 查询**:从 Obsidian super-useful-sql 迁移,设置 → 工具与诊断 → SQL 查询,直接查思源内核数据库(blocks / refs / attributes / assets / spans),内置常用查询,结果可复制为 Markdown 表格
 - **插件诊断**:从 Obsidian diagnostics 迁移,设置 → 工具与诊断 → 插件诊断,汇总环境、挂载树、双链索引、插件数据文件和最近错误,生成可复制的 Markdown 报告
 - **Markdown 自动保存**:从 Obsidian save-control 迁移,设置 → 文件与打开 → Markdown 自动保存,可配置停顿 15/30/60/120 秒后自动保存;默认关闭,只保存有未保存修改的页签

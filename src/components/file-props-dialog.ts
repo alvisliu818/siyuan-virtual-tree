@@ -7,6 +7,7 @@ import type {Plugin} from "siyuan";
 import {readTextFile, writeFile} from "../api/file";
 import {showOpenDialog} from "../utils/open-dialog";
 import {basename} from "../utils/path";
+import {extractFrontmatterLinks, openFrontmatterLink} from "../utils/frontmatter-links";
 
 interface PropRow {
     key: string;
@@ -101,7 +102,35 @@ export function openFilePropsDialog(plugin: Plugin): void {
             value.value = field.value;
             value.placeholder = "value";
             value.rows = 1;
-            value.addEventListener("input", () => { field.value = value.value; });
+            const valueWrap = document.createElement("div");
+            valueWrap.className = "syfe-props__valuewrap";
+            const linksEl = document.createElement("div");
+            linksEl.className = "syfe-props__links";
+            const refreshLinks = () => {
+                linksEl.innerHTML = "";
+                const links = extractFrontmatterLinks(field.value);
+                linksEl.style.display = links.length ? "" : "none";
+                if (!links.length) return;
+                linksEl.append(document.createTextNode("链接："));
+                for (const link of links) {
+                    const a = document.createElement("a");
+                    a.className = "syfe-props__link";
+                    a.textContent = link.label;
+                    a.title = link.target;
+                    a.href = "#";
+                    a.addEventListener("click", (ev) => {
+                        ev.preventDefault();
+                        openFrontmatterLink(plugin, currentPath, link);
+                    });
+                    linksEl.appendChild(a);
+                }
+            };
+            value.addEventListener("input", () => {
+                field.value = value.value;
+                refreshLinks();
+            });
+            refreshLinks();
+            valueWrap.append(value, linksEl);
             const del = document.createElement("button");
             del.className = "b3-button b3-button--text";
             del.textContent = "删除";
@@ -109,7 +138,7 @@ export function openFilePropsDialog(plugin: Plugin): void {
                 parsed.fields.splice(index, 1);
                 render();
             });
-            row.append(key, value, del);
+            row.append(key, valueWrap, del);
             listEl.appendChild(row);
         });
     };
