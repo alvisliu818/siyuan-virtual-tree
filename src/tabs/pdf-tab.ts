@@ -32,13 +32,13 @@ function escapeHTML(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean }): void {
+export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
     }
     const opened = plugin.getOpenedTab()[PDF_TAB_TYPE] || [];
-    const matches = isAlwaysNewTab() ? [] : opened.filter((c: any) => c?.data?.path === path);
+    const matches = (isAlwaysNewTab() || opts?.forceNewTab) ? [] : opened.filter((c: any) => c?.data?.path === path);
     if (matches.length) {
         const elsewhere = wantsSplitOpen(opts) ? pickTabOutsideActiveWnd(matches) : null;
         if (!wantsSplitOpen(opts) || elsewhere) {
@@ -57,7 +57,7 @@ export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { posi
             data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
-        openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
     } as any);
 }
 

@@ -47,7 +47,7 @@ import {BacklinkItem, findBacklinks, findDirBacklinks, findSiyuanRefBacklinks, f
 import {showDocMenu, showNotebookMenu, addPinFavEntries, DocMenuItem} from "../components/doc-menu";
 import {openSiyuanTagDialog} from "../components/siyuan-tag-dialog";
 import {openFileTab, syncOpenEditors} from "../tabs/editor-tab";
-import {isPreviewTabs} from "../utils/open-tab-settings";
+import {isPreviewTabs, getModClickBehavior} from "../utils/open-tab-settings";
 import {requestPermanentPreview} from "../tabs/preview-tab";
 import {mountPayload, promptMountPathDialog, pickBlockDialog, showMountTargetMenu, ensureTargetMountItem, ensureFileMountItem, ensureFileMountItemInChain, MountChainStep} from "../components/mount-menu";
 import {
@@ -355,6 +355,7 @@ export interface MountTreeDockInstance {
     _scrollEl?: HTMLElement;
     _clickHandler?: (e: MouseEvent) => void;
     _dblClickHandler?: (e: MouseEvent) => void;
+    _auxClickHandler?: (e: MouseEvent) => void;
     _contextHandler?: (e: MouseEvent) => void;
     _actionHandler?: (e: MouseEvent) => void;
     // 工具栏上的关系树按钮(刷新/折叠/展开/定位/聚焦)
@@ -2145,6 +2146,18 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     } else {
                         // 预览页签:单击先预览,双击交给 dblclick 转常驻
                         if (e.detail > 1) return;
+                        const mod = e.ctrlKey || e.metaKey;
+                        if (mod) {
+                            const behavior = getModClickBehavior();
+                            if (behavior === "newTab") {
+                                openFileTab(plugin as any, row.path, {forceNewTab: true});
+                                return;
+                            }
+                            if (behavior === "splitRight") {
+                                openFileTab(plugin as any, row.path, {position: "right"});
+                                return;
+                            }
+                        }
                         openFileTab(plugin as any, row.path, {preview: isPreviewTabs()});
                     }
                     return;
@@ -2175,6 +2188,20 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             };
             self._dblClickHandler = dblClickHandler;
             scrollEl.addEventListener("dblclick", dblClickHandler);
+            // 中键:Ctrl/Cmd 的另一种“显式新开”入口。默认新页签;设置可改为右侧分栏。
+            const auxClickHandler = (e: MouseEvent) => {
+                if (e.button !== 1) return;
+                const row = rowOf((e.target as HTMLElement).closest(".syfe-mtree__row") as HTMLElement | null);
+                if (!row || row.kind !== "file" || row.isDir) return;
+                e.preventDefault();
+                if (getModClickBehavior() === "splitRight") {
+                    openFileTab(plugin as any, row.path, {position: "right"});
+                } else {
+                    openFileTab(plugin as any, row.path, {forceNewTab: true});
+                }
+            };
+            self._auxClickHandler = auxClickHandler;
+            scrollEl.addEventListener("auxclick", auxClickHandler);
 
             // 文件/文件夹:直接复用**文件树的完整右键菜单**(一份实现两处用,功能自动同步)。
             // rootEl 传文件树里对应的根(找不到就传 null——refreshPath 对 null 直接返回,
@@ -3422,6 +3449,9 @@ export function mountTreePanelDestroy(self: MountTreeDockInstance): void {
             }
             if (self._scrollEl && self._dblClickHandler) {
                 self._scrollEl.removeEventListener("dblclick", self._dblClickHandler);
+            }
+            if (self._scrollEl && self._auxClickHandler) {
+                self._scrollEl.removeEventListener("auxclick", self._auxClickHandler);
             }
             if (self._scrollEl && self._contextHandler) {
                 self._scrollEl.removeEventListener("contextmenu", self._contextHandler);

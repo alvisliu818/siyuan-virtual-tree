@@ -80,13 +80,13 @@ function formatDuration(sec: number): string {
 
 // 打开播放器 Tab(同文件去重,聚焦已有 Tab)
 // opts.position 指定时,在指定方向以分栏方式打开
-export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean }): void {
+export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
     }
     const opened = plugin.getOpenedTab()[MEDIA_TAB_TYPE] || [];
-    const matches = isAlwaysNewTab() ? [] : opened.filter((c: any) => c?.data?.path === path);
+    const matches = (isAlwaysNewTab() || opts?.forceNewTab) ? [] : opened.filter((c: any) => c?.data?.path === path);
     if (matches.length) {
         // 分栏请求时优先聚焦「活动分屏之外」的已有页签(文档与文件已同屏,不堆页签);
         // 全在活动分屏(聚焦会盖住文档)且要求分栏 → 落到 openTab 新开分栏
@@ -123,7 +123,7 @@ export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { 
             data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
-        openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
     } as any);
 }
 
