@@ -10794,3 +10794,13 @@ button.syfe-editor__arrow--exp:hover {
     height: 24px;
     font-size: 12px;
 }
+.syfe-excalidraw__resize {
+    fill: var(--b3-theme-surface);
+    stroke: var(--b3-theme-primary);
+    stroke-width: 1.5;
+    cursor: nwse-resize;
+}
+.syfe-excalidraw__resize[data-excalidraw-resize="ne"],
+.syfe-excalidraw__resize[data-excalidraw-resize="sw"] {
+    cursor: nesw-resize;
+}
