@@ -2,6 +2,7 @@ import {Menu, Dialog, confirm, showMessage, IMenu} from "siyuan";
 import {readDir, renameFile, mkdir, writeFile, lsNotebooks, listDocsByPath, importStdMd, readBinaryFile, uploadAsset, insertBlockAtDocTop, removeFile, moveEntry, copyEntry} from "../api/file";
 import {openSafeRenameDialog} from "./safe-rename-dialog";
 import {openLinkConvertDialog} from "./link-convert-dialog";
+import {openDrawioDialog} from "./drawio-dialog";
 import {isAttachmentFile} from "../extensions/attachment-sidecar";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
 import {isImportMdSourceAssetEnabled} from "../utils/config";
@@ -1230,6 +1231,13 @@ export function showFileTreeMenu(
             label: "重命名",
             click: () => renameEntry(path, rootEl, rootPath),
         });
+        if (!isDir && /\.(drawio|dio)$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path)) {
+            menu.addItem({
+                icon: "iconDraw",
+                label: "用 Draw.io 打开…",
+                click: () => openDrawioDialog(path),
+            });
+        }
         if (!isDir && isMarkdownFile(path) && !isRemotePath(path) && !isVirtualPath(path)) {
             menu.addItem({
                 icon: "iconEdit",
