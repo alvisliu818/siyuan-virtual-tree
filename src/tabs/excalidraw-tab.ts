@@ -59,6 +59,11 @@ function n(v: any): number {
     return Number.isFinite(x) ? x : 0;
 }
 
+function colorValue(raw: any, fallback: string): string {
+    const value = String(raw || "");
+    return /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
+}
+
 function esc(s: string): string {
     return String(s || "")
         .replace(/&/g, "&amp;")
@@ -292,6 +297,11 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
     </div>
     <div class="syfe-excalidraw__stage" data-excalidraw-stage tabindex="0">
         <svg class="syfe-excalidraw__svg" data-excalidraw-svg xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"></svg>
+        <div class="syfe-excalidraw__inspector" data-excalidraw-inspector hidden>
+            <label>描边<input type="color" data-excalidraw-stroke></label>
+            <label>填充<input type="color" data-excalidraw-fill></label>
+            <label>线宽<select data-excalidraw-stroke-width><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="6">6</option></select></label>
+        </div>
         <div class="syfe-excalidraw__overlay" data-excalidraw-overlay></div>
     </div>
 </div>`;
@@ -304,6 +314,10 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             const editBtn = this.element.querySelector('[data-excalidraw-action="edit"]') as HTMLButtonElement;
             const undoBtn = this.element.querySelector('[data-excalidraw-action="undo"]') as HTMLButtonElement;
             const redoBtn = this.element.querySelector('[data-excalidraw-action="redo"]') as HTMLButtonElement;
+            const inspector = this.element.querySelector("[data-excalidraw-inspector]") as HTMLElement;
+            const strokeInput = this.element.querySelector("[data-excalidraw-stroke]") as HTMLInputElement;
+            const fillInput = this.element.querySelector("[data-excalidraw-fill]") as HTMLInputElement;
+            const strokeWidthSelect = this.element.querySelector("[data-excalidraw-stroke-width]") as HTMLSelectElement;
             let base: Box = {x: 0, y: 0, width: 800, height: 600};
             let view: Box = {...base};
             let doc: any = null;
@@ -326,17 +340,30 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 dirty = true;
                 dirtyLabel.textContent = "未保存";
             };
+            const syncInspector = (): void => {
+                const selected = elements.find(el => String(el.id || "") === selectedId);
+                inspector.hidden = !editing || !selected;
+                if (!selected) return;
+                strokeInput.value = colorValue(selected.strokeColor, "#1e1e1e");
+                fillInput.value = colorValue(selected.backgroundColor, "#a5d8ff");
+                fillInput.disabled = ["text", "line", "arrow", "freedraw", "draw"].includes(String(selected.type || ""));
+                const width = n(selected.strokeWidth) || 2;
+                strokeWidthSelect.value = String([1, 2, 4, 6].includes(width) ? width : 2);
+            };
             const renderAll = (): void => {
                 svg.innerHTML = renderSvg(elements, selectedId);
+                syncInspector();
             };
             const selectElement = (id: string, group: Element): void => {
                 selectedId = id;
                 stage.querySelectorAll(".syfe-excalidraw__el--selected").forEach(el => el.classList.remove("syfe-excalidraw__el--selected"));
                 group.classList.add("syfe-excalidraw__el--selected");
+                syncInspector();
             };
             const clearSelection = (): void => {
                 selectedId = "";
                 stage.querySelectorAll(".syfe-excalidraw__el--selected").forEach(el => el.classList.remove("syfe-excalidraw__el--selected"));
+                syncInspector();
             };
             const setEditing = (value: boolean): void => {
                 editing = value;
@@ -544,6 +571,26 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             this.element.querySelector('[data-excalidraw-action="export-svg"]')?.addEventListener("click", () => void exportSvg());
             undoBtn.addEventListener("click", undo);
             redoBtn.addEventListener("click", redo);
+            inspector.addEventListener("pointerdown", (e: PointerEvent) => e.stopPropagation());
+            const applyToSelected = (apply: (el: ExcalidrawElement) => void): void => {
+                const el = elements.find(item => String(item.id || "") === selectedId);
+                if (!el) return;
+                const before = snapshot();
+                apply(el);
+                markDirty();
+                renderAll();
+                pushUndo(before);
+            };
+            strokeInput.addEventListener("change", () => applyToSelected(el => {
+                el.strokeColor = strokeInput.value;
+            }));
+            fillInput.addEventListener("change", () => applyToSelected(el => {
+                el.backgroundColor = fillInput.value;
+                el.fillStyle = "solid";
+            }));
+            strokeWidthSelect.addEventListener("change", () => applyToSelected(el => {
+                el.strokeWidth = Number(strokeWidthSelect.value) || 1;
+            }));
             updateHistoryButtons();
 
             let panning = false;
