@@ -8445,6 +8445,140 @@ button.syfe-editor__arrow--exp:hover {
     gap: 12px;
 }
 
+/* --- AI 对话 --- */
+.syfe-ai {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-ai__bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-ai__model {
+    font-size: 12px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-ai__config {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    padding: 10px;
+}
+
+.syfe-ai__grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+}
+
+.syfe-ai__grid label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-ai__grid label:last-child {
+    grid-column: 1 / -1;
+}
+
+.syfe-ai__config-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 8px;
+}
+
+.syfe-ai__messages {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 6px 2px;
+}
+
+.syfe-ai__empty {
+    padding: 24px;
+    text-align: center;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-ai__msg {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    max-width: 86%;
+}
+
+.syfe-ai__msg--user {
+    align-self: flex-end;
+    align-items: flex-end;
+}
+
+.syfe-ai__msg--assistant,
+.syfe-ai__msg--error {
+    align-self: flex-start;
+    align-items: flex-start;
+}
+
+.syfe-ai__role {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-ai__bubble {
+    white-space: pre-wrap;
+    word-break: break-word;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-background);
+}
+
+.syfe-ai__msg--user .syfe-ai__bubble {
+    background: var(--b3-theme-primary);
+    color: #fff;
+}
+
+.syfe-ai__msg--error .syfe-ai__bubble {
+    background: rgba(220, 53, 69, 0.12);
+    color: #c0392b;
+}
+
+.syfe-ai__compose {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.syfe-ai__compose textarea {
+    resize: vertical;
+    min-height: 64px;
+}
+
+.syfe-ai__sendrow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.syfe-ai__sendrow .syfe-orphan__status {
+    flex: 1;
+    min-width: 0;
+}
+
 /* --- 模板（Templater） --- */
 .syfe-tpl {
     display: flex;
