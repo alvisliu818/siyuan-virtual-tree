@@ -9,6 +9,7 @@ import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {openPdfInfoDialog} from "../components/pdf-info-dialog";
 
 export interface IPluginForPdfTab {
     app: any;
@@ -77,6 +78,7 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
                         <span class="syfe-pdf__kind">PDF</span>
                         <span class="syfe-pdf__name" title="${escapeHTML(path)}">${escapeHTML(name)}</span>
                         <span class="syfe-pdf__actions">
+                            <button class="b3-button b3-button--text" data-act="info">信息</button>
                             <button class="b3-button b3-button--text" data-act="external">外部打开</button>
                             <button class="b3-button b3-button--text" data-act="reload">重载</button>
                         </span>
@@ -113,6 +115,9 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
                 }
             };
 
+            this.element.querySelector("[data-act='info']")?.addEventListener("click", () => {
+                openPdfInfoDialog(_plugin as any, path);
+            });
             this.element.querySelector("[data-act='external']")?.addEventListener("click", () => {
                 void openTreeFileWithExternalApp(path).catch(e => showMessage(`外部打开失败：${e}`, 4000, "error"));
             });

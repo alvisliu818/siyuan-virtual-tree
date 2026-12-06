@@ -128,7 +128,9 @@ import {openDocHighlightsDialog} from "./components/doc-highlights-dialog";
 import {openDocCleanDialog} from "./components/doc-clean-dialog";
 import {openImageInfoDialog} from "./components/image-info-dialog";
 import {openAttachmentImportDialog} from "./components/attachment-import-dialog";
+import {openPdfInfoDialog} from "./components/pdf-info-dialog";
 import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
+import {readPdfMetadata as readPdfMetadataData} from "./utils/pdf-metadata";
 import {cleanMarkdown as cleanMarkdownTextData, type DocCleanOp} from "./utils/doc-clean";
 import {openLinkFromEditor} from "./utils/wikilink";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
@@ -1478,6 +1480,16 @@ export default class FileEditorPlugin extends Plugin {
     // 脚本/测试用:读取图片尺寸与 EXIF
     readImageMetadata(path: string): ReturnType<typeof readImageMetadataData> {
         return readImageMetadataData(path);
+    }
+
+    // 文件树/PDF 页签用:打开 PDF 页数与 Info 字典信息
+    openPdfInfo(path: string): void {
+        openPdfInfoDialog(this, path);
+    }
+
+    // 脚本/测试用:读取 PDF 页数与 Info 字典
+    readPdfMetadata(path: string): ReturnType<typeof readPdfMetadataData> {
+        return readPdfMetadataData(path);
     }
 
     // 打开 Office 查看 Tab("打开方式"用)

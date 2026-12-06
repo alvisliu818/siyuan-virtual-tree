@@ -1201,6 +1201,20 @@ export function showFileTreeMenu(
                 submenu: openWith,
             });
         }
+        if (!isDir && isImageFile(path) && !isRemotePath(path) && !isVirtualPath(path) && actions.plugin?.openImageInfo) {
+            menu.addItem({
+                icon: "iconImage",
+                label: "图片信息…",
+                click: () => actions.plugin.openImageInfo(path),
+            });
+        }
+        if (!isDir && /\.pdf$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path) && actions.plugin?.openPdfInfo) {
+            menu.addItem({
+                icon: "iconFile",
+                label: "PDF 信息…",
+                click: () => actions.plugin.openPdfInfo(path),
+            });
+        }
         if (!isDir && isAttachmentFile(path) && !isRemotePath(path) && !isVirtualPath(path) && actions.plugin?.createAttachmentNote) {
             menu.addItem({
                 icon: "iconFile",

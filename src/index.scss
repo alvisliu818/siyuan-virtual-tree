@@ -9732,6 +9732,10 @@ button.syfe-editor__arrow--exp:hover {
     flex-direction: column;
 }
 
+.syfe-pdfinfo {
+    grid-template-columns: 1fr;
+}
+
 .syfe-imginfo__table {
     flex: 1;
     min-height: 0;
