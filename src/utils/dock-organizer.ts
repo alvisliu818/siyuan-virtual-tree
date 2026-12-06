@@ -1,21 +1,28 @@
 // 停靠栏整理(ribbon-organizer 的最小版)。
 //
-// 只做「隐藏 / 恢复指定停靠栏图标」:按 data-type 持久化,不移动、不改顺序,
-// 也不碰思源自己的显隐状态。停靠栏是全局 DOM,插件卸载/重载时会移除隐藏类,
+// 只做「隐藏 / 恢复 / 调整顺序」:按 data-type 持久化,不改变思源自己的
+// 停靠栏数据。停靠栏是全局 DOM,插件卸载/重载时会移除隐藏类并尽量恢复原生顺序,
 // 避免把用户界面永久改坏。
 import type {Plugin} from "siyuan";
 
 const STORAGE_KEY = "dock-organizer.json";
 let hidden = new Set<string>();
+let orders: Record<string, string[]> = {};
+let baselineOrders: Record<string, string[]> = {};
 let observer: MutationObserver | null = null;
 let applyTimer: number | undefined;
 let disposed = false;
+let applying = false;
 
 export interface DockItemInfo {
     type: string;
     label: string;
     hidden: boolean;
     pluginOwned: boolean;
+    container: string;
+    containerLabel: string;
+    canUp: boolean;
+    canDown: boolean;
 }
 
 function labelOf(el: HTMLElement): string {
@@ -27,49 +34,123 @@ function labelOf(el: HTMLElement): string {
     return first || el.dataset.type || "未命名";
 }
 
-function dockItems(): HTMLElement[] {
-    return Array.from(document.querySelectorAll<HTMLElement>(".dock__item[data-type]"));
+function dockContainers(): HTMLElement[] {
+    return Array.from(document.querySelectorAll<HTMLElement>(".dock"));
 }
 
-/** 当前停靠栏条目(按 DOM 顺序去重 data-type)。 */
+function dockRoot(container: HTMLElement): HTMLElement {
+    return container.querySelector<HTMLElement>(".dock__items") || container;
+}
+
+function dockItemsOf(container: HTMLElement): HTMLElement[] {
+    const root = dockRoot(container);
+    return Array.from(root.children).filter(
+        (el): el is HTMLElement => el instanceof HTMLElement && el.matches(".dock__item[data-type]"),
+    );
+}
+
+function containerKey(container: HTMLElement): string {
+    return container.id || "dock";
+}
+
+function containerLabel(key: string): string {
+    if (key === "dockLeft") return "左侧停靠栏";
+    if (key === "dockRight") return "右侧停靠栏";
+    return "停靠栏";
+}
+
+function captureOrders(): Record<string, string[]> {
+    const out: Record<string, string[]> = {};
+    for (const container of dockContainers()) {
+        out[containerKey(container)] = dockItemsOf(container)
+            .map(el => (el.dataset.type || "").trim())
+            .filter(Boolean);
+    }
+    return out;
+}
+
+/** 当前停靠栏条目(按容器、DOM 顺序)。 */
 export function listDockItems(): DockItemInfo[] {
-    const seen = new Set<string>();
     const out: DockItemInfo[] = [];
-    for (const el of dockItems()) {
-        const type = (el.dataset.type || "").trim();
-        if (!type || seen.has(type)) continue;
-        seen.add(type);
-        out.push({
-            type,
-            label: labelOf(el),
-            hidden: hidden.has(type),
-            pluginOwned: type.startsWith("siyuan-virtual-tree"),
+    for (const container of dockContainers()) {
+        const key = containerKey(container);
+        const items = dockItemsOf(container);
+        items.forEach((el, index) => {
+            const type = (el.dataset.type || "").trim();
+            if (!type) return;
+            out.push({
+                type,
+                label: labelOf(el),
+                hidden: hidden.has(type),
+                pluginOwned: type.startsWith("siyuan-virtual-tree"),
+                container: key,
+                containerLabel: containerLabel(key),
+                canUp: index > 0,
+                canDown: index < items.length - 1,
+            });
         });
     }
     return out;
 }
 
-/** 把持久化的隐藏状态应用到当前 DOM;重复调用安全。 */
+function applyOrder(source: Record<string, string[]>): void {
+    if (applying) return;
+    applying = true;
+    try {
+        for (const container of dockContainers()) {
+            const key = containerKey(container);
+            const seq = source[key] || [];
+            if (!seq.length) continue;
+            const root = dockRoot(container);
+            const current = dockItemsOf(container);
+            if (current.length < 2) continue;
+            const rank = new Map(seq.map((type, index) => [type, index]));
+            const desired = current.slice().sort((a, b) => {
+                const ai = rank.get(a.dataset.type || "");
+                const bi = rank.get(b.dataset.type || "");
+                if (ai === undefined && bi === undefined) return current.indexOf(a) - current.indexOf(b);
+                if (ai === undefined) return 1;
+                if (bi === undefined) return -1;
+                return ai - bi;
+            });
+            desired.forEach((el, index) => {
+                const ref = root.children[index] || null;
+                if (ref !== el) root.insertBefore(el, ref);
+            });
+        }
+    } finally {
+        applying = false;
+    }
+}
+
+/** 把持久化的顺序与隐藏状态应用到当前 DOM;重复调用安全。 */
 export function applyDockVisibility(): void {
     if (disposed) return;
-    for (const el of dockItems()) {
-        const type = (el.dataset.type || "").trim();
-        if (!type) continue;
-        el.classList.toggle("syfe-dock-hidden", hidden.has(type));
+    applyOrder(orders);
+    for (const container of dockContainers()) {
+        for (const el of dockItemsOf(container)) {
+            const type = (el.dataset.type || "").trim();
+            if (!type) continue;
+            el.classList.toggle("syfe-dock-hidden", hidden.has(type));
+        }
     }
 }
 
 function scheduleApply(): void {
-    if (disposed || applyTimer !== undefined) return;
+    if (disposed || applying || applyTimer !== undefined) return;
     applyTimer = window.setTimeout(() => {
         applyTimer = undefined;
         applyDockVisibility();
     }, 120);
 }
 
-function updateHidden(plugin: Plugin): void {
+function statePayload(): {version: number; hidden: string[]; orders: Record<string, string[]>} {
+    return {version: 2, hidden: [...hidden], orders};
+}
+
+function updateState(plugin: Plugin): void {
     applyDockVisibility();
-    void plugin.saveData(STORAGE_KEY, {version: 1, hidden: [...hidden]});
+    void plugin.saveData(STORAGE_KEY, statePayload());
 }
 
 export function isDockItemHidden(type: string): boolean {
@@ -80,34 +161,61 @@ export async function setDockItemHidden(plugin: Plugin, type: string, value: boo
     if (!type) return;
     if (value) hidden.add(type);
     else hidden.delete(type);
-    updateHidden(plugin);
+    updateState(plugin);
+}
+
+/** 在所在容器内上移/下移一个图标;返回是否发生了移动。 */
+export async function moveDockItem(plugin: Plugin, type: string, delta: number): Promise<boolean> {
+    if (!type || !delta) return false;
+    const container = dockContainers().find(c => dockItemsOf(c).some(el => el.dataset.type === type));
+    if (!container) return false;
+    const items = dockItemsOf(container);
+    const from = items.findIndex(el => el.dataset.type === type);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= items.length) return false;
+    const seq = items.map(el => el.dataset.type || "").filter(Boolean);
+    [seq[from], seq[to]] = [seq[to], seq[from]];
+    orders = {...orders, [containerKey(container)]: seq};
+    updateState(plugin);
+    return true;
 }
 
 export async function showAllDockItems(plugin: Plugin): Promise<void> {
     hidden.clear();
-    updateHidden(plugin);
+    updateState(plugin);
 }
 
 /** onLayoutReady 后调用:读配置、应用、观察后加载的插件图标。 */
 export async function initDockOrganizer(plugin: Plugin): Promise<void> {
     disposed = false;
     hidden = new Set<string>();
+    orders = {};
+    baselineOrders = captureOrders();
     try {
         const raw = await plugin.loadData(STORAGE_KEY);
         const src = typeof raw === "string" ? JSON.parse(raw) : raw;
         if (Array.isArray(src?.hidden)) {
             hidden = new Set(src.hidden.filter((x: any): x is string => typeof x === "string" && !!x.trim()));
         }
+        if (src?.orders && typeof src.orders === "object") {
+            for (const [key, value] of Object.entries(src.orders)) {
+                if (Array.isArray(value)) {
+                    orders[key] = value.filter((x: any): x is string => typeof x === "string" && !!x.trim());
+                }
+            }
+        }
     } catch {
-        // 读不到配置就当作没有隐藏项
+        // 读不到配置就当作没有隐藏项/自定义顺序
     }
     applyDockVisibility();
     if (observer) observer.disconnect();
     observer = new MutationObserver(records => {
+        if (applying || disposed) return;
         for (const record of records) {
             for (const node of Array.from(record.addedNodes)) {
                 if (!(node instanceof HTMLElement)) continue;
-                if (node.matches(".dock__item[data-type]") || node.querySelector?.(".dock__item[data-type]")) {
+                if (node.matches(".dock, .dock__items, .dock__item[data-type]") ||
+                    node.querySelector?.(".dock__item[data-type]")) {
                     scheduleApply();
                     return;
                 }
@@ -117,7 +225,7 @@ export async function initDockOrganizer(plugin: Plugin): Promise<void> {
     observer.observe(document.body, {childList: true, subtree: true});
 }
 
-/** 插件卸载时恢复所有图标,避免把界面状态留在关闭的插件上。 */
+/** 插件卸载时恢复所有图标与顺序,避免把界面状态留在关闭的插件上。 */
 export function disposeDockOrganizer(): void {
     disposed = true;
     if (applyTimer !== undefined) {
@@ -126,7 +234,12 @@ export function disposeDockOrganizer(): void {
     }
     observer?.disconnect();
     observer = null;
-    document.querySelectorAll<HTMLElement>(".dock__item.syfe-dock-hidden").forEach(el => {
-        el.classList.remove("syfe-dock-hidden");
-    });
+    if (Object.keys(baselineOrders).length) {
+        applyOrder(baselineOrders);
+    }
+    for (const container of dockContainers()) {
+        for (const el of dockItemsOf(container)) {
+            el.classList.remove("syfe-dock-hidden");
+        }
+    }
 }
