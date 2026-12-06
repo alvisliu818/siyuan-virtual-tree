@@ -114,6 +114,8 @@ import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab} from "./utils/open
 import {initCurrentViewRules} from "./utils/current-view";
 import {openCurrentViewDialog} from "./components/current-view-dialog";
 import {initAttachmentLocation, getAttachmentAssetsDirPath, setAttachmentDir} from "./utils/attachment-location";
+import {initTracetime, stopTracetime, flushTracetime as flushTracetimeData, getTracetimeStats as readTracetimeStats, clearTracetime as clearTracetimeData} from "./utils/tracetime";
+import {openTracetimeDialog} from "./components/tracetime-dialog";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -548,6 +550,7 @@ export default class FileEditorPlugin extends Plugin {
             await initOpenTabSettings(this);
             await initCurrentViewRules(this);
             await initAttachmentLocation(this);
+            await initTracetime(this);
             initDiagnostics();
             // 库变更日志:启动后按需自动打点(距上次超过 20 小时),再挂每小时检查
             void initVaultLog(this).catch(e => console.warn("[siyuan-file-editor] 库变更日志初始化失败:", e));
@@ -765,6 +768,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "saveAllOpenFiles",
             hotkey: "",
             callback: () => void this.saveAllOpenFiles(),
+        });
+        this.addCommand({
+            langKey: "openTracetime",
+            hotkey: "",
+            callback: () => openTracetimeDialog(this),
         });
 
         // 命令:打开终端
@@ -1237,6 +1245,13 @@ export default class FileEditorPlugin extends Plugin {
         } catch {
             // ignore
         }
+        // 文件用时统计:先把未落盘的秒数写回,再停轮询/监听
+        try {
+            void flushTracetimeData();
+            stopTracetime();
+        } catch {
+            // ignore
+        }
         // OneDrive 自动同步:停轮询
         try {
             stopOdAutoSync();
@@ -1376,6 +1391,19 @@ export default class FileEditorPlugin extends Plugin {
         }
         showMessage(saved ? `已保存 ${saved} 个页签` : "没有未保存的页签", 2500, "info");
         return saved;
+    }
+
+    // 文件用时统计:读当前统计、强制落盘、清空(供设置面板/脚本调用)
+    getTracetimeStats(): ReturnType<typeof readTracetimeStats> {
+        return readTracetimeStats();
+    }
+
+    flushTracetime(): Promise<void> {
+        return flushTracetimeData();
+    }
+
+    clearTracetime(): Promise<void> {
+        return clearTracetimeData();
     }
 
     // 在指定方向以分栏方式打开文件(支持同时查看多个文件)
@@ -1991,6 +2019,12 @@ export default class FileEditorPlugin extends Plugin {
         });
         attachDirWrap.append(attachDirInput, attachDirSave);
         addRow("openFiles", "附件保存目录", "从 Obsidian custom-attachment-location 迁移的最小版：本插件上传资源时使用的 data 下相对目录，例如 custom-assets 或 assets/notes；留空使用思源默认 assets/。不会改变思源原生粘贴/拖入的保存位置，路径不能包含 .. 或盘符", attachDirWrap);
+
+        const tracetimeBtn = document.createElement("button");
+        tracetimeBtn.className = "b3-button b3-button--outline";
+        tracetimeBtn.textContent = "查看统计…";
+        tracetimeBtn.addEventListener("click", () => openTracetimeDialog(this));
+        addRow("openFiles", "文件用时统计", "从 Obsidian tracetime 迁移的最小版：记录本插件 Markdown/代码等页签的当前可见用时，每 5 秒累计一次；窗口隐藏或 5 分钟无键鼠活动时暂停。按本地日期保存最近 120 天，可随时清空", tracetimeBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";

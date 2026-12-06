@@ -29,6 +29,7 @@
 - **页签打开方式**:从 Obsidian open-tab-settings 迁移的最小版,设置行「页签打开方式」可开启「总是新开页签」;开启后 Markdown、代码、图片、音视频、PDF、Office、Notebook 不再聚焦已有同路径页签,而是新建页签,默认关闭
 - **打开视图规则**:从 Obsidian current-view 迁移的最小版,设置 → 文件与打开 →「编辑规则…」,按路径子串或 `re:` 正则自动选择 Markdown 视图模式(实时 / 源码 / 阅读);第一条命中的规则生效,显式指定模式的打开请求优先
 - **附件保存目录**:从 Obsidian custom-attachment-location 迁移的最小版,设置 → 文件与打开 →「附件保存目录」,填 data 下相对目录(如 `custom-assets` 或 `assets/notes`);只影响本插件上传资源,留空使用思源默认 `assets/`,不改变思源原生粘贴/拖入位置
+- **文件用时统计**:从 Obsidian tracetime 迁移的最小版,设置 → 文件与打开 →「查看统计…」或命令面板「文件用时统计」,按天记录本插件 Markdown/代码等页签的可见用时;每 5 秒累计一次,窗口隐藏或 5 分钟无键鼠活动时暂停,保留最近 120 天,可清空
 - **模板(Templater)**:从 Obsidian templater 迁移的核心能力,设置 → 文件与链接 → 模板管理,选择模板文件夹后把 .md 插入当前笔记;支持 `{{title}}`/`{{date}}`/`{{time}}` 和 `tp.date.now`、`tp.file.title`、`tp.system.prompt` 等常用表达式,不执行 `<%* %>` 脚本
 - **间隔重复**:从 Obsidian spaced-repetition 迁移,设置 → 文件与链接 → 开始复习,扫描 Markdown 里的 `#flashcard` 卡片(单行 `问题::答案 #flashcard` 或多行块),按 Again/Hard/Good/Easy 调度;进度保存在 `srs.json`
 - **内置终端**:真 PTY(PowerShell / bash),可从任意目录打开,多个终端以页签管理
