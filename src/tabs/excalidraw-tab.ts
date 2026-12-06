@@ -267,12 +267,13 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
         <button class="b3-button b3-button--text" data-excalidraw-action="add-rect" title="添加矩形">矩形</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="add-ellipse" title="添加椭圆">椭圆</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="add-arrow" title="添加箭头">箭头</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="add-text" title="添加文本">文本</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="delete" title="删除选中元素">删除</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="save" title="保存到 .excalidraw">保存</button>
         <span class="syfe-excalidraw__dirty" data-excalidraw-dirty></span>
         <span class="syfe-excalidraw__badge">Excalidraw</span>
     </div>
-    <div class="syfe-excalidraw__stage" data-excalidraw-stage>
+    <div class="syfe-excalidraw__stage" data-excalidraw-stage tabindex="0">
         <svg class="syfe-excalidraw__svg" data-excalidraw-svg xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"></svg>
         <div class="syfe-excalidraw__overlay" data-excalidraw-overlay></div>
     </div>
@@ -341,8 +342,8 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     showMessage("文件还在读取中", 1800, "info");
                     return;
                 }
-                const w = type === "arrow" ? 160 : 180;
-                const h = type === "arrow" ? 1 : 100;
+                const w = type === "arrow" ? 160 : type === "text" ? 80 : 180;
+                const h = type === "arrow" ? 1 : type === "text" ? 26 : 100;
                 const cx = view.x + view.width / 2;
                 const cy = view.y + view.height / 2;
                 const id = `syfe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -355,12 +356,16 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     height: h,
                     angle: 0,
                     strokeColor: "#1e1e1e",
-                    backgroundColor: type === "arrow" ? "transparent" : "#a5d8ff",
+                    backgroundColor: type === "arrow" || type === "text" ? "transparent" : "#a5d8ff",
                     fillStyle: "solid",
                     strokeWidth: 2,
                     opacity: 100,
                 };
                 if (type === "arrow") el.points = [[0, 0], [w, 0]];
+                if (type === "text") {
+                    el.text = "文本";
+                    el.fontSize = 20;
+                }
                 elements.push(el);
                 selectedId = id;
                 setEditing(true);
@@ -399,6 +404,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             this.element.querySelector('[data-excalidraw-action="add-rect"]')?.addEventListener("click", () => addElement("rectangle"));
             this.element.querySelector('[data-excalidraw-action="add-ellipse"]')?.addEventListener("click", () => addElement("ellipse"));
             this.element.querySelector('[data-excalidraw-action="add-arrow"]')?.addEventListener("click", () => addElement("arrow"));
+            this.element.querySelector('[data-excalidraw-action="add-text"]')?.addEventListener("click", () => addElement("text"));
             this.element.querySelector('[data-excalidraw-action="delete"]')?.addEventListener("click", deleteSelected);
             this.element.querySelector('[data-excalidraw-action="save"]')?.addEventListener("click", () => void save());
 
@@ -414,6 +420,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             };
             stage.addEventListener("pointerdown", (e: PointerEvent) => {
                 if (e.button !== 0) return;
+                stage.focus({preventScroll: true});
                 const target = (e.target as Element)?.closest?.("[data-excalidraw-id]") as Element | null;
                 if (editing && target) {
                     const id = target.getAttribute("data-excalidraw-id") || "";
@@ -468,6 +475,36 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             };
             stage.addEventListener("pointerup", endPan);
             stage.addEventListener("pointercancel", endPan);
+
+            stage.addEventListener("dblclick", (e: MouseEvent) => {
+                if (!editing) return;
+                const target = (e.target as Element)?.closest?.("[data-excalidraw-id]") as Element | null;
+                const id = target?.getAttribute("data-excalidraw-id") || "";
+                const el = elements.find(item => String(item.id || "") === id);
+                if (!el || el.type !== "text") return;
+                const next = window.prompt("编辑文本", String(el.text || ""));
+                if (next === null || next === el.text) return;
+                el.text = next;
+                markDirty();
+                renderAll();
+            });
+
+            stage.addEventListener("keydown", (e: KeyboardEvent) => {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+                    e.preventDefault();
+                    void save();
+                    return;
+                }
+                if (e.key === "Escape") {
+                    e.preventDefault();
+                    setEditing(false);
+                    return;
+                }
+                if (editing && selectedId && (e.key === "Delete" || e.key === "Backspace")) {
+                    e.preventDefault();
+                    deleteSelected();
+                }
+            });
             stage.addEventListener("wheel", (e: WheelEvent) => {
                 e.preventDefault();
                 const rect = stage.getBoundingClientRect();
