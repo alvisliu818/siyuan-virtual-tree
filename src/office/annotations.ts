@@ -1,11 +1,13 @@
-import {confirm, showMessage} from "siyuan";
+import {confirm, openTab, showMessage} from "siyuan";
 import type {OfficeToolbarAction} from "./types";
 import {
     AnnColor,
     OfficeAnnotation,
+    createOfficeAnnotation,
+    deleteOfficeAnnotation,
     loadOfficeAnnotations,
     newAnnotationId,
-    saveOfficeAnnotations,
+    updateOfficeAnnotation,
 } from "./annotation-store";
 
 // Word / PPT 共用的标注层。
@@ -16,7 +18,8 @@ import {
 //   - 不往正文里插 <mark>,避免污染 Quill / contenteditable 的可编辑 DOM;
 //     高亮是绝对定位的覆盖层,文本本身不被改写,保存 docx/pptx 也不受影响;
 //   - 锚点用「目标容器 + quote + 前后文」定位,重新打开文件后自动恢复;
-//   - 批注存同目录 `<file>.annotations.json` 旁车,跟随文件同步,不进思源库。
+//   - 批注写入思源「Office标注」文档:每条一个锚点列表项 + 嵌套批注项,
+//     用户可以在思源里直接编辑批注,插件侧栏负责 Word/PPT 的高亮定位。
 
 export interface AnnTargetRect {
     x: number;
@@ -97,6 +100,7 @@ export class OfficeAnnotations {
     private readonly clickTargets: Array<{el: HTMLElement; click: (e: MouseEvent) => void; up: (e: MouseEvent) => void}> = [];
 
     private annotations: OfficeAnnotation[] = [];
+    private docId = "";
     private panel: HTMLElement;
     private listEl: HTMLElement;
     private countEl: HTMLElement;
@@ -144,9 +148,11 @@ export class OfficeAnnotations {
                 <span class="syfe-ann-panel__title">标注 <span class="syfe-ann-panel__count">0</span></span>
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text syfe-ann-panel__slide" data-act="slide" title="把当前页作为一条标注">标注本页</button>
+                <button class="b3-button b3-button--text syfe-ann-panel__doc" data-act="doc" title="在思源中打开这个文件的标注文档">文档</button>
+                <button class="b3-button b3-button--text syfe-ann-panel__refresh" data-act="reload" title="从思源文档重新读取批注">刷新</button>
                 <button class="b3-button b3-button--text syfe-ann-panel__close" data-act="close" title="收起标注栏">×</button>
             </div>
-            <div class="syfe-ann-panel__hint">选中正文文字后点「标注」；批注保存在同目录的 .annotations.json</div>
+            <div class="syfe-ann-panel__hint">选中正文文字后点「标注」；批注写进思源「Office标注」文档，可在思源里直接编辑。</div>
             <div class="syfe-ann-panel__list"></div>`;
         opts.host.appendChild(this.panel);
         this.listEl = this.panel.querySelector(".syfe-ann-panel__list") as HTMLElement;
@@ -190,10 +196,31 @@ export class OfficeAnnotations {
     }
 
     async load(): Promise<void> {
+        await this.reload();
+        if (this.annotations.length) this.openPanel();
+    }
+
+    /** 从思源文档重读批注(思源里改过批注后点「刷新」) */
+    private async reload(): Promise<void> {
         this.annotations = await loadOfficeAnnotations(this.opts.path);
+        this.docId = this.annotations.find((a) => a.docId)?.docId || "";
         this.renderAll();
         this.renderPanel();
-        if (this.annotations.length) this.openPanel();
+    }
+
+    private openAnnotationDoc(): void {
+        if (!this.docId) {
+            showMessage("还没有标注文档;先写一条批注", 3000, "info");
+            return;
+        }
+        const app = (window as any).syfePlugin?.app;
+        if (!app) {
+            showMessage("无法打开标注文档:缺少思源应用实例", 3000, "error");
+            return;
+        }
+        void openTab({app, doc: {id: this.docId}}).catch((e: any) => {
+            showMessage(`打开标注文档失败: ${e?.message || e}`, 4000, "error");
+        });
     }
 
     getToolbarAction(): OfficeToolbarAction {
@@ -243,6 +270,14 @@ export class OfficeAnnotations {
                     this.createSlideAnnotation();
                     return;
                 }
+                if (act === "doc") {
+                    this.openAnnotationDoc();
+                    return;
+                }
+                if (act === "reload") {
+                    void this.reload();
+                    return;
+                }
                 const item = el.closest("[data-id]") as HTMLElement | null;
                 const id = item?.dataset.id || "";
                 if (act === "jump" && id) this.jumpTo(id);
@@ -278,6 +313,8 @@ export class OfficeAnnotations {
         this.countEl.textContent = String(this.annotations.length);
         const slideBtn = this.panel.querySelector("[data-act='slide']") as HTMLElement | null;
         if (slideBtn) slideBtn.style.display = this.opts.getSlideTarget ? "" : "none";
+        const docBtn = this.panel.querySelector("[data-act='doc']") as HTMLElement | null;
+        if (docBtn) docBtn.style.display = this.docId ? "" : "none";
 
         if (!this.annotations.length) {
             this.listEl.innerHTML = `<div class="syfe-ann-panel__empty">还没有标注。<br>选中文字后点浮出的「标注」，或点「标注本页」。</div>`;
@@ -518,12 +555,17 @@ export class OfficeAnnotations {
                 updatedAt: now,
                 label: info.label,
             };
-        const next = existing
-            ? this.annotations.map((a) => (a.id === existing.id ? ann : a))
-            : [...this.annotations, ann];
         try {
-            await saveOfficeAnnotations(this.opts.path, next);
-            this.annotations = next;
+            if (existing) {
+                // 批注文本没改时不回写批注块,避免覆盖用户在思源里刚编辑的内容
+                await updateOfficeAnnotation(this.opts.path, ann, {updateNote: existing.note !== text});
+                this.annotations = this.annotations.map((a) => (a.id === existing.id ? ann : a));
+                this.docId = ann.docId || this.docId;
+            } else {
+                const saved = await createOfficeAnnotation(this.opts.path, ann);
+                this.annotations = [...this.annotations, saved];
+                this.docId = saved.docId || this.docId;
+            }
             this.closeComposer();
             this.renderAll();
             this.renderPanel();
@@ -631,10 +673,9 @@ export class OfficeAnnotations {
     }
 
     private async doRemove(ann: OfficeAnnotation): Promise<void> {
-        const next = this.annotations.filter((a) => a.id !== ann.id);
         try {
-            await saveOfficeAnnotations(this.opts.path, next);
-            this.annotations = next;
+            await deleteOfficeAnnotation(this.opts.path, ann);
+            this.annotations = this.annotations.filter((a) => a.id !== ann.id);
             this.closePopover();
             this.renderAll();
             this.renderPanel();

@@ -16,6 +16,11 @@ export function isBacklinkScanAllTextEnabled(): boolean {
     return configCache?.filesBacklinkScanAllText !== false;
 }
 
+// Office 标注文档建在哪个笔记本;空 = 第一个未关闭的笔记本(复用「新建思源文档」目标设置)
+export function getOfficeAnnotationNotebook(): string {
+    return configCache?.newDocNotebook || "";
+}
+
 // 插件库「取消同步」时对已绑定 Git 远端的处理方式
 export function getLibraryUnlinkMode(): "push" | "keep" | "deleteRemote" {
     return configCache?.libraryUnlinkMode || DEFAULT_CONFIG.libraryUnlinkMode;
