@@ -7,6 +7,8 @@ import {OFFICE_TAB_TYPE, getOfficeKind} from "../constants";
 import {basename} from "../utils/path";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
 import {OfficeEngine} from "../office/types";
+import {shouldUseOnlyOffice} from "../office/onlyoffice/settings";
+import {openOnlyOfficeSettingsDialog} from "../components/onlyoffice-dialog";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 
@@ -106,6 +108,7 @@ export function createOfficeTabConfig(_plugin: IPluginForOfficeTab) {
                     <span class="syfe-office__dirty" style="display:none;">●</span>
                     <span class="syfe-office__actions">
                         <span class="syfe-office__extra"></span>
+                        <button class="b3-button b3-button--text" data-act="oo-settings">OnlyOffice</button>
                         <button class="b3-button b3-button--text" data-act="save">保存</button>
                         <button class="b3-button b3-button--text" data-act="reload">重载</button>
                         <button class="b3-button b3-button--text" data-act="external">外部应用打开</button>
@@ -123,7 +126,11 @@ export function createOfficeTabConfig(_plugin: IPluginForOfficeTab) {
             const dirtyEl = this.element.querySelector(".syfe-office__dirty") as HTMLElement;
             const extraEl = this.element.querySelector(".syfe-office__extra") as HTMLElement;
             const saveBtn = this.element.querySelector("[data-act='save']") as HTMLElement | null;
+            const ooSettingsBtn = this.element.querySelector("[data-act='oo-settings']") as HTMLElement | null;
             const self = this;
+            if (ooSettingsBtn) {
+                ooSettingsBtn.addEventListener("click", () => openOnlyOfficeSettingsDialog(_plugin as any));
+            }
             // 页签头图标 → 虚拟文件树同款(重试版)
             applyFileTabHeadIconWhenReady(self, path, "iconFile");
 
@@ -142,7 +149,10 @@ export function createOfficeTabConfig(_plugin: IPluginForOfficeTab) {
                 bodyEl.innerHTML = `<div class="syfe-office__loading">正在加载…</div>`;
                 try {
                     let engine: OfficeEngine;
-                    switch (kind) {
+                    if (shouldUseOnlyOffice(path)) {
+                        const m = await import("../office/onlyoffice/engine");
+                        engine = await m.createOnlyOfficeEngine(path, setDirty);
+                    } else switch (kind) {
                         case "spreadsheet": {
                             const m = await import("../office/spreadsheet");
                             engine = await m.createSpreadsheetEngine(path, setDirty);

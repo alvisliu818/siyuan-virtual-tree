@@ -17,7 +17,7 @@
 - **习惯与目标**:侧边栏速览 + 全屏面板——**习惯打卡**(自定义频率/目标次数/热力图/连续记录)、**目标进度**(手动/任务/习惯多来源聚合)、**任务与待办**(清单/优先级/子任务/重复规则)、**番茄 / 正计时 / 倒计时**(数据落 planner.json,重启可恢复)、**倒数日**;任务与习惯可设**提醒时间,到点发系统通知**;「日历」视图在月历里看任务、打卡、专注与倒数日
 - **Notebook**:`.ipynb` 查看与编辑,支持选择内核执行
 - **图片查看**:独立 Tab 打开,支持缩放、旋转、拖拽平移、同目录上一张/下一张、复制与另存为
-- **音视频 / Office**:音视频播放 Tab;常见 Office 文档以只读方式预览。Word/PPT 支持选中文字或整页**标注**:高亮不写进原文档,批注写入思源「Office标注」文档,可在思源里直接编辑,重新打开文件自动恢复
+- **音视频 / Office**:音视频播放 Tab;常见 Office 文档以只读方式预览。Word/PPT 支持选中文字或整页**标注**:高亮不写进原文档,批注写入思源「Office标注」文档,可在思源里直接编辑,重新打开文件自动恢复。另可选接入 **OnlyOffice Document Server**(设置 → Office → OnlyOffice 设置):启用后 docx/xlsx/pptx/pdf 用完整 OnlyOffice 编辑器打开,支持自动保存、JWT 回调与按目录/正则只读规则;不启用时仍走内置 Office 引擎
 - **内置终端**:真 PTY(PowerShell / bash),可从任意目录打开,多个终端以页签管理
 - **代码块运行**:思源正文里的 Python 代码块一键运行,输出显示在代码块下方
 - **全局搜索**:`Ctrl+Shift+F` 跨文件内容搜索,支持大小写/全词/正则、包含与排除通配符(`*.md`、`node_modules/**`)、上下文行,结果按文件分组折叠;范围可切到「虚拟文档树」,直接搜挂载的思源文档与块并跳转定位
@@ -48,6 +48,25 @@
 3. 挂载后即可浏览网盘目录、打开文件(Markdown/文本/图片/音视频/Office),编辑保存自动上传回网盘(覆盖原文件);支持新建、重命名、删除
 
 说明:桌面端上传/下载无代理限制;移动端/浏览器端经内核代理传输(响应上限 32MB;上传需思源 3.8+ 内核,分片 ≤4MB,大文件建议桌面端)。
+
+### OnlyOffice(可选)
+
+插件内置的 Office 引擎只做预览与标注;需要完整编辑 docx/xlsx/pptx/pdf 时,可接入独立运行的 OnlyOffice Document Server:
+
+1. 用 Docker 启动 Document Server(默认 8080 端口,JWT 密钥自行替换):
+   ```powershell
+   docker run -i -t -d -p 8080:80 --restart=always `
+     -e JWT_ENABLED=true -e JWT_SECRET=你的密钥 `
+     onlyoffice/documentserver
+   ```
+2. 思源 → 设置 → **Office** → OnlyOffice 设置,填写:
+   - Document Server 地址:`http://127.0.0.1:8080`
+   - JWT 密钥:与容器 `JWT_SECRET` 一致
+   - 回调主机:Docker Desktop 用 `host.docker.internal`;Linux 用宿主机局域网 IP
+3. 启用后重新打开 Office 文件即可。文件保存由 Document Server 回调到插件的临时本地 HTTP 服务,再写回原路径(百度网盘/OneDrive 挂载同样支持)。
+4. 只读规则:目录(每行一个)、正则白名单(命中只读)、正则黑名单(命中可编辑,优先级最高)。JWT 留空只建议本机测试。
+
+> OnlyOffice 需要桌面端 Node 环境;移动端自动回退到内置预览引擎。
 
 ## 快捷键 / Shortcuts
 
