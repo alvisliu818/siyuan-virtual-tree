@@ -2070,7 +2070,7 @@ export default class FileEditorPlugin extends Plugin {
         recorderBtn.className = "b3-button b3-button--outline";
         recorderBtn.textContent = "打开媒体录制…";
         recorderBtn.addEventListener("click", () => openMediaRecorderDialog(this));
-        addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源 assets 并可复制资源链接；屏幕录制走系统选择器", recorderBtn);
+        addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源资源并可复制链接或插入当前笔记；支持质量档位、画中画、保存目录、麦克风回声消除；屏幕录制走系统选择器", recorderBtn);
 
         const styleBtn = document.createElement("button");
         styleBtn.className = "b3-button b3-button--outline";
