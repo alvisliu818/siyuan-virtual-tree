@@ -100,7 +100,8 @@ import {openTriageDialog} from "./components/triage-dialog";
 import {openLinkConvertDialog} from "./components/link-convert-dialog";
 import {openDrawioDialog} from "./components/drawio-dialog";
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
-import {openAudioRecorderDialog} from "./components/audio-recorder-dialog";import {openBrokenLinksDialog} from "./components/broken-links-dialog";
+import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
+import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
@@ -716,7 +717,7 @@ export default class FileEditorPlugin extends Plugin {
         this.addCommand({
             langKey: "openRecorder",
             hotkey: "",
-            callback: () => openAudioRecorderDialog(),
+            callback: () => openMediaRecorderDialog(),
         });
 
         // 命令:打开终端
@@ -1394,9 +1395,14 @@ export default class FileEditorPlugin extends Plugin {
         openWebBrowserDialog(this as any, url);
     }
 
-    // 命令/脚本用:打开录音机
+    // 命令/脚本用:打开媒体录制(麦克风/摄像头/屏幕)
+    openMediaRecorder(): void {
+        openMediaRecorderDialog();
+    }
+
+    // 兼容旧入口
     openAudioRecorder(): void {
-        openAudioRecorderDialog();
+        openMediaRecorderDialog();
     }
 
     // 打开音视频播放器 Tab("打开方式"用)
@@ -1786,9 +1792,9 @@ export default class FileEditorPlugin extends Plugin {
 
         const recorderBtn = document.createElement("button");
         recorderBtn.className = "b3-button b3-button--outline";
-        recorderBtn.textContent = "打开录音机…";
-        recorderBtn.addEventListener("click", () => openAudioRecorderDialog());
-        addRow("openFiles", "录音机", "调用浏览器 MediaRecorder 录音，保存到思源 assets 并可复制资源链接；不依赖第三方库", recorderBtn);
+        recorderBtn.textContent = "打开媒体录制…";
+        recorderBtn.addEventListener("click", () => openMediaRecorderDialog());
+        addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源 assets 并可复制资源链接；屏幕录制走系统选择器", recorderBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";
