@@ -114,7 +114,7 @@ import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
-import {onDidSaveModel} from "./editor/model-manager";
+import {onDidSaveModel, isDirty} from "./editor/model-manager";
 import {clearBacklinkCache} from "./utils/backlink";
 import {registerLinkReveal} from "./protyle/link-reveal";
 import {registerDocExternalFilesMenu} from "./protyle/doc-external-files";
@@ -754,6 +754,11 @@ export default class FileEditorPlugin extends Plugin {
             hotkey: "",
             callback: () => void openCodeSymbolSearchDialog(this as any),
         });
+        this.addCommand({
+            langKey: "saveAllOpenFiles",
+            hotkey: "",
+            callback: () => void this.saveAllOpenFiles(),
+        });
 
         // 命令:打开终端
         this.addCommand({
@@ -1340,6 +1345,30 @@ export default class FileEditorPlugin extends Plugin {
         }
         setPendingRef(path, {path, line: targetLine});
         openFileTab(this as any, path);
+    }
+
+    // 保存所有打开的插件 Markdown/代码页签(跳过未修改的)
+    async saveAllOpenFiles(): Promise<number> {
+        const opened = (this.getOpenedTab?.() ?? {}) as Record<string, any[]>;
+        const byPath = new Map<string, any>();
+        for (const key of [TAB_TYPE, MARKDOWN_TAB_TYPE]) {
+            for (const tab of opened[key] || []) {
+                const path = tab?.data?.path;
+                if (typeof path === "string" && path && typeof tab.save === "function") byPath.set(path, tab);
+            }
+        }
+        let saved = 0;
+        for (const [path, tab] of byPath) {
+            if (!isDirty(path)) continue;
+            try {
+                await tab.save(true);
+                saved++;
+            } catch {
+                // 单个页签保存失败不阻断其他页签
+            }
+        }
+        showMessage(saved ? `已保存 ${saved} 个页签` : "没有未保存的页签", 2500, "info");
+        return saved;
     }
 
     // 在指定方向以分栏方式打开文件(支持同时查看多个文件)
