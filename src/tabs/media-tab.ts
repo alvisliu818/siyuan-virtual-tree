@@ -14,7 +14,7 @@ import {basename, dirname, extname, joinPath} from "../utils/path";
 import {readBinaryFile, readDir} from "../api/file";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {copyText} from "../components/file-tree";
-import {toFileLink} from "../utils/system-path";
+import {toPasteableUrl} from "../utils/system-path";
 import {buildFileRefMd, consumePendingRef, peekPendingRef, type FileRef} from "../utils/file-ref";
 import {loadMarks, upsertMark, removeMark, saveMarks, type MediaMark} from "../utils/media-marks";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
@@ -570,10 +570,10 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         a.remove();
     }
 
-    // 复制 file:// 链接(与文件树/最近使用面板一致,思源可点击打开)
-    // toFileLink 会把思源虚拟路径 /data/... 还原成系统绝对路径,拿不到工作空间时回退原路径
+    // 复制链接(与文件树/最近使用面板一致,思源可点击打开)
+    // 虚拟路径(gitee:// 等)原样复制;本地文件交给 toFileLink 还原成系统绝对路径
     async function copyLink(): Promise<void> {
-        const ok = await copyText(toFileLink(path) || path);
+        const ok = await copyText(toPasteableUrl(path) || path);
         showMessage(ok ? "已复制文件链接" : "复制失败", 2000, ok ? "info" : "error");
     }
 

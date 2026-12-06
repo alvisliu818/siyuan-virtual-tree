@@ -4,7 +4,7 @@
 import {showMessage} from "siyuan";
 import type {Plugin, Protyle} from "siyuan";
 import {openFilePicker} from "../components/file-picker";
-import {toFileLink, toMarkdownFileLink} from "../utils/system-path";
+import {toPasteableUrl, toMarkdownFileLink} from "../utils/system-path";
 import {basename} from "../utils/path";
 
 // 触发反向链接面板刷新(自定义事件,backlink-panel 监听后按路径匹配重扫)
@@ -55,7 +55,7 @@ function escapeHTML(s: string): string {
 // 注意:不要用裸 <a href>,Lute 可能原样保留为 HTML 而非 markdown 链接。
 function insertFileLink(protyle: Protyle, filePath: string): void {
     const link = toMarkdownFileLink(filePath);
-    const url = link?.url || toFileLink(filePath) || "";
+    const url = link?.url || toPasteableUrl(filePath) || "";
     if (!url) {
         showMessage("无法生成文件链接(缺少工作空间路径)", 4000, "error");
         return;

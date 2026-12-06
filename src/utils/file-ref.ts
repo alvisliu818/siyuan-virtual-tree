@@ -13,8 +13,8 @@
 // 锚点用标题文本的 slug(见 slugifyHeading),回放时按同一规则反查标题元素;
 // 行号与时间用 query 参数,避免和 Markdown 自己的锚点语义打架。
 
-import {basename} from "./path";
-import {toFileLink, fileUrlToPath, urlNeedsAngleBracket} from "./system-path";
+import {basename, isRemotePath, unwrapVirtualFileUrl} from "./path";
+import {toPasteableUrl, fileUrlToPath, urlNeedsAngleBracket} from "./system-path";
 
 export interface FileRef {
     /** 文件绝对路径(正斜杠) */
@@ -98,7 +98,10 @@ function parseTime(raw: string): number | undefined {
  * 拿不到工作空间(思源虚拟路径无法还原)时退化为裸路径,至少保证片段可用。
  */
 export function buildFileRefUrl(ref: FileRef): string {
-    const base = toFileLink(ref.path) || ref.path;
+    // 虚拟路径(gitee:// / github:// / bdpan:// ...)必须原样使用:再包一层 file://
+    // 会得到 file:///gitee://... 的坏链接,思源按本地文件打开必失败(移动端早已修过,
+    // 桌面端此处补齐)。本地文件才转 file://。
+    const base = toPasteableUrl(ref.path) || ref.path;
     if (!base) return "";
     const q: string[] = [];
     if (ref.line && ref.line > 0) q.push("line=" + ref.line);
@@ -114,7 +117,10 @@ export function buildFileRefMd(ref: FileRef): string {
     const url = buildFileRefUrl(ref);
     if (!url) return "";
     const label = (ref.label || basename(ref.path) || ref.path).replace(/[[\]\\]/g, "\\$1");
-    return urlNeedsAngleBracket(url) ? `[${label}](<${url}>)` : `[${label}](${url})`;
+    // 虚拟路径统一用 <...> 包裹:分支名/仓库路径可能含空格、括号等会截断 (...) 的字符,
+    // 且与移动端复制行链接的产物保持一致
+    const wrap = isRemotePath(ref.path) || urlNeedsAngleBracket(url);
+    return wrap ? `[${label}](<${url}>)` : `[${label}](${url})`;
 }
 
 /**
@@ -123,7 +129,8 @@ export function buildFileRefMd(ref: FileRef): string {
  * URL 里的锚点可能是别的工具写的原文(非 slug),这里原样返回交给调用方匹配。
  */
 export function parseFileRef(raw: string): FileRef | null {
-    const s = String(raw || "").trim();
+    // 兼容旧版生成的 file:///gitee://... 坏链接:先还原成真正的虚拟路径
+    const s = unwrapVirtualFileUrl(String(raw || "").trim());
     if (!s) return null;
     let anchor = "";
     let query = "";
@@ -169,7 +176,7 @@ export function parseFileRef(raw: string): FileRef | null {
 
 /** 剥掉位置片段,只留文件路径(给 openFileTab 用) */
 export function stripFileRef(raw: string): string {
-    const s = String(raw || "").trim();
+    const s = unwrapVirtualFileUrl(String(raw || "").trim());
     const cut = s.search(/[?#]/);
     const core = cut >= 0 ? s.slice(0, cut) : s;
     return (fileUrlToPath(core) || core).replace(/\\/g, "/");

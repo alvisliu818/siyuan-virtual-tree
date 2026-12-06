@@ -3,7 +3,7 @@ import {readDir, renameFile, mkdir, writeFile, lsNotebooks, listDocsByPath, impo
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
 import {isImportMdSourceAssetEnabled} from "../utils/config";
 import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelPath, isRemotePath} from "../utils/path";
-import {toFileLink, toMarkdownFileLink, getWorkspacePath, toSystemPath} from "../utils/system-path";
+import {toPasteableUrl, toMarkdownFileLink, getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {buildWikilink} from "../utils/wikilink";
 import {openWithExternalApp, revealInSystemExplorer, openTreeFileWithExternalApp, launchOpenWith} from "../utils/external-app";
 import {BINARY_EXTENSIONS, isImageFile, isOfficeFile, isMarkdownFile, isMediaFile, getMediaKind} from "../constants";
@@ -1636,7 +1636,7 @@ openWith.push({
         icon: "iconLink",
         label: "复制链接 (file://)",
         click: () => {
-            const url = toFileLink(path);
+            const url = toPasteableUrl(path);
             if (!url) {
                 showMessage("无法获取工作空间路径,复制链接失败", 3000, "error");
                 return;

@@ -14,7 +14,7 @@ import {showMessage} from "siyuan";
 import {readDir} from "../api/file";
 import {DirEntry} from "../types";
 import {basename, dirname, extname, isSiyuanPath, joinPath, pathDepth} from "./path";
-import {isRemotePath} from "./path";
+import {isRemotePath, unwrapVirtualFileUrl} from "./path";
 import {getRoots, MountItem} from "../mount-tree";
 import {parseFileRef, stripFileRef, setPendingRef, FileRef} from "./file-ref";
 import {fileUrlToPath} from "./system-path";
@@ -296,8 +296,11 @@ function resolveRelative(baseDir: string, ref: string): string | null {
 //   file:// → 绝对路径 → 含 / 的相对路径(基于 fromDir)→ 裸名按索引短链解析
 // 返回 null 表示解析不了(网络地址等在调用方先行分流)。
 export async function resolveWikilink(raw: string, fromDir: string): Promise<ResolvedWikilink | null> {
-    let core = String(raw || "").trim();
+    let core = unwrapVirtualFileUrl(String(raw || ""));
     if (!core) return null;
+    // 插件自己的远端虚拟路径(gitee:// / github:// / bdpan:// ...)没有本地实体,
+    // 原样返回交给 openFileTab —— 不能走后面的相对路径分支(会把 gitee: 当成目录段)
+    if (isRemotePath(core)) return {path: core};
     // file:// 链接:转系统路径
     if (/^file:\/\//i.test(core)) {
         const p = fileUrlToPath(core);
@@ -396,7 +399,7 @@ interface IOpenLinkPlugin {
 //   - 纯锚点 #标题 → 定位当前文件(重新打开并跳转)
 //   - 文件路径 / [[短链]] → 解析 → 存在性校验 → 位置入队 → openFileTab 分发
 export async function openLinkFromEditor(plugin: IOpenLinkPlugin, fromPath: string, rawUrl: string): Promise<void> {
-    const raw = String(rawUrl || "").trim();
+    const raw = unwrapVirtualFileUrl(String(rawUrl || ""));
     if (!raw) return;
     // 思源外部块引用:协议跳转(Electron 里 window.open 对自定义协议不可靠,
     // 与 navigateBacklink 同款 <a> 点击,由思源主进程接管并定位到块)
@@ -430,8 +433,9 @@ export async function openLinkFromEditor(plugin: IOpenLinkPlugin, fromPath: stri
         showMessage(`无法解析链接:${core}`, 3500, "error");
         return;
     }
-    // 路径形态的链接目标可能已被移动/删除(短链命中的必然在索引里)
-    if (!resolved.ambiguous && !await fileExists(resolved.path)) {
+    // 路径形态的链接目标可能已被移动/删除(短链命中的必然在索引里)。
+    // 远程虚拟路径的存在性由远端 API 判定,打开时自然报错,这里跳过本地 readDir 校验。
+    if (!resolved.ambiguous && !isRemotePath(resolved.path) && !await fileExists(resolved.path)) {
         showMessage(`链接目标不存在:${resolved.path}`, 3500, "error");
         return;
     }

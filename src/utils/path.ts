@@ -61,6 +61,19 @@ export function isRemotePath(path: string): boolean {
     return isBaiduPath(path) || isGitRepoPath(path) || isOneDrivePath(path) || isOutlookPath(path) || isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path);
 }
 
+/**
+ * 还原被误包成 file:// 的虚拟路径(历史链接兼容)。
+ * 旧版「复制行链接」对 gitee:// / github:// 等虚拟路径也调了 toFileLink,
+ * 产出的 file:///gitee://owner/repo@ref/x.md?line=7 会被思源当本地文件打开而失败。
+ * 这里剥掉外层 file://,还原出真正的虚拟路径;不是这种形态时原样返回。
+ */
+export function unwrapVirtualFileUrl(raw: string): string {
+    const s = String(raw || "").trim();
+    const m = /^file:\/{2,3}(.+)$/i.exec(s);
+    if (!m) return s;
+    return isRemotePath(m[1]) ? m[1] : s;
+}
+
 // 是否为思源虚拟路径(/data 或 /data/...)
 export function isSiyuanPath(path: string): boolean {
     if (!path) return false;

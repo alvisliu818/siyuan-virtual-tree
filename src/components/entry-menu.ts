@@ -2,7 +2,7 @@
 // 统一提供:打开 / 分栏打开 / 复制各类链接 / 在文件夹树中定位 / 固定到新标签页 / 收藏。
 import {Menu, showMessage, openTab} from "siyuan";
 import {openFileTab} from "../tabs/editor-tab";
-import {toFileLink, toMarkdownFileLink} from "../utils/system-path";
+import {toPasteableUrl, toMarkdownFileLink} from "../utils/system-path";
 import {buildWikilink} from "../utils/wikilink";
 import {copyText, revealInFileTree} from "./file-tree";
 import {removeRecent} from "../recent-files";
@@ -204,7 +204,7 @@ export function showEntryMenu(opts: {
             icon: "iconLink",
             label: "复制链接 (file://)",
             click: () => copyWithToast(
-                toFileLink(target.path!), "链接已复制,可粘贴到思源或浏览器使用", "无法获取工作空间路径,复制链接失败",
+                toPasteableUrl(target.path!), "链接已复制,可粘贴到思源或浏览器使用", "无法获取工作空间路径,复制链接失败",
             ),
         });
         menu.addItem({

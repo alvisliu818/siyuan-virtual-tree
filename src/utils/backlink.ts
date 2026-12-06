@@ -8,7 +8,7 @@
 // 但会记进条目(targetLine/targetAnchor/targetTime),面板与行号槽据此上色定位。
 // wikilink 短链([[名字]])的解析依赖 wikilink.ts 的文件名索引。
 import {readTextFile, readDir, querySQL} from "../api/file";
-import {basename, dirname, isSiyuanPath} from "./path";
+import {basename, dirname, isSiyuanPath, isRemotePath, unwrapVirtualFileUrl} from "./path";
 import {TEXT_EXTENSIONS} from "../constants";
 import {isBacklinkScanAllTextEnabled, getBacklinkScanFilter} from "./config";
 import {
@@ -52,6 +52,10 @@ function splitPosSuffix(raw: string): string {
 // 将引用地址解析为绝对路径;返回 null 表示不是文件引用(网络/内联等)
 function resolveRef(baseDir: string, rawRef: string): string | null {
     if (!rawRef) return null;
+    // 旧版行链接把虚拟路径拼成了 file:///gitee://...:先还原;虚拟路径没有本地
+    // 实体,不参与本地反链扫描(直接淘汰,避免被下面的相对路径分支拼成垃圾路径)
+    rawRef = unwrapVirtualFileUrl(rawRef);
+    if (isRemotePath(rawRef)) return null;
     // file:// 链接:思源笔记引用外部文件的常见方式
     if (/^file:\/\//i.test(rawRef)) {
         let p = rawRef.replace(/^file:\/{2,3}/i, "");

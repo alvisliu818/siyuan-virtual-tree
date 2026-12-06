@@ -18,7 +18,7 @@
 import {openFileTab} from "../tabs/editor-tab";
 import {currentWndId, hasTabIn, hasTabOutsideWnd, tabsInWnd} from "../tabs/split-open";
 import {fileUrlToPath, getWorkspacePath} from "../utils/system-path";
-import {isRemotePath} from "../utils/path";
+import {isRemotePath, unwrapVirtualFileUrl} from "../utils/path";
 import {isImageFile, isMediaFile, isNotebookFile, isOfficeFile} from "../constants";
 // 链接里的位置(标题锚点 / 行号 / 音视频时间点):先摘出来,打开时交给对应页签定位
 import {parseFileRef, stripFileRef, setPendingRef} from "../utils/file-ref";
@@ -68,7 +68,9 @@ function shouldTakeOver(cfg: DocOpenTakeoverConfig, rawPath: string): boolean {
  * 也供文档右键「引用的外部文件」复用(同一套链接解析,保证列表与点击打开一致)。
  */
 export function toAbsolutePath(raw: string): string | null {
-    const p = (raw || "").trim();
+    // 兼容历史坏链接 file:///gitee://...(旧版复制行链接的产物):先还原成虚拟路径,
+    // 否则 fileUrlToPath 解析失败会被当成"无法识别的外链"放行给思源
+    const p = unwrapVirtualFileUrl((raw || "").trim());
     if (!p) return null;
     let out: string | null = null;
     if (/^assets\//i.test(p)) {
@@ -98,6 +100,9 @@ export function registerDocOpenTakeover(
 ): () => void {
     // 返回 true = 已接管(取消思源默认);false = 放行
     const takeOver = (rawPath: string, ev: Event | undefined): boolean => {
+        // 旧版「复制行链接」把 gitee:// 等虚拟路径拼成了 file:///gitee://...,
+        // 先还原成虚拟路径,后面的 isRemotePath 分支才能接管
+        rawPath = unwrapVirtualFileUrl(rawPath);
         const cfg = getConfig();
         if (!rawPath || cfg.mode === "off") return false;
         // 链接可能带位置:file:///a.md#某标题、?line=42、?t=12.5。
