@@ -10185,3 +10185,193 @@ button.syfe-editor__arrow--exp:hover {
     font-style: italic;
     opacity: .78;
 }
+
+/* 音乐库 + 常驻浮动播放器 */
+.syfe-music {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    gap: 8px;
+    padding: 12px 16px;
+    box-sizing: border-box;
+}
+.syfe-music__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.syfe-music__tabs {
+    display: flex;
+    gap: 4px;
+}
+.syfe-music__tab--on {
+    background: var(--b3-theme-primary-lightest, #eef4ff);
+    color: var(--b3-theme-primary);
+    border-color: var(--b3-theme-primary);
+}
+.syfe-music__hint {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-music__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-background);
+}
+.syfe-music__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    cursor: pointer;
+}
+.syfe-music__row:hover {
+    background: var(--b3-list-hover, rgba(0, 0, 0, .04));
+}
+.syfe-music__row--on {
+    background: var(--b3-theme-primary-lightest, #eef4ff);
+}
+.syfe-music__star {
+    border: 0;
+    background: none;
+    color: var(--b3-theme-primary);
+    cursor: pointer;
+    font-size: 15px;
+    line-height: 1;
+    padding: 2px;
+}
+.syfe-music__meta {
+    flex: 1;
+    min-width: 0;
+}
+.syfe-music__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-music__path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+.syfe-music__size {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+    white-space: nowrap;
+}
+.syfe-music__play {
+    color: var(--b3-theme-primary);
+    font-size: 12px;
+    white-space: nowrap;
+}
+.syfe-music__empty {
+    padding: 20px;
+    color: var(--b3-theme-on-surface-light);
+    text-align: center;
+}
+.syfe-music__foot {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+.syfe-music-dock {
+    position: fixed;
+    right: 18px;
+    bottom: 24px;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: min(620px, calc(100vw - 36px));
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-surface);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .22);
+}
+.syfe-music-dock audio {
+    display: none;
+}
+.syfe-music-dock__main {
+    min-width: 0;
+    flex: 1;
+}
+.syfe-music-dock__title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    font-size: 13px;
+}
+.syfe-music-dock__sub {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 10px;
+}
+.syfe-music-dock__controls {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+.syfe-music-dock__btn {
+    border: 0;
+    background: none;
+    color: var(--b3-theme-on-surface);
+    cursor: pointer;
+    padding: 3px 5px;
+    border-radius: 4px;
+    font-size: 13px;
+}
+.syfe-music-dock__btn:hover {
+    background: var(--b3-list-hover, rgba(0, 0, 0, .06));
+}
+.syfe-music-dock__btn--main {
+    color: var(--b3-theme-primary);
+    font-size: 16px;
+}
+.syfe-music-dock__btn--small {
+    font-size: 11px;
+    min-width: 42px;
+}
+.syfe-music-dock__btn--close {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 16px;
+}
+.syfe-music-dock__seek {
+    width: 100px;
+    accent-color: var(--b3-theme-primary);
+}
+.syfe-music-dock__time {
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.syfe-music-dock__rate {
+    width: 62px;
+    padding: 1px 2px;
+    font-size: 11px;
+}
+.syfe-music-dock__volume {
+    width: 56px;
+    accent-color: var(--b3-theme-primary);
+}
+@media (max-width: 720px) {
+    .syfe-music-dock__seek,
+    .syfe-music-dock__volume,
+    .syfe-music-dock__rate {
+        display: none;
+    }
+}
