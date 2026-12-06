@@ -9359,6 +9359,70 @@ button.syfe-editor__arrow--exp:hover {
     width: 190px;
 }
 
+.syfe-tracetime__summary {
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+    background: var(--b3-theme-surface);
+    line-height: 1.9;
+}
+
+.syfe-tracetime__all {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+
+.syfe-tracetime__list {
+    margin-top: 12px;
+    overflow: auto;
+    flex: 1;
+    min-height: 0;
+}
+
+.syfe-tracetime__row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 6px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-tracetime__path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+}
+
+.syfe-tracetime__time {
+    flex: none;
+    color: var(--b3-theme-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-tracetime__empty {
+    padding: 24px 8px;
+    color: var(--b3-theme-on-surface-light);
+    text-align: center;
+    font-size: 12px;
+}
+
+.syfe-tracetime__actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.syfe-tracetime {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    box-sizing: border-box;
+}
+
 .syfe-props__empty {
     padding: 20px;
     color: var(--b3-theme-on-surface-light);
