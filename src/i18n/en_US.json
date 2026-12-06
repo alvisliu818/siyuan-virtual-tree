@@ -12,5 +12,6 @@
     "openSqlConsole": "SQL Query",
     "openDiagnostics": "Plugin Diagnostics",
     "openCssSnippets": "CSS Snippets",
-    "openEmptyDirs": "Empty Folders"
+    "openEmptyDirs": "Empty Folders",
+    "openVaultLint": "Vault Lint"
 }
