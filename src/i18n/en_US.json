@@ -16,5 +16,6 @@
     "openVaultLint": "Vault Lint",
     "openTriage": "Triage",
     "openBrowser": "Web browser",
-    "openRecorder": "Media recorder"
+    "openRecorder": "Media recorder",
+    "openStyleSettings": "Appearance variables"
 }
