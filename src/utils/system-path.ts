@@ -1,5 +1,5 @@
 // 思源虚拟路径与系统文件系统路径的相互转换
-import {isKernelPath, basename} from "./path";
+import {isKernelPath, basename, isRemotePath} from "./path";
 
 // 获取思源工作空间的绝对路径
 export function getWorkspacePath(): string {
@@ -72,12 +72,28 @@ export function fileUrlToPath(url: string): string | null {
 // 将插件内部路径(内核路径或系统绝对路径)转换为原始 file:// 链接
 // 内核路径先借工作空间目录还原为系统绝对路径;拿不到工作空间时返回 null
 export function toFileLink(path: string): string | null {
+    // 远程虚拟路径(gitee:// / github:// / bdpan:// ...)没有本地实体,不存在对应的
+    // file:// 链接。强转会得到 file:///gitee://owner/repo@ref/x.md 的坏链接 ——
+    // 思源会按本地文件打开并失败,点不进插件的虚拟文档树。调用方应改用
+    // toPasteableUrl(虚拟路径原样返回)。
+    if (isRemotePath(path)) return null;
     if (isKernelPath(path)) {
         const ws = getWorkspacePath();
         if (!ws) return null;
         return toFileUrl(toSystemPath(path, ws));
     }
     return toFileUrl(path);
+}
+
+/**
+ * 生成「粘进思源文档、点击由本插件打开」的链接地址。
+ * 虚拟路径(gitee:// / github:// / bdpan:// ...)原样返回,本地文件转 file://。
+ * 与 toFileLink 的分工:后者只代表真实文件系统上的 file:// 链接。
+ */
+export function toPasteableUrl(path: string): string | null {
+    if (!path) return null;
+    if (isRemotePath(path)) return path;
+    return toFileLink(path);
 }
 
 // 判断 file:// 链接是否需要在 markdown 中用 <...> 包裹
@@ -90,12 +106,13 @@ export function urlNeedsAngleBracket(url: string): boolean {
 const needsAngleBracket = urlNeedsAngleBracket;
 
 // 生成 markdown 格式链接:[label](url) 或 [label](<url>)
-// label 取 basename,转义 [ ] \;url 用原始 file:// 链接(思源可点击打开)
+// label 取 basename,转义 [ ] \;url 用原始 file:// 链接(思源可点击打开);
+// 虚拟路径(gitee:// 等)原样使用,并统一用 <...> 包裹(与移动端复制行链接一致)
 export function toMarkdownFileLink(path: string): {label: string; url: string; md: string} | null {
-    const url = toFileLink(path);
+    const url = toPasteableUrl(path);
     if (!url) return null;
     const safeLabel = basename(path).replace(/[[\]\\]/g, "\\$1");
-    const md = needsAngleBracket(url)
+    const md = (isRemotePath(path) || needsAngleBracket(url))
         ? `[${safeLabel}](<${url}>)`
         : `[${safeLabel}](${url})`;
     return {label: safeLabel, url, md};
