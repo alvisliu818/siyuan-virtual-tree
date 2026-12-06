@@ -17,5 +17,6 @@
     "openTriage": "Triage",
     "openBrowser": "Web browser",
     "openRecorder": "Media recorder",
-    "openStyleSettings": "Appearance variables"
+    "openStyleSettings": "Appearance variables",
+    "openAiChat": "AI chat"
 }

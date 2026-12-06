@@ -104,6 +104,7 @@ import {openDrawioDialog} from "./components/drawio-dialog";
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
 import {openStyleSettingsDialog} from "./components/style-settings-dialog";
+import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -730,6 +731,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openStyleSettings",
             hotkey: "",
             callback: () => openStyleSettingsDialog(),
+        });
+        this.addCommand({
+            langKey: "openAiChat",
+            hotkey: "",
+            callback: () => openAiChatDialog(this as any),
         });
 
         // 命令:打开终端
@@ -1422,6 +1428,11 @@ export default class FileEditorPlugin extends Plugin {
         openStyleSettingsDialog();
     }
 
+    // 命令/脚本用:打开 AI 对话
+    openAiChat(): void {
+        openAiChatDialog(this as any);
+    }
+
     // 兼容旧入口
     openAudioRecorder(): void {
         openMediaRecorderDialog();
@@ -1829,6 +1840,12 @@ export default class FileEditorPlugin extends Plugin {
         styleBtn.textContent = "编辑外观变量…";
         styleBtn.addEventListener("click", () => openStyleSettingsDialog());
         addRow("openFiles", "外观变量", "可视化覆盖主题主色、背景、字体、字号、行高、圆角等常用 CSS 变量，实时生效并持久化；清空即恢复默认", styleBtn);
+
+        const aiBtn = document.createElement("button");
+        aiBtn.className = "b3-button b3-button--outline";
+        aiBtn.textContent = "打开 AI 对话…";
+        aiBtn.addEventListener("click", () => openAiChatDialog(this as any));
+        addRow("openFiles", "AI 对话", "OpenAI 兼容 Chat Completions（OpenAI / Ollama / LM Studio / vLLM），支持多轮对话与系统提示词；接口地址、模型和 Key 存 ai-hub.json，请求走 Node/内核代理避免 CORS", aiBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";

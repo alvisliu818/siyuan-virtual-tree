@@ -17,5 +17,6 @@
     "openTriage": "待处理中心",
     "openBrowser": "网页浏览器",
     "openRecorder": "媒体录制",
-    "openStyleSettings": "外观变量"
+    "openStyleSettings": "外观变量",
+    "openAiChat": "AI 对话"
 }
