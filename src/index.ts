@@ -130,7 +130,7 @@ import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog
 import {setPendingRef} from "./utils/file-ref";
 import {retrieveRelevantNotes} from "./utils/ai-rag";
 import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
-import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
+import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
     getCurrentViewRules as getCurrentViewRulesData,
@@ -1719,6 +1719,15 @@ export default class FileEditorPlugin extends Plugin {
         return getModClickBehavior();
     }
 
+    // 脚本/测试用:Mod 点击新开页签后是否保持当前页签焦点
+    async setModClickBackground(value: boolean): Promise<void> {
+        await saveModClickBackground(this as any, value);
+    }
+
+    isModClickBackground(): boolean {
+        return isModClickBackground();
+    }
+
     // 设置/命令用:打开「未引用附件」扫描面板
     openUnusedAttachments(): void {
         openUnusedAttachmentsDialog(this as any);
@@ -2359,7 +2368,7 @@ export default class FileEditorPlugin extends Plugin {
         codeSymbolsBtn.addEventListener("click", () => void openCodeSymbolSearchDialog(this as any));
         addRow("openFiles", "代码符号搜索", "从 Obsidian code-link 迁移：扫描 /data 下的 TS/JS/Python/Go/Rust/Java 等源码，按函数/类/方法名搜索并跳到对应行；复用代码大纲的正则解析，不依赖语言服务", codeSymbolsBtn);
 
-        const openTabLabel = document.createElement("label");
+        const openTabLabel = document.createElement("div");
         openTabLabel.className = "syfe-open-tab-setting";
         const openTabCheck = document.createElement("input");
         openTabCheck.type = "checkbox";
@@ -2418,16 +2427,28 @@ export default class FileEditorPlugin extends Plugin {
                 modSelect.value = getModClickBehavior();
             });
         });
+        const modBackgroundCheck = document.createElement("input");
+        modBackgroundCheck.type = "checkbox";
+        modBackgroundCheck.checked = isModClickBackground();
+        modBackgroundCheck.addEventListener("change", () => {
+            void saveModClickBackground(this, modBackgroundCheck.checked).catch(() => {
+                modBackgroundCheck.checked = !modBackgroundCheck.checked;
+            });
+        });
+        const settingLine = (...nodes: Array<Node | string>): HTMLLabelElement => {
+            const line = document.createElement("label");
+            line.className = "syfe-open-tab__line";
+            line.append(...nodes);
+            return line;
+        };
         openTabLabel.append(
-            openTabCheck, document.createTextNode(" 总是新开页签"),
-            document.createElement("br"),
-            previewCheck, document.createTextNode(" 文件树单击用预览页签（标题斜体；双击或与页签交互后常驻）"),
-            document.createElement("br"),
-            document.createTextNode("新页签位置："), placementSelect,
-            document.createElement("br"),
-            document.createTextNode("Ctrl/Cmd/中键点击："), modSelect,
+            settingLine(openTabCheck, " 总是新开页签"),
+            settingLine(previewCheck, " 文件树单击用预览页签（标题斜体；双击或与页签交互后常驻）"),
+            settingLine("新页签位置：", placementSelect),
+            settingLine("Ctrl/Cmd/中键点击：", modSelect),
+            settingLine(modBackgroundCheck, " 新页签在后台打开（保持当前页签焦点）"),
         );
-        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、强制新页签或右侧分栏；默认下 Ctrl/Cmd 与单击一致，中键强制新页签", openTabLabel);
+        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、强制新页签或右侧分栏；默认下 Ctrl/Cmd 与单击一致，中键强制新页签。勾选后台打开后，Mod 点击创建的新页签不会抢走当前页签焦点", openTabLabel);
 
         const viewRulesBtn = document.createElement("button");
         viewRulesBtn.className = "b3-button b3-button--outline";

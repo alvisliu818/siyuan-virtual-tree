@@ -47,7 +47,7 @@ import {BacklinkItem, findBacklinks, findDirBacklinks, findSiyuanRefBacklinks, f
 import {showDocMenu, showNotebookMenu, addPinFavEntries, DocMenuItem} from "../components/doc-menu";
 import {openSiyuanTagDialog} from "../components/siyuan-tag-dialog";
 import {openFileTab, syncOpenEditors} from "../tabs/editor-tab";
-import {isPreviewTabs, getModClickBehavior} from "../utils/open-tab-settings";
+import {isPreviewTabs, getModClickBehavior, isModClickBackground} from "../utils/open-tab-settings";
 import {requestPermanentPreview} from "../tabs/preview-tab";
 import {mountPayload, promptMountPathDialog, pickBlockDialog, showMountTargetMenu, ensureTargetMountItem, ensureFileMountItem, ensureFileMountItemInChain, MountChainStep} from "../components/mount-menu";
 import {
@@ -2096,6 +2096,26 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 });
             };
 
+            // 后台打开:记下当前焦点页签,新页签一旦抢到焦点就点回旧页签。
+            // 不轮询新页签的创建过程,只观察 .item--focus 的变化,openTab 失败时不会误点。
+            const captureActiveHead = (): HTMLElement | null => {
+                if (!isModClickBackground()) return null;
+                return document.querySelector(".layout-tab-bar .item--focus") as HTMLElement | null;
+            };
+            const restoreActiveHead = (prev: HTMLElement | null): void => {
+                if (!prev) return;
+                const started = Date.now();
+                const tick = () => {
+                    if (!prev.isConnected) return;
+                    const active = document.querySelector(".layout-tab-bar .item--focus") as HTMLElement | null;
+                    if (active && active !== prev) {
+                        prev.click();
+                        return;
+                    }
+                    if (Date.now() - started < 2500) window.setTimeout(tick, 80);
+                };
+                window.setTimeout(tick, 80);
+            };
             const clickHandler = (e: MouseEvent) => {
                 // 聚焦条「退出聚焦」
                 if ((e.target as HTMLElement).closest("[data-focus-exit]")) {
@@ -2150,11 +2170,15 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         if (mod) {
                             const behavior = getModClickBehavior();
                             if (behavior === "newTab") {
+                                const prevHead = captureActiveHead();
                                 openFileTab(plugin as any, row.path, {forceNewTab: true});
+                                restoreActiveHead(prevHead);
                                 return;
                             }
                             if (behavior === "splitRight") {
+                                const prevHead = captureActiveHead();
                                 openFileTab(plugin as any, row.path, {position: "right"});
+                                restoreActiveHead(prevHead);
                                 return;
                             }
                         }
@@ -2194,11 +2218,13 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 const row = rowOf((e.target as HTMLElement).closest(".syfe-mtree__row") as HTMLElement | null);
                 if (!row || row.kind !== "file" || row.isDir) return;
                 e.preventDefault();
+                const prevHead = captureActiveHead();
                 if (getModClickBehavior() === "splitRight") {
                     openFileTab(plugin as any, row.path, {position: "right"});
                 } else {
                     openFileTab(plugin as any, row.path, {forceNewTab: true});
                 }
+                restoreActiveHead(prevHead);
             };
             self._auxClickHandler = auxClickHandler;
             scrollEl.addEventListener("auxclick", auxClickHandler);

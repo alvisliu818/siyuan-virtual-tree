@@ -12,6 +12,7 @@ let alwaysNewTab = false;
 let previewTabs = false;
 let newTabPlacement: NewTabPlacement = "end";
 let modClickBehavior: ModClickBehavior = "default";
+let modClickBackground = false;
 
 export function isAlwaysNewTab(): boolean {
     return alwaysNewTab;
@@ -29,11 +30,16 @@ export function getModClickBehavior(): ModClickBehavior {
     return modClickBehavior;
 }
 
+export function isModClickBackground(): boolean {
+    return modClickBackground;
+}
+
 export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
     alwaysNewTab = false;
     previewTabs = false;
     newTabPlacement = "end";
     modClickBehavior = "default";
+    modClickBackground = false;
     try {
         const raw = await plugin.loadData(STORAGE_KEY);
         const src = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -45,30 +51,37 @@ export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
         if (src?.modClickBehavior === "newTab" || src?.modClickBehavior === "splitRight") {
             modClickBehavior = src.modClickBehavior;
         }
+        modClickBackground = src?.modClickBackground === true;
     } catch {
         alwaysNewTab = false;
         previewTabs = false;
         newTabPlacement = "end";
         modClickBehavior = "default";
+        modClickBackground = false;
     }
 }
 
 export async function setAlwaysNewTab(plugin: Plugin, value: boolean): Promise<void> {
-    await plugin.saveData(STORAGE_KEY, {version: 4, alwaysNewTab: value, previewTabs, newTabPlacement, modClickBehavior});
+    await plugin.saveData(STORAGE_KEY, {version: 5, alwaysNewTab: value, previewTabs, newTabPlacement, modClickBehavior, modClickBackground});
     alwaysNewTab = value;
 }
 
 export async function setPreviewTabs(plugin: Plugin, value: boolean): Promise<void> {
-    await plugin.saveData(STORAGE_KEY, {version: 4, alwaysNewTab, previewTabs: value, newTabPlacement, modClickBehavior});
+    await plugin.saveData(STORAGE_KEY, {version: 5, alwaysNewTab, previewTabs: value, newTabPlacement, modClickBehavior, modClickBackground});
     previewTabs = value;
 }
 
 export async function setNewTabPlacement(plugin: Plugin, value: NewTabPlacement): Promise<void> {
-    await plugin.saveData(STORAGE_KEY, {version: 4, alwaysNewTab, previewTabs, newTabPlacement: value, modClickBehavior});
+    await plugin.saveData(STORAGE_KEY, {version: 5, alwaysNewTab, previewTabs, newTabPlacement: value, modClickBehavior, modClickBackground});
     newTabPlacement = value;
 }
 
 export async function setModClickBehavior(plugin: Plugin, value: ModClickBehavior): Promise<void> {
-    await plugin.saveData(STORAGE_KEY, {version: 4, alwaysNewTab, previewTabs, newTabPlacement, modClickBehavior: value});
+    await plugin.saveData(STORAGE_KEY, {version: 5, alwaysNewTab, previewTabs, newTabPlacement, modClickBehavior: value, modClickBackground});
     modClickBehavior = value;
+}
+
+export async function setModClickBackground(plugin: Plugin, value: boolean): Promise<void> {
+    await plugin.saveData(STORAGE_KEY, {version: 5, alwaysNewTab, previewTabs, newTabPlacement, modClickBehavior, modClickBackground: value});
+    modClickBackground = value;
 }
