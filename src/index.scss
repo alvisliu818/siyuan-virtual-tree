@@ -7666,3 +7666,133 @@ button.syfe-editor__arrow--exp:hover {
 .syfe-oo__status--error {
     color: #cd3131;
 }
+
+/* --- CSS 片段管理器 --- */
+.syfe-cssdlg {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-cssdlg__hint {
+    padding: 8px 10px;
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.syfe-cssdlg__body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    gap: 12px;
+}
+
+.syfe-cssdlg__side {
+    flex: 0 0 250px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+}
+
+.syfe-cssdlg__side-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.syfe-cssdlg__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-cssdlg__item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 9px;
+    cursor: pointer;
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 12px;
+}
+
+.syfe-cssdlg__item:hover {
+    background: var(--b3-theme-surface);
+}
+
+.syfe-cssdlg__item--active {
+    background: var(--b3-theme-primary-lightest);
+}
+
+.syfe-cssdlg__dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--b3-border-color);
+    flex-shrink: 0;
+}
+
+.syfe-cssdlg__dot.is-on {
+    background: var(--b3-theme-primary);
+}
+
+.syfe-cssdlg__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-cssdlg__empty {
+    padding: 16px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+
+.syfe-cssdlg__edit {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.syfe-cssdlg__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.syfe-cssdlg__row > span {
+    flex: 0 0 48px;
+}
+
+.syfe-cssdlg__edit textarea {
+    flex: 1;
+    min-height: 0;
+    resize: none;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre;
+    overflow: auto;
+}
+
+.syfe-cssdlg__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-cssdlg__status {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
