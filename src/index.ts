@@ -86,6 +86,8 @@ import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {initCssSnippets, openCssSnippetsDialog} from "./extensions/css-snippets";
 import {initTemplates, openTemplatesDialog} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
+import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
+import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
@@ -512,6 +514,7 @@ export default class FileEditorPlugin extends Plugin {
             await initCssSnippets(this);
             await initTemplates(this);
             await initSpacedRepetition(this);
+            initDiagnostics();
         } catch (e) {
             console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice/CSS/模板/复习配置失败:", e);
         }
@@ -1240,6 +1243,14 @@ export default class FileEditorPlugin extends Plugin {
         openSpacedRepetitionDialog(this as any);
     }
 
+    openSqlConsole(): void {
+        openSqlConsoleDialog(this as any);
+    }
+
+    openDiagnostics(): void {
+        openDiagnosticsDialog(this as any);
+    }
+
     // 打开 Markdown 编辑 Tab(双模式:所见即所得/源码)
     openMarkdown(path: string, mode?: MarkdownMode): void {
         void addRecent(this as any, path);
@@ -1601,6 +1612,18 @@ export default class FileEditorPlugin extends Plugin {
         srsBtn.textContent = "开始复习…";
         srsBtn.addEventListener("click", () => openSpacedRepetitionDialog(this as any));
         addRow("openFiles", "间隔重复", "从 Obsidian spaced-repetition 迁移：扫描 Markdown 里的 #flashcard 卡片（支持 问题::答案 #flashcard 与多行块），按 Again/Hard/Good/Easy 调度；卡片进度保存在 srs.json", srsBtn);
+
+        const sqlBtn = document.createElement("button");
+        sqlBtn.className = "b3-button b3-button--outline";
+        sqlBtn.textContent = "打开 SQL 查询…";
+        sqlBtn.addEventListener("click", () => openSqlConsoleDialog(this as any));
+        addRow("tools", "SQL 查询", "从 Obsidian super-useful-sql 迁移：直接查询思源内核数据库（blocks / refs / attributes / assets / spans），内置常用查询，结果可复制为 Markdown 表格；只读", sqlBtn);
+
+        const diagBtn = document.createElement("button");
+        diagBtn.className = "b3-button b3-button--outline";
+        diagBtn.textContent = "打开诊断…";
+        diagBtn.addEventListener("click", () => openDiagnosticsDialog(this as any));
+        addRow("tools", "插件诊断", "从 Obsidian diagnostics 迁移：汇总思源版本、插件版本、平台、工作空间、挂载树、双链索引规模、插件数据文件与最近错误，生成可复制的 Markdown 报告；只读", diagBtn);
 
         // 双链:隐藏编辑区入链/出链面板(隐藏后不扫描)
         this.backlinkPanelHiddenInput = document.createElement("input");
@@ -2299,6 +2322,7 @@ export default class FileEditorPlugin extends Plugin {
         addRowsPage("lanSync", "局域网同步");
         addRowsPage("docProperties", "文档属性");
         addRowsPage("jupyter", "运行内核");
+        addRowsPage("tools", "工具与诊断");
     }
 
     // 同步设置面板控件值为当前配置
