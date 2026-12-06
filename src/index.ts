@@ -97,7 +97,7 @@ import {openSafeRenameDialog} from "./components/safe-rename-dialog";
 import {openEmptyDirsDialog} from "./components/empty-dirs-dialog";
 import {openVaultLintDialog} from "./components/vault-lint-dialog";
 import {openTriageDialog} from "./components/triage-dialog";
-import {openBrokenLinksDialog} from "./components/broken-links-dialog";
+import {openLinkConvertDialog} from "./components/link-convert-dialog";import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
@@ -1364,6 +1364,11 @@ export default class FileEditorPlugin extends Plugin {
     // 设置/命令用:打开待处理中心
     openTriage(): void {
         openTriageDialog(this as any);
+    }
+
+    // 文件树/脚本用:打开某个 Markdown 的链接格式转换
+    convertMarkdownLinks(path: string): void {
+        openLinkConvertDialog(path);
     }
 
     // 打开音视频播放器 Tab("打开方式"用)

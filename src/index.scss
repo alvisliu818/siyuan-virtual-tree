@@ -8110,6 +8110,59 @@ button.syfe-editor__arrow--exp:hover {
     gap: 8px;
 }
 
+/* --- 链接格式转换 --- */
+.syfe-links {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-links__modes {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-links__mode {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 6px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.syfe-links__mode:has(input:checked) {
+    border-color: var(--b3-theme-primary);
+    background: var(--b3-theme-primary-light);
+}
+
+.syfe-links__preview {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 10px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+}
+
+.syfe-links__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
 /* --- 模板（Templater） --- */
 .syfe-tpl {
     display: flex;
