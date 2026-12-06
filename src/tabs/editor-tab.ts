@@ -1,5 +1,5 @@
 import {openTab, confirm, showMessage, Menu} from "siyuan";
-import {TAB_TYPE, MARKDOWN_TAB_TYPE, MOUNT_TREE_DOCK_TYPE, isMarkdownFile} from "../constants";
+import {TAB_TYPE, MARKDOWN_TAB_TYPE, MOUNT_TREE_DOCK_TYPE, isMarkdownFile, isExcalidrawFile} from "../constants";
 import {basename, extname, dirname, joinPath} from "../utils/path";
 import {guardUnsavedClose} from "../utils/close-guard";
 import {applyFileTabHeadIcon, applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
@@ -19,6 +19,7 @@ import {openOfficeTab} from "./office-tab";
 import {openMarkdownTab} from "./markdown-tab";
 import {openNotebookTab} from "./notebook-tab";
 import {openPdfTab} from "./pdf-tab";
+import {openExcalidrawTab} from "./excalidraw-tab";
 import {openCodeOutlineDialog} from "../components/code-outline-dialog";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
@@ -217,6 +218,11 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
     // Office 文档(docx/xlsx/pptx、csv、旧版 doc/xls/ppt)交由独立的 Office Tab 处理
     if (isOfficeFile(path)) {
         openOfficeTab(plugin as any, path, opts);
+        return;
+    }
+    // Excalidraw(.excalidraw JSON)只读预览,不把 JSON 直接倒进代码编辑器
+    if (isExcalidrawFile(path)) {
+        openExcalidrawTab(plugin as any, path, opts);
         return;
     }
     // Markdown 文件交由独立的 Markdown Tab 处理(所见即所得/源码双模式)

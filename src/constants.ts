@@ -22,6 +22,8 @@ export const PDF_TAB_TYPE = "siyuan-file-editor-pdf";
 export const START_TAB_TYPE = "siyuan-file-editor-start";
 // Jupyter Notebook(.ipynb)查看与编辑 Tab
 export const NOTEBOOK_TAB_TYPE = "siyuan-file-editor-notebook";
+// Excalidraw(.excalidraw JSON)只读预览 Tab
+export const EXCALIDRAW_TAB_TYPE = "siyuan-file-editor-excalidraw";
 export const DOCK_TYPE = "siyuan-file-editor-dock";
 // 侧边栏「最近使用」面板(展示最近打开的文件)
 export const RECENT_DOCK_TYPE = "siyuan-file-editor-recent-dock";
@@ -51,6 +53,11 @@ export function isPdfFile(path: string): boolean {
     return extname(path) === ".pdf";
 }
 
+// 是否为 Excalidraw JSON(走只读预览 Tab)
+export function isExcalidrawFile(path: string): boolean {
+    return extname(path) === ".excalidraw";
+}
+
 // 终端服务默认 WebSocket 地址
 export const DEFAULT_TERMINAL_SERVER_URL = "ws://127.0.0.1:9800";
 
@@ -73,7 +80,7 @@ export const WORKSPACE_ROOT = SIYUAN_ROOT;
 
 // 搜索时识别为文本的扩展名
 export const TEXT_EXTENSIONS = new Set([
-    ".md", ".markdown", ".txt", ".json", ".json5", ".js", ".jsx", ".ts", ".tsx",
+    ".md", ".markdown", ".txt", ".json", ".json5", ".excalidraw", ".js", ".jsx", ".ts", ".tsx",
     ".css", ".scss", ".less", ".html", ".htm", ".xml", ".svg", ".yaml", ".yml",
     ".toml", ".ini", ".conf", ".cfg", ".py", ".go", ".rs", ".java", ".c", ".h",
     ".cpp", ".hpp", ".cs", ".rb", ".php", ".sh", ".bash", ".zsh", ".sql",

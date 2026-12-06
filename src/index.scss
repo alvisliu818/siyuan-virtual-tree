@@ -10624,3 +10624,87 @@ button.syfe-editor__arrow--exp:hover {
     color: var(--b3-theme-on-surface-light);
     font-size: 12px;
 }
+
+/* Excalidraw 只读预览 */
+.syfe-excalidraw-tab {
+    height: 100%;
+}
+.syfe-excalidraw {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    background: var(--b3-theme-background);
+}
+.syfe-excalidraw__bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--b3-border-color);
+    color: var(--b3-theme-on-surface);
+}
+.syfe-excalidraw__bar .b3-button {
+    min-width: 26px;
+    height: 26px;
+    padding: 0 6px;
+    line-height: 1;
+}
+.syfe-excalidraw__zoom {
+    min-width: 44px;
+    text-align: center;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-excalidraw__badge {
+    margin-left: auto;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+.syfe-excalidraw__stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    cursor: grab;
+    background-color: var(--b3-theme-background);
+    background-image: radial-gradient(var(--b3-border-color) 0.7px, transparent 0.7px);
+    background-size: 16px 16px;
+}
+.syfe-excalidraw__stage:active {
+    cursor: grabbing;
+}
+.syfe-excalidraw__svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    user-select: none;
+}
+.syfe-excalidraw__overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+}
+.syfe-excalidraw__empty {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 13px;
+}
+.syfe-excalidraw__error {
+    max-width: 80%;
+    padding: 12px 16px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    font-size: 12px;
+}
+.syfe-excalidraw__error pre {
+    max-height: 160px;
+    margin: 6px 0 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    color: var(--b3-theme-error, #c62828);
+}

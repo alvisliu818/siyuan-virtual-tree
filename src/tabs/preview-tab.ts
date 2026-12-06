@@ -2,7 +2,7 @@
 //
 // 文件树单击以「预览」打开(标题斜体),再单击另一个文件时复用这个预览页签;
 // 双击文件树或与页签交互(点击内容/标题)后转为常驻。Markdown/代码/图片/
-// 音视频/PDF/Office/Notebook 都接入;预览页签在交互前不应有未保存修改,
+// 音视频/PDF/Office/Notebook/Excalidraw 都接入;预览页签在交互前不应有未保存修改,
 // 万一是脏的(例如程序化写入),不关闭它,直接转为常驻,避免丢改动。
 import {isDirty} from "../editor/model-manager";
 
