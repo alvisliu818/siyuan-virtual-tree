@@ -27,6 +27,7 @@ import {
     insertWikilinkCommand,
     makeToggleInlineCommand,
 } from "./cm6-inline";
+import {cleanMarkdown, type DocCleanOp} from "../utils/doc-clean";
 
 // ===== 1. 文案(模块自包含,模式同 fake-doc-breadcrumb/i18n) =====
 
@@ -36,6 +37,7 @@ const zh_CN = {
     strike: "删除线",
     code: "行内代码",
     highlight: "高亮",
+    clean: "清理选中",
     wikilink: "双链",
     link: "链接",
 } as const;
@@ -45,6 +47,7 @@ const en_US = {
     strike: "Strikethrough",
     code: "Code",
     highlight: "Highlight",
+    clean: "Clean selection",
     wikilink: "Wiki link",
     link: "Link",
 } as const;
@@ -71,6 +74,7 @@ const ICONS: Record<BubbleLabelKey, string> = {
     strike: featherIcon('<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" y1="12" x2="20" y2="12"/>'),
     code: featherIcon('<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'),
     highlight: featherIcon('<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'),
+    clean: featherIcon('<path d="M20 20H8l-5-5a2 2 0 0 1 0-2.8l8.2-8.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L13 18"/><path d="M7 20l-4-4"/>'),
     wikilink: featherIcon('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'),
     link: featherIcon('<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>'),
 };
@@ -91,6 +95,23 @@ interface BubbleButton {
     run: Command;
 }
 
+// 只清理选中片段;显式点「清理选中」时五项都执行,代码围栏内仍原样保留。
+const SELECTION_CLEAN_OPS = new Set<DocCleanOp>(["blankLines", "trailingSpace", "cjkSpace", "invisible", "aiCitations"]);
+const cleanSelectionCommand: Command = (view) => {
+    const {from, to} = view.state.selection.main;
+    if (from === to) return false;
+    const source = view.state.sliceDoc(from, to);
+    const cleaned = cleanMarkdown(source, SELECTION_CLEAN_OPS);
+    if (cleaned === source) return false;
+    view.dispatch({
+        changes: {from, to, insert: cleaned},
+        selection: {anchor: from, head: from + cleaned.length},
+        scrollIntoView: true,
+        userEvent: "input.clean",
+    });
+    return true;
+};
+
 function bubbleButtons(): BubbleButton[] {
     const mod = modKey();
     return [
@@ -99,6 +120,7 @@ function bubbleButtons(): BubbleButton[] {
         {key: "strike", hint: `${mod}+Shift+X`, run: makeToggleInlineCommand("Strikethrough", "~~", "~~")},
         {key: "code", hint: `${mod}+E`, run: makeToggleInlineCommand("InlineCode", "`", "`")},
         {key: "highlight", hint: `${mod}+Shift+H`, run: makeToggleInlineCommand("Highlight", "==", "==")},
+        {key: "clean", run: cleanSelectionCommand},
         {key: "wikilink", run: insertWikilinkCommand},
         {key: "link", hint: `${mod}+K`, run: insertLinkCommand},
     ];
