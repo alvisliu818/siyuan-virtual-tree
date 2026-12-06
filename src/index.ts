@@ -87,6 +87,7 @@ import {initCssSnippets, openCssSnippetsDialog} from "./extensions/css-snippets"
 import {initTemplates, openTemplatesDialog} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
+import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
@@ -1319,6 +1320,11 @@ export default class FileEditorPlugin extends Plugin {
     // 命令/测试用:对指定 Markdown 打开「重命名并更新引用」面板
     openSafeRename(path: string): void {
         openSafeRenameDialog(path);
+    }
+
+    // 附件元数据笔记:在附件旁生成「原文件名.ext.md」,已存在则直接打开
+    createAttachmentNote(path: string): Promise<string | null> {
+        return createAttachmentSidecar(this as any, path);
     }
 
     // 打开音视频播放器 Tab("打开方式"用)
