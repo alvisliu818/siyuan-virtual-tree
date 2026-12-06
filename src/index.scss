@@ -8692,12 +8692,22 @@ button.syfe-editor__arrow--exp:hover {
 }
 
 .syfe-open-tab-setting {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    white-space: nowrap;
-    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+    max-width: 680px;
+    white-space: normal;
     font-size: 13px;
+}
+
+.syfe-open-tab__line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    cursor: pointer;
 }
 
 .syfe-ai__sendrow .syfe-orphan__status {
