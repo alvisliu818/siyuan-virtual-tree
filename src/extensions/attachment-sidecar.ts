@@ -8,6 +8,7 @@ import {readDir, writeFile} from "../api/file";
 import {basename, dirname, extname} from "../utils/path";
 import {toSystemPath} from "../utils/system-path";
 import {getOfficeKind, getMediaKind, isImageFile} from "../constants";
+import {readImageMetadata} from "../utils/image-metadata";
 
 const ATTACHMENT_EXTS = new Set([
     ".png", ".jpg", ".jpeg", ".jfif", ".pjpeg", ".gif", ".bmp", ".ico",
@@ -76,6 +77,24 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string): Pro
     const name = basename(path);
     const kind = attachmentKind(path);
     const size = await fileSize(path);
+    const imageMeta = kind === "image" ? await readImageMetadata(path).catch(() => null) : null;
+    const imageLines: string[] = [];
+    if (imageMeta) {
+        if (imageMeta.format && imageMeta.format !== "unknown") imageLines.push(`image_format: ${yamlString(imageMeta.format)}`);
+        if (imageMeta.width && imageMeta.height) {
+            imageLines.push(`width: ${imageMeta.width}`, `height: ${imageMeta.height}`);
+        }
+        const exif = imageMeta.exif || {};
+        const camera = [exif.make, exif.model].filter(Boolean).join(" ");
+        if (camera) imageLines.push(`camera: ${yamlString(camera)}`);
+        if (exif.lens) imageLines.push(`lens: ${yamlString(exif.lens)}`);
+        if (exif.dateTimeOriginal || exif.dateTime) imageLines.push(`taken_at: ${yamlString(exif.dateTimeOriginal || exif.dateTime || "")}`);
+        if (exif.exposureTime) imageLines.push(`exposure: ${yamlString(exif.exposureTime)}`);
+        if (exif.fNumber) imageLines.push(`aperture: ${yamlString(exif.fNumber)}`);
+        if (exif.iso) imageLines.push(`iso: ${yamlString(exif.iso)}`);
+        if (exif.focalLength) imageLines.push(`focal_length: ${yamlString(exif.focalLength)}`);
+        if (exif.orientation) imageLines.push(`orientation: ${yamlString(exif.orientation)}`);
+    }
     const now = new Date();
     const created = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     const body = [
@@ -84,6 +103,7 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string): Pro
         `attachment: ${yamlString(`./${name}`)}`,
         `type: ${yamlString(kind)}`,
         `size: ${size}`,
+        ...imageLines,
         `created: ${yamlString(created)}`,
         "tags: []",
         "---",

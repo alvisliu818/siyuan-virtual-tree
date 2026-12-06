@@ -8,6 +8,7 @@ import {basename, dirname, joinPath, extname} from "../utils/path";
 import {readBinaryFile, readDir} from "../api/file";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openAiImageAnalyzeDialog} from "../components/ai-image-dialog";
+import {openImageInfoDialog} from "../components/image-info-dialog";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 
@@ -169,6 +170,7 @@ function buildViewerDOM(container: HTMLElement): ViewerDOM {
                 <span class="syfe-image__sep"></span>
                 <button class="b3-button b3-button--text" data-action="copy" title="复制图片到剪贴板">复制</button>
                 <button class="b3-button b3-button--text" data-action="save" title="另存为">另存为</button>
+                <button class="b3-button b3-button--text" data-action="info" title="查看尺寸与 EXIF 信息">信息</button>
                 <span class="syfe-image__sep"></span>
                 <button class="b3-button b3-button--text" data-action="ai" title="用 AI 识别图片">AI 识图</button>
                 <button class="b3-button b3-button--text" data-action="ocr" title="用 AI 提取图片中的文字">提取文字</button>
@@ -242,7 +244,7 @@ function createViewer(dom: ViewerDOM, plugin: IPluginForImageTab, tab: ImageTabI
 
     function updateInfo(): void {
         const parts: string[] = [];
-        if (naturalW && naturalH) parts.push(`${naturalW}×${naturalH}`);
+        if (naturalW && naturalH) parts.push(`显示 ${naturalW}×${naturalH}`);
         if (byteLength) parts.push(formatFileSize(byteLength));
         parts.push(extname(path).replace(/^\./, "").toUpperCase());
         if (siblings.length > 1 && siblingIndex >= 0) parts.push(`${siblingIndex + 1}/${siblings.length}`);
@@ -426,6 +428,9 @@ function createViewer(dom: ViewerDOM, plugin: IPluginForImageTab, tab: ImageTabI
                 break;
             case "save":
                 saveImage();
+                break;
+            case "info":
+                openImageInfoDialog(plugin as any, path);
                 break;
             case "ai":
                 void openAiImageAnalyzeDialog(plugin as any, path);
