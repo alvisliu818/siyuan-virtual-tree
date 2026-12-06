@@ -161,6 +161,7 @@ pnpm package    # 构建 + 打包(一条命令)
 - **居中光标**:从 Obsidian scrolling 的 centered cursor 迁移,设置项「CM6 居中光标」开启后,Markdown(cm6)编辑时把接近视口边缘的光标滚回中央(打字机模式),默认关闭;阅读位置记忆沿用既有 `scroll-positions.json`
 - **AI 对话**:从 Obsidian llm-hub 迁移的最小对话版,设置行「打开 AI 对话…」或命令面板「AI 对话」;兼容 OpenAI Chat Completions 接口(OpenAI / Ollama / LM Studio / vLLM),支持多轮对话、系统提示词,可选附带当前插件页签正文(默认关闭),接口地址/模型/Key 存 `ai-hub.json`,请求走 Node/内核代理避免 CORS;不含 RAG、工具调用、工作流和图片生成
 - **AI 识图**:从 Obsidian ai-image-analyzer 迁移的最小版,图片页签工具栏「AI 识图」把本地图片转 data URL,按 OpenAI 兼容视觉接口提问;复用 AI 对话的接口设置,只在点击时发送图片,超过 10MB 拒绝发送
+- **图片取字**:从 Obsidian text-extractor 迁移的最小版,图片页签工具栏「提取文字」用同一视觉接口执行 OCR 提示词,结果可复制或插入当前可见 Markdown 页签;依赖所配置的视觉模型,不是本地 OCR,超过 10MB 同样拒绝发送
 - **代码大纲**:从 Obsidian code-link 的符号导航能力迁移为轻量版,代码编辑器顶栏「☰ 大纲」按正则列出类/函数/方法/类型,支持筛选和点击跳行;不做 tree-sitter 语义解析,识别不到的复杂符号会省略
 - **库变更日志**:从 Obsidian vault-log 迁移的轻量版,扫描 /data 的文件签名,记录新增/修改/删除/重命名;只保留最新完整快照与最近 180 条变更列表,支持手动打点、启动自动打点和开关;数据存 `vault-log.json`
 - **代码符号搜索**:从 Obsidian code-link 迁移,扫描 /data 下 TS/JS/Python/Go/Rust/Java 等源码,按函数/类/方法名搜索并跳到对应行;复用代码大纲的正则解析,60 秒内复用内存索引,可手动重新扫描
