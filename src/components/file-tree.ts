@@ -2,7 +2,6 @@ import {Menu, Dialog, confirm, showMessage, IMenu} from "siyuan";
 import {readDir, renameFile, mkdir, writeFile, lsNotebooks, listDocsByPath, importStdMd, readBinaryFile, uploadAsset, insertBlockAtDocTop, removeFile, moveEntry, copyEntry} from "../api/file";
 import {openSafeRenameDialog} from "./safe-rename-dialog";
 import {openLinkConvertDialog} from "./link-convert-dialog";
-import {openFileHistoryDialog} from "./file-history-dialog";
 import {isAttachmentFile} from "../extensions/attachment-sidecar";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
 import {isImportMdSourceAssetEnabled} from "../utils/config";
@@ -1245,11 +1244,6 @@ export function showFileTreeMenu(
                 icon: "iconLink",
                 label: "转换链接格式…",
                 click: () => openLinkConvertDialog(path),
-            });
-            menu.addItem({
-                icon: "iconHistory",
-                label: "历史版本…",
-                click: () => openFileHistoryDialog(path),
             });
         }
         menu.addItem({

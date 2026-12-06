@@ -148,4 +148,3 @@ pnpm package    # 构建 + 打包(一条命令)
 - **待处理中心**:从 Obsidian triage 迁移,设置 → 文件与链接 →「打开待处理中心…」,聚合同步冲突副本(Dropbox/Syncthing/iCloud/手动)与库巡检规则级结果;支持刷新、扫描库问题、跳转处理、按条忽略 7/30 天,忽略状态存 `triage.json`
 - **冲突合并**:从 Obsidian time-machine 迁移,待处理中心里冲突条目的「合并」按行拆出差异块,可逐块保留当前/采用副本或一键全选;保存前把正本备份到 `/data/trash/time-machine/<时间>`,可选把冲突副本移到回收站
 - **链接格式转换**:从 Obsidian better-markdown-links 迁移,文件树右键 Markdown →「转换链接格式…」,支持 Wikilink → Markdown、Markdown → Wikilink、Markdown 改相对路径三种模式;先预览再写回,保留代码块/行内代码/frontmatter,写回前备份到 `/data/trash/links-convert/<时间>`
-- **文件历史**:从 Obsidian save-control / time-machine 迁移,设置 → 文件与打开 →「保留 Markdown 历史」默认开启,每次真正落盘前保存上一版到插件本地历史(单文件最多 30 版、1.5MB 上限);文件树右键 Markdown →「历史版本…」查看与当前文件的逐行差异,可另存为 `*.history-*.md` 恢复副本
