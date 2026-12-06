@@ -8644,6 +8644,171 @@ button.syfe-editor__arrow--exp:hover {
     font-variant-numeric: tabular-nums;
 }
 
+/* --- 库变更日志 --- */
+.syfe-vlog {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-vlog__head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+    flex: none;
+}
+
+.syfe-vlog__stats {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 13px;
+}
+
+.syfe-vlog__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-vlog__toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.syfe-vlog__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.syfe-vlog__rec {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-vlog__rec > summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    cursor: pointer;
+    font-size: 13px;
+    list-style: none;
+}
+
+.syfe-vlog__rec > summary::-webkit-details-marker {
+    display: none;
+}
+
+.syfe-vlog__rec > summary::before {
+    content: "▸";
+    color: var(--b3-theme-on-surface);
+    font-size: 10px;
+}
+
+.syfe-vlog__rec[open] > summary::before {
+    content: "▾";
+}
+
+.syfe-vlog__time {
+    font-variant-numeric: tabular-nums;
+    flex: none;
+}
+
+.syfe-vlog__trigger {
+    font-size: 11px;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    flex: none;
+}
+
+.syfe-vlog__count {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-vlog__total {
+    flex: none;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-vlog__body {
+    border-top: 1px solid var(--b3-border-color);
+    padding: 6px 8px 8px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 320px;
+    overflow: auto;
+}
+
+.syfe-vlog__group-title {
+    font-size: 12px;
+    font-weight: 600;
+    margin-bottom: 2px;
+}
+
+.syfe-vlog__group-title.is-add {
+    color: var(--b3-theme-success);
+}
+
+.syfe-vlog__group-title.is-del {
+    color: var(--b3-theme-error);
+}
+
+.syfe-vlog__path {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    padding: 2px 4px;
+    border-radius: 3px;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-vlog__path:hover {
+    background: var(--b3-list-hover);
+}
+
+.syfe-vlog__path.is-add {
+    color: var(--b3-theme-success);
+}
+
+.syfe-vlog__path.is-del {
+    color: var(--b3-theme-error);
+    text-decoration: line-through;
+}
+
+.syfe-vlog__foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex: none;
+}
+
+
 /* --- 模板（Templater） --- */
 .syfe-tpl {
     display: flex;

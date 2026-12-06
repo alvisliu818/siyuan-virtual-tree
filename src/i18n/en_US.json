@@ -18,5 +18,6 @@
     "openBrowser": "Web browser",
     "openRecorder": "Media recorder",
     "openStyleSettings": "Appearance variables",
-    "openAiChat": "AI chat"
+    "openAiChat": "AI chat",
+    "openVaultLog": "Vault change log"
 }
