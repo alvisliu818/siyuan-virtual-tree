@@ -23,7 +23,7 @@
 - **音乐库**:从 Obsidian music-player 迁移的最小版,设置 → 文件与链接 → 音乐库或命令面板「音乐库」;扫描 `/data` 与挂载根下的 mp3/wav/ogg/m4a/flac/aac 等音频,支持搜索、收藏、顺序/列表循环/单曲循环/随机、倍速与音量;播放后右下角常驻浮动条,**关闭对话框或切换页签都不会停**;同名 `.lrc` / `.srt` / `.vtt` 会显示在浮动条并支持展开歌词面板、点歌词跳转;不解析 ID3 封面,不联网
 - **CSS 片段**:从 Obsidian css-editor 迁移的外观能力,设置 → 外观 → CSS 片段,新建/编辑/启用片段并立即注入界面;只影响外观,不改文档内容
 - **停靠栏整理**:从 Obsidian ribbon-organizer 迁移的最小版,设置 → 外观 → 管理停靠栏图标;勾选隐藏左侧/右侧停靠栏图标,用 ↑ / ↓ 调整同侧顺序,给相邻图标填同一个分组名即可在组首显示分隔线;按 `data-type` 与容器持久化,升级或重新布局后仍保持;插件停用时自动恢复隐藏项并尽量还原顺序
-- **状态栏整理**:从 Obsidian ribbon-organizer 的状态栏能力迁移,设置 → 外观 → 管理状态栏图标;勾选隐藏/恢复状态栏条目,按 `data-statusbar-entry` 持久化,插件停用时自动恢复,不移动顺序
+- **状态栏整理**:从 Obsidian ribbon-organizer 的状态栏能力迁移,设置 → 外观 → 管理状态栏图标;勾选隐藏/恢复状态栏条目,并用 ↑ / ↓ 在左侧或右侧内调整顺序(不跨 spacer),按 `data-statusbar-entry` 持久化,插件停用时自动恢复隐藏项并尽量还原顺序
 - **未链接文件**:从 Obsidian find-unlinked-files 迁移,设置 → 文件与链接 → 未链接文件,扫描挂载根下没有被其他 Markdown 用 wikilink/相对链接引用过的文件,结果可直接打开
 - **失效双链与修复**:从 Obsidian vault-lint / external-rename-handler 迁移,设置 → 文件与链接 → 失效双链与修复,列出 Markdown 里无法解析的裸名 `[[链接]]`;对「去扩展名/空格/连字符/下划线后唯一匹配」的候选给出建议,可逐条或批量写回,写回前自动保存版本历史,歧义候选不猜
 - **文件属性**:从 Obsidian file-props 迁移,设置 → 文件与链接 → 编辑文件属性,按 key/value 行编辑 Markdown 顶部 YAML frontmatter;默认带出当前可见笔记。属性值里的 `[文字](链接)` 会显示为可点击链接,支持外链与当前文件相对路径(frontmatter-markdown-links 的最小版)

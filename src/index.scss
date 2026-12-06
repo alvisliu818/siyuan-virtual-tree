@@ -10816,3 +10816,30 @@ button.syfe-editor__arrow--exp:hover {
     stroke-width: 1.5;
     cursor: grab;
 }
+.syfe-status-organizer__group {
+    padding: 5px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    font-weight: 600;
+}
+.syfe-status-organizer__check {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+}
+.syfe-status-organizer__move {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 2px;
+}
+.syfe-status-organizer__move .b3-button {
+    min-width: 24px;
+    height: 24px;
+    padding: 0 4px;
+    line-height: 1;
+}
