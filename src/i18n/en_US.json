@@ -26,5 +26,6 @@
     "openDuplicateAttachments": "Find duplicate attachments",
     "openAttachmentImport": "Import attachment",
     "openDocHighlights": "Extract document highlights",
-    "openDocClean": "Clean document"
+    "openDocClean": "Clean document",
+    "openPropertyBrowser": "Property gallery"
 }

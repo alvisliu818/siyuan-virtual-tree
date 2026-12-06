@@ -129,6 +129,7 @@ import {openDocCleanDialog} from "./components/doc-clean-dialog";
 import {openImageInfoDialog} from "./components/image-info-dialog";
 import {openAttachmentImportDialog} from "./components/attachment-import-dialog";
 import {openPdfInfoDialog} from "./components/pdf-info-dialog";
+import {openPropertyBrowserDialog} from "./components/property-browser-dialog";
 import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
 import {readPdfMetadata as readPdfMetadataData} from "./utils/pdf-metadata";
 import {cleanMarkdown as cleanMarkdownTextData, type DocCleanOp} from "./utils/doc-clean";
@@ -810,6 +811,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openDocClean",
             hotkey: "",
             callback: () => openDocCleanDialog(this),
+        });
+        this.addCommand({
+            langKey: "openPropertyBrowser",
+            hotkey: "",
+            callback: () => openPropertyBrowserDialog(this),
         });
 
         // 命令:打开终端
@@ -1571,6 +1577,11 @@ export default class FileEditorPlugin extends Plugin {
         openAttachmentImportDialog(this);
     }
 
+    // 设置/命令用:按 frontmatter 属性浏览 Markdown
+    openPropertyBrowser(): void {
+        openPropertyBrowserDialog(this);
+    }
+
     // 脚本/测试用:直接取重复附件扫描结果
     scanDuplicateAttachments(): ReturnType<typeof scanDuplicateAttachmentsData> {
         return scanDuplicateAttachmentsData();
@@ -2047,6 +2058,12 @@ export default class FileEditorPlugin extends Plugin {
         importAttachBtn.textContent = "导入附件…";
         importAttachBtn.addEventListener("click", () => openAttachmentImportDialog(this));
         addRow("openFiles", "导入附件", "从 Obsidian attachment-manager 迁移：选择或拖入一个/多个图片、PDF、Office、音视频等文件，逐个上传到当前附件保存目录并生成同名 .md 元数据笔记；可填标签、来源、描述，图片可写入尺寸与 EXIF，原文件不改动", importAttachBtn);
+
+        const propertyBrowserBtn = document.createElement("button");
+        propertyBrowserBtn.className = "b3-button b3-button--outline";
+        propertyBrowserBtn.textContent = "打开属性画廊…";
+        propertyBrowserBtn.addEventListener("click", () => openPropertyBrowserDialog(this));
+        addRow("openFiles", "属性画廊", "从 Obsidian vault-explorer 迁移：只读扫描 Markdown 的 YAML frontmatter，以卡片网格按属性筛选（可叠加全文搜索与属性值过滤），显示封面、标签、字段和更新时间；点击卡片用插件页签打开，不改文件", propertyBrowserBtn);
 
         const dupAttachBtn = document.createElement("button");
         dupAttachBtn.className = "b3-button b3-button--outline";
