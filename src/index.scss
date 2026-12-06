@@ -10758,3 +10758,39 @@ button.syfe-editor__arrow--exp:hover {
     stroke-width: 1.5;
     cursor: crosshair;
 }
+.syfe-excalidraw__inspector {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+.syfe-excalidraw__inspector[hidden] {
+    display: none;
+}
+.syfe-excalidraw__inspector label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-excalidraw__inspector input[type="color"] {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    background: none;
+    cursor: pointer;
+}
+.syfe-excalidraw__inspector select {
+    height: 24px;
+    font-size: 12px;
+}
