@@ -8808,6 +8808,93 @@ button.syfe-editor__arrow--exp:hover {
     flex: none;
 }
 
+/* --- 代码符号搜索 --- */
+.syfe-symbols {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-symbols__bar {
+    display: flex;
+    gap: 8px;
+    flex: none;
+}
+
+.syfe-symbols__query {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-symbols__status {
+    flex: none;
+}
+
+.syfe-symbols__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.syfe-symbols__item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    padding: 5px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.syfe-symbols__item:hover {
+    background: var(--b3-list-hover);
+}
+
+.syfe-symbols__kind {
+    flex: none;
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-symbols__name {
+    flex: 0 1 auto;
+    min-width: 80px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--b3-font-family-code);
+}
+
+.syfe-symbols__file {
+    flex: none;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-symbols__path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+}
+
+
 
 /* --- 模板（Templater） --- */
 .syfe-tpl {

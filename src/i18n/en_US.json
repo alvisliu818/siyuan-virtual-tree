@@ -19,5 +19,6 @@
     "openRecorder": "Media recorder",
     "openStyleSettings": "Appearance variables",
     "openAiChat": "AI chat",
-    "openVaultLog": "Vault change log"
+    "openVaultLog": "Vault change log",
+    "openCodeSymbols": "Code symbol search"
 }
