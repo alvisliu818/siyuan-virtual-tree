@@ -50,7 +50,7 @@ import {buildEditorAllPanel, buildEditorGroupPanel, getEditorSubgroups} from "./
 import {createSettingsPanel, settingsRow, SettingsPanel} from "./settings/plugin-settings-dialog";
 // 自定义快捷键:录入(hotkeyFromEvent)+ 规范化/显示
 import {normalizeHotkeyText, formatHotkey, hotkeyFromEvent} from "./utils/hotkey";
-import {querySQL, lsNotebooks} from "./api/file";
+import {querySQL, lsNotebooks, readBinaryFile, uploadAsset} from "./api/file";
 import {basename} from "./utils/path";
 import {isMobileFrontend} from "./utils/platform";
 import {openCreateSiyuanDocDialog, fileBaseName} from "./components/siyuan-new-doc";
@@ -113,6 +113,7 @@ import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
 import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {openCurrentViewDialog} from "./components/current-view-dialog";
+import {initAttachmentLocation, getAttachmentAssetsDirPath, setAttachmentDir} from "./utils/attachment-location";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -546,6 +547,7 @@ export default class FileEditorPlugin extends Plugin {
             await initStyleSettings(this);
             await initOpenTabSettings(this);
             await initCurrentViewRules(this);
+            await initAttachmentLocation(this);
             initDiagnostics();
             // 库变更日志:启动后按需自动打点(距上次超过 20 小时),再挂每小时检查
             void initVaultLog(this).catch(e => console.warn("[siyuan-file-editor] 库变更日志初始化失败:", e));
@@ -1451,6 +1453,13 @@ export default class FileEditorPlugin extends Plugin {
         return createAttachmentSidecar(this as any, path);
     }
 
+    // 供设置测试/脚本用:把一个本地文件上传到当前「附件保存目录」,返回资源路径
+    async importFileAsAsset(path: string): Promise<string> {
+        const url = await uploadAsset(basename(path), await readBinaryFile(path));
+        showMessage(`已上传资源：${url}`, 3500, "info");
+        return url;
+    }
+
     // 设置/命令用:打开空文件夹清理面板
     openEmptyDirs(): void {
         openEmptyDirsDialog(this as any);
@@ -1960,6 +1969,28 @@ export default class FileEditorPlugin extends Plugin {
         viewRulesBtn.textContent = "编辑规则…";
         viewRulesBtn.addEventListener("click", () => openCurrentViewDialog(this));
         addRow("openFiles", "打开视图规则", "从 Obsidian current-view 迁移的最小版：按路径子串或正则自动选择 Markdown 视图模式（实时 / 源码 / 阅读）。第一条命中的规则生效；没有命中时继续使用全局阅读模式和 Markdown 默认模式。显式指定模式的打开请求（如搜索跳转）优先于规则", viewRulesBtn);
+
+        const attachDirWrap = document.createElement("div");
+        attachDirWrap.className = "syfe-attach-dir";
+        const attachDirInput = document.createElement("input");
+        attachDirInput.className = "b3-text-field syfe-attach-dir__input";
+        attachDirInput.placeholder = "assets";
+        attachDirInput.value = getAttachmentAssetsDirPath();
+        const attachDirSave = document.createElement("button");
+        attachDirSave.className = "b3-button b3-button--outline";
+        attachDirSave.textContent = "保存";
+        attachDirSave.addEventListener("click", async () => {
+            try {
+                const saved = await setAttachmentDir(this, attachDirInput.value);
+                attachDirInput.value = saved;
+                showMessage(saved ? `附件保存目录：${saved}` : "已恢复默认 assets 目录", 3000, "info");
+            } catch (e) {
+                attachDirInput.value = getAttachmentAssetsDirPath();
+                showMessage((e as Error)?.message || "保存失败", 4000, "error");
+            }
+        });
+        attachDirWrap.append(attachDirInput, attachDirSave);
+        addRow("openFiles", "附件保存目录", "从 Obsidian custom-attachment-location 迁移的最小版：本插件上传资源时使用的 data 下相对目录，例如 custom-assets 或 assets/notes；留空使用思源默认 assets/。不会改变思源原生粘贴/拖入的保存位置，路径不能包含 .. 或盘符", attachDirWrap);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";
