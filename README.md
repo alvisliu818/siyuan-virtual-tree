@@ -158,7 +158,7 @@ pnpm package    # 构建 + 打包(一条命令)
 - **链接格式转换**:从 Obsidian better-markdown-links 迁移,文件树右键 Markdown →「转换链接格式…」,支持 Wikilink → Markdown、Markdown → Wikilink、Markdown 改相对路径三种模式;先预览再写回,保留代码块/行内代码/frontmatter,写回前备份到 `/data/trash/links-convert/<时间>`
 - **Draw.io**:从 Obsidian drawio 迁移,文件树右键 `.drawio` / `.dio` →「用 Draw.io 打开…」,通过 embed.diagrams.net 的 postMessage 协议加载与回写原文件;需要联网,离线时只提示加载失败,不改文件
 - **网页浏览器**:从 Obsidian browser 迁移为对话框形态,设置行「打开网页浏览器…」或命令面板「网页浏览器」,支持地址栏、刷新、外部打开与收藏(`web-browser.json`);受站点 X-Frame-Options/CSP 限制时用外部打开
-- **媒体录制**:从 Obsidian audio-recorder / media-journal 迁移,设置行「打开媒体录制…」或命令面板「媒体录制」,支持麦克风、摄像头、屏幕三种来源,MediaRecorder 录制后保存到思源 `assets` 并复制资源链接;屏幕录制走系统选择器,无权限时只提示,不产生文件
+- **媒体录制**:从 Obsidian audio-recorder / media-journal 迁移,设置行「打开媒体录制…」或命令面板「媒体录制」,支持麦克风、摄像头、屏幕三种来源,MediaRecorder 录制后保存到思源 `assets` 并复制资源链接;新增低/标准/高三档质量(分辨率+码率)、画中画预览、暂停/继续,以及「保存后插入当前笔记」;屏幕录制走系统选择器,无权限时只提示,不产生文件
 - **PDF 查看**:从 Obsidian office-suite 的 PDF 能力迁移,`.pdf` 由独立只读页签打开,使用 Electron/Chromium 原生 PDF 阅读器(页码、缩放、下载、打印),支持反向链接面板和外部应用打开
 - **外观变量**:从 Obsidian style-settings 迁移为轻量版,设置行「编辑外观变量…」或命令面板「外观变量」,可视化覆盖主题主色、背景、字体、字号、行高、圆角等常用 CSS 变量,并支持按 `--变量名: 值` 行追加任意自定义 CSS 变量;实时生效并持久化到 `style-settings.json`,不做主题 CSS 的 `@settings` 解析
 - **居中光标**:从 Obsidian scrolling 的 centered cursor 迁移,设置项「CM6 居中光标」开启后,Markdown(cm6)编辑时把接近视口边缘的光标滚回中央(打字机模式),默认关闭;阅读位置记忆沿用既有 `scroll-positions.json`
