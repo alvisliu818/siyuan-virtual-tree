@@ -13,5 +13,6 @@
     "openDiagnostics": "Plugin Diagnostics",
     "openCssSnippets": "CSS Snippets",
     "openEmptyDirs": "Empty Folders",
-    "openVaultLint": "Vault Lint"
+    "openVaultLint": "Vault Lint",
+    "openTriage": "Triage"
 }
