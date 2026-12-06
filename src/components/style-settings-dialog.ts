@@ -1,6 +1,14 @@
 // 外观变量对话框:实时预览 + 自动保存 + 一键重置。
 import {Dialog, showMessage} from "siyuan";
-import {STYLE_VARS, getStyleValue, setStyleValue, resetStyleSettings, type StyleVarDef} from "../utils/style-settings";
+import {
+    STYLE_VARS,
+    getStyleValue,
+    getCustomStyleVars,
+    setStyleValue,
+    setCustomStyleVars,
+    resetStyleSettings,
+    type StyleVarDef,
+} from "../utils/style-settings";
 
 function escapeHTML(s: string): string {
     return s.replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
@@ -32,11 +40,21 @@ export function openStyleSettingsDialog(): void {
         </div>`;
     }).join("");
 
+    const customText = getCustomStyleVars().map(v => `${v.key}: ${v.value}`).join("\n");
+
     const dialog = new Dialog({
         title: "外观变量",
         content: `<div class="b3-dialog__content syfe-style">
             <div class="syfe-orphan__hint">直接覆盖思源主题 CSS 变量，改动实时生效并自动保存；清空输入框恢复主题默认值。只覆盖下面列出的变量，不改主题文件。</div>
             <div class="syfe-style__list">${rows}</div>
+            <div class="syfe-style__custom">
+                <div class="syfe-style__custom-title">自定义变量 <span>每行一个 <code>--变量名: 值</code>，可覆盖任意主题变量；同名时优先于上面的固定项</span></div>
+                <textarea class="b3-text-field fn__block syfe-style__custom-text" id="syfe-style-custom" rows="5" spellcheck="false" placeholder="--b3-theme-primary-light: #e8f0fe&#10;--b3-border-radius: 8px">${escapeHTML(customText)}</textarea>
+                <div class="syfe-style__custom-actions">
+                    <button class="b3-button b3-button--outline" id="syfe-style-custom-apply">应用自定义变量</button>
+                    <span class="syfe-orphan__status" id="syfe-style-custom-status"></span>
+                </div>
+            </div>
             <div class="syfe-style__actions">
                 <button class="b3-button b3-button--outline" id="syfe-style-reset">全部重置</button>
                 <span class="syfe-orphan__status" id="syfe-style-status">已自动保存</span>
@@ -70,6 +88,24 @@ export function openStyleSettingsDialog(): void {
             setStyleValue(key, colorInput.value);
             markSaved();
         });
+    });
+
+    dialog.element.querySelector("#syfe-style-custom-apply")?.addEventListener("click", () => {
+        const textarea = dialog.element.querySelector("#syfe-style-custom") as HTMLTextAreaElement;
+        const customStatus = dialog.element.querySelector("#syfe-style-custom-status") as HTMLElement;
+        const map: Record<string, string> = {};
+        for (const line of textarea.value.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith("#")) continue;
+            const idx = trimmed.indexOf(":");
+            if (idx <= 0) continue;
+            map[trimmed.slice(0, idx).trim()] = trimmed.slice(idx + 1).trim();
+        }
+        const res = setCustomStyleVars(map);
+        markSaved();
+        customStatus.textContent = res.ignored.length
+            ? `已应用 ${res.applied} 个；忽略 ${res.ignored.length} 个格式不正确的键`
+            : `已应用 ${res.applied} 个自定义变量`;
     });
 
     dialog.element.querySelector("#syfe-style-reset")?.addEventListener("click", () => {
