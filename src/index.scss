@@ -2395,6 +2395,417 @@ button.syfe-editor__arrow--exp:hover {
     overflow: hidden;
 }
 
+/* 正文/幻灯片 + 右侧标注栏 */
+.syfe-office__main {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    overflow: hidden;
+}
+
+/* --- Office 标注(Word/PPT) --- */
+.syfe-ann-panel {
+    flex: 0 0 300px;
+    max-width: 300px;
+    min-width: 220px;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    overflow: hidden;
+}
+
+.syfe-ann-panel--hidden {
+    display: none;
+}
+
+.syfe-ann-panel__head {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 8px 8px 6px 12px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-ann-panel__title {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.syfe-ann-panel__count {
+    display: inline-block;
+    min-width: 18px;
+    padding: 0 5px;
+    margin-left: 2px;
+    border-radius: 9px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    font-size: 11px;
+    line-height: 18px;
+    text-align: center;
+}
+
+.syfe-ann-panel__slide,
+.syfe-ann-panel__close {
+    flex-shrink: 0;
+    padding: 2px 6px !important;
+    font-size: 12px;
+}
+
+.syfe-ann-panel__hint {
+    flex-shrink: 0;
+    padding: 6px 12px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.55;
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+.syfe-ann-panel__list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 2px 6px 12px;
+}
+
+.syfe-ann-panel__empty {
+    padding: 32px 14px;
+    text-align: center;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.55;
+    font-size: 12px;
+    line-height: 1.8;
+}
+
+.syfe-ann-item {
+    display: flex;
+    gap: 7px;
+    padding: 8px 6px;
+    margin: 2px 0;
+    border-radius: 5px;
+    cursor: pointer;
+
+    &:hover {
+        background: var(--b3-theme-background);
+    }
+}
+
+.syfe-ann-item__dot {
+    flex: 0 0 8px;
+    width: 8px;
+    height: 8px;
+    margin-top: 5px;
+    border-radius: 50%;
+// 颜色类同时用于高亮、色块和圆点
+    background: rgba(255, 213, 0, 0.85);
+}
+
+.syfe-ann-c-yellow { background: rgba(255, 213, 0, 0.85); }
+.syfe-ann-c-green { background: rgba(120, 220, 120, 0.85); }
+.syfe-ann-c-blue { background: rgba(120, 180, 255, 0.85); }
+.syfe-ann-c-pink { background: rgba(255, 150, 200, 0.85); }
+.syfe-ann-c-purple { background: rgba(190, 140, 255, 0.85); }
+
+.syfe-ann-item__main {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-ann-item__quote {
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--b3-theme-on-surface);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    word-break: break-word;
+}
+
+.syfe-ann-item__note {
+    margin-top: 3px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.72;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    word-break: break-word;
+
+    &.is-empty {
+        opacity: 0.42;
+        font-style: italic;
+    }
+}
+
+.syfe-ann-item__meta {
+    margin-top: 3px;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.42;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-ann-item__ops {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    flex-shrink: 0;
+    opacity: 0;
+    transition: opacity 0.12s ease;
+
+    .b3-button {
+        padding: 0 4px !important;
+        font-size: 11px;
+        line-height: 18px;
+        min-height: 18px;
+    }
+}
+
+.syfe-ann-item:hover .syfe-ann-item__ops {
+    opacity: 1;
+}
+
+.syfe-ann-danger {
+    color: #c62828 !important;
+}
+
+/* 正文高亮覆盖层:不修改 Quill / contenteditable 的文本节点 */
+.syfe-ann-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 12;
+    pointer-events: none;
+    overflow: hidden;
+}
+
+.syfe-ann-hl {
+    position: absolute;
+    z-index: 1;
+    border-radius: 2px;
+    opacity: 0.48;
+    pointer-events: none;
+    box-shadow: inset 0 -1px 0 rgba(120, 80, 0, 0.18);
+}
+
+.syfe-ann-slide-mark {
+    position: absolute;
+    z-index: 2;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: #f59e0b;
+    color: #fff;
+    font-size: 11px;
+    line-height: 18px;
+    text-align: center;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+/* 选中文字后的浮动「标注」按钮 */
+.syfe-ann-bubble {
+    position: fixed;
+    z-index: 2147483000;
+    display: flex;
+    align-items: center;
+    padding: 4px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 999px;
+    background: var(--b3-theme-background);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+
+    button {
+        height: 26px;
+        padding: 0 13px;
+        border: 0;
+        border-radius: 999px;
+        background: #2563eb;
+        color: #fff;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 26px;
+        cursor: pointer;
+
+        &:hover {
+            background: #1d4ed8;
+        }
+    }
+}
+
+/* 新建/编辑批注的浮层 */
+.syfe-ann-composer {
+    position: fixed;
+    z-index: 2147483001;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    box-shadow: 0 10px 34px rgba(0, 0, 0, 0.24);
+    font-size: 12px;
+}
+
+.syfe-ann-composer__head,
+.syfe-ann-pop__head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 600;
+}
+
+.syfe-ann-composer__quote {
+    max-height: 54px;
+    overflow: auto;
+    margin: 8px 0 6px;
+    padding: 4px 7px;
+    border-left: 3px solid #f5c542;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    opacity: 0.72;
+    font-size: 11px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.syfe-ann-composer__note {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 72px;
+    resize: vertical;
+    padding: 6px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    outline: none;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    font: inherit;
+    line-height: 1.5;
+
+    &:focus {
+        border-color: var(--b3-theme-primary);
+    }
+}
+
+.syfe-ann-composer__colors {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: 8px 0;
+}
+
+.syfe-ann-sw {
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 2px solid var(--b3-theme-background);
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px var(--b3-border-color);
+    cursor: pointer;
+
+    &.on {
+        box-shadow: 0 0 0 2px var(--b3-theme-primary);
+    }
+}
+
+.syfe-ann-sw-yellow { background: rgba(255, 213, 0, 0.95); }
+.syfe-ann-sw-green { background: rgba(120, 220, 120, 0.95); }
+.syfe-ann-sw-blue { background: rgba(120, 180, 255, 0.95); }
+.syfe-ann-sw-pink { background: rgba(255, 150, 200, 0.95); }
+.syfe-ann-sw-purple { background: rgba(190, 140, 255, 0.95); }
+
+.syfe-ann-composer__foot,
+.syfe-ann-pop__foot {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.syfe-ann-composer__tip {
+    font-size: 10px;
+    opacity: 0.45;
+}
+
+.syfe-ann-primary {
+    color: #2563eb !important;
+    font-weight: 600;
+}
+
+/* 点击高亮后的批注浮层 */
+.syfe-ann-pop {
+    position: fixed;
+    z-index: 2147483001;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    box-shadow: 0 10px 34px rgba(0, 0, 0, 0.24);
+    font-size: 12px;
+}
+
+.syfe-ann-pop__title {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 11px;
+    opacity: 0.55;
+}
+
+.syfe-ann-pop__quote {
+    margin: 8px 0 6px;
+    padding: 4px 7px;
+    border-left: 3px solid #f5c542;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    opacity: 0.72;
+    font-size: 11px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.syfe-ann-pop__note {
+    max-height: 150px;
+    overflow: auto;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.syfe-ann-pop__meta {
+    margin-top: 6px;
+    font-size: 10px;
+    opacity: 0.4;
+}
+
+.syfe-ann-pop__foot {
+    margin-top: 8px;
+    padding-top: 7px;
+    border-top: 1px solid var(--b3-border-color);
+}
+
+/* Quill 的滚动容器作为高亮覆盖层定位基准 */
+.syfe-office--doc .ql-container {
+    position: relative;
+}
+
+/* Word 的高亮层挂在滚动容器上,高度是可视区;允许子块伸到长文档下方 */
+.syfe-office--doc .syfe-ann-layer {
+    overflow: visible;
+}
+
+
 /* --- 电子表格 --- */
 .syfe-office--sheet {
     .syfe-office__sheet-mount {
@@ -2414,6 +2825,7 @@ button.syfe-editor__arrow--exp:hover {
     }
 
     .syfe-office__doc-editor {
+        position: relative;
         flex: 1;
         min-height: 0;
         display: flex;
