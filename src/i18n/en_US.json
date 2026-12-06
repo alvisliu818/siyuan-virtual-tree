@@ -22,5 +22,6 @@
     "openVaultLog": "Vault change log",
     "openCodeSymbols": "Code symbol search",
     "saveAllOpenFiles": "Save all open files",
-    "openTracetime": "File time tracking"
+    "openTracetime": "File time tracking",
+    "openDuplicateAttachments": "Find duplicate attachments"
 }

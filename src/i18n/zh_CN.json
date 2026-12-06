@@ -22,5 +22,6 @@
     "openVaultLog": "库变更日志",
     "openCodeSymbols": "代码符号搜索",
     "saveAllOpenFiles": "保存所有打开的文件",
-    "openTracetime": "文件用时统计"
+    "openTracetime": "文件用时统计",
+    "openDuplicateAttachments": "查找重复附件"
 }

@@ -116,6 +116,8 @@ import {openCurrentViewDialog} from "./components/current-view-dialog";
 import {initAttachmentLocation, getAttachmentAssetsDirPath, setAttachmentDir} from "./utils/attachment-location";
 import {initTracetime, stopTracetime, flushTracetime as flushTracetimeData, getTracetimeStats as readTracetimeStats, clearTracetime as clearTracetimeData} from "./utils/tracetime";
 import {openTracetimeDialog} from "./components/tracetime-dialog";
+import {scanDuplicateAttachments as scanDuplicateAttachmentsData} from "./utils/attachment-duplicates";
+import {openDuplicateAttachmentsDialog} from "./components/duplicate-attachments-dialog";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -773,6 +775,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openTracetime",
             hotkey: "",
             callback: () => openTracetimeDialog(this),
+        });
+        this.addCommand({
+            langKey: "openDuplicateAttachments",
+            hotkey: "",
+            callback: () => openDuplicateAttachmentsDialog(this),
         });
 
         // 命令:打开终端
@@ -1471,6 +1478,16 @@ export default class FileEditorPlugin extends Plugin {
         openUnusedAttachmentsDialog(this as any);
     }
 
+    // 设置/命令用:打开重复附件扫描面板
+    openDuplicateAttachments(): void {
+        openDuplicateAttachmentsDialog(this);
+    }
+
+    // 脚本/测试用:直接取重复附件扫描结果
+    scanDuplicateAttachments(): ReturnType<typeof scanDuplicateAttachmentsData> {
+        return scanDuplicateAttachmentsData();
+    }
+
     // 命令/测试用:对指定 Markdown 打开「重命名并更新引用」面板
     openSafeRename(path: string): void {
         openSafeRenameDialog(path);
@@ -1924,6 +1941,12 @@ export default class FileEditorPlugin extends Plugin {
         unusedAttachBtn.textContent = "查找未引用附件…";
         unusedAttachBtn.addEventListener("click", () => openUnusedAttachmentsDialog(this as any));
         addRow("openFiles", "未引用附件", "扫描图片/PDF/Office/音视频等二进制附件，列出没有被任何 Markdown 引用过的文件，按体积排序；只读扫描，不删除。扫描上限 5000 个文件", unusedAttachBtn);
+
+        const dupAttachBtn = document.createElement("button");
+        dupAttachBtn.className = "b3-button b3-button--outline";
+        dupAttachBtn.textContent = "查找重复附件…";
+        dupAttachBtn.addEventListener("click", () => openDuplicateAttachmentsDialog(this));
+        addRow("openFiles", "重复附件", "从 Obsidian attachment-manager 迁移：扫描 /data/assets 与当前附件保存目录，按 SHA-256 找出字节完全相同的附件，显示可回收体积；只读扫描，不删除。最多 800 个文件、单文件 15MB、目录深度 2 层", dupAttachBtn);
 
         const emptyDirsBtn = document.createElement("button");
         emptyDirsBtn.className = "b3-button b3-button--outline";
