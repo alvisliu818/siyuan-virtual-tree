@@ -1,0 +1,117 @@
+// OnlyOffice 接入配置。
+//
+// 存放在插件数据目录独立的 onlyoffice.json 里，不塞进 EditorConfig：
+// - 只有 Office 页签用得到，避免每次保存普通设置都重建整份 config；
+// - 服务器地址/JWT 属于连接凭据，和界面设置分开更好排查。
+//
+// 本模块只做“配置与路径规则”，不碰 DOM、不启动服务器。
+
+import type {Plugin} from "siyuan";
+import {basename} from "../../utils/path";
+
+export interface OnlyOfficeSettings {
+    /** 总开关；关闭时仍走插件自带的 docx/pptx/xlsx/pdf 预览引擎 */
+    enabled: boolean;
+    /** OnlyOffice Document Server 地址，如 http://127.0.0.1:8080 */
+    serverUrl: string;
+    /** Document Server 的 JWT 密钥；留空 = 不发送 token（仅建议本机测试） */
+    jwtSecret: string;
+    /** OnlyOffice 容器访问本机回调/文件服务时使用的主机名 */
+    localAddress: string;
+    /** 只读目录（每行一个，相对路径；空行忽略） */
+    readOnlyFolders: string;
+    /** 只读正则白名单（每行一个，命中即只读） */
+    readOnlyWhitelist: string;
+    /** 可编辑正则黑名单（每行一个，优先级最高） */
+    readOnlyBlacklist: string;
+    /** 调试日志 */
+    debugLogging: boolean;
+}
+
+export const DEFAULT_ONLYOFFICE_SETTINGS: OnlyOfficeSettings = {
+    enabled: false,
+    serverUrl: "http://127.0.0.1:8080",
+    jwtSecret: "",
+    localAddress: "host.docker.internal",
+    readOnlyFolders: "",
+    readOnlyWhitelist: "",
+    readOnlyBlacklist: "",
+    debugLogging: false,
+};
+
+const STORAGE_KEY = "onlyoffice.json";
+const SUPPORTED_EXTS = new Set(["docx", "xlsx", "pptx", "pdf"]);
+
+let cache: OnlyOfficeSettings = {...DEFAULT_ONLYOFFICE_SETTINGS};
+
+export function getOnlyOfficeSettings(): OnlyOfficeSettings {
+    return cache;
+}
+
+export async function initOnlyOfficeSettings(plugin: Plugin): Promise<void> {
+    try {
+        const raw = await plugin.loadData(STORAGE_KEY);
+        if (raw) {
+            const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+            cache = {...DEFAULT_ONLYOFFICE_SETTINGS, ...(parsed || {})};
+        }
+    } catch (e) {
+        console.warn("[syfe-onlyoffice] 读取配置失败，使用默认值:", e);
+        cache = {...DEFAULT_ONLYOFFICE_SETTINGS};
+    }
+}
+
+export async function saveOnlyOfficeSettings(plugin: Plugin, next: OnlyOfficeSettings): Promise<void> {
+    cache = {...DEFAULT_ONLYOFFICE_SETTINGS, ...next};
+    await plugin.saveData(STORAGE_KEY, JSON.stringify(cache));
+}
+
+export function normalizeOnlyOfficeServerUrl(raw: string): string {
+    return (raw || "").trim().replace(/\/+$/, "");
+}
+
+/** 文件扩展名是否由 OnlyOffice 接管 */
+export function isOnlyOfficeExtension(path: string): boolean {
+    const ext = (path.split(/[\\/]/).pop() || "").split(".").pop()?.toLowerCase() || "";
+    return SUPPORTED_EXTS.has(ext);
+}
+
+/** 当前配置下这个文件是否应该走 OnlyOffice */
+export function shouldUseOnlyOffice(path: string): boolean {
+    return cache.enabled === true && normalizeOnlyOfficeServerUrl(cache.serverUrl) !== "" && isOnlyOfficeExtension(path);
+}
+
+function normalizeRulePath(raw: string): string {
+    return (raw || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase();
+}
+
+function ruleLines(raw: string): string[] {
+    return (raw || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+}
+
+/** 与 Obsidian 模块一致：黑名单最高优先，其次只读目录/白名单；空规则 = 可编辑 */
+export function isOnlyOfficeReadOnly(path: string): boolean {
+    const normalized = normalizeRulePath(path);
+    const compile = (raw: string): RegExp[] => {
+        const out: RegExp[] = [];
+        for (const line of ruleLines(raw)) {
+            try {
+                out.push(new RegExp(line, "i"));
+            } catch {
+                // 无效正则忽略，避免一个笔误让整份配置失效
+            }
+        }
+        return out;
+    };
+    const blacklist = compile(cache.readOnlyBlacklist);
+    if (blacklist.some(r => r.test(normalized))) return false;
+
+    const folders = ruleLines(cache.readOnlyFolders).map(normalizeRulePath);
+    const inFolder = folders.some(folder => folder === "" || normalized === folder || normalized.startsWith(folder + "/"));
+    if (inFolder) return true;
+    return compile(cache.readOnlyWhitelist).some(r => r.test(normalized));
+}
+
+export function onlyOfficeTitle(path: string): string {
+    return basename(path) || "Document";
+}

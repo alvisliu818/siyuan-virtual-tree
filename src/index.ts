@@ -81,6 +81,8 @@ import {openOutlookMailDialog} from "./components/outlook-mail-dialog";
 import {initGitRepoStore} from "./api/git-repo";
 import {initLibraryStore} from "./api/library";
 import {openGitRepoDialog} from "./components/git-repo-dialog";
+import {openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
+import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
 import {onDidSaveModel} from "./editor/model-manager";
@@ -500,8 +502,9 @@ export default class FileEditorPlugin extends Plugin {
             await initOneDriveStore(this);
             await initOutlookMailStore(this);
             await initImapMailStore(this);
+            await initOnlyOfficeSettings(this);
         } catch (e) {
-            console.error("[siyuan-file-editor] 加载邮箱/网盘配置失败:", e);
+            console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice 配置失败:", e);
         }
         // 注册 Tab 类型
         this.addTab(asSiyuanCustom(createMountTreeTabConfig(this as any)));
@@ -1981,6 +1984,13 @@ export default class FileEditorPlugin extends Plugin {
         this.marketTopBarIconInput.className = "b3-switch";
         addRow("appearance", "顶栏「扩展市场」图标", "顶栏右侧的拼图图标,点击打开扩展市场;隐藏后仍可用命令面板或快捷键 ⇧⌘E 打开,保存后立即生效", this.marketTopBarIconInput);
 
+        // ---------- Office / OnlyOffice ----------
+        const onlyOfficeBtn = document.createElement("button");
+        onlyOfficeBtn.className = "b3-button b3-button--outline";
+        onlyOfficeBtn.textContent = "OnlyOffice 设置…";
+        onlyOfficeBtn.addEventListener("click", () => openOnlyOfficeSettingsDialog(this as any));
+        addRow("office", "OnlyOffice 编辑器", "接入独立运行的 OnlyOffice Document Server，用完整编辑器打开 docx/xlsx/pptx/pdf；不启用时仍走插件自带的 Office 预览/标注引擎。配置独立保存在 onlyoffice.json", onlyOfficeBtn);
+
         // ---------- 音视频播放器 ----------
         // 快捷键录入控件:点击输入框后直接按组合键(纯修饰键等待,Esc 取消);× 清空 = 禁用
         const makeHotkeyInput = (): {wrap: HTMLElement; input: HTMLInputElement} => {
@@ -2197,6 +2207,7 @@ export default class FileEditorPlugin extends Plugin {
         // ---------- 页面注册(树顺序) ----------
         addRowsPage("appearance", "外观");
         addRowsPage("openFiles", "文件与打开");
+        addRowsPage("office", "Office");
         addRowsPage("media", "音视频播放器");
         addRowsPage("virtualTree", "虚拟文档树");
         addRowsPage("docBreadcrumb", "文档面包屑");

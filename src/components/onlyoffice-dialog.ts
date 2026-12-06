@@ -1,0 +1,100 @@
+// OnlyOffice 设置对话框。
+// 独立于 EditorConfig：配置落在插件数据目录 onlyoffice.json，避免普通设置保存时丢字段。
+import {Dialog, showMessage} from "siyuan";
+import type {Plugin} from "siyuan";
+import {requestText} from "../office/onlyoffice/http";
+import {
+    DEFAULT_ONLYOFFICE_SETTINGS,
+    getOnlyOfficeSettings,
+    normalizeOnlyOfficeServerUrl,
+    saveOnlyOfficeSettings,
+    type OnlyOfficeSettings,
+} from "../office/onlyoffice/settings";
+
+function esc(s: string): string {
+    return (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function field(id: string, label: string, value: string, placeholder: string, type = "text"): string {
+    return `<label class="syfe-oo__field"><span>${esc(label)}</span><input id="${id}" type="${type}" class="b3-text-field fn__flex-1" value="${esc(value)}" placeholder="${esc(placeholder)}" /></label>`;
+}
+
+function area(id: string, label: string, value: string, placeholder: string): string {
+    return `<label class="syfe-oo__field syfe-oo__field--area"><span>${esc(label)}</span><textarea id="${id}" class="b3-text-field fn__flex-1" rows="3" placeholder="${esc(placeholder)}">${esc(value)}</textarea></label>`;
+}
+
+export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
+    const p = plugin || (window as any).syfePlugin;
+    if (!p) {
+        showMessage("OnlyOffice 设置需要插件实例", 3000, "error");
+        return;
+    }
+    const cfg = getOnlyOfficeSettings();
+    const dialog = new Dialog({
+        title: "OnlyOffice 设置",
+        content: `<div class="b3-dialog__content syfe-oo">
+            <div class="syfe-oo__hint">
+                <b>OnlyOffice Document Server</b> 需要单独运行（Docker 推荐）：
+                <code>docker run -i -t -d -p 8080:80 --restart=always -e JWT_ENABLED=true -e JWT_SECRET=你的密钥 onlyoffice/documentserver</code><br>
+                本机/局域网地址填 Document Server 地址；<b>回调主机</b>是容器访问思源所在电脑的地址，Docker Desktop 用 <code>host.docker.internal</code>，Linux 填宿主机局域网 IP。
+            </div>
+            <label class="syfe-oo__check"><input id="syfe-oo-enabled" type="checkbox" class="b3-switch" ${cfg.enabled ? "checked" : ""}/> 启用 OnlyOffice（docx/xlsx/pptx/pdf 优先用 Document Server 打开）</label>
+            ${field("syfe-oo-server", "Document Server 地址", cfg.serverUrl, "http://127.0.0.1:8080")}
+            ${field("syfe-oo-secret", "JWT 密钥", cfg.jwtSecret, "留空 = 不发送 token（仅本机测试）", "password")}
+            ${field("syfe-oo-local", "回调主机", cfg.localAddress, "host.docker.internal")}
+            ${area("syfe-oo-folders", "只读目录（每行一个）", cfg.readOnlyFolders, "例如：资料/归档")}
+            ${area("syfe-oo-white", "只读正则白名单（每行一个）", cfg.readOnlyWhitelist, "例如：^保密/")}
+            ${area("syfe-oo-black", "可编辑正则黑名单（每行一个，优先级最高）", cfg.readOnlyBlacklist, "例如：^公开/")}
+            <label class="syfe-oo__check"><input id="syfe-oo-debug" type="checkbox" class="b3-switch" ${cfg.debugLogging ? "checked" : ""}/> 输出调试日志</label>
+            <div class="syfe-oo__actions">
+                <button class="b3-button b3-button--outline" id="syfe-oo-test">测试连接</button>
+                <button class="b3-button b3-button--text" id="syfe-oo-save">保存</button>
+                <span class="syfe-oo__status" id="syfe-oo-status"></span>
+            </div>
+        </div>`,
+        width: "680px",
+    });
+    const q = (id: string) => dialog.element.querySelector("#" + id) as HTMLInputElement | HTMLTextAreaElement;
+    const status = dialog.element.querySelector("#syfe-oo-status") as HTMLElement;
+    const setStatus = (text: string, error = false) => {
+        status.textContent = text;
+        status.classList.toggle("syfe-oo__status--error", error);
+    };
+    const read = (): OnlyOfficeSettings => ({
+        ...DEFAULT_ONLYOFFICE_SETTINGS,
+        enabled: (q("syfe-oo-enabled") as HTMLInputElement).checked,
+        serverUrl: normalizeOnlyOfficeServerUrl(q("syfe-oo-server").value),
+        jwtSecret: q("syfe-oo-secret").value.trim(),
+        localAddress: q("syfe-oo-local").value.trim() || DEFAULT_ONLYOFFICE_SETTINGS.localAddress,
+        readOnlyFolders: q("syfe-oo-folders").value,
+        readOnlyWhitelist: q("syfe-oo-white").value,
+        readOnlyBlacklist: q("syfe-oo-black").value,
+        debugLogging: (q("syfe-oo-debug") as HTMLInputElement).checked,
+    });
+    dialog.element.querySelector("#syfe-oo-test")?.addEventListener("click", async () => {
+        const next = read();
+        setStatus("测试中…");
+        try {
+            const url = `${next.serverUrl}/web-apps/apps/api/documents/api.js`;
+            const r = await requestText(url, {method: "HEAD", timeoutMs: 8000});
+            if (r.status >= 200 && r.status < 400) setStatus(`连接成功（HTTP ${r.status}）`);
+            else setStatus(`服务器返回 HTTP ${r.status}，请检查地址`, true);
+        } catch (e) {
+            setStatus(`连接失败：${(e as Error)?.message || e}`, true);
+        }
+    });
+    dialog.element.querySelector("#syfe-oo-save")?.addEventListener("click", async () => {
+        const next = read();
+        if (next.enabled && !next.serverUrl) {
+            setStatus("启用时必须填写 Document Server 地址", true);
+            return;
+        }
+        try {
+            await saveOnlyOfficeSettings(p, next);
+            showMessage("OnlyOffice 设置已保存；已打开的 Office 页签重开生效", 3500, "info");
+            dialog.destroy();
+        } catch (e) {
+            setStatus(`保存失败：${(e as Error)?.message || e}`, true);
+        }
+    });
+}
