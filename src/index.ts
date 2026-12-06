@@ -66,6 +66,8 @@ import {setTrashMode} from "./utils/trash";
 import {openTrashDialog} from "./components/trash-dialog";
 import {openDockOrganizerDialog} from "./components/dock-organizer-dialog";
 import {disposeDockOrganizer, initDockOrganizer} from "./utils/dock-organizer";
+import {openStatusOrganizerDialog} from "./components/status-organizer-dialog";
+import {disposeStatusOrganizer, initStatusOrganizer} from "./utils/status-organizer";
 import {loadRecents, addRecent, addRecentDoc, flushRecents, reloadRecentsIfChanged} from "./recent-files";
 import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHANGED_EVENT} from "./start-page";
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
@@ -1095,6 +1097,8 @@ export default class FileEditorPlugin extends Plugin {
         this.syncSettingUI();
         // 停靠栏整理:读隐藏列表并观察后加载的插件图标(卸载时恢复,不永久改界面)
         void initDockOrganizer(this);
+        // 状态栏整理:同一套思路,按 data-statusbar-entry 隐藏/恢复
+        void initStatusOrganizer(this);
         // 配置就位后按真实设置重扫文档内属性面板(onload 时 config 还是 DEFAULT_CONFIG)
         notifyDocPropertiesConfigChanged(this as any);
 // 加载标签数据(预设标签库 + 文件/文件夹打标记录)
@@ -1312,6 +1316,11 @@ export default class FileEditorPlugin extends Plugin {
         // 停靠栏整理:移除隐藏类,避免插件停用后图标仍然消失
         try {
             disposeDockOrganizer();
+        } catch {
+            // ignore
+        }
+        try {
+            disposeStatusOrganizer();
         } catch {
             // ignore
         }
@@ -2779,6 +2788,12 @@ export default class FileEditorPlugin extends Plugin {
         dockOrganizerBtn.textContent = "管理停靠栏图标…";
         dockOrganizerBtn.addEventListener("click", () => openDockOrganizerDialog(this as any));
         addRow("appearance", "停靠栏整理", "从 Obsidian ribbon-organizer 迁移的最小版：勾选隐藏左侧/右侧停靠栏图标，按 data-type 持久化，升级或重新布局后仍保持；插件停用时自动恢复，不移动图标顺序", dockOrganizerBtn);
+
+        const statusOrganizerBtn = document.createElement("button");
+        statusOrganizerBtn.className = "b3-button b3-button--outline";
+        statusOrganizerBtn.textContent = "管理状态栏图标…";
+        statusOrganizerBtn.addEventListener("click", () => openStatusOrganizerDialog(this as any));
+        addRow("appearance", "状态栏整理", "从 Obsidian ribbon-organizer 的状态栏能力迁移：勾选隐藏状态栏条目，按 data-statusbar-entry 持久化；插件停用时自动恢复，不移动顺序", statusOrganizerBtn);
 
         const cssSnippetsBtn = document.createElement("button");
         cssSnippetsBtn.className = "b3-button b3-button--outline";

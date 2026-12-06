@@ -10517,3 +10517,66 @@ button.syfe-editor__arrow--exp:hover {
     color: var(--b3-theme-on-surface-light);
     font-size: 12px;
 }
+
+/* 状态栏整理(ribbon-organizer 的状态栏部分) */
+[data-statusbar-entry].syfe-status-hidden {
+    display: none !important;
+}
+.syfe-status-organizer {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    gap: 8px;
+}
+.syfe-status-organizer__hint {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.5;
+}
+.syfe-status-organizer__list {
+    flex: 1;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+}
+.syfe-status-organizer__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    cursor: pointer;
+}
+.syfe-status-organizer__row:last-child {
+    border-bottom: 0;
+}
+.syfe-status-organizer__row:hover {
+    background: var(--b3-list-hover);
+}
+.syfe-status-organizer__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-status-organizer__key {
+    max-width: 190px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+.syfe-status-organizer__empty {
+    padding: 24px;
+    text-align: center;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-status-organizer__foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
