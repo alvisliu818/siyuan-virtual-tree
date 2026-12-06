@@ -153,6 +153,9 @@ import {scanPropertyNotes} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
 import {openAbstractFolderDialog} from "./components/abstract-folder-dialog";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
+import {openDictDialog} from "./components/dict-dialog";
+import {openWordbookDialog} from "./components/wordbook-dialog";
+import {initWordbook, disposeWordbook} from "./utils/wordbook";
 import {scanAudioTracks as scanAudioTracksData} from "./utils/audio-library";
 import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
 import {readPdfMetadata as readPdfMetadataData} from "./utils/pdf-metadata";
@@ -598,6 +601,7 @@ export default class FileEditorPlugin extends Plugin {
             await initAttachmentLocation(this);
             await initTracetime(this);
             await initMessageCenter(this);
+            await initWordbook(this);
             initDiagnostics();
             // 库变更日志:启动后按需自动打点(距上次超过 20 小时),再挂每小时检查
             void initVaultLog(this).catch(e => console.warn("[siyuan-file-editor] 库变更日志初始化失败:", e));
@@ -869,6 +873,16 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openMessageCenter",
             hotkey: "",
             callback: () => openMessagesTab(this as any),
+        });
+        this.addCommand({
+            langKey: "openDictionary",
+            hotkey: "",
+            callback: () => openDictDialog(),
+        });
+        this.addCommand({
+            langKey: "openWordbook",
+            hotkey: "",
+            callback: () => openWordbookDialog(),
         });
 
         // 命令:打开终端
@@ -1385,6 +1399,7 @@ export default class FileEditorPlugin extends Plugin {
             this.messageBadgeUnsubscribe?.();
             this.messageBadgeUnsubscribe = undefined;
             disposeMessageCenter();
+            disposeWordbook();
         } catch {
             // ignore
         }
@@ -1729,6 +1744,15 @@ export default class FileEditorPlugin extends Plugin {
     // 命令/测试用:打开本地音乐库(扫描音频 + 常驻浮动播放器)
     openMusicPlayer(): void {
         openMusicPlayerDialog(this);
+    }
+
+    // 命令/测试用:打开查词或生词本
+    openDictionary(word?: string): void {
+        openDictDialog(word);
+    }
+
+    openWordbook(): void {
+        openWordbookDialog();
     }
 
     // 脚本/测试用:只扫描音频库,不播放
@@ -2900,6 +2924,19 @@ export default class FileEditorPlugin extends Plugin {
         });
         addRow("messages", "清空消息记录", "删除当前保存的全部消息，不影响思源 snackbar 本身，也不影响其它插件的消息", msgClearBtn);
 
+        // ---------- 词典与生词本 ----------
+        const dictOpenBtn = document.createElement("button");
+        dictOpenBtn.className = "b3-button b3-button--outline";
+        dictOpenBtn.textContent = "查词…";
+        dictOpenBtn.addEventListener("click", () => openDictDialog());
+        addRow("dictionary", "查词", "从 Obsidian FleurDict 迁移的核心子集：输入英文单词，使用 Free Dictionary API 查询音标、词性、释义与例句；需联网，不发送到 AI", dictOpenBtn);
+
+        const wordbookOpenBtn = document.createElement("button");
+        wordbookOpenBtn.className = "b3-button b3-button--outline";
+        wordbookOpenBtn.textContent = "打开生词本…";
+        wordbookOpenBtn.addEventListener("click", () => openWordbookDialog());
+        addRow("dictionary", "生词本", "收录查过的单词，按 SM-2 简化算法安排复习；忘记的词 10 分钟后再次出现，数据保存在 wordbook.json", wordbookOpenBtn);
+
         const cssSnippetsBtn = document.createElement("button");
         cssSnippetsBtn.className = "b3-button b3-button--outline";
         cssSnippetsBtn.textContent = "管理 CSS 片段…";
@@ -3129,6 +3166,7 @@ export default class FileEditorPlugin extends Plugin {
         // ---------- 页面注册(树顺序) ----------
         addRowsPage("appearance", "外观");
         addRowsPage("messages", "消息中心");
+        addRowsPage("dictionary", "词典与生词本");
         addRowsPage("openFiles", "文件与打开");
         addRowsPage("office", "Office");
         addRowsPage("media", "音视频播放器");

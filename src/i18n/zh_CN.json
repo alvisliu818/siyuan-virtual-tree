@@ -31,5 +31,7 @@
     "openPropertyQuery": "属性查询",
     "openAbstractFolder": "虚拟文件夹",
     "openMusicPlayer": "音乐库",
-    "openMessageCenter": "消息中心"
+    "openMessageCenter": "消息中心",
+    "openDictionary": "查词",
+    "openWordbook": "生词本"
 }

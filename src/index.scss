@@ -10978,3 +10978,231 @@ button.syfe-editor__arrow--exp:hover {
     text-align: center;
     pointer-events: none;
 }
+/* 查词典(并入自 FleurDict 的核心子集) */
+.syfe-dict {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+}
+.syfe-dict__search {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+.syfe-dict__body {
+    flex: 1;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    padding: 14px 16px;
+}
+.syfe-dict__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+.syfe-dict__word {
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.2;
+}
+.syfe-dict__phonetic {
+    margin-top: 4px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 13px;
+}
+.syfe-dict__audio {
+    flex: 0 0 auto;
+    font-size: 20px;
+}
+.syfe-dict__meaning {
+    padding: 12px 0;
+    border-bottom: 1px dashed var(--b3-border-color);
+}
+.syfe-dict__meaning:last-child {
+    border-bottom: 0;
+}
+.syfe-dict__pos {
+    color: var(--b3-theme-primary);
+    font-size: 12px;
+    font-style: italic;
+    font-weight: 600;
+}
+.syfe-dict__defs {
+    margin: 6px 0 0;
+    padding-left: 22px;
+    line-height: 1.65;
+}
+.syfe-dict__example {
+    margin-top: 3px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-dict__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 12px;
+    margin-top: 12px;
+    border-top: 1px solid var(--b3-border-color);
+}
+.syfe-dict__saved {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-dict__empty {
+    padding: 36px 12px;
+    text-align: center;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-dict__error {
+    color: var(--b3-theme-error);
+}
+.syfe-dict__foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+
+/* 生词本 */
+.syfe-wordbook {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+}
+.syfe-wordbook__head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.syfe-wordbook__title {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 16px;
+    font-weight: 600;
+}
+.syfe-wordbook__title span {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    font-weight: 400;
+}
+.syfe-wordbook__head .b3-button {
+    margin-left: auto;
+}
+.syfe-wordbook__search {
+    display: flex;
+}
+.syfe-wordbook__body {
+    flex: 1;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    padding: 4px 12px;
+}
+.syfe-wordbook__row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+.syfe-wordbook__row:last-child {
+    border-bottom: 0;
+}
+.syfe-wordbook__main {
+    flex: 1;
+    min-width: 0;
+}
+.syfe-wordbook__wordline {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+}
+.syfe-wordbook__word {
+    font-size: 15px;
+    font-weight: 600;
+}
+.syfe-wordbook__phonetic {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-wordbook__def {
+    margin-top: 3px;
+    line-height: 1.5;
+}
+.syfe-wordbook__meta {
+    margin-top: 3px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+.syfe-wordbook__del {
+    flex: 0 0 auto;
+    opacity: .35;
+}
+.syfe-wordbook__row:hover .syfe-wordbook__del {
+    opacity: 1;
+}
+.syfe-wordbook__empty {
+    padding: 36px 12px;
+    text-align: center;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-wordbook__foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+.syfe-wordbook__review {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 28px 12px;
+}
+.syfe-wordbook__progress {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-wordbook__cardword {
+    font-size: 34px;
+    font-weight: 700;
+    line-height: 1.2;
+}
+.syfe-wordbook__cardphonetic {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 14px;
+}
+.syfe-wordbook__answer {
+    width: 100%;
+    max-width: 440px;
+    padding: 12px 14px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+    line-height: 1.6;
+}
+.syfe-wordbook__answerdef {
+    white-space: pre-wrap;
+}
+.syfe-wordbook__context {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--b3-border-color);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-wordbook__grades {
+    display: flex;
+    gap: 10px;
+}
