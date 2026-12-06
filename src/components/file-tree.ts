@@ -614,7 +614,7 @@ export function promptDialog(title: string, defaultVal: string = ""): Promise<st
 // 通知各面板:文件系统已变动(虚拟文档树/标签面板监听后清缓存重绘)。
 // file-tree 的新建/重命名/删除原来只刷自己的 rootEl,不派发事件 —— 虚拟文档树
 // (mount-tree-dock 复用这套菜单)里操作完看不到变化,必须手动刷新(实测)
-function notifyFilesChanged(): void {
+export function notifyFilesChanged(): void {
     try {
         window.dispatchEvent(new CustomEvent("syfe:files-changed"));
     } catch {

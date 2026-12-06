@@ -88,11 +88,13 @@ import {initTemplates, openTemplatesDialog} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
 import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
+import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {openUnusedAttachmentsDialog} from "./components/unused-attachments-dialog";
 import {openSafeRenameDialog} from "./components/safe-rename-dialog";
+import {openEmptyDirsDialog} from "./components/empty-dirs-dialog";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -685,6 +687,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openCssSnippets",
             hotkey: "",
             callback: () => openCssSnippetsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openEmptyDirs",
+            hotkey: "",
+            callback: () => openEmptyDirsDialog(this as any),
         });
 
         // 命令:打开终端
@@ -1327,6 +1334,16 @@ export default class FileEditorPlugin extends Plugin {
         return createAttachmentSidecar(this as any, path);
     }
 
+    // 设置/命令用:打开空文件夹清理面板
+    openEmptyDirs(): void {
+        openEmptyDirsDialog(this as any);
+    }
+
+    // 供脚本/调试直接取扫描结果
+    getEmptyDirs(): Promise<{ items: any[]; truncated: boolean }> {
+        return findEmptyDirs();
+    }
+
     // 打开音视频播放器 Tab("打开方式"用)
     openMedia(path: string): void {
         void addRecent(this as any, path);
@@ -1687,6 +1704,12 @@ export default class FileEditorPlugin extends Plugin {
         unusedAttachBtn.textContent = "查找未引用附件…";
         unusedAttachBtn.addEventListener("click", () => openUnusedAttachmentsDialog(this as any));
         addRow("openFiles", "未引用附件", "扫描图片/PDF/Office/音视频等二进制附件，列出没有被任何 Markdown 引用过的文件，按体积排序；只读扫描，不删除。扫描上限 5000 个文件", unusedAttachBtn);
+
+        const emptyDirsBtn = document.createElement("button");
+        emptyDirsBtn.className = "b3-button b3-button--outline";
+        emptyDirsBtn.textContent = "扫描空文件夹…";
+        emptyDirsBtn.addEventListener("click", () => openEmptyDirsDialog(this as any));
+        addRow("openFiles", "空文件夹", "扫描挂载根下没有任何文件、且子目录也为空的文件夹；父目录为空时只列父目录。删除走统一回收站规则，不会直接永久删除", emptyDirsBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";
