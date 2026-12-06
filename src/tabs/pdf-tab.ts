@@ -8,6 +8,7 @@ import {readBinaryFile} from "../api/file";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
+import {isAlwaysNewTab} from "../utils/open-tab-settings";
 
 export interface IPluginForPdfTab {
     app: any;
@@ -34,7 +35,7 @@ export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { posi
         return;
     }
     const opened = plugin.getOpenedTab()[PDF_TAB_TYPE] || [];
-    const matches = opened.filter((c: any) => c?.data?.path === path);
+    const matches = isAlwaysNewTab() ? [] : opened.filter((c: any) => c?.data?.path === path);
     if (matches.length) {
         const elsewhere = wantsSplitOpen(opts) ? pickTabOutsideActiveWnd(matches) : null;
         if (!wantsSplitOpen(opts) || elsewhere) {
@@ -52,7 +53,7 @@ export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { posi
             data: {path},
         },
         position: opts?.position,
-        openNewTab: wantsSplitOpen(opts) || undefined,
+        openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
     } as any);
 }
 

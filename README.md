@@ -26,6 +26,7 @@
 - **插件诊断**:从 Obsidian diagnostics 迁移,设置 → 工具与诊断 → 插件诊断,汇总环境、挂载树、双链索引、插件数据文件和最近错误,生成可复制的 Markdown 报告
 - **Markdown 自动保存**:从 Obsidian save-control 迁移,设置 → 文件与打开 → Markdown 自动保存,可配置停顿 15/30/60/120 秒后自动保存;默认关闭,只保存有未保存修改的页签
 - **保存全部**:命令面板「保存所有打开的文件」一次保存所有有未保存修改的插件 Markdown/代码页签,未修改的页签跳过,保存时不逐个弹提示
+- **页签打开方式**:从 Obsidian open-tab-settings 迁移的最小版,设置行「页签打开方式」可开启「总是新开页签」;开启后 Markdown、代码、图片、音视频、PDF、Office、Notebook 不再聚焦已有同路径页签,而是新建页签,默认关闭
 - **模板(Templater)**:从 Obsidian templater 迁移的核心能力,设置 → 文件与链接 → 模板管理,选择模板文件夹后把 .md 插入当前笔记;支持 `{{title}}`/`{{date}}`/`{{time}}` 和 `tp.date.now`、`tp.file.title`、`tp.system.prompt` 等常用表达式,不执行 `<%* %>` 脚本
 - **间隔重复**:从 Obsidian spaced-repetition 迁移,设置 → 文件与链接 → 开始复习,扫描 Markdown 里的 `#flashcard` 卡片(单行 `问题::答案 #flashcard` 或多行块),按 Again/Hard/Good/Easy 调度;进度保存在 `srs.json`
 - **内置终端**:真 PTY(PowerShell / bash),可从任意目录打开,多个终端以页签管理

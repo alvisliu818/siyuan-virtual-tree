@@ -110,6 +110,7 @@ import {openVaultLogDialog} from "./components/vault-log-dialog";
 import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog";
 import {setPendingRef} from "./utils/file-ref";
 import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
+import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab} from "./utils/open-tab-settings";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -541,6 +542,7 @@ export default class FileEditorPlugin extends Plugin {
             await initSpacedRepetition(this);
             await initScrollPositions(this);
             await initStyleSettings(this);
+            await initOpenTabSettings(this);
             initDiagnostics();
             // 库变更日志:启动后按需自动打点(距上次超过 20 小时),再挂每小时检查
             void initVaultLog(this).catch(e => console.warn("[siyuan-file-editor] 库变更日志初始化失败:", e));
@@ -1936,6 +1938,19 @@ export default class FileEditorPlugin extends Plugin {
         codeSymbolsBtn.textContent = "搜索代码符号…";
         codeSymbolsBtn.addEventListener("click", () => void openCodeSymbolSearchDialog(this as any));
         addRow("openFiles", "代码符号搜索", "从 Obsidian code-link 迁移：扫描 /data 下的 TS/JS/Python/Go/Rust/Java 等源码，按函数/类/方法名搜索并跳到对应行；复用代码大纲的正则解析，不依赖语言服务", codeSymbolsBtn);
+
+        const openTabLabel = document.createElement("label");
+        openTabLabel.className = "syfe-open-tab-setting";
+        const openTabCheck = document.createElement("input");
+        openTabCheck.type = "checkbox";
+        openTabCheck.checked = isAlwaysNewTab();
+        openTabCheck.addEventListener("change", () => {
+            void setAlwaysNewTab(this, openTabCheck.checked).catch(() => {
+                openTabCheck.checked = !openTabCheck.checked;
+            });
+        });
+        openTabLabel.append(openTabCheck, document.createTextNode(" 总是新开页签"));
+        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移的最小版：开启后打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；默认关闭，保持原有去重行为", openTabLabel);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";
