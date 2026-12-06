@@ -352,6 +352,14 @@ export async function moveEntry(src: string, destDir: string, isDir: boolean): P
     assertLocalBackend(destDir);
     const dest = joinPath(destDir, basename(src));
     assertDestValid(src, dest, isDir);
+    // OneDrive 两端都走 Graph PATCH(文件/文件夹同一接口,跨目录用 parentReference)
+    if (isOneDrivePath(src) || isOneDrivePath(dest)) {
+        if (!isOneDrivePath(src) || !isOneDrivePath(dest)) {
+            throw new Error("OneDrive 暂不支持与本地目录之间直接移动,请使用官方客户端或先下载再上传");
+        }
+        await odRename(src, dest);
+        return dest;
+    }
     if (isKernelPath(src) && isKernelPath(dest)) {
         await postJSON("/api/file/renameFile", {path: src, newPath: dest});
     } else if (!isKernelPath(src) && !isKernelPath(dest)) {

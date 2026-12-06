@@ -183,7 +183,7 @@ function readBody(req: any): Promise<Buffer> {
 }
 
 // 递归收集 {rel: {size, mtimeMs}};跳过符号链接;上限 MAX_SCAN_FILES
-function walkFiles(f: any, pathMod: any, abs: string, rel: string, out: Record<string, {size: number; mtimeMs: number}>): void {
+function walkFiles(f: any, pathMod: any, abs: string, rel: string, out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}>): void {
     if (Object.keys(out).length >= MAX_SCAN_FILES) return;
     let entries: any[];
     try {
@@ -201,7 +201,7 @@ function walkFiles(f: any, pathMod: any, abs: string, rel: string, out: Record<s
         } else if (e.isFile()) {
             try {
                 const st = f.statSync(childAbs);
-                out[childRel] = {size: st.size, mtimeMs: st.mtimeMs};
+                out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs};
             } catch { /* 单文件失败忽略 */ }
         }
     }
@@ -477,6 +477,8 @@ async function lanDelete(task: LanSyncTask, rel: string): Promise<void> {
 export interface FileMeta {
     size: number;
     mtimeMs: number;
+    /** 内容哈希(本地 sha256:…;OneDrive qx:/sha1:…)。两侧各与自己基线比较,不要求同算法 */
+    hash?: string;
 }
 
 interface SyncFs {
@@ -497,12 +499,31 @@ const nativeSyncFs: SyncFs = {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
-        const files: Record<string, {size: number; mtimeMs: number}> = {};
+        const crypto = nreq("crypto");
+        const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
         walkFiles(f, pathMod, root, "", files);
         const out: Record<string, FileMeta> = {};
         for (const [rel, meta] of Object.entries(files)) {
             const m = metaOf(rel, meta);
-            if (m) out[rel] = m;
+            if (!m) continue;
+            // 8MB 以内算内容哈希(size+mtime+ctime 相同则命中缓存,不重复读盘)
+            if (m.size <= HASH_MAX_BYTES) {
+                const key = hashKey(root, rel, m.size, m.mtimeMs, Number(meta.ctimeMs) || 0);
+                let hash = cachedHash(key);
+                if (!hash) {
+                    try {
+                        const buf = f.readFileSync(pathMod.join(root, rel));
+                        if (buf.length === m.size) {
+                            hash = rememberHash(key, "sha256:" + crypto.createHash("sha256").update(buf).digest("hex"));
+                        }
+                    } catch { /* 单文件读失败:回退 size+mtime */ }
+                }
+                if (hash) {
+                    out[rel] = {...m, hash};
+                    continue;
+                }
+            }
+            out[rel] = m;
         }
         return out;
     },
@@ -558,6 +579,56 @@ export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
     const out = new Uint8Array(buf);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
+}
+
+// ===== 内容哈希 =====
+//
+// 目的:size+mtime 判变化会被"只 touch 没改内容""同步工具重写但内容相同"骗到,
+// 也会漏掉"内容变了但 size/mtime 恰好没变"的极端情况。本地算 SHA-256,远端用服务端
+// 给的哈希(OneDrive quickXorHash 等),两侧分别存在基线的 localHash/remoteHash 里,
+// 只做**同侧前后比较**,所以不要求两端算法一致。
+//
+// 8MB 以上不哈希:每次同步全量读大文件代价太高,回退 size+mtime。
+const HASH_MAX_BYTES = 8 * 1024 * 1024;
+const HASH_CACHE_MAX = 100_000;
+const hashCache = new Map<string, string>();
+
+function hashKey(root: string, rel: string, size: number, mtimeMs: number, ctimeMs = 0): string {
+    // ctime 一并进 key:内容变了但 mtime 被刻意保留时,缓存也不会给出旧哈希
+    return `${root}\u0000${rel}\u0000${size}\u0000${mtimeMs}\u0000${ctimeMs}`;
+}
+
+function cachedHash(key: string): string | undefined {
+    return hashCache.get(key);
+}
+
+function rememberHash(key: string, hash: string): string {
+    if (hashCache.size >= HASH_CACHE_MAX) hashCache.clear();
+    hashCache.set(key, hash);
+    return hash;
+}
+
+// SHA-256(浏览器/Electron 渲染层用 WebCrypto;Node 环境兜底 crypto 模块)
+async function sha256Hex(bytes: Uint8Array): Promise<string | undefined> {
+    const subtle = (globalThis as any).crypto?.subtle;
+    if (subtle) {
+        try {
+            const digest = await subtle.digest("SHA-256", bytes);
+            return "sha256:" + Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+        } catch {
+            // WebCrypto 不可用(非安全上下文等):继续尝试 Node
+        }
+    }
+    try {
+        const nreq = getNativeRequire();
+        if (nreq) {
+            const crypto = nreq("crypto");
+            return "sha256:" + crypto.createHash("sha256").update(Buffer.from(bytes)).digest("hex");
+        }
+    } catch {
+        // 哈希只是优化,算不出来就回退 size+mtime
+    }
+    return undefined;
 }
 
 // 内核路径 → 移动端安全写:逐级建父目录(putFile isDir 幂等,已存在报错也忽略)
@@ -645,10 +716,26 @@ const kernelSyncFs: SyncFs = {    async scan(root: string): Promise<Record<strin
                 } else {
                     count++;
                     const updated = Number((e as any).updated);
-                    out[childRel] = {
+                    const meta: FileMeta = {
                         size: Number(e.size) || 0,
                         mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : 0,
                     };
+                    // 8MB 以内算 SHA-256;命中缓存(同 size+mtime)不再读文件
+                    if (meta.size <= HASH_MAX_BYTES) {
+                        const key = hashKey(root, childRel, meta.size, meta.mtimeMs);
+                        let hash = cachedHash(key);
+                        if (!hash) {
+                            try {
+                                const buf = new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
+                                if (buf.length === meta.size) {
+                                    const h = await sha256Hex(buf);
+                                    if (h) hash = rememberHash(key, h);
+                                }
+                            } catch { /* 读失败回退 size+mtime */ }
+                        }
+                        if (hash) meta.hash = hash;
+                    }
+                    out[childRel] = meta;
                 }
             }
         };
@@ -717,6 +804,9 @@ interface BaselineEntry {
     localMtime: number;
     remoteSize: number;
     remoteMtime: number;
+    /** 上次同步时两侧各自的内容哈希(缺失=该侧回退 size+mtime 判定) */
+    localHash?: string;
+    remoteHash?: string;
 }
 
 type BaselineStore = Record<string, Record<string, BaselineEntry>>; // taskId → rel → entry
@@ -782,8 +872,8 @@ export interface RemoteFs {
     /** 递归文件清单 {rel: {size, mtimeMs}} */
     list(): Promise<Record<string, FileMeta>>;
     read(rel: string): Promise<{dataBase64: string; size: number; mtimeMs: number}>;
-    /** 写入;返回远端**真实** size/mtime(OneDrive 是服务端时间,LAN 是 utimes 后的值) */
-    write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number}>;
+    /** 写入;返回远端**真实** size/mtime(OneDrive 是服务端时间,LAN 是 utimes 后的值)与内容哈希 */
+    write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}>;
     remove(rel: string): Promise<void>;
 }
 
@@ -796,6 +886,8 @@ export interface ThreeWaySyncOptions {
     rules: {includeRules: string; excludeRules: string};
     preview?: boolean;
     onProgress?: LanSyncProgress;
+    /** 覆盖单文件上限(OneDrive 分片上传后可放宽;LAN 仍用默认 50MB/20MB) */
+    maxFileBytes?: number;
 }
 
 // 单文件传输上限:桌面 50MB / 移动端 20MB(移动端 base64 中转的内存峰值约 3×文件大小)
@@ -811,7 +903,7 @@ export function syncMaxFileBytes(): number {
 export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySyncOptions): Promise<LanSyncReport> {
     const report = emptyLanSyncReport();
     const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress} = opts;
-    const cap = syncMaxFileBytes();
+    const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
     const pushable = direction !== "pull";
     const pullable = direction !== "push";
 
@@ -840,18 +932,35 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             scheduleBaselineSave(plugin);
         }
     };
+    // 同侧前后比较:有哈希用哈希,任何一侧缺哈希就回退 size+mtime
+    const localChangedOf = (l: FileMeta, b: BaselineEntry): boolean =>
+        l.hash && b.localHash ? l.hash !== b.localHash : l.size !== b.size || l.mtimeMs !== b.localMtime;
+    const remoteChangedOf = (r: FileMeta, b: BaselineEntry): boolean =>
+        r.hash && b.remoteHash ? r.hash !== b.remoteHash : r.size !== b.remoteSize || r.mtimeMs !== b.remoteMtime;
+    // 未改动/跳过时顺手把补算出来的哈希写进基线(旧基线升级后下一轮即可走哈希)
+    const refresh = (b: BaselineEntry, l?: FileMeta, r?: FileMeta): BaselineEntry => ({
+        ...b,
+        ...(l?.hash ? {localHash: l.hash} : {}),
+        ...(r?.hash ? {remoteHash: r.hash} : {}),
+    });
     const rels = Array.from(new Set([...Object.keys(local), ...Object.keys(remoteMap), ...Object.keys(baseline)]));
 
-    // 推送(本地读→远端写→按远端真实 mtime/size 记基线)
+    // 推送(本地读→远端写→按远端真实 mtime/size/hash 记基线)
     const doPush = async (rel: string, meta: FileMeta): Promise<void> => {
         const buf = await localFs.read(localRoot, rel);
         const wr = await remote.write(rel, buf.dataBase64, meta.mtimeMs);
         report.pushed.push(rel);
+        let localHash = meta.hash;
+        if (!localHash && meta.size <= HASH_MAX_BYTES) {
+            localHash = await sha256Hex(base64ToBytes(buf.dataBase64));
+        }
         commit(rel, {
             size: meta.size,
             localMtime: meta.mtimeMs,
             remoteSize: wr?.size && wr.size > 0 ? wr.size : meta.size,
             remoteMtime: wr?.mtimeMs && wr.mtimeMs > 0 ? wr.mtimeMs : meta.mtimeMs,
+            ...(localHash ? {localHash} : {}),
+            ...(wr?.hash ? {remoteHash: wr.hash} : {}),
         });
     };
     // 拉取(远端读→本地写 modTime 对齐→**stat 回读校验落地**,size 不符视为失败不记基线)
@@ -863,7 +972,19 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             throw new Error(`写入后校验失败(期望 ${rmeta.size} 字节,实际 ${st ? st.size : "无"})`);
         }
         report.pulled.push(rel);
-        commit(rel, {size: rmeta.size, localMtime: st.mtimeMs, remoteSize: rmeta.size, remoteMtime: rmeta.mtimeMs});
+        // 数据已在手,顺手算本地哈希(>8MB 不算,与 scan 口径一致)
+        let localHash: string | undefined;
+        if (rmeta.size <= HASH_MAX_BYTES) {
+            localHash = await sha256Hex(base64ToBytes(buf.dataBase64));
+        }
+        commit(rel, {
+            size: rmeta.size,
+            localMtime: st.mtimeMs,
+            remoteSize: rmeta.size,
+            remoteMtime: rmeta.mtimeMs,
+            ...(localHash ? {localHash} : {}),
+            ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
+        });
     };
 
     // ===== 冲突副本 =====
@@ -936,11 +1057,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             if (b) {
                 const everRemote = b.remoteSize > 0 || b.remoteMtime > 0;
                 // 远端已删、本地还在:本地已改 → 推送重建远端;未改 → 只报告保留基线
-                const localChanged = l.size !== b.size || l.mtimeMs !== b.localMtime;
+                const localChanged = localChangedOf(l, b);
                 if (localChanged && pushable) {
                     if (l.size > cap) {
                         report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
-                        commit(rel, b);
+                        commit(rel, refresh(b, l));
                         continue;
                     }
                     if (!preview) {
@@ -948,18 +1069,18 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             await doPush(rel, l);
                         } catch (e) {
                             report.skipped.push(`${rel}(推送失败: ${(e as Error)?.message || e})`);
-                            commit(rel, b);
+                            commit(rel, refresh(b, l));
                         }
                     } else {
                         report.pushed.push(rel);
-                        commit(rel, b);
+                        commit(rel, refresh(b, l));
                     }
                 } else if (!everRemote) {
                     // 从未上过云的本端文件(典型:pull-only 多出来的旧副本):静默保留
-                    commit(rel, b);
+                    commit(rel, refresh(b, l));
                 } else {
                     report.remoteDeleted.push(rel);
-                    commit(rel, b);
+                    commit(rel, refresh(b, l));
                 }
             } else if (pushable) {
                 // 本地新文件 → 推送
@@ -978,7 +1099,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
             } else {
                 // pull-only:本地多出来的文件不动,保持现状
-                commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: 0, remoteMtime: 0});
+                commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: 0, remoteMtime: 0, ...(l.hash ? {localHash: l.hash} : {})});
             }
             continue;
         }
@@ -993,7 +1114,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             commit(rel, null);
                         } catch (e) {
                             report.skipped.push(`${rel}(删除远端失败: ${(e as Error)?.message || e})`);
-                            commit(rel, b);
+                            commit(rel, refresh(b));
                         }
                     } else {
                         report.deletedRemote.push(rel);
@@ -1002,7 +1123,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 } else {
                     // pull-only 不允许传播删除:报告方向限制,保留基线
                     report.skipped.push(`${rel}(本地已删除,但方向为仅拉取,无法提交远端删除)`);
-                    commit(rel, b);
+                    commit(rel, refresh(b));
                 }
             } else if (pullable) {
                 // 远端新文件 → 拉取
@@ -1020,15 +1141,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     report.pulled.push(rel);
                 }
             } else {
-                commit(rel, {size: 0, localMtime: 0, remoteSize: r.size, remoteMtime: r.mtimeMs});
+                commit(rel, {size: 0, localMtime: 0, remoteSize: r.size, remoteMtime: r.mtimeMs, ...(r.hash ? {remoteHash: r.hash} : {})});
             }
             continue;
         }
         // 两侧都有:与基线三方比对
-        const localChanged = !b || l.size !== b.size || l.mtimeMs !== b.localMtime;
-        const remoteChanged = !b || r.size !== b.remoteSize || r.mtimeMs !== b.remoteMtime;
+        const localChanged = !b || localChangedOf(l, b);
+        const remoteChanged = !b || remoteChangedOf(r, b);
         if (!localChanged && !remoteChanged) {
-            commit(rel, b!);
+            commit(rel, refresh(b!, l, r));
             continue;
         }
         if (localChanged && !remoteChanged && pushable) {
@@ -1041,11 +1162,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     await doPush(rel, l);
                 } catch (e) {
                     report.skipped.push(`${rel}(推送失败: ${(e as Error)?.message || e})`);
-                    commit(rel, b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
+                    commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
                 }
             } else {
                 report.pushed.push(rel);
-                commit(rel, b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
+                commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
             }
             continue;
         }
@@ -1059,11 +1180,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     await doPull(rel, r);
                 } catch (e) {
                     report.skipped.push(`${rel}(拉取失败: ${(e as Error)?.message || e})`);
-                    commit(rel, b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
+                    commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
                 }
             } else {
                 report.pulled.push(rel);
-                commit(rel, b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
+                commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
             }
             continue;
         }
@@ -1071,13 +1192,14 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!b) {
             // 首次同步两侧都有且内容不同:不猜哪侧对,保留原样,基线记当前状态
             report.conflicts.push(rel);
-            commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
+            commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs,
+                ...(l.hash ? {localHash: l.hash} : {}), ...(r.hash ? {remoteHash: r.hash} : {})});
             continue;
         }
         if (preview) {
             report.conflicts.push(rel);
             report.conflictCopies.push(`${rel} → (预览)将保留冲突副本`);
-            commit(rel, b);
+            commit(rel, refresh(b, l, r));
             continue;
         }
         try {
@@ -1085,7 +1207,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         } catch (e) {
             report.conflicts.push(rel);
             report.skipped.push(`${rel}(冲突留副本失败: ${(e as Error)?.message || e})`);
-            commit(rel, b);
+            commit(rel, refresh(b, l, r));
         }
     }
 

@@ -22,6 +22,7 @@ import {
     odUploadFileMeta,
     odItemId,
     odDelta,
+    odHashOf,
     isOneDriveConfigured,
     OdDeltaItem,
 } from "./onedrive";
@@ -37,6 +38,7 @@ import {
     FileMeta,
 } from "./lan-sync";
 import {dirname, joinPath} from "../utils/path";
+import {isMobileFrontend} from "../utils/platform";
 import {OD_PREFIX} from "../utils/onedrive-path";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
@@ -84,6 +86,8 @@ interface OdIndexFile {
     parentId: string;
     size: number;
     mtimeMs: number;
+    /** 服务端内容哈希(quickXorHash 等),用于内容级变更检测 */
+    hash?: string;
 }
 
 interface OdIndexFolder {
@@ -101,6 +105,12 @@ interface OdIndex {
 
 const OD_INDEX_KEY = "od-sync-index.json";
 type OdIndexStore = Record<string, OdIndex>;
+
+// 分片上传后同步单文件上限:桌面 256MB / 移动 64MB。
+// 本地读接口返回整文件 base64(峰值内存约 2×),再大容易把渲染进程撑爆。
+export function odMaxFileBytes(): number {
+    return isMobileFrontend() ? 64 * 1024 * 1024 : 256 * 1024 * 1024;
+}
 let indexCache: OdIndexStore | null = null;
 let indexWriteChain: Promise<void> = Promise.resolve();
 
@@ -167,6 +177,7 @@ function applyDelta(index: OdIndex, items: OdDeltaItem[]): void {
                 parentId,
                 size: Number(it.size) || 0,
                 mtimeMs: Number.isFinite(at) && at > 0 ? at : 0,
+                hash: odHashOf(it.file),
             };
             delete index.folders[id];
         }
@@ -199,7 +210,7 @@ function indexToFiles(index: OdIndex): Record<string, FileMeta> {
         if (parentRel === undefined) continue;
         const rel = parentRel ? parentRel + "/" + file.name : file.name;
         if (!rel) continue;
-        out[rel] = {size: file.size, mtimeMs: file.mtimeMs};
+        out[rel] = {size: file.size, mtimeMs: file.mtimeMs, ...(file.hash ? {hash: file.hash} : {})};
     }
     return out;
 }
@@ -272,6 +283,7 @@ async function odListFull(root: string): Promise<Record<string, FileMeta>> {
                 out[relChild] = {
                     size: Number(e.size) || 0,
                     mtimeMs: Number.isFinite(updated) && updated > 0 ? updated : 0,
+                    ...(e.hash ? {hash: e.hash} : {}),
                 };
             }
         }
@@ -334,7 +346,7 @@ function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
             const buf = new Uint8Array(await odDownloadFile(vPathOf(rel)));
             return {dataBase64: bytesToBase64(buf), size: buf.length, mtimeMs: 0};
         },
-        async write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number}> {
+        async write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}> {
             const vPath = vPathOf(rel);
             await odEnsureDirs(dirname(vPath));
             const bytes = base64ToBytes(dataBase64);
@@ -383,6 +395,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             rules: task,
             preview,
             onProgress,
+            maxFileBytes: odMaxFileBytes(),
         });
     } finally {
         runningTasks.delete(task.id);
