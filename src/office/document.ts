@@ -2,6 +2,7 @@ import "quill/dist/quill.snow.css";
 import JSZip from "jszip";
 import {readBinaryFile, writeBinaryFile} from "../api/file";
 import {OfficeEngine} from "./types";
+import {OfficeAnnotations} from "./annotations";
 
 // mammoth 默认只转换正文,会丢弃「页面页眉/页脚」里的内容。很多文档的标题/抬头就放在页眉里,
 // 导致「标题内容没有显示 / 内容显示不完整」。这里额外从 docx 包里抽取页眉页脚文本,
@@ -341,9 +342,13 @@ export async function createDocumentEngine(
 
     const root = document.createElement("div");
     root.className = "syfe-office syfe-office--doc";
+    // 正文编辑区 + 右侧标注栏的横向布局;页眉/页脚仍横跨整个 root
+    const main = document.createElement("div");
+    main.className = "syfe-office__main";
     const editorEl = document.createElement("div");
     editorEl.className = "syfe-office__doc-editor";
-    root.appendChild(editorEl);
+    main.appendChild(editorEl);
+    root.appendChild(main);
 
     const quill = new Quill(editorEl, {
         theme: "snow",
@@ -382,8 +387,35 @@ export async function createDocumentEngine(
     };
     const headerPanel = buildPanel(hf.header, "syfe-docx-header-panel", "页眉");
     const footerPanel = buildPanel(hf.footer, "syfe-docx-footer-panel", "页脚");
-    if (headerPanel) root.insertBefore(headerPanel, editorEl);
+    if (headerPanel) root.insertBefore(headerPanel, main);
     if (footerPanel) root.appendChild(footerPanel);
+
+    // 标注层:正文用 quill.root 定位文字,高亮画在 editorEl 上(层级高于 ql-editor)。
+    // 不往 Quill 模型里塞节点,保存 docx 时不会被当成正文。
+    // ql-editor 自己滚动,scroll 事件会触发重算,所以这里只做 viewport 坐标换算。
+    const annotations = new OfficeAnnotations({
+        path,
+        host: main,
+        targets: [
+            {
+                key: "word",
+                label: "正文",
+                root: quill.root as HTMLElement,
+                overlay: editorEl,
+                toOverlayRect: (r) => {
+                    const host = editorEl.getBoundingClientRect();
+                    return {
+                        x: r.left - host.left + editorEl.scrollLeft,
+                        y: r.top - host.top + editorEl.scrollTop,
+                        w: r.width,
+                        h: r.height,
+                    };
+                },
+            },
+        ],
+    });
+    await annotations.load();
+    quill.on("text-change", () => annotations.refresh());
 
     const onChange = () => {
         if (loading) return;
@@ -400,6 +432,7 @@ export async function createDocumentEngine(
         editable: true,
         isDirty: () => dirty,
         onDirtyChange: () => {},
+        toolbarActions: [annotations.getToolbarAction()],
         async save() {
             const html: string =
                 typeof quill.getSemanticHTML === "function" ? quill.getSemanticHTML() : quill.root.innerHTML;
@@ -410,12 +443,18 @@ export async function createDocumentEngine(
             dirty = false;
             onDirtyChange(false);
         },
+        resize() {
+            // 引擎创建时 root 还没挂到 document,Range.getClientRects 是 0;
+            // office-tab 挂载后会在 rAF 里调用 resize,此时再画一次高亮。
+            annotations.refresh();
+        },
         dispose() {
             try {
                 quill.off("text-change", onChange);
             } catch {
                 // 忽略
             }
+            annotations.dispose();
             root.innerHTML = "";
         },
     };

@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import {readBinaryFile, writeBinaryFile} from "../api/file";
 import {OfficeEngine, OfficeToolbarAction} from "./types";
+import {AnnTarget, OfficeAnnotations} from "./annotations";
 
 // 演示文稿引擎:.pptx(ZIP + OOXML)渲染预览 + 文本框的文本级编辑
 //
@@ -173,16 +174,23 @@ export async function createPresentationEngine(
     const zoomBar = document.createElement("div");
     zoomBar.className = "syfe-office__ppt-zoombar";
     root.appendChild(zoomBar);
-    root.appendChild(scroll);
+    // 幻灯片滚动区 + 右侧标注栏
+    const main = document.createElement("div");
+    main.className = "syfe-office__main";
+    main.appendChild(scroll);
+    root.appendChild(main);
 
     // ===== 缩放 =====
     let zoom = 1;
+    let annotationsRef: OfficeAnnotations | null = null;
     const zoomLabel = document.createElement("span");
     zoomLabel.className = "syfe-office__zoom";
     zoomBar.appendChild(zoomLabel);
     function applyZoom() {
         stage.style.zoom = String(zoom);
         zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+        // 高亮坐标是按当前 zoom 反算的,缩放后必须重画
+        annotationsRef?.refresh();
     }
     function fitWidth() {
         // 此时元素尚未挂载,需在挂载后由 resize() 调用才生效
@@ -326,6 +334,67 @@ export async function createPresentationEngine(
     }
     pendingLoad = false;
 
+    // 标注目标:每个文本框一个文字锚点,每页再补一个整页锚点("标注本页")。
+    // 文字高亮画在 slide 上,坐标除以当前缩放,缩放后仍贴合。
+    const targets: AnnTarget[] = [];
+    for (let si = 0; si < slidesView.length; si++) {
+        const slide = slidesView[si];
+        const toOverlayRect = (r: DOMRect) => {
+            const sr = slide.el.getBoundingClientRect();
+            return {x: (r.left - sr.left) / zoom, y: (r.top - sr.top) / zoom, w: r.width / zoom, h: r.height / zoom};
+        };
+        slide.texts.forEach((tv, ti) => {
+            targets.push({
+                key: `s${si}:t${ti}`,
+                label: `第 ${si + 1} 页 · 文本框 ${ti + 1}`,
+                root: tv.el,
+                overlay: slide.el,
+                toOverlayRect,
+            });
+        });
+        targets.push({
+            key: `s${si}:slide`,
+            label: `第 ${si + 1} 页`,
+            root: slide.el,
+            overlay: slide.el,
+            toOverlayRect,
+        });
+    }
+
+    const getSlideTarget = () => {
+        const sr = scroll.getBoundingClientRect();
+        const center = sr.top + sr.height / 2;
+        let best = 0;
+        let bestDist = Infinity;
+        slidesView.forEach((s, i) => {
+            const r = s.el.getBoundingClientRect();
+            const d = Math.abs(r.top + r.height / 2 - center);
+            if (d < bestDist) {
+                best = i;
+                bestDist = d;
+            }
+        });
+        if (!slidesView.length) return null;
+        return {key: `s${best}:slide`, quote: `第 ${best + 1} 页`, label: `第 ${best + 1} 页`};
+    };
+
+    const annotations = new OfficeAnnotations({
+        path,
+        host: main,
+        targets,
+        getSlideTarget,
+        onPanelToggle: () => {
+            // 面板开合会改变滚动区宽度,下一帧按新宽度 fitWidth 再重画高亮
+            requestAnimationFrame(() => {
+                fitWidth();
+                annotations.refresh();
+            });
+        },
+    });
+    annotationsRef = annotations;
+    await annotations.load();
+    stage.addEventListener("input", () => annotations.refresh());
+
     // 写回:把新文本写入某个 <a:p> 段落
     function setParagraphText(p: Element, text: string, doc: XMLDocument, tmplRun: Element | null) {
         const runs = Array.from(p.getElementsByTagNameNS("*", "r"));
@@ -417,11 +486,14 @@ export async function createPresentationEngine(
         },
         resize() {
             fitWidth();
+            annotations.refresh();
         },
         dispose() {
+            annotations.dispose();
             stage.innerHTML = "";
         },
         toolbarActions: [
+            annotations.getToolbarAction(),
             {
                 label: "缩小",
                 onClick: () => {
