@@ -16,6 +16,7 @@ import {
     saveMusicPlayerState,
     scanAudioTracks,
 } from "../utils/audio-library";
+import {LoadedLyrics, activeLyricIndex, loadLyricsForAudio} from "../utils/lyrics";
 
 const MODE_LABEL: Record<MusicPlayMode, string> = {
     order: "顺序",
@@ -55,6 +56,9 @@ class MusicPlayerController {
     private audio: HTMLAudioElement;
     private dialog: Dialog | null = null;
     private dock: HTMLElement | null = null;
+    private lyricsPanel: HTMLElement | null = null;
+    private lyrics: LoadedLyrics | null = null;
+    private lyricIndex = -1;
     private tracks: AudioTrack[] = [];
     private queue: AudioTrack[] = [];
     private current: AudioTrack | null = null;
@@ -240,6 +244,12 @@ class MusicPlayerController {
         this.persist();
         this.showDock();
         this.setStatus(`打开 ${track.name}…`);
+        this.lyrics = null;
+        this.lyricIndex = -1;
+        this.lyricsPanel?.remove();
+        this.lyricsPanel = null;
+        this.syncLyrics(true);
+        void this.loadLyrics(track);
         this.syncControls();
         try {
             const buf = await readBinaryFile(track.path);
@@ -260,6 +270,87 @@ class MusicPlayerController {
             this.renderList();
             this.syncControls();
         }
+    }
+
+    private async loadLyrics(track: AudioTrack): Promise<void> {
+        let loaded: LoadedLyrics | null = null;
+        try {
+            loaded = await loadLyricsForAudio(track.path);
+        } catch {
+            loaded = null;
+        }
+        if (this.current?.path !== track.path) return;
+        this.lyrics = loaded;
+        this.lyricIndex = -1;
+        if (this.lyricsPanel) this.renderLyricsPanel();
+        this.syncLyrics(true);
+    }
+
+    private syncLyrics(force = false): void {
+        const lineEl = this.dock?.querySelector("#syfe-music-dock-lyric") as HTMLElement | null;
+        const btn = this.dock?.querySelector('[data-act="lyrics"]') as HTMLButtonElement | null;
+        const lines = this.lyrics?.lines || [];
+        const index = this.lyrics ? activeLyricIndex(lines, this.audio.currentTime) : -1;
+        const changed = force || index !== this.lyricIndex;
+        this.lyricIndex = index;
+        if (btn) {
+            btn.disabled = !lines.length;
+            btn.classList.toggle("syfe-music-dock__btn--on", !!this.lyricsPanel);
+            btn.title = lines.length ? `显示歌词（${this.lyrics!.format.toUpperCase()}）` : "没有同名歌词文件";
+        }
+        if (lineEl) {
+            lineEl.textContent = index >= 0 ? lines[index].text : "";
+            lineEl.title = lineEl.textContent;
+            lineEl.classList.toggle("syfe-music-dock__lyric--empty", !lineEl.textContent);
+        }
+        if (!this.lyricsPanel || !changed) return;
+        const panel = this.lyricsPanel;
+        let active: HTMLElement | null = null;
+        panel.querySelectorAll<HTMLElement>("[data-lyric-time]").forEach((el, i) => {
+            const on = i === index;
+            el.classList.toggle("syfe-music-lyrics__line--on", on);
+            if (on) active = el;
+        });
+        if (active) {
+            const el = active as HTMLElement;
+            panel.scrollTop = Math.max(0, el.offsetTop - panel.clientHeight / 2 + el.offsetHeight / 2);
+        }
+    }
+
+    private toggleLyrics(): void {
+        if (!this.lyrics?.lines.length) {
+            showMessage("这首音频没有同名 .lrc / .srt / .vtt 歌词", 3000, "info");
+            return;
+        }
+        if (this.lyricsPanel) {
+            this.lyricsPanel.remove();
+            this.lyricsPanel = null;
+            this.syncLyrics(true);
+            return;
+        }
+        this.renderLyricsPanel();
+        this.syncLyrics(true);
+    }
+
+    private renderLyricsPanel(): void {
+        if (!this.lyrics?.lines.length) return;
+        if (!this.lyricsPanel) {
+            const panel = document.createElement("div");
+            panel.className = "syfe-music-lyrics";
+            panel.addEventListener("click", (e: MouseEvent) => {
+                const line = (e.target as HTMLElement).closest("[data-lyric-time]") as HTMLElement | null;
+                if (!line) return;
+                const t = Number(line.dataset.lyricTime);
+                if (!Number.isFinite(t)) return;
+                this.audio.currentTime = t;
+                if (this.audio.paused) void this.audio.play().catch(() => undefined);
+                this.syncLyrics(true);
+            });
+            document.body.appendChild(panel);
+            this.lyricsPanel = panel;
+        }
+        const panel = this.lyricsPanel;
+        panel.innerHTML = `<div class="syfe-music-lyrics__head">${escapeHTML(basename(this.lyrics.path))} · ${this.lyrics.format.toUpperCase()}</div>${this.lyrics.lines.map(l => `<div class="syfe-music-lyrics__line" data-lyric-time="${l.time}">${escapeHTML(l.text)}</div>`).join("")}`;
     }
 
     private queueIndex(): number {
@@ -316,12 +407,14 @@ class MusicPlayerController {
         dock.innerHTML = `<div class="syfe-music-dock__main">
     <div class="syfe-music-dock__title" id="syfe-music-dock-title">未在播放</div>
     <div class="syfe-music-dock__sub" id="syfe-music-dock-sub"></div>
+    <div class="syfe-music-dock__lyric" id="syfe-music-dock-lyric"></div>
 </div>
 <div class="syfe-music-dock__controls">
     <button class="syfe-music-dock__btn" data-act="prev" title="上一首">⏮</button>
     <button class="syfe-music-dock__btn syfe-music-dock__btn--main" data-act="play" title="播放/暂停">▶</button>
     <button class="syfe-music-dock__btn" data-act="next" title="下一首">⏭</button>
     <button class="syfe-music-dock__btn syfe-music-dock__btn--small" data-act="mode" title="播放模式">顺序</button>
+    <button class="syfe-music-dock__btn syfe-music-dock__btn--small" data-act="lyrics" title="显示歌词" disabled>词</button>
 </div>
 <input class="syfe-music-dock__seek" data-act="seek" type="range" min="0" max="1000" value="0" />
 <div class="syfe-music-dock__time" id="syfe-music-dock-time">0:00 / 0:00</div>
@@ -339,6 +432,7 @@ class MusicPlayerController {
             else if (act === "next") void this.playRelative(1);
             else if (act === "play") void this.togglePlay();
             else if (act === "mode") this.cycleMode();
+            else if (act === "lyrics") this.toggleLyrics();
             else if (act === "close") this.closeDock();
         });
         const seek = dock.querySelector('[data-act="seek"]') as HTMLInputElement;
@@ -402,6 +496,10 @@ class MusicPlayerController {
         }
         this.current = null;
         this.queue = [];
+        this.lyrics = null;
+        this.lyricIndex = -1;
+        this.lyricsPanel?.remove();
+        this.lyricsPanel = null;
         this.dock?.remove();
         this.dock = null;
         this.renderList();
@@ -432,6 +530,7 @@ class MusicPlayerController {
         this.dialog?.element.querySelectorAll(".syfe-music__row--on").forEach(el => {
             if (el !== row) el.classList.remove("syfe-music__row--on");
         });
+        this.syncLyrics();
     }
 
     dispose(): void {
