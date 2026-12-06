@@ -22,6 +22,8 @@
 - **未链接文件**:从 Obsidian find-unlinked-files 迁移,设置 → 文件与链接 → 未链接文件,扫描挂载根下没有被其他 Markdown 用 wikilink/相对链接引用过的文件,结果可直接打开
 - **失效双链**:从 Obsidian vault-lint 迁移的 broken links 检查,设置 → 文件与链接 → 检查失效双链,列出 Markdown 里无法解析的裸名 `[[链接]]`,可打开来源定位
 - **文件属性**:从 Obsidian file-props 迁移,设置 → 文件与链接 → 编辑文件属性,按 key/value 行编辑 Markdown 顶部 YAML frontmatter;默认带出当前可见笔记
+- **SQL 查询**:从 Obsidian super-useful-sql 迁移,设置 → 工具与诊断 → SQL 查询,直接查思源内核数据库(blocks / refs / attributes / assets / spans),内置常用查询,结果可复制为 Markdown 表格
+- **插件诊断**:从 Obsidian diagnostics 迁移,设置 → 工具与诊断 → 插件诊断,汇总环境、挂载树、双链索引、插件数据文件和最近错误,生成可复制的 Markdown 报告
 - **模板(Templater)**:从 Obsidian templater 迁移的核心能力,设置 → 文件与链接 → 模板管理,选择模板文件夹后把 .md 插入当前笔记;支持 `{{title}}`/`{{date}}`/`{{time}}` 和 `tp.date.now`、`tp.file.title`、`tp.system.prompt` 等常用表达式,不执行 `<%* %>` 脚本
 - **间隔重复**:从 Obsidian spaced-repetition 迁移,设置 → 文件与链接 → 开始复习,扫描 Markdown 里的 `#flashcard` 卡片(单行 `问题::答案 #flashcard` 或多行块),按 Again/Hard/Good/Easy 调度;进度保存在 `srs.json`
 - **内置终端**:真 PTY(PowerShell / bash),可从任意目录打开,多个终端以页签管理
