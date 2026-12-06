@@ -8330,3 +8330,16 @@ button.syfe-editor__arrow--exp:hover {
     font-size: 12px;
     line-height: 1.6;
 }
+
+/* CM6 任意位置折叠(obsidian fold-anywhere) */
+.cm-editor .cm-foldGutter .cm-gutterElement {
+    color: var(--b3-theme-on-surface);
+    opacity: .5;
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 11px;
+    line-height: inherit;
+    user-select: none;
+}
+.cm-editor .cm-foldGutter .cm-gutterElement:hover { opacity: 1; }
+.syfe-fold-marker { display: inline-block; width: 1em; text-align: center; }

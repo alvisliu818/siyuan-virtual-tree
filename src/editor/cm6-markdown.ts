@@ -29,6 +29,7 @@ import {cm6SelectionBubble} from "./cm6-selection-bubble";
 import {cm6LineMenu, listBackspaceCommand, listIndentCommand, moveBlockCommand} from "./cm6-line-menu";
 import {cm6TableKeymap} from "./cm6-table";
 import {cm6BlockPreview} from "./cm6-block-preview";
+import {cm6FoldAnywhere} from "./cm6-fold";
 import {BLOCK_FONT_FAMILY, BLOCK_FONT_SIZE, BLOCK_LINE_HEIGHT} from "./monaco-block";
 import {getLinkIndex} from "../utils/wikilink";
 import {searchBlocksForRef} from "../utils/backlink";
@@ -57,6 +58,8 @@ export interface Cm6MarkdownOptions {
     /** Ctrl/Cmd+Shift+L 插入双链:宿主弹文件选择器,选中后经 insertAtCursor 写入 */
     onInsertLink?(): void;
     placeholder?: string;
+    /** 标题/列表/围栏代码任意位置折叠(obsidian fold-anywhere);缺省关闭 */
+    foldAnywhere?: boolean;
     /** 思源块只读预览:开 = [[ 混合候选(文件 + 思源块)+ siyuan://blocks 链接
      *  在行下渲染只读块卡片;关 = [[ 只补文件、不渲染卡片 */
     siyuanBlockPreview?: boolean;
@@ -963,6 +966,7 @@ export function createCm6MarkdownEditor(
                     },
                 },
             }),
+            ...(opts.foldAnywhere ? [cm6FoldAnywhere()] : []),
             // 只读阅读态 = **完全相同的 CM6 编辑器**(所有扩展两态一致),只额外
             // 加 3 个 facet 禁止编辑。「禁止点击进入编辑」由富渲染层按
             // state.readOnly 早退实现(cm6-render / cm6-inline),不再另起一套精简
