@@ -12,7 +12,12 @@ function activeHead(): HTMLElement | null {
 /** 包装思源 openTab:打开后按设置放置新页签。 */
 export function openTabWithPlacement(options: any): Promise<any> {
     const prevHead = getNewTabPlacement() === "afterCurrent" ? activeHead() : null;
-    return openTab(options).then((tab: any) => {
+    const result: any = openTab(options);
+    // 移动端 openTab 可能是空实现并返回 undefined,不能直接 .then。
+    if (!result || typeof result.then !== "function") {
+        return Promise.resolve(result);
+    }
+    return result.then((tab: any) => {
         placeNewTab(tab, prevHead);
         return tab;
     });
