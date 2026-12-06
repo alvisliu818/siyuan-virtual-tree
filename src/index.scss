@@ -10178,3 +10178,10 @@ button.syfe-editor__arrow--exp:hover {
     background: var(--b3-theme-primary);
     color: var(--b3-theme-on-primary, #fff);
 }
+
+/* 预览页签:标题斜体,提示不是常驻页签 */
+.syfe-tab-preview .item__text,
+.syfe-tab-preview .item__title {
+    font-style: italic;
+    opacity: .78;
+}

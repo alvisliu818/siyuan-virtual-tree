@@ -22,6 +22,7 @@ import {openPdfTab} from "./pdf-tab";
 import {openCodeOutlineDialog} from "../components/code-outline-dialog";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {
     getModel,
     saveModel,
@@ -141,7 +142,7 @@ export interface IPluginForTab {
 // 编辑器 Tab 实例上附加的字段
 interface EditorTabInstance {
     element: HTMLElement;
-    data: { path?: string };
+    data: { path?: string; preview?: boolean };
     parent?: { updateTitle?: (t: string) => void; close?: () => void; headElement?: HTMLElement };
     _path?: string;
     _editor?: import("monaco-editor").editor.IStandaloneCodeEditor;
@@ -156,6 +157,8 @@ function escapeHTML(s: string): string {
 // 打开文件时的额外选项:position 用于"在分栏打开"(SiYuan openTab 的 right/bottom 拆分)
 export interface OpenTabOptions {
     position?: "right" | "bottom";
+    /** 文件树单击的预览打开:仅 Markdown/代码页签支持,交互后转常驻 */
+    preview?: boolean;
 }
 
 // 打开文件编辑 Tab(同文件去重,聚焦已有 Tab)
@@ -233,6 +236,7 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
             if (tab?.headElement) {
                 (tab.headElement as HTMLElement).click();
             }
+            if (!opts?.preview) promotePreviewTab(tab);
             // 链接里带了行号/符号锚点时,复用的代码页签也要跳过去(code-link)
             const ref = consumePendingRef(path);
             if (ref?.line && target._editor) {
@@ -256,7 +260,7 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
             id: plugin.name + TAB_TYPE,
             icon: "iconFile",
             title: basename(path),
-            data: {path},
+            data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
         openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
@@ -316,6 +320,7 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
                 return;
             }
             this._path = path;
+            if (this.data?.preview) beginPreviewTab(this, path);
             // 定位用:虚拟文档树面板的「定位」按钮靠该属性识别当前打开的文件
             this.element.dataset.syfePath = path;
             this._disposables = [];
