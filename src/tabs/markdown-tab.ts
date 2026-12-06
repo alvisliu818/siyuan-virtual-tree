@@ -28,6 +28,7 @@ import {openFilePicker} from "../components/file-picker";
 import {openFileTab, syncExternalChange} from "./editor-tab";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {resolveCurrentViewMode} from "../utils/current-view";
 import {showVersionHistory} from "../version-control/version-ui";
 import {highlightMatches, clearFindHighlights, setCurrentFindHit} from "../components/markdown-find";
 // 剪贴板增强:阅读/实时预览态可连图一起复制,实时预览/源码态可粘贴图片文件落盘
@@ -781,9 +782,11 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             // 定位用:虚拟文档树面板的「定位」按钮靠该属性识别当前打开的文件
             this.element.dataset.syfePath = path;
             // 兼容旧值:旧版"所见即所得"(wysiwyg)已并入"实时预览"(live)
-            // 全局阅读模式(默认开):优先级高于"Markdown 默认模式",打开即只读渲染;
-            // 显式指定 mode(如搜索跳转路径)时仍以显式值为准
-            const rawMode = (this.data?.mode ||
+            // 打开视图规则(current-view)优先于全局默认,但显式 mode(如搜索跳转)最高
+            const explicitMode = this.data?.mode as string | undefined;
+            const ruleMode = explicitMode ? undefined : resolveCurrentViewMode(path);
+            const rawMode = (explicitMode ||
+                ruleMode ||
                 (plugin.config.globalReadingMode === true
                     ? "reading"
                     : (plugin.config.markdownDefaultMode || "live"))) as string;
