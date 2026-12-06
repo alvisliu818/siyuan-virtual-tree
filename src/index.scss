@@ -7868,6 +7868,76 @@ button.syfe-editor__arrow--exp:hover {
     font-size: 12px;
 }
 
+/* --- 库巡检 --- */
+.syfe-lint__settings {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    padding: 8px 10px;
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    font-size: 12px;
+}
+
+.syfe-lint__settings label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.syfe-lint__chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.syfe-lint__chip {
+    font-size: 12px;
+    padding: 1px 6px;
+}
+
+.syfe-lint__chip.is-active {
+    background: var(--b3-theme-primary-light);
+    color: var(--b3-theme-primary);
+}
+
+.syfe-lint__row {
+    align-items: flex-start;
+}
+
+.syfe-lint__tag {
+    flex: 0 0 auto;
+    min-width: 74px;
+    padding: 1px 6px;
+    border-radius: 9px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface-light);
+    text-align: center;
+}
+
+.syfe-lint__tag[data-rule="broken-link"],
+.syfe-lint__tag[data-rule="orphan-attachment"] {
+    color: var(--b3-theme-error);
+}
+
+.syfe-lint__path {
+    flex: 0 1 auto;
+    max-width: 42%;
+    cursor: pointer;
+}
+
+.syfe-lint__path:hover {
+    color: var(--b3-theme-primary);
+    text-decoration: underline;
+}
+
+.syfe-lint__detail {
+    flex: 1;
+    min-width: 0;
+    color: var(--b3-theme-on-surface);
+    overflow-wrap: anywhere;
+}
+
 /* --- 模板（Templater） --- */
 .syfe-tpl {
     display: flex;

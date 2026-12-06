@@ -12,5 +12,6 @@
     "openSqlConsole": "SQL 查询",
     "openDiagnostics": "插件诊断",
     "openCssSnippets": "CSS 片段",
-    "openEmptyDirs": "空文件夹清理"
+    "openEmptyDirs": "空文件夹清理",
+    "openVaultLint": "库巡检"
 }

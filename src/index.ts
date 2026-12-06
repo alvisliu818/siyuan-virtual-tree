@@ -95,6 +95,7 @@ import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {openUnusedAttachmentsDialog} from "./components/unused-attachments-dialog";
 import {openSafeRenameDialog} from "./components/safe-rename-dialog";
 import {openEmptyDirsDialog} from "./components/empty-dirs-dialog";
+import {openVaultLintDialog} from "./components/vault-lint-dialog";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -692,6 +693,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openEmptyDirs",
             hotkey: "",
             callback: () => openEmptyDirsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openVaultLint",
+            hotkey: "",
+            callback: () => openVaultLintDialog(this as any),
         });
 
         // 命令:打开终端
@@ -1344,6 +1350,11 @@ export default class FileEditorPlugin extends Plugin {
         return findEmptyDirs();
     }
 
+    // 设置/命令用:打开库巡检
+    openVaultLint(): void {
+        openVaultLintDialog(this as any);
+    }
+
     // 打开音视频播放器 Tab("打开方式"用)
     openMedia(path: string): void {
         void addRecent(this as any, path);
@@ -1710,6 +1721,12 @@ export default class FileEditorPlugin extends Plugin {
         emptyDirsBtn.textContent = "扫描空文件夹…";
         emptyDirsBtn.addEventListener("click", () => openEmptyDirsDialog(this as any));
         addRow("openFiles", "空文件夹", "扫描挂载根下没有任何文件、且子目录也为空的文件夹；父目录为空时只列父目录。删除走统一回收站规则，不会直接永久删除", emptyDirsBtn);
+
+        const vaultLintBtn = document.createElement("button");
+        vaultLintBtn.className = "b3-button b3-button--outline";
+        vaultLintBtn.textContent = "打开库巡检…";
+        vaultLintBtn.addEventListener("click", () => openVaultLintDialog(this as any));
+        addRow("openFiles", "库巡检", "扫描断链、重名笔记、空笔记、陈旧笔记、缺字段、标签写法不一致、孤立附件；只读扫描，可导出 Markdown 报告到 /data/Diagnostics", vaultLintBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";
