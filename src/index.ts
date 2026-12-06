@@ -83,6 +83,7 @@ import {initLibraryStore} from "./api/library";
 import {openGitRepoDialog} from "./components/git-repo-dialog";
 import {openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
+import {initCssSnippets, openCssSnippetsDialog} from "./extensions/css-snippets";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
 import {onDidSaveModel} from "./editor/model-manager";
@@ -503,8 +504,9 @@ export default class FileEditorPlugin extends Plugin {
             await initOutlookMailStore(this);
             await initImapMailStore(this);
             await initOnlyOfficeSettings(this);
+            await initCssSnippets(this);
         } catch (e) {
-            console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice 配置失败:", e);
+            console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice/CSS 配置失败:", e);
         }
         // 注册 Tab 类型
         this.addTab(asSiyuanCustom(createMountTreeTabConfig(this as any)));
@@ -1200,6 +1202,15 @@ export default class FileEditorPlugin extends Plugin {
     openOffice(path: string): void {
         void addRecent(this as any, path);
         openOfficeTab(this as any, path);
+    }
+
+    // 设置入口(命令面板/脚本可直接调用)
+    openOnlyOfficeSettings(): void {
+        openOnlyOfficeSettingsDialog(this as any);
+    }
+
+    openCssSnippetsSettings(): void {
+        openCssSnippetsDialog(this as any);
     }
 
     // 打开 Markdown 编辑 Tab(双模式:所见即所得/源码)
@@ -1983,6 +1994,12 @@ export default class FileEditorPlugin extends Plugin {
         this.marketTopBarIconInput.type = "checkbox";
         this.marketTopBarIconInput.className = "b3-switch";
         addRow("appearance", "顶栏「扩展市场」图标", "顶栏右侧的拼图图标,点击打开扩展市场;隐藏后仍可用命令面板或快捷键 ⇧⌘E 打开,保存后立即生效", this.marketTopBarIconInput);
+
+        const cssSnippetsBtn = document.createElement("button");
+        cssSnippetsBtn.className = "b3-button b3-button--outline";
+        cssSnippetsBtn.textContent = "管理 CSS 片段…";
+        cssSnippetsBtn.addEventListener("click", () => openCssSnippetsDialog(this as any));
+        addRow("appearance", "CSS 片段", "从 Obsidian css-editor 迁移的外观能力：新建/编辑/启用 CSS 片段，立即注入思源界面；只影响外观，不改文档内容", cssSnippetsBtn);
 
         // ---------- Office / OnlyOffice ----------
         const onlyOfficeBtn = document.createElement("button");
