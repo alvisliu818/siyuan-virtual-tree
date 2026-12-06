@@ -89,6 +89,7 @@ import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spa
 import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
+import {openUnusedAttachmentsDialog} from "./components/unused-attachments-dialog";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -1259,6 +1260,11 @@ export default class FileEditorPlugin extends Plugin {
         openMarkdownTab(this as any, path, mode);
     }
 
+    // 设置/命令用:打开「未引用附件」扫描面板
+    openUnusedAttachments(): void {
+        openUnusedAttachmentsDialog(this as any);
+    }
+
     // 打开音视频播放器 Tab("打开方式"用)
     openMedia(path: string): void {
         void addRecent(this as any, path);
@@ -1607,6 +1613,12 @@ export default class FileEditorPlugin extends Plugin {
         unlinkedBtn.textContent = "查找未链接文件…";
         unlinkedBtn.addEventListener("click", () => openUnlinkedFilesDialog(this as any));
         addRow("openFiles", "未链接文件", "扫描挂载根下没有被其他 Markdown 用 wikilink/相对链接引用过的文件；结果可直接打开。扫描上限 5000 个文件", unlinkedBtn);
+
+        const unusedAttachBtn = document.createElement("button");
+        unusedAttachBtn.className = "b3-button b3-button--outline";
+        unusedAttachBtn.textContent = "查找未引用附件…";
+        unusedAttachBtn.addEventListener("click", () => openUnusedAttachmentsDialog(this as any));
+        addRow("openFiles", "未引用附件", "扫描图片/PDF/Office/音视频等二进制附件，列出没有被任何 Markdown 引用过的文件，按体积排序；只读扫描，不删除。扫描上限 5000 个文件", unusedAttachBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";
