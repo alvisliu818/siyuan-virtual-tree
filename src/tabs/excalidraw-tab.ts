@@ -614,6 +614,8 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             });
 
             stage.addEventListener("keydown", (e: KeyboardEvent) => {
+                const target = e.target as HTMLElement | null;
+                if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
                     e.preventDefault();
                     void save();
