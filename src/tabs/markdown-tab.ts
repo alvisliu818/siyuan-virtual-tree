@@ -33,6 +33,7 @@ import {highlightMatches, clearFindHighlights, setCurrentFindHit} from "../compo
 import {installMarkdownClipboard, getVditorLute, type MdClipboardHandle} from "../editor/md-clipboard";
 // CM6 编辑面(设置「Markdown 编辑器 = CM6」时的实时预览/编辑面)
 import {createCm6MarkdownEditor, type Cm6MarkdownHandle} from "../editor/cm6-markdown";
+import {getScrollLine, rememberScrollLine} from "../extensions/scroll-positions";
 import {createStructuredEditor, type StructuredHandle} from "../editor/structured";
 import {createPropertiesElement} from "../editor/cm6-render";
 // vditor 与思源共用 window.Lute,且 vditor 那份缺 SetTabs —— 详见 utils/lute-guard 的说明
@@ -1454,7 +1455,13 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         // 标题增删/改名会改变面包屑内容
                         self._hcrumbsHandle?.refresh();
                     },
-                    onCursor: () => self._hcrumbsHandle?.refresh(),
+                    onCursor: () => {
+                        self._hcrumbsHandle?.refresh();
+                        if (plugin.config.rememberScrollPosition !== false) {
+                            const line = self._cm6?.currentLine();
+                            if (line) rememberScrollLine(path, line);
+                        }
+                    },
                     // 右键行号复制行链接(与渲染态行号槽 installMdLineGutter 同一格式)
                     onCopyLine: (line: number) => copyLinkMd(
                         buildFileRefMd({path, line, label: `${basename(path)}:${line}`}),
@@ -1497,6 +1504,9 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     };
                     setTimeout(() => doReveal(true), 300);
                     setTimeout(() => doReveal(false), 1100);
+                } else if (plugin.config.rememberScrollPosition !== false) {
+                    const lastLine = getScrollLine(path);
+                    if (lastLine) setTimeout(() => { if (self._cm6 === cm) cm.revealLine(lastLine, false); }, 300);
                 }
             };
 
@@ -1541,6 +1551,12 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     onOpenLink: (url: string) => {
                         void openLinkFromEditor(plugin as any, path, url);
                     },
+                    onCursor: () => {
+                        if (plugin.config.rememberScrollPosition !== false) {
+                            const line = self._cm6?.currentLine();
+                            if (line) rememberScrollLine(path, line);
+                        }
+                    },
                 });
                 self._cm6 = cm;
                 self._hcrumbsHandle?.refresh();
@@ -1552,6 +1568,9 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     if (line) {
                         setTimeout(() => { if (self._cm6 === cm) cm.revealLine(line, false); }, 300);
                     }
+                } else if (plugin.config.rememberScrollPosition !== false) {
+                    const lastLine = getScrollLine(path);
+                    if (lastLine) setTimeout(() => { if (self._cm6 === cm) cm.revealLine(lastLine, false); }, 300);
                 }
             };
 

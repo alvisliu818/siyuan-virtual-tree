@@ -86,6 +86,7 @@ import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {initCssSnippets, openCssSnippetsDialog} from "./extensions/css-snippets";
 import {initTemplates, openTemplatesDialog} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
+import {initScrollPositions} from "./extensions/scroll-positions";
 import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
@@ -154,6 +155,7 @@ export default class FileEditorPlugin extends Plugin {
     // 「关闭未保存标签页时的行为」下拉
     private closeUnsavedSelect?: HTMLSelectElement;
     private markdownAutoSaveSelect?: HTMLSelectElement;
+    private rememberScrollPositionInput?: HTMLInputElement;
     // 「接管打开用分栏」开关
     private takeoverSplitOpenInput?: HTMLInputElement;
     private treeBacklinkIconInput?: HTMLInputElement;
@@ -517,6 +519,7 @@ export default class FileEditorPlugin extends Plugin {
             await initCssSnippets(this);
             await initTemplates(this);
             await initSpacedRepetition(this);
+            await initScrollPositions(this);
             initDiagnostics();
         } catch (e) {
             console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice/CSS/模板/复习配置失败:", e);
@@ -1544,6 +1547,12 @@ export default class FileEditorPlugin extends Plugin {
             `<option value="120">停顿 2 分钟后保存</option>`;
         addRow("openFiles", "Markdown 自动保存", "编辑停顿达到设定时间后自动保存 Markdown 页签；只保存有未保存修改的页签，不会覆盖外部修改。默认关闭", this.markdownAutoSaveSelect);
 
+        // 记住阅读/编辑位置:从 Obsidian scrolling 迁移;只存行号,跨字号/窗口宽度仍有效
+        this.rememberScrollPositionInput = document.createElement("input");
+        this.rememberScrollPositionInput.type = "checkbox";
+        this.rememberScrollPositionInput.className = "b3-switch";
+        addRow("openFiles", "记住光标位置", "关闭再打开 Markdown 时回到上次光标行(CM6 编辑/阅读态)；只记录行号,不记录像素,默认开启", this.rememberScrollPositionInput);
+
         // 全局阅读模式:Markdown 默认只读打开(优先级高于上面的默认模式)
         this.globalReadingModeInput = document.createElement("input");
         this.globalReadingModeInput.type = "checkbox";
@@ -2384,6 +2393,7 @@ export default class FileEditorPlugin extends Plugin {
         if (this.terminalShowStatusBarInput) this.terminalShowStatusBarInput.checked = this.config.terminalShowStatusBar === true;
         if (this.markdownModeSelect) this.markdownModeSelect.value = this.config.markdownDefaultMode || "live";
         if (this.markdownAutoSaveSelect) this.markdownAutoSaveSelect.value = String(this.config.markdownAutoSaveSeconds || 0);
+        if (this.rememberScrollPositionInput) this.rememberScrollPositionInput.checked = this.config.rememberScrollPosition !== false;
         if (this.markdownEditorSelect) this.markdownEditorSelect.value = this.config.markdownEditor || "vditor";
         if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = this.config.markdownReadingEngine || "vditor";
         if (this.cm6CodeBlockMonacoInput) this.cm6CodeBlockMonacoInput.checked = this.config.cm6CodeBlockMonaco !== false;
@@ -2564,6 +2574,7 @@ export default class FileEditorPlugin extends Plugin {
             libraryUnlinkMode: ((this.libraryUnlinkModeSelect?.value || "push") as "push" | "keep" | "deleteRemote"),
             closeUnsavedAction: ((this.closeUnsavedSelect?.value || "ask") as "ask" | "discard" | "save"),
             markdownAutoSaveSeconds: Number(this.markdownAutoSaveSelect?.value || 0) || 0,
+            rememberScrollPosition: this.rememberScrollPositionInput?.checked ?? true,
             takeoverSplitOpen: this.takeoverSplitOpenInput?.checked ?? false,
             treeBacklinkIcon: this.treeBacklinkIconInput?.checked ?? true,
             fakeDocBreadcrumbEnabled: this.fakeDocBreadcrumbEnabledInput?.checked ?? true,
