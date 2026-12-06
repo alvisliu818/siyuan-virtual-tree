@@ -17,6 +17,7 @@ import {copyText} from "../components/file-tree";
 import {toPasteableUrl} from "../utils/system-path";
 import {buildFileRefMd, consumePendingRef, peekPendingRef, type FileRef} from "../utils/file-ref";
 import {loadMarks, upsertMark, removeMark, saveMarks, type MediaMark} from "../utils/media-marks";
+import {LoadedLyrics, loadLyricsForAudio, lyricsToVtt} from "../utils/lyrics";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
@@ -198,6 +199,7 @@ interface PlayerDOM {
     toolbar: HTMLElement;
     rateBtn: HTMLButtonElement;
     loopBtn: HTMLButtonElement;
+    subtitleBtn: HTMLButtonElement;
     loopABtn: HTMLButtonElement;
     loopBBtn: HTMLButtonElement;
     abLoopBtn: HTMLButtonElement;
@@ -231,6 +233,7 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <span class="syfe-media__sep"></span>
                 <button class="b3-button b3-button--text syfe-media__rate" data-action="rate" title="播放倍速">1.0x</button>
                 <button class="b3-button b3-button--text" data-action="loop" title="循环播放">循环</button>
+                <button class="b3-button b3-button--text" data-action="subtitle" title="同名 .srt/.vtt/.lrc 字幕" disabled>字幕</button>
                 <span class="syfe-media__sep"></span>
                 <button class="b3-button b3-button--text" data-action="loop-a" title="把当前时间设为 A 点">A</button>
                 <button class="b3-button b3-button--text" data-action="loop-b" title="把当前时间设为 B 点">B</button>
@@ -258,6 +261,7 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
         toolbar: container.querySelector(".syfe-media__toolbar") as HTMLElement,
         rateBtn: container.querySelector('[data-action="rate"]') as HTMLButtonElement,
         loopBtn: container.querySelector('[data-action="loop"]') as HTMLButtonElement,
+        subtitleBtn: container.querySelector('[data-action="subtitle"]') as HTMLButtonElement,
         loopABtn: container.querySelector('[data-action="loop-a"]') as HTMLButtonElement,
         loopBBtn: container.querySelector('[data-action="loop-b"]') as HTMLButtonElement,
         abLoopBtn: container.querySelector('[data-action="ab-loop"]') as HTMLButtonElement,
@@ -295,6 +299,11 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     let loopA: number | null = null;
     let loopB: number | null = null;
     let abLoop = false;
+    // 同名字幕:转成 WebVTT 挂到 video 的原生字幕轨,全屏时也能显示
+    let subtitleLyrics: LoadedLyrics | null = null;
+    let subtitleOn = true;
+    let subtitleTrack: TextTrack | null = null;
+    let subtitleUrl = "";
 
     const currentMedia = () => dom.stage.querySelector("video, audio") as HTMLMediaElement | null;
 
@@ -350,6 +359,70 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             ? `A-B 区间循环：${formatDuration(loopA)} – ${formatDuration(loopB)}`
             : "A-B 区间循环（先设 A、B 两点）";
         dom.abClearBtn.disabled = loopA === null && loopB === null;
+        syncSubtitleButton();
+    }
+
+    function syncSubtitleButton(): void {
+        const has = kind === "video" && !!subtitleLyrics?.lines.length;
+        dom.subtitleBtn.disabled = !has;
+        dom.subtitleBtn.classList.toggle("syfe-media__btn--active", has && subtitleOn);
+        dom.subtitleBtn.title = has
+            ? `${subtitleOn ? "隐藏" : "显示"}字幕（${subtitleLyrics!.format.toUpperCase()}）`
+            : kind === "video" ? "没有同名 .srt / .vtt / .lrc 字幕" : "音频字幕请在音乐库浮动播放器查看";
+    }
+
+    function releaseSubtitle(): void {
+        subtitleLyrics = null;
+        subtitleTrack = null;
+        if (subtitleUrl) {
+            try {
+                URL.revokeObjectURL(subtitleUrl);
+            } catch {
+                // 忽略
+            }
+            subtitleUrl = "";
+        }
+        syncSubtitleButton();
+    }
+
+    async function loadSubtitle(media: HTMLVideoElement, target: string, loadSeq: number): Promise<void> {
+        let loaded: LoadedLyrics | null = null;
+        try {
+            loaded = await loadLyricsForAudio(target);
+        } catch {
+            loaded = null;
+        }
+        if (loadSeq !== loadEpoch || !loaded?.lines.length || kind !== "video") return;
+        subtitleLyrics = loaded;
+        const vtt = lyricsToVtt(loaded.lines, Number.isFinite(media.duration) ? media.duration : 0);
+        subtitleUrl = URL.createObjectURL(new Blob([vtt], {type: "text/vtt"}));
+        const trackEl = document.createElement("track");
+        trackEl.kind = "subtitles";
+        trackEl.label = loaded.format.toUpperCase();
+        trackEl.srclang = "zh";
+        trackEl.default = true;
+        trackEl.src = subtitleUrl;
+        media.appendChild(trackEl);
+        const applyMode = () => {
+            const track = trackEl.track;
+            if (!track) return;
+            subtitleTrack = track;
+            track.mode = subtitleOn ? "showing" : "hidden";
+            syncSubtitleButton();
+        };
+        applyMode();
+        trackEl.addEventListener("load", applyMode);
+        syncSubtitleButton();
+    }
+
+    function toggleSubtitle(): void {
+        if (!subtitleLyrics?.lines.length) {
+            showMessage(kind === "video" ? "没有同名 .srt / .vtt / .lrc 字幕" : "音频歌词请用右下角浮动播放器的「词」按钮", 3000, "info");
+            return;
+        }
+        subtitleOn = !subtitleOn;
+        if (subtitleTrack) subtitleTrack.mode = subtitleOn ? "showing" : "hidden";
+        syncSubtitleButton();
     }
 
     // ---- 同目录切换 ----
@@ -423,6 +496,8 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
 
         // 先释放上一个文件,避免多个大文件同时驻留内存
         releaseObjectUrl(tab);
+        subtitleOn = true;
+        releaseSubtitle();
 
         let buf: ArrayBuffer;
         try {
@@ -517,6 +592,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             dom.stage.appendChild(card);
         } else {
             dom.stage.appendChild(media);
+            void loadSubtitle(media as HTMLVideoElement, target, loadSeq);
         }
         updateInfo();
         syncToolbar();
@@ -859,6 +935,9 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             case "loop":
                 toggleLoop();
                 break;
+            case "subtitle":
+                toggleSubtitle();
+                break;
             case "loop-a":
                 setLoopA();
                 break;
@@ -998,6 +1077,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             dom.toolbar.removeEventListener("click", onToolbarClick);
             dom.marksEl.removeEventListener("click", onMarksClick);
             dom.marksEl.removeEventListener("dblclick", onMarksDblClick);
+            releaseSubtitle();
         },
     };
 }

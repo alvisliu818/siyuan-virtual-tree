@@ -150,3 +150,33 @@ export function activeLyricIndex(lines: LyricLine[], seconds: number): number {
     }
     return ans;
 }
+
+function vttStamp(seconds: number): string {
+    const totalMs = Math.round(Math.max(0, seconds) * 1000);
+    const h = Math.floor(totalMs / 3600000);
+    const m = Math.floor((totalMs % 3600000) / 60000);
+    const s = Math.floor((totalMs % 60000) / 1000);
+    const ms = totalMs % 1000;
+    const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+    return `${pad(h)}:${pad(m)}:${pad(s)}.${pad(ms, 3)}`;
+}
+
+/**
+ * 把 LRC/SRT/VTT 解析结果转成浏览器原生字幕轨可用的 WebVTT。
+ * 每句持续到下一句开始;最后一句到视频结束,未知时长则延长 5 秒。
+ */
+export function lyricsToVtt(lines: LyricLine[], duration = 0): string {
+    const sorted = lines
+        .filter(l => l.text && Number.isFinite(l.time))
+        .slice()
+        .sort((a, b) => a.time - b.time);
+    const out: string[] = ["WEBVTT", ""];
+    for (let i = 0; i < sorted.length; i++) {
+        const start = Math.max(0, sorted[i].time);
+        const next = sorted[i + 1]?.time;
+        let end = next !== undefined && next > start ? next : (duration > start ? duration : start + 5);
+        if (end <= start + 0.05) end = start + 1;
+        out.push(`${vttStamp(start)} --> ${vttStamp(end)}`, sorted[i].text.replace(/\s+/g, " ").trim(), "");
+    }
+    return out.join("\n");
+}

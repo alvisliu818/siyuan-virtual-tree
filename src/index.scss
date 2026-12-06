@@ -3447,6 +3447,14 @@ button.syfe-editor__arrow--exp:hover {
     outline: none;
 }
 
+// 视频原生字幕轨(由同名 srt/vtt/lrc 转 WebVTT)
+.syfe-media__el::cue {
+    color: #fff;
+    background: rgba(0, 0, 0, 0.72);
+    font-size: 18px;
+    line-height: 1.4;
+}
+
 // 音频没有画面,用卡片承载文件名 + 控制条
 .syfe-media__audio-card {
     display: flex;
