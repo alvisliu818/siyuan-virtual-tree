@@ -8007,6 +8007,109 @@ button.syfe-editor__arrow--exp:hover {
     gap: 2px;
 }
 
+/* --- 冲突合并 --- */
+.syfe-merge {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-merge__bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.syfe-merge__opt {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-merge__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-merge__same {
+    padding: 4px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    color: var(--b3-theme-on-surface-light);
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    max-height: 120px;
+    overflow: hidden;
+}
+
+.syfe-merge__change {
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-merge__change-title {
+    padding: 4px 10px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    background: var(--b3-theme-surface);
+}
+
+.syfe-merge__cols {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+}
+
+.syfe-merge__col {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 6px 8px;
+    border-right: 1px solid var(--b3-border-color);
+    cursor: pointer;
+}
+
+.syfe-merge__col:last-child {
+    border-right: none;
+}
+
+.syfe-merge__col.is-active {
+    box-shadow: inset 0 0 0 2px var(--b3-theme-primary);
+}
+
+.syfe-merge__col pre {
+    margin: 0;
+    flex: 1;
+    min-width: 0;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.syfe-merge__col--left pre {
+    color: var(--b3-theme-error);
+}
+
+.syfe-merge__col--right pre {
+    color: var(--b3-theme-primary);
+}
+
+.syfe-merge__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
 /* --- 模板（Templater） --- */
 .syfe-tpl {
     display: flex;
