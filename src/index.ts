@@ -2,6 +2,7 @@ import {Menu, Plugin, showMessage} from "siyuan";
 import {
     WORKSPACE_ROOT,
     DEFAULT_TERMINAL_SERVER_URL,
+    TAB_TYPE,
     DOCK_TYPE,
     MARKDOWN_TAB_TYPE,
     RECENT_DOCK_TYPE,
@@ -106,6 +107,8 @@ import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
 import {openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {openVaultLogDialog} from "./components/vault-log-dialog";
+import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog";
+import {setPendingRef} from "./utils/file-ref";
 import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
@@ -746,6 +749,11 @@ export default class FileEditorPlugin extends Plugin {
             hotkey: "",
             callback: () => void openVaultLogDialog(this as any),
         });
+        this.addCommand({
+            langKey: "openCodeSymbols",
+            hotkey: "",
+            callback: () => void openCodeSymbolSearchDialog(this as any),
+        });
 
         // 命令:打开终端
         this.addCommand({
@@ -1318,6 +1326,22 @@ export default class FileEditorPlugin extends Plugin {
         openFileTab(this as any, path);
     }
 
+    // 打开代码文件并定位到行(符号搜索/大纲跳转用)
+    openFileAtLine(path: string, line: number): void {
+        const targetLine = Math.max(1, Number(line) || 1);
+        const opened = (this.getOpenedTab?.() ?? {}) as Record<string, any[]>;
+        for (const tab of opened[TAB_TYPE] || []) {
+            if (tab?.data?.path === path && tab._editor) {
+                tab._editor.revealLineInCenter(targetLine);
+                tab._editor.setPosition({lineNumber: targetLine, column: 1});
+                tab._editor.focus();
+                return;
+            }
+        }
+        setPendingRef(path, {path, line: targetLine});
+        openFileTab(this as any, path);
+    }
+
     // 在指定方向以分栏方式打开文件(支持同时查看多个文件)
     openFileSplit(path: string, position: "right" | "bottom"): void {
         openFileTab(this as any, path, {position});
@@ -1451,6 +1475,11 @@ export default class FileEditorPlugin extends Plugin {
     // 命令/脚本用:打开库变更日志
     openVaultLog(): void {
         void openVaultLogDialog(this as any);
+    }
+
+    // 命令/脚本用:打开代码符号搜索
+    openCodeSymbols(): void {
+        void openCodeSymbolSearchDialog(this as any);
     }
 
     // 兼容旧入口
@@ -1872,6 +1901,12 @@ export default class FileEditorPlugin extends Plugin {
         vaultLogBtn.textContent = "打开库变更日志…";
         vaultLogBtn.addEventListener("click", () => void openVaultLogDialog(this as any));
         addRow("openFiles", "库变更日志", "从 Obsidian vault-log 迁移的轻量版：扫描全库文件签名，记录新增/修改/删除/重命名；只保存最新快照与历史变更列表，支持手动打点和距上次 20 小时后的启动自动打点", vaultLogBtn);
+
+        const codeSymbolsBtn = document.createElement("button");
+        codeSymbolsBtn.className = "b3-button b3-button--outline";
+        codeSymbolsBtn.textContent = "搜索代码符号…";
+        codeSymbolsBtn.addEventListener("click", () => void openCodeSymbolSearchDialog(this as any));
+        addRow("openFiles", "代码符号搜索", "从 Obsidian code-link 迁移：扫描 /data 下的 TS/JS/Python/Go/Rust/Java 等源码，按函数/类/方法名搜索并跳到对应行；复用代码大纲的正则解析，不依赖语言服务", codeSymbolsBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";
