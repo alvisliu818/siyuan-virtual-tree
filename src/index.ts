@@ -1742,7 +1742,7 @@ export default class FileEditorPlugin extends Plugin {
         odBtn.className = "b3-button b3-button--text";
         odBtn.textContent = "OneDrive 账号…";
         odBtn.addEventListener("click", () => openOneDriveDialog());
-        addRow("onedrive", "OneDrive", "微软 OneDrive 接入:在 Azure 门户注册一个应用(个人类型,公共客户端流开启,权限 Files.ReadWrite.All + User.Read + offline_access)拿 Client ID,设备码授权后即可在虚拟文档树挂载 OneDrive 目录,支持浏览、编辑并保存回网盘。Graph API 允许 CORS,移动端可用", odBtn);
+        addRow("onedrive", "OneDrive", "微软 OneDrive 接入:在 Azure 门户注册一个应用(个人类型,公共客户端流开启,权限 Files.ReadWrite.All + User.Read + offline_access;若只同步应用目录则用 Files.ReadWrite.AppFolder)拿 Client ID,设备码授权后即可在虚拟文档树挂载 OneDrive 目录,支持浏览、编辑并保存回网盘。Graph API 允许 CORS,移动端可用", odBtn);
 
         // OneDrive 云同步(参考 EasySync 模式:云中转,桌面/移动端同一套三方引擎)
         const odSyncBtn = document.createElement("button");

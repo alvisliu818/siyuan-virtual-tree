@@ -9,6 +9,7 @@ import {
     odListDir,
     odPollDeviceAuth,
     odQuota,
+    odRootMode,
     odStartDeviceAuth,
     getOneDriveConfig,
     isOneDriveConfigured,
@@ -36,12 +37,16 @@ export function openOneDriveDialog(opts: {
             <div class="b3-dialog__content syfe-bdpan">
                 <div class="syfe-bdpan__sec">
                     <div class="syfe-bdpan__title">账号与授权</div>
-                    <div class="syfe-bdpan__hint">1. 在 Azure 门户(entrata.microsoft.com → 应用注册)新建注册:类型选「个人」,受支持的账户类型按需选(个人 OneDrive 选「任何组织目录中的个人账户」);<br />2. 重定向 URI 留空,「高级选项 → 允许公共客户端流」设为「是」;API 权限添加 Microsoft Graph 委托权限 Files.ReadWrite.All、User.Read、offline_access;<br />3. 把概览页的「应用程序(客户端) ID」填到下面,点「获取授权」即可。</div>
+                    <div class="syfe-bdpan__hint">1. 在 Azure 门户(entrata.microsoft.com → 应用注册)新建注册:类型选「个人」,受支持的账户类型按需选(个人 OneDrive 选「任何组织目录中的个人账户」);<br />2. 重定向 URI 留空,「高级选项 → 允许公共客户端流」设为「是」;API 权限添加 Microsoft Graph 委托权限:<b>整个 OneDrive</b> 用 Files.ReadWrite.All,<b>应用目录</b> 用 Files.ReadWrite.AppFolder(再加 Files.Read、User.Read、offline_access);<br />3. 把概览页的「应用程序(客户端) ID」填到下面,点「获取授权」即可。</div>
                     <label class="syfe-bdpan__field"><span>Client ID</span><input id="syfe-od-clientid" type="password" class="b3-text-field fn__flex-1" value="${escapeHTML(cfg.clientId)}" placeholder="应用程序(客户端) ID(必需)" /></label>
                     <label class="syfe-bdpan__field"><span>账户类型</span><select id="syfe-od-authority" class="b3-select fn__flex-1">
                         <option value="common">个人 + 工作/学校账户(common)</option>
                         <option value="consumers">仅个人账户(consumers)</option>
                         <option value="organizations">仅工作/学校账户(organizations)</option>
+                    </select></label>
+                    <label class="syfe-bdpan__field"><span>存储根</span><select id="syfe-od-rootmode" class="b3-select fn__flex-1">
+                        <option value="drive">整个 OneDrive(需 Files.ReadWrite.All)</option>
+                        <option value="appfolder">应用目录 /Apps/EasySync(需 Files.ReadWrite.AppFolder)</option>
                     </select></label>
                     <div class="syfe-bdpan__actions">
                         <button class="b3-button b3-button--text" id="syfe-od-save">保存并验证</button>
@@ -63,6 +68,7 @@ export function openOneDriveDialog(opts: {
     const statusEl = dialog.element.querySelector("#syfe-od-status") as HTMLElement;
     const mountSecEl = dialog.element.querySelector("#syfe-od-mount-sec") as HTMLElement;
     const authflowEl = dialog.element.querySelector("#syfe-od-authflow") as HTMLElement;
+    (dialog.element.querySelector("#syfe-od-rootmode") as HTMLSelectElement).value = cfg.rootMode || "drive";
 
     const inputVal = (id: string): string => ((dialog.element.querySelector("#" + id) as HTMLInputElement)?.value || "").trim();
 
@@ -76,9 +82,10 @@ export function openOneDriveDialog(opts: {
                 return;
             }
             const authority = (dialog.element.querySelector("#syfe-od-authority") as HTMLSelectElement).value || "common";
+            const rootMode = (dialog.element.querySelector("#syfe-od-rootmode") as HTMLSelectElement).value === "appfolder" ? "appfolder" : "drive";
             try {
                 statusEl.textContent = "验证中…";
-                await saveOneDriveConfig({clientId, authority});
+                await saveOneDriveConfig({clientId, authority, rootMode});
                 if (!isOneDriveConfigured()) {
                     statusEl.textContent = "尚未授权";
                     showMessage("请先点「获取授权」完成设备码授权", 4000, "error");
@@ -102,8 +109,9 @@ export function openOneDriveDialog(opts: {
             return;
         }
         const authority = (dialog.element.querySelector("#syfe-od-authority") as HTMLSelectElement).value || "common";
-        // 先落 client_id,轮询/后续请求要用
-        void saveOneDriveConfig({clientId, authority});
+        const rootMode = (dialog.element.querySelector("#syfe-od-rootmode") as HTMLSelectElement).value === "appfolder" ? "appfolder" : "drive";
+        // 先落 client_id/rootMode,轮询/后续请求要用(scope 随 rootMode 切换)
+        void saveOneDriveConfig({clientId, authority, rootMode});
         statusEl.textContent = "发起授权中…";
         void (async () => {
             let auth: OdDeviceAuth;
@@ -174,7 +182,7 @@ export function openOneDriveDialog(opts: {
                 listEl.innerHTML = `
                     <div class="syfe-mount__row" data-vpath="${OD_PREFIX}/">
                         <svg class="syfe-mount__icon"><use xlink:href="#iconFolder"></use></svg>
-                        <span class="syfe-mount__name" title="浏览并挂载 OneDrive 目录">整个 OneDrive(根目录)</span>
+                        <span class="syfe-mount__name" title="浏览并挂载 OneDrive 目录">${odRootMode() === "appfolder" ? "应用目录根（EasySync）" : "整个 OneDrive(根目录)"}</span>
                         <span class="fn__flex-1"></span>
                         <button class="b3-button b3-button--small b3-button--outline" data-act="enter">进入</button>
                         <button class="b3-button b3-button--small" data-act="pick">挂载</button>
