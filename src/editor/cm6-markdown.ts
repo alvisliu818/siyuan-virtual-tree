@@ -31,6 +31,7 @@ import {cm6TableKeymap} from "./cm6-table";
 import {cm6BlockPreview} from "./cm6-block-preview";
 import {cm6FoldAnywhere} from "./cm6-fold";
 import {cm6CenteredCursor} from "./cm6-centered-cursor";
+import {cm6MediaTimestamps} from "./cm6-media-timestamps";
 import {BLOCK_FONT_FAMILY, BLOCK_FONT_SIZE, BLOCK_LINE_HEIGHT} from "./monaco-block";
 import {getLinkIndex} from "../utils/wikilink";
 import {searchBlocksForRef} from "../utils/backlink";
@@ -71,6 +72,9 @@ export interface Cm6MarkdownOptions {
     blockRefFormat?: "markdown" | "wikilink";
     /** 思源 app 实例:卡片「在思源中打开」优先走应用内 openTab */
     app?: any;
+    /** 裸时间戳按钮:整篇笔记只有一个媒体嵌入时开启,点击回调秒数 */
+    showMediaTimestamps?: boolean;
+    onOpenMediaTime?(seconds: number): void;
     /** 只读阅读态:保留全部富渲染(代码块/公式/表格/图片/属性面板)与行号,
      *  但禁止点击进入编辑、不挂 Monaco 代码块编辑器,活动行/历史/拖拽/
      *  自动补全等编辑态 UI 一律不挂 */
@@ -969,6 +973,7 @@ export function createCm6MarkdownEditor(
                 },
             }),
             ...(opts.foldAnywhere ? [cm6FoldAnywhere()] : []),
+            ...(opts.showMediaTimestamps && opts.onOpenMediaTime ? [cm6MediaTimestamps(opts.onOpenMediaTime)] : []),
             ...(opts.centeredCursor && !readOnly ? [cm6CenteredCursor()] : []),
             // 只读阅读态 = **完全相同的 CM6 编辑器**(所有扩展两态一致),只额外
             // 加 3 个 facet 禁止编辑。「禁止点击进入编辑」由富渲染层按

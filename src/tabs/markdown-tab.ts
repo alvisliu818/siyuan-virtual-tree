@@ -24,6 +24,7 @@ import {installMdLineGutter, mdBlockStarts, type MdLineGutterHandle} from "../ed
 import {BacklinkItem, findBacklinksCached} from "../utils/backlink";
 // 双链:链接点击打开 + 插入双链(文件选择器 → [[wikilink]])+ 行内检测(ir 渲染态点击)
 import {openLinkFromEditor, buildWikilink, findLinkInLine} from "../utils/wikilink";
+import {findMediaEmbeddings} from "../utils/media-timestamp";
 import {openFilePicker} from "../components/file-picker";
 import {openFileTab, syncExternalChange} from "./editor-tab";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
@@ -225,6 +226,18 @@ function processWikilinks(tab: MarkdownTabInstance): void {
 //   2) ir 编辑态渲染行里的 [[..]]/md 链接:Ctrl/Cmd+点击,坐标反查(不动 DOM,序列化安全)
 //   3) a[href] 本地文件/思源块链接:接管打开
 // enterVditor(live/reading)与 enterCm6Reading 两条渲染路径都要挂(CM6 阅读态不走 enterVditor)。
+// 裸时间戳按钮:整篇笔记只有一个媒体嵌入时,点击用链接式时间戳同一条链路打开。
+// 内容变化后可能变成多个嵌入,这里再判一次,避免跳错录音。
+function openBareMediaTime(tab: MarkdownTabInstance, plugin: IPluginForMarkdownTab, path: string, seconds: number): void {
+    const text = tab._cm6?.getValue?.() ?? tab._model?.getValue() ?? "";
+    const embeds = findMediaEmbeddings(text);
+    if (embeds.length !== 1) {
+        showMessage(embeds.length ? "笔记里有多个媒体，请用 #audio-time=...&audio=别名 链接" : "笔记里没有媒体嵌入", 4000, "error");
+        return;
+    }
+    void openLinkFromEditor(plugin as any, path, `#${embeds[0].kind}-time=${Math.max(0, Number(seconds) || 0)}`);
+}
+
 function attachLinkClickDelegate(tab: MarkdownTabInstance, plugin: IPluginForMarkdownTab, path: string): void {
     const linkHost = tab._contentEl;
     if (!linkHost) return;
@@ -1533,6 +1546,8 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     previewMaxHeight: plugin.config.siyuanBlockPreviewMaxHeight,
                     blockRefFormat: plugin.config.siyuanBlockRefFormat,
                     app: plugin.app,
+                    showMediaTimestamps: findMediaEmbeddings(self._model?.getValue() ?? "").length === 1,
+                    onOpenMediaTime: (sec: number) => openBareMediaTime(self, plugin, path, sec),
                     // cm6 富渲染:图片地址 → blob URL(与 vditor 预览同一条解析链)
                     resolveImageSrc: resolveCmImageSrc,
                     onSave: save,
@@ -1627,6 +1642,8 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     previewMaxHeight: plugin.config.siyuanBlockPreviewMaxHeight,
                     blockRefFormat: plugin.config.siyuanBlockRefFormat,
                     app: plugin.app,
+                    showMediaTimestamps: findMediaEmbeddings(self._model?.getValue() ?? "").length === 1,
+                    onOpenMediaTime: (sec: number) => openBareMediaTime(self, plugin, path, sec),
                     resolveImageSrc: resolveCmImageSrc,
                     onSave: () => undefined,    // 只读态不落盘
                     onInput: () => undefined,   // 只读态 docChanged 已被事务过滤器丢弃

@@ -10161,3 +10161,20 @@ button.syfe-editor__arrow--exp:hover {
 .syfe-pquery__table tbody tr:hover { background: var(--b3-list-hover, rgba(0,0,0,.04)); }
 .syfe-pquery__file { color: var(--b3-theme-on-surface-light); white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .syfe-pquery__empty { padding: 18px; color: var(--b3-theme-on-surface-light); font-size: 12px; }
+
+/* 裸媒体时间戳按钮(单一媒体嵌入) */
+.syfe-cm-media-ts {
+    display: inline-block;
+    padding: 0 3px;
+    border-radius: 3px;
+    background: var(--b3-theme-primary-lightest, #eef4ff);
+    color: var(--b3-theme-primary);
+    border-bottom: 1px dotted var(--b3-theme-primary);
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
+}
+.syfe-cm-media-ts:hover {
+    background: var(--b3-theme-primary);
+    color: var(--b3-theme-on-primary, #fff);
+}
