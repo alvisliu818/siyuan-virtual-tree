@@ -2,5 +2,14 @@
     "globalSearch": "Global Search",
     "openFileManager": "File Manager",
     "openTerminal": "Open Terminal",
-    "oneDriveSync": "OneDrive Sync"
+    "oneDriveSync": "OneDrive Sync",
+    "openUnlinkedFiles": "Unlinked Files",
+    "openUnusedAttachments": "Unused Attachments",
+    "openBrokenLinks": "Check Broken Links",
+    "openFileProps": "Edit File Properties",
+    "openTemplates": "Templates",
+    "openSpacedRepetition": "Start Spaced Repetition",
+    "openSqlConsole": "SQL Query",
+    "openDiagnostics": "Plugin Diagnostics",
+    "openCssSnippets": "CSS Snippets"
 }
