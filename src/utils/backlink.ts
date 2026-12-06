@@ -361,6 +361,94 @@ export async function findUnlinkedFiles(opts?: {maxFiles?: number}): Promise<Unl
         .sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
 }
 
+// ===== 失效 wikilink(vault-lint 的 broken links) =====
+// 只检查 Markdown 里的裸名 [[链接]]：这类链接完全依赖文件名索引，最容易在改名/移动后失效。
+// 带路径的 Markdown 链接存在跨挂载根/远程路径差异，交给打开时兜底，不在这里误报。
+export interface BrokenWikilink {
+    sourcePath: string;
+    lineNo: number;
+    link: string;
+    line: string;
+}
+
+export async function findBrokenWikilinks(): Promise<BrokenWikilink[]> {
+    const roots = collectScanRoots();
+    if (roots.length === 0) return [];
+    const files: {path: string; name: string; size: number; updated: string}[] = [];
+    for (const root of roots) {
+        await walkFiles(root, files, {
+            exts: MD_ONLY_EXTS,
+            maxBytes: MAX_SCAN_BYTES,
+            maxFiles: 5000,
+            maxDirs: 8000,
+            filter: getBacklinkScanFilter(),
+        }, isDataRootPath(root));
+    }
+    const index = await getLinkIndex();
+    const items: BrokenWikilink[] = [];
+    const seen = new Set<string>();
+    const BATCH = 16;
+    for (let i = 0; i < files.length; i += BATCH) {
+        const batch = files.slice(i, i + BATCH);
+        const contents = await Promise.all(batch.map(async f => {
+            try {
+                return {file: f, content: await readTextFile(f.path)};
+            } catch {
+                return {file: f, content: ""};
+            }
+        }));
+        for (const {file, content} of contents) {
+            if (!content) continue;
+            const rawLines = content.split(/\r?\n/);
+            const scanText = maskMarkdownCode(content);
+            WIKILINK_RE.lastIndex = 0;
+            let m: RegExpExecArray | null;
+            while ((m = WIKILINK_RE.exec(scanText)) !== null) {
+                const name = String(m[1] || "").trim();
+                // 只检查裸名（不含路径、不以 # 开头）；路径链接由打开时兜底
+                if (!name || name.startsWith("#") || /[\\/]/.test(name)) continue;
+                // 代码/张量/提示词里的 [[30]]、[[A]]、[[1, 2]] 不是双链：过短、纯数字/符号或带逗号括号的跳过
+                if (name.length < 2 || /^[\d\s.,;:!?+\-*/\\[\]{}()<>]+$/.test(name) || /[,\[\]{}<>]/.test(name)) continue;
+                if (lookupInIndex(index, name)) continue;
+                const before = scanText.slice(0, m.index);
+                const lineNo = before.split("\n").length;
+                const key = `${normPath(file.path)}:${lineNo}:${name}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                items.push({
+                    sourcePath: file.path,
+                    lineNo,
+                    link: name,
+                    line: (rawLines[lineNo - 1] || "").trim().slice(0, 160),
+                });
+            }
+        }
+    }
+    return items.sort((a, b) => a.sourcePath.localeCompare(b.sourcePath, "zh-CN") || a.lineNo - b.lineNo);
+}
+
+// 把 fenced code / inline code 替换成等长空格，保留行号；避免把代码里的 [[0]] 当双链。
+function maskMarkdownCode(content: string): string {
+    const lines = content.split(/\r?\n/);
+    let fence = false;
+    let fenceChar = "";
+    return lines.map(line => {
+        const fm = /^\s*(?:[-*+]\s+)?(`{3,}|~{3,})/.exec(line);
+        if (fm) {
+            const ch = fm[1][0];
+            if (!fence) {
+                fence = true;
+                fenceChar = ch;
+            } else if (ch === fenceChar) {
+                fence = false;
+            }
+            return " ".repeat(line.length);
+        }
+        if (fence) return " ".repeat(line.length);
+        return line.replace(/`[^`\n]*`/g, s => " ".repeat(s.length));
+    }).join("\n");
+}
+
 // ===== 来源 2:挂载根下的文本文件引用 =====
 
 // 扫描文件大小上限(单文件;超大文件读入+正则的代价不值)

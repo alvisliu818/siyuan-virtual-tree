@@ -87,6 +87,7 @@ import {initCssSnippets, openCssSnippetsDialog} from "./extensions/css-snippets"
 import {initTemplates, openTemplatesDialog} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
+import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
 import {onDidSaveModel} from "./editor/model-manager";
@@ -1222,6 +1223,10 @@ export default class FileEditorPlugin extends Plugin {
         openUnlinkedFilesDialog(this as any);
     }
 
+    openBrokenLinks(): void {
+        openBrokenLinksDialog(this as any);
+    }
+
     openTemplatesSettings(): void {
         void openTemplatesDialog(this as any);
     }
@@ -1567,6 +1572,12 @@ export default class FileEditorPlugin extends Plugin {
         unlinkedBtn.textContent = "查找未链接文件…";
         unlinkedBtn.addEventListener("click", () => openUnlinkedFilesDialog(this as any));
         addRow("openFiles", "未链接文件", "扫描挂载根下没有被其他 Markdown 用 wikilink/相对链接引用过的文件；结果可直接打开。扫描上限 5000 个文件", unlinkedBtn);
+
+        const brokenBtn = document.createElement("button");
+        brokenBtn.className = "b3-button b3-button--outline";
+        brokenBtn.textContent = "检查失效双链…";
+        brokenBtn.addEventListener("click", () => openBrokenLinksDialog(this as any));
+        addRow("openFiles", "失效双链", "检查 Markdown 里的裸名 [[链接]] 能否解析到真实文件；带路径的链接不检查，避免跨挂载根误报。只读扫描，不改文档", brokenBtn);
 
         const templatesBtn = document.createElement("button");
         templatesBtn.className = "b3-button b3-button--outline";
