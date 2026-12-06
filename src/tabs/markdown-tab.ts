@@ -250,7 +250,9 @@ function attachLinkClickDelegate(tab: MarkdownTabInstance, plugin: IPluginForMar
         const a = (e.target as HTMLElement).closest("a[href]") as HTMLAnchorElement | null;
         if (!a || !linkHost.contains(a)) return;
         const href = a.getAttribute("href") || "";
-        if (!href || /^(https?:|mailto:|javascript:)/i.test(href) || href.startsWith("#")) return;
+        if (!href || /^(https?:|mailto:|javascript:)/i.test(href)) return;
+        // 普通 #标题锚点交给原生/内核;媒体时间戳(#audio-time/#video-time)要吃
+        if (href.startsWith("#") && !/^#(?:audio|video)-time=/i.test(href)) return;
         e.preventDefault();
         e.stopPropagation();
         void openLinkFromEditor(plugin as any, path, href);
