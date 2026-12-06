@@ -9335,6 +9335,20 @@ button.syfe-editor__arrow--exp:hover {
     color: var(--b3-theme-primary-light);
 }
 
+.syfe-view-rules__text {
+    min-height: 200px;
+    resize: vertical;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.syfe-view-rules__actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+}
+
 .syfe-props__empty {
     padding: 20px;
     color: var(--b3-theme-on-surface-light);
