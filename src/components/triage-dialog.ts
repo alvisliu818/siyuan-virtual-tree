@@ -3,7 +3,8 @@ import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {openFileTab} from "../tabs/editor-tab";
 import {openVaultLintDialog} from "./vault-lint-dialog";
-import {scanConflicts} from "../utils/conflicts";
+import {openConflictMergeDialog} from "./conflict-merge-dialog";
+import {conflictInfo, scanConflicts} from "../utils/conflicts";
 import {DEFAULT_LINT_OPTIONS, RULE_LABELS, RULE_ORDER, scanVaultLint, type LintResult} from "../utils/vault-lint";
 import {
     activeItems,
@@ -115,9 +116,16 @@ export function openTriageDialog(plugin: Plugin): void {
                 ops.className = "syfe-triage__ops";
                 const handle = document.createElement("button");
                 handle.className = "b3-button b3-button--text";
-                handle.textContent = "处理";
+                handle.textContent = item.kind === "conflict" && item.path ? "合并" : "处理";
                 handle.addEventListener("click", () => {
-                    if (item.path) {
+                    if (item.kind === "conflict" && item.path) {
+                        const info = conflictInfo(item.path);
+                        if (info) {
+                            openConflictMergeDialog(plugin, info);
+                        } else {
+                            openFileTab(plugin as any, item.path);
+                        }
+                    } else if (item.path) {
                         openFileTab(plugin as any, item.path);
                     } else if (item.kind === "lint") {
                         dialog.destroy();
