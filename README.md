@@ -142,3 +142,4 @@ pnpm package    # 构建 + 打包(一条命令)
 - **记住光标位置**:从 Obsidian scrolling 迁移,关闭再打开 Markdown 时回到上次光标行(CM6 编辑/阅读态);只记录行号,不记录像素,设置 → 文件与打开 → 记住光标位置,默认开启
 - **重命名并更新引用**:从 Obsidian advanced-rename-and-delete-handler 迁移,文件树右键 Markdown →「重命名并更新引用…」,先扫描并预览其他 Markdown 中指向它的 wikilink、相对链接和 HTML 属性,确认后重命名并批量改写;代码块、行内代码、YAML frontmatter 和外部链接不动
 - **命令面板入口**:从 Obsidian commander 迁移,把未链接文件、未引用附件、失效双链、文件属性、模板、间隔重复、SQL、诊断、CSS 片段注册为思源命令,`Ctrl+P` / 命令面板可直接打开
+- **附件元数据笔记**:从 Obsidian attachment-manager 迁移,文件树右键图片/PDF/Office/音视频 →「生成附件元数据笔记」,在附件旁生成「原文件名.ext.md」侧车笔记(YAML 记录原文件、类型、体积、创建时间);已存在则直接打开,不覆盖用户内容

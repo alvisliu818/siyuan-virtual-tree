@@ -1,6 +1,7 @@
 import {Menu, Dialog, confirm, showMessage, IMenu} from "siyuan";
 import {readDir, renameFile, mkdir, writeFile, lsNotebooks, listDocsByPath, importStdMd, readBinaryFile, uploadAsset, insertBlockAtDocTop, removeFile, moveEntry, copyEntry} from "../api/file";
 import {openSafeRenameDialog} from "./safe-rename-dialog";
+import {isAttachmentFile} from "../extensions/attachment-sidecar";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
 import {isImportMdSourceAssetEnabled} from "../utils/config";
 import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelPath, isRemotePath} from "../utils/path";
@@ -1196,6 +1197,13 @@ export function showFileTreeMenu(
                 icon: "iconOpen",
                 label: "打开方式",
                 submenu: openWith,
+            });
+        }
+        if (!isDir && isAttachmentFile(path) && !isRemotePath(path) && !isVirtualPath(path) && actions.plugin?.createAttachmentNote) {
+            menu.addItem({
+                icon: "iconFile",
+                label: "生成附件元数据笔记",
+                click: () => void actions.plugin.createAttachmentNote(path),
             });
         }
         // Markdown 文件可直接导入思源(下载到临时目录后走标准导入)
