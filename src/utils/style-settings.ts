@@ -30,6 +30,7 @@ export const STYLE_VARS: StyleVarDef[] = [
 ];
 
 let values: Record<string, string> = {};
+let customVars: Record<string, string> = {};
 let applied = new Set<string>();
 let saver: ((data: any) => Promise<void>) | null = null;
 let saveTimer: number | undefined;
@@ -47,10 +48,15 @@ function applyOne(key: string, value: string): void {
 
 export function applyStyleSettings(): void {
     for (const def of STYLE_VARS) applyOne(def.key, values[def.key] || "");
+    for (const [key, value] of Object.entries(customVars)) applyOne(key, value);
 }
 
 export function getStyleValue(key: string): string {
     return values[key] || "";
+}
+
+export function getCustomStyleVars(): Array<{key: string; value: string}> {
+    return Object.entries(customVars).map(([key, value]) => ({key, value}));
 }
 
 export function setStyleValue(key: string, value: string): void {
@@ -62,8 +68,29 @@ export function setStyleValue(key: string, value: string): void {
     scheduleSave();
 }
 
+// 自定义变量:任意 --b3-*/--自定义 CSS 变量,按 key: value 行录入。
+// 固定变量的修改和自定义变量分开存;同名时自定义变量最后应用、覆盖固定值。
+export function setCustomStyleVars(next: Record<string, string>): {applied: number; ignored: string[]} {
+    for (const key of Object.keys(customVars)) applyOne(key, "");
+    customVars = {};
+    const ignored: string[] = [];
+    for (const [rawKey, rawValue] of Object.entries(next)) {
+        const key = rawKey.trim();
+        const value = rawValue.trim();
+        if (!/^--[^\s:;{}]+$/.test(key) || !value || /[\r\n;{}]/.test(value)) {
+            ignored.push(rawKey);
+            continue;
+        }
+        customVars[key] = value;
+    }
+    applyStyleSettings();
+    scheduleSave();
+    return {applied: Object.keys(customVars).length, ignored};
+}
+
 export function resetStyleSettings(): void {
     values = {};
+    customVars = {};
     for (const key of [...applied]) applyOne(key, "");
     scheduleSave();
 }
@@ -73,13 +100,14 @@ function scheduleSave(): void {
     if (saveTimer !== undefined) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => {
         saveTimer = undefined;
-        void saver?.({version: 1, values});
+        void saver?.({version: 1, values, custom: customVars});
     }, 400);
 }
 
 export async function initStyleSettings(plugin: Plugin): Promise<void> {
     saver = (data: any) => plugin.saveData(STORAGE_KEY, data);
     values = {};
+    customVars = {};
     try {
         const raw = await plugin.loadData(STORAGE_KEY);
         const src = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -89,8 +117,16 @@ export async function initStyleSettings(plugin: Plugin): Promise<void> {
                 if (typeof v === "string" && v.trim()) values[def.key] = v.trim();
             }
         }
+        if (src?.custom && typeof src.custom === "object") {
+            for (const [key, value] of Object.entries(src.custom)) {
+                if (typeof key === "string" && typeof value === "string" && key.trim() && value.trim()) {
+                    customVars[key] = value;
+                }
+            }
+        }
     } catch {
         values = {};
+        customVars = {};
     }
     applyStyleSettings();
 }

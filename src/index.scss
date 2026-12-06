@@ -8445,6 +8445,43 @@ button.syfe-editor__arrow--exp:hover {
     gap: 12px;
 }
 
+.syfe-style__custom {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 4px;
+}
+
+.syfe-style__custom-title {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.syfe-style__custom-title span {
+    font-weight: 400;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    margin-left: 6px;
+}
+
+.syfe-style__custom-title code {
+    font-family: var(--b3-font-family-code);
+}
+
+.syfe-style__custom-text {
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    resize: vertical;
+}
+
+.syfe-style__custom-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
 /* --- AI 对话 --- */
 .syfe-ai {
     display: flex;
