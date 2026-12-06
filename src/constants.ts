@@ -167,9 +167,11 @@ export function getImageMime(path: string): string {
 
 // ===== 音视频支持 =====
 // 视频扩展名(以播放器 Tab 打开)
+// ⚠ .ts/.mts 同时是 TypeScript 源码扩展名,这里不按视频处理:代码文件优先,
+//   MPEG-TS 视频可用 .m2ts,或改名/外部播放器打开。
 export const VIDEO_EXTENSIONS = new Set([
     ".mp4", ".m4v", ".webm", ".ogv", ".mov", ".mkv", ".avi", ".wmv",
-    ".flv", ".3gp", ".3g2", ".mpg", ".mpeg", ".mpe", ".ts", ".mts",
+    ".flv", ".3gp", ".3g2", ".mpg", ".mpeg", ".mpe", ".m2ts",
 ]);
 
 // 音频扩展名(以播放器 Tab 打开)

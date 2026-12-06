@@ -19,6 +19,7 @@ import {openOfficeTab} from "./office-tab";
 import {openMarkdownTab} from "./markdown-tab";
 import {openNotebookTab} from "./notebook-tab";
 import {openPdfTab} from "./pdf-tab";
+import {openCodeOutlineDialog} from "../components/code-outline-dialog";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {
     getModel,
@@ -361,6 +362,22 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
             verBtn.title = "查看历史版本(每次保存自动保留修改前的内容)";
             verBtn.addEventListener("click", () => showVersionHistory(plugin as any, path));
             pathEl.appendChild(verBtn);
+
+            // 代码大纲:轻量正则提取类/函数/方法,点击跳行
+            const outlineBtn = document.createElement("span");
+            outlineBtn.className = "syfe-editor__run";
+            outlineBtn.textContent = "☰ 大纲";
+            outlineBtn.title = "代码大纲（函数/类/方法，点击跳转）";
+            outlineBtn.addEventListener("click", () => {
+                const ed = self._editor;
+                if (!ed) return;
+                openCodeOutlineDialog(path, ed.getValue(), line => {
+                    ed.revealLineInCenter(line);
+                    ed.setPosition({lineNumber: Math.max(1, line), column: 1});
+                    ed.focus();
+                });
+            });
+            pathEl.appendChild(outlineBtn);
 
             // 顶栏最右侧「更多」:弹出与文件树右键一致的完整文件菜单
             // (对齐原生思源面包屑的「更多」;markdown Tab 也有同款按钮)

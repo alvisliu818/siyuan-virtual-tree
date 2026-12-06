@@ -8579,6 +8579,71 @@ button.syfe-editor__arrow--exp:hover {
     min-width: 0;
 }
 
+/* --- 代码大纲 --- */
+.syfe-outline {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-outline__filter {
+    flex: none;
+}
+
+.syfe-outline__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.syfe-outline__item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    padding: 5px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.syfe-outline__item:hover {
+    background: var(--b3-list-hover);
+}
+
+.syfe-outline__kind {
+    flex: none;
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-outline__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--b3-font-family-code);
+}
+
+.syfe-outline__line {
+    flex: none;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    font-variant-numeric: tabular-nums;
+}
+
 /* --- 模板（Templater） --- */
 .syfe-tpl {
     display: flex;
