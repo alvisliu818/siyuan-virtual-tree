@@ -125,6 +125,12 @@ export function openSqlConsoleDialog(_plugin: Plugin): void {
     const run = async () => {
         const sql = inputEl.value.trim();
         if (!sql) return;
+        // 只放行查询语句，避免 SQL 面板变成误操作写库的入口
+        if (!/^\s*(select|with|pragma|explain)\b/i.test(sql)
+            || /\b(insert|update|delete|drop|alter|create|replace|vacuum|attach|detach)\b/i.test(sql)) {
+            showMessage("SQL 查询面板只允许 SELECT / WITH / PRAGMA / EXPLAIN", 4000, "error");
+            return;
+        }
         const t0 = performance.now();
         statusEl.textContent = "执行中…";
         try {
