@@ -6,6 +6,8 @@ export interface DirEntry {
     size: number;
     isDir: boolean;
     updated: string;
+    /** 内容哈希(仅网盘列目录且服务端提供时;同步引擎判内容变化用) */
+    hash?: string;
     path?: string; // 虚拟条目(思源文档树)自带完整虚拟路径,普通文件条目无此字段
     // 以下仅虚拟条目(sydoc://)携带:文档自定义图标与子文档数(渲染思源文档树同款图标用)
     icon?: string;

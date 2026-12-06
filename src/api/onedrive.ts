@@ -337,6 +337,19 @@ export function clearOneDriveListCache(dir?: string): void {
     }
 }
 
+// 云端内容哈希:个人版/商业版可用字段不同,按 quickXorHash → sha256 → sha1 取第一个。
+// 本地算的是 SHA-256,两侧各与自己基线里的哈希比较,不要求跨端同算法。
+export function odHashOf(fileFacet: any): string | undefined {
+    const h = fileFacet?.hashes;
+    const qx = String(h?.quickXorHash || "");
+    if (qx) return "qx:" + qx;
+    const s256 = String(h?.sha256Hash || "");
+    if (s256) return "sha256:" + s256.toLowerCase();
+    const sha1 = String(h?.sha1Hash || "");
+    if (sha1) return "sha1:" + sha1.toLowerCase();
+    return undefined;
+}
+
 // 列目录(支持 onedrive:// 虚拟路径;分页拉全,条目 path 为子虚拟路径)
 export async function odListDir(vPath: string): Promise<DirEntry[]> {
     if (!isOneDrivePath(vPath)) throw new Error(`不是 OneDrive 路径: ${vPath}`);
@@ -363,6 +376,7 @@ export async function odListDir(vPath: string): Promise<DirEntry[]> {
                 isDir,
                 size: Number(it.size) || 0,
                 updated: it.lastModifiedDateTime ? new Date(it.lastModifiedDateTime).toISOString() : "",
+                hash: odHashOf(it.file),
                 path: vBase + "/" + name,
             });
         }
@@ -440,22 +454,68 @@ export async function odDownloadFile(vPath: string): Promise<ArrayBuffer> {
     return await odGraphBytes("GET", graphItemPath(cloud) + ":/content");
 }
 
-// ==== 上传(简单 PUT;Graph 单请求上限 250MB)====
+// ==== 上传(≤4MB 简单 PUT;更大走上传会话分片)====
 
-// 上传并返回服务端元数据(size + lastModifiedDateTime)—— 同步引擎记基线用
-export async function odUploadFileMeta(vPath: string, data: Uint8Array): Promise<{size: number; mtimeMs: number}> {
+// 分片大小必须是 320KiB 的整数倍;5MiB=16×320KiB,单请求 60s 超时内可传完
+const SIMPLE_PUT_LIMIT = 4 * 1024 * 1024;
+const UPLOAD_CHUNK = 5 * 1024 * 1024;
+
+// 创建上传会话并逐片 PUT;返回末片响应里的 driveItem(拿服务端 size/mtime/hashes)
+async function odUploadSession(cloud: string, data: Uint8Array): Promise<any> {
+    const {json: session} = await odGraph<any>(
+        "POST",
+        graphItemPath(cloud) + ":/createUploadSession",
+        JSON.stringify({item: {"@microsoft.graph.conflictBehavior": "replace"}}),
+        "application/json",
+    );
+    const uploadUrl = String(session?.uploadUrl || "");
+    if (!/^https:\/\//i.test(uploadUrl)) throw new Error("OneDrive 上传会话未返回有效的 uploadUrl");
+    const total = data.length;
+    let item: any = null;
+    for (let start = 0; start < total; start += UPLOAD_CHUNK) {
+        const end = Math.min(total, start + UPLOAD_CHUNK) - 1;
+        const resp = await requestWithRetry(uploadUrl, {
+            method: "PUT",
+            headers: {
+                "Content-Type": "application/octet-stream",
+                "Content-Range": `bytes ${start}-${end}/${total}`,
+            },
+            body: data.subarray(start, end + 1),
+        });
+        if (resp.status >= 400) {
+            throw graphError(decodeJson(resp, "分片上传"), "分片上传", resp.status);
+        }
+        // 202 = 已收下,继续下一片;200/201 = 完成,响应体是 driveItem
+        if (resp.status === 200 || resp.status === 201) {
+            item = decodeJson(resp, "分片上传");
+            break;
+        }
+    }
+    if (!item) {
+        // 末片响应被代理吞掉时回查元数据(上传本身已成功)
+        const {json} = await odGraph<any>("GET", graphItemPath(cloud) + "?$select=id,size,lastModifiedDateTime,file");
+        item = json;
+    }
+    return item;
+}
+
+// 上传并返回服务端元数据(size + lastModifiedDateTime + 内容哈希)—— 同步引擎记基线用
+export async function odUploadFileMeta(vPath: string, data: Uint8Array): Promise<{size: number; mtimeMs: number; hash?: string}> {
     const cloud = cloudDirOf(vPath);
     if (!cloud || cloud === "/") throw new Error("OneDrive 根目录不可作为文件写入");
-    if (data.length > 250 * 1024 * 1024) {
-        throw new Error("OneDrive 简单上传上限 250MB,更大的文件请使用官方客户端或上传会话接口");
+    if (data.length > 2 * 1024 * 1024 * 1024) {
+        throw new Error("OneDrive 单文件超过 2GB,请使用官方客户端");
     }
-    // PUT /content 的响应体就是写入后的 driveItem(含 size 与服务端 lastModifiedDateTime)
-    const {json} = await odGraph<any>("PUT", graphItemPath(cloud) + ":/content", data, "application/octet-stream");
+    // 小文件简单 PUT;大文件上传会话分片(桌面/浏览器都走 httpRequest,内核代理可转发二进制)
+    const json = data.length <= SIMPLE_PUT_LIMIT
+        ? (await odGraph<any>("PUT", graphItemPath(cloud) + ":/content", data, "application/octet-stream")).json
+        : await odUploadSession(cloud, data);
     clearOneDriveListCache(dirname(vPath));
     const mtime = json?.lastModifiedDateTime ? new Date(json.lastModifiedDateTime).getTime() : NaN;
     return {
         size: Number(json?.size) || data.length,
         mtimeMs: Number.isFinite(mtime) && mtime > 0 ? mtime : Date.now(),
+        hash: odHashOf(json?.file),
     };
 }
 
@@ -494,16 +554,34 @@ export async function odRemove(vPath: string): Promise<void> {
     clearOneDriveListCache(dirname(vPath));
 }
 
-export async function odRename(vPath: string, newVPath: string): Promise<void> {
+// 改名/移动(Graph 的 move 就是 PATCH /items/{id}:同目录只改 name,
+// 跨目录再加 parentReference.id。文件与文件夹同一接口,文件夹会连内容一起搬)
+export async function odMove(vPath: string, newVPath: string): Promise<void> {
+    if (!isOneDrivePath(vPath) || !isOneDrivePath(newVPath)) {
+        throw new Error("OneDrive 移动要求源和目标都是 onedrive:// 路径");
+    }
     const cloud = cloudDirOf(vPath);
     const newCloud = cloudDirOf(newVPath);
-    if (!cloud || cloud === "/") throw new Error("OneDrive 根目录不可改名");
-    // 仅支持同目录改名(Graph 跨目录是 move = PATCH parentReference;这里与百度一致先不做)
-    if (dirname(newCloud) !== (dirname(cloud) || "/")) {
-        throw new Error("OneDrive 暂不支持跨目录改名/移动,请使用官方客户端");
-    }
+    if (!cloud || cloud === "/") throw new Error("OneDrive 根目录不可移动");
+    if (!newCloud || newCloud === cloud) return;
+    if (newCloud.startsWith(cloud + "/")) throw new Error("不能把文件夹移动到它自己的子目录");
+    const oldDir = dirname(cloud) || "/";
+    const destDir = dirname(newCloud) || "/";
+    // 源/目标 id 都取新鲜的:目录可能刚在别处建好或刚被移动,旧缓存会 404
+    idCache.delete(cloud);
     const id = await resolveItemId(cloud);
-    await odGraph<any>("PATCH", `/me/drive/items/${id}`, JSON.stringify({name: basename(newCloud)}), "application/json");
+    const payload: any = {name: basename(newCloud)};
+    if (destDir !== oldDir) {
+        // 目标目录必须已存在(移动不负责建目录;避免把文件搬进一个拼错的路径)
+        idCache.delete(destDir);
+        payload.parentReference = {id: await resolveItemId(destDir)};
+    }
+    await odGraph<any>("PATCH", `/me/drive/items/${id}`, JSON.stringify(payload), "application/json");
     clearOneDriveListCache(dirname(vPath));
     clearOneDriveListCache(dirname(newVPath));
+}
+
+// 兼容旧调用名:同目录/跨目录都走 odMove
+export async function odRename(vPath: string, newVPath: string): Promise<void> {
+    return odMove(vPath, newVPath);
 }
