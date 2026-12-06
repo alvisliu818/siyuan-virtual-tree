@@ -314,6 +314,15 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             const renderAll = (): void => {
                 svg.innerHTML = renderSvg(elements, selectedId);
             };
+            const selectElement = (id: string, group: Element): void => {
+                selectedId = id;
+                stage.querySelectorAll(".syfe-excalidraw__el--selected").forEach(el => el.classList.remove("syfe-excalidraw__el--selected"));
+                group.classList.add("syfe-excalidraw__el--selected");
+            };
+            const clearSelection = (): void => {
+                selectedId = "";
+                stage.querySelectorAll(".syfe-excalidraw__el--selected").forEach(el => el.classList.remove("syfe-excalidraw__el--selected"));
+            };
             const setEditing = (value: boolean): void => {
                 editing = value;
                 stage.classList.toggle("syfe-excalidraw--editing", value);
@@ -431,6 +440,51 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 pushUndo(before);
             };
 
+            const beginTextEdit = (el: ExcalidrawElement, group: Element): void => {
+                const stageRect = stage.getBoundingClientRect();
+                const rect = group.getBoundingClientRect();
+                const wrap = document.createElement("div");
+                wrap.className = "syfe-excalidraw__text-editor";
+                wrap.style.left = `${Math.max(0, rect.left - stageRect.left)}px`;
+                wrap.style.top = `${Math.max(0, rect.top - stageRect.top)}px`;
+                wrap.style.width = `${Math.max(180, rect.width + 32)}px`;
+                const ta = document.createElement("textarea");
+                ta.className = "syfe-excalidraw__text-input";
+                ta.value = String(el.text || "");
+                ta.style.fontSize = `${Math.max(1, n(el.fontSize) || 20)}px`;
+                wrap.appendChild(ta);
+                stage.appendChild(wrap);
+                wrap.addEventListener("pointerdown", (e: PointerEvent) => e.stopPropagation());
+                let done = false;
+                const close = (commit: boolean): void => {
+                    if (done) return;
+                    done = true;
+                    const value = ta.value;
+                    wrap.remove();
+                    stage.focus({preventScroll: true});
+                    if (!commit || value === String(el.text || "")) return;
+                    const before = snapshot();
+                    el.text = value;
+                    markDirty();
+                    renderAll();
+                    pushUndo(before);
+                };
+                ta.addEventListener("keydown", (e: KeyboardEvent) => {
+                    if (e.key === "Escape") {
+                        e.preventDefault();
+                        close(false);
+                        return;
+                    }
+                    if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        close(true);
+                    }
+                });
+                ta.addEventListener("blur", () => close(true));
+                ta.focus();
+                ta.select();
+            };
+
             const save = async (): Promise<void> => {
                 if (!doc) return;
                 if (!dirty) {
@@ -496,6 +550,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     const el = elements.find(item => String(item.id || "") === id);
                     if (el) {
                         selectedId = id;
+                        selectElement(id, target);
                         dragId = id;
                         dragMoved = false;
                         dragBefore = snapshot();
@@ -505,13 +560,11 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                         dragStartY = n(el.y);
                         capturePointer(e.pointerId);
                         stage.style.cursor = "move";
-                        renderAll();
                         return;
                     }
                 }
                 if (editing && selectedId) {
-                    selectedId = "";
-                    renderAll();
+                    clearSelection();
                 }
                 panning = true;
                 lastX = e.clientX;
@@ -556,14 +609,8 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 const target = (e.target as Element)?.closest?.("[data-excalidraw-id]") as Element | null;
                 const id = target?.getAttribute("data-excalidraw-id") || "";
                 const el = elements.find(item => String(item.id || "") === id);
-                if (!el || el.type !== "text") return;
-                const next = window.prompt("编辑文本", String(el.text || ""));
-                if (next === null || next === el.text) return;
-                const before = snapshot();
-                el.text = next;
-                markDirty();
-                renderAll();
-                pushUndo(before);
+                if (!el || el.type !== "text" || !target) return;
+                beginTextEdit(el, target);
             });
 
             stage.addEventListener("keydown", (e: KeyboardEvent) => {
