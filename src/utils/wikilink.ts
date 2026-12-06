@@ -23,6 +23,12 @@ import {fileUrlToPath} from "./system-path";
 import {openFileTab} from "../tabs/editor-tab";
 import {getIndexFilter} from "./config";
 import {isPathIndexable, IndexFilter} from "./index-filter";
+import {
+    findMediaEmbeddings,
+    mediaEmbeddingLabel,
+    parseMediaTimeHash,
+    pickMediaEmbedding,
+} from "./media-timestamp";
 
 // ===== 1. 引用提取正则(backlink 扫描与行内检测共用,唯一定义在这里)=====
 
@@ -396,6 +402,42 @@ interface IOpenLinkPlugin {
     name: string;
 }
 
+// 媒体时间戳链接:#audio-time=00:13&audio=part1 / #video-time=1:40:05。
+// 绑定来自同一笔记里的 ![[part1.mp3]] %%audio-id: part1%%;没声明别名时
+// 只有该类型嵌入唯一才自动选,多个就拒绝并提示,避免猜错录音。
+async function openMediaTimestampLink(
+    plugin: IOpenLinkPlugin,
+    fromPath: string,
+    raw: string,
+): Promise<boolean> {
+    if (!/^#(?:audio|video)-time=/i.test(raw)) return false;
+    const target = parseMediaTimeHash(raw);
+    if (!target) {
+        showMessage("媒体时间戳格式不正确,应为 #audio-time=00:13 或 #video-time=1:40:05", 4500, "error");
+        return true;
+    }
+    let text = "";
+    try {
+        text = await readTextFile(fromPath);
+    } catch {
+        showMessage(`读不到来源笔记:${fromPath}`, 3500, "error");
+        return true;
+    }
+    const picked = pickMediaEmbedding(findMediaEmbeddings(text), target.kind, target.alias);
+    if (!picked.binding) {
+        showMessage(picked.error || "没有找到可绑定的媒体", 4500, "error");
+        return true;
+    }
+    const resolved = await resolveWikilink(picked.binding.rawPath, dirname(fromPath));
+    if (!resolved?.path) {
+        showMessage(`无法解析媒体嵌入:${mediaEmbeddingLabel(picked.binding)}`, 4000, "error");
+        return true;
+    }
+    setPendingRef(resolved.path, {path: resolved.path, t: target.seconds});
+    openFileTab(plugin as any, resolved.path);
+    return true;
+}
+
 // 编辑器里点击链接的统一入口:
 //   - http(s)/siyuan:// 等协议 → 系统默认方式
 //   - 纯锚点 #标题 → 定位当前文件(重新打开并跳转)
@@ -403,6 +445,8 @@ interface IOpenLinkPlugin {
 export async function openLinkFromEditor(plugin: IOpenLinkPlugin, fromPath: string, rawUrl: string): Promise<void> {
     const raw = unwrapVirtualFileUrl(String(rawUrl || ""));
     if (!raw) return;
+    // 媒体时间戳链接(audio-player 的 #audio-time / #video-time)
+    if (await openMediaTimestampLink(plugin, fromPath, raw)) return;
     // 思源外部块引用:协议跳转(Electron 里 window.open 对自定义协议不可靠,
     // 与 navigateBacklink 同款 <a> 点击,由思源主进程接管并定位到块)
     if (/^siyuan:\/\/blocks\//i.test(raw)) {

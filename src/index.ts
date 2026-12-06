@@ -1419,7 +1419,7 @@ export default class FileEditorPlugin extends Plugin {
         openFileTab(this as any, path);
     }
 
-    // 脚本/测试用:按 Markdown 链接语义打开链接(支持 file://、双链目标与 #Symbol/#L42)
+    // 脚本/测试用:按 Markdown 链接语义打开链接(支持 file://、双链目标、#Symbol/#L42 与媒体 #audio-time/#video-time)
     openLinkAt(rawUrl: string, fromPath = ""): Promise<void> {
         return openLinkFromEditor(this as any, fromPath, rawUrl);
     }
