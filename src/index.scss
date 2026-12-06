@@ -10625,6 +10625,77 @@ button.syfe-editor__arrow--exp:hover {
     font-size: 12px;
 }
 
+/* 顶栏插件图标整理(Commander 最小版) */
+.syfe-topbar-organizer {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+}
+.syfe-topbar-organizer__hint {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.6;
+}
+.syfe-topbar-organizer__hint code {
+    color: var(--b3-theme-on-background);
+}
+.syfe-topbar-organizer__list {
+    flex: 1;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    padding: 2px 10px;
+}
+.syfe-topbar-organizer__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+.syfe-topbar-organizer__row:last-child {
+    border-bottom: 0;
+}
+.syfe-topbar-organizer__check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 180px;
+    cursor: pointer;
+}
+.syfe-topbar-organizer__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-topbar-organizer__key {
+    max-width: 190px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+.syfe-topbar-organizer__empty {
+    padding: 24px;
+    text-align: center;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-topbar-organizer__foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-topbar-hidden {
+    display: none !important;
+}
+
 /* Excalidraw 只读预览 */
 .syfe-excalidraw-tab {
     height: 100%;

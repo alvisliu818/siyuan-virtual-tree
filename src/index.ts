@@ -68,6 +68,8 @@ import {setTrashMode} from "./utils/trash";
 import {openTrashDialog} from "./components/trash-dialog";
 import {openDockOrganizerDialog} from "./components/dock-organizer-dialog";
 import {disposeDockOrganizer, initDockOrganizer} from "./utils/dock-organizer";
+import {openTopbarOrganizerDialog} from "./components/topbar-organizer-dialog";
+import {disposeTopbarOrganizer, initTopbarOrganizer} from "./utils/topbar-organizer";
 import {openStatusOrganizerDialog} from "./components/status-organizer-dialog";
 import {disposeStatusOrganizer, initStatusOrganizer} from "./utils/status-organizer";
 import {
@@ -884,6 +886,11 @@ export default class FileEditorPlugin extends Plugin {
             hotkey: "",
             callback: () => openWordbookDialog(),
         });
+        this.addCommand({
+            langKey: "openTopbarOrganizer",
+            hotkey: "",
+            callback: () => openTopbarOrganizerDialog(this as any),
+        });
 
         // 命令:打开终端
         this.addCommand({
@@ -1169,6 +1176,8 @@ export default class FileEditorPlugin extends Plugin {
         void initDockOrganizer(this);
         // 状态栏整理:同一套思路,按 data-statusbar-entry 隐藏/恢复
         void initStatusOrganizer(this);
+        // 顶栏插件图标整理:只处理 plugin_ 开头的插件按钮
+        void initTopbarOrganizer(this);
         // 配置就位后按真实设置重扫文档内属性面板(onload 时 config 还是 DEFAULT_CONFIG)
         notifyDocPropertiesConfigChanged(this as any);
 // 加载标签数据(预设标签库 + 文件/文件夹打标记录)
@@ -1400,6 +1409,7 @@ export default class FileEditorPlugin extends Plugin {
             this.messageBadgeUnsubscribe = undefined;
             disposeMessageCenter();
             disposeWordbook();
+            disposeTopbarOrganizer();
         } catch {
             // ignore
         }
@@ -1753,6 +1763,11 @@ export default class FileEditorPlugin extends Plugin {
 
     openWordbook(): void {
         openWordbookDialog();
+    }
+
+    // 命令/测试用:打开顶栏插件图标整理
+    organizeTopbarIcons(): void {
+        openTopbarOrganizerDialog(this as any);
     }
 
     // 脚本/测试用:只扫描音频库,不播放
@@ -2882,6 +2897,12 @@ export default class FileEditorPlugin extends Plugin {
         statusOrganizerBtn.textContent = "管理状态栏图标…";
         statusOrganizerBtn.addEventListener("click", () => openStatusOrganizerDialog(this as any));
         addRow("appearance", "状态栏整理", "从 Obsidian ribbon-organizer 的状态栏能力迁移：勾选隐藏状态栏条目，并用 ↑ / ↓ 在左侧或右侧内调整顺序；按 data-statusbar-entry 持久化；插件停用时自动恢复隐藏项并尽量还原顺序", statusOrganizerBtn);
+
+        const topbarOrganizerBtn = document.createElement("button");
+        topbarOrganizerBtn.className = "b3-button b3-button--outline";
+        topbarOrganizerBtn.textContent = "管理顶栏插件图标…";
+        topbarOrganizerBtn.addEventListener("click", () => openTopbarOrganizerDialog(this as any));
+        addRow("appearance", "顶栏插件图标", "从 Obsidian Commander 的 UI 整理能力迁移的最小版：只识别 id 为 plugin_ 开头的顶栏插件按钮，勾选隐藏、可一键恢复，不碰思源内置按钮；按 plugin id 持久化，插件停用时自动恢复", topbarOrganizerBtn);
 
         // ---------- 消息中心 ----------
         const msgOpenBtn = document.createElement("button");
