@@ -161,6 +161,8 @@ export interface OpenTabOptions {
     position?: "right" | "bottom";
     /** 文件树单击的预览打开:仅 Markdown/代码页签支持,交互后转常驻 */
     preview?: boolean;
+    /** Ctrl/Cmd/中键点击:强制新页签,忽略同路径去重 */
+    forceNewTab?: boolean;
 }
 
 // 打开文件编辑 Tab(同文件去重,聚焦已有 Tab)
@@ -232,7 +234,7 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
         return;
     }
     const opened = plugin.getOpenedTab()[TAB_TYPE] || [];
-    const matches = isAlwaysNewTab() ? [] : opened.filter((c: any) => c?.data?.path === path);
+    const matches = (isAlwaysNewTab() || opts?.forceNewTab) ? [] : opened.filter((c: any) => c?.data?.path === path);
     if (matches.length) {
         // 分栏请求时优先聚焦「活动分屏之外」的已有页签(文档与文件已同屏,不堆页签);
         // 全在活动分屏(聚焦会盖住文档)且要求分栏 → 落到 openTab 新开分栏
@@ -270,7 +272,7 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
             data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
-        openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
     } as any).then((t: any) => applyFileTabHeadIcon(t, path, "iconFile"));
 }
 

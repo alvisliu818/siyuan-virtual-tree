@@ -725,7 +725,7 @@ async function restyleReadingCodeBlocks(host: HTMLElement): Promise<void> {
 }
 
 // 打开 Markdown Tab(同文件去重,聚焦已有 Tab;mode 指定初始模式)
-export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, mode?: MarkdownMode, opts?: { position?: "right" | "bottom"; preview?: boolean }): void {
+export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, mode?: MarkdownMode, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {
     // 统一正斜杠:入口(资源管理器/挂载配置/接管/反链)可能带反斜杠。不归一会
     // 同一文件两种 key 并存 —— Monaco URI 相同(Map key 不同)→ createModel 抛
     // "Cannot add model because it already exists",且页签复用检查也失效(实测)
@@ -735,7 +735,7 @@ export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, 
         return;
     }
     const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
-    const matches = isAlwaysNewTab() ? [] : opened.filter((c: any) => c?.data?.path === path);
+    const matches = (isAlwaysNewTab() || opts?.forceNewTab) ? [] : opened.filter((c: any) => c?.data?.path === path);
     if (matches.length) {
         // 分栏请求时优先聚焦「活动分屏之外」的已有页签(文档与文件已同屏,不堆页签);
         // 全在活动分屏(聚焦会盖住文档)且要求分栏 → 落到 openTab 新开分栏
@@ -777,7 +777,7 @@ export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, 
             data: {path, mode, preview: opts?.preview === true},
         },
         position: opts?.position,
-        openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
     } as any);
 }
 

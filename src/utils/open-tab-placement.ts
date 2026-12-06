@@ -55,6 +55,14 @@ export function placeNewTab(tab: any, prevHead: HTMLElement | null): void {
         const prevIndex = children.indexOf(prev);
         if (prevIndex < 0 || current === prevIndex + 1) return;
         refTab = children[prevIndex + 1] || null;
+    } else if (placement === "afterPinned") {
+        let lastPinned = -1;
+        for (let i = 0; i < children.length; i++) {
+            if (children[i]?.headElement?.classList?.contains("item--pin")) lastPinned = i;
+        }
+        const target = lastPinned < 0 ? 0 : lastPinned + 1;
+        if (current === target) return;
+        refTab = children[target] || null;
     }
     if (refTab === item) return;
 

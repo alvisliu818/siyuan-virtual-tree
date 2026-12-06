@@ -130,7 +130,7 @@ import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog
 import {setPendingRef} from "./utils/file-ref";
 import {retrieveRelevantNotes} from "./utils/ai-rag";
 import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
-import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, type NewTabPlacement} from "./utils/open-tab-settings";
+import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
     getCurrentViewRules as getCurrentViewRulesData,
@@ -1710,6 +1710,15 @@ export default class FileEditorPlugin extends Plugin {
         return getNewTabPlacement();
     }
 
+    // 脚本/测试用:Mod 点击行为 default / newTab / splitRight
+    async setModClickBehavior(value: ModClickBehavior): Promise<void> {
+        await saveModClickBehavior(this as any, value);
+    }
+
+    getModClickBehavior(): ModClickBehavior {
+        return getModClickBehavior();
+    }
+
     // 设置/命令用:打开「未引用附件」扫描面板
     openUnusedAttachments(): void {
         openUnusedAttachmentsDialog(this as any);
@@ -2374,6 +2383,7 @@ export default class FileEditorPlugin extends Plugin {
             ["end", "末尾"],
             ["start", "开头"],
             ["afterCurrent", "当前页签之后"],
+            ["afterPinned", "固定页签之后"],
         ];
         for (const [value, label] of placements) {
             const option = document.createElement("option");
@@ -2388,14 +2398,36 @@ export default class FileEditorPlugin extends Plugin {
                 placementSelect.value = getNewTabPlacement();
             });
         });
+        const modSelect = document.createElement("select");
+        modSelect.className = "b3-select fn__size200";
+        const modOptions: Array<[ModClickBehavior, string]> = [
+            ["default", "默认（Ctrl/Cmd 同单击，中键新页签）"],
+            ["newTab", "新页签"],
+            ["splitRight", "右侧分栏"],
+        ];
+        for (const [value, label] of modOptions) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            modSelect.append(option);
+        }
+        modSelect.value = getModClickBehavior();
+        modSelect.addEventListener("change", () => {
+            const value = modSelect.value as ModClickBehavior;
+            void saveModClickBehavior(this, value).catch(() => {
+                modSelect.value = getModClickBehavior();
+            });
+        });
         openTabLabel.append(
             openTabCheck, document.createTextNode(" 总是新开页签"),
             document.createElement("br"),
             previewCheck, document.createTextNode(" 文件树单击用预览页签（标题斜体；双击或与页签交互后常驻）"),
             document.createElement("br"),
             document.createTextNode("新页签位置："), placementSelect,
+            document.createElement("br"),
+            document.createTextNode("Ctrl/Cmd/中键点击："), modSelect,
         );
-        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头或当前页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。默认末尾、其余关闭，保持原有去重行为", openTabLabel);
+        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、强制新页签或右侧分栏；默认下 Ctrl/Cmd 与单击一致，中键强制新页签", openTabLabel);
 
         const viewRulesBtn = document.createElement("button");
         viewRulesBtn.className = "b3-button b3-button--outline";
