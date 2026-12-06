@@ -7,7 +7,7 @@ import {openTab, showMessage} from "siyuan";
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {EXCALIDRAW_TAB_TYPE} from "../constants";
 import {basename} from "../utils/path";
-import {readTextFile, writeFile} from "../api/file";
+import {readTextFile, writeFile, writeBinaryFile} from "../api/file";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
@@ -171,7 +171,7 @@ function renderElement(el: ExcalidrawElement): string {
         const pts = (Array.isArray(el.points) ? el.points : []).map(pointOf);
         if (!pts.length) return "";
         const points = pts.map(p => `${x + p[0]},${y + p[1]}`).join(" ");
-        const line = `<polyline points="${points}" ${attrs} fill="none"${rot}/>`;
+        const line = `<polyline points="${points}" ${attrs}${rot}/>`;
         if (type === "arrow" && pts.length >= 2) {
             const a = pts[pts.length - 2];
             const b = pts[pts.length - 1];
@@ -234,6 +234,15 @@ function renderResizeHandles(el: ExcalidrawElement): string {
     ).join("");
 }
 
+function renderRotateHandle(el: ExcalidrawElement): string {
+    if (["line", "arrow", "freedraw", "draw"].includes(String(el.type || ""))) return "";
+    const x = n(el.x), y = n(el.y), w = Math.abs(n(el.width));
+    const cx = x + w / 2;
+    const hatch = y - 22;
+    return `<line class="syfe-excalidraw__rotate-line" x1="${cx}" y1="${y - 4}" x2="${cx}" y2="${hatch + 6}"/>`
+        + `<circle class="syfe-excalidraw__rotate" data-excalidraw-rotate="1" cx="${cx}" cy="${hatch}" r="5"/>`;
+}
+
 function renderSvg(elements: ExcalidrawElement[], selectedId: string): string {
     return elements.map((el, index) => {
         const inner = renderElement(el);
@@ -241,7 +250,7 @@ function renderSvg(elements: ExcalidrawElement[], selectedId: string): string {
         const id = String(el.id || `el-${index}`);
         const isSelected = id === selectedId;
         const selected = isSelected ? " syfe-excalidraw__el--selected" : "";
-        const handles = isSelected ? renderHandles(el) + renderResizeHandles(el) : "";
+        const handles = isSelected ? renderHandles(el) + renderResizeHandles(el) + renderRotateHandle(el) : "";
         return `<g class="syfe-excalidraw__el${selected}" data-excalidraw-id="${esc(id)}">${inner}${handles}</g>`;
     }).join("");
 }
@@ -304,6 +313,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
         <button class="b3-button b3-button--text" data-excalidraw-action="delete" title="删除选中元素">删除</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="save" title="保存到 .excalidraw">保存</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="export-svg" title="导出同名 SVG">导出</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="export-png" title="导出同名 PNG">PNG</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="undo" title="撤销 (Ctrl+Z)">撤销</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="redo" title="重做 (Ctrl+Shift+Z)">重做</button>
         <span class="syfe-excalidraw__dirty" data-excalidraw-dirty></span>
@@ -342,6 +352,9 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             let dragId = "";
             let dragHandleIndex = -1;
             let resizeHandle = "";
+            let rotating = false;
+            let rotateStartPointer = 0;
+            let rotateStartAngle = 0;
             let resizeStartViewX = 0;
             let resizeStartViewY = 0;
             let resizeStartX = 0;
@@ -565,6 +578,15 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 }
             };
 
+            const buildSvg = (box: Box, scale = 1): string => {
+                const body = renderSvg(elements, "")
+                    .replace(/var\(--b3-theme-surface\)/g, "#ffffff")
+                    .replace(/var\(--b3-theme-background\)/g, "#ffffff")
+                    .replace(/var\(--b3-theme-on-surface-light\)/g, "#888888")
+                    .replace(/var\(--b3-theme-primary\)/g, "#3b82f6");
+                return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${box.x} ${box.y} ${box.width} ${box.height}" width="${box.width * scale}" height="${box.height * scale}">${body}</svg>`;
+            };
+
             const exportSvg = async (): Promise<void> => {
                 if (!doc) {
                     showMessage("文件还在读取中", 1800, "info");
@@ -572,13 +594,51 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 }
                 const box = elements.length ? boundsOf(elements) : base;
                 const outPath = path.replace(/\.excalidraw$/i, "") + ".svg";
-                const body = renderSvg(elements, "");
-                const content = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${box.x} ${box.y} ${box.width} ${box.height}" width="${box.width}" height="${box.height}">${body}</svg>`;
                 try {
-                    await writeFile(outPath, content);
+                    await writeFile(outPath, buildSvg(box));
                     showMessage(`已导出 ${basename(outPath)}`, 1800, "info");
                 } catch (e: any) {
                     showMessage(`导出失败:${e?.message || e}`, 4000, "error");
+                }
+            };
+
+            const exportPng = async (): Promise<void> => {
+                if (!doc) {
+                    showMessage("文件还在读取中", 1800, "info");
+                    return;
+                }
+                const box = elements.length ? boundsOf(elements) : base;
+                const maxSide = Math.max(1, box.width, box.height);
+                const scale = Math.min(2, 4096 / maxSide);
+                const width = Math.max(1, Math.round(box.width * scale));
+                const height = Math.max(1, Math.round(box.height * scale));
+                const svg = buildSvg(box, scale);
+                const url = URL.createObjectURL(new Blob([svg], {type: "image/svg+xml;charset=utf-8"}));
+                try {
+                    const img = new Image();
+                    await new Promise<void>((resolve, reject) => {
+                        img.onload = () => resolve();
+                        img.onerror = () => reject(new Error("SVG 转图片失败"));
+                        img.src = url;
+                    });
+                    const canvas = document.createElement("canvas");
+                    canvas.width = width;
+                    canvas.height = height;
+                    const ctx = canvas.getContext("2d");
+                    if (!ctx) throw new Error("无法创建画布");
+                    ctx.fillStyle = "#ffffff";
+                    ctx.fillRect(0, 0, width, height);
+                    ctx.drawImage(img, 0, 0, width, height);
+                    const blob = await new Promise<Blob>((resolve, reject) => {
+                        canvas.toBlob(value => value ? resolve(value) : reject(new Error("PNG 编码失败")), "image/png");
+                    });
+                    const outPath = path.replace(/\.excalidraw$/i, "") + ".png";
+                    await writeBinaryFile(outPath, new Uint8Array(await blob.arrayBuffer()));
+                    showMessage(`已导出 ${basename(outPath)}`, 1800, "info");
+                } catch (e: any) {
+                    showMessage(`导出 PNG 失败:${e?.message || e}`, 4000, "error");
+                } finally {
+                    URL.revokeObjectURL(url);
                 }
             };
 
@@ -590,6 +650,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             this.element.querySelector('[data-excalidraw-action="delete"]')?.addEventListener("click", deleteSelected);
             this.element.querySelector('[data-excalidraw-action="save"]')?.addEventListener("click", () => void save());
             this.element.querySelector('[data-excalidraw-action="export-svg"]')?.addEventListener("click", () => void exportSvg());
+            this.element.querySelector('[data-excalidraw-action="export-png"]')?.addEventListener("click", () => void exportPng());
             undoBtn.addEventListener("click", undo);
             redoBtn.addEventListener("click", redo);
             inspector.addEventListener("pointerdown", (e: PointerEvent) => e.stopPropagation());
@@ -627,6 +688,31 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             stage.addEventListener("pointerdown", (e: PointerEvent) => {
                 if (e.button !== 0) return;
                 stage.focus({preventScroll: true});
+                const rotateTarget = (e.target as Element)?.closest?.("[data-excalidraw-rotate]") as Element | null;
+                if (editing && rotateTarget) {
+                    const group = rotateTarget.closest("[data-excalidraw-id]") as Element | null;
+                    const id = group?.getAttribute("data-excalidraw-id") || "";
+                    const el = elements.find(item => String(item.id || "") === id);
+                    const rect = stage.getBoundingClientRect();
+                    if (group && el && rect.width && rect.height) {
+                        const cx = n(el.x) + Math.abs(n(el.width)) / 2;
+                        const cy = n(el.y) + Math.abs(n(el.height)) / 2;
+                        const centerX = rect.left + (cx - view.x) * rect.width / view.width;
+                        const centerY = rect.top + (cy - view.y) * rect.height / view.height;
+                        selectElement(id, group);
+                        dragId = id;
+                        dragHandleIndex = -1;
+                        resizeHandle = "";
+                        rotating = true;
+                        dragMoved = false;
+                        dragBefore = snapshot();
+                        rotateStartPointer = Math.atan2(e.clientY - centerY, e.clientX - centerX);
+                        rotateStartAngle = n(el.angle);
+                        capturePointer(e.pointerId);
+                        stage.style.cursor = "grabbing";
+                        return;
+                    }
+                }
                 const resizeTarget = (e.target as Element)?.closest?.("[data-excalidraw-resize]") as Element | null;
                 if (editing && resizeTarget) {
                     const group = resizeTarget.closest("[data-excalidraw-id]") as Element | null;
@@ -639,6 +725,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                         dragId = id;
                         dragHandleIndex = -1;
                         resizeHandle = name;
+                        rotating = false;
                         dragMoved = false;
                         dragBefore = snapshot();
                         resizeStartX = n(el.x);
@@ -663,6 +750,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                         dragId = id;
                         dragHandleIndex = index;
                         resizeHandle = "";
+                        rotating = false;
                         dragMoved = false;
                         dragBefore = snapshot();
                         capturePointer(e.pointerId);
@@ -684,6 +772,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                         dragId = id;
                         dragHandleIndex = -1;
                         resizeHandle = "";
+                        rotating = false;
                         dragMoved = false;
                         dragBefore = snapshot();
                         dragStartClientX = e.clientX;
@@ -705,6 +794,21 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 stage.style.cursor = "grabbing";
             });
             stage.addEventListener("pointermove", (e: PointerEvent) => {
+                if (dragId && rotating) {
+                    const el = elements.find(item => String(item.id || "") === dragId);
+                    const rect = stage.getBoundingClientRect();
+                    if (!el || !rect.width || !rect.height) return;
+                    const cx = n(el.x) + Math.abs(n(el.width)) / 2;
+                    const cy = n(el.y) + Math.abs(n(el.height)) / 2;
+                    const centerX = rect.left + (cx - view.x) * rect.width / view.width;
+                    const centerY = rect.top + (cy - view.y) * rect.height / view.height;
+                    const pointer = Math.atan2(e.clientY - centerY, e.clientX - centerX);
+                    el.angle = rotateStartAngle + (pointer - rotateStartPointer);
+                    dragMoved = true;
+                    markDirty();
+                    renderAll();
+                    return;
+                }
                 if (dragId && resizeHandle) {
                     const el = elements.find(item => String(item.id || "") === dragId);
                     const rect = stage.getBoundingClientRect();
@@ -781,6 +885,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 dragId = "";
                 dragHandleIndex = -1;
                 resizeHandle = "";
+                rotating = false;
                 dragMoved = false;
                 dragBefore = "";
                 panning = false;
