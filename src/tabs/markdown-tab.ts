@@ -79,6 +79,8 @@ export interface MarkdownTabInstance {
     _dirtyDot?: HTMLElement;
     _contentEl?: HTMLElement;
     _saving?: boolean;
+    // 整篇替换(文档清洗用);仅源码模式支持,替换后立即保存
+    _applyDocumentText?: (text: string) => Promise<boolean>;
     _closing?: boolean;
     _autoSaveTimer?: number;
     _themeObserver?: MutationObserver;
@@ -785,6 +787,19 @@ export function getVisibleMarkdownContent(
     return null;
 }
 
+// 文档清洗前确保当前可见 Markdown 处于源码模式(源码模式才有整篇替换能力)。
+export function ensureVisibleMarkdownSource(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+): {path: string; text: string; tab: any} | null {
+    const info = getVisibleMarkdownContent(plugin);
+    if (!info) return null;
+    const tab = info.tab;
+    if (tab?._mode === "source" && tab?._editor) return info;
+    const btn = tab?.element?.querySelector?.('.syfe-md__modebtn[data-mode="source"]') as HTMLElement | null;
+    btn?.click();
+    return getVisibleMarkdownContent(plugin);
+}
+
 // 在当前可见 Markdown 页签里跳到指定行(源码/CM6/实时预览都尽量支持)。
 export function revealVisibleMarkdownLine(
     plugin: {getOpenedTab(): { [key: string]: any[] }},
@@ -1182,6 +1197,22 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 }
             };
             (self as any).save = save;
+            self._applyDocumentText = async (text: string): Promise<boolean> => {
+                if (self._mode !== "source" || !self._editor) return false;
+                const model = self._editor.getModel();
+                if (!model) return false;
+                if (model.getValue() === text) return true;
+                self._editor.executeEdits("doc-clean", [{
+                    range: model.getFullModelRange(),
+                    text,
+                    forceMoveMarkers: true,
+                }]);
+                self._editor.pushUndoStop();
+                markDirty(path, true);
+                updateDirtyUI(true);
+                await save(true);
+                return true;
+            };
 
             // 模式按钮高亮 + live 按钮文案随引擎切换(CM6 下实时预览=源码态编辑)
             const syncModeButtons = () => {
