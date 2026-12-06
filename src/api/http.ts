@@ -8,6 +8,26 @@ export interface HttpResponse {
     status: number;
     bytes: ArrayBuffer;
     contentType: string;
+    /** 响应头(键统一小写;429 退避读 Retry-After 用) */
+    headers: Record<string, string>;
+}
+
+// 响应头归一化:Node 的 IncomingHttpHeaders 值是 string | string[],
+// 浏览器 Headers 走 forEach。键统一小写,调用方只按小写取。
+function headerRecord(src: any): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!src) return out;
+    if (typeof src.forEach === "function" && typeof src.get === "function") {
+        (src as Headers).forEach((value, key) => {
+            out[String(key).toLowerCase()] = String(value);
+        });
+        return out;
+    }
+    for (const key of Object.keys(src)) {
+        const value = src[key];
+        out[key.toLowerCase()] = Array.isArray(value) ? value.join(", ") : String(value ?? "");
+    }
+    return out;
 }
 
 export interface HttpRequestOptions {
@@ -72,7 +92,7 @@ function nodeRequest(
                 const buf = Buffer.concat(chunks);
                 const out = new Uint8Array(buf.length);
                 out.set(buf);
-                resolve({status, bytes: out.buffer, contentType: String(res.headers?.["content-type"] || "")});
+                resolve({status, bytes: out.buffer, contentType: String(res.headers?.["content-type"] || ""), headers: headerRecord(res.headers)});
             });
             res.on("error", reject);
         });
@@ -125,6 +145,7 @@ async function proxyRequest(
                     status: resp.status,
                     bytes: await resp.arrayBuffer(),
                     contentType: resp.headers.get("siyuan-proxy-content-type") || resp.headers.get("content-type") || "",
+                    headers: headerRecord(resp.headers),
                 };
             }
         } catch {
@@ -151,7 +172,7 @@ async function proxyRequest(
         throw new Error("思源内核代理不可用,请升级思源或使用桌面端");
     }
     proxyMode = "old";
-    return {status: resp.status, bytes: await resp.arrayBuffer(), contentType: resp.headers.get("content-type") || ""};
+    return {status: resp.status, bytes: await resp.arrayBuffer(), contentType: resp.headers.get("content-type") || "", headers: headerRecord(resp.headers)};
 }
 
 // 浏览器/移动端直连:令牌留在**真实请求头**里。
@@ -171,7 +192,7 @@ async function directRequest(
         headers,
         body: body === null ? undefined : (typeof body === "string" ? body : new Uint8Array(body)),
     });
-    return {status: resp.status, bytes: await resp.arrayBuffer(), contentType: resp.headers.get("content-type") || ""};
+    return {status: resp.status, bytes: await resp.arrayBuffer(), contentType: resp.headers.get("content-type") || "", headers: headerRecord(resp.headers)};
 }
 
 // 统一请求入口:桌面端走 Node https,浏览器端优先直连、失败回退内核代理。

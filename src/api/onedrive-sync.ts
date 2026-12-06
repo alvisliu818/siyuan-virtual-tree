@@ -2,26 +2,41 @@
 //
 // 复用 LAN 同步的通用三方引擎(runThreeWaySync):同一套基线/删除语义/冲突策略,
 // 这里只提供 OneDrive 远端实现(Graph API):
-//   list  = 递归 odListDir(children 分页,lastModifiedDateTime → mtimeMs)
+//   list  = Graph delta 增量(首次全量枚举 + deltaLink;失败回退递归 children)
 //   read  = odDownloadFile → base64
 //   write = odUploadFileMeta(PUT /content,响应体即 driveItem 元数据)→ 返回云端真实 size/mtime
 //   remove= odRemove
 // 移动端:引擎不依赖 Node —— 本地走内核 API(pickSyncFs),云端走 odGraph(直连优先/
 // 内核代理兜底),两端行为一致;本端目录移动端须为 /data/... 内核路径。
+//
+// 增量索引:按任务持久化 {rootId, deltaLink, files(id→name/parent/size/mtime),
+// folders(id→name/parent)}。路径不存,每次由 parent 链现算 —— 云端改名/移动后
+// 重新算出的 rel 自然跟着变,不需要单独处理 oldPath。delta 任何异常都回退全量
+// 扫描并清空索引(下一轮重新建),正确性优先于省请求。
 import type {Plugin} from "siyuan";
-import {odListDir, odDownloadFile, odRemove, odCreateDir, odUploadFileMeta} from "./onedrive";
+import {
+    odListDir,
+    odDownloadFile,
+    odRemove,
+    odCreateDir,
+    odUploadFileMeta,
+    odItemId,
+    odDelta,
+    isOneDriveConfigured,
+    OdDeltaItem,
+} from "./onedrive";
 import {
     runThreeWaySync,
     pickSyncFs,
     bytesToBase64,
     base64ToBytes,
-    syncMaxFileBytes,
+    formatLanSyncReport,
     LanSyncReport,
     LanSyncProgress,
     RemoteFs,
     FileMeta,
 } from "./lan-sync";
-import {basename, dirname, joinPath} from "../utils/path";
+import {dirname, joinPath} from "../utils/path";
 import {OD_PREFIX} from "../utils/onedrive-path";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
@@ -33,10 +48,11 @@ export interface OdSyncTask {
     id: string;
     name: string;
     localRoot: string;      // 本端目录:桌面端内核路径/绝对路径均可;移动端必须 /data/...
-    remotePath: string;     // OneDrive 目录(onedrive:// 虚拟路径,如 onedrive://docs/backup)
+    remotePath: string;     // OneDrive 目录(onedrive:// 虚拟路径,如 onedrive:///docs/backup)
     direction: "both" | "push" | "pull";
     includeRules: string;
     excludeRules: string;
+    autoMinutes?: number;   // 自动同步间隔(分钟;0/空 = 关闭)
     lastSyncTs?: number;
 }
 
@@ -61,71 +77,258 @@ export async function saveOdSyncTasks(plugin: PluginWithConfig, tasks: OdSyncTas
     await saveConfig(plugin, plugin.config);
 }
 
-function newTaskId(): string {
-    return "od" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+// ===== 增量索引(按任务持久化;路径由 parent 链现算) =====
+
+interface OdIndexFile {
+    name: string;
+    parentId: string;
+    size: number;
+    mtimeMs: number;
+}
+
+interface OdIndexFolder {
+    name: string;
+    parentId: string;
+}
+
+interface OdIndex {
+    root: string;       // 规范化后的远端根(onedrive:///...)
+    rootId: string;
+    link: string;       // Graph deltaLink
+    files: Record<string, OdIndexFile>;     // driveItem id → 元数据
+    folders: Record<string, OdIndexFolder>; // driveItem id → 元数据
+}
+
+const OD_INDEX_KEY = "od-sync-index.json";
+type OdIndexStore = Record<string, OdIndex>;
+let indexCache: OdIndexStore | null = null;
+let indexWriteChain: Promise<void> = Promise.resolve();
+
+async function loadIndexStore(plugin: Plugin): Promise<OdIndexStore> {
+    if (indexCache) return indexCache;
+    try {
+        const data = await plugin.loadData(OD_INDEX_KEY);
+        indexCache = data && typeof data === "object" ? data as OdIndexStore : {};
+    } catch {
+        indexCache = {};
+    }
+    return indexCache;
+}
+
+function saveIndexStore(plugin: Plugin): Promise<void> {
+    if (!indexCache) return Promise.resolve();
+    // 冻结快照:异步写盘期间索引还会继续变
+    const snapshot = JSON.parse(JSON.stringify(indexCache)) as OdIndexStore;
+    indexWriteChain = indexWriteChain.then(async () => {
+        try {
+            await plugin.saveData(OD_INDEX_KEY, snapshot);
+        } catch (e) {
+            console.error("[siyuan-file-editor] 保存 OneDrive 增量索引失败:", e);
+        }
+    });
+    return indexWriteChain;
+}
+
+async function getIndex(plugin: Plugin, taskId: string, root: string): Promise<OdIndex> {
+    const store = await loadIndexStore(plugin);
+    const cur = store[taskId];
+    if (cur && cur.root === root && cur.files && cur.folders) return cur;
+    const fresh: OdIndex = {root, rootId: "", link: "", files: {}, folders: {}};
+    store[taskId] = fresh;
+    return fresh;
+}
+
+async function resetIndex(plugin: Plugin, taskId: string, root: string): Promise<void> {
+    const store = await loadIndexStore(plugin);
+    store[taskId] = {root, rootId: "", link: "", files: {}, folders: {}};
+    await saveIndexStore(plugin);
+}
+
+// delta 条目合并进索引:删除按 id 清;文件夹/文件按 parentId 归位
+function applyDelta(index: OdIndex, items: OdDeltaItem[]): void {
+    for (const it of items) {
+        const id = String(it.id || "");
+        if (!id || id === index.rootId) continue;
+        if (it.deleted) {
+            delete index.files[id];
+            delete index.folders[id];
+            continue;
+        }
+        const name = String(it.name || "");
+        const parentId = String(it.parentReference?.id || "");
+        if (!name || !parentId) continue;
+        if (it.folder) {
+            index.folders[id] = {name, parentId};
+            delete index.files[id];
+        } else {
+            const at = Date.parse(String(it.lastModifiedDateTime || ""));
+            index.files[id] = {
+                name,
+                parentId,
+                size: Number(it.size) || 0,
+                mtimeMs: Number.isFinite(at) && at > 0 ? at : 0,
+            };
+            delete index.folders[id];
+        }
+    }
+}
+
+// 索引 → {rel: FileMeta};父链断掉的条目(父目录已删/未同步)直接丢弃
+function indexToFiles(index: OdIndex): Record<string, FileMeta> {
+    const folderRel = new Map<string, string>();
+    if (index.rootId) folderRel.set(index.rootId, "");
+    let pending = Object.entries(index.folders).filter(([id]) => id !== index.rootId);
+    for (let pass = 0; pass < 64 && pending.length > 0; pass++) {
+        const rest: Array<[string, OdIndexFolder]> = [];
+        let progressed = false;
+        for (const [id, folder] of pending) {
+            const parentRel = folderRel.get(folder.parentId);
+            if (parentRel === undefined) {
+                rest.push([id, folder]);
+                continue;
+            }
+            folderRel.set(id, parentRel ? parentRel + "/" + folder.name : folder.name);
+            progressed = true;
+        }
+        pending = rest;
+        if (!progressed) break;
+    }
+    const out: Record<string, FileMeta> = {};
+    for (const file of Object.values(index.files)) {
+        const parentRel = folderRel.get(file.parentId);
+        if (parentRel === undefined) continue;
+        const rel = parentRel ? parentRel + "/" + file.name : file.name;
+        if (!rel) continue;
+        out[rel] = {size: file.size, mtimeMs: file.mtimeMs};
+    }
+    return out;
+}
+
+function is404(e: unknown): boolean {
+    return (e as any)?.status === 404 || /(^|\D)404(\D|$)/.test(String((e as Error)?.message || e));
+}
+
+function is410(e: unknown): boolean {
+    return (e as any)?.status === 410 || /(^|\D)410(\D|$)/.test(String((e as Error)?.message || e));
+}
+
+// 增量列目录:首次全量枚举,之后按 deltaLink 只拉变更。目录不存在(404)按空远端。
+async function odListViaDelta(plugin: Plugin, taskId: string, root: string): Promise<Record<string, FileMeta>> {
+    const index = await getIndex(plugin, taskId, root);
+    // 每轮重取根 id:目录被删后重建会换 id,旧索引/旧 deltaLink 全部作废
+    let rootId = "";
+    try {
+        rootId = await odItemId(root);
+    } catch (e) {
+        if (is404(e)) return {};
+        throw e;
+    }
+    if (index.rootId !== rootId) {
+        index.rootId = rootId;
+        index.link = "";
+        index.files = {};
+        index.folders = {};
+    }
+    let resp;
+    try {
+        resp = await odDelta(root, index.link || undefined);
+    } catch (e) {
+        // delta 游标过期(Graph 410 resyncRequired):清索引重建一次
+        if (index.link && is410(e)) {
+            index.link = "";
+            index.files = {};
+            index.folders = {};
+            resp = await odDelta(root);
+        } else {
+            throw e;
+        }
+    }
+    applyDelta(index, resp.items);
+    index.link = resp.deltaLink;
+    await saveIndexStore(plugin);
+    return indexToFiles(index);
+}
+
+// 全量递归列目录(delta 不可用时的兜底;不建增量索引,下一轮重新走 delta)
+async function odListFull(root: string): Promise<Record<string, FileMeta>> {
+    const out: Record<string, FileMeta> = {};
+    const walk = async (vDir: string, rel: string): Promise<void> => {
+        let entries;
+        try {
+            entries = await odListDir(vDir);
+        } catch (e) {
+            // 远端目录尚未创建(首次同步常态):按空远端处理,后续写入会逐级建目录;
+            // 其他错误(网络/令牌)照常抛出
+            if (is404(e)) return;
+            throw e;
+        }
+        for (const e of entries || []) {
+            if (e.isDir) {
+                await walk(e.path || joinPath(vDir, e.name), rel ? rel + "/" + e.name : e.name);
+            } else {
+                const relChild = rel ? rel + "/" + e.name : e.name;
+                if (!relChild) continue;
+                const updated = Date.parse(String(e.updated || ""));
+                out[relChild] = {
+                    size: Number(e.size) || 0,
+                    mtimeMs: Number.isFinite(updated) && updated > 0 ? updated : 0,
+                };
+            }
+        }
+    };
+    await walk(root, "");
+    return out;
+}
+
+// ===== 远端目录创建(运行期缓存,避免每个文件都逐级 POST 一遍) =====
+
+let ensuredDirs = new Set<string>();
+
+export function resetOdDirCache(): void {
+    ensuredDirs = new Set();
+}
+
+async function odEnsureDirs(vDir: string): Promise<void> {
+    const body = vDir.slice(OD_PREFIX.length).replace(/^\/+/, "").replace(/\/+$/, "");
+    if (!body) return;
+    let cloud = "";
+    for (const seg of body.split("/").filter(Boolean)) {
+        cloud = cloud ? cloud + "/" + seg : seg;
+        if (ensuredDirs.has(cloud)) continue;
+        try {
+            await odCreateDir(`${OD_PREFIX}/${cloud}`);
+        } catch (e) {
+            // 已存在(409 nameAlreadyExists)是常态;其他错误不缓存,留给实际写入报
+            const msg = String((e as Error)?.message || e);
+            if (!/已存在|nameAlreadyExists|409/.test(msg)) continue;
+        }
+        ensuredDirs.add(cloud);
+    }
 }
 
 // ===== OneDrive 远端实现(RemoteFs) =====
 
-// 逐级确保云端父目录存在(已存在等冲突错误忽略,真正失败在写入时报)
-async function odEnsureDirs(vDir: string): Promise<void> {
-    const relSegs = vDir.slice(OD_PREFIX.length).split("/").filter(Boolean);
-    let cur = OD_PREFIX;
-    for (const seg of relSegs) {
-        cur = cur + seg;
-        try {
-            await odCreateDir(cur);
-        } catch {
-            // 已存在(nameAlreadyExists 409 等)忽略
-        }
-        cur = cur.replace(/\/+$/, "") + "/";
-    }
-}
-
-// 规范化远端根:onedrive:// 前缀 + 无尾斜杠
+// 规范化远端根:一律 onedrive:/// + 无首尾斜杠(容忍用户手输 onedrive://docs 或 /docs)
 function normOdRoot(remotePath: string): string {
-    let p = (remotePath || "").trim();
-    if (!p.startsWith("onedrive://")) p = "onedrive://" + p.replace(/^\/+/, "");
-    return p.replace(/\/+$/, "") || OD_PREFIX;
+    const raw = (remotePath || "").trim();
+    const body = (raw.startsWith(OD_PREFIX) ? raw.slice(OD_PREFIX.length) : raw)
+        .replace(/^\/+/, "")
+        .replace(/\/+$/, "");
+    return body ? `${OD_PREFIX}/${body}` : `${OD_PREFIX}/`;
 }
 
-function odRemoteFs(remotePath: string): RemoteFs {
-    const root = normOdRoot(remotePath);
-    // rel ← 虚拟路径:去掉根前缀与分隔斜杠
-    const relOf = (vPath: string): string => {
-        const prefix = root === OD_PREFIX ? OD_PREFIX : root + "/";
-        return vPath.startsWith(prefix) ? vPath.slice(prefix.length) : "";
-    };
+function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
+    const root = normOdRoot(task.remotePath);
     const vPathOf = (rel: string): string => joinPath(root, rel);
     return {
         async list(): Promise<Record<string, FileMeta>> {
-            const out: Record<string, FileMeta> = {};
-            const walk = async (vDir: string, rel: string): Promise<void> => {
-                let entries;
-                try {
-                    entries = await odListDir(vDir);
-                } catch (e) {
-                    // 远端目录尚未创建(首次同步常态):按空远端处理,后续写入会逐级建目录;
-                    // 其他错误(网络/令牌)照常抛出
-                    if (String((e as Error)?.message || e).includes("404")) return;
-                    throw e;
-                }
-                for (const e of entries || []) {
-                    if (e.isDir) {
-                        await walk(e.path || joinPath(vDir, e.name), rel ? rel + "/" + e.name : e.name);
-                    } else {
-                        const relChild = rel ? rel + "/" + e.name : e.name;
-                        if (!relChild) continue;
-                        const updated = Date.parse(String(e.updated || ""));
-                        out[relChild] = {
-                            size: Number(e.size) || 0,
-                            mtimeMs: Number.isFinite(updated) && updated > 0 ? updated : 0,
-                        };
-                    }
-                }
-            };
-            await walk(root, "");
-            return out;
+            try {
+                return await odListViaDelta(plugin, task.id, root);
+            } catch (e) {
+                console.warn("[siyuan-file-editor] OneDrive 增量扫描失败,回退全量扫描:", e);
+                await resetIndex(plugin, task.id, root);
+                return await odListFull(root);
+            }
         },
         async read(rel: string): Promise<{dataBase64: string; size: number; mtimeMs: number}> {
             const buf = new Uint8Array(await odDownloadFile(vPathOf(rel)));
@@ -134,9 +337,19 @@ function odRemoteFs(remotePath: string): RemoteFs {
         async write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number}> {
             const vPath = vPathOf(rel);
             await odEnsureDirs(dirname(vPath));
-            const meta = await odUploadFileMeta(vPath, base64ToBytes(dataBase64));
-            void mtimeMs; // PUT /content 不能设云端 mtime;基线记云端响应的真实时间即可
-            return meta;
+            const bytes = base64ToBytes(dataBase64);
+            try {
+                void mtimeMs; // PUT /content 不能设云端 mtime;基线记云端响应的真实时间即可
+                return await odUploadFileMeta(vPath, bytes);
+            } catch (e) {
+                // 目录缓存可能与云端不一致(目录被别处删除):清缓存重建一次
+                if (is404(e)) {
+                    resetOdDirCache();
+                    await odEnsureDirs(dirname(vPath));
+                    return await odUploadFileMeta(vPath, bytes);
+                }
+                throw e;
+            }
         },
         async remove(rel: string): Promise<void> {
             await odRemove(vPathOf(rel));
@@ -146,24 +359,123 @@ function odRemoteFs(remotePath: string): RemoteFs {
 
 // ===== 同步执行 =====
 
+// 同一任务不允许并发(手动点 + 自动调度/多窗口)
+const runningTasks = new Set<string>();
+
 export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, preview = false, onProgress?: LanSyncProgress): Promise<LanSyncReport> {
-    if (!task.remotePath || normOdRoot(task.remotePath) === OD_PREFIX) {
+    const root = normOdRoot(task.remotePath);
+    if (!task.remotePath || root === `${OD_PREFIX}/`) {
         throw new Error("请先配置 OneDrive 远端目录(onedrive:// 路径)");
     }
-    const {fs: localFs, root: localRoot} = pickSyncFs(task);
-    void syncMaxFileBytes; // 引擎内部按平台取上限
-    return await runThreeWaySync(plugin, {
-        taskId: task.id,
-        localRoot,
-        localFs,
-        remote: odRemoteFs(task.remotePath),
-        direction: task.direction,
-        rules: task,
-        preview,
-        onProgress,
-    });
+    if (runningTasks.has(task.id)) {
+        throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
+    }
+    runningTasks.add(task.id);
+    try {
+        resetOdDirCache();
+        const {fs: localFs, root: localRoot} = pickSyncFs(task);
+        return await runThreeWaySync(plugin, {
+            taskId: task.id,
+            localRoot,
+            localFs,
+            remote: odRemoteFs(plugin, task),
+            direction: task.direction,
+            rules: task,
+            preview,
+            onProgress,
+        });
+    } finally {
+        runningTasks.delete(task.id);
+    }
 }
 
 export async function previewOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, onProgress?: LanSyncProgress): Promise<LanSyncReport> {
     return await runOdSyncTask(plugin, task, true, onProgress);
+}
+
+// ===== 自动同步(按任务的 autoMinutes 轮询;插件卸载时停表) =====
+
+let autoTimer: ReturnType<typeof setInterval> | null = null;
+const autoLastTry = new Map<string, number>();
+
+// 跨窗口租约:思源多窗口各有独立 JS 上下文,同一任务的自动同步只让一个窗口跑
+const AUTO_LOCK_PREFIX = "syfe-od-autosync-lock:";
+const AUTO_LOCK_TTL = 15 * 60_000;
+
+function acquireAutoLock(taskId: string): string | null {
+    const key = AUTO_LOCK_PREFIX + taskId;
+    const token = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    try {
+        const raw = localStorage.getItem(key);
+        if (raw) {
+            try {
+                const held = JSON.parse(raw);
+                if (Number(held?.until) > Date.now()) return null;
+            } catch {
+                // 坏值按过期处理
+            }
+        }
+        localStorage.setItem(key, JSON.stringify({token, until: Date.now() + AUTO_LOCK_TTL}));
+        return token;
+    } catch {
+        return token; // localStorage 不可用:退化为单窗口语义
+    }
+}
+
+function releaseAutoLock(taskId: string, token: string): void {
+    const key = AUTO_LOCK_PREFIX + taskId;
+    try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return;
+        const held = JSON.parse(raw);
+        if (held?.token === token) localStorage.removeItem(key);
+    } catch {
+        // ignore
+    }
+}
+
+export function startOdAutoSync(plugin: PluginWithConfig): void {
+    stopOdAutoSync();
+    // 启动后 20s 先看一轮(避开思源启动高峰),之后每分钟检查
+    setTimeout(() => void odAutoTick(plugin), 20_000);
+    autoTimer = setInterval(() => void odAutoTick(plugin), 60_000);
+}
+
+export function stopOdAutoSync(): void {
+    if (autoTimer) {
+        clearInterval(autoTimer);
+        autoTimer = null;
+    }
+}
+
+async function odAutoTick(plugin: PluginWithConfig): Promise<void> {
+    if (!isOneDriveConfigured()) return;
+    const tasks = parseOdSyncTasks(plugin.config?.odSyncTasks);
+    if (tasks.length === 0) return;
+    const now = Date.now();
+    for (const task of tasks) {
+        const minutes = Number(task.autoMinutes) || 0;
+        if (minutes <= 0) continue;
+        if (runningTasks.has(task.id)) continue;
+        const last = Math.max(Number(task.lastSyncTs) || 0, autoLastTry.get(task.id) || 0);
+        if (now - last < minutes * 60_000) continue;
+        autoLastTry.set(task.id, now);
+        const lock = acquireAutoLock(task.id);
+        if (!lock) continue;
+        try {
+            const report = await runOdSyncTask(plugin, task, false);
+            // 回写 lastSyncTs:重新读配置,避免覆盖对话框里未保存的编辑
+            const fresh = parseOdSyncTasks(plugin.config?.odSyncTasks);
+            const hit = fresh.find(t => t.id === task.id);
+            if (hit) {
+                hit.lastSyncTs = Date.now();
+                await saveOdSyncTasks(plugin, fresh);
+            }
+            console.log("[siyuan-file-editor] OneDrive 自动同步完成:", formatLanSyncReport(report));
+        } catch (e) {
+            console.error("[siyuan-file-editor] OneDrive 自动同步失败:", task.name || task.id, e);
+        } finally {
+            releaseAutoLock(task.id, lock);
+        }
+    }
 }
