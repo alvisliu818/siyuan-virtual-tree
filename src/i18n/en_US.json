@@ -31,5 +31,7 @@
     "openPropertyQuery": "Property query",
     "openAbstractFolder": "Virtual folders",
     "openMusicPlayer": "Music library",
-    "openMessageCenter": "Message center"
+    "openMessageCenter": "Message center",
+    "openDictionary": "Dictionary",
+    "openWordbook": "Wordbook"
 }

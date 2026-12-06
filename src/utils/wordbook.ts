@@ -1,0 +1,200 @@
+// 生词本(并入自 FleurDict 的核心子集)。
+//
+// 只保存单词、释义摘要与 SM-2 复习进度;不联网、不记录选中文本以外的内容。
+// 查词结果来自 utils/dictionary 的在线词典,词条只在用户点「加入生词本」时落盘。
+import type {Plugin} from "siyuan";
+
+const STORAGE_KEY = "wordbook.json";
+const MAX_ENTRIES = 3000;
+
+export interface WordbookEntry {
+    word: string;
+    phonetic?: string;
+    definition: string;
+    context?: string;
+    addedAt: number;
+    due: number;
+    interval: number;
+    ease: number;
+    reps: number;
+    lapses: number;
+    lastReviewed?: number;
+}
+
+interface WordbookData {
+    version: 1;
+    entries: WordbookEntry[];
+}
+
+let plugin: Plugin | null = null;
+let data: WordbookData = {version: 1, entries: []};
+let saveTimer: number | undefined;
+
+function normalizeWord(raw: unknown): string {
+    if (typeof raw !== "string") return "";
+    return raw
+        .replace(/[‘’]/g, "'")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/^[^\w]+|[^\w]+$/g, "")
+        .slice(0, 64);
+}
+
+function cleanText(raw: unknown, max = 1200): string {
+    if (typeof raw !== "string") return "";
+    return raw.replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function clampEase(n: unknown): number {
+    const v = typeof n === "number" && Number.isFinite(n) ? n : 2.5;
+    return Math.max(1.3, Math.min(3.0, v));
+}
+
+function sanitize(raw: unknown): WordbookData {
+    const src = (raw ?? {}) as {entries?: unknown};
+    const entries: WordbookEntry[] = [];
+    if (Array.isArray(src.entries)) {
+        for (const item of src.entries) {
+            if (!item || typeof item !== "object") continue;
+            const e = item as Partial<WordbookEntry>;
+            const word = normalizeWord(e.word);
+            if (!word) continue;
+            const now = Date.now();
+            entries.push({
+                word,
+                phonetic: cleanText(e.phonetic, 80) || undefined,
+                definition: cleanText(e.definition) || "(没有保存释义)",
+                context: cleanText(e.context, 800) || undefined,
+                addedAt: typeof e.addedAt === "number" && Number.isFinite(e.addedAt) ? e.addedAt : now,
+                due: typeof e.due === "number" && Number.isFinite(e.due) ? e.due : now,
+                interval: typeof e.interval === "number" && Number.isFinite(e.interval) ? Math.max(0, Math.floor(e.interval)) : 0,
+                ease: clampEase(e.ease),
+                reps: typeof e.reps === "number" && Number.isFinite(e.reps) ? Math.max(0, Math.floor(e.reps)) : 0,
+                lapses: typeof e.lapses === "number" && Number.isFinite(e.lapses) ? Math.max(0, Math.floor(e.lapses)) : 0,
+                lastReviewed: typeof e.lastReviewed === "number" && Number.isFinite(e.lastReviewed) ? e.lastReviewed : undefined,
+            });
+        }
+    }
+    entries.sort((a, b) => b.addedAt - a.addedAt);
+    return {version: 1, entries: entries.slice(0, MAX_ENTRIES)};
+}
+
+function scheduleSave(): void {
+    if (!plugin || saveTimer !== undefined) return;
+    saveTimer = window.setTimeout(() => {
+        saveTimer = undefined;
+        if (plugin) void plugin.saveData(STORAGE_KEY, data);
+    }, 300);
+}
+
+export function initWordbook(p: Plugin): Promise<void> {
+    plugin = p;
+    if (saveTimer !== undefined) {
+        window.clearTimeout(saveTimer);
+        saveTimer = undefined;
+    }
+    return (async () => {
+        try {
+            data = sanitize(await p.loadData(STORAGE_KEY));
+        } catch {
+            data = {version: 1, entries: []};
+        }
+    })();
+}
+
+export function disposeWordbook(): void {
+    if (saveTimer !== undefined) {
+        window.clearTimeout(saveTimer);
+        saveTimer = undefined;
+    }
+    if (plugin) void plugin.saveData(STORAGE_KEY, data);
+    plugin = null;
+}
+
+export function getWordbookEntries(): WordbookEntry[] {
+    return data.entries.slice().sort((a, b) => b.addedAt - a.addedAt);
+}
+
+export function findWordbookEntry(word: string): WordbookEntry | undefined {
+    const key = normalizeWord(word).toLowerCase();
+    return data.entries.find(e => e.word.toLowerCase() === key);
+}
+
+export interface NewWordbookEntry {
+    word: string;
+    phonetic?: string;
+    definition: string;
+    context?: string;
+}
+
+/** 加入生词本;已存在时更新释义/音标(不重置复习进度)。 */
+export function addWordbookEntry(input: NewWordbookEntry): WordbookEntry | null {
+    const word = normalizeWord(input.word);
+    if (!word) return null;
+    const existing = findWordbookEntry(word);
+    if (existing) {
+        if (input.phonetic) existing.phonetic = cleanText(input.phonetic, 80) || undefined;
+        if (input.definition) existing.definition = cleanText(input.definition) || existing.definition;
+        if (input.context) existing.context = cleanText(input.context, 800) || undefined;
+        scheduleSave();
+        return existing;
+    }
+    const now = Date.now();
+    const entry: WordbookEntry = {
+        word,
+        phonetic: cleanText(input.phonetic, 80) || undefined,
+        definition: cleanText(input.definition) || "(没有保存释义)",
+        context: cleanText(input.context, 800) || undefined,
+        addedAt: now,
+        due: now,
+        interval: 0,
+        ease: 2.5,
+        reps: 0,
+        lapses: 0,
+    };
+    data.entries.unshift(entry);
+    if (data.entries.length > MAX_ENTRIES) data.entries.length = MAX_ENTRIES;
+    scheduleSave();
+    return entry;
+}
+
+export function removeWordbookEntry(word: string): boolean {
+    const key = normalizeWord(word).toLowerCase();
+    const index = data.entries.findIndex(e => e.word.toLowerCase() === key);
+    if (index < 0) return false;
+    data.entries.splice(index, 1);
+    scheduleSave();
+    return true;
+}
+
+export function dueWordbookEntries(now = Date.now()): WordbookEntry[] {
+    return getWordbookEntries().filter(e => e.due <= now);
+}
+
+export function wordbookDueCount(now = Date.now()): number {
+    return data.entries.reduce((n, e) => n + (e.due <= now ? 1 : 0), 0);
+}
+
+/** SM-2 简化版:quality 0-5;1=忘记 3=模糊 5=记得。 */
+export function reviewWordbookEntry(word: string, quality: number): WordbookEntry | null {
+    const entry = findWordbookEntry(word);
+    if (!entry) return null;
+    const q = Math.max(0, Math.min(5, Math.round(quality)));
+    const now = Date.now();
+    entry.lastReviewed = now;
+    if (q < 3) {
+        entry.reps = 0;
+        entry.lapses += 1;
+        entry.interval = 0;
+        entry.due = now + 10 * 60 * 1000;
+    } else {
+        entry.reps += 1;
+        if (entry.reps === 1) entry.interval = 1;
+        else if (entry.reps === 2) entry.interval = 3;
+        else entry.interval = Math.max(1, Math.round((entry.interval || 1) * entry.ease));
+        entry.ease = clampEase(entry.ease + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02)));
+        entry.due = now + entry.interval * 86400000;
+    }
+    scheduleSave();
+    return entry;
+}

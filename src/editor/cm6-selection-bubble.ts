@@ -28,6 +28,7 @@ import {
     makeToggleInlineCommand,
 } from "./cm6-inline";
 import {cleanMarkdown, type DocCleanOp} from "../utils/doc-clean";
+import {openDictDialog} from "../components/dict-dialog";
 
 // ===== 1. 文案(模块自包含,模式同 fake-doc-breadcrumb/i18n) =====
 
@@ -38,6 +39,7 @@ const zh_CN = {
     code: "行内代码",
     highlight: "高亮",
     clean: "清理选中",
+    dict: "查词",
     wikilink: "双链",
     link: "链接",
 } as const;
@@ -48,6 +50,7 @@ const en_US = {
     code: "Code",
     highlight: "Highlight",
     clean: "Clean selection",
+    dict: "Dictionary",
     wikilink: "Wiki link",
     link: "Link",
 } as const;
@@ -75,6 +78,7 @@ const ICONS: Record<BubbleLabelKey, string> = {
     code: featherIcon('<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'),
     highlight: featherIcon('<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'),
     clean: featherIcon('<path d="M20 20H8l-5-5a2 2 0 0 1 0-2.8l8.2-8.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L13 18"/><path d="M7 20l-4-4"/>'),
+    dict: featherIcon('<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8M8 11h6"/>'),
     wikilink: featherIcon('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'),
     link: featherIcon('<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>'),
 };
@@ -112,6 +116,17 @@ const cleanSelectionCommand: Command = (view) => {
     return true;
 };
 
+// 选中英文单词/短语 → 查词弹窗。查词不修改正文,不进入撤销历史。
+const lookupSelectionCommand: Command = (view) => {
+    const {from, to} = view.state.selection.main;
+    if (from === to) return false;
+    const text = view.state.sliceDoc(from, to).trim();
+    if (!text) return false;
+    const line = view.state.doc.lineAt(from).text.trim().slice(0, 500);
+    openDictDialog(text, line);
+    return true;
+};
+
 function bubbleButtons(): BubbleButton[] {
     const mod = modKey();
     return [
@@ -121,6 +136,7 @@ function bubbleButtons(): BubbleButton[] {
         {key: "code", hint: `${mod}+E`, run: makeToggleInlineCommand("InlineCode", "`", "`")},
         {key: "highlight", hint: `${mod}+Shift+H`, run: makeToggleInlineCommand("Highlight", "==", "==")},
         {key: "clean", run: cleanSelectionCommand},
+        {key: "dict", run: lookupSelectionCommand},
         {key: "wikilink", run: insertWikilinkCommand},
         {key: "link", hint: `${mod}+K`, run: insertLinkCommand},
     ];
