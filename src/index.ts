@@ -64,6 +64,8 @@ import {registerDocOpenTakeover} from "./open-takeover/doc-open-takeover";
 import {initFileVersions, setVersionKeepCount} from "./version-control/file-versions";
 import {setTrashMode} from "./utils/trash";
 import {openTrashDialog} from "./components/trash-dialog";
+import {openDockOrganizerDialog} from "./components/dock-organizer-dialog";
+import {disposeDockOrganizer, initDockOrganizer} from "./utils/dock-organizer";
 import {loadRecents, addRecent, addRecentDoc, flushRecents, reloadRecentsIfChanged} from "./recent-files";
 import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHANGED_EVENT} from "./start-page";
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
@@ -1091,6 +1093,8 @@ export default class FileEditorPlugin extends Plugin {
         }
         // 设置面板控件同步当前值
         this.syncSettingUI();
+        // 停靠栏整理:读隐藏列表并观察后加载的插件图标(卸载时恢复,不永久改界面)
+        void initDockOrganizer(this);
         // 配置就位后按真实设置重扫文档内属性面板(onload 时 config 还是 DEFAULT_CONFIG)
         notifyDocPropertiesConfigChanged(this as any);
 // 加载标签数据(预设标签库 + 文件/文件夹打标记录)
@@ -1305,6 +1309,12 @@ export default class FileEditorPlugin extends Plugin {
     onunload(): void {
         // 摘掉本轮登记的全局监听器/observer(入口 banner 会在下一轮再兜一次)
         disposeAllGlobal();
+        // 停靠栏整理:移除隐藏类,避免插件停用后图标仍然消失
+        try {
+            disposeDockOrganizer();
+        } catch {
+            // ignore
+        }
         // 库变更日志:停每小时自动打点
         try {
             stopVaultLogTimer();
@@ -2763,6 +2773,12 @@ export default class FileEditorPlugin extends Plugin {
         this.marketTopBarIconInput.type = "checkbox";
         this.marketTopBarIconInput.className = "b3-switch";
         addRow("appearance", "顶栏「扩展市场」图标", "顶栏右侧的拼图图标,点击打开扩展市场;隐藏后仍可用命令面板或快捷键 ⇧⌘E 打开,保存后立即生效", this.marketTopBarIconInput);
+
+        const dockOrganizerBtn = document.createElement("button");
+        dockOrganizerBtn.className = "b3-button b3-button--outline";
+        dockOrganizerBtn.textContent = "管理停靠栏图标…";
+        dockOrganizerBtn.addEventListener("click", () => openDockOrganizerDialog(this as any));
+        addRow("appearance", "停靠栏整理", "从 Obsidian ribbon-organizer 迁移的最小版：勾选隐藏左侧/右侧停靠栏图标，按 data-type 持久化，升级或重新布局后仍保持；插件停用时自动恢复，不移动图标顺序", dockOrganizerBtn);
 
         const cssSnippetsBtn = document.createElement("button");
         cssSnippetsBtn.className = "b3-button b3-button--outline";
