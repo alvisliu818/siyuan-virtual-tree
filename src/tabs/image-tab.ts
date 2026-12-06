@@ -9,6 +9,7 @@ import {readBinaryFile, readDir} from "../api/file";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openAiImageAnalyzeDialog} from "../components/ai-image-dialog";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
+import {isAlwaysNewTab} from "../utils/open-tab-settings";
 
 // 图片查看 Tab 所需的插件接口(结构化类型,避免循环依赖)
 export interface IPluginForImageTab {
@@ -44,7 +45,7 @@ export function openImageTab(plugin: IPluginForImageTab, path: string, opts?: { 
         return;
     }
     const opened = plugin.getOpenedTab()[IMAGE_TAB_TYPE] || [];
-    const matches = opened.filter((c: any) => c?.data?.path === path);
+    const matches = isAlwaysNewTab() ? [] : opened.filter((c: any) => c?.data?.path === path);
     if (matches.length) {
         // 分栏请求时优先聚焦「活动分屏之外」的已有页签(文档与文件已同屏,不堆页签);
         // 全在活动分屏(聚焦会盖住文档)且要求分栏 → 落到 openTab 新开分栏
@@ -68,7 +69,7 @@ export function openImageTab(plugin: IPluginForImageTab, path: string, opts?: { 
             data: {path},
         },
         position: opts?.position,
-        openNewTab: wantsSplitOpen(opts) || undefined,
+        openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
     } as any);
 }
 

@@ -8622,6 +8622,15 @@ button.syfe-editor__arrow--exp:hover {
     cursor: pointer;
 }
 
+.syfe-open-tab-setting {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    cursor: pointer;
+    font-size: 13px;
+}
+
 .syfe-ai__sendrow .syfe-orphan__status {
     flex: 1;
     min-width: 0;

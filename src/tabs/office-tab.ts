@@ -11,6 +11,7 @@ import {shouldUseOnlyOffice} from "../office/onlyoffice/settings";
 import {openOnlyOfficeSettingsDialog} from "../components/onlyoffice-dialog";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
+import {isAlwaysNewTab} from "../utils/open-tab-settings";
 
 // Office 文档 Tab:统一承载表格 / 文档 / 演示文稿 / 旧版兜底四类引擎
 
@@ -53,7 +54,7 @@ export function openOfficeTab(plugin: IPluginForOfficeTab, path: string, opts?: 
         return;
     }
     const opened = plugin.getOpenedTab()[OFFICE_TAB_TYPE] || [];
-    const matches = opened.filter((c: any) => c?.data?.path === path);
+    const matches = isAlwaysNewTab() ? [] : opened.filter((c: any) => c?.data?.path === path);
     if (matches.length) {
         // 分栏请求时优先聚焦「活动分屏之外」的已有页签(文档与文件已同屏,不堆页签);
         // 全在活动分屏(聚焦会盖住文档)且要求分栏 → 落到 openTab 新开分栏
@@ -77,7 +78,7 @@ export function openOfficeTab(plugin: IPluginForOfficeTab, path: string, opts?: 
             data: {path},
         },
         position: opts?.position,
-        openNewTab: wantsSplitOpen(opts) || undefined,
+        openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
     } as any);
 }
 

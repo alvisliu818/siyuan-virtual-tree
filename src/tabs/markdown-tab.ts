@@ -27,6 +27,7 @@ import {openLinkFromEditor, buildWikilink, findLinkInLine} from "../utils/wikili
 import {openFilePicker} from "../components/file-picker";
 import {openFileTab, syncExternalChange} from "./editor-tab";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
+import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {showVersionHistory} from "../version-control/version-ui";
 import {highlightMatches, clearFindHighlights, setCurrentFindHit} from "../components/markdown-find";
 // 剪贴板增强:阅读/实时预览态可连图一起复制,实时预览/源码态可粘贴图片文件落盘
@@ -701,7 +702,7 @@ export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, 
         return;
     }
     const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
-    const matches = opened.filter((c: any) => c?.data?.path === path);
+    const matches = isAlwaysNewTab() ? [] : opened.filter((c: any) => c?.data?.path === path);
     if (matches.length) {
         // 分栏请求时优先聚焦「活动分屏之外」的已有页签(文档与文件已同屏,不堆页签);
         // 全在活动分屏(聚焦会盖住文档)且要求分栏 → 落到 openTab 新开分栏
@@ -742,7 +743,7 @@ export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, 
             data: {path, mode},
         },
         position: opts?.position,
-        openNewTab: wantsSplitOpen(opts) || undefined,
+        openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
     } as any);
 }
 
