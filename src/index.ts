@@ -99,7 +99,8 @@ import {openVaultLintDialog} from "./components/vault-lint-dialog";
 import {openTriageDialog} from "./components/triage-dialog";
 import {openLinkConvertDialog} from "./components/link-convert-dialog";
 import {openDrawioDialog} from "./components/drawio-dialog";
-import {openWebBrowserDialog} from "./components/web-browser-dialog";import {openBrokenLinksDialog} from "./components/broken-links-dialog";
+import {openWebBrowserDialog} from "./components/web-browser-dialog";
+import {openAudioRecorderDialog} from "./components/audio-recorder-dialog";import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
@@ -711,6 +712,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openBrowser",
             hotkey: "",
             callback: () => openWebBrowserDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openRecorder",
+            hotkey: "",
+            callback: () => openAudioRecorderDialog(),
         });
 
         // 命令:打开终端
@@ -1388,6 +1394,11 @@ export default class FileEditorPlugin extends Plugin {
         openWebBrowserDialog(this as any, url);
     }
 
+    // 命令/脚本用:打开录音机
+    openAudioRecorder(): void {
+        openAudioRecorderDialog();
+    }
+
     // 打开音视频播放器 Tab("打开方式"用)
     openMedia(path: string): void {
         void addRecent(this as any, path);
@@ -1772,6 +1783,12 @@ export default class FileEditorPlugin extends Plugin {
         browserBtn.textContent = "打开网页浏览器…";
         browserBtn.addEventListener("click", () => openWebBrowserDialog(this as any));
         addRow("openFiles", "网页浏览器", "在对话框 iframe 里打开 http/https 网页，带地址栏和收藏；部分站点禁止 iframe 嵌入时用「外部打开」", browserBtn);
+
+        const recorderBtn = document.createElement("button");
+        recorderBtn.className = "b3-button b3-button--outline";
+        recorderBtn.textContent = "打开录音机…";
+        recorderBtn.addEventListener("click", () => openAudioRecorderDialog());
+        addRow("openFiles", "录音机", "调用浏览器 MediaRecorder 录音，保存到思源 assets 并可复制资源链接；不依赖第三方库", recorderBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";

@@ -15,5 +15,6 @@
     "openEmptyDirs": "Empty Folders",
     "openVaultLint": "Vault Lint",
     "openTriage": "Triage",
-    "openBrowser": "Web browser"
+    "openBrowser": "Web browser",
+    "openRecorder": "Audio recorder"
 }

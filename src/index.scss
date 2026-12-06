@@ -8270,6 +8270,34 @@ button.syfe-editor__arrow--exp:hover {
     background: var(--b3-theme-background);
 }
 
+/* --- 录音机 --- */
+.syfe-recorder {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.syfe-recorder__head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.syfe-recorder__time {
+    font-variant-numeric: tabular-nums;
+    font-size: 20px;
+    min-width: 64px;
+}
+
+.syfe-recorder__audio {
+    width: 100%;
+}
+
+.syfe-recorder__actions {
+    display: flex;
+    gap: 8px;
+}
+
 /* --- 模板（Templater） --- */
 .syfe-tpl {
     display: flex;

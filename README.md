@@ -150,3 +150,4 @@ pnpm package    # 构建 + 打包(一条命令)
 - **链接格式转换**:从 Obsidian better-markdown-links 迁移,文件树右键 Markdown →「转换链接格式…」,支持 Wikilink → Markdown、Markdown → Wikilink、Markdown 改相对路径三种模式;先预览再写回,保留代码块/行内代码/frontmatter,写回前备份到 `/data/trash/links-convert/<时间>`
 - **Draw.io**:从 Obsidian drawio 迁移,文件树右键 `.drawio` / `.dio` →「用 Draw.io 打开…」,通过 embed.diagrams.net 的 postMessage 协议加载与回写原文件;需要联网,离线时只提示加载失败,不改文件
 - **网页浏览器**:从 Obsidian browser 迁移为对话框形态,设置行「打开网页浏览器…」或命令面板「网页浏览器」,支持地址栏、刷新、外部打开与收藏(`web-browser.json`);受站点 X-Frame-Options/CSP 限制时用外部打开
+- **录音机**:从 Obsidian audio-recorder 迁移为对话框形态,调用浏览器 MediaRecorder 录音,保存到思源 `assets` 并复制资源链接;无麦克风或权限被拒时只提示,不产生文件
