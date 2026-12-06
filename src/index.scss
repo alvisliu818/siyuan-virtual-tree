@@ -7938,6 +7938,49 @@ button.syfe-editor__arrow--exp:hover {
     overflow-wrap: anywhere;
 }
 
+/* --- 待处理中心 --- */
+.syfe-triage__group {
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-triage__group-title {
+    padding: 8px 10px 4px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.syfe-triage__row {
+    align-items: flex-start;
+}
+
+.syfe-triage__body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.syfe-triage__title {
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-triage__detail {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.syfe-triage__ops {
+    flex: 0 0 auto;
+    display: flex;
+    gap: 2px;
+}
+
 /* --- 模板（Templater） --- */
 .syfe-tpl {
     display: flex;

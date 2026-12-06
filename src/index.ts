@@ -96,6 +96,7 @@ import {openUnusedAttachmentsDialog} from "./components/unused-attachments-dialo
 import {openSafeRenameDialog} from "./components/safe-rename-dialog";
 import {openEmptyDirsDialog} from "./components/empty-dirs-dialog";
 import {openVaultLintDialog} from "./components/vault-lint-dialog";
+import {openTriageDialog} from "./components/triage-dialog";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -698,6 +699,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openVaultLint",
             hotkey: "",
             callback: () => openVaultLintDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openTriage",
+            hotkey: "",
+            callback: () => openTriageDialog(this as any),
         });
 
         // 命令:打开终端
@@ -1355,6 +1361,11 @@ export default class FileEditorPlugin extends Plugin {
         openVaultLintDialog(this as any);
     }
 
+    // 设置/命令用:打开待处理中心
+    openTriage(): void {
+        openTriageDialog(this as any);
+    }
+
     // 打开音视频播放器 Tab("打开方式"用)
     openMedia(path: string): void {
         void addRecent(this as any, path);
@@ -1727,6 +1738,12 @@ export default class FileEditorPlugin extends Plugin {
         vaultLintBtn.textContent = "打开库巡检…";
         vaultLintBtn.addEventListener("click", () => openVaultLintDialog(this as any));
         addRow("openFiles", "库巡检", "扫描断链、重名笔记、空笔记、陈旧笔记、缺字段、标签写法不一致、孤立附件；只读扫描，可导出 Markdown 报告到 /data/Diagnostics", vaultLintBtn);
+
+        const triageBtn = document.createElement("button");
+        triageBtn.className = "b3-button b3-button--outline";
+        triageBtn.textContent = "打开待处理中心…";
+        triageBtn.addEventListener("click", () => openTriageDialog(this as any));
+        addRow("openFiles", "待处理中心", "聚合同步冲突副本与库巡检结果，按来源分组展示，可跳转处理或忽略 7/30 天；不自动改动文件", triageBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";

@@ -13,5 +13,6 @@
     "openDiagnostics": "插件诊断",
     "openCssSnippets": "CSS 片段",
     "openEmptyDirs": "空文件夹清理",
-    "openVaultLint": "库巡检"
+    "openVaultLint": "库巡检",
+    "openTriage": "待处理中心"
 }

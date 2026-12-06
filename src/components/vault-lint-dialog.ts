@@ -166,6 +166,7 @@ export function openVaultLintDialog(plugin: Plugin): void {
                 emptyThreshold: DEFAULT_LINT_OPTIONS.emptyThreshold,
                 maxNotes: settings.maxNotes,
             });
+            (plugin as any).lastVaultLint = result;
             const suffix = result.truncated ? "（已达扫描上限，结果可能不完整）" : "";
             statusEl.textContent = `笔记 ${result.scannedNotes} · 附件 ${result.scannedAttachments} · 问题 ${result.issues.length}${suffix}`;
             renderChips();
