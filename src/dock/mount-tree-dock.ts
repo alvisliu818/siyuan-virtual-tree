@@ -47,6 +47,8 @@ import {BacklinkItem, findBacklinks, findDirBacklinks, findSiyuanRefBacklinks, f
 import {showDocMenu, showNotebookMenu, addPinFavEntries, DocMenuItem} from "../components/doc-menu";
 import {openSiyuanTagDialog} from "../components/siyuan-tag-dialog";
 import {openFileTab, syncOpenEditors} from "../tabs/editor-tab";
+import {isPreviewTabs} from "../utils/open-tab-settings";
+import {requestPermanentPreview} from "../tabs/preview-tab";
 import {mountPayload, promptMountPathDialog, pickBlockDialog, showMountTargetMenu, ensureTargetMountItem, ensureFileMountItem, ensureFileMountItemInChain, MountChainStep} from "../components/mount-menu";
 import {
     getRoots,
@@ -352,6 +354,7 @@ export interface MountTreeDockInstance {
     // 监听 <ul> 会导致"在空白处右键"完全没反应
     _scrollEl?: HTMLElement;
     _clickHandler?: (e: MouseEvent) => void;
+    _dblClickHandler?: (e: MouseEvent) => void;
     _contextHandler?: (e: MouseEvent) => void;
     _actionHandler?: (e: MouseEvent) => void;
     // 工具栏上的关系树按钮(刷新/折叠/展开/定位/聚焦)
@@ -2140,7 +2143,9 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         currentDir = row.path;   // 记住最近点击的目录,供工具栏新建/搜索使用
                         toggleRow(row);
                     } else {
-                        openFileTab(plugin as any, row.path);
+                        // 预览页签:单击先预览,双击交给 dblclick 转常驻
+                        if (e.detail > 1) return;
+                        openFileTab(plugin as any, row.path, {preview: isPreviewTabs()});
                     }
                     return;
                 }
@@ -2160,7 +2165,16 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             };
             self._clickHandler = clickHandler;
             scrollEl.addEventListener("click", clickHandler);
-            // 注:不注册 dblclick —— 名称区单击已是"打开",双击会重复触发 siyuan:// 跳转
+            // 双击文件行:把单击开出的预览页签转为常驻;若首次 openTab 还没
+            // 返回,requestPermanentPreview 会在页签建好后立刻转常驻。
+            const dblClickHandler = (e: MouseEvent) => {
+                const row = rowOf((e.target as HTMLElement).closest(".syfe-mtree__row") as HTMLElement | null);
+                if (!row || row.kind !== "file" || row.isDir) return;
+                requestPermanentPreview(row.path);
+                openFileTab(plugin as any, row.path);
+            };
+            self._dblClickHandler = dblClickHandler;
+            scrollEl.addEventListener("dblclick", dblClickHandler);
 
             // 文件/文件夹:直接复用**文件树的完整右键菜单**(一份实现两处用,功能自动同步)。
             // rootEl 传文件树里对应的根(找不到就传 null——refreshPath 对 null 直接返回,
@@ -3406,6 +3420,9 @@ export function mountTreePanelDestroy(self: MountTreeDockInstance): void {
           if (self._scrollEl && self._clickHandler) {
                 self._scrollEl.removeEventListener("click", self._clickHandler);
             }
+            if (self._scrollEl && self._dblClickHandler) {
+                self._scrollEl.removeEventListener("dblclick", self._dblClickHandler);
+            }
             if (self._scrollEl && self._contextHandler) {
                 self._scrollEl.removeEventListener("contextmenu", self._contextHandler);
             }
@@ -3462,6 +3479,7 @@ export function mountTreePanelDestroy(self: MountTreeDockInstance): void {
             self._listEl = undefined;
             self._scrollEl = undefined;
             self._clickHandler = undefined;
+            self._dblClickHandler = undefined;
             self._contextHandler = undefined;
             if (self._actionHandler) {
                 const tb = self.element.querySelector('.syfe-mtree__toolbar') as HTMLElement | null;

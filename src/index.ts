@@ -110,7 +110,7 @@ import {openVaultLogDialog} from "./components/vault-log-dialog";
 import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog";
 import {setPendingRef} from "./utils/file-ref";
 import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
-import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab} from "./utils/open-tab-settings";
+import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
     getCurrentViewRules as getCurrentViewRulesData,
@@ -1406,9 +1406,9 @@ export default class FileEditorPlugin extends Plugin {
         }
     }
 
-    // 打开文件编辑 Tab
-    openFile(path: string): void {
-        openFileTab(this as any, path);
+    // 打开文件编辑 Tab(可选预览)
+    openFile(path: string, preview = false): void {
+        openFileTab(this as any, path, {preview});
     }
 
     // 打开代码文件并定位到行(符号搜索/大纲跳转用)
@@ -1568,6 +1568,15 @@ export default class FileEditorPlugin extends Plugin {
     openMarkdown(path: string, mode?: MarkdownMode): void {
         void addRecent(this as any, path);
         openMarkdownTab(this as any, path, mode);
+    }
+
+    // 脚本/测试用:开关文件树预览页签
+    async setPreviewTabsEnabled(enabled: boolean): Promise<void> {
+        await savePreviewTabs(this as any, enabled);
+    }
+
+    isPreviewTabsEnabled(): boolean {
+        return isPreviewTabs();
     }
 
     // 设置/命令用:打开「未引用附件」扫描面板
@@ -2185,8 +2194,20 @@ export default class FileEditorPlugin extends Plugin {
                 openTabCheck.checked = !openTabCheck.checked;
             });
         });
-        openTabLabel.append(openTabCheck, document.createTextNode(" 总是新开页签"));
-        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移的最小版：开启后打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；默认关闭，保持原有去重行为", openTabLabel);
+        const previewCheck = document.createElement("input");
+        previewCheck.type = "checkbox";
+        previewCheck.checked = isPreviewTabs();
+        previewCheck.addEventListener("change", () => {
+            void savePreviewTabs(this, previewCheck.checked).catch(() => {
+                previewCheck.checked = !previewCheck.checked;
+            });
+        });
+        openTabLabel.append(
+            openTabCheck, document.createTextNode(" 总是新开页签"),
+            document.createElement("br"),
+            previewCheck, document.createTextNode(" 文件树单击用预览页签（标题斜体；双击或与页签交互后常驻，仅 Markdown/代码）"),
+        );
+        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击 Markdown/代码先开临时页签，再点另一个文件会复用替换，双击或点击页签内容/标题后转为常驻。默认都关闭，保持原有去重行为", openTabLabel);
 
         const viewRulesBtn = document.createElement("button");
         viewRulesBtn.className = "b3-button b3-button--outline";

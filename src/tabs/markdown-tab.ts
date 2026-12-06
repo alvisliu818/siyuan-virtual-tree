@@ -29,6 +29,7 @@ import {openFilePicker} from "../components/file-picker";
 import {openFileTab, syncExternalChange} from "./editor-tab";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {resolveCurrentViewMode} from "../utils/current-view";
 import {showVersionHistory} from "../version-control/version-ui";
 import {highlightMatches, clearFindHighlights, setCurrentFindHit} from "../components/markdown-find";
@@ -66,7 +67,7 @@ export interface IPluginForMarkdownTab {
 // Tab 实例上附加的字段
 export interface MarkdownTabInstance {
     element: HTMLElement;
-    data: { path?: string; mode?: MarkdownMode };
+    data: { path?: string; mode?: MarkdownMode; preview?: boolean };
     parent?: { updateTitle?: (t: string) => void; close?: () => void; headElement?: HTMLElement };
     _path?: string;
     _mode?: MarkdownMode;
@@ -710,7 +711,7 @@ async function restyleReadingCodeBlocks(host: HTMLElement): Promise<void> {
 }
 
 // 打开 Markdown Tab(同文件去重,聚焦已有 Tab;mode 指定初始模式)
-export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, mode?: MarkdownMode, opts?: { position?: "right" | "bottom" }): void {
+export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, mode?: MarkdownMode, opts?: { position?: "right" | "bottom"; preview?: boolean }): void {
     // 统一正斜杠:入口(资源管理器/挂载配置/接管/反链)可能带反斜杠。不归一会
     // 同一文件两种 key 并存 —— Monaco URI 相同(Map key 不同)→ createModel 抛
     // "Cannot add model because it already exists",且页签复用检查也失效(实测)
@@ -731,6 +732,7 @@ export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, 
             if (tab?.headElement) {
                 (tab.headElement as HTMLElement).click();
             }
+            if (!opts?.preview) promotePreviewTab(tab);
             // 文件在思源之外被改过(外部编辑器/git/脚本)时同步一次;有未保存修改
             // 时不动(避免冲掉用户正在编辑的内容)。曾以空模型打开(文件当时不
             // 存在、后来在外部创建)的场景也靠这里拿到内容。
@@ -758,7 +760,7 @@ export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, 
             id: plugin.name + MARKDOWN_TAB_TYPE,
             icon: "iconMarkdown",
             title: basename(path),
-            data: {path, mode},
+            data: {path, mode, preview: opts?.preview === true},
         },
         position: opts?.position,
         openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
@@ -858,6 +860,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 return;
             }
             this._path = path;
+            if (this.data?.preview) beginPreviewTab(this, path);
             // 定位用:虚拟文档树面板的「定位」按钮靠该属性识别当前打开的文件
             this.element.dataset.syfePath = path;
             // 兼容旧值:旧版"所见即所得"(wysiwyg)已并入"实时预览"(live)
