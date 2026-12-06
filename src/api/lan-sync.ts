@@ -43,8 +43,8 @@ function isKernelInternalRel(rel: string): boolean {
 
 // 单文件传输上限:超限跳过(局域网 JSON base64 传输,体积敏感)
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
-// 目录递归扫描的文件数上限(防失控)
-const MAX_SCAN_FILES = 20000;
+// 目录递归扫描的文件数上限(防失控);只统计通过任务规则的条目
+const MAX_SCAN_FILES = 50000;
 
 export interface LanSyncTask {
     id: string;             // 本机唯一;服务端把每个任务的 localRoot 作为共享根按 id 暴露
@@ -182,8 +182,17 @@ function readBody(req: any): Promise<Buffer> {
     });
 }
 
-// 递归收集 {rel: {size, mtimeMs}};跳过符号链接;上限 MAX_SCAN_FILES
-function walkFiles(f: any, pathMod: any, abs: string, rel: string, out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}>): void {
+// 递归收集 {rel: {size, mtimeMs}};跳过符号链接;上限 MAX_SCAN_FILES。
+// allow 在遍历期生效:被黑名单排除的大目录(.obsidian 等)整棵跳过,
+// 否则扫描上限会被排除内容吃光,真正的同步文件一个都进不来。
+function walkFiles(
+    f: any,
+    pathMod: any,
+    abs: string,
+    rel: string,
+    out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}>,
+    allow?: (rel: string) => boolean,
+): void {
     if (Object.keys(out).length >= MAX_SCAN_FILES) return;
     let entries: any[];
     try {
@@ -195,8 +204,9 @@ function walkFiles(f: any, pathMod: any, abs: string, rel: string, out: Record<s
         if (e.isSymbolicLink()) continue;
         const childAbs = pathMod.join(abs, e.name);
         const childRel = rel ? rel + "/" + e.name : e.name;
+        if (allow && !allow(e.isDirectory() ? childRel + "/" : childRel)) continue;
         if (e.isDirectory()) {
-            walkFiles(f, pathMod, childAbs, childRel, out);
+            walkFiles(f, pathMod, childAbs, childRel, out, allow);
             if (Object.keys(out).length >= MAX_SCAN_FILES) return;
         } else if (e.isFile()) {
             try {
@@ -482,7 +492,8 @@ export interface FileMeta {
 }
 
 interface SyncFs {
-    scan(root: string): Promise<Record<string, FileMeta>>;
+    /** 递归清单;allow 用于遍历期整棵跳过被规则排除的目录(目录传 "rel/") */
+    scan(root: string, allow?: (rel: string) => boolean): Promise<Record<string, FileMeta>>;
     read(root: string, rel: string): Promise<{dataBase64: string; size: number}>;
     write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void>;
     /** 单文件状态(pull 后取真实 mtime 记基线;拿不到返回 null) */
@@ -495,13 +506,13 @@ function metaOf(rel: string, e: {size: number; mtimeMs: number}): FileMeta | nul
 }
 
 const nativeSyncFs: SyncFs = {
-    async scan(root: string): Promise<Record<string, FileMeta>> {
+    async scan(root: string, allow?: (rel: string) => boolean): Promise<Record<string, FileMeta>> {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
         const crypto = nreq("crypto");
         const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
-        walkFiles(f, pathMod, root, "", files);
+        walkFiles(f, pathMod, root, "", files, allow);
         const out: Record<string, FileMeta> = {};
         for (const [rel, meta] of Object.entries(files)) {
             const m = metaOf(rel, meta);
@@ -665,7 +676,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     const task = parseLanSyncTasks(plugin?.config?.lanSyncTasks).find(t => t.id === taskId);
     if (!task) throw new Error(`本机没有可共享的任务「${taskId}」(agent 只暴露本机同步任务)`);
     if (op === "list") {
-        return {files: await kernelSyncFs.scan(task.localRoot)};
+        return {files: await kernelSyncFs.scan(task.localRoot, rel => relPathAllowed(task, rel))};
     }
     const rel = String(args?.rel || "");
     if (!rel || rel.includes("..")) throw new Error("参数无效");
@@ -695,7 +706,7 @@ export function agentOwnRoots(deviceId: string): Array<{id: string; name: string
     }));
 }
 
-const kernelSyncFs: SyncFs = {    async scan(root: string): Promise<Record<string, FileMeta>> {
+const kernelSyncFs: SyncFs = {    async scan(root: string, allow?: (rel: string) => boolean): Promise<Record<string, FileMeta>> {
         const out: Record<string, FileMeta> = {};
         let count = 0;
         const walk = async (dir: string, rel: string): Promise<void> => {
@@ -710,6 +721,7 @@ const kernelSyncFs: SyncFs = {    async scan(root: string): Promise<Record<strin
                 if ((e as any).isSymlink) continue;
                 const childRel = rel ? rel + "/" + e.name : e.name;
                 if (isKernelInternalRel(childRel)) continue;
+                if (allow && !allow(e.isDir ? childRel + "/" : childRel)) continue;
                 if (e.isDir) {
                     await walk(joinPath(dir, e.name), childRel);
                     if (count >= MAX_SCAN_FILES) return;
@@ -908,7 +920,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const pullable = direction !== "push";
 
     onProgress?.("扫描本地与远端...");
-    const allLocal = await localFs.scan(localRoot);
+    const allLocal = await localFs.scan(localRoot, rel => relPathAllowed(rules, rel));
     const allRemote = await remote.list();
     // 任务规则只作用于**同步范围**(双方都按同一套规则过滤,范围不一致的一侧条目按"另一侧不存在"处理)
     const local: Record<string, FileMeta> = {};

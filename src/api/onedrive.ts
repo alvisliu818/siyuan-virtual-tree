@@ -6,6 +6,8 @@
 //     需要用户自己的 Azure 应用(Entra 管理中心注册,类型选"个人",重定向 URI 留空,
 //     API 权限勾 Files.ReadWrite.All + User.Read + offline_access,并把
 //     「允许公共客户端流」设为是)—— 插件无法替用户注册应用,client_id 由用户填入
+//     兼容 easy-sync:rootMode=appfolder 时走 /me/drive/special/approot +
+//     Files.ReadWrite.AppFolder(只需 Apps/EasySync 子树的权限)
 //   - API:Graph v1.0 /me/drive(个人与企业版 OneDrive 通用)
 //   - 传输:httpRequest 共享层。Graph 与登录端点都允许 CORS 且 Authorization 是可设头,
 //     所以不 forceProxy:直连优先(下载可跟随 CDN 重定向,不受代理 32MB 响应上限约束),
@@ -20,6 +22,11 @@ import {STORAGE_OD_CONFIG} from "../constants";
 export const GRAPH = "https://graph.microsoft.com/v1.0";
 // 设备码授权默认 scope:offline_access(拿 refresh_token)+ 文件读写 + 基本信息
 export const OD_SCOPE = "offline_access files.readwrite.all user.read";
+// 应用目录(AppFolder)模式:只能读写 OneDrive「应用/EasySync」这一棵子树,
+// 对应 easy-sync / OneDrive 官方客户端的最小权限授权。
+export const OD_SCOPE_APP = "offline_access Files.ReadWrite.AppFolder Files.Read User.Read";
+
+export type OdRootMode = "drive" | "appfolder";
 
 export interface OneDriveConfig {
     clientId: string;
@@ -28,6 +35,7 @@ export interface OneDriveConfig {
     refreshToken: string;
     expiresAt: number;   // access token 过期时间(ms)
     account?: string;    // 登录账号(授权成功后回填,仅展示用)
+    rootMode?: OdRootMode; // drive=整个 OneDrive(默认);appfolder=应用目录(兼容 easy-sync)
 }
 
 const DEFAULT_OD_CONFIG: OneDriveConfig = {
@@ -36,6 +44,7 @@ const DEFAULT_OD_CONFIG: OneDriveConfig = {
     accessToken: "",
     refreshToken: "",
     expiresAt: 0,
+    rootMode: "drive",
 };
 
 let odConfig: OneDriveConfig = {...DEFAULT_OD_CONFIG};
@@ -58,12 +67,26 @@ export async function initOneDriveStore(
 }
 
 export function saveOneDriveConfig(next: Partial<OneDriveConfig>): Promise<void> {
+    const prevMode = odRootMode();
     odConfig = {...odConfig, ...next};
+    // 根模式切换后同一路径可能指向不同 driveItem,列目录/ID 缓存必须整体失效
+    if (odRootMode() !== prevMode) clearOneDriveListCache();
     return odSaver ? odSaver(JSON.stringify(odConfig)) : Promise.resolve();
 }
 
 export function getOneDriveConfig(): OneDriveConfig {
     return odConfig;
+}
+
+// 当前存储根:整个 OneDrive(需 Files.ReadWrite.All)或应用目录(Apps/EasySync)
+export function odRootMode(): OdRootMode {
+    return odConfig.rootMode === "appfolder" ? "appfolder" : "drive";
+}
+
+// scope 必须随根模式切换:应用目录用 AppFolder,全盘用 ReadWrite.All。
+// 刷新令牌时如果 scope 超出当初授权范围,微软会直接 invalid_grant。
+export function odScope(): string {
+    return odRootMode() === "appfolder" ? OD_SCOPE_APP : OD_SCOPE;
 }
 
 // 是否具备可用凭据(有 refresh token 或未过期的 access token)
@@ -88,7 +111,7 @@ export async function odStartDeviceAuth(clientId: string, tenant: string): Promi
         {
             method: "POST",
             headers: {"Content-Type": "application/x-www-form-urlencoded"},
-            body: formEncode({client_id: clientId, scope: OD_SCOPE}),
+            body: formEncode({client_id: clientId, scope: odScope()}),
         },
     );
     const json = decodeJson(resp, "发起设备码授权");
@@ -178,7 +201,7 @@ async function refreshAccessToken(): Promise<void> {
         grant_type: "refresh_token",
         client_id: odConfig.clientId,
         refresh_token: odConfig.refreshToken,
-        scope: OD_SCOPE,
+        scope: odScope(),
     }), async (json) => {
         throw new Error(tokenErrorText(json));
     }, async (tokens) => {
@@ -287,18 +310,23 @@ async function odGraphBytes(method: string, graphPath: string): Promise<ArrayBuf
 
 // ==== 路径与条目 ====
 
-// 云端绝对路径 → Graph 路径段:根返回 "/me/drive/root",其他 "/me/drive/root:/path"
-function graphItemPath(cloud: string): string {
-    const p = cloud.replace(/\/+$/, "");
-    if (!p || p === "/") return "/me/drive/root";
-    return "/me/drive/root:" + encodeGraphPath(p);
+// 云端根端点:全盘 /me/drive/root;应用目录 /me/drive/special/approot
+function graphRootPath(): string {
+    return odRootMode() === "appfolder" ? "/me/drive/special/approot" : "/me/drive/root";
 }
 
-// 子项集合:根 "/me/drive/root/children",子目录 "/me/drive/root:/path:/children"
+// 云端绝对路径 → Graph 路径段:根返回 "/me/drive/root"(或 approot),其他加 ":/path"
+function graphItemPath(cloud: string): string {
+    const p = cloud.replace(/\/+$/, "");
+    if (!p || p === "/") return graphRootPath();
+    return graphRootPath() + ":" + encodeGraphPath(p);
+}
+
+// 子项集合:根 "/me/drive/root/children"(或 approot/children),子目录 "/me/drive/root:/path:/children"
 // (Graph 的 path 形式在路径后必须再补一个冒号,少了就是 404)
 function graphChildrenPath(cloud: string): string {
     const p = cloud.replace(/\/+$/, "");
-    if (!p || p === "/") return "/me/drive/root/children";
+    if (!p || p === "/") return graphRootPath() + "/children";
     return graphItemPath(cloud) + ":/children";
 }
 

@@ -56,6 +56,10 @@ export function openOdSyncDialog(plugin: any): void {
                                 <span>自动同步</span>
                                 <input class="b3-text-field" id="syfe-od-auto" type="number" min="0" step="1" placeholder="0 = 关闭;单位分钟" />
                             </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>单文件上限</span>
+                                <input class="b3-text-field" id="syfe-od-maxmb" type="number" min="0" step="1" placeholder="0 = 默认(桌面 256MB);单位 MB" />
+                            </div>
                         </div>
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__hint">
@@ -111,6 +115,7 @@ export function openOdSyncDialog(plugin: any): void {
         inputOf("#syfe-od-remote").value = t?.remotePath || "";
         (q("#syfe-od-dir") as HTMLSelectElement).value = t?.direction || "both";
         inputOf("#syfe-od-auto").value = t ? String(t.autoMinutes || 0) : "";
+        inputOf("#syfe-od-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
         taOf("#syfe-od-include").value = t?.includeRules || "";
         taOf("#syfe-od-exclude").value = t?.excludeRules || "";
     };
@@ -121,6 +126,7 @@ export function openOdSyncDialog(plugin: any): void {
 
     const collectEditor = (): OdSyncTask => {
         const existing = cur();
+        const maxMb = Math.max(0, Math.floor(Number(inputOf("#syfe-od-maxmb").value) || 0));
         return {
             id: existing?.id || newTaskId(),
             name: inputOf("#syfe-od-name").value.trim() || "同步任务",
@@ -130,6 +136,7 @@ export function openOdSyncDialog(plugin: any): void {
             includeRules: taOf("#syfe-od-include").value,
             excludeRules: taOf("#syfe-od-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-od-auto").value) || 0)),
+            maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
             lastSyncTs: existing?.lastSyncTs,
         };
     };

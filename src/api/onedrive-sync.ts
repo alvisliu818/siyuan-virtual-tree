@@ -55,6 +55,7 @@ export interface OdSyncTask {
     includeRules: string;
     excludeRules: string;
     autoMinutes?: number;   // 自动同步间隔(分钟;0/空 = 关闭)
+    maxFileBytes?: number;  // 本任务单文件上限(空 = 用 odMaxFileBytes 默认)
     lastSyncTs?: number;
 }
 
@@ -395,7 +396,9 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             rules: task,
             preview,
             onProgress,
-            maxFileBytes: odMaxFileBytes(),
+            maxFileBytes: task.maxFileBytes && task.maxFileBytes > 0
+                ? Math.min(task.maxFileBytes, odMaxFileBytes())
+                : odMaxFileBytes(),
         });
     } finally {
         runningTasks.delete(task.id);
