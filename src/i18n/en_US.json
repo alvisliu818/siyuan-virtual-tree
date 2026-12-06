@@ -27,5 +27,6 @@
     "openAttachmentImport": "Import attachment",
     "openDocHighlights": "Extract document highlights",
     "openDocClean": "Clean document",
-    "openPropertyBrowser": "Property gallery"
+    "openPropertyBrowser": "Property gallery",
+    "openAbstractFolder": "Virtual folders"
 }

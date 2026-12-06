@@ -130,6 +130,7 @@ import {openImageInfoDialog} from "./components/image-info-dialog";
 import {openAttachmentImportDialog} from "./components/attachment-import-dialog";
 import {openPdfInfoDialog} from "./components/pdf-info-dialog";
 import {openPropertyBrowserDialog} from "./components/property-browser-dialog";
+import {openAbstractFolderDialog} from "./components/abstract-folder-dialog";
 import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
 import {readPdfMetadata as readPdfMetadataData} from "./utils/pdf-metadata";
 import {cleanMarkdown as cleanMarkdownTextData, type DocCleanOp} from "./utils/doc-clean";
@@ -816,6 +817,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openPropertyBrowser",
             hotkey: "",
             callback: () => openPropertyBrowserDialog(this),
+        });
+        this.addCommand({
+            langKey: "openAbstractFolder",
+            hotkey: "",
+            callback: () => openAbstractFolderDialog(this),
         });
 
         // 命令:打开终端
@@ -1582,6 +1588,11 @@ export default class FileEditorPlugin extends Plugin {
         openPropertyBrowserDialog(this);
     }
 
+    // 设置/命令用:按 frontmatter 父子关系浏览虚拟文件夹
+    openAbstractFolder(): void {
+        openAbstractFolderDialog(this);
+    }
+
     // 脚本/测试用:直接取重复附件扫描结果
     scanDuplicateAttachments(): ReturnType<typeof scanDuplicateAttachmentsData> {
         return scanDuplicateAttachmentsData();
@@ -2064,6 +2075,12 @@ export default class FileEditorPlugin extends Plugin {
         propertyBrowserBtn.textContent = "打开属性画廊…";
         propertyBrowserBtn.addEventListener("click", () => openPropertyBrowserDialog(this));
         addRow("openFiles", "属性画廊", "从 Obsidian vault-explorer 迁移：只读扫描 Markdown 的 YAML frontmatter，以卡片网格按属性筛选（可叠加全文搜索与属性值过滤），显示封面、标签、字段和更新时间；点击卡片用插件页签打开，不改文件", propertyBrowserBtn);
+
+        const abstractFolderBtn = document.createElement("button");
+        abstractFolderBtn.className = "b3-button b3-button--outline";
+        abstractFolderBtn.textContent = "打开虚拟文件夹…";
+        abstractFolderBtn.addEventListener("click", () => openAbstractFolderDialog(this));
+        addRow("openFiles", "虚拟文件夹", "从 Obsidian abstract-folder 迁移：只读扫描 Markdown frontmatter，按 parent / parents / up（父级）与 children / child（子级）构建关系树，同一笔记可出现在多个父级下；左侧树浏览、右侧查看父子与属性，双击或「打开笔记」进入插件页签。文件始终留在原目录，不做物理移动", abstractFolderBtn);
 
         const dupAttachBtn = document.createElement("button");
         dupAttachBtn.className = "b3-button b3-button--outline";
