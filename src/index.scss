@@ -6100,6 +6100,63 @@ button.syfe-editor__arrow--exp:hover {
     opacity: 0.7;
 }
 
+/* ===== CM6 顶部格式工具条(editing-toolbar 最小版) ===== */
+.syfe-cm-formatbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px 8px;
+    border-bottom: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-background);
+    flex: 0 0 auto;
+}
+
+.syfe-cm-formatbar__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 26px;
+    height: 24px;
+    padding: 0 5px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+
+    &:hover {
+        background: var(--b3-list-hover, rgba(0, 0, 0, .05));
+    }
+
+    &:active {
+        background: var(--b3-theme-surface);
+    }
+
+    &.is-bold {
+        font-weight: 700;
+    }
+
+    &.is-italic {
+        font-style: italic;
+    }
+
+    &.is-strike {
+        text-decoration: line-through;
+    }
+
+    &.is-code {
+        font-family: var(--b3-font-family-code);
+    }
+
+    &.is-highlight {
+        background: var(--b3-color-yellow);
+        color: var(--b3-theme-on-background);
+    }
+}
+
 /* ===== 代码块卡片内 Monaco(cm6-markdown 编辑态,样式对齐 my-logseq) ===== */
 .syfe-cm-codeblock {
     .monaco-editor,
