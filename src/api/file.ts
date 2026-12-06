@@ -412,7 +412,8 @@ export async function uploadAsset(fileName: string, data: ArrayBuffer | Blob): P
     if (!resp.ok) throw new Error(`HTTP ${resp.status}: /api/asset/upload`);
     const json = await resp.json();
     if (json.code !== 0) throw new Error(json.msg || "上传资源失败");
-    const url = json?.data?.succFiles?.[0]?.url || "";
+    const first = json?.data?.succFiles?.[0];
+    const url = first?.path || first?.url || Object.values(json?.data?.succMap || {})[0] || "";
     if (!url) throw new Error("上传资源失败:内核未返回资源路径");
     return String(url);
 }

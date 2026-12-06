@@ -15,5 +15,6 @@
     "openEmptyDirs": "空文件夹清理",
     "openVaultLint": "库巡检",
     "openTriage": "待处理中心",
-    "openBrowser": "网页浏览器"
+    "openBrowser": "网页浏览器",
+    "openRecorder": "录音机"
 }
