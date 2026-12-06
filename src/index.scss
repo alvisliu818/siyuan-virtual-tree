@@ -8299,6 +8299,40 @@ button.syfe-editor__arrow--exp:hover {
     height: 28px;
 }
 
+.syfe-recorder__options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px;
+    padding: 8px 10px;
+    background: var(--b3-theme-surface);
+    border-radius: var(--b3-border-radius);
+}
+
+.syfe-recorder__dir {
+    display: flex;
+    flex: 1;
+    min-width: 200px;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-recorder__dir .b3-text-field {
+    height: 28px;
+}
+
+.syfe-recorder__echo {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding-bottom: 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    cursor: pointer;
+}
+
 .syfe-recorder__auto {
     display: inline-flex;
     align-items: center;

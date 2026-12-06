@@ -4,9 +4,20 @@
 import {Dialog, showMessage} from "siyuan";
 import {uploadAsset} from "../api/file";
 import {insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
+import {getAttachmentAssetsDirPath, normalizeAttachmentDir} from "../utils/attachment-location";
 
 type MediaMode = "audio" | "camera" | "screen";
 type Quality = "low" | "normal" | "high";
+
+const MEDIA_CONFIG_KEY = "media-journal.json";
+
+interface MediaJournalConfig {
+    version: 1;
+    saveDir: string;
+    echoCancellation: boolean;
+}
+
+const DEFAULT_MEDIA_CONFIG: MediaJournalConfig = {version: 1, saveDir: "", echoCancellation: true};
 
 const QUALITY: Record<Quality, {
     label: string;
@@ -43,6 +54,26 @@ function extOf(mime: string): string {
     return "webm";
 }
 
+function normalizeStoredDir(raw: string): string {
+    const n = normalizeAttachmentDir(raw);
+    return n.error ? "" : n.path;
+}
+
+async function loadMediaConfig(plugin?: any): Promise<MediaJournalConfig> {
+    if (!plugin?.loadData) return {...DEFAULT_MEDIA_CONFIG};
+    try {
+        const raw = await plugin.loadData(MEDIA_CONFIG_KEY);
+        const src = typeof raw === "string" ? JSON.parse(raw) : raw;
+        return {
+            version: 1,
+            saveDir: typeof src?.saveDir === "string" ? src.saveDir : "",
+            echoCancellation: src?.echoCancellation !== false,
+        };
+    } catch {
+        return {...DEFAULT_MEDIA_CONFIG};
+    }
+}
+
 export function openMediaRecorderDialog(plugin?: any): void {
     const dialog = new Dialog({
         title: "媒体录制",
@@ -58,6 +89,12 @@ export function openMediaRecorderDialog(plugin?: any): void {
                         <option value="high">高 · 大文件</option>
                     </select>
                 </label>
+            </div>
+            <div class="syfe-recorder__options">
+                <label class="syfe-recorder__dir">保存目录
+                    <input class="b3-text-field" id="syfe-recorder-dir" placeholder="留空=附件保存目录">
+                </label>
+                <label class="syfe-recorder__echo"><input type="checkbox" id="syfe-recorder-echo" checked> 麦克风回声消除</label>
             </div>
             <div class="syfe-recorder__stage">
                 <video id="syfe-recorder-video" class="syfe-recorder__video" playsinline muted style="display:none"></video>
@@ -75,7 +112,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 <button class="b3-button b3-button--text" id="syfe-recorder-copy" disabled>复制链接</button>
                 <label class="syfe-recorder__auto"><input type="checkbox" id="syfe-recorder-auto"> 保存后插入当前笔记</label>
             </div>
-            <div class="syfe-orphan__status">屏幕录制会弹出系统选择器；录制只在本机浏览器内处理，保存后写入思源 assets。质量档位影响分辨率与码率，下次开始录制生效。</div>
+            <div class="syfe-orphan__status">屏幕录制会弹出系统选择器；录制只在本机浏览器内处理，保存后写入思源资源。质量档位影响分辨率与码率，下次开始录制生效；保存目录留空时跟随附件保存目录。</div>
         </div>`,
         width: "760px",
         height: "640px",
@@ -94,9 +131,13 @@ export function openMediaRecorderDialog(plugin?: any): void {
     const statusEl = dialog.element.querySelector("#syfe-recorder-status") as HTMLElement;
     const saveBtn = dialog.element.querySelector("#syfe-recorder-save") as HTMLButtonElement;
     const copyBtn = dialog.element.querySelector("#syfe-recorder-copy") as HTMLButtonElement;
+    const dirInput = dialog.element.querySelector("#syfe-recorder-dir") as HTMLInputElement;
+    const echoInput = dialog.element.querySelector("#syfe-recorder-echo") as HTMLInputElement;
 
     let mode: MediaMode = "audio";
     let quality: Quality = "normal";
+    let saveDir = "";
+    let echoCancellation = true;
     let recorder: MediaRecorder | null = null;
     let stream: MediaStream | null = null;
     let chunks: BlobPart[] = [];
@@ -106,6 +147,44 @@ export function openMediaRecorderDialog(plugin?: any): void {
     let blob: Blob | null = null;
     let assetPath = "";
     let objectUrl = "";
+
+    const persistConfig = async () => {
+        if (!plugin?.saveData) return;
+        try {
+            await plugin.saveData(MEDIA_CONFIG_KEY, {version: 1, saveDir, echoCancellation});
+        } catch (e) {
+            showMessage(`保存录制设置失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+    };
+
+    if (!plugin?.loadData) {
+        dirInput.disabled = true;
+        echoInput.disabled = true;
+        dirInput.title = "当前入口没有插件实例，使用默认附件目录";
+    } else {
+        void loadMediaConfig(plugin).then(cfg => {
+            saveDir = normalizeStoredDir(cfg.saveDir);
+            echoCancellation = cfg.echoCancellation;
+            dirInput.value = saveDir.replace(/^\/+|\/+$/g, "");
+            echoInput.checked = echoCancellation;
+            dirInput.title = `当前附件目录: ${getAttachmentAssetsDirPath() || "assets/"}`;
+        });
+    }
+    dirInput.addEventListener("change", () => {
+        const normalized = normalizeAttachmentDir(dirInput.value);
+        if (normalized.error) {
+            showMessage(normalized.error, 4000, "error");
+            dirInput.value = saveDir.replace(/^\/+|\/+$/g, "");
+            return;
+        }
+        saveDir = normalized.path;
+        dirInput.value = saveDir.replace(/^\/+|\/+$/g, "");
+        void persistConfig();
+    });
+    echoInput.addEventListener("change", () => {
+        echoCancellation = echoInput.checked;
+        void persistConfig();
+    });
 
     const stopTracks = () => {
         stream?.getTracks().forEach(t => t.stop());
@@ -195,7 +274,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
         try {
             if (mode === "audio") {
                 stream = await navigator.mediaDevices.getUserMedia({
-                    audio: {echoCancellation: true, noiseSuppression: true},
+                    audio: {echoCancellation, noiseSuppression: true},
                 });
             } else if (mode === "camera") {
                 stream = await navigator.mediaDevices.getUserMedia({
@@ -204,7 +283,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
                         height: {ideal: profile.height},
                         frameRate: {ideal: profile.fps},
                     },
-                    audio: true,
+                    audio: {echoCancellation, noiseSuppression: true},
                 });
             } else {
                 stream = await navigator.mediaDevices.getDisplayMedia({
@@ -345,7 +424,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
         try {
             const ext = extOf(blob.type);
             const prefix = mode === "audio" ? "录音" : "录像";
-            assetPath = await uploadAsset(`${prefix}-${stamp()}.${ext}`, blob);
+            assetPath = await uploadAsset(`${prefix}-${stamp()}.${ext}`, blob, saveDir || undefined);
             statusEl.textContent = `已保存：${assetPath}`;
             copyBtn.disabled = false;
             if (autoInsert.checked) {
