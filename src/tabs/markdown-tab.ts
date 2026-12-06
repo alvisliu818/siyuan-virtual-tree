@@ -768,6 +768,55 @@ export function insertMarkdownIntoVisibleTab(
     return false;
 }
 
+// 当前可见 Markdown 页签的路径与正文(文档要点/清洗等只读工具用)。
+export function getVisibleMarkdownContent(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+): {path: string; text: string; tab: any} | null {
+    const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
+    for (const inst of opened as MarkdownTabInstance[]) {
+        const el = inst?.element;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        const text = inst._cm6?.getValue()
+            ?? inst._structured?.getValue()
+            ?? inst._model?.getValue()
+            ?? "";
+        return {path: inst.data?.path || inst._path || "", text, tab: inst};
+    }
+    return null;
+}
+
+// 在当前可见 Markdown 页签里跳到指定行(源码/CM6/实时预览都尽量支持)。
+export function revealVisibleMarkdownLine(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+    line: number,
+): boolean {
+    const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
+    const target = Math.max(1, Number(line) || 1);
+    for (const inst of opened as MarkdownTabInstance[]) {
+        const el = inst?.element;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        try {
+            if (inst._cm6) {
+                inst._cm6.revealLine(target, true);
+                return true;
+            }
+            if (inst._structured) {
+                inst._structured.revealLine(target);
+                return true;
+            }
+            if (inst._editor) {
+                inst._editor.revealLineInCenter(target);
+                inst._editor.setPosition({lineNumber: target, column: 1});
+                inst._editor.focus();
+                return true;
+            }
+        } catch {
+            // 当前引擎不支持跳行时继续尝试下一个可见页签
+        }
+    }
+    return false;
+}
+
 // 创建 addTab 配置(捕获 plugin 闭包)
 export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
     return {

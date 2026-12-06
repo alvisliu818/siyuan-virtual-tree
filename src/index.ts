@@ -124,6 +124,7 @@ import {initTracetime, stopTracetime, flushTracetime as flushTracetimeData, getT
 import {openTracetimeDialog} from "./components/tracetime-dialog";
 import {scanDuplicateAttachments as scanDuplicateAttachmentsData} from "./utils/attachment-duplicates";
 import {openDuplicateAttachmentsDialog} from "./components/duplicate-attachments-dialog";
+import {openDocHighlightsDialog} from "./components/doc-highlights-dialog";
 import {openLinkFromEditor} from "./utils/wikilink";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
@@ -787,6 +788,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openDuplicateAttachments",
             hotkey: "",
             callback: () => openDuplicateAttachmentsDialog(this),
+        });
+        this.addCommand({
+            langKey: "openDocHighlights",
+            hotkey: "",
+            callback: () => openDocHighlightsDialog(this),
         });
 
         // 命令:打开终端
@@ -1508,6 +1514,11 @@ export default class FileEditorPlugin extends Plugin {
         openDuplicateAttachmentsDialog(this);
     }
 
+    // 设置/命令用:提取当前可见 Markdown 的文档要点
+    openDocHighlights(): void {
+        openDocHighlightsDialog(this);
+    }
+
     // 脚本/测试用:直接取重复附件扫描结果
     scanDuplicateAttachments(): ReturnType<typeof scanDuplicateAttachmentsData> {
         return scanDuplicateAttachmentsData();
@@ -1878,6 +1889,12 @@ export default class FileEditorPlugin extends Plugin {
             `<option value="60">停顿 60 秒后保存</option>` +
             `<option value="120">停顿 2 分钟后保存</option>`;
         addRow("openFiles", "Markdown 自动保存", "编辑停顿达到设定时间后自动保存 Markdown 页签；只保存有未保存修改的页签，不会覆盖外部修改。默认关闭", this.markdownAutoSaveSelect);
+
+        const docPointsBtn = document.createElement("button");
+        docPointsBtn.className = "b3-button b3-button--outline";
+        docPointsBtn.textContent = "提取文档要点…";
+        docPointsBtn.addEventListener("click", () => openDocHighlightsDialog(this));
+        addRow("openFiles", "文档要点", "从 Obsidian doc-assist 迁移的只读提取：扫描当前可见 Markdown，按标题/加粗/高亮/斜体/下划线/行内代码/代码块/标签/双链/链接/块引用聚合，点击跳行，也可复制为 Markdown 列表", docPointsBtn);
 
         // 记住阅读/编辑位置:从 Obsidian scrolling 迁移;只存行号,跨字号/窗口宽度仍有效
         this.rememberScrollPositionInput = document.createElement("input");
