@@ -1,7 +1,7 @@
 // 页签打开设置(open-tab-settings 的最小版)
 // alwaysNewTab:打开文件不再聚焦已有同路径页签,而是新建。
 // previewTabs:文件树单击先开预览页签(标题斜体),再点另一个文件时替换;
-// 双击或与页签交互后常驻。只接管 Markdown/代码,其他类型保持原行为。
+// 双击或与页签交互后常驻。Markdown/代码/图片/音视频/PDF/Office/Notebook 都适用。
 import type {Plugin} from "siyuan";
 
 const STORAGE_KEY = "open-tab.json";

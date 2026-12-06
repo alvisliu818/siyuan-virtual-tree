@@ -11,6 +11,7 @@ import {openAiImageAnalyzeDialog} from "../components/ai-image-dialog";
 import {openImageInfoDialog} from "../components/image-info-dialog";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 
 // 图片查看 Tab 所需的插件接口(结构化类型,避免循环依赖)
 export interface IPluginForImageTab {
@@ -22,8 +23,8 @@ export interface IPluginForImageTab {
 // 图片查看 Tab 实例上附加的字段
 interface ImageTabInstance {
     element: HTMLElement;
-    data: { path?: string };
-    parent?: { updateTitle?: (t: string) => void; headElement?: HTMLElement };
+    data: { path?: string; preview?: boolean };
+    parent?: { updateTitle?: (t: string) => void; close?: () => void; headElement?: HTMLElement };
     _path?: string;
     _objectUrl?: string; // 当前图片的 blob URL(destroy / 切换时需释放)
     _disposables?: Array<() => void>;
@@ -40,7 +41,7 @@ function escapeHTML(s: string): string {
 
 // 打开图片查看 Tab(同图片去重,聚焦已有 Tab)
 // opts.position 指定时,在指定方向以分栏方式打开
-export function openImageTab(plugin: IPluginForImageTab, path: string, opts?: { position?: "right" | "bottom" }): void {
+export function openImageTab(plugin: IPluginForImageTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -56,6 +57,7 @@ export function openImageTab(plugin: IPluginForImageTab, path: string, opts?: { 
             if (tab?.headElement) {
                 (tab.headElement as HTMLElement).click();
             }
+            if (!opts?.preview) promotePreviewTab(tab);
             return;
         }
     }
@@ -67,7 +69,7 @@ export function openImageTab(plugin: IPluginForImageTab, path: string, opts?: { 
             id: plugin.name + IMAGE_TAB_TYPE,
             icon: "iconImage",
             title: basename(path),
-            data: {path},
+            data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
         openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
@@ -85,6 +87,7 @@ export function createImageTabConfig(plugin: IPluginForImageTab) {
                 return;
             }
             this.element.classList.add("syfe-image-tab");
+            if (this.data?.preview) beginPreviewTab(this, path);
             // 定位用:虚拟文档树面板的「定位」按钮靠该属性识别当前打开的文件
             this.element.dataset.syfePath = path;
             this._disposables = [];

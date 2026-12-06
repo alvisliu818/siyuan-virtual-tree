@@ -12,6 +12,7 @@ import {openOnlyOfficeSettingsDialog} from "../components/onlyoffice-dialog";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 
 // Office 文档 Tab:统一承载表格 / 文档 / 演示文稿 / 旧版兜底四类引擎
 
@@ -23,7 +24,7 @@ export interface IPluginForOfficeTab {
 
 interface OfficeTabInstance {
     element: HTMLElement;
-    data: { path?: string };
+    data: { path?: string; preview?: boolean };
     parent?: {updateTitle?: (t: string) => void; headElement?: HTMLElement; close?: () => void};
     _path?: string;
     _engine?: OfficeEngine | null;
@@ -48,7 +49,7 @@ const KIND_LABEL: Record<string, string> = {
 
 // 打开 Office 文档 Tab(同文件去重,聚焦已有 Tab)
 // opts.position 指定时,在指定方向以分栏方式打开
-export function openOfficeTab(plugin: IPluginForOfficeTab, path: string, opts?: { position?: "right" | "bottom" }): void {
+export function openOfficeTab(plugin: IPluginForOfficeTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -64,6 +65,7 @@ export function openOfficeTab(plugin: IPluginForOfficeTab, path: string, opts?: 
             if (tab?.headElement) {
                 (tab.headElement as HTMLElement).click();
             }
+            if (!opts?.preview) promotePreviewTab(tab);
             return;
         }
     }
@@ -75,7 +77,7 @@ export function openOfficeTab(plugin: IPluginForOfficeTab, path: string, opts?: 
             id: plugin.name + OFFICE_TAB_TYPE,
             icon: "iconFile",
             title: basename(path),
-            data: {path},
+            data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
         openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
@@ -97,6 +99,7 @@ export function createOfficeTabConfig(_plugin: IPluginForOfficeTab) {
             this._saving = false;
             this._closing = false;
             this.element.classList.add("syfe-office-tab");
+            if (this.data?.preview) beginPreviewTab(this, path);
             // 定位用:虚拟文档树面板的「定位」按钮靠该属性识别当前打开的文件
             this.element.dataset.syfePath = path;
 

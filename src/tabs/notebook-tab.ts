@@ -34,6 +34,7 @@ import {renderPathSegments, showPathSwitchMenu, enableCrumbScroll} from "../comp
 import {openFileTab} from "./editor-tab";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {
     getKernel, getKernelChoice, loadKernelChoices,
 } from "../utils/kernel/registry";
@@ -67,7 +68,7 @@ interface Notebook {
 // Tab 实例附加字段
 interface NotebookTabInstance {
     element: HTMLElement;
-    data: { path?: string };
+    data: { path?: string; preview?: boolean };
     parent?: { updateTitle?: (t: string) => void; headElement?: HTMLElement; close?: () => void };
     _path?: string;
     _nb?: Notebook | null;
@@ -204,7 +205,7 @@ function fitEditorHeight(host: HTMLElement, editor: monaco.editor.IStandaloneCod
 }
 
 // 打开 Notebook Tab(同文件去重,聚焦已有 Tab)
-export function openNotebookTab(plugin: IPluginForNotebookTab, path: string, opts?: { position?: "right" | "bottom" }): void {
+export function openNotebookTab(plugin: IPluginForNotebookTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -220,6 +221,7 @@ export function openNotebookTab(plugin: IPluginForNotebookTab, path: string, opt
             if (tab?.headElement) {
                 (tab.headElement as HTMLElement).click();
             }
+            if (!opts?.preview) promotePreviewTab(tab);
             return;
         }
     }
@@ -231,7 +233,7 @@ export function openNotebookTab(plugin: IPluginForNotebookTab, path: string, opt
             id: plugin.name + NOTEBOOK_TAB_TYPE,
             icon: "iconFile",
             title: basename(path),
-            data: {path},
+            data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
         openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
@@ -411,6 +413,7 @@ export function createNotebookTabConfig(_plugin: IPluginForNotebookTab) {
             // 比不给更糟,用户会以为插件坏了。
             this._canRun = isPythonAvailable() && isPythonNotebook(this._nb);
             this.element.classList.add("syfe-nb-tab");
+            if (this.data?.preview) beginPreviewTab(this, path);
             // 定位用:虚拟文档树面板的「定位」按钮靠该属性识别当前打开的文件
             this.element.dataset.syfePath = path;
 
