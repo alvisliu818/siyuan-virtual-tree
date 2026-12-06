@@ -299,6 +299,68 @@ async function findSiyuanDocRefs(path: string): Promise<BacklinkItem[]> {
     return findSiyuanDocRefsWhere(siyuanLikeNames(name), (r, index) => refMatches(r, target, index));
 }
 
+// ===== 未链接文件(obsidian find-unlinked-files 行为级移植) =====
+// 扫描所有挂载根下的 Markdown 文件，找出没有被任何文件用 wikilink/相对链接引用过的文件。
+// 复用反向链接的 refCache/引用解析，避免为每个文件各扫一遍全库。
+export interface UnlinkedFile {
+    path: string;
+    name: string;
+}
+
+export async function findUnlinkedFiles(opts?: {maxFiles?: number}): Promise<UnlinkedFile[]> {
+    const roots = collectScanRoots();
+    if (roots.length === 0) return [];
+    const files: {path: string; name: string; size: number; updated: string}[] = [];
+    const maxFiles = opts?.maxFiles ?? 5000;
+    for (const root of roots) {
+        await walkFiles(root, files, {
+            exts: MD_ONLY_EXTS,
+            maxBytes: MAX_SCAN_BYTES,
+            maxFiles,
+            maxDirs: 8000,
+            filter: getBacklinkScanFilter(),
+        }, isDataRootPath(root));
+    }
+    if (files.length === 0) return [];
+    const index = await getLinkIndex();
+    const linked = new Set<string>();
+    const BATCH = 16;
+    for (let i = 0; i < files.length; i += BATCH) {
+        const batch = files.slice(i, i + BATCH);
+        await Promise.all(batch.map(async (f) => {
+            const key = `${f.size}:${f.updated}`;
+            let entry = refCache.get(f.path);
+            if (!entry || entry.key !== key) {
+                try {
+                    const content = await readTextFile(f.path);
+                    entry = {key, refs: extractRefs(dirname(f.path), content)};
+                } catch {
+                    entry = {key, refs: []};
+                }
+                if (refCache.size > 5000) refCache.clear();
+                refCache.set(f.path, entry);
+            }
+            for (const ref of entry.refs) {
+                if (ref.target) {
+                    const target = normPath(ref.target);
+                    if (target && target !== normPath(f.path)) linked.add(target);
+                }
+                if (ref.wikiname) {
+                    const hit = lookupInIndex(index, ref.wikiname);
+                    if (hit?.path) {
+                        const target = normPath(hit.path);
+                        if (target && target !== normPath(f.path)) linked.add(target);
+                    }
+                }
+            }
+        }));
+    }
+    return files
+        .filter(f => !linked.has(normPath(f.path)))
+        .map(f => ({path: f.path, name: f.name}))
+        .sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
+}
+
 // ===== 来源 2:挂载根下的文本文件引用 =====
 
 // 扫描文件大小上限(单文件;超大文件读入+正则的代价不值)
