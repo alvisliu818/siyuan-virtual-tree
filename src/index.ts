@@ -152,6 +152,7 @@ export default class FileEditorPlugin extends Plugin {
     private themeObserver?: MutationObserver;
     // 「关闭未保存标签页时的行为」下拉
     private closeUnsavedSelect?: HTMLSelectElement;
+    private markdownAutoSaveSelect?: HTMLSelectElement;
     // 「接管打开用分栏」开关
     private takeoverSplitOpenInput?: HTMLInputElement;
     private treeBacklinkIconInput?: HTMLInputElement;
@@ -1525,6 +1526,17 @@ export default class FileEditorPlugin extends Plugin {
             <option value="reading">阅读</option>`;
         addRow("openFiles", "Markdown 默认模式", "打开 .md 文件时的默认模式,Tab 顶部可随时切换。实时预览=边写边渲染(光标行显示源码);源码=纯文本;阅读=完整渲染且只读。超过 512KB 的大文件始终以源码模式打开", this.markdownModeSelect);
 
+        // Markdown 自动保存:从 Obsidian save-control 迁移;默认关闭,避免意外写远程/同步目录
+        this.markdownAutoSaveSelect = document.createElement("select");
+        this.markdownAutoSaveSelect.className = "b3-select";
+        this.markdownAutoSaveSelect.innerHTML =
+            `<option value="0">关闭(手动保存)</option>` +
+            `<option value="15">停顿 15 秒后保存</option>` +
+            `<option value="30">停顿 30 秒后保存</option>` +
+            `<option value="60">停顿 60 秒后保存</option>` +
+            `<option value="120">停顿 2 分钟后保存</option>`;
+        addRow("openFiles", "Markdown 自动保存", "编辑停顿达到设定时间后自动保存 Markdown 页签；只保存有未保存修改的页签，不会覆盖外部修改。默认关闭", this.markdownAutoSaveSelect);
+
         // 全局阅读模式:Markdown 默认只读打开(优先级高于上面的默认模式)
         this.globalReadingModeInput = document.createElement("input");
         this.globalReadingModeInput.type = "checkbox";
@@ -2352,6 +2364,7 @@ export default class FileEditorPlugin extends Plugin {
         if (this.terminalShellSelect) this.terminalShellSelect.value = this.config.terminalShell || "auto";
         if (this.terminalShowStatusBarInput) this.terminalShowStatusBarInput.checked = this.config.terminalShowStatusBar === true;
         if (this.markdownModeSelect) this.markdownModeSelect.value = this.config.markdownDefaultMode || "live";
+        if (this.markdownAutoSaveSelect) this.markdownAutoSaveSelect.value = String(this.config.markdownAutoSaveSeconds || 0);
         if (this.markdownEditorSelect) this.markdownEditorSelect.value = this.config.markdownEditor || "vditor";
         if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = this.config.markdownReadingEngine || "vditor";
         if (this.cm6CodeBlockMonacoInput) this.cm6CodeBlockMonacoInput.checked = this.config.cm6CodeBlockMonaco !== false;
@@ -2529,6 +2542,7 @@ export default class FileEditorPlugin extends Plugin {
             fileMountTarget: ((this.fileMountTargetSelect?.value || "file") as "file" | "folder"),
             libraryUnlinkMode: ((this.libraryUnlinkModeSelect?.value || "push") as "push" | "keep" | "deleteRemote"),
             closeUnsavedAction: ((this.closeUnsavedSelect?.value || "ask") as "ask" | "discard" | "save"),
+            markdownAutoSaveSeconds: Number(this.markdownAutoSaveSelect?.value || 0) || 0,
             takeoverSplitOpen: this.takeoverSplitOpenInput?.checked ?? false,
             treeBacklinkIcon: this.treeBacklinkIconInput?.checked ?? true,
             fakeDocBreadcrumbEnabled: this.fakeDocBreadcrumbEnabledInput?.checked ?? true,

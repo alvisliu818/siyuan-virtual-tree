@@ -77,6 +77,7 @@ export interface MarkdownTabInstance {
     _contentEl?: HTMLElement;
     _saving?: boolean;
     _closing?: boolean;
+    _autoSaveTimer?: number;
     _themeObserver?: MutationObserver;
     _keydownHandler?: (e: KeyboardEvent) => void;
     _backlink?: BacklinkPanel;
@@ -994,6 +995,18 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 } catch {
                     // 忽略
                 }
+                // 自动保存:每次编辑重置计时,停顿达到配置秒数后静默保存
+                if (self._autoSaveTimer) {
+                    window.clearTimeout(self._autoSaveTimer);
+                    self._autoSaveTimer = undefined;
+                }
+                const seconds = Number(plugin.config.markdownAutoSaveSeconds) || 0;
+                if (dirty && seconds > 0) {
+                    self._autoSaveTimer = window.setTimeout(() => {
+                        self._autoSaveTimer = undefined;
+                        if (!self._closing && isDirty(path)) void (self as any).save?.(true);
+                    }, seconds * 1000);
+                }
             };
 
             // 当前 Markdown 编辑器引擎(每次进入模式时**现读**,设置改完点模式按钮即生效)
@@ -1080,7 +1093,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             };
 
             // 保存:live 模式先同步当前编辑面内容到 model,再统一落盘
-            const save = async () => {
+            const save = async (silent = false) => {
                 if (self._saving) return;
                 self._saving = true;
                 try {
@@ -1107,7 +1120,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     }
                     await saveModel(path);
                     updateDirtyUI(false);
-                    showMessage("已保存", 2000, "info");
+                    if (!silent) showMessage("已保存", 2000, "info");
                 } catch (e) {
                     showMessage(`保存失败: ${e}`, 5000, "error");
                 } finally {
@@ -1896,6 +1909,10 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             return guardUnsavedClose(basename(path), saveThenClose, discardThenClose);
         },
         destroy(this: MarkdownTabInstance) {
+            if (this._autoSaveTimer) {
+                window.clearTimeout(this._autoSaveTimer);
+                this._autoSaveTimer = undefined;
+            }
             this._modelReloadOff?.();
             this._modelReloadOff = undefined;
             this._monacoThemeOff?.dispose();
