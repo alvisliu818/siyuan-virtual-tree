@@ -361,6 +361,133 @@ export async function findUnlinkedFiles(opts?: {maxFiles?: number}): Promise<Unl
         .sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
 }
 
+// ===== 未引用附件(obsidian attachment-manager 的 unlinked binaries) =====
+// 与「未链接文件」的区别:这里只看图片/PDF/Office/音视频等二进制附件,
+// 引用来源仍只扫 Markdown(以及配置允许的文本文件),避免把脚本/配置里的
+// 同名文本误判成引用。结果带体积,便于清理。
+export interface UnusedAttachment {
+    path: string;
+    name: string;
+    size: number;
+}
+
+const ATTACHMENT_EXTS = new Set([
+    ".png", ".jpg", ".jpeg", ".jfif", ".pjpeg", ".gif", ".bmp", ".ico",
+    ".webp", ".tif", ".tiff", ".svg", ".apng", ".avif",
+    ".pdf", ".zip", ".gz", ".tar", ".rar", ".7z",
+    ".mp3", ".mp4", ".wav", ".webm", ".mov", ".avi", ".mkv", ".flv",
+    ".ogg", ".oga", ".m4a", ".aac", ".flac", ".wma", ".opus",
+    ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".csv", ".tsv",
+    ".ipynb", ".drawio", ".excalidraw", ".canvas",
+]);
+
+export async function findUnusedAttachments(opts?: {maxFiles?: number}): Promise<UnusedAttachment[]> {
+    const roots = collectScanRoots();
+    if (roots.length === 0) return [];
+    const maxFiles = opts?.maxFiles ?? 5000;
+
+    // 引用来源:Markdown 文本(与未链接文件同一套解析与缓存)
+    const sources: {path: string; name: string; size: number; updated: string}[] = [];
+    for (const root of roots) {
+        await walkFiles(root, sources, {
+            exts: MD_ONLY_EXTS,
+            maxBytes: MAX_SCAN_BYTES,
+            maxFiles,
+            maxDirs: 8000,
+            filter: getBacklinkScanFilter(),
+        }, isDataRootPath(root));
+    }
+    const linked = new Set<string>();
+    if (sources.length > 0) {
+        const index = await getLinkIndex();
+        const BATCH = 16;
+        for (let i = 0; i < sources.length; i += BATCH) {
+            const batch = sources.slice(i, i + BATCH);
+            await Promise.all(batch.map(async (f) => {
+                const key = `${f.size}:${f.updated}`;
+                let entry = refCache.get(f.path);
+                if (!entry || entry.key !== key) {
+                    try {
+                        const content = await readTextFile(f.path);
+                        entry = {key, refs: extractRefs(dirname(f.path), content)};
+                    } catch {
+                        entry = {key, refs: []};
+                    }
+                    if (refCache.size > 5000) refCache.clear();
+                    refCache.set(f.path, entry);
+                }
+                for (const ref of entry.refs) {
+                    if (ref.target) {
+                        const target = normPath(ref.target);
+                        if (target && target !== normPath(f.path)) linked.add(target);
+                    }
+                    if (ref.wikiname) {
+                        const hit = lookupInIndex(index, ref.wikiname);
+                        if (hit?.path) {
+                            const target = normPath(hit.path);
+                            if (target && target !== normPath(f.path)) linked.add(target);
+                        }
+                    }
+                }
+            }));
+        }
+    }
+
+    // 思源文档里的附件引用(块 markdown / 块属性):否则 /data/assets 会被整库误报。
+    // 只粗筛含 assets/ 或 file:// 的块,避免把全库正文拉回来。
+    try {
+        const rows = await querySQL(
+            `SELECT markdown FROM blocks ` +
+            `WHERE markdown LIKE '%assets/%' OR markdown LIKE '%file://%' LIMIT 2000`);
+        if (Array.isArray(rows)) {
+            for (const row of rows) {
+                const md: string = row.markdown || "";
+                if (!md) continue;
+                for (const ref of extractRefs("/data", md)) {
+                    if (ref.target) linked.add(normPath(ref.target));
+                }
+            }
+        }
+    } catch {
+        // SQL 不可用时退化为只扫描 Markdown(可能把思源附件误报为未引用)
+    }
+    try {
+        const rows = await querySQL(
+            `SELECT value FROM attributes ` +
+            `WHERE value LIKE '%assets/%' OR value LIKE '%file://%' LIMIT 2000`);
+        if (Array.isArray(rows)) {
+            for (const row of rows) {
+                const value: string = row.value || "";
+                if (!value) continue;
+                for (const ref of extractRefs("/data", value)) {
+                    if (ref.target) linked.add(normPath(ref.target));
+                }
+            }
+        }
+    } catch {
+        // 旧内核没有 attributes 时忽略
+    }
+
+    const files: {path: string; name: string; size: number; updated: string}[] = [];
+    for (const root of roots) {
+        await walkFiles(root, files, {
+            exts: ATTACHMENT_EXTS,
+            maxFiles,
+            maxDirs: 8000,
+        }, isDataRootPath(root));
+    }
+    const seen = new Set<string>();
+    return files
+        .filter(f => {
+            const key = normPath(f.path);
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return !linked.has(key);
+        })
+        .map(f => ({path: f.path, name: f.name, size: Number(f.size) || 0}))
+        .sort((a, b) => b.size - a.size || a.path.localeCompare(b.path, "zh-CN"));
+}
+
 // ===== 失效 wikilink(vault-lint 的 broken links) =====
 // 只检查 Markdown 里的裸名 [[链接]]：这类链接完全依赖文件名索引，最容易在改名/移动后失效。
 // 带路径的 Markdown 链接存在跨挂载根/远程路径差异，交给打开时兜底，不在这里误报。

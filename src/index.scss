@@ -8343,3 +8343,13 @@ button.syfe-editor__arrow--exp:hover {
 }
 .cm-editor .cm-foldGutter .cm-gutterElement:hover { opacity: 1; }
 .syfe-fold-marker { display: inline-block; width: 1em; text-align: center; }
+
+/* 未引用附件:体积徽标 */
+.syfe-orphan__badge {
+    flex: none;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    opacity: .65;
+    min-width: 64px;
+    text-align: right;
+}
