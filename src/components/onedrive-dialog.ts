@@ -46,7 +46,7 @@ export function openOneDriveDialog(opts: {
                     </select></label>
                     <label class="syfe-bdpan__field"><span>存储根</span><select id="syfe-od-rootmode" class="b3-select fn__flex-1">
                         <option value="drive">整个 OneDrive(需 Files.ReadWrite.All)</option>
-                        <option value="appfolder">应用目录 /Apps/EasySync(需 Files.ReadWrite.AppFolder)</option>
+                        <option value="appfolder">应用目录（AppFolder，需 Files.ReadWrite.AppFolder）</option>
                     </select></label>
                     <div class="syfe-bdpan__actions">
                         <button class="b3-button b3-button--text" id="syfe-od-save">保存并验证</button>
@@ -182,7 +182,7 @@ export function openOneDriveDialog(opts: {
                 listEl.innerHTML = `
                     <div class="syfe-mount__row" data-vpath="${OD_PREFIX}/">
                         <svg class="syfe-mount__icon"><use xlink:href="#iconFolder"></use></svg>
-                        <span class="syfe-mount__name" title="浏览并挂载 OneDrive 目录">${odRootMode() === "appfolder" ? "应用目录根（EasySync）" : "整个 OneDrive(根目录)"}</span>
+                        <span class="syfe-mount__name" title="浏览并挂载 OneDrive 目录">${odRootMode() === "appfolder" ? "应用目录根（AppFolder）" : "整个 OneDrive(根目录)"}</span>
                         <span class="fn__flex-1"></span>
                         <button class="b3-button b3-button--small b3-button--outline" data-act="enter">进入</button>
                         <button class="b3-button b3-button--small" data-act="pick">挂载</button>
