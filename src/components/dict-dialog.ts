@@ -20,7 +20,14 @@ function summaryOf(result: DictionaryResult): string {
 }
 
 export function openDictDialog(rawWord = "", context = ""): void {
-    const initial = normalizeWord(rawWord);
+    let seed = rawWord;
+    if (!seed) {
+        try {
+            const selected = window.getSelection()?.toString().trim() || "";
+            if (selected && selected.length <= 64 && !selected.includes("\n")) seed = selected;
+        } catch { /* 忽略无选区 */ }
+    }
+    const initial = normalizeWord(seed);
     const dlg = new Dialog({
         title: "词典 · 查词",
         width: "560px",

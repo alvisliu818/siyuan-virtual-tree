@@ -11081,6 +11081,7 @@ button.syfe-editor__arrow--exp:hover {
     display: flex;
     align-items: center;
     gap: 12px;
+    flex-wrap: wrap;
 }
 .syfe-wordbook__title {
     display: flex;
@@ -11089,12 +11090,15 @@ button.syfe-editor__arrow--exp:hover {
     font-size: 16px;
     font-weight: 600;
 }
-.syfe-wordbook__title span {
+.syfe-wordbook__title #syfe-wordbook-count {
     color: var(--b3-theme-on-surface-light);
     font-size: 12px;
     font-weight: 400;
 }
-.syfe-wordbook__head .b3-button {
+.syfe-wordbook__actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     margin-left: auto;
 }
 .syfe-wordbook__search {
@@ -11120,6 +11124,11 @@ button.syfe-editor__arrow--exp:hover {
 .syfe-wordbook__main {
     flex: 1;
     min-width: 0;
+    cursor: pointer;
+    border-radius: 4px;
+}
+.syfe-wordbook__main:hover {
+    background: var(--b3-list-hover);
 }
 .syfe-wordbook__wordline {
     display: flex;
@@ -11129,6 +11138,14 @@ button.syfe-editor__arrow--exp:hover {
 .syfe-wordbook__word {
     font-size: 15px;
     font-weight: 600;
+}
+.syfe-wordbook__kind {
+    padding: 0 5px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 999px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 10px;
+    line-height: 15px;
 }
 .syfe-wordbook__phonetic {
     color: var(--b3-theme-on-surface-light);
@@ -11143,10 +11160,16 @@ button.syfe-editor__arrow--exp:hover {
     color: var(--b3-theme-on-surface-light);
     font-size: 11px;
 }
+.syfe-wordbook__edit,
 .syfe-wordbook__del {
     flex: 0 0 auto;
     opacity: .35;
 }
+.syfe-wordbook__edit {
+    padding: 0 6px;
+    font-size: 12px;
+}
+.syfe-wordbook__row:hover .syfe-wordbook__edit,
 .syfe-wordbook__row:hover .syfe-wordbook__del {
     opacity: 1;
 }
@@ -11160,6 +11183,46 @@ button.syfe-editor__arrow--exp:hover {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+.syfe-wordbook__foot .b3-button {
+    flex: 0 0 auto;
+}
+.syfe-wordbook__editor {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-width: 520px;
+    margin: 0 auto;
+    padding: 12px 4px;
+}
+.syfe-wordbook__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.syfe-wordbook__field label {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-wordbook__field .b3-text-field {
+    width: 100%;
+    box-sizing: border-box;
+}
+.syfe-wordbook__field textarea {
+    min-height: 42px;
+    resize: vertical;
+    font-family: inherit;
+    line-height: 1.5;
+}
+.syfe-wordbook__editor-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.syfe-wordbook__editor-actions span {
+    margin-left: auto;
     color: var(--b3-theme-on-surface-light);
     font-size: 11px;
 }

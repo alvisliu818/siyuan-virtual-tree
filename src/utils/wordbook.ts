@@ -175,6 +175,92 @@ export function wordbookDueCount(now = Date.now()): number {
     return data.entries.reduce((n, e) => n + (e.due <= now ? 1 : 0), 0);
 }
 
+export interface WordbookStats {
+    total: number;
+    words: number;
+    phrases: number;
+    due: number;
+    reviewedToday: number;
+}
+
+function sameLocalDay(a: number, b: number): boolean {
+    const da = new Date(a);
+    const db = new Date(b);
+    return da.getFullYear() === db.getFullYear()
+        && da.getMonth() === db.getMonth()
+        && da.getDate() === db.getDate();
+}
+
+export function wordbookStats(now = Date.now()): WordbookStats {
+    const stats: WordbookStats = {total: 0, words: 0, phrases: 0, due: 0, reviewedToday: 0};
+    for (const entry of data.entries) {
+        stats.total += 1;
+        if (/\s/.test(entry.word)) stats.phrases += 1;
+        else stats.words += 1;
+        if (entry.due <= now) stats.due += 1;
+        if (entry.lastReviewed && sameLocalDay(entry.lastReviewed, now)) stats.reviewedToday += 1;
+    }
+    return stats;
+}
+
+/** 编辑释义/音标/语境;单词本身不改名,复习进度保持不变。 */
+export interface WordbookPatch {
+    phonetic?: string;
+    definition?: string;
+    context?: string;
+}
+
+export function updateWordbookEntry(word: string, patch: WordbookPatch): WordbookEntry | null {
+    const entry = findWordbookEntry(word);
+    if (!entry) return null;
+    if (patch.phonetic !== undefined) entry.phonetic = cleanText(patch.phonetic, 80) || undefined;
+    if (patch.definition !== undefined) entry.definition = cleanText(patch.definition) || "(没有保存释义)";
+    if (patch.context !== undefined) entry.context = cleanText(patch.context, 800) || undefined;
+    scheduleSave();
+    return entry;
+}
+
+function exportCell(raw: unknown): string {
+    const text = String(raw ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+    return text || "-";
+}
+
+function formatDue(ts: number): string {
+    const d = new Date(ts);
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 导出 Markdown(参考 FleurDict 的生词本导出):单词/短语分表,保留音标、释义、语境与复习进度。 */
+export function exportWordbookMarkdown(now = Date.now()): string {
+    const entries = getWordbookEntries();
+    const words = entries.filter(e => !/\s/.test(e.word));
+    const phrases = entries.filter(e => /\s/.test(e.word));
+    const stats = wordbookStats(now);
+    const lines: string[] = [
+        "# 生词本",
+        "",
+        `> 导出时间：${formatDue(now)} ｜ 共 ${stats.words} 个单词 / ${stats.phrases} 个短语`,
+        "",
+    ];
+    if (words.length) {
+        lines.push("## 单词", "", "| 单词 | 音标 | 释义 | 语境 | 下次复习 | 复习次数 |", "| --- | --- | --- | --- | --- | --- |");
+        for (const entry of words) {
+            lines.push(`| ${exportCell(entry.word)} | ${exportCell(entry.phonetic)} | ${exportCell(entry.definition)} | ${exportCell(entry.context)} | ${formatDue(entry.due)} | ${entry.reps} |`);
+        }
+        lines.push("");
+    }
+    if (phrases.length) {
+        lines.push("## 短语", "", "| 短语 | 释义 | 语境 | 下次复习 | 复习次数 |", "| --- | --- | --- | --- | --- |");
+        for (const entry of phrases) {
+            lines.push(`| ${exportCell(entry.word)} | ${exportCell(entry.definition)} | ${exportCell(entry.context)} | ${formatDue(entry.due)} | ${entry.reps} |`);
+        }
+        lines.push("");
+    }
+    if (!entries.length) lines.push("（生词本为空）", "");
+    return lines.join("\n");
+}
+
 /** SM-2 简化版:quality 0-5;1=忘记 3=模糊 5=记得。 */
 export function reviewWordbookEntry(word: string, quality: number): WordbookEntry | null {
     const entry = findWordbookEntry(word);
