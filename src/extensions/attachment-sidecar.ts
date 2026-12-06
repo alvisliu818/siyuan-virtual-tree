@@ -40,6 +40,13 @@ function yamlString(s: string): string {
     return JSON.stringify(String(s || ""));
 }
 
+export interface AttachmentSidecarOptions {
+    tags?: string[];
+    source?: string;
+    description?: string;
+    includeExif?: boolean;
+}
+
 async function fileSize(path: string): Promise<number> {
     try {
         // /data 这类内核路径的 readDir 不返回真实体积,换算成系统路径再读
@@ -54,7 +61,7 @@ async function fileSize(path: string): Promise<number> {
 }
 
 /** 生成(或打开已存在的)附件侧车笔记;返回侧车路径。 */
-export async function createAttachmentSidecar(plugin: Plugin, path: string): Promise<string | null> {
+export async function createAttachmentSidecar(plugin: Plugin, path: string, options: AttachmentSidecarOptions = {}): Promise<string | null> {
     if (!isAttachmentFile(path)) {
         showMessage("这个文件不是可生成元数据笔记的附件类型", 3000, "info");
         return null;
@@ -77,6 +84,10 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string): Pro
     const name = basename(path);
     const kind = attachmentKind(path);
     const size = await fileSize(path);
+    const includeExif = options.includeExif !== false;
+    const tags = (options.tags || []).map(t => String(t).trim()).filter(Boolean);
+    const source = String(options.source || "").trim();
+    const description = String(options.description || "").trim();
     const imageMeta = kind === "image" ? await readImageMetadata(path).catch(() => null) : null;
     const imageLines: string[] = [];
     if (imageMeta) {
@@ -84,6 +95,8 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string): Pro
         if (imageMeta.width && imageMeta.height) {
             imageLines.push(`width: ${imageMeta.width}`, `height: ${imageMeta.height}`);
         }
+    }
+    if (imageMeta && includeExif) {
         const exif = imageMeta.exif || {};
         const camera = [exif.make, exif.model].filter(Boolean).join(" ");
         if (camera) imageLines.push(`camera: ${yamlString(camera)}`);
@@ -97,6 +110,9 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string): Pro
     }
     const now = new Date();
     const created = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const bodyLines: string[] = [];
+    if (source) bodyLines.push(`来源: ${source}`, "");
+    if (description) bodyLines.push(description, "");
     const body = [
         "---",
         `title: ${yamlString(name)}`,
@@ -105,13 +121,15 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string): Pro
         `size: ${size}`,
         ...imageLines,
         `created: ${yamlString(created)}`,
-        "tags: []",
+        ...(source ? [`source: ${yamlString(source)}`] : []),
+        `tags: ${JSON.stringify(tags)}`,
         "---",
         "",
         `# ${name}`,
         "",
         "## 来源 / 摘要",
         "",
+        ...bodyLines,
         "",
     ].join("\n");
     try {

@@ -127,6 +127,7 @@ import {openDuplicateAttachmentsDialog} from "./components/duplicate-attachments
 import {openDocHighlightsDialog} from "./components/doc-highlights-dialog";
 import {openDocCleanDialog} from "./components/doc-clean-dialog";
 import {openImageInfoDialog} from "./components/image-info-dialog";
+import {openAttachmentImportDialog} from "./components/attachment-import-dialog";
 import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
 import {cleanMarkdown as cleanMarkdownTextData, type DocCleanOp} from "./utils/doc-clean";
 import {openLinkFromEditor} from "./utils/wikilink";
@@ -792,6 +793,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openDuplicateAttachments",
             hotkey: "",
             callback: () => openDuplicateAttachmentsDialog(this),
+        });
+        this.addCommand({
+            langKey: "openAttachmentImport",
+            hotkey: "",
+            callback: () => openAttachmentImportDialog(this),
         });
         this.addCommand({
             langKey: "openDocHighlights",
@@ -1548,6 +1554,11 @@ export default class FileEditorPlugin extends Plugin {
         return cleanMarkdownTextData(text, new Set(ops));
     }
 
+    // 设置/命令用:导入附件并生成元数据笔记
+    openAttachmentImport(): void {
+        openAttachmentImportDialog(this);
+    }
+
     // 脚本/测试用:直接取重复附件扫描结果
     scanDuplicateAttachments(): ReturnType<typeof scanDuplicateAttachmentsData> {
         return scanDuplicateAttachmentsData();
@@ -2018,6 +2029,12 @@ export default class FileEditorPlugin extends Plugin {
         unusedAttachBtn.textContent = "查找未引用附件…";
         unusedAttachBtn.addEventListener("click", () => openUnusedAttachmentsDialog(this as any));
         addRow("openFiles", "未引用附件", "扫描图片/PDF/Office/音视频等二进制附件，列出没有被任何 Markdown 引用过的文件，按体积排序；只读扫描，不删除。扫描上限 5000 个文件", unusedAttachBtn);
+
+        const importAttachBtn = document.createElement("button");
+        importAttachBtn.className = "b3-button b3-button--outline";
+        importAttachBtn.textContent = "导入附件…";
+        importAttachBtn.addEventListener("click", () => openAttachmentImportDialog(this));
+        addRow("openFiles", "导入附件", "从 Obsidian attachment-manager 迁移：选择或拖入图片/PDF/Office/音视频等单个文件，上传到当前附件保存目录并生成同名 .md 元数据笔记；可填标签、来源、描述，图片可写入尺寸与 EXIF，原文件不改动", importAttachBtn);
 
         const dupAttachBtn = document.createElement("button");
         dupAttachBtn.className = "b3-button b3-button--outline";
