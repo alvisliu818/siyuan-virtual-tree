@@ -10450,6 +10450,9 @@ button.syfe-editor__arrow--exp:hover {
 .dock__item.syfe-dock-hidden {
     display: none !important;
 }
+.dock__item.syfe-dock-group-start {
+    border-top: 1px solid var(--b3-border-color);
+}
 .syfe-dock-organizer {
     display: flex;
     flex-direction: column;
@@ -10531,12 +10534,20 @@ button.syfe-editor__arrow--exp:hover {
     font-style: normal;
 }
 .syfe-dock-organizer__type {
-    max-width: 190px;
+    max-width: 110px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--b3-theme-on-surface-light);
     font-size: 11px;
+}
+.syfe-dock-organizer__group {
+    flex: 0 0 86px;
+    width: 86px;
+    min-width: 0;
+    height: 24px;
+    padding: 0 6px;
+    font-size: 12px;
 }
 .syfe-dock-organizer__empty {
     padding: 24px;
