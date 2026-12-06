@@ -198,6 +198,10 @@ interface PlayerDOM {
     toolbar: HTMLElement;
     rateBtn: HTMLButtonElement;
     loopBtn: HTMLButtonElement;
+    loopABtn: HTMLButtonElement;
+    loopBBtn: HTMLButtonElement;
+    abLoopBtn: HTMLButtonElement;
+    abClearBtn: HTMLButtonElement;
     pipBtn: HTMLButtonElement;
     fullBtn: HTMLButtonElement;
     infoLabel: HTMLElement;
@@ -227,6 +231,11 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <span class="syfe-media__sep"></span>
                 <button class="b3-button b3-button--text syfe-media__rate" data-action="rate" title="播放倍速">1.0x</button>
                 <button class="b3-button b3-button--text" data-action="loop" title="循环播放">循环</button>
+                <span class="syfe-media__sep"></span>
+                <button class="b3-button b3-button--text" data-action="loop-a" title="把当前时间设为 A 点">A</button>
+                <button class="b3-button b3-button--text" data-action="loop-b" title="把当前时间设为 B 点">B</button>
+                <button class="b3-button b3-button--text" data-action="ab-loop" title="A-B 区间循环" disabled>A-B</button>
+                <button class="b3-button b3-button--text" data-action="ab-clear" title="清除 A-B 区间" disabled>×</button>
                 <button class="b3-button b3-button--text" data-action="pip" title="画中画 (P)">画中画</button>
                 <button class="b3-button b3-button--text" data-action="fullscreen" title="全屏 (F)">全屏</button>
                 <span class="syfe-media__sep"></span>
@@ -249,6 +258,10 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
         toolbar: container.querySelector(".syfe-media__toolbar") as HTMLElement,
         rateBtn: container.querySelector('[data-action="rate"]') as HTMLButtonElement,
         loopBtn: container.querySelector('[data-action="loop"]') as HTMLButtonElement,
+        loopABtn: container.querySelector('[data-action="loop-a"]') as HTMLButtonElement,
+        loopBBtn: container.querySelector('[data-action="loop-b"]') as HTMLButtonElement,
+        abLoopBtn: container.querySelector('[data-action="ab-loop"]') as HTMLButtonElement,
+        abClearBtn: container.querySelector('[data-action="ab-clear"]') as HTMLButtonElement,
         pipBtn: container.querySelector('[data-action="pip"]') as HTMLButtonElement,
         fullBtn: container.querySelector('[data-action="fullscreen"]') as HTMLButtonElement,
         infoLabel: container.querySelector(".syfe-media__info") as HTMLElement,
@@ -278,6 +291,10 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     let siblingIndex = -1;
     // 加载令牌,避免快速切换时旧请求覆盖新媒体
     let loadEpoch = 0;
+    // A-B 区间循环:两个点都设好才允许开启
+    let loopA: number | null = null;
+    let loopB: number | null = null;
+    let abLoop = false;
 
     const currentMedia = () => dom.stage.querySelector("video, audio") as HTMLMediaElement | null;
 
@@ -323,6 +340,16 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             dom.rateBtn.textContent = `${rate.toFixed(2).replace(/0$/, "").replace(/\.$/, "")}x`;
             dom.loopBtn.classList.toggle("syfe-media__btn--active", media.loop);
         }
+        dom.loopABtn.classList.toggle("syfe-media__btn--active", loopA !== null);
+        dom.loopBBtn.classList.toggle("syfe-media__btn--active", loopB !== null);
+        dom.loopABtn.title = loopA === null ? "把当前时间设为 A 点" : `A 点 ${formatDuration(loopA)}（点击重设）`;
+        dom.loopBBtn.title = loopB === null ? "把当前时间设为 B 点" : `B 点 ${formatDuration(loopB)}（点击重设）`;
+        dom.abLoopBtn.disabled = loopA === null || loopB === null;
+        dom.abLoopBtn.classList.toggle("syfe-media__btn--active", abLoop);
+        dom.abLoopBtn.title = loopA !== null && loopB !== null
+            ? `A-B 区间循环：${formatDuration(loopA)} – ${formatDuration(loopB)}`
+            : "A-B 区间循环（先设 A、B 两点）";
+        dom.abClearBtn.disabled = loopA === null && loopB === null;
     }
 
     // ---- 同目录切换 ----
@@ -423,6 +450,10 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const url = URL.createObjectURL(blob);
         tab._objectUrl = url;
         byteLength = buf.byteLength;
+        // 换文件后旧 A/B 点不再有意义
+        loopA = null;
+        loopB = null;
+        abLoop = false;
 
         const media: HTMLMediaElement = document.createElement(kind === "audio" ? "audio" : "video");
         media.className = "syfe-media__el";
@@ -446,6 +477,20 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             dom.stage.querySelector("[data-external]")?.addEventListener("click", () => {
                 void openExternal(target);
             });
+        });
+        // A-B 区间循环:播到 B 点跳回 A 点。用 timeupdate 而不是 timeupdate+requestAnimationFrame,
+        // 通常误差 < 250ms,对听写/跟读足够;不打断用户拖动进度条。
+        media.addEventListener("timeupdate", () => {
+            if (!abLoop || loopA === null || loopB === null || loopB <= loopA) return;
+            // 暂停时允许用户拖到 B 点之后查看,只有播放中才回跳
+            if (media.paused) return;
+            if (media.currentTime >= loopB) {
+                try {
+                    media.currentTime = loopA;
+                } catch {
+                    // 元数据未就绪,下一帧再试
+                }
+            }
         });
 
         // 链接带来的时间点(思源文档里点 ?t= 的链接):元数据就绪后跳过去并播放
@@ -499,6 +544,48 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const media = currentMedia();
         if (!media) return;
         media.loop = !media.loop;
+        syncToolbar();
+    }
+
+    function setLoopA(): void {
+        const media = currentMedia();
+        if (!media) return;
+        loopA = media.currentTime;
+        if (loopB !== null && loopB <= loopA) {
+            loopB = null;
+            abLoop = false;
+            showMessage("A 点已超过 B 点，已清除 B 点", 3000, "info");
+        }
+        syncToolbar();
+    }
+
+    function setLoopB(): void {
+        const media = currentMedia();
+        if (!media) return;
+        if (loopA !== null && media.currentTime <= loopA) {
+            showMessage("B 点需要晚于 A 点", 3000, "error");
+            return;
+        }
+        loopB = media.currentTime;
+        syncToolbar();
+    }
+
+    function toggleAbLoop(): void {
+        const media = currentMedia();
+        if (!media || loopA === null || loopB === null) {
+            showMessage("先设 A 点和 B 点", 3000, "info");
+            return;
+        }
+        abLoop = !abLoop;
+        if (abLoop && media.currentTime < loopA) media.currentTime = loopA;
+        syncToolbar();
+        showMessage(abLoop ? `A-B 循环：${formatDuration(loopA)} – ${formatDuration(loopB)}` : "已关闭 A-B 循环", 2500, "info");
+    }
+
+    function clearAbLoop(): void {
+        loopA = null;
+        loopB = null;
+        abLoop = false;
         syncToolbar();
     }
 
@@ -771,6 +858,18 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 break;
             case "loop":
                 toggleLoop();
+                break;
+            case "loop-a":
+                setLoopA();
+                break;
+            case "loop-b":
+                setLoopB();
+                break;
+            case "ab-loop":
+                toggleAbLoop();
+                break;
+            case "ab-clear":
+                clearAbLoop();
                 break;
             case "pip":
                 togglePip();
