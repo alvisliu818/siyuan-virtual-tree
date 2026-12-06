@@ -9423,6 +9423,45 @@ button.syfe-editor__arrow--exp:hover {
     box-sizing: border-box;
 }
 
+.syfe-dup__group {
+    margin: 10px 4px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+    overflow: hidden;
+}
+
+.syfe-dup__head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-dup__title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+}
+
+.syfe-dup__paths {
+    padding: 6px 10px 8px;
+}
+
+.syfe-dup__path {
+    padding: 3px 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface-light);
+    font-family: var(--b3-font-family-code);
+    font-size: 11px;
+}
+
 .syfe-props__empty {
     padding: 20px;
     color: var(--b3-theme-on-surface-light);
