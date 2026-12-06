@@ -270,6 +270,8 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
         <button class="b3-button b3-button--text" data-excalidraw-action="add-text" title="添加文本">文本</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="delete" title="删除选中元素">删除</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="save" title="保存到 .excalidraw">保存</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="undo" title="撤销 (Ctrl+Z)">撤销</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="redo" title="重做 (Ctrl+Shift+Z)">重做</button>
         <span class="syfe-excalidraw__dirty" data-excalidraw-dirty></span>
         <span class="syfe-excalidraw__badge">Excalidraw</span>
     </div>
@@ -285,6 +287,8 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             const zoomLabel = this.element.querySelector("[data-excalidraw-zoom]") as HTMLElement;
             const dirtyLabel = this.element.querySelector("[data-excalidraw-dirty]") as HTMLElement;
             const editBtn = this.element.querySelector('[data-excalidraw-action="edit"]') as HTMLButtonElement;
+            const undoBtn = this.element.querySelector('[data-excalidraw-action="undo"]') as HTMLButtonElement;
+            const redoBtn = this.element.querySelector('[data-excalidraw-action="redo"]') as HTMLButtonElement;
             let base: Box = {x: 0, y: 0, width: 800, height: 600};
             let view: Box = {...base};
             let doc: any = null;
@@ -293,10 +297,14 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             let editing = false;
             let dirty = false;
             let dragId = "";
+            let dragMoved = false;
+            let dragBefore = "";
             let dragStartClientX = 0;
             let dragStartClientY = 0;
             let dragStartX = 0;
             let dragStartY = 0;
+            let undoStack: string[] = [];
+            let redoStack: string[] = [];
 
             const markDirty = (): void => {
                 dirty = true;
@@ -313,6 +321,41 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     selectedId = "";
                     renderAll();
                 }
+            };
+            const snapshot = (): string => JSON.stringify(elements);
+            const updateHistoryButtons = (): void => {
+                undoBtn.disabled = undoStack.length === 0;
+                redoBtn.disabled = redoStack.length === 0;
+            };
+            const pushUndo = (before: string): void => {
+                undoStack.push(before);
+                if (undoStack.length > 50) undoStack.shift();
+                redoStack = [];
+                updateHistoryButtons();
+            };
+            const restore = (raw: string): void => {
+                try {
+                    const next = JSON.parse(raw);
+                    if (Array.isArray(next)) elements = next as ExcalidrawElement[];
+                } catch {
+                    return;
+                }
+                selectedId = "";
+                markDirty();
+                renderAll();
+                updateHistoryButtons();
+            };
+            const undo = (): void => {
+                const before = undoStack.pop();
+                if (before === undefined) return;
+                redoStack.push(snapshot());
+                restore(before);
+            };
+            const redo = (): void => {
+                const next = redoStack.pop();
+                if (next === undefined) return;
+                undoStack.push(snapshot());
+                restore(next);
             };
 
             const setView = (box: Box): void => {
@@ -342,6 +385,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     showMessage("文件还在读取中", 1800, "info");
                     return;
                 }
+                const before = snapshot();
                 const w = type === "arrow" ? 160 : type === "text" ? 80 : 180;
                 const h = type === "arrow" ? 1 : type === "text" ? 26 : 100;
                 const cx = view.x + view.width / 2;
@@ -371,16 +415,19 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 setEditing(true);
                 markDirty();
                 renderAll();
+                pushUndo(before);
             };
 
             const deleteSelected = (): void => {
                 if (!selectedId) return;
                 const index = elements.findIndex(el => String(el.id || "") === selectedId);
                 if (index < 0) return;
+                const before = snapshot();
                 elements.splice(index, 1);
                 selectedId = "";
                 markDirty();
                 renderAll();
+                pushUndo(before);
             };
 
             const save = async (): Promise<void> => {
@@ -407,6 +454,9 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             this.element.querySelector('[data-excalidraw-action="add-text"]')?.addEventListener("click", () => addElement("text"));
             this.element.querySelector('[data-excalidraw-action="delete"]')?.addEventListener("click", deleteSelected);
             this.element.querySelector('[data-excalidraw-action="save"]')?.addEventListener("click", () => void save());
+            undoBtn.addEventListener("click", undo);
+            redoBtn.addEventListener("click", redo);
+            updateHistoryButtons();
 
             let panning = false;
             let lastX = 0;
@@ -428,6 +478,8 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     if (el) {
                         selectedId = id;
                         dragId = id;
+                        dragMoved = false;
+                        dragBefore = snapshot();
                         dragStartClientX = e.clientX;
                         dragStartClientY = e.clientY;
                         dragStartX = n(el.x);
@@ -453,6 +505,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     const el = elements.find(item => String(item.id || "") === dragId);
                     const rect = stage.getBoundingClientRect();
                     if (!el || !rect.width || !rect.height) return;
+                    dragMoved = true;
                     el.x = dragStartX + (e.clientX - dragStartClientX) * view.width / rect.width;
                     el.y = dragStartY + (e.clientY - dragStartClientY) * view.height / rect.height;
                     markDirty();
@@ -469,7 +522,10 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 setView({...view, x: view.x - dx, y: view.y - dy});
             });
             const endPan = (): void => {
+                if (dragId && dragMoved) pushUndo(dragBefore);
                 dragId = "";
+                dragMoved = false;
+                dragBefore = "";
                 panning = false;
                 stage.style.cursor = "";
             };
@@ -484,15 +540,28 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 if (!el || el.type !== "text") return;
                 const next = window.prompt("编辑文本", String(el.text || ""));
                 if (next === null || next === el.text) return;
+                const before = snapshot();
                 el.text = next;
                 markDirty();
                 renderAll();
+                pushUndo(before);
             });
 
             stage.addEventListener("keydown", (e: KeyboardEvent) => {
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
                     e.preventDefault();
                     void save();
+                    return;
+                }
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+                    e.preventDefault();
+                    if (e.shiftKey) redo();
+                    else undo();
+                    return;
+                }
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+                    e.preventDefault();
+                    redo();
                     return;
                 }
                 if (e.key === "Escape") {
@@ -538,6 +607,9 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     elements = Array.isArray(doc.elements) ? doc.elements as ExcalidrawElement[] : [];
                     dirty = false;
                     dirtyLabel.textContent = "";
+                    undoStack = [];
+                    redoStack = [];
+                    updateHistoryButtons();
                     if (!elements.length) {
                         overlay.innerHTML = `<div class="syfe-excalidraw__empty">这个 Excalidraw 文件没有可渲染的元素，点「矩形」开始画</div>`;
                         fit();
