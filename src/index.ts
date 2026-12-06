@@ -298,6 +298,7 @@ export default class FileEditorPlugin extends Plugin {
     private cm6CodeBlockMonacoInput?: HTMLInputElement;
     private cm6FoldAnywhereInput?: HTMLInputElement;
     private cm6CenteredCursorInput?: HTMLInputElement;
+    private cm6FormatToolbarInput?: HTMLInputElement;
     private cm6GutterOpacityInput?: HTMLInputElement;
     private cm6HighlightActiveLineInput?: HTMLInputElement;
     private newTabReplacePlusInput?: HTMLInputElement;
@@ -2238,6 +2239,12 @@ export default class FileEditorPlugin extends Plugin {
         this.cm6CenteredCursorInput.className = "b3-switch";
         addRow("openFiles", "CM6 居中光标", "Markdown 编辑器 = cm6 时生效:光标接近视口上下 1/4 区域时自动滚回视口中央(打字机模式);默认关闭,避免与手动滚动抢控制", this.cm6CenteredCursorInput);
 
+        // CM6 顶部格式工具条(editing-toolbar 最小版)
+        this.cm6FormatToolbarInput = document.createElement("input");
+        this.cm6FormatToolbarInput.type = "checkbox";
+        this.cm6FormatToolbarInput.className = "b3-switch";
+        addRow("openFiles", "CM6 顶部格式工具条", "Markdown 编辑器 = cm6 时生效:编辑面顶部常驻一行格式按钮(加粗/斜体/删除线/行内码/高亮/链接/标题/列表/引用/表格/分隔线);按钮走 CM6 原生命令,保留选区与撤销栈,不抢编辑器焦点", this.cm6FormatToolbarInput);
+
         // CM6 行号不透明度(0-1,越小越浅)
         this.cm6GutterOpacityInput = document.createElement("input");
         this.cm6GutterOpacityInput.type = "number";
@@ -3328,6 +3335,7 @@ export default class FileEditorPlugin extends Plugin {
         if (this.cm6CodeBlockMonacoInput) this.cm6CodeBlockMonacoInput.checked = this.config.cm6CodeBlockMonaco !== false;
         if (this.cm6FoldAnywhereInput) this.cm6FoldAnywhereInput.checked = this.config.cm6FoldAnywhere !== false;
         if (this.cm6CenteredCursorInput) this.cm6CenteredCursorInput.checked = this.config.cm6CenteredCursor === true;
+        if (this.cm6FormatToolbarInput) this.cm6FormatToolbarInput.checked = this.config.cm6FormatToolbar === true;
         if (this.cm6GutterOpacityInput) this.cm6GutterOpacityInput.value = String(this.config.cm6GutterOpacity ?? 0.4);
         if (this.cm6HighlightActiveLineInput) this.cm6HighlightActiveLineInput.checked = this.config.cm6HighlightActiveLine === true;
         if (this.globalReadingModeInput) this.globalReadingModeInput.checked = this.config.globalReadingMode !== false;
@@ -3445,6 +3453,7 @@ export default class FileEditorPlugin extends Plugin {
             cm6CodeBlockMonaco: this.cm6CodeBlockMonacoInput?.checked ?? true,
             cm6FoldAnywhere: this.cm6FoldAnywhereInput?.checked ?? true,
             cm6CenteredCursor: this.cm6CenteredCursorInput?.checked ?? false,
+            cm6FormatToolbar: this.cm6FormatToolbarInput?.checked ?? false,
             // 这两项只在「代码编辑器 / settings.json」里配置,旧版面板无控件;
             // 保存时从生效值回写,避免整份 config 重建把它们抹回默认值
             cm6AutoCloseFence: getResolved("markdown.cm6AutoCloseFence") !== false,

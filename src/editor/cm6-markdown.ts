@@ -32,6 +32,7 @@ import {cm6BlockPreview} from "./cm6-block-preview";
 import {cm6FoldAnywhere} from "./cm6-fold";
 import {cm6CenteredCursor} from "./cm6-centered-cursor";
 import {cm6MediaTimestamps} from "./cm6-media-timestamps";
+import {cm6FormatToolbar} from "./cm6-format-toolbar";
 import {BLOCK_FONT_FAMILY, BLOCK_FONT_SIZE, BLOCK_LINE_HEIGHT} from "./monaco-block";
 import {getLinkIndex} from "../utils/wikilink";
 import {searchBlocksForRef} from "../utils/backlink";
@@ -63,6 +64,8 @@ export interface Cm6MarkdownOptions {
     /** 标题/列表/围栏代码任意位置折叠(obsidian fold-anywhere);缺省关闭 */
     foldAnywhere?: boolean;
     centeredCursor?: boolean;
+    /** 顶部格式工具条(editing-toolbar 最小版);只读态不挂 */
+    formatToolbar?: boolean;
     /** 思源块只读预览:开 = [[ 混合候选(文件 + 思源块)+ siyuan://blocks 链接
      *  在行下渲染只读块卡片;关 = [[ 只补文件、不渲染卡片 */
     siyuanBlockPreview?: boolean;
@@ -974,6 +977,7 @@ export function createCm6MarkdownEditor(
                 },
             }),
             ...(opts.foldAnywhere ? [cm6FoldAnywhere()] : []),
+            ...(opts.formatToolbar && !readOnly ? [cm6FormatToolbar()] : []),
             ...(opts.showMediaTimestamps && opts.onOpenMediaTime ? [cm6MediaTimestamps(opts.onOpenMediaTime, opts.onOpenMediaLoop)] : []),
             ...(opts.centeredCursor && !readOnly ? [cm6CenteredCursor()] : []),
             // 只读阅读态 = **完全相同的 CM6 编辑器**(所有扩展两态一致),只额外
