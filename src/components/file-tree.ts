@@ -1,5 +1,6 @@
 import {Menu, Dialog, confirm, showMessage, IMenu} from "siyuan";
 import {readDir, renameFile, mkdir, writeFile, lsNotebooks, listDocsByPath, importStdMd, readBinaryFile, uploadAsset, insertBlockAtDocTop, removeFile, moveEntry, copyEntry} from "../api/file";
+import {openSafeRenameDialog} from "./safe-rename-dialog";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
 import {isImportMdSourceAssetEnabled} from "../utils/config";
 import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelPath, isRemotePath} from "../utils/path";
@@ -1220,6 +1221,17 @@ export function showFileTreeMenu(
             label: "重命名",
             click: () => renameEntry(path, rootEl, rootPath),
         });
+        if (!isDir && isMarkdownFile(path) && !isRemotePath(path) && !isVirtualPath(path)) {
+            menu.addItem({
+                icon: "iconEdit",
+                label: "重命名并更新引用…",
+                click: () => openSafeRenameDialog(path, async (newPath) => {
+                    await refreshPath(rootEl, dirname(path), rootPath);
+                    await refreshPath(rootEl, dirname(newPath), rootPath);
+                    notifyFilesChanged();
+                }),
+            });
+        }
         menu.addItem({
             icon: "iconTrashcan",
             label: "删除",
@@ -1593,6 +1605,17 @@ openWith.push({
         label: "重命名",
         click: () => renameEntry(path, rootEl, rootPath),
     });
+    if (!isDir && isMarkdownFile(path) && !isRemotePath(path) && !isVirtualPath(path)) {
+        menu.addItem({
+            icon: "iconEdit",
+            label: "重命名并更新引用…",
+            click: () => openSafeRenameDialog(path, async (newPath) => {
+                await refreshPath(rootEl, dirname(path), rootPath);
+                await refreshPath(rootEl, dirname(newPath), rootPath);
+                notifyFilesChanged();
+            }),
+        });
+    }
     // 移动/复制:文件+文件夹,内核/原生双后端(虚拟路径与插件库条目根除外)
     if (!isVirtualPath(path) && !isLibraryEntryRoot(path)) {
         menu.addItem({

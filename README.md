@@ -140,3 +140,4 @@ pnpm package    # 构建 + 打包(一条命令)
 - **任意位置折叠**:从 Obsidian fold-anywhere 迁移,Markdown 编辑器 = cm6 时可在标题、列表、围栏代码和 frontmatter 上折叠;折叠槽点击或 Ctrl-Shift-[ / ] 操作,默认开启,设置 → 文件与打开 → CM6 任意位置折叠
 - **未引用附件**:从 Obsidian attachment-manager 迁移,设置 → 文件与链接 → 未引用附件,扫描图片/PDF/Office/音视频等二进制文件,列出没有被 Markdown 或思源文档引用过的附件,按体积排序;只读扫描,不删除
 - **记住光标位置**:从 Obsidian scrolling 迁移,关闭再打开 Markdown 时回到上次光标行(CM6 编辑/阅读态);只记录行号,不记录像素,设置 → 文件与打开 → 记住光标位置,默认开启
+- **重命名并更新引用**:从 Obsidian advanced-rename-and-delete-handler 迁移,文件树右键 Markdown →「重命名并更新引用…」,先扫描并预览其他 Markdown 中指向它的 wikilink、相对链接和 HTML 属性,确认后重命名并批量改写;代码块、行内代码、YAML frontmatter 和外部链接不动

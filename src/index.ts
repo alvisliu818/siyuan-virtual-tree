@@ -91,6 +91,7 @@ import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {openUnusedAttachmentsDialog} from "./components/unused-attachments-dialog";
+import {openSafeRenameDialog} from "./components/safe-rename-dialog";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -1266,6 +1267,11 @@ export default class FileEditorPlugin extends Plugin {
     // 设置/命令用:打开「未引用附件」扫描面板
     openUnusedAttachments(): void {
         openUnusedAttachmentsDialog(this as any);
+    }
+
+    // 命令/测试用:对指定 Markdown 打开「重命名并更新引用」面板
+    openSafeRename(path: string): void {
+        openSafeRenameDialog(path);
     }
 
     // 打开音视频播放器 Tab("打开方式"用)
