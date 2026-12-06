@@ -10752,3 +10752,9 @@ button.syfe-editor__arrow--exp:hover {
     font-family: inherit;
     line-height: 1.25;
 }
+.syfe-excalidraw__handle {
+    fill: var(--b3-theme-surface);
+    stroke: var(--b3-theme-primary);
+    stroke-width: 1.5;
+    cursor: crosshair;
+}

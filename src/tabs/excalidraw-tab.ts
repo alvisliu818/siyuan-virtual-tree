@@ -203,13 +203,27 @@ function renderElement(el: ExcalidrawElement): string {
     return `<rect x="${x}" y="${y}" width="${Math.max(1, w)}" height="${Math.max(1, h)}" rx="${rx}" ${attrs}${rot}/>`;
 }
 
+function renderHandles(el: ExcalidrawElement): string {
+    if (el.type !== "line" && el.type !== "arrow") return "";
+    const points = Array.isArray(el.points) ? el.points.map(pointOf) : [];
+    if (!points.length) return "";
+    const indexes = points.length <= 10 ? points.map((_, index) => index) : [0, points.length - 1];
+    const x = n(el.x), y = n(el.y);
+    return indexes.map(index => {
+        const point = points[index];
+        return `<circle class="syfe-excalidraw__handle" data-excalidraw-handle="${index}" cx="${x + point[0]}" cy="${y + point[1]}" r="5"/>`;
+    }).join("");
+}
+
 function renderSvg(elements: ExcalidrawElement[], selectedId: string): string {
     return elements.map((el, index) => {
         const inner = renderElement(el);
         if (!inner) return "";
         const id = String(el.id || `el-${index}`);
-        const selected = id === selectedId ? " syfe-excalidraw__el--selected" : "";
-        return `<g class="syfe-excalidraw__el${selected}" data-excalidraw-id="${esc(id)}">${inner}</g>`;
+        const isSelected = id === selectedId;
+        const selected = isSelected ? " syfe-excalidraw__el--selected" : "";
+        const handles = isSelected ? renderHandles(el) : "";
+        return `<g class="syfe-excalidraw__el${selected}" data-excalidraw-id="${esc(id)}">${inner}${handles}</g>`;
     }).join("");
 }
 
@@ -298,6 +312,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             let editing = false;
             let dirty = false;
             let dragId = "";
+            let dragHandleIndex = -1;
             let dragMoved = false;
             let dragBefore = "";
             let dragStartClientX = 0;
@@ -544,14 +559,36 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             stage.addEventListener("pointerdown", (e: PointerEvent) => {
                 if (e.button !== 0) return;
                 stage.focus({preventScroll: true});
+                const handle = (e.target as Element)?.closest?.("[data-excalidraw-handle]") as Element | null;
+                if (editing && handle) {
+                    const group = handle.closest("[data-excalidraw-id]") as Element | null;
+                    const id = group?.getAttribute("data-excalidraw-id") || "";
+                    const el = elements.find(item => String(item.id || "") === id);
+                    const index = Number(handle.getAttribute("data-excalidraw-handle"));
+                    if (group && el && Number.isInteger(index)) {
+                        selectElement(id, group);
+                        dragId = id;
+                        dragHandleIndex = index;
+                        dragMoved = false;
+                        dragBefore = snapshot();
+                        capturePointer(e.pointerId);
+                        stage.style.cursor = "crosshair";
+                        return;
+                    }
+                }
                 const target = (e.target as Element)?.closest?.("[data-excalidraw-id]") as Element | null;
                 if (editing && target) {
                     const id = target.getAttribute("data-excalidraw-id") || "";
                     const el = elements.find(item => String(item.id || "") === id);
                     if (el) {
                         selectedId = id;
-                        selectElement(id, target);
+                        if (el.type === "text") {
+                            selectElement(id, target);
+                        } else {
+                            renderAll();
+                        }
                         dragId = id;
+                        dragHandleIndex = -1;
                         dragMoved = false;
                         dragBefore = snapshot();
                         dragStartClientX = e.clientX;
@@ -573,6 +610,20 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 stage.style.cursor = "grabbing";
             });
             stage.addEventListener("pointermove", (e: PointerEvent) => {
+                if (dragId && dragHandleIndex >= 0) {
+                    const el = elements.find(item => String(item.id || "") === dragId);
+                    const rect = stage.getBoundingClientRect();
+                    if (!el || !rect.width || !rect.height) return;
+                    const points = Array.isArray(el.points) ? el.points : [];
+                    const point = points[dragHandleIndex];
+                    if (!point) return;
+                    point[0] = view.x + (e.clientX - rect.left) * view.width / rect.width - n(el.x);
+                    point[1] = view.y + (e.clientY - rect.top) * view.height / rect.height - n(el.y);
+                    dragMoved = true;
+                    markDirty();
+                    renderAll();
+                    return;
+                }
                 if (dragId) {
                     const el = elements.find(item => String(item.id || "") === dragId);
                     const rect = stage.getBoundingClientRect();
@@ -596,6 +647,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             const endPan = (): void => {
                 if (dragId && dragMoved) pushUndo(dragBefore);
                 dragId = "";
+                dragHandleIndex = -1;
                 dragMoved = false;
                 dragBefore = "";
                 panning = false;
