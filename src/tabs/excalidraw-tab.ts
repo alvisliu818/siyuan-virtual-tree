@@ -270,6 +270,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
         <button class="b3-button b3-button--text" data-excalidraw-action="add-text" title="添加文本">文本</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="delete" title="删除选中元素">删除</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="save" title="保存到 .excalidraw">保存</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="export-svg" title="导出同名 SVG">导出</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="undo" title="撤销 (Ctrl+Z)">撤销</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="redo" title="重做 (Ctrl+Shift+Z)">重做</button>
         <span class="syfe-excalidraw__dirty" data-excalidraw-dirty></span>
@@ -447,6 +448,23 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 }
             };
 
+            const exportSvg = async (): Promise<void> => {
+                if (!doc) {
+                    showMessage("文件还在读取中", 1800, "info");
+                    return;
+                }
+                const box = elements.length ? boundsOf(elements) : base;
+                const outPath = path.replace(/\.excalidraw$/i, "") + ".svg";
+                const body = renderSvg(elements, "");
+                const content = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${box.x} ${box.y} ${box.width} ${box.height}" width="${box.width}" height="${box.height}">${body}</svg>`;
+                try {
+                    await writeFile(outPath, content);
+                    showMessage(`已导出 ${basename(outPath)}`, 1800, "info");
+                } catch (e: any) {
+                    showMessage(`导出失败:${e?.message || e}`, 4000, "error");
+                }
+            };
+
             editBtn.addEventListener("click", () => setEditing(!editing));
             this.element.querySelector('[data-excalidraw-action="add-rect"]')?.addEventListener("click", () => addElement("rectangle"));
             this.element.querySelector('[data-excalidraw-action="add-ellipse"]')?.addEventListener("click", () => addElement("ellipse"));
@@ -454,6 +472,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             this.element.querySelector('[data-excalidraw-action="add-text"]')?.addEventListener("click", () => addElement("text"));
             this.element.querySelector('[data-excalidraw-action="delete"]')?.addEventListener("click", deleteSelected);
             this.element.querySelector('[data-excalidraw-action="save"]')?.addEventListener("click", () => void save());
+            this.element.querySelector('[data-excalidraw-action="export-svg"]')?.addEventListener("click", () => void exportSvg());
             undoBtn.addEventListener("click", undo);
             redoBtn.addEventListener("click", redo);
             updateHistoryButtons();
