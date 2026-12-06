@@ -228,9 +228,18 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
         // 全在活动分屏(聚焦会盖住文档)且要求分栏 → 落到 openTab 新开分栏
         const elsewhere = wantsSplitOpen(opts) ? pickTabOutsideActiveWnd(matches) : null;
         if (!wantsSplitOpen(opts) || elsewhere) {
-            const tab = ((elsewhere || matches[0]) as any).parent;
+            const target = (elsewhere || matches[0]) as any;
+            const tab = target.parent;
             if (tab?.headElement) {
                 (tab.headElement as HTMLElement).click();
+            }
+            // 链接里带了行号/符号锚点时,复用的代码页签也要跳过去(code-link)
+            const ref = consumePendingRef(path);
+            if (ref?.line && target._editor) {
+                const line = Math.max(1, Number(ref.line) || 1);
+                target._editor.revealLineInCenter(line);
+                target._editor.setPosition({lineNumber: line, column: 1});
+                target._editor.focus();
             }
             // 文件在思源之外被改过(别的编辑器/git 切换分支/脚本生成)时,
             // 只切标签会一直显示旧内容 —— 这里同步一次。有未保存修改时**不动**,

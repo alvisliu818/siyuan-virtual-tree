@@ -11,9 +11,11 @@
 // 不回环。openFileTab 只在点击时调用(与 backlink-panel ↔ markdown-tab 同款
 // 运行时循环引用,webpack 下安全)。
 import {showMessage} from "siyuan";
-import {readDir} from "../api/file";
+import {readDir, readTextFile} from "../api/file";
 import {DirEntry} from "../types";
+import {TEXT_EXTENSIONS} from "../constants";
 import {basename, dirname, extname, isSiyuanPath, joinPath, pathDepth} from "./path";
+import {findCodeSymbolLine} from "./code-outline";
 import {isRemotePath, unwrapVirtualFileUrl} from "./path";
 import {getRoots, MountItem} from "../mount-tree";
 import {parseFileRef, stripFileRef, setPendingRef, FileRef} from "./file-ref";
@@ -438,6 +440,24 @@ export async function openLinkFromEditor(plugin: IOpenLinkPlugin, fromPath: stri
     if (!resolved.ambiguous && !isRemotePath(resolved.path) && !await fileExists(resolved.path)) {
         showMessage(`链接目标不存在:${resolved.path}`, 3500, "error");
         return;
+    }
+    // code-link:代码/文本链接的 #Symbol 或 #L42 转成行号,交给代码页签定位。
+    if (ref && !ref.line && ref.anchor) {
+        const ext = extname(resolved.path).toLowerCase();
+        if (ext !== ".md" && ext !== ".markdown" && TEXT_EXTENSIONS.has(ext)) {
+            const lnum = /^L(\d+)$/i.exec(ref.anchor);
+            if (lnum) {
+                ref.line = Number(lnum[1]);
+            } else {
+                try {
+                    const text = await readTextFile(resolved.path);
+                    const line = findCodeSymbolLine(text, resolved.path, ref.anchor);
+                    if (line) ref.line = line;
+                } catch {
+                    // 读不到源码就保持原标题锚点,不阻断打开
+                }
+            }
+        }
     }
     if (ref) setPendingRef(resolved.path, ref);
     openFileTab(plugin as any, resolved.path);

@@ -15,8 +15,7 @@ function add(out: CodeSymbol[], name: string, kind: string, line: number) {
     out.push({name: clean, kind, line});
 }
 
-export function parseCodeOutline(text: string, path: string): CodeSymbol[] {
-    const ext = extname(path).toLowerCase();
+export function parseCodeOutline(text: string, path: string): CodeSymbol[] {    const ext = extname(path).toLowerCase();
     const lines = text.split(/\r?\n/);
     const out: CodeSymbol[] = [];
     for (let i = 0; i < lines.length; i++) {
@@ -73,4 +72,13 @@ export function parseCodeOutline(text: string, path: string): CodeSymbol[] {
         }
     }
     return out.sort((a, b) => a.line - b.line);
+}
+
+// 代码链接:按符号名反查行号(code-link 的 `file.ts#Symbol` 最小支持)。
+// 同名符号取第一个;找不到返回 null。只覆盖 parseCodeOutline 能识别的符号。
+export function findCodeSymbolLine(text: string, path: string, name: string): number | null {
+    const want = String(name || "").trim();
+    if (!want) return null;
+    const hit = parseCodeOutline(text, path).find(s => s.name === want);
+    return hit ? hit.line : null;
 }

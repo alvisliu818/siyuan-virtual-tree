@@ -118,6 +118,7 @@ import {initTracetime, stopTracetime, flushTracetime as flushTracetimeData, getT
 import {openTracetimeDialog} from "./components/tracetime-dialog";
 import {scanDuplicateAttachments as scanDuplicateAttachmentsData} from "./utils/attachment-duplicates";
 import {openDuplicateAttachmentsDialog} from "./components/duplicate-attachments-dialog";
+import {openLinkFromEditor} from "./utils/wikilink";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -1374,6 +1375,11 @@ export default class FileEditorPlugin extends Plugin {
         }
         setPendingRef(path, {path, line: targetLine});
         openFileTab(this as any, path);
+    }
+
+    // 脚本/测试用:按 Markdown 链接语义打开链接(支持 file://、双链目标与 #Symbol/#L42)
+    openLinkAt(rawUrl: string, fromPath = ""): Promise<void> {
+        return openLinkFromEditor(this as any, fromPath, rawUrl);
     }
 
     // 保存所有打开的插件 Markdown/代码页签(跳过未修改的)
