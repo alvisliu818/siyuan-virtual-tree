@@ -639,6 +639,53 @@ export default class FileEditorPlugin extends Plugin {
             callback: () => openExtensionMarket(this),
         });
 
+        // Commander:把迁移进来的工具注册到思源命令面板,避免只能从设置页找
+        this.addCommand({
+            langKey: "openUnlinkedFiles",
+            hotkey: "",
+            callback: () => openUnlinkedFilesDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openUnusedAttachments",
+            hotkey: "",
+            callback: () => openUnusedAttachmentsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openBrokenLinks",
+            hotkey: "",
+            callback: () => openBrokenLinksDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openFileProps",
+            hotkey: "",
+            callback: () => openFilePropsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openTemplates",
+            hotkey: "",
+            callback: () => void openTemplatesDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openSpacedRepetition",
+            hotkey: "",
+            callback: () => openSpacedRepetitionDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openSqlConsole",
+            hotkey: "",
+            callback: () => openSqlConsoleDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openDiagnostics",
+            hotkey: "",
+            callback: () => openDiagnosticsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openCssSnippets",
+            hotkey: "",
+            callback: () => openCssSnippetsDialog(this as any),
+        });
+
         // 命令:打开终端
         this.addCommand({
             langKey: "openTerminal",

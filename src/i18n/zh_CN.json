@@ -2,5 +2,14 @@
     "globalSearch": "全局搜索",
     "openFileManager": "文件管理器",
     "openTerminal": "打开终端",
-    "oneDriveSync": "OneDrive 同步"
+    "oneDriveSync": "OneDrive 同步",
+    "openUnlinkedFiles": "未链接文件",
+    "openUnusedAttachments": "未引用附件",
+    "openBrokenLinks": "检查失效双链",
+    "openFileProps": "编辑文件属性",
+    "openTemplates": "模板管理",
+    "openSpacedRepetition": "开始间隔重复复习",
+    "openSqlConsole": "SQL 查询",
+    "openDiagnostics": "插件诊断",
+    "openCssSnippets": "CSS 片段"
 }
