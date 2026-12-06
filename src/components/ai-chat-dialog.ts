@@ -10,6 +10,7 @@ import {
     type AiConfig,
     type AiMessage,
 } from "../api/ai";
+import {buildContextMessage, collectActiveTabContext} from "../utils/ai-context";
 
 const STORAGE_KEY = "ai-hub.json";
 
@@ -53,6 +54,9 @@ export function openAiChatDialog(plugin: Plugin): void {
             <div class="syfe-ai__compose">
                 <textarea class="b3-text-field" id="syfe-ai-input" rows="3" placeholder="输入问题，Enter 发送，Shift+Enter 换行"></textarea>
                 <div class="syfe-ai__sendrow">
+                    <label class="syfe-ai__context" title="只读取当前可见的插件 Markdown/代码页签，不读取思源原生文档">
+                        <input type="checkbox" id="syfe-ai-context"> 附带当前页签正文
+                    </label>
                     <span class="syfe-orphan__status" id="syfe-ai-status"></span>
                     <button class="b3-button" id="syfe-ai-send">发送</button>
                 </div>
@@ -67,6 +71,7 @@ export function openAiChatDialog(plugin: Plugin): void {
     const messagesEl = dialog.element.querySelector("#syfe-ai-messages") as HTMLElement;
     const inputEl = dialog.element.querySelector("#syfe-ai-input") as HTMLTextAreaElement;
     const sendBtn = dialog.element.querySelector("#syfe-ai-send") as HTMLButtonElement;
+    const contextEl = dialog.element.querySelector("#syfe-ai-context") as HTMLInputElement;
     const statusEl = dialog.element.querySelector("#syfe-ai-status") as HTMLElement;
     const baseInput = dialog.element.querySelector("#syfe-ai-base") as HTMLInputElement;
     const modelInput = dialog.element.querySelector("#syfe-ai-model-input") as HTMLInputElement;
@@ -136,13 +141,25 @@ export function openAiChatDialog(plugin: Plugin): void {
         history.push({role: "user", content: text});
         renderMessages();
         const request: AiMessage[] = [];
-        if (cfg.systemPrompt.trim()) request.push({role: "system", content: cfg.systemPrompt.trim()});
+        let systemContent = cfg.systemPrompt.trim();
+        let contextNote = "";
+        if (contextEl.checked) {
+            const ctx = collectActiveTabContext(plugin as any);
+            if (ctx) {
+                const context = buildContextMessage(ctx);
+                systemContent = systemContent ? `${systemContent}\n\n${context}` : context;
+                contextNote = `已附带 ${ctx.path}`;
+            } else {
+                contextNote = "未找到可附带的页签";
+            }
+        }
+        if (systemContent) request.push({role: "system", content: systemContent});
         request.push(...history);
         try {
             const reply = await chatCompletion(cfg, request);
             history.push({role: "assistant", content: reply});
             renderMessages();
-            statusEl.textContent = "完成";
+            statusEl.textContent = contextNote ? `完成，${contextNote}` : "完成";
         } catch (e) {
             const msg = (e as Error)?.message || String(e);
             statusEl.textContent = `失败：${msg}`;
