@@ -151,3 +151,4 @@ pnpm package    # 构建 + 打包(一条命令)
 - **Draw.io**:从 Obsidian drawio 迁移,文件树右键 `.drawio` / `.dio` →「用 Draw.io 打开…」,通过 embed.diagrams.net 的 postMessage 协议加载与回写原文件;需要联网,离线时只提示加载失败,不改文件
 - **网页浏览器**:从 Obsidian browser 迁移为对话框形态,设置行「打开网页浏览器…」或命令面板「网页浏览器」,支持地址栏、刷新、外部打开与收藏(`web-browser.json`);受站点 X-Frame-Options/CSP 限制时用外部打开
 - **媒体录制**:从 Obsidian audio-recorder / media-journal 迁移,设置行「打开媒体录制…」或命令面板「媒体录制」,支持麦克风、摄像头、屏幕三种来源,MediaRecorder 录制后保存到思源 `assets` 并复制资源链接;屏幕录制走系统选择器,无权限时只提示,不产生文件
+- **PDF 查看**:从 Obsidian office-suite 的 PDF 能力迁移,`.pdf` 由独立只读页签打开,使用 Electron/Chromium 原生 PDF 阅读器(页码、缩放、下载、打印),支持反向链接面板和外部应用打开
