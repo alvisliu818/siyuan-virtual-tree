@@ -10080,3 +10080,43 @@ button.syfe-editor__arrow--exp:hover {
     .syfe-pbrowser__grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
     .syfe-pbrowser__cover { height: 90px; }
 }
+
+/* 虚拟文件夹(abstract-folder 轻量版) */
+.syfe-afolder { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; }
+.syfe-afolder__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.syfe-afolder__search { flex: 1 1 220px; min-width: 180px; }
+.syfe-afolder__toggle { display: flex; align-items: center; gap: 4px; font-size: 12px; opacity: .8; white-space: nowrap; }
+.syfe-afolder__stats { font-size: 12px; opacity: .65; padding: 1px 0 3px; }
+.syfe-afolder__body { flex: 1 1 auto; min-height: 0; display: flex; gap: 12px; }
+.syfe-afolder__tree { flex: 0 0 340px; min-width: 0; overflow: auto; border: 1px solid var(--b3-border-color); border-radius: 8px; padding: 6px; background: var(--b3-theme-background); }
+.syfe-afolder__detail { flex: 1 1 auto; min-width: 0; overflow: auto; border: 1px solid var(--b3-border-color); border-radius: 8px; padding: 14px 16px; background: var(--b3-theme-background); }
+.syfe-afolder__node { display: flex; align-items: center; gap: 4px; min-height: 27px; border-radius: 5px; cursor: pointer; user-select: none; }
+.syfe-afolder__node:hover { background: var(--b3-theme-surface); }
+.syfe-afolder__node.is-active { background: var(--b3-theme-primary-lightest, #eef4ff); color: var(--b3-theme-primary); }
+.syfe-afolder__caret { flex: none; width: 17px; height: 22px; border: 0; background: transparent; color: inherit; opacity: .7; cursor: pointer; padding: 0; font-size: 11px; }
+.syfe-afolder__caret.is-empty { display: inline-block; cursor: default; }
+.syfe-afolder__name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.syfe-afolder__count { flex: none; font-size: 10px; opacity: .55; min-width: 17px; text-align: right; padding-right: 5px; }
+.syfe-afolder__cycle { font-size: 11px; color: var(--b3-theme-error); opacity: .8; padding: 3px 0; }
+.syfe-afolder__cyclehead { margin: 8px 4px 4px; padding-top: 7px; border-top: 1px dashed var(--b3-border-color); font-size: 11px; font-weight: 600; color: var(--b3-theme-error); opacity: .75; }
+.syfe-afolder__more { font-size: 11px; opacity: .55; padding: 8px; text-align: center; }
+.syfe-afolder__placeholder { padding: 34px 14px; text-align: center; font-size: 13px; opacity: .6; line-height: 1.8; }
+.syfe-afolder__detailhead { border-bottom: 1px solid var(--b3-border-color); padding-bottom: 9px; }
+.syfe-afolder__detailtitle { font-size: 20px; font-weight: 600; line-height: 1.35; word-break: break-word; }
+.syfe-afolder__detailpath { margin-top: 4px; font-size: 11px; opacity: .55; word-break: break-all; }
+.syfe-afolder__actions { padding: 9px 0 2px; }
+.syfe-afolder__tags { display: flex; flex-wrap: wrap; gap: 5px; margin: 2px 0 8px; }
+.syfe-afolder__tag { font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--b3-theme-primary-lightest, #eef4ff); color: var(--b3-theme-primary); }
+.syfe-afolder__section { margin-top: 13px; }
+.syfe-afolder__section h4 { margin: 0 0 6px; font-size: 12px; opacity: .6; font-weight: 600; }
+.syfe-afolder__chip { display: inline-flex; align-items: center; margin: 0 6px 6px 0; padding: 3px 9px; border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-surface); color: var(--b3-theme-on-surface); font-size: 12px; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-afolder__chip:hover { border-color: var(--b3-theme-primary); color: var(--b3-theme-primary); }
+.syfe-afolder__field { display: flex; gap: 10px; font-size: 12px; line-height: 1.7; }
+.syfe-afolder__field span { flex: 0 0 110px; opacity: .55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-afolder__field b { flex: 1 1 auto; min-width: 0; font-weight: 400; word-break: break-word; }
+.syfe-afolder__muted { font-size: 12px; opacity: .45; }
+.syfe-afolder__hint { margin-top: 22px; padding-top: 10px; border-top: 1px dashed var(--b3-border-color); font-size: 11px; opacity: .5; line-height: 1.7; }
+@media (max-width: 760px) {
+    .syfe-afolder__body { flex-direction: column; }
+    .syfe-afolder__tree { flex: 0 0 45%; }
+}
