@@ -26,5 +26,6 @@
     "openDuplicateAttachments": "查找重复附件",
     "openAttachmentImport": "导入附件",
     "openDocHighlights": "提取文档要点",
-    "openDocClean": "文档清洗"
+    "openDocClean": "文档清洗",
+    "openPropertyBrowser": "属性画廊"
 }
