@@ -2205,9 +2205,9 @@ export default class FileEditorPlugin extends Plugin {
         openTabLabel.append(
             openTabCheck, document.createTextNode(" 总是新开页签"),
             document.createElement("br"),
-            previewCheck, document.createTextNode(" 文件树单击用预览页签（标题斜体；双击或与页签交互后常驻，仅 Markdown/代码）"),
+            previewCheck, document.createTextNode(" 文件树单击用预览页签（标题斜体；双击或与页签交互后常驻）"),
         );
-        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击 Markdown/代码先开临时页签，再点另一个文件会复用替换，双击或点击页签内容/标题后转为常驻。默认都关闭，保持原有去重行为", openTabLabel);
+        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。默认都关闭，保持原有去重行为", openTabLabel);
 
         const viewRulesBtn = document.createElement("button");
         viewRulesBtn.className = "b3-button b3-button--outline";

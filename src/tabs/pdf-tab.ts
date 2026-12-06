@@ -9,6 +9,7 @@ import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {openPdfInfoDialog} from "../components/pdf-info-dialog";
 
 export interface IPluginForPdfTab {
@@ -19,8 +20,8 @@ export interface IPluginForPdfTab {
 
 interface PdfTabInstance {
     element: HTMLElement;
-    data: { path?: string };
-    parent?: { updateTitle?: (t: string) => void; headElement?: HTMLElement };
+    data: { path?: string; preview?: boolean };
+    parent?: { updateTitle?: (t: string) => void; close?: () => void; headElement?: HTMLElement };
     _path?: string;
     _url?: string;
     _backlink?: BacklinkPanel;
@@ -30,7 +31,7 @@ function escapeHTML(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { position?: "right" | "bottom" }): void {
+export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -42,6 +43,7 @@ export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { posi
         if (!wantsSplitOpen(opts) || elsewhere) {
             const tab = ((elsewhere || matches[0]) as any).parent;
             if (tab?.headElement) (tab.headElement as HTMLElement).click();
+            if (!opts?.preview) promotePreviewTab(tab);
             return;
         }
     }
@@ -51,7 +53,7 @@ export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { posi
             id: plugin.name + PDF_TAB_TYPE,
             icon: "iconFile",
             title: basename(path),
-            data: {path},
+            data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
         openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
@@ -70,6 +72,7 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
             this.element.classList.add("syfe-pdf-tab");
             this.element.dataset.syfePath = path;
             this._path = path;
+            if (this.data?.preview) beginPreviewTab(this, path);
 
             const name = basename(path);
             this.element.innerHTML = `

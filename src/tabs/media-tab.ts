@@ -20,6 +20,7 @@ import {loadMarks, upsertMark, removeMark, saveMarks, type MediaMark} from "../u
 import {openTreeFileWithExternalApp} from "../utils/external-app";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 // 分屏记笔记:把当前时间戳链接插进可见的 Markdown 页签光标处(快捷键可在设置里改)
 import {insertMarkdownIntoVisibleTab} from "./markdown-tab";
 // 自定义快捷键组合的解析与匹配
@@ -46,8 +47,8 @@ const HOTKEY_INSERT_DEFAULT = DEFAULT_CONFIG.mediaHotkeyInsert; // "Shift+K"
 // 播放器 Tab 实例上附加的字段
 interface MediaTabInstance {
     element: HTMLElement;
-    data: { path?: string };
-    parent?: { updateTitle?: (t: string) => void; headElement?: HTMLElement };
+    data: { path?: string; preview?: boolean };
+    parent?: { updateTitle?: (t: string) => void; close?: () => void; headElement?: HTMLElement };
     _path?: string;
     _objectUrl?: string; // 当前媒体的 blob URL(destroy / 切换时需释放)
     _disposables?: Array<() => void>;
@@ -77,7 +78,7 @@ function formatDuration(sec: number): string {
 
 // 打开播放器 Tab(同文件去重,聚焦已有 Tab)
 // opts.position 指定时,在指定方向以分栏方式打开
-export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { position?: "right" | "bottom" }): void {
+export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -94,6 +95,7 @@ export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { 
             if (tab?.headElement) {
                 (tab.headElement as HTMLElement).click();
             }
+            if (!opts?.preview) promotePreviewTab(tab);
             // 链接里带了时间点:复用的页签也要跳过去并播放
             const ref = peekPendingRef(path);
             if (ref) {
@@ -116,7 +118,7 @@ export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { 
             id: plugin.name + MEDIA_TAB_TYPE,
             icon: kind === "audio" ? "iconRecord" : "iconVideo",
             title: basename(path),
-            data: {path},
+            data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
         openNewTab: isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
@@ -134,6 +136,7 @@ export function createMediaTabConfig(plugin: IPluginForMediaTab) {
                 return;
             }
             this.element.classList.add("syfe-media-tab");
+            if (this.data?.preview) beginPreviewTab(this, path);
             // 定位用:虚拟文档树面板的「定位」按钮靠该属性识别当前打开的文件
             this.element.dataset.syfePath = path;
             this._disposables = [];
