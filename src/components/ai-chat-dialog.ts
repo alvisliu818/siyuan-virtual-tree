@@ -11,6 +11,7 @@ import {
     type AiMessage,
 } from "../api/ai";
 import {buildContextMessage, collectActiveTabContext} from "../utils/ai-context";
+import {buildRagContext, retrieveRelevantNotes, type RagHit} from "../utils/ai-rag";
 
 const STORAGE_KEY = "ai-hub.json";
 
@@ -57,6 +58,9 @@ export function openAiChatDialog(plugin: Plugin): void {
                     <label class="syfe-ai__context" title="只读取当前可见的插件 Markdown/代码页签，不读取思源原生文档">
                         <input type="checkbox" id="syfe-ai-context"> 附带当前页签正文
                     </label>
+                    <label class="syfe-ai__context" title="按关键词扫描 /data 下的 Markdown，把最相关的 3 篇片段发给模型；不是向量检索，勾选后才会读取并发送">
+                        <input type="checkbox" id="syfe-ai-rag"> 引用相关笔记
+                    </label>
                     <span class="syfe-orphan__status" id="syfe-ai-status"></span>
                     <button class="b3-button" id="syfe-ai-send">发送</button>
                 </div>
@@ -72,6 +76,7 @@ export function openAiChatDialog(plugin: Plugin): void {
     const inputEl = dialog.element.querySelector("#syfe-ai-input") as HTMLTextAreaElement;
     const sendBtn = dialog.element.querySelector("#syfe-ai-send") as HTMLButtonElement;
     const contextEl = dialog.element.querySelector("#syfe-ai-context") as HTMLInputElement;
+    const ragEl = dialog.element.querySelector("#syfe-ai-rag") as HTMLInputElement;
     const statusEl = dialog.element.querySelector("#syfe-ai-status") as HTMLElement;
     const baseInput = dialog.element.querySelector("#syfe-ai-base") as HTMLInputElement;
     const modelInput = dialog.element.querySelector("#syfe-ai-model-input") as HTMLInputElement;
@@ -153,8 +158,25 @@ export function openAiChatDialog(plugin: Plugin): void {
                 contextNote = "未找到可附带的页签";
             }
         }
+        if (ragEl.checked) {
+            statusEl.textContent = "检索相关笔记…";
+            let hits: RagHit[] = [];
+            try {
+                hits = await retrieveRelevantNotes(text);
+            } catch {
+                hits = [];
+            }
+            if (hits.length) {
+                const rag = buildRagContext(hits);
+                systemContent = systemContent ? `${systemContent}\n\n${rag}` : rag;
+                contextNote = [contextNote, `已引用 ${hits.length} 篇笔记`].filter(Boolean).join("，");
+            } else {
+                contextNote = [contextNote, "未找到相关笔记"].filter(Boolean).join("，");
+            }
+        }
         if (systemContent) request.push({role: "system", content: systemContent});
         request.push(...history);
+        statusEl.textContent = "请求中…";
         try {
             const reply = await chatCompletion(cfg, request);
             history.push({role: "assistant", content: reply});

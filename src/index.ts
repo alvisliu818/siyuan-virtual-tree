@@ -109,6 +109,7 @@ import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {openVaultLogDialog} from "./components/vault-log-dialog";
 import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog";
 import {setPendingRef} from "./utils/file-ref";
+import {retrieveRelevantNotes} from "./utils/ai-rag";
 import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
 import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
@@ -1706,6 +1707,11 @@ export default class FileEditorPlugin extends Plugin {
         openAiChatDialog(this as any);
     }
 
+    // 脚本/测试用:AI 对话的本地笔记关键词检索
+    retrieveAiContext(query: string): Promise<Array<{path: string; score: number; snippet: string}>> {
+        return retrieveRelevantNotes(query);
+    }
+
     // 命令/脚本用:打开库变更日志
     openVaultLog(): void {
         void openVaultLogDialog(this as any);
@@ -2170,7 +2176,7 @@ export default class FileEditorPlugin extends Plugin {
         aiBtn.className = "b3-button b3-button--outline";
         aiBtn.textContent = "打开 AI 对话…";
         aiBtn.addEventListener("click", () => openAiChatDialog(this as any));
-        addRow("openFiles", "AI 对话", "OpenAI 兼容 Chat Completions（OpenAI / Ollama / LM Studio / vLLM），支持多轮对话与系统提示词；接口地址、模型和 Key 存 ai-hub.json，请求走 Node/内核代理避免 CORS", aiBtn);
+        addRow("openFiles", "AI 对话", "OpenAI 兼容 Chat Completions（OpenAI / Ollama / LM Studio / vLLM），支持多轮对话、系统提示词与「引用相关笔记」关键词检索（非向量库）；接口地址、模型和 Key 存 ai-hub.json，请求走 Node/内核代理避免 CORS", aiBtn);
 
         const vaultLogBtn = document.createElement("button");
         vaultLogBtn.className = "b3-button b3-button--outline";
