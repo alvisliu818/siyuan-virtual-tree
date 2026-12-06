@@ -28,5 +28,6 @@
     "openDocHighlights": "Extract document highlights",
     "openDocClean": "Clean document",
     "openPropertyBrowser": "Property gallery",
+    "openPropertyQuery": "Property query",
     "openAbstractFolder": "Virtual folders"
 }
