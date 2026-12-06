@@ -25,6 +25,7 @@ import {syncCm6StyleVars} from "./editor/cm6-markdown";
 import {createMediaTabConfig, openMediaTab} from "./tabs/media-tab";
 import {createPdfTabConfig, openPdfTab} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
+import {createExcalidrawTabConfig} from "./tabs/excalidraw-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
 import {createTerminalTabConfig, openTerminalTab, applyTerminalStatusBarVisibility} from "./tabs/terminal-tab";
@@ -613,6 +614,8 @@ export default class FileEditorPlugin extends Plugin {
         this.addTab(asSiyuanCustom(createPdfTabConfig(this as any)));
         // Jupyter Notebook(.ipynb)查看与编辑
         this.addTab(asSiyuanCustom(createNotebookTabConfig(this as any)));
+        // Excalidraw(.excalidraw JSON)只读预览
+        this.addTab(asSiyuanCustom(createExcalidrawTabConfig(this as any)));
         // 新标签页(接管顶部「+」后打开的启动台:搜索 + 固定 + 最近打开 + 收藏)
         this.addTab(asSiyuanCustom(createStartTabConfig(this as any)));
         this.addTab(asSiyuanCustom(createSearchTabConfig(this as any)));
