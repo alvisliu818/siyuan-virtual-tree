@@ -1,4 +1,4 @@
-import {Menu, Plugin, showMessage} from "siyuan";
+import {Menu, Plugin, confirm, showMessage} from "siyuan";
 import {
     WORKSPACE_ROOT,
     DEFAULT_TERMINAL_SERVER_URL,
@@ -27,6 +27,7 @@ import {createPdfTabConfig, openPdfTab} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
 import {createExcalidrawTabConfig} from "./tabs/excalidraw-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
+import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
 import {createTerminalTabConfig, openTerminalTab, applyTerminalStatusBarVisibility} from "./tabs/terminal-tab";
 import {createMountTreeTabConfig, openMountTreeTab} from "./tabs/mount-tree-tab";
@@ -69,6 +70,17 @@ import {openDockOrganizerDialog} from "./components/dock-organizer-dialog";
 import {disposeDockOrganizer, initDockOrganizer} from "./utils/dock-organizer";
 import {openStatusOrganizerDialog} from "./components/status-organizer-dialog";
 import {disposeStatusOrganizer, initStatusOrganizer} from "./utils/status-organizer";
+import {
+    clearMessages as clearMessageCenter,
+    disposeMessageCenter,
+    getMessageSettings,
+    getMessages as getMessageCenterEntries,
+    initMessageCenter,
+    setMessageMaxEntries,
+    setMessageRecord,
+    subscribeMessageCenter,
+    unreadMessageCount,
+} from "./utils/message-center";
 import {loadRecents, addRecent, addRecentDoc, flushRecents, reloadRecentsIfChanged} from "./recent-files";
 import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHANGED_EVENT} from "./start-page";
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
@@ -263,6 +275,9 @@ export default class FileEditorPlugin extends Plugin {
     // 顶栏「扩展市场」图标:元素引用(显隐控制)+ 设置面板开关
     private marketTopBarIconEl?: HTMLElement;
     private marketTopBarIconInput?: HTMLInputElement;
+    // 顶栏「消息中心」图标 + 未读数角标
+    private messageTopBarIconEl?: HTMLElement;
+    private messageBadgeUnsubscribe?: () => void;
     // 顶栏「习惯与目标」图标(显隐跟随 plannerEnabled)
     private plannerTopBarIconEl?: HTMLElement;
     // 顶栏「OneDrive 同步」图标:点击弹出同步任务快捷菜单
@@ -582,6 +597,7 @@ export default class FileEditorPlugin extends Plugin {
             await initCurrentViewRules(this);
             await initAttachmentLocation(this);
             await initTracetime(this);
+            await initMessageCenter(this);
             initDiagnostics();
             // 库变更日志:启动后按需自动打点(距上次超过 20 小时),再挂每小时检查
             void initVaultLog(this).catch(e => console.warn("[siyuan-file-editor] 库变更日志初始化失败:", e));
@@ -621,6 +637,8 @@ export default class FileEditorPlugin extends Plugin {
         this.addTab(asSiyuanCustom(createSearchTabConfig(this as any)));
         // 版本比较页签(历史版本 ↔ 当前内容,或两个历史版本互比)
         this.addTab(asSiyuanCustom(createDiffTabConfig(this as any)));
+        // 消息中心(snackbar 归档)
+        this.addTab(asSiyuanCustom(createMessagesTabConfig(this as any)));
         this.addTab(asSiyuanCustom(createTerminalTabConfig(this as any)));
         // 习惯与目标:全屏面板 Tab。工厂必须始终注册(布局恢复可能带着 planner 页签;
         // 功能开关只控制数据引擎与入口可见性,不控制 Tab 工厂)
@@ -847,6 +865,11 @@ export default class FileEditorPlugin extends Plugin {
             hotkey: "",
             callback: () => openMusicPlayerDialog(this),
         });
+        this.addCommand({
+            langKey: "openMessageCenter",
+            hotkey: "",
+            callback: () => openMessagesTab(this as any),
+        });
 
         // 命令:打开终端
         this.addCommand({
@@ -898,6 +921,17 @@ export default class FileEditorPlugin extends Plugin {
             callback: () => openExtensionMarket(this),
         });
 
+        // 顶栏图标:消息中心(含未读数角标)
+        this.messageTopBarIconEl = this.addTopBar({
+            icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2 1-5a8 8 0 1 1 17-5Z"/><path d="M8 11h8M8 14h5"/></svg>`,
+            title: "消息中心",
+            position: "right",
+            callback: () => openMessagesTab(this as any),
+        });
+        this.messageTopBarIconEl.classList.add("syfe-message-topbar");
+        this.applyMessageBadge();
+        this.messageBadgeUnsubscribe = subscribeMessageCenter(() => this.applyMessageBadge());
+
         // 顶栏图标:OneDrive 云同步。点击弹出任务快捷菜单(立即同步/预览/管理/账号)
         this.odTopBarIconEl = this.addTopBar({
             icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18h10a4 4 0 0 0 .7-7.94A6 6 0 0 0 6.2 9.2 4.4 4.4 0 0 0 7 18Z"/><path d="M9.5 14.2 12 11.7l2.5 2.5"/><path d="M12 11.7V17"/></svg>`,
@@ -939,6 +973,25 @@ export default class FileEditorPlugin extends Plugin {
     private applyPlannerTopBarIcon(): void {
         if (!this.plannerTopBarIconEl) return;
         this.plannerTopBarIconEl.style.display = this.config.plannerEnabled === false ? "none" : "";
+    }
+
+    // 顶栏消息中心角标:按未读数同步;0 时移除角标。
+    private applyMessageBadge(): void {
+        if (!this.messageTopBarIconEl) return;
+        const unread = unreadMessageCount();
+        let badge = this.messageTopBarIconEl.querySelector<HTMLElement>(".syfe-message-badge");
+        if (!unread) {
+            badge?.remove();
+            this.messageTopBarIconEl.setAttribute("aria-label", "消息中心");
+            return;
+        }
+        if (!badge) {
+            badge = document.createElement("span");
+            badge.className = "syfe-message-badge";
+            this.messageTopBarIconEl.appendChild(badge);
+        }
+        badge.textContent = unread > 99 ? "99+" : String(unread);
+        this.messageTopBarIconEl.setAttribute("aria-label", `消息中心(${unread} 条未读)`);
     }
 
     // OneDrive 同步快捷入口:顶栏图标/命令面板共用。
@@ -1324,6 +1377,14 @@ export default class FileEditorPlugin extends Plugin {
         }
         try {
             disposeStatusOrganizer();
+        } catch {
+            // ignore
+        }
+        // 消息中心:断开 snackbar 观察器并落盘
+        try {
+            this.messageBadgeUnsubscribe?.();
+            this.messageBadgeUnsubscribe = undefined;
+            disposeMessageCenter();
         } catch {
             // ignore
         }
@@ -2796,7 +2857,48 @@ export default class FileEditorPlugin extends Plugin {
         statusOrganizerBtn.className = "b3-button b3-button--outline";
         statusOrganizerBtn.textContent = "管理状态栏图标…";
         statusOrganizerBtn.addEventListener("click", () => openStatusOrganizerDialog(this as any));
-        addRow("appearance", "状态栏整理", "从 Obsidian ribbon-organizer 的状态栏能力迁移：勾选隐藏状态栏条目，按 data-statusbar-entry 持久化；插件停用时自动恢复，不移动顺序", statusOrganizerBtn);
+        addRow("appearance", "状态栏整理", "从 Obsidian ribbon-organizer 的状态栏能力迁移：勾选隐藏状态栏条目，并用 ↑ / ↓ 在左侧或右侧内调整顺序；按 data-statusbar-entry 持久化；插件停用时自动恢复隐藏项并尽量还原顺序", statusOrganizerBtn);
+
+        // ---------- 消息中心 ----------
+        const msgOpenBtn = document.createElement("button");
+        msgOpenBtn.className = "b3-button b3-button--outline";
+        msgOpenBtn.textContent = "打开消息中心…";
+        msgOpenBtn.addEventListener("click", () => openMessagesTab(this as any));
+        addRow("messages", "打开消息中心", "从 Obsidian obsidian-messages 迁移：监听思源右下角 snackbar 提示，按日期归档，支持未读标记、全部已读、单条删除与清空", msgOpenBtn);
+
+        const msgRecordInput = document.createElement("input");
+        msgRecordInput.type = "checkbox";
+        msgRecordInput.className = "b3-switch";
+        msgRecordInput.checked = getMessageSettings().record;
+        msgRecordInput.addEventListener("change", () => setMessageRecord(msgRecordInput.checked));
+        addRow("messages", "记录 snackbar 提示", "自动记录所有插件通过 showMessage 弹出的提示（含错误、同步状态与任务提醒）；关闭后不再新增记录，已有记录仍可查看", msgRecordInput);
+
+        const msgMaxSelect = document.createElement("select");
+        msgMaxSelect.className = "b3-select";
+        msgMaxSelect.innerHTML = `
+            <option value="200">200 条</option>
+            <option value="500">500 条</option>
+            <option value="1000">1000 条</option>
+            <option value="2000">2000 条</option>`;
+        msgMaxSelect.value = String(getMessageSettings().maxEntries);
+        msgMaxSelect.addEventListener("change", () => setMessageMaxEntries(Number(msgMaxSelect.value)));
+        addRow("messages", "最多保留", "超过上限时自动删除最旧的消息（硬上限 5000 条）", msgMaxSelect);
+
+        const msgClearBtn = document.createElement("button");
+        msgClearBtn.className = "b3-button b3-button--outline";
+        msgClearBtn.textContent = "清空消息记录…";
+        msgClearBtn.addEventListener("click", () => {
+            const count = getMessageCenterEntries().length;
+            if (!count) {
+                showMessage("没有可清空的消息记录", 2000, "info");
+                return;
+            }
+            confirm("清空消息记录", `清空 ${count} 条消息记录？此操作不可恢复。`, () => {
+                clearMessageCenter();
+                showMessage(`已清空 ${count} 条消息记录`, 2000, "info");
+            }, () => {});
+        });
+        addRow("messages", "清空消息记录", "删除当前保存的全部消息，不影响思源 snackbar 本身，也不影响其它插件的消息", msgClearBtn);
 
         const cssSnippetsBtn = document.createElement("button");
         cssSnippetsBtn.className = "b3-button b3-button--outline";
@@ -3026,6 +3128,7 @@ export default class FileEditorPlugin extends Plugin {
 
         // ---------- 页面注册(树顺序) ----------
         addRowsPage("appearance", "外观");
+        addRowsPage("messages", "消息中心");
         addRowsPage("openFiles", "文件与打开");
         addRowsPage("office", "Office");
         addRowsPage("media", "音视频播放器");
