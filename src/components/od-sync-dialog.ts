@@ -52,13 +52,19 @@ export function openOdSyncDialog(plugin: any): void {
                                     <option value="pull">仅拉取</option>
                                 </select>
                             </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>自动同步</span>
+                                <input class="b3-text-field" id="syfe-od-auto" type="number" min="0" step="1" placeholder="0 = 关闭;单位分钟" />
+                            </div>
                         </div>
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__hint">
                                 白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。<br />
-                                与局域网同步共用一套三方引擎:基线比对、冲突跳过、绝不自动删除本地文件;
-                                远端删除后本地仍在的文件会持续提示,本地有新改动时会重建远端。<br />
+                                与局域网同步共用一套三方引擎:基线比对、绝不自动删除本地文件;
+                                两侧都改过的文件会自动留「（冲突副本 时间）」并让本端版本接管原路径,
+                                不再卡死在冲突里;远端删除后本地仍在的文件会持续提示,本地有新改动时会重建远端。<br />
+                                自动同步按分钟轮询(0 = 关闭;插件启动 20 秒后开始检查,仅本窗口运行)。<br />
                                 <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头);云端经 Graph API 直连,
                                 桌面/移动端行为一致。需先在「OneDrive」设置页完成账号授权。
                             </div>
@@ -104,6 +110,7 @@ export function openOdSyncDialog(plugin: any): void {
         inputOf("#syfe-od-root").value = t?.localRoot || "";
         inputOf("#syfe-od-remote").value = t?.remotePath || "";
         (q("#syfe-od-dir") as HTMLSelectElement).value = t?.direction || "both";
+        inputOf("#syfe-od-auto").value = t ? String(t.autoMinutes || 0) : "";
         taOf("#syfe-od-include").value = t?.includeRules || "";
         taOf("#syfe-od-exclude").value = t?.excludeRules || "";
     };
@@ -122,6 +129,7 @@ export function openOdSyncDialog(plugin: any): void {
             direction: ((q("#syfe-od-dir") as HTMLSelectElement).value || "both") as OdSyncTask["direction"],
             includeRules: taOf("#syfe-od-include").value,
             excludeRules: taOf("#syfe-od-exclude").value,
+            autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-od-auto").value) || 0)),
             lastSyncTs: existing?.lastSyncTs,
         };
     };
@@ -231,7 +239,7 @@ export function openOdSyncDialog(plugin: any): void {
     }));
 
     // 报告文本(与局域网同步同款分类;从 report 对象本地拼装,避免引 lan-sync 的展示函数)
-    function formatReport(report: {pushed: string[]; pulled: string[]; deletedRemote: string[]; remoteDeleted: string[]; conflicts: string[]; skipped: string[]}): string {
+    function formatReport(report: {pushed: string[]; pulled: string[]; deletedRemote: string[]; remoteDeleted: string[]; conflicts: string[]; conflictCopies: string[]; skipped: string[]}): string {
         const lines: string[] = [];
         const push = (label: string, list: string[]) => {
             if (list.length === 0) return;
@@ -243,6 +251,7 @@ export function openOdSyncDialog(plugin: any): void {
         push("拉取本地", report.pulled);
         push("已提交云端删除", report.deletedRemote);
         push("云端已删除(本地保留)", report.remoteDeleted);
+        push("冲突已留副本", report.conflictCopies);
         push("冲突跳过", report.conflicts);
         push("其他跳过", report.skipped);
         if (lines.length === 0) lines.push("两侧已一致,无需同步");

@@ -70,7 +70,7 @@ import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, runLanSyncTask, parseLanSyncTasks, formatLanSyncReport} from "./api/lan-sync";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
-import {runOdSyncTask, parseOdSyncTasks} from "./api/onedrive-sync";
+import {runOdSyncTask, parseOdSyncTasks, startOdAutoSync, stopOdAutoSync} from "./api/onedrive-sync";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOneDriveDialog} from "./components/onedrive-dialog";
 import {initOneDriveStore} from "./api/onedrive";
@@ -707,6 +707,8 @@ export default class FileEditorPlugin extends Plugin {
 
     async onLayoutReady(): Promise<void> {
         this.config = await loadConfig(this);
+        // OneDrive 自动同步:按任务的 autoMinutes 轮询(启动 20s 后首查;配置就位后再起表)
+        startOdAutoSync(this as any);
         const mobile = isMobileFrontend();
         // settings.json(VS Code 风格用户设置):优先级高于 config.json。
         // 读完后把值回写进 config,这样所有读 plugin.config 的既有代码都自动拿到最终值,
@@ -980,6 +982,12 @@ export default class FileEditorPlugin extends Plugin {
     onunload(): void {
         // 摘掉本轮登记的全局监听器/observer(入口 banner 会在下一轮再兜一次)
         disposeAllGlobal();
+        // OneDrive 自动同步:停轮询
+        try {
+            stopOdAutoSync();
+        } catch {
+            // ignore
+        }
         // 局域网同步服务端:停监听(重载/卸载后端口才能被新一轮占用)
         try {
             stopLanSyncServer();
@@ -1741,7 +1749,7 @@ export default class FileEditorPlugin extends Plugin {
         odSyncBtn.className = "b3-button b3-button--text";
         odSyncBtn.textContent = "云同步任务…";
         odSyncBtn.addEventListener("click", () => openOdSyncDialog(this));
-        addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录双向同步(基线三方比对,冲突跳过,绝不自动删本地)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径", odSyncBtn);
+        addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录双向同步(基线三方比对,冲突自动留副本,绝不自动删本地;支持按分钟自动同步)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径", odSyncBtn);
 
         // ---------- Outlook 邮箱 ----------
         const omBtn = document.createElement("button");

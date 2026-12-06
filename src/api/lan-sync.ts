@@ -65,11 +65,12 @@ export interface LanSyncReport {
     deletedRemote: string[];
     remoteDeleted: string[];   // 对端已删除但本地保留,仅报告
     conflicts: string[];
+    conflictCopies: string[];  // 冲突已留副本("原路径 → 副本路径")
     skipped: string[];         // 超限/读取失败等
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
-    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], conflicts: [], skipped: []};
+    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], conflicts: [], conflictCopies: [], skipped: []};
 }
 
 // ===== 任务存取(配置里的 lanSyncTasks JSON 串) =====
@@ -706,6 +707,10 @@ export function pickSyncFs(task: {localRoot: string}): {fs: SyncFs; root: string
 }
 
 // ===== 基线快照(跨窗口共享,存插件存储) =====
+//
+// 逐文件 checkpoint:每处理完一个条目就更新内存基线并节流落盘(800ms),
+// 而不是整轮结束才写。中途崩溃/关窗时,已推送成功的文件不会在下一轮被
+// 误判成"两侧都改"而反复冲突。
 
 interface BaselineEntry {
     size: number;
@@ -717,21 +722,45 @@ interface BaselineEntry {
 type BaselineStore = Record<string, Record<string, BaselineEntry>>; // taskId → rel → entry
 const BASELINE_KEY = "lan-sync-baseline.json";
 
+let baselineCache: BaselineStore | null = null;
+let baselineWriteChain: Promise<void> = Promise.resolve();
+let baselineFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
 async function loadBaseline(plugin: Plugin): Promise<BaselineStore> {
+    if (baselineCache) return baselineCache;
     try {
         const data = await plugin.loadData(BASELINE_KEY);
-        return data && typeof data === "object" ? data as BaselineStore : {};
+        baselineCache = data && typeof data === "object" ? data as BaselineStore : {};
     } catch {
-        return {};
+        baselineCache = {};
     }
+    return baselineCache;
 }
 
-async function saveBaseline(plugin: Plugin, store: BaselineStore): Promise<void> {
-    try {
-        await plugin.saveData(BASELINE_KEY, store);
-    } catch (e) {
-        console.error("[siyuan-file-editor] 保存局域网同步基线失败:", e);
+function scheduleBaselineSave(plugin: Plugin): void {
+    if (baselineFlushTimer) return;
+    baselineFlushTimer = setTimeout(() => {
+        baselineFlushTimer = null;
+        void flushBaseline(plugin);
+    }, 800);
+}
+
+async function flushBaseline(plugin: Plugin): Promise<void> {
+    if (baselineFlushTimer) {
+        clearTimeout(baselineFlushTimer);
+        baselineFlushTimer = null;
     }
+    if (!baselineCache) return;
+    // 冻结快照,避免异步写盘期间基线继续变化
+    const snapshot = JSON.parse(JSON.stringify(baselineCache)) as BaselineStore;
+    baselineWriteChain = baselineWriteChain.then(async () => {
+        try {
+            await plugin.saveData(BASELINE_KEY, snapshot);
+        } catch (e) {
+            console.error("[siyuan-file-editor] 保存同步基线失败:", e);
+        }
+    });
+    await baselineWriteChain;
 }
 
 // ===== 同步执行 =====
@@ -802,7 +831,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     onProgress?.("比对差异...");
     const baselineAll = await loadBaseline(plugin);
     const baseline: Record<string, BaselineEntry> = baselineAll[taskId] || {};
-    const newBaseline: Record<string, BaselineEntry> = {};
+    // 旧基线的副本:未访问到的条目保留原值(中途崩溃不丢基线)
+    const next: Record<string, BaselineEntry> = {...baseline};
+    const commit = (rel: string, entry: BaselineEntry | null): void => {
+        if (entry) next[rel] = entry; else delete next[rel];
+        if (!preview) {
+            baselineAll[taskId] = next;
+            scheduleBaselineSave(plugin);
+        }
+    };
     const rels = Array.from(new Set([...Object.keys(local), ...Object.keys(remoteMap), ...Object.keys(baseline)]));
 
     // 推送(本地读→远端写→按远端真实 mtime/size 记基线)
@@ -810,12 +847,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const buf = await localFs.read(localRoot, rel);
         const wr = await remote.write(rel, buf.dataBase64, meta.mtimeMs);
         report.pushed.push(rel);
-        newBaseline[rel] = {
+        commit(rel, {
             size: meta.size,
             localMtime: meta.mtimeMs,
             remoteSize: wr?.size && wr.size > 0 ? wr.size : meta.size,
             remoteMtime: wr?.mtimeMs && wr.mtimeMs > 0 ? wr.mtimeMs : meta.mtimeMs,
-        };
+        });
     };
     // 拉取(远端读→本地写 modTime 对齐→**stat 回读校验落地**,size 不符视为失败不记基线)
     const doPull = async (rel: string, rmeta: FileMeta): Promise<void> => {
@@ -826,21 +863,84 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             throw new Error(`写入后校验失败(期望 ${rmeta.size} 字节,实际 ${st ? st.size : "无"})`);
         }
         report.pulled.push(rel);
-        newBaseline[rel] = {size: rmeta.size, localMtime: st.mtimeMs, remoteSize: rmeta.size, remoteMtime: rmeta.mtimeMs};
+        commit(rel, {size: rmeta.size, localMtime: st.mtimeMs, remoteSize: rmeta.size, remoteMtime: rmeta.mtimeMs});
+    };
+
+    // ===== 冲突副本 =====
+    // 两侧都改过时不再只是"跳过":把要输的一侧另存为副本,另一侧接管原路径,
+    // 两侧内容都保住,基线随之前进(否则同一个文件会永远卡在冲突里)。
+    // 命名沿用 EasySync 模板:原名（冲突副本 yyyy-MM-dd HHmm）.扩展名,撞名加序号。
+    const reserved = new Set<string>();
+    const copyStamp = (ms: number): string => {
+        const d = new Date(Number.isFinite(ms) && ms > 0 ? ms : Date.now());
+        const p2 = (n: number): string => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}${p2(d.getMinutes())}`;
+    };
+    const conflictCopyRel = (rel: string, ms: number, sameCopy?: (meta: FileMeta | undefined) => boolean): string => {
+        const slash = rel.lastIndexOf("/");
+        const dir = slash >= 0 ? rel.slice(0, slash + 1) : "";
+        const base = slash >= 0 ? rel.slice(slash + 1) : rel;
+        const dot = base.lastIndexOf(".");
+        const stem = dot > 0 ? base.slice(0, dot) : base;
+        const ext = dot > 0 ? base.slice(dot) : "";
+        const stamp = copyStamp(ms);
+        for (let i = 0; i < 50; i++) {
+            const suffix = i === 0 ? "" : " " + (i + 1);
+            const candidate = `${dir}${stem}（冲突副本 ${stamp}${suffix}）${ext}`;
+            const lm = local[candidate];
+            const rm = remoteMap[candidate];
+            if (!lm && !rm && !reserved.has(candidate) && !next[candidate]) return candidate;
+            // 上一轮副本已落盘但后续推送/拉取失败:内容相同就复用,别每轮再造一份
+            if (sameCopy && (lm || rm) && sameCopy(lm || rm)) return candidate;
+        }
+        return `${dir}${stem}（冲突副本 ${stamp} ${Date.now().toString(36)}）${ext}`;
+    };
+    const sameCopy = (meta: FileMeta | undefined, src: FileMeta): boolean =>
+        !!meta && meta.size === src.size && Math.abs((meta.mtimeMs || 0) - (src.mtimeMs || 0)) <= 2000;
+    // 远端副本的 mtime 是上传时间(不是源文件时间),只按大小判同,避免失败重试每轮再造一份
+    const sameCopySize = (meta: FileMeta | undefined, src: FileMeta): boolean =>
+        !!meta && meta.size === src.size;
+    const resolveConflict = async (rel: string, l: FileMeta, r: FileMeta): Promise<void> => {
+        if (l.size > cap || r.size > cap) {
+            throw new Error(`超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+        }
+        if (pullable && !pushable) {
+            // 仅拉取:远端胜。本地旧版留本地副本,再拉远端覆盖原路径。
+            const localBuf = await localFs.read(localRoot, rel);
+            const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
+            await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs);
+            reserved.add(copyRel);
+            report.conflictCopies.push(`${rel} → ${copyRel}`);
+            await doPull(rel, r);
+            return;
+        }
+        // 双向/仅推送:本地胜。远端旧版留远端副本,再推本地覆盖原路径。
+        const remoteBuf = await remote.read(rel);
+        const copyRel = conflictCopyRel(rel, r.mtimeMs, meta => sameCopySize(meta, r));
+        await remote.write(copyRel, remoteBuf.dataBase64, remoteBuf.mtimeMs || r.mtimeMs);
+        reserved.add(copyRel);
+        report.conflictCopies.push(`${rel} → ${copyRel}`);
+        await doPush(rel, l);
     };
 
     for (const rel of rels) {
         const l = local[rel];
         const r = remoteMap[rel];
         const b = baseline[rel];
+        if (!l && !r) {
+            // 两侧都已删除(或规则把两侧都排除了):基线退役,别让它永远挂着
+            commit(rel, null);
+            continue;
+        }
         if (l && !r) {
             if (b) {
+                const everRemote = b.remoteSize > 0 || b.remoteMtime > 0;
                 // 远端已删、本地还在:本地已改 → 推送重建远端;未改 → 只报告保留基线
                 const localChanged = l.size !== b.size || l.mtimeMs !== b.localMtime;
                 if (localChanged && pushable) {
                     if (l.size > cap) {
                         report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
-                        newBaseline[rel] = b;
+                        commit(rel, b);
                         continue;
                     }
                     if (!preview) {
@@ -848,15 +948,18 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             await doPush(rel, l);
                         } catch (e) {
                             report.skipped.push(`${rel}(推送失败: ${(e as Error)?.message || e})`);
-                            newBaseline[rel] = b;
+                            commit(rel, b);
                         }
                     } else {
                         report.pushed.push(rel);
-                        newBaseline[rel] = b;
+                        commit(rel, b);
                     }
+                } else if (!everRemote) {
+                    // 从未上过云的本端文件(典型:pull-only 多出来的旧副本):静默保留
+                    commit(rel, b);
                 } else {
                     report.remoteDeleted.push(rel);
-                    newBaseline[rel] = b;
+                    commit(rel, b);
                 }
             } else if (pushable) {
                 // 本地新文件 → 推送
@@ -875,7 +978,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
             } else {
                 // pull-only:本地多出来的文件不动,保持现状
-                newBaseline[rel] = {size: l.size, localMtime: l.mtimeMs, remoteSize: 0, remoteMtime: 0};
+                commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: 0, remoteMtime: 0});
             }
             continue;
         }
@@ -887,18 +990,19 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         try {
                             await remote.remove(rel);
                             report.deletedRemote.push(rel);
+                            commit(rel, null);
                         } catch (e) {
                             report.skipped.push(`${rel}(删除远端失败: ${(e as Error)?.message || e})`);
-                            newBaseline[rel] = b;
+                            commit(rel, b);
                         }
                     } else {
                         report.deletedRemote.push(rel);
-                        newBaseline[rel] = b;
+                        commit(rel, null);
                     }
                 } else {
                     // pull-only 不允许传播删除:报告方向限制,保留基线
                     report.skipped.push(`${rel}(本地已删除,但方向为仅拉取,无法提交远端删除)`);
-                    newBaseline[rel] = b;
+                    commit(rel, b);
                 }
             } else if (pullable) {
                 // 远端新文件 → 拉取
@@ -916,7 +1020,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     report.pulled.push(rel);
                 }
             } else {
-                newBaseline[rel] = {size: 0, localMtime: 0, remoteSize: r.size, remoteMtime: r.mtimeMs};
+                commit(rel, {size: 0, localMtime: 0, remoteSize: r.size, remoteMtime: r.mtimeMs});
             }
             continue;
         }
@@ -924,7 +1028,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const localChanged = !b || l.size !== b.size || l.mtimeMs !== b.localMtime;
         const remoteChanged = !b || r.size !== b.remoteSize || r.mtimeMs !== b.remoteMtime;
         if (!localChanged && !remoteChanged) {
-            newBaseline[rel] = b!;
+            commit(rel, b!);
             continue;
         }
         if (localChanged && !remoteChanged && pushable) {
@@ -937,11 +1041,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     await doPush(rel, l);
                 } catch (e) {
                     report.skipped.push(`${rel}(推送失败: ${(e as Error)?.message || e})`);
-                    newBaseline[rel] = b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs};
+                    commit(rel, b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
                 }
             } else {
                 report.pushed.push(rel);
-                newBaseline[rel] = b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs};
+                commit(rel, b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
             }
             continue;
         }
@@ -955,22 +1059,39 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     await doPull(rel, r);
                 } catch (e) {
                     report.skipped.push(`${rel}(拉取失败: ${(e as Error)?.message || e})`);
-                    newBaseline[rel] = b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs};
+                    commit(rel, b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
                 }
             } else {
                 report.pulled.push(rel);
-                newBaseline[rel] = b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs};
+                commit(rel, b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
             }
             continue;
         }
-        // 两侧都改(或改的一侧不允许该方向)→ 冲突跳过
-        report.conflicts.push(rel);
-        newBaseline[rel] = b || {size: l!.size, localMtime: l!.mtimeMs, remoteSize: r!.size, remoteMtime: r!.mtimeMs};
+        // 两侧都改(或改的一侧不允许该方向)
+        if (!b) {
+            // 首次同步两侧都有且内容不同:不猜哪侧对,保留原样,基线记当前状态
+            report.conflicts.push(rel);
+            commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
+            continue;
+        }
+        if (preview) {
+            report.conflicts.push(rel);
+            report.conflictCopies.push(`${rel} → (预览)将保留冲突副本`);
+            commit(rel, b);
+            continue;
+        }
+        try {
+            await resolveConflict(rel, l, r);
+        } catch (e) {
+            report.conflicts.push(rel);
+            report.skipped.push(`${rel}(冲突留副本失败: ${(e as Error)?.message || e})`);
+            commit(rel, b);
+        }
     }
 
     if (!preview) {
-        baselineAll[taskId] = newBaseline;
-        await saveBaseline(plugin, baselineAll);
+        baselineAll[taskId] = next;
+        await flushBaseline(plugin);
     }
     return report;
 }
@@ -1022,6 +1143,7 @@ export function formatLanSyncReport(report: LanSyncReport): string {
     push("拉取本地", report.pulled);
     push("已提交对端删除", report.deletedRemote);
     push("对端已删除(本地保留)", report.remoteDeleted);
+    push("冲突已留副本", report.conflictCopies);
     push("冲突跳过", report.conflicts);
     push("其他跳过", report.skipped);
     if (lines.length === 0) lines.push("两侧已一致,无需同步");

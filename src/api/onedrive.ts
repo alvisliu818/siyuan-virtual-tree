@@ -143,6 +143,8 @@ function formEncode(fields: Record<string, string>): string {
 
 function decodeJson(resp: {bytes: ArrayBuffer; status: number}, op: string): any {
     const text = new TextDecoder().decode(new Uint8Array(resp.bytes));
+    // 204/空响应(DELETE、部分 PATCH)是成功,不是解析失败
+    if (!text.trim()) return null;
     try {
         return JSON.parse(text);
     } catch {
@@ -199,20 +201,52 @@ async function ensureAccessToken(): Promise<string> {
 
 // ==== Graph API 封装 ====
 
-// Graph 错误转可读信息
+// Graph 错误转可读信息(带 status/code,同步层据此判断 404/410)
 function graphError(json: any, op: string, status: number): Error {
     const code = String(json?.error?.code || "");
     const msg = String(json?.error?.message || "");
-    if (status === 401) return new Error(`${op}失败:令牌无效或已过期(401)`);
-    if (status === 404) return new Error(`${op}失败:文件或目录不存在(404)`);
-    if (code === "nameAlreadyExists") return new Error(`${op}失败:同名文件或目录已存在`);
-    if (code === "invalidAuthenticationToken") return new Error(`${op}失败:令牌无效,请重新授权`);
-    return new Error(`${op}失败: ${msg || code || "HTTP " + status}`);
+    let text = `${op}失败: ${msg || code || "HTTP " + status}`;
+    if (status === 401) text = `${op}失败:令牌无效或已过期(401)`;
+    else if (status === 404) text = `${op}失败:文件或目录不存在(404)`;
+    else if (code === "nameAlreadyExists") text = `${op}失败:同名文件或目录已存在`;
+    else if (code === "invalidAuthenticationToken") text = `${op}失败:令牌无效,请重新授权`;
+    const err = new Error(text);
+    (err as any).status = status;
+    (err as any).code = code;
+    return err;
 }
 
-// Graph 请求(JSON 响应);401 时刷新令牌重试一次
+// 绝对 URL(Graph 分页 nextLink / deltaLink)与相对路径统一
+function graphUrl(pathOrUrl: string): string {
+    return /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : GRAPH + pathOrUrl;
+}
+
+// 429/503/504 退避重试(Graph 大目录/高频同步会撞限流;优先尊重 Retry-After)
+const RETRYABLE_STATUS = new Set([429, 503, 504]);
+const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
+async function requestWithRetry(
+    url: string,
+    init: {method: string; headers: Record<string, string>; body: string | Uint8Array | null},
+): Promise<{status: number; json?: any; bytes: ArrayBuffer; headers: Record<string, string>}> {
+    let last: {status: number; bytes: ArrayBuffer; headers: Record<string, string>} | null = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+        const resp = await httpRequest(url, init);
+        last = resp;
+        if (!RETRYABLE_STATUS.has(resp.status)) return resp;
+        const retryAfter = Number(resp.headers?.["retry-after"]);
+        const delay = Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(retryAfter * 1000, 30_000)
+            : Math.min(1000 * Math.pow(2, attempt), 16_000);
+        console.warn(`[siyuan-file-editor] Graph ${resp.status} 限流,${Math.round(delay / 1000)}s 后重试(${attempt + 1}/5): ${url.slice(0, 160)}`);
+        await sleep(delay + Math.floor(Math.random() * 250));
+    }
+    return last!;
+}
+
+// Graph 请求(JSON 响应);401 时刷新令牌重试一次,429/5xx 退避
 async function odGraph<T = any>(method: string, graphPath: string, body?: string | Uint8Array, contentType?: string): Promise<{status: number; json: T | null; bytes: ArrayBuffer}> {
-    const doReq = async (token: string) => await httpRequest(GRAPH + graphPath, {
+    const doReq = async (token: string) => await requestWithRetry(graphUrl(graphPath), {
         method,
         headers: {
             Authorization: `Bearer ${token}`,
@@ -235,9 +269,10 @@ async function odGraph<T = any>(method: string, graphPath: string, body?: string
 
 // Graph 请求(二进制响应,如文件下载)
 async function odGraphBytes(method: string, graphPath: string): Promise<ArrayBuffer> {
-    const doReq = async (token: string) => await httpRequest(GRAPH + graphPath, {
+    const doReq = async (token: string) => await requestWithRetry(graphUrl(graphPath), {
         method,
         headers: {Authorization: `Bearer ${token}`, Accept: "application/json"},
+        body: null,
     });
     let resp = await doReq(await ensureAccessToken());
     if (resp.status === 401) {
@@ -252,16 +287,25 @@ async function odGraphBytes(method: string, graphPath: string): Promise<ArrayBuf
 
 // ==== 路径与条目 ====
 
-// 云端绝对路径 → Graph 路径段:根返回 "/root",其他 "/root:/path"(无结尾冒号情形已归一)
+// 云端绝对路径 → Graph 路径段:根返回 "/me/drive/root",其他 "/me/drive/root:/path"
 function graphItemPath(cloud: string): string {
     const p = cloud.replace(/\/+$/, "");
-    if (!p || p === "/") return "/root";
-    return "/root:" + encodeGraphPath(p);
+    if (!p || p === "/") return "/me/drive/root";
+    return "/me/drive/root:" + encodeGraphPath(p);
 }
 
-// Graph 的 path: 段里 "/" 合法但 ":" 等保留字符需编码;只编码冒号/百分号,保留 "/"
+// 子项集合:根 "/me/drive/root/children",子目录 "/me/drive/root:/path:/children"
+// (Graph 的 path 形式在路径后必须再补一个冒号,少了就是 404)
+function graphChildrenPath(cloud: string): string {
+    const p = cloud.replace(/\/+$/, "");
+    if (!p || p === "/") return "/me/drive/root/children";
+    return graphItemPath(cloud) + ":/children";
+}
+
+// Graph 的 path: 段里 "/" 合法但其他保留字符需编码;逐段 encodeURIComponent,
+// 保留分隔符(空格/井号/百分号/中文都能安全进 URL)
 function encodeGraphPath(p: string): string {
-    return p.replace(/%/g, "%25").replace(/:/g, "%3A");
+    return p.split("/").map(seg => encodeURIComponent(seg)).join("/");
 }
 
 // 云端路径 → driveItem id(缓存:列目录与按路径查询都回填)
@@ -302,10 +346,11 @@ export async function odListDir(vPath: string): Promise<DirEntry[]> {
 
     const vBase = OD_PREFIX + (cloud === "/" ? "" : cloud);
     const entries: DirEntry[] = [];
-    let next: string | null = graphItemPath(cloud) + "/children?$top=200";
+    let next: string | null = graphChildrenPath(cloud)
+        + "?$top=200&$select=id,name,size,folder,file,lastModifiedDateTime";
     let guard = 0;
-    while (next && guard++ < 50) {
-        const page: any = await odGraph<any>("GET", next.startsWith(GRAPH) ? next.slice(GRAPH.length) : next);
+    while (next && guard++ < 200) {
+        const page: any = await odGraph<any>("GET", next);
         const json: any = page.json;
         for (const it of (json?.value || []) as any[]) {
             const name = String(it.name || "");
@@ -334,6 +379,57 @@ export async function odQuota(): Promise<{quota: number; used: number}> {
     const {json} = await odGraph<any>("GET", "/me/drive?$select=quota");
     const q = json?.quota || {};
     return {quota: Number(q.total) || 0, used: Number(q.used) || 0};
+}
+
+// ==== 增量变更(Graph delta)====
+
+// delta 要的字段:文件/文件夹判定、父目录 id(路径迁移)、服务端 mtime、删除标记
+const DELTA_SELECT = "id,name,size,file,folder,parentReference,lastModifiedDateTime,deleted";
+
+export interface OdDeltaItem {
+    id: string;
+    name?: string;
+    size?: number;
+    file?: any;
+    folder?: any;
+    deleted?: any;
+    parentReference?: {id?: string};
+    lastModifiedDateTime?: string;
+}
+
+// 目录条目 id(同步根解析用;不存在时抛 404)
+export async function odItemId(vPath: string): Promise<string> {
+    if (!isOneDrivePath(vPath)) throw new Error(`不是 OneDrive 路径: ${vPath}`);
+    const cloud = cloudDirOf(vPath);
+    const {json} = await odGraph<any>("GET", graphItemPath(cloud) + "?$select=id");
+    const id = String(json?.id || "");
+    if (!id) throw new Error("无法解析 OneDrive 条目 ID");
+    return id;
+}
+
+// 查询目录的 delta:首次(无 deltaLink)返回该目录下全量条目,末尾给 deltaLink;
+// 之后带 deltaLink 只返回变更(含 deleted 墓碑)。分页 nextLink 按服务端原样请求。
+export async function odDelta(vPath: string, deltaLink?: string): Promise<{items: OdDeltaItem[]; deltaLink: string}> {
+    if (!isOneDrivePath(vPath)) throw new Error(`不是 OneDrive 路径: ${vPath}`);
+    const cloud = cloudDirOf(vPath);
+    // 只信任 Graph 自己的续页/增量链接,避免把令牌发给任意主机
+    const trusted = deltaLink && /^https:\/\/graph\.microsoft\.com\//i.test(deltaLink) ? deltaLink : "";
+    const initial = graphItemPath(cloud) + (cloud === "/" ? "/delta" : ":/delta")
+        + `?$top=500&$select=${DELTA_SELECT}`;
+    let next: string | null = trusted || initial;
+    const items: OdDeltaItem[] = [];
+    let link = "";
+    let guard = 0;
+    while (next && guard++ < 200) {
+        const json: any = (await odGraph<any>("GET", next)).json;
+        for (const it of (json?.value || []) as OdDeltaItem[]) {
+            if (it && it.id) items.push(it);
+        }
+        link = String(json?.["@odata.deltaLink"] || link || "");
+        next = json?.["@odata.nextLink"] || null;
+    }
+    if (!link) throw new Error("Graph delta 未返回 deltaLink(无法建立增量游标)");
+    return {items, deltaLink: link};
 }
 
 // ==== 下载 ====
@@ -374,7 +470,7 @@ export async function odCreateDir(vPath: string): Promise<void> {
     if (!cloud || cloud === "/") throw new Error("OneDrive 根目录无需创建");
     const parent = dirname(cloud) || "/";
     const name = basename(cloud);
-    await odGraph<any>("POST", graphItemPath(parent) + "/children", JSON.stringify({name, folder: {}}), "application/json");
+    await odGraph<any>("POST", graphChildrenPath(parent), JSON.stringify({name, folder: {}}), "application/json");
     clearOneDriveListCache(dirname(vPath));
 }
 
