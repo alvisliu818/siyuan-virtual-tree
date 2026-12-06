@@ -9299,6 +9299,31 @@ button.syfe-editor__arrow--exp:hover {
     white-space: nowrap;
 }
 
+.syfe-broken__suggest {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--b3-theme-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-broken__suggest.is-none {
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-broken__candidate {
+    margin-left: 6px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-broken__ops {
+    display: flex;
+    flex-shrink: 0;
+    gap: 2px;
+}
+
 .syfe-broken__empty {
     padding: 20px;
     color: var(--b3-theme-on-surface-light);

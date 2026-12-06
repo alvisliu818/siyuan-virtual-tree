@@ -20,7 +20,7 @@
 - **音视频 / Office**:音视频播放 Tab;常见 Office 文档以只读方式预览。Word/PPT 支持选中文字或整页**标注**:高亮不写进原文档,批注写入思源「Office标注」文档,可在思源里直接编辑,重新打开文件自动恢复。另可选接入 **OnlyOffice Document Server**(设置 → Office → OnlyOffice 设置):启用后 docx/xlsx/pptx/pdf 用完整 OnlyOffice 编辑器打开,支持自动保存、JWT 回调与按目录/正则只读规则;不启用时仍走内置 Office 引擎
 - **CSS 片段**:从 Obsidian css-editor 迁移的外观能力,设置 → 外观 → CSS 片段,新建/编辑/启用片段并立即注入界面;只影响外观,不改文档内容
 - **未链接文件**:从 Obsidian find-unlinked-files 迁移,设置 → 文件与链接 → 未链接文件,扫描挂载根下没有被其他 Markdown 用 wikilink/相对链接引用过的文件,结果可直接打开
-- **失效双链**:从 Obsidian vault-lint 迁移的 broken links 检查,设置 → 文件与链接 → 检查失效双链,列出 Markdown 里无法解析的裸名 `[[链接]]`,可打开来源定位
+- **失效双链与修复**:从 Obsidian vault-lint / external-rename-handler 迁移,设置 → 文件与链接 → 失效双链与修复,列出 Markdown 里无法解析的裸名 `[[链接]]`;对「去扩展名/空格/连字符/下划线后唯一匹配」的候选给出建议,可逐条或批量写回,写回前自动保存版本历史,歧义候选不猜
 - **文件属性**:从 Obsidian file-props 迁移,设置 → 文件与链接 → 编辑文件属性,按 key/value 行编辑 Markdown 顶部 YAML frontmatter;默认带出当前可见笔记。属性值里的 `[文字](链接)` 会显示为可点击链接,支持外链与当前文件相对路径(frontmatter-markdown-links 的最小版)
 - **SQL 查询**:从 Obsidian super-useful-sql 迁移,设置 → 工具与诊断 → SQL 查询,直接查思源内核数据库(blocks / refs / attributes / assets / spans),内置常用查询,结果可复制为 Markdown 表格
 - **插件诊断**:从 Obsidian diagnostics 迁移,设置 → 工具与诊断 → 插件诊断,汇总环境、挂载树、双链索引、插件数据文件和最近错误,生成可复制的 Markdown 报告
@@ -150,7 +150,7 @@ pnpm package    # 构建 + 打包(一条命令)
 - **重复附件**:从 Obsidian attachment-manager 迁移,设置 → 文件与打开 →「查找重复附件…」或命令面板,扫描 /data/assets 与当前附件保存目录,按 SHA-256 找出字节完全相同的附件,显示每组可回收体积;只读扫描,不自动删除;最多 800 个文件、单文件 15MB、目录深度 2 层
 - **记住光标位置**:从 Obsidian scrolling 迁移,关闭再打开 Markdown 时回到上次光标行(CM6 编辑/阅读态);只记录行号,不记录像素,设置 → 文件与打开 → 记住光标位置,默认开启
 - **重命名并更新引用**:从 Obsidian advanced-rename-and-delete-handler 迁移,文件树右键 Markdown →「重命名并更新引用…」,先扫描并预览其他 Markdown 中指向它的 wikilink、相对链接和 HTML 属性,确认后重命名并批量改写;代码块、行内代码、YAML frontmatter 和外部链接不动
-- **命令面板入口**:从 Obsidian commander 迁移,把未链接文件、未引用附件、失效双链、文件属性、模板、间隔重复、SQL、诊断、CSS 片段、空文件夹清理注册为思源命令,`Ctrl+P` / 命令面板可直接打开
+- **命令面板入口**:从 Obsidian commander 迁移,把未链接文件、未引用附件、失效双链与修复、文件属性、模板、间隔重复、SQL、诊断、CSS 片段、空文件夹清理注册为思源命令,`Ctrl+P` / 命令面板可直接打开
 - **附件元数据笔记**:从 Obsidian attachment-manager 迁移,文件树右键图片/PDF/Office/音视频 →「生成附件元数据笔记」,在附件旁生成「原文件名.ext.md」侧车笔记(YAML 记录原文件、类型、体积、创建时间);已存在则直接打开,不覆盖用户内容
 - **空文件夹清理**:从 Obsidian maintenance 迁移,设置 → 文件与链接 →「扫描空文件夹…」,递归扫描 `/data` 与当前挂载根下没有任何文件、且所有子目录也为空的文件夹;父目录为空时只列父目录,删除统一走回收站规则,支持定位和逐个清理
 - **库巡检**:从 Obsidian vault-lint 迁移,设置 → 文件与链接 →「打开库巡检…」,扫描断链、重名笔记、空笔记、陈旧笔记、缺 frontmatter 字段、标签大小写写法不一致、孤立附件七类问题;可按规则筛选、点击路径打开,并把完整结果导出到 `/data/Diagnostics/库巡检-*.md`;支持勾选修复空笔记/孤立附件(移入 `/data/trash/vault-lint`,带 undo 清单)和补建断链目标,并可整体撤销上次修复
