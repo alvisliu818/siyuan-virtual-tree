@@ -125,6 +125,8 @@ import {openTracetimeDialog} from "./components/tracetime-dialog";
 import {scanDuplicateAttachments as scanDuplicateAttachmentsData} from "./utils/attachment-duplicates";
 import {openDuplicateAttachmentsDialog} from "./components/duplicate-attachments-dialog";
 import {openDocHighlightsDialog} from "./components/doc-highlights-dialog";
+import {openDocCleanDialog} from "./components/doc-clean-dialog";
+import {cleanMarkdown as cleanMarkdownTextData, type DocCleanOp} from "./utils/doc-clean";
 import {openLinkFromEditor} from "./utils/wikilink";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
@@ -793,6 +795,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openDocHighlights",
             hotkey: "",
             callback: () => openDocHighlightsDialog(this),
+        });
+        this.addCommand({
+            langKey: "openDocClean",
+            hotkey: "",
+            callback: () => openDocCleanDialog(this),
         });
 
         // 命令:打开终端
@@ -1519,6 +1526,16 @@ export default class FileEditorPlugin extends Plugin {
         openDocHighlightsDialog(this);
     }
 
+    // 设置/命令用:清洗当前可见 Markdown(写入型,先预览)
+    openDocClean(): void {
+        openDocCleanDialog(this);
+    }
+
+    // 脚本/测试用:直接调用清洗管道
+    cleanMarkdownText(text: string, ops: DocCleanOp[]): string {
+        return cleanMarkdownTextData(text, new Set(ops));
+    }
+
     // 脚本/测试用:直接取重复附件扫描结果
     scanDuplicateAttachments(): ReturnType<typeof scanDuplicateAttachmentsData> {
         return scanDuplicateAttachmentsData();
@@ -1895,6 +1912,12 @@ export default class FileEditorPlugin extends Plugin {
         docPointsBtn.textContent = "提取文档要点…";
         docPointsBtn.addEventListener("click", () => openDocHighlightsDialog(this));
         addRow("openFiles", "文档要点", "从 Obsidian doc-assist 迁移的只读提取：扫描当前可见 Markdown，按标题/加粗/高亮/斜体/下划线/行内代码/代码块/标签/双链/链接/块引用聚合，点击跳行，也可复制为 Markdown 列表", docPointsBtn);
+
+        const docCleanBtn = document.createElement("button");
+        docCleanBtn.className = "b3-button b3-button--outline";
+        docCleanBtn.textContent = "文档清洗…";
+        docCleanBtn.addEventListener("click", () => openDocCleanDialog(this));
+        addRow("openFiles", "文档清洗", "从 Obsidian doc-assist 迁移的写入型清洗：压缩连续空行、去行尾空白、中英文加空格、移除不可见字符、清理 AI 引用标记；先预览，点击应用才写回并保存，只处理当前源码页签", docCleanBtn);
 
         // 记住阅读/编辑位置:从 Obsidian scrolling 迁移;只存行号,跨字号/窗口宽度仍有效
         this.rememberScrollPositionInput = document.createElement("input");
