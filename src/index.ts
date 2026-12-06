@@ -84,6 +84,7 @@ import {openGitRepoDialog} from "./components/git-repo-dialog";
 import {openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {initCssSnippets, openCssSnippetsDialog} from "./extensions/css-snippets";
+import {initTemplates, openTemplatesDialog} from "./extensions/templates";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
@@ -506,8 +507,9 @@ export default class FileEditorPlugin extends Plugin {
             await initImapMailStore(this);
             await initOnlyOfficeSettings(this);
             await initCssSnippets(this);
+            await initTemplates(this);
         } catch (e) {
-            console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice/CSS 配置失败:", e);
+            console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice/CSS/模板配置失败:", e);
         }
         // 注册 Tab 类型
         this.addTab(asSiyuanCustom(createMountTreeTabConfig(this as any)));
@@ -1218,6 +1220,10 @@ export default class FileEditorPlugin extends Plugin {
         openUnlinkedFilesDialog(this as any);
     }
 
+    openTemplatesSettings(): void {
+        void openTemplatesDialog(this as any);
+    }
+
     // 打开 Markdown 编辑 Tab(双模式:所见即所得/源码)
     openMarkdown(path: string, mode?: MarkdownMode): void {
         void addRecent(this as any, path);
@@ -1555,6 +1561,12 @@ export default class FileEditorPlugin extends Plugin {
         unlinkedBtn.textContent = "查找未链接文件…";
         unlinkedBtn.addEventListener("click", () => openUnlinkedFilesDialog(this as any));
         addRow("openFiles", "未链接文件", "扫描挂载根下没有被其他 Markdown 用 wikilink/相对链接引用过的文件；结果可直接打开。扫描上限 5000 个文件", unlinkedBtn);
+
+        const templatesBtn = document.createElement("button");
+        templatesBtn.className = "b3-button b3-button--outline";
+        templatesBtn.textContent = "模板管理…";
+        templatesBtn.addEventListener("click", () => void openTemplatesDialog(this as any));
+        addRow("openFiles", "模板（Templater）", "从 Obsidian templater 迁移的核心能力：模板文件夹里的 .md 可插入当前笔记，支持 {{title}}/{{date}}/{{time}} 以及 tp.date.now、tp.file.title、tp.system.prompt 等常用表达式；不执行 <%* %> 脚本", templatesBtn);
 
         // 双链:隐藏编辑区入链/出链面板(隐藏后不扫描)
         this.backlinkPanelHiddenInput = document.createElement("input");
