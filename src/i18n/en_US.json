@@ -23,5 +23,6 @@
     "openCodeSymbols": "Code symbol search",
     "saveAllOpenFiles": "Save all open files",
     "openTracetime": "File time tracking",
-    "openDuplicateAttachments": "Find duplicate attachments"
+    "openDuplicateAttachments": "Find duplicate attachments",
+    "openDocHighlights": "Extract document highlights"
 }
