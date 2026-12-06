@@ -97,7 +97,8 @@ import {openSafeRenameDialog} from "./components/safe-rename-dialog";
 import {openEmptyDirsDialog} from "./components/empty-dirs-dialog";
 import {openVaultLintDialog} from "./components/vault-lint-dialog";
 import {openTriageDialog} from "./components/triage-dialog";
-import {openLinkConvertDialog} from "./components/link-convert-dialog";import {openBrokenLinksDialog} from "./components/broken-links-dialog";
+import {openLinkConvertDialog} from "./components/link-convert-dialog";
+import {openFileHistoryDialog} from "./components/file-history-dialog";import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
@@ -161,6 +162,7 @@ export default class FileEditorPlugin extends Plugin {
     // 「关闭未保存标签页时的行为」下拉
     private closeUnsavedSelect?: HTMLSelectElement;
     private markdownAutoSaveSelect?: HTMLSelectElement;
+    private markdownHistoryInput?: HTMLInputElement;
     private rememberScrollPositionInput?: HTMLInputElement;
     // 「接管打开用分栏」开关
     private takeoverSplitOpenInput?: HTMLInputElement;
@@ -1371,6 +1373,11 @@ export default class FileEditorPlugin extends Plugin {
         openLinkConvertDialog(path);
     }
 
+    // 文件树/脚本用:打开某个 Markdown 的历史版本
+    openFileHistory(path: string): void {
+        openFileHistoryDialog(path);
+    }
+
     // 打开音视频播放器 Tab("打开方式"用)
     openMedia(path: string): void {
         void addRecent(this as any, path);
@@ -1649,6 +1656,11 @@ export default class FileEditorPlugin extends Plugin {
             `<option value="60">停顿 60 秒后保存</option>` +
             `<option value="120">停顿 2 分钟后保存</option>`;
         addRow("openFiles", "Markdown 自动保存", "编辑停顿达到设定时间后自动保存 Markdown 页签；只保存有未保存修改的页签，不会覆盖外部修改。默认关闭", this.markdownAutoSaveSelect);
+
+        this.markdownHistoryInput = document.createElement("input");
+        this.markdownHistoryInput.type = "checkbox";
+        this.markdownHistoryInput.className = "b3-switch";
+        addRow("openFiles", "保留 Markdown 历史", "每次真正落盘前保存上一版正文到插件本地历史（单文件最多 30 版、1.5MB 上限），文件树右键「历史版本…」可查看并另存恢复副本；默认开启", this.markdownHistoryInput);
 
         // 记住阅读/编辑位置:从 Obsidian scrolling 迁移;只存行号,跨字号/窗口宽度仍有效
         this.rememberScrollPositionInput = document.createElement("input");
@@ -2514,6 +2526,7 @@ export default class FileEditorPlugin extends Plugin {
         if (this.terminalShowStatusBarInput) this.terminalShowStatusBarInput.checked = this.config.terminalShowStatusBar === true;
         if (this.markdownModeSelect) this.markdownModeSelect.value = this.config.markdownDefaultMode || "live";
         if (this.markdownAutoSaveSelect) this.markdownAutoSaveSelect.value = String(this.config.markdownAutoSaveSeconds || 0);
+        if (this.markdownHistoryInput) this.markdownHistoryInput.checked = this.config.markdownHistoryEnabled !== false;
         if (this.rememberScrollPositionInput) this.rememberScrollPositionInput.checked = this.config.rememberScrollPosition !== false;
         if (this.markdownEditorSelect) this.markdownEditorSelect.value = this.config.markdownEditor || "vditor";
         if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = this.config.markdownReadingEngine || "vditor";
@@ -2695,6 +2708,7 @@ export default class FileEditorPlugin extends Plugin {
             libraryUnlinkMode: ((this.libraryUnlinkModeSelect?.value || "push") as "push" | "keep" | "deleteRemote"),
             closeUnsavedAction: ((this.closeUnsavedSelect?.value || "ask") as "ask" | "discard" | "save"),
             markdownAutoSaveSeconds: Number(this.markdownAutoSaveSelect?.value || 0) || 0,
+            markdownHistoryEnabled: this.markdownHistoryInput?.checked ?? true,
             rememberScrollPosition: this.rememberScrollPositionInput?.checked ?? true,
             takeoverSplitOpen: this.takeoverSplitOpenInput?.checked ?? false,
             treeBacklinkIcon: this.treeBacklinkIconInput?.checked ?? true,

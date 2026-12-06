@@ -8,7 +8,7 @@ import {getDocBlockDOM, sanitizeProtyleDOM} from "../api/block-io";
 import {EditorConfig} from "../types";
 import {createEditor, getCurrentMode} from "../editor/monaco";
 import {getModel, saveModel, markDirty, isDirty, consumePendingReveal, onDidReloadModel} from "../editor/model-manager";
-import {readBinaryFile} from "../api/file";
+import {readBinaryFile, readTextFile} from "../api/file";
 import {nativeStat} from "../api/native-fs";
 import {createBacklinkPanel, navigateBacklink, BacklinkPanel} from "../components/backlink-panel";
 import {renderPathSegments, showPathSwitchMenu, enableCrumbScroll} from "../components/path-crumbs";
@@ -34,6 +34,7 @@ import {installMarkdownClipboard, getVditorLute, type MdClipboardHandle} from ".
 // CM6 编辑面(设置「Markdown 编辑器 = CM6」时的实时预览/编辑面)
 import {createCm6MarkdownEditor, type Cm6MarkdownHandle} from "../editor/cm6-markdown";
 import {getScrollLine, rememberScrollLine} from "../extensions/scroll-positions";
+import {saveFileHistory} from "../utils/file-history";
 import {createStructuredEditor, type StructuredHandle} from "../editor/structured";
 import {createPropertiesElement} from "../editor/cm6-render";
 // vditor 与思源共用 window.Lute,且 vditor 那份缺 SetTabs —— 详见 utils/lute-guard 的说明
@@ -1117,6 +1118,16 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                                 self._findIndex = -1;
                             }
                             self._model.setValue(getVditorValue(self));
+                        }
+                    }
+                    // 落盘前留上一版:只记真正有变化的保存;自动保存标 autosave
+                    if (self._model && isDirty(path) && plugin.config.markdownHistoryEnabled !== false) {
+                        try {
+                            const prev = await readTextFile(path);
+                            const next = self._model.getValue();
+                            if (prev !== next) await saveFileHistory(path, prev, silent ? "autosave" : "save");
+                        } catch {
+                            // 外部路径/远程读不到就跳过历史,不影响保存
                         }
                     }
                     await saveModel(path);
