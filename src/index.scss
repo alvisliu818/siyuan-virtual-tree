@@ -7938,6 +7938,32 @@ button.syfe-editor__arrow--exp:hover {
     overflow-wrap: anywhere;
 }
 
+.syfe-lint__fix {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.syfe-lint__fix-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: auto;
+}
+
+.syfe-lint__fix-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 13px;
+}
+
+.syfe-lint__fix-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
 /* --- 待处理中心 --- */
 .syfe-triage__group {
     border-bottom: 1px solid var(--b3-border-color);
