@@ -24,6 +24,8 @@ export const START_TAB_TYPE = "siyuan-file-editor-start";
 export const NOTEBOOK_TAB_TYPE = "siyuan-file-editor-notebook";
 // Excalidraw(.excalidraw JSON)只读预览 Tab
 export const EXCALIDRAW_TAB_TYPE = "siyuan-file-editor-excalidraw";
+// 消息中心 Tab(监听思源 snackbar,按日期归档;并入自 obsidian-messages)
+export const MESSAGES_TAB_TYPE = "siyuan-file-editor-messages";
 export const DOCK_TYPE = "siyuan-file-editor-dock";
 // 侧边栏「最近使用」面板(展示最近打开的文件)
 export const RECENT_DOCK_TYPE = "siyuan-file-editor-recent-dock";

@@ -10843,3 +10843,138 @@ button.syfe-editor__arrow--exp:hover {
     padding: 0 4px;
     line-height: 1;
 }
+/* 消息中心(并入自 obsidian-messages) */
+.syfe-messages {
+    height: 100%;
+    background: var(--b3-theme-background);
+}
+.syfe-messages__head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+.syfe-messages__title {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 16px;
+    font-weight: 600;
+}
+.syfe-messages__title span {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    font-weight: 400;
+}
+.syfe-messages__actions {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
+}
+.syfe-messages__list {
+    flex: 1;
+    overflow: auto;
+    padding: 8px 16px 16px;
+}
+.syfe-messages__filter {
+    display: flex;
+    justify-content: flex-end;
+    padding: 8px 0;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-messages__filter label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+}
+.syfe-messages__day {
+    padding: 10px 0 6px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    font-weight: 600;
+}
+.syfe-messages__row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    margin-bottom: 6px;
+    background: var(--b3-theme-surface);
+    cursor: pointer;
+}
+.syfe-messages__row:hover {
+    background: var(--b3-list-hover);
+}
+.syfe-messages__row.is-unread {
+    border-color: var(--b3-theme-primary);
+}
+.syfe-messages__dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-top: 7px;
+    background: transparent;
+    flex: 0 0 auto;
+}
+.syfe-messages__row.is-unread .syfe-messages__dot {
+    background: var(--b3-theme-primary);
+}
+.syfe-messages__main {
+    flex: 1;
+    min-width: 0;
+}
+.syfe-messages__top {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+.syfe-messages__text {
+    margin-top: 3px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.55;
+}
+.syfe-messages__del {
+    flex: 0 0 auto;
+    opacity: 0;
+}
+.syfe-messages__row:hover .syfe-messages__del {
+    opacity: 1;
+}
+.syfe-messages__empty {
+    padding: 40px 12px;
+    text-align: center;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-messages__foot {
+    padding: 8px 16px;
+    border-top: 1px solid var(--b3-border-color);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+/* 顶栏消息中心角标 */
+.syfe-message-topbar {
+    position: relative;
+}
+.syfe-message-badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 7px;
+    background: var(--b3-theme-error);
+    color: #fff;
+    font-size: 9px;
+    line-height: 14px;
+    text-align: center;
+    pointer-events: none;
+}
