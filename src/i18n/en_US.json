@@ -24,6 +24,7 @@
     "saveAllOpenFiles": "Save all open files",
     "openTracetime": "File time tracking",
     "openDuplicateAttachments": "Find duplicate attachments",
+    "openAttachmentImport": "Import attachment",
     "openDocHighlights": "Extract document highlights",
     "openDocClean": "Clean document"
 }

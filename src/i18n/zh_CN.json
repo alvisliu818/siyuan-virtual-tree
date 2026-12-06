@@ -24,6 +24,7 @@
     "saveAllOpenFiles": "保存所有打开的文件",
     "openTracetime": "文件用时统计",
     "openDuplicateAttachments": "查找重复附件",
+    "openAttachmentImport": "导入附件",
     "openDocHighlights": "提取文档要点",
     "openDocClean": "文档清洗"
 }
