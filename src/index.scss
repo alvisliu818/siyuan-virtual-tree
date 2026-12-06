@@ -10473,13 +10473,46 @@ button.syfe-editor__arrow--exp:hover {
     gap: 8px;
     padding: 6px 10px;
     border-bottom: 1px solid var(--b3-border-color);
-    cursor: pointer;
 }
 .syfe-dock-organizer__row:last-child {
     border-bottom: 0;
 }
 .syfe-dock-organizer__row:hover {
     background: var(--b3-list-hover);
+}
+.syfe-dock-organizer__section {
+    padding: 8px 10px 4px;
+    border-bottom: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+.syfe-dock-organizer__toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    cursor: pointer;
+}
+.syfe-dock-organizer__movebtns {
+    display: flex;
+    gap: 2px;
+}
+.syfe-dock-organizer__move {
+    min-width: 24px;
+    height: 22px;
+    padding: 0 4px;
+    font-size: 12px;
+    line-height: 1;
+}
+.syfe-dock-organizer__move:disabled {
+    opacity: .25;
 }
 .syfe-dock-organizer__name {
     flex: 1;
