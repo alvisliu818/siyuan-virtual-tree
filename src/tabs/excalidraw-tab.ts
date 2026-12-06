@@ -1,13 +1,13 @@
-// Excalidraw(.excalidraw)只读预览 Tab。
+// Excalidraw(.excalidraw)预览与基础编辑 Tab。
 //
 // 迁移自 Obsidian excalidraw 的「看得见」能力:解析 Excalidraw JSON,用 SVG 画矩形/
-// 椭圆/菱形/线/箭头/手绘/文本,支持滚轮缩放、拖拽平移、适应窗口。不写回原文件;
-// 需要编辑时仍可用其它工具打开 JSON。没有引入任何第三方依赖。
-import {openTab} from "siyuan";
+// 椭圆/菱形/线/箭头/手绘/文本,支持滚轮缩放、拖拽平移、适应窗口。编辑态可选中/
+// 拖拽元素、添加矩形/椭圆/箭头、删除并写回原 JSON;没有引入任何第三方依赖。
+import {openTab, showMessage} from "siyuan";
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {EXCALIDRAW_TAB_TYPE} from "../constants";
 import {basename} from "../utils/path";
-import {readTextFile} from "../api/file";
+import {readTextFile, writeFile} from "../api/file";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
@@ -27,6 +27,7 @@ interface ExcalidrawTabInstance {
 }
 
 interface ExcalidrawElement {
+    id?: string;
     type?: string;
     x?: number;
     y?: number;
@@ -202,6 +203,16 @@ function renderElement(el: ExcalidrawElement): string {
     return `<rect x="${x}" y="${y}" width="${Math.max(1, w)}" height="${Math.max(1, h)}" rx="${rx}" ${attrs}${rot}/>`;
 }
 
+function renderSvg(elements: ExcalidrawElement[], selectedId: string): string {
+    return elements.map((el, index) => {
+        const inner = renderElement(el);
+        if (!inner) return "";
+        const id = String(el.id || `el-${index}`);
+        const selected = id === selectedId ? " syfe-excalidraw__el--selected" : "";
+        return `<g class="syfe-excalidraw__el${selected}" data-excalidraw-id="${esc(id)}">${inner}</g>`;
+    }).join("");
+}
+
 export function openExcalidrawTab(plugin: IPluginForExcalidrawTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
@@ -251,7 +262,15 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
         <span class="syfe-excalidraw__zoom" data-excalidraw-zoom>100%</span>
         <button class="b3-button b3-button--text" data-excalidraw-action="zoom-in" title="放大">+</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="fit" title="适应窗口">适应</button>
-        <span class="syfe-excalidraw__badge">只读预览</span>
+        <span class="syfe-excalidraw__sep"></span>
+        <button class="b3-button b3-button--text" data-excalidraw-action="edit" title="进入编辑模式">编辑</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="add-rect" title="添加矩形">矩形</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="add-ellipse" title="添加椭圆">椭圆</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="add-arrow" title="添加箭头">箭头</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="delete" title="删除选中元素">删除</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="save" title="保存到 .excalidraw">保存</button>
+        <span class="syfe-excalidraw__dirty" data-excalidraw-dirty></span>
+        <span class="syfe-excalidraw__badge">Excalidraw</span>
     </div>
     <div class="syfe-excalidraw__stage" data-excalidraw-stage>
         <svg class="syfe-excalidraw__svg" data-excalidraw-svg xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"></svg>
@@ -263,8 +282,37 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             const svg = this.element.querySelector("[data-excalidraw-svg]") as SVGSVGElement;
             const overlay = this.element.querySelector("[data-excalidraw-overlay]") as HTMLElement;
             const zoomLabel = this.element.querySelector("[data-excalidraw-zoom]") as HTMLElement;
+            const dirtyLabel = this.element.querySelector("[data-excalidraw-dirty]") as HTMLElement;
+            const editBtn = this.element.querySelector('[data-excalidraw-action="edit"]') as HTMLButtonElement;
             let base: Box = {x: 0, y: 0, width: 800, height: 600};
             let view: Box = {...base};
+            let doc: any = null;
+            let elements: ExcalidrawElement[] = [];
+            let selectedId = "";
+            let editing = false;
+            let dirty = false;
+            let dragId = "";
+            let dragStartClientX = 0;
+            let dragStartClientY = 0;
+            let dragStartX = 0;
+            let dragStartY = 0;
+
+            const markDirty = (): void => {
+                dirty = true;
+                dirtyLabel.textContent = "未保存";
+            };
+            const renderAll = (): void => {
+                svg.innerHTML = renderSvg(elements, selectedId);
+            };
+            const setEditing = (value: boolean): void => {
+                editing = value;
+                stage.classList.toggle("syfe-excalidraw--editing", value);
+                editBtn.textContent = value ? "完成" : "编辑";
+                if (!value) {
+                    selectedId = "";
+                    renderAll();
+                }
+            };
 
             const setView = (box: Box): void => {
                 view = box;
@@ -288,18 +336,122 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             this.element.querySelector('[data-excalidraw-action="zoom-out"]')?.addEventListener("click", () => zoomBy(1.22));
             this.element.querySelector('[data-excalidraw-action="fit"]')?.addEventListener("click", fit);
 
+            const addElement = (type: string): void => {
+                if (!doc) {
+                    showMessage("文件还在读取中", 1800, "info");
+                    return;
+                }
+                const w = type === "arrow" ? 160 : 180;
+                const h = type === "arrow" ? 1 : 100;
+                const cx = view.x + view.width / 2;
+                const cy = view.y + view.height / 2;
+                const id = `syfe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+                const el: ExcalidrawElement = {
+                    id,
+                    type,
+                    x: cx - w / 2,
+                    y: cy - h / 2,
+                    width: w,
+                    height: h,
+                    angle: 0,
+                    strokeColor: "#1e1e1e",
+                    backgroundColor: type === "arrow" ? "transparent" : "#a5d8ff",
+                    fillStyle: "solid",
+                    strokeWidth: 2,
+                    opacity: 100,
+                };
+                if (type === "arrow") el.points = [[0, 0], [w, 0]];
+                elements.push(el);
+                selectedId = id;
+                setEditing(true);
+                markDirty();
+                renderAll();
+            };
+
+            const deleteSelected = (): void => {
+                if (!selectedId) return;
+                const index = elements.findIndex(el => String(el.id || "") === selectedId);
+                if (index < 0) return;
+                elements.splice(index, 1);
+                selectedId = "";
+                markDirty();
+                renderAll();
+            };
+
+            const save = async (): Promise<void> => {
+                if (!doc) return;
+                if (!dirty) {
+                    showMessage("没有需要保存的修改", 1500, "info");
+                    return;
+                }
+                doc.elements = elements;
+                try {
+                    await writeFile(path, JSON.stringify(doc, null, 2));
+                    dirty = false;
+                    dirtyLabel.textContent = "已保存";
+                    showMessage("已保存 Excalidraw", 1500, "info");
+                } catch (e: any) {
+                    showMessage(`保存失败:${e?.message || e}`, 4000, "error");
+                }
+            };
+
+            editBtn.addEventListener("click", () => setEditing(!editing));
+            this.element.querySelector('[data-excalidraw-action="add-rect"]')?.addEventListener("click", () => addElement("rectangle"));
+            this.element.querySelector('[data-excalidraw-action="add-ellipse"]')?.addEventListener("click", () => addElement("ellipse"));
+            this.element.querySelector('[data-excalidraw-action="add-arrow"]')?.addEventListener("click", () => addElement("arrow"));
+            this.element.querySelector('[data-excalidraw-action="delete"]')?.addEventListener("click", deleteSelected);
+            this.element.querySelector('[data-excalidraw-action="save"]')?.addEventListener("click", () => void save());
+
             let panning = false;
             let lastX = 0;
             let lastY = 0;
+            const capturePointer = (pointerId: number): void => {
+                try {
+                    stage.setPointerCapture?.(pointerId);
+                } catch {
+                    // 合成事件/浏览器不支持时忽略
+                }
+            };
             stage.addEventListener("pointerdown", (e: PointerEvent) => {
                 if (e.button !== 0) return;
+                const target = (e.target as Element)?.closest?.("[data-excalidraw-id]") as Element | null;
+                if (editing && target) {
+                    const id = target.getAttribute("data-excalidraw-id") || "";
+                    const el = elements.find(item => String(item.id || "") === id);
+                    if (el) {
+                        selectedId = id;
+                        dragId = id;
+                        dragStartClientX = e.clientX;
+                        dragStartClientY = e.clientY;
+                        dragStartX = n(el.x);
+                        dragStartY = n(el.y);
+                        capturePointer(e.pointerId);
+                        stage.style.cursor = "move";
+                        renderAll();
+                        return;
+                    }
+                }
+                if (editing && selectedId) {
+                    selectedId = "";
+                    renderAll();
+                }
                 panning = true;
                 lastX = e.clientX;
                 lastY = e.clientY;
-                stage.setPointerCapture?.(e.pointerId);
+                capturePointer(e.pointerId);
                 stage.style.cursor = "grabbing";
             });
             stage.addEventListener("pointermove", (e: PointerEvent) => {
+                if (dragId) {
+                    const el = elements.find(item => String(item.id || "") === dragId);
+                    const rect = stage.getBoundingClientRect();
+                    if (!el || !rect.width || !rect.height) return;
+                    el.x = dragStartX + (e.clientX - dragStartClientX) * view.width / rect.width;
+                    el.y = dragStartY + (e.clientY - dragStartClientY) * view.height / rect.height;
+                    markDirty();
+                    renderAll();
+                    return;
+                }
                 if (!panning) return;
                 const rect = stage.getBoundingClientRect();
                 if (!rect.width || !rect.height) return;
@@ -310,6 +462,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 setView({...view, x: view.x - dx, y: view.y - dy});
             });
             const endPan = (): void => {
+                dragId = "";
                 panning = false;
                 stage.style.cursor = "";
             };
@@ -343,15 +496,18 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                         showError("文件超过 20 MB，已停止解析");
                         return;
                     }
-                    const data = JSON.parse(raw);
-                    const elements = Array.isArray(data?.elements) ? data.elements as ExcalidrawElement[] : [];
+                    const parsed = JSON.parse(raw);
+                    doc = parsed && typeof parsed === "object" ? parsed : {type: "excalidraw", version: 2, elements: []};
+                    elements = Array.isArray(doc.elements) ? doc.elements as ExcalidrawElement[] : [];
+                    dirty = false;
+                    dirtyLabel.textContent = "";
                     if (!elements.length) {
-                        overlay.innerHTML = `<div class="syfe-excalidraw__empty">这个 Excalidraw 文件没有可渲染的元素</div>`;
+                        overlay.innerHTML = `<div class="syfe-excalidraw__empty">这个 Excalidraw 文件没有可渲染的元素，点「矩形」开始画</div>`;
                         fit();
                         return;
                     }
                     base = boundsOf(elements);
-                    svg.innerHTML = elements.map(renderElement).join("");
+                    renderAll();
                     fit();
                 } catch (e: any) {
                     showError(e?.message || String(e));
