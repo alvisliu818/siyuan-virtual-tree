@@ -1881,11 +1881,16 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 // 渲染吃力;CM6 是源码态编辑,视口虚拟化,大文件无压力) > 配置默认
                 const revealLine = consumePendingReveal(path);
                 let initialMode = self._mode;
+                const bigFile = mdEditorKind() === "vditor" && (self._model.getValue().length) > WYSIWYG_MAX_SIZE;
                 if (revealLine !== null) {
                     initialMode = "source";
-                } else if (mdEditorKind() === "vditor" && (self._model.getValue().length) > WYSIWYG_MAX_SIZE) {
+                } else if (bigFile) {
                     initialMode = "source";
                     showMessage("文件较大,已使用源码模式打开", 3000, "info");
+                } else if (!this.data?.mode) {
+                    // tag:/fm: 规则需要正文才能判断;路径/目录规则已在构造时命中。
+                    const contentMode = resolveCurrentViewMode(path, self._model.getValue());
+                    if (contentMode) initialMode = contentMode;
                 }
                 if (initialMode === "source") {
                     enterSource(revealLine ?? undefined);
