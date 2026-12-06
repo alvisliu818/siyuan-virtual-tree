@@ -84,6 +84,7 @@ import {openGitRepoDialog} from "./components/git-repo-dialog";
 import {openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {initCssSnippets, openCssSnippetsDialog} from "./extensions/css-snippets";
+import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
 import {onDidSaveModel} from "./editor/model-manager";
@@ -1213,6 +1214,10 @@ export default class FileEditorPlugin extends Plugin {
         openCssSnippetsDialog(this as any);
     }
 
+    openUnlinkedFiles(): void {
+        openUnlinkedFilesDialog(this as any);
+    }
+
     // 打开 Markdown 编辑 Tab(双模式:所见即所得/源码)
     openMarkdown(path: string, mode?: MarkdownMode): void {
         void addRecent(this as any, path);
@@ -1544,6 +1549,12 @@ export default class FileEditorPlugin extends Plugin {
         this.backlinkScanAllTextInput.type = "checkbox";
         this.backlinkScanAllTextInput.className = "b3-switch";
         addRow("openFiles", "双链:扫描所有文本文件", "反向链接扫描把挂载根下所有文本文件(代码/配置等)里的文件路径与 [[链接]] 都算作引用;关闭后仅扫描 Markdown 文件(超大库可关以提升扫描速度)", this.backlinkScanAllTextInput);
+
+        const unlinkedBtn = document.createElement("button");
+        unlinkedBtn.className = "b3-button b3-button--outline";
+        unlinkedBtn.textContent = "查找未链接文件…";
+        unlinkedBtn.addEventListener("click", () => openUnlinkedFilesDialog(this as any));
+        addRow("openFiles", "未链接文件", "扫描挂载根下没有被其他 Markdown 用 wikilink/相对链接引用过的文件；结果可直接打开。扫描上限 5000 个文件", unlinkedBtn);
 
         // 双链:隐藏编辑区入链/出链面板(隐藏后不扫描)
         this.backlinkPanelHiddenInput = document.createElement("input");

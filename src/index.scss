@@ -7796,3 +7796,74 @@ button.syfe-editor__arrow--exp:hover {
     font-size: 12px;
     color: var(--b3-theme-on-surface-light);
 }
+
+/* --- 未链接文件 --- */
+.syfe-orphan {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-orphan__hint {
+    padding: 8px 10px;
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.syfe-orphan__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-orphan__status {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-orphan__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-orphan__item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 12px;
+}
+
+.syfe-orphan__name {
+    flex: 0 0 auto;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-orphan__path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface-light);
+    font-family: var(--b3-font-family-code);
+}
+
+.syfe-orphan__empty {
+    padding: 20px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
