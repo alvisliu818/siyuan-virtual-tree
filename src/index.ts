@@ -135,6 +135,8 @@ import {openPropertyQueryDialog} from "./components/property-query-dialog";
 import {scanPropertyNotes} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
 import {openAbstractFolderDialog} from "./components/abstract-folder-dialog";
+import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
+import {scanAudioTracks as scanAudioTracksData} from "./utils/audio-library";
 import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
 import {readPdfMetadata as readPdfMetadataData} from "./utils/pdf-metadata";
 import {cleanMarkdown as cleanMarkdownTextData, type DocCleanOp} from "./utils/doc-clean";
@@ -833,6 +835,11 @@ export default class FileEditorPlugin extends Plugin {
             hotkey: "",
             callback: () => openAbstractFolderDialog(this),
         });
+        this.addCommand({
+            langKey: "openMusicPlayer",
+            hotkey: "",
+            callback: () => openMusicPlayerDialog(this),
+        });
 
         // 命令:打开终端
         this.addCommand({
@@ -1365,6 +1372,12 @@ export default class FileEditorPlugin extends Plugin {
         } catch {
             // ignore
         }
+        // 音乐库:停播放并移除浮动条
+        try {
+            disposeMusicPlayer();
+        } catch {
+            // ignore
+        }
         // 停掉 Python 语言服务与持久内核:两者都是常驻子进程,
         // 不显式关的话思源禁用插件后它们会一直挂在后台吃内存
         try {
@@ -1628,6 +1641,16 @@ export default class FileEditorPlugin extends Plugin {
     // 设置/命令用:按 frontmatter 父子关系浏览虚拟文件夹
     openAbstractFolder(): void {
         openAbstractFolderDialog(this);
+    }
+
+    // 命令/测试用:打开本地音乐库(扫描音频 + 常驻浮动播放器)
+    openMusicPlayer(): void {
+        openMusicPlayerDialog(this);
+    }
+
+    // 脚本/测试用:只扫描音频库,不播放
+    scanAudioTracks() {
+        return scanAudioTracksData();
     }
 
     // 脚本/测试用:直接取重复附件扫描结果
@@ -2129,6 +2152,12 @@ export default class FileEditorPlugin extends Plugin {
         abstractFolderBtn.textContent = "打开虚拟文件夹…";
         abstractFolderBtn.addEventListener("click", () => openAbstractFolderDialog(this));
         addRow("openFiles", "虚拟文件夹", "从 Obsidian abstract-folder 迁移：只读扫描 Markdown frontmatter，按 parent / parents / up（父级）与 children / child（子级）构建关系树，同一笔记可出现在多个父级下；左侧树浏览、右侧查看父子与属性，双击或「打开笔记」进入插件页签。文件始终留在原目录，不做物理移动", abstractFolderBtn);
+
+        const musicBtn = document.createElement("button");
+        musicBtn.className = "b3-button b3-button--outline";
+        musicBtn.textContent = "打开音乐库…";
+        musicBtn.addEventListener("click", () => openMusicPlayerDialog(this));
+        addRow("openFiles", "音乐库", "从 Obsidian music-player 迁移的最小版：扫描 /data 与挂载根下的 mp3/wav/ogg/m4a/flac/aac 等音频，支持搜索、收藏、顺序/列表循环/单曲循环/随机、倍速与音量；播放后右下角常驻浮动条，关闭对话框或切换页签都不会停。不解析封面/歌词，也不联网", musicBtn);
 
         const dupAttachBtn = document.createElement("button");
         dupAttachBtn.className = "b3-button b3-button--outline";
