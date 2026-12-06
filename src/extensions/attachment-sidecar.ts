@@ -9,6 +9,7 @@ import {basename, dirname, extname} from "../utils/path";
 import {toSystemPath} from "../utils/system-path";
 import {getOfficeKind, getMediaKind, isImageFile} from "../constants";
 import {readImageMetadata} from "../utils/image-metadata";
+import {readPdfMetadata} from "../utils/pdf-metadata";
 
 const ATTACHMENT_EXTS = new Set([
     ".png", ".jpg", ".jpeg", ".jfif", ".pjpeg", ".gif", ".bmp", ".ico",
@@ -26,6 +27,7 @@ export function isAttachmentFile(path: string): boolean {
 
 function attachmentKind(path: string): string {
     if (isImageFile(path)) return "image";
+    if (/\.pdf$/i.test(path)) return "pdf";
     const office = getOfficeKind(path);
     if (office) return office;
     const media = getMediaKind(path);
@@ -108,6 +110,16 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
         if (exif.focalLength) imageLines.push(`focal_length: ${yamlString(exif.focalLength)}`);
         if (exif.orientation) imageLines.push(`orientation: ${yamlString(exif.orientation)}`);
     }
+    const pdfMeta = kind === "pdf" ? await readPdfMetadata(path).catch(() => null) : null;
+    const pdfLines: string[] = [];
+    if (pdfMeta) {
+        if (pdfMeta.pages) pdfLines.push(`pdf_pages: ${pdfMeta.pages}`);
+        if (pdfMeta.title) pdfLines.push(`pdf_title: ${yamlString(pdfMeta.title)}`);
+        if (pdfMeta.author) pdfLines.push(`pdf_author: ${yamlString(pdfMeta.author)}`);
+        if (pdfMeta.subject) pdfLines.push(`pdf_subject: ${yamlString(pdfMeta.subject)}`);
+        if (pdfMeta.producer) pdfLines.push(`pdf_producer: ${yamlString(pdfMeta.producer)}`);
+        if (pdfMeta.creationDate) pdfLines.push(`pdf_created: ${yamlString(pdfMeta.creationDate)}`);
+    }
     const now = new Date();
     const created = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     const bodyLines: string[] = [];
@@ -120,6 +132,7 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
         `type: ${yamlString(kind)}`,
         `size: ${size}`,
         ...imageLines,
+        ...pdfLines,
         `created: ${yamlString(created)}`,
         ...(source ? [`source: ${yamlString(source)}`] : []),
         `tags: ${JSON.stringify(tags)}`,
