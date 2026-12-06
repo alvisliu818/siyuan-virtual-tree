@@ -44,6 +44,7 @@ interface ExcalidrawElement {
     fontSize?: number;
     fontFamily?: number;
     roundness?: {type?: number} | null;
+    fileId?: string;
     isDeleted?: boolean;
 }
 
@@ -155,7 +156,7 @@ function arrowHead(x1: number, y1: number, x2: number, y2: number, color: string
     return `<polyline points="${p1} ${x2},${y2} ${p2}" fill="none" stroke="${esc(color)}" stroke-width="${Math.max(1, width)}" stroke-linecap="round"/>`;
 }
 
-function renderElement(el: ExcalidrawElement): string {
+function renderElement(el: ExcalidrawElement, files?: Record<string, any>): string {
     if (!el || el.isDeleted) return "";
     const type = el.type || "";
     const x = n(el.x), y = n(el.y);
@@ -199,6 +200,11 @@ function renderElement(el: ExcalidrawElement): string {
         return `<polygon points="${points}" ${attrs}${rot}/>`;
     }
     if (type === "image") {
+        const file = el.fileId && files ? files[el.fileId] : null;
+        const href = file && typeof file.dataURL === "string" ? file.dataURL : "";
+        if (href) {
+            return `<image x="${x}" y="${y}" width="${Math.max(1, w)}" height="${Math.max(1, h)}" href="${esc(href)}" preserveAspectRatio="none"${rot}/>`;
+        }
         return `<g${rot}><rect x="${x}" y="${y}" width="${Math.max(1, w)}" height="${Math.max(1, h)}" fill="var(--b3-theme-surface)" stroke="${esc(el.strokeColor || "#999")}" stroke-dasharray="4 3"/><text x="${cx}" y="${cy}" text-anchor="middle" fill="var(--b3-theme-on-surface-light)" font-size="12">image</text></g>`;
     }
     if (type === "frame" || type === "magicframe") {
@@ -243,9 +249,9 @@ function renderRotateHandle(el: ExcalidrawElement): string {
         + `<circle class="syfe-excalidraw__rotate" data-excalidraw-rotate="1" cx="${cx}" cy="${hatch}" r="5"/>`;
 }
 
-function renderSvg(elements: ExcalidrawElement[], selectedId: string): string {
+function renderSvg(elements: ExcalidrawElement[], selectedId: string, files?: Record<string, any>): string {
     return elements.map((el, index) => {
-        const inner = renderElement(el);
+        const inner = renderElement(el, files);
         if (!inner) return "";
         const id = String(el.id || `el-${index}`);
         const isSelected = id === selectedId;
@@ -385,7 +391,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 strokeWidthSelect.value = String([1, 2, 4, 6].includes(width) ? width : 2);
             };
             const renderAll = (): void => {
-                svg.innerHTML = renderSvg(elements, selectedId);
+                svg.innerHTML = renderSvg(elements, selectedId, doc?.files);
                 syncInspector();
             };
             const selectElement = (id: string, group: Element): void => {
@@ -579,7 +585,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             };
 
             const buildSvg = (box: Box, scale = 1): string => {
-                const body = renderSvg(elements, "")
+                const body = renderSvg(elements, "", doc?.files)
                     .replace(/var\(--b3-theme-surface\)/g, "#ffffff")
                     .replace(/var\(--b3-theme-background\)/g, "#ffffff")
                     .replace(/var\(--b3-theme-on-surface-light\)/g, "#888888")
