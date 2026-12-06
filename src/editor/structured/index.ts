@@ -62,7 +62,7 @@ function toPM(n: TreeNode): any {
     }
     if (n.type === "math") {
         return schema.nodes.math.create({
-            tex: n.tex, tex0: n.tex, raw: n.raw, prefix: n.prefix || "", delim: "$$", display: true,
+            tex: n.tex, tex0: n.tex, raw: n.raw, prefix: n.prefix || "", delim: n.delim || "$$", display: n.display !== false,
             fence: !!n.fence, open: n.open || "", close: n.close || "", innerEol: n.innerEol || "\n",
         });
     }
@@ -97,6 +97,7 @@ function serializeNode(node: any): string {
         const a = node.attrs;
         if (a.tex === a.tex0) return a.raw;
         if (a.fence) return a.open + a.tex + a.innerEol + a.close;
+        if (a.delim === "\\[") return a.prefix + "\\[" + a.tex + "\\]" + eolOf(a.raw);
         return a.prefix + "$$" + a.tex + "$$" + eolOf(a.raw);
     }
     const body = serializeInline(inlineToTokens(node));

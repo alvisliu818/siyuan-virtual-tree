@@ -62,11 +62,14 @@ const RE_LIST_QUOTE = /^(\s*)([-*+]|\d+[.)])\s*>\s*/;
 const RE_QUOTE = /^(\s*)>\s*/;
 const RE_LIST = /^(\s*)([-*+]|\d+[.)])\s+/;
 const RE_PURE_MATH = /^\$\$([\s\S]*)\$\$$/;
+const RE_PURE_DISPLAY_MATH = /^\\\[([\s\S]*)\\\]$/;
 
 export function classify(line: string): string {
     const s = line.replace(/\r?\n$|\r$/, "");
     if (/^\s*(```|~~~)/.test(s)) return "codeFence";
     if (/^\s*\$\$\s*$/.test(s)) return "mathFence";
+    if (/^\s*\\\[\s*$/.test(s)) return "displayMathFence";
+    if (/^\s*\\\]\s*$/.test(s)) return "displayMathClose";
     if (RE_LIST_QUOTE.test(s)) return "listQuote";
     if (RE_QUOTE.test(s)) return "quote";
     if (/^\s*\|.*\|\s*$/.test(s)) return "tableRow";
@@ -141,6 +144,9 @@ export function splitBlocks(text: string): TreeNode[] {
         } else if (kind === "mathFence") {
             while (end < lines.length && classify(lines[end]) !== "mathFence") end++;
             if (end < lines.length) end++;
+        } else if (kind === "displayMathFence") {
+            while (end < lines.length && classify(lines[end]) !== "displayMathClose") end++;
+            if (end < lines.length) end++;
         } else if (kind === "tableRow") {
             while (end < lines.length && classify(lines[end]) === "tableRow") end++;
         }
@@ -193,6 +199,10 @@ function makeLineLeaf(raw: string, kind: string, re: RegExp): TreeNode {
     if (pm && pm[1].trim() && !pm[1].includes("$$")) {
         return {type: "math", raw, prefix, tex: pm[1], delim: "$$", display: true, fence: false, heading};
     }
+    const dm = RE_PURE_DISPLAY_MATH.exec(body);
+    if (dm && dm[1].trim() && !dm[1].includes("\\]")) {
+        return {type: "math", raw, prefix, tex: dm[1], delim: "\\[", display: true, fence: false, heading};
+    }
     return {type: "leaf", kind, raw, prefix, body, heading};
 }
 
@@ -207,6 +217,16 @@ function makeOtherLeaf(kind: string, raw: string): TreeNode {
         const innerEol = inner.length ? (eolOf(inner[0]) || "\n") : (eolOf(open) || "\n");
         return {type: "math", raw, prefix: "", tex, delim: "$$", display: true, fence: true, open, close, innerEol};
     }
+    if (kind === "displayMathFence") {
+        const ls = splitLines(raw);
+        const open = ls[0];
+        const hasClose = ls.length > 1 && classify(ls[ls.length - 1]) === "displayMathClose";
+        const close = hasClose ? ls[ls.length - 1] : "";
+        const inner = ls.slice(1, hasClose ? ls.length - 1 : ls.length);
+        const tex = inner.map(stripEol).join("\n");
+        const innerEol = inner.length ? (eolOf(inner[0]) || "\n") : (eolOf(open) || "\n");
+        return {type: "math", raw, prefix: "", tex, delim: "\\[", display: true, fence: true, open, close, innerEol};
+    }
     if (kind === "codeFence" || kind === "tableRow") {
         return {type: "leaf", kind, raw, prefix: "", body: stripEol(raw), heading: 0};
     }
@@ -219,6 +239,10 @@ function makeOtherLeaf(kind: string, raw: string): TreeNode {
     const pm = RE_PURE_MATH.exec(body);
     if (kind === "text" && pm && pm[1].trim() && !pm[1].includes("$$")) {
         return {type: "math", raw, prefix: "", tex: pm[1], delim: "$$", display: true, fence: false};
+    }
+    const dm = RE_PURE_DISPLAY_MATH.exec(body);
+    if (kind === "text" && dm && dm[1].trim() && !dm[1].includes("\\]")) {
+        return {type: "math", raw, prefix: "", tex: dm[1], delim: "\\[", display: true, fence: false};
     }
     return {type: "leaf", kind, raw, prefix: "", body, heading: 0};
 }
@@ -260,6 +284,18 @@ export function parseInline(text: string): Token[] {
                     if (tex.trim()) {
                         flush();
                         tokens.push({type: "math", tex, delim: "\\(", display: false});
+                        i = end + 2;
+                        continue;
+                    }
+                }
+            }
+            if (text.startsWith("\\[", i)) {
+                const end = text.indexOf("\\]", i + 2);
+                if (end > i) {
+                    const tex = text.slice(i + 2, end);
+                    if (tex.trim()) {
+                        flush();
+                        tokens.push({type: "math", tex, delim: "\\[", display: true});
                         i = end + 2;
                         continue;
                     }
@@ -348,6 +384,7 @@ export function serializeInline(tokens: Token[]): string {
             case "link": return `[${t.text || ""}](${t.href || ""})`;
             case "math":
                 if (t.delim === "\\(") return `\\(${t.tex}\\)`;
+                if (t.delim === "\\[") return `\\[${t.tex}\\]`;
                 return `${t.delim}${t.tex}${t.delim}`;
             default: return "";
         }
