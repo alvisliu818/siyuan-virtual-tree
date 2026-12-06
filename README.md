@@ -167,7 +167,7 @@ pnpm package    # 构建 + 打包(一条命令)
 - **AI 识图**:从 Obsidian ai-image-analyzer 迁移的最小版,图片页签工具栏「AI 识图」把本地图片转 data URL,按 OpenAI 兼容视觉接口提问;复用 AI 对话的接口设置,只在点击时发送图片,超过 10MB 拒绝发送
 - **图片取字**:从 Obsidian text-extractor 迁移的最小版,图片页签工具栏「提取文字」用同一视觉接口执行 OCR 提示词,结果可复制或插入当前可见 Markdown 页签;依赖所配置的视觉模型,不是本地 OCR,超过 10MB 同样拒绝发送
 - **图片信息**:从 Obsidian attachment-manager 迁移,图片页签工具栏「信息」显示预览、格式、尺寸、体积、位深/颜色,并解析 JPEG EXIF(相机、镜头、拍摄时间、曝光、光圈、ISO、焦距、方向);可复制信息或生成/打开附件元数据笔记。PNG/GIF/BMP/WebP/JPEG/SVG 支持尺寸识别,EXIF 仅 JPEG,尺寸取原始像素,预览由浏览器按方向值旋转
-- **导入附件**:从 Obsidian attachment-manager 迁移,设置 → 文件与打开「导入附件…」选择或拖入单个图片/PDF/Office/音视频/压缩包,上传到当前附件保存目录并生成同名 `.md` 元数据笔记;支持标签、来源、描述,图片可写入尺寸与 EXIF;侧车已存在时只打开不覆盖
+- **导入附件**:从 Obsidian attachment-manager 迁移,设置 → 文件与打开「导入附件…」选择一个或多个图片/PDF/Office/音视频/压缩包,逐个上传到当前附件保存目录并生成同名 `.md` 元数据笔记;支持标签、来源、描述,图片可写入尺寸与 EXIF;只打开最后一个侧车,已存在时只打开不覆盖
 - **PDF 信息**:从 Obsidian attachment-manager 迁移的零依赖 PDF 元数据读取,PDF 页签「信息」或文件树右键「PDF 信息…」显示页数、标题、作者、主题、生成器、创建时间与体积;可复制信息或生成/打开侧车笔记,侧车 YAML 同步写入 `pdf_pages` 等字段。加密或对象流 PDF 可能读不到元数据,不影响基础信息
 - **代码大纲**:从 Obsidian code-link 的符号导航能力迁移为轻量版,代码编辑器顶栏「☰ 大纲」按正则列出类/函数/方法/类型,支持筛选和点击跳行;不做 tree-sitter 语义解析,识别不到的复杂符号会省略
 - **代码符号链接**:从 Obsidian code-link 迁移,Markdown 里写 `[[demo.ts#Greeter]]` 或 `[跳转](<file:///.../demo.ts#Greeter>)` 可直接打开代码并定位到符号行;也支持 `#L42` 行号锚点。符号解析复用代码大纲的正则,只识别类/函数/方法/类型等常见符号

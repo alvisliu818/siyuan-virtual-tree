@@ -1,5 +1,5 @@
 // 导入附件并生成元数据笔记(attachment-manager importModal 的思源版)。
-// 单个文件上传到当前附件保存目录,再复用 sidecar 生成同名 .md 笔记。
+// 支持单个或多个文件:逐个上传到当前附件保存目录,再复用 sidecar 生成同名 .md 笔记。
 import {Dialog, showMessage} from "siyuan";
 import {uploadAsset} from "../api/file";
 import {formatFileSize} from "../constants";
@@ -15,15 +15,19 @@ function splitTags(value: string): string[] {
     return value.split(/[,，]+/).map(s => s.trim()).filter(Boolean);
 }
 
+function totalSize(files: File[]): number {
+    return files.reduce((n, f) => n + (Number(f.size) || 0), 0);
+}
+
 export function openAttachmentImportDialog(plugin: any): void {
-    let selected: File | null = null;
+    let selected: File[] = [];
     let previewUrl = "";
     const dialog = new Dialog({
         title: "导入附件并生成元数据笔记",
         content: `<div class="b3-dialog__content syfe-import">
             <div class="syfe-import__drop" id="syfe-import-drop" tabindex="0">
-                <input type="file" id="syfe-import-file" accept="${ACCEPT}" hidden>
-                <div class="syfe-import__hint">点击选择，或把文件拖到这里</div>
+                <input type="file" id="syfe-import-file" accept="${ACCEPT}" multiple hidden>
+                <div class="syfe-import__hint">点击选择，或把文件拖到这里（可多选）</div>
                 <div class="syfe-import__name" id="syfe-import-name">尚未选择文件</div>
                 <div class="syfe-import__meta" id="syfe-import-meta">图片 / PDF / Office / 音视频 / 压缩包 / 图表</div>
                 <img class="syfe-import__preview" id="syfe-import-preview" alt="" hidden>
@@ -34,7 +38,7 @@ export function openAttachmentImportDialog(plugin: any): void {
             </div>
             <label class="syfe-import__desc">描述<textarea class="b3-text-field" id="syfe-import-desc" rows="3" placeholder="可留空"></textarea></label>
             <label class="syfe-import__check"><input type="checkbox" id="syfe-import-exif" checked> 图片写入尺寸与 EXIF（有则写入）</label>
-            <div class="syfe-orphan__status" id="syfe-import-status">上传到当前附件保存目录；生成后打开侧车笔记，原文件不改动。</div>
+            <div class="syfe-orphan__status" id="syfe-import-status">上传到当前附件保存目录；每个文件生成一个侧车笔记，只打开最后一个，原文件不改动。</div>
             <div class="syfe-import__actions">
                 <button class="b3-button b3-button--cancel" id="syfe-import-cancel">取消</button>
                 <button class="b3-button b3-button--text" id="syfe-import-start" disabled>导入并生成笔记</button>
@@ -56,33 +60,34 @@ export function openAttachmentImportDialog(plugin: any): void {
     const statusEl = q("#syfe-import-status");
     const startBtn = q("#syfe-import-start") as HTMLButtonElement;
 
-    const choose = (file: File | null) => {
-        selected = file;
+    const choose = (files: File[]) => {
+        selected = files.filter(Boolean);
         if (previewUrl) {
             URL.revokeObjectURL(previewUrl);
             previewUrl = "";
         }
         preview.hidden = true;
         preview.removeAttribute("src");
-        if (!file) {
+        if (!selected.length) {
             nameEl.textContent = "尚未选择文件";
             metaEl.textContent = "图片 / PDF / Office / 音视频 / 压缩包 / 图表";
             startBtn.disabled = true;
             return;
         }
-        nameEl.textContent = file.name;
-        metaEl.textContent = `${formatFileSize(file.size)} · ${file.type || "未知类型"}`;
-        startBtn.disabled = false;
-        if (file.type.startsWith("image/")) {
-            previewUrl = URL.createObjectURL(file);
+        const invalid = selected.filter(f => !isAttachmentFile(f.name));
+        const eligible = selected.length - invalid.length;
+        nameEl.textContent = selected.length === 1 ? selected[0].name : `已选择 ${selected.length} 个文件`;
+        metaEl.textContent = `${formatFileSize(totalSize(selected))}`;
+        if (invalid.length) {
+            metaEl.textContent += ` · 将跳过 ${invalid.length} 个不支持的文件`;
+        }
+        startBtn.disabled = eligible === 0;
+        if (selected.length === 1 && selected[0].type.startsWith("image/")) {
+            previewUrl = URL.createObjectURL(selected[0]);
             preview.src = previewUrl;
             preview.hidden = false;
         }
-        if (!isAttachmentFile(file.name)) {
-            metaEl.textContent += " · 该扩展名不能生成元数据笔记";
-            startBtn.disabled = true;
-        }
-        statusEl.textContent = "文件已选择，点击「导入并生成笔记」开始上传。";
+        statusEl.textContent = `已选择 ${selected.length} 个文件，点击「导入并生成笔记」开始上传。`;
     };
 
     drop.addEventListener("click", () => input.click());
@@ -93,7 +98,7 @@ export function openAttachmentImportDialog(plugin: any): void {
             input.click();
         }
     });
-    input.addEventListener("change", () => choose(input.files?.[0] || null));
+    input.addEventListener("change", () => choose(Array.from(input.files || [])));
     for (const ev of ["dragenter", "dragover"]) {
         drop.addEventListener(ev, (e) => {
             e.preventDefault();
@@ -107,36 +112,55 @@ export function openAttachmentImportDialog(plugin: any): void {
         });
     }
     drop.addEventListener("drop", (e) => {
-        const file = (e as DragEvent).dataTransfer?.files?.[0] || null;
-        choose(file);
+        choose(Array.from((e as DragEvent).dataTransfer?.files || []));
     });
     q("#syfe-import-cancel").addEventListener("click", () => dialog.destroy());
 
     startBtn.addEventListener("click", async () => {
-        if (!selected) return;
-        const file = selected;
+        if (!selected.length) return;
+        const files = selected.filter(f => isAttachmentFile(f.name));
+        if (!files.length) return;
+        const skipped = selected.length - files.length;
         startBtn.disabled = true;
-        statusEl.textContent = "正在上传…";
-        try {
-            const rel = await uploadAsset(file.name, await file.arrayBuffer());
-            const relPath = String(rel || "").replace(/^\/+/, "");
-            // /api/asset/upload 返回的是相对 data 的路径(assets/x.png);
-            // 文件 API 需要工作空间根路径,拼成 /data/assets/x.png。
-            const assetPath = relPath.startsWith("data/") ? `/${relPath}` : `/data/${relPath}`;
-            statusEl.textContent = `已上传到 ${assetPath}，正在生成元数据笔记…`;
-            const tags = splitTags((q("#syfe-import-tags") as HTMLInputElement)?.value || "");
-            const source = (q("#syfe-import-source") as HTMLInputElement)?.value || "";
-            const description = (q("#syfe-import-desc") as HTMLTextAreaElement)?.value || "";
-            const includeExif = (q("#syfe-import-exif") as HTMLInputElement)?.checked !== false;
-            const sidecar = await createAttachmentSidecar(plugin, assetPath, {tags, source, description, includeExif});
-            if (!sidecar) throw new Error("元数据笔记创建失败");
-            showMessage("导入完成", 2500, "info");
-            dialog.destroy();
-        } catch (e) {
-            const msg = (e as Error)?.message || String(e);
-            statusEl.textContent = `导入失败：${msg}`;
-            showMessage(statusEl.textContent, 5000, "error");
-            startBtn.disabled = false;
+        const tags = splitTags((q("#syfe-import-tags") as HTMLInputElement)?.value || "");
+        const source = (q("#syfe-import-source") as HTMLInputElement)?.value || "";
+        const description = (q("#syfe-import-desc") as HTMLTextAreaElement)?.value || "";
+        const includeExif = (q("#syfe-import-exif") as HTMLInputElement)?.checked !== false;
+        let ok = 0;
+        let lastSidecar = "";
+        const failures: string[] = [];
+        for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            statusEl.textContent = `正在上传 ${i + 1}/${files.length}：${file.name}`;
+            try {
+                const rel = await uploadAsset(file.name, await file.arrayBuffer());
+                const relPath = String(rel || "").replace(/^\/+/, "");
+                // /api/asset/upload 返回相对 data 的路径(assets/x.png);
+                // 文件 API 需要工作空间根路径,拼成 /data/assets/x.png。
+                const assetPath = relPath.startsWith("data/") ? `/${relPath}` : `/data/${relPath}`;
+                const sidecar = await createAttachmentSidecar(plugin, assetPath, {
+                    tags,
+                    source,
+                    description,
+                    includeExif,
+                    openNote: false,
+                    silent: true,
+                });
+                if (!sidecar) throw new Error("元数据笔记创建失败");
+                ok++;
+                lastSidecar = sidecar;
+            } catch (e) {
+                failures.push(`${file.name}: ${(e as Error)?.message || String(e)}`);
+            }
         }
+        if (lastSidecar && plugin?.openMarkdown) plugin.openMarkdown(lastSidecar);
+        if (failures.length) {
+            statusEl.textContent = `已导入 ${ok} 个，失败 ${failures.length} 个${skipped ? `，跳过 ${skipped} 个` : ""}：${failures.join("；")}`;
+            showMessage(statusEl.textContent, 7000, "error");
+            startBtn.disabled = false;
+            return;
+        }
+        showMessage(`已导入 ${ok} 个附件并生成元数据笔记${skipped ? `，跳过 ${skipped} 个不支持的文件` : ""}`, 3000, "info");
+        dialog.destroy();
     });
 }
