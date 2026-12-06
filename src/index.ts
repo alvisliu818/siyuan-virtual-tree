@@ -136,6 +136,7 @@ import {readPdfMetadata as readPdfMetadataData} from "./utils/pdf-metadata";
 import {cleanMarkdown as cleanMarkdownTextData, type DocCleanOp} from "./utils/doc-clean";
 import {openLinkFromEditor} from "./utils/wikilink";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
+import {applyBrokenLinkRepair, scanBrokenLinkRepairs, type BrokenLinkRepair} from "./utils/broken-link-repair";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
@@ -1527,6 +1528,14 @@ export default class FileEditorPlugin extends Plugin {
         openBrokenLinksDialog(this as any);
     }
 
+    scanBrokenLinkRepairs() {
+        return scanBrokenLinkRepairs();
+    }
+
+    repairBrokenLink(item: BrokenLinkRepair): Promise<boolean> {
+        return applyBrokenLinkRepair(item);
+    }
+
     openFileProps(): void {
         openFilePropsDialog(this as any);
     }
@@ -2193,7 +2202,7 @@ export default class FileEditorPlugin extends Plugin {
         brokenBtn.className = "b3-button b3-button--outline";
         brokenBtn.textContent = "检查失效双链…";
         brokenBtn.addEventListener("click", () => openBrokenLinksDialog(this as any));
-        addRow("openFiles", "失效双链", "检查 Markdown 里的裸名 [[链接]] 能否解析到真实文件；带路径的链接不检查，避免跨挂载根误报。只读扫描，不改文档", brokenBtn);
+        addRow("openFiles", "失效双链", "检查 Markdown 里的裸名 [[链接]]；对「去掉扩展名/空格/连字符/下划线后唯一匹配」的候选给出修复建议，逐条或批量写回，写回前自动保存版本历史", brokenBtn);
 
         const propsBtn = document.createElement("button");
         propsBtn.className = "b3-button b3-button--outline";
