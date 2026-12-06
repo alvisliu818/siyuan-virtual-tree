@@ -1441,6 +1441,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 const cm = createCm6MarkdownEditor(self._contentEl!, {
                     value: self._model?.getValue() ?? "",
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,
+                    centeredCursor: plugin.config.cm6CenteredCursor === true,
                     // 思源块只读预览:设置开关 + app 实例(卡片「在思源中打开」用)
                     siyuanBlockPreview: plugin.config.siyuanBlockPreview !== false,
                     previewMaxHeight: plugin.config.siyuanBlockPreviewMaxHeight,
@@ -1535,6 +1536,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     value: self._model?.getValue() ?? "",
                     readOnly: true,                     // 阅读态 3 facet 禁止进入编辑
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,
+                    centeredCursor: plugin.config.cm6CenteredCursor === true,
                     siyuanBlockPreview: plugin.config.siyuanBlockPreview !== false,
                     previewMaxHeight: plugin.config.siyuanBlockPreviewMaxHeight,
                     blockRefFormat: plugin.config.siyuanBlockRefFormat,
