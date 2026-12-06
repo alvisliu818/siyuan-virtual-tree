@@ -85,6 +85,7 @@ import {openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {initCssSnippets, openCssSnippetsDialog} from "./extensions/css-snippets";
 import {initTemplates, openTemplatesDialog} from "./extensions/templates";
+import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
@@ -508,8 +509,9 @@ export default class FileEditorPlugin extends Plugin {
             await initOnlyOfficeSettings(this);
             await initCssSnippets(this);
             await initTemplates(this);
+            await initSpacedRepetition(this);
         } catch (e) {
-            console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice/CSS/模板配置失败:", e);
+            console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice/CSS/模板/复习配置失败:", e);
         }
         // 注册 Tab 类型
         this.addTab(asSiyuanCustom(createMountTreeTabConfig(this as any)));
@@ -1224,6 +1226,10 @@ export default class FileEditorPlugin extends Plugin {
         void openTemplatesDialog(this as any);
     }
 
+    openSpacedRepetition(): void {
+        openSpacedRepetitionDialog(this as any);
+    }
+
     // 打开 Markdown 编辑 Tab(双模式:所见即所得/源码)
     openMarkdown(path: string, mode?: MarkdownMode): void {
         void addRecent(this as any, path);
@@ -1567,6 +1573,12 @@ export default class FileEditorPlugin extends Plugin {
         templatesBtn.textContent = "模板管理…";
         templatesBtn.addEventListener("click", () => void openTemplatesDialog(this as any));
         addRow("openFiles", "模板（Templater）", "从 Obsidian templater 迁移的核心能力：模板文件夹里的 .md 可插入当前笔记，支持 {{title}}/{{date}}/{{time}} 以及 tp.date.now、tp.file.title、tp.system.prompt 等常用表达式；不执行 <%* %> 脚本", templatesBtn);
+
+        const srsBtn = document.createElement("button");
+        srsBtn.className = "b3-button b3-button--outline";
+        srsBtn.textContent = "开始复习…";
+        srsBtn.addEventListener("click", () => openSpacedRepetitionDialog(this as any));
+        addRow("openFiles", "间隔重复", "从 Obsidian spaced-repetition 迁移：扫描 Markdown 里的 #flashcard 卡片（支持 问题::答案 #flashcard 与多行块），按 Again/Hard/Good/Easy 调度；卡片进度保存在 srs.json", srsBtn);
 
         // 双链:隐藏编辑区入链/出链面板(隐藏后不扫描)
         this.backlinkPanelHiddenInput = document.createElement("input");

@@ -7974,3 +7974,73 @@ button.syfe-editor__arrow--exp:hover {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+/* --- 间隔重复 --- */
+.syfe-srs {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-srs__bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.syfe-srs__status {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-srs__card {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    padding: 24px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-srs__q {
+    width: 100%;
+    font-size: 20px;
+    line-height: 1.7;
+    text-align: center;
+    font-weight: 600;
+}
+
+.syfe-srs__a {
+    width: 100%;
+    padding-top: 16px;
+    border-top: 1px dashed var(--b3-border-color);
+    font-size: 16px;
+    line-height: 1.8;
+    text-align: center;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-srs__empty {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 13px;
+}
+
+.syfe-srs__actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+
+.syfe-srs__again:not(:disabled) {
+    color: var(--b3-theme-error);
+    border-color: var(--b3-theme-error);
+}
