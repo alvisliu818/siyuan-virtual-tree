@@ -2,7 +2,8 @@
 //
 // 展示 utils/message-center 记录下来的思源 snackbar:按日期分组、未读标记、
 // 全部已读 / 单条删除 / 清空。新消息到达时若页签打开会即时重绘。
-import {confirm, openTab} from "siyuan";
+import {confirm} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {MESSAGES_TAB_TYPE} from "../constants";
 import {
     clearMessages,
@@ -66,7 +67,7 @@ export function openMessagesTab(plugin: IPluginForMessagesTab): void {
         if (tab?.headElement) (tab.headElement as HTMLElement).click();
         return;
     }
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id: plugin.name + MESSAGES_TAB_TYPE,

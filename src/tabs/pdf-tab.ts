@@ -1,4 +1,5 @@
-import {openTab, showMessage} from "siyuan";
+import {showMessage} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
@@ -47,7 +48,7 @@ export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { posi
             return;
         }
     }
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id: plugin.name + PDF_TAB_TYPE,

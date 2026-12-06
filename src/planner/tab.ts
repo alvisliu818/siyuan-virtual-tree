@@ -2,7 +2,7 @@
 //
 // 与 Dock 的关系:Dock 是日常速览(打卡 / 今日清单 / 计时器),Tab 是完整管理。
 // 两边共享同一份数据和同一套视图渲染函数,所以不会出现"这边加了习惯那边看不到"的分裂。
-import {openTab} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {PLANNER_TAB_TYPE} from "./constants";
 import {ViewCtx, ViewId} from "./context";
 import {PLANNER_CHANGED_EVENT, IPlannerPlugin} from "./store";
@@ -199,7 +199,7 @@ export function openPlannerTab(plugin: IPluginForPlannerTab, opts?: {view?: View
         return;
     }
     const id = plugin.name + PLANNER_TAB_TYPE;
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id,

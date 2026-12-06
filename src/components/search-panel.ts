@@ -1,4 +1,5 @@
-import {openTab, showMessage} from "siyuan";
+import {showMessage} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {isMobileFrontend} from "../utils/platform";
 import {SEARCH_TAB_TYPE, TEXT_EXTENSIONS} from "../constants";
 import {EditorConfig, SearchResult} from "../types";
@@ -235,7 +236,7 @@ export function openSearchTab(plugin: IPluginForSearch, rootPath: string): void 
         }
         return;
     }
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id: plugin.name + SEARCH_TAB_TYPE,

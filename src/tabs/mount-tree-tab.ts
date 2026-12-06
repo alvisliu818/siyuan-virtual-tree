@@ -2,7 +2,8 @@
 // 面板本体(mountTreePanelInit/Destroy)在 dock 与页签两种宿主上各自实例化,
 // 状态独立(展开/缓存),mount-tree-changed 等事件广播会同时驱动两者重绘。
 // 页签形态的优势:可与编辑器分栏并排、Ctrl+Tab 切换、随布局持久化恢复。
-import {openTab, showMessage} from "siyuan";
+import {showMessage} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {isMobileFrontend} from "../utils/platform";
 import {MOUNT_TREE_TAB_TYPE} from "../constants";
 import {IPluginForMountTree, MountTreeDockInstance, mountTreePanelInit, mountTreePanelDestroy} from "../dock/mount-tree-dock";
@@ -27,7 +28,7 @@ export function openMountTreeTab(plugin: IPluginForMountTreeTab): void {
         }
         return;
     }
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id: plugin.name + MOUNT_TREE_TAB_TYPE,

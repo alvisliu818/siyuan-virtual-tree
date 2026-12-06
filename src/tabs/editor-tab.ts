@@ -1,4 +1,5 @@
-import {openTab, confirm, showMessage, Menu} from "siyuan";
+import {confirm, showMessage, Menu} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {TAB_TYPE, MARKDOWN_TAB_TYPE, MOUNT_TREE_DOCK_TYPE, isMarkdownFile, isExcalidrawFile} from "../constants";
 import {basename, extname, dirname, joinPath} from "../utils/path";
 import {guardUnsavedClose} from "../utils/close-guard";
@@ -260,7 +261,7 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
     }
     // 新开分栏:openNewTab 绕过思源 openFile 的复用分支(allModels.custom /
     // getUnInitTab 都无视 position),position 才能走到 wnd.split,见 tabs/split-open.ts
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id: plugin.name + TAB_TYPE,

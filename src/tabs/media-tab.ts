@@ -1,4 +1,5 @@
-import {openTab, showMessage} from "siyuan";
+import {showMessage} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
@@ -113,7 +114,7 @@ export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { 
     // 新开分栏:openNewTab 绕过思源 openFile 的复用分支(allModels.custom /
     // getUnInitTab 都无视 position),position 才能走到 wnd.split,见 tabs/split-open.ts
     const kind = getMediaKind(path) as MediaKind;
-    openTab({
+    openTabWithPlacement({
         app: plugin.app,
         custom: {
             id: plugin.name + MEDIA_TAB_TYPE,
