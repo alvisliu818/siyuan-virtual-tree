@@ -9,9 +9,21 @@ export interface AiConfig {
     systemPrompt: string;
 }
 
+export interface AiTextPart {
+    type: "text";
+    text: string;
+}
+
+export interface AiImagePart {
+    type: "image_url";
+    image_url: {url: string};
+}
+
+export type AiContentPart = AiTextPart | AiImagePart;
+
 export interface AiMessage {
     role: "system" | "user" | "assistant";
-    content: string;
+    content: string | AiContentPart[];
 }
 
 export const DEFAULT_AI_CONFIG: AiConfig = {

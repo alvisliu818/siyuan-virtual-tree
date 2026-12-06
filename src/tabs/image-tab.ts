@@ -7,6 +7,7 @@ import {getImageMime, formatFileSize, isImageFile} from "../constants";
 import {basename, dirname, joinPath, extname} from "../utils/path";
 import {readBinaryFile, readDir} from "../api/file";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
+import {openAiImageAnalyzeDialog} from "../components/ai-image-dialog";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 
 // 图片查看 Tab 所需的插件接口(结构化类型,避免循环依赖)
@@ -167,6 +168,8 @@ function buildViewerDOM(container: HTMLElement): ViewerDOM {
                 <span class="syfe-image__sep"></span>
                 <button class="b3-button b3-button--text" data-action="copy" title="复制图片到剪贴板">复制</button>
                 <button class="b3-button b3-button--text" data-action="save" title="另存为">另存为</button>
+                <span class="syfe-image__sep"></span>
+                <button class="b3-button b3-button--text" data-action="ai" title="用 AI 识别图片">AI 识图</button>
                 <span class="syfe-image__info"></span>
             </div>
             <div class="syfe-image__backlink"></div>
@@ -421,6 +424,9 @@ function createViewer(dom: ViewerDOM, plugin: IPluginForImageTab, tab: ImageTabI
                 break;
             case "save":
                 saveImage();
+                break;
+            case "ai":
+                void openAiImageAnalyzeDialog(plugin as any, path);
                 break;
         }
     };
