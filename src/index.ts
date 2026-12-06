@@ -88,6 +88,7 @@ import {initTemplates, openTemplatesDialog} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
+import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
 import {onDidSaveModel} from "./editor/model-manager";
@@ -1227,6 +1228,10 @@ export default class FileEditorPlugin extends Plugin {
         openBrokenLinksDialog(this as any);
     }
 
+    openFileProps(): void {
+        openFilePropsDialog(this as any);
+    }
+
     openTemplatesSettings(): void {
         void openTemplatesDialog(this as any);
     }
@@ -1578,6 +1583,12 @@ export default class FileEditorPlugin extends Plugin {
         brokenBtn.textContent = "检查失效双链…";
         brokenBtn.addEventListener("click", () => openBrokenLinksDialog(this as any));
         addRow("openFiles", "失效双链", "检查 Markdown 里的裸名 [[链接]] 能否解析到真实文件；带路径的链接不检查，避免跨挂载根误报。只读扫描，不改文档", brokenBtn);
+
+        const propsBtn = document.createElement("button");
+        propsBtn.className = "b3-button b3-button--outline";
+        propsBtn.textContent = "编辑文件属性…";
+        propsBtn.addEventListener("click", () => openFilePropsDialog(this as any));
+        addRow("openFiles", "文件属性（YAML）", "从 Obsidian file-props 迁移：默认带出当前可见 Markdown 页签，按 key/value 行编辑顶部 YAML frontmatter；保存时重写 frontmatter 区块，注释和复杂嵌套结构会被简化", propsBtn);
 
         const templatesBtn = document.createElement("button");
         templatesBtn.className = "b3-button b3-button--outline";
