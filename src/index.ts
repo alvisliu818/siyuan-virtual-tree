@@ -105,6 +105,8 @@ import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
 import {openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
+import {openVaultLogDialog} from "./components/vault-log-dialog";
+import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -537,6 +539,8 @@ export default class FileEditorPlugin extends Plugin {
             await initScrollPositions(this);
             await initStyleSettings(this);
             initDiagnostics();
+            // 库变更日志:启动后按需自动打点(距上次超过 20 小时),再挂每小时检查
+            void initVaultLog(this).catch(e => console.warn("[siyuan-file-editor] 库变更日志初始化失败:", e));
         } catch (e) {
             console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice/CSS/模板/复习配置失败:", e);
         }
@@ -736,6 +740,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openAiChat",
             hotkey: "",
             callback: () => openAiChatDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openVaultLog",
+            hotkey: "",
+            callback: () => void openVaultLogDialog(this as any),
         });
 
         // 命令:打开终端
@@ -1202,6 +1211,12 @@ export default class FileEditorPlugin extends Plugin {
     onunload(): void {
         // 摘掉本轮登记的全局监听器/observer(入口 banner 会在下一轮再兜一次)
         disposeAllGlobal();
+        // 库变更日志:停每小时自动打点
+        try {
+            stopVaultLogTimer();
+        } catch {
+            // ignore
+        }
         // OneDrive 自动同步:停轮询
         try {
             stopOdAutoSync();
@@ -1431,6 +1446,11 @@ export default class FileEditorPlugin extends Plugin {
     // 命令/脚本用:打开 AI 对话
     openAiChat(): void {
         openAiChatDialog(this as any);
+    }
+
+    // 命令/脚本用:打开库变更日志
+    openVaultLog(): void {
+        void openVaultLogDialog(this as any);
     }
 
     // 兼容旧入口
@@ -1846,6 +1866,12 @@ export default class FileEditorPlugin extends Plugin {
         aiBtn.textContent = "打开 AI 对话…";
         aiBtn.addEventListener("click", () => openAiChatDialog(this as any));
         addRow("openFiles", "AI 对话", "OpenAI 兼容 Chat Completions（OpenAI / Ollama / LM Studio / vLLM），支持多轮对话与系统提示词；接口地址、模型和 Key 存 ai-hub.json，请求走 Node/内核代理避免 CORS", aiBtn);
+
+        const vaultLogBtn = document.createElement("button");
+        vaultLogBtn.className = "b3-button b3-button--outline";
+        vaultLogBtn.textContent = "打开库变更日志…";
+        vaultLogBtn.addEventListener("click", () => void openVaultLogDialog(this as any));
+        addRow("openFiles", "库变更日志", "从 Obsidian vault-log 迁移的轻量版：扫描全库文件签名，记录新增/修改/删除/重命名；只保存最新快照与历史变更列表，支持手动打点和距上次 20 小时后的启动自动打点", vaultLogBtn);
 
         const brokenBtn = document.createElement("button");
         brokenBtn.className = "b3-button b3-button--outline";
