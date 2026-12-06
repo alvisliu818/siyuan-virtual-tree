@@ -8325,6 +8325,57 @@ button.syfe-editor__arrow--exp:hover {
     gap: 8px;
 }
 
+/* --- PDF 查看 --- */
+.syfe-pdf {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-pdf__bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-pdf__kind {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-pdf__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-pdf__body {
+    flex: 1;
+    min-height: 0;
+    background: var(--b3-theme-background);
+}
+
+.syfe-pdf__frame {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    display: block;
+}
+
+.syfe-pdf__loading,
+.syfe-pdf__error {
+    padding: 24px;
+    color: var(--b3-theme-on-surface);
+}
+
 /* --- 模板（Templater） --- */
 .syfe-tpl {
     display: flex;

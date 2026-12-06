@@ -7,7 +7,7 @@ import {renderPathSegments, showPathSwitchMenu, enableCrumbScroll} from "../comp
 import {EditorConfig, DirEntry} from "../types";
 import {createEditor, getLanguageByPath} from "../editor/monaco";
 import {readDir} from "../api/file";
-import {BINARY_EXTENSIONS, isImageFile, isOfficeFile, isMediaFile, isNotebookFile} from "../constants";
+import {BINARY_EXTENSIONS, isImageFile, isOfficeFile, isMediaFile, isNotebookFile, isPdfFile} from "../constants";
 // 双链:插入双链(文件选择器 → [[wikilink]])
 import {buildWikilink} from "../utils/wikilink";
 import {isWeblinkPath, weblinkUrlOf, openExternalUrl} from "../utils/link-mount";
@@ -18,6 +18,7 @@ import {openImageTab} from "./image-tab";
 import {openOfficeTab} from "./office-tab";
 import {openMarkdownTab} from "./markdown-tab";
 import {openNotebookTab} from "./notebook-tab";
+import {openPdfTab} from "./pdf-tab";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {
     getModel,
@@ -201,6 +202,11 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
     // Jupyter Notebook(.ipynb)交由独立的 Notebook Tab 处理(单元格查看/编辑)
     if (isNotebookFile(path)) {
         openNotebookTab(plugin as any, path, opts);
+        return;
+    }
+    // PDF 交由原生 PDF 查看 Tab 处理(只读,不进入文本编辑器)
+    if (isPdfFile(path)) {
+        openPdfTab(plugin as any, path, opts);
         return;
     }
     // Office 文档(docx/xlsx/pptx、csv、旧版 doc/xls/ppt)交由独立的 Office Tab 处理

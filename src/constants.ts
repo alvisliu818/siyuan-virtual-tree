@@ -16,6 +16,8 @@ export const TERMINAL_TAB_TYPE = "siyuan-file-editor-terminal";
 export const MARKDOWN_TAB_TYPE = "siyuan-file-editor-markdown";
 // 音视频播放器 Tab(视频/音频文件不进文本编辑器,也不再提示"二进制文件")
 export const MEDIA_TAB_TYPE = "siyuan-file-editor-media";
+// PDF 查看 Tab(原生 Chromium PDF 阅读器,只读)
+export const PDF_TAB_TYPE = "siyuan-file-editor-pdf";
 // 新标签页(接管顶部「+」后打开的启动台:搜索 + 固定 + 最近打开 + 收藏)
 export const START_TAB_TYPE = "siyuan-file-editor-start";
 // Jupyter Notebook(.ipynb)查看与编辑 Tab
@@ -42,6 +44,11 @@ export const MARKDOWN_EXTENSIONS = new Set([".md", ".markdown"]);
 // 是否为 Markdown 文件
 export function isMarkdownFile(path: string): boolean {
     return MARKDOWN_EXTENSIONS.has(extname(path));
+}
+
+// 是否为 PDF(走原生 PDF Tab,只读)
+export function isPdfFile(path: string): boolean {
+    return extname(path) === ".pdf";
 }
 
 // 终端服务默认 WebSocket 地址

@@ -22,6 +22,7 @@ import {createOfficeTabConfig, openOfficeTab} from "./tabs/office-tab";
 import {createMarkdownTabConfig, openMarkdownTab, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
 import {syncCm6StyleVars} from "./editor/cm6-markdown";
 import {createMediaTabConfig, openMediaTab} from "./tabs/media-tab";
+import {createPdfTabConfig, openPdfTab} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
@@ -556,6 +557,8 @@ export default class FileEditorPlugin extends Plugin {
         this.addTab(asSiyuanCustom(createOfficeTabConfig(this as any)));
         this.addTab(asSiyuanCustom(createMarkdownTabConfig(this as any)));
         this.addTab(asSiyuanCustom(createMediaTabConfig(this as any)));
+        // PDF 只读查看(原生 Chromium PDF 阅读器)
+        this.addTab(asSiyuanCustom(createPdfTabConfig(this as any)));
         // Jupyter Notebook(.ipynb)查看与编辑
         this.addTab(asSiyuanCustom(createNotebookTabConfig(this as any)));
         // 新标签页(接管顶部「+」后打开的启动台:搜索 + 固定 + 最近打开 + 收藏)
@@ -1398,6 +1401,11 @@ export default class FileEditorPlugin extends Plugin {
     // 命令/脚本用:打开媒体录制(麦克风/摄像头/屏幕)
     openMediaRecorder(): void {
         openMediaRecorderDialog();
+    }
+
+    // 文件树/脚本用:在只读 PDF 页签中打开
+    openPdf(path: string): void {
+        openPdfTab(this as any, path);
     }
 
     // 兼容旧入口
