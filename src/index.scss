@@ -13901,3 +13901,155 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
         white-space: nowrap;
     }
 }
+
+// AI 模型管理(多份模型配置 / 默认对话与识图)
+.syfe-mm {
+    display: flex;
+    gap: 14px;
+    height: 100%;
+    min-height: 0;
+
+    &__side {
+        flex: 0 0 260px;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        border-right: 1px solid var(--b3-border-color, #ddd);
+        padding-right: 12px;
+    }
+
+    &__side-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 2px 0 8px;
+        font-weight: 600;
+    }
+
+    &__list {
+        flex: 1 1 auto;
+        overflow: auto;
+        min-height: 0;
+    }
+
+    &__item {
+        padding: 7px 8px;
+        border-radius: 4px;
+        cursor: pointer;
+
+        &:hover {
+            background: var(--b3-list-hover, rgba(0, 0, 0, .05));
+        }
+
+        &--active {
+            background: var(--b3-theme-primary-lightest, rgba(53, 120, 255, .12));
+        }
+    }
+
+    &__item-name {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 13px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__item-sub {
+        font-size: 12px;
+        color: var(--b3-theme-on-surface-light, #888);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__badge {
+        flex: 0 0 auto;
+        font-size: 10px;
+        line-height: 16px;
+        padding: 0 4px;
+        border-radius: 3px;
+
+        &--chat {
+            color: #fff;
+            background: var(--b3-theme-primary, #3578ff);
+        }
+
+        &--vision {
+            color: #fff;
+            background: #16a34a;
+        }
+    }
+
+    &__main {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: auto;
+    }
+
+    &__form {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    &__field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 12px;
+        color: var(--b3-theme-on-surface-light, #666);
+    }
+
+    &__check {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+    }
+
+    &__actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+    }
+
+    &__status {
+        min-height: 18px;
+        font-size: 12px;
+        color: var(--b3-theme-on-surface-light, #888);
+    }
+
+    &__hint {
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--b3-theme-on-surface-light, #888);
+    }
+
+    &__empty {
+        padding: 16px 8px;
+        font-size: 12px;
+        color: var(--b3-theme-on-surface-light, #888);
+    }
+}
+
+.syfe-ai__model-select {
+    max-width: 420px;
+}
+
+.syfe-ai-vision__model {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+
+    label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+    }
+}

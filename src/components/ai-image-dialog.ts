@@ -2,6 +2,8 @@
 import {Dialog, showMessage} from "siyuan";
 import {normalizeAiConfig, type AiConfig} from "../api/ai";
 import {analyzeImage} from "../api/ai-vision";
+import {loadModelHub, toAiConfig, visionProfile, visionProfiles, type ModelProfile} from "../api/model-hub";
+import {openModelManagerDialog} from "./model-manager-dialog";
 import {basename} from "../utils/path";
 
 interface AiImageDialogOptions {
@@ -30,19 +32,38 @@ function escapeHTML(s: string): string {
 }
 
 export async function openAiImageAnalyzeDialog(plugin: any, path: string, options: AiImageDialogOptions = {}): Promise<void> {
+    // 优先用「AI 模型管理」里勾选了「支持识图」的配置;没有时回退旧 ai-hub.json,
+    // 保证升级前只配过一份接口的用户仍能直接识图。
+    let hub = await loadModelHub(plugin);
+    let visionList: ModelProfile[] = visionProfiles(hub);
+    let profile: ModelProfile | null = visionProfile(hub);
     let cfg: AiConfig;
-    try {
-        const raw = await plugin.loadData("ai-hub.json");
-        const src = typeof raw === "string" ? JSON.parse(raw) : raw;
-        cfg = normalizeAiConfig(src?.config || src || {});
-    } catch {
-        showMessage("读取 AI 接口设置失败，请先在「AI 对话」里配置", 4000, "error");
-        return;
+    if (profile) {
+        cfg = toAiConfig(profile);
+    } else {
+        try {
+            const raw = await plugin.loadData("ai-hub.json");
+            const src = typeof raw === "string" ? JSON.parse(raw) : raw;
+            cfg = normalizeAiConfig(src?.config || src || {});
+        } catch {
+            showMessage("还没有可用的识图模型，请先打开「AI 模型管理」新增一份", 4000, "error");
+            return;
+        }
     }
     const dialog = new Dialog({
         title: `${options.title || "AI 识图"} · ${basename(path)}`,
         content: `<div class="b3-dialog__content syfe-ai-vision">
-            <div class="syfe-orphan__hint">使用 AI 对话的接口设置：<b>${escapeHTML(cfg.model || "未配置模型")}</b>。图片会以 data URL 发送到你配置的接口；只在本次点击时发送。</div>
+            <div class="syfe-ai-vision__model">
+                ${visionList.length
+                    ? `<label>识图模型
+                        <select class="b3-select" id="syfe-ai-vision-model">
+                            ${visionList.map(p => `<option value="${escapeHTML(p.id)}"${profile && p.id === profile.id ? " selected" : ""}>${escapeHTML(p.name || p.model)}</option>`).join("")}
+                        </select>
+                    </label>`
+                    : `<span>识图模型：<b id="syfe-ai-vision-model-name">${escapeHTML(cfg.model || "未配置模型")}</b></span>`}
+                <button class="b3-button b3-button--text" id="syfe-ai-vision-manage">模型管理</button>
+            </div>
+            <div class="syfe-orphan__hint">图片会以 data URL 发送到所选接口；只在本次点击时发送。${visionList.length ? `当前：<b>${escapeHTML(cfg.model || "未配置模型")}</b>` : "当前为旧版单模型配置，建议在「模型管理」里建立识图模型。"}</div>
             <label class="syfe-ai-vision__prompt">问题
                 <textarea class="b3-text-field fn__block" id="syfe-ai-vision-prompt" rows="3">${escapeHTML(options.initialPrompt || "描述这张图片的内容，并指出关键信息。")}</textarea>
             </label>
@@ -64,6 +85,32 @@ export async function openAiImageAnalyzeDialog(plugin: any, path: string, option
     const statusEl = dialog.element.querySelector("#syfe-ai-vision-status") as HTMLElement;
     const resultEl = dialog.element.querySelector("#syfe-ai-vision-result") as HTMLElement;
     let lastReply = "";
+
+    // 模型选择器:切换只影响本次识别,不改默认设置(默认在模型管理里改)
+    const pickerEl = dialog.element.querySelector("#syfe-ai-vision-model") as HTMLSelectElement | null;
+    pickerEl?.addEventListener("change", () => {
+        const hit = visionList.find(p => p.id === pickerEl.value);
+        if (hit) {
+            profile = hit;
+            cfg = toAiConfig(hit);
+        }
+    });
+    dialog.element.querySelector("#syfe-ai-vision-manage")!.addEventListener("click", () => {
+        void openModelManagerDialog(plugin, async () => {
+            hub = await loadModelHub(plugin);
+            visionList = visionProfiles(hub);
+            profile = visionProfile(hub) || profile;
+            if (profile) cfg = toAiConfig(profile);
+            const nameEl = dialog.element.querySelector("#syfe-ai-vision-model-name") as HTMLElement | null;
+            if (nameEl) nameEl.textContent = cfg.model || "未配置模型";
+            const picker = dialog.element.querySelector("#syfe-ai-vision-model") as HTMLSelectElement | null;
+            if (picker) {
+                picker.innerHTML = visionList
+                    .map(p => `<option value="${escapeHTML(p.id)}"${profile && p.id === profile.id ? " selected" : ""}>${escapeHTML(p.name || p.model)}</option>`)
+                    .join("");
+            }
+        });
+    });
 
     runEl.addEventListener("click", async () => {
         runEl.disabled = true;
