@@ -2472,6 +2472,115 @@ button.syfe-editor__arrow--exp:hover {
     border-color: #cd3131;
 }
 
+/* OnlyOffice 选区气泡：与浏览器插件 .sy-ann-bubble 同款 */
+.syfe-oo-ann-bubble {
+    position: absolute;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    box-sizing: border-box;
+    max-width: calc(100% - 8px);
+    padding: 5px 6px;
+    border: 1px solid rgba(15, 23, 42, .12);
+    border-radius: 10px;
+    background: #fff;
+    color: #1f2937;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, .16), 0 1px 3px rgba(15, 23, 42, .08);
+    font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    white-space: nowrap;
+}
+
+.syfe-oo-ann-bubble * {
+    box-sizing: border-box;
+}
+
+.syfe-oo-ann-bubble button {
+    height: 26px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #374151;
+    font: inherit;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background .12s ease, color .12s ease;
+}
+
+.syfe-oo-ann-bubble button:hover {
+    background: #f3f4f6;
+}
+
+.syfe-oo-ann-swatches {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 6px 0 1px;
+    margin-right: 2px;
+    border-right: 1px solid #e5e7eb;
+}
+
+.syfe-oo-ann-bubble .syfe-oo-ann-sw {
+    flex: 0 0 14px;
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(15, 23, 42, .12);
+    transition: none;
+}
+
+.syfe-oo-ann-bubble .syfe-oo-ann-sw:hover {
+    background: inherit;
+}
+
+.syfe-oo-ann-sw-yellow { background: rgba(255, 213, 0, .9) !important; }
+.syfe-oo-ann-sw-green  { background: rgba(120, 220, 120, .9) !important; }
+.syfe-oo-ann-sw-blue   { background: rgba(120, 180, 255, .9) !important; }
+.syfe-oo-ann-sw-pink   { background: rgba(255, 150, 200, .9) !important; }
+.syfe-oo-ann-sw-purple { background: rgba(190, 140, 255, .9) !important; }
+
+.syfe-oo-ann-bubble .syfe-oo-ann-sw.is-on {
+    box-shadow: 0 0 0 2px #2563eb;
+}
+
+.syfe-oo-ann-bubble .syfe-oo-ann-create {
+    padding: 0 12px;
+    background: #2563eb;
+    color: #fff;
+    font-weight: 600;
+}
+
+.syfe-oo-ann-bubble .syfe-oo-ann-create:hover {
+    background: #1d4ed8;
+}
+
+.syfe-oo-ann-bubble .syfe-oo-ann-create:disabled {
+    opacity: .6;
+    cursor: default;
+}
+
+.syfe-oo-ann-bubble .syfe-oo-ann-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 30px;
+    height: 28px;
+    margin-left: 2px;
+    padding: 0 8px;
+    color: #6b7280;
+    font-size: 18px;
+    line-height: 1;
+}
+
+.syfe-oo-ann-bubble .syfe-oo-ann-close:hover {
+    background: #fee2e2;
+    color: #b91c1c;
+}
+
 /* --- Office 标注(Word/PPT) --- */
 .syfe-ann-panel {
     flex: 0 0 300px;
