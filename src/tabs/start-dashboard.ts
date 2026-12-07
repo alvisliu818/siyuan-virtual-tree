@@ -105,6 +105,15 @@ export function startDashboardSectionHTML(): string {
                 <div class="syfe-start__dash-title">最近修改</div>
                 <div class="syfe-start__dash-list" id="syfe-dash-recent">${recentRows(s)}</div>
             </div>
+            <div class="syfe-start__dash-card">
+                <div class="syfe-start__dash-title">快捷入口</div>
+                <div class="syfe-start__dash-actions">
+                    <button class="b3-button b3-button--outline" data-dash-action="property-query">属性查询</button>
+                    <button class="b3-button b3-button--outline" data-dash-action="daily-log">每日记录</button>
+                    <button class="b3-button b3-button--outline" data-dash-action="snapshot">库快照</button>
+                    <button class="b3-button b3-button--outline" data-dash-action="random">随机一篇</button>
+                </div>
+            </div>
             <div class="syfe-start__dash-card syfe-start__dash-card--wide">
                 <div class="syfe-start__dash-title">活动热力图 <span class="syfe-start__dash-hint">近 12 周新建文档</span></div>
                 <div id="syfe-dash-heat">${heatmapHTML(s)}</div>
@@ -168,6 +177,33 @@ export async function refreshDashboardStats(): Promise<void> {
 
 /** 「今日概览」内的点击：最近修改一行 → 打开对应文档。 */
 export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
+    const actionEl = (e.target as HTMLElement).closest("[data-dash-action]") as HTMLElement | null;
+    if (actionEl) {
+        const action = actionEl.dataset.dashAction || "";
+        if (action === "random") {
+            void (async () => {
+                try {
+                    const rows = await querySQL("SELECT id FROM blocks WHERE type = 'd' ORDER BY RANDOM() LIMIT 1");
+                    const id = String(rows?.[0]?.id || "");
+                    if (id) await openSiyuanDoc(id, plugin?.app);
+                } catch (err) {
+                    console.warn("[siyuan-virtual-tree] 随机打开文档失败:", err);
+                }
+            })();
+            return true;
+        }
+        const langKey = action === "property-query" ? "openPropertyQuery"
+            : action === "daily-log" ? "openDailyLog"
+                : action === "snapshot" ? "openVaultSnapshot" : "";
+        if (langKey) {
+            try {
+                (plugin?.commands || []).find((c: any) => c.langKey === langKey)?.callback?.();
+            } catch (err) {
+                console.warn("[siyuan-virtual-tree] 快捷入口执行失败:", err);
+            }
+        }
+        return true;
+    }
     const row = (e.target as HTMLElement).closest("[data-dash-doc]") as HTMLElement | null;
     if (!row) return false;
     const id = row.dataset.dashDoc || "";
