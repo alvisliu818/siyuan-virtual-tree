@@ -183,6 +183,11 @@ export interface EditorConfig {
     //   keep         直接解绑,远端保持原样
     //   deleteRemote 解绑并在远端提交删除该条目目录(外部文件仍保持原样)
     libraryUnlinkMode: "push" | "keep" | "deleteRemote";
+    // 网页浏览器(并入自 siyuan-plugin-browser)总开关。默认关:浏览器会接管
+    // window.open / shell.openExternal、注册 webview 页签与三个 Dock、加载 Chrome 扩展,
+    // 对只用编辑器/文件树的用户是纯额外开销;需要时在设置「浏览器」页打开。
+    // 关着时插件的其余能力完全不受影响(书签/历史/下载面板与浏览器设置页一并不装配)
+    browserEnabled: boolean;
 }
 
 /** 引用关系树配置(移植自独立插件 siyuan-virtual-tree) */
@@ -449,4 +454,6 @@ export const DEFAULT_CONFIG: EditorConfig = {
     plannerEnabled: true,
     // 取消同步默认先推送再解绑:外部文件不动,远端也不丢本地改动
     libraryUnlinkMode: "push",
+    // 网页浏览器总开关默认关:只有明确需要多页签 webview 浏览时才在设置里开启
+    browserEnabled: false,
 };

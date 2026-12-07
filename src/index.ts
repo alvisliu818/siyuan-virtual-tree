@@ -1,4 +1,6 @@
-import {Menu, Plugin, confirm, showMessage} from "siyuan";
+import {Dialog, Menu, Plugin, confirm, fetchSyncPost, showMessage} from "siyuan";
+import BrowserFeaturePlugin from "./browser-suite";
+import {DOCK_BOOKMARKS, DOCK_DOWNLOADS, DOCK_HISTORY} from "./browser-suite/constants";
 import {
     WORKSPACE_ROOT,
     DEFAULT_TERMINAL_SERVER_URL,
@@ -235,7 +237,7 @@ function asSiyuanCustom<C extends object>(cfg: C): any {
     return cfg;
 }
 
-export default class FileEditorPlugin extends Plugin {
+export default class FileEditorPlugin extends BrowserFeaturePlugin {
     public config: EditorConfig = DEFAULT_CONFIG;
     private themeObserver?: MutationObserver;
     // 「关闭未保存标签页时的行为」下拉
@@ -247,6 +249,14 @@ export default class FileEditorPlugin extends Plugin {
     private treeBacklinkIconInput?: HTMLInputElement;
     // VS Code 式设置面板(左分类树 + 右内容);onload 装配,openSetting 打开
     private settingsPanel?: SettingsPanel;
+    // 网页浏览器(并入自 siyuan-plugin-browser)总开关控件
+    private browserEnabledInput?: HTMLInputElement;
+    /**
+     * 浏览器运行时是否装配。默认关(设置 → 浏览器 → 启用网页浏览器),
+     * 只有桌面端且开关打开时才走 super.onload()/onLayoutReady()/onunload() 那一整套
+     * 页签、Dock、扩展宿主与全局链接拦截;关着时插件的编辑器/文件树能力不受影响。
+     */
+    private browserRuntimeActive = false;
 
     /** 内核设置菜单点击时打开自绘设置面板(覆盖 Plugin.openSetting 默认实现) */
     public openSetting(): void {
@@ -418,9 +428,15 @@ export default class FileEditorPlugin extends Plugin {
         const registered = [
             DOCK_TYPE, RECENT_DOCK_TYPE, TAG_DOCK_TYPE, MOUNT_TREE_DOCK_TYPE, TERMINAL_DOCK_TYPE, PLANNER_DOCK_TYPE, BACKLINK_DOCK_TYPE, DOC_PROPERTIES_DOCK_TYPE,
         ];
+        // 浏览器面板只在总开关打开时才注册:关着却保留 docking 记录,重启后思源
+        // 会反复尝试恢复三个不存在的 Dock;开启时则必须保留,否则书签/历史/下载
+        // 三个面板会被当成“失效 dock”从布局里清掉。
+        if (this.browserRuntimeActive) {
+            registered.push(DOCK_BOOKMARKS, DOCK_HISTORY, DOCK_DOWNLOADS);
+        }
         // 本插件用过的旧名字(改名前的命名空间,整个都该清);
         // siyuan-planner = 已并入的习惯与目标模块的独立插件期命名空间,它的 dock 记录一并清掉
-        const legacyNames = ["siyuan-file-editor", "siyuan-planner"];
+        const legacyNames = ["siyuan-file-editor", "siyuan-planner", "siyuan-plugin-browser"];
         try {
             const storage = (window as any).siyuan?.storage?.["local-plugin-docks"];
             if (!storage || typeof storage !== "object") return;
@@ -524,6 +540,14 @@ export default class FileEditorPlugin extends Plugin {
     }
 
     async onload(): Promise<void> {
+        // 配置必须在 onload 早期就绪:浏览器总开关决定是否装配整份浏览器运行时
+        // (页签/webview/Dock/扩展宿主/全局链接拦截),而 onLayoutReady 晚于布局
+        // 恢复的页签初始化,那时才知道开关就来不及了。
+        try {
+            this.config = await loadConfig(this);
+        } catch {
+            this.config = {...DEFAULT_CONFIG};
+        }
         // 换届自愈(与入口 banner 双保险):摘掉上一轮 bundle 残留的全局资源。
         disposeAllGlobal();
         // 全局插件引用:局域网同步的服务端共享根/客户端令牌兜底都从这里读
@@ -540,6 +564,20 @@ export default class FileEditorPlugin extends Plugin {
         if (isMobileFrontend()) {
             this.onloadMobile();
             return;
+        }
+        // 浏览器能力（webview 多页签、扩展宿主、书签/历史/下载 Dock、网页摘录）
+        // 原本是独立的 siyuan-plugin-browser；合并后仍由同一个插件实例装配。
+        // **默认关**：只有设置里打开「启用网页浏览器」才会接管 window.open /
+        // 外部链接、注册浏览器页签与三个 Dock；关着时这些一概不注册。
+        this.browserRuntimeActive = this.config.browserEnabled === true;
+        if (this.browserRuntimeActive) {
+            try {
+                await super.onload();
+            } catch (e) {
+                // 浏览器装配失败不能拖垮编辑器主体：降级为关闭并继续
+                this.browserRuntimeActive = false;
+                console.warn("[siyuan-virtual-tree] 浏览器运行时装配失败，已降级关闭:", e);
+            }
         }
         // 内置 TextMate 语法(python/js/ts 等官方语法接管着色,不依赖扩展)。
         // 放 onload 最前:布局恢复建模型之前就开始取语法,注册完成后对既有
@@ -1179,6 +1217,16 @@ export default class FileEditorPlugin extends Plugin {
     }
 
     async onLayoutReady(): Promise<void> {
+        // 合并后的浏览器运行时只在总开关打开时装配过 onload；布局就绪后再加载
+        // 书签/历史/下载/标注/扩展存储，挂全局链接拦截，并检查与独立浏览器插件的冲突。
+        if (this.browserRuntimeActive) {
+            try {
+                await super.onLayoutReady();
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 浏览器运行时布局装配失败:", e);
+            }
+            window.setTimeout(() => this.promptBrowserConflict(), 4000);
+        }
         this.config = await loadConfig(this);
         // OneDrive 自动同步:按任务的 autoMinutes 轮询(启动 20s 后首查;配置就位后再起表)
         startOdAutoSync(this as any);
@@ -1450,6 +1498,14 @@ export default class FileEditorPlugin extends Plugin {
     // 表现为插件面板反复加载、编辑器 tab 被重建到空白。
     // 这里只做定向同步:重读跨窗口最常写的挂载树与最近使用,内容有变化才刷新对应面板。
     async onDataChanged(_reason?: "sync" | "overwrite"): Promise<void> {
+        // 浏览器运行态（书签/历史/下载/标注/扩展）也走定向刷新，不触发整插件重载。
+        if (this.browserRuntimeActive) {
+            try {
+                await super.onDataChanged();
+            } catch {
+                // 单个存储刷新失败不影响文件编辑器侧的数据同步
+            }
+        }
         try {
             await reloadMountTreeIfChanged(this as any);
         } catch {
@@ -1463,6 +1519,16 @@ export default class FileEditorPlugin extends Plugin {
     }
 
     onunload(): void {
+        // 先卸浏览器运行时：恢复 window.open / shell.openExternal，摘 webRequest、
+        // 销毁 webview 页签与 Dock 实例，再走文件编辑器自己的清理链。
+        if (this.browserRuntimeActive) {
+            try {
+                super.onunload();
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 浏览器运行时卸载失败:", e);
+            }
+            this.browserRuntimeActive = false;
+        }
         // 摘掉本轮登记的全局监听器/observer(入口 banner 会在下一轮再兜一次)
         disposeAllGlobal();
         // 停靠栏整理:移除隐藏类,避免插件停用后图标仍然消失
@@ -1624,6 +1690,102 @@ export default class FileEditorPlugin extends Plugin {
         } catch {
             // ignore
         }
+    }
+
+    /**
+     * 独立「思源浏览器」插件是否仍处于启用状态。
+     *
+     * 判断依据是工作空间里的插件清单(data/storage/petal/petals.json):它是内核
+     * 启用/停用插件时写的持久状态。目录存在但清单读不出来时按「启用」处理 ——
+     * 宁可多提示一次，也不要让两套浏览器同时接管链接。全程只读，不调用内核 API，
+     * 避免在 onLayoutReady 阶段触发插件列表重载。
+     */
+    private isStandaloneBrowserPluginEnabled(): boolean {
+        try {
+            const ws = String((window as any).siyuan?.config?.system?.workspaceDir || "").replace(/[\\/]+$/, "");
+            if (!ws) return false;
+            const req = (window as any).require;
+            if (typeof req !== "function") return false;
+            const fs = req("fs");
+            const path = req("path");
+            if (!fs.existsSync(path.join(ws, "data", "plugins", "siyuan-plugin-browser"))) return false;
+            const listFile = path.join(ws, "data", "storage", "petal", "petals.json");
+            if (!fs.existsSync(listFile)) return true;
+            const list = JSON.parse(fs.readFileSync(listFile, "utf8"));
+            const item = Array.isArray(list) ? list.find((x: any) => x?.name === "siyuan-plugin-browser") : null;
+            return item ? item.enabled === true : true;
+        } catch {
+            return false;
+        }
+    }
+
+    /** 关闭本轮已装配的浏览器运行时（立即生效，不必等重启）。 */
+    private disableBrowserRuntimeNow(): void {
+        if (!this.browserRuntimeActive) return;
+        try {
+            super.onunload();
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 关闭浏览器运行时失败:", e);
+        }
+        this.browserRuntimeActive = false;
+    }
+
+    /**
+     * 浏览器功能冲突提示：虚拟文档树内置浏览器与独立「思源浏览器」插件同时启用。
+     *
+     * 为什么会冲突：两者争用同一个 webview 分区 persist:siyuan-browser；都接管
+     * window.open / shell.openExternal 与文档内 http 链接；各自注册一套浏览器页签
+     * 和书签/历史/下载面板；扩展宿主也会各装一遍。结果是同一个链接被打开两次、
+     * 面板重复、扩展上下文互相踩。这里让用户当场二选一，而不是静默重复运行。
+     */
+    private promptBrowserConflict(): void {
+        if (!this.browserRuntimeActive) return;
+        if (!this.isStandaloneBrowserPluginEnabled()) return;
+
+        const dialog = new Dialog({
+            title: "浏览器功能冲突",
+            content: `<div class="b3-dialog__content" style="line-height:1.75;font-size:13px;max-width:580px">
+<p>虚拟文档树内置的网页浏览器与独立插件「思源浏览器」<b>同时启用</b>，两者只能保留一个。</p>
+<p>它们争用同一个 webview 分区（<code>persist:siyuan-browser</code>），都会接管
+<code>window.open</code> 与文档内 http 链接，并各自注册一套浏览器页签和书签 / 历史 / 下载面板，
+扩展宿主也会重复加载 —— 表现为链接被打开两次、面板重复、扩展互相干扰。</p>
+<p>请选择要关闭的一个：</p>
+<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+    <button class="b3-button b3-button--cancel" id="syvt-bc-later">稍后处理</button>
+    <button class="b3-button b3-button--outline" id="syvt-bc-own">关闭虚拟文档树浏览器</button>
+    <button class="b3-button" id="syvt-bc-other">停用思源浏览器插件</button>
+</div>
+</div>`,
+            width: "620px",
+        });
+
+        dialog.element.querySelector("#syvt-bc-later")?.addEventListener("click", () => dialog.destroy());
+
+        dialog.element.querySelector("#syvt-bc-own")?.addEventListener("click", async () => {
+            try {
+                this.config = {...this.config, browserEnabled: false};
+                await saveConfig(this, this.config);
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 保存浏览器开关失败:", e);
+            }
+            this.disableBrowserRuntimeNow();
+            dialog.destroy();
+            showMessage("已关闭虚拟文档树的网页浏览器（书签/历史/下载面板下次启动不再出现）", 5000, "info");
+        });
+
+        dialog.element.querySelector("#syvt-bc-other")?.addEventListener("click", async () => {
+            try {
+                const r = await fetchSyncPost("/api/petal/setPetalEnabled", {
+                    packageName: "siyuan-plugin-browser",
+                    enabled: false,
+                });
+                if (r?.code !== 0) throw new Error(r?.msg || "setPetalEnabled failed");
+                dialog.destroy();
+                showMessage("已停用「思源浏览器」插件，仅保留虚拟文档树内置浏览器", 5000, "info");
+            } catch (e: any) {
+                showMessage("停用失败: " + (e?.message || e), 5000, "error");
+            }
+        });
     }
 
     // 打开文件编辑 Tab(可选预览)
@@ -3452,6 +3614,38 @@ export default class FileEditorPlugin extends Plugin {
         addRowsPage("docProperties", "文档属性");
         addRowsPage("jupyter", "运行内核");
         addRowsPage("tools", "工具与诊断");
+
+        // ---------- 浏览器（并入自 siyuan-plugin-browser） ----------
+        // 总开关默认关：浏览器会接管网内链接、注册浏览器页签与三个 Dock、加载
+        // Chrome 扩展，对只用编辑器/文件树的用户是纯额外开销。
+        if (!isMobileFrontend()) {
+            this.browserEnabledInput = document.createElement("input");
+            this.browserEnabledInput.type = "checkbox";
+            this.browserEnabledInput.className = "b3-switch";
+            addRow(
+                "browser",
+                "启用网页浏览器",
+                "多页签 webview 浏览器、书签/历史/下载面板、网页摘录与标注、Chrome 扩展、广告过滤；开启后思源里点击的 http(s) 链接也可改由插件打开。默认关闭，开启或关闭都需要重启思源才完全生效",
+                this.browserEnabledInput,
+            );
+
+            // 细分设置仍在浏览器自己的思源原生插件设置页（主页、代理、扩展管理等）
+            const openBrowserSetting = document.createElement("button");
+            openBrowserSetting.className = "b3-button b3-button--outline";
+            openBrowserSetting.textContent = "打开浏览器设置";
+            openBrowserSetting.addEventListener("click", () => {
+                const setting = (this as any).setting;
+                if (!setting?.open) {
+                    showMessage("浏览器细分设置需要先启用网页浏览器并重启思源", 5000, "info");
+                    return;
+                }
+                this.settingsPanel?.close();
+                setting.open(this.name);
+            });
+            addRow("browser", "浏览器细分设置", "主页、搜索引擎、代理、Chrome 扩展管理、摘录与标注、广告过滤规则、链接接管与排除网站", openBrowserSetting);
+
+            addRowsPage("browser", "浏览器");
+        }
     }
 
     // 同步设置面板控件值为当前配置
@@ -3530,6 +3724,7 @@ export default class FileEditorPlugin extends Plugin {
         if (this.newDocSubPathInput) this.newDocSubPathInput.value = this.config.newDocSubPath || "";
         if (this.newDocSameNameInput) this.newDocSameNameInput.checked = this.config.newDocSameName !== false;
         if (this.fileMountTargetSelect) this.fileMountTargetSelect.value = this.config.fileMountTarget === "folder" ? "folder" : "file";
+        if (this.browserEnabledInput) this.browserEnabledInput.checked = this.config.browserEnabled === true;
         if (this.libraryUnlinkModeSelect) this.libraryUnlinkModeSelect.value = this.config.libraryUnlinkMode || "push";
         // 引用关系设置回填(只回填设置项;collapsed 由面板维护,拖拽顺序在挂载配置里)
         const rel = this.config.mountTreeRelation || DEFAULT_CONFIG.mountTreeRelation;
@@ -3578,7 +3773,7 @@ export default class FileEditorPlugin extends Plugin {
 
     // 保存设置
     private async saveSettings(): Promise<void> {
-        // 挂载关系配置:customOrder 字段已废弃(自动挂载层顺序在挂载配置),剔除旧值避免误导
+        const prevBrowserEnabled = this.config.browserEnabled === true;        // 挂载关系配置:customOrder 字段已废弃(自动挂载层顺序在挂载配置),剔除旧值避免误导
         const prevRelation = {...(this.config.mountTreeRelation || {})};
         delete (prevRelation as Record<string, unknown>).customOrder;
         this.config = {
@@ -3682,6 +3877,10 @@ export default class FileEditorPlugin extends Plugin {
             treeBacklinkIcon: this.treeBacklinkIconInput?.checked ?? true,
             fakeDocBreadcrumbEnabled: this.fakeDocBreadcrumbEnabledInput?.checked ?? true,
             plannerEnabled: this.plannerEnabledInput?.checked ?? true,
+            // 浏览器总开关:控件不存在(移动端/未建页)时保持原值,不能被重置为 false
+            browserEnabled: this.browserEnabledInput
+                ? this.browserEnabledInput.checked
+                : this.config.browserEnabled === true,
             // 「文件」面板功能已移除(虚拟文档树全面承接);保留配置键兼容旧存储
             showFileTreeDock: false,
             mountTreeRelation: {
@@ -3712,6 +3911,17 @@ export default class FileEditorPlugin extends Plugin {
             // 解析失败保留原默认
         }
         await saveConfig(this, this.config);
+        // 浏览器总开关是装配级别的开关(页签/Dock/全局链接拦截都在 onload 决定),
+        // 这里只能提示重启,不做半途装配/拆卸。
+        if (prevBrowserEnabled !== (this.config.browserEnabled === true)) {
+            showMessage(
+                this.config.browserEnabled
+                    ? "已启用网页浏览器,重启思源后生效"
+                    : "已关闭网页浏览器,重启思源后完全生效",
+                5000,
+                "info",
+            );
+        }
         // 局域网同步服务端跟随设置即时生效(仅桌面端;启用/停用/端口/令牌变更都重启)
         if (!isMobileFrontend()) {
             try {

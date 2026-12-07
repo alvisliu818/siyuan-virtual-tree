@@ -32,6 +32,8 @@ export interface SettingsPanelOptions {
 export interface SettingsPanel {
     addPage(page: DialogPage): void;
     open(): void;
+    /** 关闭当前面板（用于从本面板跳转到另一套设置界面） */
+    close(): void;
 }
 
 /** 标准设置行:左侧标题+说明,右侧控件 */
@@ -324,5 +326,9 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
             pages.push(page);
         },
         open,
+        close() {
+            dialog?.destroy();
+            dialog = undefined;
+        },
     };
 }

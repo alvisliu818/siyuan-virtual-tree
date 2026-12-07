@@ -284,6 +284,9 @@ module.exports = (env, argv) => {
             banner: JSONP_RESET_BANNER,
             raw: true,
             entryOnly: true,
+            // 只注入 JS：MiniCssExtract 的 index.css 也是 entry chunk 产物，
+            // 把 JS banner 混进 CSS 会让内核整段丢弃样式（浏览器面板会塌成 0 高）。
+            test: /\.js$/,
         }),
         new MiniCssExtractPlugin({
             filename: "index.css",
@@ -317,6 +320,10 @@ module.exports = (env, argv) => {
                     {from: "README*.md", to: "./"},
                     {from: "plugin.json", to: "./"},
                     {from: "src/i18n/", to: "./i18n/"},
+                    // 浏览器 webview preload 与标注弹窗静态页：必须位于插件根目录，
+                    // preload 路径由 browser-suite 按 data/plugins/<插件名>/preload.js 拼出。
+                    {from: "src/browser-suite/preload.js", to: "./preload.js"},
+                    {from: "src/browser-suite/assets/annotation-popup.html", to: "./annotation-popup.html"},
                     // Vditor(Markdown 所见即所得)的静态资源:运行时按 cdn 路径懒加载
                     {from: VDITOR_DIST, to: "./vditor/dist"},
                     // pty-helper:真 PTY 的承载进程(ELECTRON_RUN_AS_NODE 拉起,内部用 node-pty)
@@ -352,6 +359,8 @@ module.exports = (env, argv) => {
                 patterns: [
                     {from: "src/i18n/", to: "./i18n/"},
                     {from: "plugin.json", to: "./"},
+                    {from: "src/browser-suite/preload.js", to: "./preload.js"},
+                    {from: "src/browser-suite/assets/annotation-popup.html", to: "./annotation-popup.html"},
                     {from: "icon.png", to: "./", noErrorOnMissing: true},
                     {from: VDITOR_DIST, to: "./vditor/dist"},
                     // pty-helper:真 PTY 的承载进程
@@ -418,6 +427,13 @@ module.exports = (env, argv) => {
         // imapflow 等 IMAP 依赖引用 node:net/tls/zlib 等,必须外部化才能打包
         externals: [
             ({request}, callback) => {
+                // adm-zip（浏览器扩展安装）依赖这些 Node 内置模块。思源把插件代码
+                // 包在自带的 require 映射里 eval，`commonjs fs` 生成的是加载器 require，
+                // 不是 Electron 的 require；这里按参考浏览器插件的做法直接走
+                // window.require（渲染进程 nodeIntegration）。
+                if (/^(fs|path|os|zlib|crypto)(\/|\\|$)/.test(request)) {
+                    return callback(null, `var window.require(${JSON.stringify(request)})`);
+                }
                 if (/^node:/i.test(request) || /^(assert|buffer|child_process|cluster|constants|crypto|dgram|dns|events|fs|http|https|inspector|module|net|os|path|process|punycode|querystring|readline|repl|stream|string_decoder|timers|tls|tty|url|util|v8|vm|worker_threads|zlib)((\/|\\).*)?$/.test(request)) {
                     return callback(null, "commonjs " + request);
                 }
@@ -478,6 +494,16 @@ module.exports = (env, argv) => {
                             loader: "sass-loader",
                         },
                     ],
+                },
+                {
+                    // 浏览器摘录/标注脚本以原始字符串内嵌，运行时 executeJavaScript 注入 webview
+                    test: /browser-suite[\\/]assets[\\/](Readability|clipScript|annotationScript)\.js$/,
+                    type: "asset/source",
+                },
+                {
+                    // 内置广告隐藏规则（adblock 语法文本）
+                    test: /browser-suite[\\/]assets[\\/]adblock-rules\.txt$/,
+                    type: "asset/source",
                 },
                 {
                     // Monaco 的 css 由 css-loader 处理
