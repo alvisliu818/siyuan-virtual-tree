@@ -11,7 +11,10 @@ import {
     runOdSyncTask,
     startOdLiveSync,
 } from "../api/onedrive-sync";
-import {isOneDriveConfigured} from "../api/onedrive";
+import {isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue} from "../api/onedrive";
+import {openOneDriveDialog} from "./onedrive-dialog";
+import {showOpenDialog} from "../utils/open-dialog";
+import {isMobileFrontend} from "../utils/platform";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -42,9 +45,9 @@ export function openOdSyncDialog(plugin: any): void {
                     </div>
                     <div class="syfe-lansync__main">
                         <div class="syfe-gitrepo__sec">
-                            <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field" id="syfe-od-name" /></div>
-                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-od-root" placeholder="/data/笔记 或 E:\\Notes" /></div>
-                            <div class="syfe-gitrepo__field"><span>远端目录</span><input class="b3-text-field" id="syfe-od-remote" placeholder="onedrive://docs/backup" /></div>
+                            <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field fn__flex-1" id="syfe-od-name" /></div>
+                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field fn__flex-1" id="syfe-od-root" placeholder="/data/笔记 或 E:\\Notes" /><button class="b3-button b3-button--outline" id="syfe-od-pick-root">选择…</button></div>
+                            <div class="syfe-gitrepo__field"><span>远端目录</span><input class="b3-text-field fn__flex-1" id="syfe-od-remote" placeholder="onedrive://docs/backup" /><button class="b3-button b3-button--outline" id="syfe-od-pick-remote">浏览…</button></div>
                             <div class="syfe-gitrepo__field">
                                 <span>方向</span>
                                 <select class="b3-select" id="syfe-od-dir">
@@ -80,7 +83,9 @@ export function openOdSyncDialog(plugin: any): void {
                                 <b>实时同步</b>:桌面端监听本端目录,改动后 3.5 秒触发一次增量同步;
                                 只负责本机改动,远端改动仍由自动同步轮询拉取。<br />
                                 <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头);云端经 Graph API 直连,
-                                桌面/移动端行为一致。需先在「OneDrive」设置页完成账号授权。
+                                桌面/移动端行为一致。需先在「OneDrive」设置页完成账号授权。<br />
+                                <b>授权失效</b>:刷新令牌被微软拒绝(长期未用/改密/撤销)时,自动与实时同步会自动暂停,
+                                侧边栏显示「授权已失效」;到「OneDrive」设置页重新授权后立即恢复,任务与同步基线不受影响。
                             </div>
                             <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-od-include" rows="3" style="flex:1"></textarea></div>
                             <div class="syfe-gitrepo__field"><span>黑名单</span><textarea class="b3-text-field" id="syfe-od-exclude" rows="3" style="flex:1"></textarea></div>
@@ -187,6 +192,10 @@ export function openOdSyncDialog(plugin: any): void {
                 showMessage("请先在设置 → OneDrive 完成账号授权", 4000, "error");
                 return;
             }
+            if (odAuthNeedsReauth()) {
+                showMessage(getOdAuthIssue()?.message || "OneDrive 授权已失效,请重新授权", 6000, "error");
+                return;
+            }
             void (async () => {
                 syncing = true;
                 try {
@@ -212,6 +221,34 @@ export function openOdSyncDialog(plugin: any): void {
         fillEditor();
         setReport("");
         statusEl.textContent = "";
+    });
+
+    // 本端目录:桌面端弹系统文件夹选择器;移动端只能手输 /data/ 路径
+    q("#syfe-od-pick-root").addEventListener("click", () => {
+        void (async () => {
+            if (isMobileFrontend()) {
+                showMessage("移动端请手动填写以 /data/ 开头的路径", 3500, "info");
+                return;
+            }
+            const picked = await showOpenDialog({
+                properties: ["openDirectory"],
+                title: "选择本端同步目录",
+                defaultPath: inputOf("#syfe-od-root").value.trim() || undefined,
+            });
+            if (picked) inputOf("#syfe-od-root").value = picked;
+        })();
+    });
+
+    // 远端目录:复用 OneDrive 目录浏览器,避免手输 onedrive:// 路径拼错
+    q("#syfe-od-pick-remote").addEventListener("click", () => {
+        openOneDriveDialog({
+            title: "选择 OneDrive 远端目录",
+            plugin,
+            onPicked: (vPath) => {
+                inputOf("#syfe-od-remote").value = vPath;
+                showMessage(`已选择远端目录:${vPath}(记得点「保存任务」)`, 3500, "info");
+            },
+        });
     });
 
     q("#syfe-od-new").addEventListener("click", () => {

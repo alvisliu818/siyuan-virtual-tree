@@ -105,6 +105,15 @@ span.syfe-mount__icon {
     margin-bottom: 8px;
 }
 
+/* 授权失效提示:红字 + 左侧竖线,和普通说明区分开 */
+.syfe-bdpan__hint--warn {
+    color: var(--b3-theme-error);
+    border-left: 2px solid var(--b3-theme-error);
+    padding: 4px 8px;
+    background: var(--b3-theme-surface);
+    border-radius: 4px;
+}
+
 .syfe-bdpan__field,
 .syfe-gitrepo__field {
     display: flex;
