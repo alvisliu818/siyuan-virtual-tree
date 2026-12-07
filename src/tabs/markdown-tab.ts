@@ -1560,6 +1560,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     centeredCursor: plugin.config.cm6CenteredCursor === true,
                     formatToolbar: plugin.config.cm6FormatToolbar === true,
                     syncEmbeds: true,
+                    mystDirectives: true,
                     currentPath: path,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     // 思源块只读预览:设置开关 + app 实例(卡片「在思源中打开」用)
@@ -1659,6 +1660,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     value: self._model?.getValue() ?? "",
                     readOnly: true,                     // 阅读态 3 facet 禁止进入编辑
                     syncEmbeds: true,
+                    mystDirectives: true,
                     currentPath: path,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,
