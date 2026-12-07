@@ -1,8 +1,9 @@
 // AI 模型管理 v2:Provider(接口地址 + Key + 系统提示词)下挂多个模型。
 // 对齐 llm-hub:拉取模型目录、批量勾选启用、按模型批量测试;
 // 另加「支持识图」勾选与默认对话/识图设置。
-import {Dialog, confirm, showMessage} from "siyuan";
+import {Dialog, confirm, openTab, openWindow, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
+import {isDetachedSiYuanWindow} from "../utils/window-role";
 import {
     catalogModels,
     chatModel,
@@ -29,9 +30,140 @@ function hostOf(baseUrl: string): string {
     }
 }
 
+/** 无 Dialog 的嵌入式外壳：结构对齐 b3-dialog，页面内的选择器无需改动。 */
+function createEmbeddedDialog(title: string, content: string, host: HTMLElement): {element: HTMLElement; destroy(): void} {
+    const root = document.createElement("div");
+    root.className = "b3-dialog syfe-embedded-dialog";
+    root.innerHTML = `<div class="b3-dialog__container">
+        <div class="b3-dialog__header"><div class="b3-dialog__title">${escapeHTML(title)}</div></div>
+        ${content}
+    </div>`;
+    host.appendChild(root);
+    return {
+        element: root,
+        destroy() {
+            root.remove();
+        },
+    };
+}
+
+export const MODEL_MANAGER_TAB_TYPE = "modelManager";
+
+function focusTab(tab: any): void {
+    try {
+        (tab?.headElement || tab?.tab?.headElement || tab?.parent?.headElement)?.click();
+    } catch {
+        // ignore
+    }
+}
+
+function closeSourceTab(tab: any): void {
+    try {
+        const model = tab?.tab || tab;
+        if (model?.parent?.removeTab && model.id) model.parent.removeTab(model.id);
+        else model?.close?.();
+    } catch {
+        // ignore
+    }
+}
+
+export async function openModelManagerTab(plugin: Plugin): Promise<any> {
+    const opened: any[] = (plugin as any).getOpenedTab?.()[MODEL_MANAGER_TAB_TYPE] || [];
+    const exist = opened.find((tab) => String(tab.data?.key || "") === "main");
+    if (exist) {
+        const tab = exist.tab || exist.parent;
+        focusTab(tab);
+        return tab;
+    }
+    return openTab({
+        app: plugin.app,
+        custom: {
+            id: plugin.name + MODEL_MANAGER_TAB_TYPE,
+            icon: "iconSparkles",
+            title: "AI 模型管理",
+            data: {key: "main"},
+        },
+        keepCursor: true,
+    } as any).then((tab) => {
+        focusTab(tab);
+        return tab;
+    });
+}
+
+export async function openModelManagerWindow(plugin: Plugin): Promise<void> {
+    const tab = await openModelManagerTab(plugin);
+    if (!tab) return;
+    // 打标：openWindow 会重建主窗口，源页签会随布局恢复；init 里据此在主窗口自删
+    const custom = (tab as any)?.model || (tab as any)?.tab?.model || tab;
+    const data = custom?.data || (tab as any)?.tab?.data;
+    if (data) data.detached = true;
+    try {
+        openWindow({tab, width: 1000, height: 760});
+    } finally {
+        // 源页签在 openWindow 完成序列化后立即收掉；主窗口若重建，布局里也不会再恢复它
+        closeSourceTab(tab);
+    }
+}
+
+/** 页签初始化：新窗口/当前窗口都用当前插件实例重新加载模型配置。 */
+export function createModelManagerTabConfig() {
+    return {
+        type: MODEL_MANAGER_TAB_TYPE,
+        init(this: any) {
+            this.element.classList.add("syfe-model-tab", "fn__flex-column");
+            const detached = isDetachedSiYuanWindow();
+            // 主窗口里恢复出的源页签：openWindow 已把它复制到分离窗口，这里自删。
+            // 直接按插件当前所有本类型页签筛 detached，避免 this.data 时序问题。
+            if (!detached) {
+                let tries = 0;
+                const dropDetached = () => {
+                    const plugin = (window as any).syfePlugin;
+                    if (!plugin?.getOpenedTab) {
+                        if (tries++ < 50) window.setTimeout(dropDetached, 200);
+                        return;
+                    }
+                    const tabs = plugin.getOpenedTab()[MODEL_MANAGER_TAB_TYPE] || [];
+                    const targets = tabs.filter((item: any) => item?.data?.detached);
+                    if (!targets.length) {
+                        if (tries++ < 25) window.setTimeout(dropDetached, 200);
+                        return;
+                    }
+                    for (const item of targets) {
+                        const model = item.tab || item;
+                        try {
+                            model?.parent?.removeTab?.(model.id);
+                        } catch {
+                            // ignore
+                        }
+                    }
+                };
+                window.setTimeout(dropDetached, 300);
+            }
+            const bar = document.createElement("div");
+            bar.className = "syfe-model-tab__bar";
+            bar.innerHTML = `<button class="b3-button b3-button--text" data-syfe-model-act="window" title="在思源新窗口打开">窗口</button>`;
+            const host = document.createElement("div");
+            host.className = "syfe-model-tab__host";
+            if (!detached) this.element.append(bar);
+            this.element.append(host);
+            this._syfeTab = this.tab || this.parent;
+
+            const plugin = (window as any).syfePlugin as Plugin | undefined;
+            if (plugin) void openModelManagerDialog(plugin, undefined, host);
+
+            bar.querySelector('[data-syfe-model-act="window"]')?.addEventListener("click", (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const tab = this._syfeTab || this.tab || this.parent || this;
+                if (tab && plugin) void openModelManagerWindow(plugin);
+            });
+        },
+    } as any;
+}
+
 type TestState = {kind: "pending" | "ok" | "fail"; note: string};
 
-export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => void): Promise<void> {
+export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => void, host?: HTMLElement): Promise<void> {
     const state: ModelHubState = await loadModelHub(plugin);
     let selectedProviderId = state.chat?.providerId || state.providers[0]?.id || "";
     let selectedModel = state.chat?.model || "";
@@ -39,9 +171,7 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
     let testing = false;
     const statuses = new Map<string, TestState>();
 
-    const dialog = new Dialog({
-        title: "AI 模型管理",
-        content: `<div class="b3-dialog__content syfe-mm">
+    const content = `<div class="b3-dialog__content syfe-mm">
             <div class="syfe-mm__side">
                 <div class="syfe-mm__side-head">
                     <span>Provider</span>
@@ -51,10 +181,15 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                 <div class="syfe-mm__hint">一个 Provider 下可挂多个模型；勾选启用的模型会出现在 AI 对话/识图里。识图只显示勾选了「识图」的模型。</div>
             </div>
             <div class="syfe-mm__main" id="syfe-mm-main"></div>
-        </div>`,
-        width: "980px",
-        height: "700px",
-    });
+        </div>`;
+    const dialog = host
+        ? createEmbeddedDialog("AI 模型管理", content, host)
+        : new Dialog({
+            title: "AI 模型管理",
+            content,
+            width: "980px",
+            height: "700px",
+        });
 
     const listEl = dialog.element.querySelector("#syfe-mm-list") as HTMLElement;
     const mainEl = dialog.element.querySelector("#syfe-mm-main") as HTMLElement;
@@ -124,14 +259,56 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
         return true;
     };
 
-    const persist = async (note?: string) => {
+    const persist = async (note?: string): Promise<boolean> => {
         try {
             await saveModelHub(plugin, state);
             if (note) showMessage(note, 1600, "info");
             onSaved?.();
+            return true;
         } catch (e) {
             showMessage(`保存失败：${(e as Error)?.message || e}`, 3000, "error");
+            return false;
         }
+    };
+
+    // 单个模型的提示词覆盖：留空/清空则继承 Provider 默认提示词
+    const openPromptDialog = (p: ModelProvider, model: string): void => {
+        if (!p.modelPrompts) p.modelPrompts = {};
+        const current = p.modelPrompts[model] || "";
+        const promptDialog = new Dialog({
+            title: `模型提示词 · ${model}`,
+            content: `<div class="b3-dialog__content syfe-mm-prompt">
+                <div class="syfe-mm-prompt__meta">只影响模型 <code>${escapeHTML(model)}</code>；留空则继承 Provider 的默认系统提示词。</div>
+                <textarea class="b3-text-field fn__block" id="syfe-mm-prompt-text" rows="10" placeholder="留空继承 Provider 默认提示词">${escapeHTML(current)}</textarea>
+                <details class="syfe-mm-prompt__inherit">
+                    <summary>查看 Provider 默认提示词</summary>
+                    <pre>${escapeHTML(p.systemPrompt || "（空）")}</pre>
+                </details>
+                <div class="syfe-mm-prompt__actions">
+                    <button class="b3-button b3-button--text" id="syfe-mm-prompt-reset">恢复继承</button>
+                    <span class="fn__flex-1"></span>
+                    <button class="b3-button b3-button--cancel" id="syfe-mm-prompt-cancel">取消</button>
+                    <button class="b3-button" id="syfe-mm-prompt-save">保存</button>
+                </div>
+            </div>`,
+            width: "640px",
+        });
+        const textarea = promptDialog.element.querySelector("#syfe-mm-prompt-text") as HTMLTextAreaElement;
+        promptDialog.element.querySelector("#syfe-mm-prompt-reset")?.addEventListener("click", () => {
+            textarea.value = "";
+            textarea.focus();
+        });
+        promptDialog.element.querySelector("#syfe-mm-prompt-cancel")?.addEventListener("click", () => promptDialog.destroy());
+        promptDialog.element.querySelector("#syfe-mm-prompt-save")?.addEventListener("click", async () => {
+            if (!commitForm(false)) return;
+            const value = textarea.value.trim();
+            if (value) p.modelPrompts[model] = value;
+            else delete p.modelPrompts[model];
+            const saved = await persist(value ? "模型提示词已保存" : "已恢复继承 Provider 提示词");
+            if (!saved) return;
+            promptDialog.destroy();
+            render();
+        });
     };
 
     const updateRowStatus = (p: ModelProvider, model: string) => {
@@ -160,6 +337,7 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
             const vision = p.visionModels.includes(model);
             const st = statuses.get(keyOf(p.id, model));
             const active = model === selectedModel;
+            const hasPrompt = !!p.modelPrompts?.[model]?.trim();
             const marks = `${state.chat?.providerId === p.id && state.chat.model === model ? badge("chat") : ""}${state.vision?.providerId === p.id && state.vision.model === model ? badge("vision") : ""}`;
             return `<div class="syfe-mm__model-row${active ? " syfe-mm__model-row--active" : ""}${enabled ? "" : " syfe-mm__model-row--off"}" data-model-row="${escapeHTML(model)}" data-name="${escapeHTML(model.toLowerCase())}">
                 <input type="checkbox" class="syfe-mm__model-enable" data-model-enable="${escapeHTML(model)}" ${enabled ? "checked" : ""} title="启用该模型" />
@@ -167,6 +345,7 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                 <label class="syfe-mm__model-vision" title="只有视觉模型才应勾选">
                     <input type="checkbox" data-model-vision="${escapeHTML(model)}" ${vision ? "checked" : ""} ${enabled ? "" : "disabled"} /> 识图
                 </label>
+                <button class="syfe-mm__prompt-btn${hasPrompt ? " syfe-mm__prompt-btn--set" : ""}" data-model-prompt="${escapeHTML(model)}" title="${hasPrompt ? "已单独设置提示词，点击编辑" : "未单独设置，继承 Provider 提示词；点击编辑"}">提示词</button>
                 <span class="syfe-mm__model-status${st ? ` syfe-mm__model-status--${st.kind}` : ""}" data-status-for="${escapeHTML(model)}" title="${escapeHTML(st?.note || "")}">${escapeHTML(st?.note || "")}</span>
             </div>`;
         }).join("");
@@ -187,7 +366,7 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                 <label class="syfe-mm__field">API 地址<input class="b3-text-field fn__block" id="syfe-mm-base" value="${escapeHTML(p.baseUrl)}" placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1" /></label>
                 <label class="syfe-mm__field">API Key<input class="b3-text-field fn__block" id="syfe-mm-key" type="password" value="${escapeHTML(p.apiKey)}" placeholder="本地模型可留空" /></label>
                 <label class="syfe-mm__check"><input type="checkbox" id="syfe-mm-enabled" ${p.enabled ? "checked" : ""} /> 启用该 Provider</label>
-                <label class="syfe-mm__field">系统提示词(该 Provider 下所有模型共用)<textarea class="b3-text-field fn__block" id="syfe-mm-system" rows="3">${escapeHTML(p.systemPrompt)}</textarea></label>
+                <label class="syfe-mm__field">默认系统提示词(模型未单独设置时使用)<textarea class="b3-text-field fn__block" id="syfe-mm-system" rows="3">${escapeHTML(p.systemPrompt)}</textarea></label>
 
                 <div class="syfe-mm__model-head">
                     <span>模型 <b id="syfe-mm-model-count">${enabledCount}</b>/${cat.length}</span>
@@ -207,11 +386,13 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                     <button class="b3-button b3-button--outline" id="syfe-mm-default-chat">设为默认对话</button>
                     <button class="b3-button b3-button--outline" id="syfe-mm-default-vision">设为默认识图</button>
                     <span class="fn__flex-1"></span>
+                    ${host ? "" : `<button class="b3-button b3-button--outline" id="syfe-mm-tab">在页签打开</button>
+                    <button class="b3-button b3-button--outline" id="syfe-mm-window">在窗口打开</button>`}
                     <button class="b3-button b3-button--text" id="syfe-mm-delete">删除 Provider</button>
                     <button class="b3-button" id="syfe-mm-save">保存</button>
                 </div>
                 <div class="syfe-mm__status" id="syfe-mm-status">${escapeHTML(statusText)}</div>
-                <div class="syfe-mm__hint">对话和识图共用 OpenAI 兼容接口；Key 只保存在本机插件数据里，不会上传到其它地方。当前对话：${escapeHTML(chatModel(state)?.model || "未配置")}${visionModel(state) ? ` · 识图：${escapeHTML(visionModel(state)!.model)}` : " · 未配置识图"}。</div>
+                <div class="syfe-mm__hint">每个模型可点「提示词」单独覆盖；留空继承 Provider 默认提示词。对话和识图共用 OpenAI 兼容接口；Key 只保存在本机插件数据里，不会上传到其它地方。当前对话：${escapeHTML(chatModel(state)?.model || "未配置")}${visionModel(state) ? ` · 识图：${escapeHTML(visionModel(state)!.model)}` : " · 未配置识图"}。</div>
             </div>`;
 
         const setStatus = (text: string) => {
@@ -273,6 +454,17 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                 if ((e.target as HTMLElement).closest("input,label,button")) return;
                 selectedModel = row.dataset.modelRow || "";
                 mainEl.querySelectorAll(".syfe-mm__model-row").forEach(x => x.classList.toggle("syfe-mm__model-row--active", x === row));
+            });
+        });
+
+        // 单模型提示词
+        mainEl.querySelectorAll<HTMLButtonElement>("[data-model-prompt]").forEach(btn => {
+            btn.addEventListener("click", e => {
+                e.preventDefault();
+                e.stopPropagation();
+                const model = btn.dataset.modelPrompt || "";
+                if (!model) return;
+                openPromptDialog(p, model);
             });
         });
 
@@ -356,6 +548,7 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
         });
 
         const addManual = () => {
+            if (!commitForm(false)) return;
             const input = mainEl.querySelector("#syfe-mm-manual") as HTMLInputElement | null;
             const model = input?.value.trim() || "";
             if (!model) return;
@@ -413,6 +606,19 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                 void persist("已删除 Provider").then(render);
             }, () => {});
         });
+
+        const openAs = async (kind: "tab" | "window") => {
+            if (!commitForm(true)) {
+                setStatus(statusText);
+                return;
+            }
+            if (!await persist()) return;
+            if (kind === "tab") await openModelManagerTab(plugin);
+            else await openModelManagerWindow(plugin);
+            dialog.destroy();
+        };
+        mainEl.querySelector("#syfe-mm-tab")?.addEventListener("click", () => void openAs("tab"));
+        mainEl.querySelector("#syfe-mm-window")?.addEventListener("click", () => void openAs("window"));
 
         mainEl.querySelector("#syfe-mm-save")!.addEventListener("click", () => {
             if (!commitForm(true)) {

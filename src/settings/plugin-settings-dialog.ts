@@ -27,6 +27,10 @@ export interface SettingsPanelOptions {
     onOpen?: () => void;
     /** 点「保存」时回调;完成后面板关闭 */
     onSave?: () => void | Promise<void>;
+    /** 在页签打开（由插件提供，面板只负责触发） */
+    onOpenTab?: () => void;
+    /** 在思源新窗口打开（由插件提供，面板只负责触发） */
+    onOpenWindow?: () => void;
 }
 
 export interface SettingsPanel {
@@ -34,6 +38,12 @@ export interface SettingsPanel {
     open(): void;
     /** 关闭当前面板（用于从本面板跳转到另一套设置界面） */
     close(): void;
+    /** 把面板挂到页签/分离窗口容器（不创建 Dialog） */
+    mountTo(host: HTMLElement): void;
+    /** 从页签容器撤回缓存壳 */
+    detach(): void;
+    /** 记录承载页签，open() 时用于聚焦 */
+    setTab(tab: any): void;
 }
 
 /** 标准设置行:左侧标题+说明,右侧控件 */
@@ -94,6 +104,8 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     let built = false;
     let currentId = "";
     let dialog: Dialog | undefined;
+    let hostEl: HTMLElement | undefined;
+    let tabModel: any;
     const moved: MovedNode[] = [];
 
     // 窄屏(手机)判定:与 CSS 的 640px 断点保持一致
@@ -243,6 +255,20 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         const footer = h("div", "syfe-set__footer");
         const spacer = h("div", "fn__flex-1");
         footer.appendChild(spacer);
+        if (options.onOpenTab) {
+            const tabBtn = document.createElement("button");
+            tabBtn.className = "b3-button b3-button--outline";
+            tabBtn.textContent = "在页签打开";
+            tabBtn.addEventListener("click", () => options.onOpenTab?.());
+            footer.appendChild(tabBtn);
+        }
+        if (options.onOpenWindow) {
+            const winBtn = document.createElement("button");
+            winBtn.className = "b3-button b3-button--outline";
+            winBtn.textContent = "在窗口打开";
+            winBtn.addEventListener("click", () => options.onOpenWindow?.());
+            footer.appendChild(winBtn);
+        }
         const cancelBtn = document.createElement("button");
         cancelBtn.className = "b3-button b3-button--cancel";
         cancelBtn.textContent = "取消";
@@ -280,7 +306,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         return self;
     };
 
-    const open = (): void => {
+    const ensureReady = (): void => {
         if (!built) {
             built = true;
             // 首次:预装配全部页(控件/监听/异步填充只发生一次;页定义内部自缓存,
@@ -289,6 +315,41 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         }
         const first = pages.find(p => !p.parent);
         if (first && !currentId) currentId = first.id;
+        if (!mainEl) buildMain();
+        if (mainEl && searchInput) searchInput.value = "";
+    };
+
+    const mountTo = (host: HTMLElement): void => {
+        ensureReady();
+        if (!mainEl) return;
+        if (dialog) {
+            const old = dialog;
+            dialog = undefined;
+            old.destroy();
+        }
+        hostEl = host;
+        host.appendChild(mainEl);
+        options.onOpen?.();
+        select(currentId);
+    };
+
+    const detach = (): void => {
+        if (mainEl && hostEl && hostEl.contains(mainEl)) cacheHost.appendChild(mainEl);
+        hostEl = undefined;
+    };
+
+    const open = (): void => {
+        // 已经挂在页签里时，设置菜单只需要聚焦对应页签，不再叠一个 Dialog
+        if (hostEl) {
+            try {
+                (tabModel?.headElement || tabModel?.tab?.headElement || tabModel?.parent?.headElement)?.click();
+            } catch {
+                // ignore
+            }
+            return;
+        }
+        ensureReady();
+        if (!mainEl) return;
 
         // 同一面板只允许一个 Dialog。旧实现每次 open 都 new 一个,而 mainEl 是
         // 单例 DOM:第二次 open 会把它从旧 Dialog 搬走,留下一个空白「设置」框
@@ -313,8 +374,6 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
             dialog = undefined;
             return;
         }
-        if (!mainEl) buildMain();
-        if (mainEl && searchInput) searchInput.value = "";
         mount.appendChild(mainEl as Node);
         // 恢复搜索被移走的行后回到当前页
         select(currentId);
@@ -329,6 +388,11 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         close() {
             dialog?.destroy();
             dialog = undefined;
+        },
+        mountTo,
+        detach,
+        setTab(tab: any) {
+            tabModel = tab;
         },
     };
 }

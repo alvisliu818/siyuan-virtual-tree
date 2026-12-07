@@ -52,11 +52,13 @@ import {
 } from "./settings/user-settings";
 import {buildEditorAllPanel, buildEditorGroupPanel, getEditorSubgroups} from "./settings/editor-settings-ui";
 import {createSettingsPanel, settingsRow, SettingsPanel} from "./settings/plugin-settings-dialog";
+import {createSettingsTabConfig, openSettingsTab, openSettingsWindow} from "./settings/settings-tab";
 // 自定义快捷键:录入(hotkeyFromEvent)+ 规范化/显示
 import {normalizeHotkeyText, formatHotkey, hotkeyFromEvent} from "./utils/hotkey";
 import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile} from "./api/file";
 import {basename} from "./utils/path";
 import {isMobileFrontend} from "./utils/platform";
+import {isDetachedSiYuanWindow} from "./utils/window-role";
 import {openCreateSiyuanDocDialog, fileBaseName} from "./components/siyuan-new-doc";
 import {loadAllExtensions} from "./extensions/extension-manager";
 import {loadBuiltinGrammars} from "./extensions/grammar-loader";
@@ -146,7 +148,7 @@ import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
 import {openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
-import {openModelManagerDialog} from "./components/model-manager-dialog";
+import {createModelManagerTabConfig, openModelManagerDialog} from "./components/model-manager-dialog";
 import {openVaultLogDialog} from "./components/vault-log-dialog";
 import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog";
 import {setPendingRef} from "./utils/file-ref";
@@ -274,6 +276,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 内核设置菜单点击时打开自绘设置面板(覆盖 Plugin.openSetting 默认实现) */
     public openSetting(): void {
         this.settingsPanel?.open();
+    }
+
+    /** 供设置页签宿主（含分离窗口）取当前窗口的 SettingsPanel */
+    public getSettingsPanel(): SettingsPanel | undefined {
+        return this.settingsPanel;
     }
 
     /** 代码块渲染设置(外观/规则/数据源三块)装配为单个设置页 */
@@ -551,6 +558,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             title: "虚拟文档树 设置",
             onOpen: () => this.syncSettingUI(),
             onSave: () => this.saveSettings(),
+            onOpenTab: () => {
+                this.settingsPanel?.close();
+                void openSettingsTab(this);
+            },
+            onOpenWindow: () => {
+                this.settingsPanel?.close();
+                void openSettingsWindow(this);
+            },
         });
         this.buildSettingItems();
         // 移动端也要接管文档内链接:否则从行号复制的 gitee://...?line=N
@@ -602,6 +617,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 this.browserRuntimeActive = false;
                 console.warn("[siyuan-virtual-tree] 浏览器运行时装配失败，已降级关闭:", e);
             }
+        }
+        // 设置/模型管理页签要尽早注册：分离窗口恢复布局早于 onload 尾部，
+        // 注册晚了新窗口会显示「插件暂不可用」。浏览器插件也是这个时序。
+        this.addTab(asSiyuanCustom(createSettingsTabConfig()));
+        this.addTab(asSiyuanCustom(createModelManagerTabConfig()));
+        // openWindow 会重建主窗口布局，源页签会先被恢复；等插件实例就绪后统一收掉。
+        // 放在这里而不是页签 init 里，避免 this.data / window.syfePlugin 的时序竞争。
+        if (!isDetachedSiYuanWindow()) {
+            let dropTries = 0;
+            const dropDetachedTabs = () => {
+                const opened = (this.getOpenedTab?.() || {}) as Record<string, any[]>;
+                for (const type of ["settingsPanel", "modelManager"]) {
+                    for (const item of opened[type] || []) {
+                        if (!item?.data?.detached) continue;
+                        const model = item.tab || item;
+                        try {
+                            model?.parent?.removeTab?.(model.id);
+                        } catch {
+                            // 下一轮再试
+                        }
+                    }
+                }
+                if (dropTries++ < 120) window.setTimeout(dropDetachedTabs, 500);
+            };
+            window.setTimeout(dropDetachedTabs, 800);
         }
         // 内置 TextMate 语法(python/js/ts 等官方语法接管着色,不依赖扩展)。
         // 放 onload 最前:布局恢复建模型之前就开始取语法,注册完成后对既有
@@ -1149,6 +1189,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             title: "虚拟文档树 设置",
             onOpen: () => this.syncSettingUI(),
             onSave: () => this.saveSettings(),
+            onOpenTab: () => {
+                this.settingsPanel?.close();
+                void openSettingsTab(this);
+            },
+            onOpenWindow: () => {
+                this.settingsPanel?.close();
+                void openSettingsWindow(this);
+            },
         });
         this.buildSettingItems();
         // 代码块渲染(并入自 siyuan-plugin-code-render):设置页 + 引擎初始化

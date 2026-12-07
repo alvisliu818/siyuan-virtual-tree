@@ -18,6 +18,8 @@ export interface ModelProvider {
     apiKey: string;
     /** Provider 级系统提示词,该 Provider 下所有模型共用 */
     systemPrompt: string;
+    /** 按模型覆盖的系统提示词;模型名 -> 提示词,空/缺省则继承 systemPrompt */
+    modelPrompts: Record<string, string>;
     /** 从接口拉到的模型目录 */
     availableModels: string[];
     /** 手工添加、接口目录里没有的模型 */
@@ -65,6 +67,18 @@ function strArray(v: unknown): string[] {
     return uniq(v.map(x => str(x)).filter(Boolean));
 }
 
+/** 模型名 -> 自定义提示词；空字符串视为继承 Provider，不写入 */
+function promptMap(v: unknown): Record<string, string> {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    const out: Record<string, string> = {};
+    for (const [model, prompt] of Object.entries(v as Record<string, unknown>)) {
+        const key = str(model);
+        const value = typeof prompt === "string" ? prompt : "";
+        if (key && value.trim()) out[key] = value;
+    }
+    return out;
+}
+
 function newId(prefix: string): string {
     return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
@@ -76,6 +90,7 @@ export function createProvider(): ModelProvider {
         baseUrl: "",
         apiKey: "",
         systemPrompt: DEFAULT_AI_CONFIG.systemPrompt,
+        modelPrompts: {},
         availableModels: [],
         manualModels: [],
         enabledModels: [],
@@ -134,6 +149,7 @@ export function normalizeProvider(raw: any): ModelProvider | null {
         baseUrl,
         apiKey: str(raw.apiKey),
         systemPrompt: typeof raw.systemPrompt === "string" ? raw.systemPrompt : DEFAULT_AI_CONFIG.systemPrompt,
+        modelPrompts: promptMap(raw.modelPrompts),
         availableModels,
         manualModels,
         enabledModels,
@@ -171,6 +187,7 @@ function migrateV1(raw: any): ModelHubState {
             systemPrompt: typeof item?.systemPrompt === "string"
                 ? item.systemPrompt
                 : DEFAULT_AI_CONFIG.systemPrompt,
+            modelPrompts: {},
             availableModels: [model],
             manualModels: [],
             enabledModels: [model],
@@ -216,6 +233,7 @@ async function loadLegacyProvider(plugin: Plugin): Promise<ModelProvider | null>
             baseUrl,
             apiKey: str(cfg.apiKey),
             systemPrompt: typeof cfg.systemPrompt === "string" ? cfg.systemPrompt : DEFAULT_AI_CONFIG.systemPrompt,
+            modelPrompts: {},
             availableModels: [model],
             manualModels: [],
             enabledModels: [model],
@@ -282,6 +300,7 @@ export async function saveModelHub(plugin: Plugin, state: ModelHubState): Promis
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             systemPrompt: p.systemPrompt,
+            modelPrompts: p.modelPrompts,
             availableModels: p.availableModels,
             manualModels: p.manualModels,
             enabledModels: p.enabledModels,
@@ -345,11 +364,12 @@ export function visionModel(state: ModelHubState): ResolvedModel | null {
 }
 
 export function toAiConfig(resolved: ResolvedModel): AiConfig {
+    const custom = resolved.provider.modelPrompts?.[resolved.model];
     return {
         baseUrl: resolved.provider.baseUrl,
         apiKey: resolved.provider.apiKey,
         model: resolved.model,
-        systemPrompt: resolved.provider.systemPrompt,
+        systemPrompt: custom && custom.trim() ? custom : resolved.provider.systemPrompt,
     };
 }
 
