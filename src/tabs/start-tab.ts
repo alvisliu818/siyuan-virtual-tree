@@ -436,7 +436,7 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
 
                 self._items = items;
                 // 今日概览（Hearth 仪表盘核心子集）：固定置顶，不参与分区顺序
-                const dashHtml = cfg.newTabShowDashboard === false ? "" : startDashboardSectionHTML();
+                const dashHtml = cfg.newTabShowDashboard === false ? "" : startDashboardSectionHTML(plugin);
                 if (sections.length === 0 && !dashHtml) {
                     bodyEl.innerHTML = `<div class="syfe-start__empty">所有分区都已隐藏,可在插件设置里重新开启</div>`;
                 } else {

@@ -7,6 +7,7 @@
 // 40 张卡与 26 个集成不迁（依赖 Obsidian 的 Dataview/Git/Jira 数据源）。
 import {querySQL} from "../api/file";
 import {openSiyuanDoc} from "../components/entry-menu";
+import {dailyLogStreak, listDailyLogs, summarizeLogs, todayKeyOf, type DailyLogEntry, type DailyLogSummary} from "../utils/daily-log";
 
 interface DashStats {
     total: number;
@@ -82,10 +83,24 @@ function heatmapHTML(stats: DashStats | null): string {
         <div class="syfe-start__heat-legend"><span>少</span><i class="syfe-start__heat syfe-start__heat--0"></i><i class="syfe-start__heat syfe-start__heat--1"></i><i class="syfe-start__heat syfe-start__heat--2"></i><i class="syfe-start__heat syfe-start__heat--3"></i><span>多</span></div>`;
 }
 
+function dailyLogCardHTML(entries: DailyLogEntry[], summary: DailyLogSummary, streak: number): string {
+    const today = todayKeyOf();
+    const todayEntry = entries.find(e => e.date === today);
+    const avgWeight = summary.avgWeight === null ? "—" : `${summary.avgWeight} kg`;
+    const head = todayEntry
+        ? `今天已记录${todayEntry.weight !== undefined ? ` · ${todayEntry.weight} kg` : ""}`
+        : "今天还没记录";
+    return `<div class="syfe-start__dlog">
+        <div class="syfe-start__dlog-head"><strong>${head}</strong><span>连续 ${streak} 天</span></div>
+        <div class="syfe-start__dlog-row">近 7 天 · 平均体重 ${avgWeight}</div>
+        <div class="syfe-start__dlog-row">运动 ${summary.totalExerciseMin} 分钟 · 学习 ${summary.totalStudyMin} 分钟 · 支出 ¥${summary.totalExpense}</div>
+    </div>`;
+}
+
 /** 渲染「今日概览」分区；数据异步补齐（缓存命中时直接出数）。 */
-export function startDashboardSectionHTML(): string {
+export function startDashboardSectionHTML(plugin?: any): string {
     const s = cached;
-    void refreshDashboardStats();
+    void refreshDashboardStats(plugin);
     return `<section class="syfe-start__section" data-section="dashboard">
         <div class="syfe-start__section-head">
             <svg><use xlink:href="#iconCalendar"></use></svg>
@@ -114,6 +129,10 @@ export function startDashboardSectionHTML(): string {
                     <button class="b3-button b3-button--outline" data-dash-action="random">随机一篇</button>
                 </div>
             </div>
+            <div class="syfe-start__dash-card">
+                <div class="syfe-start__dash-title">每日记录 <span class="syfe-start__dash-hint">Momentum 今日摘要</span></div>
+                <div id="syfe-dash-dlog" data-dash-action="daily-log" class="syfe-start__dlog-wrap">统计中…</div>
+            </div>
             <div class="syfe-start__dash-card syfe-start__dash-card--wide">
                 <div class="syfe-start__dash-title">活动热力图 <span class="syfe-start__dash-hint">近 12 周新建文档</span></div>
                 <div id="syfe-dash-heat">${heatmapHTML(s)}</div>
@@ -123,7 +142,7 @@ export function startDashboardSectionHTML(): string {
 }
 
 /** 后台取数并就地刷新（不重绘整个页签，避免打断搜索框输入）。 */
-export async function refreshDashboardStats(): Promise<void> {
+export async function refreshDashboardStats(plugin?: any): Promise<void> {
     if (loading) return;
     loading = true;
     try {
@@ -164,12 +183,23 @@ export async function refreshDashboardStats(): Promise<void> {
         if (listEl) listEl.innerHTML = recentRows(cached);
         const heatEl = document.getElementById("syfe-dash-heat");
         if (heatEl) heatEl.innerHTML = heatmapHTML(cached);
+        const dlogEl = document.getElementById("syfe-dash-dlog");
+        if (dlogEl && plugin) {
+            try {
+                const entries = await listDailyLogs(plugin);
+                dlogEl.innerHTML = dailyLogCardHTML(entries, summarizeLogs(entries, 7), dailyLogStreak(entries));
+            } catch {
+                dlogEl.textContent = "每日记录读取失败";
+            }
+        }
     } catch (e) {
         console.warn("[siyuan-virtual-tree] 今日概览取数失败:", e);
         const listEl = document.getElementById("syfe-dash-recent");
         if (listEl) listEl.innerHTML = `<div class="syfe-start__dash-empty">统计失败：${esc((e as Error)?.message || e)}</div>`;
         const heatEl = document.getElementById("syfe-dash-heat");
         if (heatEl) heatEl.innerHTML = `<div class="syfe-start__dash-empty">统计失败</div>`;
+        const dlogEl = document.getElementById("syfe-dash-dlog");
+        if (dlogEl) dlogEl.textContent = "统计失败";
     } finally {
         loading = false;
     }
