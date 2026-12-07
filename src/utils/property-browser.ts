@@ -5,10 +5,14 @@
 //   - 解析标量、行内数组、块数组和常见引号;
 //   - 识别 cover/image/banner 等封面字段与 tags;
 //   - 不改文件,不做语义推断,字段值保持原始文本。
-import {basename, dirname, normalizePath} from "./path";
-import {readTextFile} from "../api/file";
-import {collectScanRoots, walkFiles} from "./wikilink";
+import {basename, dirname, extname, joinPath, normalizePath} from "./path";
+import {readDir, readTextFile} from "../api/file";
+import {collectScanRoots} from "./wikilink";
+import {getIndexFilter} from "./config";
+import {isPathIndexable} from "./index-filter";
 import {resolveFrontmatterFile} from "./frontmatter-links";
+import {currentScanVersion} from "./scan-cache";
+import type {DirEntry} from "../types";
 
 export interface PropertyNote {
     path: string;
@@ -205,38 +209,100 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
     };
 }
 
-async function readInChunks<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+async function readInChunks<T, R>(
+    items: T[],
+    size: number,
+    fn: (item: T) => Promise<R>,
+    onChunk?: (done: number, total: number) => void,
+): Promise<R[]> {
     const out: R[] = [];
     for (let i = 0; i < items.length; i += size) {
         const chunk = items.slice(i, i + size);
         out.push(...await Promise.all(chunk.map(fn)));
+        onChunk?.(Math.min(i + size, items.length), items.length);
     }
     return out;
 }
 
-export async function scanPropertyNotes(): Promise<PropertyScanResult> {
+// 并发目录遍历(只服务属性扫描)。walkFiles 是串行递归,在思源内核 API 上
+// 每个 readDir 约 200ms,几百个目录串起来要一两分钟;这里用固定并发池把
+// 目录列举并行化,过滤规则仍复用默认黑白名单,结果与 walkFiles 一致。
+const WALK_CONCURRENCY = 8;
+const WALK_MAX_DEPTH = 20;
+
+interface WalkFile { path: string; name: string; size: number; updated: string }
+
+async function collectMarkdownFiles(
+    roots: string[],
+    maxFiles: number,
+    maxDirs: number,
+    onDir?: (dirs: number) => void,
+): Promise<WalkFile[]> {
+    const filter = getIndexFilter();
+    const files: WalkFile[] = [];
+    const queue: {dir: string; depth: number}[] = roots.map(dir => ({dir, depth: 0}));
+    let dirs = 0;
+    let active = 0;
+
+    const worker = async (): Promise<void> => {
+        for (;;) {
+            if (files.length >= maxFiles || dirs >= maxDirs) return;
+            const job = queue.shift();
+            if (!job) {
+                if (active === 0) return; // 没有在跑的任务也没有待办,收工
+                await new Promise(r => setTimeout(r, 15));
+                continue;
+            }
+            active++;
+            dirs++;
+            onDir?.(dirs);
+            let entries: DirEntry[] = [];
+            try {
+                entries = await readDir(job.dir);
+            } catch {
+                entries = [];
+            }
+            for (const entry of entries) {
+                if (files.length >= maxFiles) break;
+                if (!entry.name) continue;
+                const full = joinPath(job.dir, entry.name);
+                if (entry.isDir) {
+                    if (entry.name.startsWith(".") || job.depth >= WALK_MAX_DEPTH) continue;
+                    if (!isPathIndexable(full, true, filter)) continue;
+                    queue.push({dir: full, depth: job.depth + 1});
+                } else {
+                    if (extname(entry.name) !== ".md") continue;
+                    if (entry.size > MAX_BYTES) continue;
+                    if (!isPathIndexable(full, false, filter)) continue;
+                    files.push({path: full, name: entry.name, size: entry.size, updated: entry.updated || ""});
+                }
+            }
+            active--;
+        }
+    };
+
+    await Promise.all(Array.from({length: WALK_CONCURRENCY}, () => worker()));
+    return files;
+}
+
+export async function scanPropertyNotes(onProgress?: (done: number, total: number) => void): Promise<PropertyScanResult> {
     const roots = ["/data", ...collectScanRoots()];
     const seenRoot = new Set<string>();
-    const files: {path: string; name: string; size: number; updated: string}[] = [];
-    const ctx = {dirs: 0};
+    const picked: string[] = [];
     for (const root of roots) {
         const key = normalizePath(root);
         if (!key || seenRoot.has(key)) continue;
         // /data 已经覆盖它下面的挂载根,不重复扫描;外部挂载仍要补扫。
         if (key !== "/data" && key.startsWith("/data/")) continue;
         seenRoot.add(key);
-        await walkFiles(root, files, {
-            exts: new Set([".md"]),
-            maxBytes: MAX_BYTES,
-            maxFiles: MAX_FILES,
-            maxDirs: 6000,
-        }, false, 0, ctx);
-        if (files.length >= MAX_FILES) break;
+        picked.push(root);
     }
+    const files = await collectMarkdownFiles(picked, MAX_FILES, 6000, (dirs) => onProgress?.(dirs, 0));
     const unique = new Map<string, {path: string; name: string; size: number; updated: string}>();
     for (const file of files) unique.set(normalizePath(file.path), file);
     const list = [...unique.values()].sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
     let skipped = 0;
+    onProgress?.(0, list.length);
     const notes = await readInChunks(list, READ_CONCURRENCY, async (file) => {
         try {
             const text = await readTextFile(file.path);
@@ -247,7 +313,7 @@ export async function scanPropertyNotes(): Promise<PropertyScanResult> {
             skipped++;
             return null;
         }
-    });
+    }, onProgress);
     const valid = notes.filter((n): n is PropertyNote => !!n);
     const counts = new Map<string, number>();
     for (const note of valid) {
@@ -268,8 +334,56 @@ export async function scanPropertyNotes(): Promise<PropertyScanResult> {
     };
 }
 
-export function formatPropertyValue(note: PropertyNote, key: string): string {
-    return String(note.fields[key] || "").trim();
+// ===== 扫描缓存 =====
+// 属性画廊 / 属性查询 / 命令入口共用同一份扫描结果:3000 篇要读 1 分钟左右,
+// 每次开对话框都重扫会让「输入一行查询」变成等待一分钟。同一时刻只允许一个
+// 扫描在跑(并发请求共享同一个 Promise),完成后缓存 5 分钟。
+const SCAN_CACHE_TTL = 5 * 60 * 1000;
+let scanCache: {at: number; ver: number; data: PropertyScanResult} | null = null;
+let scanInFlight: Promise<PropertyScanResult> | null = null;
+const scanProgressListeners = new Set<(done: number, total: number) => void>();
+
+/** 内容有变动(保存/删除笔记)时调用,让下一次查询重扫。 */
+export function invalidatePropertyScan(): void {
+    scanCache = null;
+}
+
+export function scanPropertyNotesCached(
+    onProgress?: (done: number, total: number) => void,
+    maxAge = SCAN_CACHE_TTL,
+): Promise<PropertyScanResult> {
+    const ver = currentScanVersion();
+    if (scanCache && scanCache.ver === ver && Date.now() - scanCache.at < maxAge) {
+        onProgress?.(scanCache.data.scanned, scanCache.data.scanned);
+        return Promise.resolve(scanCache.data);
+    }
+    if (scanInFlight) {
+        if (onProgress) scanProgressListeners.add(onProgress);
+        return scanInFlight;
+    }
+    if (onProgress) scanProgressListeners.add(onProgress);
+    const notify = (done: number, total: number) => {
+        for (const fn of scanProgressListeners) {
+            try {
+                fn(done, total);
+            } catch {
+                /* 单个监听器异常不影响扫描 */
+            }
+        }
+    };
+    scanInFlight = scanPropertyNotes(notify)
+        .then((data) => {
+            scanCache = {at: Date.now(), ver, data};
+            return data;
+        })
+        .finally(() => {
+            scanInFlight = null;
+            scanProgressListeners.clear();
+        });
+    return scanInFlight;
+}
+
+export function formatPropertyValue(note: PropertyNote, key: string): string {    return String(note.fields[key] || "").trim();
 }
 
 export function propertyFieldEntries(note: PropertyNote, limit = 3): {key: string; value: string}[] {

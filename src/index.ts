@@ -172,7 +172,7 @@ import {openAttachmentImportDialog} from "./components/attachment-import-dialog"
 import {openPdfInfoDialog} from "./components/pdf-info-dialog";
 import {openPropertyBrowserDialog} from "./components/property-browser-dialog";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
-import {scanPropertyNotes} from "./utils/property-browser";
+import {scanPropertyNotesCached} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
 import {openAbstractFolderDialog} from "./components/abstract-folder-dialog";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
@@ -2069,7 +2069,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     // 脚本/测试用:直接运行一行属性查询
     async runPropertyQuery(query: string) {
-        return runPropertyQueryData(query, await scanPropertyNotes());
+        return runPropertyQueryData(query, await scanPropertyNotesCached());
     }
 
     // 设置/命令用:按 frontmatter 父子关系浏览虚拟文件夹
