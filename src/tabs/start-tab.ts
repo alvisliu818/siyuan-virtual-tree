@@ -31,6 +31,7 @@ import {ICON_THEME_CHANGED_EVENT} from "../extensions/icon-theme-loader";
 import {isPlannerActive} from "../planner";
 import {PLANNER_CHANGED_EVENT} from "../planner/store";
 import {startPlannerSectionHTML, handleStartPlannerClick} from "./start-planner";
+import {startDashboardSectionHTML, handleStartDashboardClick} from "./start-dashboard";
 
 // 新标签页所需的插件接口
 export interface IPluginForStartTab {
@@ -434,10 +435,12 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                 }
 
                 self._items = items;
-                if (sections.length === 0) {
+                // 今日概览（Hearth 仪表盘核心子集）：固定置顶，不参与分区顺序
+                const dashHtml = cfg.newTabShowDashboard === false ? "" : startDashboardSectionHTML();
+                if (sections.length === 0 && !dashHtml) {
                     bodyEl.innerHTML = `<div class="syfe-start__empty">所有分区都已隐藏,可在插件设置里重新开启</div>`;
                 } else {
-                    bodyEl.innerHTML = sections.join("");
+                    bodyEl.innerHTML = dashHtml + sections.join("");
                 }
                 // 文档自定义图标异步补绘(ensureDocIcons 命中缓存时不会重复回调,无循环风险)
                 const docIds = items.filter(i => i.kind === "doc").map(i => (i as any).id as string);
@@ -471,6 +474,8 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
             const clickHandler = (e: MouseEvent) => {
                 // 习惯与目标速览:打卡 / 跳转优先(这些元素没有 data-idx)
                 if (handleStartPlannerClick(e, plugin)) return;
+                // 今日概览:点「最近修改」一行直接打开文档
+                if (handleStartDashboardClick(e, plugin)) return;
                 const removeEl = (e.target as HTMLElement).closest("[data-remove]") as HTMLElement | null;
                 if (removeEl) {
                     const idx = Number(removeEl.dataset.remove);
