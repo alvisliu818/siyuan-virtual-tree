@@ -16,6 +16,7 @@ const MAX_SIZE = 512 * 1024;
 const CONCURRENCY = 6;
 
 let cache: {at: number; map: Map<string, LogseqBlockHit>} | null = null;
+let building: Promise<Map<string, LogseqBlockHit>> | null = null;
 
 async function buildIndex(): Promise<Map<string, LogseqBlockHit>> {
     const files: {path: string; name: string; size: number}[] = [];
@@ -59,12 +60,23 @@ export async function findLogseqBlockAnywhere(id: string): Promise<LogseqBlockHi
     const wanted = String(id || "").trim().toLowerCase();
     if (!wanted) return null;
     if (!cache || Date.now() - cache.at > CACHE_MS) {
-        cache = {at: Date.now(), map: await buildIndex()};
+        if (!building) {
+            building = buildIndex()
+                .then((map) => {
+                    cache = {at: Date.now(), map};
+                    return map;
+                })
+                .finally(() => {
+                    building = null;
+                });
+        }
+        await building;
     }
-    return cache.map.get(wanted) || null;
+    return cache?.map.get(wanted) || null;
 }
 
 /** 手动清空索引（测试/重载用）。 */
 export function clearLogseqBlockIndex(): void {
     cache = null;
+    building = null;
 }

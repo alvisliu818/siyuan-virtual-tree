@@ -110,6 +110,7 @@ class BlockEmbedWidget extends WidgetType {
         readonly text: string,
         readonly found: boolean,
         readonly onJump: (id: string) => void,
+        readonly onResolved?: () => void,
     ) {
         super();
     }
@@ -148,6 +149,27 @@ class BlockEmbedWidget extends WidgetType {
         body.className = this.found ? "syfe-logseq-embed__body" : "syfe-logseq-embed__missing";
         body.textContent = this.found ? this.text : `没有找到 id:: ${this.id}`;
         box.appendChild(body);
+        if (!this.found) {
+            body.textContent = "正在查找…";
+            void findLogseqBlockAnywhere(this.id).then((hit) => {
+                if (!box.isConnected) return;
+                if (hit) {
+                    body.className = "syfe-logseq-embed__body";
+                    body.textContent = hit.text;
+                    const file = hit.path.split("/").pop() || hit.path;
+                    label.textContent = `块嵌入 · ${this.id} · ${file}`;
+                } else {
+                    body.className = "syfe-logseq-embed__missing";
+                    body.textContent = `没有找到 id:: ${this.id}`;
+                }
+                this.onResolved?.();
+            }).catch(() => {
+                if (!box.isConnected) return;
+                body.className = "syfe-logseq-embed__missing";
+                body.textContent = "查找块失败";
+                this.onResolved?.();
+            });
+        }
         return box;
     }
 
@@ -193,7 +215,13 @@ function buildDecorations(state: EditorState, view: EditorView, opts: LogseqOpti
             const info = findLogseqBlock(lines, id);
             embedRanges.push({from, to});
             ranges.push(Decoration.replace({
-                widget: new BlockEmbedWidget(id, info?.text || "", !!info, (x) => jump(x, view, opts)),
+                widget: new BlockEmbedWidget(
+                    id,
+                    info?.text || "",
+                    !!info,
+                    (x) => jump(x, view, opts),
+                    () => view.requestMeasure(),
+                ),
             }).range(from, to));
         }
 
