@@ -13730,3 +13730,53 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     line-height: 1.6;
     color: var(--b3-theme-on-surface-light);
 }
+
+/* ===== 图片文字识别（本地 OCR） ===== */
+.syfe-ocr {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.syfe-ocr__hint {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-ocr__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-ocr__status {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-ocr__preview img {
+    max-width: 100%;
+    max-height: 200px;
+    border-radius: 4px;
+    border: 1px solid var(--b3-border-color);
+}
+
+.syfe-ocr__text {
+    min-height: 160px;
+    resize: vertical;
+    font-family: var(--b3-font-family-code, monospace);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.syfe-ocr__actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.syfe-ocr__meta {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}

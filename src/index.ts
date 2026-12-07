@@ -179,6 +179,8 @@ import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./co
 import {openDictDialog} from "./components/dict-dialog";
 import {openWordbookDialog} from "./components/wordbook-dialog";
 import {openEudicSyncDialog} from "./components/eudic-sync-dialog";
+import {openOcrDialog} from "./components/ocr-dialog";
+import {runOcr as runOcrFile} from "./utils/ocr";
 import {initWordbook, disposeWordbook} from "./utils/wordbook";
 import {scanAudioTracks as scanAudioTracksData} from "./utils/audio-library";
 import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
@@ -1000,6 +1002,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openEudicSync",
             hotkey: "",
             callback: () => void openEudicSyncDialog(this),
+        });
+        this.addCommand({
+            langKey: "openOcr",
+            hotkey: "",
+            callback: () => void openOcrDialog(this),
         });
         this.addCommand({
             langKey: "openTopbarOrganizer",
@@ -2100,6 +2107,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 命令/测试用:欧路词典生词本同步
     openEudicSync(): void {
         void openEudicSyncDialog(this);
+    }
+
+    // 命令/测试用:图片文字识别(本地 RapidOCR + PP-OCRv6)
+    openOcr(): void {
+        void openOcrDialog(this);
+    }
+
+    // 脚本/测试用:直接识别一张图
+    runOcr(imagePath: string, model: "small" | "medium" = "small") {
+        return runOcrFile(imagePath, {model});
     }
 
     // 命令/测试用:打开顶栏插件图标整理
