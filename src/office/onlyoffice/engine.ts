@@ -4,7 +4,6 @@ import {OfficeEngine} from "../types";
 import {OnlyOfficeLocalServer} from "./server";
 import {getOnlyOfficeSettings, isOnlyOfficeReadOnly} from "./settings";
 import {openOnlyOfficeSettingsDialog} from "../../components/onlyoffice-dialog";
-import {showMessage} from "siyuan";
 
 function onlyOfficeErrorText(message: unknown): string {
     const text = String(message || "").trim();
@@ -56,7 +55,6 @@ export async function createOnlyOfficeEngine(path: string, onDirty: (dirty: bool
         onSaved: async (data) => {
             await writeBinaryFile(path, data);
             setDirty(false);
-            showMessage("OnlyOffice 已保存", 1500, "info");
         },
         onDirtyChange: (v) => {
             if (!disposed) setDirty(v);
@@ -107,7 +105,10 @@ export async function createOnlyOfficeEngine(path: string, onDirty: (dirty: bool
         save: async () => {
             if (!ready) throw new Error(errorText || "OnlyOffice 尚未就绪");
             if (isOnlyOfficeReadOnly(path)) return;
-            frame.contentWindow?.postMessage({source: "syfe-onlyoffice-parent", action: "forcesave"}, "*");
+            // 走 Document Server 的 command service。编辑器页里的
+            // docEditor.serviceCommand("forcesave") 在嵌入模式下不生效，
+            // 只发一个内部指令会丢掉未送达服务器的那部分变更。
+            await server.forceSave();
         },
         dispose: () => {
             disposed = true;
