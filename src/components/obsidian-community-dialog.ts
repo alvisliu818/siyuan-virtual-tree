@@ -1,16 +1,24 @@
-// Obsidian 社区插件市场对话框：浏览官方目录、搜索/排序、查看详情、git clone 源码。
+// Obsidian 社区插件市场对话框：浏览官方目录、搜索/排序、标签/备注、查看详情、git clone 源码。
 import {Dialog, showMessage} from "siyuan";
 import {
+    addCommunityTag,
+    allCommunityTags,
     cloneCommunityPlugin,
+    communityCloneTarget,
     CommunitySettings,
+    DEFAULT_TEMPLATE,
     defaultCloneDir,
     formatDownloads,
     formatUpdated,
+    isCommunityPluginCloned,
     loadCommunityCatalog,
     loadCommunitySettings,
     ObsidianCommunityPlugin,
     openCloneDir,
+    removeCommunityTag,
+    renderCommunityTemplate,
     saveCommunitySettings,
+    setCommunityNote,
 } from "../api/obsidian-community";
 import {openExternalUrl} from "../utils/link-mount";
 import {isMobileFrontend} from "../utils/platform";
@@ -27,10 +35,14 @@ export function openObsidianCommunityDialog(plugin: any): void {
     let selected: ObsidianCommunityPlugin | null = null;
     let sort: SortKey = "downloads";
     let query = "";
-    let cloneDir = defaultCloneDir();
     let cloning = false;
     let loaded = false;
     let saveTimer: number | undefined;
+    let settings: CommunitySettings = {
+        cloneDir: defaultCloneDir(),
+        template: DEFAULT_TEMPLATE,
+        reviews: {},
+    };
 
     const dialog = new Dialog({
         title: "Obsidian 社区插件市场",
@@ -55,6 +67,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
                 <button class="b3-button b3-button--text" id="syfe-occ-savedir">保存目录</button>
                 <span class="syfe-occ__clonehint">使用本机 git clone --depth 1；已存在的目录不覆盖</span>
             </div>
+            <div class="syfe-occ__tagbar" id="syfe-occ-tagbar"></div>
             <div class="syfe-occ__body">
                 <div class="syfe-occ__listwrap">
                     <div class="syfe-occ__count" id="syfe-occ-count">正在加载官方目录…</div>
@@ -73,6 +86,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
     const sortEl = q("#syfe-occ-sort") as HTMLSelectElement;
     const listEl = q("#syfe-occ-list");
     const detailEl = q("#syfe-occ-detail");
+    const tagbarEl = q("#syfe-occ-tagbar");
     const countEl = q("#syfe-occ-count");
     const statusEl = q("#syfe-occ-status");
     const cloneDirEl = q("#syfe-occ-clonedir") as HTMLInputElement;
@@ -82,15 +96,18 @@ export function openObsidianCommunityDialog(plugin: any): void {
     };
 
     const saveSettings = async (): Promise<void> => {
-        const settings: CommunitySettings = {cloneDir: cloneDir.trim()};
         try {
-            await saveCommunitySettings(plugin, settings);
+            await saveCommunitySettings(plugin, {
+                ...settings,
+                cloneDir: settings.cloneDir.trim(),
+                template: settings.template.trim() || DEFAULT_TEMPLATE,
+            });
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 保存社区插件设置失败", e);
         }
     };
 
-    const scheduleSaveDir = () => {
+    const scheduleSave = () => {
         if (saveTimer) window.clearTimeout(saveTimer);
         saveTimer = window.setTimeout(() => void saveSettings(), 600);
     };
@@ -103,9 +120,25 @@ export function openObsidianCommunityDialog(plugin: any): void {
         return out;
     };
 
+    const renderTagbar = () => {
+        const tags = allCommunityTags(settings);
+        const active = settings.activeTag;
+        if (!tags.length) {
+            tagbarEl.innerHTML = `<span class="syfe-occ__taglabel">我的标签</span>
+                <span class="syfe-occ__tagempty">还没有标签——在右侧详情里给插件添加</span>`;
+            return;
+        }
+        tagbarEl.innerHTML = `<span class="syfe-occ__taglabel">我的标签</span>
+            <button class="syfe-occ__tagchip${!active ? " is-on" : ""}" data-tag="">全部</button>
+            ${tags.map((tag) => `<button class="syfe-occ__tagchip${active === tag ? " is-on" : ""}" data-tag="${esc(tag)}">${esc(tag)}</button>`).join("")}
+            ${active ? `<button class="syfe-occ__tagclear" data-clear-tag="1">清除筛选 ✕</button>` : ""}`;
+    };
+
     const renderList = () => {
         const needle = query.trim().toLowerCase();
+        const active = settings.activeTag;
         filtered = all.filter((p) => {
+            if (active && !(settings.reviews[p.id]?.tags || []).includes(active)) return false;
             if (!needle) return true;
             return `${p.name}\n${p.author}\n${p.description}\n${p.id}\n${p.repo}`.toLowerCase().includes(needle);
         });
@@ -117,15 +150,18 @@ export function openObsidianCommunityDialog(plugin: any): void {
         }
         if (!list.length) {
             listEl.innerHTML = `<div class="syfe-occ__empty">没有匹配的插件</div>`;
-            countEl.textContent = `共 ${all.length} 个，当前 0 个`;
+            countEl.textContent = `${active ? `标签「${active}」 · ` : ""}共 ${all.length} 个，当前 0 个`;
             return;
         }
-        countEl.textContent = `共 ${all.length} 个，匹配 ${list.length} 个${list.length > shown.length ? `，显示前 ${shown.length} 个` : ""}`;
-        listEl.innerHTML = shown.map((p) => `<button class="syfe-occ__item${selected?.id === p.id ? " is-on" : ""}" data-id="${esc(p.id)}">
-            <span class="syfe-occ__item-name">${esc(p.name)}</span>
-            <span class="syfe-occ__item-meta">${esc(p.author || "未知作者")} · ${formatDownloads(p.downloads)} 次下载</span>
-            <span class="syfe-occ__item-desc">${esc(p.description || "（无描述）")}</span>
-        </button>`).join("");
+        countEl.textContent = `${active ? `标签「${active}」 · ` : ""}共 ${all.length} 个，匹配 ${list.length} 个${list.length > shown.length ? `，显示前 ${shown.length} 个` : ""}`;
+        listEl.innerHTML = shown.map((p) => {
+            const tags = settings.reviews[p.id]?.tags || [];
+            return `<button class="syfe-occ__item${selected?.id === p.id ? " is-on" : ""}" data-id="${esc(p.id)}">
+                <span class="syfe-occ__item-name">${esc(p.name)}</span>
+                <span class="syfe-occ__item-meta">${esc(p.author || "未知作者")} · ${formatDownloads(p.downloads)} 次下载${tags.length ? ` · ${tags.map(esc).join(" / ")}` : ""}</span>
+                <span class="syfe-occ__item-desc">${esc(p.description || "（无描述）")}</span>
+            </button>`;
+        }).join("");
     };
 
     const renderDetail = () => {
@@ -134,7 +170,12 @@ export function openObsidianCommunityDialog(plugin: any): void {
             detailEl.innerHTML = `<div class="syfe-occ__empty">从左侧选择一个插件查看详情</div>`;
             return;
         }
+        const review = settings.reviews[p.id] || {};
+        const tags = review.tags || [];
         const repoUrl = p.repo ? `https://github.com/${p.repo}` : "";
+        const target = communityCloneTarget(settings.cloneDir, p);
+        const cloned = isCommunityPluginCloned(target);
+        const copyText = renderCommunityTemplate(settings.template || DEFAULT_TEMPLATE, p, target);
         detailEl.innerHTML = `<div class="syfe-occ__detailhead">
             <div class="syfe-occ__detailname">${esc(p.name)}</div>
             <div class="syfe-occ__detailby">${esc(p.author || "未知作者")}</div>
@@ -145,31 +186,50 @@ export function openObsidianCommunityDialog(plugin: any): void {
             <span>ID <code>${esc(p.id)}</code></span>
         </div>
         <div class="syfe-occ__desc">${esc(p.description || "（无描述）")}</div>
+
+        <div class="syfe-occ__review">
+            <div class="syfe-occ__reviewrow">
+                <span class="syfe-occ__reviewlabel">标签</span>
+                <div class="syfe-occ__reviewtags">
+                    ${tags.map((tag) => `<span class="syfe-occ__tagchip syfe-occ__tagchip--edit" data-filter-tag="${esc(tag)}" title="点击按此标签筛选">${esc(tag)}<span class="syfe-occ__tagx" data-remove-tag="${esc(tag)}" title="移除这个标签">✕</span></span>`).join("")}
+                    <input class="b3-text-field syfe-occ__taginput" id="syfe-occ-taginput" maxlength="24" placeholder="添加标签，回车确认" />
+                </div>
+            </div>
+            <div class="syfe-occ__reviewrow syfe-occ__reviewrow--note">
+                <span class="syfe-occ__reviewlabel">备注</span>
+                <textarea class="syfe-occ__note" id="syfe-occ-note" maxlength="2000" rows="3" placeholder="写点备注…（输入自动保存）">${esc(review.note || "")}</textarea>
+            </div>
+        </div>
+
         <div class="syfe-occ__repo">
             <span>仓库</span>
             ${repoUrl ? `<a href="${esc(repoUrl)}" data-occ-repo="1">${esc(p.repo)}</a>` : `<span>—</span>`}
             ${repoUrl ? `<button class="b3-button b3-button--text" id="syfe-occ-copyrepo">复制地址</button>` : ""}
         </div>
         <div class="syfe-occ__actions">
-            <button class="b3-button b3-button--text" id="syfe-occ-clone" ${p.repo ? "" : "disabled"}>克隆源码到本地</button>
-            <button class="b3-button b3-button--outline" id="syfe-occ-opendir" style="display:none">打开克隆目录</button>
+            <button class="b3-button b3-button--text" id="syfe-occ-clone" ${p.repo && !cloned ? "" : "disabled"}>${cloned ? "✓ 已克隆" : "克隆源码到本地"}</button>
+            <button class="b3-button b3-button--outline" id="syfe-occ-opendir" ${cloned && target ? "" : "style=\"display:none\""} data-dir="${esc(target)}">打开目录</button>
+            <button class="b3-button b3-button--outline" id="syfe-occ-copy" ${cloned && target ? "" : "disabled"} data-copy="${esc(copyText)}" title="复制：${esc(settings.template || DEFAULT_TEMPLATE)}">复制</button>
             <span class="syfe-occ__clonestatus" id="syfe-occ-clonestatus"></span>
         </div>
         <div class="syfe-occ__detailhint">
             克隆会执行 <code>git clone --depth 1 https://github.com/${esc(p.repo || "owner/repo")}.git</code>，
-            目标为 <code>${esc(cloneDir || "（未设置）")}/${esc(p.repo.split("/")[1] || "")}</code>。
+            目标为 <code>${esc(target || (settings.cloneDir ? `${settings.cloneDir}/${p.repo.split("/")[1] || ""}` : "（未设置克隆目录）"))}</code>。
             只读取源码，不会安装为思源插件。
         </div>`;
     };
 
     const refreshDetailHint = () => {
         if (!selected) return;
+        const target = communityCloneTarget(settings.cloneDir, selected);
         const hint = detailEl.querySelector(".syfe-occ__detailhint");
         if (hint) {
             hint.innerHTML = `克隆会执行 <code>git clone --depth 1 https://github.com/${esc(selected.repo)}.git</code>，
-                目标为 <code>${esc(cloneDir || "（未设置）")}/${esc(selected.repo.split("/")[1] || "")}</code>。
+                目标为 <code>${esc(target || (settings.cloneDir ? `${settings.cloneDir}/${selected.repo.split("/")[1] || ""}` : "（未设置克隆目录）"))}</code>。
                 只读取源码，不会安装为思源插件。`;
         }
+        const copy = detailEl.querySelector("#syfe-occ-copy") as HTMLButtonElement | null;
+        if (copy) copy.dataset.copy = renderCommunityTemplate(settings.template || DEFAULT_TEMPLATE, selected, target);
     };
 
     const selectPlugin = (id: string) => {
@@ -201,7 +261,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
             showMessage("克隆源码只支持桌面端", 3000, "error");
             return;
         }
-        if (!cloneDir.trim()) {
+        if (!settings.cloneDir.trim()) {
             showMessage("请先填写克隆目录", 3000, "error");
             cloneDirEl.focus();
             return;
@@ -209,7 +269,6 @@ export function openObsidianCommunityDialog(plugin: any): void {
         const p = selected;
         const btn = detailEl.querySelector("#syfe-occ-clone") as HTMLButtonElement | null;
         const st = detailEl.querySelector("#syfe-occ-clonestatus") as HTMLElement | null;
-        const openBtn = detailEl.querySelector("#syfe-occ-opendir") as HTMLElement | null;
         cloning = true;
         if (btn) {
             btn.disabled = true;
@@ -219,23 +278,28 @@ export function openObsidianCommunityDialog(plugin: any): void {
         setStatus(`正在克隆 ${p.repo}…`);
         try {
             await saveSettings();
-            const result = await cloneCommunityPlugin(plugin, p, cloneDir);
-            if (st) st.textContent = result.already ? `目录已存在（未覆盖）: ${result.dir}` : `已克隆到: ${result.dir}`;
+            const result = await cloneCommunityPlugin(p, settings.cloneDir);
+            renderDetail();
+            const st2 = detailEl.querySelector("#syfe-occ-clonestatus") as HTMLElement | null;
+            if (st2) st2.textContent = result.already ? `目录已存在（未覆盖）: ${result.dir}` : `已克隆到: ${result.dir}`;
             setStatus(result.already ? `目录已存在: ${result.dir}` : `克隆完成: ${result.dir}`);
-            if (openBtn) {
-                openBtn.style.display = "";
-                (openBtn as HTMLButtonElement).dataset.dir = result.dir;
+            if (result.already) {
+                const openBtn = detailEl.querySelector("#syfe-occ-opendir") as HTMLButtonElement | null;
+                if (openBtn) {
+                    openBtn.style.display = "";
+                    openBtn.dataset.dir = result.dir;
+                }
             }
         } catch (e) {
             const msg = (e as Error)?.message || String(e);
             if (st) st.textContent = `克隆失败: ${msg}`;
             setStatus(`克隆失败: ${msg}`);
-        } finally {
-            cloning = false;
             if (btn) {
                 btn.disabled = false;
                 btn.textContent = "克隆源码到本地";
             }
+        } finally {
+            cloning = false;
         }
     };
 
@@ -250,21 +314,64 @@ export function openObsidianCommunityDialog(plugin: any): void {
     q("#syfe-occ-refresh").addEventListener("click", () => void load(true));
     q("#syfe-occ-close").addEventListener("click", () => dialog.destroy());
     q("#syfe-occ-savedir").addEventListener("click", async () => {
-        cloneDir = cloneDirEl.value.trim();
+        settings.cloneDir = cloneDirEl.value.trim();
         await saveSettings();
-        refreshDetailHint();
+        renderDetail();
         showMessage("克隆目录已保存", 1800, "info");
     });
     cloneDirEl.addEventListener("input", () => {
-        cloneDir = cloneDirEl.value;
-        scheduleSaveDir();
+        settings.cloneDir = cloneDirEl.value;
+        scheduleSave();
         refreshDetailHint();
+    });
+    cloneDirEl.addEventListener("change", () => {
+        settings.cloneDir = cloneDirEl.value;
+        renderDetail();
+    });
+
+    tagbarEl.addEventListener("click", (e: MouseEvent) => {
+        const target = e.target as HTMLElement;
+        if (target.closest("[data-clear-tag]")) {
+            settings.activeTag = undefined;
+            scheduleSave();
+            renderTagbar();
+            renderList();
+            return;
+        }
+        const chip = target.closest("[data-tag]") as HTMLElement | null;
+        if (!chip) return;
+        settings.activeTag = chip.dataset.tag || undefined;
+        scheduleSave();
+        renderTagbar();
+        renderList();
     });
 
     listEl.addEventListener("click", (e: MouseEvent) => {
         const item = (e.target as HTMLElement).closest("[data-id]") as HTMLElement | null;
         if (!item) return;
         selectPlugin(item.dataset.id || "");
+    });
+
+    detailEl.addEventListener("input", (e: Event) => {
+        const target = e.target as HTMLElement;
+        if (target.id === "syfe-occ-note" && selected) {
+            setCommunityNote(settings, selected.id, (target as HTMLTextAreaElement).value);
+            scheduleSave();
+        }
+    });
+
+    detailEl.addEventListener("keydown", (e: KeyboardEvent) => {
+        const target = e.target as HTMLElement;
+        if (target.id !== "syfe-occ-taginput" || e.key !== "Enter" || !selected) return;
+        e.preventDefault();
+        const input = target as HTMLInputElement;
+        const tag = addCommunityTag(settings, selected.id, input.value);
+        if (!tag) return;
+        scheduleSave();
+        renderTagbar();
+        renderList();
+        renderDetail();
+        (detailEl.querySelector("#syfe-occ-taginput") as HTMLInputElement | null)?.focus();
     });
 
     detailEl.addEventListener("click", (e: MouseEvent) => {
@@ -280,6 +387,32 @@ export function openObsidianCommunityDialog(plugin: any): void {
             }
             return;
         }
+        if (target.closest("#syfe-occ-copy") && selected) {
+            const btn = target.closest("#syfe-occ-copy") as HTMLElement;
+            const text = btn.dataset.copy || "";
+            void navigator.clipboard.writeText(text)
+                .then(() => showMessage(`已复制：${text}`, 2200, "info"))
+                .catch(() => showMessage("复制失败", 2500, "error"));
+            return;
+        }
+        const remove = target.closest("[data-remove-tag]") as HTMLElement | null;
+        if (remove && selected) {
+            e.stopPropagation();
+            removeCommunityTag(settings, selected.id, remove.dataset.removeTag || "");
+            scheduleSave();
+            renderTagbar();
+            renderList();
+            renderDetail();
+            return;
+        }
+        const filterTag = target.closest("[data-filter-tag]") as HTMLElement | null;
+        if (filterTag) {
+            settings.activeTag = filterTag.dataset.filterTag || undefined;
+            scheduleSave();
+            renderTagbar();
+            renderList();
+            return;
+        }
         if (target.closest("#syfe-occ-copyrepo") && selected?.repo) {
             void navigator.clipboard.writeText(`https://github.com/${selected.repo}`)
                 .then(() => showMessage("仓库地址已复制", 1800, "info"))
@@ -293,15 +426,18 @@ export function openObsidianCommunityDialog(plugin: any): void {
         }
     });
 
-    // 初始化克隆目录
+    // 初始化：先读设置（克隆目录、标签、备注），再拉目录
     void (async () => {
         try {
-            const settings = await loadCommunitySettings(plugin);
-            cloneDir = settings.cloneDir || defaultCloneDir();
-            cloneDirEl.value = cloneDir;
+            settings = await loadCommunitySettings(plugin);
         } catch {
-            cloneDirEl.value = cloneDir;
+            // 用默认值
         }
+        if (settings.activeTag && !allCommunityTags(settings).includes(settings.activeTag)) {
+            settings.activeTag = undefined;
+        }
+        cloneDirEl.value = settings.cloneDir;
+        renderTagbar();
         await load(false);
     })();
 }

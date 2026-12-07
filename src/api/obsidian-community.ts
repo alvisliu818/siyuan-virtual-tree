@@ -31,9 +31,26 @@ interface CatalogFile {
     plugins: ObsidianCommunityPlugin[];
 }
 
+export interface CommunityReview {
+    /** 文字备注；空 = 无 */
+    note?: string;
+    /** 标签（保序去重；UI 不改大小写） */
+    tags?: string[];
+    updatedAt?: number;
+}
+
 export interface CommunitySettings {
     cloneDir: string;
+    /** 克隆后「复制」按钮的模板：{dir}/{repo}/{name}/{id} */
+    template: string;
+    /** 当前标签筛选；空 = 不过滤 */
+    activeTag?: string;
+    reviews: Record<string, CommunityReview>;
 }
+
+export const DEFAULT_TEMPLATE = "{dir}";
+const NOTE_MAX = 2000;
+const TAG_MAX = 24;
 
 let memCatalog: ObsidianCommunityPlugin[] | null = null;
 let memFetchedAt = 0;
@@ -96,7 +113,7 @@ export async function loadCommunityCatalog(
         try {
             const raw = await plugin.loadData(CATALOG_KEY);
             const data: CatalogFile | null = typeof raw === "string" ? JSON.parse(raw) : raw;
-            cached = parseCache(raw);
+            cached = parseCache(data);
             cachedAt = Number(data?.fetchedAt) || 0;
         } catch {
             // 旧缓存坏了就当没有
@@ -162,11 +179,18 @@ export async function loadCommunitySettings(plugin: Plugin): Promise<CommunitySe
     try {
         const raw = await plugin.loadData(SETTINGS_KEY);
         const data = typeof raw === "string" ? JSON.parse(raw) : raw;
-        if (data && typeof data.cloneDir === "string") return {cloneDir: data.cloneDir};
+        if (data && typeof data === "object") {
+            return {
+                cloneDir: typeof data.cloneDir === "string" ? data.cloneDir : defaultCloneDir(),
+                template: typeof data.template === "string" && data.template.trim() ? data.template.trim() : DEFAULT_TEMPLATE,
+                activeTag: typeof data.activeTag === "string" && data.activeTag ? data.activeTag : undefined,
+                reviews: data.reviews && typeof data.reviews === "object" ? data.reviews : {},
+            };
+        }
     } catch {
         // fallthrough
     }
-    return {cloneDir: defaultCloneDir()};
+    return {cloneDir: defaultCloneDir(), template: DEFAULT_TEMPLATE, reviews: {}};
 }
 
 export async function saveCommunitySettings(plugin: Plugin, settings: CommunitySettings): Promise<void> {
@@ -178,8 +202,109 @@ export interface CloneResult {
     already: boolean;
 }
 
+/** 把标签规范成单行、去首尾空白、限长；空串表示无效。 */
+export function normalizeCommunityTag(value: string): string {
+    return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, TAG_MAX);
+}
+
+export function communityReviewOf(settings: CommunitySettings, id: string): CommunityReview {
+    return settings.reviews[id] || {};
+}
+
+/** 备注写入（空备注且无标签时删除该条，避免 reviews 膨胀）。 */
+export function setCommunityNote(settings: CommunitySettings, id: string, note: string): void {
+    const text = String(note ?? "").replace(/\r\n/g, "\n").slice(0, NOTE_MAX);
+    const rec: CommunityReview = {...(settings.reviews[id] || {})};
+    if (text.trim()) rec.note = text;
+    else delete rec.note;
+    if (!rec.note && !rec.tags?.length) delete settings.reviews[id];
+    else {
+        rec.updatedAt = Date.now();
+        settings.reviews[id] = rec;
+    }
+}
+
+export function addCommunityTag(settings: CommunitySettings, id: string, tag: string): string | null {
+    const clean = normalizeCommunityTag(tag);
+    if (!clean) return null;
+    const rec: CommunityReview = {...(settings.reviews[id] || {})};
+    const tags = rec.tags ? [...rec.tags] : [];
+    if (!tags.some((t) => t.toLowerCase() === clean.toLowerCase())) tags.push(clean);
+    rec.tags = tags;
+    rec.updatedAt = Date.now();
+    settings.reviews[id] = rec;
+    return clean;
+}
+
+export function removeCommunityTag(settings: CommunitySettings, id: string, tag: string): void {
+    const rec = settings.reviews[id];
+    if (!rec?.tags) return;
+    const tags = rec.tags.filter((t) => t !== tag);
+    if (tags.length) rec.tags = tags;
+    else delete rec.tags;
+    if (!rec.note && !rec.tags?.length) delete settings.reviews[id];
+    else {
+        rec.updatedAt = Date.now();
+        settings.reviews[id] = rec;
+    }
+    if (settings.activeTag && !allCommunityTags(settings).includes(settings.activeTag)) {
+        settings.activeTag = undefined;
+    }
+}
+
+/** 全部标签，按使用次数降序，同频按名称排序。 */
+export function allCommunityTags(settings: CommunitySettings): string[] {
+    const count = new Map<string, number>();
+    for (const rec of Object.values(settings.reviews)) {
+        for (const tag of rec.tags || []) count.set(tag, (count.get(tag) || 0) + 1);
+    }
+    return [...count.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
+        .map(([tag]) => tag);
+}
+
+/** 克隆目标目录：<cloneDir>/<repoName>；无法计算时返回空串。 */
+export function communityCloneTarget(cloneDir: string, entry: ObsidianCommunityPlugin): string {
+    const root = String(cloneDir || "").trim();
+    const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(normRepo(entry.repo));
+    if (!root || !m || !isNodeModulesAvailable()) return "";
+    try {
+        const pathMod = getNativeRequire()!("path");
+        return pathMod.join(root, m[2]);
+    } catch {
+        return "";
+    }
+}
+
+/** 目录里已有 .git 才视为已克隆；只存在同名目录不算。 */
+export function isCommunityPluginCloned(dir: string): boolean {
+    if (!dir || !isNodeModulesAvailable()) return false;
+    try {
+        const req = getNativeRequire()!;
+        const fs = req("fs");
+        const pathMod = req("path");
+        return fs.existsSync(pathMod.join(dir, ".git"));
+    } catch {
+        return false;
+    }
+}
+
+/** 渲染「复制」模板；未知占位符原样保留。 */
+export function renderCommunityTemplate(
+    template: string,
+    entry: ObsidianCommunityPlugin,
+    dir: string,
+): string {
+    const repo = normRepo(entry.repo);
+    const name = repo.split("/")[1] || repo;
+    return String(template || DEFAULT_TEMPLATE)
+        .replace(/\{dir\}/g, dir)
+        .replace(/\{repo\}/g, repo)
+        .replace(/\{name\}/g, name)
+        .replace(/\{id\}/g, entry.id);
+}
+
 export async function cloneCommunityPlugin(
-    plugin: Plugin,
     entry: ObsidianCommunityPlugin,
     cloneDir: string,
 ): Promise<CloneResult> {
