@@ -1,0 +1,265 @@
+// 属性（YAML frontmatter）解析的纯函数层。
+//
+// 单独拆出来是为了让后台守护进程也能用：property-browser 依赖思源内核 API 与 DOM
+// （收集挂载根、读目录），而 daemon 只有 Node，直接把它整个打进去会带上一堆 window。
+// 路径工具也不引 utils/path：那条链会经由 link-mount → action-mount 拖进 "siyuan"，
+// daemon 构建时找不到该包。这里保留同一套语义的最小实现。
+const SIYUAN_ROOT = "/data";
+
+function sepFor(p: string): string {
+    if (!p) return "/";
+    if (/^[A-Za-z]:\\/.test(p) || p.startsWith("\\\\")) return "\\";
+    return p.includes("\\") ? "\\" : "/";
+}
+
+function joinPath(base: string, name: string): string {
+    if (!base) return name;
+    if (base.endsWith("/") || base.endsWith("\\")) return base + name;
+    return base + sepFor(base) + name;
+}
+
+function basename(p: string): string {
+    const clean = p.replace(/[\\/]+$/, "");
+    const idx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+    return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+
+function dirname(p: string): string {
+    const clean = p.replace(/[\\/]+$/, "");
+    const idx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+    if (idx < 0) return "";
+    if (idx === 0) return clean.charAt(0);
+    const parent = clean.slice(0, idx);
+    if (/^[A-Za-z]:$/.test(parent)) return parent + "\\";
+    return parent;
+}
+
+function isExternalPath(p: string): boolean {
+    if (!p) return false;
+    if (p === "/data" || p.startsWith("/data/")) return false;
+    if (/^[A-Za-z]:[\\/]/.test(p)) return true;
+    if (p.startsWith("\\\\")) return true;
+    return p.startsWith("/") || p.startsWith("\\");
+}
+
+function normalizePath(p: string): string {
+    if (!p || p === "/") return SIYUAN_ROOT;
+    if (isExternalPath(p)) {
+        const trimmed = p.replace(/[\\/]+$/, "");
+        if (/^[A-Za-z]:$/.test(trimmed) || trimmed === "") return p;
+        return trimmed;
+    }
+    if (p.startsWith("/data")) return p.replace(/\/+$/, "");
+    if (p.startsWith("data/")) return "/" + p.replace(/\/+$/, "");
+    if (p.startsWith("/")) return "/data" + p;
+    return "/data/" + p;
+}
+
+
+export interface PropertyNote {
+    path: string;
+    title: string;
+    fields: Record<string, string>;
+    tags: string[];
+    cover: string;
+    excerpt: string;
+    updated: string;
+    updatedMs: number;
+}
+
+export const COVER_KEYS = ["cover", "image", "banner", "poster", "thumbnail", "封面", "头图"];
+
+function unquote(value: string): string {
+    let v = String(value || "").trim();
+    if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("'") && v.endsWith("'"))) {
+        v = v.slice(1, -1);
+    }
+    return v.trim();
+}
+
+// 行内数组: [a, "b", c]；普通标量去掉引号。返回数组形态方便 tags 复用。
+function parseInlineList(value: string): string[] {
+    const v = String(value || "").trim();
+    if (!v.startsWith("[") || !v.endsWith("]")) return [];
+    const body = v.slice(1, -1);
+    const out: string[] = [];
+    let cur = "";
+    let quote = "";
+    for (const ch of body) {
+        if (quote) {
+            if (ch === quote) quote = "";
+            else cur += ch;
+            continue;
+        }
+        if (ch === "\"" || ch === "'") {
+            quote = ch;
+            continue;
+        }
+        if (ch === ",") {
+            const item = unquote(cur);
+            if (item) out.push(item);
+            cur = "";
+            continue;
+        }
+        cur += ch;
+    }
+    const last = unquote(cur);
+    if (last) out.push(last);
+    return out;
+}
+
+function stripYamlComment(value: string): string {
+    const v = String(value || "");
+    let quote = "";
+    for (let i = 0; i < v.length; i++) {
+        const ch = v[i];
+        if (quote) {
+            if (ch === quote && v[i - 1] !== "\\") quote = "";
+            continue;
+        }
+        if (ch === "\"" || ch === "'") {
+            quote = ch;
+            continue;
+        }
+        if (ch === "#" && (i === 0 || /\s/.test(v[i - 1]))) return v.slice(0, i).trim();
+    }
+    return v.trim();
+}
+
+export function splitFrontmatter(text: string): {raw: string; body: string} | null {
+    const src = String(text || "").replace(/^\uFEFF/, "");
+    const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(src);
+    if (!m) return null;
+    return {raw: m[1], body: src.slice(m[0].length)};
+}
+
+/** 解析顶层 YAML 标量/数组。嵌套映射只保留顶层的键,不尝试还原对象。 */
+export function parsePropertyFields(raw: string): {fields: Record<string, string>; lists: Record<string, string[]>} {
+    const fields: Record<string, string> = {};
+    const lists: Record<string, string[]> = {};
+    let currentKey = "";
+    for (const line of String(raw || "").split(/\r?\n/)) {
+        if (!line.trim() || line.trimStart().startsWith("#")) continue;
+        const item = /^\s*-\s+(.*)$/.exec(line);
+        if (item && currentKey) {
+            const value = unquote(stripYamlComment(item[1]));
+            if (value) {
+                lists[currentKey] = [...(lists[currentKey] || []), value];
+                fields[currentKey] = (lists[currentKey] || []).join("、");
+            }
+            continue;
+        }
+        const kv = /^([^:\s][^:]*):(.*)$/.exec(line);
+        if (!kv) continue;
+        currentKey = kv[1].trim();
+        if (!currentKey) continue;
+        const value = stripYamlComment(kv[2]);
+        const inline = parseInlineList(value);
+        if (inline.length) {
+            lists[currentKey] = inline;
+            fields[currentKey] = inline.join("、");
+        } else {
+            fields[currentKey] = unquote(value);
+        }
+    }
+    return {fields, lists};
+}
+
+function readTags(fields: Record<string, string>, lists: Record<string, string[]>): string[] {
+    const raw = lists.tags || lists.tag || [];
+    if (raw.length) return raw.map(t => t.replace(/^#+/, "").trim()).filter(Boolean);
+    return String(fields.tags || fields.tag || "")
+        .split(/[,，;；\s]+/)
+        .map(t => t.replace(/^#+/, "").trim())
+        .filter(Boolean);
+}
+
+export function updatedTimeMs(updated: string): number {
+    const raw = String(updated || "").trim();
+    if (!raw) return 0;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) {
+        // readDir 的 updated 可能是秒也可能是毫秒:小于 1e12 按秒处理。
+        return n < 1e12 ? n * 1000 : n;
+    }
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * frontmatter 里的相对/绝对路径 → 规范化路径。
+ * 与 utils/frontmatter-links 的 resolveFrontmatterFile 同语义（那边额外处理打开动作，
+ * 会牵进 DOM 模块，daemon 用不了，这里保留纯路径版本）。
+ */
+export function resolveNoteFile(currentPath: string, target: string): string {
+    const clean = String(target || "").split("#")[0].trim();
+    if (!clean) return "";
+    let path = clean;
+    if (!path.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(path)) {
+        path = joinPath(dirname(currentPath), path);
+    }
+    const abs = path.startsWith("/");
+    const parts: string[] = [];
+    for (const part of path.replace(/\\/g, "/").split("/")) {
+        if (!part || part === ".") continue;
+        if (part === "..") {
+            parts.pop();
+            continue;
+        }
+        parts.push(part);
+    }
+    return normalizePath((abs ? "/" : "") + parts.join("/"));
+}
+
+function pickCover(path: string, fields: Record<string, string>): string {
+    let raw = "";
+    for (const key of COVER_KEYS) {
+        if (fields[key]) {
+            raw = fields[key];
+            break;
+        }
+    }
+    if (!raw) return "";
+    raw = raw.trim().replace(/^!?\[\[([^\]]+)\]\]$/, "$1").trim();
+    if (!raw) return "";
+    if (/^https?:\/\//i.test(raw) || /^data:image\//i.test(raw)) return raw;
+    const resolved = resolveNoteFile(path, raw);
+    if (!resolved) return "";
+    const p = resolved.replace(/\\/g, "/");
+    if (/^\/assets\//i.test(p)) return p.split("/").map((seg, i) => i ? encodeURIComponent(seg) : seg).join("/");
+    const asset = /(?:^|\/)data\/assets\/(.+)$/i.exec(p);
+    if (asset) return `/assets/${asset[1].split("/").map(encodeURIComponent).join("/")}`;
+    return "";
+}
+
+function excerptOf(body: string): string {
+    const text = String(body || "")
+        .replace(/```[\s\S]*?```/g, " ")
+        .replace(/`[^`]*`/g, " ")
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\[\[([^\]]+)\]\]/g, "$1")
+        .replace(/^#{1,6}\s+/gm, "")
+        .replace(/[*_>~]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+}
+
+export function parsePropertyNote(path: string, text: string, updated = ""): PropertyNote | null {
+    const fm = splitFrontmatter(text);
+    if (!fm) return null;
+    const {fields, lists} = parsePropertyFields(fm.raw);
+    if (!Object.keys(fields).length) return null;
+    const title = String(fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path);
+    return {
+        path,
+        title,
+        fields,
+        tags: readTags(fields, lists),
+        cover: pickCover(path, fields),
+        excerpt: excerptOf(fm.body),
+        updated,
+        updatedMs: updatedTimeMs(updated),
+    };
+}

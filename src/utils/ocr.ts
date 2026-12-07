@@ -14,6 +14,9 @@
 //   2. 必须清掉宿主注入的 PYTHONPATH/PYTHONHOME：指向别处的 site-packages 会让
 //      onnxruntime 装错版本，表现为 medium 跑满 CPU 几十秒不出结果。
 import {getNativeRequire} from "./native-require";
+import {cleanOcrEnv, ocrEngineRoot, ocrVenvPython, resolveUvPath} from "./ocr-node";
+import {OCR_ONE_SHOT_SOURCE} from "./ocr-scripts";
+import {daemonRpc, isDaemonReachable} from "./daemon-client";
 
 export type OcrModel = "small" | "medium";
 
@@ -34,64 +37,9 @@ export interface OcrOptions {
     timeoutMs?: number;
     /** 环境准备/识别阶段的状态文本，给对话框显示 */
     onStatus?: (text: string) => void;
+    /** 强制在渲染进程里跑（排查用；默认优先后台服务） */
+    localOnly?: boolean;
 }
-
-const RUNNER_SOURCE = `# -*- coding: utf-8 -*-
-# SiYuan Virtual Tree - OCR runner (RapidOCR + PP-OCRv6)
-import sys, json, os, time
-from rapidocr import RapidOCR, ModelType
-
-def _log(msg):
-    try:
-        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ocr-timing.log")
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(time.strftime("%H:%M:%S ") + msg + "\\n")
-    except Exception:
-        pass
-
-img = sys.argv[1]
-tier = sys.argv[2] if len(sys.argv) > 2 else "small"
-
-# 宿主（Electron 后台渲染进程）启动的子进程会继承 IDLE 优先级 / EcoQoS 节能节流，推理慢 5 倍，这里自愈
-def _tune():
-    try:
-        import ctypes
-        k = ctypes.WinDLL("kernel32", use_last_error=True)
-        k.GetCurrentProcess.restype = ctypes.c_void_p
-        k.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-        k.SetPriorityClass.restype = ctypes.c_bool
-        ok = k.SetPriorityClass(ctypes.c_void_p(k.GetCurrentProcess()), 0x00000020)
-        err = ctypes.get_last_error()
-
-        class _State(ctypes.Structure):
-            _fields_ = [("Version", ctypes.c_uint), ("ControlMask", ctypes.c_uint), ("StateMask", ctypes.c_uint)]
-
-        st = _State(1, 0x1, 0)  # 关闭“执行速度”节流（EcoQoS）
-        ok2 = k.SetProcessInformation(ctypes.c_void_p(k.GetCurrentProcess()), 4, ctypes.byref(st), ctypes.sizeof(st))
-        err2 = ctypes.get_last_error()
-        _log("tune prio=%s/%s eco=%s/%s" % (ok, err, ok2, err2))
-    except Exception as e:
-        _log("tune-fail %r" % e)
-
-_tune()
-_log("start tier=%s pid=%s cpu=%s" % (tier, os.getpid(), os.cpu_count()))
-params = {"Global.log_level": "error"}
-if tier == "medium":
-    params["Det.model_type"] = ModelType.MEDIUM
-    params["Rec.model_type"] = ModelType.MEDIUM
-
-t0 = time.time()
-engine = RapidOCR(params=params)
-_log("engine %.2fs" % (time.time() - t0))
-t1 = time.time()
-res = engine(img)
-_log("infer %.2fs" % (time.time() - t1))
-payload = {
-    "txts": list(res.txts or []),
-    "scores": [float(s) for s in (res.scores or [])],
-}
-print("__SYOCR__" + json.dumps(payload, ensure_ascii=False))
-`;
 
 /** 把结果拼成纯文本：一行一条，空行丢弃。 */
 export function joinOcrText(txts: string[]): string {
@@ -106,52 +54,23 @@ function native(): {fs: any; path: any; cp: any; os: any} {
 
 /** 宿主进程环境做减法：去掉会把 Python 引到别处的变量。 */
 function cleanEnv(): Record<string, string | undefined> {
-    const env: Record<string, string | undefined> = {...(window as any).process?.env};
-    for (const key of Object.keys(env)) {
-        if (/^PYTHON/i.test(key) && key !== "PYTHONIOENCODING" && key !== "PYTHONUTF8") delete env[key];
-    }
-    delete env.VIRTUAL_ENV;
-    delete env.CONDA_PREFIX;
-    env.PYTHONIOENCODING = "utf-8";
-    env.PYTHONUTF8 = "1";
-    env.UV_HTTP_TIMEOUT = "600";
-    return env;
+    return cleanOcrEnv((window as any).process?.env || {});
 }
 
 /** 持久 venv 根目录：放 LocalAppData，避免跟着 iCloud/OneDrive 同步。 */
 function engineRoot(): string {
     const {path, os, fs} = native();
-    const env = (window as any).process?.env || {};
-    const base = env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share");
-    const dir = path.join(base, "siyuan-virtual-tree", "ocr");
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, {recursive: true});
-    return dir;
+    return ocrEngineRoot((window as any).process?.env || {}, path, os, fs);
 }
 
 function venvPython(): string {
-    const {path} = native();
-    return path.join(engineRoot(), "ocr-venv", "Scripts", "python.exe");
+    const {path, os, fs} = native();
+    return ocrVenvPython((window as any).process?.env || {}, path, os, fs);
 }
 
 function resolveUv(): string {
     const {fs, path} = native();
-    const env = (window as any).process?.env || {};
-    const home = env.USERPROFILE || env.HOME || "";
-    const candidates = [
-        env.SYFE_UV_PATH,
-        "uv",
-        home ? path.join(home, ".local", "bin", "uv.exe") : "",
-        home ? path.join(home, ".cargo", "bin", "uv.exe") : "",
-    ].filter(Boolean) as string[];
-    for (const candidate of candidates) {
-        if (candidate === "uv") return candidate;
-        try {
-            if (fs.existsSync(candidate)) return candidate;
-        } catch {
-            // ignore
-        }
-    }
-    return "uv";
+    return resolveUvPath((window as any).process?.env || {}, path, fs);
 }
 
 interface ProcResult { code: number; stdout: string; stderr: string }
@@ -256,13 +175,36 @@ export async function runOcr(imagePath: string, options: OcrOptions = {}): Promi
     if (!src) throw new Error("没有指定图片路径");
     if (!fs.existsSync(src)) throw new Error(`图片不存在：${src}`);
 
+    // 优先后台服务：Python 引擎常驻，medium 第二次起只要 2～3 秒
+    if (!options.localOnly && await isDaemonReachable()) {
+        try {
+            const payload = await daemonRpc<any>("/ocr", {path: src, model, timeoutMs}, {
+                timeoutMs: timeoutMs + 30000,
+                onStatus: options.onStatus,
+            });
+            const lines: OcrLine[] = (payload.lines || []).map((line: any) => ({
+                text: String(line?.text || ""),
+                score: Number(line?.score || 0),
+            }));
+            return {
+                lines,
+                text: String(payload.text || joinOcrText(lines.map(l => l.text))),
+                model,
+                elapsedMs: Number(payload.elapsedMs) || 0,
+            };
+        } catch (e) {
+            // daemon 起不来/worker 崩了：退回进程内一次性识别，功能不能因此不可用
+            options.onStatus?.(`后台识别失败，改为本地识别（${(e as Error)?.message || e}）`);
+        }
+    }
+
     const py = await ensureOcrEngine(options.onStatus);
     const dir = path.join((window as any).siyuan?.config?.system?.workspaceDir || engineRoot(), "data", "temp", "syfe-ocr");
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, {recursive: true});
     const script = path.join(dir, "ocr-runner.py");
     // 每次都覆盖：脚本很小，避免升级后还跑旧版本
     // BOM 必写：Windows 下 Python 3 按本地代码页读源码，没 BOM 中文注释会报语法错
-    fs.writeFileSync(script, "\ufeff" + RUNNER_SOURCE.replace(/\r\n/g, "\n"), {encoding: "utf8"});
+    fs.writeFileSync(script, "\ufeff" + OCR_ONE_SHOT_SOURCE.replace(/\r\n/g, "\n"), {encoding: "utf8"});
 
     options.onStatus?.(model === "medium" ? "识别中（medium，首次会下载约 130MB 模型）…" : "识别中…");
     const started = Date.now();

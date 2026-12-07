@@ -1,0 +1,789 @@
+// 后台守护进程（daemon.js）。
+//
+// 为什么要有它：属性扫描（几千篇 frontmatter）、OCR（拉 Python 引擎）、整库级的长任务
+// 都是「重活」，放在渲染进程里会跟编辑器抢主线程；进程一重启缓存也全丢。
+// 这里用思源自带的 Electron 以 `ELECTRON_RUN_AS_NODE=1` 拉起一个纯 Node 进程：
+//
+//   - 只监听 127.0.0.1 的随机端口，请求必须带一次性 token（每次启动重新生成）；
+//   - 把端口/token/pid 写进插件数据目录的 daemon.json，前端读它来发现；
+//   - 空闲 N 分钟自动退出（托盘常驻时 N=0，不退出）；
+//   - OCR 用**常驻 Python worker**（stdin/stdout JSON 行），引擎只加载一次；
+//   - 属性扫描直接走 fs（比内核 readDir 快一到两个数量级），按 mtime+size 增量，
+//     缓存落盘，重启后第一次扫描也只读变化的文件。
+//
+// 该进程是独立产物 daemon.js，不影响「一个插件」的结构：plugin.json 仍只有一份，
+// daemon.js 只是插件目录里的一个附属脚本（同 kernel.js / pty-helper.js 的做法）。
+import * as http from "http";
+import * as crypto from "crypto";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import {spawn, type ChildProcess} from "child_process";
+import {compileFilter, isPathIndexable, type IndexFilter} from "../utils/index-filter";
+import {parsePropertyNote, type PropertyNote} from "../utils/property-parse";
+import {cleanOcrEnv, ocrEngineRoot, ocrVenvPython, resolveUvPath, toOcrLines} from "../utils/ocr-node";
+import {OCR_ONE_SHOT_SOURCE, OCR_WORKER_SOURCE} from "../utils/ocr-scripts";
+
+declare const __SYFE_VERSION__: string | undefined;
+
+type OcrModel = "small" | "medium";
+
+interface Args {
+    dataDir: string;
+    workspace: string;
+    idleMinutes: number;
+    tray: boolean;
+}
+
+interface JobInfo {
+    id: string;
+    kind: string;
+    startedAt: number;
+    detail: string;
+}
+
+const VERSION = typeof __SYFE_VERSION__ === "string" ? __SYFE_VERSION__ : "0.0.0";
+
+// ===== 参数 =====
+function parseArgs(argv: string[]): Args {
+    const out: Args = {dataDir: "", workspace: "", idleMinutes: 30, tray: false};
+    for (let i = 0; i < argv.length; i++) {
+        const key = argv[i];
+        const val = argv[i + 1];
+        if (key === "--data-dir" && val) {
+            out.dataDir = val;
+            i++;
+        } else if (key === "--workspace" && val) {
+            out.workspace = val;
+            i++;
+        } else if (key === "--idle" && val) {
+            const n = Number(val);
+            out.idleMinutes = Number.isFinite(n) && n >= 0 ? n : 30;
+            i++;
+        } else if (key === "--tray") {
+            out.tray = true;
+        }
+    }
+    if (!out.dataDir) out.dataDir = path.join(os.tmpdir(), "siyuan-virtual-tree-daemon");
+    if (!out.workspace) out.workspace = "";
+    fs.mkdirSync(out.dataDir, {recursive: true});
+    return out;
+}
+
+const args = parseArgs(process.argv.slice(2));
+const discoveryFile = path.join(args.dataDir, "daemon.json");
+const logFile = path.join(args.dataDir, "daemon.log");
+
+// ===== 日志（超过 2MB 直接截断，不做多份轮转） =====
+function log(msg: string): void {
+    const line = `${new Date().toISOString()} ${msg}\n`;
+    try {
+        const st = fs.existsSync(logFile) ? fs.statSync(logFile) : null;
+        if (st && st.size > 2 * 1024 * 1024) fs.writeFileSync(logFile, "");
+        fs.appendFileSync(logFile, line, {encoding: "utf8"});
+    } catch {
+        // 日志失败不影响主流程
+    }
+}
+
+log(`daemon start pid=${process.pid} version=${VERSION} workspace=${args.workspace} idle=${args.idleMinutes} tray=${args.tray}`);
+
+// ===== 状态 =====
+const startedAt = Date.now();
+const token = crypto.randomBytes(24).toString("hex");
+let lastActivity = Date.now();
+let port = 0;
+const jobs = new Map<string, JobInfo>();
+let shuttingDown = false;
+
+function touch(): void {
+    lastActivity = Date.now();
+}
+
+// ===== OCR 常驻 worker =====
+class OcrWorker {
+    private child: ChildProcess | null = null;
+    private ready = false;
+    private seq = 0;
+    private waiters = new Map<number, {resolve: (v: any) => void; reject: (e: Error) => void; timer: any}>();
+    private buffer = "";
+    private stderr = "";
+    private starting: Promise<void> | null = null;
+    modelLoaded = "";
+
+    get alive(): boolean {
+        return !!this.child && this.ready;
+    }
+
+    async ensure(): Promise<void> {
+        if (this.child && this.ready) return;
+        if (this.starting) return this.starting;
+        this.starting = this.spawnWorker().finally(() => {
+            this.starting = null;
+        });
+        return this.starting;
+    }
+
+    private async spawnWorker(): Promise<void> {
+        const py = await ensureVenv();
+        const script = path.join(args.dataDir, "ocr-worker.py");
+        fs.writeFileSync(script, "\ufeff" + OCR_WORKER_SOURCE.replace(/\r\n/g, "\n"), {encoding: "utf8"});
+        const env = cleanOcrEnv(process.env as Record<string, string | undefined>);
+        this.child = spawn(py, [script], {
+            cwd: args.dataDir,
+            env,
+            windowsHide: true,
+            stdio: ["pipe", "pipe", "pipe"],
+        });
+        this.ready = false;
+        this.buffer = "";
+        this.stderr = "";
+        const child = this.child;
+        child.stdout?.setEncoding("utf8");
+        child.stderr?.setEncoding("utf8");
+        child.stdout?.on("data", (chunk: string) => this.onStdout(chunk));
+        child.stderr?.on("data", (chunk: string) => {
+            this.stderr = (this.stderr + chunk).slice(-4000);
+            log(`[ocr-worker] ${String(chunk).trim()}`);
+        });
+        child.on("exit", (code) => {
+            log(`[ocr-worker] exit code=${code}`);
+            this.ready = false;
+            for (const [, w] of this.waiters) {
+                clearTimeout(w.timer);
+                w.reject(new Error(`OCR worker 退出（code=${code}）${this.stderr.slice(-300)}`));
+            }
+            this.waiters.clear();
+            this.child = null;
+        });
+        await new Promise<void>((resolve, reject) => {
+            const deadline = setTimeout(() => reject(new Error("OCR worker 启动超时（引擎加载可能过慢）")), 120000);
+            const check = () => {
+                if (this.ready) {
+                    clearTimeout(deadline);
+                    resolve();
+                }
+            };
+            this.readyWaiters.push(check);
+            this.readyDeadline = deadline;
+        });
+    }
+
+    private readyWaiters: Array<() => void> = [];
+    private readyDeadline: any = null;
+
+    private onStdout(chunk: string): void {
+        this.buffer += chunk;
+        for (;;) {
+            const idx = this.buffer.indexOf("\n");
+            if (idx < 0) break;
+            const line = this.buffer.slice(0, idx).trim();
+            this.buffer = this.buffer.slice(idx + 1);
+            if (!line) continue;
+            if (line === "__SYFE_READY__") {
+                this.ready = true;
+                log("[ocr-worker] ready");
+                for (const fn of this.readyWaiters) fn();
+                this.readyWaiters = [];
+                if (this.readyDeadline) clearTimeout(this.readyDeadline);
+                continue;
+            }
+            if (!line.startsWith("__SYFE_OCR__")) {
+                log(`[ocr-worker] ${line.slice(0, 300)}`);
+                continue;
+            }
+            let payload: any = null;
+            try {
+                payload = JSON.parse(line.slice("__SYFE_OCR__".length));
+            } catch {
+                continue;
+            }
+            const waiter = this.waiters.get(Number(payload?.id));
+            if (!waiter) continue;
+            this.waiters.delete(Number(payload.id));
+            clearTimeout(waiter.timer);
+            if (payload.ok) waiter.resolve(payload);
+            else waiter.reject(new Error(String(payload.error || "OCR 失败")));
+        }
+    }
+
+    async run(imagePath: string, model: OcrModel, timeoutMs: number): Promise<{txts: string[]; scores: number[]; ms: number}> {
+        await this.ensure();
+        if (!this.child?.stdin) throw new Error("OCR worker 不可用");
+        const id = ++this.seq;
+        const payload = JSON.stringify({id, path: imagePath, model});
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                this.waiters.delete(id);
+                reject(new Error(`OCR 超时（${Math.round(timeoutMs / 1000)} 秒）`));
+            }, timeoutMs);
+            this.waiters.set(id, {resolve, reject, timer});
+            try {
+                this.child!.stdin!.write(payload + "\n");
+            } catch (e) {
+                clearTimeout(timer);
+                this.waiters.delete(id);
+                reject(new Error(`OCR 请求发送失败：${(e as Error)?.message || e}`));
+            }
+        });
+    }
+
+    stop(): void {
+        try {
+            this.child?.stdin?.write(JSON.stringify({op: "quit"}) + "\n");
+        } catch {
+            // ignore
+        }
+        setTimeout(() => {
+            try {
+                this.child?.kill();
+            } catch {
+                // ignore
+            }
+        }, 1500);
+    }
+}
+
+const ocr = new OcrWorker();
+
+async function runProcess(cmd: string, argv: string[], timeoutMs: number): Promise<{code: number; stdout: string; stderr: string}> {
+    const env = cleanOcrEnv(process.env as Record<string, string | undefined>);
+    return new Promise((resolve, reject) => {
+        let child: ChildProcess;
+        try {
+            child = spawn(cmd, argv, {env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"]});
+        } catch (e) {
+            reject(new Error(`启动进程失败：${(e as Error)?.message || e}`));
+            return;
+        }
+        let stdout = "";
+        let stderr = "";
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            try {
+                child.kill();
+            } catch {
+                // ignore
+            }
+            reject(new Error(`进程超时（${Math.round(timeoutMs / 1000)} 秒）`));
+        }, timeoutMs);
+        child.stdout?.setEncoding("utf8");
+        child.stderr?.setEncoding("utf8");
+        child.stdout?.on("data", (c: string) => {
+            stdout += c;
+        });
+        child.stderr?.on("data", (c: string) => {
+            stderr = (stderr + c).slice(-4000);
+        });
+        child.on("error", (e: any) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(new Error(`进程启动失败：${e?.message || e}`));
+        });
+        child.on("close", (code) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({code: code ?? 0, stdout, stderr});
+        });
+    });
+}
+
+/** 首次调用时建持久 venv 并装依赖；之后直接复用。 */
+async function ensureVenv(): Promise<string> {
+    const py = ocrVenvPython(process.env as Record<string, string | undefined>, path, os, fs);
+    if (fs.existsSync(py)) return py;
+    const uv = resolveUvPath(process.env as Record<string, string | undefined>, path, fs);
+    const root = ocrEngineRoot(process.env as Record<string, string | undefined>, path, os, fs);
+    const venvDir = path.join(root, "ocr-venv");
+    log(`首次准备 OCR 环境: ${venvDir}`);
+    const venv = await runProcess(uv, ["venv", "--python", "3.13", venvDir], 180000);
+    if (venv.code !== 0 || !fs.existsSync(py)) {
+        throw new Error(`创建 OCR 环境失败，请确认已安装 uv。${(venv.stderr || venv.stdout).slice(0, 400)}`);
+    }
+    const install = await runProcess(uv, ["pip", "install", "--python", py, "--quiet", "rapidocr", "onnxruntime"], 600000);
+    if (install.code !== 0) {
+        throw new Error(`安装 OCR 依赖失败。${(install.stderr || install.stdout).slice(0, 500)}`);
+    }
+    return py;
+}
+
+/** worker 起不来时的兜底：一次性脚本。 */
+async function ocrOneShot(imagePath: string, model: OcrModel, timeoutMs: number): Promise<{txts: string[]; scores: number[]; ms: number}> {
+    const py = await ensureVenv();
+    const dir = path.join(args.dataDir, "ocr-runner");
+    fs.mkdirSync(dir, {recursive: true});
+    const script = path.join(dir, "ocr-runner.py");
+    fs.writeFileSync(script, "\ufeff" + OCR_ONE_SHOT_SOURCE.replace(/\r\n/g, "\n"), {encoding: "utf8"});
+    const started = Date.now();
+    const res = await runProcess(py, [script, imagePath, model], timeoutMs);
+    const marker = res.stdout.split(/\r?\n/).find(line => line.startsWith("__SYOCR__"));
+    if (!marker) throw new Error(`OCR 失败（退出码 ${res.code}）${res.stderr.slice(-400)}`);
+    const payload = JSON.parse(marker.slice("__SYOCR__".length));
+    return {txts: payload.txts || [], scores: payload.scores || [], ms: Date.now() - started};
+}
+
+async function ocrRequest(imagePath: string, model: OcrModel, timeoutMs: number): Promise<any> {
+    if (!imagePath || !fs.existsSync(imagePath)) throw new Error(`图片不存在：${imagePath}`);
+    const t0 = Date.now();
+    let payload: {txts: string[]; scores: number[]; ms: number};
+    try {
+        payload = await ocr.run(imagePath, model, timeoutMs);
+        ocr.modelLoaded = model;
+    } catch (e) {
+        log(`worker 失败，回退一次性：${(e as Error)?.message || e}`);
+        payload = await ocrOneShot(imagePath, model, timeoutMs);
+    }
+    const lines = toOcrLines(payload.txts, payload.scores);
+    return {
+        ok: true,
+        model,
+        lines,
+        text: lines.map(l => l.text.trim()).filter(Boolean).join("\n"),
+        elapsedMs: Date.now() - t0,
+        warm: true,
+    };
+}
+
+// ===== 属性索引（直接 fs + 增量缓存） =====
+interface ScanRoot {
+    fs: string;
+    virtual: string;
+}
+
+interface ScanFile {
+    fsPath: string;
+    virtual: string;
+    mtimeMs: number;
+    size: number;
+}
+
+interface CacheEntry {
+    mtimeMs: number;
+    size: number;
+    note: PropertyNote | null;
+}
+
+const indexCache = new Map<string, CacheEntry>();
+const indexCacheFile = path.join(args.dataDir, "index-cache.json");
+const SKIP_FIELD_KEYS = new Set(["title", "tags", "tag", "cover", "image", "banner", "poster", "thumbnail", "封面", "头图"]);
+const MAX_FILES = 20000;
+const MAX_BYTES = 1024 * 1024;
+const MAX_DIRS = 40000;
+const MAX_DEPTH = 24;
+// 返回给前端的卡片上限：索引本身可以很大（缓存全量），但一次渲染 1 万张卡会拖垮界面
+const MAX_NOTES = 3000;
+
+function loadIndexCache(): void {
+    try {
+        if (!fs.existsSync(indexCacheFile)) return;
+        const raw = JSON.parse(fs.readFileSync(indexCacheFile, "utf8"));
+        if (raw?.workspace !== args.workspace) return;
+        const entries = raw?.entries || {};
+        for (const key of Object.keys(entries)) {
+            const [mtimeMs, size, note] = entries[key];
+            indexCache.set(key, {mtimeMs: Number(mtimeMs) || 0, size: Number(size) || 0, note: note || null});
+        }
+        log(`index cache loaded: ${indexCache.size} entries`);
+    } catch (e) {
+        log(`index cache load failed: ${(e as Error)?.message || e}`);
+    }
+}
+
+let saveTimer: any = null;
+function scheduleIndexSave(): void {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+        saveTimer = null;
+        try {
+            const entries: Record<string, [number, number, PropertyNote | null]> = {};
+            for (const [k, v] of indexCache) entries[k] = [v.mtimeMs, v.size, v.note];
+            const tmp = indexCacheFile + ".tmp";
+            fs.writeFileSync(tmp, JSON.stringify({workspace: args.workspace, savedAt: Date.now(), entries}), {encoding: "utf8"});
+            fs.renameSync(tmp, indexCacheFile);
+        } catch (e) {
+            log(`index cache save failed: ${(e as Error)?.message || e}`);
+        }
+    }, 1500);
+}
+
+function joinVirtual(base: string, name: string): string {
+    if (!base) return "/" + name;
+    if (base.endsWith("/")) return base + name;
+    return base + "/" + name;
+}
+
+// 扫描全程走异步 fs + 并发池：一边扫一边还能响应 /health（托盘靠它判活），
+// 不会因为一次大索引把 daemon 的事件循环卡死几十秒。
+const WALK_CONCURRENCY = 8;
+const READ_CONCURRENCY = 8;
+
+const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+async function walkRoots(roots: ScanRoot[], filter: IndexFilter): Promise<{files: ScanFile[]; truncated: boolean; dirs: number}> {
+    const files: ScanFile[] = [];
+    const seen = new Set<string>();
+    const queue: {fs: string; virtual: string; depth: number}[] = roots.map(r => ({fs: r.fs, virtual: r.virtual, depth: 0}));
+    let dirs = 0;
+    let active = 0;
+    let truncated = false;
+
+    const worker = async (): Promise<void> => {
+        for (;;) {
+            if (truncated) return;
+            const job = queue.shift();
+            if (!job) {
+                if (active === 0) return;
+                await sleep(10);
+                continue;
+            }
+            if (job.depth > MAX_DEPTH) continue;
+            if (dirs >= MAX_DIRS) {
+                truncated = true;
+                return;
+            }
+            if (!isPathIndexable(job.virtual, true, filter)) continue;
+            active++;
+            dirs++;
+            let entries: fs.Dirent[] = [];
+            try {
+                entries = await fs.promises.readdir(job.fs, {withFileTypes: true});
+            } catch {
+                active--;
+                continue;
+            }
+            for (const entry of entries) {
+                if (entry.name.startsWith(".")) continue;
+                const full = path.join(job.fs, entry.name);
+                const virt = joinVirtual(job.virtual, entry.name);
+                if (entry.isSymbolicLink()) continue;
+                if (entry.isDirectory()) {
+                    queue.push({fs: full, virtual: virt, depth: job.depth + 1});
+                    continue;
+                }
+                if (!entry.isFile()) continue;
+                if (!/\.md$/i.test(entry.name)) continue;
+                if (files.length >= MAX_FILES) {
+                    truncated = true;
+                    break;
+                }
+                let st: fs.Stats;
+                try {
+                    st = await fs.promises.stat(full);
+                } catch {
+                    continue;
+                }
+                if (st.size > MAX_BYTES) continue;
+                if (!isPathIndexable(virt, false, filter)) continue;
+                if (seen.has(virt)) continue;
+                seen.add(virt);
+                files.push({fsPath: full, virtual: virt, mtimeMs: st.mtimeMs, size: st.size});
+            }
+            active--;
+        }
+    };
+
+    await Promise.all(Array.from({length: WALK_CONCURRENCY}, () => worker()));
+    return {files, truncated, dirs};
+}
+
+async function scanIndex(body: any): Promise<any> {
+    const rawRoots: ScanRoot[] = Array.isArray(body?.roots) ? body.roots.filter((r: any) => r?.fs && r?.virtual) : [];
+    if (!rawRoots.length) throw new Error("没有可扫描的根目录");
+    // 去掉被父根覆盖的子根：E:\Code 与 E:\Code\ai 同时挂载时只走一次
+    const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const ordered = [...rawRoots].sort((a, b) => norm(a.fs).length - norm(b.fs).length);
+    const roots: ScanRoot[] = [];
+    for (const root of ordered) {
+        const n = norm(root.fs);
+        if (roots.some(k => n === norm(k.fs) || n.startsWith(norm(k.fs) + "/"))) continue;
+        roots.push(root);
+    }
+    const filter = compileFilter(String(body?.filter?.white || ""), String(body?.filter?.black || ""));
+    const t0 = Date.now();
+    const {files, truncated: walkTruncated, dirs} = await walkRoots(roots, filter);
+    log(`scan roots=${roots.map(r => r.virtual).join("|")} files=${files.length} dirs=${dirs} truncated=${walkTruncated}`);
+    let reused = 0;
+    let parsed = 0;
+    let skipped = 0;
+    const notes: PropertyNote[] = [];
+
+    for (let i = 0; i < files.length; i += READ_CONCURRENCY) {
+        const batch = files.slice(i, i + READ_CONCURRENCY);
+        await Promise.all(batch.map(async (file) => {
+            const cached = indexCache.get(file.virtual);
+            if (cached && cached.mtimeMs === file.mtimeMs && cached.size === file.size) {
+                reused++;
+                if (cached.note) notes.push(cached.note);
+                else skipped++;
+                return;
+            }
+            let note: PropertyNote | null = null;
+            try {
+                const text = await fs.promises.readFile(file.fsPath, "utf8");
+                note = parsePropertyNote(file.virtual, text, new Date(file.mtimeMs).toISOString());
+            } catch {
+                note = null;
+            }
+            indexCache.set(file.virtual, {mtimeMs: file.mtimeMs, size: file.size, note});
+            parsed++;
+            if (note) notes.push(note);
+            else skipped++;
+        }));
+    }
+
+    // 清掉已经不存在的文件（根被移除/文件被删）
+    const alive = new Set(files.map(f => f.virtual));
+    for (const key of [...indexCache.keys()]) {
+        if (!alive.has(key) && !key.startsWith("@keep")) indexCache.delete(key);
+    }
+    scheduleIndexSave();
+
+    notes.sort((a, b) => (b.updatedMs || 0) - (a.updatedMs || 0) || a.path.localeCompare(b.path, "zh-CN"));
+    const counts = new Map<string, number>();
+    for (const note of notes) {
+        for (const key of Object.keys(note.fields)) {
+            if (SKIP_FIELD_KEYS.has(key)) continue;
+            counts.set(key, (counts.get(key) || 0) + 1);
+        }
+    }
+    const properties = [...counts.entries()]
+        .map(([key, count]) => ({key, count}))
+        .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key, "zh-CN"));
+    const total = notes.length;
+    const sliced = total > MAX_NOTES ? notes.slice(0, MAX_NOTES) : notes;
+    return {
+        ok: true,
+        notes: sliced,
+        properties,
+        scanned: files.length,
+        skipped,
+        truncated: walkTruncated || total > MAX_NOTES,
+        total,
+        dirs,
+        parsed,
+        reused,
+        elapsedMs: Date.now() - t0,
+    };
+}
+
+// ===== 托盘 =====
+let trayChild: ChildProcess | null = null;
+
+function launchTray(): boolean {
+    const script = path.join(__dirname, "tray.ps1");
+    if (!fs.existsSync(script)) {
+        log("tray.ps1 不存在，跳过托盘");
+        return false;
+    }
+    const icon = path.join(__dirname, "icon.png");
+    const argv = [
+        "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+        "-File", script,
+        "-Port", String(port),
+        "-Token", token,
+        "-Icon", icon,
+        "-Exe", process.execPath,
+        "-DaemonPid", String(process.pid),
+    ];
+    try {
+        // 不用 detached：托盘是 daemon 的子进程，daemon 退出时一并结束；
+        // 托盘侧也会在连续 3 次探活失败后自行退出（daemon 崩溃的兜底）。
+        trayChild = spawn("powershell.exe", argv, {stdio: "ignore", windowsHide: true});
+        trayChild.on("exit", (code) => {
+            log(`tray exit code=${code}`);
+            trayChild = null;
+        });
+        log("tray launched");
+        return true;
+    } catch (e) {
+        log(`tray launch failed: ${(e as Error)?.message || e}`);
+        return false;
+    }
+}
+
+// ===== HTTP =====
+function readBody(req: http.IncomingMessage): Promise<any> {
+    return new Promise((resolve, reject) => {
+        let data = "";
+        let size = 0;
+        req.on("data", (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > 4 * 1024 * 1024) {
+                reject(new Error("请求体过大"));
+                req.destroy();
+                return;
+            }
+            data += chunk.toString("utf8");
+        });
+        req.on("end", () => {
+            if (!data.trim()) return resolve({});
+            try {
+                resolve(JSON.parse(data));
+            } catch {
+                reject(new Error("请求体不是合法 JSON"));
+            }
+        });
+        req.on("error", reject);
+    });
+}
+
+function send(res: http.ServerResponse, status: number, payload: any): void {
+    const body = JSON.stringify(payload);
+    res.writeHead(status, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"});
+    res.end(body);
+}
+
+function health(): any {
+    return {
+        ok: true,
+        pid: process.pid,
+        port,
+        version: VERSION,
+        uptimeMs: Date.now() - startedAt,
+        idleMinutes: args.idleMinutes,
+        idleLeftMs: args.idleMinutes > 0 ? Math.max(0, args.idleMinutes * 60000 - (Date.now() - lastActivity)) : -1,
+        workspace: args.workspace,
+        tray: args.tray,
+        ocr: {warm: ocr.alive, model: ocr.modelLoaded},
+        index: {cached: indexCache.size},
+        jobs: [...jobs.values()],
+    };
+}
+
+async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const route = url.pathname;
+    if (route === "/health" && req.method === "GET") {
+        // health 也校验 token：避免同机其它程序探测
+        if (req.headers["x-syfe-token"] !== token) return send(res, 401, {ok: false, error: "bad token"});
+        touch();
+        return send(res, 200, health());
+    }
+    if (req.headers["x-syfe-token"] !== token) return send(res, 401, {ok: false, error: "bad token"});
+    touch();
+    try {
+        if (route === "/shutdown" && req.method === "POST") {
+            send(res, 200, {ok: true});
+            shutdown("api");
+            return;
+        }
+        if (route === "/ocr" && req.method === "POST") {
+            const body = await readBody(req);
+            const model: OcrModel = body?.model === "medium" ? "medium" : "small";
+            const timeout = Number(body?.timeoutMs) || 300000;
+            const job: JobInfo = {id: crypto.randomUUID(), kind: "ocr", startedAt: Date.now(), detail: path.basename(String(body?.path || ""))};
+            jobs.set(job.id, job);
+            try {
+                const result = await ocrRequest(String(body?.path || ""), model, timeout);
+                return send(res, 200, result);
+            } finally {
+                jobs.delete(job.id);
+            }
+        }
+        if (route === "/scan" && req.method === "POST") {
+            const body = await readBody(req);
+            const job: JobInfo = {id: crypto.randomUUID(), kind: "scan", startedAt: Date.now(), detail: "属性索引"};
+            jobs.set(job.id, job);
+            try {
+                return send(res, 200, await scanIndex(body));
+            } finally {
+                jobs.delete(job.id);
+            }
+        }
+        if (route === "/warm" && req.method === "POST") {
+            const body = await readBody(req);
+            const model: OcrModel = body?.model === "medium" ? "medium" : "small";
+            const job: JobInfo = {id: crypto.randomUUID(), kind: "warm", startedAt: Date.now(), detail: model};
+            jobs.set(job.id, job);
+            try {
+                await ocr.ensure();
+                return send(res, 200, {ok: true, model});
+            } finally {
+                jobs.delete(job.id);
+            }
+        }
+        send(res, 404, {ok: false, error: `unknown route ${route}`});
+    } catch (e) {
+        log(`error ${route}: ${(e as Error)?.stack || e}`);
+        send(res, 500, {ok: false, error: String((e as Error)?.message || e)});
+    }
+}
+
+function shutdown(reason: string): void {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log(`shutdown (${reason})`);
+    try {
+        ocr.stop();
+    } catch {
+        // ignore
+    }
+    try {
+        trayChild?.kill();
+    } catch {
+        // ignore
+    }
+    try {
+        if (fs.existsSync(discoveryFile)) {
+            const cur = JSON.parse(fs.readFileSync(discoveryFile, "utf8"));
+            if (Number(cur?.pid) === process.pid) fs.unlinkSync(discoveryFile);
+        }
+    } catch {
+        // ignore
+    }
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000);
+}
+
+const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+        log(`unhandled: ${(e as Error)?.stack || e}`);
+        try {
+            send(res, 500, {ok: false, error: String((e as Error)?.message || e)});
+        } catch {
+            // ignore
+        }
+    });
+});
+
+loadIndexCache();
+
+server.listen(0, "127.0.0.1", () => {
+    const addr = server.address();
+    port = typeof addr === "object" && addr ? addr.port : 0;
+    const info = {
+        pid: process.pid,
+        port,
+        token,
+        version: VERSION,
+        startedAt,
+        workspace: args.workspace,
+        idleMinutes: args.idleMinutes,
+        tray: args.tray,
+    };
+    const tmp = discoveryFile + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(info, null, 2), {encoding: "utf8"});
+    fs.renameSync(tmp, discoveryFile);
+    log(`listening 127.0.0.1:${port}`);
+    if (args.tray) {
+        // 托盘起来之前先给一个很小的延迟，保证端口信息已落盘
+        setTimeout(() => launchTray(), 300);
+    }
+});
+
+// 空闲退出：托盘常驻（idle=0）时永不退出
+if (args.idleMinutes > 0) {
+    setInterval(() => {
+        if (Date.now() - lastActivity > args.idleMinutes * 60000) shutdown("idle");
+    }, 30000).unref();
+}
+
+process.on("SIGTERM", () => shutdown("sigterm"));
+process.on("SIGINT", () => shutdown("sigint"));
+process.on("uncaughtException", (e) => {
+    log(`uncaught: ${e?.stack || e}`);
+});

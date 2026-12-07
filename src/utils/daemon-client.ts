@@ -1,0 +1,232 @@
+// 后台守护进程的渲染侧客户端。
+//
+// 职责：发现（读 daemon.json）→ 探活（/health）→ 按需拉起（process.execPath +
+// ELECTRON_RUN_AS_NODE）→ 发 RPC。所有重活（OCR / 属性索引）优先走这里，
+// daemon 不在或调用失败时由调用方回退到进程内实现。
+import {getNativeRequire} from "./native-require";
+
+declare const __SYFE_PLUGIN_NAME__: string;
+
+export interface DaemonInfo {
+    pid: number;
+    port: number;
+    token: string;
+    version: string;
+    startedAt: number;
+    workspace?: string;
+    idleMinutes?: number;
+    tray?: boolean;
+}
+
+export interface DaemonHealth extends DaemonInfo {
+    ok: boolean;
+    uptimeMs: number;
+    idleLeftMs: number;
+    ocr: {warm: boolean; model: string};
+    index: {cached: number};
+    jobs: {id: string; kind: string; startedAt: number; detail: string}[];
+}
+
+export interface DaemonPrefs {
+    autoStart: boolean;
+    tray: boolean;
+    idleMinutes: number;
+}
+
+export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {autoStart: true, tray: true, idleMinutes: 30};
+
+function node(): {fs: any; path: any; cp: any} {
+    const req = getNativeRequire();
+    if (!req) throw new Error("当前环境没有 Node 能力，后台服务只能在桌面端使用");
+    return {fs: req("fs"), path: req("path"), cp: req("child_process")};
+}
+
+function workspaceDir(): string {
+    return String((window as any).siyuan?.config?.system?.workspaceDir || "").replace(/[\\/]+$/, "");
+}
+
+/** 插件数据目录（petal）：daemon.json / index-cache.json / prefs 都放这里。 */
+export function daemonDataDir(): string {
+    const {path} = node();
+    return path.join(workspaceDir(), "data", "storage", "petal", __SYFE_PLUGIN_NAME__);
+}
+
+function pluginDir(): string {
+    const {path} = node();
+    return path.join(workspaceDir(), "data", "plugins", __SYFE_PLUGIN_NAME__);
+}
+
+function infoFile(): string {
+    const {path} = node();
+    return path.join(daemonDataDir(), "daemon.json");
+}
+
+export function readDaemonInfo(): DaemonInfo | null {
+    try {
+        const {fs} = node();
+        const file = infoFile();
+        if (!fs.existsSync(file)) return null;
+        const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (!raw?.port || !raw?.token) return null;
+        return {
+            pid: Number(raw.pid) || 0,
+            port: Number(raw.port),
+            token: String(raw.token),
+            version: String(raw.version || ""),
+            startedAt: Number(raw.startedAt) || 0,
+            workspace: raw.workspace ? String(raw.workspace) : undefined,
+            idleMinutes: Number(raw.idleMinutes) || 0,
+            tray: !!raw.tray,
+        };
+    } catch {
+        return null;
+    }
+}
+
+async function fetchJson(url: string, init: RequestInit, timeoutMs: number): Promise<any> {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+        const res = await fetch(url, {...init, signal: ctrl.signal});
+        const text = await res.text();
+        let body: any = null;
+        try {
+            body = text ? JSON.parse(text) : null;
+        } catch {
+            body = {ok: false, error: text.slice(0, 200)};
+        }
+        if (!res.ok) {
+            throw new Error(body?.error || `HTTP ${res.status}`);
+        }
+        return body;
+    } finally {
+        window.clearTimeout(timer);
+    }
+}
+
+/** 探活：能拿到 /health 才算真的活着（daemon.json 可能是上次崩溃留下的）。 */
+export async function pingDaemon(info = readDaemonInfo(), timeoutMs = 1500): Promise<DaemonHealth | null> {
+    if (!info) return null;
+    try {
+        const health = await fetchJson(`http://127.0.0.1:${info.port}/health`, {
+            method: "GET",
+            headers: {"x-syfe-token": info.token},
+        }, timeoutMs);
+        if (!health?.ok) return null;
+        return {...info, ...health};
+    } catch {
+        return null;
+    }
+}
+
+export function loadDaemonPrefs(): DaemonPrefs {
+    try {
+        const {fs} = node();
+        const {path} = node();
+        const file = path.join(daemonDataDir(), "daemon-prefs.json");
+        if (!fs.existsSync(file)) return {...DEFAULT_DAEMON_PREFS};
+        const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+        return {
+            autoStart: raw?.autoStart !== false,
+            tray: raw?.tray !== false,
+            idleMinutes: Number.isFinite(Number(raw?.idleMinutes)) ? Math.max(0, Number(raw.idleMinutes)) : 30,
+        };
+    } catch {
+        return {...DEFAULT_DAEMON_PREFS};
+    }
+}
+
+export function saveDaemonPrefs(prefs: DaemonPrefs): void {
+    const {fs, path} = node();
+    const dir = daemonDataDir();
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, {recursive: true});
+    fs.writeFileSync(path.join(dir, "daemon-prefs.json"), JSON.stringify(prefs, null, 2), {encoding: "utf8"});
+}
+
+let starting: Promise<DaemonInfo> | null = null;
+
+/** 确保 daemon 在跑：探活 → 失败则拉起 → 轮询到就绪。 */
+export async function ensureDaemon(
+    prefs: DaemonPrefs = loadDaemonPrefs(),
+    onStatus?: (text: string) => void,
+): Promise<DaemonInfo> {
+    const alive = await pingDaemon();
+    if (alive) return alive;
+    if (starting) return starting;
+    starting = (async () => {
+        const {fs, path, cp} = node();
+        const ws = workspaceDir();
+        if (!ws) throw new Error("拿不到工作空间路径，无法启动后台服务");
+        const js = path.join(pluginDir(), "daemon.js");
+        if (!fs.existsSync(js)) throw new Error("后台服务脚本不存在（daemon.js），请重新构建插件");
+        const dir = daemonDataDir();
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, {recursive: true});
+        const execPath = (window as any).process?.execPath;
+        if (!execPath) throw new Error("拿不到 Electron 可执行文件路径");
+        const idle = prefs.tray ? 0 : Math.max(0, Math.round(prefs.idleMinutes));
+        const argv = [js, "--data-dir", dir, "--workspace", ws, "--idle", String(idle)];
+        if (prefs.tray) argv.push("--tray");
+        onStatus?.("正在启动后台服务…");
+        const child = cp.spawn(execPath, argv, {
+            detached: true,
+            windowsHide: true,
+            stdio: "ignore",
+            env: {...(window as any).process?.env, ELECTRON_RUN_AS_NODE: "1"},
+        });
+        child.unref?.();
+        const deadline = Date.now() + 30000;
+        while (Date.now() < deadline) {
+            await new Promise(r => window.setTimeout(r, 400));
+            const info = readDaemonInfo();
+            const health = await pingDaemon(info, 1200);
+            if (health) return health;
+        }
+        throw new Error("后台服务启动超时（30 秒）");
+    })().finally(() => {
+        starting = null;
+    });
+    return starting;
+}
+
+/** RPC：自动确保 daemon 在跑；失败抛出可读错误，由调用方决定是否回退。 */
+export async function daemonRpc<T = any>(
+    route: string,
+    body: Record<string, unknown> = {},
+    opts: {timeoutMs?: number; onStatus?: (text: string) => void; prefs?: DaemonPrefs} = {},
+): Promise<T> {
+    const info = await ensureDaemon(opts.prefs || loadDaemonPrefs(), opts.onStatus);
+    if (opts.onStatus) opts.onStatus(route === "/scan" ? "后台扫描中…" : "后台识别中…");
+    return fetchJson(`http://127.0.0.1:${info.port}${route}`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "x-syfe-token": info.token},
+        body: JSON.stringify(body),
+    }, opts.timeoutMs ?? 300000) as Promise<T>;
+}
+
+export async function daemonStatus(): Promise<DaemonHealth | null> {
+    return pingDaemon(readDaemonInfo(), 2000);
+}
+
+export async function stopDaemon(): Promise<void> {
+    const info = readDaemonInfo();
+    if (!info) return;
+    try {
+        await fetchJson(`http://127.0.0.1:${info.port}/shutdown`, {
+            method: "POST",
+            headers: {"x-syfe-token": info.token},
+        }, 3000);
+    } catch {
+        // 已经挂了也算成功
+    }
+    try {
+        const {fs} = node();
+        if (fs.existsSync(infoFile())) fs.unlinkSync(infoFile());
+    } catch {
+        // ignore
+    }
+}
+
+/** 轻量判断：本地 OCR/扫描要不要走 daemon（避免每次调用都等 1.5 秒超时）。 */
+export async function isDaemonReachable(timeoutMs = 800): Promise<boolean> {
+    return !!(await pingDaemon(readDaemonInfo(), timeoutMs));
+}

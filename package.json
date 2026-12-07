@@ -1,11 +1,11 @@
 {
   "name": "siyuan-virtual-tree",
-  "version": "0.3.11",
+  "version": "0.4.0",
   "description": "VSCode-like file editor & Obsidian-like file manager for SiYuan, powered by Monaco Editor.",
   "main": "index.js",
   "scripts": {
     "dev": "webpack --config webpack.config.js --mode development",
-    "build": "node tools/clean-env-run.js node_modules/webpack/bin/webpack.js --config webpack.config.js --mode production && node tools/clean-env-run.js node_modules/webpack/bin/webpack.js --config webpack.kernel.config.js --mode production && node tools/clean-env-run.js scripts/deploy.js",
+    "build": "node tools/clean-env-run.js node_modules/webpack/bin/webpack.js --config webpack.config.js --mode production && node tools/clean-env-run.js node_modules/webpack/bin/webpack.js --config webpack.kernel.config.js --mode production && node tools/clean-env-run.js node_modules/webpack/bin/webpack.js --config webpack.daemon.config.js --mode production && node tools/clean-env-run.js scripts/deploy.js",
     "zip": "node scripts/zip-dist.js",
     "package": "pnpm build && pnpm zip"
   },
@@ -22,6 +22,7 @@
   },
   "devDependencies": {
     "@types/d3-timer": "^3",
+    "@types/node": "^26.6.11",
     "basedpyright": "^1.40.2",
     "cmake-ts": "1.0.2",
     "copy-webpack-plugin": "^14.0.0",
@@ -105,4 +106,3 @@
   },
   "packageManager": "pnpm@11.17.0"
 }
-
