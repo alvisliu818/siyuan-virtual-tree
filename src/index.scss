@@ -3992,6 +3992,17 @@ button.syfe-editor__arrow--exp:hover {
     opacity: 0.7;
 }
 
+.syfe-start__dash-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.syfe-start__dash-actions .b3-button {
+    padding: 3px 9px;
+    font-size: 12px;
+}
+
 .syfe-start__heatmap {
     display: grid;
     grid-auto-flow: column;
