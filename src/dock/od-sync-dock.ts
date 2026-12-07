@@ -25,7 +25,7 @@ import {
 import {isOneDriveConfigured} from "../api/onedrive";
 import {openOdSyncDialog} from "../components/od-sync-dialog";
 import {openOneDriveDialog} from "../components/onedrive-dialog";
-import {LanSyncReport} from "../api/lan-sync";
+import {LanSyncReport, SyncPlanChoice, SyncPlanKind} from "../api/lan-sync";
 
 export interface IPluginForOdSync {
     app: any;
@@ -33,11 +33,20 @@ export interface IPluginForOdSync {
     config: any;
 }
 
+interface OdPlanState {
+    report: LanSyncReport;
+    choices: Record<string, SyncPlanChoice>;
+    message?: string;
+}
+
 interface OdSyncDockInstance {
     element: HTMLElement;
     _selected?: string;
     _busy?: boolean;
     _reports?: Record<string, string>;
+    _plans?: Record<string, OdPlanState>;
+    _abort?: AbortController;
+    _abortId?: string;
     _clickHandler?: (e: MouseEvent) => void;
     _stateHandler?: () => void;
     _storageHandler?: (e: StorageEvent) => void;
@@ -69,9 +78,9 @@ function stateSummary(st?: OdSyncRunState, hasSynced = false): string {
     if (st.phase === "error") return `失败 · ${st.error || st.message || "未知错误"}`;
     const s = st.summary;
     const counts = s
-        ? `推送 ${s.pushed} · 拉取 ${s.pulled}${s.deletedRemote ? ` · 远端删除 ${s.deletedRemote}` : ""}${s.conflicts ? ` · 冲突 ${s.conflicts}` : ""}${s.skipped ? ` · 跳过 ${s.skipped}` : ""}`
+        ? `推送 ${s.pushed} · 拉取 ${s.pulled}${s.deletedRemote ? ` · 远端删除 ${s.deletedRemote}` : ""}${s.deletedLocal ? ` · 本机删除 ${s.deletedLocal}` : ""}${s.conflicts ? ` · 冲突 ${s.conflicts}` : ""}${s.skipped ? ` · 跳过 ${s.skipped}` : ""}`
         : "";
-    return `${st.preview ? "预览完成" : "同步完成"}${counts ? ` · ${counts}` : ""}`;
+    return `${st.cancelled ? "已取消" : st.preview ? "预览完成" : "同步完成"}${counts ? ` · ${counts}` : ""}`;
 }
 
 function nextAutoText(t: OdSyncTask): string {
@@ -81,6 +90,30 @@ function nextAutoText(t: OdSyncTask): string {
     if (!last) return `每 ${minutes} 分钟`;
     const left = last + minutes * 60_000 - Date.now();
     return left > 0 ? `约 ${Math.max(1, Math.ceil(left / 60_000))} 分钟后` : "即将自动同步";
+}
+
+const PLAN_KIND_LABEL: Record<SyncPlanKind, string> = {
+    push: "上传",
+    pull: "下载",
+    deleteRemote: "删除云端",
+    remoteDeleted: "云端已删",
+    conflict: "冲突",
+    skip: "跳过",
+};
+
+function planKindIcon(kind: SyncPlanKind): string {
+    if (kind === "push") return "#iconUpload";
+    if (kind === "pull") return "#iconDownload";
+    if (kind === "deleteRemote" || kind === "remoteDeleted") return "#iconTrash";
+    if (kind === "conflict") return "#iconInfo";
+    return "#iconClose";
+}
+
+function formatSize(n?: number): string {
+    if (!n || n < 0) return "";
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function formatReport(report: LanSyncReport): string {
@@ -95,10 +128,12 @@ function formatReport(report: LanSyncReport): string {
     push("拉取本地", report.pulled);
     push("已提交云端删除", report.deletedRemote);
     push("云端已删除(本地保留)", report.remoteDeleted);
+    push("已删除本机(云端已删)", report.deletedLocal);
     push("冲突已留副本", report.conflictCopies);
     push("冲突跳过", report.conflicts);
     push("其他跳过", report.skipped);
     if (!lines.length) lines.push("两侧已一致,无需同步");
+    if (report.cancelled) lines.unshift("已取消:以下为取消前完成的部分");
     return lines.join("\n");
 }
 
@@ -145,8 +180,86 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
             const scrollEl = this.element.querySelector(".syfe-odsync__scroll") as HTMLElement;
             const listEl = this.element.querySelector(".syfe-odsync__list") as HTMLElement;
             self._reports = {};
+            self._plans = {};
 
             const tasksNow = (): OdSyncTask[] => parseOdSyncTasks(plugin.config?.odSyncTasks);
+
+            const renderPlan = (t: OdSyncTask, p: OdPlanState): string => {
+                const order: SyncPlanKind[] = ["conflict", "remoteDeleted", "deleteRemote", "push", "pull", "skip"];
+                const items = [...p.report.plan].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+                const count = (k: SyncPlanKind): number => p.report.plan.filter(i => i.kind === k).length;
+                const running = !!self._busy && self._abortId === t.id;
+                const pushable = t.direction !== "pull";
+                const pullable = t.direction !== "push";
+                const conflicts = count("conflict");
+                const shown = items.slice(0, 200);
+                const skipped = p.report.plan.filter(i => i.kind === "skip" || p.choices[i.path] === "skip").length;
+                const countParts: string[] = [];
+                if (count("push")) countParts.push(`上传 ${count("push")}`);
+                if (count("pull")) countParts.push(`下载 ${count("pull")}`);
+                if (count("deleteRemote")) countParts.push(`删云端 ${count("deleteRemote")}`);
+                if (count("remoteDeleted")) countParts.push(`云端已删 ${count("remoteDeleted")}`);
+                if (conflicts) countParts.push(`冲突 ${conflicts}`);
+                if (skipped) countParts.push(`跳过 ${skipped}`);
+                const countsText = countParts.join(" · ") || (p.message && !items.length ? "扫描中…" : "无变更");
+
+                const choiceBtn = (path: string, choice: SyncPlanChoice, label: string): string => {
+                    const on = p.choices[path] === choice;
+                    return `<button class="b3-button b3-button--text syfe-odsync__choice${on ? " syfe-odsync__choice--on" : ""}" data-plan-choice="${esc(path)}" data-choice="${choice}">${label}</button>`;
+                };
+
+                const rows = shown.map(item => {
+                    const choice = p.choices[item.path] || "";
+                    const isSkip = choice === "skip" || item.kind === "skip";
+                    const size = item.size && item.remoteSize
+                        ? `本 ${formatSize(item.size)} · 云 ${formatSize(item.remoteSize)}`
+                        : (formatSize(item.size) || formatSize(item.remoteSize));
+                    let actions = "";
+                    if (item.kind === "conflict") {
+                        actions = `${pushable ? choiceBtn(item.path, "keepLocal", "保留本机") : ""}${pullable ? choiceBtn(item.path, "keepRemote", "保留云端") : ""}${choiceBtn(item.path, "skip", "跳过")}`;
+                    } else if (item.kind === "remoteDeleted") {
+                        actions = `${pushable ? choiceBtn(item.path, "keepLocal", "重新上传") : ""}${choiceBtn(item.path, "deleteLocal", "删除本机")}${choiceBtn(item.path, "skip", "跳过")}`;
+                    } else if (item.kind !== "skip") {
+                        actions = `<button class="b3-button b3-button--text syfe-odsync__choice${isSkip ? " syfe-odsync__choice--on" : ""}" data-plan-toggle="${esc(item.path)}">${isSkip ? "恢复" : "跳过"}</button>`;
+                    }
+                    const hint = item.kind === "conflict" && !choice
+                        ? (t.direction === "pull" ? "默认:云端优先,本机版本留冲突副本" : "默认:本机优先,云端版本留冲突副本")
+                        : item.kind === "remoteDeleted" && !choice
+                            ? "默认:保留本机文件"
+                            : (item.reason || "");
+                    return `<div class="syfe-odsync__planitem syfe-odsync__planitem--${item.kind}${isSkip ? " syfe-odsync__planitem--skip" : ""}">
+                        <svg class="syfe-odsync__planicon"><use xlink:href="${planKindIcon(item.kind)}"></use></svg>
+                        <div class="syfe-odsync__planbody">
+                            <div class="syfe-odsync__planpath" title="${esc(item.path)}">${esc(item.path)}</div>
+                            <div class="syfe-odsync__planmeta">
+                                <span class="syfe-odsync__plankind">${PLAN_KIND_LABEL[item.kind]}</span>
+                                ${size ? `<span>${esc(size)}</span>` : ""}
+                                ${hint ? `<span class="syfe-odsync__planhint">${esc(hint)}</span>` : ""}
+                            </div>
+                        </div>
+                        <div class="syfe-odsync__planactions">${actions}</div>
+                    </div>`;
+                }).join("");
+
+                return `<div class="syfe-odsync__plan">
+                    <div class="syfe-odsync__planhead">
+                        <b>同步计划</b>
+                        <span class="syfe-odsync__plancounts">${esc(countsText)}</span>
+                    </div>
+                    <div class="syfe-odsync__plantools">
+                        ${conflicts ? `<button class="b3-button b3-button--text" data-plan-batch="conflictLocal"${!pushable ? " disabled" : ""}>冲突保留本机</button>
+                        <button class="b3-button b3-button--text" data-plan-batch="conflictRemote"${!pullable ? " disabled" : ""}>冲突保留云端</button>
+                        <button class="b3-button b3-button--text" data-plan-batch="conflictSkip">冲突跳过</button>
+                        <button class="b3-button b3-button--text" data-plan-batch="reset">重置</button>` : ""}
+                        <span class="fn__flex-1"></span>
+                        <button class="b3-button b3-button--text" data-plan-run="${esc(t.id)}"${running || !items.length ? " disabled" : ""}>${running ? "执行中…" : "执行计划"}</button>
+                        ${running ? `<button class="b3-button b3-button--text" data-plan-cancel="${esc(t.id)}">取消</button>` : ""}
+                        <button class="b3-button b3-button--text" data-plan-close="${esc(t.id)}"${running ? " disabled" : ""}>关闭</button>
+                    </div>
+                    ${p.message ? `<div class="syfe-odsync__planmsg">${esc(p.message)}</div>` : ""}
+                    <div class="syfe-odsync__planlist">${items.length ? rows : `<div class="syfe-odsync__planempty">${p.message && !p.report.plan.length ? "正在生成计划…" : "两侧已一致,无需同步"}</div>`}${items.length > shown.length ? `<div class="syfe-odsync__planempty">仅显示前 ${shown.length} 项,其余 ${items.length - shown.length} 项将按默认策略处理</div>` : ""}</div>
+                </div>`;
+            };
 
             const render = (): void => {
                 const tasks = tasksNow();
@@ -190,12 +303,13 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                             <div class="syfe-odsync__kv"><span>远端</span><b title="${esc(t.remotePath)}">${esc(t.remotePath)}</b></div>
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs))}</b></div>
+                            ${self._plans?.[t.id] ? renderPlan(t, self._plans[t.id]) : `
                             <div class="syfe-odsync__actions">
                                 <button class="b3-button b3-button--text" data-sync="${esc(t.id)}"${busy ? " disabled" : ""}>${busy ? "同步中…" : "立即同步"}</button>
-                                <button class="b3-button b3-button--text" data-preview="${esc(t.id)}"${busy ? " disabled" : ""}>预览差异</button>
+                                <button class="b3-button b3-button--text" data-preview="${esc(t.id)}"${busy ? " disabled" : ""}>计划同步…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>
-                            ${self._reports?.[t.id] ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}
+                            ${self._reports?.[t.id] ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}`}
                         </div>` : "";
                     return `
                     <div class="syfe-odsync__row${on ? " syfe-odsync__row--on" : ""}" data-id="${esc(t.id)}">
@@ -249,6 +363,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 }
                 self._busy = true;
                 delete self._reports?.[id];
+                delete self._plans?.[id];
                 scheduleRender();
                 try {
                     const report = await runOdSyncTask(plugin as any, task, false, msg => {
@@ -286,22 +401,85 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     showMessage("请先在设置 → OneDrive 完成账号授权", 4000, "error");
                     return;
                 }
+                if (isOdTaskRunning(id)) {
+                    showMessage(`任务「${task.name || task.id}」正在同步`, 2500, "info");
+                    return;
+                }
                 self._busy = true;
+                self._abortId = id;
+                self._abort = new AbortController();
                 delete self._reports?.[id];
+                self._plans = {...self._plans, [id]: {report: {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], skipped: [], plan: []}, choices: {}, message: "正在扫描…"}};
+                self._selected = id;
                 scheduleRender();
                 try {
                     const report = await previewOdSyncTask(plugin as any, task, msg => {
-                        void msg;
+                        const p = self._plans?.[id];
+                        if (p) p.message = msg;
                         scheduleRender();
-                    });
-                    self._reports = {...self._reports, [id]: formatReport(report)};
-                    showMessage("预览完成(未修改任何文件)", 3000, "info");
+                    }, self._abort.signal);
+                    self._plans = {...self._plans, [id]: {report, choices: {}}};
+                    showMessage(`计划已生成:共 ${report.plan.length} 项(未修改任何文件)`, 3000, "info");
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
-                    self._reports = {...self._reports, [id]: `预览失败: ${msg}`};
-                    showMessage(`预览失败:${msg}`, 7000, "error");
+                    delete self._plans?.[id];
+                    self._reports = {...self._reports, [id]: `计划生成失败: ${msg}`};
+                    showMessage(`计划生成失败:${msg}`, 7000, "error");
                 } finally {
                     self._busy = false;
+                    self._abort = undefined;
+                    self._abortId = undefined;
+                    scheduleRender();
+                }
+            };
+
+            const executePlan = async (id: string): Promise<void> => {
+                const p = self._plans?.[id];
+                const task = tasksNow().find(t => t.id === id);
+                if (!p || !task) return;
+                if (self._busy) {
+                    showMessage("已有同步任务在进行,请稍候", 2500, "info");
+                    return;
+                }
+                if (!isOneDriveConfigured()) {
+                    showMessage("请先在设置 → OneDrive 完成账号授权", 4000, "error");
+                    return;
+                }
+                if (isOdTaskRunning(id)) {
+                    showMessage(`任务「${task.name || task.id}」正在同步`, 2500, "info");
+                    return;
+                }
+                self._busy = true;
+                self._abortId = id;
+                self._abort = new AbortController();
+                p.message = "开始执行…";
+                scheduleRender();
+                try {
+                    const report = await runOdSyncTask(plugin as any, task, false, msg => {
+                        const cur = self._plans?.[id];
+                        if (cur) cur.message = msg;
+                        scheduleRender();
+                    }, {choices: p.choices, signal: self._abort.signal});
+                    self._reports = {...self._reports, [id]: formatReport(report)};
+                    delete self._plans?.[id];
+                    await saveLastSync(id);
+                    const extra = report.deletedLocal.length ? ` · 删本机 ${report.deletedLocal.length}` : "";
+                    showMessage(
+                        report.cancelled
+                            ? `同步已取消:已完成推送 ${report.pushed.length} · 拉取 ${report.pulled.length}${extra}`
+                            : `同步完成:推送 ${report.pushed.length} · 拉取 ${report.pulled.length}${extra}${report.conflicts.length + report.conflictCopies.length ? ` · 冲突 ${report.conflicts.length + report.conflictCopies.length}` : ""}`,
+                        5000,
+                        report.cancelled ? "info" : "info",
+                    );
+                } catch (e) {
+                    const msg = String((e as Error)?.message || e);
+                    const cur = self._plans?.[id];
+                    if (cur) cur.message = `执行失败: ${msg}`;
+                    showMessage(`同步失败:${msg}`, 7000, "error");
+                } finally {
+                    self._busy = false;
+                    self._abort = undefined;
+                    self._abortId = undefined;
                     scheduleRender();
                 }
             };
@@ -325,6 +503,65 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
 
             const clickHandler = (e: MouseEvent): void => {
                 const target = e.target as HTMLElement;
+                const planRow = target.closest(".syfe-odsync__row") as HTMLElement | null;
+                const planId = String(planRow?.dataset.id || self._selected || "");
+                const plan = planId ? self._plans?.[planId] : undefined;
+                const choiceEl = target.closest("[data-plan-choice]") as HTMLElement | null;
+                if (choiceEl && plan) {
+                    e.stopPropagation();
+                    const path = String(choiceEl.dataset.planChoice || "");
+                    const choice = String(choiceEl.dataset.choice || "") as SyncPlanChoice;
+                    if (!path) return;
+                    if (plan.choices[path] === choice) delete plan.choices[path];
+                    else plan.choices[path] = choice;
+                    render();
+                    return;
+                }
+                const toggleEl = target.closest("[data-plan-toggle]") as HTMLElement | null;
+                if (toggleEl && plan) {
+                    e.stopPropagation();
+                    const path = String(toggleEl.dataset.planToggle || "");
+                    if (!path) return;
+                    if (plan.choices[path] === "skip") delete plan.choices[path];
+                    else plan.choices[path] = "skip";
+                    render();
+                    return;
+                }
+                const batchEl = target.closest("[data-plan-batch]") as HTMLElement | null;
+                if (batchEl && plan) {
+                    e.stopPropagation();
+                    const mode = batchEl.dataset.planBatch;
+                    if (mode === "reset") {
+                        plan.choices = {};
+                    } else {
+                        const choice = mode === "conflictSkip" ? "skip" : mode === "conflictRemote" ? "keepRemote" : "keepLocal";
+                        for (const it of plan.report.plan) {
+                            if (it.kind === "conflict") plan.choices[it.path] = choice;
+                        }
+                    }
+                    render();
+                    return;
+                }
+                const planRunEl = target.closest("[data-plan-run]") as HTMLElement | null;
+                if (planRunEl) {
+                    e.stopPropagation();
+                    void executePlan(String(planRunEl.dataset.planRun || ""));
+                    return;
+                }
+                const planCancelEl = target.closest("[data-plan-cancel]") as HTMLElement | null;
+                if (planCancelEl) {
+                    e.stopPropagation();
+                    self._abort?.abort();
+                    return;
+                }
+                const planCloseEl = target.closest("[data-plan-close]") as HTMLElement | null;
+                if (planCloseEl) {
+                    e.stopPropagation();
+                    if (self._busy) return;
+                    delete self._plans?.[String(planCloseEl.dataset.planClose || "")];
+                    render();
+                    return;
+                }
                 const runEl = target.closest("[data-run]") as HTMLElement | null;
                 if (runEl) {
                     e.stopPropagation();
@@ -406,6 +643,9 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
             this._renderTimer = undefined;
             this._selected = undefined;
             this._reports = undefined;
+            this._plans = undefined;
+            this._abort = undefined;
+            this._abortId = undefined;
         },
     };
 }

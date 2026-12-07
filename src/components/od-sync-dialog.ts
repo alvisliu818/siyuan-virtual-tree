@@ -259,7 +259,7 @@ export function openOdSyncDialog(plugin: any): void {
     }));
 
     // 报告文本(与局域网同步同款分类;从 report 对象本地拼装,避免引 lan-sync 的展示函数)
-    function formatReport(report: {pushed: string[]; pulled: string[]; deletedRemote: string[]; remoteDeleted: string[]; conflicts: string[]; conflictCopies: string[]; skipped: string[]}): string {
+    function formatReport(report: {pushed: string[]; pulled: string[]; deletedRemote: string[]; remoteDeleted: string[]; deletedLocal?: string[]; conflicts: string[]; conflictCopies: string[]; skipped: string[]}): string {
         const lines: string[] = [];
         const push = (label: string, list: string[]) => {
             if (list.length === 0) return;
@@ -271,6 +271,7 @@ export function openOdSyncDialog(plugin: any): void {
         push("拉取本地", report.pulled);
         push("已提交云端删除", report.deletedRemote);
         push("云端已删除(本地保留)", report.remoteDeleted);
+        push("已删除本机(云端已删)", report.deletedLocal || []);
         push("冲突已留副本", report.conflictCopies);
         push("冲突跳过", report.conflicts);
         push("其他跳过", report.skipped);
