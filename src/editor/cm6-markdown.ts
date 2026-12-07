@@ -35,6 +35,7 @@ import {cm6MediaTimestamps} from "./cm6-media-timestamps";
 import {cm6FormatToolbar} from "./cm6-format-toolbar";
 import {cm6SyncEmbeds} from "./cm6-sync-embeds";
 import {cm6MystDirectives} from "./cm6-myst";
+import {cm6LmathPlots} from "./cm6-lmath";
 import {BLOCK_FONT_FAMILY, BLOCK_FONT_SIZE, BLOCK_LINE_HEIGHT} from "./monaco-block";
 import {getLinkIndex} from "../utils/wikilink";
 import {searchBlocksForRef} from "../utils/backlink";
@@ -72,6 +73,8 @@ export interface Cm6MarkdownOptions {
     syncEmbeds?: boolean;
     /** MyST 指令块(myst-reader 有界子集);需要 currentPath */
     mystDirectives?: boolean;
+    /** LMath 最小函数图(_graph/_system/_derivate)；只覆盖 CM6 编辑/阅读态 */
+    lmath?: boolean;
     currentPath?: string;
     onOpenEmbed?: (path: string) => void;
     /** 思源块只读预览:开 = [[ 混合候选(文件 + 思源块)+ siyuan://blocks 链接
@@ -1020,6 +1023,8 @@ export function createCm6MarkdownEditor(
             ...(opts.mystDirectives && opts.currentPath
                 ? [Prec.high(cm6MystDirectives({currentPath: opts.currentPath, resolveImageSrc: opts.resolveImageSrc}))]
                 : []),
+            // LMath 图块只认 _graph/_system/_derivate 三种语言，先于通用代码块接管
+            ...(opts.lmath ? [Prec.high(cm6LmathPlots())] : []),
             cm6MarkdownRender({resolveImageSrc: opts.resolveImageSrc}),
             // 表格可视化编辑(cm6-table.ts):光标在表格内时 Tab/Enter/方向键按
             // 单元格导航,粘贴 HTML 表格/TSV 自动转 markdown 表;点击渲染表格的
