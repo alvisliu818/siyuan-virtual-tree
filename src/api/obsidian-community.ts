@@ -6,7 +6,7 @@
 // 目录缓存 7 天，落在插件数据片，不进 config.json；断网时用旧缓存。
 // 克隆使用本机 git CLI（execFile，不经 shell），只读地拉取 --depth=1。
 import type {Plugin} from "siyuan";
-import {cloneGitRepo, isGitLocalAvailable} from "./git-local";
+import {cloneGitRepo, isGitLocalAvailable, pullGitRepo} from "./git-local";
 import {getNativeRequire, isNodeModulesAvailable} from "../utils/native-require";
 
 const CATALOG_URL = "https://raw.githubusercontent.com/obsidianmd/obsidian-releases/master/community-plugins.json";
@@ -207,10 +207,6 @@ export function normalizeCommunityTag(value: string): string {
     return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, TAG_MAX);
 }
 
-export function communityReviewOf(settings: CommunitySettings, id: string): CommunityReview {
-    return settings.reviews[id] || {};
-}
-
 /** 备注写入（空备注且无标签时删除该条，避免 reviews 膨胀）。 */
 export function setCommunityNote(settings: CommunitySettings, id: string, note: string): void {
     const text = String(note ?? "").replace(/\r\n/g, "\n").slice(0, NOTE_MAX);
@@ -323,6 +319,13 @@ export async function cloneCommunityPlugin(
     if (fs.existsSync(dest)) return {dir: dest, already: true};
     await cloneGitRepo(`https://github.com/${repo}.git`, dest);
     return {dir: dest, already: false};
+}
+
+/** 快进更新已克隆的社区插件源码。 */
+export async function updateCommunityClone(dir: string): Promise<void> {
+    if (!isCommunityPluginCloned(dir)) throw new Error(`不是 Git 仓库: ${dir}`);
+    if (!(await isGitLocalAvailable())) throw new Error("找不到 git 命令，请安装 Git 并加入 PATH");
+    await pullGitRepo(dir);
 }
 
 /** 打开克隆目录（系统资源管理器）。 */

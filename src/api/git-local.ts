@@ -141,6 +141,16 @@ export async function cloneGitRepo(url: string, dest: string, timeout = 5 * 60_0
     await runGit(parent || ".", ["clone", "--depth", "1", url, dest], {timeout});
 }
 
+/** 更新已克隆的仓库（快进拉取；本地有分叉/改动时失败而不强推）。 */
+export async function pullGitRepo(dir: string, timeout = 2 * 60_000): Promise<void> {
+    const req = getNativeRequire();
+    if (!req) throw new Error("更新源码需要思源桌面端(移动端没有 Node)");
+    const fs = req("fs");
+    const pathMod = req("path");
+    if (!fs.existsSync(pathMod.join(dir, ".git"))) throw new Error(`不是 Git 仓库: ${dir}`);
+    await runGit(dir, ["pull", "--ff-only"], {timeout});
+}
+
 /** git CLI 是否可用(桌面端 + 已安装 git)。结果缓存:装没装 git 一个会话内不会变 */
 export async function isGitLocalAvailable(): Promise<boolean> {
     if (available !== null) return available;

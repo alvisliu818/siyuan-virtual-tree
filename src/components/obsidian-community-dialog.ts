@@ -19,6 +19,7 @@ import {
     renderCommunityTemplate,
     saveCommunitySettings,
     setCommunityNote,
+    updateCommunityClone,
 } from "../api/obsidian-community";
 import {openExternalUrl} from "../utils/link-mount";
 import {isMobileFrontend} from "../utils/platform";
@@ -67,6 +68,11 @@ export function openObsidianCommunityDialog(plugin: any): void {
                 <button class="b3-button b3-button--text" id="syfe-occ-savedir">保存目录</button>
                 <span class="syfe-occ__clonehint">使用本机 git clone --depth 1；已存在的目录不覆盖</span>
             </div>
+            <div class="syfe-occ__templatebar">
+                <span>复制模板</span>
+                <input class="b3-text-field" id="syfe-occ-template" placeholder="{dir}" />
+                <span class="syfe-occ__templatehint">占位符 {dir} 插件目录 · {repo} owner/repo · {name} 仓库名 · {id} 插件 id</span>
+            </div>
             <div class="syfe-occ__tagbar" id="syfe-occ-tagbar"></div>
             <div class="syfe-occ__body">
                 <div class="syfe-occ__listwrap">
@@ -90,6 +96,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
     const countEl = q("#syfe-occ-count");
     const statusEl = q("#syfe-occ-status");
     const cloneDirEl = q("#syfe-occ-clonedir") as HTMLInputElement;
+    const templateEl = q("#syfe-occ-template") as HTMLInputElement;
 
     const setStatus = (text: string) => {
         statusEl.textContent = text;
@@ -208,6 +215,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
         </div>
         <div class="syfe-occ__actions">
             <button class="b3-button b3-button--text" id="syfe-occ-clone" ${p.repo && !cloned ? "" : "disabled"}>${cloned ? "✓ 已克隆" : "克隆源码到本地"}</button>
+            <button class="b3-button b3-button--outline" id="syfe-occ-update" ${cloned && target ? "" : "style=\"display:none\""}>更新</button>
             <button class="b3-button b3-button--outline" id="syfe-occ-opendir" ${cloned && target ? "" : "style=\"display:none\""} data-dir="${esc(target)}">打开目录</button>
             <button class="b3-button b3-button--outline" id="syfe-occ-copy" ${cloned && target ? "" : "disabled"} data-copy="${esc(copyText)}" title="复制：${esc(settings.template || DEFAULT_TEMPLATE)}">复制</button>
             <span class="syfe-occ__clonestatus" id="syfe-occ-clonestatus"></span>
@@ -229,7 +237,10 @@ export function openObsidianCommunityDialog(plugin: any): void {
                 只读取源码，不会安装为思源插件。`;
         }
         const copy = detailEl.querySelector("#syfe-occ-copy") as HTMLButtonElement | null;
-        if (copy) copy.dataset.copy = renderCommunityTemplate(settings.template || DEFAULT_TEMPLATE, selected, target);
+        if (copy) {
+            copy.dataset.copy = renderCommunityTemplate(settings.template || DEFAULT_TEMPLATE, selected, target);
+            copy.title = `复制：${settings.template || DEFAULT_TEMPLATE}`;
+        }
     };
 
     const selectPlugin = (id: string) => {
@@ -303,6 +314,39 @@ export function openObsidianCommunityDialog(plugin: any): void {
         }
     };
 
+    const doUpdate = async () => {
+        if (!selected || cloning) return;
+        const target = communityCloneTarget(settings.cloneDir, selected);
+        if (!isCommunityPluginCloned(target)) {
+            showMessage("请先克隆源码", 2500, "error");
+            return;
+        }
+        const btn = detailEl.querySelector("#syfe-occ-update") as HTMLButtonElement | null;
+        const st = detailEl.querySelector("#syfe-occ-clonestatus") as HTMLElement | null;
+        cloning = true;
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = "更新中…";
+        }
+        if (st) st.textContent = "正在执行 git pull --ff-only…";
+        setStatus(`正在更新 ${selected.repo}…`);
+        try {
+            await updateCommunityClone(target);
+            if (st) st.textContent = `已更新: ${target}`;
+            setStatus(`更新完成: ${target}`);
+        } catch (e) {
+            const msg = (e as Error)?.message || String(e);
+            if (st) st.textContent = `更新失败: ${msg}`;
+            setStatus(`更新失败: ${msg}`);
+        } finally {
+            cloning = false;
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = "更新";
+            }
+        }
+    };
+
     searchEl.addEventListener("input", () => {
         query = searchEl.value;
         renderList();
@@ -326,6 +370,15 @@ export function openObsidianCommunityDialog(plugin: any): void {
     });
     cloneDirEl.addEventListener("change", () => {
         settings.cloneDir = cloneDirEl.value;
+        renderDetail();
+    });
+    templateEl.addEventListener("input", () => {
+        settings.template = templateEl.value;
+        scheduleSave();
+        refreshDetailHint();
+    });
+    templateEl.addEventListener("change", () => {
+        settings.template = templateEl.value;
         renderDetail();
     });
 
@@ -378,6 +431,10 @@ export function openObsidianCommunityDialog(plugin: any): void {
         const target = e.target as HTMLElement;
         if (target.closest("#syfe-occ-clone")) {
             void doClone();
+            return;
+        }
+        if (target.closest("#syfe-occ-update")) {
+            void doUpdate();
             return;
         }
         if (target.closest("#syfe-occ-opendir")) {
@@ -437,6 +494,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
             settings.activeTag = undefined;
         }
         cloneDirEl.value = settings.cloneDir;
+        templateEl.value = settings.template || DEFAULT_TEMPLATE;
         renderTagbar();
         await load(false);
     })();
