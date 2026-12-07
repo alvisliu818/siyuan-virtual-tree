@@ -261,6 +261,8 @@ class PageEmbedWidget extends WidgetType {
         }
         box.dataset.path = path;
         open.title = `打开：${path}`;
+        const hashIndex = this.target.indexOf("#");
+        const heading = hashIndex >= 0 ? this.target.slice(hashIndex + 1).trim() : "";
         try {
             const text = await readTextFile(path);
             if (!text) {
@@ -272,10 +274,21 @@ class PageEmbedWidget extends WidgetType {
                 content.classList.add("is-error");
                 return;
             }
-            const clipped = text.length > MAX_EMBED_CHARS
-                ? `${text.slice(0, MAX_EMBED_CHARS)}\n\n…（内容过长，已截断）`
-                : text;
-            await Vditor.preview(content, stripFrontmatter(clipped), {
+            let markdown = stripFrontmatter(text);
+            if (heading) {
+                const section = extractHeadingSection(markdown, heading);
+                markdown = section.text;
+                if (!section.found) {
+                    const note = document.createElement("div");
+                    note.className = "syfe-logseq-page-embed__note";
+                    note.textContent = `未找到标题「${heading}」，已显示整页`;
+                    content.parentElement?.insertBefore(note, content);
+                }
+            }
+            const clipped = markdown.length > MAX_EMBED_CHARS
+                ? `${markdown.slice(0, MAX_EMBED_CHARS)}\n\n…（内容过长，已截断）`
+                : markdown;
+            await Vditor.preview(content, clipped, {
                 mode: themeMode(),
                 cdn: VDITOR_CDN,
                 theme: {current: themeMode(), path: `${VDITOR_CDN}/dist/css/content-theme`},
@@ -334,6 +347,77 @@ async function resolvePagePath(target: string, fromPath: string): Promise<string
         path += ".md";
     }
     return path || null;
+}
+
+function normalizeHeadingText(text: string): string {
+    return text
+        .replace(/\s+#+\s*$/, "")
+        .replace(/[*_`~]/g, "")
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+}
+
+function headingSlug(text: string): string {
+    return normalizeHeadingText(text)
+        .replace(/[^\w\u4e00-\u9fa5-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+}
+
+interface HeadingSection {
+    text: string;
+    found: boolean;
+}
+
+/** 取出指定标题到下一个同级/更高级标题之间的内容；标题不存在时返回整篇并标记 found=false。 */
+function extractHeadingSection(markdown: string, heading: string): HeadingSection {
+    const lines = markdown.split(/\r?\n/);
+    const wanted = normalizeHeadingText(heading);
+    const wantedSlug = headingSlug(heading);
+    let start = -1;
+    let level = 0;
+    let fence: string | null = null;
+    for (let i = 0; i < lines.length; i++) {
+        const text = lines[i]!;
+        const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(text);
+        if (fenceMatch) {
+            const ch = fenceMatch[1]![0]!;
+            if (fence === null) fence = ch;
+            else if (ch === fence) fence = null;
+            continue;
+        }
+        if (fence !== null) continue;
+        const match = /^(#{1,6})\s+(.+?)\s*$/.exec(text);
+        if (!match) continue;
+        const title = match[2]!;
+        if (normalizeHeadingText(title) === wanted || headingSlug(title) === wantedSlug) {
+            start = i;
+            level = match[1]!.length;
+            break;
+        }
+    }
+    if (start < 0) return {text: markdown, found: false};
+
+    let end = lines.length;
+    fence = null;
+    for (let i = start + 1; i < lines.length; i++) {
+        const text = lines[i]!;
+        const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(text);
+        if (fenceMatch) {
+            const ch = fenceMatch[1]![0]!;
+            if (fence === null) fence = ch;
+            else if (ch === fence) fence = null;
+            continue;
+        }
+        if (fence !== null) continue;
+        const match = /^(#{1,6})\s+/.exec(text);
+        if (match && match[1]!.length <= level) {
+            end = i;
+            break;
+        }
+    }
+    return {text: lines.slice(start, end).join("\n").trimEnd(), found: true};
 }
 
 function buildDecorations(state: EditorState, view: EditorView, opts: LogseqOptions): DecorationSet {
