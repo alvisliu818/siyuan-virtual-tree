@@ -338,11 +338,30 @@ function bodyLineOffset(text: string, body: string): number {
 
 export function parsePropertyNote(path: string, text: string, updated = ""): PropertyNote | null {
     const fm = splitFrontmatter(text);
-    if (!fm) return null;
+    if (!fm) {
+        // 没有 frontmatter 的普通笔记只有正文任务：TASK 查询需要它，
+        // 属性画廊/TABLE 由调用方按 fields 是否为空过滤掉。
+        const source = String(text || "").replace(/^\uFEFF/, "");
+        const tasks = extractTasks(source, 0);
+        if (!tasks.length) return null;
+        return {
+            path,
+            title: basename(path).replace(/\.md$/i, "") || basename(path),
+            fields: {},
+            lists: {},
+            tags: [],
+            cover: "",
+            excerpt: excerptOf(source),
+            tasks,
+            updated,
+            updatedMs: updatedTimeMs(updated),
+        };
+    }
     const {fields, lists} = parsePropertyFields(fm.raw);
-    if (!Object.keys(fields).length) return null;
-    const title = String(fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path);
     const body = fm.body;
+    const tasks = extractTasks(body, bodyLineOffset(text, body));
+    if (!Object.keys(fields).length && !tasks.length) return null;
+    const title = String(fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path);
     return {
         path,
         title,
@@ -351,7 +370,7 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
         tags: readTags(fields, lists),
         cover: pickCover(path, fields),
         excerpt: excerptOf(body),
-        tasks: extractTasks(body, bodyLineOffset(text, body)),
+        tasks,
         updated,
         updatedMs: updatedTimeMs(updated),
     };

@@ -3974,11 +3974,66 @@ button.syfe-editor__arrow--exp:hover {
     background: var(--b3-theme-background);
 }
 
+.syfe-start__dash-card--wide {
+    grid-column: 1 / -1;
+}
+
 .syfe-start__dash-title {
     margin-bottom: 8px;
     font-size: 12px;
     font-weight: 600;
     color: var(--b3-theme-on-surface);
+}
+
+.syfe-start__dash-hint {
+    margin-left: 6px;
+    font-weight: 400;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.7;
+}
+
+.syfe-start__heatmap {
+    display: grid;
+    grid-auto-flow: column;
+    grid-template-rows: repeat(7, 11px);
+    gap: 2px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+}
+
+.syfe-start__heat {
+    display: block;
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-start__heat--1 {
+    background: var(--b3-theme-primary-lightest, #d8e8ff);
+}
+
+.syfe-start__heat--2 {
+    background: var(--b3-theme-primary-light, #98c5ff);
+}
+
+.syfe-start__heat--3 {
+    background: var(--b3-theme-primary, #3478f6);
+}
+
+.syfe-start__heat-legend {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    margin-top: 6px;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-start__heat-legend .syfe-start__heat {
+    width: 9px;
+    height: 9px;
 }
 
 .syfe-start__dash-stats {
@@ -14013,6 +14068,24 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 
 .syfe-dlog__chart {
     padding: 6px 0 2px;
+}
+
+.syfe-dlog__chart-tabs {
+    display: flex;
+    gap: 2px;
+    padding-top: 6px;
+    border-top: 1px solid var(--b3-border-color);
+}
+
+.syfe-dlog__chart-tabs button {
+    padding: 2px 8px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+
+.syfe-dlog__chart-tab-active {
+    color: var(--b3-theme-primary) !important;
+    font-weight: 600;
 }
 
 .syfe-dlog__chart-head {
