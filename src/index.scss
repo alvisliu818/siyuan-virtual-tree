@@ -14028,6 +14028,106 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
         color: var(--b3-theme-on-surface-light, #888);
     }
 
+    &__item--disabled {
+        opacity: .55;
+    }
+
+    &__model-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-top: 4px;
+        font-size: 12px;
+    }
+
+    &__model-filter {
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    &__model-list {
+        max-height: 250px;
+        overflow: auto;
+        padding: 4px;
+        border: 1px solid var(--b3-border-color, #ddd);
+        border-radius: 4px;
+        background: var(--b3-theme-background, #fff);
+    }
+
+    &__model-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 6px;
+        border-radius: 3px;
+        cursor: pointer;
+
+        &:hover {
+            background: var(--b3-list-hover, rgba(0, 0, 0, .05));
+        }
+
+        &--active {
+            background: var(--b3-theme-primary-lightest, rgba(53, 120, 255, .12));
+        }
+
+        &--off .syfe-mm__model-name {
+            opacity: .55;
+        }
+    }
+
+    &__model-enable {
+        flex: 0 0 auto;
+    }
+
+    &__model-name {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-family: var(--b3-font-family-code);
+        font-size: 12px;
+    }
+
+    &__model-vision {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 11px;
+        color: var(--b3-theme-on-surface-light, #888);
+        cursor: pointer;
+    }
+
+    &__model-status {
+        flex: 0 0 auto;
+        max-width: 220px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 11px;
+        color: var(--b3-theme-on-surface-light, #888);
+
+        &--ok {
+            color: #16a34a;
+        }
+
+        &--fail {
+            color: #dc2626;
+        }
+
+        &--pending {
+            color: #d97706;
+        }
+    }
+
+    &__manual {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
     &__empty {
         padding: 16px 8px;
         font-size: 12px;

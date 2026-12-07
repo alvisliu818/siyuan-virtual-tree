@@ -1,10 +1,20 @@
 // AI 对话对话框(llm-hub 的最小可用版)
 // OpenAI 兼容 Chat Completions;请求走 api/http 的 Node/内核代理,避免渲染进程 CORS。
-// 模型来自「AI 模型管理」(ai-models.json,多份配置);旧 ai-hub.json 自动迁移。
+// 模型来自「AI 模型管理」v2:一个 Provider 下挂多个模型,顶部下拉按 Provider 分组。
 import {Dialog} from "siyuan";
 import type {Plugin} from "siyuan";
 import {DEFAULT_AI_CONFIG, chatCompletion, type AiConfig, type AiMessage} from "../api/ai";
-import {loadModelHub, saveModelHub, toAiConfig, type ModelHubState, type ModelProfile} from "../api/model-hub";
+import {
+    allModels,
+    loadModelHub,
+    parseRefKey,
+    refKey,
+    resolveModel,
+    saveModelHub,
+    toAiConfig,
+    type ModelHubState,
+    type ResolvedModel,
+} from "../api/model-hub";
 import {openModelManagerDialog} from "./model-manager-dialog";
 import {buildContextMessage, collectActiveTabContext} from "../utils/ai-context";
 import {buildRagContext, retrieveRelevantNotes, type RagHit} from "../utils/ai-rag";
@@ -32,7 +42,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                 <button class="b3-button b3-button--text" id="syfe-ai-clear">清空对话</button>
             </div>
             <div class="syfe-ai__messages" id="syfe-ai-messages">
-                <div class="syfe-ai__empty">在「模型管理」里配置 OpenAI 兼容接口后开始对话，支持 OpenAI、Ollama、LM Studio、vLLM 等。</div>
+                <div class="syfe-ai__empty">在「模型管理」里建立一个 Provider、拉取并勾选模型后开始对话，支持 OpenAI、Ollama、LM Studio、vLLM 等。</div>
             </div>
             <div class="syfe-ai__compose">
                 <textarea class="b3-text-field" id="syfe-ai-input" rows="3" placeholder="输入问题，Enter 发送，Shift+Enter 换行"></textarea>
@@ -61,41 +71,58 @@ export function openAiChatDialog(plugin: Plugin): void {
     const statusEl = dialog.element.querySelector("#syfe-ai-status") as HTMLElement;
 
     let hub: ModelHubState | null = null;
-    let profiles: ModelProfile[] = [];
+    let models: ResolvedModel[] = [];
+    let current: ResolvedModel | null = null;
     let cfg: AiConfig = {...DEFAULT_AI_CONFIG};
     let history: Array<{role: "user" | "assistant"; content: string}> = [];
     let busy = false;
 
-    const applyProfile = (id: string) => {
-        const p = profiles.find(x => x.id === id) || profiles[0] || null;
-        if (p) cfg = toAiConfig(p);
+    const setCurrent = (r: ResolvedModel | null) => {
+        current = r;
+        cfg = r ? toAiConfig(r) : {...DEFAULT_AI_CONFIG};
     };
 
     const renderModels = () => {
-        if (!profiles.length) {
+        if (!models.length) {
             modelSelect.innerHTML = `<option value="">未配置模型</option>`;
             modelSelect.disabled = true;
+            setCurrent(null);
             return;
         }
         modelSelect.disabled = false;
-        const activeId = hub?.chatId || profiles[0].id;
-        modelSelect.innerHTML = profiles
-            .map(p => `<option value="${escapeHTML(p.id)}"${p.id === activeId ? " selected" : ""}>${escapeHTML(p.name || p.model || "未命名")} · ${escapeHTML(p.model)}</option>`)
-            .join("");
-        applyProfile(activeId);
+        const groups = new Map<string, ResolvedModel[]>();
+        for (const m of models) {
+            const list = groups.get(m.provider.id) || [];
+            list.push(m);
+            groups.set(m.provider.id, list);
+        }
+        let html = "";
+        for (const [providerId, list] of groups) {
+            const provider = list[0].provider;
+            html += `<optgroup label="${escapeHTML(provider.name || provider.baseUrl)}">`;
+            for (const m of list) {
+                const key = refKey({providerId, model: m.model});
+                html += `<option value="${escapeHTML(key)}">${escapeHTML(m.model)}${m.vision ? " · 识图" : ""}</option>`;
+            }
+            html += `</optgroup>`;
+        }
+        modelSelect.innerHTML = html;
+        const preferred = (hub && resolveModel(hub, hub.chat)) || models[0];
+        setCurrent(preferred);
+        if (preferred) modelSelect.value = refKey({providerId: preferred.provider.id, model: preferred.model});
     };
 
     const reloadModels = async () => {
         hub = await loadModelHub(plugin);
-        profiles = hub.profiles;
+        models = allModels(hub);
         renderModels();
     };
 
     const renderMessages = () => {
         if (!history.length) {
-            messagesEl.innerHTML = profiles.length
-                ? `<div class="syfe-ai__empty">当前模型：${escapeHTML(cfg.model || "未配置")}。输入问题开始对话。</div>`
-                : `<div class="syfe-ai__empty">在「模型管理」里配置 OpenAI 兼容接口后开始对话，支持 OpenAI、Ollama、LM Studio、vLLM 等。</div>`;
+            messagesEl.innerHTML = current
+                ? `<div class="syfe-ai__empty">当前模型：${escapeHTML(current.provider.name)} / ${escapeHTML(current.model)}。输入问题开始对话。</div>`
+                : `<div class="syfe-ai__empty">在「模型管理」里建立一个 Provider、拉取并勾选模型后开始对话，支持 OpenAI、Ollama、LM Studio、vLLM 等。</div>`;
             return;
         }
         messagesEl.innerHTML = history.map(m => bubbleHTML(m.role === "user" ? "user" : "assistant", m.content)).join("");
@@ -111,8 +138,8 @@ export function openAiChatDialog(plugin: Plugin): void {
         if (busy) return;
         const text = inputEl.value.trim();
         if (!text) return;
-        if (!cfg.baseUrl || !cfg.model) {
-            statusEl.textContent = "先打开「模型管理」配置接口地址和模型";
+        if (!current || !cfg.baseUrl || !cfg.model) {
+            statusEl.textContent = "先打开「模型管理」建立 Provider 并勾选模型";
             return;
         }
         busy = true;
@@ -170,8 +197,11 @@ export function openAiChatDialog(plugin: Plugin): void {
 
     modelSelect.addEventListener("change", () => {
         if (!hub) return;
-        hub.chatId = modelSelect.value;
-        applyProfile(modelSelect.value);
+        const ref = parseRefKey(modelSelect.value);
+        const resolved = resolveModel(hub, ref);
+        if (!ref || !resolved) return;
+        hub.chat = ref;
+        setCurrent(resolved);
         void saveModelHub(plugin, hub);
         renderMessages();
     });
