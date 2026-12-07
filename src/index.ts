@@ -131,6 +131,7 @@ import {openVaultSnapshotDialog} from "./components/vault-snapshot-dialog";
 import {createSnapshotIfChanged, listSnapshots, planAutoSnapshot} from "./utils/vault-snapshot";
 import {openCommandPalette} from "./components/command-palette";
 import {openCustomMenuEditor} from "./components/custom-menu-dialog";
+import {openDailyLogDialog} from "./components/daily-log-dialog";
 import {setCommandHost} from "./utils/command-registry";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
@@ -856,6 +857,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openCustomMenu",
             hotkey: "",
             callback: () => openCustomMenuEditor(this),
+        });
+        this.addCommand({
+            langKey: "openDailyLog",
+            hotkey: "",
+            callback: () => openDailyLogDialog(this),
         });
         this.addCommand({
             langKey: "openCssSnippets",
@@ -2865,6 +2871,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         customMenuBtn.textContent = "编辑右键菜单…";
         customMenuBtn.addEventListener("click", () => openCustomMenuEditor(this));
         addRow("openFiles", "自定义右键菜单", "从 Obsidian commander 迁移的核心子集：从本插件命令里挑几条追加到文件树右键菜单末尾，可改名、排序、限定只对文件或文件夹显示；命令以后被删掉时该项自动隐藏。只动本插件自己的菜单，不改思源原生的右键项", customMenuBtn);
+
+        const dailyLogBtn = document.createElement("button");
+        dailyLogBtn.className = "b3-button b3-button--outline";
+        dailyLogBtn.textContent = "打开每日记录…";
+        dailyLogBtn.addEventListener("click", () => openDailyLogDialog(this));
+        addRow("openFiles", "每日记录", "从 Obsidian momentum 迁移的轻量版：每天一条记录（体重 / 运动分钟 / 学习分钟 / 支出，都可不填），看近 7/14/30 天的平均值、合计与连续记录天数；数据存在插件目录的 daily-log.json", dailyLogBtn);
 
         const shellCommandsBtn = document.createElement("button");
         shellCommandsBtn.className = "b3-button b3-button--outline";

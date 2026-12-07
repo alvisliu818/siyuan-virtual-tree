@@ -1,0 +1,179 @@
+// 每日记录对话框(Obsidian momentum 的轻量版)。
+//
+// 一天一条,四个数字都可选:体重 / 运动分钟 / 学习分钟 / 支出。
+// 上面是当天表单,下面是最近 N 天的汇总与明细;点明细行会把那天载回表单改。
+// 统计全部来自 utils/daily-log.ts 的纯函数,这里只负责渲染。
+import {Dialog, showMessage} from "siyuan";
+import type {Plugin} from "siyuan";
+import {
+    deleteDailyLog,
+    listDailyLogs,
+    saveDailyLog,
+    summarizeLogs,
+    dailyLogStreak,
+    todayKeyOf,
+    type DailyLogEntry,
+} from "../utils/daily-log";
+
+const RANGE_OPTIONS = [7, 14, 30] as const;
+
+function escapeHTML(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function fmt(n: number | null | undefined, suffix = ""): string {
+    if (n === null || n === undefined || Number.isNaN(n)) return "—";
+    return `${n}${suffix}`;
+}
+
+export function openDailyLogDialog(plugin: Plugin | any): void {
+    let range: number = RANGE_OPTIONS[0];
+    let entries: DailyLogEntry[] = [];
+
+    const dialog = new Dialog({
+        title: "每日记录（体重 / 运动 / 学习 / 支出）",
+        width: "720px",
+        height: "76vh",
+        content: `<div class="b3-dialog__content syfe-dlog">
+            <div class="syfe-dlog__form">
+                <label class="syfe-dlog__field"><span>日期</span><input type="date" class="b3-text-field" data-role="date"></label>
+                <label class="syfe-dlog__field"><span>体重 kg</span><input type="number" step="0.1" min="0" class="b3-text-field" data-role="weight" placeholder="—"></label>
+                <label class="syfe-dlog__field"><span>运动 分钟</span><input type="number" step="1" min="0" class="b3-text-field" data-role="exercise" placeholder="—"></label>
+                <label class="syfe-dlog__field"><span>学习 分钟</span><input type="number" step="1" min="0" class="b3-text-field" data-role="study" placeholder="—"></label>
+                <label class="syfe-dlog__field"><span>支出 元</span><input type="number" step="0.01" min="0" class="b3-text-field" data-role="expense" placeholder="—"></label>
+            </div>
+            <input class="b3-text-field fn__block syfe-dlog__note" data-role="note" placeholder="备注（可选，一行）">
+            <div class="syfe-dlog__actions">
+                <button class="b3-button b3-button--outline" data-role="save">保存这天的记录</button>
+                <span class="syfe-dlog__spacer"></span>
+                <div class="syfe-dlog__ranges"></div>
+            </div>
+            <div class="syfe-dlog__summary"></div>
+            <div class="syfe-dlog__list"></div>
+        </div>`,
+    });
+
+    const root = dialog.element;
+    const dateEl = root.querySelector('[data-role="date"]') as HTMLInputElement;
+    const weightEl = root.querySelector('[data-role="weight"]') as HTMLInputElement;
+    const exerciseEl = root.querySelector('[data-role="exercise"]') as HTMLInputElement;
+    const studyEl = root.querySelector('[data-role="study"]') as HTMLInputElement;
+    const expenseEl = root.querySelector('[data-role="expense"]') as HTMLInputElement;
+    const noteEl = root.querySelector('[data-role="note"]') as HTMLInputElement;
+    const summaryEl = root.querySelector(".syfe-dlog__summary") as HTMLElement;
+    const listEl = root.querySelector(".syfe-dlog__list") as HTMLElement;
+    const rangesEl = root.querySelector(".syfe-dlog__ranges") as HTMLElement;
+
+    dateEl.value = todayKeyOf();
+
+    const fillForm = (entry: DailyLogEntry | undefined) => {
+        weightEl.value = entry?.weight !== undefined ? String(entry.weight) : "";
+        exerciseEl.value = entry?.exerciseMin !== undefined ? String(entry.exerciseMin) : "";
+        studyEl.value = entry?.studyMin !== undefined ? String(entry.studyMin) : "";
+        expenseEl.value = entry?.expense !== undefined ? String(entry.expense) : "";
+        noteEl.value = entry?.note || "";
+    };
+
+    const render = () => {
+        const summary = summarizeLogs(entries, range);
+        const streak = dailyLogStreak(entries);
+        const maxExercise = Math.max(1, ...summary.series.map(s => s.exerciseMin));
+        const maxStudy = Math.max(1, ...summary.series.map(s => s.studyMin));
+
+        summaryEl.innerHTML = `
+            <div class="syfe-dlog__stat"><b>${summary.loggedDays}</b><span>记录天数</span></div>
+            <div class="syfe-dlog__stat"><b>${fmt(summary.avgWeight, " kg")}</b><span>平均体重</span></div>
+            <div class="syfe-dlog__stat"><b>${summary.totalExerciseMin}</b><span>运动分钟</span></div>
+            <div class="syfe-dlog__stat"><b>${summary.totalStudyMin}</b><span>学习分钟</span></div>
+            <div class="syfe-dlog__stat"><b>${summary.totalExpense}</b><span>支出（元）</span></div>
+            <div class="syfe-dlog__stat"><b>${streak}</b><span>连续记录</span></div>`;
+
+        // 明细倒序：最近的在上
+        const rows = summary.series.slice().reverse().map(cell => {
+            const entry = entries.find(e => e.date === cell.date);
+            const exPct = Math.round((cell.exerciseMin / maxExercise) * 100);
+            const stPct = Math.round((cell.studyMin / maxStudy) * 100);
+            return `<div class="syfe-dlog__row${entry ? "" : " is-empty"}" data-date="${cell.date}">
+                <span class="syfe-dlog__date">${cell.date.slice(5)}</span>
+                <span class="syfe-dlog__bars">
+                    <span class="syfe-dlog__bar syfe-dlog__bar--ex" style="width:${exPct}%" title="运动 ${cell.exerciseMin} 分钟"></span>
+                    <span class="syfe-dlog__bar syfe-dlog__bar--st" style="width:${stPct}%" title="学习 ${cell.studyMin} 分钟"></span>
+                </span>
+                <span class="syfe-dlog__cell">${cell.exerciseMin ? cell.exerciseMin + "′" : ""}</span>
+                <span class="syfe-dlog__cell">${cell.studyMin ? cell.studyMin + "′" : ""}</span>
+                <span class="syfe-dlog__cell">${cell.weight !== null ? cell.weight + " kg" : ""}</span>
+                <span class="syfe-dlog__cell">${cell.expense ? cell.expense + " 元" : ""}</span>
+                <span class="syfe-dlog__note-cell" title="${escapeHTML(entry?.note || "")}">${escapeHTML(entry?.note || "")}</span>
+                <button class="b3-button b3-button--text syfe-dlog__del" data-role="del" ${entry ? "" : "disabled"}>删</button>
+            </div>`;
+        }).join("");
+        listEl.innerHTML = `<div class="syfe-dlog__head">
+                <span class="syfe-dlog__date">日期</span><span class="syfe-dlog__bars">运动/学习</span>
+                <span class="syfe-dlog__cell">运动</span><span class="syfe-dlog__cell">学习</span>
+                <span class="syfe-dlog__cell">体重</span><span class="syfe-dlog__cell">支出</span>
+                <span class="syfe-dlog__note-cell">备注</span><span></span>
+            </div>${rows || '<div class="syfe-dlog__empty">这段时间还没有记录</div>'}`;
+
+        rangesEl.innerHTML = RANGE_OPTIONS.map(n =>
+            `<button class="b3-button b3-button--text${n === range ? " syfe-dlog__range-active" : ""}" data-range="${n}">近 ${n} 天</button>`
+        ).join("");
+    };
+
+    const reload = async () => {
+        entries = await listDailyLogs(plugin);
+        render();
+    };
+
+    const loadDate = (date: string) => {
+        dateEl.value = date;
+        fillForm(entries.find(e => e.date === date));
+    };
+
+    dateEl.addEventListener("change", () => loadDate(dateEl.value || todayKeyOf()));
+
+    (root.querySelector('[data-role="save"]') as HTMLButtonElement).addEventListener("click", async () => {
+        const date = dateEl.value || todayKeyOf();
+        try {
+            const saved = await saveDailyLog(plugin, {
+                date,
+                weight: weightEl.value ? Number(weightEl.value) : undefined,
+                exerciseMin: exerciseEl.value ? Number(exerciseEl.value) : undefined,
+                studyMin: studyEl.value ? Number(studyEl.value) : undefined,
+                expense: expenseEl.value ? Number(expenseEl.value) : undefined,
+                note: noteEl.value,
+            });
+            await reload();
+            showMessage(saved ? `已保存 ${date} 的记录` : `${date} 没有可保存的内容（已清空）`, 2500, "info");
+            fillForm(entries.find(e => e.date === date));
+        } catch (e) {
+            showMessage((e as Error)?.message || String(e), 4000, "error");
+        }
+    });
+
+    rangesEl.addEventListener("click", (e: MouseEvent) => {
+        const btn = (e.target as HTMLElement)?.closest("[data-range]") as HTMLElement | null;
+        if (!btn) return;
+        range = Number(btn.dataset.range) || RANGE_OPTIONS[0];
+        render();
+    });
+
+    listEl.addEventListener("click", async (e: MouseEvent) => {
+        const target = e.target as HTMLElement;
+        const row = target?.closest(".syfe-dlog__row") as HTMLElement | null;
+        const date = row?.dataset.date;
+        if (!row || !date) return;
+        if (target.closest('[data-role="del"]')) {
+            await deleteDailyLog(plugin, date);
+            await reload();
+            showMessage(`已删除 ${date} 的记录`, 2000, "info");
+            return;
+        }
+        loadDate(date);
+    });
+
+    void reload().then(() => {
+        loadDate(todayKeyOf());
+        // 今天没记录时留空表单，日期顺手归到今天
+        if (!entries.some(e => e.date === todayKeyOf())) fillForm(undefined);
+    });
+}
