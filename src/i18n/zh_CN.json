@@ -16,6 +16,8 @@
     "openSqlConsole": "SQL 查询",
     "openDiagnostics": "插件诊断",
     "openVaultSnapshot": "库快照",
+  "openCommandPalette": "命令面板",
+  "openCustomMenu": "自定义右键菜单",
     "openCssSnippets": "CSS 片段",
     "openEmptyDirs": "空文件夹清理",
     "openVaultLint": "库巡检",

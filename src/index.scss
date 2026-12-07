@@ -13331,3 +13331,198 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-size: 11px;
     word-break: break-all;
 }
+
+// === 命令面板(Commander 核心子集) ===
+.syfe-palette {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 70vh;
+}
+
+.syfe-palette__input {
+    flex: 0 0 auto;
+}
+
+.syfe-palette__meta {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+
+.syfe-palette__list {
+    flex: 1;
+    min-height: 120px;
+    max-height: 46vh;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+}
+
+.syfe-palette__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 10px;
+    cursor: pointer;
+    font-size: 13px;
+
+    &:hover {
+        background: var(--b3-list-hover);
+    }
+
+    &.is-active {
+        background: var(--b3-theme-primary-lightest, var(--b3-list-hover));
+        color: var(--b3-theme-on-background);
+    }
+}
+
+.syfe-palette__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-palette__hotkey {
+    flex: 0 0 auto;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+    font-family: var(--b3-font-family-code, monospace);
+}
+
+.syfe-palette__empty {
+    padding: 24px 12px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    text-align: center;
+}
+
+// === 自定义右键菜单编辑器 ===
+.syfe-cmenu {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 72vh;
+}
+
+.syfe-cmenu__hint {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.syfe-cmenu__list {
+    flex: 1;
+    min-height: 120px;
+    max-height: 48vh;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+}
+
+.syfe-cmenu__row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 12px;
+
+    &:last-child {
+        border-bottom: 0;
+    }
+
+    &.is-missing {
+        background: var(--b3-card-error-background, transparent);
+    }
+}
+
+.syfe-cmenu__label {
+    flex: 0 0 150px;
+    width: 150px;
+    height: 26px;
+}
+
+.syfe-cmenu__scope {
+    flex: 0 0 110px;
+    width: 110px;
+    height: 26px;
+}
+
+.syfe-cmenu__cmd {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+    font-family: var(--b3-font-family-code, monospace);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-cmenu__btn {
+    flex: 0 0 auto;
+    height: 24px;
+    padding: 0 6px;
+    line-height: 22px;
+}
+
+.syfe-cmenu__del {
+    color: var(--b3-theme-error);
+}
+
+.syfe-cmenu__empty {
+    padding: 28px 12px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    text-align: center;
+}
+
+.syfe-cmenu__foot {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.syfe-cmenu__count {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+
+// === 自定义右键菜单:命令选择器 ===
+.syfe-cmenu-pick {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 68vh;
+}
+
+.syfe-cmenu-pick__list {
+    flex: 1;
+    min-height: 140px;
+    max-height: 46vh;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+}
+
+.syfe-cmenu-pick__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 10px;
+    cursor: pointer;
+    font-size: 13px;
+
+    &:hover {
+        background: var(--b3-list-hover);
+    }
+}
+
+.syfe-cmenu-pick__empty {
+    padding: 24px 12px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    text-align: center;
+}
