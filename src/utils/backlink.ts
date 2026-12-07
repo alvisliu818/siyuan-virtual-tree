@@ -8,9 +8,10 @@
 // 但会记进条目(targetLine/targetAnchor/targetTime),面板与行号槽据此上色定位。
 // wikilink 短链([[名字]])的解析依赖 wikilink.ts 的文件名索引。
 import {readTextFile, readDir, querySQL} from "../api/file";
-import {basename, dirname, isSiyuanPath, isRemotePath, unwrapVirtualFileUrl} from "./path";
+import {basename, dirname, extname, isSiyuanPath, isRemotePath, unwrapVirtualFileUrl} from "./path";
 import {TEXT_EXTENSIONS} from "../constants";
 import {isBacklinkScanAllTextEnabled, getBacklinkScanFilter} from "./config";
+import {isPathIndexable} from "./index-filter";
 import {
     MD_LINK_RE, WIKILINK_RE, ATTR_RE,
     collectScanRoots, walkFiles, isDataRootPath,
@@ -652,6 +653,67 @@ async function findFileRefs(path: string): Promise<BacklinkItem[]> {
         normPath(srcPath) !== t && refMatches(ref, t, index));
 }
 
+// 某个保存的文件是否会被反链扫描当作「链接源」。
+// 增量刷新只对扫描范围内的文件生效,否则会把挂载根之外(或黑白名单排除)的
+// 编辑器内容算进反链,和全量扫描结果不一致。
+export function isBacklinkSourcePath(path: string): boolean {
+    if (!path) return false;
+    const ext = extname(path);
+    const exts = isBacklinkScanAllTextEnabled() ? TEXT_EXTENSIONS : MD_ONLY_EXTS;
+    if (!exts.has(ext)) return false;
+    const norm = normPath(path);
+    const roots = collectScanRoots();
+    const inRoot = roots.some(root => {
+        const normRoot = normPath(root);
+        if (!normRoot) return false;
+        return norm.startsWith(normRoot + "/");
+    });
+    if (!inRoot) return false;
+    return isPathIndexable(path, false, getBacklinkScanFilter());
+}
+
+// 单个来源文件对目标文件的所有引用(入链条目形态)。
+// 保存事件只重读被保存的那一个文件,用它增量替换目标面板里该来源的旧条目,
+// 避免每次保存都全库重扫。来源不在扫描范围 / 读不到 / 超上限时返回空数组
+// (调用方据此移除该来源的旧条目,与全量扫描语义一致)。
+export async function findBacklinksFromSource(sourcePath: string, targetPath: string): Promise<BacklinkItem[]> {
+    if (!sourcePath || !targetPath) return [];
+    if (!isBacklinkSourcePath(sourcePath)) return [];
+    const normTarget = normPath(targetPath);
+    if (normPath(sourcePath) === normTarget) return [];
+    let content: string;
+    try {
+        content = await readTextFile(sourcePath);
+    } catch {
+        return [];
+    }
+    if (content.length > MAX_SCAN_BYTES) return [];
+    const refs = extractRefs(dirname(sourcePath), content);
+    if (refs.length === 0) return [];
+    const index = await getLinkIndex();
+    const items: BacklinkItem[] = [];
+    for (const ref of refs) {
+        if (!refMatches(ref, normTarget, index)) continue;
+        items.push({
+            kind: "md-file",
+            sourcePath,
+            title: basename(sourcePath),
+            lineNo: ref.lineNo,
+            snippet: ref.line,
+            targetLine: ref.posLine,
+            targetAnchor: ref.posAnchor,
+            targetTime: ref.posTime,
+        });
+    }
+    return items;
+}
+
+// 目标文件自身保存后,引用它的条目里 targetAnchor 对应的标题行可能变了。
+// 只读目标文件一次重算锚点行,不重扫其他来源。
+export async function resolveBacklinkAnchors(path: string, items: BacklinkItem[]): Promise<void> {
+    await resolveAnchorLines(path, items);
+}
+
 // ===== 总入口 =====
 
 // 锚点 → 行号:目标文件是 Markdown 时读一次内容,把所有 targetAnchor 解析成标题行。
@@ -698,6 +760,9 @@ export function clearBacklinkCache(clearIndex = false): void {
     backlinkCache.clear();
     outlinkCache.clear();
     blockRefCache.clear();
+    // 内容缓存必须一起清:同一秒内保存、文件大小恰好不变时,size:updated 的 key
+    // 可能完全一样,只清结果缓存会让下一次扫描继续复用旧内容(实测手动刷新也不更新)。
+    refCache.clear();
     if (clearIndex) clearWikilinkIndex();
 }
 

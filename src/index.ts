@@ -208,6 +208,7 @@ import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {applyBrokenLinkRepair, scanBrokenLinkRepairs, type BrokenLinkRepair} from "./utils/broken-link-repair";
 import {openFilePropsDialog} from "./components/file-props-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
+import {emitBacklinkRefreshAll} from "./utils/backlink-events";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
 import {onDidSaveModel, isDirty} from "./editor/model-manager";
 import {clearBacklinkCache} from "./utils/backlink";
@@ -561,8 +562,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         onDidSaveModel((path) => {
             clearBacklinkCache();
-            emitBacklinkRefresh(path);
+            emitBacklinkRefresh(path, {kind: "save"});
         });
+        // 新建/删除/改名/移动/同步落盘后,双链索引与短链文件名索引一起失效,
+        // 所有打开的双链面板(包括其他窗口)自动重扫
+        const onBacklinkFilesChanged = () => {
+            clearBacklinkCache(true);
+            emitBacklinkRefreshAll();
+        };
+        window.addEventListener("syfe:files-changed", onBacklinkFilesChanged);
+        onDispose(() => window.removeEventListener("syfe:files-changed", onBacklinkFilesChanged));
 
         // 图标主题切换后重绘文件树;页签头图标在移动端不存在,不刷
         const onIconThemeChanged = () => this.refreshFileTrees();
@@ -845,8 +854,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // (onDidSaveModel 是统一保存出口:Ctrl+S / 关闭确认 / 命令面板都走这里)
         onDidSaveModel((path) => {
             clearBacklinkCache();
-            emitBacklinkRefresh(path);
+            emitBacklinkRefresh(path, {kind: "save"});
         });
+        // 新建/删除/改名/移动/同步落盘后,双链索引与短链文件名索引一起失效,
+        // 所有打开的双链面板(包括其他窗口)自动重扫
+        const onBacklinkFilesChanged = () => {
+            clearBacklinkCache(true);
+            emitBacklinkRefreshAll();
+        };
+        window.addEventListener("syfe:files-changed", onBacklinkFilesChanged);
+        onDispose(() => window.removeEventListener("syfe:files-changed", onBacklinkFilesChanged));
 
         // 思源正文 file:// 链接右键菜单:追加「在文件夹树中定位」等
         registerLinkReveal(this);
