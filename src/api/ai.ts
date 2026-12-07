@@ -1,5 +1,5 @@
 // OpenAI 兼容 Chat Completions 客户端(llm-hub 的最小可用版)
-// 只做单轮/多轮对话,不接工具、RAG、图片生成;配置存 ai-hub.json。
+// 只做单轮/多轮对话,不接工具、RAG、图片生成;模型配置由 api/model-hub.ts 提供。
 import {httpRequest} from "./http";
 
 export interface AiConfig {

@@ -1,147 +1,355 @@
-// AI 模型管理:多份模型配置(名称 + OpenAI 兼容接口 + 模型 + 系统提示词),
-// 分别指定默认对话模型与默认识图模型。替代 llm-hub / ai-image-analyzer 里
-// 「provider 设置 + 模型列表」的最小可用版。
+// AI 模型管理 v2:一个 Provider(接口地址 + Key + 系统提示词)下挂多个模型。
 //
-// 存储:插件数据 ai-models.json;首次使用把旧 ai-hub.json 的单份配置迁移成
-// 「默认模型」,老对话/识图入口不断档。AI 请求本身仍走 api/ai.ts。
+// 对齐 Obsidian llm-hub 的「provider + availableModels/enabledModels」结构,
+// 并补上本插件需要的「哪些模型支持识图」。存储仍是插件数据 ai-models.json:
+// - 旧 v1(profiles 里一份配置只对应一个模型)首次读取时在内存中迁移;
+// - 旧 ai-hub.json 单配置迁移成一个 Provider + 一个模型。
+// AI 请求本身仍走 api/ai.ts,这里只负责目录、选择与测活。
 import type {Plugin} from "siyuan";
 import {DEFAULT_AI_CONFIG, chatCompletion, type AiConfig} from "./ai";
 import {httpRequest} from "./http";
 
 export const STORAGE_MODEL_HUB = "ai-models.json";
 
-export interface ModelProfile extends AiConfig {
+export interface ModelProvider {
     id: string;
     name: string;
-    /** 是否可用于识图(视觉模型);只有勾选的配置会出现在 AI 识图的选择器里 */
-    vision: boolean;
+    baseUrl: string;
+    apiKey: string;
+    /** Provider 级系统提示词,该 Provider 下所有模型共用 */
+    systemPrompt: string;
+    /** 从接口拉到的模型目录 */
+    availableModels: string[];
+    /** 手工添加、接口目录里没有的模型 */
+    manualModels: string[];
+    /** 勾选启用的模型(会出现在对话/识图的选择器里) */
+    enabledModels: string[];
+    /** 勾选「支持识图」的模型 */
+    visionModels: string[];
+    /** 最近一次拉取/测试是否成功 */
+    verified: boolean;
+    /** Provider 总开关;关闭后其下所有模型不参与选择 */
+    enabled: boolean;
+}
+
+export interface ModelRef {
+    providerId: string;
+    model: string;
 }
 
 export interface ModelHubState {
-    version: 1;
-    profiles: ModelProfile[];
-    /** 默认对话模型 id */
-    chatId: string;
-    /** 默认识图模型 id */
-    visionId: string;
+    version: 2;
+    providers: ModelProvider[];
+    /** 默认对话模型 */
+    chat: ModelRef | null;
+    /** 默认识图模型 */
+    vision: ModelRef | null;
 }
 
-function newId(): string {
-    return "mp" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+export interface ResolvedModel {
+    provider: ModelProvider;
+    model: string;
+    vision: boolean;
 }
 
 function str(v: unknown, fallback = ""): string {
     return typeof v === "string" ? v.trim() : fallback;
 }
 
-export function normalizeProfile(raw: any): ModelProfile | null {
-    if (!raw || typeof raw !== "object") return null;
-    const baseUrl = str(raw.baseUrl);
-    const model = str(raw.model);
-    if (!baseUrl || !model) return null;
+function uniq(list: string[]): string[] {
+    return Array.from(new Set(list.map(s => s.trim()).filter(Boolean)));
+}
+
+function strArray(v: unknown): string[] {
+    if (!Array.isArray(v)) return [];
+    return uniq(v.map(x => str(x)).filter(Boolean));
+}
+
+function newId(prefix: string): string {
+    return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+export function createProvider(): ModelProvider {
     return {
-        id: str(raw.id) || newId(),
-        name: str(raw.name) || model,
-        baseUrl,
-        apiKey: str(raw.apiKey),
-        model,
-        systemPrompt: typeof raw.systemPrompt === "string" ? raw.systemPrompt : DEFAULT_AI_CONFIG.systemPrompt,
-        vision: !!raw.vision,
+        id: newId("pv"),
+        name: "新 Provider",
+        baseUrl: "",
+        apiKey: "",
+        systemPrompt: DEFAULT_AI_CONFIG.systemPrompt,
+        availableModels: [],
+        manualModels: [],
+        enabledModels: [],
+        visionModels: [],
+        verified: false,
+        enabled: true,
     };
 }
 
-export function toAiConfig(p: ModelProfile): AiConfig {
-    return {baseUrl: p.baseUrl, apiKey: p.apiKey, model: p.model, systemPrompt: p.systemPrompt};
+/** Provider 下所有已知模型:接口目录 + 手工 + 已启用 + 已标记识图 */
+export function catalogModels(p: ModelProvider): string[] {
+    return uniq([...p.availableModels, ...p.manualModels, ...p.enabledModels, ...p.visionModels]);
 }
 
-export function profileById(state: ModelHubState, id: string): ModelProfile | null {
-    return state.profiles.find(p => p.id === id) || null;
+export function normalizeProvider(raw: any): ModelProvider | null {
+    if (!raw || typeof raw !== "object") return null;
+    const baseUrl = str(raw.baseUrl);
+    const name = str(raw.name);
+    if (!baseUrl && !name) return null;
+    let availableModels = strArray(raw.availableModels);
+    const manualModels = strArray(raw.manualModels);
+    let enabledModels = strArray(raw.enabledModels);
+    let visionModels = strArray(raw.visionModels);
+
+    // 兼容可能存在的中间结构:models: string[] 或 models: {id, vision, enabled}[]
+    if (Array.isArray(raw.models)) {
+        for (const item of raw.models) {
+            if (typeof item === "string") {
+                const id = str(item);
+                if (id) {
+                    availableModels.push(id);
+                    enabledModels.push(id);
+                }
+                continue;
+            }
+            const id = str(item?.id || item?.model);
+            if (!id) continue;
+            availableModels.push(id);
+            if (item?.enabled !== false) enabledModels.push(id);
+            if (item?.vision) visionModels.push(id);
+        }
+    }
+    // 兼容旧的单模型 Provider 字段
+    const single = str(raw.model);
+    if (single) {
+        availableModels.push(single);
+        enabledModels.push(single);
+        if (raw.vision) visionModels.push(single);
+    }
+
+    availableModels = uniq(availableModels);
+    enabledModels = uniq(enabledModels);
+    return {
+        id: str(raw.id) || newId("pv"),
+        name: name || baseUrl || "Provider",
+        baseUrl,
+        apiKey: str(raw.apiKey),
+        systemPrompt: typeof raw.systemPrompt === "string" ? raw.systemPrompt : DEFAULT_AI_CONFIG.systemPrompt,
+        availableModels,
+        manualModels,
+        enabledModels,
+        visionModels: uniq(visionModels),
+        verified: !!raw.verified,
+        enabled: raw.enabled !== false,
+    };
 }
 
-export function chatProfile(state: ModelHubState): ModelProfile | null {
-    return profileById(state, state.chatId) || state.profiles[0] || null;
-}
-
-export function visionProfiles(state: ModelHubState): ModelProfile[] {
-    return state.profiles.filter(p => p.vision);
-}
-
-export function visionProfile(state: ModelHubState): ModelProfile | null {
-    return profileById(state, state.visionId) || visionProfiles(state)[0] || null;
+function normalizeRef(raw: any): ModelRef | null {
+    if (!raw || typeof raw !== "object") return null;
+    const providerId = str(raw.providerId);
+    const model = str(raw.model);
+    if (!providerId || !model) return null;
+    return {providerId, model};
 }
 
 function emptyState(): ModelHubState {
-    return {version: 1, profiles: [], chatId: "", visionId: ""};
+    return {version: 2, providers: [], chat: null, vision: null};
 }
 
-async function loadLegacyConfig(plugin: Plugin): Promise<ModelProfile | null> {
+/** v1: profiles[] 每份配置只对应一个模型 */
+function migrateV1(raw: any): ModelHubState {
+    const state = emptyState();
+    const list = Array.isArray(raw?.profiles) ? raw.profiles : [];
+    const mapped = new Map<string, ModelRef>();
+    for (const item of list) {
+        const model = str(item?.model);
+        if (!model) continue;
+        const provider: ModelProvider = {
+            id: newId("pv"),
+            name: str(item?.name) || model,
+            baseUrl: str(item?.baseUrl),
+            apiKey: str(item?.apiKey),
+            systemPrompt: typeof item?.systemPrompt === "string"
+                ? item.systemPrompt
+                : DEFAULT_AI_CONFIG.systemPrompt,
+            availableModels: [model],
+            manualModels: [],
+            enabledModels: [model],
+            visionModels: item?.vision ? [model] : [],
+            verified: false,
+            enabled: true,
+        };
+        state.providers.push(provider);
+        const oldId = str(item?.id);
+        if (oldId) mapped.set(oldId, {providerId: provider.id, model});
+    }
+    state.chat = mapped.get(str(raw?.chatId)) || null;
+    state.vision = mapped.get(str(raw?.visionId)) || null;
+    return state;
+}
+
+function normalizeState(raw: any): ModelHubState {
+    if (raw && typeof raw === "object" && (raw.version === 2 || Array.isArray(raw.providers))) {
+        return {
+            version: 2,
+            providers: Array.isArray(raw.providers)
+                ? raw.providers.map(normalizeProvider).filter(Boolean) as ModelProvider[]
+                : [],
+            chat: normalizeRef(raw.chat),
+            vision: normalizeRef(raw.vision),
+        };
+    }
+    return migrateV1(raw);
+}
+
+async function loadLegacyProvider(plugin: Plugin): Promise<ModelProvider | null> {
     try {
         const raw = await plugin.loadData("ai-hub.json");
+        if (!raw) return null;
         const src = typeof raw === "string" ? JSON.parse(raw) : raw;
         const cfg = (src && typeof src === "object" ? (src.config || src) : null) as any;
         if (!cfg || typeof cfg !== "object") return null;
-        return normalizeProfile({
-            id: "mp-legacy",
+        const baseUrl = str(cfg.baseUrl) || DEFAULT_AI_CONFIG.baseUrl;
+        const model = str(cfg.model) || DEFAULT_AI_CONFIG.model;
+        return {
+            id: "pv-legacy",
             name: "默认模型",
-            baseUrl: cfg.baseUrl,
-            apiKey: cfg.apiKey,
-            model: cfg.model,
-            systemPrompt: cfg.systemPrompt,
-            // 旧配置只有一份,识图也用它;迁移后用户可在模型管理里取消勾选
-            vision: true,
-        });
+            baseUrl,
+            apiKey: str(cfg.apiKey),
+            systemPrompt: typeof cfg.systemPrompt === "string" ? cfg.systemPrompt : DEFAULT_AI_CONFIG.systemPrompt,
+            availableModels: [model],
+            manualModels: [],
+            enabledModels: [model],
+            // 旧配置只有一份,识图也用它;迁移后可在模型管理里取消勾选
+            visionModels: [model],
+            verified: false,
+            enabled: true,
+        };
     } catch {
         return null;
     }
+}
+
+function firstRef(state: ModelHubState): ModelRef | null {
+    for (const p of state.providers) {
+        if (!p.enabled) continue;
+        const model = p.enabledModels[0];
+        if (model) return {providerId: p.id, model};
+    }
+    return null;
+}
+
+function firstVisionRef(state: ModelHubState): ModelRef | null {
+    for (const p of state.providers) {
+        if (!p.enabled) continue;
+        const model = p.enabledModels.find(m => p.visionModels.includes(m));
+        if (model) return {providerId: p.id, model};
+    }
+    return null;
+}
+
+function fixRefs(state: ModelHubState): void {
+    if (!resolveModel(state, state.chat)) state.chat = firstRef(state);
+    const vision = resolveModel(state, state.vision);
+    if (!vision || !vision.vision) state.vision = firstVisionRef(state);
 }
 
 export async function loadModelHub(plugin: Plugin): Promise<ModelHubState> {
     let state = emptyState();
     try {
         const raw = await plugin.loadData(STORAGE_MODEL_HUB);
-        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-        if (parsed && typeof parsed === "object") {
-            const list = Array.isArray(parsed.profiles) ? parsed.profiles : [];
-            state.profiles = list.map(normalizeProfile).filter(Boolean) as ModelProfile[];
-            state.chatId = str(parsed.chatId);
-            state.visionId = str(parsed.visionId);
+        if (raw) {
+            const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+            state = normalizeState(parsed);
         }
     } catch {
         state = emptyState();
     }
-    if (state.profiles.length === 0) {
-        const legacy = await loadLegacyConfig(plugin);
-        if (legacy) {
-            state.profiles = [legacy];
-            state.chatId = legacy.id;
-            state.visionId = legacy.id;
-        }
+    if (state.providers.length === 0) {
+        const legacy = await loadLegacyProvider(plugin);
+        if (legacy) state.providers = [legacy];
     }
-    // 兜底:默认 id 失效时指向第一个可用配置
-    if (!profileById(state, state.chatId)) state.chatId = state.profiles[0]?.id || "";
-    if (!profileById(state, state.visionId)) state.visionId = (visionProfiles(state)[0] || state.profiles[0])?.id || "";
+    fixRefs(state);
     return state;
 }
 
 export async function saveModelHub(plugin: Plugin, state: ModelHubState): Promise<void> {
+    fixRefs(state);
     await plugin.saveData(STORAGE_MODEL_HUB, {
-        version: 1,
-        profiles: state.profiles,
-        chatId: state.chatId,
-        visionId: state.visionId,
+        version: 2,
+        providers: state.providers.map(p => ({
+            id: p.id,
+            name: p.name,
+            baseUrl: p.baseUrl,
+            apiKey: p.apiKey,
+            systemPrompt: p.systemPrompt,
+            availableModels: p.availableModels,
+            manualModels: p.manualModels,
+            enabledModels: p.enabledModels,
+            visionModels: p.visionModels,
+            verified: p.verified,
+            enabled: p.enabled,
+        })),
+        chat: state.chat,
+        vision: state.vision,
     });
 }
 
-// 新建一个空配置(模型名留空,由用户填写或从接口拉取)
-export function createProfile(): ModelProfile {
+export function providerById(state: ModelHubState, id: string): ModelProvider | null {
+    return state.providers.find(p => p.id === id) || null;
+}
+
+export function refKey(ref: ModelRef): string {
+    return `${ref.providerId}::${ref.model}`;
+}
+
+export function parseRefKey(key: string): ModelRef | null {
+    const idx = key.indexOf("::");
+    if (idx <= 0) return null;
+    const providerId = key.slice(0, idx);
+    const model = key.slice(idx + 2);
+    return providerId && model ? {providerId, model} : null;
+}
+
+export function resolveModel(state: ModelHubState, ref: ModelRef | null): ResolvedModel | null {
+    if (!ref) return null;
+    const provider = providerById(state, ref.providerId);
+    if (!provider || !provider.enabled) return null;
+    if (!provider.enabledModels.includes(ref.model)) return null;
+    return {provider, model: ref.model, vision: provider.visionModels.includes(ref.model)};
+}
+
+/** 所有已启用 Provider 下的已勾选模型,按 Provider / 模型目录顺序 */
+export function allModels(state: ModelHubState): ResolvedModel[] {
+    const out: ResolvedModel[] = [];
+    for (const provider of state.providers) {
+        if (!provider.enabled) continue;
+        for (const model of provider.enabledModels) {
+            out.push({provider, model, vision: provider.visionModels.includes(model)});
+        }
+    }
+    return out;
+}
+
+export function visionModelList(state: ModelHubState): ResolvedModel[] {
+    return allModels(state).filter(m => m.vision);
+}
+
+export function chatModel(state: ModelHubState): ResolvedModel | null {
+    return resolveModel(state, state.chat) || allModels(state)[0] || null;
+}
+
+export function visionModel(state: ModelHubState): ResolvedModel | null {
+    const current = resolveModel(state, state.vision);
+    if (current && current.vision) return current;
+    return visionModelList(state)[0] || null;
+}
+
+export function toAiConfig(resolved: ResolvedModel): AiConfig {
     return {
-        id: newId(),
-        name: "新模型",
-        baseUrl: "",
-        apiKey: "",
-        model: "",
-        systemPrompt: DEFAULT_AI_CONFIG.systemPrompt,
-        vision: false,
+        baseUrl: resolved.provider.baseUrl,
+        apiKey: resolved.provider.apiKey,
+        model: resolved.model,
+        systemPrompt: resolved.provider.systemPrompt,
     };
 }
 
@@ -152,13 +360,12 @@ function modelsEndpoint(baseUrl: string): {url: string; ollama: boolean} {
     return {url: `${base}/v1/models`, ollama: false};
 }
 
-// 拉取模型列表:优先 OpenAI 兼容 /models;失败再试 Ollama /api/tags
-// (本地服务常见 baseUrl 填 http://127.0.0.1:11434,没有 /v1)。
-export async function fetchProfileModels(profile: Pick<ModelProfile, "baseUrl" | "apiKey">): Promise<string[]> {
-    const baseUrl = str(profile.baseUrl);
+/** 拉取模型目录:优先 OpenAI 兼容 /models;失败再试 Ollama /api/tags。 */
+export async function fetchProviderModels(provider: Pick<ModelProvider, "baseUrl" | "apiKey">): Promise<string[]> {
+    const baseUrl = str(provider.baseUrl);
     if (!baseUrl) throw new Error("请先填写 API 地址");
     const headers: Record<string, string> = {"Accept": "application/json"};
-    if (profile.apiKey) headers.Authorization = `Bearer ${profile.apiKey}`;
+    if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
     const attempts: string[] = [];
     const first = modelsEndpoint(baseUrl);
     attempts.push(first.url);
@@ -184,7 +391,7 @@ export async function fetchProfileModels(profile: Pick<ModelProfile, "baseUrl" |
                 : Array.isArray(json?.models)
                     ? json.models.map((x: any) => str(x?.name || x?.model)).filter(Boolean)
                     : [];
-            if (list.length) return Array.from(new Set(list)).sort((a, b) => a.localeCompare(b));
+            if (list.length) return uniq(list).sort((a, b) => a.localeCompare(b));
             lastError = "接口返回的模型列表为空";
         } catch (e) {
             lastError = (e as Error)?.message || String(e);
@@ -193,24 +400,16 @@ export async function fetchProfileModels(profile: Pick<ModelProfile, "baseUrl" |
     throw new Error(lastError || "拉取模型失败");
 }
 
-// 测试连接:拉模型列表 + 一次极短对话。对话失败但列表成功时仍算可用,
-// 并在返回里说明(部分代理不开放 /models,或模型只支持特定端点)。
-export async function testProfile(profile: ModelProfile): Promise<{ok: boolean; models: string[]; note: string}> {
-    let models: string[] = [];
-    let listError = "";
+/** 对单个模型做一次极短对话,用于批量测试 */
+export async function testModel(provider: ModelProvider, model: string): Promise<{ok: boolean; note: string; latencyMs: number}> {
+    if (!model) return {ok: false, note: "模型名为空", latencyMs: 0};
+    const started = Date.now();
     try {
-        models = await fetchProfileModels(profile);
+        await chatCompletion(toAiConfig({provider, model, vision: provider.visionModels.includes(model)}), [
+            {role: "user", content: "回复 pong"},
+        ]);
+        return {ok: true, note: `连接正常 (${Date.now() - started}ms)`, latencyMs: Date.now() - started};
     } catch (e) {
-        listError = (e as Error)?.message || String(e);
-    }
-    if (!profile.model) {
-        return {ok: false, models, note: listError || "请先填写模型名"};
-    }
-    try {
-        await chatCompletion(toAiConfig(profile), [{role: "user", content: "回复 pong"}]);
-        return {ok: true, models, note: models.length ? `连接正常,可用模型 ${models.length} 个` : "对话请求成功(/models 未开放)"};
-    } catch (e) {
-        const msg = (e as Error)?.message || String(e);
-        return {ok: false, models, note: `对话请求失败:${msg}${listError ? `;模型列表:${listError}` : ""}`};
+        return {ok: false, note: (e as Error)?.message || String(e), latencyMs: Date.now() - started};
     }
 }

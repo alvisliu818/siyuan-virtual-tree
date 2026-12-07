@@ -2285,7 +2285,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openAiChatDialog(this as any);
     }
 
-    // 命令/脚本用:打开 AI 模型管理(多份模型配置/默认对话与识图)
+    // 命令/脚本用:打开 AI 模型管理(Provider 下挂多模型/默认对话与识图)
     openModelManager() {
         return openModelManagerDialog(this as any);
     }
@@ -2792,7 +2792,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         modelBtn.className = "b3-button b3-button--outline";
         modelBtn.textContent = "打开模型管理…";
         modelBtn.addEventListener("click", () => void openModelManagerDialog(this as any));
-        addRow("openFiles", "AI 模型管理", "维护多份 OpenAI 兼容模型配置（名称、API 地址、Key、模型、系统提示词、是否支持识图），可拉取模型列表、测试连接，并分别指定默认对话模型与默认识图模型；配置存 ai-models.json，旧的 ai-hub.json 自动迁移为「默认模型」", modelBtn);
+        addRow("openFiles", "AI 模型管理", "Provider（API 地址 + Key + 系统提示词）下挂多个模型：拉取模型目录、批量勾选启用、全选/全不选、按模型批量测试；可勾选「支持识图」并分别指定默认对话/识图模型。配置存 ai-models.json，旧的 ai-models v1 与 ai-hub.json 自动迁移", modelBtn);
 
         const vaultLogBtn = document.createElement("button");
         vaultLogBtn.className = "b3-button b3-button--outline";
