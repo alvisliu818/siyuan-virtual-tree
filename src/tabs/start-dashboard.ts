@@ -13,6 +13,8 @@ interface DashStats {
     todayNew: number;
     todayUpdated: number;
     recent: Array<{id: string; title: string; hpath: string; updated: string}>;
+    /** 近 12 周每日新建文档数，用于活动热力图 */
+    activity: Array<{day: string; count: number}>;
 }
 
 function esc(s: unknown): string {
@@ -52,6 +54,34 @@ function recentRows(stats: DashStats | null): string {
     </div>`).join("");
 }
 
+function dayStampOf(d: Date): string {
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
+}
+
+function heatmapHTML(stats: DashStats | null): string {
+    if (!stats) return `<div class="syfe-start__dash-empty">统计中…</div>`;
+    const counts = new Map(stats.activity.map(a => [a.day, a.count]));
+    const today = new Date();
+    const end = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const start = new Date(end);
+    start.setDate(start.getDate() - 83);
+    // 从周一开始，列才是完整的“周”
+    const dow = (start.getDay() + 6) % 7;
+    start.setDate(start.getDate() - dow);
+    const cells: string[] = [];
+    const cursor = new Date(start);
+    while (cursor <= end) {
+        const key = `${cursor.getFullYear()}${String(cursor.getMonth() + 1).padStart(2, "0")}${String(cursor.getDate()).padStart(2, "0")}`;
+        const count = counts.get(key) || 0;
+        const level = count === 0 ? 0 : count <= 1 ? 1 : count <= 3 ? 2 : 3;
+        cells.push(`<span class="syfe-start__heat syfe-start__heat--${level}" title="${key.slice(0, 4)}-${key.slice(4, 6)}-${key.slice(6, 8)} · ${count} 篇"></span>`);
+        cursor.setDate(cursor.getDate() + 1);
+    }
+    return `<div class="syfe-start__heatmap">${cells.join("")}</div>
+        <div class="syfe-start__heat-legend"><span>少</span><i class="syfe-start__heat syfe-start__heat--0"></i><i class="syfe-start__heat syfe-start__heat--1"></i><i class="syfe-start__heat syfe-start__heat--2"></i><i class="syfe-start__heat syfe-start__heat--3"></i><span>多</span></div>`;
+}
+
 /** 渲染「今日概览」分区；数据异步补齐（缓存命中时直接出数）。 */
 export function startDashboardSectionHTML(): string {
     const s = cached;
@@ -75,6 +105,10 @@ export function startDashboardSectionHTML(): string {
                 <div class="syfe-start__dash-title">最近修改</div>
                 <div class="syfe-start__dash-list" id="syfe-dash-recent">${recentRows(s)}</div>
             </div>
+            <div class="syfe-start__dash-card syfe-start__dash-card--wide">
+                <div class="syfe-start__dash-title">活动热力图 <span class="syfe-start__dash-hint">近 12 周新建文档</span></div>
+                <div id="syfe-dash-heat">${heatmapHTML(s)}</div>
+            </div>
         </div>
     </section>`;
 }
@@ -85,11 +119,15 @@ export async function refreshDashboardStats(): Promise<void> {
     loading = true;
     try {
         const day = todayStamp();
-        const [total, todayNew, todayUpdated, recent] = await Promise.all([
+        const cutoffDate = new Date();
+        cutoffDate.setDate(cutoffDate.getDate() - 90);
+        const cutoff = dayStampOf(cutoffDate);
+        const [total, todayNew, todayUpdated, recent, activity] = await Promise.all([
             querySQL("SELECT COUNT(*) AS n FROM blocks WHERE type = 'd'"),
             querySQL(`SELECT COUNT(*) AS n FROM blocks WHERE type = 'd' AND substr(created, 1, 8) = '${day}'`),
             querySQL(`SELECT COUNT(*) AS n FROM blocks WHERE type = 'd' AND substr(updated, 1, 8) = '${day}'`),
             querySQL("SELECT id, content, hpath, updated FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT 6"),
+            querySQL(`SELECT substr(created, 1, 8) AS day, COUNT(*) AS n FROM blocks WHERE type = 'd' AND created >= '${cutoff}' GROUP BY day ORDER BY day`),
         ]);
         cached = {
             total: Number(total?.[0]?.n) || 0,
@@ -101,6 +139,10 @@ export async function refreshDashboardStats(): Promise<void> {
                 hpath: String(r.hpath || ""),
                 updated: String(r.updated || ""),
             })),
+            activity: (activity || []).map((r: any) => ({
+                day: String(r.day || ""),
+                count: Number(r.n) || 0,
+            })),
         };
         const setNum = (id: string, n: number) => {
             const el = document.getElementById(id);
@@ -111,10 +153,14 @@ export async function refreshDashboardStats(): Promise<void> {
         setNum("syfe-dash-updated", cached.todayUpdated);
         const listEl = document.getElementById("syfe-dash-recent");
         if (listEl) listEl.innerHTML = recentRows(cached);
+        const heatEl = document.getElementById("syfe-dash-heat");
+        if (heatEl) heatEl.innerHTML = heatmapHTML(cached);
     } catch (e) {
         console.warn("[siyuan-virtual-tree] 今日概览取数失败:", e);
         const listEl = document.getElementById("syfe-dash-recent");
         if (listEl) listEl.innerHTML = `<div class="syfe-start__dash-empty">统计失败：${esc((e as Error)?.message || e)}</div>`;
+        const heatEl = document.getElementById("syfe-dash-heat");
+        if (heatEl) heatEl.innerHTML = `<div class="syfe-start__dash-empty">统计失败</div>`;
     } finally {
         loading = false;
     }

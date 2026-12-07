@@ -152,7 +152,7 @@ export function openPropertyBrowserDialog(plugin: any): void {
             const result = await scanPropertyNotesCached((done, total) => {
                 if (total > 0) statsEl.textContent = `正在读取 frontmatter ${done}/${total}…`;
             });
-            allNotes = result.notes;
+            allNotes = result.notes.filter(n => Object.keys(n.fields).length > 0);
             properties = result.properties;
             scanned = result.scanned;
             skipped = result.skipped;

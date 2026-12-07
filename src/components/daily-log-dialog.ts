@@ -17,6 +17,15 @@ import {
 
 const RANGE_OPTIONS = [7, 14, 30] as const;
 
+type ChartMetric = "weight" | "exerciseMin" | "studyMin" | "expense";
+
+const CHART_METRICS: Array<{key: ChartMetric; label: string; unit: string}> = [
+    {key: "weight", label: "体重", unit: "kg"},
+    {key: "exerciseMin", label: "运动", unit: "分钟"},
+    {key: "studyMin", label: "学习", unit: "分钟"},
+    {key: "expense", label: "支出", unit: "元"},
+];
+
 function escapeHTML(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
@@ -26,44 +35,61 @@ function fmt(n: number | null | undefined, suffix = ""): string {
     return `${n}${suffix}`;
 }
 
-function weightTrend(series: Array<{date: string; weight: number | null}>): string {
+function pointText(n: number, metric: ChartMetric): string {
+    return metric === "weight" ? String(Math.round(n * 10) / 10) : String(Math.round(n));
+}
+
+function metricTrend(
+    series: Array<{date: string; weight: number | null; exerciseMin: number; studyMin: number; expense: number}>,
+    metric: ChartMetric,
+): string {
+    const meta = CHART_METRICS.find(m => m.key === metric) || CHART_METRICS[0];
     const points = series
-        .map((cell, i) => ({i, date: cell.date, weight: cell.weight}))
-        .filter((p): p is {i: number; date: string; weight: number} => p.weight !== null);
+        .map((cell, i) => {
+            const value = metric === "weight"
+                ? cell.weight
+                : metric === "exerciseMin" ? cell.exerciseMin : metric === "studyMin" ? cell.studyMin : cell.expense;
+            return {i, date: cell.date, value};
+        })
+        .filter((p): p is {i: number; date: string; value: number} => p.value !== null && (metric === "weight" || p.value > 0));
     if (points.length < 2) {
-        return `<div class="syfe-dlog__chart-empty">再记录 1 次体重，就能看到趋势。</div>`;
+        return `<div class="syfe-dlog__chart-empty">再记录 1 次${meta.label}，就能看到趋势。</div>`;
     }
     const width = 680;
     const height = 150;
     const padX = 34;
     const padY = 24;
-    const min = Math.min(...points.map(p => p.weight));
-    const max = Math.max(...points.map(p => p.weight));
+    const values = points.map(p => p.value);
+    const min = metric === "weight" ? Math.min(...values) : 0;
+    const max = Math.max(...values);
     const span = max - min || 1;
     const x = (i: number) => padX + (i / Math.max(1, series.length - 1)) * (width - padX * 2);
-    const y = (w: number) => padY + ((max - w) / span) * (height - padY * 2);
-    const polyline = points.map(p => `${x(p.i).toFixed(1)},${y(p.weight).toFixed(1)}`).join(" ");
-    const dots = points.map(p => `<circle cx="${x(p.i).toFixed(1)}" cy="${y(p.weight).toFixed(1)}" r="3"><title>${p.date} · ${p.weight} kg</title></circle>`).join("");
+    const y = (v: number) => padY + ((max - v) / span) * (height - padY * 2);
+    const polyline = points.map(p => `${x(p.i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
+    const dots = points.map(p => `<circle cx="${x(p.i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3"><title>${p.date} · ${pointText(p.value, metric)} ${meta.unit}</title></circle>`).join("");
     const grid = [0, 0.5, 1].map(t => {
         const yy = padY + t * (height - padY * 2);
-        const value = Math.round(max - t * span);
+        const value = metric === "weight"
+            ? Math.round((max - t * span) * 10) / 10
+            : Math.round(max - t * span);
         return `<line x1="${padX}" y1="${yy}" x2="${width - padX}" y2="${yy}"></line><text x="4" y="${yy + 4}">${value}</text>`;
     }).join("");
     const first = points[0];
     const last = points[points.length - 1];
-    return `<div class="syfe-dlog__chart-head"><span>体重趋势</span><span>${min}–${max} kg</span></div>
+    return `<div class="syfe-dlog__chart-head"><span>${meta.label}趋势</span><span>${pointText(min, metric)}–${pointText(max, metric)} ${meta.unit}</span></div>
         <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
             <g class="syfe-dlog__chart-grid">${grid}</g>
             <polyline class="syfe-dlog__chart-line" points="${polyline}"></polyline>
             <g class="syfe-dlog__chart-dots">${dots}</g>
-            <text class="syfe-dlog__chart-label" x="${padX}" y="${height - 4}">${first.date.slice(5)} · ${first.weight}kg</text>
-            <text class="syfe-dlog__chart-label syfe-dlog__chart-label--end" x="${width - padX}" y="${height - 4}">${last.date.slice(5)} · ${last.weight}kg</text>
+            <text class="syfe-dlog__chart-label" x="${padX}" y="${height - 4}">${first.date.slice(5)} · ${pointText(first.value, metric)}${meta.unit}</text>
+            <text class="syfe-dlog__chart-label syfe-dlog__chart-label--end" x="${width - padX}" y="${height - 4}">${last.date.slice(5)} · ${pointText(last.value, metric)}${meta.unit}</text>
         </svg>`;
 }
 
 export function openDailyLogDialog(plugin: Plugin | any): void {
     let range: number = RANGE_OPTIONS[0];
     let entries: DailyLogEntry[] = [];
+    let chartMetric: ChartMetric = "weight";
 
     const dialog = new Dialog({
         title: "每日记录（体重 / 运动 / 学习 / 支出）",
@@ -84,6 +110,9 @@ export function openDailyLogDialog(plugin: Plugin | any): void {
                 <div class="syfe-dlog__ranges"></div>
             </div>
             <div class="syfe-dlog__summary"></div>
+            <div class="syfe-dlog__chart-tabs">
+                ${CHART_METRICS.map(m => `<button class="b3-button b3-button--text" data-metric="${m.key}">${m.label}</button>`).join("")}
+            </div>
             <div class="syfe-dlog__chart"></div>
             <div class="syfe-dlog__list"></div>
         </div>`,
@@ -125,7 +154,10 @@ export function openDailyLogDialog(plugin: Plugin | any): void {
             <div class="syfe-dlog__stat"><b>${summary.totalExpense}</b><span>支出（元）</span></div>
             <div class="syfe-dlog__stat"><b>${streak}</b><span>连续记录</span></div>`;
 
-        chartEl.innerHTML = weightTrend(summary.series);
+        chartEl.innerHTML = metricTrend(summary.series, chartMetric);
+
+        const tabs = root.querySelectorAll<HTMLElement>("[data-metric]");
+        tabs.forEach(tab => tab.classList.toggle("syfe-dlog__chart-tab-active", tab.dataset.metric === chartMetric));
 
         // 明细倒序：最近的在上
         const rows = summary.series.slice().reverse().map(cell => {
@@ -193,6 +225,13 @@ export function openDailyLogDialog(plugin: Plugin | any): void {
         const btn = (e.target as HTMLElement)?.closest("[data-range]") as HTMLElement | null;
         if (!btn) return;
         range = Number(btn.dataset.range) || RANGE_OPTIONS[0];
+        render();
+    });
+
+    (root.querySelector(".syfe-dlog__chart-tabs") as HTMLElement | null)?.addEventListener("click", (e: MouseEvent) => {
+        const btn = (e.target as HTMLElement)?.closest("[data-metric]") as HTMLElement | null;
+        if (!btn) return;
+        chartMetric = (btn.dataset.metric as ChartMetric) || "weight";
         render();
     });
 

@@ -369,6 +369,9 @@ interface CacheEntry {
 
 const indexCache = new Map<string, CacheEntry>();
 const indexCacheFile = path.join(args.dataDir, "index-cache.json");
+// 解析口径变了（例如 TASK 开始收录无 frontmatter 笔记）就换个版本号，
+// 旧缓存里的 note:null 不能继续当成“无任务”复用。
+const INDEX_CACHE_VERSION = 2;
 const SKIP_FIELD_KEYS = new Set(["title", "tags", "tag", "cover", "image", "banner", "poster", "thumbnail", "封面", "头图"]);
 const MAX_FILES = 20000;
 const MAX_BYTES = 1024 * 1024;
@@ -382,6 +385,10 @@ function loadIndexCache(): void {
         if (!fs.existsSync(indexCacheFile)) return;
         const raw = JSON.parse(fs.readFileSync(indexCacheFile, "utf8"));
         if (raw?.workspace !== args.workspace) return;
+        if (Number(raw?.version) !== INDEX_CACHE_VERSION) {
+            log(`index cache version ${raw?.version} -> ${INDEX_CACHE_VERSION}, rebuild`);
+            return;
+        }
         const entries = raw?.entries || {};
         for (const key of Object.keys(entries)) {
             const [mtimeMs, size, note] = entries[key];
@@ -402,7 +409,7 @@ function scheduleIndexSave(): void {
             const entries: Record<string, [number, number, PropertyNote | null]> = {};
             for (const [k, v] of indexCache) entries[k] = [v.mtimeMs, v.size, v.note];
             const tmp = indexCacheFile + ".tmp";
-            fs.writeFileSync(tmp, JSON.stringify({workspace: args.workspace, savedAt: Date.now(), entries}), {encoding: "utf8"});
+            fs.writeFileSync(tmp, JSON.stringify({workspace: args.workspace, version: INDEX_CACHE_VERSION, savedAt: Date.now(), entries}), {encoding: "utf8"});
             fs.renameSync(tmp, indexCacheFile);
         } catch (e) {
             log(`index cache save failed: ${(e as Error)?.message || e}`);

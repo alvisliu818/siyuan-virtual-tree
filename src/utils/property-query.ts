@@ -267,8 +267,13 @@ function inFrom(note: PropertyNote, from?: string): boolean {
     const f = String(from || "").trim();
     if (!f) return true;
     if (f.startsWith("#")) return note.tags.some(t => t.replace(/^#/, "").toLowerCase() === f.slice(1).toLowerCase());
-    const dir = normalizePath(f).replace(/^\/+|\/+$/g, "");
+    const bare = !/[\\/]/.test(f) && !/^[A-Za-z]:/.test(f);
     const p = normalizePath(note.path).replace(/^\/+/, "");
+    if (bare) {
+        // Dataview 允许只写末级目录名；路径里任一段同名即命中，文件名不算目录。
+        return p.split("/").some(part => part.toLowerCase() === f.toLowerCase());
+    }
+    const dir = normalizePath(f).replace(/^\/+|\/+$/g, "");
     return p === dir || p.startsWith(dir + "/") || p.includes("/" + dir + "/");
 }
 
@@ -395,7 +400,9 @@ function cellForField(field: QueryField, notes: PropertyNote[]): string {
 
 export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<typeof scanPropertyNotes>>): PropertyQueryResult {
     const query = parsePropertyQuery(input);
-    const sourceNotes = query.kind === "task" ? expandTasks(scanned.notes) : scanned.notes;
+    // 无 frontmatter 的任务笔记只服务 TASK；TABLE/LIST/CALENDAR 仍只扫有属性的笔记。
+    const propertyNotes = scanned.notes.filter(n => Object.keys(n.fields).length > 0);
+    const sourceNotes = query.kind === "task" ? expandTasks(scanned.notes) : propertyNotes;
     const matchedNotes = sourceNotes.filter(n => {
         if (!inFrom(n, query.from)) return false;
         // OR 分组：任意一组内全部条件满足即命中；没有 WHERE 时全通过
