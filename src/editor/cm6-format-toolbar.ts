@@ -6,12 +6,15 @@
 import {showPanel, type Command, type EditorView} from "@codemirror/view";
 import type {Extension} from "@codemirror/state";
 import {makeToggleInlineCommand, insertLinkCommand} from "./cm6-inline";
+import {openMarkdownOutlineDialog} from "../components/markdown-outline-dialog";
 
 interface FormatAction {
     label: string;
     title: string;
     run: Command;
     className?: string;
+    /** 打开对话框等场景不要立刻把焦点抢回编辑器 */
+    keepFocus?: boolean;
 }
 
 /** 对选中的每一行加/去前缀;已经在用该前缀的行再次点击会去掉。 */
@@ -163,6 +166,10 @@ const ACTIONS: FormatAction[] = [
     {label: "H1", title: "标题 1", run: setHeadingLevel(1)},
     {label: "H2", title: "标题 2", run: setHeadingLevel(2)},
     {label: "H3", title: "标题 3", run: setHeadingLevel(3)},
+    {label: "☰", title: "文档大纲", keepFocus: true, run: (view) => {
+        openMarkdownOutlineDialog(view);
+        return true;
+    }},
     {label: "•", title: "无序列表", run: toggleLinePrefix("- ")},
     {label: "1.", title: "有序列表", run: toggleLinePrefix("1. ")},
     {label: "☑", title: "任务列表", run: toggleTaskList()},
@@ -195,7 +202,7 @@ export function cm6FormatToolbar(): Extension {
             button.addEventListener("mousedown", (e) => e.preventDefault());
             button.addEventListener("click", () => {
                 action.run(view);
-                view.focus();
+                if (!action.keepFocus) view.focus();
             });
             dom.appendChild(button);
         }
