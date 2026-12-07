@@ -38,6 +38,7 @@ import {openTagMenu, tagBadgesHTML} from "../tags/tag-ui";
 import {expandWithDescendants, pathMatchesFilter, pathHasAnyTag} from "../tags/tag-store";
 import {getOpenWithItems, openWithMatches} from "../open-with/open-with-store";
 import {DirEntry} from "../types";
+import {sortFileEntries} from "../utils/file-name-sort";
 
 // 文件树操作接口(由插件入口提供)
 export interface IFileTreeActions {
@@ -209,13 +210,9 @@ export function setTagFilter(
     tagFilterAllowed = allowed;
 }
 
-// 排序:文件夹优先,再按名称
+// 排序:文件夹优先,再按资源管理器式自然排序(数字按数值、中文按拼音)
 function sortEntries(entries: DirEntry[]): DirEntry[] {
-    if (!Array.isArray(entries) || entries.length === 0) return [];
-    return entries.slice().sort((a, b) => {
-        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-        return a.name.localeCompare(b.name);
-    });
+    return sortFileEntries(Array.isArray(entries) ? entries : []);
 }
 
 // 生成单个条目 HTML

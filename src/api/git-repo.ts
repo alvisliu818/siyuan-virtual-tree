@@ -15,6 +15,7 @@ import {DirEntry} from "../types";
 import {STORAGE_GIT_CONFIG} from "../constants";
 import {parseStoredData} from "../utils/stored-data";
 import {decodeAuto} from "../utils/encoding";
+import {sortFileEntries} from "../utils/file-name-sort";
 import {httpRequest, HttpResponse} from "./http";
 import {
     GitProvider,
@@ -434,8 +435,7 @@ function toDirEntry(loc: GitRepoLocation, vBase: string, e: {name: string; isDir
 }
 
 function sortEntries(entries: DirEntry[]): DirEntry[] {
-    return entries.sort((a, b) =>
-        a.isDir === b.isDir ? a.name.localeCompare(b.name) : (a.isDir ? -1 : 1));
+    return sortFileEntries(entries);
 }
 
 // 树被截断时的兜底:逐目录 contents 接口(两家都支持,目录返回数组)
