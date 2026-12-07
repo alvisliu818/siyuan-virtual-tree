@@ -62,6 +62,8 @@ import {isCalcLang, refreshCalcResults, renderCalc} from "./cm6-calc";
 export interface Cm6RenderOptions {
     /** 解析图片地址 → 可加载 URL(blob URL / 绝对路径);返回 null 表示不处理 */
     resolveImageSrc?(src: string): Promise<string | null>;
+    /** 请求把某个属性块显示成源码:值为该块起始位置,重建一次装饰后清空 */
+    revealPropsFrom?: number;
 }
 
 // ===== KaTeX 懒加载(vditor 自带,位于插件目录 vditor/dist/js/katex) =====
@@ -872,48 +874,277 @@ class QuoteWidget extends WidgetType {
 /**
  * Obsidian 页面属性面板 DOM。CM6 live 的 PropertiesWidget 与阅读态
  * (Vditor.preview 的 frontmatter pre)共用同一份渲染,保证两态一致。
- * 值一律用 textContent 输出(防注入);只认「顶格 key: value」的简单属性,
- * 多行数组/嵌套值保留在源码态查看。
+ * 值一律用 textContent 输出(防注入)。
+ *
+ * 可编辑模式(传了 onCommit):点行内任意位置就地改属性名/值,回车或失焦提交、
+ * Esc 取消;右侧「＋」新增、「×」删除。多行值(数组/嵌套)不在这里拆,原样保留,
+ * 只允许整行删除,避免把列表改坏。提交时把整段 frontmatter 的行交回宿主,
+ * 由 CM6 以一次事务替换,Undo 与脏标记都走正常编辑链。
  */
-export function createPropertiesElement(lines: string[]): HTMLElement {
+export interface PropertiesElementOptions {
+    /** 提交新的 frontmatter 内层行(不含首尾 ---) */
+    onCommit?(lines: string[]): void;
+    /** 切回源码态看/改原始 YAML */
+    onRevealSource?(): void;
+}
+
+type PropertiesItem =
+    | {kind: "prop"; key: string; value: string; cont: string[]}
+    | {kind: "raw"; text: string};
+
+function parsePropertiesItems(lines: string[]): PropertiesItem[] {
+    const items: PropertiesItem[] = [];
+    for (const line of lines) {
+        const kv = /^([^\s:#][^:]*):[ \t]?(.*)$/.exec(line);
+        if (kv) {
+            items.push({kind: "prop", key: kv[1].trim(), value: kv[2], cont: []});
+            continue;
+        }
+        // 缩进行属于上一个属性的多行值(数组/嵌套)
+        const last = items[items.length - 1];
+        if (/^\s+\S/.test(line) && last && last.kind === "prop") {
+            last.cont.push(line);
+            continue;
+        }
+        items.push({kind: "raw", text: line});
+    }
+    return items;
+}
+
+function serializePropertiesItems(items: PropertiesItem[]): string[] {
+    const out: string[] = [];
+    for (const item of items) {
+        if (item.kind === "raw") {
+            out.push(item.text);
+            continue;
+        }
+        out.push(item.value === "" ? `${item.key}:` : `${item.key}: ${item.value}`);
+        out.push(...item.cont);
+    }
+    return out;
+}
+
+const PROP_KEY_RE = /^[^\s:#][^:]*$/;
+
+export function createPropertiesElement(lines: string[], options: PropertiesElementOptions = {}): HTMLElement {
+    const editable = typeof options.onCommit === "function";
+    let items = parsePropertiesItems(lines);
+
     const wrap = document.createElement("div");
     wrap.className = "syfe-cm-properties";
+    if (editable) wrap.classList.add("syfe-cm-properties--editable");
+
     const head = document.createElement("div");
     head.className = "syfe-cm-properties__head";
-    head.textContent = "属性";
+    const headText = document.createElement("span");
+    headText.textContent = "属性";
+    head.appendChild(headText);
     wrap.appendChild(head);
+
+    const actions = document.createElement("span");
+    actions.className = "syfe-cm-properties__actions";
+
+    const mkBtn = (text: string, title: string): HTMLButtonElement => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "syfe-cm-properties__btn";
+        btn.textContent = text;
+        btn.title = title;
+        // 阻止 mousedown 抢焦点:否则输入框先失焦提交,点按钮那一下会落空
+        btn.addEventListener("mousedown", (e) => e.preventDefault());
+        return btn;
+    };
+
+    if (editable) {
+        const addBtn = mkBtn("＋", "添加属性");
+        addBtn.addEventListener("click", () => {
+            items.push({kind: "prop", key: "", value: "", cont: []});
+            render();
+            const rows = list.querySelectorAll<HTMLElement>(".syfe-cm-properties__row");
+            rows[rows.length - 1]?.click();
+        });
+        actions.appendChild(addBtn);
+    }
+    if (options.onRevealSource) {
+        const srcBtn = mkBtn("源码", "在源码里编辑 frontmatter");
+        srcBtn.addEventListener("click", () => options.onRevealSource?.());
+        actions.appendChild(srcBtn);
+    }
+    if (actions.childElementCount) head.appendChild(actions);
+
     const list = document.createElement("div");
     list.className = "syfe-cm-properties__list";
-    for (const line of lines) {
-        const m = /^([^:#\s][^:]*):\s*(.*)$/.exec(line.trim());
-        if (!m) continue;
-        const row = document.createElement("div");
-        row.className = "syfe-cm-properties__row";
-        const key = document.createElement("span");
-        key.className = "syfe-cm-properties__key";
-        key.textContent = m[1].trim();
-        const val = document.createElement("span");
-        val.className = "syfe-cm-properties__value";
-        val.textContent = m[2].trim();
-        row.appendChild(key);
-        row.appendChild(val);
-        list.appendChild(row);
-    }
     wrap.appendChild(list);
+
+    const commit = () => {
+        render();
+        options.onCommit?.(serializePropertiesItems(items));
+    };
+
+    const beginEdit = (index: number, row: HTMLElement) => {
+        const item = items[index];
+        if (!item || item.kind !== "prop") return;
+        row.innerHTML = "";
+        row.classList.add("is-editing");
+        const keyInput = document.createElement("input");
+        keyInput.className = "syfe-cm-properties__input syfe-cm-properties__input--key";
+        keyInput.value = item.key;
+        keyInput.placeholder = "属性名";
+        keyInput.spellcheck = false;
+        const valInput = document.createElement("input");
+        valInput.className = "syfe-cm-properties__input syfe-cm-properties__input--value";
+        valInput.value = item.value;
+        valInput.placeholder = "值";
+        valInput.spellcheck = false;
+        row.append(keyInput, valInput);
+
+        let done = false;
+        const finish = (save: boolean) => {
+            if (done || !row.isConnected) return;
+            done = true;
+            if (save) {
+                const key = keyInput.value.trim().replace(/:+$/, "");
+                const value = valInput.value.trim();
+                if (key && PROP_KEY_RE.test(key)) {
+                    item.key = key;
+                    item.value = value;
+                    commit();
+                    return;
+                }
+                // 非法/空属性名:保持原值,不发变更
+            }
+            render();
+        };
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                finish(true);
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                finish(false);
+            }
+        };
+        keyInput.addEventListener("keydown", onKey);
+        valInput.addEventListener("keydown", onKey);
+        const blurTimer = {id: 0};
+        const onBlur = () => {
+            window.clearTimeout(blurTimer.id);
+            blurTimer.id = window.setTimeout(() => {
+                if (!row.isConnected) return;
+                if (row.contains(document.activeElement)) return;
+                finish(true);
+            }, 90);
+        };
+        keyInput.addEventListener("blur", onBlur);
+        valInput.addEventListener("blur", onBlur);
+
+        if (item.key) {
+            valInput.focus();
+            valInput.select();
+        } else {
+            keyInput.focus();
+        }
+    };
+
+    const render = () => {
+        list.innerHTML = "";
+        items.forEach((item, index) => {
+            if (item.kind === "raw") {
+                const raw = document.createElement("div");
+                raw.className = "syfe-cm-properties__raw";
+                raw.textContent = item.text;
+                list.appendChild(raw);
+                return;
+            }
+            const row = document.createElement("div");
+            row.className = "syfe-cm-properties__row";
+            const key = document.createElement("span");
+            key.className = "syfe-cm-properties__key";
+            key.textContent = item.key;
+            const val = document.createElement("span");
+            val.className = "syfe-cm-properties__value";
+            val.textContent = item.cont.length ? `${item.value} …` : item.value;
+            row.append(key, val);
+
+            const simple = item.cont.length === 0;
+            if (editable && simple) {
+                row.classList.add("is-editable");
+                row.title = "点击编辑";
+                row.addEventListener("click", (e) => {
+                    if ((e.target as HTMLElement).closest("button")) return;
+                    beginEdit(index, row);
+                });
+                const del = mkBtn("×", "删除该属性");
+                del.className += " syfe-cm-properties__del";
+                del.addEventListener("click", () => {
+                    items.splice(index, 1);
+                    commit();
+                });
+                row.appendChild(del);
+            } else if (editable) {
+                row.classList.add("is-complex");
+                row.title = "多行值请在源码里编辑";
+                const del = mkBtn("×", "删除该属性");
+                del.className += " syfe-cm-properties__del";
+                del.addEventListener("click", () => {
+                    items.splice(index, 1);
+                    commit();
+                });
+                row.appendChild(del);
+            }
+            list.appendChild(row);
+        });
+        if (!items.some((item) => item.kind === "prop")) {
+            const empty = document.createElement("div");
+            empty.className = "syfe-cm-properties__empty";
+            empty.textContent = editable ? "还没有属性,点右上角「＋」添加" : "没有属性";
+            list.appendChild(empty);
+        }
+    };
+
+    render();
     return wrap;
 }
 
 class PropertiesWidget extends WidgetType {
-    constructor(readonly lines: string[]) {
+    constructor(
+        readonly lines: string[],
+        readonly from: number,
+        readonly to: number,
+        readonly interactive: boolean,
+        readonly opts: Cm6RenderOptions,
+    ) {
         super();
     }
 
     eq(other: PropertiesWidget): boolean {
-        return other.lines.join("\n") === this.lines.join("\n");
+        return other.lines.join("\n") === this.lines.join("\n")
+            && other.from === this.from
+            && other.to === this.to
+            && other.interactive === this.interactive;
     }
 
     toDOM(view: EditorView): HTMLElement {
-        const wrap = createPropertiesElement(this.lines);
+        const wrap = createPropertiesElement(this.lines, this.interactive ? {
+            onCommit: (next) => {
+                // frontmatter 被整段替换:一次事务,Undo / 脏标记 / 外部同步都按普通编辑走
+                const text = `---\n${next.join("\n")}\n---`;
+                try {
+                    view.dispatch({changes: {from: this.from, to: this.to, insert: text}});
+                } catch (e) {
+                    console.warn("[syfe-props] 写回失败:", e);
+                }
+            },
+            onRevealSource: () => {
+                // 不靠光标落进被替换的块(块被 atomicRanges 原子化);
+                // 记下这个块让下一次重建直接按源码渲染,同时把光标放到第一条属性行。
+                this.opts.revealPropsFrom = this.from;
+                const doc = view.state.doc;
+                const pos = doc.lines >= 2 ? doc.line(2).from : Math.min(this.from + 3, doc.length);
+                view.dispatch({selection: {anchor: pos}, effects: forceRenderEffect.of(null)});
+                view.focus();
+            },
+        } : {});
         // CM6 高度图只量 widget 根元素的 border-box,.syfe-cm-properties 的
         // margin(6px 0 10px)会逃出测量 → 行号槽 spacer 少 16px,其后的行号
         // 整体上浮(实测全列 -26px 中含这 16px)。用 flow-root 宿主把 margin
@@ -931,7 +1162,9 @@ class PropertiesWidget extends WidgetType {
     }
 
     ignoreEvent(): boolean {
-        return false;
+        // 可编辑面板里的 input 要自己收键盘事件;返回 true 让 CM6 完全放手,
+        // 否则回车/退格会同时作用于文档。只读态仍走「点击进源码」。
+        return this.interactive;
     }
 }
 
@@ -1602,6 +1835,8 @@ export function cm6MarkdownRender(opts: Cm6RenderOptions): Extension {
                 // 复制按钮自带 onmousedown 且 stopPropagation,仍可正常复制
                 if (view.state.readOnly) return false;
                 const target = event.target as HTMLElement;
+                // 可编辑的属性面板:行内输入/按钮自己收事件,不把光标送进 frontmatter 源码
+                if (target.closest?.(".syfe-cm-properties--editable")) return false;
                 // 点击横向滚动条(Chromium 下 target = 滚动容器本身、命中其底部
                 // 滚动条带)不进入编辑 —— 否则拖阅读态的横向滚动条会把卡片拉进
                 // 编辑态,滚动位置还被清零(用户反馈「点滚动条会进入编辑」)
@@ -2243,12 +2478,17 @@ function buildBlockDeco(
 
     // 0) 属性面板(光标在 from 之后、to 之前 → 源码态;块首光标仍渲染)
     if (block.kind === "props") {
-        if (cursor > block.from && cursor <= block.to) {
-            for (let k = 1; k <= toLine; k++) lineDecos.push(propSrcLineDeco.range(doc.line(k).from));
+        const wantSource = opts.revealPropsFrom === block.from;
+        if (wantSource) opts.revealPropsFrom = undefined;
+        if (wantSource || (cursor > block.from && cursor <= block.to)) {
+            for (let k = fromLine; k <= Math.min(toLine, doc.lines); k++) lineDecos.push(propSrcLineDeco.range(doc.line(k).from));
         } else {
             const propLines: string[] = [];
             for (let k = 2; k < toLine; k++) propLines.push(doc.line(k).text);
-            const deco = Decoration.replace({widget: new PropertiesWidget(propLines), block: true});
+            const deco = Decoration.replace({
+                widget: new PropertiesWidget(propLines, block.from, block.to, !state.readOnly, opts),
+                block: true,
+            });
             ranges.push(deco.range(block.from, block.to));
         }
     }

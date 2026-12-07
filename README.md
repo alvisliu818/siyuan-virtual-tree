@@ -31,6 +31,7 @@
 - **未链接文件**:从 Obsidian find-unlinked-files 迁移,设置 → 文件与链接 → 未链接文件,扫描挂载根下没有被其他 Markdown 用 wikilink/相对链接引用过的文件,结果可直接打开
 - **失效双链与修复**:从 Obsidian vault-lint / external-rename-handler 迁移,设置 → 文件与链接 → 失效双链与修复,列出 Markdown 里无法解析的裸名 `[[链接]]`;对「去扩展名/空格/连字符/下划线后唯一匹配」的候选给出建议,可逐条或批量写回,写回前自动保存版本历史,歧义候选不猜
 - **文件属性**:从 Obsidian file-props 迁移,设置 → 文件与链接 → 编辑文件属性,按 key/value 行编辑 Markdown 顶部 YAML frontmatter;默认带出当前可见笔记。属性值里的 `[文字](链接)` 会显示为可点击链接,支持外链与当前文件相对路径(frontmatter-markdown-links 的最小版)
+- **页顶属性就地编辑**:Markdown(cm6 实时)页顶的 frontmatter 面板不再是只读——点属性行即出现「属性名 / 值」两个输入框,`Enter` 提交、`Esc` 取消,失焦自动提交;`×` 删除该属性,`＋` 追加一条(属性名留空或非法时不写入),「源码」把光标放到第一条属性并还原 YAML 原文,方便改多行/嵌套值。每次提交是**一次 CM6 事务**整段替换 frontmatter,所以 `Ctrl+Z` 一步撤销、未保存标记与外部改动检测都按普通编辑走;阅读态仍是只读面板。多行值(数组/嵌套)面板里显示为 `…`,只能删除或到源码里改
 - **SQL 查询**:从 Obsidian super-useful-sql 迁移,设置 → 工具与诊断 → SQL 查询,直接查思源内核数据库(blocks / refs / attributes / assets / spans),内置常用查询,结果可复制为 Markdown 表格
 - **插件诊断**:从 Obsidian diagnostics 迁移,设置 → 工具与诊断 → 插件诊断,汇总环境、挂载树、双链索引、插件数据文件和最近错误,生成可复制的 Markdown 报告
 - **Shell 命令**:从 Obsidian shellcommands 迁移的桌面端最小版,设置 → 工具与诊断或命令面板「运行 Shell 命令」;自定义命令名/命令/工作目录/Shell(cmd、PowerShell、bash 等),支持 `{{workspace}}`、`{{data}}`、`{{file}}`、`{{file_dir}}`、`{{file_name}}`、`{{date}}`、`{{time}}`、`{{date:格式}}` 变量;输出可复制或插入当前 Markdown 页签,命令超时/输出有上限;命令只在本机执行,不内置任何系统命令
