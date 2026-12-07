@@ -203,7 +203,7 @@ pnpm package    # 构建 + 打包(一条命令)
 - **PDF 信息**:从 Obsidian attachment-manager 迁移的零依赖 PDF 元数据读取,PDF 页签「信息」或文件树右键「PDF 信息…」显示页数、标题、作者、主题、生成器、创建时间与体积;可复制信息或生成/打开侧车笔记,侧车 YAML 同步写入 `pdf_pages` 等字段。加密或对象流 PDF 可能读不到元数据,不影响基础信息
 - **属性画廊**:从 Obsidian vault-explorer 迁移的轻量版,设置 → 文件与打开「属性画廊…」只读扫描 Markdown 的 YAML frontmatter,以卡片网格展示标题、封面、标签、字段和更新时间;可按属性键与值叠加过滤、全文搜索与排序,点击卡片用插件页签打开。最多扫描 3000 个 Markdown/单文件 1MB,只解析顶层属性,不改文件
 - **属性查询**:从 Obsidian Dataview 迁移的简化版,设置 → 文件与打开「属性查询…」或命令面板,用一行 `TABLE` / `LIST` 查询 frontmatter:支持 `FROM "目录"` / `FROM #标签`、`WHERE 字段 = "值" AND 数字 >= 3`、`contains`、`SORT`、`LIMIT`,字段可用属性键或 `title/path/tags/updated`;结果表格可点击行打开笔记、复制为 Markdown 表格。不执行 JS/表达式,只读扫描,最多 3000 篇
-- **虚拟文件夹**:从 Obsidian abstract-folder 迁移的只读关系树,设置 → 文件与打开「虚拟文件夹…」按 frontmatter 的 `parent` / `parents` / `up`(或「父级」)与 `children` / `child`(或「子级」)构建父子关系,支持 `[[wikilink]]`、Markdown 链接和裸文件名;同一笔记可出现在多个父级下,左侧树浏览、右侧查看父子与属性,双击或「打开笔记」进入插件页签。文件始终留在原目录,只展示关系,不做物理移动;最多 3000 个 Markdown,带循环引用保护
+- **虚拟文件夹**:从 Obsidian abstract-folder 迁移的只读关系树,按 frontmatter 的 `parent` / `parents` / `up`(或「父级」)与 `children` / `child`(或「子级」)构建父子关系,支持 `[[wikilink]]`、Markdown 链接和裸文件名;同一笔记可出现在多个父级下,左侧树浏览、右侧查看父子与属性,双击或「打开笔记」进入插件页签。文件始终留在原目录,只展示关系,不做物理移动;最多 3000 个 Markdown,带循环引用保护。入口:虚拟文档树工具栏「虚拟文件夹」(默认收在「更多」,可在「编辑工具栏」里放到顶栏)、思源文档树右键「虚拟文件夹…」、命令面板、设置 → 文件与打开;浮层右上角「页签 / 窗口」可把它停靠成页签或分离窗口
 - **代码大纲**:从 Obsidian code-link 的符号导航能力迁移为轻量版,代码编辑器顶栏「☰ 大纲」按正则列出类/函数/方法/类型,支持筛选和点击跳行;不做 tree-sitter 语义解析,识别不到的复杂符号会省略
 - **代码符号链接**:从 Obsidian code-link 迁移,Markdown 里写 `[[demo.ts#Greeter]]` 或 `[跳转](<file:///.../demo.ts#Greeter>)` 可直接打开代码并定位到符号行;也支持 `#L42` 行号锚点。符号解析复用代码大纲的正则,只识别类/函数/方法/类型等常见符号
 - **库变更日志**:从 Obsidian vault-log 迁移的轻量版,扫描 /data 的文件签名,记录新增/修改/删除/重命名;只保留最新完整快照与最近 180 条变更列表,支持手动打点、启动自动打点和开关;数据存 `vault-log.json`
