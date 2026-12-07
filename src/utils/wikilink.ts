@@ -57,7 +57,16 @@ export function collectScanRoots(): string[] {
     const roots = new Set<string>();
     const walkMounts = (items: MountItem[]) => {
         for (const it of items) {
-            if (it.kind === "file" && it.path && !isRemotePath(it.path)) roots.add(it.path);
+            if (it.kind === "file") {
+                // 合并挂载自身是虚拟路径,展开成它的源(本地源才参与文件扫描)
+                if (it.merge && it.merge.length > 0) {
+                    for (const src of it.merge) {
+                        if (src && !isRemotePath(src)) roots.add(src);
+                    }
+                } else if (it.path && !isRemotePath(it.path)) {
+                    roots.add(it.path);
+                }
+            }
             if (it.children && it.children.length > 0) walkMounts(it.children);
         }
     };

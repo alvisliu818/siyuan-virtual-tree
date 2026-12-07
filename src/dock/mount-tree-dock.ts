@@ -50,6 +50,8 @@ import {openFileTab, syncOpenEditors} from "../tabs/editor-tab";
 import {isPreviewTabs, getModClickBehavior, isModClickBackground} from "../utils/open-tab-settings";
 import {requestPermanentPreview} from "../tabs/preview-tab";
 import {mountPayload, promptMountPathDialog, pickBlockDialog, showMountTargetMenu, ensureTargetMountItem, ensureFileMountItem, ensureFileMountItemInChain, MountChainStep} from "../components/mount-menu";
+import {openMergeMountDialog} from "../components/merge-mount-dialog";
+import {isMergePath} from "../utils/merge-mount";
 import {
     getRoots,
     findMountItem,
@@ -59,6 +61,7 @@ import {
     getAutoOrder,
     getParentUid,
     addMountItem,
+    addMergeMount,
     mountTreeEmptyHint,
     MOUNT_TREE_CHANGED_EVENT,
     SYFE_RELATION_TREE_CHANGED_EVENT,
@@ -1760,7 +1763,11 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     if (r.kind === "mount") {
                         const it = r.item;
                         const name = it.name || (it.path ? basename(it.path) : it.targetId || "");
-                        const sub = it.kind === "file" ? mountPathHint(it.path || "") : "";
+                        const merged = it.kind === "file" && Array.isArray(it.merge) && it.merge.length >= 2;
+                        // 合并挂载不显示 merge://uid,直接说清有几个源;悬停看完整源清单
+                        const sub = merged
+                            ? `合并 ${it.merge!.length} 个源`
+                            : (it.kind === "file" ? mountPathHint(it.path || "") : "");
                         // 图标与思源文档树一致:文档/笔记本显示其自定义图标(emoji),
                         // 未设置时用与思源相同的默认图标(子文档数>0 用"文件夹"形态,否则"文档"形态)
                         let icon: string;
@@ -1786,7 +1793,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         <li class="syfe-mtree__row syfe-mtree__row--mount${r.expanded ? " syfe-mtree__row--open" : ""}${mountLocateFlashUid === r.uid ? " syfe-mtree__row--flash" : ""}"
                             data-idx="${i}" data-mount-uid="${escapeHTML(r.uid)}" draggable="${dragMode ? "true" : "false"}"
                             style="padding-left:${pad}px"
-                            title="${escapeHTML(it.kind === "file" ? (it.path || name) : (it.targetId || name))}">
+                            title="${escapeHTML(merged ? `合并挂载:${it.merge!.join(" + ")}` : (it.kind === "file" ? (it.path || name) : (it.targetId || name)))}">
                             ${arrow}
                             <span class="syfe-mtree__icon">${icon}</span>
                             <span class="syfe-mtree__text">
@@ -2265,6 +2272,19 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             });
                         },
                     },
+                    // 合并挂载:从已挂载的文件夹里选 2+ 个合成一个节点,物理目录不动
+                    {
+                        icon: "iconFolder",
+                        label: `合并挂载${where}`,
+                        click: () => {
+                            openMergeMountDialog(where, (name, sources) => {
+                                void uidOf().then(async uid => {
+                                    const it = await addMergeMount(plugin as any, {name, sources}, uid);
+                                    showMessage(it ? `已合并挂载:${it.name}` : "合并挂载失败:挂载位置已不存在", 3000, it ? "info" : "error");
+                                });
+                            });
+                        },
+                    },
                     // 百度网盘目录(readDir 原生支持 bdpan:// 路径,挂完可直接逐级列目录)
                     {
                         icon: "iconCloud",
@@ -2491,6 +2511,47 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 // renameMountItemName 落盘;动作的编辑经 updateMountItem 原地更新)
                 if (row.kind === "file" || (row.kind === "mount" && row.item.kind === "file")) {
                     const lkPath = row.kind === "file" ? row.path : row.item.path!;
+                    // 合并挂载:目录是多个源的联合视图,文件只是按源顺序解析到的真实文件。
+                    // 不套用文件树菜单(新建/重命名/删除在联合视图里语义不成立),只给
+                    // 复制路径与挂载行自己的改名/取消挂载。
+                    if (isMergePath(lkPath)) {
+                        const menu = new Menu();
+                        menu.addItem({icon: "iconCopy", label: "复制路径", click: () => {
+                            void copyText(lkPath).then(ok => showMessage(ok ? "路径已复制" : "复制失败", 2000, ok ? "info" : "error"));
+                        }});
+                        if (row.kind === "mount") {
+                            const it = row.item;
+                            menu.addSeparator();
+                            menu.addItem({icon: "iconEdit", label: "重命名", click: () => {
+                                const dlg = new Dialog({
+                                    title: "重命名合并挂载",
+                                    content: `<div class="b3-dialog__content"><input id="syfe-merge-rename" class="b3-text-field fn__block" value="${it.name.replace(/"/g, "&quot;")}" /></div>`,
+                                    width: "420px",
+                                });
+                                const input = dlg.element.querySelector("#syfe-merge-rename") as HTMLInputElement;
+                                input.focus();
+                                input.select();
+                                const commit = () => {
+                                    const name = input.value.trim();
+                                    if (name && name !== it.name) {
+                                        void renameMountItemName(it.uid, name).then(ok => {
+                                            if (ok) showMessage("已重命名", 1500, "info");
+                                        });
+                                    }
+                                    dlg.destroy();
+                                };
+                                input.addEventListener("keydown", (ke: KeyboardEvent) => {
+                                    if (ke.key === "Enter") commit();
+                                });
+                                dlg.element.querySelector(".b3-dialog__content")!.insertAdjacentHTML("afterend",
+                                    `<div class="b3-dialog__content"><div class="b3-dialog__actions" style="padding-top:4px;"><button class="b3-button b3-button--text" id="syfe-merge-rename-ok">确定</button></div></div>`);
+                                dlg.element.querySelector("#syfe-merge-rename-ok")!.addEventListener("click", commit);
+                            }});
+                            menu.addItem({icon: "iconTrashcan", label: "取消挂载", click: () => unmountMountRow(row as Extract<Row, {kind: "mount"}>)});
+                        }
+                        menu.open({x: e.clientX, y: e.clientY});
+                        return;
+                    }
                     const lkIsAction = isActionPath(lkPath);
                     if (isWeblinkPath(lkPath) || isBmarksPath(lkPath) || lkIsAction) {
                         const isMountRow = row.kind === "mount";

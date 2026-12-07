@@ -11,6 +11,7 @@ import {VIRTUAL_PREFIX, NOTEBOOK_PREFIX, virtualId} from "./utils/virtual-tree";
 import {querySQL} from "./api/file";
 import {soloImageInfo, SoloImage} from "./utils/blocks";
 import {LIBRARY_ROOT} from "./utils/library-path";
+import {mergeVPath, rebuildMergeRegistry, isMergePath} from "./utils/merge-mount";
 
 // 可挂载类型:
 //   file     真实文件/文件夹(来自插件文件树的右键菜单,isDir 已知,无需再探测)
@@ -36,6 +37,9 @@ export interface MountItem {
     path?: string;               // kind=file:真实路径
     targetId?: string;           // kind=doc:docId;kind=block:blockId
     isDir?: boolean;             // kind=file:是否文件夹(挂载时已知,避免 readDir 猜不出)
+    // kind=file 且为「合并挂载」:参与合并的源文件夹路径(顺序即同名优先级)。
+    // 有值时 path 固定为 merge://<uid>,目录内容由 api/file 多源合并得出。
+    merge?: string[];
     img?: MountItemImage;        // kind=block 且整段单图:图片信息快照(菜单缩略图用)
     children: MountItem[];       // 显式嵌套挂载(与"自动子项"不同,自动子项不落盘)
 }
@@ -67,13 +71,20 @@ function sanitizeItem(raw: any): MountItem | null {
     if (kind !== "file" && kind !== "doc" && kind !== "notebook" && kind !== "block") return null;
     if (kind === "file" && typeof raw.path !== "string") return null;
     if (kind !== "file" && typeof raw.targetId !== "string") return null;
+    const uid = typeof raw.uid === "string" && raw.uid ? raw.uid : newUid();
+    // 合并挂载:至少两个源才成立;path 一律用 merge://<uid>,源清单存在 merge 字段
+    const merge = kind === "file" && Array.isArray(raw.merge)
+        ? raw.merge.filter((s: unknown): s is string => typeof s === "string" && !!s.trim())
+        : [];
+    const merged = merge.length >= 2;
+    const path = merged ? mergeVPath(uid) : (typeof raw.path === "string" ? raw.path : undefined);
     return {
-        uid: typeof raw.uid === "string" && raw.uid ? raw.uid : newUid(),
+        uid,
         kind,
         name: String(raw.name || raw.path || raw.targetId || ""),
-        ...(typeof raw.path === "string" ? {path: raw.path} : {}),
+        ...(path ? {path} : {}),
         ...(typeof raw.targetId === "string" ? {targetId: raw.targetId} : {}),
-        ...(raw.isDir !== undefined ? {isDir: !!raw.isDir} : {}),
+        ...(merged ? {merge, isDir: true} : (raw.isDir !== undefined ? {isDir: !!raw.isDir} : {})),
         ...(raw.img && typeof raw.img.src === "string" && raw.img.src
             ? {img: {src: String(raw.img.src), alt: String(raw.img.alt || ""), title: String(raw.img.title || "")}}
             : {}),
@@ -81,6 +92,19 @@ function sanitizeItem(raw: any): MountItem | null {
             ? raw.children.map(sanitizeItem).filter(Boolean) as MountItem[]
             : [],
     };
+}
+
+// 把当前树里的合并挂载源清单同步给 api 层(api/file 不能反向 import 本模块)
+function syncMergeRegistry(): void {
+    const flat: Array<{uid: string; merge?: string[]}> = [];
+    const walk = (list: MountItem[]) => {
+        for (const it of list) {
+            flat.push({uid: it.uid, merge: it.merge});
+            walk(it.children || []);
+        }
+    };
+    walk(roots);
+    rebuildMergeRegistry(flat);
 }
 
 function dispatchChanged(): void {
@@ -93,6 +117,7 @@ function dispatchChanged(): void {
 
 async function persist(): Promise<void> {
     if (!saver) return;
+    syncMergeRegistry();
     try {
         await saver({version: 1, roots, customOrder: autoOrder});
     } catch (e) {
@@ -123,6 +148,7 @@ export async function initMountTree(plugin: Plugin, dispatch = true): Promise<vo
         roots = [];
     }
     loaded = true;
+    syncMergeRegistry();
     // 后台刷新 block 挂载项的单图快照/显示名(老数据补齐、跨会话改动同步),
     // 不阻塞布局就绪;查询失败静默,下次打开挂载目标菜单时还会再刷
     void refreshBlockMountImages();
@@ -250,6 +276,42 @@ export async function addMountItem(
             dispatchChanged();
             return dup;
         }
+        roots.push(item);
+    }
+    await persist();
+    dispatchChanged();
+    return item;
+}
+
+// 新建合并挂载:把 2 个以上已挂载的文件夹合成一个挂载节点,物理目录不动。
+// 源可以是本地目录 / 百度网盘 / OneDrive / 远程 Git 仓库(凡是 readDir 认识的路径),
+// 目录内容由 api/file.ts 的 merge 分支逐层合并;同名文件以靠前的源为准。
+export async function addMergeMount(
+    plugin: Plugin,
+    input: {name: string; sources: string[]},
+    parentUid?: string | null,
+): Promise<MountItem | null> {
+    if (!loaded) await initMountTree(plugin);
+    // 源去重,且不许把合并挂载再套进合并挂载(会形成套娃解析,语义也混乱)
+    const sources = Array.from(new Set(
+        (input.sources || []).filter((s): s is string => typeof s === "string" && !!s.trim() && !isMergePath(s)),
+    ));
+    if (sources.length < 2) return null;
+    const uid = newUid();
+    const item: MountItem = {
+        uid,
+        kind: "file",
+        name: String(input.name || "").trim() || sources.map(s => s.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || s).join(" + "),
+        path: mergeVPath(uid),
+        isDir: true,
+        merge: sources,
+        children: [],
+    };
+    if (parentUid) {
+        const parent = findMountItem(parentUid);
+        if (!parent) return null;
+        parent.children.push(item);
+    } else {
         roots.push(item);
     }
     await persist();
