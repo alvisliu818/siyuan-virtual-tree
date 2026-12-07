@@ -6,13 +6,10 @@ import type {Plugin, Protyle} from "siyuan";
 import {openFilePicker} from "../components/file-picker";
 import {toPasteableUrl, toMarkdownFileLink} from "../utils/system-path";
 import {basename} from "../utils/path";
+import {emitBacklinkRefresh} from "../utils/backlink-events";
 
-// 触发反向链接面板刷新(自定义事件,backlink-panel 监听后按路径匹配重扫)
-const BACKLINK_REFRESH_EVENT = "syfe:backlink-refresh";
-
-export function emitBacklinkRefresh(path: string): void {
-    window.dispatchEvent(new CustomEvent(BACKLINK_REFRESH_EVENT, {detail: {path}}));
-}
+// 兼容既有导入入口:刷新事件已下沉到 utils/backlink-events(含跨窗口广播)
+export {emitBacklinkRefresh};
 
 // 删除光标前残留的斜杆命令文本(如 "/file")
 // 思源对插件项不会自动删除已输入的关键字(内置项才会 deleteContents),这里兜底清理

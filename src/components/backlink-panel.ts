@@ -3,7 +3,17 @@
 // - 思源文档块 → siyuan://blocks/<id> 协议(思源打开文档并定位块)
 // - 文件 → openFileTab 按扩展名分发页签(入链定位到引用所在行,出链带上目标位置)
 import {showMessage} from "siyuan";
-import {BacklinkItem, backlinkPosBadgeHTML, findBacklinksCached, findOutlinksCached} from "../utils/backlink";
+import {
+    BacklinkItem,
+    backlinkPosBadgeHTML,
+    clearBacklinkCache,
+    findBacklinksCached,
+    findBacklinksFromSource,
+    findOutlinksCached,
+    resolveBacklinkAnchors,
+} from "../utils/backlink";
+import {subscribeBacklinkRefresh, type BacklinkRefreshDetail} from "../utils/backlink-events";
+import {normPath} from "../utils/wikilink";
 import {openFileTab} from "../tabs/editor-tab";
 import {setPendingReveal} from "../editor/model-manager";
 import {setPendingRef, FileRef} from "../utils/file-ref";
@@ -84,6 +94,13 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
     const modeData: {in?: BacklinkItem[]; out?: BacklinkItem[]} = {};
     const counts = {in: "", out: ""};
     let bodyShows: "in" | "out" | null = null;
+    // 外部刷新代次:扫描在途时又保存了文件,旧结果直接丢弃并重扫,避免把
+    // 事件发生前的内容渲染出来。refreshSeq 用于中止增量更新的异步尾部。
+    let revision = 0;
+    let refreshSeq = 0;
+    // 扫描在途时又请求了加载(切目标 / 手动刷新 / 事件重扫):排队等当前扫描
+    // 结束再跑,避免 loading 直接吞掉请求导致面板停在空白/旧数据。
+    let pendingLoad: {force: boolean} | null = null;
 
     const el = document.createElement("div");
     // 初始类名跟随 opts.expanded(dock 常驻展开):collapsed 类控制 body/tabs 显隐
@@ -190,14 +207,32 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
     // 扫描是长耗时操作,期间用户可能切 tab —— 用 loadMode 快照,完成后数据入
     // modeData;只有「当前 mode 仍是发起时的模式」才直接渲染,否则由 tab 切换
     // 逻辑按 modeData/dirty 决定展示(避免旧模式的响应渲染进新模式的面板)。
+    const runPendingLoad = () => {
+        if (!pendingLoad || loading) return;
+        if (collapsed) {
+            // 用户已把面板收起:保持「收起不扫描」,下次展开再取最新数据
+            pendingLoad = null;
+            return;
+        }
+        const next = pendingLoad;
+        pendingLoad = null;
+        void load(next.force);
+    };
+
     const load = async (force = false) => {
-        if (loading) return;
+        if (loading) {
+            // 在途扫描结束会统一处理;强制刷新不能丢
+            pendingLoad = {force: force || pendingLoad?.force === true};
+            return;
+        }
+        pendingLoad = null;
         if (!target) {
             body.innerHTML = `<div class="syfe-backlink__hint">打开文件页签后自动跟随显示其双链</div>`;
             return;
         }
         loading = true;
         const t = ++token;
+        const rev = revision;
         const loadMode = mode;
         body.innerHTML = `<div class="syfe-backlink__hint">扫描引用中…</div>`;
         bodyShows = null;
@@ -211,11 +246,22 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
             failed = String(e);
         }
         loading = false;
-        if (t !== token) return; // 面板已销毁/换目标
+        if (t !== token) {
+            // 切目标/销毁导致旧扫描作废:把排队的新请求跑起来
+            runPendingLoad();
+            return;
+        }
+        if (rev !== revision) {
+            // 扫描期间发生了保存/文件系统变化:当前结果可能已经过期,重扫
+            pendingLoad = null;
+            if (!collapsed && target) void load(true);
+            return;
+        }
         if (failed !== null) {
             if (mode === loadMode) {
                 body.innerHTML = `<div class="syfe-backlink__hint">扫描失败: ${escapeHTML(failed)}</div>`;
             }
+            runPendingLoad();
             return;
         }
         dirty[loadMode] = false;
@@ -224,12 +270,16 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
         counts[loadMode] = items!.length > 0 ? String(items!.length) : "";
         if (mode !== loadMode) {
             // 扫描期间切走了:数据已入 modeData,当前模式若有干净数据立即展示,否则补载
-            if (!showMode(mode) && !loading) void load(dirty[mode]);
+            const forceNext = dirty[mode] || (pendingLoad as {force: boolean} | null)?.force === true;
+            pendingLoad = null;
+            if (!showMode(mode)) void load(forceNext);
+            else runPendingLoad();
             return;
         }
         updateCount();
         render(items!);
         bodyShows = loadMode;
+        runPendingLoad();
     };
 
     header.addEventListener("click", (e) => {
@@ -280,15 +330,150 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
         }
     });
 
-    // 外部请求刷新(如斜杆命令插入了指向本文件的链接 / 文件保存):目标匹配则全量失效;
-    // 收起状态不强制展开、不扫描(没点开就不扫描),展开后才重扫
-    const onRefreshRequest = (e: Event) => {
-        const p = (e as CustomEvent)?.detail?.path;
-        if (!p || p !== target) return;
-        invalidateAll();
-        if (!collapsed) void load(true);
+    // ===== 自动刷新 =====
+    // 事件分三类:
+    //  - save(保存了某个文件):当前目标就是该文件 → 重算锚点/出链;否则只重读
+    //    这个来源文件,增量替换它在入链列表里的条目(不再全库重扫)。
+    //  - target(斜杆/双链补全向某个文件插入了新引用):该目标的所有入链全量重扫。
+    //  - all(新建/删除/改名/移动/同步):所有面板失效,展开的当前模式全量重扫。
+    const sameAsTarget = (path: string): boolean => !!path && !!target && normPath(path) === normPath(target);
+
+    const applyInItems = (items: BacklinkItem[]) => {
+        modeData.in = items;
+        dirty.in = false;
+        counts.in = items.length > 0 ? String(items.length) : "";
+        opts?.onInLinks?.(items);
+        if (mode === "in" && !collapsed) {
+            updateCount();
+            render(items);
+            bodyShows = "in";
+        }
     };
-    window.addEventListener("syfe:backlink-refresh", onRefreshRequest);
+
+    const refreshSourceAfterSave = async (sourcePath: string, seq: number, targetAtStart: string) => {
+        const items = await findBacklinksFromSource(sourcePath, targetAtStart);
+        if (seq !== refreshSeq || target !== targetAtStart) return;
+        const existing = modeData.in;
+        if (existing === undefined) {
+            // 入链还没扫过:只标脏,等展开/切到入链时按新缓存扫
+            dirty.in = true;
+            if (!collapsed && mode === "in" && !loading) void load(true);
+            return;
+        }
+        const normSrc = normPath(sourcePath);
+        const hadSource = existing.some(it => it.kind === "md-file" && normPath(it.sourcePath) === normSrc);
+        if (!hadSource && items.length === 0) {
+            // 这个来源本来就没引用当前目标,保存它不影响入链,不做无谓重渲染
+            dirty.in = false;
+            return;
+        }
+        const kept: BacklinkItem[] = [];
+        let insertAt = -1;
+        for (const it of existing) {
+            if (it.kind === "md-file" && normPath(it.sourcePath) === normSrc) {
+                // 同一来源的旧条目全部拿掉,用刚保存的内容重新生成(链接可能增删/换行)
+                if (insertAt < 0) insertAt = kept.length;
+                continue;
+            }
+            kept.push(it);
+        }
+        // 插回原位置,避免每次保存后条目在列表里来回跳
+        const at = insertAt >= 0 ? insertAt : kept.length;
+        kept.splice(at, 0, ...items);
+        applyInItems(kept);
+    };
+
+    const refreshTargetAfterSave = async (seq: number, targetAtStart: string) => {
+        // 入链:其他来源没变,只需按新内容重算锚点对应行;行号槽数据一起更新
+        if (modeData.in !== undefined) {
+            try {
+                await resolveBacklinkAnchors(targetAtStart, modeData.in);
+            } catch {
+                // 读不到目标文件时保持原条目,不阻断出链刷新
+            }
+            if (seq !== refreshSeq || target !== targetAtStart) return;
+            dirty.in = false;
+            counts.in = modeData.in.length > 0 ? String(modeData.in.length) : "";
+            opts?.onInLinks?.(modeData.in);
+            if (mode === "in" && !collapsed) {
+                updateCount();
+                render(modeData.in);
+                bodyShows = "in";
+            }
+        } else {
+            dirty.in = true;
+        }
+
+        // 出链:只依赖被保存文件自身,按需重读(不重扫其他文件)
+        if (modeData.out !== undefined) dirty.out = true;
+        if (collapsed) return;
+        if (mode === "out") {
+            if (modeData.out !== undefined) {
+                try {
+                    const out = await findOutlinksCached(targetAtStart, {force: true});
+                    if (seq !== refreshSeq || target !== targetAtStart) return;
+                    modeData.out = out;
+                    dirty.out = false;
+                    counts.out = out.length > 0 ? String(out.length) : "";
+                    if (mode === "out" && !collapsed) {
+                        updateCount();
+                        render(out);
+                        bodyShows = "out";
+                    }
+                } catch {
+                    dirty.out = true;
+                }
+            } else if (!loading) {
+                void load(true);
+            }
+        } else if (mode === "in" && modeData.in === undefined && !loading) {
+            void load(true);
+        }
+    };
+
+    const handleRefresh = (detail: BacklinkRefreshDetail) => {
+        // 事件到达即失效本窗口的数据层缓存;indexChanged 还要重建短链文件名索引
+        clearBacklinkCache(detail.indexChanged === true);
+        revision++;
+        refreshSeq++;
+        if (!target) return;
+        const all = detail.all === true || detail.kind === "all";
+        // 扫描在途:只标脏;load 完成时会发现 revision 变了并重扫当前模式
+        if (loading) {
+            if (all) {
+                invalidateAll();
+            } else {
+                dirty.in = true;
+                if (detail.kind !== "save" || sameAsTarget(detail.path || "")) dirty.out = true;
+            }
+            return;
+        }
+        if (all) {
+            invalidateAll();
+            if (!collapsed) void load(true);
+            return;
+        }
+        const path = detail.path || "";
+        if (!path) return;
+        if (detail.kind === "target") {
+            // 新引用插入:目标文件的入链变了,全量重扫一次;其余目标不受影响
+            if (!sameAsTarget(path)) return;
+            invalidateAll();
+            if (!collapsed) void load(true);
+            return;
+        }
+        // kind=save
+        const seq = refreshSeq;
+        const targetAtStart = target;
+        if (sameAsTarget(path)) {
+            dirty.in = true;
+            dirty.out = true;
+            void refreshTargetAfterSave(seq, targetAtStart);
+        } else {
+            void refreshSourceAfterSave(path, seq, targetAtStart);
+        }
+    };
+    const unsubscribeRefresh = subscribeBacklinkRefresh(handleRefresh);
 
     // opts.expanded(dock 常驻)创建即首扫;页签内嵌收起面板保持懒加载
     if (!collapsed && target) void load();
@@ -298,6 +483,8 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
         setTarget(path: string) {
             if (path === target) return;
             target = path;
+            refreshSeq++;
+            token++;
             dirty.in = false;
             dirty.out = false;
             modeData.in = undefined;
@@ -310,11 +497,16 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
             if (!collapsed) void load();
         },
         refresh() {
+            refreshSeq++;
+            token++;
             invalidateAll();
             void load(true);
         },
         dispose() {
-            window.removeEventListener("syfe:backlink-refresh", onRefreshRequest);
+            refreshSeq++;
+            token++;
+            pendingLoad = null;
+            unsubscribeRefresh();
         },
         isExpanded() {
             return !collapsed;
