@@ -70,8 +70,13 @@ function formatTime(seconds: number | undefined): string {
         : `${m}:${String(s).padStart(2, "0")}`;
 }
 
+interface MediaEmbedOptions {
+    /** 本地媒体：把相对/绝对路径解析成可播放的 blob URL */
+    resolveSrc?: (src: string) => Promise<string | null>;
+}
+
 class MediaEmbedWidget extends WidgetType {
-    constructor(readonly source: string) {
+    constructor(readonly source: string, readonly resolveSrc?: MediaEmbedOptions["resolveSrc"]) {
         super();
     }
 
@@ -81,6 +86,28 @@ class MediaEmbedWidget extends WidgetType {
 
     get estimatedHeight(): number {
         return 380;
+    }
+
+    private applySource(media: HTMLMediaElement, spec: MediaEmbedSpec, stage: HTMLElement): void {
+        if (!spec.local) {
+            media.src = spec.embedUrl || spec.url;
+            return;
+        }
+        if (!this.resolveSrc) {
+            stage.textContent = "无法读取本地媒体：缺少资源解析器";
+            return;
+        }
+        void this.resolveSrc(spec.url).then((url) => {
+            if (!media.isConnected) return;
+            if (!url) {
+                stage.textContent = `无法读取本地媒体：${spec.url}`;
+                return;
+            }
+            media.src = url;
+        }).catch((e) => {
+            if (!media.isConnected) return;
+            stage.textContent = `无法读取本地媒体：${(e as Error)?.message || e}`;
+        });
     }
 
     toDOM(): HTMLElement {
@@ -120,6 +147,7 @@ class MediaEmbedWidget extends WidgetType {
             e.stopPropagation();
             window.open(spec.url, "_blank", "noopener");
         });
+        if (spec.local) open.style.display = "none";
         head.appendChild(open);
         wrap.appendChild(head);
 
@@ -142,7 +170,7 @@ class MediaEmbedWidget extends WidgetType {
             video.controls = true;
             video.preload = "metadata";
             video.playsInline = true;
-            video.src = spec.embedUrl || spec.url;
+            this.applySource(video, spec, stage);
             video.addEventListener("loadedmetadata", () => {
                 if (spec.start !== undefined && Number.isFinite(video.duration)) {
                     try {
@@ -163,7 +191,7 @@ class MediaEmbedWidget extends WidgetType {
             audio.className = "syfe-media-embed__media";
             audio.controls = true;
             audio.preload = "metadata";
-            audio.src = spec.embedUrl || spec.url;
+            this.applySource(audio, spec, stage);
             audio.addEventListener("loadedmetadata", () => {
                 if (spec.start !== undefined && Number.isFinite(audio.duration)) {
                     try {
@@ -220,21 +248,21 @@ class MediaEmbedWidget extends WidgetType {
     }
 }
 
-function buildDecorations(state: EditorState): DecorationSet {
+function buildDecorations(state: EditorState, opts: MediaEmbedOptions = {}): DecorationSet {
     const ranges: Array<Range<Decoration>> = [];
     for (const block of scanBlocks(state)) {
         ranges.push(Decoration.replace({
-            widget: new MediaEmbedWidget(block.source),
+            widget: new MediaEmbedWidget(block.source, opts.resolveSrc),
             block: true,
         }).range(block.from, block.to));
     }
     return Decoration.set(ranges, true);
 }
 
-export function cm6MediaEmbed(): Extension[] {
+export function cm6MediaEmbed(opts: MediaEmbedOptions = {}): Extension[] {
     const field = StateField.define<DecorationSet>({
-        create: (state) => buildDecorations(state),
-        update: (value, tr) => tr.docChanged ? buildDecorations(tr.state) : value.map(tr.changes),
+        create: (state) => buildDecorations(state, opts),
+        update: (value, tr) => tr.docChanged ? buildDecorations(tr.state, opts) : value.map(tr.changes),
         provide: (f) => EditorView.decorations.from(f),
     });
     return [field];

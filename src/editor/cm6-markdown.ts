@@ -1034,7 +1034,7 @@ export function createCm6MarkdownEditor(
             // LMath 图块只认 _graph/_system/_derivate 三种语言，先于通用代码块接管
             ...(opts.lmath ? [Prec.high(cm6LmathPlots())] : []),
             // 远程媒体块只认 ```media，先于通用代码块接管
-            ...(opts.mediaEmbed ? [Prec.high(cm6MediaEmbed())] : []),
+            ...(opts.mediaEmbed ? [Prec.high(cm6MediaEmbed({resolveSrc: opts.resolveImageSrc}))] : []),
             // Logseq 块标记/块引用：TODO 标记 + ((id)) 芯片 + {{embed ((id))}}
             ...(opts.logseqBlocks ? [Prec.high(cm6LogseqBlocks({
                 currentPath: opts.currentPath,

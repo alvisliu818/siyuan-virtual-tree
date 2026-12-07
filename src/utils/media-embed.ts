@@ -1,4 +1,4 @@
-// 远程媒体嵌入（media-extended 的最小版）。
+// 远程/本地媒体嵌入（media-extended 的最小版）。
 //
 // ```media
 // https://www.youtube.com/watch?v=...
@@ -8,7 +8,8 @@
 // height: 420
 // ```
 //
-// 只负责把 URL 归一化成可嵌入地址；不下载、不解析视频元数据、不做播放列表。
+// 也支持本地音视频：`![[video.mp4]]`、`video-test/lesson.mp4`。
+// 只负责把地址归一化成可嵌入地址；不下载、不解析视频元数据、不做播放列表。
 import {parseMediaTime} from "./media-timestamp";
 
 export type MediaEmbedKind = "youtube" | "bilibili" | "vimeo" | "video" | "audio" | "link";
@@ -21,6 +22,8 @@ export interface MediaEmbedSpec {
     url: string;
     /** iframe / video / audio 的地址；link 类型为空 */
     embedUrl?: string;
+    /** 本地文件：由宿主解析成 blob URL 后再播放 */
+    local?: boolean;
     title: string;
     start?: number;
     end?: number;
@@ -60,13 +63,26 @@ function vimeoId(url: URL): string | null {
     return m ? m[1]! : null;
 }
 
-function directKind(url: URL): "video" | "audio" | null {
-    const m = /\.([a-z0-9]+)$/i.exec(url.pathname);
+function directKindOfPath(path: string): "video" | "audio" | null {
+    const clean = String(path || "").split(/[?#]/)[0] || "";
+    const m = /\.([a-z0-9]+)$/i.exec(clean);
     if (!m) return null;
     const ext = m[1]!.toLowerCase();
     if (["mp4", "webm", "ogv", "mov", "m4v"].includes(ext)) return "video";
     if (["mp3", "m4a", "wav", "ogg", "flac", "aac"].includes(ext)) return "audio";
     return null;
+}
+
+function directKind(url: URL): "video" | "audio" | null {
+    return directKindOfPath(url.pathname);
+}
+
+/** `![[demo.mp4|别名]]` → {src: "demo.mp4", alias: "别名"} */
+function unwrapEmbedSource(line: string): {src: string; alias: string} {
+    const m = /^!\[\[([^\]]+)\]\]$/.exec(line);
+    if (!m) return {src: line, alias: ""};
+    const parts = m[1]!.split("|");
+    return {src: (parts[0] || "").trim(), alias: parts.slice(1).join("|").trim()};
 }
 
 function withMediaFragment(url: string, start?: number, end?: number): string {
@@ -103,13 +119,40 @@ export function parseMediaEmbedBlock(source: string): MediaEmbedSpec {
             }
             continue;
         }
-        if (!rawUrl && /^https?:\/\//i.test(line)) {
-            rawUrl = line;
-            continue;
+        if (!rawUrl) {
+            const source = unwrapEmbedSource(line);
+            if (/^https?:\/\//i.test(source.src) || directKindOfPath(source.src)) {
+                rawUrl = source.src;
+                if (source.alias && !title) title = source.alias;
+                continue;
+            }
         }
         throw new Error(`无法识别的行：${line}`);
     }
-    if (!rawUrl) throw new Error("缺少媒体 URL");
+    if (!rawUrl) throw new Error("缺少媒体地址");
+    if (!/^https?:\/\//i.test(rawUrl)) {
+        const clean = rawUrl.split(/[?#]/)[0] || "";
+        const localKind = directKindOfPath(clean);
+        if (!localKind) throw new Error("本地媒体只支持视频/音频文件");
+        if (start === undefined) {
+            const t = /[#?&]t=([\d.:]+)/.exec(rawUrl);
+            const parsed = t ? parseMediaTime(t[1]!) : null;
+            if (parsed !== null) start = parsed;
+        }
+        if (end !== undefined && start !== undefined && end <= start) {
+            throw new Error("end 必须大于 start");
+        }
+        return {
+            kind: localKind,
+            label: localKind === "audio" ? "本地音频" : "本地视频",
+            url: clean,
+            local: true,
+            title: title || (localKind === "audio" ? "本地音频" : "本地视频"),
+            start,
+            end,
+            height: localKind === "audio" ? 64 : clampHeight(height),
+        };
+    }
     let url: URL;
     try {
         url = new URL(rawUrl);

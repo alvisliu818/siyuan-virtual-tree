@@ -251,9 +251,10 @@ const MEDIA_MIME_MAP: Record<string, string> = {
     ".amr": "audio/amr",
 };
 
-// 根据路径扩展名推断音视频 MIME 类型
+// 根据路径扩展名推断图片或音视频 MIME(本地资源 blob URL 需要正确的 type)
 export function getMediaMime(path: string): string {
-    return MEDIA_MIME_MAP[extname(path)] || "application/octet-stream";
+    const ext = extname(path);
+    return IMAGE_MIME_MAP[ext] || MEDIA_MIME_MAP[ext] || "application/octet-stream";
 }
 
 // 格式化文件体积
