@@ -255,5 +255,7 @@
   "annotationReanchored": "Text re-selected (note kept)",
   "annotationReanchorNone": "Only text annotations can be re-anchored (use Re-capture for regions)",
   "openDaemonPanel": "Background service",
-  "openAttachmentManager": "Attachment Manager"
+  "openAttachmentManager": "Attachment Manager",
+  "dialogToTab": "Move current dialog to a tab",
+  "dialogToWindow": "Open current dialog in a window"
 }

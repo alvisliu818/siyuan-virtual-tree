@@ -2,6 +2,7 @@
 // 命令执行分离在 utils/shell-commands.ts；这里只负责编辑、列表与结果展示。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
+import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 import {
     createShellCommand,
     getShellCommands,
@@ -83,7 +84,7 @@ function openResultDialog(plugin: Plugin, def: ShellCommandDef, result: ShellRun
     }
 }
 
-export function openShellCommandsDialog(plugin: Plugin): void {
+export function openShellCommandsDialog(plugin: Plugin): Dialog {
     let editing: ShellCommandDef | null = null;
     const list = getShellCommands();
 
@@ -251,4 +252,7 @@ export function openShellCommandsDialog(plugin: Plugin): void {
     const workspace = getWorkspacePath();
     setStatus(workspace ? `工作空间：${workspace}` : "未读取到工作空间路径");
     renderList();
+    markDialogHost(dialog, "shellCommands", "Shell 命令");
+    decorateDialogHost(plugin, dialog, {title: "Shell 命令", factoryId: "shellCommands"});
+    return dialog;
 }
