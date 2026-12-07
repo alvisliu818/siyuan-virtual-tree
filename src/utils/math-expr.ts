@@ -1,7 +1,8 @@
 // 极简数学表达式解析器（LMath 最小图形用）
 //
-// 只接受一个变量 x，支持 + - * / ^、括号、隐式乘法（2x、2sin(x)）、
-// 常量 pi/e/tau，以及常用单参/双参函数。没有 eval / new Function，
+// 支持一个自变量（默认 x，参数方程可传 t，极坐标可传 theta），
+// + - * / ^、括号、隐式乘法（2x、2sin(x)）、常量 pi/e/tau，
+// 以及常用单参/双参函数。没有 eval / new Function，
 // 因此笔记里的表达式不能执行任意 JavaScript。
 export type MathFunction = (x: number) => number;
 
@@ -41,8 +42,10 @@ export function normalizeMathExpression(source: string): string {
         .replace(/\\cdot|\\times/g, "*")
         .replace(/\\div/g, "/")
         .replace(/\\pi/g, "pi")
+        .replace(/\\theta/g, "theta")
         .replace(/\\(sin|cos|tan|asin|acos|atan|sinh|cosh|tanh|sqrt|abs|exp|ln|log|floor|ceil|round|sign|min|max|pow)\b/g, "$1")
         .replace(/[πΠ]/g, "pi")
+        .replace(/θ/g, "theta")
         .replace(/[×·]/g, "*")
         .replace(/÷/g, "/")
         .replace(/[−–]/g, "-")
@@ -86,7 +89,7 @@ function tokenize(source: string): Token[] {
 
 class Parser {
     private pos = 0;
-    constructor(private readonly tokens: Token[]) {}
+    constructor(private readonly tokens: Token[], private readonly variable = "x") {}
 
     parse(): Node {
         const node = this.parseAdd();
@@ -161,7 +164,7 @@ class Parser {
         }
         if (token.t === "id") {
             this.pos++;
-            if (token.v === "x") return {k: "var"};
+            if (token.v === this.variable) return {k: "var"};
             if (Object.prototype.hasOwnProperty.call(CONSTANTS, token.v)) {
                 return {k: "num", v: CONSTANTS[token.v]!};
             }
@@ -214,10 +217,10 @@ function evaluate(node: Node, x: number): number {
     }
 }
 
-export function compileMathExpression(source: string): MathFunction {
+export function compileMathExpression(source: string, variable = "x"): MathFunction {
     const normalized = normalizeMathExpression(source);
     if (!normalized) throw new Error("表达式为空");
-    const ast = new Parser(tokenize(normalized)).parse();
+    const ast = new Parser(tokenize(normalized), variable).parse();
     return (x: number) => {
         try {
             return evaluate(ast, x);

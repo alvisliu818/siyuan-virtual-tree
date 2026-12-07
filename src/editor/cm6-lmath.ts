@@ -12,7 +12,12 @@ const COLORS = ["#4a90d9", "#d64545", "#2e9e5b", "#9b59b6", "#d99528"];
 
 interface PlotSpec {
     label: string;
-    fn: MathFunction;
+    /** 显式 y=f(x) */
+    fn?: MathFunction;
+    /** 参数/极坐标曲线：t → [x,y] */
+    curve?: (t: number) => [number, number];
+    tMin?: number;
+    tMax?: number;
     color: string;
 }
 
@@ -92,6 +97,46 @@ function buildSpecs(lang: string, source: string): PlotSpec[] {
         .filter((line) => line && !line.startsWith("#"));
     if (!lines.length) throw new Error("图块内容为空");
     if (lang === "_graph") {
+        // 参数方程：x(t) / y(t) 各一行
+        const xLine = lines.find((line) => /^x\s*\(\s*t\s*\)\s*=/i.test(line));
+        const yLine = lines.find((line) => /^y\s*\(\s*t\s*\)\s*=/i.test(line));
+        if (xLine && yLine) {
+            const xExpr = /^x\s*\(\s*t\s*\)\s*=\s*(.+)$/i.exec(xLine)![1]!.trim();
+            const yExpr = /^y\s*\(\s*t\s*\)\s*=\s*(.+)$/i.exec(yLine)![1]!.trim();
+            const fx = compileMathExpression(xExpr, "t");
+            const fy = compileMathExpression(yExpr, "t");
+            const tMinLine = lines.find((line) => /^t\s*min\s*[:=]/i.test(line));
+            const tMaxLine = lines.find((line) => /^t\s*max\s*[:=]/i.test(line));
+            const parseBound = (line: string | undefined, fallback: number): number => {
+                if (!line) return fallback;
+                const raw = line.replace(/^t\s*(?:min|max)\s*[:=]\s*/i, "").trim();
+                const value = compileMathExpression(raw) (0);
+                return Number.isFinite(value) ? value : fallback;
+            };
+            return [{
+                label: `参数曲线 x(t)=${xExpr}, y(t)=${yExpr}`,
+                curve: (t) => [fx(t), fy(t)],
+                tMin: parseBound(tMinLine, 0),
+                tMax: parseBound(tMaxLine, Math.PI * 2),
+                color: COLORS[0]!,
+            }];
+        }
+        // 极坐标：r = f(theta) / r(θ) = ...
+        const rLine = lines.find((line) => /^r\s*(?:\(\s*(?:theta|θ)\s*\))?\s*=/i.test(line));
+        if (rLine) {
+            const rExpr = rLine.replace(/^r\s*(?:\(\s*(?:theta|θ)\s*\))?\s*=\s*/i, "").trim();
+            const fr = compileMathExpression(rExpr, "theta");
+            return [{
+                label: `r(θ) = ${rExpr}`,
+                curve: (theta) => {
+                    const r = fr(theta);
+                    return [r * Math.cos(theta), r * Math.sin(theta)];
+                },
+                tMin: 0,
+                tMax: Math.PI * 2,
+                color: COLORS[0]!,
+            }];
+        }
         const expr = extractExpression(lines[0]!);
         return [{label: `y = ${expr}`, fn: compileMathExpression(expr), color: COLORS[0]!}];
     }
@@ -258,27 +303,52 @@ class PlotRenderer {
             ctx.fillText(formatNumber(y), Math.max(2, originX - 3), py);
         }
 
-        // 函数曲线
+        // 函数/曲线
         for (const spec of this.specs) {
             ctx.strokeStyle = spec.color;
             ctx.lineWidth = 2;
             ctx.beginPath();
             let started = false;
             let lastPy = 0;
-            for (let px = 0; px <= w; px++) {
-                const y = spec.fn(this.pxToX(px));
-                if (!Number.isFinite(y) || Math.abs(y) > 1e9) {
-                    started = false;
-                    continue;
+            if (spec.curve) {
+                const steps = 1200;
+                const t0 = spec.tMin ?? 0;
+                const t1 = spec.tMax ?? Math.PI * 2;
+                let lastPx = 0;
+                for (let i = 0; i <= steps; i++) {
+                    const t = t0 + ((t1 - t0) * i) / steps;
+                    const [x, y] = spec.curve(t);
+                    if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e9 || Math.abs(y) > 1e9) {
+                        started = false;
+                        continue;
+                    }
+                    const px = this.xToPx(x);
+                    const py = this.yToPx(y);
+                    if (!started || Math.abs(px - lastPx) > w * 1.5 || Math.abs(py - lastPy) > h * 1.5) {
+                        ctx.moveTo(px, py);
+                        started = true;
+                    } else {
+                        ctx.lineTo(px, py);
+                    }
+                    lastPx = px;
+                    lastPy = py;
                 }
-                const py = this.yToPx(y);
-                if (!started || Math.abs(py - lastPy) > h * 1.5) {
-                    ctx.moveTo(px, py);
-                    started = true;
-                } else {
-                    ctx.lineTo(px, py);
+            } else if (spec.fn) {
+                for (let px = 0; px <= w; px++) {
+                    const y = spec.fn(this.pxToX(px));
+                    if (!Number.isFinite(y) || Math.abs(y) > 1e9) {
+                        started = false;
+                        continue;
+                    }
+                    const py = this.yToPx(y);
+                    if (!started || Math.abs(py - lastPy) > h * 1.5) {
+                        ctx.moveTo(px, py);
+                        started = true;
+                    } else {
+                        ctx.lineTo(px, py);
+                    }
+                    lastPy = py;
                 }
-                lastPy = py;
             }
             ctx.stroke();
         }
@@ -392,6 +462,10 @@ class LmathWidget extends WidgetType {
             error.textContent = `无法绘制：${(e as Error)?.message || e}`;
             wrap.appendChild(error);
             return wrap;
+        }
+        if (this.lang === "_graph") {
+            if (specs[0]?.label.startsWith("r(")) title.textContent = "极坐标";
+            else if (specs[0]?.curve) title.textContent = "参数曲线";
         }
 
         const stage = document.createElement("div");
