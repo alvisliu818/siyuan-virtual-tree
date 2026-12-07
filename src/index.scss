@@ -12646,8 +12646,33 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-size: 11px;
 }
 
-.syfe-occ__body {
+.syfe-occ__templatebar {
     display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+
+    > span:first-child {
+        flex: 0 0 auto;
+    }
+
+    input {
+        flex: 1;
+        min-width: 140px;
+        max-width: 420px;
+    }
+}
+
+.syfe-occ__templatehint {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+}
+
+.syfe-occ__body {    display: flex;
     flex: 1;
     min-height: 0;
     gap: 10px;
