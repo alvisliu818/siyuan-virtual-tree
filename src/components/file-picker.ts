@@ -5,6 +5,7 @@ import {readDir} from "../api/file";
 import {joinPath, basename, dirname, extname} from "../utils/path";
 import {fileIconHTML, folderIconHTML} from "../utils/icons";
 import {getRecents} from "../recent-files";
+import {sortFileEntries} from "../utils/file-name-sort";
 
 interface PickEntry {
     path: string;
@@ -103,8 +104,8 @@ export function openFilePicker(opts: FilePickerOptions): void {
             ? entries.filter(e => e.name.toLowerCase().includes(kw))
             : entries;
         if (!allowDir) matched = matched.filter(e => !e.isDir);
-        // 文件夹优先,再按名称;限制渲染条数避免卡顿
-        matched.sort((a, b) => (a.isDir === b.isDir) ? a.name.localeCompare(b.name) : (a.isDir ? -1 : 1));
+        // 文件夹优先,再按资源管理器式名称排序
+        matched = sortFileEntries(matched);
         const shown = matched.slice(0, 200);
 
         // 无搜索词且扫描完成:顶部展示"最近打开",便于快速插入(去重后不再在"全部文件"重复)

@@ -7,6 +7,7 @@ import {MOUNT_TREE_DOCK_TYPE, IMAGE_EXTENSIONS, getMediaKind} from "../constants
 import {readDir, querySQL, readTextFile, createDocWithMd, lsNotebooks} from "../api/file";
 import {clearGitRepoCache} from "../api/git-repo";
 import {DirEntry} from "../types";
+import {sortFileEntries, compareFileName} from "../utils/file-name-sort";
 import {basename, dirname, joinPath, extname} from "../utils/path";
 import {walkFiles, isDataRootPath} from "../utils/wikilink";
 import {fileIconHTML, folderIconHTML} from "../utils/icons";
@@ -422,12 +423,9 @@ function runExternal(fn: () => Promise<void>): void {
     fn().catch(e => showMessage(`打开失败: ${e?.message || e}`, 3000, "error"));
 }
 
-// 文件夹优先、再按名称(与文件树一致)
+// 文件夹优先、再按资源管理器式名称排序(数字按数值、中文按拼音)
 function sortEntries(entries: DirEntry[]): DirEntry[] {
-    return entries.slice().sort((a, b) => {
-        if (!!a.isDir !== !!b.isDir) return a.isDir ? -1 : 1;
-        return String(a.name).localeCompare(String(b.name));
-    });
+    return sortFileEntries(Array.isArray(entries) ? entries : []);
 }
 
 // 构建侧边栏「虚拟文档树」面板 addDock 配置
@@ -1388,7 +1386,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         .sort((a, b) => {
                             const ra = rank.has(a.docId) ? rank.get(a.docId)! : Number.MAX_SAFE_INTEGER;
                             const rb = rank.has(b.docId) ? rank.get(b.docId)! : Number.MAX_SAFE_INTEGER;
-                            return ra !== rb ? ra - rb : a.displayName.localeCompare(b.displayName);
+                            return ra !== rb ? ra - rb : compareFileName(a.displayName, b.displayName);
                         });
                     if (ordered.length === 0) {
                         out.push({kind: "empty", depth});

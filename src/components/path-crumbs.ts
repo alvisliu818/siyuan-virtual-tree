@@ -10,6 +10,7 @@ import {DirEntry} from "../types";
 import {fileIconHTML, folderIconHTML} from "../utils/icons";
 import {getNativeRequire} from "../utils/native-require";
 import {basename, dirname, joinPath, sepFor} from "../utils/path";
+import {compareFileName} from "../utils/file-name-sort";
 
 // Windows 盘符探测:fs.existsSync 逐字母探测(C 起,A/B 软驱跳过,共几毫秒)。
 // 用于面包屑面板的「磁盘层」:点击盘根分段(如 "E:")时列出 C:\ D:\ E:\ …
@@ -332,7 +333,7 @@ function buildRows(ctx: PathMenuCtx, dir: string, depth: number, out: string[], 
         out.push(`<li class="syfe-mtree__row" style="padding-left:${6 + depth * 14 + 14}px"><span class="syfe-mtree__text"><span class="syfe-mtree__name">(空)</span></span></li>`);
         return;
     }
-    const byName = (a: DirEntry, b: DirEntry) => a.name.localeCompare(b.name);
+    const byName = (a: DirEntry, b: DirEntry) => compareFileName(a.name, b.name);
     const dirs = list.filter(e => e.isDir).sort(byName);
     const files = list.filter(e => !e.isDir).sort(byName);
     let shown = 0;

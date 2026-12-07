@@ -11,6 +11,7 @@ import {isActionPath, actionSpecOf} from "../utils/action-mount";
 import {mailListDir, mailReadFile} from "./outlook-mail";
 import {isGitRepoPath} from "../utils/git-repo-path";
 import {decodeAuto} from "../utils/encoding";
+import {sortFileEntries} from "../utils/file-name-sort";
 import {bumpScanVersion} from "../utils/scan-cache";
 import {
     bdCreateDir,
@@ -304,15 +305,14 @@ export async function mkdir(path: string): Promise<void> {
 // assets 表里已有全部资源路径，直接 SQL 合成目录条目，避免扫描磁盘。
 async function readAssetsDirFromSQL(): Promise<DirEntry[]> {
     const rows = await querySQL("SELECT path FROM assets LIMIT 20000");
-    return rows.map((row: any) => String(row?.path || ""))
+    return sortFileEntries(rows.map((row: any) => String(row?.path || ""))
         .filter((p: string) => p.startsWith("assets/"))
         .map((p: string) => ({
             name: basename(p),
             size: 0,
             isDir: false,
             updated: "",
-        }))
-        .sort((a, b) => a.name.localeCompare(b.name));
+        })));
 }
 
 export async function readDir(path: string): Promise<DirEntry[]> {

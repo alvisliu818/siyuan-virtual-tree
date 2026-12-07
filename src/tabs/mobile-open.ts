@@ -15,6 +15,7 @@ import {createMobileEditor, MobileEditorHandle} from "../editor/mobile-editor";
 import {addRecent} from "../recent-files";
 import {buildFileRefMd, consumePendingRef} from "../utils/file-ref";
 import {DirEntry} from "../types";
+import {sortFileEntries} from "../utils/file-name-sort";
 
 function escapeHTML(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -136,8 +137,7 @@ function openBrowseDialog(plugin: any, path: string): void {
             listEl.innerHTML = `<div style="padding:16px;color:var(--b3-card-error-color);">${escapeHTML(String((e as any)?.message || e))}</div>`;
             return;
         }
-        const sorted = [...entries].sort((a, b) =>
-            (a.isDir === b.isDir) ? a.name.localeCompare(b.name) : (a.isDir ? -1 : 1));
+        const sorted = sortFileEntries(entries);
         const rows: string[] = [];
         // 上级目录:库根/挂载根本身没有可回退的父层,到 /data 就停
         if (cur !== "/data" && cur !== "/") {

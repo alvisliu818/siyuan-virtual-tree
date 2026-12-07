@@ -26,6 +26,7 @@ import {
 } from "../utils/git-repo-path";
 import {listMountTargets} from "../mount-tree";
 import {fileIconHTML} from "../utils/icons";
+import {sortFileEntries} from "../utils/file-name-sort";
 
 function escapeHTML(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -162,8 +163,7 @@ export function openGitRepoDialog(opts: {
         try {
             const entries = await gitListDir(vPath);
             // 目录在前、文件在后;文件也能直接挂(挂单个文件时下游按文件打开,不展开)
-            const sorted = [...entries].sort((a, b) =>
-                (a.isDir === b.isDir) ? a.name.localeCompare(b.name) : (a.isDir ? -1 : 1));
+            const sorted = sortFileEntries(entries);
             if (sorted.length === 0) {
                 listEl.innerHTML = `<div class="syfe-mount__hint">空目录(可直接挂载当前目录)</div>`;
                 return;
