@@ -47,6 +47,9 @@ importers:
       '@xterm/xterm':
         specifier: ^6.0.0
         version: 6.0.0
+      adm-zip:
+        specifier: ^0.6.1
+        version: 0.6.1
       bignumber.js:
         specifier: 9.3.1
         version: 9.3.1
@@ -312,14 +315,14 @@ packages:
     resolution: {integrity: sha512-Xc3VhU02wqZ1HvHRJUwL09HkZSTvidqY5Ya0NXBSYOxAp+Ln9dcJr9fySI+CkONzP3PekQo9WdzCv0PGER/mOA==}
     engines: {node: '>=14.17.0'}
 
-  '@dop251/types-goja_nodejs-buffer@0.0.0-20260918183711-b481721df8a2':
-    resolution: {integrity: sha512-RWaDBwsOPEtZhajOiOiMRIQYvQKZdtq9XrDhc49upOs3lIb5E9hj7AK90nUI9kI9qULQ4lDVvI94joTlDkH1Lg==}
+  '@dop251/types-goja_nodejs-buffer@0.0.0-20261204204235-85041cb04762':
+    resolution: {integrity: sha512-QNR1XDG4sQXUoQQWC7lDOHHHrxXjOrE/e8lPjzdFI7KuPKrQPvS1i/gOF1XiuVKv6qDJi9Mce77RO2AI27Ie0A==}
 
-  '@dop251/types-goja_nodejs-global@0.0.0-20260918183711-b481721df8a2':
-    resolution: {integrity: sha512-nE+7cM9ncPqboXC6jJ60AJJghVfIwN1iXT2E8lgzLJ2LM8b6BjteDU49jq03XAl+8IJG8AuID/pt3D7w5zcCjg==}
+  '@dop251/types-goja_nodejs-global@0.0.0-20261204204235-85041cb04762':
+    resolution: {integrity: sha512-RF5tgEmnp0BSt/CHyhS1rDMBjUYloEgJfHvQN7oqiI8CPh699rEwGTuJCSKcyIJC0ZExQ3HeZvv2a8rWNFHeog==}
 
-  '@dop251/types-goja_nodejs-url@0.0.0-20260918183711-b481721df8a2':
-    resolution: {integrity: sha512-o4k1jM2mA4lvmdPYYbDeslXQlfFb+ezk5T4HplpRW0lBTmABDIgBV/tbdXAhIkcEtL5jcQJ3Kgnw+N9E/WMFQw==}
+  '@dop251/types-goja_nodejs-url@0.0.0-20261204204235-85041cb04762':
+    resolution: {integrity: sha512-K6N48lDfHpzOoySJAUvOGyHCUoieDoJn5dWq199JBAwKu2sJqIXksJTNzrjXmVRXUhIxWwJ0GSsYqyrA1t2ONw==}
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -723,6 +726,10 @@ packages:
   adler-32@1.3.1:
     resolution: {integrity: sha512-ynZ4w/nUUv5rrsR8UUGoe1VC9hZj6V5hU9Qw1HlMDJGEJw5S7TfTErWTjMys6M7vr0YWcPqs3qAr4ss0nDfP+A==}
     engines: {node: '>=0.8'}
+
+  adm-zip@0.6.1:
+    resolution: {integrity: sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==}
+    engines: {node: '>=14.0'}
 
   ajv-formats@3.0.1:
     resolution: {integrity: sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ==}
@@ -2280,15 +2287,15 @@ snapshots:
 
   '@discoveryjs/json-ext@1.1.0': {}
 
-  '@dop251/types-goja_nodejs-buffer@0.0.0-20260918183711-b481721df8a2':
+  '@dop251/types-goja_nodejs-buffer@0.0.0-20261204204235-85041cb04762':
     dependencies:
-      '@dop251/types-goja_nodejs-global': 0.0.0-20260918183711-b481721df8a2
+      '@dop251/types-goja_nodejs-global': 0.0.0-20261204204235-85041cb04762
 
-  '@dop251/types-goja_nodejs-global@0.0.0-20260918183711-b481721df8a2': {}
+  '@dop251/types-goja_nodejs-global@0.0.0-20261204204235-85041cb04762': {}
 
-  '@dop251/types-goja_nodejs-url@0.0.0-20260918183711-b481721df8a2':
+  '@dop251/types-goja_nodejs-url@0.0.0-20261204204235-85041cb04762':
     dependencies:
-      '@dop251/types-goja_nodejs-global': 0.0.0-20260918183711-b481721df8a2
+      '@dop251/types-goja_nodejs-global': 0.0.0-20261204204235-85041cb04762
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true
@@ -2654,6 +2661,8 @@ snapshots:
   acorn@8.19.0: {}
 
   adler-32@1.3.1: {}
+
+  adm-zip@0.6.1: {}
 
   ajv-formats@3.0.1(ajv@8.20.0):
     optionalDependencies:
@@ -3712,9 +3721,9 @@ snapshots:
 
   siyuan@1.2.9:
     dependencies:
-      '@dop251/types-goja_nodejs-buffer': 0.0.0-20260918183711-b481721df8a2
-      '@dop251/types-goja_nodejs-global': 0.0.0-20260918183711-b481721df8a2
-      '@dop251/types-goja_nodejs-url': 0.0.0-20260918183711-b481721df8a2
+      '@dop251/types-goja_nodejs-buffer': 0.0.0-20261204204235-85041cb04762
+      '@dop251/types-goja_nodejs-global': 0.0.0-20261204204235-85041cb04762
+      '@dop251/types-goja_nodejs-url': 0.0.0-20261204204235-85041cb04762
       zod: 4.6.7
 
   smart-buffer@4.2.0: {}

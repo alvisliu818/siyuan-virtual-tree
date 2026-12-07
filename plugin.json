@@ -2,7 +2,7 @@
   "name": "siyuan-virtual-tree",
   "author": "alvisliu818",
   "url": "https://github.com/alvisliu818/siyuan-virtual-tree",
-  "version": "0.2.151",
+  "version": "0.3.0",
   "minAppVersion": "3.7.0",
   "kernels": [
     "all"
@@ -18,8 +18,8 @@
     "zh_CN": "虚拟文档树"
   },
   "description": {
-    "default": "Virtual document tree + file editor suite for SiYuan Notes",
-    "zh_CN": "思源笔记虚拟文档树 + 文件编辑器套件"
+    "default": "Virtual document tree + file editor + browser suite for SiYuan Notes",
+    "zh_CN": "思源笔记虚拟文档树 + 文件编辑器 + 浏览器套件"
   },
   "readme": {
     "default": "README.md",
@@ -32,9 +32,13 @@
     "file manager",
     "editor",
     "VSCode",
+    "browser",
+    "webview",
+    "浏览器",
     "百度网盘",
     "同步空间",
     "回收站",
     "recycle bin"
   ]
 }
+
