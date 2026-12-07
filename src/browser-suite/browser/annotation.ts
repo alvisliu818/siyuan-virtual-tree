@@ -1,4 +1,5 @@
 import { fetchSyncPost, showMessage, openTab, openWindow } from "siyuan";
+import {openAnnPopupTab, openAnnPopupWindow} from "../tabs/annotation-popup-tab";
 import type { BrowserSettings, IWebviewTag } from "../types";
 import { AnnotationStore, type AnnotationPageInfo } from "../storage/annotationStore";
 import annotationScriptSource from "../assets/annotationScript.js";
@@ -174,6 +175,14 @@ export class AnnotationController {
                     if (wv) this.beginReanchor(wv, String(m.id));
                 }
                 else if (m.type === "openDoc") void this.openDoc(String(m.url || ""));
+                else if (m.type === "openTab" && m.data) {
+                    this.closeFloatById(String(m.id || ""));
+                    void openAnnPopupTab((window as any).browserPlugin, m.data);
+                }
+                else if (m.type === "openWindow" && m.data) {
+                    this.closeFloatById(String(m.id || ""));
+                    void openAnnPopupWindow((window as any).browserPlugin, m.data);
+                }
                 else if (m.type === "saveNote" && m.id) void this.saveNoteFromFloat(String(m.id), String(m.note ?? ""));
                 else if (m.type === "removeDisplay" && m.id) {
                     // 浮动窗「取消标注 / 取消小字」：复用页内气泡的显示层取消逻辑
@@ -204,6 +213,20 @@ export class AnnotationController {
                 }
             };
         } catch {}
+    }
+
+    /** 复制到页签/新窗口后关闭原浮动窗；固定状态一起清掉 */
+    private closeFloatById(id: string): void {
+        if (!id) return;
+        const win = this.floatWins.get(id);
+        if (win && !win.isDestroyed?.()) {
+            try {
+                win.close();
+            } catch {
+                // ignore
+            }
+        }
+        this.floatWins.delete(id);
     }
 
     /** 跨页缓存按 id 找标注项及其 urlKey */

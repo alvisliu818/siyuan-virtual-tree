@@ -14176,3 +14176,55 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
         font-size: 12px;
     }
 }
+
+/* 网页标注浮窗的页签/新窗口宿主（iframe 载入 annotation-popup.html） */
+.syfe-ann-popup-tab {
+    height: 100%;
+    min-height: 0;
+    background: var(--b3-theme-background);
+}
+
+.syfe-ann-popup-tab__bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    height: 28px;
+    padding: 0 8px 0 12px;
+    border-bottom: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-surface);
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-ann-popup-tab__title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.syfe-ann-popup-tab__act {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 3px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    font-size: 11px;
+    line-height: 18px;
+    padding: 0 7px;
+    cursor: pointer;
+}
+
+.syfe-ann-popup-tab__act:hover {
+    background: var(--b3-list-hover);
+}
+
+.syfe-ann-popup-tab__frame {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+    background: transparent;
+}
