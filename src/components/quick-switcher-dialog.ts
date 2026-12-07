@@ -11,6 +11,7 @@ import {dirname, extname} from "../utils/path";
 import {isImageFile} from "../constants";
 import {loadMarkdownContentIndex, type MarkdownContentFile} from "../utils/markdown-content-index";
 import {buildBm25Corpus, bm25TermScore, type Bm25Corpus} from "../utils/bm25";
+import {cjkFallbackTerms} from "../utils/cjk-tokenize";
 import {isImageAiIndexPath, loadImageIndexEntries, loadImageIndexManifest, type ImageAiIndex} from "../api/image-index";
 import {querySQL} from "../api/file";
 
@@ -254,7 +255,25 @@ function rankFilesWithContent(
             const nameScore = fuzzyScore(file, token);
             const hit = content ? content.lower.indexOf(token) : -1;
             const im = imageMatch(imageEntry, token);
-            if (nameScore < 0 && hit < 0 && !im) {
+            let fallbackHit = -1;
+            let fallbackScore = 0;
+            let fallbackTerms: string[] = [];
+            if (content && hit < 0) {
+                // 中文查询没有整词命中时，用 Intl.Segmenter 拆词做词序不敏感兜底；
+                // 所有切出来的词都必须在正文里出现，避免单字命中导致噪音。
+                fallbackTerms = cjkFallbackTerms(token);
+                if (fallbackTerms.length) {
+                    const every = fallbackTerms.every(term => content.lower.includes(term));
+                    if (every) {
+                        fallbackHit = content.lower.indexOf(fallbackTerms[0]);
+                        for (const term of fallbackTerms) {
+                            const tf = countOccurrences(content.lower, term, 40);
+                            fallbackScore += bm25TermScore(corpus, content, term, tf);
+                        }
+                    }
+                }
+            }
+            if (nameScore < 0 && hit < 0 && fallbackHit < 0 && !im) {
                 ok = false;
                 break;
             }
@@ -264,6 +283,9 @@ function rankFilesWithContent(
                 const bm = bm25TermScore(corpus, content, token, tf);
                 score += CONTENT_BASE + bm * BM25_WEIGHT;
                 if (!snippet) snippet = makeSnippet(content.text, hit, token.length);
+            } else if (fallbackHit >= 0 && content) {
+                score += CONTENT_BASE * 0.85 + fallbackScore * BM25_WEIGHT * 0.85;
+                if (!snippet) snippet = makeSnippet(content.text, fallbackHit, fallbackTerms[0]?.length || 2);
             }
             if (im) {
                 score += im.score;
