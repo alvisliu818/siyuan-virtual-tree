@@ -1,13 +1,17 @@
 // 属性查询（Dataview 简化版）。
 //
-// 不解析 JS / 表达式，只支持最常用的一行查询：
-//   TABLE status, rating FROM "notes" WHERE status = "reading" SORT rating DESC LIMIT 50
+// 支持最常用的一行查询，外加表达式列与 OR 条件：
+//   TABLE status, rating * 2 AS "加权分", length(tags) AS "标签数"
+//     FROM "notes" WHERE status = "reading" OR rating >= 4 SORT rating DESC LIMIT 50
 //   LIST FROM #book WHERE rating >= 4 SORT updated DESC
 //
-// 数据来自属性画廊同一套 frontmatter 扫描（scanPropertyNotes），所以只读、
-// 零依赖，字段值保持原始文本；排序时两边都是数字才按数字比。
+// 表达式由 utils/query-expr.ts 求值（纯函数、可单测）；数据来自属性画廊同一套
+// frontmatter 扫描（scanPropertyNotes），所以只读、零依赖，字段值保持原始文本；
+// 排序时两边都是数字才按数字比。
+// 仍然不做：GROUP BY、FLATTEN、TASK/CALENDAR、JS。
 import {normalizePath} from "./path";
 import {scanPropertyNotes, type PropertyNote} from "./property-browser";
+import {evalExpression, looksLikeExpression, splitTopLevel, toNumber, toText, type ExprContext} from "./query-expr";
 
 export type QueryKind = "table" | "list";
 export type QueryOp = "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains";
@@ -15,19 +19,24 @@ export type QueryOp = "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains";
 export interface QueryField {
     key: string;
     label: string;
+    /** key 是表达式（rating * 2 / length(tags)）时为原文，否则为空 */
+    expr?: string;
 }
 
 export interface QueryCondition {
     field: string;
     op: QueryOp;
     value: string;
+    /** 左侧是表达式（length(tags) >= 2）时为原文 */
+    expr?: string;
 }
 
 export interface PropertyQuery {
     kind: QueryKind;
     fields: QueryField[];
     from?: string;
-    conditions: QueryCondition[];
+    /** OR 分组：组内 AND，组间 OR */
+    conditionGroups: QueryCondition[][];
     sort?: {field: string; desc: boolean};
     limit: number;
     raw: string;
@@ -61,34 +70,43 @@ function unquote(s: string): string {
 
 function parseFields(raw: string): QueryField[] {
     const out: QueryField[] = [];
-    for (const part of String(raw || "").split(",")) {
+    // 逗号只在括号/引号之外才是分隔符：sum(a, b) 是一个参数列表，不是两列
+    for (const part of splitTopLevel(raw, ",")) {
         const item = part.trim();
         if (!item) continue;
-        const as = /^(.+?)\s+AS\s+(.+)$/i.exec(item);
+        const as = /^(.+?)\s+AS\s+([\s\S]+)$/i.exec(item);
         const key = (as ? as[1] : item).trim();
         if (!key) continue;
-        out.push({key, label: (as ? as[2] : key).trim() || key});
+        const label = (as ? as[2] : key).trim().replace(/^["']|["']$/g, "") || key;
+        const expr = looksLikeExpression(key) ? key : undefined;
+        out.push({key, label, expr});
     }
     return out.length ? out : [{key: "title", label: "title"}];
 }
 
-function parseConditions(raw: string): QueryCondition[] {
-    const out: QueryCondition[] = [];
-    if (!raw.trim()) return out;
-    for (const part of raw.split(/\s+AND\s+/i)) {
-        const term = part.trim();
-        if (!term) continue;
-        const m = COND_RE.exec(term);
-        if (!m) {
-            // 只有字段名：要求该字段非空
-            out.push({field: term, op: "!=", value: ""});
-            continue;
+function parseConditions(raw: string): QueryCondition[][] {
+    const groups: QueryCondition[][] = [];
+    if (!raw.trim()) return groups;
+    // 先按 OR 切组（忽略括号/引号内的 OR），组内再按 AND 切
+    for (const chunk of splitTopLevel(raw, /\s+OR\s+/i)) {
+        const conditions: QueryCondition[] = [];
+        for (const part of splitTopLevel(chunk, /\s+AND\s+/i)) {
+            const term = part.trim();
+            if (!term) continue;
+            const m = COND_RE.exec(term);
+            if (!m) {
+                // 只有字段名：要求该字段非空
+                conditions.push({field: term, op: "!=", value: ""});
+                continue;
+            }
+            const field = m[1].trim();
+            if (!field) continue;
+            const expr = looksLikeExpression(field) ? field : undefined;
+            conditions.push({field, op: m[2].toLowerCase() as QueryOp, value: unquote(m[3]), expr});
         }
-        const field = m[1].trim();
-        if (!field) continue;
-        out.push({field, op: m[2].toLowerCase() as QueryOp, value: unquote(m[3])});
+        if (conditions.length) groups.push(conditions);
     }
-    return out;
+    return groups;
 }
 
 export function parsePropertyQuery(input: string): PropertyQuery {
@@ -102,18 +120,18 @@ export function parsePropertyQuery(input: string): PropertyQuery {
     const rest = first ? body.slice(first.index).trim() : "";
     const fields = kind === "table" ? parseFields(head) : [];
     let from: string | undefined;
-    let conditions: QueryCondition[] = [];
+    let conditionGroups: QueryCondition[][] = [];
     let sort: {field: string; desc: boolean} | undefined;
     let limit = 200;
     const fromM = /\bFROM\s+(?:"([^"]+)"|'([^']+)'|([^\s]+))/i.exec(rest);
     if (fromM) from = unquote(fromM[1] ?? fromM[2] ?? fromM[3] ?? "");
     const whereM = /\bWHERE\s+([\s\S]+?)(?=\s+\bSORT\b|\s+\bLIMIT\b|$)/i.exec(rest);
-    if (whereM) conditions = parseConditions(whereM[1]);
-    const sortM = /\bSORT\s+([^\s]+)(?:\s+(ASC|DESC))?/i.exec(rest);
-    if (sortM) sort = {field: sortM[1], desc: (sortM[2] || "").toUpperCase() === "DESC"};
+    if (whereM) conditionGroups = parseConditions(whereM[1]);
+    const sortM = /\bSORT\s+([\s\S]+?)(?:\s+(ASC|DESC))?(?=\s+\bLIMIT\b|$)/i.exec(rest);
+    if (sortM) sort = {field: sortM[1].trim(), desc: (sortM[2] || "").toUpperCase() === "DESC"};
     const limitM = /\bLIMIT\s+(\d+)/i.exec(rest);
     if (limitM) limit = Math.max(1, Math.min(1000, Number(limitM[1]) || 200));
-    return {kind, fields, from, conditions, sort, limit, raw};
+    return {kind, fields, from, conditionGroups, sort, limit, raw};
 }
 
 function fieldValue(note: PropertyNote, field: string): string {
@@ -133,6 +151,25 @@ function numeric(s: string): number | null {
     return Number(v);
 }
 
+/** 表达式求值上下文:字段名 → 值。数字样式的值转成 number,标签转成数组。 */
+function exprContext(note: PropertyNote): ExprContext {
+    return {
+        field: (name: string) => {
+            const lower = String(name || "").toLowerCase();
+            if (lower === "file.tags" || lower === "tags" || lower === "tag") return note.tags;
+            const value = fieldValue(note, name);
+            const num = numeric(value);
+            return num !== null ? num : value;
+        },
+    };
+}
+
+/** 取某个字段/表达式在一条笔记上的文本值。 */
+function valueOf(note: PropertyNote, field: string): string {
+    if (looksLikeExpression(field)) return toText(evalExpression(field, exprContext(note)));
+    return fieldValue(note, field);
+}
+
 function compare(a: string, b: string): number {
     const na = numeric(a);
     const nb = numeric(b);
@@ -141,16 +178,24 @@ function compare(a: string, b: string): number {
 }
 
 function matches(note: PropertyNote, cond: QueryCondition): boolean {
-    const left = fieldValue(note, cond.field);
+    const left = valueOf(note, cond.field || "");
     const right = cond.value;
-    if (cond.op === "contains") return left.toLowerCase().includes(right.toLowerCase());
-    if (cond.op === "=") return compare(left, right) === 0;
-    if (cond.op === "!=") return compare(left, right) !== 0;
-    const c = compare(left, right);
-    if (cond.op === ">") return c > 0;
-    if (cond.op === "<") return c < 0;
-    if (cond.op === ">=") return c >= 0;
-    return c <= 0;
+    switch (cond.op) {
+        case "contains":
+            return left.toLowerCase().includes(right.toLowerCase());
+        case "=":
+            return compare(left, right) === 0;
+        case "!=":
+            return compare(left, right) !== 0;
+        case ">":
+            return compare(left, right) > 0;
+        case "<":
+            return compare(left, right) < 0;
+        case ">=":
+            return compare(left, right) >= 0;
+        default:
+            return compare(left, right) <= 0;
+    }
 }
 
 function inFrom(note: PropertyNote, from?: string): boolean {
@@ -165,23 +210,26 @@ function inFrom(note: PropertyNote, from?: string): boolean {
 function rowCells(note: PropertyNote, query: PropertyQuery): string[] {
     if (query.kind === "list") return [note.title];
     return query.fields.map(f => {
-        const raw = fieldValue(note, f.key);
         const key = f.key.toLowerCase();
-        if ((key === "updated" || key === "file.mtime" || key === "mtime") && note.updatedMs > 0) {
+        if (!f.expr && (key === "updated" || key === "file.mtime" || key === "mtime") && note.updatedMs > 0) {
             return new Date(note.updatedMs).toLocaleString("zh-CN", {hour12: false});
         }
-        return raw;
+        return valueOf(note, f.key);
     });
 }
 
 export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<typeof scanPropertyNotes>>): PropertyQueryResult {
     const query = parsePropertyQuery(input);
-    const matchedNotes = scanned.notes
-        .filter(n => inFrom(n, query.from) && query.conditions.every(c => matches(n, c)));
+    const matchedNotes = scanned.notes.filter(n => {
+        if (!inFrom(n, query.from)) return false;
+        // OR 分组：任意一组内全部条件满足即命中；没有 WHERE 时全通过
+        if (!query.conditionGroups.length) return true;
+        return query.conditionGroups.some(group => group.every(c => matches(n, c)));
+    });
     if (query.sort) {
         const {field, desc} = query.sort;
         matchedNotes.sort((a, b) => {
-            const c = compare(fieldValue(a, field), fieldValue(b, field));
+            const c = compare(valueOf(a, field), valueOf(b, field));
             return desc ? -c : c;
         });
     } else {
