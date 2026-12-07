@@ -6877,10 +6877,41 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 }
 
 .syfe-cm-properties__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     font-size: 11px;
     opacity: 0.65;
     margin-bottom: 6px;
     letter-spacing: 0.04em;
+}
+
+.syfe-cm-properties__actions {
+    margin-left: auto;
+    display: inline-flex;
+    gap: 2px;
+    opacity: 0;
+    transition: opacity 0.12s ease;
+}
+
+.syfe-cm-properties:hover .syfe-cm-properties__actions,
+.syfe-cm-properties:focus-within .syfe-cm-properties__actions {
+    opacity: 1;
+}
+
+.syfe-cm-properties__btn {
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font-size: 12px;
+    line-height: 18px;
+    padding: 0 6px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.syfe-cm-properties__btn:hover {
+    background-color: var(--b3-list-hover, rgba(0, 0, 0, .06));
 }
 
 .syfe-cm-properties__row {
@@ -6888,6 +6919,19 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     align-items: baseline;
     gap: 10px;
     padding: 2px 0;
+    border-radius: 4px;
+}
+
+.syfe-cm-properties__row.is-editable:hover {
+    background-color: var(--b3-list-hover, rgba(0, 0, 0, .04));
+}
+
+.syfe-cm-properties__row.is-editable {
+    cursor: text;
+}
+
+.syfe-cm-properties__row.is-complex {
+    opacity: .85;
 }
 
 .syfe-cm-properties__key {
@@ -6900,6 +6944,53 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 .syfe-cm-properties__value {
     font-family: var(--b3-font-family-code, monospace);
     word-break: break-all;
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-cm-properties__del {
+    margin-left: auto;
+    opacity: 0;
+    flex: none;
+}
+
+.syfe-cm-properties__row:hover .syfe-cm-properties__del {
+    opacity: .8;
+}
+
+.syfe-cm-properties__input {
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--b3-theme-on-background);
+    background-color: var(--b3-theme-background);
+    border: 1px solid var(--b3-theme-primary);
+    border-radius: 4px;
+    padding: 0 4px;
+    line-height: 20px;
+    outline: none;
+    min-width: 0;
+}
+
+.syfe-cm-properties__input--key {
+    width: 88px;
+    flex: none;
+}
+
+.syfe-cm-properties__input--value {
+    flex: 1;
+    font-family: var(--b3-font-family-code, monospace);
+}
+
+.syfe-cm-properties__raw {
+    font-family: var(--b3-font-family-code, monospace);
+    opacity: .55;
+    padding: 2px 0;
+    white-space: pre-wrap;
+}
+
+.syfe-cm-properties__empty {
+    opacity: .55;
+    padding: 2px 0;
 }
 
 /* ===== 思源原生文档 [[ 双链补全浮层 =====
