@@ -8409,6 +8409,235 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-size: 12px;
 }
 
+/* --- 删除后清理对话框 --- */
+.syfe-cleanup {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+}
+
+.syfe-cleanup__hint {
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-cleanup__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-cleanup__status {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-cleanup__list {
+    flex: 1;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+    padding: 4px 8px;
+}
+
+.syfe-cleanup__group + .syfe-cleanup__group {
+    margin-top: 6px;
+    border-top: 1px solid var(--b3-border-color);
+    padding-top: 6px;
+}
+
+.syfe-cleanup__grouptitle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--b3-theme-on-background);
+}
+
+.syfe-cleanup__count {
+    padding: 0 6px;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--b3-theme-on-surface);
+    background: var(--b3-theme-surface);
+    border-radius: 8px;
+}
+
+.syfe-cleanup__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 4px;
+    border-radius: var(--b3-border-radius-b);
+    cursor: pointer;
+
+    &:hover {
+        background: var(--b3-theme-surface);
+    }
+}
+
+.syfe-cleanup__name {
+    flex-shrink: 0;
+    max-width: 45%;
+    overflow: hidden;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-cleanup__meta {
+    flex: 1;
+    overflow: hidden;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface-light);
+    font-family: var(--b3-font-family-code);
+}
+
+.syfe-cleanup__footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* --- 库快照 --- */
+.syfe-snap {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+
+.syfe-snap__hint {
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-snap__bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0;
+}
+
+.syfe-snap__name {
+    flex: 1;
+    max-width: 320px;
+}
+
+.syfe-snap__status {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-snap__list {
+    flex: 1;
+    overflow: auto;
+}
+
+.syfe-snap__item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 6px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-snap__meta {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-snap__title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--b3-theme-on-background);
+}
+
+.syfe-snap__sub {
+    overflow: hidden;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-snap__actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 4px;
+}
+
+.syfe-snap__diff {
+    flex: 1;
+    overflow: auto;
+}
+
+.syfe-snap__group + .syfe-snap__group {
+    margin-top: 10px;
+}
+
+.syfe-snap__grouptitle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--b3-theme-on-background);
+}
+
+.syfe-snap__count {
+    padding: 0 6px;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--b3-theme-on-surface);
+    background: var(--b3-theme-surface);
+    border-radius: 8px;
+}
+
+.syfe-snap__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 4px;
+    border-radius: var(--b3-border-radius-b);
+
+    &:hover {
+        background: var(--b3-theme-surface);
+    }
+}
+
+.syfe-snap__rowname {
+    flex-shrink: 0;
+    max-width: 40%;
+    overflow: hidden;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-snap__rowmeta {
+    flex: 1;
+    overflow: hidden;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface-light);
+    font-family: var(--b3-font-family-code);
+}
+
+.syfe-snap__empty {
+    padding: 14px 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
 /* --- 库巡检 --- */
 .syfe-lint__settings {
     display: flex;

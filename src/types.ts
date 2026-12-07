@@ -91,6 +91,7 @@ export interface EditorConfig {
     newTabItemSort: "time" | "name" | "type"; // 分区内条目排序:时间倒序 / 名称 / 类型
     newTabPlannerOrder: string;      // 速览卡片顺序:goals,habits,countdowns,calendar
     openHomeOnStartup: boolean;      // 启动思源时自动打开新标签页(HOME 页)
+    deleteCleanup: boolean;          // 删除 Markdown 笔记后询问清理它独占的附件与变空的文件夹
     startSearchBlocks: boolean;      // 新标签页搜索框启用思源块搜索(内容 LIKE 查询)
     startSearchWebUrl: string;       // 网页搜索 URL 模板,{q} 为关键词(经思源浏览器插件打开)
     // 局域网同步(桌面端):本机作为服务端/客户端,把选定目录按白/黑名单正则与对端双向同步
@@ -384,6 +385,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     newTabItemSort: "time",          // 条目默认按加入/打开时间倒序(旧行为)
     newTabPlannerOrder: "goals,habits,countdowns,calendar",
     openHomeOnStartup: false,        // 启动自动打开 HOME 页:默认关,设置里开启
+    deleteCleanup: true,             // 删除后询问清理独占附件:默认开,永远是一次显式确认
     startSearchBlocks: true,         // 起始页搜索框默认启用思源块搜索
     startSearchWebUrl: "https://www.bing.com/search?q={q}",
     lanSyncEnabled: false,           // 局域网同步服务端默认关

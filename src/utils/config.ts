@@ -11,6 +11,11 @@ export function isImportMdSourceAssetEnabled(): boolean {
     return configCache?.importMdSourceAsset === true;
 }
 
+// 删除 Markdown 笔记后是否询问清理独占附件(默认开)
+export function isDeleteCleanupEnabled(): boolean {
+    return configCache?.deleteCleanup !== false;
+}
+
 // 双链扫描是否把所有文本文件当链接源(默认开;关=仅 Markdown,回退旧性能)
 export function isBacklinkScanAllTextEnabled(): boolean {
     return configCache?.filesBacklinkScanAllText !== false;
