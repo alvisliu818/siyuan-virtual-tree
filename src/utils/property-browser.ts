@@ -16,7 +16,7 @@ import {daemonRpc, isDaemonReachable} from "./daemon-client";
 import {getWorkspacePath, toSystemPath} from "./system-path";
 import type {DirEntry} from "../types";
 
-export type {PropertyNote} from "./property-parse";
+export type {PropertyNote, PropertyTask} from "./property-parse";
 export {parsePropertyFields, splitFrontmatter, updatedTimeMs} from "./property-parse";
 
 export interface PropertyScanResult {

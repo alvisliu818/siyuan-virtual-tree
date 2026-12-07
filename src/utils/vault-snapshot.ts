@@ -5,8 +5,8 @@
 //    历史仍由「版本控制」负责（打开文件时按需记录），两套东西互补；
 //  - 快照存插件数据（data/storage/petal/<plugin>/vault-snapshots.json），
 //    最多保留 12 份，超出按时间淘汰最旧的；
-//  - 对比是「快照 vs 当前」：多出来的 = 新增，少掉的 = 删除，大小/时间变了的 = 修改。
-//    不做快照 vs 快照的任意两点对比（价值低、界面复杂度高）。
+//  - 对比支持「快照 vs 当前」和「任意两份快照 A→B」：多出来的 = 新增，
+//    少掉的 = 删除，大小/时间变了的 = 修改。
 //  - 「找回」不复制内容：删除项交给回收站，修改项交给版本历史，都没有就如实说明。
 import type {Plugin} from "siyuan";
 import {collectScanRoots, walkFiles} from "./wikilink";
@@ -166,6 +166,40 @@ export async function diffSnapshot(snapshot: VaultSnapshot): Promise<SnapshotDif
         }
         // 大小或修改时间任一变化就算「修改」：与 sync 引擎的判据保持一致
         if (Number(old[1]) !== Number(f[1]) || String(old[2]) !== String(f[2])) diff.modified.push(f[0]);
+    }
+    for (const path of before.keys()) {
+        if (!after.has(path)) diff.removed.push(path);
+    }
+    diff.added.sort();
+    diff.removed.sort();
+    diff.modified.sort();
+    return diff;
+}
+
+/**
+ * 对比两份快照：from → to。
+ * 只比较清单元信息，不读取当前库；方向决定新增/删除，A→B 的「新增」= B 有、A 没有。
+ */
+export function diffSnapshots(from: VaultSnapshot, to: VaultSnapshot): SnapshotDiff {
+    const before = new Map<string, SnapshotFile>();
+    for (const f of from.files || []) before.set(f[0], f);
+    const after = new Map<string, SnapshotFile>();
+    for (const f of to.files || []) after.set(f[0], f);
+    const diff: SnapshotDiff = {
+        added: [],
+        removed: [],
+        modified: [],
+        truncated: Boolean(from.truncated || to.truncated),
+        scanned: after.size,
+        totalBytes: to.totalBytes || 0,
+    };
+    for (const [path, f] of after) {
+        const old = before.get(path);
+        if (!old) {
+            diff.added.push(path);
+            continue;
+        }
+        if (Number(old[1]) !== Number(f[1]) || String(old[2]) !== String(f[2])) diff.modified.push(path);
     }
     for (const path of before.keys()) {
         if (!after.has(path)) diff.removed.push(path);

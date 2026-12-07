@@ -8911,6 +8911,22 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     max-width: 320px;
 }
 
+.syfe-snap__comparebar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 6px 0 10px;
+    padding: 8px 10px;
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 4px;
+    font-size: 12px;
+}
+
+.syfe-snap__comparebar select {
+    max-width: 260px;
+}
+
 .syfe-snap__status {
     font-size: 12px;
     color: var(--b3-theme-on-surface-light);
@@ -11332,6 +11348,21 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 .syfe-pquery__table tbody tr:hover { background: var(--b3-list-hover, rgba(0,0,0,.04)); }
 .syfe-pquery__file { color: var(--b3-theme-on-surface-light); white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .syfe-pquery__empty { padding: 18px; color: var(--b3-theme-on-surface-light); font-size: 12px; }
+.syfe-pquery__calendar { padding: 10px 14px 16px; }
+.syfe-pquery__cal-head { display: flex; align-items: center; justify-content: center; gap: 18px; font-weight: 600; }
+.syfe-pquery__cal-week, .syfe-pquery__cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-top: 8px; }
+.syfe-pquery__cal-week span { text-align: center; font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-pquery__cal-day { position: relative; min-height: 42px; padding: 5px 7px; border-radius: 4px; background: var(--b3-theme-surface); font-size: 12px; }
+.syfe-pquery__cal-day.is-blank { background: transparent; }
+.syfe-pquery__cal-day.is-today { outline: 1px solid var(--b3-theme-primary); }
+.syfe-pquery__cal-day.has-entry { cursor: pointer; background: var(--b3-theme-primary-lightest, var(--b3-theme-surface)); }
+.syfe-pquery__cal-day.has-entry:hover { outline: 1px solid var(--b3-theme-primary); }
+.syfe-pquery__cal-day i { position: absolute; right: 4px; bottom: 2px; font-style: normal; font-size: 10px; color: var(--b3-theme-primary); }
+.syfe-pquery__cal-list { margin-top: 10px; border-top: 1px solid var(--b3-border-color); }
+.syfe-pquery__cal-row { display: grid; grid-template-columns: 52px 1fr 32px; gap: 8px; padding: 7px 4px; border-bottom: 1px solid var(--b3-border-color); cursor: pointer; font-size: 12px; }
+.syfe-pquery__cal-row:hover { background: var(--b3-list-hover, rgba(0,0,0,.04)); }
+.syfe-pquery__cal-row span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pquery__cal-row b { text-align: right; color: var(--b3-theme-primary); }
 
 /* 裸媒体时间戳按钮(单一媒体嵌入) */
 .syfe-cm-media-ts {
@@ -12259,6 +12290,24 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 .syfe-dict__saved {
     color: var(--b3-theme-on-surface-light);
     font-size: 12px;
+}
+.syfe-dict__ai {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+}
+.syfe-dict__ai-title {
+    margin-bottom: 6px;
+    color: var(--b3-theme-primary);
+    font-size: 12px;
+    font-weight: 600;
+}
+.syfe-dict__ai-body {
+    white-space: pre-wrap;
+    line-height: 1.7;
+    font-size: 13px;
 }
 .syfe-dict__empty {
     padding: 36px 12px;
@@ -13960,6 +14009,57 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
         color: var(--b3-theme-on-surface-light);
         font-size: 11px;
     }
+}
+
+.syfe-dlog__chart {
+    padding: 6px 0 2px;
+}
+
+.syfe-dlog__chart-head {
+    display: flex;
+    justify-content: space-between;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+
+.syfe-dlog__chart-empty {
+    padding: 10px 2px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+
+.syfe-dlog__chart svg {
+    width: 100%;
+    height: 150px;
+}
+
+.syfe-dlog__chart-grid line {
+    stroke: var(--b3-border-color);
+    stroke-width: 1;
+}
+
+.syfe-dlog__chart-grid text {
+    fill: var(--b3-theme-on-surface-light);
+    font-size: 10px;
+}
+
+.syfe-dlog__chart-line {
+    fill: none;
+    stroke: var(--b3-theme-primary);
+    stroke-width: 2;
+}
+
+.syfe-dlog__chart-dots circle {
+    fill: var(--b3-theme-primary);
+}
+
+.syfe-dlog__chart-label {
+    fill: var(--b3-theme-on-surface-light);
+    font-size: 10px;
+}
+
+.syfe-dlog__chart-label--end {
+    text-anchor: end;
 }
 
 .syfe-dlog__list {

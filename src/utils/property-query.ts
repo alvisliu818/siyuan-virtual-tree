@@ -4,13 +4,16 @@
 //   TABLE status, rating * 2 AS "加权分", length(tags) AS "标签数"
 //     FROM "notes" WHERE status = "reading" OR rating >= 4 SORT rating DESC LIMIT 50
 //   LIST FROM #book WHERE rating >= 4 SORT updated DESC
+//   TASK FROM "notes" WHERE !completed SORT due ASC
+//   CALENDAR due FROM "journal"
+//   TABLE file.name, FLATTEN authors FROM "books"
 //
 // 表达式由 utils/query-expr.ts 求值（纯函数、可单测）；数据来自属性画廊同一套
 // frontmatter 扫描（scanPropertyNotes），所以只读、零依赖，字段值保持原始文本；
 // 排序时两边都是数字才按数字比。
-// 仍然不做：FLATTEN、TASK/CALENDAR、JS。
+// 仍然不做：JS 查询脚本。
 import {normalizePath} from "./path";
-import {scanPropertyNotes, type PropertyNote} from "./property-browser";
+import {scanPropertyNotes, type PropertyNote, type PropertyTask} from "./property-browser";
 import {
     evalExpression,
     looksLikeExpression,
@@ -23,7 +26,7 @@ import {
     type ExprContext,
 } from "./query-expr";
 
-export type QueryKind = "table" | "list";
+export type QueryKind = "table" | "list" | "task" | "calendar";
 export type QueryOp = "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains";
 
 export interface QueryField {
@@ -54,11 +57,24 @@ export interface PropertyQuery {
     raw: string;
     /** GROUP BY 的字段或表达式；有值时按组出一行 */
     groupBy?: string;
+    /** FLATTEN 的字段；每个数组元素展开成一行 */
+    flatten?: {field: string; alias?: string};
+    /** CALENDAR 使用的日期字段 */
+    calendarField?: string;
 }
 
 export interface PropertyQueryRow {
     note: PropertyNote;
     cells: string[];
+    /** TASK 行在源文件中的 1-based 行号 */
+    line?: number;
+}
+
+export interface CalendarDay {
+    date: string;
+    count: number;
+    titles: string[];
+    first?: PropertyQueryRow;
 }
 
 export interface PropertyQueryResult {
@@ -71,9 +87,11 @@ export interface PropertyQueryResult {
     truncated: boolean;
     /** GROUP BY 时的分组数（未分组为 undefined） */
     groupCount?: number;
+    /** CALENDAR 查询按日期聚合的条目 */
+    calendarDays?: CalendarDay[];
 }
 
-const CLAUSE_RE = /\b(FROM|WHERE|GROUP\s+BY|SORT|LIMIT)\b/i;
+const CLAUSE_RE = /\b(FROM|WHERE|FLATTEN|GROUP\s+BY|SORT|LIMIT)\b/i;
 const COND_RE = /^(.*?)\s*(contains|!=|>=|<=|=|>|<)\s*(.*)$/i;
 
 function unquote(s: string): string {
@@ -110,12 +128,23 @@ function parseConditions(raw: string): QueryCondition[][] {
         for (const part of splitTopLevel(chunk, /\s+AND\s+/i)) {
             const term = part.trim();
             if (!term) continue;
-            const m = COND_RE.exec(term);
-            if (!m) {
+            // Dataview 的布尔简写：!completed / completed；不把 completed=false 当成“字段非空”。
+            const neg = /^!([A-Za-z_][\w.-]*)$/.exec(term);
+            if (neg) {
+                conditions.push({field: neg[1], op: "=", value: "false"});
+                continue;
+            }
+            if (/^[A-Za-z_][\w.-]*$/.test(term)) {
+                if (term.toLowerCase() === "completed") {
+                    conditions.push({field: term, op: "=", value: "true"});
+                    continue;
+                }
                 // 只有字段名：要求该字段非空
                 conditions.push({field: term, op: "!=", value: ""});
                 continue;
             }
+            const m = COND_RE.exec(term);
+            if (!m) continue;
             const field = m[1].trim();
             if (!field) continue;
             const expr = looksLikeExpression(field) ? field : undefined;
@@ -128,30 +157,46 @@ function parseConditions(raw: string): QueryCondition[][] {
 
 export function parsePropertyQuery(input: string): PropertyQuery {
     const raw = String(input || "").replace(/\s+/g, " ").trim();
-    const km = /^(TABLE|LIST)\b/i.exec(raw);
-    if (!km) throw new Error("查询必须以 TABLE 或 LIST 开头");
-    const kind = km[1].toUpperCase() === "LIST" ? "list" : "table";
+    const km = /^(TABLE|LIST|TASK|CALENDAR)\b/i.exec(raw);
+    if (!km) throw new Error("查询必须以 TABLE、LIST、TASK 或 CALENDAR 开头");
+    const upper = km[1].toUpperCase();
+    const kind: QueryKind = upper === "LIST" ? "list" : upper === "TASK" ? "task" : upper === "CALENDAR" ? "calendar" : "table";
     const body = raw.slice(km[0].length).trim();
     const first = CLAUSE_RE.exec(body);
     const head = first ? body.slice(0, first.index).trim() : body;
     const rest = first ? body.slice(first.index).trim() : "";
-    const fields = kind === "table" ? parseFields(head) : [];
+    const calendarField = kind === "calendar" ? (unquote(head) || "date") : undefined;
+    const fields = kind === "table"
+        ? parseFields(head)
+        : kind === "task"
+            ? parseFields(head || "text, due, completed")
+            : kind === "calendar"
+                ? [{key: calendarField!, label: calendarField!}]
+                : [];
     let from: string | undefined;
     let conditionGroups: QueryCondition[][] = [];
     let sort: {field: string; desc: boolean} | undefined;
     let limit = 200;
     let groupBy: string | undefined;
+    let flatten: PropertyQuery["flatten"];
     const fromM = /\bFROM\s+(?:"([^"]+)"|'([^']+)'|([^\s]+))/i.exec(rest);
     if (fromM) from = unquote(fromM[1] ?? fromM[2] ?? fromM[3] ?? "");
-    const groupM = /\bGROUP\s+BY\s+([\s\S]+?)(?=\s+\bSORT\b|\s+\bLIMIT\b|$)/i.exec(rest);
+    const flattenM = /\bFLATTEN\s+([\s\S]+?)(?=\s+\b(WHERE|GROUP\s+BY|SORT|LIMIT)\b|$)/i.exec(rest);
+    if (flattenM) {
+        const item = flattenM[1].trim();
+        const as = /^(.+?)\s+AS\s+([\s\S]+)$/i.exec(item);
+        const field = unquote((as ? as[1] : item).trim());
+        if (field) flatten = {field, alias: as ? unquote(as[2]) : undefined};
+    }
+    const groupM = /\bGROUP\s+BY\s+([\s\S]+?)(?=\s+\b(FLATTEN|SORT|LIMIT)\b|$)/i.exec(rest);
     if (groupM) groupBy = groupM[1].trim();
-    const whereM = /\bWHERE\s+([\s\S]+?)(?=\s+\b(GROUP\s+BY|SORT|LIMIT)\b|$)/i.exec(rest);
+    const whereM = /\bWHERE\s+([\s\S]+?)(?=\s+\b(FLATTEN|GROUP\s+BY|SORT|LIMIT)\b|$)/i.exec(rest);
     if (whereM) conditionGroups = parseConditions(whereM[1]);
     const sortM = /\bSORT\s+([\s\S]+?)(?:\s+(ASC|DESC))?(?=\s+\bLIMIT\b|$)/i.exec(rest);
     if (sortM) sort = {field: sortM[1].trim(), desc: (sortM[2] || "").toUpperCase() === "DESC"};
     const limitM = /\bLIMIT\s+(\d+)/i.exec(rest);
     if (limitM) limit = Math.max(1, Math.min(1000, Number(limitM[1]) || 200));
-    return {kind, fields, from, conditionGroups, sort, limit, raw, groupBy};
+    return {kind, fields, from, conditionGroups, sort, limit, raw, groupBy, flatten, calendarField};
 }
 
 function fieldValue(note: PropertyNote, field: string): string {
@@ -227,6 +272,94 @@ function inFrom(note: PropertyNote, from?: string): boolean {
     return p === dir || p.startsWith(dir + "/") || p.includes("/" + dir + "/");
 }
 
+// ==== TASK / FLATTEN ====
+function taskRowNote(note: PropertyNote, task: PropertyTask): PropertyNote {
+    const tags = Array.from(new Set([...note.tags, ...task.tags]));
+    return {
+        ...note,
+        title: task.text,
+        fields: {
+            ...note.fields,
+            text: task.text,
+            task: task.text,
+            completed: task.done ? "true" : "false",
+            done: task.done ? "true" : "false",
+            due: task.due || "",
+            scheduled: task.scheduled || "",
+            start: task.start || "",
+            priority: task.priority || "",
+            line: String(task.line),
+            __line: String(task.line),
+        },
+        lists: {},
+        tags,
+        tasks: [],
+    };
+}
+
+function expandTasks(notes: PropertyNote[]): PropertyNote[] {
+    const out: PropertyNote[] = [];
+    for (const note of notes) {
+        for (const task of note.tasks || []) out.push(taskRowNote(note, task));
+    }
+    return out;
+}
+
+function listValue(note: PropertyNote, field: string): string[] | null {
+    const key = Object.keys(note.lists || {}).find(k => k.toLowerCase() === field.toLowerCase());
+    if (key) return note.lists[key] || [];
+    const raw = fieldValue(note, field);
+    if (!raw) return null;
+    // 没有 YAML 列表元信息时，兼容 “a、b、c” 这种属性画廊的展示串。
+    if (raw.includes("、")) return raw.split("、").map(s => s.trim()).filter(Boolean);
+    return null;
+}
+
+function flattenNotes(notes: PropertyNote[], query: PropertyQuery): PropertyNote[] {
+    if (!query.flatten) return notes;
+    const {field, alias} = query.flatten;
+    return notes.flatMap(note => {
+        const items = listValue(note, field);
+        if (!items || !items.length) return [note];
+        return items.map(item => ({
+            ...note,
+            fields: {
+                ...note.fields,
+                [field]: item,
+                ...(alias ? {[alias]: item} : {}),
+            },
+        }));
+    });
+}
+
+function dayKeyOf(value: string): string {
+    const s = String(value || "").trim();
+    const m = /^(\d{4})[-/.](\d{2})[-/.](\d{2})/.exec(s);
+    return m ? `${m[1]}-${m[2]}-${m[3]}` : "";
+}
+
+function buildCalendar(notes: PropertyNote[], query: PropertyQuery): CalendarDay[] {
+    const field = query.calendarField || "date";
+    const buckets = new Map<string, CalendarDay>();
+    for (const note of notes) {
+        const date = dayKeyOf(valueOf(note, field));
+        if (!date) continue;
+        let day = buckets.get(date);
+        if (!day) {
+            day = {date, count: 0, titles: []};
+            buckets.set(date, day);
+        }
+        day.count++;
+        day.titles.push(note.title);
+        if (!day.first) day.first = {note, cells: [date, "1", note.title], line: Number(note.fields.__line) || undefined};
+    }
+    const days = [...buckets.values()].sort((a, b) => a.date.localeCompare(b.date));
+    for (const day of days) {
+        if (day.first) day.first.cells = [day.date, String(day.count), day.titles.join("、")];
+    }
+    return days;
+}
+
 function rowCells(note: PropertyNote, query: PropertyQuery): string[] {
     if (query.kind === "list") return [note.title];
     return query.fields.map(f => {
@@ -262,16 +395,33 @@ function cellForField(field: QueryField, notes: PropertyNote[]): string {
 
 export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<typeof scanPropertyNotes>>): PropertyQueryResult {
     const query = parsePropertyQuery(input);
-    const matchedNotes = scanned.notes.filter(n => {
+    const sourceNotes = query.kind === "task" ? expandTasks(scanned.notes) : scanned.notes;
+    const matchedNotes = sourceNotes.filter(n => {
         if (!inFrom(n, query.from)) return false;
         // OR 分组：任意一组内全部条件满足即命中；没有 WHERE 时全通过
         if (!query.conditionGroups.length) return true;
         return query.conditionGroups.some(group => group.every(c => matches(n, c)));
     });
 
+    if (query.kind === "calendar") {
+        const days = buildCalendar(matchedNotes, query);
+        return {
+            query,
+            headers: ["日期", "数量", "条目"],
+            rows: days.map(d => d.first!).filter(Boolean),
+            matched: days.reduce((n, d) => n + d.count, 0),
+            scanned: scanned.scanned,
+            skipped: scanned.skipped,
+            truncated: scanned.truncated,
+            calendarDays: days,
+        };
+    }
+
+    const workingNotes = flattenNotes(matchedNotes, query);
+
     if (query.groupBy) {
         const buckets = new Map<string, PropertyNote[]>();
-        for (const note of matchedNotes) {
+        for (const note of workingNotes) {
             const key = valueOf(note, query.groupBy).trim();
             const list = buckets.get(key);
             if (list) list.push(note);
@@ -297,12 +447,13 @@ export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<type
             cells: query.kind === "list"
                 ? [group.key, String(group.notes.length)]
                 : [group.key, ...query.fields.map(f => cellForField(f, group.notes))],
+            line: Number(group.notes[0].fields.__line) || undefined,
         }));
         return {
             query,
             headers,
             rows,
-            matched: matchedNotes.length,
+            matched: workingNotes.length,
             scanned: scanned.scanned,
             skipped: scanned.skipped,
             truncated: scanned.truncated,
@@ -312,20 +463,24 @@ export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<type
 
     if (query.sort) {
         const {field, desc} = query.sort;
-        matchedNotes.sort((a, b) => {
+        workingNotes.sort((a, b) => {
             const c = compare(valueOf(a, field), valueOf(b, field));
             return desc ? -c : c;
         });
     } else {
-        matchedNotes.sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
+        workingNotes.sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
     }
     const headers = query.kind === "list" ? ["条目"] : query.fields.map(f => f.label);
-    const rows = matchedNotes.slice(0, query.limit).map(note => ({note, cells: rowCells(note, query)}));
+    const rows = workingNotes.slice(0, query.limit).map(note => ({
+        note,
+        cells: rowCells(note, query),
+        line: Number(note.fields.__line) || undefined,
+    }));
     return {
         query,
         headers,
         rows,
-        matched: matchedNotes.length,
+        matched: workingNotes.length,
         scanned: scanned.scanned,
         skipped: scanned.skipped,
         truncated: scanned.truncated,
