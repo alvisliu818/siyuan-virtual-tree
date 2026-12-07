@@ -40,6 +40,8 @@ import {
 import {dirname, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
 import {OD_PREFIX} from "../utils/onedrive-path";
+import {getNativeRequire} from "../utils/native-require";
+import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
 type PluginWithConfig = Plugin & {config: any};
@@ -55,6 +57,8 @@ export interface OdSyncTask {
     includeRules: string;
     excludeRules: string;
     autoMinutes?: number;   // 自动同步间隔(分钟;0/空 = 关闭)
+    /** 本地文件变化后自动推送(实时同步;桌面端) */
+    liveSync?: boolean;
     maxFileBytes?: number;  // 本任务单文件上限(空 = 用 odMaxFileBytes 默认)
     lastSyncTs?: number;
 }
@@ -455,6 +459,7 @@ export function startOdAutoSync(plugin: PluginWithConfig): void {
     // 启动后 20s 先看一轮(避开思源启动高峰),之后每分钟检查
     setTimeout(() => void odAutoTick(plugin), 20_000);
     autoTimer = setInterval(() => void odAutoTick(plugin), 60_000);
+    startOdLiveSync(plugin);
 }
 
 export function stopOdAutoSync(): void {
@@ -462,6 +467,7 @@ export function stopOdAutoSync(): void {
         clearInterval(autoTimer);
         autoTimer = null;
     }
+    stopOdLiveSync();
 }
 
 async function odAutoTick(plugin: PluginWithConfig): Promise<void> {
@@ -493,5 +499,116 @@ async function odAutoTick(plugin: PluginWithConfig): Promise<void> {
         } finally {
             releaseAutoLock(task.id, lock);
         }
+    }
+}
+
+// ===== 实时同步(桌面端 fs.watch;本地改动防抖后触发一次增量同步) =====
+//
+// 只负责「本机改动 → 尽快推一轮」;远端改动仍由 autoMinutes 轮询负责。
+// 同步自身写回本地文件也会触发 watch,因此每轮完成后静默 5 秒,避免自激循环。
+
+interface LiveWatch {
+    watcher: any;
+    timer: ReturnType<typeof setTimeout> | null;
+    suppressUntil: number;
+}
+
+const liveWatches = new Map<string, LiveWatch>();
+let livePlugin: PluginWithConfig | null = null;
+
+function liveRootOf(task: OdSyncTask): string {
+    try {
+        return toSystemPath(task.localRoot, getWorkspacePath()) || task.localRoot;
+    } catch {
+        return task.localRoot;
+    }
+}
+
+function shouldIgnoreLivePath(filename: string | Buffer | null): boolean {
+    const text = String(filename || "").replace(/\\/g, "/");
+    if (!text) return false;
+    return /(^|\/)(\.git|node_modules|\.siyuan|\.tmp|trash)(\/|$)/i.test(text);
+}
+
+export function stopOdLiveSync(): void {
+    for (const live of liveWatches.values()) {
+        if (live.timer) clearTimeout(live.timer);
+        try {
+            live.watcher?.close?.();
+        } catch {
+            // 忽略
+        }
+    }
+    liveWatches.clear();
+    livePlugin = null;
+}
+
+export function startOdLiveSync(plugin: PluginWithConfig): void {
+    stopOdLiveSync();
+    livePlugin = plugin;
+    if (!plugin || isMobileFrontend() || !isOneDriveConfigured()) return;
+    const req = getNativeRequire();
+    if (!req) return;
+    let fs: any;
+    try {
+        fs = req("fs");
+    } catch {
+        return;
+    }
+    if (!fs?.watch) return;
+    const tasks = parseOdSyncTasks(plugin.config?.odSyncTasks);
+    for (const task of tasks) {
+        if (!task.liveSync || task.direction === "pull") continue;
+        const root = liveRootOf(task);
+        if (!root) continue;
+        try {
+            if (!fs.statSync(root).isDirectory()) continue;
+        } catch {
+            continue;
+        }
+        const live: LiveWatch = {watcher: null, timer: null, suppressUntil: 0};
+        const schedule = (filename: string | Buffer | null): void => {
+            if (Date.now() < live.suppressUntil || shouldIgnoreLivePath(filename)) return;
+            if (live.timer) clearTimeout(live.timer);
+            live.timer = setTimeout(() => {
+                live.timer = null;
+                void runLiveSync(task.id);
+            }, 3500);
+        };
+        try {
+            // Windows/macOS 支持 recursive;Linux 退化为根目录监听(改动仍会触发,子目录受限)
+            const platform = (window as any).process?.platform || "";
+            live.watcher = fs.watch(root, {recursive: platform === "win32" || platform === "darwin"}, (_event: string, filename: string | Buffer | null) => schedule(filename));
+            liveWatches.set(task.id, live);
+            console.log("[siyuan-file-editor] OneDrive 实时同步监听:", task.name || task.id, root);
+        } catch (e) {
+            console.warn("[siyuan-file-editor] OneDrive 实时同步无法监听:", task.name || task.id, e);
+        }
+    }
+}
+
+async function runLiveSync(taskId: string): Promise<void> {
+    const plugin = livePlugin;
+    if (!plugin || !isOneDriveConfigured()) return;
+    const task = parseOdSyncTasks(plugin.config?.odSyncTasks).find(t => t.id === taskId);
+    const live = liveWatches.get(taskId);
+    if (!task?.liveSync || !live || Date.now() < live.suppressUntil) return;
+    if (runningTasks.has(task.id)) return;
+    const lock = acquireAutoLock(task.id);
+    if (!lock) return;
+    try {
+        const report = await runOdSyncTask(plugin, task, false);
+        live.suppressUntil = Date.now() + 5000;
+        const fresh = parseOdSyncTasks(plugin.config?.odSyncTasks);
+        const hit = fresh.find(t => t.id === task.id);
+        if (hit) {
+            hit.lastSyncTs = Date.now();
+            await saveOdSyncTasks(plugin, fresh);
+        }
+        console.log("[siyuan-file-editor] OneDrive 实时同步完成:", formatLanSyncReport(report));
+    } catch (e) {
+        console.error("[siyuan-file-editor] OneDrive 实时同步失败:", task.name || task.id, e);
+    } finally {
+        releaseAutoLock(task.id, lock);
     }
 }

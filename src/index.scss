@@ -156,6 +156,16 @@ span.syfe-mount__icon {
     overflow: auto;
 }
 
+.syfe-lansync__check {
+    display: inline-flex;
+    flex: 1;
+    align-items: center;
+    gap: 6px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    cursor: pointer;
+}
+
 .syfe-lansync__empty {
     font-size: 12px;
     color: var(--b3-theme-on-surface-light);

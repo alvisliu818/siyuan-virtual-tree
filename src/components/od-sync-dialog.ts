@@ -9,6 +9,7 @@ import {
     saveOdSyncTasks,
     previewOdSyncTask,
     runOdSyncTask,
+    startOdLiveSync,
 } from "../api/onedrive-sync";
 import {isOneDriveConfigured} from "../api/onedrive";
 
@@ -57,6 +58,13 @@ export function openOdSyncDialog(plugin: any): void {
                                 <input class="b3-text-field" id="syfe-od-auto" type="number" min="0" step="1" placeholder="0 = 关闭;单位分钟" />
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>实时同步</span>
+                                <label class="syfe-lansync__check">
+                                    <input id="syfe-od-live" type="checkbox" />
+                                    本地文件变化后 3.5 秒自动同步(仅桌面端)
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>单文件上限</span>
                                 <input class="b3-text-field" id="syfe-od-maxmb" type="number" min="0" step="1" placeholder="0 = 默认(桌面 256MB);单位 MB" />
                             </div>
@@ -69,6 +77,8 @@ export function openOdSyncDialog(plugin: any): void {
                                 两侧都改过的文件会自动留「（冲突副本 时间）」并让本端版本接管原路径,
                                 不再卡死在冲突里;远端删除后本地仍在的文件会持续提示,本地有新改动时会重建远端。<br />
                                 自动同步按分钟轮询(0 = 关闭;插件启动 20 秒后开始检查,仅本窗口运行)。<br />
+                                <b>实时同步</b>:桌面端监听本端目录,改动后 3.5 秒触发一次增量同步;
+                                只负责本机改动,远端改动仍由自动同步轮询拉取。<br />
                                 <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头);云端经 Graph API 直连,
                                 桌面/移动端行为一致。需先在「OneDrive」设置页完成账号授权。
                             </div>
@@ -115,6 +125,7 @@ export function openOdSyncDialog(plugin: any): void {
         inputOf("#syfe-od-remote").value = t?.remotePath || "";
         (q("#syfe-od-dir") as HTMLSelectElement).value = t?.direction || "both";
         inputOf("#syfe-od-auto").value = t ? String(t.autoMinutes || 0) : "";
+        inputOf("#syfe-od-live").checked = t?.liveSync === true;
         inputOf("#syfe-od-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
         taOf("#syfe-od-include").value = t?.includeRules || "";
         taOf("#syfe-od-exclude").value = t?.excludeRules || "";
@@ -136,6 +147,7 @@ export function openOdSyncDialog(plugin: any): void {
             includeRules: taOf("#syfe-od-include").value,
             excludeRules: taOf("#syfe-od-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-od-auto").value) || 0)),
+            liveSync: inputOf("#syfe-od-live").checked,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
             lastSyncTs: existing?.lastSyncTs,
         };
@@ -163,6 +175,7 @@ export function openOdSyncDialog(plugin: any): void {
         if (idx >= 0) tasks[idx] = t; else tasks.push(t);
         currentId = t.id;
         await saveOdSyncTasks(plugin, tasks);
+        startOdLiveSync(plugin);
         renderTasks();
         if (!silent) showMessage("任务已保存", 2000, "info");
     };
