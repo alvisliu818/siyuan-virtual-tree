@@ -328,7 +328,7 @@ async function odEnsureDirs(vDir: string): Promise<void> {
 // ===== OneDrive 远端实现(RemoteFs) =====
 
 // 规范化远端根:一律 onedrive:/// + 无首尾斜杠(容忍用户手输 onedrive://docs 或 /docs)
-function normOdRoot(remotePath: string): string {
+export function normOdRoot(remotePath: string): string {
     const raw = (remotePath || "").trim();
     const body = (raw.startsWith(OD_PREFIX) ? raw.slice(OD_PREFIX.length) : raw)
         .replace(/^\/+/, "")
@@ -374,6 +374,11 @@ function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
             return await odRemoveWithId(vPathOf(rel));
         },
     };
+}
+
+// 任务远端文件清单(历史版本选择器用;复用同步的增量索引/全量回退逻辑)
+export async function listOdTaskFiles(plugin: Plugin, task: OdSyncTask): Promise<Record<string, FileMeta>> {
+    return await odRemoteFs(plugin, task).list();
 }
 
 // ===== 同步执行 =====

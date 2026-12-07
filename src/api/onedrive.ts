@@ -588,6 +588,62 @@ export async function odRemoveWithId(vPath: string): Promise<string> {
     return id;
 }
 
+// ==== 历史版本 ====
+
+export interface OdDriveVersion {
+    id: string;
+    lastModifiedDateTime: string;
+    size?: number;
+    /** 预授权下载地址:带它时不要附加 Bearer(否则下载主机会拒绝) */
+    downloadUrl?: string;
+}
+
+// 列某个 driveItem 保留的历史版本。个人账号也可能返回空数组,空列表不算错误。
+export async function odListVersions(itemId: string): Promise<OdDriveVersion[]> {
+    if (!itemId) return [];
+    try {
+        const {json} = await odGraph<any>("GET", `/me/drive/items/${itemId}/versions`);
+        const list = Array.isArray(json?.value) ? json.value : [];
+        return list.map((it: any) => ({
+            id: String(it?.id || ""),
+            lastModifiedDateTime: String(it?.lastModifiedDateTime || ""),
+            size: Number(it?.size) || undefined,
+            downloadUrl: String(it?.["@microsoft.graph.downloadUrl"] || "") || undefined,
+        })).filter((it: OdDriveVersion) => !!it.id);
+    } catch (e) {
+        if ((e as any)?.status === 404) return [];
+        throw e;
+    }
+}
+
+// 下载某个历史版本的内容。优先用列表里的预授权 downloadUrl;没有才走
+// /versions/{id}/content(会 302 到下载主机,不能把 Bearer 带过去)。
+export async function odDownloadVersionContent(itemId: string, versionId: string, downloadUrl?: string): Promise<ArrayBuffer> {
+    if (!itemId || !versionId) throw new Error("缺少历史版本 id");
+    if (downloadUrl) {
+        try {
+            const resp = await httpRequest(downloadUrl, {method: "GET"});
+            if (resp.status < 400) return resp.bytes;
+        } catch {
+            // 预授权地址过期/被代理拦截时回退到 Graph content 端点
+        }
+    }
+    const url = graphUrl(`/me/drive/items/${itemId}/versions/${encodeURIComponent(versionId)}/content`);
+    const doReq = async (token: string) => await httpRequest(url, {
+        method: "GET",
+        headers: {Authorization: `Bearer ${token}`, Accept: "application/octet-stream"},
+    });
+    let resp = await doReq(await ensureAccessToken());
+    if (resp.status === 401) {
+        await refreshAccessToken();
+        resp = await doReq(await ensureAccessToken());
+    }
+    if (resp.status >= 400) {
+        throw graphError(decodeJson(resp, "历史版本"), "下载历史版本", resp.status);
+    }
+    return resp.bytes;
+}
+
 // 从 OneDrive 回收站恢复(个人账号端点,仅认 driveItem id)。
 // 恢复没有幂等保证:这里刻意不用 requestWithRetry,失败只重试一次 401 换令牌,
 // 避免「已恢复成功但响应丢失」后的重发被当成第二次 404。

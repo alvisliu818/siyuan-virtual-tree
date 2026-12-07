@@ -52,6 +52,8 @@ import {openFileOnMobile} from "./mobile-open";
 import {revealInFileTree, showFileTreeMenu, findTreeRootEl, buildFileTreeActions} from "../components/file-tree";
 import {dispatchMountTreeEvent} from "../utils/mount-locate";
 import {showVersionHistory} from "../version-control/version-ui";
+import {openOdVersionDialog} from "../components/od-version-dialog";
+import {isOneDrivePath} from "../utils/onedrive-path";
 
 // 打开文件夹:在文件树里展开定位。
 //
@@ -386,6 +388,16 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
             verBtn.title = "查看历史版本(每次保存自动保留修改前的内容)";
             verBtn.addEventListener("click", () => showVersionHistory(plugin as any, path));
             pathEl.appendChild(verBtn);
+
+            // OneDrive 文件额外提供「云端版本」:本地快照与云端保留版本是两套数据
+            if (isOneDrivePath(path)) {
+                const cloudVerBtn = document.createElement("span");
+                cloudVerBtn.className = "syfe-editor__run";
+                cloudVerBtn.textContent = "☁ 云端版本";
+                cloudVerBtn.title = "查看 OneDrive 服务端保留的历史版本，可恢复为副本";
+                cloudVerBtn.addEventListener("click", () => openOdVersionDialog(plugin as any, path));
+                pathEl.appendChild(cloudVerBtn);
+            }
 
             // 代码大纲:轻量正则提取类/函数/方法,点击跳行
             const outlineBtn = document.createElement("span");

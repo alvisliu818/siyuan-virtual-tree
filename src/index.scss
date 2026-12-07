@@ -15154,3 +15154,237 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     color: var(--b3-card-error-color);
 }
 
+/* ===== OneDrive 云端历史版本 ===== */
+.syfe-odver {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 16px;
+    box-sizing: border-box;
+}
+
+.syfe-odver__path {
+    flex: none;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+    user-select: text;
+}
+
+.syfe-odver__body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    gap: 10px;
+}
+
+.syfe-odver__side {
+    flex: none;
+    width: 230px;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.syfe-odver__side-title {
+    flex: none;
+    padding: 7px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--b3-theme-surface);
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-odver__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+}
+
+.syfe-odver__item {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 0;
+    border-bottom: 1px solid var(--b3-border-color);
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+        background: var(--b3-list-hover);
+    }
+
+    &--on {
+        background: var(--b3-theme-primary-lightest);
+    }
+}
+
+.syfe-odver__item-time {
+    flex: 1;
+    font-size: 11px;
+}
+
+.syfe-odver__item-size {
+    flex: none;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odver__main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.syfe-odver__head {
+    flex: none;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 7px 10px;
+    font-size: 11px;
+    background: var(--b3-theme-surface);
+    border-bottom: 1px solid var(--b3-border-color);
+
+    b {
+        font-weight: 600;
+    }
+
+    span {
+        color: var(--b3-theme-on-surface-light);
+    }
+}
+
+.syfe-odver__preview {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 10px 12px;
+    overflow: auto;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--b3-theme-background);
+}
+
+.syfe-odver__footer {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-odver__hint {
+    font-size: 10px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odver__status {
+    flex: none;
+    min-height: 16px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+
+.syfe-odver__status--error {
+    color: var(--b3-card-error-color);
+}
+
+.syfe-odver__empty {
+    padding: 40px 12px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+/* ===== 任务级云端历史版本文件选择 ===== */
+.syfe-odhist {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 16px;
+    box-sizing: border-box;
+}
+
+.syfe-odhist__hint {
+    flex: none;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odhist__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+}
+
+.syfe-odhist__row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    border-bottom: 1px solid var(--b3-border-color);
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+        background: var(--b3-list-hover);
+    }
+}
+
+.syfe-odhist__name {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    word-break: break-all;
+}
+
+.syfe-odhist__size {
+    flex: none;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odhist__empty {
+    padding: 40px 16px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odhist__status {
+    flex: none;
+    min-height: 16px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odhist__status--error {
+    color: var(--b3-card-error-color);
+}
+
