@@ -36,11 +36,12 @@ export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
             <div class="syfe-oo__hint">
                 <b>OnlyOffice Document Server</b> 需要单独运行（Docker 推荐）：
                 <code>docker run -i -t -d -p 8080:80 --restart=always -e JWT_ENABLED=true -e JWT_SECRET=你的密钥 onlyoffice/documentserver</code><br>
-                本机/局域网地址填 Document Server 地址；<b>回调主机</b>是容器访问思源所在电脑的地址，Docker Desktop 用 <code>host.docker.internal</code>，Linux 填宿主机局域网 IP。
+                本机/局域网地址填 Document Server 地址；<b>回调主机</b>是容器访问思源所在电脑的地址，Docker Desktop 用 <code>host.docker.internal</code>，Linux 填宿主机局域网 IP。<br>
+                <b>JWT 密钥必须与容器启动参数 <code>JWT_SECRET</code> 完全一致</b>；只有容器用 <code>JWT_ENABLED=false</code> 启动时才能留空。密钥不一致会提示“文档安全令牌的格式不正确”。
             </div>
             <label class="syfe-oo__check"><input id="syfe-oo-enabled" type="checkbox" class="b3-switch" ${cfg.enabled ? "checked" : ""}/> 启用 OnlyOffice（docx/xlsx/pptx/pdf 优先用 Document Server 打开）</label>
             ${field("syfe-oo-server", "Document Server 地址", cfg.serverUrl, "http://127.0.0.1:8080")}
-            ${field("syfe-oo-secret", "JWT 密钥", cfg.jwtSecret, "留空 = 不发送 token（仅本机测试）", "password")}
+            ${field("syfe-oo-secret", "JWT 密钥", cfg.jwtSecret, "必须与容器 JWT_SECRET 一致；JWT_ENABLED=false 时才留空", "password")}
             ${field("syfe-oo-local", "回调主机", cfg.localAddress, "host.docker.internal")}
             ${area("syfe-oo-folders", "只读目录（每行一个）", cfg.readOnlyFolders, "例如：资料/归档")}
             ${area("syfe-oo-white", "只读正则白名单（每行一个）", cfg.readOnlyWhitelist, "例如：^保密/")}
@@ -91,7 +92,11 @@ export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
         }
         try {
             await saveOnlyOfficeSettings(p, next);
-            showMessage("OnlyOffice 设置已保存；已打开的 Office 页签重开生效", 3500, "info");
+            if (next.enabled && !next.jwtSecret) {
+                showMessage("OnlyOffice 设置已保存。JWT 密钥为空：如果 Document Server 启用了 JWT（默认启用），打开文档会提示“文档安全令牌的格式不正确”；请填写与容器 JWT_SECRET 相同的值，或用 JWT_ENABLED=false 启动容器。", 8000, "info");
+            } else {
+                showMessage("OnlyOffice 设置已保存；已打开的 Office 页签重开生效", 3500, "info");
+            }
             dialog.destroy();
         } catch (e) {
             setStatus(`保存失败：${(e as Error)?.message || e}`, true);

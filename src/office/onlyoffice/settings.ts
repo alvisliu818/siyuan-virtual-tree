@@ -14,7 +14,7 @@ export interface OnlyOfficeSettings {
     enabled: boolean;
     /** OnlyOffice Document Server 地址，如 http://127.0.0.1:8080 */
     serverUrl: string;
-    /** Document Server 的 JWT 密钥；留空 = 不发送 token（仅建议本机测试） */
+    /** Document Server 的 JWT 密钥；必须与容器 JWT_SECRET 一致，留空仅适用于 JWT_ENABLED=false */
     jwtSecret: string;
     /** OnlyOffice 容器访问本机回调/文件服务时使用的主机名 */
     localAddress: string;

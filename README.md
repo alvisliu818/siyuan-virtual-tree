@@ -98,7 +98,7 @@
    - JWT 密钥:与容器 `JWT_SECRET` 一致
    - 回调主机:Docker Desktop 用 `host.docker.internal`;Linux 用宿主机局域网 IP
 3. 启用后重新打开 Office 文件即可。文件保存由 Document Server 回调到插件的临时本地 HTTP 服务,再写回原路径(百度网盘/OneDrive 挂载同样支持)。
-4. 只读规则:目录(每行一个)、正则白名单(命中只读)、正则黑名单(命中可编辑,优先级最高)。JWT 留空只建议本机测试。
+4. 只读规则:目录(每行一个)、正则白名单(命中只读)、正则黑名单(命中可编辑,优先级最高)。JWT 密钥必须与容器 `JWT_SECRET` 一致;只有容器用 `JWT_ENABLED=false` 启动时才留空,否则会提示“文档安全令牌的格式不正确”。
 
 > OnlyOffice 需要桌面端 Node 环境;移动端自动回退到内置预览引擎。
 
