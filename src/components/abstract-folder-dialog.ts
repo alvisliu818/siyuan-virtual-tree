@@ -1,6 +1,7 @@
 // 虚拟文件夹(abstract-folder 轻量版):按 frontmatter 关系浏览笔记,不移动真实文件。
 // 左树只读,右栏显示父子关系;打开笔记仍走插件自己的 Markdown 页签。
 import {Dialog} from "siyuan";
+import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 import {
     scanVirtualFolderGraph,
     type VirtualFolderGraph,
@@ -22,7 +23,7 @@ function shortPath(path: string): string {
     return String(path || "").replace(/^\/data\/?/, "/");
 }
 
-export function openAbstractFolderDialog(plugin: any): void {
+export function openAbstractFolderDialog(plugin: any): Dialog {
     let graph: VirtualFolderGraph | null = null;
     let selected = "";
     let query = "";
@@ -249,4 +250,25 @@ export function openAbstractFolderDialog(plugin: any): void {
     });
     reloadBtn.addEventListener("click", () => void load());
     void load();
+    // 与其它浮层一致:标题栏右侧给「页签 / 窗口」,可停靠成页签或分离窗口
+    markDialogHost(dialog, "abstractFolder", "虚拟文件夹");
+    decorateDialogHost(plugin, dialog, {title: "虚拟文件夹", factoryId: "abstractFolder"});
+    return dialog;
+}
+
+/** 思源原生文档树右键菜单加一条「虚拟文件夹…」入口(与命令面板、虚拟文档树工具栏共用同一浮层) */
+export function registerAbstractFolderMenu(plugin: any): void {
+    plugin.eventBus.on("open-menu-doctree", (event: any) => {
+        const menu = event?.detail?.menu || event?.menu;
+        if (!menu) return;
+        try {
+            menu.addItem({
+                icon: "iconList",
+                label: "虚拟文件夹…",
+                click: () => openAbstractFolderDialog(plugin),
+            });
+        } catch (e) {
+            console.warn("[syfe-afolder] 追加右键菜单失败:", e);
+        }
+    });
 }

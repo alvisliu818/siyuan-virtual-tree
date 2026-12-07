@@ -186,7 +186,7 @@ import {openPropertyBrowserDialog} from "./components/property-browser-dialog";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
 import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
-import {openAbstractFolderDialog} from "./components/abstract-folder-dialog";
+import {openAbstractFolderDialog, registerAbstractFolderMenu} from "./components/abstract-folder-dialog";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
 import {openDictDialog} from "./components/dict-dialog";
 import {openWordbookDialog} from "./components/wordbook-dialog";
@@ -636,6 +636,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 可在分离窗口重建的浮层：登记 id → 打开函数，跨窗口时按 id 重新构造
         registerDialogFactory("attachmentManager", (p: any) => openAttachmentManagerDialog(p));
         registerDialogFactory("shellCommands", (p: any) => openShellCommandsDialog(p));
+        registerDialogFactory("abstractFolder", (p: any) => openAbstractFolderDialog(p));
         // 本插件浮层统一带 syfe- 类名；自动识别后补「页签」入口（原生浮层不碰）
         installDialogHostDecorator(this);
         // openWindow 会重建主窗口布局，源页签会先被恢复；等插件实例就绪后统一收掉。
@@ -733,6 +734,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             await initSpacedRepetition(this);
             await initShellCommands(this);
             registerScriptMenu(this);
+            registerAbstractFolderMenu(this);
             await initScrollPositions(this);
             await initStyleSettings(this);
             await initOpenTabSettings(this);

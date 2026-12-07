@@ -13,6 +13,7 @@ import {fileIconHTML, folderIconHTML} from "../utils/icons";
 import {isWeblinkPath, isBmarksPath, weblinkUrlOf, openExternalUrl, makeWeblinkVPath, BMARKS_PREFIX} from "../utils/link-mount";
 import {isActionPath, actionSpecOf, executeActionMount} from "../utils/action-mount";
 import {openActionMountDialog} from "../components/action-mount-dialog";
+import {openAbstractFolderDialog} from "../components/abstract-folder-dialog";
 import {addScriptCommandMenu} from "../utils/script-menu";
 import {toFileLink, getWorkspacePath} from "../utils/system-path";
 import {virtualListDir, virtualId, isNotebookRoot, isBoxDocEnabled, VIRTUAL_PREFIX} from "../utils/virtual-tree";
@@ -241,6 +242,7 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
     {key: "tag-filter", attr: "action", value: "tag-filter", label: "标签筛选", icon: "iconTags"},
     {key: "drag-mode", attr: "action", value: "drag-mode", label: "拖拽排序模式", icon: "iconDrag"},
     {key: "type-view", attr: "action", value: "type-view", label: "按类型浏览", icon: "iconFilter"},
+    {key: "abstract-folder", attr: "action", value: "abstract-folder", label: "虚拟文件夹(frontmatter 关系树)", icon: "iconList"},
     {key: "search", attr: "action", value: "search", label: "搜索", icon: "iconSearch"},
     {key: "refresh", attr: "action", value: "refresh", label: "刷新", icon: "iconRefresh"},
     {key: "collapse", attr: "action", value: "collapse", label: "全部收起", icon: "iconRight"},
@@ -258,7 +260,7 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
 ];
 // 默认收进「更多」的按钮:纯菜单动作(顶栏默认只放高频按钮)。
 // 老用户升级/首次使用都按这个初始化;之后以用户在编辑工具栏里的开关为准。
-const MENU_ONLY_DEFAULTS = ["new-file", "new-folder", "mount", "trash", "reload-tags"];
+const MENU_ONLY_DEFAULTS = ["new-file", "new-folder", "mount", "trash", "reload-tags", "abstract-folder"];
 // 配置结构版本:v1 = hidden 是「彻底隐藏」;v2 = hidden 是「收进更多」。v1 配置升级时迁移。
 const TOOLBAR_CFG_VERSION = 2;
 const byKey = (k: string) => TREE_TOOLBAR_BUTTONS.find(b => b.key === k);
@@ -3017,6 +3019,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     openMenuAtButton("action", "mount-menu", m);
                 } else if (action === "trash") {
                     openTrashDialog(plugin as any);
+                } else if (action === "abstract-folder") {
+                    openAbstractFolderDialog(plugin as any);
                 } else if (action === "reload-tags") {
                     renderChips();
                     render();
