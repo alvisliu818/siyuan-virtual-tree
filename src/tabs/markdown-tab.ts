@@ -3,7 +3,7 @@ import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import Vditor from "vditor";
-import {MARKDOWN_TAB_TYPE, getImageMime} from "../constants";
+import {MARKDOWN_TAB_TYPE, getImageMime, getMediaMime} from "../constants";
 import {basename, dirname, sepFor, isSiyuanPath, isRemotePath, isSydocPath, docIdOfSydoc} from "../utils/path";
 import {getDocBlockDOM, sanitizeProtyleDOM} from "../api/block-io";
 import {EditorConfig} from "../types";
@@ -412,7 +412,7 @@ async function loadBlobUrl(tab: MarkdownTabInstance, resolved: string, raw: stri
             return null;
         }
     }
-    const url = URL.createObjectURL(new Blob([buf], {type: getImageMime(resolved)}));
+    const url = URL.createObjectURL(new Blob([buf], {type: getMediaMime(resolved)}));
     cache.set(resolved, url);
     tab._blobUrlReverse!.set(url, raw);
     return url;
