@@ -27,6 +27,8 @@
         docId: "",
         selectedText: "",
         selectionRect: null,
+        selectionStart: null,
+        selectionEnd: null,
         activeId: "",
         popId: "",
         popColor: "yellow",
@@ -335,7 +337,9 @@
         var next = String(text || "").trim();
         var changed = next !== state.selectedText;
         state.selectedText = next;
-        state.selectionRect = next ? (rect || null) : null;
+        state.selectionRect = next && rect ? {x: rect.x, y: rect.y, w: rect.w, h: rect.h} : null;
+        state.selectionStart = next && rect && typeof rect.start === "number" ? rect.start : null;
+        state.selectionEnd = next && rect && typeof rect.end === "number" ? rect.end : null;
         if (changed && Date.now() > state.suppressUntil) state.bubbleSuppressed = false;
         if (ui.selectionLabel) {
             ui.selectionLabel.textContent = next
@@ -366,11 +370,23 @@
                 var maxX = Math.max.apply(Math, xs);
                 var minY = Math.min.apply(Math, ys);
                 var maxY = Math.max.apply(Math, ys);
+                // 记下选区在文档里的字符位置。重复文字时，后面创建高亮
+                // 用 start/end 精确命中用户选中的那一处，而不是永远标第一处。
+                var start = null, end = null;
+                try {
+                    var sel = Api.GetDocument().GetRangeBySelect();
+                    if (sel) {
+                        start = sel.GetStartPos();
+                        end = sel.GetEndPos();
+                    }
+                } catch (e) { /* ignore */ }
                 return {
                     x: (Number(st.ma) || 0) + minX * scale,
                     y: (Number(st.ka) || 64) + minY * scale,
                     w: Math.max(1, (maxX - minX) * scale),
-                    h: Math.max(1, (maxY - minY) * scale)
+                    h: Math.max(1, (maxY - minY) * scale),
+                    start: start,
+                    end: end
                 };
             } catch (e) {
                 return null;
@@ -410,12 +426,18 @@
 
     // ===== 标注的正文高亮与书签 =====
 
-    function applyAnnotation(ann) {
+    function applyAnnotation(ann, selection) {
         var quote = String(ann.quote || "");
         var color = highlightColor(ann.color);
         var bookmark = bookmarkName(ann.id);
         // callCommand 里的函数会被序列化，参数通过 Asc.scope 传进去。
-        Asc.scope.syfeAnn = {quote: quote, bookmark: bookmark, color: color};
+        Asc.scope.syfeAnn = {
+            quote: quote,
+            bookmark: bookmark,
+            color: color,
+            start: selection && typeof selection.start === "number" ? selection.start : null,
+            end: selection && typeof selection.end === "number" ? selection.end : null
+        };
         return callCommand(function () {
             var p = Asc.scope.syfeAnn || {};
             var quoteText = String(p.quote || "");
@@ -431,7 +453,36 @@
             if (!range && quoteText) {
                 var matches = doc.Search(quoteText);
                 count = matches ? matches.length : 0;
-                if (count) range = matches[0];
+                if (count) {
+                    // 同一段文字出现多次时，优先用创建前的选区字符位置精确定位。
+                    if (typeof p.start === "number" && typeof p.end === "number") {
+                        for (var i = 0; i < matches.length; i++) {
+                            try {
+                                if (matches[i].GetStartPos() === p.start && matches[i].GetEndPos() === p.end) {
+                                    range = matches[i];
+                                    break;
+                                }
+                            } catch (e) { /* ignore */ }
+                        }
+                    }
+                    // 书签/高亮写入后，Search 返回的位置可能整体偏移一个字符；
+                    // 精确命中不到时选离原选区起点最近的一处，仍不会跑到第一处。
+                    if (!range && typeof p.start === "number") {
+                        var best = matches[0];
+                        var bestDist = Infinity;
+                        for (var j = 0; j < matches.length; j++) {
+                            try {
+                                var dist = Math.abs(Number(matches[j].GetStartPos()) - p.start);
+                                if (dist < bestDist) {
+                                    bestDist = dist;
+                                    best = matches[j];
+                                }
+                            } catch (e) { /* ignore */ }
+                        }
+                        range = best;
+                    }
+                    if (!range) range = matches[0];
+                }
             }
             if (!range) return {ok: false, reason: "not-found", count: count};
 
@@ -524,6 +575,7 @@
             refreshSelection();
             return;
         }
+        var selection = {start: state.selectionStart, end: state.selectionEnd};
         state.busy = true;
         state.bubbleSuppressed = true;
         postSelection();
@@ -537,7 +589,7 @@
             }));
             state.docId = String(result.docId || created.docId || state.docId || "");
             renderList();
-            return applyAnnotation(created).catch(function (e) {
+            return applyAnnotation(created, selection).catch(function (e) {
                 return {ok: false, reason: "command-error", message: String(e && e.message || e)};
             }).then(function (applied) {
                 state.busy = false;
