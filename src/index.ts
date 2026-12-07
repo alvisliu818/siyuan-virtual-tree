@@ -182,6 +182,7 @@ import {openWordbookDialog} from "./components/wordbook-dialog";
 import {openEudicSyncDialog} from "./components/eudic-sync-dialog";
 import {openOcrDialog} from "./components/ocr-dialog";
 import {openDaemonDialog} from "./components/daemon-dialog";
+import {startImageAutoIndexer, stopImageAutoIndexer, getImageAutoIndexStatus} from "./api/image-auto-index";
 import {ensureDaemon, loadDaemonPrefs, readDaemonInfo, daemonStatus} from "./utils/daemon-client";
 import {runOcr as runOcrFile} from "./utils/ocr";
 import {initWordbook, disposeWordbook} from "./utils/wordbook";
@@ -382,6 +383,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private backlinkPanelHiddenInput?: HTMLInputElement;
     private backlinkScanWhitelistInput?: HTMLTextAreaElement;
     private backlinkScanBlacklistInput?: HTMLTextAreaElement;
+    // AI 图片索引:后台自动识图开关 + 只识别新图 + 白/黑名单
+    private imageAutoIndexInput?: HTMLInputElement;
+    private imageAutoIndexOnlyNewInput?: HTMLInputElement;
+    private imageAutoIndexWhitelistInput?: HTMLTextAreaElement;
+    private imageAutoIndexBlacklistInput?: HTMLTextAreaElement;
     // 接管思源文档内文件打开:模式下拉 + 扩展名白名单
     private docOpenTakeoverSelect?: HTMLSelectElement;
     private docOpenTakeoverExtsInput?: HTMLInputElement;
@@ -1372,6 +1378,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 设置面板控件同步当前值
         this.syncSettingUI();
+        // 后台自动识图:开关默认关;开启后监听 assets + 轮询兜底，只把新图片/未索引图片排队识别
+        this.applyImageAutoIndexer();
         // 停靠栏整理:读隐藏列表并观察后加载的插件图标(卸载时恢复,不永久改界面)
         void initDockOrganizer(this);
         // 状态栏整理:同一套思路,按 data-statusbar-entry 隐藏/恢复
@@ -1600,6 +1608,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     onunload(): void {
         // 自动快照的定时器由插件自己持有,停用时必须显式清掉
         this.stopSnapshotScheduler();
+        // 后台自动识图:停轮询，避免插件重载后旧队列继续请求接口
+        try {
+            stopImageAutoIndexer();
+        } catch {
+            // ignore
+        }
         // 先卸浏览器运行时：恢复 window.open / shell.openExternal，摘 webRequest、
         // 销毁 webview 页签与 Dock 实例，再走文件编辑器自己的清理链。
         if (this.browserRuntimeActive) {
@@ -2430,6 +2444,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openQuickSwitcherDialog((path) => openFileTab(this as any, path), initialQuery, {imageOnly: true}, this as any);
     }
 
+    /** 按当前配置启动/停止后台自动识图；设置保存后立即生效。 */
+    private applyImageAutoIndexer(options: {resetBaseline?: boolean} = {}): void {
+        try {
+            startImageAutoIndexer(this as any, {
+                enabled: this.config.imageAutoIndex === true,
+                onlyNew: this.config.imageAutoIndexOnlyNew !== false,
+                whitelist: this.config.imageAutoIndexWhitelist || "",
+                blacklist: this.config.imageAutoIndexBlacklist || "",
+            }, options);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 启动后台自动识图失败:", e);
+        }
+    }
+
+    /** 供设置页「查看运行状态」与诊断脚本读取；不持久化。 */
+    imageAutoIndexStatus(): ReturnType<typeof getImageAutoIndexStatus> {
+        return getImageAutoIndexStatus();
+    }
+
     // 打开终端
     openTerminal(cwd?: string): void {
         openTerminalTab(this as any, cwd);
@@ -3081,6 +3114,50 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRow("openFiles", "双链:扫描黑名单", "每行一条规则,空行与 # 注释忽略;支持 /正则/flags、裸正则、普通子串(不区分大小写)。匹配完整路径 + 每一级目录名 + 文件名,目录命中跳过整棵子树。只作用于反链/出链扫描(不影响 [[ 补全索引);默认与索引黑名单相同,可单独放宽或收紧", this.backlinkScanBlacklistInput);
         this.backlinkScanWhitelistInput = makeRuleTextarea("留空 = 不限制;如 \\.md$ 只扫描 Markdown");
         addRow("openFiles", "双链:扫描白名单", "每行一条规则(语法同黑名单)。留空不限制;非空时只扫描命中的文件。白名单不挡目录,黑名单始终优先。只作用于反链/出链扫描", this.backlinkScanWhitelistInput);
+
+        // ---------- AI 图片索引(后台自动识图) ----------
+        this.imageAutoIndexInput = document.createElement("input");
+        this.imageAutoIndexInput.type = "checkbox";
+        this.imageAutoIndexInput.className = "b3-switch";
+        addRow("imageAi", "启用后台自动识图", "新增图片进入思源资源库后,自动调用「AI 模型管理」里的默认识图模型生成搜索索引 JSON,不弹窗、不打开页签;图片会发送到模型接口,可能产生费用。默认关闭", this.imageAutoIndexInput);
+
+        this.imageAutoIndexOnlyNewInput = document.createElement("input");
+        this.imageAutoIndexOnlyNewInput.type = "checkbox";
+        this.imageAutoIndexOnlyNewInput.className = "b3-switch";
+        addRow("imageAi", "只识别新加入的图片", "开启后,首次启用时把当前资源库里的图片全部记为旧图,只识别之后新出现的图片;基线会保存,重启后仍能发现关闭期间新增的图片。关闭后会补齐所有还没有 AI 索引的图片,首次可能批量调用接口。切换本开关会重新取基线", this.imageAutoIndexOnlyNewInput);
+
+        this.imageAutoIndexWhitelistInput = makeRuleTextarea("留空 = 不限制;如 ^/data/assets/screenshots/");
+        addRow("imageAi", "自动识图白名单", "每行一条规则,空行与 # 注释忽略;支持 /正则/flags、裸正则、普通子串(不区分大小写)。匹配完整路径 + 每一级目录名 + 文件名。留空不限制;非空时只自动识别命中的图片。只作用于后台自动识图,手动识图不受影响", this.imageAutoIndexWhitelistInput);
+
+        this.imageAutoIndexBlacklistInput = makeRuleTextarea("每行一条规则,如 \\.gif$ 或 ^/data/assets/表情/");
+        addRow("imageAi", "自动识图黑名单", "语法同白名单,命中即跳过;黑名单优先于白名单。可用来排除表情包、图标、截图等不需要 AI 索引的图片。只作用于后台自动识图,手动识图不受影响", this.imageAutoIndexBlacklistInput);
+
+        const imageModelBtn = document.createElement("button");
+        imageModelBtn.className = "b3-button b3-button--outline";
+        imageModelBtn.textContent = "打开模型管理…";
+        imageModelBtn.addEventListener("click", () => void openModelManagerDialog(this as any));
+        addRow("imageAi", "识图模型", "后台自动识图使用「AI 模型管理」里指定的默认识图模型;没有可用识图模型时会暂停,不会反复请求失败", imageModelBtn);
+
+        const imageStatusBtn = document.createElement("button");
+        imageStatusBtn.className = "b3-button b3-button--outline";
+        imageStatusBtn.textContent = "查看运行状态";
+        imageStatusBtn.addEventListener("click", () => {
+            const status = getImageAutoIndexStatus();
+            if (!status.enabled) {
+                showMessage("后台自动识图未启用;打开上方开关后生效", 4000, "info");
+                return;
+            }
+            const parts = [
+                status.running ? "运行中" : "等待扫描",
+                `待处理 ${status.pending} 张`,
+                `本次已索引 ${status.indexed} 张`,
+            ];
+            if (status.active) parts.push(`正在识别 ${basename(status.active)}`);
+            if (status.failed) parts.push(`失败 ${status.failed} 张`);
+            if (status.lastError) parts.push(`最近错误:${status.lastError}`);
+            showMessage(parts.join(" · "), 7000, status.lastError ? "error" : "info");
+        });
+        addRow("imageAi", "运行状态", "查看当前队列、正在识别的图片、本次成功/失败数量与最近错误;状态只保存在当前会话", imageStatusBtn);
 
         // 右键「新建思源文档」:目标位置(笔记本 + 子路径)与文件同名默认
         this.newDocNotebookSelect = document.createElement("select");
@@ -3810,6 +3887,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRowsPage("messages", "消息中心");
         addRowsPage("dictionary", "词典与生词本");
         addRowsPage("openFiles", "文件与打开");
+        addRowsPage("imageAi", "AI 图片索引");
         addRowsPage("office", "Office");
         addRowsPage("media", "音视频播放器");
         addRowsPage("virtualTree", "虚拟文档树");
@@ -3875,6 +3953,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.siyuanBlockRefFormatSelect) this.siyuanBlockRefFormatSelect.value = this.config.siyuanBlockRefFormat === "wikilink" ? "wikilink" : "markdown";
         if (this.indexBlacklistInput) this.indexBlacklistInput.value = this.config.indexBlacklist ?? "";
         if (this.indexWhitelistInput) this.indexWhitelistInput.value = this.config.indexWhitelist ?? "";
+        if (this.imageAutoIndexInput) this.imageAutoIndexInput.checked = this.config.imageAutoIndex === true;
+        if (this.imageAutoIndexOnlyNewInput) this.imageAutoIndexOnlyNewInput.checked = this.config.imageAutoIndexOnlyNew !== false;
+        if (this.imageAutoIndexWhitelistInput) this.imageAutoIndexWhitelistInput.value = this.config.imageAutoIndexWhitelist ?? "";
+        if (this.imageAutoIndexBlacklistInput) this.imageAutoIndexBlacklistInput.value = this.config.imageAutoIndexBlacklist ?? "";
         if (this.backlinkPanelHiddenInput) this.backlinkPanelHiddenInput.checked = this.config.backlinkPanelHidden === true;
         if (this.backlinkScanBlacklistInput) this.backlinkScanBlacklistInput.value = this.config.backlinkScanBlacklist ?? "";
         if (this.backlinkScanWhitelistInput) this.backlinkScanWhitelistInput.value = this.config.backlinkScanWhitelist ?? "";
@@ -4038,6 +4120,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private async saveSettings(): Promise<void> {
         const prevBrowserEnabled = this.config.browserEnabled === true;        // 挂载关系配置:customOrder 字段已废弃(自动挂载层顺序在挂载配置),剔除旧值避免误导
         const prevRelation = {...(this.config.mountTreeRelation || {})};
+        const prevImageAutoIndex = this.config.imageAutoIndex === true;
+        const prevImageOnlyNew = this.config.imageAutoIndexOnlyNew !== false;
         delete (prevRelation as Record<string, unknown>).customOrder;
         this.config = {
             // 编辑器相关的字段不再由本面板直接编辑(已并入「代码编辑器」分组),
@@ -4084,6 +4168,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             siyuanBlockRefFormat: this.siyuanBlockRefFormatSelect?.value === "wikilink" ? "wikilink" : "markdown",
             indexBlacklist: this.indexBlacklistInput?.value ?? "",
             indexWhitelist: this.indexWhitelistInput?.value ?? "",
+            imageAutoIndex: this.imageAutoIndexInput?.checked ?? false,
+            imageAutoIndexOnlyNew: this.imageAutoIndexOnlyNewInput?.checked ?? true,
+            imageAutoIndexWhitelist: this.imageAutoIndexWhitelistInput?.value ?? "",
+            imageAutoIndexBlacklist: this.imageAutoIndexBlacklistInput?.value ?? "",
             backlinkPanelHidden: this.backlinkPanelHiddenInput?.checked ?? false,
             backlinkPanelHiddenMigrated: true,
             backlinkScanBlacklist: this.backlinkScanBlacklistInput?.value ?? "",
@@ -4181,6 +4269,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 解析失败保留原默认
         }
         await saveConfig(this, this.config);
+        // 后台自动识图:开关/过滤/只识别新图改完立即生效；刚开启或从「补齐全部」
+        // 切回「只识别新图」时重新取当前资源库作为基线，不追溯旧图。
+        this.applyImageAutoIndexer({
+            resetBaseline: this.config.imageAutoIndex === true
+                && (!prevImageAutoIndex || (this.config.imageAutoIndexOnlyNew === true && !prevImageOnlyNew)),
+        });
         // 自动快照:开关或间隔改了立刻按新配置重排定时器,不必重启
         this.startSnapshotScheduler();
         // 浏览器总开关是装配级别的开关(页签/Dock/全局链接拦截都在 onload 决定),

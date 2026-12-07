@@ -166,6 +166,16 @@ export interface EditorConfig {
     // 双链扫描独立过滤规则(语法同索引规则;与文件名索引过滤互不干扰)
     backlinkScanWhitelist: string;
     backlinkScanBlacklist: string;
+    // 后台自动识图：新增图片后自动调用默认识图模型，生成搜索索引 JSON。
+    // 默认关闭；开启时图片会发送到模型接口，可能产生费用。
+    imageAutoIndex: boolean;
+    // 只识别新加入的图片：首次开启时把当前资源库记为基线，不追溯历史。
+    // 关闭后会补齐所有还没有 AI 索引的图片（可能一次调用很多）。
+    imageAutoIndexOnlyNew: boolean;
+    // 自动识图白/黑名单（每行一条，语义同 index-filter：/正则/flags、裸正则、普通子串）。
+    // 白名单非空时只识别命中路径；黑名单命中即跳过，黑名单优先。
+    imageAutoIndexWhitelist: string;
+    imageAutoIndexBlacklist: string;
     // 音视频播放器自定义快捷键(规范串见 utils/hotkey.ts;空 = 禁用)
     mediaHotkeyMark: string;   // 在当前时间打点
     mediaHotkeyInsert: string; // 时间戳链接插入可见笔记页签的光标处
@@ -443,6 +453,11 @@ export const DEFAULT_CONFIG: EditorConfig = {
     backlinkPanelHiddenMigrated: true,
     backlinkScanWhitelist: DEFAULT_INDEX_WHITELIST,
     backlinkScanBlacklist: DEFAULT_INDEX_BLACKLIST,
+    // 自动识图默认关；开启后默认只识别新图片，避免首次开启就批量消耗接口
+    imageAutoIndex: false,
+    imageAutoIndexOnlyNew: true,
+    imageAutoIndexWhitelist: "",
+    imageAutoIndexBlacklist: "",
     // 音视频播放器快捷键默认值(K 打点;Shift+K 把时间戳链接插入可见笔记)
     mediaHotkeyMark: "K",
     mediaHotkeyInsert: "Shift+K",
