@@ -11,6 +11,7 @@
 import type {Plugin} from "siyuan";
 import {collectScanRoots, walkFiles} from "./wikilink";
 import {basename} from "./path";
+import {snapshotSignature} from "./snapshot-plan";
 
 const STORAGE_KEY = "vault-snapshots.json";
 const MAX_SNAPSHOTS = 12;
@@ -29,6 +30,8 @@ export interface VaultSnapshot {
     fileCount: number;
     totalBytes: number;
     files: SnapshotFile[];
+    /** 由定时器自动拍的（界面上标注出来，手动快照没有这个字段） */
+    auto?: boolean;
 }
 
 interface SnapshotStore {
@@ -109,6 +112,41 @@ export async function deleteSnapshot(plugin: Plugin, id: string): Promise<void> 
     const store = await loadStore(plugin);
     store.items = store.items.filter(s => s.id !== id);
     await saveStore(plugin, store);
+}
+
+// ==== 自动快照(定时) ====
+//
+// 判定规则在 utils/snapshot-plan.ts(纯函数,可单测);这里只负责真正扫描与落盘。
+
+export {planAutoSnapshot, snapshotSignature, AUTO_SNAPSHOT_MIN_HOURS, AUTO_SNAPSHOT_MAX_HOURS} from "./snapshot-plan";
+export type {AutoSnapshotPlan} from "./snapshot-plan";
+
+/**
+ * 只在库确实变了时才拍快照(自动快照用)。没变返回 null。
+ * 判据和「对比」一致:文件数 / 总大小 / 最大修改时间都没动,就认为没有变化。
+ */
+export async function createSnapshotIfChanged(plugin: Plugin, note?: string): Promise<VaultSnapshot | null> {
+    const {files, truncated} = await scanCurrent();
+    if (!files.length) return null;                 // 工作空间没挂载时不要留下空快照
+    const store = await loadStore(plugin);
+    const latest = store.items.slice().sort((a, b) => b.ts - a.ts)[0];
+    if (latest && snapshotSignature(latest.files || []) === snapshotSignature(files)) return null;
+
+    const snapshot: VaultSnapshot = {
+        id: newId(),
+        name: `自动 ${new Date().toLocaleString("zh-CN", {hour12: false})}`,
+        ts: Date.now(),
+        note: note?.trim() || "自动快照",
+        truncated,
+        fileCount: files.length,
+        totalBytes: files.reduce((sum, f) => sum + (Number(f[1]) || 0), 0),
+        files,
+        auto: true,
+    };
+    store.items.unshift(snapshot);
+    if (store.items.length > MAX_SNAPSHOTS) store.items.length = MAX_SNAPSHOTS;
+    await saveStore(plugin, store);
+    return snapshot;
 }
 
 /** 对比：快照 vs 当前。 */

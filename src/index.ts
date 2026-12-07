@@ -128,6 +128,7 @@ import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
 import {openVaultSnapshotDialog} from "./components/vault-snapshot-dialog";
+import {createSnapshotIfChanged, listSnapshots, planAutoSnapshot} from "./utils/vault-snapshot";
 import {openCommandPalette} from "./components/command-palette";
 import {openCustomMenuEditor} from "./components/custom-menu-dialog";
 import {setCommandHost} from "./utils/command-registry";
@@ -346,6 +347,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private newTabShowPlannerInput?: HTMLInputElement;
     private newTabShowDashboardInput?: HTMLInputElement;
     private deleteCleanupInput?: HTMLInputElement;
+    // 自动快照:开关 + 间隔小时
+    private snapshotAutoInput?: HTMLInputElement;
+    private snapshotAutoHoursInput?: HTMLInputElement;
+    private snapshotTimer?: number;
     private newTabSectionOrderInput?: HTMLInputElement;
     private newTabItemSortSelect?: HTMLSelectElement;
     private newTabPlannerOrderInput?: HTMLInputElement;
@@ -1258,6 +1263,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         startS3AutoSync(this as any);
         startDropboxAutoSync(this as any);
         startGdriveAutoSync(this as any);
+        // 自动快照(桌面端 + 开关打开时才有定时器;启动 45s 后首查)
+        this.startSnapshotScheduler();
         const mobile = isMobileFrontend();
         // settings.json(VS Code 风格用户设置):优先级高于 config.json。
         // 读完后把值回写进 config,这样所有读 plugin.config 的既有代码都自动拿到最终值,
@@ -1543,6 +1550,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     onunload(): void {
+        // 自动快照的定时器由插件自己持有,停用时必须显式清掉
+        this.stopSnapshotScheduler();
         // 先卸浏览器运行时：恢复 window.open / shell.openExternal，摘 webRequest、
         // 销毁 webview 页签与 Dock 实例，再走文件编辑器自己的清理链。
         if (this.browserRuntimeActive) {
@@ -2831,6 +2840,20 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         snapshotBtn.addEventListener("click", () => openVaultSnapshotDialog(this));
         addRow("tools", "库快照", "从 Obsidian time-machine 迁移的核心子集：手动给全库拍一份文件清单（路径/大小/修改时间，不复制内容），随时对比「快照 vs 当前」看新增/删除/修改；删除项可从回收站找回，修改项可打开版本历史。最多保留 12 份", snapshotBtn);
 
+        // 自动快照:开关 + 间隔(小时)
+        this.snapshotAutoInput = document.createElement("input");
+        this.snapshotAutoInput.type = "checkbox";
+        this.snapshotAutoInput.className = "b3-switch";
+        addRow("tools", "自动快照", "从 Obsidian time-machine 迁移：按间隔自动拍一份快照，库里没有任何变化时直接跳过（文件数/总大小/最大修改时间三者都没动就不拍）；以最近一次快照（手动或自动）为起点计算间隔，最多仍只保留 12 份。默认关——全库扫描有成本，想用再开", this.snapshotAutoInput);
+
+        this.snapshotAutoHoursInput = document.createElement("input");
+        this.snapshotAutoHoursInput.type = "number";
+        this.snapshotAutoHoursInput.className = "b3-text-field fn__size120";
+        this.snapshotAutoHoursInput.min = "1";
+        this.snapshotAutoHoursInput.max = "168";
+        this.snapshotAutoHoursInput.step = "1";
+        addRow("tools", "快照间隔", "自动快照的间隔小时数（1~168，即 1 小时到 1 周），默认 24 小时；改完立即生效，不用重启", this.snapshotAutoHoursInput);
+
         const commandPaletteBtn = document.createElement("button");
         commandPaletteBtn.className = "b3-button b3-button--outline";
         commandPaletteBtn.textContent = "打开命令面板…";
@@ -3771,6 +3794,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.docPropertiesShowInDocInput) this.docPropertiesShowInDocInput.checked = this.config.docPropertiesShowInDoc === true;
         if (this.docPropertiesSchemaInput) this.docPropertiesSchemaInput.value = this.config.docPropertiesSchema || "";
         if (this.importMdSourceAssetInput) this.importMdSourceAssetInput.checked = this.config.importMdSourceAsset === true;
+        if (this.snapshotAutoInput) this.snapshotAutoInput.checked = this.config.snapshotAuto === true;
+        if (this.snapshotAutoHoursInput) this.snapshotAutoHoursInput.value = String(this.config.snapshotAutoHours || 24);
         if (this.docOpenTakeoverSelect) this.docOpenTakeoverSelect.value = this.config.docOpenTakeover || "off";
         if (this.docOpenTakeoverExtsInput) this.docOpenTakeoverExtsInput.value = this.config.docOpenTakeoverExts || "";
         // 「新建思源文档」回填:笔记本下拉选项异步刷新,子路径/同名开关同步
@@ -3823,6 +3848,50 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 主题下拉的选项依赖扩展数据,此处仅同步值;选项在 onLayoutReady 后填充
         this.refreshThemeSettingUI();
+    }
+
+    // ==== 自动快照(定时) ====
+    //
+    // 只在桌面端跑:移动端没有可靠的常驻定时器,全库扫描也更耗电。
+    // 每 5 分钟问一次「到点了吗」;真正拍快照前还会再判一次「库有没有变」,
+    // 所以定时器空转的成本只有一次内存里的时间比较。
+    private startSnapshotScheduler(): void {
+        this.stopSnapshotScheduler();
+        if (isMobileFrontend() || !this.config?.snapshotAuto) return;
+        const tick = () => {
+            void this.runAutoSnapshot().catch((e) => {
+                console.warn("[siyuan-virtual-tree] 自动快照失败:", e);
+            });
+        };
+        // 启动后 45 秒试一次(避开启动高峰),之后每 5 分钟一次
+        window.setTimeout(tick, 45_000);
+        this.snapshotTimer = window.setInterval(tick, 5 * 60_000);
+    }
+
+    private stopSnapshotScheduler(): void {
+        if (this.snapshotTimer !== undefined) {
+            window.clearInterval(this.snapshotTimer);
+            this.snapshotTimer = undefined;
+        }
+    }
+
+    private async runAutoSnapshot(): Promise<void> {
+        if (!this.config?.snapshotAuto) return;
+        const snapshots = await listSnapshots(this);
+        const plan = planAutoSnapshot({
+            enabled: true,
+            hours: this.config.snapshotAutoHours || 24,
+            lastTs: snapshots.length ? snapshots[0].ts : null,
+            now: Date.now(),
+            // 兜底:上次快照 10 分钟内不再拍,避免保存设置时刚好到点连拍两次
+            minGapMinutes: 10,
+        });
+        if (!plan.due) return;
+        const snapshot = await createSnapshotIfChanged(this);
+        // 库没变化时静默跳过 —— 快照列表里出现一串一模一样的记录比没有更糟
+        if (snapshot) {
+            showMessage(`已自动创建库快照（${snapshot.fileCount} 个文件）`, 3000, "info");
+        }
     }
 
     // 保存设置
@@ -3886,6 +3955,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             deleteCleanup: this.deleteCleanupInput?.checked ?? true,
             // 自定义右键菜单由「编辑右键菜单」对话框维护,设置保存时原样保留
             customMenuItems: this.config.customMenuItems || [],
+            snapshotAuto: this.snapshotAutoInput?.checked ?? false,
+            snapshotAutoHours: Math.max(1, Math.min(168,
+                parseInt(this.snapshotAutoHoursInput?.value || "24", 10) || 24)),
             startSearchBlocks: this.startSearchBlocksInput?.checked ?? true,
             startSearchWebUrl: (this.startSearchWebUrlInput?.value || "").trim() || DEFAULT_CONFIG.startSearchWebUrl,
             lanSyncEnabled: this.lanSyncEnabledInput?.checked ?? false,
@@ -3969,6 +4041,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 解析失败保留原默认
         }
         await saveConfig(this, this.config);
+        // 自动快照:开关或间隔改了立刻按新配置重排定时器,不必重启
+        this.startSnapshotScheduler();
         // 浏览器总开关是装配级别的开关(页签/Dock/全局链接拦截都在 onload 决定),
         // 这里只能提示重启,不做半途装配/拆卸。
         if (prevBrowserEnabled !== (this.config.browserEnabled === true)) {
