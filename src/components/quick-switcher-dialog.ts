@@ -1,11 +1,12 @@
-// 快速切换（Obsidian omnisearch 的轻量文件定位版）
+// 快速切换（Obsidian omnisearch 的轻量版）
 //
-// 不做全文 BM25 索引，也不引入 MiniSearch：复用双链索引里的文件路径，
-// 对文件名/路径做加权匹配。真正的正文搜索仍由全局搜索（Ctrl+Shift+F）负责。
+// 默认按文件名/路径匹配；勾选「全文」后才会读取 Markdown 正文建立索引，
+// 按正文命中补分并显示摘要片段。不引入 MiniSearch / BM25。
 import {Dialog} from "siyuan";
 import {getLinkIndex} from "../utils/wikilink";
 import {fileIconHTML} from "../utils/icons";
 import {dirname, extname} from "../utils/path";
+import {loadMarkdownContentIndex, type MarkdownContentFile} from "../utils/markdown-content-index";
 
 const MAX_RESULTS = 60;
 const MAX_INDEX_FILES = 20000;
@@ -16,6 +17,10 @@ interface QuickFile {
     lowerName: string;
     lowerPath: string;
     stem: string;
+}
+
+interface QuickResult extends QuickFile {
+    snippet?: string;
 }
 
 interface ParsedQuery {
@@ -103,6 +108,70 @@ function rankFiles(files: QuickFile[], query: string): QuickFile[] {
     return scored.slice(0, MAX_RESULTS).map((x) => x.file);
 }
 
+function countOccurrences(text: string, token: string, limit: number): number {
+    if (!token) return 0;
+    let count = 0;
+    let at = 0;
+    while (count < limit) {
+        const index = text.indexOf(token, at);
+        if (index < 0) break;
+        count++;
+        at = index + token.length;
+    }
+    return count;
+}
+
+function makeSnippet(text: string, index: number, length: number): string {
+    const start = Math.max(0, index - 48);
+    const end = Math.min(text.length, index + length + 96);
+    let snippet = text.slice(start, end).replace(/\s+/g, " ").trim();
+    if (start > 0) snippet = `…${snippet}`;
+    if (end < text.length) snippet = `${snippet}…`;
+    return snippet;
+}
+
+function rankFilesWithContent(
+    files: QuickFile[],
+    contentByPath: Map<string, MarkdownContentFile>,
+    query: string,
+): QuickResult[] {
+    const parsed = parseQuery(query);
+    if (!parsed.tokens.length) return rankFiles(files, query);
+    const scored: Array<{file: QuickFile; score: number; snippet?: string}> = [];
+    for (const file of files) {
+        if (parsed.ext && extname(file.name) !== parsed.ext) continue;
+        if (parsed.excludes.some((x) => file.lowerPath.includes(x))) continue;
+        const content = contentByPath.get(file.path);
+        let score = 0;
+        let ok = true;
+        let snippet = "";
+        for (const token of parsed.tokens) {
+            const nameScore = fuzzyScore(file, token);
+            const hit = content ? content.lower.indexOf(token) : -1;
+            if (nameScore < 0 && hit < 0) {
+                ok = false;
+                break;
+            }
+            if (nameScore > 0) score += nameScore;
+            if (hit >= 0 && content) {
+                const count = countOccurrences(content.lower, token, 20);
+                score += 160 + count * 35;
+                if (!snippet) snippet = makeSnippet(content.text, hit, token.length);
+            }
+        }
+        if (!ok) continue;
+        score += Math.max(0, 80 - file.name.length);
+        scored.push({file, score, snippet: snippet || undefined});
+    }
+    scored.sort((a, b) => b.score - a.score
+        || a.file.name.length - b.file.name.length
+        || a.file.path.localeCompare(b.file.path));
+    return scored.slice(0, MAX_RESULTS).map((x) => ({
+        ...x.file,
+        snippet: x.snippet,
+    }));
+}
+
 /**
  * 打开快速切换对话框。
  * @param onOpen 选中文件后的打开回调（由插件注入 openFileTab）
@@ -114,22 +183,35 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         width: "760px",
         height: "70vh",
         content: `<div class="b3-dialog__content syfe-quick-switcher">
-            <input class="b3-text-field syfe-quick-switcher__input" type="text"
-                placeholder="搜索文件… 支持空格分词、&quot;短语&quot;、-排除、.md 过滤"
-                autocomplete="off" spellcheck="false">
+            <div class="syfe-quick-switcher__bar">
+                <input class="b3-text-field syfe-quick-switcher__input" type="text"
+                    placeholder="搜索文件… 支持空格分词、&quot;短语&quot;、-排除、.md 过滤"
+                    autocomplete="off" spellcheck="false">
+                <label class="syfe-quick-switcher__mode" title="读取 Markdown 正文，按内容命中并显示摘要">
+                    <input type="checkbox" class="syfe-quick-switcher__content-toggle"> 全文
+                </label>
+            </div>
             <div class="syfe-quick-switcher__meta">正在建立文件索引…</div>
             <div class="syfe-quick-switcher__list" role="listbox"></div>
         </div>`,
     });
     const input = dialog.element.querySelector<HTMLInputElement>(".syfe-quick-switcher__input")!;
+    const toggle = dialog.element.querySelector<HTMLInputElement>(".syfe-quick-switcher__content-toggle")!;
     const meta = dialog.element.querySelector<HTMLElement>(".syfe-quick-switcher__meta")!;
     const list = dialog.element.querySelector<HTMLElement>(".syfe-quick-switcher__list")!;
 
     let files: QuickFile[] = [];
-    let results: QuickFile[] = [];
+    let results: QuickResult[] = [];
     let active = 0;
     let ready = false;
     let truncated = false;
+    let contentMode = false;
+    let contentReady = false;
+    let contentBuilding = false;
+    let contentTruncated = false;
+    let contentProgress = "";
+    let contentBuildToken = 0;
+    let contentByPath = new Map<string, MarkdownContentFile>();
 
     const setActive = (next: number) => {
         if (!results.length) return;
@@ -147,14 +229,62 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         onOpen(file.path);
     };
 
+    const updateMeta = () => {
+        if (!ready) return;
+        if (contentBuilding) {
+            meta.textContent = `正在建立全文索引… ${contentProgress}`;
+            return;
+        }
+        const query = input.value.trim();
+        const contentSuffix = contentMode
+            ? ` · 全文${contentTruncated ? "（索引已截断）" : ""}`
+            : "";
+        meta.textContent = query
+            ? `${results.length} 个结果 · ${files.length} 个文件${truncated ? "（索引已截断）" : ""}${contentSuffix}`
+            : `${files.length} 个文件${truncated ? "（索引已截断）" : ""} · 输入关键词开始筛选${contentSuffix}`;
+    };
+
+    const startContentIndex = () => {
+        if (!contentMode || contentReady || contentBuilding || !ready) return;
+        contentBuilding = true;
+        contentProgress = "0/…";
+        const token = ++contentBuildToken;
+        updateMeta();
+        void loadMarkdownContentIndex(
+            files.map((f) => f.path),
+            (done, total) => {
+                if (token !== contentBuildToken) return;
+                contentProgress = `${done}/${total}`;
+                if (contentBuilding) updateMeta();
+            },
+            () => token !== contentBuildToken || !input.isConnected,
+        ).then((index) => {
+            if (token !== contentBuildToken || !input.isConnected) return;
+            contentBuilding = false;
+            if (!index) {
+                updateMeta();
+                return;
+            }
+            contentByPath = new Map(index.files.map((f) => [f.path, f]));
+            contentReady = true;
+            contentTruncated = index.truncated;
+            render();
+        }).catch((e) => {
+            if (token !== contentBuildToken) return;
+            contentBuilding = false;
+            meta.textContent = `全文索引失败：${(e as Error)?.message || e}`;
+        });
+    };
+
     const render = () => {
         if (!ready) return;
         const query = input.value.trim();
-        results = rankFiles(files, query);
+        const useContent = contentMode && contentReady && query.length >= 2;
+        results = useContent
+            ? rankFilesWithContent(files, contentByPath, query)
+            : rankFiles(files, query).map((file) => ({...file}));
         active = 0;
-        meta.textContent = query
-            ? `${results.length} 个结果 · ${files.length} 个文件${truncated ? "（索引已截断）" : ""}`
-            : `${files.length} 个文件${truncated ? "（索引已截断）" : ""} · 输入关键词开始筛选`;
+        updateMeta();
         if (!results.length) {
             list.innerHTML = `<div class="syfe-quick-switcher__empty">没有匹配的文件</div>`;
             return;
@@ -166,12 +296,23 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
                 <div class="syfe-quick-switcher__main">
                     <div class="syfe-quick-switcher__name">${escapeHTML(file.name)}</div>
                     <div class="syfe-quick-switcher__path">${escapeHTML(dir)}</div>
+                    ${file.snippet ? `<div class="syfe-quick-switcher__snippet">${escapeHTML(file.snippet)}</div>` : ""}
                 </div>
             </div>`;
         }).join("");
     };
 
     input.addEventListener("input", render);
+    toggle.addEventListener("change", () => {
+        contentMode = toggle.checked;
+        if (!contentMode) {
+            contentBuildToken++;
+            contentBuilding = false;
+        } else {
+            startContentIndex();
+        }
+        render();
+    });
     input.addEventListener("keydown", (e) => {
         if (e.key === "ArrowDown") {
             e.preventDefault();
@@ -224,6 +365,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         truncated = index.truncated;
         ready = true;
         render();
+        if (contentMode) startContentIndex();
     }).catch(() => {
         if (!input.isConnected) return;
         meta.textContent = "文件索引不可用";
