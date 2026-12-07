@@ -97,6 +97,48 @@ function setHeadingLevel(level: number): Command {
     };
 }
 
+/** 切换任务列表标记；已经是任务行时退回普通列表项。 */
+function toggleTaskList(): Command {
+    return (view: EditorView) => {
+        const {state} = view;
+        const changes: Array<{from: number; to: number; insert: string}> = [];
+        const seen = new Set<number>();
+        for (const range of state.selection.ranges) {
+            const first = state.doc.lineAt(range.from).number;
+            const last = state.doc.lineAt(range.to).number;
+            for (let n = first; n <= last; n++) {
+                if (seen.has(n)) continue;
+                seen.add(n);
+                const line = state.doc.line(n);
+                if (!line.text.trim()) continue;
+                const task = /^(\s*)[-*+]\s+\[[ xX]\]\s+/.exec(line.text);
+                if (task) {
+                    changes.push({
+                        from: line.from + task[1]!.length,
+                        to: line.from + task[0].length,
+                        insert: "- ",
+                    });
+                    continue;
+                }
+                const list = /^(\s*)(?:[-*+]|\d{1,9}[.)])\s+/.exec(line.text);
+                if (list) {
+                    changes.push({
+                        from: line.from + list[1]!.length,
+                        to: line.from + list[0].length,
+                        insert: "- [ ] ",
+                    });
+                    continue;
+                }
+                changes.push({from: line.from, to: line.from, insert: "- [ ] "});
+            }
+        }
+        if (!changes.length) return false;
+        view.dispatch({changes, userEvent: "input"});
+        view.focus();
+        return true;
+    };
+}
+
 /** 在光标处插入一段 Markdown(表格/分隔线),并尽量把光标放到可继续输入的位置。 */
 function insertBlock(text: string, cursorOffset = text.length): Command {
     return (view: EditorView) => {
@@ -123,7 +165,12 @@ const ACTIONS: FormatAction[] = [
     {label: "H3", title: "标题 3", run: setHeadingLevel(3)},
     {label: "•", title: "无序列表", run: toggleLinePrefix("- ")},
     {label: "1.", title: "有序列表", run: toggleLinePrefix("1. ")},
+    {label: "☑", title: "任务列表", run: toggleTaskList()},
     {label: "❝", title: "引用", run: toggleLinePrefix("> ")},
+    {label: "💡", title: "插入提示块 (callout)", run: insertBlock("> [!note]\n> ")},
+    {label: "{ }", title: "插入代码块", run: insertBlock("```\n\n```\n", 4)},
+    {label: "∑", title: "插入公式块", run: insertBlock("$$\n\n$$\n", 3)},
+    {label: "🖼", title: "插入图片语法", run: insertBlock("![]()", 4)},
     {label: "▦", title: "插入表格", run: insertBlock("\n| 列 1 | 列 2 |\n| --- | --- |\n|  |  |\n", 6)},
     {label: "—", title: "分隔线", run: insertBlock("\n---\n")},
 ];
