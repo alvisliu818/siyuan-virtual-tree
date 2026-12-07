@@ -6,6 +6,17 @@ import {getOnlyOfficeSettings, isOnlyOfficeReadOnly} from "./settings";
 import {openOnlyOfficeSettingsDialog} from "../../components/onlyoffice-dialog";
 import {showMessage} from "siyuan";
 
+function onlyOfficeErrorText(message: unknown): string {
+    const text = String(message || "").trim();
+    if (/security token|token is not correctly formed|安全令牌|令牌.*格式/i.test(text)) {
+        return "OnlyOffice JWT 校验失败：插件里的 JWT 密钥必须与 Document Server 容器启动参数 JWT_SECRET 完全一致；只有容器用 JWT_ENABLED=false 启动时才留空。修改后重开 Office 页签。";
+    }
+    if (/download failed|下载失败/i.test(text)) {
+        return "OnlyOffice 无法下载文档：请检查“回调主机”是否能被容器访问（Docker Desktop 用 host.docker.internal，Linux 用宿主机局域网 IP），以及本机防火墙是否放行插件端口。";
+    }
+    return text || "OnlyOffice 加载失败";
+}
+
 export async function createOnlyOfficeEngine(path: string, onDirty: (dirty: boolean) => void): Promise<OfficeEngine> {
     const settings = getOnlyOfficeSettings();
     if (!settings.enabled) throw new Error("OnlyOffice 未启用");
@@ -72,7 +83,7 @@ export async function createOnlyOfficeEngine(path: string, onDirty: (dirty: bool
             setDirty(!!data.data?.dirty);
         } else if (type === "error") {
             ready = false;
-            setStatus(String(data.data?.message || "OnlyOffice 加载失败"), true);
+            setStatus(onlyOfficeErrorText(data.data?.message), true);
         } else if (type === "request-close") {
             // 编辑器内部请求关闭时不由本引擎处理；交给思源页签的关闭流程
         }
