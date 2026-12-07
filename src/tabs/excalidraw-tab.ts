@@ -46,6 +46,7 @@ interface ExcalidrawElement {
     fontFamily?: number;
     roundness?: {type?: number} | null;
     fileId?: string;
+    groupIds?: string[];
     isDeleted?: boolean;
 }
 
@@ -322,6 +323,8 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
         <button class="b3-button b3-button--text" data-excalidraw-action="add-arrow" title="添加箭头">箭头</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="add-text" title="添加文本">文本</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="delete" title="删除选中元素">删除</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="group" title="组合选中元素 (Ctrl+G)">组合</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="ungroup" title="取消组合 (Ctrl+Shift+G)">取消组合</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="save" title="保存到 .excalidraw">保存</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="export-svg" title="导出同名 SVG">导出</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="export-png" title="导出同名 PNG">PNG</button>
@@ -420,6 +423,67 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 selectedId = "";
                 selectedIds = new Set();
                 renderAll();
+            };
+            const groupMembers = (id: string): string[] => {
+                const el = elements.find(item => String(item.id || "") === id);
+                const groups = new Set((el?.groupIds || []).map(String));
+                if (!groups.size) return [id];
+                return elements
+                    .filter(item => (item.groupIds || []).some(g => groups.has(String(g))))
+                    .map(item => String(item.id || ""))
+                    .filter(Boolean);
+            };
+            const selectElements = (ids: string[], additive = false): void => {
+                if (!ids.length) return;
+                if (additive) {
+                    const allSelected = ids.every(id => selectedIds.has(id));
+                    for (const id of ids) {
+                        if (allSelected) selectedIds.delete(id);
+                        else selectedIds.add(id);
+                    }
+                    if (!selectedIds.size) selectedId = "";
+                    else if (!selectedIds.has(selectedId)) selectedId = Array.from(selectedIds).pop() || "";
+                } else {
+                    selectedIds = new Set(ids);
+                    selectedId = ids[0];
+                }
+                renderAll();
+            };
+            const groupSelected = (): void => {
+                if (selectedIds.size < 2) {
+                    showMessage("请先选中至少两个元素", 1800, "info");
+                    return;
+                }
+                const before = snapshot();
+                const groupId = `syfe-group-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+                for (const el of elements) {
+                    if (!selectedIds.has(String(el.id || ""))) continue;
+                    el.groupIds = Array.from(new Set([...(el.groupIds || []).map(String), groupId]));
+                }
+                markDirty();
+                renderAll();
+                pushUndo(before);
+                showMessage(`已组合 ${selectedIds.size} 个元素`, 1500, "info");
+            };
+            const ungroupSelected = (): void => {
+                if (!selectedIds.size) return;
+                const before = snapshot();
+                let changed = false;
+                for (const el of elements) {
+                    if (!selectedIds.has(String(el.id || ""))) continue;
+                    if ((el.groupIds || []).length) {
+                        el.groupIds = [];
+                        changed = true;
+                    }
+                }
+                if (!changed) {
+                    showMessage("选中的元素不在组合里", 1800, "info");
+                    return;
+                }
+                markDirty();
+                renderAll();
+                pushUndo(before);
+                showMessage("已取消组合", 1500, "info");
             };
             const setEditing = (value: boolean): void => {
                 editing = value;
@@ -672,6 +736,8 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             this.element.querySelector('[data-excalidraw-action="add-arrow"]')?.addEventListener("click", () => addElement("arrow"));
             this.element.querySelector('[data-excalidraw-action="add-text"]')?.addEventListener("click", () => addElement("text"));
             this.element.querySelector('[data-excalidraw-action="delete"]')?.addEventListener("click", deleteSelected);
+            this.element.querySelector('[data-excalidraw-action="group"]')?.addEventListener("click", groupSelected);
+            this.element.querySelector('[data-excalidraw-action="ungroup"]')?.addEventListener("click", ungroupSelected);
             this.element.querySelector('[data-excalidraw-action="save"]')?.addEventListener("click", () => void save());
             this.element.querySelector('[data-excalidraw-action="export-svg"]')?.addEventListener("click", () => void exportSvg());
             this.element.querySelector('[data-excalidraw-action="export-png"]')?.addEventListener("click", () => void exportPng());
@@ -789,11 +855,12 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     const el = elements.find(item => String(item.id || "") === id);
                     if (el) {
                         const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+                        const ids = groupMembers(id);
                         const wasSelected = selectedIds.has(id);
                         if (additive) {
-                            selectElement(id, target, true);
+                            selectElements(ids, true);
                         } else if (!wasSelected) {
-                            selectElement(id, target);
+                            selectElements(ids);
                         } else {
                             // 已有多选时点其中一项，保留其他选中项，只把主手柄移过去。
                             selectedId = id;
@@ -969,6 +1036,12 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
                     e.preventDefault();
                     redo();
+                    return;
+                }
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
+                    e.preventDefault();
+                    if (e.shiftKey) ungroupSelected();
+                    else groupSelected();
                     return;
                 }
                 if (e.key === "Escape") {
