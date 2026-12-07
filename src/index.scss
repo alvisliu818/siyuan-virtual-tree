@@ -14651,3 +14651,236 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 .syfe-dh__btn:hover {
     opacity: 1;
 }
+
+/* 侧边栏「OneDrive 同步」面板:任务状态 + 进度 + 手动同步 */
+.syfe-odsync {
+    min-height: 0;
+    font-size: 12px;
+}
+
+.syfe-odsync__toolbar {
+    flex: none;
+    padding: 0 4px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-odsync__summary {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 5px 8px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-odsync__warn {
+    color: var(--b3-card-error-color);
+}
+
+.syfe-odsync__link {
+    color: var(--b3-theme-primary);
+    cursor: pointer;
+
+    &:hover {
+        text-decoration: underline;
+    }
+}
+
+.syfe-odsync__running {
+    color: var(--b3-theme-primary);
+}
+
+.syfe-odsync__scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.syfe-odsync__empty {
+    padding: 14px 10px;
+    font-size: 12px;
+    line-height: 1.8;
+    opacity: .7;
+    word-break: break-all;
+}
+
+.syfe-odsync__row {
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--b3-border-color);
+    cursor: pointer;
+
+    &:hover {
+        background: var(--b3-list-hover);
+
+        .syfe-odsync__run {
+            opacity: 1;
+        }
+    }
+}
+
+.syfe-odsync__row--on {
+    background: var(--b3-list-hover);
+}
+
+.syfe-odsync__head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.syfe-odsync__dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--b3-theme-on-surface-light);
+    opacity: .5;
+}
+
+.syfe-odsync__dot--running {
+    background: var(--b3-theme-primary);
+    opacity: 1;
+    animation: syfe-odsync-pulse 1.2s ease-in-out infinite;
+}
+
+.syfe-odsync__dot--done {
+    background: #4caf50;
+    opacity: .9;
+}
+
+.syfe-odsync__dot--error {
+    background: var(--b3-card-error-color);
+    opacity: 1;
+}
+
+@keyframes syfe-odsync-pulse {
+    0%, 100% { transform: scale(.85); opacity: .55; }
+    50% { transform: scale(1.15); opacity: 1; }
+}
+
+.syfe-odsync__name {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-odsync__badge {
+    flex: none;
+    font-size: 10px;
+    line-height: 1.4;
+    padding: 0 4px;
+    border-radius: 3px;
+    white-space: nowrap;
+    background: var(--b3-theme-surface-lighter);
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odsync__run {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 3px;
+    opacity: 0;
+    color: var(--b3-theme-primary);
+
+    svg {
+        width: 11px;
+        height: 11px;
+        fill: currentColor;
+    }
+
+    &:hover {
+        background: var(--b3-theme-primary);
+        color: var(--b3-theme-on-primary);
+    }
+}
+
+.syfe-odsync__sub {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-odsync__state {
+    margin-top: 3px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+
+.syfe-odsync__state--error {
+    color: var(--b3-card-error-color);
+}
+
+.syfe-odsync__detail {
+    margin-top: 6px;
+    padding: 6px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-odsync__kv {
+    display: flex;
+    gap: 6px;
+    font-size: 11px;
+    line-height: 1.7;
+
+    span {
+        flex: none;
+        opacity: .6;
+    }
+
+    b {
+        flex: 1;
+        min-width: 0;
+        font-weight: normal;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        user-select: text;
+    }
+}
+
+.syfe-odsync__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 6px;
+
+    .b3-button {
+        height: 22px;
+        line-height: 22px;
+        padding: 0 6px;
+        font-size: 11px;
+    }
+}
+
+.syfe-odsync__report {
+    max-height: 160px;
+    overflow: auto;
+    margin: 6px 0 0;
+    padding: 6px;
+    font-size: 11px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-all;
+    background: var(--b3-theme-surface-lighter);
+    border-radius: 4px;
+}
+
