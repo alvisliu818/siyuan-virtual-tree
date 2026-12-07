@@ -1,0 +1,338 @@
+// 属性查询里的表达式求值(Dataview 简化版的补充)。
+//
+// 支持的范围刻意很小,但覆盖日常查询真正会用到的写法:
+//   TABLE status, rating * 2 AS "加权分", length(tags) AS "标签数"
+//   WHERE status = "reading" OR rating >= 4
+//
+// 语法:字段引用(file.name / status / rating)、数字、字符串、+ - * / %、括号、
+// 以及一组内置函数(见 FUNCTIONS)。没有变量、没有闭包、没有 JS —— 求值器不认识
+// 的东西一律返回 null,界面显示空单元格,而不是抛异常把整张表打掉。
+//
+// 单独成文件的原因:纯函数、零依赖,可以脱离思源运行时直接验证。
+
+export type ExprValue = string | number | boolean | string[] | null;
+
+export interface ExprContext {
+    /** 按字段名取值;未知字段返回 "" */
+    field: (name: string) => ExprValue;
+}
+
+const NUMBER_RE = /^-?\d+(?:\.\d+)?$/;
+
+/** 数字或数字字符串 → number;其余 → null */
+export function toNumber(v: ExprValue): number | null {
+    if (typeof v === "number") return Number.isFinite(v) ? v : null;
+    if (typeof v === "boolean") return v ? 1 : 0;
+    const s = String(v ?? "").trim();
+    if (!s || !NUMBER_RE.test(s)) return null;
+    return Number(s);
+}
+
+export function toText(v: ExprValue): string {
+    if (v === null || v === undefined) return "";
+    if (Array.isArray(v)) return v.join(", ");
+    if (typeof v === "number") return Number.isInteger(v) ? String(v) : String(Math.round(v * 1000) / 1000);
+    return String(v);
+}
+
+function toList(v: ExprValue): string[] {
+    if (Array.isArray(v)) return v.map(x => String(x));
+    const s = toText(v);
+    return s ? s.split(/\s*,\s*/).filter(Boolean) : [];
+}
+
+function truthy(v: ExprValue): boolean {
+    if (Array.isArray(v)) return v.length > 0;
+    if (typeof v === "number") return v !== 0;
+    if (typeof v === "boolean") return v;
+    const s = String(v ?? "").trim();
+    return !!s && s !== "false" && s !== "0";
+}
+
+type Fn = (args: ExprValue[]) => ExprValue;
+
+// 内置函数:名字 → 实现。全部对参数做宽松处理(数字转不了就当 0,列表用逗号切)。
+export const FUNCTIONS: Record<string, Fn> = {
+    length: (a) => {
+        const v = a[0];
+        if (Array.isArray(v)) return v.length;
+        return toText(v).length;
+    },
+    upper: (a) => toText(a[0]).toUpperCase(),
+    lower: (a) => toText(a[0]).toLowerCase(),
+    trim: (a) => toText(a[0]).trim(),
+    round: (a) => {
+        const n = toNumber(a[0]) ?? 0;
+        const digits = Math.max(0, Math.min(6, toNumber(a[1]) ?? 0));
+        const mul = Math.pow(10, digits);
+        return Math.round(n * mul) / mul;
+    },
+    floor: (a) => Math.floor(toNumber(a[0]) ?? 0),
+    ceil: (a) => Math.ceil(toNumber(a[0]) ?? 0),
+    abs: (a) => Math.abs(toNumber(a[0]) ?? 0),
+    number: (a) => toNumber(a[0]),
+    contains: (a) => toText(a[0]).toLowerCase().includes(toText(a[1]).toLowerCase()),
+    startswith: (a) => toText(a[0]).toLowerCase().startsWith(toText(a[1]).toLowerCase()),
+    endswith: (a) => toText(a[0]).toLowerCase().endsWith(toText(a[1]).toLowerCase()),
+    default: (a) => (truthy(a[0]) ? a[0] : (a[1] ?? "")),
+    join: (a) => toList(a[0]).join(toText(a[1]) || ", "),
+    first: (a) => toList(a[0])[0] ?? "",
+    last: (a) => {
+        const list = toList(a[0]);
+        return list.length ? list[list.length - 1] : "";
+    },
+    sum: (a) => {
+        // sum(x) 对列表求和;sum(a, b, c) 直接相加
+        const values = a.length === 1 ? toList(a[0]) : a;
+        return values.reduce<number>((s, v) => s + (toNumber(v) ?? 0), 0);
+    },
+    min: (a) => {
+        const nums = (a.length === 1 ? toList(a[0]) : a).map(toNumber).filter((n): n is number => n !== null);
+        return nums.length ? Math.min(...nums) : null;
+    },
+    max: (a) => {
+        const nums = (a.length === 1 ? toList(a[0]) : a).map(toNumber).filter((n): n is number => n !== null);
+        return nums.length ? Math.max(...nums) : null;
+    },
+    date: (a) => {
+        const text = toText(a[0]).trim();
+        if (!text) return "";
+        const d = new Date(text.replace(" ", "T"));
+        return Number.isNaN(d.getTime()) ? text : d.toISOString().slice(0, 10);
+    },
+};
+
+export const FUNCTION_NAMES = Object.keys(FUNCTIONS);
+
+// ==== 切分工具 ====
+//
+// WHERE 的 OR / 字段列表的逗号,都不能在括号或引号里切 —— "a, b" 是一个字符串参数,
+// sum(x, y) 是两个参数。所以扫描一遍记录「当前是否在引号/括号里」。
+
+export function splitTopLevel(text: string, separator: string | RegExp): string[] {
+    // 必须带 g 才能用 lastIndex 做「从当前位置起匹配」；调用方传进来的正则可能是非全局的
+    const re = typeof separator === "string"
+        ? new RegExp(escapeRe(separator), "g")
+        : new RegExp(separator.source, separator.flags.includes("g") ? separator.flags : separator.flags + "g");
+    const src = String(text ?? "");
+    const out: string[] = [];
+    let depth = 0;
+    let quote = "";
+    let last = 0;
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (quote) {
+            if (ch === quote) quote = "";
+            continue;
+        }
+        if (ch === "\"" || ch === "'") {
+            quote = ch;
+            continue;
+        }
+        if (ch === "(") depth++;
+        else if (ch === ")") depth = Math.max(0, depth - 1);
+        if (depth !== 0) continue;
+        re.lastIndex = i;
+        const m = re.exec(src);
+        if (m && m.index === i && m[0].length > 0) {
+            out.push(src.slice(last, i));
+            last = i + m[0].length;
+            i = last - 1;
+        }
+    }
+    out.push(src.slice(last));
+    return out.map(s => s.trim()).filter(Boolean);
+}
+
+function escapeRe(s: string): string {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// ==== 解析 ====
+//
+// 手写递归下降:表达式 → 加减 → 乘除 → 一元 → 原子。
+// 只有这几层,不需要通用解析器;出错直接返回 null(调用方当空值处理)。
+
+type Token =
+    | {t: "num"; v: number}
+    | {t: "str"; v: string}
+    | {t: "ident"; v: string}
+    | {t: "op"; v: string}
+    | {t: "lp"}
+    | {t: "rp"}
+    | {t: "comma"};
+
+function tokenize(src: string): Token[] | null {
+    const tokens: Token[] = [];
+    let i = 0;
+    while (i < src.length) {
+        const ch = src[i];
+        if (/\s/.test(ch)) {
+            i++;
+            continue;
+        }
+        if (ch === "\"" || ch === "'") {
+            const end = src.indexOf(ch, i + 1);
+            if (end < 0) return null;
+            tokens.push({t: "str", v: src.slice(i + 1, end)});
+            i = end + 1;
+            continue;
+        }
+        if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(src[i + 1] || ""))) {
+            const m = /^\d*\.?\d+/.exec(src.slice(i));
+            if (!m) return null;
+            tokens.push({t: "num", v: Number(m[0])});
+            i += m[0].length;
+            continue;
+        }
+        if (/[A-Za-z_\u4e00-\u9fa5]/.test(ch)) {
+            const m = /^[A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5.]*/.exec(src.slice(i));
+            if (!m) return null;
+            tokens.push({t: "ident", v: m[0]});
+            i += m[0].length;
+            continue;
+        }
+        if ("+-*/%".includes(ch)) {
+            tokens.push({t: "op", v: ch});
+            i++;
+            continue;
+        }
+        if (ch === "(") {
+            tokens.push({t: "lp"});
+            i++;
+            continue;
+        }
+        if (ch === ")") {
+            tokens.push({t: "rp"});
+            i++;
+            continue;
+        }
+        if (ch === ",") {
+            tokens.push({t: "comma"});
+            i++;
+            continue;
+        }
+        return null;
+    }
+    return tokens;
+}
+
+/** 表达式求值;语法不认识时返回 null(界面显示空,不抛错)。 */
+export function evalExpression(expr: string, ctx: ExprContext): ExprValue {
+    const src = String(expr ?? "").trim();
+    if (!src) return null;
+    const tokens = tokenize(src);
+    if (!tokens || !tokens.length) return null;
+    const toks: Token[] = tokens;
+    let pos = 0;
+
+    const peek = (): Token | undefined => toks[pos];
+
+    function parseExpr(): ExprValue {
+        let left = parseTerm();
+        while (peek()?.t === "op" && ["+", "-"].includes((peek() as {v: string}).v)) {
+            const op = (toks[pos++] as {v: string}).v;
+            // 运算符后面没有东西了："rating +" 这种半截表达式按不合法处理
+            if (!peek()) return null;
+            const right = parseTerm();
+            if (op === "+") {
+                const a = toNumber(left);
+                const b = toNumber(right);
+                // 两边都是数字才做加法,否则按字符串拼接(与 Dataview 的直觉一致)
+                left = a !== null && b !== null ? a + b : toText(left) + toText(right);
+            } else {
+                left = (toNumber(left) ?? 0) - (toNumber(right) ?? 0);
+            }
+        }
+        return left;
+    }
+
+    function parseTerm(): ExprValue {
+        let left = parseUnary();
+        while (peek()?.t === "op" && ["*", "/", "%"].includes((peek() as {v: string}).v)) {
+            const op = (toks[pos++] as {v: string}).v;
+            if (!peek()) return null;
+            const right = parseUnary();
+            const a = toNumber(left) ?? 0;
+            const b = toNumber(right) ?? 0;
+            if (op === "*") left = a * b;
+            else if (op === "/") left = b === 0 ? null : a / b;
+            else left = b === 0 ? null : a % b;
+        }
+        return left;
+    }
+
+    function parseUnary(): ExprValue {
+        if (peek()?.t === "op" && (peek() as {v: string}).v === "-") {
+            pos++;
+            return -(toNumber(parseUnary()) ?? 0);
+        }
+        return parsePrimary();
+    }
+
+    function parsePrimary(): ExprValue {
+        const token = toks[pos];
+        if (!token) return null;
+        if (token.t === "num") {
+            pos++;
+            return token.v;
+        }
+        if (token.t === "str") {
+            pos++;
+            return token.v;
+        }
+        if (token.t === "lp") {
+            pos++;
+            const value = parseExpr();
+            if (peek()?.t === "rp") pos++;
+            return value;
+        }
+        if (token.t === "ident") {
+            pos++;
+            const name = token.v;
+            // 函数调用:标识符后面紧跟左括号
+            if (peek()?.t === "lp") {
+                pos++;
+                const args: ExprValue[] = [];
+                if (peek()?.t !== "rp") {
+                    args.push(parseExpr());
+                    while (peek()?.t === "comma") {
+                        pos++;
+                        args.push(parseExpr());
+                    }
+                }
+                if (peek()?.t === "rp") pos++;
+                const fn = FUNCTIONS[name.toLowerCase()];
+                if (!fn) return null;
+                try {
+                    return fn(args);
+                } catch {
+                    return null;
+                }
+            }
+            const lower = name.toLowerCase();
+            if (lower === "true") return true;
+            if (lower === "false") return false;
+            return ctx.field(name);
+        }
+        return null;
+    }
+
+    try {
+        const value = parseExpr();
+        // 有多余 token(比如 "a b")视为表达式不合法
+        if (pos !== toks.length) return null;
+        return value;
+    } catch {
+        return null;
+    }
+}
+
+/** 判断一段文本像不像「表达式」而非单纯字段名。 */
+export function looksLikeExpression(text: string): boolean {
+    const s = String(text || "").trim();
+    if (!s) return false;
+    if (/[+\-*/%()]/.test(s)) return true;
+    if (FUNCTIONS[s.toLowerCase().split("(")[0]] !== undefined) return true;
+    return false;
+}

@@ -8,7 +8,7 @@ import {resultToMarkdown, runPropertyQuery, type PropertyQueryResult} from "../u
 import {openFileTab} from "../tabs/editor-tab";
 
 const DEFAULT_QUERY = "TABLE title, tags, updated LIMIT 50";
-const SAMPLE_QUERY = 'TABLE status, rating FROM "notes" WHERE status = "reading" SORT rating DESC LIMIT 50';
+const SAMPLE_QUERY = 'TABLE status, rating, rating * 2 AS "加权分" FROM "notes" WHERE status = "reading" OR rating >= 4 SORT rating DESC LIMIT 50';
 
 function escapeHTML(s: string): string {
     return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -23,7 +23,7 @@ export function openPropertyQueryDialog(plugin: Plugin): void {
     const dialog = new Dialog({
         title: "属性查询（Dataview 简化版）",
         content: `<div class="b3-dialog__content syfe-pquery">
-            <div class="syfe-pquery__hint">支持 <code>TABLE 字段1, 字段2</code> / <code>LIST</code>，可接 <code>FROM "目录"</code> 或 <code>FROM #标签</code>、<code>WHERE 字段 = "值" AND 字段2 >= 3</code>、<code>SORT 字段 DESC</code>、<code>LIMIT 50</code>。字段可用 frontmatter 键，或 <code>title / path / tags / updated</code>。</div>
+            <div class="syfe-pquery__hint">支持 <code>TABLE 字段1, 字段2</code> / <code>LIST</code>，可接 <code>FROM "目录"</code> 或 <code>FROM #标签</code>、<code>WHERE 字段 = "值" AND 字段2 >= 3</code>（也支持 <code>OR</code>）、<code>SORT 字段 DESC</code>、<code>LIMIT 50</code>。字段可用 frontmatter 键，或 <code>title / path / tags / updated</code>；也能写表达式列，如 <code>rating * 2 AS "加权分"</code>、<code>length(tags) AS "标签数"</code>，函数有 length / round / upper / lower / contains / default / join / sum / min / max / date。</div>
             <textarea class="b3-text-field syfe-pquery__input" id="syfe-pquery-input" spellcheck="false">${escapeHTML(DEFAULT_QUERY)}</textarea>
             <div class="syfe-pquery__actions">
                 <button class="b3-button b3-button--text" id="syfe-pquery-sample">填入示例</button>
