@@ -1,5 +1,7 @@
-// 生词本弹窗:列表 / 手动添加编辑 / 导出 / 到期复习(SM-2 简化版)。
+// 生词本弹窗:列表 / 手动添加编辑 / 导出 / 到期复习(SM-2 简化版) / 欧路同步入口。
 import {Dialog, confirm, showMessage} from "siyuan";
+import type {Plugin} from "siyuan";
+import {openEudicSyncDialog} from "./eudic-sync-dialog";
 import {
     addWordbookEntry,
     dueWordbookEntries,
@@ -53,7 +55,7 @@ interface WordbookDraft {
     context: string;
 }
 
-export function openWordbookDialog(): void {
+export function openWordbookDialog(plugin?: Plugin): void {
     const dlg = new Dialog({
         title: "生词本",
         width: "640px",
@@ -64,6 +66,7 @@ export function openWordbookDialog(): void {
         <div class="syfe-wordbook__actions">
             <button class="b3-button b3-button--outline" id="syfe-wordbook-add">添加</button>
             <button class="b3-button b3-button--text" id="syfe-wordbook-export">导出</button>
+            <button class="b3-button b3-button--outline" id="syfe-wordbook-eudic">欧路同步</button>
             <button class="b3-button b3-button--outline" id="syfe-wordbook-review">开始复习</button>
         </div>
     </div>
@@ -325,6 +328,15 @@ export function openWordbookDialog(): void {
         if (!entries.length) return;
         downloadMarkdown(exportWordbookMarkdown());
         showMessage("已生成 Markdown 生词本，请查看浏览器下载目录", 3000, "info");
+    });
+    const eudicBtn = root.querySelector("#syfe-wordbook-eudic") as HTMLButtonElement;
+    eudicBtn.addEventListener("click", () => {
+        const host = plugin ?? (window as any).syfePlugin as Plugin | undefined;
+        if (!host) {
+            showMessage("没有拿到插件实例，无法保存欧路配置", 3000, "error");
+            return;
+        }
+        void openEudicSyncDialog(host);
     });
     reviewBtn.addEventListener("click", () => {
         reviewQueue = dueWordbookEntries();
