@@ -124,6 +124,7 @@ import {initScrollPositions} from "./extensions/scroll-positions";
 import {initStyleSettings} from "./utils/style-settings";
 import {initShellCommands} from "./utils/shell-commands";
 import {openShellCommandsDialog} from "./components/shell-commands-dialog";
+import {registerScriptMenu} from "./utils/script-menu";
 import {openAdvancedUriDialog, installAdvancedUriLinkHandler} from "./utils/advanced-uri";
 import {openObsidianCommunityDialog} from "./components/obsidian-community-dialog";
 import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
@@ -172,6 +173,7 @@ import {openDocHighlightsDialog} from "./components/doc-highlights-dialog";
 import {openDocCleanDialog} from "./components/doc-clean-dialog";
 import {openImageInfoDialog} from "./components/image-info-dialog";
 import {openAttachmentImportDialog} from "./components/attachment-import-dialog";
+import {openAttachmentManagerDialog} from "./components/attachment-manager-dialog";
 import {openPdfInfoDialog} from "./components/pdf-info-dialog";
 import {openPropertyBrowserDialog} from "./components/property-browser-dialog";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
@@ -347,6 +349,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private cm6HighlightActiveLineInput?: HTMLInputElement;
     private newTabReplacePlusInput?: HTMLInputElement;
     private openHomeOnStartupInput?: HTMLInputElement;
+    private scriptMenuFolderInput?: HTMLInputElement;
     private startSearchBlocksInput?: HTMLInputElement;
     private startSearchWebUrlInput?: HTMLInputElement;
     private lanSyncEnabledInput?: HTMLInputElement;
@@ -716,6 +719,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             await initTemplates(this);
             await initSpacedRepetition(this);
             await initShellCommands(this);
+            registerScriptMenu(this);
             await initScrollPositions(this);
             await initStyleSettings(this);
             await initOpenTabSettings(this);
@@ -1001,6 +1005,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openDuplicateAttachments",
             hotkey: "",
             callback: () => openDuplicateAttachmentsDialog(this),
+        });
+        this.addCommand({
+            langKey: "openAttachmentManager",
+            hotkey: "",
+            callback: () => openAttachmentManagerDialog(this),
         });
         this.addCommand({
             langKey: "openAttachmentImport",
@@ -1520,14 +1529,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch (e) {
             console.error("[siyuan-file-editor] 加载插件库失败:", e);
         }
-        // HOME 页:按配置在启动时自动打开(桌面端)。已有起始页(布局恢复带回来的)
-        // 会被聚焦而不是重复开一个
-        if (this.config.openHomeOnStartup === true) {
-            try {
-                openStartTab(this as any);
-            } catch (e) {
-                console.error("[siyuan-file-editor] 启动打开 HOME 页失败:", e);
-            }
+        // HOME 页:按配置在启动时自动打开(桌面端,仅主窗口 —— 分离窗口/新窗口的
+        // onLayoutReady 也会执行,那里再开一份会重复)
+        if (!isMobileFrontend() && !isDetachedSiYuanWindow() && this.config.openHomeOnStartup === true) {
+            // 布局恢复是异步的:稍等一拍,已有起始页会被聚焦而不是再开一个
+            window.setTimeout(() => {
+                try {
+                    openStartTab(this as any);
+                } catch (e) {
+                    console.error("[siyuan-virtual-tree] 启动打开 HOME 页失败:", e);
+                }
+            }, 300);
         }
         // 局域网同步服务端:按配置启动(仅桌面端 —— 服务端需要 Node http;
         // 移动端作为客户端,不需要本地服务)。端口占用等失败只记日志
@@ -2159,6 +2171,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 设置/命令用:导入附件并生成元数据笔记
     openAttachmentImport(): void {
         openAttachmentImportDialog(this);
+    }
+
+    // 设置/命令用:附件管理统一入口(目录/统计/未引用/重复/导入)
+    openAttachmentManager(): void {
+        openAttachmentManagerDialog(this);
     }
 
     // 设置/命令用:按 frontmatter 属性浏览 Markdown
@@ -3007,6 +3024,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         attachDirWrap.append(attachDirInput, attachDirSave);
         addRow("openFiles", "附件保存目录", "从 Obsidian custom-attachment-location 迁移的最小版：本插件上传资源时使用的 data 下相对目录，例如 custom-assets 或 assets/notes；留空使用思源默认 assets/。不会改变思源原生粘贴/拖入的保存位置，路径不能包含 .. 或盘符", attachDirWrap);
 
+        const attachManagerBtn = document.createElement("button");
+        attachManagerBtn.className = "b3-button b3-button--outline";
+        attachManagerBtn.textContent = "打开附件管理…";
+        attachManagerBtn.addEventListener("click", () => openAttachmentManagerDialog(this));
+        addRow("openFiles", "附件管理", "统一入口：一处查看当前附件保存目录、附件总数与占用体积、重复组可回收体积，以及最大的 20 个附件（直接查思源 assets 表，秒出）；并把导入附件、未引用扫描、重复扫描、修改目录收在一起。扫描与统计都是只读，不会删除任何文件", attachManagerBtn);
+
         const tracetimeBtn = document.createElement("button");
         tracetimeBtn.className = "b3-button b3-button--outline";
         tracetimeBtn.textContent = "查看统计…";
@@ -3092,6 +3115,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         shellCommandsBtn.textContent = "管理 Shell 命令…";
         shellCommandsBtn.addEventListener("click", () => openShellCommandsDialog(this as any));
         addRow("tools", "Shell 命令", "从 Obsidian shellcommands 迁移的最小版：保存常用系统命令并从命令面板打开运行；支持工作空间/当前文件/日期变量，输出可复制或插入当前 Markdown 笔记；仅桌面端，命令由你自己定义并承担风险", shellCommandsBtn);
+
+        this.scriptMenuFolderInput = document.createElement("input");
+        this.scriptMenuFolderInput.type = "text";
+        this.scriptMenuFolderInput.className = "b3-text-field fn__flex-1";
+        this.scriptMenuFolderInput.placeholder = "scripts/obsidian";
+        addRow("tools", "脚本命令目录", "从 Obsidian 版「脚本命令」右键子菜单迁移：文件树/文档标题/编辑器右键会实时扫描该目录下所有文件（含子目录），每个文件就是一条命令；相对思源工作空间根目录，留空 = scripts/obsidian。.js/.mjs/.cjs 在渲染进程执行，.ps1/.py/.bat/.cmd/.sh/.bash/.zsh 走后台子进程，其他文件作为普通页签打开", this.scriptMenuFolderInput);
 
         const advUriBtn = document.createElement("button");
         advUriBtn.className = "b3-button b3-button--outline";
@@ -3764,7 +3793,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.openHomeOnStartupInput = document.createElement("input");
         this.openHomeOnStartupInput.type = "checkbox";
         this.openHomeOnStartupInput.className = "b3-switch";
-        addRow("newTab", "启动时自动打开 HOME 页", "开启后,思源启动完成时自动打开(或聚焦)插件的「新标签页」(HOME 页)", this.openHomeOnStartupInput);
+        addRow("newTab", "启动时自动打开 HOME 页", "默认开：思源启动完成（布局就绪）后自动打开或聚焦插件的「新标签页」（HOME 页）；只作用于主窗口，把页签分离到新窗口时不会在每个窗口都开一份", this.openHomeOnStartupInput);
 
         this.startSearchBlocksInput = document.createElement("input");
         this.startSearchBlocksInput.type = "checkbox";
@@ -4039,6 +4068,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.mediaHotkeyInsertInput) this.mediaHotkeyInsertInput.value = formatHotkey(this.config.mediaHotkeyInsert);
         if (this.newTabReplacePlusInput) this.newTabReplacePlusInput.checked = this.config.newTabReplacePlus !== false;
         if (this.openHomeOnStartupInput) this.openHomeOnStartupInput.checked = this.config.openHomeOnStartup === true;
+        if (this.scriptMenuFolderInput) this.scriptMenuFolderInput.value = this.config.scriptMenuFolder || "scripts/obsidian";
         if (this.deleteCleanupInput) this.deleteCleanupInput.checked = this.config.deleteCleanup !== false;
         if (this.startSearchBlocksInput) this.startSearchBlocksInput.checked = this.config.startSearchBlocks !== false;
         if (this.startSearchWebUrlInput) this.startSearchWebUrlInput.value = this.config.startSearchWebUrl || DEFAULT_CONFIG.startSearchWebUrl;
@@ -4231,6 +4261,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             deleteCleanup: this.deleteCleanupInput?.checked ?? true,
             // 自定义右键菜单由「编辑右键菜单」对话框维护,设置保存时原样保留
             customMenuItems: this.config.customMenuItems || [],
+            scriptMenuFolder: (this.scriptMenuFolderInput?.value || "").trim() || "scripts/obsidian",
             snapshotAuto: this.snapshotAutoInput?.checked ?? false,
             snapshotAutoHours: Math.max(1, Math.min(168,
                 parseInt(this.snapshotAutoHoursInput?.value || "24", 10) || 24)),

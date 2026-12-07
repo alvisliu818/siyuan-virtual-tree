@@ -254,5 +254,6 @@
   "annotationRecaptured": "已重新框选(批注保持对应)",
   "annotationReanchored": "已重新选中文字(批注保持对应)",
   "annotationReanchorNone": "只有文字标注支持重新选中(框选标注请用重新框选)",
-  "openDaemonPanel": "后台服务"
+  "openDaemonPanel": "后台服务",
+  "openAttachmentManager": "附件管理"
 }

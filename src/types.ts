@@ -102,6 +102,8 @@ export interface EditorConfig {
     openHomeOnStartup: boolean;      // 启动思源时自动打开新标签页(HOME 页)
     deleteCleanup: boolean;          // 删除 Markdown 笔记后询问清理它独占的附件与变空的文件夹
     customMenuItems: CustomMenuItem[]; // 文件树右键菜单里追加的自定义命令项(Commander 核心子集)
+    // 「脚本命令」右键子菜单读取的目录(相对工作空间根);空 = 默认 scripts/obsidian
+    scriptMenuFolder: string;
     snapshotAuto: boolean;           // 定时自动拍全库快照(库有变化时才拍)
     snapshotAutoHours: number;       // 自动快照间隔小时(1~168)
     startSearchBlocks: boolean;      // 新标签页搜索框启用思源块搜索(内容 LIKE 查询)
@@ -406,9 +408,10 @@ export const DEFAULT_CONFIG: EditorConfig = {
     newTabSectionOrder: "pinned,recent,favorites,planner",
     newTabItemSort: "time",          // 条目默认按加入/打开时间倒序(旧行为)
     newTabPlannerOrder: "goals,habits,countdowns,calendar",
-    openHomeOnStartup: false,        // 启动自动打开 HOME 页:默认关,设置里开启
+    openHomeOnStartup: true,         // 启动自动打开 HOME 页:默认开
     deleteCleanup: true,             // 删除后询问清理独占附件:默认开,永远是一次显式确认
     customMenuItems: [],             // 右键菜单默认不追加任何项
+    scriptMenuFolder: "scripts/obsidian", // 右键「脚本命令」默认扫描工作空间 scripts/obsidian
     snapshotAuto: false,             // 自动快照默认关:定时全库扫描有成本,由用户自己开
     snapshotAutoHours: 24,           // 默认一天一次
     startSearchBlocks: true,         // 起始页搜索框默认启用思源块搜索

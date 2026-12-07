@@ -254,5 +254,6 @@
   "annotationRecaptured": "Region re-captured (note kept)",
   "annotationReanchored": "Text re-selected (note kept)",
   "annotationReanchorNone": "Only text annotations can be re-anchored (use Re-capture for regions)",
-  "openDaemonPanel": "Background service"
+  "openDaemonPanel": "Background service",
+  "openAttachmentManager": "Attachment Manager"
 }

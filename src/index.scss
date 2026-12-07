@@ -14373,3 +14373,123 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     border: 0;
     background: transparent;
 }
+
+/* 附件管理统一入口 */
+.syfe-attm {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.syfe-attm__dir {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-attm__label {
+    color: var(--b3-theme-on-surface);
+    opacity: .7;
+    font-size: 12px;
+    flex: none;
+}
+
+.syfe-attm__path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+}
+
+.syfe-attm__stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-attm__stat {
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: var(--b3-list-hover);
+}
+
+.syfe-attm__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.syfe-attm__hint {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--b3-theme-on-surface);
+    opacity: .75;
+}
+
+.syfe-attm__section {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-attm__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+}
+
+.syfe-attm__item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-attm__item:last-child {
+    border-bottom: 0;
+}
+
+.syfe-attm__name {
+    flex: none;
+    max-width: 220px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 13px;
+}
+
+.syfe-attm__assetpath {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 11px;
+    opacity: .6;
+    font-family: var(--b3-font-family-code);
+}
+
+.syfe-attm__badge {
+    flex: none;
+    font-size: 11px;
+    opacity: .75;
+}
+
+.syfe-attm__empty {
+    padding: 24px;
+    text-align: center;
+    opacity: .6;
+    font-size: 12px;
+}
