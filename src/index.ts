@@ -69,6 +69,7 @@ import {openTrashDialog} from "./components/trash-dialog";
 import {openDockOrganizerDialog} from "./components/dock-organizer-dialog";
 import {disposeDockOrganizer, initDockOrganizer} from "./utils/dock-organizer";
 import {openTopbarOrganizerDialog} from "./components/topbar-organizer-dialog";
+import {openQuickSwitcherDialog} from "./components/quick-switcher-dialog";
 import {disposeTopbarOrganizer, initTopbarOrganizer} from "./utils/topbar-organizer";
 import {openStatusOrganizerDialog} from "./components/status-organizer-dialog";
 import {disposeStatusOrganizer, initStatusOrganizer} from "./utils/status-organizer";
@@ -891,6 +892,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openTopbarOrganizer",
             hotkey: "",
             callback: () => openTopbarOrganizerDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openQuickSwitcher",
+            hotkey: "",
+            callback: () => this.openQuickSwitcher(),
         });
 
         // 命令:打开终端
@@ -2003,6 +2009,11 @@ export default class FileEditorPlugin extends Plugin {
     // 打开搜索面板
     openSearch(rootPath?: string): void {
         openSearchTab(this as any, rootPath || this.config.fileTreeRoot || WORKSPACE_ROOT);
+    }
+
+    // 打开快速切换(文件名/路径加权定位,不是全文搜索)
+    openQuickSwitcher(initialQuery = ""): void {
+        openQuickSwitcherDialog((path) => openFileTab(this as any, path), initialQuery);
     }
 
     // 打开终端

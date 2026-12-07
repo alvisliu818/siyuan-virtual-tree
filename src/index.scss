@@ -6337,6 +6337,79 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     margin: 4px 0;
 }
 
+/* ===== 快速切换(omnisearch 轻量文件定位版) ===== */
+.syfe-quick-switcher {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    padding: 10px 12px;
+    box-sizing: border-box;
+}
+
+.syfe-quick-switcher__input {
+    width: 100%;
+    box-sizing: border-box;
+    font-size: 15px;
+}
+
+.syfe-quick-switcher__meta {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-quick-switcher__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 5px;
+    padding: 4px;
+}
+
+.syfe-quick-switcher__item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+
+    & + & {
+        margin-top: 1px;
+    }
+
+    &.is-active {
+        background: var(--b3-theme-primary-lightest, var(--b3-theme-surface-lighter));
+    }
+}
+
+.syfe-quick-switcher__main {
+    min-width: 0;
+}
+
+.syfe-quick-switcher__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-quick-switcher__path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-quick-switcher__empty {
+    padding: 24px 8px;
+    text-align: center;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 13px;
+}
+
 /* ===== 代码块卡片内 Monaco(cm6-markdown 编辑态,样式对齐 my-logseq) ===== */
 .syfe-cm-codeblock {
     .monaco-editor,
