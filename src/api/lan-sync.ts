@@ -914,7 +914,8 @@ export interface RemoteFs {
     read(rel: string): Promise<{dataBase64: string; size: number; mtimeMs: number}>;
     /** 写入;返回远端**真实** size/mtime(OneDrive 是服务端时间,LAN 是 utimes 后的值)与内容哈希 */
     write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}>;
-    remove(rel: string): Promise<void>;
+    /** 删除远端文件;返回远端对象 id(若后端提供),供回收站记录恢复线索 */
+    remove(rel: string): Promise<string | void>;
 }
 
 export interface ThreeWaySyncOptions {
@@ -932,6 +933,8 @@ export interface ThreeWaySyncOptions {
     choices?: Record<string, SyncPlanChoice>;
     /** 取消信号:每个条目开始前检查,已开始的单个文件传输会跑完 */
     signal?: AbortSignal;
+    /** 云端删除成功后回调(rel, 远端对象 id):OneDrive 用来记录回收站恢复线索 */
+    onRemoteDeleted?: (rel: string, remoteId?: string) => void | Promise<void>;
 }
 
 // 单文件传输上限:桌面 50MB / 移动端 20MB(移动端 base64 中转的内存峰值约 3×文件大小)
@@ -946,7 +949,7 @@ export function syncMaxFileBytes(): number {
 //   无基线一侧独有 → 当作该侧新文件(首次同步语义)
 export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySyncOptions): Promise<LanSyncReport> {
     const report = emptyLanSyncReport();
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted} = opts;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
     const pushable = direction !== "pull";
     const pullable = direction !== "push";
@@ -1218,9 +1221,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     plan(rel, "deleteRemote", undefined, r, "本机已删除");
                     if (!preview) {
                         try {
-                            await remote.remove(rel);
+                            const remoteId = await remote.remove(rel);
                             report.deletedRemote.push(rel);
                             commit(rel, null);
+                            if (remoteId) await onRemoteDeleted?.(rel, String(remoteId));
                         } catch (e) {
                             report.skipped.push(`${rel}(删除远端失败: ${(e as Error)?.message || e})`);
                             commit(rel, refresh(b));

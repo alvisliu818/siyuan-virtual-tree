@@ -25,6 +25,7 @@ import {
 import {isOneDriveConfigured} from "../api/onedrive";
 import {openOdSyncDialog} from "../components/od-sync-dialog";
 import {openOneDriveDialog} from "../components/onedrive-dialog";
+import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {LanSyncReport, SyncPlanChoice, SyncPlanKind} from "../api/lan-sync";
 
 export interface IPluginForOdSync {
@@ -161,6 +162,9 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                         <span class="block__logotext">OneDrive 同步</span>
                     </div>
                     <span class="fn__flex-1 fn__space"></span>
+                    <span class="block__icon ariaLabel" data-action="recovery" aria-label="同步回收站" data-position="north">
+                        <svg><use xlink:href="#iconTrash"></use></svg>
+                    </span>
                     <span class="block__icon ariaLabel" data-action="sync-all" aria-label="全部同步" data-position="north">
                         <svg><use xlink:href="#iconPlay"></use></svg>
                     </span>
@@ -589,6 +593,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     if (action === "sync-all") void runAll();
                     else if (action === "refresh") render();
                     else if (action === "manage") openOdSyncDialog(plugin as any);
+                    else if (action === "recovery") openOdRecoveryDialog(plugin as any);
                     else if (action === "account") openOneDriveDialog();
                     else if (action === "new") openOdSyncDialog(plugin as any);
                     return;

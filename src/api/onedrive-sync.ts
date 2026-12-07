@@ -17,7 +17,7 @@ import type {Plugin} from "siyuan";
 import {
     odListDir,
     odDownloadFile,
-    odRemove,
+    odRemoveWithId,
     odCreateDir,
     odUploadFileMeta,
     odItemId,
@@ -41,6 +41,7 @@ import {
 import {dirname, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
 import {OD_PREFIX} from "../utils/onedrive-path";
+import {recordOdDeletions} from "./od-recovery";
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 
@@ -369,8 +370,8 @@ function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
                 throw e;
             }
         },
-        async remove(rel: string): Promise<void> {
-            await odRemove(vPathOf(rel));
+        async remove(rel: string): Promise<string> {
+            return await odRemoveWithId(vPathOf(rel));
         },
     };
 }
@@ -520,6 +521,12 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
         preview,
     };
     publishOdState(state, true);
+    const deletedItems: {rel: string; remoteId: string}[] = [];
+    const flushDeletions = async (): Promise<void> => {
+        if (!deletedItems.length) return;
+        await recordOdDeletions(plugin, task, deletedItems);
+        deletedItems.length = 0;
+    };
     try {
         resetOdDirCache();
         const {fs: localFs, root: localRoot} = pickSyncFs(task);
@@ -541,7 +548,11 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
                 : odMaxFileBytes(),
             choices: options?.choices,
             signal: options?.signal,
+            onRemoteDeleted: (rel: string, remoteId?: string) => {
+                if (remoteId) deletedItems.push({rel, remoteId: String(remoteId)});
+            },
         });
+        await flushDeletions();
         state = {
             ...state,
             phase: "done",
@@ -561,6 +572,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
         publishOdState(state, true);
         return report;
     } catch (e) {
+        await flushDeletions();
         const msg = String((e as Error)?.message || e);
         state = {...state, phase: "error", message: msg, error: msg, finishedAt: Date.now()};
         publishOdState(state, true);
