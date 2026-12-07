@@ -211,7 +211,7 @@ import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-comman
 import {emitBacklinkRefreshAll} from "./utils/backlink-events";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
 import {onDidSaveModel, isDirty} from "./editor/model-manager";
-import {clearBacklinkCache} from "./utils/backlink";
+import {clearBacklinkCache, invalidateBacklinkSource} from "./utils/backlink";
 import {registerLinkReveal} from "./protyle/link-reveal";
 import {registerDocExternalFilesMenu} from "./protyle/doc-external-files";
 import {registerMountMenu} from "./protyle/mount-menu";
@@ -561,7 +561,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         initDocProperties(this as any);
 
         onDidSaveModel((path) => {
-            clearBacklinkCache();
+            invalidateBacklinkSource(path);
             emitBacklinkRefresh(path, {kind: "save"});
         });
         // 新建/删除/改名/移动/同步落盘后,双链索引与短链文件名索引一起失效,
@@ -853,7 +853,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 双链:文件保存后失效反链/出链缓存,并让目标文件已打开的双链面板立即重扫
         // (onDidSaveModel 是统一保存出口:Ctrl+S / 关闭确认 / 命令面板都走这里)
         onDidSaveModel((path) => {
-            clearBacklinkCache();
+            invalidateBacklinkSource(path);
             emitBacklinkRefresh(path, {kind: "save"});
         });
         // 新建/删除/改名/移动/同步落盘后,双链索引与短链文件名索引一起失效,

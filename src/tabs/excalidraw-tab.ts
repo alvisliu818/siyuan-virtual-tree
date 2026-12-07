@@ -323,6 +323,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
         <button class="b3-button b3-button--text" data-excalidraw-action="add-arrow" title="添加箭头">箭头</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="add-text" title="添加文本">文本</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="delete" title="删除选中元素">删除</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="duplicate" title="复制选中元素 (Ctrl+D)">复制</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="group" title="组合选中元素 (Ctrl+G)">组合</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="ungroup" title="取消组合 (Ctrl+Shift+G)">取消组合</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="save" title="保存到 .excalidraw">保存</button>
@@ -499,6 +500,40 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 renderAll();
                 pushUndo(before);
                 showMessage("已取消组合", 1500, "info");
+            };
+            const duplicateSelected = (): void => {
+                if (!selectedIds.size) {
+                    showMessage("请先选中元素", 1800, "info");
+                    return;
+                }
+                const before = snapshot();
+                const groupMap = new Map<string, string>();
+                const stamp = Date.now().toString(36);
+                const clones: ExcalidrawElement[] = [];
+                for (const el of elements) {
+                    if (!selectedIds.has(String(el.id || ""))) continue;
+                    const clone: ExcalidrawElement = JSON.parse(JSON.stringify(el));
+                    clone.id = `syfe-el-${stamp}-${clones.length}-${Math.random().toString(36).slice(2, 6)}`;
+                    clone.x = n(el.x) + 12;
+                    clone.y = n(el.y) + 12;
+                    if (clone.groupIds?.length) {
+                        clone.groupIds = clone.groupIds.map(group => {
+                            const key = String(group);
+                            if (!groupMap.has(key)) {
+                                groupMap.set(key, `syfe-group-${stamp}-${groupMap.size}-${Math.random().toString(36).slice(2, 6)}`);
+                            }
+                            return groupMap.get(key) || key;
+                        });
+                    }
+                    clones.push(clone);
+                }
+                elements.push(...clones);
+                selectedIds = new Set(clones.map(item => String(item.id || "")));
+                selectedId = String(clones[clones.length - 1]?.id || "");
+                markDirty();
+                renderAll();
+                pushUndo(before);
+                showMessage(`已复制 ${clones.length} 个元素`, 1500, "info");
             };
             const setEditing = (value: boolean): void => {
                 editing = value;
@@ -751,6 +786,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             this.element.querySelector('[data-excalidraw-action="add-arrow"]')?.addEventListener("click", () => addElement("arrow"));
             this.element.querySelector('[data-excalidraw-action="add-text"]')?.addEventListener("click", () => addElement("text"));
             this.element.querySelector('[data-excalidraw-action="delete"]')?.addEventListener("click", deleteSelected);
+            this.element.querySelector('[data-excalidraw-action="duplicate"]')?.addEventListener("click", duplicateSelected);
             this.element.querySelector('[data-excalidraw-action="group"]')?.addEventListener("click", groupSelected);
             this.element.querySelector('[data-excalidraw-action="ungroup"]')?.addEventListener("click", ungroupSelected);
             this.element.querySelector('[data-excalidraw-action="save"]')?.addEventListener("click", () => void save());
@@ -1113,6 +1149,11 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
                     e.preventDefault();
                     redo();
+                    return;
+                }
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+                    e.preventDefault();
+                    if (editing) duplicateSelected();
                     return;
                 }
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {

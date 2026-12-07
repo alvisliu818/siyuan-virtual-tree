@@ -175,8 +175,8 @@ function iterSubNodes(
     });
 }
 
-function isInsideFencedCode(state: EditorState, from: number): boolean {
-    let node: SyntaxNode | null = syntaxTree(state).resolve(from);
+function isInsideFencedCode(state: EditorState, from: number, tree = syntaxTree(state)): boolean {
+    let node: SyntaxNode | null = tree.resolve(from);
     while (node) {
         if (node.name === "FencedCode") return true;
         node = node.parent;
@@ -419,6 +419,46 @@ const mdOrderedMarkDeco = Decoration.mark({class: "syfe-cm-md-listmark-ordered"}
 // m[1]=! m[2]=路径 m[3]=别名
 const WIKI_LINE_RE = /(!?)\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g;
 
+// 双链扫描结果按文档快照缓存:选区移动/光标进出会重建装饰,但文档与语法树没变,
+// 没必要把整篇 Markdown 的 [[..]] 再正则扫一遍。Text 与语法树都是不可变对象,
+// 用 WeakMap 缓存不会拖住旧文档;文档一改就是新的 Text,自然失效。
+interface WikiScanHit {
+    from: number;
+    to: number;
+    target: string;
+    alias?: string;
+}
+
+const wikiScanCache = new WeakMap<Text, {tree: ReturnType<typeof syntaxTree>; hits: WikiScanHit[]}>();
+
+function scanWikiHits(state: EditorState): WikiScanHit[] {
+    const doc = state.doc;
+    const tree = syntaxTree(state);
+    const cached = wikiScanCache.get(doc);
+    if (cached && cached.tree === tree) return cached.hits;
+    const hits: WikiScanHit[] = [];
+    for (let ln = 1; ln <= doc.lines; ln++) {
+        const line = doc.line(ln);
+        const text = line.text;
+        // 绝大多数行没有双链;先做一次 indexOf 再跑正则,避免每行都进正则引擎。
+        if (text.indexOf("[[") < 0) continue;
+        WIKI_LINE_RE.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = WIKI_LINE_RE.exec(text)) !== null) {
+            if (m[0].length === 0) {
+                WIKI_LINE_RE.lastIndex++;
+                continue;
+            }
+            const from = line.from + m.index;
+            const to = from + m[0].length;
+            if (isInsideFencedCode(state, from, tree)) continue;
+            hits.push({from, to, target: m[2], alias: m[3]});
+        }
+    }
+    wikiScanCache.set(doc, {tree, hits});
+    return hits;
+}
+
 // emoji shortcode(:star2: 等):lezer 不解析,按行正则 + 查表替换。
 // 必须先查表命中才替换 —— 时间(12:30)与未知名单保持原样。
 const EMOJI_SHORTCODE_RE = /:([a-zA-Z0-9_+-]+):/g;
@@ -532,33 +572,34 @@ function buildInlineDecorations(state: EditorState, opts: Cm6InlineOptions): Inl
     }
     const inFrontmatter = (from: number): boolean => frontmatterTo > 0 && from < frontmatterTo;
 
-    // 先收集 wikilink 区间([[..]]):语法树不认这个语法,按行正则扫。
+    // 收集 wikilink 区间([[..]]):语法树不认这个语法,按行正则扫。
     // 用途有三:① Obsidian 同款「收起」——光标不在时隐藏 [[ ]] 语法、只显示
     // 链接名/别名;② 语法树遍历时跳过 wikilink 内部的节点 —— lezer 会把
     // [[readme]] 的内层 [readme] 解析成「引用式链接」,若按 Link 处理会再叠
     // 一层 mark 并隐藏内层括号,与外层装饰打架(实测收尾 ] 露出无色底);
     // ③ 点击跳转按坐标检测(见 linkClickHandler)。
-    interface WikiHit extends BaseRange { target: string; alias?: string }
-    const wikiHits: WikiHit[] = [];
-    for (let ln = 1; ln <= doc.lines; ln++) {
-        const line = doc.line(ln);
-        const text = line.text;
-        WIKI_LINE_RE.lastIndex = 0;
-        let m: RegExpExecArray | null;
-        while ((m = WIKI_LINE_RE.exec(text)) !== null) {
-            if (m[0].length === 0) {
-                WIKI_LINE_RE.lastIndex++;
-                continue;
-            }
-            const from = line.from + m.index;
-            const to = from + m[0].length;
-            if (isInsideFencedCode(state, from)) continue;
-            wikiHits.push({from, to, target: m[2], alias: m[3]});
-        }
-    }
+    // 扫描结果按 Text+语法树缓存,光标移动触发的装饰重建不再重复扫全文。
+    const wikiHits = scanWikiHits(state);
     const wikiRanges: BaseRange[] = wikiHits;
-    const inWikiRange = (from: number, to: number): boolean =>
-        wikiRanges.some(r => from >= r.from && to <= r.to);
+    // wikiHits 按 from 升序;Link 节点只需要找到起点不晚于自己的最后一个双链,
+    // 再判断是否整段包住,避免「每个链接都 some 遍历全部双链」的 O(n*m)。
+    const inWikiRange = (from: number, to: number): boolean => {
+        let lo = 0;
+        let hi = wikiRanges.length - 1;
+        let found = -1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (wikiRanges[mid].from <= from) {
+                found = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        if (found < 0) return false;
+        const range = wikiRanges[found];
+        return from >= range.from && to <= range.to;
+    };
 
     syntaxTree(state).iterate({
         enter(node) {

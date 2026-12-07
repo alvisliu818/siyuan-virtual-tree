@@ -7,6 +7,7 @@ import {
     BacklinkItem,
     backlinkPosBadgeHTML,
     clearBacklinkCache,
+    invalidateBacklinkSource,
     findBacklinksCached,
     findBacklinksFromSource,
     findOutlinksCached,
@@ -432,8 +433,14 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
     };
 
     const handleRefresh = (detail: BacklinkRefreshDetail) => {
-        // 事件到达即失效本窗口的数据层缓存;indexChanged 还要重建短链文件名索引
-        clearBacklinkCache(detail.indexChanged === true);
+        // 保存事件只失效被保存文件的引用缓存;否则本面板一收到保存就会把
+        // index.ts 里刚做过的定向失效又升级成全库清空,反链刷新重新读全库。
+        if (detail.kind === "save" && detail.indexChanged !== true) {
+            invalidateBacklinkSource(detail.path);
+        } else {
+            // 事件到达即失效本窗口的数据层缓存;indexChanged 还要重建短链文件名索引
+            clearBacklinkCache(detail.indexChanged === true);
+        }
         revision++;
         refreshSeq++;
         if (!target) return;

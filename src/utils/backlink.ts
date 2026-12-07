@@ -586,18 +586,33 @@ const MD_ONLY_EXTS = new Set([".md", ".markdown"]);
 
 // 内容引用缓存:filePath → {key(size:updated), refs},避免重复读取解析
 const refCache = new Map<string, {key: string; refs: ExtractedRef[]}>();
+// 文件清单缓存:反链/出链/外链查询共用。遍历挂载根 + stat 全部文件在几千个
+// 文件时也要几百毫秒;15 秒内重复查同一库没必要重走目录。
+const REF_FILES_TTL = 15 * 1000;
+let refFilesCache: {key: string; builtAt: number; files: Array<{path: string; name: string; size: number; updated: string}>} | null = null;
 
-// 遍历全部挂载根下文本文件的引用(读盘+refCache 共享层,各查询共用):
-// handler 对每条 (ref, 所在文件) 调用。
-async function forEachFileRef(handler: (ref: ExtractedRef, srcPath: string) => void): Promise<void> {
+async function listRefFiles(): Promise<Array<{path: string; name: string; size: number; updated: string}>> {
     const roots = collectScanRoots();
-    if (roots.length === 0) return;
-    const files: {path: string; name: string; size: number; updated: string}[] = [];
-    const exts = isBacklinkScanAllTextEnabled() ? TEXT_EXTENSIONS : MD_ONLY_EXTS;
+    if (roots.length === 0) return [];
+    const scanAll = isBacklinkScanAllTextEnabled();
+    const key = `${roots.join("|")}|${scanAll ? "all" : "md"}`;
+    if (refFilesCache && refFilesCache.key === key && Date.now() - refFilesCache.builtAt < REF_FILES_TTL) {
+        return refFilesCache.files;
+    }
+    const files: Array<{path: string; name: string; size: number; updated: string}> = [];
+    const exts = scanAll ? TEXT_EXTENSIONS : MD_ONLY_EXTS;
     for (const root of roots) {
         // 每根配额:超大挂载(盘根/同步盘全库)不至于把扫描拖死
         await walkFiles(root, files, {exts, maxBytes: MAX_SCAN_BYTES, maxFiles: 5000, maxDirs: 8000, filter: getBacklinkScanFilter()}, isDataRootPath(root));
     }
+    refFilesCache = {key, builtAt: Date.now(), files};
+    return files;
+}
+
+// 遍历全部挂载根下文本文件的引用(读盘+refCache 共享层,各查询共用):
+// handler 对每条 (ref, 所在文件) 调用。
+async function forEachFileRef(handler: (ref: ExtractedRef, srcPath: string) => void): Promise<void> {
+    const files = await listRefFiles();
     // 分批并发读取,避免大目录一次发出过多请求
     const BATCH = 16;
     for (let i = 0; i < files.length; i += BATCH) {
@@ -763,7 +778,31 @@ export function clearBacklinkCache(clearIndex = false): void {
     // 内容缓存必须一起清:同一秒内保存、文件大小恰好不变时,size:updated 的 key
     // 可能完全一样,只清结果缓存会让下一次扫描继续复用旧内容(实测手动刷新也不更新)。
     refCache.clear();
+    refFilesCache = null;
     if (clearIndex) clearWikilinkIndex();
+}
+
+/**
+ * 单个文件保存后的定向失效:
+ * 只丢掉这个文件的内容缓存,保留其余几千个文件已解析的 refs;结果缓存仍全清
+ * (任意文件改动都可能改变别的目标的入链)。这样保存后反链面板刷新不需要把
+ * 全库 Markdown 重新读一遍。
+ */
+export function invalidateBacklinkSource(sourcePath?: string): void {
+    backlinkCache.clear();
+    outlinkCache.clear();
+    blockRefCache.clear();
+    if (sourcePath) {
+        const norm = normPath(sourcePath);
+        for (const key of Array.from(refCache.keys())) {
+            if (normPath(key) === norm) refCache.delete(key);
+        }
+        // 清单里 size/updated 也在变,下一次重新 walk 一次;内容仍可复用。
+        refFilesCache = null;
+    } else {
+        refCache.clear();
+        refFilesCache = null;
+    }
 }
 
 export async function findBacklinksCached(path: string, opts?: {force?: boolean}): Promise<BacklinkItem[]> {
