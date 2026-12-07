@@ -68,9 +68,14 @@ export async function initOneDriveStore(
 
 export function saveOneDriveConfig(next: Partial<OneDriveConfig>): Promise<void> {
     const prevMode = odRootMode();
+    const prevClientId = odConfig.clientId;
     odConfig = {...odConfig, ...next};
     // 根模式切换后同一路径可能指向不同 driveItem,列目录/ID 缓存必须整体失效
     if (odRootMode() !== prevMode) clearOneDriveListCache();
+    // 换 client_id 或拿到新令牌 = 用户已经重新授权,失效标记必须清掉
+    if ((next.clientId !== undefined && next.clientId !== prevClientId) || next.refreshToken || next.accessToken) {
+        clearOdAuthIssue();
+    }
     return odSaver ? odSaver(JSON.stringify(odConfig)) : Promise.resolve();
 }
 
@@ -92,6 +97,124 @@ export function odScope(): string {
 // 是否具备可用凭据(有 refresh token 或未过期的 access token)
 export function isOneDriveConfigured(): boolean {
     return !!(odConfig.clientId && (odConfig.refreshToken || (odConfig.accessToken && odConfig.expiresAt > Date.now())));
+}
+
+// ==== 授权失效状态 ====
+//
+// refresh token 被微软拒绝(过期/被撤销/密码变更/scope 不匹配)时 access token 再也换不出来,
+// 之后每个请求都会 401。这里把"授权已失效"记下来:
+//   - 自动同步/实时同步先停掉,避免每分钟对着 Graph 打一轮必败请求;
+//   - 侧边栏与对话框直接提示"重新授权",而不是让用户看到一堆 401;
+//   - 重新授权成功(或换了 client_id)后自动清除,同步继续。
+// 状态同时写 localStorage:思源每个窗口是独立 JS 上下文,任意窗口失败其他窗口也要看到。
+
+export type OdAuthIssueKind = "reauth" | "client" | "unknown";
+
+export interface OdAuthIssue {
+    kind: OdAuthIssueKind;
+    message: string;
+    at: number;
+}
+
+export const OD_AUTH_ISSUE_KEY = "syfe-od-auth-issue";
+export const OD_AUTH_ISSUE_EVENT = "syfe-od-auth-issue-change";
+
+let odAuthIssue: OdAuthIssue | null = null;
+let odAuthLoaded = false;
+
+function readStoredAuthIssue(): OdAuthIssue | null {
+    try {
+        const raw = localStorage.getItem(OD_AUTH_ISSUE_KEY);
+        if (!raw) return null;
+        const data = JSON.parse(raw);
+        if (!data || typeof data !== "object" || !data.message) return null;
+        return {
+            kind: data.kind === "client" ? "client" : data.kind === "unknown" ? "unknown" : "reauth",
+            message: String(data.message),
+            at: Number(data.at) || 0,
+        };
+    } catch {
+        return null;
+    }
+}
+
+export function getOdAuthIssue(): OdAuthIssue | null {
+    if (!odAuthLoaded) {
+        odAuthLoaded = true;
+        odAuthIssue = readStoredAuthIssue();
+    }
+    return odAuthIssue;
+}
+
+/** 授权是否已失效(失效时同步应暂停,直到重新授权) */
+export function odAuthNeedsReauth(): boolean {
+    const issue = getOdAuthIssue();
+    return !!issue && issue.kind !== "unknown";
+}
+
+function publishAuthIssue(issue: OdAuthIssue | null): void {
+    odAuthIssue = issue;
+    odAuthLoaded = true;
+    try {
+        if (issue) localStorage.setItem(OD_AUTH_ISSUE_KEY, JSON.stringify(issue));
+        else localStorage.removeItem(OD_AUTH_ISSUE_KEY);
+    } catch {
+        // localStorage 不可用:至少本窗口内存里是准的
+    }
+    try {
+        window.dispatchEvent(new CustomEvent(OD_AUTH_ISSUE_EVENT, {detail: issue}));
+    } catch {
+        // 非浏览器环境忽略
+    }
+}
+
+export function clearOdAuthIssue(): void {
+    // 本窗口可能还没读过 localStorage;只要任一来源还有失效标记就清掉,
+    // 否则另一个窗口写入的标记会在本窗口重新授权后残留。
+    if (!getOdAuthIssue() && !readStoredAuthIssue()) return;
+    publishAuthIssue(null);
+}
+
+/** 其他窗口改过授权状态后重读(本窗口自己写入时内存里已经是最新的) */
+export function reloadOdAuthIssue(): OdAuthIssue | null {
+    odAuthLoaded = true;
+    odAuthIssue = readStoredAuthIssue();
+    return odAuthIssue;
+}
+
+function setOdAuthIssue(issue: OdAuthIssue): void {
+    const prev = getOdAuthIssue();
+    // 同一种故障重复刷新不反复冒泡,避免每次自动同步都弹一次提示
+    if (prev && prev.kind === issue.kind && prev.message === issue.message) return;
+    publishAuthIssue(issue);
+}
+
+// 只把"凭据本身有问题"的错误算作授权失效;网络/服务端 5xx 不能误判,
+// 否则一次断网就会把自动同步停到用户重新授权为止。
+// code 优先:tokenErrorText 会把 invalid_grant 翻成中文,光靠文案匹配会漏掉。
+function authIssueOfError(message: string, code?: string): OdAuthIssue | null {
+    const text = `${code || ""} ${String(message || "")}`;
+    if (/invalid_client|unauthorized_client|AADSTS700016/i.test(text)) {
+        return {kind: "client", message: "应用(客户端) ID 无效或与授权不匹配,请检查 OneDrive 设置里的 Client ID", at: Date.now()};
+    }
+    if (/invalid_grant|invalid_scope|interaction_required|consent_required|authorization_expired|AADSTS\d+/i.test(text)) {
+        const scopeHint = /invalid_scope/i.test(text)
+            ? "当前「存储根」与授权时的 scope 不一致(整个 OneDrive ↔ 应用目录需要分别授权)。"
+            : "";
+        return {
+            kind: "reauth",
+            message: `OneDrive 授权已失效,请重新授权。${scopeHint}`.trim(),
+            at: Date.now(),
+        };
+    }
+    return null;
+}
+
+/** 带 code 的令牌错误:错误码要留给授权失效判定,不能只留翻译后的文案 */
+function tokenError(json: any): Error {
+    const err = new Error(tokenErrorText(json));
+    (err as any).code = String(json?.error || "");
+    return err;
 }
 
 // ==== 设备码授权(OAuth2 device flow)====
@@ -137,7 +260,7 @@ export async function odPollDeviceAuth(auth: OdDeviceAuth): Promise<"pending" | 
     }), async (json) => {
         if (json.error === "authorization_pending") return "pending";
         if (json.error === "slow_down") return "slow";
-        throw new Error(tokenErrorText(json));
+        throw tokenError(json);
     }, async (tokens) => {
         await saveOneDriveConfig({
             accessToken: tokens.access_token,
@@ -153,6 +276,8 @@ function tokenErrorText(json: any): string {
     if (code === "authorization_expired") return "授权码已过期,请重新发起授权";
     if (code === "access_denied") return "你在微软页面拒绝了授权";
     if (code === "invalid_client") return "应用(client) ID 无效,请检查设置";
+    if (code === "invalid_grant") return "OneDrive 授权已失效(刷新令牌被微软拒绝:可能长时间未用、密码变更或被撤销),请重新授权";
+    if (code === "invalid_scope") return "当前存储根与授权时的权限范围不一致(整个 OneDrive 与应用目录需分别授权),请重新授权";
     return json.error_description || code || "授权失败";
 }
 
@@ -196,22 +321,32 @@ async function tokenRequest(
 
 // 用 refresh token 换新 access token;失败抛错(调用方降级为未登录提示)
 async function refreshAccessToken(): Promise<void> {
-    if (!odConfig.refreshToken) throw new Error("OneDrive 未授权或凭据已失效,请重新授权");
-    await tokenRequest(formEncode({
-        grant_type: "refresh_token",
-        client_id: odConfig.clientId,
-        refresh_token: odConfig.refreshToken,
-        scope: odScope(),
-    }), async (json) => {
-        throw new Error(tokenErrorText(json));
-    }, async (tokens) => {
-        await saveOneDriveConfig({
-            accessToken: tokens.access_token,
-            refreshToken: tokens.refresh_token || odConfig.refreshToken,
-            expiresAt: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
+    if (!odConfig.refreshToken) {
+        const msg = "OneDrive 未授权或凭据已失效,请重新授权";
+        setOdAuthIssue({kind: "reauth", message: msg, at: Date.now()});
+        throw new Error(msg);
+    }
+    try {
+        await tokenRequest(formEncode({
+            grant_type: "refresh_token",
+            client_id: odConfig.clientId,
+            refresh_token: odConfig.refreshToken,
+            scope: odScope(),
+        }), async (json) => {
+            throw tokenError(json);
+        }, async (tokens) => {
+            await saveOneDriveConfig({
+                accessToken: tokens.access_token,
+                refreshToken: tokens.refresh_token || odConfig.refreshToken,
+                expiresAt: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
+            });
+            return "done";
         });
-        return "done";
-    });
+    } catch (e) {
+        const issue = authIssueOfError(String((e as Error)?.message || e), (e as any)?.code);
+        if (issue) setOdAuthIssue(issue);
+        throw e;
+    }
 }
 
 // 确保访问令牌可用(过期前 60s 自动刷新)

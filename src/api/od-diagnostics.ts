@@ -3,7 +3,7 @@
 import type {Plugin} from "siyuan";
 import type {OdSyncTask} from "./onedrive-sync";
 import type {LanSyncReport} from "./lan-sync";
-import {getOneDriveConfig, isOneDriveConfigured, odRootMode} from "./onedrive";
+import {getOneDriveConfig, isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue, odRootMode} from "./onedrive";
 import {isMobileFrontend} from "../utils/platform";
 import {OD_PREFIX} from "../utils/onedrive-path";
 import pluginMeta from "../../plugin.json";
@@ -219,7 +219,7 @@ export async function buildOdDiagnosticReport(plugin: Plugin, task: OdSyncTask):
         `- 插件版本:${version}`,
         `- 运行平台:${isMobileFrontend() ? "移动端" : "桌面端"}`,
         `- OneDrive 账号:${cfg.account || "未记录"}`,
-        `- 授权状态:${isOneDriveConfigured() ? "已配置" : "未配置"}`,
+        `- 授权状态:${odAuthNeedsReauth() ? `已失效(${getOdAuthIssue()?.message || "需重新授权"})` : isOneDriveConfigured() ? "已配置" : "未配置"}`,
         `- 根模式:${odRootMode() === "appfolder" ? "应用目录(AppFolder)" : "整个 OneDrive"}`,
         "",
         `## 任务`,

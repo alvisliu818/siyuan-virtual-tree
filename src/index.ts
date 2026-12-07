@@ -116,7 +116,7 @@ import {startDropboxAutoSync, stopDropboxAutoSync} from "./api/dropbox-sync";
 import {openGdriveSyncDialog} from "./components/gdrive-sync-dialog";
 import {startGdriveAutoSync, stopGdriveAutoSync} from "./api/gdrive-sync";
 import {openOneDriveDialog} from "./components/onedrive-dialog";
-import {initOneDriveStore, isOneDriveConfigured} from "./api/onedrive";
+import {initOneDriveStore, isOneDriveConfigured, odAuthNeedsReauth} from "./api/onedrive";
 import {initOutlookMailStore} from "./api/outlook-mail";
 import {initImapMailStore} from "./api/imap-mail";
 import {openImapMailDialog} from "./components/imap-mail-dialog";
@@ -1311,6 +1311,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private openOdSyncMenu(event?: MouseEvent): void {
         const menu = new Menu();
         const tasks = parseOdSyncTasks(this.config?.odSyncTasks);
+        // 授权失效:先给一条最显眼的重新授权入口,下面的任务入口照旧保留
+        if (isOneDriveConfigured() && odAuthNeedsReauth()) {
+            menu.addItem({
+                icon: "iconInfo",
+                label: "OneDrive 授权已失效 · 重新授权…",
+                click: () => openOneDriveDialog(),
+            });
+            menu.addSeparator();
+        }
         if (!isOneDriveConfigured()) {
             menu.addItem({
                 icon: "iconCloud",

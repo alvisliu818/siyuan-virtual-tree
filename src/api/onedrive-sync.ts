@@ -24,6 +24,8 @@ import {
     odDelta,
     odHashOf,
     isOneDriveConfigured,
+    odAuthNeedsReauth,
+    getOdAuthIssue,
     OdDeltaItem,
 } from "./onedrive";
 import {
@@ -517,6 +519,10 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
     if (runningTasks.has(task.id)) {
         throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
     }
+    // 授权已失效:直接给可执行结论,不等到 Graph 401 才报"令牌无效"
+    if (odAuthNeedsReauth()) {
+        throw new Error(getOdAuthIssue()?.message || "OneDrive 授权已失效,请重新授权");
+    }
     runningTasks.add(task.id);
     const startedAt = Date.now();
     let state: OdSyncRunState = {
@@ -673,6 +679,8 @@ export function stopOdAutoSync(): void {
 
 async function odAutoTick(plugin: PluginWithConfig): Promise<void> {
     if (!isOneDriveConfigured()) return;
+    // 授权失效时自动同步整体暂停:refresh token 已死,每轮都只会拿到同一批 401
+    if (odAuthNeedsReauth()) return;
     const tasks = parseOdSyncTasks(plugin.config?.odSyncTasks);
     if (tasks.length === 0) return;
     const now = Date.now();
@@ -748,6 +756,8 @@ export function startOdLiveSync(plugin: PluginWithConfig): void {
     stopOdLiveSync();
     livePlugin = plugin;
     if (!plugin || isMobileFrontend() || !isOneDriveConfigured()) return;
+    // 授权失效时不装 watch:改了文件也推不上去,等重新授权后再起
+    if (odAuthNeedsReauth()) return;
     const req = getNativeRequire();
     if (!req) return;
     let fs: any;
@@ -791,6 +801,7 @@ export function startOdLiveSync(plugin: PluginWithConfig): void {
 async function runLiveSync(taskId: string): Promise<void> {
     const plugin = livePlugin;
     if (!plugin || !isOneDriveConfigured()) return;
+    if (odAuthNeedsReauth()) return;
     const task = parseOdSyncTasks(plugin.config?.odSyncTasks).find(t => t.id === taskId);
     const live = liveWatches.get(taskId);
     if (!task?.liveSync || !live || Date.now() < live.suppressUntil) return;

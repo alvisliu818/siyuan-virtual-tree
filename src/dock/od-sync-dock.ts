@@ -22,7 +22,7 @@ import {
     previewOdSyncTask,
     saveOdSyncTasks,
 } from "../api/onedrive-sync";
-import {isOneDriveConfigured} from "../api/onedrive";
+import {isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue, reloadOdAuthIssue, OD_AUTH_ISSUE_KEY, OD_AUTH_ISSUE_EVENT} from "../api/onedrive";
 import {openOdSyncDialog} from "../components/od-sync-dialog";
 import {openOneDriveDialog} from "../components/onedrive-dialog";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
@@ -52,6 +52,7 @@ interface OdSyncDockInstance {
     _abortId?: string;
     _clickHandler?: (e: MouseEvent) => void;
     _stateHandler?: () => void;
+    _authHandler?: () => void;
     _storageHandler?: (e: StorageEvent) => void;
     _timer?: number;
     _renderTimer?: number;
@@ -271,6 +272,8 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 const tasks = tasksNow();
                 const states = getOdSyncStates();
                 const configured = isOneDriveConfigured();
+                const issue = getOdAuthIssue();
+                const expired = odAuthNeedsReauth();
                 const auto = tasks.filter(t => Number(t.autoMinutes) > 0).length;
                 const live = tasks.filter(t => t.liveSync).length;
                 const running = tasks.filter(t => states[t.id]?.phase === "running" || isOdTaskRunning(t.id)).length;
@@ -279,14 +282,17 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 summaryEl.innerHTML = !configured
                     ? `<span class="syfe-odsync__warn">未授权 OneDrive 账号</span>
                        <span class="syfe-odsync__link" data-action="account">去授权</span>`
-                    : `<span>${tasks.length} 个任务</span>
+                    : expired
+                        ? `<span class="syfe-odsync__warn" title="${esc(issue?.message || "")}">授权已失效 · 同步已暂停</span>
+                           <span class="syfe-odsync__link" data-action="account">重新授权</span>`
+                        : `<span>${tasks.length} 个任务</span>
                        ${auto ? `<span>· 自动 ${auto}</span>` : ""}
                        ${live ? `<span>· 实时 ${live}</span>` : ""}
                        ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest)}</span>` : "")}`;
 
                 if (!tasks.length) {
                     listEl.innerHTML = `<div class="syfe-odsync__empty">
-                        ${configured ? "还没有同步任务" : "先在设置 → OneDrive 完成账号授权"}
+                        ${!configured ? "先在设置 → OneDrive 完成账号授权" : expired ? "授权已失效,重新授权后才能同步" : "还没有同步任务"}
                         <div><span class="syfe-odsync__link" data-action="new">新建同步任务…</span></div>
                     </div>`;
                     return;
@@ -354,6 +360,19 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 await saveOdSyncTasks(plugin as any, fresh);
             };
 
+            // 手动操作的统一前置检查:未授权 / 授权失效都给可执行提示
+            const readyForSync = (): boolean => {
+                if (!isOneDriveConfigured()) {
+                    showMessage("请先在设置 → OneDrive 完成账号授权", 4000, "error");
+                    return false;
+                }
+                if (odAuthNeedsReauth()) {
+                    showMessage(getOdAuthIssue()?.message || "OneDrive 授权已失效,请重新授权", 6000, "error");
+                    return false;
+                }
+                return true;
+            };
+
             const runOne = async (id: string, silent = false): Promise<void> => {
                 if (self._busy) {
                     showMessage("已有同步任务在进行,请稍候", 2500, "info");
@@ -361,10 +380,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 }
                 const task = tasksNow().find(t => t.id === id);
                 if (!task) return;
-                if (!isOneDriveConfigured()) {
-                    showMessage("请先在设置 → OneDrive 完成账号授权", 4000, "error");
-                    return;
-                }
+                if (!readyForSync()) return;
                 if (isOdTaskRunning(id)) {
                     showMessage(`任务「${task.name || task.id}」正在同步`, 2500, "info");
                     return;
@@ -405,10 +421,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 }
                 const task = tasksNow().find(t => t.id === id);
                 if (!task) return;
-                if (!isOneDriveConfigured()) {
-                    showMessage("请先在设置 → OneDrive 完成账号授权", 4000, "error");
-                    return;
-                }
+                if (!readyForSync()) return;
                 if (isOdTaskRunning(id)) {
                     showMessage(`任务「${task.name || task.id}」正在同步`, 2500, "info");
                     return;
@@ -449,10 +462,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     showMessage("已有同步任务在进行,请稍候", 2500, "info");
                     return;
                 }
-                if (!isOneDriveConfigured()) {
-                    showMessage("请先在设置 → OneDrive 完成账号授权", 4000, "error");
-                    return;
-                }
+                if (!readyForSync()) return;
                 if (isOdTaskRunning(id)) {
                     showMessage(`任务「${task.name || task.id}」正在同步`, 2500, "info");
                     return;
@@ -628,10 +638,18 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
             this._stateHandler = stateHandler;
             window.addEventListener(OD_SYNC_STATE_EVENT, stateHandler);
 
+            // 授权失效/恢复(本窗口发起)也要立刻刷新成"同步已暂停/已恢复"
+            const authHandler = (): void => scheduleRender();
+            this._authHandler = authHandler;
+            window.addEventListener(OD_AUTH_ISSUE_EVENT, authHandler);
+
             // 其他窗口(自动同步可能在别的窗口跑)写 localStorage 时,storage 事件会通知本窗口
             const storageHandler = (e: StorageEvent): void => {
                 if (!e.key || e.key === OD_SYNC_STATE_KEY) {
                     reloadOdSyncStates();
+                    scheduleRender();
+                } else if (e.key === OD_AUTH_ISSUE_KEY) {
+                    reloadOdAuthIssue();
                     scheduleRender();
                 } else if (/odSyncTasks|config/i.test(e.key)) {
                     scheduleRender();
@@ -654,11 +672,13 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
         destroy(this: OdSyncDockInstance) {
             if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
             if (this._stateHandler) window.removeEventListener(OD_SYNC_STATE_EVENT, this._stateHandler);
+            if (this._authHandler) window.removeEventListener(OD_AUTH_ISSUE_EVENT, this._authHandler);
             if (this._storageHandler) window.removeEventListener("storage", this._storageHandler);
             if (this._timer) clearInterval(this._timer);
             if (this._renderTimer) clearTimeout(this._renderTimer);
             this._clickHandler = undefined;
             this._stateHandler = undefined;
+            this._authHandler = undefined;
             this._storageHandler = undefined;
             this._timer = undefined;
             this._renderTimer = undefined;

@@ -12,9 +12,12 @@ import {
     odRootMode,
     odStartDeviceAuth,
     getOneDriveConfig,
+    getOdAuthIssue,
     isOneDriveConfigured,
+    odAuthNeedsReauth,
     saveOneDriveConfig,
 } from "../api/onedrive";
+import {startOdLiveSync} from "../api/onedrive-sync";
 import {oneDriveRootLabel, OD_PREFIX} from "../utils/onedrive-path";
 import {formatFileSize} from "../constants";
 
@@ -25,11 +28,19 @@ function escapeHTML(s: string): string {
 export function openOneDriveDialog(opts: {
     title?: string;
     onPicked?: (vPath: string, label: string) => void;
+    plugin?: any;
 } = {}): void {
     const title = opts.title || "OneDrive";
     const cfg = getOneDriveConfig();
+    const issue = getOdAuthIssue();
+    const expired = odAuthNeedsReauth();
+    const plugin = opts.plugin || (window as any).syfePlugin;
     let browseVPath: string | null = null;
     let pollTimer: any = null;
+
+    const initialStatus = expired
+        ? "授权已失效,请重新授权"
+        : isOneDriveConfigured() ? (cfg.account ? "已授权:" + cfg.account : "已授权") : "尚未授权";
 
     const dialog = new Dialog({
         title,
@@ -37,6 +48,7 @@ export function openOneDriveDialog(opts: {
             <div class="b3-dialog__content syfe-bdpan">
                 <div class="syfe-bdpan__sec">
                     <div class="syfe-bdpan__title">账号与授权</div>
+                    ${expired ? `<div class="syfe-bdpan__hint syfe-bdpan__hint--warn" id="syfe-od-auth-issue">授权已失效:${escapeHTML(issue?.message || "刷新令牌被微软拒绝")}<br />同步已暂停,点「获取授权」重新授权后会立即恢复(已授权过的任务与基线不受影响)。</div>` : ""}
                     <div class="syfe-bdpan__hint">1. 在 Azure 门户(entrata.microsoft.com → 应用注册)新建注册:类型选「个人」,受支持的账户类型按需选(个人 OneDrive 选「任何组织目录中的个人账户」);<br />2. 重定向 URI 留空,「高级选项 → 允许公共客户端流」设为「是」;API 权限添加 Microsoft Graph 委托权限:<b>整个 OneDrive</b> 用 Files.ReadWrite.All,<b>应用目录</b> 用 Files.ReadWrite.AppFolder(再加 Files.Read、User.Read、offline_access);<br />3. 把概览页的「应用程序(客户端) ID」填到下面,点「获取授权」即可。</div>
                     <label class="syfe-bdpan__field"><span>Client ID</span><input id="syfe-od-clientid" type="password" class="b3-text-field fn__flex-1" value="${escapeHTML(cfg.clientId)}" placeholder="应用程序(客户端) ID(必需)" /></label>
                     <label class="syfe-bdpan__field"><span>账户类型</span><select id="syfe-od-authority" class="b3-select fn__flex-1">
@@ -51,7 +63,7 @@ export function openOneDriveDialog(opts: {
                     <div class="syfe-bdpan__actions">
                         <button class="b3-button b3-button--text" id="syfe-od-save">保存并验证</button>
                         <button class="b3-button b3-button--outline" id="syfe-od-auth">获取授权</button>
-                        <span class="syfe-bdpan__status" id="syfe-od-status">${isOneDriveConfigured() ? (cfg.account ? "已授权:" + cfg.account : "已授权") : "尚未授权"}</span>
+                        <span class="syfe-bdpan__status" id="syfe-od-status">${escapeHTML(initialStatus)}</span>
                     </div>
                     <div class="syfe-bdpan__authflow" id="syfe-od-authflow" style="display:none;"></div>
                 </div>
@@ -141,9 +153,12 @@ export function openOneDriveDialog(opts: {
                 try {
                     const result = await odPollDeviceAuth(auth);
                     if (result === "done") {
-                        statusEl.textContent = "已授权(令牌自动刷新)";
+                        statusEl.textContent = "已授权(令牌自动刷新,同步已恢复)";
+                        (dialog.element.querySelector("#syfe-od-auth-issue") as HTMLElement | null)?.remove();
                         authflowEl.style.display = "none";
-                        showMessage("OneDrive 授权成功", 2500, "info");
+                        showMessage("OneDrive 授权成功,同步已恢复", 2500, "info");
+                        // 授权恢复后立刻把实时同步的 watch 装回来(失效时被刻意停掉了)
+                        try { startOdLiveSync(plugin); } catch { /* 插件实例缺失时忽略 */ }
                         void renderMount();
                         return;
                     }
@@ -175,6 +190,11 @@ export function openOneDriveDialog(opts: {
             if (!isOneDriveConfigured()) {
                 crumbEl.innerHTML = `<span>选择挂载目标</span>`;
                 listEl.innerHTML = `<div class="syfe-mount__hint">请先在上方完成账号配置并授权</div>`;
+                return;
+            }
+            if (odAuthNeedsReauth()) {
+                crumbEl.innerHTML = `<span>选择挂载目标</span>`;
+                listEl.innerHTML = `<div class="syfe-mount__hint">授权已失效:请先在上方点「获取授权」重新授权,再浏览云端目录</div>`;
                 return;
             }
             if (browseVPath === null) {
