@@ -178,6 +178,7 @@ import {openAbstractFolderDialog} from "./components/abstract-folder-dialog";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
 import {openDictDialog} from "./components/dict-dialog";
 import {openWordbookDialog} from "./components/wordbook-dialog";
+import {openEudicSyncDialog} from "./components/eudic-sync-dialog";
 import {initWordbook, disposeWordbook} from "./utils/wordbook";
 import {scanAudioTracks as scanAudioTracksData} from "./utils/audio-library";
 import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
@@ -993,7 +994,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addCommand({
             langKey: "openWordbook",
             hotkey: "",
-            callback: () => openWordbookDialog(),
+            callback: () => openWordbookDialog(this),
+        });
+        this.addCommand({
+            langKey: "openEudicSync",
+            hotkey: "",
+            callback: () => void openEudicSyncDialog(this),
         });
         this.addCommand({
             langKey: "openTopbarOrganizer",
@@ -2088,7 +2094,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     openWordbook(): void {
-        openWordbookDialog();
+        openWordbookDialog(this);
+    }
+
+    // 命令/测试用:欧路词典生词本同步
+    openEudicSync(): void {
+        void openEudicSyncDialog(this);
     }
 
     // 命令/测试用:打开顶栏插件图标整理

@@ -13690,3 +13690,43 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-size: 12px;
     text-align: center;
 }
+
+/* ===== 欧路词典生词本同步 ===== */
+.syfe-eudic {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.syfe-eudic__hint {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-eudic__row {
+    display: flex;
+    gap: 10px;
+}
+
+.syfe-eudic__field {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-eudic__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.syfe-eudic__status {
+    min-height: 18px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--b3-theme-on-surface-light);
+}
