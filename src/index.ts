@@ -53,6 +53,13 @@ import {
 import {buildEditorAllPanel, buildEditorGroupPanel, getEditorSubgroups} from "./settings/editor-settings-ui";
 import {createSettingsPanel, settingsRow, SettingsPanel} from "./settings/plugin-settings-dialog";
 import {createSettingsTabConfig, openSettingsTab, openSettingsWindow} from "./settings/settings-tab";
+import {
+    createDialogHostTabConfig,
+    installDialogHostDecorator,
+    promoteTopDialogToTab,
+    promoteTopDialogToWindow,
+    registerDialogFactory,
+} from "./tabs/dialog-host-tab";
 // 自定义快捷键:录入(hotkeyFromEvent)+ 规范化/显示
 import {normalizeHotkeyText, formatHotkey, hotkeyFromEvent} from "./utils/hotkey";
 import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile} from "./api/file";
@@ -625,13 +632,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 注册晚了新窗口会显示「插件暂不可用」。浏览器插件也是这个时序。
         this.addTab(asSiyuanCustom(createSettingsTabConfig()));
         this.addTab(asSiyuanCustom(createModelManagerTabConfig()));
+        this.addTab(asSiyuanCustom(createDialogHostTabConfig()));
+        // 可在分离窗口重建的浮层：登记 id → 打开函数，跨窗口时按 id 重新构造
+        registerDialogFactory("attachmentManager", (p: any) => openAttachmentManagerDialog(p));
+        registerDialogFactory("shellCommands", (p: any) => openShellCommandsDialog(p));
+        // 本插件浮层统一带 syfe- 类名；自动识别后补「页签」入口（原生浮层不碰）
+        installDialogHostDecorator(this);
         // openWindow 会重建主窗口布局，源页签会先被恢复；等插件实例就绪后统一收掉。
         // 放在这里而不是页签 init 里，避免 this.data / window.syfePlugin 的时序竞争。
         if (!isDetachedSiYuanWindow()) {
             let dropTries = 0;
             const dropDetachedTabs = () => {
                 const opened = (this.getOpenedTab?.() || {}) as Record<string, any[]>;
-                for (const type of ["settingsPanel", "modelManager"]) {
+                for (const type of ["settingsPanel", "modelManager", "dialogHost"]) {
                     for (const item of opened[type] || []) {
                         if (!item?.data?.detached) continue;
                         const model = item.tab || item;
@@ -1010,6 +1023,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAttachmentManager",
             hotkey: "",
             callback: () => openAttachmentManagerDialog(this),
+        });
+        // 任意浮层 → 页签 / 分离窗口
+        this.addCommand({
+            langKey: "dialogToTab",
+            hotkey: "",
+            callback: () => {
+                void promoteTopDialogToTab(this).then((ok) => {
+                    if (!ok) showMessage("当前没有可转换的浮层", 3000, "info");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "dialogToWindow",
+            hotkey: "",
+            callback: () => {
+                if (!promoteTopDialogToWindow(this)) {
+                    showMessage("当前浮层不支持在新窗口打开（只有登记过重建函数的浮层可以）", 5000, "info");
+                }
+            },
         });
         this.addCommand({
             langKey: "openAttachmentImport",
@@ -2174,8 +2206,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     // 设置/命令用:附件管理统一入口(目录/统计/未引用/重复/导入)
-    openAttachmentManager(): void {
-        openAttachmentManagerDialog(this);
+    openAttachmentManager(): any {
+        return openAttachmentManagerDialog(this);
     }
 
     // 设置/命令用:按 frontmatter 属性浏览 Markdown

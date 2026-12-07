@@ -17,6 +17,7 @@ import {getWorkspacePath} from "../utils/system-path";
 import {openUnusedAttachmentsDialog} from "./unused-attachments-dialog";
 import {openDuplicateAttachmentsDialog} from "./duplicate-attachments-dialog";
 import {openAttachmentImportDialog} from "./attachment-import-dialog";
+import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 
 const MAX_WALK_FILES = 20000;
 const WALK_DEPTH = 4;
@@ -119,7 +120,7 @@ async function countDuplicateGroups(): Promise<number> {
     }
 }
 
-export function openAttachmentManagerDialog(plugin: Plugin): void {
+export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
     const dialog = new Dialog({
         title: "附件管理",
         content: `<div class="b3-dialog__content syfe-attm">
@@ -251,4 +252,7 @@ export function openAttachmentManagerDialog(plugin: Plugin): void {
 
     renderDir();
     void refresh();
+    markDialogHost(dialog, "attachmentManager", "附件管理");
+    decorateDialogHost(plugin, dialog, {title: "附件管理", factoryId: "attachmentManager"});
+    return dialog;
 }
