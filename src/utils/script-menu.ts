@@ -319,6 +319,86 @@ export async function executeScriptFile(plugin: Plugin, file: ScriptMenuItem): P
     }
 }
 
+function ensureScriptRoot(folder: string): string | null {
+    const root = scriptRoot(folder);
+    if (!root) return null;
+    const req = getNativeRequire();
+    if (!req) return null;
+    try {
+        req("fs").mkdirSync(root, {recursive: true});
+        return root;
+    } catch {
+        return null;
+    }
+}
+
+function revealFolder(root: string): void {
+    const req = getNativeRequire();
+    if (!req) return;
+    try {
+        const cp = req("child_process");
+        if (/^win/i.test(process.platform)) {
+            cp.spawn("explorer.exe", [root], {detached: true, stdio: "ignore"}).unref();
+        } else if (process.platform === "darwin") {
+            cp.spawn("open", [root], {detached: true, stdio: "ignore"}).unref();
+        } else {
+            cp.spawn("xdg-open", [root], {detached: true, stdio: "ignore"}).unref();
+        }
+    } catch {
+        // ignore
+    }
+}
+
+function templateFor(name: string, ext: string): string {
+    if (ext === "ps1") {
+        return `# ${name} —— 右键「脚本命令」可直接运行；输出会显示在思源消息里\nWrite-Output "脚本运行成功"\n`;
+    }
+    if (ext === "py") {
+        return `# ${name} —— 右键「脚本命令」可直接运行；输出会显示在思源消息里\nprint("脚本运行成功")\n`;
+    }
+    return `// ${name} —— 右键「脚本命令」可直接运行（桌面端，渲染进程内执行）
+// 参数：app（思源 App）、quickAddApi（newNotice / inputPrompt / suggester）、plugin、siyuan
+module.exports = async ({quickAddApi}) => {
+    quickAddApi.newNotice("脚本运行成功");
+};
+`;
+}
+
+function createScriptFile(plugin: Plugin, folder: string, root: string): void {
+    const raw = window.prompt(
+        "新建脚本文件名（.js / .ps1 / .py / .bat / .sh；不写扩展名默认 .js）",
+        "我的脚本.js",
+    );
+    if (!raw) return;
+    const name = raw.trim();
+    if (!name) return;
+    const ext = extensionOf(name) || "js";
+    const fileName = extensionOf(name) ? name : `${name}.js`;
+    const req = getNativeRequire();
+    if (!req) {
+        notice("新建脚本仅支持思源桌面端", 6000, "error");
+        return;
+    }
+    const path = req("path");
+    const target = path.join(root, fileName);
+    try {
+        const fs = req("fs");
+        if (fs.existsSync(target)) {
+            notice(`已存在同名脚本：${fileName}`, 5000, "error");
+            return;
+        }
+        fs.writeFileSync(target, templateFor(fileName, ext), "utf8");
+        notice(`已创建 ${normalizeFolder(folder)}/${fileName}，可直接编辑`, 5000);
+        try {
+            openFileTab(plugin as any, target);
+        } catch {
+            // 打开失败不影响创建
+        }
+    } catch (error) {
+        notice(`创建失败：${errorMessage(error)}`, 7000, "error");
+    }
+}
+
 function submenuItems(plugin: Plugin, folder: string, files: ScriptMenuItem[]): IMenu[] {
     if (!files.length) {
         const root = scriptRoot(folder);
@@ -332,19 +412,52 @@ function submenuItems(plugin: Plugin, folder: string, files: ScriptMenuItem[]): 
                 return false;
             }
         })();
-        return [{
+        const items: IMenu[] = [{
             icon: "iconFolder",
             label: exists ? `目录为空：${normalizeFolder(folder)}` : `未找到目录：${normalizeFolder(folder)}`,
             disabled: true,
+        }, {
+            icon: "iconAdd",
+            label: "新建脚本…",
+            click: () => {
+                const dir = ensureScriptRoot(folder);
+                if (!dir) {
+                    notice("无法创建脚本目录（仅桌面端可用）", 6000, "error");
+                    return;
+                }
+                createScriptFile(plugin, folder, dir);
+            },
         }];
+        if (exists) {
+            items.push({
+                icon: "iconFolder",
+                label: "在文件管理器中打开",
+                click: () => revealFolder(root),
+            });
+        }
+        return items;
     }
-    return files.map(file => ({
+    const items: IMenu[] = files.map(file => ({
         icon: iconFor(file.ext),
         label: file.rel,
         click: () => {
             void executeScriptFile(plugin, file);
         },
     }));
+    items.push({type: "separator"});
+    items.push({
+        icon: "iconAdd",
+        label: "新建脚本…",
+        click: () => {
+            const dir = ensureScriptRoot(folder);
+            if (!dir) {
+                notice("无法创建脚本目录（仅桌面端可用）", 6000, "error");
+                return;
+            }
+            createScriptFile(plugin, folder, dir);
+        },
+    });
+    return items;
 }
 
 /**
