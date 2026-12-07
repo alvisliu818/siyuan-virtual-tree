@@ -13,6 +13,7 @@ import {fileIconHTML, folderIconHTML} from "../utils/icons";
 import {isWeblinkPath, isBmarksPath, weblinkUrlOf, openExternalUrl, makeWeblinkVPath, BMARKS_PREFIX} from "../utils/link-mount";
 import {isActionPath, actionSpecOf, executeActionMount} from "../utils/action-mount";
 import {openActionMountDialog} from "../components/action-mount-dialog";
+import {addScriptCommandMenu} from "../utils/script-menu";
 import {toFileLink, getWorkspacePath} from "../utils/system-path";
 import {virtualListDir, virtualId, isNotebookRoot, isBoxDocEnabled, VIRTUAL_PREFIX} from "../utils/virtual-tree";
 import {docTreeIconHTML, cachedDocIcon, ensureDocIcons, getNotebookIcon} from "../utils/siyuan-icon";
@@ -2498,12 +2499,16 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 const row = rowOf(el);
                 e.preventDefault();
                 e.stopPropagation();
+                const openMenu = (menu: Menu) => {
+                    addScriptCommandMenu(plugin as any, menu, false);
+                    openMenu(menu);
+                };
                 if (!row) {
                     // 点在空白处:只给"添加挂载"入口(逐个取消挂载即可,按用户要求不提供"一键清空")
                     // 空菜单不加分隔线(顶部会悬一条横线),直接追加挂载项
                     const menu = new Menu();
                     for (const it of mountMenuItems(null, "")) menu.addItem(it as any);
-                    menu.open({x: e.clientX, y: e.clientY});
+                    openMenu(menu);
                     return;
                 }
                 // 链接/动作挂载行(weblink:// 叶子 / bmarks:// 目录 / action:// 动作):专用菜单
@@ -2549,7 +2554,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             }});
                             menu.addItem({icon: "iconTrashcan", label: "取消挂载", click: () => unmountMountRow(row as Extract<Row, {kind: "mount"}>)});
                         }
-                        menu.open({x: e.clientX, y: e.clientY});
+                        openMenu(menu);
                         return;
                     }
                     const lkIsAction = isActionPath(lkPath);
@@ -2615,7 +2620,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             }});
                             menu.addItem({icon: "iconTrashcan", label: "取消挂载", click: () => unmountMountRow(row as Extract<Row, {kind: "mount"}>)});
                         }
-                        menu.open({x: e.clientX, y: e.clientY});
+                        openMenu(menu);
                         return;
                     }
                 }
@@ -2861,7 +2866,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         label: "取消挂载",
                         click: () => unmountMountRow(row as Extract<Row, {kind: "mount"}>),
                     });
-                    menu.open({x: e.clientX, y: e.clientY});
+                    openMenu(menu);
                     return;
                 }
                 // 思源文档/块的子项行
@@ -2912,7 +2917,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         }
                         return r ? r.item.uid : null;
                     }, `「${menuName}」下`);
-                    menu.open({x: e.clientX, y: e.clientY});
+                    openMenu(menu);
                 }
             };
             self._contextHandler = contextHandler;
