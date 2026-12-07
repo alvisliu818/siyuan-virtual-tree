@@ -510,6 +510,12 @@ module.exports = (env, argv) => {
                     type: "asset/source",
                 },
                 {
+                    // OnlyOffice 右侧标注栏插件：整份 HTML/CSS/JS 以字符串内嵌，
+                    // 由本地 OnlyOfficeLocalServer 的 /oo-plugin/* 路由原样托管。
+                    test: /office[\\/]onlyoffice[\\/]annotation-plugin[\\/].+\.(js|html|css|txt|svg)$/,
+                    type: "asset/source",
+                },
+                {
                     // Monaco 的 css 由 css-loader 处理
                     test: /\.css$/,
                     use: [MiniCssExtractPlugin.loader, "css-loader"],
