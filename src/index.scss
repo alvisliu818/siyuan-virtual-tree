@@ -11861,19 +11861,6 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     overflow: auto;
     padding: 8px 16px 16px;
 }
-.syfe-messages__filter {
-    display: flex;
-    justify-content: flex-end;
-    padding: 8px 0;
-    color: var(--b3-theme-on-surface-light);
-    font-size: 12px;
-}
-.syfe-messages__filter label {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    cursor: pointer;
-}
 .syfe-messages__day {
     padding: 10px 0 6px;
     color: var(--b3-theme-on-surface-light);
@@ -11889,24 +11876,9 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     border-radius: 6px;
     margin-bottom: 6px;
     background: var(--b3-theme-surface);
-    cursor: pointer;
 }
 .syfe-messages__row:hover {
     background: var(--b3-list-hover);
-}
-.syfe-messages__row.is-unread {
-    border-color: var(--b3-theme-primary);
-}
-.syfe-messages__dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    margin-top: 7px;
-    background: transparent;
-    flex: 0 0 auto;
-}
-.syfe-messages__row.is-unread .syfe-messages__dot {
-    background: var(--b3-theme-primary);
 }
 .syfe-messages__main {
     flex: 1;
