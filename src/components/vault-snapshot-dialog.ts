@@ -10,6 +10,7 @@ import {
     createSnapshot,
     deleteSnapshot,
     diffSnapshot,
+    diffSnapshots,
     listSnapshots,
     type SnapshotDiff,
     type VaultSnapshot,
@@ -51,6 +52,13 @@ export function openVaultSnapshotDialog(plugin: Plugin): void {
                 <button class="b3-button" id="syfe-snap-create">新建快照</button>
                 <span class="syfe-snap__status" id="syfe-snap-status">共 ${items.length} 份</span>
             </div>
+            ${items.length >= 2 ? `<div class="syfe-snap__comparebar">
+                <span>两份快照对比</span>
+                <select class="b3-select" id="syfe-snap-a">${items.map((s, i) => `<option value="${esc(s.id)}" ${i === 1 ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
+                <span>→</span>
+                <select class="b3-select" id="syfe-snap-b">${items.map((s, i) => `<option value="${esc(s.id)}" ${i === 0 ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
+                <button class="b3-button b3-button--outline" id="syfe-snap-compare">对比 A → B</button>
+            </div>` : ""}
             <div class="syfe-snap__list" id="syfe-snap-list"></div>`;
 
         const nameInput = bodyEl.querySelector("#syfe-snap-name") as HTMLInputElement;
@@ -112,6 +120,16 @@ export function openVaultSnapshotDialog(plugin: Plugin): void {
                 showMessage(statusEl.textContent, 5000, "error");
             }
         });
+
+        if (items.length >= 2) {
+            const aSel = bodyEl.querySelector("#syfe-snap-a") as HTMLSelectElement | null;
+            const bSel = bodyEl.querySelector("#syfe-snap-b") as HTMLSelectElement | null;
+            bodyEl.querySelector("#syfe-snap-compare")?.addEventListener("click", () => {
+                const a = items.find(s => s.id === aSel?.value) || items[1];
+                const b = items.find(s => s.id === bSel?.value) || items[0];
+                void renderPairDiff(a, b);
+            });
+        }
     };
 
     const renderDiff = async (snap: VaultSnapshot) => {
@@ -222,6 +240,77 @@ export function openVaultSnapshotDialog(plugin: Plugin): void {
 
         group("新增", diff.added, "added");
         group("删除", diff.removed, "removed");
+        group("修改", diff.modified, "modified");
+    };
+
+    const renderPairDiff = (a: VaultSnapshot, b: VaultSnapshot) => {
+        const diff = diffSnapshots(a, b);
+        const total = diff.added.length + diff.removed.length + diff.modified.length;
+        const beforeMap = new Map<string, VaultSnapshot["files"][number]>();
+        for (const f of a.files || []) beforeMap.set(f[0], f);
+        const afterMap = new Map<string, VaultSnapshot["files"][number]>();
+        for (const f of b.files || []) afterMap.set(f[0], f);
+        bodyEl.innerHTML = `
+            <div class="syfe-snap__bar">
+                <button class="b3-button b3-button--text" id="syfe-snap-back">← 返回快照列表</button>
+                <span class="syfe-snap__status">「${esc(a.name)}」→「${esc(b.name)}」：新增 ${diff.added.length} · 删除 ${diff.removed.length} · 修改 ${diff.modified.length}（B 共 ${diff.scanned} 个文件）</span>
+            </div>
+            <div class="syfe-snap__diff" id="syfe-snap-diff"></div>`;
+        (bodyEl.querySelector("#syfe-snap-back") as HTMLButtonElement).addEventListener("click", () => void renderList());
+        const diffEl = bodyEl.querySelector("#syfe-snap-diff") as HTMLElement;
+        if (!total) {
+            diffEl.innerHTML = `<div class="syfe-snap__empty">两份快照之间没有文件变化。</div>`;
+            return;
+        }
+        const group = (title: string, paths: string[], kind: "added" | "removed" | "modified") => {
+            if (!paths.length) return;
+            const g = document.createElement("div");
+            g.className = "syfe-snap__group";
+            g.innerHTML = `<div class="syfe-snap__grouptitle">${esc(title)}<span class="syfe-snap__count">${paths.length}</span></div>`;
+            for (const path of paths.slice(0, LIST_LIMIT)) {
+                const row = document.createElement("div");
+                row.className = "syfe-snap__row";
+                row.title = path;
+                const name = document.createElement("span");
+                name.className = "syfe-snap__rowname";
+                name.textContent = basename(path);
+                const meta = document.createElement("span");
+                meta.className = "syfe-snap__rowmeta";
+                const before = beforeMap.get(path);
+                const after = afterMap.get(path);
+                meta.textContent = kind === "modified" && before && after
+                    ? `${formatBytes(before[1])} → ${formatBytes(after[1])}`
+                    : path;
+                const locate = document.createElement("button");
+                locate.className = "b3-button b3-button--text";
+                locate.textContent = "定位";
+                locate.addEventListener("click", () => {
+                    void revealInFileTree(path);
+                    dialog.destroy();
+                });
+                row.append(name, meta, locate);
+                if (kind === "modified" && /\.(md|markdown)$/i.test(path)) {
+                    const history = document.createElement("button");
+                    history.className = "b3-button b3-button--text";
+                    history.textContent = "版本历史";
+                    history.addEventListener("click", () => {
+                        dialog.destroy();
+                        showVersionHistory(plugin, path);
+                    });
+                    row.appendChild(history);
+                }
+                g.appendChild(row);
+            }
+            if (paths.length > LIST_LIMIT) {
+                const more = document.createElement("div");
+                more.className = "syfe-snap__empty";
+                more.textContent = `还有 ${paths.length - LIST_LIMIT} 项未展开`;
+                g.appendChild(more);
+            }
+            diffEl.appendChild(g);
+        };
+        group("新增（A→B）", diff.added, "added");
+        group("删除（A→B）", diff.removed, "removed");
         group("修改", diff.modified, "modified");
     };
 

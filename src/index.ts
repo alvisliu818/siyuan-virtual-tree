@@ -1130,7 +1130,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addCommand({
             langKey: "openDictionary",
             hotkey: "",
-            callback: () => openDictDialog(),
+            callback: () => openDictDialog("", "", this as any),
         });
         this.addCommand({
             langKey: "openWordbook",
@@ -2360,7 +2360,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     // 命令/测试用:打开查词或生词本
     openDictionary(word?: string): void {
-        openDictDialog(word);
+        openDictDialog(word, "", this);
     }
 
     openWordbook(): void {
@@ -3888,7 +3888,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         dictOpenBtn.className = "b3-button b3-button--outline";
         dictOpenBtn.textContent = "查词…";
         dictOpenBtn.addEventListener("click", () => openDictDialog());
-        addRow("dictionary", "查词", "从 Obsidian FleurDict 迁移的核心子集：输入英文单词，使用 Free Dictionary API 查询音标、词性、释义与例句；需联网，不发送到 AI", dictOpenBtn);
+        addRow("dictionary", "查词", "从 Obsidian FleurDict 迁移：输入英文单词，使用 Free Dictionary API 查询音标、词性、释义与例句（需联网）；「AI 详解」只在点击时把词、词典释义与当前语境交给已配置的对话模型", dictOpenBtn);
 
         const wordbookOpenBtn = document.createElement("button");
         wordbookOpenBtn.className = "b3-button b3-button--outline";

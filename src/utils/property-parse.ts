@@ -56,13 +56,30 @@ function normalizePath(p: string): string {
 }
 
 
+export interface PropertyTask {
+    /** 任务正文（去掉日期/优先级等标记后的纯文本） */
+    text: string;
+    /** 复选框是否已勾选 */
+    done: boolean;
+    /** 在文件中的 1-based 行号 */
+    line: number;
+    due?: string;
+    scheduled?: string;
+    start?: string;
+    /** 1=最高 … 5=最低 */
+    priority?: string;
+    tags: string[];
+}
+
 export interface PropertyNote {
     path: string;
     title: string;
     fields: Record<string, string>;
+    lists: Record<string, string[]>;
     tags: string[];
     cover: string;
     excerpt: string;
+    tasks: PropertyTask[];
     updated: string;
     updatedMs: number;
 }
@@ -246,19 +263,95 @@ function excerptOf(body: string): string {
     return text.length > 160 ? `${text.slice(0, 160)}…` : text;
 }
 
+// ==== Task extraction（Dataview TASK 的最小数据层） ====
+// 只认 Markdown 任务行：`- [ ] 文案` / `1. [x] 文案`；代码块里的示例不收录。
+// 日期兼容 Dataview 的 emoji（📅 due / ⏳ scheduled / 🛫 start）和 `due:: YYYY-MM-DD`。
+const TASK_RE = /^\s*(?:[-*+]|\d+[.)])\s+\[([^\]]*)\]\s+(.*)$/;
+
+function taskDate(text: string, icon: string, keys: string[]): string | undefined {
+    const re = new RegExp(`${icon}\\s*(\\d{4}-\\d{2}-\\d{2})`);
+    const m = re.exec(text);
+    if (m) return m[1];
+    for (const key of keys) {
+        const keyRe = new RegExp(`(?:${key}\\s*::\\s*|\\[${key}\\s*::\\s*)(\\d{4}-\\d{2}-\\d{2})`, "i");
+        const km = keyRe.exec(text);
+        if (km) return km[1];
+    }
+    return undefined;
+}
+
+const PRIORITY_MARKS: Array<[string, string]> = [
+    ["🔺", "1"], ["⏫", "2"], ["🔼", "3"], ["🔽", "4"], ["⏬", "5"],
+];
+
+function extractTasks(body: string, lineOffset: number): PropertyTask[] {
+    const out: PropertyTask[] = [];
+    let fenced = false;
+    const lines = String(body || "").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (/^\s*(```|~~~)/.test(line)) {
+            fenced = !fenced;
+            continue;
+        }
+        if (fenced) continue;
+        const m = TASK_RE.exec(line);
+        if (!m) continue;
+        const done = /[xX]/.test(m[1] || "");
+        let text = String(m[2] || "").trim();
+        const tags = Array.from(text.matchAll(/#([^\s#\[\]()]+)/g))
+            .map(t => t[1].replace(/[，,。.；;:：]+$/, ""))
+            .filter(Boolean);
+        const due = taskDate(text, "📅", ["due", "截止", "日期"]);
+        const scheduled = taskDate(text, "⏳", ["scheduled", "计划"]);
+        const start = taskDate(text, "🛫", ["start", "开始"]);
+        let priority: string | undefined;
+        for (const [mark, value] of PRIORITY_MARKS) {
+            if (text.includes(mark)) {
+                priority = value;
+                break;
+            }
+        }
+        if (!priority) {
+            const pm = /(?:priority\s*::\s*|\bpriority\s*=\s*)([1-5])/i.exec(text);
+            if (pm) priority = pm[1];
+        }
+        // 展示文本保留完整内容（含标签），但去掉块引用尾缀，避免表格里出现 ^id。
+        out.push({
+            text: text.replace(/\s+\^[A-Za-z0-9-]+\s*$/, "").trim(),
+            done,
+            line: lineOffset + i,
+            due,
+            scheduled,
+            start,
+            priority,
+            tags,
+        });
+    }
+    return out;
+}
+
+function bodyLineOffset(text: string, body: string): number {
+    const prefix = text.slice(0, Math.max(0, text.length - body.length));
+    return prefix.split(/\r?\n/).length;
+}
+
 export function parsePropertyNote(path: string, text: string, updated = ""): PropertyNote | null {
     const fm = splitFrontmatter(text);
     if (!fm) return null;
     const {fields, lists} = parsePropertyFields(fm.raw);
     if (!Object.keys(fields).length) return null;
     const title = String(fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path);
+    const body = fm.body;
     return {
         path,
         title,
         fields,
+        lists,
         tags: readTags(fields, lists),
         cover: pickCover(path, fields),
-        excerpt: excerptOf(fm.body),
+        excerpt: excerptOf(body),
+        tasks: extractTasks(body, bodyLineOffset(text, body)),
         updated,
         updatedMs: updatedTimeMs(updated),
     };

@@ -27,7 +27,7 @@
 - **状态栏整理**:从 Obsidian ribbon-organizer 的状态栏能力迁移,设置 → 外观 → 管理状态栏图标;勾选隐藏/恢复状态栏条目,并用 ↑ / ↓ 在左侧或右侧内调整顺序(不跨 spacer),按 `data-statusbar-entry` 持久化,插件停用时自动恢复隐藏项并尽量还原顺序
 - **顶栏插件图标整理**:从 Obsidian Commander 的 UI 整理能力迁移的最小版,设置 → 外观 → 管理顶栏插件图标;只处理 id 为 `plugin_` 开头的顶栏插件按钮,勾选隐藏、可一键恢复,思源内置按钮不受影响;按 plugin id 持久化,插件停用时自动恢复
 - **消息中心**:从 Obsidian obsidian-messages 迁移,监听思源右下角 snackbar 提示并归档到独立页签(顶栏消息图标 / 命令面板「消息中心」);按日期分组,**消息默认全部已读**,作为提示日志查看,支持单条删除与清空;记录开关与保留条数在设置 → 消息中心,消息只存本地
-- **词典与生词本**:从 Obsidian FleurDict 迁移的核心子集,设置 → 词典与生词本 →「查词…」或命令面板,输入英文单词查询音标、词性、释义与例句(Free Dictionary API,需联网);CM6 编辑器选中文本后气泡新增「查词」;可一键加入生词本,也可手动添加单词/短语、编辑释义与语境、搜索、按 SM-2 简化算法安排到期复习、导出 Markdown;忘记的词 10 分钟后再次出现;数据保存在 `wordbook.json`,不调用 AI
+- **词典与生词本**:从 Obsidian FleurDict 迁移,设置 → 词典与生词本 →「查词…」或命令面板,输入英文单词查询音标、词性、释义与例句(Free Dictionary API,需联网);CM6 编辑器选中文本后气泡新增「查词」;可一键加入生词本,也可手动添加单词/短语、编辑释义与语境、搜索、按 SM-2 简化算法安排到期复习、导出 Markdown;忘记的词 10 分钟后再次出现;新增「AI 详解」,把词、词典释义和当前选中语境交给「AI 模型管理」里配置的对话模型做中文讲解;数据保存在 `wordbook.json`
 - **未链接文件**:从 Obsidian find-unlinked-files 迁移,设置 → 文件与链接 → 未链接文件,扫描挂载根下没有被其他 Markdown 用 wikilink/相对链接引用过的文件,结果可直接打开
 - **失效双链与修复**:从 Obsidian vault-lint / external-rename-handler 迁移,设置 → 文件与链接 → 失效双链与修复,列出 Markdown 里无法解析的裸名 `[[链接]]`;对「去扩展名/空格/连字符/下划线后唯一匹配」的候选给出建议,可逐条或批量写回,写回前自动保存版本历史,歧义候选不猜
 - **文件属性**:从 Obsidian file-props 迁移,设置 → 文件与链接 → 编辑文件属性,按 key/value 行编辑 Markdown 顶部 YAML frontmatter;默认带出当前可见笔记。属性值里的 `[文字](链接)` 会显示为可点击链接,支持外链与当前文件相对路径(frontmatter-markdown-links 的最小版)
@@ -179,6 +179,8 @@ pnpm package    # 构建 + 打包(一条命令)
 - **库巡检**:从 Obsidian vault-lint 迁移,设置 → 文件与链接 →「打开库巡检…」,扫描断链、重名笔记、空笔记、陈旧笔记、缺 frontmatter 字段、标签大小写写法不一致、孤立附件七类问题;可按规则筛选、点击路径打开,并把完整结果导出到 `/data/Diagnostics/库巡检-*.md`;支持勾选修复空笔记/孤立附件(移入 `/data/trash/vault-lint`,带 undo 清单)和补建断链目标,并可整体撤销上次修复
 - **待处理中心**:从 Obsidian triage 迁移,设置 → 文件与链接 →「打开待处理中心…」,聚合同步冲突副本(Dropbox/Syncthing/iCloud/手动)与库巡检规则级结果;支持刷新、扫描库问题、跳转处理、按条忽略 7/30 天,忽略状态存 `triage.json`
 - **冲突合并**:从 Obsidian time-machine 迁移,待处理中心里冲突条目的「合并」按行拆出差异块,可逐块保留当前/采用副本或一键全选;保存前把正本备份到 `/data/trash/time-machine/<时间>`,可选把冲突副本移到回收站
+- **库快照对比**:从 Obsidian time-machine 迁移,设置 → 工具「打开库快照…」可为全库拍文件清单快照(路径/大小/修改时间,不复制内容),支持「快照 vs 当前」和**任意两份快照 A→B** 对比,列出新增/删除/修改;删除项可尝试从回收站找回,修改项可打开版本历史;最多保留 12 份
+- **每日记录**:从 Obsidian momentum 迁移的轻量版,设置 → 打开文件或命令面板打开;一天一条体重/运动/学习/支出记录,查看近 7/14/30 天汇总、连续记录天数,并用折线图查看体重趋势;数据存 `daily-log.json`
 - **链接格式转换**:从 Obsidian better-markdown-links 迁移,文件树右键 Markdown →「转换链接格式…」,支持 Wikilink → Markdown、Markdown → Wikilink、Markdown 改相对路径三种模式;先预览再写回,保留代码块/行内代码/frontmatter,写回前备份到 `/data/trash/links-convert/<时间>`
 - **Draw.io**:从 Obsidian drawio 迁移,文件树右键 `.drawio` / `.dio` →「用 Draw.io 打开…」,通过 embed.diagrams.net 的 postMessage 协议加载与回写原文件;需要联网,离线时只提示加载失败,不改文件
 - **网页浏览器**:从 Obsidian browser 迁移为对话框形态,设置行「打开网页浏览器…」或命令面板「网页浏览器」,支持地址栏、刷新、外部打开与收藏(`web-browser.json`);受站点 X-Frame-Options/CSP 限制时用外部打开
@@ -203,7 +205,7 @@ pnpm package    # 构建 + 打包(一条命令)
 - **导入附件**:从 Obsidian attachment-manager 迁移,设置 → 文件与打开「导入附件…」选择一个或多个图片/PDF/Office/音视频/压缩包,逐个上传到当前附件保存目录并生成同名 `.md` 元数据笔记;支持标签、来源、描述,图片可写入尺寸与 EXIF;只打开最后一个侧车,已存在时只打开不覆盖
 - **PDF 信息**:从 Obsidian attachment-manager 迁移的零依赖 PDF 元数据读取,PDF 页签「信息」或文件树右键「PDF 信息…」显示页数、标题、作者、主题、生成器、创建时间与体积;可复制信息或生成/打开侧车笔记,侧车 YAML 同步写入 `pdf_pages` 等字段。加密或对象流 PDF 可能读不到元数据,不影响基础信息
 - **属性画廊**:从 Obsidian vault-explorer 迁移的轻量版,设置 → 文件与打开「属性画廊…」只读扫描 Markdown 的 YAML frontmatter,以卡片网格展示标题、封面、标签、字段和更新时间;可按属性键与值叠加过滤、全文搜索与排序,点击卡片用插件页签打开。最多扫描 3000 个 Markdown/单文件 1MB,只解析顶层属性,不改文件
-- **属性查询**:从 Obsidian Dataview 迁移的简化版,设置 → 文件与打开「属性查询…」或命令面板,用一行 `TABLE` / `LIST` 查询 frontmatter:支持 `FROM "目录"` / `FROM #标签`、`WHERE 字段 = "值" AND 数字 >= 3`、`contains`、`SORT`、`LIMIT`,字段可用属性键或 `title/path/tags/updated`;结果表格可点击行打开笔记、复制为 Markdown 表格。不执行 JS/表达式,只读扫描,最多 3000 篇
+- **属性查询**:从 Obsidian Dataview 迁移的简化版,设置 → 文件与打开「属性查询…」或命令面板,支持 `TABLE` / `LIST` / `TASK` / `CALENDAR` 一行查询:可接 `FROM "目录"` / `FROM #标签`、`WHERE 字段 = "值" AND 数字 >= 3` / `OR` / `!completed`、`FLATTEN 数组字段`、`GROUP BY`、`SORT`、`LIMIT`,也能写表达式列与内置函数;TASK 读取 Markdown 复选框及 `📅` / `⏳` / `🛫` 日期,点任务行跳到原文行;CALENDAR 渲染月历;结果可复制为 Markdown。仍不执行 JS,只读扫描,最多 3000 篇
 - **虚拟文件夹**:从 Obsidian abstract-folder 迁移的只读关系树,按 frontmatter 的 `parent` / `parents` / `up`(或「父级」)与 `children` / `child`(或「子级」)构建父子关系,支持 `[[wikilink]]`、Markdown 链接和裸文件名;同一笔记可出现在多个父级下,左侧树浏览、右侧查看父子与属性,双击或「打开笔记」进入插件页签。文件始终留在原目录,只展示关系,不做物理移动;最多 3000 个 Markdown,带循环引用保护。入口:虚拟文档树工具栏「虚拟文件夹」(默认收在「更多」,可在「编辑工具栏」里放到顶栏)、思源文档树右键「虚拟文件夹…」、命令面板、设置 → 文件与打开;浮层右上角「页签 / 窗口」可把它停靠成页签或分离窗口
 - **代码大纲**:从 Obsidian code-link 的符号导航能力迁移为轻量版,代码编辑器顶栏「☰ 大纲」按正则列出类/函数/方法/类型,支持筛选和点击跳行;不做 tree-sitter 语义解析,识别不到的复杂符号会省略
 - **代码符号链接**:从 Obsidian code-link 迁移,Markdown 里写 `[[demo.ts#Greeter]]` 或 `[跳转](<file:///.../demo.ts#Greeter>)` 可直接打开代码并定位到符号行;也支持 `#L42` 行号锚点。符号解析复用代码大纲的正则,只识别类/函数/方法/类型等常见符号

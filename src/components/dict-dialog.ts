@@ -1,5 +1,9 @@
 // 查词弹窗(FleurDict 的最小交互):输入/选中单词 → 在线词典释义 → 加入生词本。
+// 新增 AI 详解：把词、词典释义与当前语境交给已配置的对话模型，按中文讲解用法。
 import {Dialog, showMessage} from "siyuan";
+import type {Plugin} from "siyuan";
+import {chatCompletion} from "../api/ai";
+import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {lookupDictionary, normalizeWord, type DictionaryResult} from "../utils/dictionary";
 import {addWordbookEntry, findWordbookEntry, removeWordbookEntry} from "../utils/wordbook";
 import {openWordbookDialog} from "./wordbook-dialog";
@@ -19,7 +23,7 @@ function summaryOf(result: DictionaryResult): string {
     return `${pos}${first.definitions[0]?.definition || ""}`.trim();
 }
 
-export function openDictDialog(rawWord = "", context = ""): void {
+export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): void {
     let seed = rawWord;
     if (!seed) {
         try {
@@ -48,6 +52,39 @@ export function openDictDialog(rawWord = "", context = ""): void {
     const input = root.querySelector("#syfe-dict-input") as HTMLInputElement;
     const body = root.querySelector("#syfe-dict-body") as HTMLElement;
     let current: DictionaryResult | null = null;
+
+    const explainWithAI = async (): Promise<void> => {
+        if (!current) return;
+        const word = current.word;
+        const old = body.querySelector(".syfe-dict__ai");
+        old?.remove();
+        const box = document.createElement("div");
+        box.className = "syfe-dict__ai";
+        box.innerHTML = `<div class="syfe-dict__ai-title">AI 详解</div><div class="syfe-dict__ai-body">正在请求模型…</div>`;
+        body.appendChild(box);
+        try {
+            const host = plugin || (window as any).syfePlugin;
+            if (!host) throw new Error("找不到插件实例，无法读取模型配置");
+            const hub = await loadModelHub(host);
+            const model = chatModel(hub);
+            if (!model) throw new Error("还没有可用的对话模型，请先在「AI 模型管理」里配置");
+            const cfg = toAiConfig(model);
+            const prompt = [
+                `请用中文解释英文单词「${word}」。`,
+                current.phonetic ? `音标：${current.phonetic}` : "",
+                `词典释义：${summaryOf(current)}`,
+                context ? `当前语境：${context.slice(0, 300)}` : "",
+                "请给出：1) 在这个语境下的准确含义；2) 词性与常见搭配；3) 一个自然例句；4) 易混词辨析（如有）。控制在 260 字以内，不要编造词典里没有的义项。",
+            ].filter(Boolean).join("\n");
+            const answer = await chatCompletion(cfg, [
+                {role: "system", content: "你是严谨的英语词典助手，回答简洁、准确，使用简体中文。"},
+                {role: "user", content: prompt},
+            ], {temperature: 0.3});
+            box.querySelector(".syfe-dict__ai-body")!.textContent = answer;
+        } catch (err: any) {
+            box.querySelector(".syfe-dict__ai-body")!.textContent = `AI 详解失败：${err?.message || String(err)}`;
+        }
+    };
 
     const renderActions = (): void => {
         if (!current) return;
@@ -90,9 +127,16 @@ export function openDictDialog(rawWord = "", context = ""): void {
             });
             actions.appendChild(add);
         }
+        const ai = document.createElement("button");
+        ai.className = "b3-button b3-button--text";
+        ai.textContent = "AI 详解";
+        ai.title = "使用当前对话模型，结合词典释义与选中语境讲解";
+        ai.addEventListener("click", () => void explainWithAI());
+        actions.appendChild(ai);
     };
 
     const renderResult = (result: DictionaryResult): void => {
+        body.querySelector(".syfe-dict__ai")?.remove();
         const meanings = result.meanings.map((meaning) => {
             const list = meaning.definitions.map(d => `<li>${escapeHTML(d.definition)}${d.example ? `<div class="syfe-dict__example">例：${escapeHTML(d.example)}</div>` : ""}</li>`).join("");
             return `<div class="syfe-dict__meaning">
