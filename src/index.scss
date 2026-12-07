@@ -11826,6 +11826,59 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     cursor: crosshair;
     touch-action: none;
 }
+.syfe-lmath__canvas--trig {
+    cursor: default;
+}
+.syfe-lmath__canvas--vector {
+    cursor: default;
+}
+.syfe-vector__cards {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+.syfe-vector__card {
+    flex: 1 1 170px;
+    min-width: 150px;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-left: 3px solid var(--b3-theme-primary);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+}
+.syfe-vector__card--point {
+    border-left-color: #d99528;
+}
+.syfe-vector__card--field {
+    border-left-color: var(--b3-theme-on-surface-light);
+}
+.syfe-vector__card--expr {
+    border-left-color: var(--b3-border-color);
+}
+.syfe-vector__formula {
+    color: var(--b3-theme-on-surface);
+    font: 14px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+    overflow-wrap: anywhere;
+}
+.syfe-vector__meta {
+    margin-top: 3px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 10px;
+}
+.syfe-vector__empty {
+    padding: 22px 12px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    text-align: center;
+}
+.syfe-vector__summary {
+    padding: 7px 10px;
+    border-top: 1px solid var(--b3-border-color);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
 .syfe-lmath__hud {
     position: absolute;
     left: 10px;

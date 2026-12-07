@@ -6,7 +6,7 @@ import {EditorState, StateField, type Extension, type Range} from "@codemirror/s
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
 import {compileMathExpression, compileMathExpression2, derivativeOf, type MathFunction} from "../utils/math-expr";
 
-const OPEN_FENCE = /^\s*```\s*(_graph|_system|_derivate)\s*$/i;
+const OPEN_FENCE = /^\s*```\s*(_graph|_system|_derivate|_integral|_trig|_vector)\s*$/i;
 const CLOSE_FENCE = /^\s*```\s*$/;
 const COLORS = ["#4a90d9", "#d64545", "#2e9e5b", "#9b59b6", "#d99528"];
 
@@ -20,6 +20,8 @@ interface PlotSpec {
     implicit?: (x: number, y: number) => number;
     tMin?: number;
     tMax?: number;
+    /** 定积分阴影区间 [a,b] */
+    area?: {a: number; b: number};
     color: string;
 }
 
@@ -93,6 +95,246 @@ function extractExpression(line: string): string {
     return text;
 }
 
+function evalConstant(source: string): number {
+    const value = compileMathExpression(source)(0);
+    if (!Number.isFinite(value)) throw new Error(`积分上下限不是有限数：${source}`);
+    return value;
+}
+
+function parseIntegral(source: string): {expr: string; variable: string; a: number; b: number} {
+    const text = source.replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim();
+    const forms = [
+        /\\int\s*_\s*\{([^{}]+)\}\s*\^\s*\{([^{}]+)\}\s*([\s\S]+?)(?:\\,|\\;)?\s*d\s*([a-zA-Z])/i,
+        /\\int\s*_\s*([^\s^]+)\s*\^\s*([^\s]+)\s*([\s\S]+?)(?:\\,|\\;)?\s*d\s*([a-zA-Z])/i,
+    ];
+    for (const form of forms) {
+        const match = form.exec(text);
+        if (!match) continue;
+        const expr = match[3]!.trim();
+        if (!expr) throw new Error("积分缺少被积函数");
+        const variable = match[4]!.toLowerCase();
+        if (variable !== "x") {
+            throw new Error("定积分目前只支持对 x 积分");
+        }
+        return {
+            expr,
+            variable,
+            a: evalConstant(match[1]!.trim()),
+            b: evalConstant(match[2]!.trim()),
+        };
+    }
+    throw new Error("请写成 \\int_{a}^{b} f(x) \\, dx");
+}
+
+/** 复合 Simpson 积分：n 为偶数，非有限采样返回 NaN。 */
+function integrate(fn: MathFunction, a: number, b: number, n = 2000): number {
+    if (a === b) return 0;
+    const sign = b < a ? -1 : 1;
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    const count = Math.max(2, n + (n % 2));
+    const h = (hi - lo) / count;
+    let sum = fn(lo) + fn(hi);
+    if (!Number.isFinite(sum)) return NaN;
+    for (let i = 1; i < count; i++) {
+        const y = fn(lo + i * h);
+        if (!Number.isFinite(y)) return NaN;
+        sum += y * (i % 2 === 0 ? 2 : 4);
+    }
+    const value = (h / 3) * sum;
+    return sign * (Number.isFinite(value) ? value : NaN);
+}
+
+interface TrigAngle {
+    label: string;
+    radians: number;
+    color: string;
+    /** 解析失败时的提示；此时不画点 */
+    error?: string;
+}
+
+/** 常见 15° 倍数角的正弦精确值，下标 n 表示 n*15°。 */
+const SIN_EXACT = [
+    "0", "(√6−√2)/4", "1/2", "√2/2", "√3/2", "(√6+√2)/4",
+    "1", "(√6+√2)/4", "√3/2", "√2/2", "1/2", "(√6−√2)/4",
+    "0", "−(√6−√2)/4", "−1/2", "−√2/2", "−√3/2", "−(√6+√2)/4",
+    "−1", "−(√6+√2)/4", "−√3/2", "−√2/2", "−1/2", "−(√6−√2)/4",
+];
+
+function exactUnitPoint(radians: number): {x: string; y: string} | null {
+    const degrees = radians * 180 / Math.PI;
+    const n = Math.round(degrees / 15);
+    if (Math.abs(degrees - n * 15) > 1e-7) return null;
+    const k = ((n % 24) + 24) % 24;
+    return {x: SIN_EXACT[(k + 6) % 24]!, y: SIN_EXACT[k]!};
+}
+
+function formatAngle(radians: number): string {
+    const degrees = radians * 180 / Math.PI;
+    if (Math.abs(degrees - Math.round(degrees)) < 1e-7) return `${Math.round(degrees)}°`;
+    return `${formatNumber(radians)} rad`;
+}
+
+function parseAngle(source: string): number {
+    const text = source.trim().replace(/^[^=]*=\s*/, "").trim();
+    const degrees = /^(-?\d+(?:\.\d+)?)\s*(?:°|deg(?:rees?)?)\s*$/i.exec(text);
+    if (degrees) return Number(degrees[1]) * Math.PI / 180;
+    const bare = text.replace(/\s*(?:rad|radians?)\s*$/i, "").trim();
+    const value = compileMathExpression(bare)(0);
+    if (!Number.isFinite(value)) throw new Error(`角度不是有限数：${text}`);
+    return value;
+}
+
+function parseTrigAngles(source: string): TrigAngle[] {
+    const lines = source.replace(/\r\n?/g, "\n").split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line && !line.startsWith("#"));
+    if (!lines.length) return [{label: "θ", radians: Math.PI / 6, color: COLORS[0]!}];
+    return lines.map((line, index) => {
+        const name = /^([^=]{1,16})=\s*/.exec(line);
+        const label = name ? name[1]!.trim() : "θ";
+        try {
+            return {label, radians: parseAngle(line), color: COLORS[index % COLORS.length]!};
+        } catch (e) {
+            return {
+                label,
+                radians: NaN,
+                color: COLORS[index % COLORS.length]!,
+                error: (e as Error)?.message || String(e),
+            };
+        }
+    });
+}
+
+class TrigRenderer {
+    private width = 0;
+    private height = 0;
+    private readonly canvas: HTMLCanvasElement;
+    private readonly angles: TrigAngle[];
+    private observer: ResizeObserver;
+
+    constructor(canvas: HTMLCanvasElement, angles: TrigAngle[]) {
+        this.canvas = canvas;
+        this.angles = angles;
+        this.observer = new ResizeObserver(() => this.resize());
+        this.observer.observe(canvas);
+        this.resize();
+    }
+
+    destroy(): void {
+        this.observer.disconnect();
+    }
+
+    private resize(): void {
+        const width = Math.max(1, Math.round(this.canvas.clientWidth));
+        const height = Math.max(1, Math.round(this.canvas.clientHeight || 320));
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        this.width = width;
+        this.height = height;
+        this.canvas.width = Math.round(width * dpr);
+        this.canvas.height = Math.round(height * dpr);
+        const ctx = this.canvas.getContext("2d");
+        if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        this.draw();
+    }
+
+    private draw(): void {
+        const ctx = this.canvas.getContext("2d");
+        if (!ctx || !this.width || !this.height) return;
+        const w = this.width;
+        const h = this.height;
+        ctx.clearRect(0, 0, w, h);
+        const dark = document.documentElement.classList.contains("theme-dark");
+        const grid = dark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)";
+        const axis = dark ? "rgba(255,255,255,0.38)" : "rgba(0,0,0,0.32)";
+        const text = dark ? "rgba(255,255,255,0.62)" : "rgba(0,0,0,0.52)";
+        const cx = w / 2;
+        const cy = h / 2;
+        const radius = Math.max(40, Math.min(w, h) * 0.36);
+
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = grid;
+        ctx.beginPath();
+        for (let i = -4; i <= 4; i++) {
+            const y = cy + (i * radius) / 4;
+            const x = cx + (i * radius) / 4;
+            ctx.moveTo(0, y);
+            ctx.lineTo(w, y);
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, h);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = axis;
+        ctx.beginPath();
+        ctx.moveTo(cx - radius - 24, cy);
+        ctx.lineTo(cx + radius + 24, cy);
+        ctx.moveTo(cx, cy - radius - 24);
+        ctx.lineTo(cx, cy + radius + 24);
+        ctx.stroke();
+
+        // 单位圆
+        ctx.strokeStyle = dark ? "rgba(255,255,255,0.55)" : "rgba(0,0,0,0.45)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // 角度刻度：0°/90°/180°/270°
+        ctx.fillStyle = text;
+        ctx.font = "10px ui-monospace, SFMono-Regular, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("1", cx + radius + 12, cy - 10);
+        ctx.fillText("−1", cx - radius - 16, cy - 10);
+        ctx.fillText("1", cx + 12, cy - radius - 12);
+        ctx.fillText("−1", cx + 14, cy + radius + 12);
+
+        const drawn = this.angles.filter((angle) => Number.isFinite(angle.radians));
+        for (const angle of drawn) {
+            const x = Math.cos(angle.radians);
+            const y = Math.sin(angle.radians);
+            const px = cx + x * radius;
+            const py = cy - y * radius;
+            ctx.strokeStyle = angle.color;
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.lineTo(px, py);
+            ctx.stroke();
+            // 正弦/余弦投影
+            ctx.save();
+            ctx.setLineDash([3, 3]);
+            ctx.globalAlpha = 0.55;
+            ctx.strokeStyle = angle.color;
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.lineTo(px, cy);
+            ctx.moveTo(px, py);
+            ctx.lineTo(cx, py);
+            ctx.stroke();
+            ctx.restore();
+            ctx.fillStyle = angle.color;
+            ctx.beginPath();
+            ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+            ctx.fill();
+            // 标签沿半径外移
+            const labelX = cx + x * (radius + 16);
+            const labelY = cy - y * (radius + 16);
+            ctx.fillStyle = angle.color;
+            ctx.font = "11px ui-monospace, SFMono-Regular, monospace";
+            ctx.textAlign = x >= 0 ? "left" : "right";
+            ctx.textBaseline = "middle";
+            ctx.fillText(angle.label, labelX, labelY);
+        }
+
+        ctx.fillStyle = axis;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+    }
+}
+
 function buildSpecs(lang: string, source: string): PlotSpec[] {
     const lines = source.replace(/\r\n?/g, "\n").split("\n")
         .map((line) => line.trim())
@@ -158,6 +400,18 @@ function buildSpecs(lang: string, source: string): PlotSpec[] {
         }
         const expr = extractExpression(first);
         return [{label: `y = ${expr}`, fn: compileMathExpression(expr), color: COLORS[0]!}];
+    }
+    if (lang === "_integral") {
+        const parsed = parseIntegral(lines.join(" "));
+        const fn = compileMathExpression(parsed.expr, parsed.variable);
+        const value = integrate(fn, parsed.a, parsed.b);
+        const shown = Number.isFinite(value) ? formatNumber(value) : "数值积分失败";
+        return [{
+            label: `∫_[${formatNumber(parsed.a)}, ${formatNumber(parsed.b)}] ${parsed.expr} d${parsed.variable} = ${shown}`,
+            fn,
+            area: {a: parsed.a, b: parsed.b},
+            color: COLORS[3]!,
+        }];
     }
     if (lang === "_derivate") {
         const expr = extractExpression(lines[0]!);
@@ -325,6 +579,28 @@ class PlotRenderer {
         }
     }
 
+    private fillArea(ctx: CanvasRenderingContext2D, spec: PlotSpec): void {
+        if (!spec.area || !spec.fn) return;
+        const left = Math.max(0, Math.min(this.width, this.xToPx(Math.min(spec.area.a, spec.area.b))));
+        const right = Math.max(0, Math.min(this.width, this.xToPx(Math.max(spec.area.a, spec.area.b))));
+        if (right <= left) return;
+        const zero = this.yToPx(0);
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(left, zero);
+        for (let px = left; px <= right; px += 1) {
+            const y = spec.fn(this.pxToX(px));
+            if (!Number.isFinite(y) || Math.abs(y) > 1e9) continue;
+            ctx.lineTo(px, this.yToPx(y));
+        }
+        ctx.lineTo(right, zero);
+        ctx.closePath();
+        ctx.globalAlpha = 0.16;
+        ctx.fillStyle = spec.color;
+        ctx.fill();
+        ctx.restore();
+    }
+
     private draw(): void {
         const ctx = this.canvas.getContext("2d");
         if (!ctx || !this.width || !this.height) return;
@@ -393,6 +669,7 @@ class PlotRenderer {
 
         // 函数/曲线
         for (const spec of this.specs) {
+            this.fillArea(ctx, spec);
             ctx.strokeStyle = spec.color;
             ctx.lineWidth = 2;
             ctx.beginPath();
@@ -511,6 +788,218 @@ class PlotRenderer {
     };
 }
 
+interface VectorItem {
+    kind: "vector" | "point" | "field" | "expr";
+    label: string;
+    text: string;
+    x?: number;
+    y?: number;
+    from?: {x: number; y: number};
+    to?: {x: number; y: number};
+}
+
+function evalPair(a: string, b: string): [number, number] | null {
+    try {
+        const x = compileMathExpression(a.trim())(0);
+        const y = compileMathExpression(b.trim())(0);
+        return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
+    } catch {
+        return null;
+    }
+}
+
+function parseVectorItems(source: string): VectorItem[] {
+    const lines = source.replace(/\r\n?/g, "\n").split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line && !line.startsWith("#"));
+    const points = new Map<string, {x: number; y: number}>();
+    for (const line of lines) {
+        const match = /^([A-Za-z][A-Za-z0-9]*)\s*=\s*\(\s*([^,]+)\s*,\s*([^)]+)\)\s*$/.exec(line);
+        if (!match || !/^[A-Z]/.test(match[1]!)) continue;
+        const pair = evalPair(match[2]!, match[3]!);
+        if (pair) points.set(match[1]!, {x: pair[0], y: pair[1]});
+    }
+    return lines.map((line) => {
+        // 显式箭头：\vec{v} = (3,2) / \overrightarrow{AB} = ...
+        const explicit = /^\\(?:vec|overrightarrow)\{([^}]+)\}\s*=\s*\(\s*([^,]+)\s*,\s*([^)]+)\)\s*$/.exec(line);
+        if (explicit) {
+            const name = explicit[1]!.trim();
+            const pair = evalPair(explicit[2]!, explicit[3]!);
+            return {
+                kind: "vector",
+                label: name,
+                text: `${name}⃗ = (${explicit[2]!.trim()}, ${explicit[3]!.trim()})`,
+                x: pair?.[0],
+                y: pair?.[1],
+            };
+        }
+        // 向量场：F(x,y) = (-y,x)
+        const field = /^([A-Za-z][A-Za-z0-9]*)\s*\(([^)]*)\)\s*=\s*\(\s*([^,]+)\s*,\s*([^)]+)\)\s*$/.exec(line);
+        if (field) {
+            return {
+                kind: "field",
+                label: field[1]!,
+                text: `${field[1]}(${field[2]}) = (${field[3]!.trim()}, ${field[4]!.trim()})`,
+            };
+        }
+        // 普通声明：小写向量 / 大写点
+        const decl = /^([A-Za-z][A-Za-z0-9]*)\s*=\s*\(\s*([^,]+)\s*,\s*([^)]+)\)\s*$/.exec(line);
+        if (decl) {
+            const name = decl[1]!;
+            const pair = evalPair(decl[2]!, decl[3]!);
+            const point = /^[A-Z]/.test(name);
+            return {
+                kind: point ? "point" : "vector",
+                label: name,
+                text: `${point ? name : name + "⃗"} = (${decl[2]!.trim()}, ${decl[3]!.trim()})`,
+                x: pair?.[0],
+                y: pair?.[1],
+            };
+        }
+        // 两点之间的向量：AB / A->B / \vec{AB}
+        const relation = /^(?:\\vec\{|\\overrightarrow\{)?([A-Za-z])\s*(?:->|→)?\s*([A-Za-z])\}?$/.exec(line);
+        if (relation) {
+            const a = relation[1]!;
+            const b = relation[2]!;
+            const from = points.get(a);
+            const to = points.get(b);
+            if (from && to) {
+                return {
+                    kind: "vector",
+                    label: `${a}${b}`,
+                    text: `${a}${b}⃗ = (${formatNumber(to.x - from.x)}, ${formatNumber(to.y - from.y)})`,
+                    x: to.x - from.x,
+                    y: to.y - from.y,
+                    from,
+                    to,
+                };
+            }
+        }
+        return {kind: "expr", label: line, text: line};
+    });
+}
+
+class VectorRenderer {
+    private width = 0;
+    private height = 0;
+    private readonly canvas: HTMLCanvasElement;
+    private readonly items: VectorItem[];
+    private observer: ResizeObserver;
+
+    constructor(canvas: HTMLCanvasElement, items: VectorItem[]) {
+        this.canvas = canvas;
+        this.items = items;
+        this.observer = new ResizeObserver(() => this.resize());
+        this.observer.observe(canvas);
+        this.resize();
+    }
+
+    destroy(): void {
+        this.observer.disconnect();
+    }
+
+    private resize(): void {
+        const width = Math.max(1, Math.round(this.canvas.clientWidth));
+        const height = Math.max(1, Math.round(this.canvas.clientHeight || 320));
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        this.width = width;
+        this.height = height;
+        this.canvas.width = Math.round(width * dpr);
+        this.canvas.height = Math.round(height * dpr);
+        const ctx = this.canvas.getContext("2d");
+        if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        this.draw();
+    }
+
+    private arrow(ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number): void {
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        const head = 8;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - head * Math.cos(angle - Math.PI / 7), y2 - head * Math.sin(angle - Math.PI / 7));
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - head * Math.cos(angle + Math.PI / 7), y2 - head * Math.sin(angle + Math.PI / 7));
+        ctx.stroke();
+    }
+
+    private draw(): void {
+        const ctx = this.canvas.getContext("2d");
+        if (!ctx || !this.width || !this.height) return;
+        const w = this.width;
+        const h = this.height;
+        ctx.clearRect(0, 0, w, h);
+        const dark = document.documentElement.classList.contains("theme-dark");
+        const grid = dark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)";
+        const axis = dark ? "rgba(255,255,255,0.38)" : "rgba(0,0,0,0.32)";
+        const text = dark ? "rgba(255,255,255,0.62)" : "rgba(0,0,0,0.52)";
+        const coords: number[] = [0];
+        for (const item of this.items) {
+            if (item.from && item.to) coords.push(item.from.x, item.from.y, item.to.x, item.to.y);
+            else if (Number.isFinite(item.x) && Number.isFinite(item.y)) coords.push(item.x!, item.y!);
+        }
+        const max = Math.max(1, ...coords.map((v) => Math.abs(v)));
+        const scale = Math.max(4, (Math.min(w, h) - 96) / (2 * max));
+        const cx = w / 2;
+        const cy = h / 2;
+        const xToPx = (x: number) => cx + x * scale;
+        const yToPx = (y: number) => cy - y * scale;
+
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = grid;
+        ctx.beginPath();
+        const gridMax = Math.min(20, Math.ceil(max));
+        for (let i = -gridMax; i <= gridMax; i++) {
+            const px = xToPx(i);
+            const py = yToPx(i);
+            ctx.moveTo(px, 0);
+            ctx.lineTo(px, h);
+            ctx.moveTo(0, py);
+            ctx.lineTo(w, py);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = axis;
+        ctx.beginPath();
+        ctx.moveTo(0, cy);
+        ctx.lineTo(w, cy);
+        ctx.moveTo(cx, 0);
+        ctx.lineTo(cx, h);
+        ctx.stroke();
+
+        ctx.fillStyle = text;
+        ctx.font = "10px ui-monospace, SFMono-Regular, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        for (let i = -gridMax; i <= gridMax; i++) {
+            if (i === 0) continue;
+            ctx.fillText(String(i), xToPx(i), Math.min(h - 12, cy + 3));
+        }
+
+        for (const item of this.items) {
+            if (!Number.isFinite(item.x) || !Number.isFinite(item.y)) continue;
+            ctx.strokeStyle = COLORS[0]!;
+            ctx.fillStyle = COLORS[0]!;
+            ctx.lineWidth = 1.8;
+            if (item.kind === "point") {
+                ctx.beginPath();
+                ctx.arc(xToPx(item.x!), yToPx(item.y!), 4, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillText(item.label, xToPx(item.x!) + 9, yToPx(item.y!) - 14);
+            } else if (item.kind === "vector") {
+                const from = item.from ?? {x: 0, y: 0};
+                const to = item.to ?? {x: item.x!, y: item.y!};
+                this.arrow(ctx, xToPx(from.x), yToPx(from.y), xToPx(to.x), yToPx(to.y));
+                ctx.fillText(item.label, xToPx(to.x) + 8, yToPx(to.y) - 14);
+            }
+        }
+    }
+}
+
+
 class LmathWidget extends WidgetType {
     constructor(readonly lang: string, readonly source: string) {
         super();
@@ -521,6 +1010,8 @@ class LmathWidget extends WidgetType {
     }
 
     toDOM(): HTMLElement {
+        if (this.lang === "_trig") return this.renderTrig();
+        if (this.lang === "_vector") return this.renderVector();
         const wrap = document.createElement("div");
         wrap.className = "syfe-lmath";
         wrap.contentEditable = "false";
@@ -528,7 +1019,7 @@ class LmathWidget extends WidgetType {
         head.className = "syfe-lmath__head";
         const title = document.createElement("span");
         title.className = "syfe-lmath__title";
-        title.textContent = this.lang === "_system" ? "方程组" : this.lang === "_derivate" ? "导数图" : "函数图";
+        title.textContent = this.lang === "_system" ? "方程组" : this.lang === "_derivate" ? "导数图" : this.lang === "_integral" ? "定积分" : "函数图";
         head.appendChild(title);
         const hint = document.createElement("span");
         hint.className = "syfe-lmath__hint";
@@ -582,8 +1073,131 @@ class LmathWidget extends WidgetType {
         return wrap;
     }
 
+    private renderVector(): HTMLElement {
+        const wrap = document.createElement("div");
+        wrap.className = "syfe-lmath syfe-lmath--vector";
+        wrap.contentEditable = "false";
+        const head = document.createElement("div");
+        head.className = "syfe-lmath__head";
+        const title = document.createElement("span");
+        title.className = "syfe-lmath__title";
+        title.textContent = "向量";
+        head.appendChild(title);
+        const hint = document.createElement("span");
+        hint.className = "syfe-lmath__hint";
+        hint.textContent = "小写为向量 · 大写为点 · 数值自动绘制";
+        head.appendChild(hint);
+        wrap.appendChild(head);
+
+        const items = parseVectorItems(this.source);
+        const cards = document.createElement("div");
+        cards.className = "syfe-vector__cards";
+        const kindName = {vector: "向量", point: "点", field: "向量场", expr: "表达式"} as const;
+        for (const item of items) {
+            const card = document.createElement("div");
+            card.className = `syfe-vector__card syfe-vector__card--${item.kind}`;
+            const formula = document.createElement("div");
+            formula.className = "syfe-vector__formula";
+            formula.textContent = item.text;
+            card.appendChild(formula);
+            const meta = document.createElement("div");
+            meta.className = "syfe-vector__meta";
+            meta.textContent = kindName[item.kind];
+            card.appendChild(meta);
+            cards.appendChild(card);
+        }
+        wrap.appendChild(cards);
+
+        const numeric = items.filter((item) => Number.isFinite(item.x) && Number.isFinite(item.y)
+            && (item.kind === "vector" || item.kind === "point"));
+        if (!numeric.length) {
+            const empty = document.createElement("div");
+            empty.className = "syfe-vector__empty";
+            empty.textContent = items.some((item) => item.kind === "field")
+                ? "向量场不绘制单支箭头"
+                : "没有可绘制的向量或点";
+            wrap.appendChild(empty);
+            return wrap;
+        }
+
+        const stage = document.createElement("div");
+        stage.className = "syfe-lmath__stage";
+        const canvas = document.createElement("canvas");
+        canvas.className = "syfe-lmath__canvas syfe-lmath__canvas--vector";
+        stage.appendChild(canvas);
+        wrap.appendChild(stage);
+
+        const vectors = numeric.filter((item) => item.kind === "vector" && !item.from && item.x !== undefined && item.y !== undefined);
+        if (vectors.length === 2) {
+            const [a, b] = vectors as Array<VectorItem & {x: number; y: number}>;
+            const dot = a.x * b.x + a.y * b.y;
+            const magA = Math.hypot(a.x, a.y);
+            const magB = Math.hypot(b.x, b.y);
+            const angle = magA && magB ? Math.acos(Math.max(-1, Math.min(1, dot / (magA * magB)))) * 180 / Math.PI : NaN;
+            const summary = document.createElement("div");
+            summary.className = "syfe-vector__summary";
+            summary.textContent = `点积 ${formatNumber(dot)} · 模 ${formatNumber(magA)} / ${formatNumber(magB)} · 夹角 ${formatNumber(angle)}°`;
+            wrap.appendChild(summary);
+        }
+
+        const renderer = new VectorRenderer(canvas, numeric);
+        (wrap as any).__syfeVector = renderer;
+        return wrap;
+    }
+
+    private renderTrig(): HTMLElement {
+        const wrap = document.createElement("div");
+        wrap.className = "syfe-lmath syfe-lmath--trig";
+        wrap.contentEditable = "false";
+        const head = document.createElement("div");
+        head.className = "syfe-lmath__head";
+        const title = document.createElement("span");
+        title.className = "syfe-lmath__title";
+        title.textContent = "单位圆";
+        head.appendChild(title);
+        const hint = document.createElement("span");
+        hint.className = "syfe-lmath__hint";
+        hint.textContent = "固定视角 · 角度来自块内容";
+        head.appendChild(hint);
+        wrap.appendChild(head);
+
+        const angles = parseTrigAngles(this.source);
+        const stage = document.createElement("div");
+        stage.className = "syfe-lmath__stage";
+        const canvas = document.createElement("canvas");
+        canvas.className = "syfe-lmath__canvas syfe-lmath__canvas--trig";
+        stage.appendChild(canvas);
+        wrap.appendChild(stage);
+
+        const legend = document.createElement("div");
+        legend.className = "syfe-lmath__legend";
+        for (const angle of angles) {
+            const span = document.createElement("span");
+            const dot = document.createElement("i");
+            dot.style.background = angle.color;
+            span.appendChild(dot);
+            if (angle.error) {
+                span.append(`${angle.label}：${angle.error}`);
+            } else {
+                const exact = exactUnitPoint(angle.radians);
+                const point = exact
+                    ? `(${exact.x}, ${exact.y})`
+                    : `(${formatNumber(Math.cos(angle.radians))}, ${formatNumber(Math.sin(angle.radians))})`;
+                span.append(`${angle.label} = ${formatAngle(angle.radians)} · ${point}`);
+            }
+            legend.appendChild(span);
+        }
+        wrap.appendChild(legend);
+
+        const renderer = new TrigRenderer(canvas, angles);
+        (wrap as any).__syfeTrig = renderer;
+        return wrap;
+    }
+
     destroy(dom: HTMLElement): void {
         (dom as any).__syfePlot?.destroy?.();
+        (dom as any).__syfeTrig?.destroy?.();
+        (dom as any).__syfeVector?.destroy?.();
     }
 
     ignoreEvent(): boolean {
