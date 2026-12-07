@@ -1,4 +1,4 @@
-import {EditorConfig, DEFAULT_CONFIG} from "../types";
+import {EditorConfig, DEFAULT_CONFIG, CustomMenuItem} from "../types";
 import {STORAGE_CONFIG} from "../constants";
 import type {Plugin} from "siyuan";
 import {compileFilter, IndexFilter} from "./index-filter";
@@ -14,6 +14,12 @@ export function isImportMdSourceAssetEnabled(): boolean {
 // 删除 Markdown 笔记后是否询问清理独占附件(默认开)
 export function isDeleteCleanupEnabled(): boolean {
     return configCache?.deleteCleanup !== false;
+}
+
+// 文件树右键菜单追加的自定义命令项(默认空)
+export function getCustomMenuItems(): CustomMenuItem[] {
+    const list = configCache?.customMenuItems;
+    return Array.isArray(list) ? list.filter(item => item && typeof item.command === "string" && item.command) : [];
 }
 
 // 双链扫描是否把所有文本文件当链接源(默认开;关=仅 Markdown,回退旧性能)

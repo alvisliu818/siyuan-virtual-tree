@@ -16,6 +16,8 @@
     "openSqlConsole": "SQL Query",
     "openDiagnostics": "Plugin Diagnostics",
     "openVaultSnapshot": "Vault Snapshots",
+  "openCommandPalette": "Command Palette",
+  "openCustomMenu": "Customize Context Menu",
     "openCssSnippets": "CSS Snippets",
     "openEmptyDirs": "Empty Folders",
     "openVaultLint": "Vault Lint",

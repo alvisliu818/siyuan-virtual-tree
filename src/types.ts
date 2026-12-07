@@ -14,6 +14,15 @@ export interface DirEntry {
     subFileCount?: number;
 }
 
+// 文件树右键菜单里的自定义项(Commander 核心子集):
+// 目标只指向本插件自己的命令(langKey),不碰思源内置命令,免得配置跨版本失效。
+export interface CustomMenuItem {
+    id: string;      // 稳定 id,用于排序与删除
+    command: string; // 插件命令的 langKey(见 index.ts 的 addCommand)
+    label?: string;  // 自定义显示名;空 = 用命令自带名称
+    scope: "all" | "file" | "dir"; // 在文件 / 文件夹 / 两者上都显示
+}
+
 // 全局搜索命中结果
 export interface SearchResult {
     path: string;
@@ -92,6 +101,7 @@ export interface EditorConfig {
     newTabPlannerOrder: string;      // 速览卡片顺序:goals,habits,countdowns,calendar
     openHomeOnStartup: boolean;      // 启动思源时自动打开新标签页(HOME 页)
     deleteCleanup: boolean;          // 删除 Markdown 笔记后询问清理它独占的附件与变空的文件夹
+    customMenuItems: CustomMenuItem[]; // 文件树右键菜单里追加的自定义命令项(Commander 核心子集)
     startSearchBlocks: boolean;      // 新标签页搜索框启用思源块搜索(内容 LIKE 查询)
     startSearchWebUrl: string;       // 网页搜索 URL 模板,{q} 为关键词(经思源浏览器插件打开)
     // 局域网同步(桌面端):本机作为服务端/客户端,把选定目录按白/黑名单正则与对端双向同步
@@ -386,6 +396,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     newTabPlannerOrder: "goals,habits,countdowns,calendar",
     openHomeOnStartup: false,        // 启动自动打开 HOME 页:默认关,设置里开启
     deleteCleanup: true,             // 删除后询问清理独占附件:默认开,永远是一次显式确认
+    customMenuItems: [],             // 右键菜单默认不追加任何项
     startSearchBlocks: true,         // 起始页搜索框默认启用思源块搜索
     startSearchWebUrl: "https://www.bing.com/search?q={q}",
     lanSyncEnabled: false,           // 局域网同步服务端默认关

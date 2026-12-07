@@ -128,6 +128,9 @@ import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
 import {openVaultSnapshotDialog} from "./components/vault-snapshot-dialog";
+import {openCommandPalette} from "./components/command-palette";
+import {openCustomMenuEditor} from "./components/custom-menu-dialog";
+import {setCommandHost} from "./utils/command-registry";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {openUnusedAttachmentsDialog} from "./components/unused-attachments-dialog";
@@ -835,6 +838,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openVaultSnapshot",
             hotkey: "",
             callback: () => openVaultSnapshotDialog(this),
+        });
+        // 命令面板与自定义右键菜单(Commander 核心子集):注册完毕后才有命令清单,
+        // 所以命令宿主在这里注入;清单是打开对话框时现查的,后注册的命令也不会漏
+        setCommandHost(this);
+        this.addCommand({
+            langKey: "openCommandPalette",
+            hotkey: "",
+            callback: () => openCommandPalette(this),
+        });
+        this.addCommand({
+            langKey: "openCustomMenu",
+            hotkey: "",
+            callback: () => openCustomMenuEditor(this),
         });
         this.addCommand({
             langKey: "openCssSnippets",
@@ -2815,6 +2831,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         snapshotBtn.addEventListener("click", () => openVaultSnapshotDialog(this));
         addRow("tools", "库快照", "从 Obsidian time-machine 迁移的核心子集：手动给全库拍一份文件清单（路径/大小/修改时间，不复制内容），随时对比「快照 vs 当前」看新增/删除/修改；删除项可从回收站找回，修改项可打开版本历史。最多保留 12 份", snapshotBtn);
 
+        const commandPaletteBtn = document.createElement("button");
+        commandPaletteBtn.className = "b3-button b3-button--outline";
+        commandPaletteBtn.textContent = "打开命令面板…";
+        commandPaletteBtn.addEventListener("click", () => openCommandPalette(this));
+        addRow("tools", "命令面板", "从 Obsidian commander 迁移的核心子集：把本插件注册的上百条命令收进一个随时可调的列表，输入几个字母按模糊得分排序，↑↓ 选择、回车执行，不必先进设置翻快捷键页", commandPaletteBtn);
+
+        const customMenuBtn = document.createElement("button");
+        customMenuBtn.className = "b3-button b3-button--outline";
+        customMenuBtn.textContent = "编辑右键菜单…";
+        customMenuBtn.addEventListener("click", () => openCustomMenuEditor(this));
+        addRow("openFiles", "自定义右键菜单", "从 Obsidian commander 迁移的核心子集：从本插件命令里挑几条追加到文件树右键菜单末尾，可改名、排序、限定只对文件或文件夹显示；命令以后被删掉时该项自动隐藏。只动本插件自己的菜单，不改思源原生的右键项", customMenuBtn);
+
         const shellCommandsBtn = document.createElement("button");
         shellCommandsBtn.className = "b3-button b3-button--outline";
         shellCommandsBtn.textContent = "管理 Shell 命令…";
@@ -3856,6 +3884,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             newTabReplacePlus: this.newTabReplacePlusInput?.checked ?? true,
             openHomeOnStartup: this.openHomeOnStartupInput?.checked ?? false,
             deleteCleanup: this.deleteCleanupInput?.checked ?? true,
+            // 自定义右键菜单由「编辑右键菜单」对话框维护,设置保存时原样保留
+            customMenuItems: this.config.customMenuItems || [],
             startSearchBlocks: this.startSearchBlocksInput?.checked ?? true,
             startSearchWebUrl: (this.startSearchWebUrlInput?.value || "").trim() || DEFAULT_CONFIG.startSearchWebUrl,
             lanSyncEnabled: this.lanSyncEnabledInput?.checked ?? false,

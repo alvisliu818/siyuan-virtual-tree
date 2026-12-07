@@ -8,6 +8,7 @@ import {openDrawioDialog} from "./drawio-dialog";
 import {isAttachmentFile} from "../extensions/attachment-sidecar";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
 import {isImportMdSourceAssetEnabled, isDeleteCleanupEnabled} from "../utils/config";
+import {buildCustomMenuEntries} from "../utils/custom-menu";
 import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelPath, isRemotePath} from "../utils/path";
 import {toPasteableUrl, toMarkdownFileLink, getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {buildWikilink} from "../utils/wikilink";
@@ -1768,5 +1769,14 @@ openWith.push({
         menu.addSeparator();
         for (const it of extra) menu.addItem(it);
     }
+    appendCustomCommands(menu, isDir);
     menu.open({x: e.clientX, y: e.clientY});
+}
+
+// 用户自定义的命令项(Commander 核心子集):命令已被删时 buildCustomMenuEntries 会自带过滤
+function appendCustomCommands(menu: Menu, isDir: boolean): void {
+    const entries = buildCustomMenuEntries(isDir);
+    if (!entries.length) return;
+    menu.addSeparator();
+    for (const item of entries) menu.addItem(item);
 }
