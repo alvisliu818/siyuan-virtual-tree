@@ -6226,6 +6226,12 @@ button.syfe-editor__arrow--exp:hover {
     font-size: 14px;
     color: var(--b3-theme-on-surface);
     user-select: text;
+    /* Vditor 预览 HTML 在块标签之间带换行;继承 break-spaces 会把换行渲染成空白行 */
+    white-space: normal;
+
+    pre {
+        white-space: pre-wrap;
+    }
 
     &.is-error {
         color: var(--b3-theme-error);
@@ -11923,4 +11929,10 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     padding: 10px;
     color: var(--b3-theme-error);
     font-size: 12px;
+}
+
+.syfe-logseq-page-embed__note {
+    padding: 4px 2px 2px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
 }
