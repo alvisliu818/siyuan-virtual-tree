@@ -235,6 +235,9 @@ export async function odStartDeviceAuth(clientId: string, tenant: string): Promi
             method: "POST",
             headers: {"Content-Type": "application/x-www-form-urlencoded"},
             body: formEncode({client_id: clientId, scope: odScope()}),
+            // 登录端点不接受浏览器跨域换取令牌(AADSTS90023)，移动端必须走内核代理；
+            // 桌面端有 Node 集成，httpRequest 会优先走 Node，不受此参数影响。
+            forceProxy: true,
         },
     );
     const json = decodeJson(resp, "发起设备码授权");
@@ -312,6 +315,9 @@ async function tokenRequest(
             method: "POST",
             headers: {"Content-Type": "application/x-www-form-urlencoded"},
             body,
+            // 设备码轮询/刷新令牌同理：浏览器直连 token 端点会被微软按
+            // AADSTS90023 拒绝(Origin 不在 Native/SPA 白名单)，必须走内核代理。
+            forceProxy: true,
         },
     );
     const json = decodeJson(resp, "令牌请求");

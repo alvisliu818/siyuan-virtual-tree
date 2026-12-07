@@ -15,6 +15,7 @@ import {isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue} from "../api/on
 import {openOneDriveDialog} from "./onedrive-dialog";
 import {showOpenDialog} from "../utils/open-dialog";
 import {isMobileFrontend} from "../utils/platform";
+import {lsNotebooks} from "../api/file";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -24,17 +25,77 @@ function newTaskId(): string {
     return "od" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
+// 移动端没有 Electron 的系统文件夹选择器。这里改用内核能读的 /data/ 路径:
+// 直接列出笔记本目录，点一下就能填进本端目录，避免让用户手输不可读的笔记本 id。
+function openMobileRootPicker(initial: string, onPick: (path: string) => void): void {
+    const dialog = new Dialog({
+        title: "选择本端同步目录",
+        width: isMobileFrontend() ? "92vw" : "520px",
+        content: `
+            <div class="b3-dialog__content syfe-odpicker">
+                <div class="syfe-gitrepo__field"><span>路径</span><input class="b3-text-field fn__flex-1" id="syfe-odpicker-path" placeholder="/data/..." value="${esc(initial)}" /></div>
+                <div class="syfe-odpicker__list" id="syfe-odpicker-list">正在读取笔记本…</div>
+                <div class="syfe-gitrepo__actions">
+                    <button class="b3-button b3-button--text" id="syfe-odpicker-whole">整个工作空间(/data/)</button>
+                    <button class="b3-button b3-button--outline" id="syfe-odpicker-use">使用此路径</button>
+                </div>
+                <div class="syfe-bdpan__hint">移动端只能同步内核可访问的路径(以 /data/ 开头)。建议选一个笔记本目录，避免把插件与配置目录一起同步。</div>
+            </div>`,
+    });
+    const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
+    const pathInput = q("#syfe-odpicker-path") as HTMLInputElement;
+    const listEl = q("#syfe-odpicker-list") as HTMLElement;
+
+    const usePath = (): void => {
+        const path = pathInput.value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+        if (!path || !/^\/data(\/|$)/.test(path)) {
+            showMessage("移动端同步目录必须以 /data/ 开头", 3500, "error");
+            return;
+        }
+        onPick(path);
+        dialog.destroy();
+    };
+
+    listEl.addEventListener("click", (e: MouseEvent) => {
+        const item = (e.target as HTMLElement).closest("[data-path]") as HTMLElement | null;
+        if (!item) return;
+        pathInput.value = item.dataset.path || "";
+    });
+    q("#syfe-odpicker-use").addEventListener("click", usePath);
+    q("#syfe-odpicker-whole").addEventListener("click", () => {
+        pathInput.value = "/data/";
+        usePath();
+    });
+
+    void lsNotebooks().then((notebooks) => {
+        const open = (Array.isArray(notebooks) ? notebooks : []).filter((nb) => nb && nb.id && !nb.closed);
+        if (open.length === 0) {
+            listEl.innerHTML = `<div class="syfe-lansync__empty">没有打开的笔记本，可直接使用 /data/ 或手输路径</div>`;
+            return;
+        }
+        listEl.innerHTML = open.map((nb) => {
+            const path = `/data/${nb.id}`;
+            return `<button class="syfe-odpicker__item" data-path="${esc(path)}">
+                <b>${esc(String(nb.name || nb.id))}</b><span>${esc(path)}</span>
+            </button>`;
+        }).join("");
+    }).catch((e) => {
+        listEl.innerHTML = `<div class="syfe-bdpan__hint syfe-bdpan__hint--warn">读取笔记本失败:${esc((e as Error)?.message || String(e))}</div>`;
+    });
+}
+
 export function openOdSyncDialog(plugin: any): void {
     let tasks: OdSyncTask[] = parseOdSyncTasks(plugin.config?.odSyncTasks);
     let currentId: string = tasks[0]?.id || "";
     let syncing = false;
 
+    const mobile = isMobileFrontend();
     const dialog = new Dialog({
         title: "OneDrive 云同步",
-        width: "680px",
-        height: "540px",
+        width: mobile ? "96vw" : "680px",
+        height: mobile ? "86vh" : "540px",
         content: `
-            <div class="b3-dialog__content syfe-lansync">
+            <div class="b3-dialog__content syfe-lansync syfe-lansync--od">
                 <div class="syfe-lansync__layout">
                     <div class="syfe-lansync__side">
                         <div class="syfe-lansync__tasks" id="syfe-od-tasks"></div>
@@ -82,7 +143,7 @@ export function openOdSyncDialog(plugin: any): void {
                                 自动同步按分钟轮询(0 = 关闭;插件启动 20 秒后开始检查,仅本窗口运行)。<br />
                                 <b>实时同步</b>:桌面端监听本端目录,改动后 3.5 秒触发一次增量同步;
                                 只负责本机改动,远端改动仍由自动同步轮询拉取。<br />
-                                <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头);云端经 Graph API 直连,
+                                <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头)，可点「选择…」直接挑笔记本目录；云端经 Graph API 直连,
                                 桌面/移动端行为一致。需先在「OneDrive」设置页完成账号授权。<br />
                                 <b>授权失效</b>:刷新令牌被微软拒绝(长期未用/改密/撤销)时,自动与实时同步会自动暂停,
                                 侧边栏显示「授权已失效」;到「OneDrive」设置页重新授权后立即恢复,任务与同步基线不受影响。
@@ -108,6 +169,12 @@ export function openOdSyncDialog(plugin: any): void {
     const tasksEl = q("#syfe-od-tasks") as HTMLElement;
     const statusEl = q("#syfe-od-status") as HTMLElement;
     const reportEl = q("#syfe-od-report") as HTMLElement;
+    if (mobile) {
+        // fs.watch 只在桌面端可用；已有任务保留原值，但移动端不让人新开实时同步
+        const live = inputOf("#syfe-od-live");
+        live.disabled = true;
+        live.title = "移动端不支持实时监听，请用自动同步的分钟轮询";
+    }
 
     const cur = (): OdSyncTask | undefined => tasks.find(t => t.id === currentId);
 
@@ -176,6 +243,10 @@ export function openOdSyncDialog(plugin: any): void {
             showMessage("请填写本端目录与 OneDrive 远端目录", 3000, "error");
             return;
         }
+        if (isMobileFrontend() && !/^\/data(\/|$)/.test(t.localRoot)) {
+            showMessage("移动端本端目录必须以 /data/ 开头，可点「选择…」挑笔记本目录", 4000, "error");
+            return;
+        }
         const idx = tasks.findIndex(x => x.id === t.id);
         if (idx >= 0) tasks[idx] = t; else tasks.push(t);
         currentId = t.id;
@@ -223,11 +294,13 @@ export function openOdSyncDialog(plugin: any): void {
         statusEl.textContent = "";
     });
 
-    // 本端目录:桌面端弹系统文件夹选择器;移动端只能手输 /data/ 路径
+    // 本端目录:桌面端弹系统文件夹选择器;移动端列出 /data/ 下的笔记本目录
     q("#syfe-od-pick-root").addEventListener("click", () => {
         void (async () => {
             if (isMobileFrontend()) {
-                showMessage("移动端请手动填写以 /data/ 开头的路径", 3500, "info");
+                openMobileRootPicker(inputOf("#syfe-od-root").value.trim(), (path) => {
+                    inputOf("#syfe-od-root").value = path;
+                });
                 return;
             }
             const picked = await showOpenDialog({
