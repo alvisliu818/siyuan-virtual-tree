@@ -18,7 +18,7 @@ import {guardUnsavedClose} from "../utils/close-guard";
 import {showFileTreeMenu, findTreeRootEl, buildFileTreeActions, copyText} from "../components/file-tree";
 import {enableHeadingCrumbs, flashHeading, scrollToTopOf, scrollParentOf, type HeadingCrumbsHandle, type HeadingCrumb} from "../components/md-heading-crumbs";
 // 带位置的文件链接:标题锚点 / 行号(详见 utils/file-ref.ts)
-import {buildFileRefMd, slugifyHeading, headingLineOfAnchor, consumePendingRef, peekPendingRef, type FileRef} from "../utils/file-ref";
+import {buildFileRefMd, slugifyHeading, headingLineOfAnchor, consumePendingRef, peekPendingRef, setPendingRef, type FileRef} from "../utils/file-ref";
 // 渲染态行号槽(实时预览/阅读),行级定位的块映射也在这里
 import {installMdLineGutter, mdBlockStarts, type MdLineGutterHandle} from "../editor/md-line-gutter";
 // 反链:面板展示 + 行号槽标记共用同一份扫描结果(带缓存)
@@ -1564,6 +1564,10 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     lmath: true,
                     mediaEmbed: true,
                     logseqBlocks: true,
+                    onOpenLogseqBlock: (p: string, line: number) => {
+                        setPendingRef(p, {path: p, line});
+                        openFileTab(plugin, p);
+                    },
                     currentPath: path,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     // 思源块只读预览:设置开关 + app 实例(卡片「在思源中打开」用)
@@ -1667,6 +1671,10 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     lmath: true,
                     mediaEmbed: true,
                     logseqBlocks: true,
+                    onOpenLogseqBlock: (p: string, line: number) => {
+                        setPendingRef(p, {path: p, line});
+                        openFileTab(plugin, p);
+                    },
                     currentPath: path,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,
