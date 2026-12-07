@@ -203,7 +203,7 @@ export function openPlannerTab(plugin: IPluginForPlannerTab, opts?: {view?: View
         app: plugin.app,
         custom: {
             id,
-            icon: "iconList",
+            icon: "iconCheck",
             title: "习惯与目标",
             data: {},
         },
