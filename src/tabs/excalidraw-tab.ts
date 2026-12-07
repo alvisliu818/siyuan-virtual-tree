@@ -339,6 +339,17 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             <label>描边<input type="color" data-excalidraw-stroke></label>
             <label>填充<input type="color" data-excalidraw-fill></label>
             <label>线宽<select data-excalidraw-stroke-width><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="6">6</option></select></label>
+            <label>对齐<select data-excalidraw-align title="选中 2 个以上元素后可用">
+                <option value="">对齐…</option>
+                <option value="left">左对齐</option>
+                <option value="hcenter">水平居中</option>
+                <option value="right">右对齐</option>
+                <option value="top">顶对齐</option>
+                <option value="vcenter">垂直居中</option>
+                <option value="bottom">底对齐</option>
+                <option value="hdistribute">水平分布</option>
+                <option value="vdistribute">垂直分布</option>
+            </select></label>
         </div>
         <div class="syfe-excalidraw__overlay" data-excalidraw-overlay></div>
     </div>
@@ -356,6 +367,8 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             const strokeInput = this.element.querySelector("[data-excalidraw-stroke]") as HTMLInputElement;
             const fillInput = this.element.querySelector("[data-excalidraw-fill]") as HTMLInputElement;
             const strokeWidthSelect = this.element.querySelector("[data-excalidraw-stroke-width]") as HTMLSelectElement;
+            const alignSelect = this.element.querySelector("[data-excalidraw-align]") as HTMLSelectElement;
+            alignSelect.disabled = true;
             let base: Box = {x: 0, y: 0, width: 800, height: 600};
             let view: Box = {...base};
             let doc: any = null;
@@ -399,6 +412,8 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 fillInput.disabled = ["text", "line", "arrow", "freedraw", "draw"].includes(String(selected.type || ""));
                 const width = n(selected.strokeWidth) || 2;
                 strokeWidthSelect.value = String([1, 2, 4, 6].includes(width) ? width : 2);
+                alignSelect.disabled = selectedIds.size < 2;
+                alignSelect.value = "";
             };
             const renderAll = (): void => {
                 svg.innerHTML = renderSvg(elements, Array.from(selectedIds), doc?.files, selectedId);
@@ -754,6 +769,63 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 renderAll();
                 pushUndo(before);
             };
+            const alignSelected = (mode: string): void => {
+                const ids = Array.from(selectedIds);
+                if (ids.length < 2) {
+                    showMessage("至少选中 2 个元素才能对齐", 1800, "info");
+                    return;
+                }
+                const items = elements
+                    .filter(el => selectedIds.has(String(el.id || "")))
+                    .map(el => ({el, box: elementBox(el)}))
+                    .filter((item): item is {el: ExcalidrawElement; box: Box} => !!item.box);
+                if (items.length < 2) {
+                    showMessage("选中元素缺少可计算的边界", 1800, "info");
+                    return;
+                }
+                if ((mode === "hdistribute" || mode === "vdistribute") && items.length < 3) {
+                    showMessage("分布需要至少 3 个元素", 1800, "info");
+                    return;
+                }
+                const total = boundsOf(items.map(item => item.el));
+                const before = snapshot();
+                if (mode === "left" || mode === "hcenter" || mode === "right") {
+                    for (const {el, box} of items) {
+                        if (mode === "left") el.x = total.x;
+                        else if (mode === "right") el.x = total.x + total.width - box.width;
+                        else el.x = total.x + (total.width - box.width) / 2;
+                    }
+                } else if (mode === "top" || mode === "vcenter" || mode === "bottom") {
+                    for (const {el, box} of items) {
+                        if (mode === "top") el.y = total.y;
+                        else if (mode === "bottom") el.y = total.y + total.height - box.height;
+                        else el.y = total.y + (total.height - box.height) / 2;
+                    }
+                } else if (mode === "hdistribute") {
+                    const sorted = items.slice().sort((a, b) => a.box.x - b.box.x);
+                    const used = sorted.reduce((sum, item) => sum + item.box.width, 0);
+                    const gap = (total.width - used) / (sorted.length - 1);
+                    let cursor = total.x;
+                    for (const {el, box} of sorted) {
+                        el.x = cursor;
+                        cursor += box.width + gap;
+                    }
+                } else if (mode === "vdistribute") {
+                    const sorted = items.slice().sort((a, b) => a.box.y - b.box.y);
+                    const used = sorted.reduce((sum, item) => sum + item.box.height, 0);
+                    const gap = (total.height - used) / (sorted.length - 1);
+                    let cursor = total.y;
+                    for (const {el, box} of sorted) {
+                        el.y = cursor;
+                        cursor += box.height + gap;
+                    }
+                } else {
+                    return;
+                }
+                markDirty();
+                renderAll();
+                pushUndo(before);
+            };
             strokeInput.addEventListener("change", () => applyToSelected(el => {
                 el.strokeColor = strokeInput.value;
             }));
@@ -764,6 +836,11 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             strokeWidthSelect.addEventListener("change", () => applyToSelected(el => {
                 el.strokeWidth = Number(strokeWidthSelect.value) || 1;
             }));
+            alignSelect.addEventListener("change", () => {
+                const mode = alignSelect.value;
+                alignSelect.value = "";
+                alignSelected(mode);
+            });
             updateHistoryButtons();
 
             let panning = false;
