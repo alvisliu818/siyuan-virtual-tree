@@ -325,6 +325,8 @@ export class OnlyOfficeLocalServer {
     private buildConfig(): Record<string, unknown> {
         const readOnly = isOnlyOfficeReadOnly(this.opts.path);
         const ext = (this.opts.path.split(".").pop() || "docx").toLowerCase();
+        const spellcheck = this.opts.settings.spellcheck === true;
+        const comments = this.opts.settings.comments !== false;
         const document = {
             fileType: ext,
             key: this.documentKey,
@@ -335,7 +337,7 @@ export class OnlyOfficeLocalServer {
                 download: true,
                 print: true,
                 review: !readOnly,
-                comment: false,
+                comment: comments && !readOnly,
                 fillForms: !readOnly,
                 modifyContent: !readOnly,
                 modifyFilter: !readOnly,
@@ -352,7 +354,7 @@ export class OnlyOfficeLocalServer {
             customization: {
                 autosave: true,
                 forcesave: true,
-                comments: false,
+                comments,
                 compactHeader: false,
                 toolbarNoTabs: false,
                 help: false,
@@ -361,6 +363,9 @@ export class OnlyOfficeLocalServer {
                 chat: false,
                 feedback: false,
                 review: {showReviewChanges: true},
+                // 7.1+ 用 features.spellcheck；旧版仍认 customization.spellcheck
+                features: {spellcheck: {mode: spellcheck}},
+                spellcheck,
             },
             coEditing: {mode: "fast", change: true},
         };
