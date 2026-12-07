@@ -10,11 +10,8 @@ import {
     getMessageSettings,
     getMessages,
     groupMessagesByDay,
-    markAllMessagesRead,
-    markMessageRead,
     removeMessage,
     subscribeMessageCenter,
-    unreadMessageCount,
     type MessageEntry,
 } from "../utils/message-center";
 
@@ -86,7 +83,6 @@ export function createMessagesTabConfig(plugin: IPluginForMessagesTab) {
             this.element.innerHTML = `<div class="syfe-messages__head">
     <div class="syfe-messages__title">消息中心<span id="syfe-messages-count"></span></div>
     <div class="syfe-messages__actions">
-        <button class="b3-button b3-button--outline" data-action="read-all">全部已读</button>
         <button class="b3-button b3-button--outline" data-action="clear">清空</button>
     </div>
 </div>
@@ -96,48 +92,34 @@ export function createMessagesTabConfig(plugin: IPluginForMessagesTab) {
             const list = this.element.querySelector("#syfe-messages-list") as HTMLElement;
             const count = this.element.querySelector("#syfe-messages-count") as HTMLElement;
             const foot = this.element.querySelector("#syfe-messages-foot") as HTMLElement;
-            const readAllBtn = this.element.querySelector('[data-action="read-all"]') as HTMLButtonElement;
             const clearBtn = this.element.querySelector('[data-action="clear"]') as HTMLButtonElement;
-            let onlyUnread = false;
 
             const render = () => {
                 const all = getMessages();
-                const unread = unreadMessageCount();
                 const settings = getMessageSettings();
-                count.textContent = all.length
-                    ? `${all.length} 条${unread ? ` · ${unread} 条未读` : " · 全部已读"}`
-                    : "0 条";
-                readAllBtn.disabled = unread === 0;
+                count.textContent = all.length ? `${all.length} 条` : "0 条";
                 clearBtn.disabled = all.length === 0;
                 foot.textContent = settings.record
                     ? `记录范围为思源右下角的 snackbar 提示(含插件与第三方提示);最多保留 ${settings.maxEntries} 条。`
                     : "消息记录已在设置中关闭;已有记录仍可查看。";
 
-                const entries = onlyUnread ? all.filter(e => !e.read) : all;
-                const filterHTML = `<div class="syfe-messages__filter"><label><input type="checkbox" class="b3-switch" id="syfe-messages-only-unread"${onlyUnread ? " checked" : ""} /> 只看未读</label></div>`;
-                if (!entries.length) {
-                    list.innerHTML = filterHTML + `<div class="syfe-messages__empty">${all.length ? "没有未读消息" : "还没有记录到消息。思源弹出的提示会自动出现在这里。"}</div>`;
+                if (!all.length) {
+                    list.innerHTML = `<div class="syfe-messages__empty">还没有记录到消息。思源弹出的提示会自动出现在这里。</div>`;
                 } else {
                     const now = new Date();
                     const today = dayKey(now);
                     const yesterday = dayKey(new Date(now.getTime() - 86400000));
-                    list.innerHTML = filterHTML + groupMessagesByDay(entries).map(group => {
+                    list.innerHTML = groupMessagesByDay(all).map(group => {
                         const rows = group.entries.map(entry => rowHTML(entry)).join("");
                         return `<div class="syfe-messages__day">${dateLabel(group.key, today, yesterday)}</div>${rows}`;
                     }).join("");
                 }
-                list.querySelector("#syfe-messages-only-unread")?.addEventListener("change", (ev: Event) => {
-                    onlyUnread = (ev.target as HTMLInputElement).checked;
-                    render();
-                });
             };
 
-            const rowHTML = (entry: MessageEntry): string => `<div class="syfe-messages__row${entry.read ? "" : " is-unread"}" data-id="${escapeHTML(entry.id)}">
-    <span class="syfe-messages__dot"></span>
+            const rowHTML = (entry: MessageEntry): string => `<div class="syfe-messages__row" data-id="${escapeHTML(entry.id)}">
     <div class="syfe-messages__main">
         <div class="syfe-messages__top">
             <span class="syfe-messages__time">${timeLabel(entry.at)}</span>
-            <span class="syfe-messages__state">${entry.read ? "已读" : "未读"}</span>
         </div>
         <div class="syfe-messages__text">${escapeHTML(entry.text)}</div>
     </div>
@@ -147,21 +129,9 @@ export function createMessagesTabConfig(plugin: IPluginForMessagesTab) {
             list.addEventListener("click", (ev: MouseEvent) => {
                 const target = ev.target as HTMLElement | null;
                 const del = target?.closest?.("[data-del]") as HTMLElement | null;
-                if (del) {
-                    ev.stopPropagation();
-                    removeMessage(del.dataset.del || "");
-                    return;
-                }
-                const row = target?.closest?.(".syfe-messages__row") as HTMLElement | null;
-                if (!row?.dataset.id) return;
-                const before = list.scrollTop;
-                markMessageRead(row.dataset.id);
-                list.scrollTop = before;
-            });
-
-            readAllBtn.addEventListener("click", () => {
-                markAllMessagesRead();
-                render();
+                if (!del) return;
+                ev.stopPropagation();
+                removeMessage(del.dataset.del || "");
             });
 
             clearBtn.addEventListener("click", () => {
