@@ -122,7 +122,8 @@ span.syfe-mount__icon {
 
 // S3 / Dropbox 的长标签，避免折成 "Access K / ey"
 .syfe-s3-dialog .syfe-gitrepo__field > span,
-.syfe-dropbox-dialog .syfe-gitrepo__field > span {
+.syfe-dropbox-dialog .syfe-gitrepo__field > span,
+.syfe-gdrive-dialog .syfe-gitrepo__field > span {
     width: 92px;
     flex: 0 0 92px;
 }

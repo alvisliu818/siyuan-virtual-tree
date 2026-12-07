@@ -102,6 +102,7 @@ export interface EditorConfig {
     webdavSyncTasks: string;         // WebDAV 同步任务列表(JSON 数组,见 api/webdav-sync.ts WebdavSyncTask)
     s3SyncTasks: string;             // S3 同步任务列表(JSON 数组,见 api/s3-sync.ts S3SyncTask)
     dropboxSyncTasks: string;        // Dropbox 同步任务列表(JSON 数组,见 api/dropbox-sync.ts DropboxSyncTask)
+    gdriveSyncTasks: string;         // Google Drive 同步任务列表(JSON 数组,见 api/gdrive-sync.ts GdriveSyncTask)
     docPropertiesShowInDoc: boolean; // 是否在思源文档标题下插入属性面板(侧边 dock 常驻)
     docPropertiesSchema: string;     // 属性名 → 类型/选项 全局配置(每行 名称=类型:选项)
     // 导入 Markdown 到思源时,是否把源文件作为资源插入到文档顶部的引述块(保留出处,便于回溯原文件)
@@ -387,6 +388,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     webdavSyncTasks: "",             // 空 = 无 WebDAV 同步任务
     s3SyncTasks: "",                 // 空 = 无 S3 同步任务
     dropboxSyncTasks: "",            // 空 = 无 Dropbox 同步任务
+    gdriveSyncTasks: "",             // 空 = 无 Google Drive 同步任务
     docPropertiesShowInDoc: false,   // 文档内面板默认隐藏(侧边 dock 常驻可用)
     docPropertiesSchema: "",         // 未配置的属性按文本处理
     importMdSourceAsset: false,      // 默认不插入源文件资源引述块
