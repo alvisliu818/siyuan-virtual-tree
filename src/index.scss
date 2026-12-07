@@ -15033,3 +15033,124 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     color: var(--b3-theme-on-surface-light);
 }
 
+/* ===== OneDrive 同步回收站 ===== */
+.syfe-odrecovery {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-odrecovery__hero {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.syfe-odrecovery__title {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.syfe-odrecovery__hint {
+    margin-top: 3px;
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odrecovery__hero-actions {
+    flex: none;
+    display: flex;
+    gap: 2px;
+}
+
+.syfe-odrecovery__search {
+    flex: none;
+
+    input {
+        width: 100%;
+    }
+}
+
+.syfe-odrecovery__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-odrecovery__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+
+    &:last-child {
+        border-bottom: 0;
+    }
+
+    .b3-button {
+        flex: none;
+        height: 24px;
+        line-height: 24px;
+        padding: 0 8px;
+        font-size: 11px;
+    }
+}
+
+.syfe-odrecovery__icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    opacity: .55;
+}
+
+.syfe-odrecovery__main {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-odrecovery__path {
+    font-size: 12px;
+    line-height: 1.5;
+    word-break: break-all;
+    user-select: text;
+}
+
+.syfe-odrecovery__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 2px;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odrecovery__badge {
+    color: var(--b3-theme-primary);
+}
+
+.syfe-odrecovery__empty {
+    padding: 48px 16px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odrecovery__status {
+    flex: none;
+    min-height: 16px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+
+.syfe-odrecovery__status--error {
+    color: var(--b3-card-error-color);
+}
+

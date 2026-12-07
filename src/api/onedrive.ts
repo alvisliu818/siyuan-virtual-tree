@@ -575,11 +575,39 @@ async function resolveItemId(cloud: string): Promise<string> {
 }
 
 export async function odRemove(vPath: string): Promise<void> {
+    await odRemoveWithId(vPath);
+}
+
+// 删除并返回被删 driveItem 的 id:回收站恢复唯一可用的入口(见 api/od-recovery.ts)。
+export async function odRemoveWithId(vPath: string): Promise<string> {
     const cloud = cloudDirOf(vPath);
     if (!cloud || cloud === "/") throw new Error("OneDrive 根目录不可删除");
     const id = await resolveItemId(cloud);
     await odGraph<any>("DELETE", `/me/drive/items/${id}`);
     clearOneDriveListCache(dirname(vPath));
+    return id;
+}
+
+// 从 OneDrive 回收站恢复(个人账号端点,仅认 driveItem id)。
+// 恢复没有幂等保证:这里刻意不用 requestWithRetry,失败只重试一次 401 换令牌,
+// 避免「已恢复成功但响应丢失」后的重发被当成第二次 404。
+export async function odRestoreItem(id: string): Promise<void> {
+    if (!id) throw new Error("缺少 OneDrive driveItem id,无法恢复");
+    const url = graphUrl(`/me/drive/items/${encodeURIComponent(id)}/restore`);
+    const doReq = async (token: string) => await httpRequest(url, {
+        method: "POST",
+        headers: {Authorization: `Bearer ${token}`, Accept: "application/json"},
+        body: null,
+    });
+    let resp = await doReq(await ensureAccessToken());
+    if (resp.status === 401) {
+        await refreshAccessToken();
+        resp = await doReq(await ensureAccessToken());
+    }
+    if (resp.status >= 400) {
+        throw graphError(decodeJson(resp, "恢复"), "从 OneDrive 回收站恢复", resp.status);
+    }
+    clearOneDriveListCache();
 }
 
 // 改名/移动(Graph 的 move 就是 PATCH /items/{id}:同目录只改 name,

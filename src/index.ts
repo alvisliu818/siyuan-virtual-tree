@@ -106,6 +106,7 @@ import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync} from "./api/onedrive-sync";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
+import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
 import {openWebdavSyncDialog} from "./components/webdav-sync-dialog";
 import {startWebdavAutoSync, stopWebdavAutoSync} from "./api/webdav-sync";
 import {openS3SyncDialog} from "./components/s3-sync-dialog";
@@ -1166,6 +1167,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => this.openOdSyncPanel(),
         });
 
+        // 命令:打开同步回收站(本设备记录的云端删除,按 driveItem id 恢复)
+        this.addCommand({
+            langKey: "oneDriveRecovery",
+            hotkey: "",
+            callback: () => openOdRecoveryDialog(this),
+        });
+
         // 命令:打开 WebDAV 同步任务
         this.addCommand({
             langKey: "webdavSync",
@@ -1355,6 +1363,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 click: () => openOneDriveDialog(),
             });
         }
+        menu.addSeparator();
+        menu.addItem({
+            icon: "iconTrash",
+            label: "同步回收站…",
+            click: () => openOdRecoveryDialog(this),
+        });
         const rect = this.odTopBarIconEl?.getBoundingClientRect();
         const x = event?.clientX ?? rect?.left ?? 80;
         const y = event?.clientY ?? (rect ? rect.bottom + 4 : 80);
@@ -3586,6 +3600,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         odPanelBtn.textContent = "同步面板…";
         odPanelBtn.addEventListener("click", () => this.openOdSyncPanel());
         odSyncBtns.appendChild(odPanelBtn);
+        const odRecoveryBtn = document.createElement("button");
+        odRecoveryBtn.className = "b3-button b3-button--text";
+        odRecoveryBtn.textContent = "同步回收站…";
+        odRecoveryBtn.addEventListener("click", () => openOdRecoveryDialog(this));
+        odSyncBtns.appendChild(odRecoveryBtn);
         const odSyncBtn = document.createElement("button");
         odSyncBtn.className = "b3-button b3-button--text";
         odSyncBtn.textContent = "云同步任务…";
