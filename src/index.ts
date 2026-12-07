@@ -94,6 +94,8 @@ import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync} from "./api/onedrive-sync";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
+import {openWebdavSyncDialog} from "./components/webdav-sync-dialog";
+import {startWebdavAutoSync, stopWebdavAutoSync} from "./api/webdav-sync";
 import {openOneDriveDialog} from "./components/onedrive-dialog";
 import {initOneDriveStore, isOneDriveConfigured} from "./api/onedrive";
 import {initOutlookMailStore} from "./api/outlook-mail";
@@ -935,6 +937,13 @@ export default class FileEditorPlugin extends Plugin {
             callback: () => this.openOdSyncMenu(),
         });
 
+        // 命令:打开 WebDAV 同步任务
+        this.addCommand({
+            langKey: "webdavSync",
+            hotkey: "",
+            callback: () => openWebdavSyncDialog(this),
+        });
+
         // 顶栏图标:习惯与目标(勾形)。显隐跟随 plannerEnabled,onLayoutReady/saveSettings 里同步
         this.plannerTopBarIconEl = this.addTopBar({
             icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>`,
@@ -1129,6 +1138,7 @@ export default class FileEditorPlugin extends Plugin {
         this.config = await loadConfig(this);
         // OneDrive 自动同步:按任务的 autoMinutes 轮询(启动 20s 后首查;配置就位后再起表)
         startOdAutoSync(this as any);
+        startWebdavAutoSync(this as any);
         const mobile = isMobileFrontend();
         // settings.json(VS Code 风格用户设置):优先级高于 config.json。
         // 读完后把值回写进 config,这样所有读 plugin.config 的既有代码都自动拿到最终值,
@@ -1445,6 +1455,12 @@ export default class FileEditorPlugin extends Plugin {
         // OneDrive 自动同步:停轮询
         try {
             stopOdAutoSync();
+        } catch {
+            // ignore
+        }
+        // WebDAV 自动同步:停轮询
+        try {
+            stopWebdavAutoSync();
         } catch {
             // ignore
         }
@@ -2877,6 +2893,13 @@ export default class FileEditorPlugin extends Plugin {
         odSyncBtn.addEventListener("click", () => openOdSyncDialog(this));
         addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录双向同步(基线三方比对,冲突自动留副本,绝不自动删本地;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径", odSyncBtn);
 
+        // WebDAV 同步(sync-engine 的 WebDAV 后端)
+        const wdSyncBtn = document.createElement("button");
+        wdSyncBtn.className = "b3-button b3-button--text";
+        wdSyncBtn.textContent = "WebDAV 同步任务…";
+        wdSyncBtn.addEventListener("click", () => openWebdavSyncDialog(this));
+        addRow("onedrive", "WebDAV 同步", "把本端目录与任意标准 WebDAV 根目录双向/仅推送/仅拉取同步(Nextcloud、ownCloud、坚果云、群晖等);使用 Basic 认证与 PROPFIND/GET/PUT/MKCOL/DELETE,支持白/黑名单正则、按分钟自动同步,复用同一套三方基线与冲突副本策略;桌面端可用,密码明文存插件配置,建议使用应用专用密码", wdSyncBtn);
+
         // ---------- Outlook 邮箱 ----------
         const omBtn = document.createElement("button");
         omBtn.className = "b3-button b3-button--text";
@@ -3521,6 +3544,8 @@ export default class FileEditorPlugin extends Plugin {
             lanSyncTasks: this.config.lanSyncTasks || "",
             // OneDrive 云同步任务同理由「云同步任务」对话框维护
             odSyncTasks: this.config.odSyncTasks || "",
+            // WebDAV 同步任务由「WebDAV 同步任务」对话框维护
+            webdavSyncTasks: this.config.webdavSyncTasks || "",
             lanSyncAgent: serializeAgentConfig({
                 enabled: this.lanSyncAgentEnabledInput?.checked ?? false,
                 serverUrl: (this.lanSyncAgentUrlInput?.value || "").trim(),
