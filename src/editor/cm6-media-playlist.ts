@@ -24,6 +24,28 @@ interface MediaPlaylistOptions {
     resolveSrc?: (src: string) => Promise<string | null>;
 }
 
+function formatClock(seconds: number): string {
+    if (!Number.isFinite(seconds)) return "—";
+    const value = Math.max(0, seconds);
+    const total = Math.floor(value);
+    const fraction = Math.round((value - total) * 1000) / 1000;
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const tail = fraction ? `.${String(fraction).slice(2)}` : "";
+    const body = `${String(s).padStart(2, "0")}${tail}`;
+    return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${body}` : `${m}:${body}`;
+}
+
+function rangeLabel(item: MediaPlaylistItem): string {
+    if (item.start !== undefined && item.end !== undefined) {
+        return `${formatClock(item.start)}–${formatClock(item.end)}`;
+    }
+    if (item.start !== undefined) return `${formatClock(item.start)}+`;
+    if (item.end !== undefined) return `→${formatClock(item.end)}`;
+    return "";
+}
+
 function scanBlocks(state: EditorState): PlaylistBlock[] {
     const out: PlaylistBlock[] = [];
     const doc = state.doc;
@@ -214,6 +236,35 @@ class MediaPlaylistWidget extends WidgetType {
             });
             stage.appendChild(el);
             media = el;
+            let rangeDone = false;
+            el.addEventListener("loadedmetadata", () => {
+                if (token !== playToken || currentIndex !== index || item.start === undefined) return;
+                const duration = Number.isFinite(el.duration) ? el.duration : Number.POSITIVE_INFINITY;
+                try {
+                    el.currentTime = Math.max(0, Math.min(item.start, duration > 0 ? duration - 0.05 : item.start));
+                } catch {
+                    // 元数据异常时保持默认起点
+                }
+            });
+            el.addEventListener("timeupdate", () => {
+                if (rangeDone || item.end === undefined) return;
+                if (token !== playToken || currentIndex !== index) return;
+                if (el.currentTime < item.end - 0.03) return;
+                rangeDone = true;
+                try {
+                    el.pause();
+                } catch {
+                    // 忽略
+                }
+                if (index < spec.items.length - 1) play(index + 1);
+                else {
+                    try {
+                        el.currentTime = Math.max(0, item.end - 0.03);
+                    } catch {
+                        // 忽略
+                    }
+                }
+            });
             applySource(el, item, index, token, autoplay);
             setActive();
         };
@@ -222,6 +273,7 @@ class MediaPlaylistWidget extends WidgetType {
             class="syfe-media-playlist__item" data-index="${index}">
             <span class="syfe-media-playlist__index">${String(index + 1).padStart(2, "0")}</span>
             <span class="syfe-media-playlist__name">${escapeHTML(item.title)}</span>
+            ${rangeLabel(item) ? `<span class="syfe-media-playlist__range">${escapeHTML(rangeLabel(item))}</span>` : ""}
             <span class="syfe-media-playlist__kind">${escapeHTML(item.label)}</span>
         </button>`).join("");
         list.addEventListener("click", (e) => {

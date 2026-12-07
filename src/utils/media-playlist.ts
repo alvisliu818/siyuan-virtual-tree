@@ -17,6 +17,9 @@ export interface MediaPlaylistItem {
     url: string;
     embedUrl?: string;
     local?: boolean;
+    /** 可选的单项播放区间（秒） */
+    start?: number;
+    end?: number;
 }
 
 export interface MediaPlaylistSpec {
@@ -32,15 +35,49 @@ function clampHeight(value: number): number {
     return Math.max(160, Math.min(800, Math.round(value)));
 }
 
-function splitAlias(line: string): {target: string; alias: string} {
+const TIMING = /^\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\s*-\s*\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?$/;
+const TIMING_SECONDS = /^\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?$/;
+
+function isTiming(text: string): boolean {
+    return TIMING.test(text) || TIMING_SECONDS.test(text);
+}
+
+function parseTimecode(text: string): number {
+    const parts = text.trim().split(":");
+    if (parts.length === 1) return Number(parts[0]);
+    let seconds = 0;
+    for (const part of parts) seconds = seconds * 60 + Number(part);
+    return seconds;
+}
+
+function parseTiming(text: string): {start?: number; end?: number} {
+    const match = /^(.+?)\s*-\s*(.+)$/.exec(text.trim());
+    if (!match) return {};
+    const start = parseTimecode(match[1]!);
+    const end = parseTimecode(match[2]!);
+    return {
+        start: Number.isFinite(start) ? start : undefined,
+        end: Number.isFinite(end) ? end : undefined,
+    };
+}
+
+/** 支持 path | 别名 | 00:10-00:20 和 ![[path|别名|00:10-00:20]] 两种写法。 */
+function splitLine(line: string): {
+    target: string;
+    alias: string;
+    start?: number;
+    end?: number;
+} {
     const embed = /^!\[\[([^\]]+)\]\]$/.exec(line);
-    if (embed) {
-        const parts = embed[1]!.split("|");
-        return {target: (parts[0] || "").trim(), alias: parts.slice(1).join("|").trim()};
-    }
-    const pipe = line.lastIndexOf("|");
-    if (pipe < 0) return {target: line.trim(), alias: ""};
-    return {target: line.slice(0, pipe).trim(), alias: line.slice(pipe + 1).trim()};
+    const parts = (embed ? embed[1]! : line).split("|").map((part) => part.trim());
+    const target = (parts.shift() || "").trim();
+    let timing = "";
+    if (parts.length > 1 && isTiming(parts[parts.length - 1]!)) timing = parts.pop()!;
+    return {
+        target,
+        alias: parts.join("|").trim(),
+        ...(timing ? parseTiming(timing) : {}),
+    };
 }
 
 export function parseMediaPlaylistBlock(source: string): MediaPlaylistSpec {
@@ -58,8 +95,11 @@ export function parseMediaPlaylistBlock(source: string): MediaPlaylistSpec {
             else height = clampHeight(Number(option[2]!.trim()));
             continue;
         }
-        const {target, alias} = splitAlias(line);
+        const {target, alias, start, end} = splitLine(line);
         if (!target) continue;
+        if (start !== undefined && end !== undefined && end <= start) {
+            throw new Error(`播放区间结束时间必须大于开始时间：${line}`);
+        }
         const spec = parseMediaEmbedBlock(target);
         if (spec.kind !== "video" && spec.kind !== "audio") {
             throw new Error(`播放列表只支持直链视频/音频：${target}`);
@@ -70,6 +110,8 @@ export function parseMediaPlaylistBlock(source: string): MediaPlaylistSpec {
             title: alias || spec.title,
             url: spec.local ? spec.url : spec.embedUrl || spec.url,
             local: spec.local,
+            start,
+            end,
         });
         if (items.length > MAX_ITEMS) throw new Error(`播放列表最多 ${MAX_ITEMS} 项`);
     }
