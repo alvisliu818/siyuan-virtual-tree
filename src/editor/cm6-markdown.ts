@@ -81,6 +81,8 @@ export interface Cm6MarkdownOptions {
     mediaEmbed?: boolean;
     /** Logseq 风格 TODO / ((块引用)) / {{embed}}（md-editor 最小版） */
     logseqBlocks?: boolean;
+    /** Logseq 块引用跨文件命中后打开文件（path, 1-based line） */
+    onOpenLogseqBlock?: (path: string, line: number) => void;
     currentPath?: string;
     onOpenEmbed?: (path: string) => void;
     /** 思源块只读预览:开 = [[ 混合候选(文件 + 思源块)+ siyuan://blocks 链接
@@ -1034,7 +1036,10 @@ export function createCm6MarkdownEditor(
             // 远程媒体块只认 ```media，先于通用代码块接管
             ...(opts.mediaEmbed ? [Prec.high(cm6MediaEmbed())] : []),
             // Logseq 块标记/块引用：TODO 标记 + ((id)) 芯片 + {{embed ((id))}}
-            ...(opts.logseqBlocks ? [Prec.high(cm6LogseqBlocks())] : []),
+            ...(opts.logseqBlocks ? [Prec.high(cm6LogseqBlocks({
+                currentPath: opts.currentPath,
+                onOpenExternal: opts.onOpenLogseqBlock,
+            }))] : []),
             cm6MarkdownRender({resolveImageSrc: opts.resolveImageSrc}),
             // 表格可视化编辑(cm6-table.ts):光标在表格内时 Tab/Enter/方向键按
             // 单元格导航,粘贴 HTML 表格/TSV 自动转 markdown 表;点击渲染表格的

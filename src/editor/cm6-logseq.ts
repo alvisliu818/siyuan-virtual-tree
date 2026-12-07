@@ -5,18 +5,26 @@
 //
 // 不做 Logseq 的整篇接管、拖拽、多选、页面属性编辑、查询和闪卡；
 // 文件仍然是标准 Markdown，关掉扩展即可回到普通编辑。
+import {showMessage} from "siyuan";
 import {EditorState, type Extension, type Range} from "@codemirror/state";
 import {
     Decoration, EditorView, ViewPlugin, WidgetType, keymap,
     type DecorationSet, type ViewUpdate,
 } from "@codemirror/view";
 import {cycleTaskLine, findLogseqBlock} from "../utils/logseq";
+import {findLogseqBlockAnywhere} from "../utils/logseq-index";
 
 const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 const TASK_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)(TODO|DOING|DONE)\b/;
 const REF_RE = /\(\(([A-Za-z0-9_-]{1,64})\)\)/g;
 const EMBED_RE = /\{\{embed\s+\(\(([A-Za-z0-9_-]{1,64})\)\)\}\}/g;
 const INLINE_CODE_RE = /`[^`\n]*`/g;
+
+interface LogseqOptions {
+    currentPath?: string;
+    /** 跨文件命中后由宿主打开文件并定位（path, 1-based line） */
+    onOpenExternal?: (path: string, line: number) => void;
+}
 
 function blockedRanges(text: string): Array<{from: number; to: number}> {
     const out: Array<{from: number; to: number}> = [];
@@ -30,16 +38,37 @@ function blockedRanges(text: string): Array<{from: number; to: number}> {
     return out;
 }
 
-function jumpToId(view: EditorView, id: string): void {
+function jumpToId(view: EditorView, id: string): boolean {
     const lines = view.state.doc.toString().split("\n");
     const info = findLogseqBlock(lines, id);
-    if (!info) return;
+    if (!info) return false;
     const line = view.state.doc.line(Math.max(1, Math.min(info.startLine + 1, view.state.doc.lines)));
     view.dispatch({
         selection: {anchor: line.from},
         effects: EditorView.scrollIntoView(line.from, {y: "center"}),
     });
     view.focus();
+    return true;
+}
+
+async function jumpAcrossFiles(id: string, opts: LogseqOptions): Promise<void> {
+    try {
+        const hit = await findLogseqBlockAnywhere(id);
+        if (!hit) {
+            showMessage(`没有找到 id:: ${id}`, 3000, "info");
+            return;
+        }
+        if (opts.onOpenExternal) {
+            opts.onOpenExternal(hit.path, hit.startLine + 1);
+        }
+    } catch (e) {
+        showMessage(`查找块失败：${(e as Error)?.message || e}`, 4000, "error");
+    }
+}
+
+function jump(id: string, view: EditorView, opts: LogseqOptions): void {
+    if (jumpToId(view, id)) return;
+    void jumpAcrossFiles(id, opts);
 }
 
 class BlockRefWidget extends WidgetType {
@@ -127,7 +156,7 @@ class BlockEmbedWidget extends WidgetType {
     }
 }
 
-function buildDecorations(state: EditorState, view: EditorView): DecorationSet {
+function buildDecorations(state: EditorState, view: EditorView, opts: LogseqOptions): DecorationSet {
     const ranges: Array<Range<Decoration>> = [];
     const lines = state.doc.toString().split("\n");
     let fence: string | null = null;
@@ -164,7 +193,7 @@ function buildDecorations(state: EditorState, view: EditorView): DecorationSet {
             const info = findLogseqBlock(lines, id);
             embedRanges.push({from, to});
             ranges.push(Decoration.replace({
-                widget: new BlockEmbedWidget(id, info?.text || "", !!info, (x) => jumpToId(view, x)),
+                widget: new BlockEmbedWidget(id, info?.text || "", !!info, (x) => jump(x, view, opts)),
             }).range(from, to));
         }
 
@@ -176,7 +205,7 @@ function buildDecorations(state: EditorState, view: EditorView): DecorationSet {
             if (embedRanges.some((r) => from < r.to && to > r.from)) continue;
             if (blocked.some((b) => from < line.from + b.to && to > line.from + b.from)) continue;
             ranges.push(Decoration.replace({
-                widget: new BlockRefWidget(rm[1]!, (id) => jumpToId(view, id)),
+                widget: new BlockRefWidget(rm[1]!, (id) => jump(id, view, opts)),
             }).range(from, to));
         }
     }
@@ -186,13 +215,13 @@ function buildDecorations(state: EditorState, view: EditorView): DecorationSet {
 class LogseqViewPlugin {
     decorations: DecorationSet;
 
-    constructor(view: EditorView) {
-        this.decorations = buildDecorations(view.state, view);
+    constructor(view: EditorView, private readonly opts: LogseqOptions) {
+        this.decorations = buildDecorations(view.state, view, opts);
     }
 
     update(update: ViewUpdate): void {
         if (update.docChanged || update.viewportChanged) {
-            this.decorations = buildDecorations(update.state, update.view);
+            this.decorations = buildDecorations(update.state, update.view, this.opts);
         }
     }
 }
@@ -212,10 +241,10 @@ const taskKeymap = keymap.of([{
     },
 }]);
 
-export function cm6LogseqBlocks(): Extension[] {
+export function cm6LogseqBlocks(opts: LogseqOptions = {}): Extension[] {
     return [
         taskKeymap,
-        ViewPlugin.fromClass(LogseqViewPlugin, {
+        ViewPlugin.define((view) => new LogseqViewPlugin(view, opts), {
             decorations: (v) => v.decorations,
         }),
     ];
