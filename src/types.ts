@@ -102,6 +102,8 @@ export interface EditorConfig {
     openHomeOnStartup: boolean;      // 启动思源时自动打开新标签页(HOME 页)
     deleteCleanup: boolean;          // 删除 Markdown 笔记后询问清理它独占的附件与变空的文件夹
     customMenuItems: CustomMenuItem[]; // 文件树右键菜单里追加的自定义命令项(Commander 核心子集)
+    snapshotAuto: boolean;           // 定时自动拍全库快照(库有变化时才拍)
+    snapshotAutoHours: number;       // 自动快照间隔小时(1~168)
     startSearchBlocks: boolean;      // 新标签页搜索框启用思源块搜索(内容 LIKE 查询)
     startSearchWebUrl: string;       // 网页搜索 URL 模板,{q} 为关键词(经思源浏览器插件打开)
     // 局域网同步(桌面端):本机作为服务端/客户端,把选定目录按白/黑名单正则与对端双向同步
@@ -397,6 +399,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     openHomeOnStartup: false,        // 启动自动打开 HOME 页:默认关,设置里开启
     deleteCleanup: true,             // 删除后询问清理独占附件:默认开,永远是一次显式确认
     customMenuItems: [],             // 右键菜单默认不追加任何项
+    snapshotAuto: false,             // 自动快照默认关:定时全库扫描有成本,由用户自己开
+    snapshotAutoHours: 24,           // 默认一天一次
     startSearchBlocks: true,         // 起始页搜索框默认启用思源块搜索
     startSearchWebUrl: "https://www.bing.com/search?q={q}",
     lanSyncEnabled: false,           // 局域网同步服务端默认关
