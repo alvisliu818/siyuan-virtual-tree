@@ -37,6 +37,7 @@ import {cm6SyncEmbeds} from "./cm6-sync-embeds";
 import {cm6MystDirectives} from "./cm6-myst";
 import {cm6LmathPlots} from "./cm6-lmath";
 import {cm6MediaEmbed} from "./cm6-media-embed";
+import {cm6MediaPlaylist} from "./cm6-media-playlist";
 import {cm6LogseqBlocks} from "./cm6-logseq";
 import {BLOCK_FONT_FAMILY, BLOCK_FONT_SIZE, BLOCK_LINE_HEIGHT} from "./monaco-block";
 import {getLinkIndex} from "../utils/wikilink";
@@ -1035,8 +1036,11 @@ export function createCm6MarkdownEditor(
                 : []),
             // LMath 图块只认 _graph/_system/_derivate 三种语言，先于通用代码块接管
             ...(opts.lmath ? [Prec.high(cm6LmathPlots())] : []),
-            // 远程媒体块只认 ```media，先于通用代码块接管
-            ...(opts.mediaEmbed ? [Prec.high(cm6MediaEmbed({resolveSrc: opts.resolveImageSrc}))] : []),
+            // 媒体块只认 ```media / ```playlist，先于通用代码块接管
+            ...(opts.mediaEmbed ? [
+                Prec.high(cm6MediaPlaylist({resolveSrc: opts.resolveImageSrc})),
+                Prec.high(cm6MediaEmbed({resolveSrc: opts.resolveImageSrc})),
+            ] : []),
             // Logseq 块标记/块引用：TODO 标记 + ((id)) 芯片 + {{embed ((id))}}
             ...(opts.logseqBlocks ? [Prec.high(cm6LogseqBlocks({
                 currentPath: opts.currentPath,
