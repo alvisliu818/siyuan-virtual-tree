@@ -11849,3 +11849,78 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-size: 12px;
     word-break: break-word;
 }
+
+/* md-editor 最小版：Logseq 标记、块引用与块嵌入 */
+.syfe-logseq-marker {
+    display: inline-block;
+    padding: 0 4px;
+    border-radius: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    vertical-align: 1px;
+}
+.syfe-logseq-marker--todo { background: #fff1d6; color: #a35a00; }
+.syfe-logseq-marker--doing { background: #e5f0ff; color: #1d5f9e; }
+.syfe-logseq-marker--done { background: #e7f6e9; color: #2f7d3a; }
+.syfe-logseq-ref {
+    display: inline-block;
+    padding: 0 5px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-primary);
+    font: 12px ui-monospace, SFMono-Regular, Consolas, monospace;
+    cursor: pointer;
+}
+.syfe-logseq-ref:hover { background: var(--b3-theme-primary-lightest); }
+.syfe-logseq-embed {
+    display: block;
+    margin: 6px 0;
+    border: 1px solid var(--b3-border-color);
+    border-left: 3px solid var(--b3-theme-primary);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+    overflow: hidden;
+}
+.syfe-logseq-embed__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 9px;
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-logseq-embed__label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.syfe-logseq-embed__jump {
+    flex: 0 0 auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    font-size: 10px;
+    padding: 1px 6px;
+    cursor: pointer;
+}
+.syfe-logseq-embed__body {
+    max-height: 240px;
+    overflow: auto;
+    padding: 8px 10px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 13px;
+    line-height: 1.6;
+}
+.syfe-logseq-embed__missing {
+    padding: 10px;
+    color: var(--b3-theme-error);
+    font-size: 12px;
+}
