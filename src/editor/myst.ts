@@ -1,0 +1,326 @@
+// MyST 指令的只读 HTML 渲染器（Obsidian myst-reader 的有界子集）
+//
+// 解析 ```{note} / :::{math} 这类围栏指令，把 admonition、math、code、
+// figure/image、list-table、rubric、epigraph/pull-quote 转成 HTML。
+// 不执行 notebook、不解析 Sphinx 域、不做跨文档编号；未知指令保留源码。
+import Vditor from "vditor";
+import {VDITOR_CDN} from "../utils/vditor-assets";
+
+export interface MystDirective {
+    kind: "directive";
+    name: string;
+    argument: string;
+    options: Record<string, string>;
+    body: string;
+    raw: string;
+}
+
+export interface MystText {
+    kind: "text";
+    raw: string;
+}
+
+export type MystBlock = MystDirective | MystText;
+
+export interface MystRenderOptions {
+    currentPath?: string;
+    resolveImageSrc?: (src: string) => Promise<string | null>;
+}
+
+const ADMONITIONS: Record<string, string> = {
+    admonition: "note", note: "note", tip: "tip", hint: "tip", important: "important",
+    warning: "warning", caution: "warning", attention: "warning", danger: "danger",
+    error: "failure", seealso: "info", todo: "todo", topic: "info", sidebar: "info",
+};
+
+const OPENING = /^ {0,3}(`{3,}|:{3,})\{([a-zA-Z][\w-]*)\}(?:[ \t]+(.*))?[ \t]*$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const has = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
+
+function isClose(line: string, marker: string): boolean {
+    const match = /^ {0,3}(`{3,}|:{3,}|~{3,})[ \t]*$/.exec(line);
+    return !!match && match[1]![0] === marker[0] && match[1]!.length >= marker.length;
+}
+
+function fenceEnd(lines: string[], start: number, marker: string): number {
+    for (let i = start + 1; i < lines.length; i++) {
+        if (isClose(lines[i]!, marker)) return i;
+    }
+    return lines.length - 1;
+}
+
+function directiveEnd(lines: string[], start: number, marker: string, depth: number): number {
+    if (depth > 32) return -1;
+    for (let i = start + 1; i < lines.length; i++) {
+        const line = lines[i]!;
+        if (isClose(line, marker)) return i;
+        const child = OPENING.exec(line);
+        if (child) {
+            const end = directiveEnd(lines, i, child[1]!, depth + 1);
+            if (end < 0) return -1;
+            i = end;
+        } else {
+            const fence = FENCE.exec(line);
+            if (fence) i = fenceEnd(lines, i, fence[1]!);
+        }
+    }
+    return -1;
+}
+
+export function parseContent(source: string): Pick<MystDirective, "options" | "body"> {
+    const lines = source.replace(/\r\n?/g, "\n").split("\n");
+    const options: Record<string, string> = Object.create(null) as Record<string, string>;
+    let index = 0;
+    while (index < lines.length) {
+        const option = /^\s*:([\w-]+):(?:[ \t]*(.*))?$/.exec(lines[index]!);
+        if (!option) break;
+        options[option[1]!] = option[2] ?? "";
+        index++;
+    }
+    if (lines[index]?.trim() === "") index++;
+    return {options, body: lines.slice(index).join("\n")};
+}
+
+export function parseMyst(source: string): MystBlock[] {
+    const lines = source.replace(/\r\n?/g, "\n").split("\n");
+    const blocks: MystBlock[] = [];
+    let text: string[] = [];
+    const flush = () => {
+        if (text.length) blocks.push({kind: "text", raw: text.join("\n")});
+        text = [];
+    };
+    let start = 0;
+    if (lines[0] === "---") {
+        const end = lines.findIndex((line, index) => index > 0 && /^(---|\.\.\.)$/.test(line));
+        if (end >= 0) {
+            text.push(...lines.slice(0, end + 1));
+            start = end + 1;
+        }
+    }
+    for (let i = start; i < lines.length; i++) {
+        const line = lines[i]!;
+        const match = OPENING.exec(line);
+        if (match) {
+            const end = directiveEnd(lines, i, match[1]!, 0);
+            if (end < 0) {
+                text.push(...lines.slice(i));
+                break;
+            }
+            flush();
+            blocks.push({
+                kind: "directive",
+                name: match[2]!.toLowerCase(),
+                argument: match[3]?.trim() ?? "",
+                ...parseContent(lines.slice(i + 1, end).join("\n")),
+                raw: lines.slice(i, end + 1).join("\n"),
+            });
+            i = end;
+        } else {
+            const code = FENCE.exec(line);
+            if (code) {
+                const end = fenceEnd(lines, i, code[1]!);
+                text.push(...lines.slice(i, end + 1));
+                i = end;
+            } else text.push(line);
+        }
+    }
+    flush();
+    return blocks;
+}
+
+function escapeHTML(text: string): string {
+    return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function escapeAttr(text: string): string {
+    return escapeHTML(text).replace(/'/g, "&#39;");
+}
+
+function destination(value: string): string | null {
+    const clean = value.trim();
+    if (!clean || /[\u0000-\u0020<>"\\]/.test(clean.replace(/ /g, ""))) return null;
+    const scheme = /^([a-z][\w+.-]*):/i.exec(clean)?.[1]?.toLowerCase();
+    if (scheme && scheme !== "http" && scheme !== "https") return null;
+    if (clean.startsWith("//")) return null;
+    return encodeURI(clean).replace(/[()]/g, (char) => "%" + char.charCodeAt(0).toString(16));
+}
+
+function escapeText(text: string): string {
+    return text.replace(/[\\[\]<>]/g, "\\$&").replace(/[\r\n]+/g, " ");
+}
+
+export function transformRoles(source: string): string {
+    const parts = source.split(/(`+[^`]*`+)/g);
+    for (let i = 1; i < parts.length; i += 2) {
+        const before = parts[i - 1]!;
+        const role = /\{([\w:-]+)\}$/.exec(before);
+        const token = /^`([^`\n]+)`$/.exec(parts[i]!);
+        if (!role || !token) continue;
+        const value = token[1]!;
+        let rendered: string | null = null;
+        switch (role[1]) {
+            case "math": case "m": rendered = `$${value}$`; break;
+            case "code": case "file": case "command": case "kbd": case "guilabel":
+                rendered = "`" + value + "`"; break;
+            case "ref": case "eq": case "numref": case "doc": {
+                const explicit = /^(.*?)\s*<([^<>]+)>$/.exec(value);
+                const target = explicit?.[2] ?? value;
+                const label = explicit?.[1] ?? value;
+                const url = destination(role[1] === "doc" ? target : "#" + target);
+                if (url) rendered = `[${escapeText(label)}](${url})`;
+                break;
+            }
+        }
+        if (rendered !== null) {
+            parts[i - 1] = before.slice(0, -role[0].length);
+            parts[i] = rendered;
+        }
+    }
+    return parts.join("");
+}
+
+function transformText(source: string): string {
+    const lines = source.split("\n");
+    const out: string[] = [];
+    let start = 0;
+    if (lines[0] === "---") {
+        const end = lines.findIndex((line, index) => index > 0 && /^(---|\.\.\.)$/.test(line));
+        if (end >= 0) {
+            out.push(...lines.slice(0, end + 1));
+            start = end + 1;
+        }
+    }
+    for (let i = start; i < lines.length; i++) {
+        const line = lines[i]!;
+        const code = FENCE.exec(line);
+        if (code) {
+            const end = fenceEnd(lines, i, code[1]!);
+            out.push(...lines.slice(i, end + 1));
+            i = end;
+        } else if (/^( {4}|\t)/.test(line)) out.push(line);
+        else if (/^\([\w:.-]+\)=$/.test(line)) {
+            out.push(`<span id="${line.slice(1, -2)}"></span>`);
+        } else out.push(transformRoles(line));
+    }
+    return out.join("\n");
+}
+
+async function markdownToHTML(markdown: string): Promise<string> {
+    try {
+        return await Vditor.md2html(markdown, {
+            cdn: VDITOR_CDN,
+            mode: document.documentElement.classList.contains("theme-dark") ? "dark" : "light",
+        });
+    } catch {
+        return `<pre class="syfe-myst-code">${escapeHTML(markdown)}</pre>`;
+    }
+}
+
+function mathHTML(tex: string): string {
+    // 交给 Vditor.mathRender：它按标签名判断 displayMode，并复用插件内 KaTeX 资源。
+    return `<div class="language-math syfe-myst-math">${escapeHTML(tex)}</div>`;
+}
+
+function listTableMarkdown(body: string, headerRows: number): string | null {
+    const rows: string[][] = [];
+    for (const line of body.split("\n")) {
+        const row = /^\s*\*\s+-\s+(.*)$/.exec(line);
+        const cell = /^\s+-\s+(.*)$/.exec(line);
+        if (row) rows.push([row[1]!]);
+        else if (cell && rows.length) rows[rows.length - 1]!.push(cell[1]!);
+        else if (line.trim()) return null;
+    }
+    const width = rows[0]?.length ?? 0;
+    if (!width || rows.some((row) => row.length !== width) || headerRows > 1) return null;
+    const result = rows.map((row) => "| " + row.map((cell) => transformRoles(cell).replace(/\|/g, "\\|")).join(" | ") + " |");
+    const divider = "| " + Array<string>(width).fill("---").join(" | ") + " |";
+    if (headerRows === 1) result.splice(1, 0, divider);
+    else result.unshift("| " + Array<string>(width).fill(" ").join(" | ") + " |", divider);
+    return result.join("\n");
+}
+
+function codeBlockHTML(body: string, language = ""): string {
+    return `<pre class="syfe-myst-code"><code${language ? ` class="language-${escapeAttr(language)}"` : ""}>${escapeHTML(body)}</code></pre>`;
+}
+
+function anchorHTML(options: Record<string, string>): string {
+    const label = options.name ?? options.label;
+    return label && /^[\w:.-]+$/.test(label) ? `<span class="syfe-myst-anchor" id="${escapeAttr(label)}"></span>` : "";
+}
+
+async function renderDirective(block: MystDirective, opts: MystRenderOptions, depth: number): Promise<string> {
+    if (depth > 32) return codeBlockHTML(block.raw, "text");
+    const {name, argument, options, body} = block;
+    const content = () => renderMyst(body, opts, depth + 1);
+    const anchor = anchorHTML(options);
+
+    if (has(ADMONITIONS, name) || name === "dropdown") {
+        const classes = (options.class ?? "").split(/\s+/);
+        const style = classes.find((value) => has(ADMONITIONS, value));
+        const type = style ? ADMONITIONS[style]! : (ADMONITIONS[name] ?? "note");
+        const title = argument || (name === "admonition" ? "Note" : name.charAt(0).toUpperCase() + name.slice(1));
+        const foldable = name === "dropdown" || classes.includes("dropdown");
+        const bodyHTML = await content();
+        if (foldable) {
+            return `${anchor}<details class="syfe-myst-callout syfe-myst-callout--${type}"${has(options, "open") ? " open" : ""}>`
+                + `<summary class="syfe-myst-callout__title">${escapeHTML(title)}</summary>`
+                + `<div class="syfe-myst-callout__body">${bodyHTML}</div></details>`;
+        }
+        return `${anchor}<div class="syfe-myst-callout syfe-myst-callout--${type}">`
+            + `<div class="syfe-myst-callout__title">${escapeHTML(title)}</div>`
+            + `<div class="syfe-myst-callout__body">${bodyHTML}</div></div>`;
+    }
+    if (name === "math") return anchor + `<div class="syfe-myst-math">${mathHTML(body.trim())}</div>`;
+    if (name === "code-block" || name === "code" || name === "code-cell") return codeBlockHTML(body, argument);
+    if (name === "figure" || name === "image") {
+        const url = destination(argument);
+        if (!url) return codeBlockHTML(block.raw, "text");
+        const alt = options.alt ?? "";
+        const caption = name === "figure" && body.trim() ? `<figcaption>${await content()}</figcaption>` : "";
+        return `${anchor}<figure class="syfe-myst-figure"><img src="${escapeAttr(url)}" alt="${escapeAttr(alt)}">${caption}</figure>`;
+    }
+    if (name === "list-table") {
+        const table = listTableMarkdown(body, Number(options["header-rows"] ?? 0));
+        if (table) {
+            return anchor + (argument ? `<p class="syfe-myst-lead"><strong>${escapeHTML(argument)}</strong></p>` : "")
+                + await markdownToHTML(table);
+        }
+    }
+    if (name === "table") {
+        return anchor + (argument ? `<p class="syfe-myst-lead"><strong>${escapeHTML(argument)}</strong></p>` : "")
+            + await content();
+    }
+    if (name === "rubric") return `<p class="syfe-myst-rubric">${escapeHTML(argument)}</p>`;
+    if (name === "epigraph" || name === "pull-quote") {
+        return `<blockquote class="syfe-myst-quote">${await content()}`
+            + (options.attribution ? `<footer>— ${escapeHTML(options.attribution)}</footer>` : "") + "</blockquote>";
+    }
+    return codeBlockHTML(block.raw, "text");
+}
+
+export async function renderMyst(source: string, opts: MystRenderOptions = {}, depth = 0): Promise<string> {
+    if (depth > 32) return `<pre class="syfe-myst-code">${escapeHTML(source)}</pre>`;
+    const blocks = parseMyst(source);
+    const out: string[] = [];
+    for (const block of blocks) {
+        if (block.kind === "directive") out.push(await renderDirective(block, opts, depth));
+        else out.push(await markdownToHTML(transformText(block.raw)));
+    }
+    return out.join("\n");
+}
+
+/** 去掉脚本/事件属性，避免指令里的 raw HTML 在 CM6 主文档上下文执行。 */
+export function sanitizeMystHTML(html: string): string {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    template.content.querySelectorAll("script,iframe,object,embed,link,style,form").forEach((el) => el.remove());
+    template.content.querySelectorAll("*").forEach((el) => {
+        for (const attr of Array.from(el.attributes)) {
+            if (/^on/i.test(attr.name)) el.removeAttribute(attr.name);
+            if ((attr.name === "href" || attr.name === "src") && /^\s*javascript:/i.test(attr.value)) {
+                el.removeAttribute(attr.name);
+            }
+        }
+    });
+    return template.innerHTML;
+}

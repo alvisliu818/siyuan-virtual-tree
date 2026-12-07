@@ -34,6 +34,7 @@ import {cm6CenteredCursor} from "./cm6-centered-cursor";
 import {cm6MediaTimestamps} from "./cm6-media-timestamps";
 import {cm6FormatToolbar} from "./cm6-format-toolbar";
 import {cm6SyncEmbeds} from "./cm6-sync-embeds";
+import {cm6MystDirectives} from "./cm6-myst";
 import {BLOCK_FONT_FAMILY, BLOCK_FONT_SIZE, BLOCK_LINE_HEIGHT} from "./monaco-block";
 import {getLinkIndex} from "../utils/wikilink";
 import {searchBlocksForRef} from "../utils/backlink";
@@ -69,6 +70,8 @@ export interface Cm6MarkdownOptions {
     formatToolbar?: boolean;
     /** 同步嵌入块(sync-embeds 最小只读版);需要 currentPath 解析相对链接 */
     syncEmbeds?: boolean;
+    /** MyST 指令块(myst-reader 有界子集);需要 currentPath */
+    mystDirectives?: boolean;
     currentPath?: string;
     onOpenEmbed?: (path: string) => void;
     /** 思源块只读预览:开 = [[ 混合候选(文件 + 思源块)+ siyuan://blocks 链接
@@ -1012,6 +1015,10 @@ export function createCm6MarkdownEditor(
             // sync 围栏必须先于通用代码块渲染接管，否则先被画成 Monaco 代码卡片
             ...(opts.syncEmbeds && opts.currentPath
                 ? [Prec.high(cm6SyncEmbeds({currentPath: opts.currentPath, onOpenEmbed: opts.onOpenEmbed}))]
+                : []),
+            // MyST 指令和 sync 一样要先于通用代码块渲染接管
+            ...(opts.mystDirectives && opts.currentPath
+                ? [Prec.high(cm6MystDirectives({currentPath: opts.currentPath, resolveImageSrc: opts.resolveImageSrc}))]
                 : []),
             cm6MarkdownRender({resolveImageSrc: opts.resolveImageSrc}),
             // 表格可视化编辑(cm6-table.ts):光标在表格内时 Tab/Enter/方向键按

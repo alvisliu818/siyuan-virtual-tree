@@ -6233,6 +6233,110 @@ button.syfe-editor__arrow--exp:hover {
     }
 }
 
+/* ===== CM6 MyST 指令块(myst-reader 有界子集) ===== */
+.syfe-myst {
+    padding: 2px 0;
+    cursor: default;
+    user-select: none;
+}
+
+.syfe-myst__content {
+    user-select: text;
+    color: var(--b3-theme-on-surface);
+
+    & > :first-child {
+        margin-top: 0;
+    }
+
+    & > :last-child {
+        margin-bottom: 0;
+    }
+}
+
+.syfe-myst-callout {
+    border: 1px solid var(--b3-border-color);
+    border-left: 4px solid var(--b3-theme-primary);
+    border-radius: 5px;
+    background: var(--b3-theme-surface-lighter, var(--b3-theme-surface));
+    padding: 7px 10px;
+}
+
+.syfe-myst-callout__title {
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+
+details.syfe-myst-callout > summary.syfe-myst-callout__title {
+    cursor: pointer;
+    margin-bottom: 0;
+}
+
+details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
+    margin-bottom: 4px;
+}
+
+.syfe-myst-callout--tip { border-left-color: #2e9e5b; }
+.syfe-myst-callout--warning { border-left-color: #d99528; }
+.syfe-myst-callout--danger,
+.syfe-myst-callout--failure { border-left-color: #d64545; }
+.syfe-myst-callout--important { border-left-color: #9b59b6; }
+.syfe-myst-callout--todo { border-left-color: #4a90d9; }
+.syfe-myst-callout--info { border-left-color: #5a9aa8; }
+
+.syfe-myst-code {
+    overflow-x: auto;
+    padding: 8px 10px;
+    border-radius: 5px;
+    background: var(--b3-theme-background);
+    border: 1px solid var(--b3-border-color);
+    font-family: var(--b3-font-family-code, monospace);
+    font-size: 13px;
+    white-space: pre;
+}
+
+.syfe-myst-math {
+    overflow-x: auto;
+    padding: 4px 0;
+    text-align: center;
+}
+
+.syfe-myst-figure {
+    margin: 0;
+    text-align: center;
+
+    img {
+        max-width: 100%;
+        height: auto;
+    }
+
+    figcaption {
+        margin-top: 4px;
+        font-size: 12px;
+        color: var(--b3-theme-on-surface-light);
+    }
+}
+
+.syfe-myst-rubric {
+    font-weight: 700;
+    margin: 6px 0 2px;
+}
+
+.syfe-myst-quote {
+    margin: 4px 0;
+    padding: 2px 0 2px 10px;
+    border-left: 3px solid var(--b3-border-color);
+    color: var(--b3-theme-on-surface-light);
+
+    footer {
+        margin-top: 4px;
+        font-size: 12px;
+    }
+}
+
+.syfe-myst-lead {
+    margin: 4px 0;
+}
+
 /* ===== 代码块卡片内 Monaco(cm6-markdown 编辑态,样式对齐 my-logseq) ===== */
 .syfe-cm-codeblock {
     .monaco-editor,
