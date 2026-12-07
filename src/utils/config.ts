@@ -50,6 +50,14 @@ export function getIndexFilter(): IndexFilter {
     return indexFilterCache.rules;
 }
 
+/** 原始规则文本：后台 daemon 自己编译过滤器时用（编译结果不可序列化）。 */
+export function getIndexFilterText(): {white: string; black: string} {
+    return {
+        white: configCache?.indexWhitelist ?? DEFAULT_CONFIG.indexWhitelist,
+        black: configCache?.indexBlacklist ?? DEFAULT_CONFIG.indexBlacklist,
+    };
+}
+
 // 双链扫描独立白/黑名单(缓存模式同 getIndexFilter)
 let backlinkScanFilterCache: {white: string; black: string; rules: IndexFilter} | null = null;
 

@@ -172,7 +172,7 @@ import {openAttachmentImportDialog} from "./components/attachment-import-dialog"
 import {openPdfInfoDialog} from "./components/pdf-info-dialog";
 import {openPropertyBrowserDialog} from "./components/property-browser-dialog";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
-import {scanPropertyNotesCached} from "./utils/property-browser";
+import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
 import {openAbstractFolderDialog} from "./components/abstract-folder-dialog";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
@@ -180,6 +180,8 @@ import {openDictDialog} from "./components/dict-dialog";
 import {openWordbookDialog} from "./components/wordbook-dialog";
 import {openEudicSyncDialog} from "./components/eudic-sync-dialog";
 import {openOcrDialog} from "./components/ocr-dialog";
+import {openDaemonDialog} from "./components/daemon-dialog";
+import {ensureDaemon, loadDaemonPrefs, readDaemonInfo, daemonStatus} from "./utils/daemon-client";
 import {runOcr as runOcrFile} from "./utils/ocr";
 import {initWordbook, disposeWordbook} from "./utils/wordbook";
 import {scanAudioTracks as scanAudioTracksData} from "./utils/audio-library";
@@ -1009,6 +1011,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => void openOcrDialog(this),
         });
         this.addCommand({
+            langKey: "openDaemonPanel",
+            hotkey: "",
+            callback: () => openDaemonDialog(),
+        });
+        this.addCommand({
             langKey: "openTopbarOrganizer",
             hotkey: "",
             callback: () => openTopbarOrganizerDialog(this as any),
@@ -1265,6 +1272,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     async onLayoutReady(): Promise<void> {
+        // 后台服务：重活（属性索引 / OCR / 长任务）放在独立进程。桌面端且用户没关
+        // 自动启动时，延迟几秒拉起，避免和思源的启动高峰抢 IO。
+        if (!isMobileFrontend()) {
+            window.setTimeout(() => {
+                const prefs = loadDaemonPrefs();
+                if (!prefs.autoStart) return;
+                void ensureDaemon(prefs).catch((e) => {
+                    console.warn("[siyuan-virtual-tree] 后台服务启动失败:", e);
+                });
+            }, 3000);
+        }
         // 合并后的浏览器运行时只在总开关打开时装配过 onload；布局就绪后再加载
         // 书签/历史/下载/标注/扩展存储，挂全局链接拦截，并检查与独立浏览器插件的冲突。
         if (this.browserRuntimeActive) {
@@ -2112,6 +2130,36 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 命令/测试用:图片文字识别(本地 RapidOCR + PP-OCRv6)
     openOcr(): void {
         void openOcrDialog(this);
+    }
+
+    // 命令/测试用:后台服务面板
+    openDaemon(): void {
+        openDaemonDialog();
+    }
+
+    // 脚本/测试用:后台服务状态(未运行返回 null)
+    daemonStatus() {
+        return daemonStatus();
+    }
+
+    // 脚本/测试用:确保后台服务在跑(不在则拉起)
+    ensureDaemon() {
+        return ensureDaemon(loadDaemonPrefs());
+    }
+
+    // 脚本/测试用:属性索引(优先走后台服务)
+    scanProperties() {
+        return scanPropertyNotesCached();
+    }
+
+    // 脚本/测试用:后台扫描根(不可用时返回 null)
+    daemonScanRoots() {
+        return daemonScanRoots();
+    }
+
+    // 脚本/测试用:后台服务发现信息(pid/端口/版本)
+    daemonInfo() {
+        return readDaemonInfo();
     }
 
     // 脚本/测试用:直接识别一张图

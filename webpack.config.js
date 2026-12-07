@@ -328,6 +328,8 @@ module.exports = (env, argv) => {
                     {from: VDITOR_DIST, to: "./vditor/dist"},
                     // pty-helper:真 PTY 的承载进程(ELECTRON_RUN_AS_NODE 拉起,内部用 node-pty)
                     {from: "tools/pty-helper.js", to: "./pty-helper.js"},
+                    // daemon:独立后台进程(重活宿主)的托盘脚本
+                    {from: "src/daemon/tray.ps1", to: "./tray.ps1"},
                     // syfe-kernel:Python 内核本体(由 pty-helper 以 raw 子进程拉起)
                     {from: "tools/syfe-kernel.py", to: "./syfe-kernel.py"},
                     // jupyter-launch:Windows 中断用启动器(Jupyter 后端)
@@ -365,6 +367,8 @@ module.exports = (env, argv) => {
                     {from: VDITOR_DIST, to: "./vditor/dist"},
                     // pty-helper:真 PTY 的承载进程
                     {from: "tools/pty-helper.js", to: "./pty-helper.js"},
+                    // daemon:独立后台进程(重活宿主)的托盘脚本
+                    {from: "src/daemon/tray.ps1", to: "./tray.ps1"},
                     // syfe-kernel:Python 内核本体
                     {from: "tools/syfe-kernel.py", to: "./syfe-kernel.py"},
                     // jupyter-launch:Windows 中断用启动器(Jupyter 后端)

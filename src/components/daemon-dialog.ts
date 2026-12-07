@@ -1,0 +1,179 @@
+// 后台服务面板：状态、启动/停止、常驻设置。
+//
+// 后台服务（daemon.js）是独立进程：属性索引与 OCR 这类重活都在里面跑，
+// 渲染进程只负责发请求和展示结果。这里给用户一个可见的开关与状态。
+import {Dialog, showMessage} from "siyuan";
+import {
+    daemonRpc,
+    daemonStatus,
+    ensureDaemon,
+    loadDaemonPrefs,
+    readDaemonInfo,
+    saveDaemonPrefs,
+    stopDaemon,
+    type DaemonHealth,
+    type DaemonPrefs,
+} from "../utils/daemon-client";
+
+function fmtDuration(ms: number): string {
+    if (!Number.isFinite(ms) || ms < 0) return "—";
+    const total = Math.floor(ms / 1000);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return `${h} 小时 ${m} 分`;
+    if (m > 0) return `${m} 分 ${s} 秒`;
+    return `${s} 秒`;
+}
+
+export function openDaemonDialog(): void {
+    let prefs: DaemonPrefs = loadDaemonPrefs();
+
+    const dlg = new Dialog({
+        title: "后台服务 · 重活进程",
+        width: "620px",
+        content: `<div class="b3-dialog__content syfe-daemon">
+    <div class="syfe-daemon__hint">
+        属性索引、OCR、长任务都在独立的后台进程里跑，不占编辑器主线程；开启托盘后关掉思源也会常驻，右下角图标可随时停止。
+    </div>
+    <div class="syfe-daemon__status" id="syfe-daemon-status">检测中…</div>
+    <div class="syfe-daemon__actions">
+        <button class="b3-button b3-button--outline" id="syfe-daemon-refresh">刷新</button>
+        <button class="b3-button b3-button--outline" id="syfe-daemon-start">启动</button>
+        <button class="b3-button b3-button--outline" id="syfe-daemon-warm">预热 OCR</button>
+        <button class="b3-button b3-button--text" id="syfe-daemon-stop">停止</button>
+    </div>
+    <div class="syfe-daemon__prefs">
+        <label class="syfe-daemon__check">
+            <input type="checkbox" id="syfe-daemon-auto" />
+            <span>思源启动时自动拉起</span>
+        </label>
+        <label class="syfe-daemon__check">
+            <input type="checkbox" id="syfe-daemon-tray" />
+            <span>托盘常驻（关闭思源后继续运行，空闲不退出）</span>
+        </label>
+        <label class="syfe-daemon__field">
+            <span>空闲退出（分钟，0 = 不退出）</span>
+            <input class="b3-text-field" id="syfe-daemon-idle" type="number" min="0" step="5" />
+        </label>
+        <div class="syfe-daemon__actions">
+            <button class="b3-button" id="syfe-daemon-save">保存设置</button>
+            <button class="b3-button b3-button--outline" id="syfe-daemon-restart">保存并重启</button>
+        </div>
+    </div>
+    <div class="syfe-daemon__foot" id="syfe-daemon-foot"></div>
+</div>`,
+    });
+
+    const root = dlg.element;
+    const statusEl = root.querySelector("#syfe-daemon-status") as HTMLElement;
+    const footEl = root.querySelector("#syfe-daemon-foot") as HTMLElement;
+    const autoEl = root.querySelector("#syfe-daemon-auto") as HTMLInputElement;
+    const trayEl = root.querySelector("#syfe-daemon-tray") as HTMLInputElement;
+    const idleEl = root.querySelector("#syfe-daemon-idle") as HTMLInputElement;
+
+    autoEl.checked = prefs.autoStart;
+    trayEl.checked = prefs.tray;
+    idleEl.value = String(prefs.idleMinutes);
+
+    const setBusy = (busy: boolean): void => {
+        for (const el of Array.from(root.querySelectorAll<HTMLButtonElement>("button"))) el.disabled = busy;
+    };
+
+    const render = (health: DaemonHealth | null, info = readDaemonInfo()): void => {
+        if (!health) {
+            statusEl.innerHTML = `<b>未运行</b>${info ? `<span class="syfe-daemon__dim">（发现残留 daemon.json：端口 ${info.port}，进程可能已退出）</span>` : ""}`;
+            return;
+        }
+        const ocr = health.ocr?.warm ? `已预热${health.ocr.model ? `（${health.ocr.model}）` : ""}` : "未预热";
+        statusEl.innerHTML = `<b>运行中</b><span class="syfe-daemon__dim">pid ${health.pid} · 端口 ${health.port} · v${health.version}</span>
+            <div class="syfe-daemon__grid">
+                <span>已运行</span><span>${fmtDuration(health.uptimeMs)}</span>
+                <span>OCR 引擎</span><span>${ocr}</span>
+                <span>索引缓存</span><span>${health.index?.cached ?? 0} 篇</span>
+                <span>空闲退出</span><span>${(health.idleMinutes ?? 0) > 0 ? `${health.idleMinutes} 分钟（剩余 ${fmtDuration(health.idleLeftMs)}）` : "不退出（托盘常驻）"}</span>
+                <span>进行中任务</span><span>${health.jobs?.length ? health.jobs.map(j => `${j.kind}:${j.detail}`).join("、") : "无"}</span>
+            </div>`;
+    };
+
+    const refresh = async (): Promise<void> => {
+        const health = await daemonStatus();
+        render(health);
+    };
+
+    const readPrefs = (): DaemonPrefs => ({
+        autoStart: autoEl.checked,
+        tray: trayEl.checked,
+        idleMinutes: Math.max(0, Number(idleEl.value) || 0),
+    });
+
+    (root.querySelector("#syfe-daemon-refresh") as HTMLButtonElement).addEventListener("click", () => {
+        void refresh();
+    });
+
+    (root.querySelector("#syfe-daemon-start") as HTMLButtonElement).addEventListener("click", async () => {
+        setBusy(true);
+        footEl.textContent = "正在启动…";
+        try {
+            await ensureDaemon(readPrefs());
+            await refresh();
+            footEl.textContent = "已启动";
+        } catch (e) {
+            footEl.textContent = String((e as Error)?.message || e);
+        } finally {
+            setBusy(false);
+        }
+    });
+
+    (root.querySelector("#syfe-daemon-warm") as HTMLButtonElement).addEventListener("click", async () => {
+        setBusy(true);
+        footEl.textContent = "正在预热 OCR（首次可能要下载模型）…";
+        try {
+            await daemonRpc("/warm", {model: "small"}, {timeoutMs: 300000});
+            await refresh();
+            footEl.textContent = "OCR 已预热，下一次识别不用再加载引擎";
+        } catch (e) {
+            footEl.textContent = String((e as Error)?.message || e);
+        } finally {
+            setBusy(false);
+        }
+    });
+
+    (root.querySelector("#syfe-daemon-stop") as HTMLButtonElement).addEventListener("click", async () => {
+        setBusy(true);
+        footEl.textContent = "正在停止…";
+        try {
+            await stopDaemon();
+            render(null, null);
+            footEl.textContent = "已停止";
+        } finally {
+            setBusy(false);
+        }
+    });
+
+    (root.querySelector("#syfe-daemon-save") as HTMLButtonElement).addEventListener("click", () => {
+        prefs = readPrefs();
+        saveDaemonPrefs(prefs);
+        showMessage("设置已保存（托盘/空闲退出在下次启动后台服务时生效）");
+        footEl.textContent = "设置已保存";
+    });
+
+    (root.querySelector("#syfe-daemon-restart") as HTMLButtonElement).addEventListener("click", async () => {
+        setBusy(true);
+        prefs = readPrefs();
+        saveDaemonPrefs(prefs);
+        footEl.textContent = "正在重启…";
+        try {
+            await stopDaemon();
+            await ensureDaemon(prefs);
+            await refresh();
+            footEl.textContent = "已按新设置重启";
+        } catch (e) {
+            footEl.textContent = String((e as Error)?.message || e);
+        } finally {
+            setBusy(false);
+        }
+    });
+
+    void refresh();
+}

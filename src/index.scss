@@ -13780,3 +13780,80 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-size: 12px;
     color: var(--b3-theme-on-surface-light);
 }
+
+// ===== 后台服务面板 =====
+.syfe-daemon {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+
+    &__hint {
+        color: var(--b3-theme-on-surface-light, #888);
+        font-size: 13px;
+        line-height: 1.6;
+    }
+
+    &__status {
+        border: 1px solid var(--b3-border-color, #e0e0e0);
+        border-radius: 8px;
+        padding: 10px 12px;
+        line-height: 1.7;
+        background: var(--b3-theme-surface, #f7f7f7);
+    }
+
+    &__dim {
+        margin-left: 8px;
+        color: var(--b3-theme-on-surface-light, #999);
+        font-size: 12px;
+    }
+
+    &__grid {
+        display: grid;
+        grid-template-columns: 96px 1fr;
+        gap: 4px 12px;
+        margin-top: 8px;
+        font-size: 13px;
+
+        span:nth-child(odd) {
+            color: var(--b3-theme-on-surface-light, #888);
+        }
+    }
+
+    &__actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    &__prefs {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        border-top: 1px dashed var(--b3-border-color, #e0e0e0);
+        padding-top: 12px;
+    }
+
+    &__check {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+    }
+
+    &__field {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 13px;
+
+        input {
+            width: 90px;
+        }
+    }
+
+    &__foot {
+        min-height: 18px;
+        font-size: 12px;
+        color: var(--b3-theme-on-surface-light, #888);
+    }
+}
