@@ -127,6 +127,7 @@ import {openObsidianCommunityDialog} from "./components/obsidian-community-dialo
 import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
+import {openVaultSnapshotDialog} from "./components/vault-snapshot-dialog";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {openUnusedAttachmentsDialog} from "./components/unused-attachments-dialog";
@@ -341,6 +342,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private newTabShowFavoritesInput?: HTMLInputElement;
     private newTabShowPlannerInput?: HTMLInputElement;
     private newTabShowDashboardInput?: HTMLInputElement;
+    private deleteCleanupInput?: HTMLInputElement;
     private newTabSectionOrderInput?: HTMLInputElement;
     private newTabItemSortSelect?: HTMLSelectElement;
     private newTabPlannerOrderInput?: HTMLInputElement;
@@ -828,6 +830,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openDiagnostics",
             hotkey: "",
             callback: () => openDiagnosticsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openVaultSnapshot",
+            hotkey: "",
+            callback: () => openVaultSnapshotDialog(this),
         });
         this.addCommand({
             langKey: "openCssSnippets",
@@ -2597,6 +2604,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         emptyDirsBtn.addEventListener("click", () => openEmptyDirsDialog(this as any));
         addRow("openFiles", "空文件夹", "扫描挂载根下没有任何文件、且子目录也为空的文件夹；父目录为空时只列父目录。删除走统一回收站规则，不会直接永久删除", emptyDirsBtn);
 
+        this.deleteCleanupInput = document.createElement("input");
+        this.deleteCleanupInput.type = "checkbox";
+        this.deleteCleanupInput.className = "b3-switch";
+        addRow("openFiles", "删除后清理", "从 Obsidian advanced-rename-and-delete-handler 迁移：删除一篇 Markdown 笔记后，弹一次确认，把它独占的附件（还有别的笔记在用的绝不删）和因此变空的文件夹一起移入回收站。默认开，每次都要你点确认；关掉后删除不再有额外弹窗", this.deleteCleanupInput);
+
         const vaultLintBtn = document.createElement("button");
         vaultLintBtn.className = "b3-button b3-button--outline";
         vaultLintBtn.textContent = "打开库巡检…";
@@ -2796,6 +2808,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         diagBtn.textContent = "打开诊断…";
         diagBtn.addEventListener("click", () => openDiagnosticsDialog(this as any));
         addRow("tools", "插件诊断", "从 Obsidian diagnostics 迁移：汇总思源版本、插件版本、平台、工作空间、挂载树、双链索引规模、插件数据文件与最近错误，生成可复制的 Markdown 报告；只读", diagBtn);
+
+        const snapshotBtn = document.createElement("button");
+        snapshotBtn.className = "b3-button b3-button--outline";
+        snapshotBtn.textContent = "打开库快照…";
+        snapshotBtn.addEventListener("click", () => openVaultSnapshotDialog(this));
+        addRow("tools", "库快照", "从 Obsidian time-machine 迁移的核心子集：手动给全库拍一份文件清单（路径/大小/修改时间，不复制内容），随时对比「快照 vs 当前」看新增/删除/修改；删除项可从回收站找回，修改项可打开版本历史。最多保留 12 份", snapshotBtn);
 
         const shellCommandsBtn = document.createElement("button");
         shellCommandsBtn.className = "b3-button b3-button--outline";
@@ -3700,6 +3718,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.mediaHotkeyInsertInput) this.mediaHotkeyInsertInput.value = formatHotkey(this.config.mediaHotkeyInsert);
         if (this.newTabReplacePlusInput) this.newTabReplacePlusInput.checked = this.config.newTabReplacePlus !== false;
         if (this.openHomeOnStartupInput) this.openHomeOnStartupInput.checked = this.config.openHomeOnStartup === true;
+        if (this.deleteCleanupInput) this.deleteCleanupInput.checked = this.config.deleteCleanup !== false;
         if (this.startSearchBlocksInput) this.startSearchBlocksInput.checked = this.config.startSearchBlocks !== false;
         if (this.startSearchWebUrlInput) this.startSearchWebUrlInput.value = this.config.startSearchWebUrl || DEFAULT_CONFIG.startSearchWebUrl;
         if (this.lanSyncEnabledInput) this.lanSyncEnabledInput.checked = this.config.lanSyncEnabled === true;
@@ -3836,6 +3855,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             mediaHotkeyInsert: normalizeHotkeyText(this.mediaHotkeyInsertInput?.value ?? ""),
             newTabReplacePlus: this.newTabReplacePlusInput?.checked ?? true,
             openHomeOnStartup: this.openHomeOnStartupInput?.checked ?? false,
+            deleteCleanup: this.deleteCleanupInput?.checked ?? true,
             startSearchBlocks: this.startSearchBlocksInput?.checked ?? true,
             startSearchWebUrl: (this.startSearchWebUrlInput?.value || "").trim() || DEFAULT_CONFIG.startSearchWebUrl,
             lanSyncEnabled: this.lanSyncEnabledInput?.checked ?? false,

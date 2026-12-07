@@ -1,11 +1,13 @@
 import {Menu, Dialog, confirm, showMessage, IMenu} from "siyuan";
 import {readDir, renameFile, mkdir, writeFile, lsNotebooks, listDocsByPath, importStdMd, readBinaryFile, uploadAsset, insertBlockAtDocTop, removeFile, moveEntry, copyEntry} from "../api/file";
 import {openSafeRenameDialog} from "./safe-rename-dialog";
+import {collectNoteAttachments} from "../utils/delete-cleanup";
+import {maybeOfferDeleteCleanup} from "./delete-cleanup-dialog";
 import {openLinkConvertDialog} from "./link-convert-dialog";
 import {openDrawioDialog} from "./drawio-dialog";
 import {isAttachmentFile} from "../extensions/attachment-sidecar";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
-import {isImportMdSourceAssetEnabled} from "../utils/config";
+import {isImportMdSourceAssetEnabled, isDeleteCleanupEnabled} from "../utils/config";
 import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelPath, isRemotePath} from "../utils/path";
 import {toPasteableUrl, toMarkdownFileLink, getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {buildWikilink} from "../utils/wikilink";
@@ -742,12 +744,18 @@ export function deleteEntry(path: string, isDir: boolean, rootEl: HTMLElement | 
         `删除${typeStr}`,
         `确定把${typeStr}「${name}」${!isBd && !isOd && isDir ? "连同全部内容" : ""}${actionText}吗?`,
         async () => {
+            // 清理判定要在删除前算:笔记一没了,它里面的相对链接就失去基准目录。
+            // 只对本地单篇 Markdown 生效(网盘/Git/文件夹都有各自的生命周期)。
+            const cleanupWanted = isDeleteCleanupEnabled() && !isDir && !isBd && !isOd && !isGit
+                && /\.(md|markdown)$/i.test(path);
+            const referenced = cleanupWanted ? await collectNoteAttachments(path) : [];
             try {
                 const r = await deleteToTrash(path, isDir);
                 showMessage(r.note || "已删除", 3000, "info");
                 await refreshPath(rootEl, dirname(path), rootPath);
                 await syncDirToggleInParent(rootEl, dirname(path), rootPath);
                 notifyFilesChanged();
+                if (cleanupWanted) void maybeOfferDeleteCleanup(path, referenced);
             } catch (e) {
                 showMessage(`${(e as Error)?.message || e}`, 5000, "error");
             }

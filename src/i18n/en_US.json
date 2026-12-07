@@ -15,6 +15,7 @@
     "openSpacedRepetition": "Start Spaced Repetition",
     "openSqlConsole": "SQL Query",
     "openDiagnostics": "Plugin Diagnostics",
+    "openVaultSnapshot": "Vault Snapshots",
     "openCssSnippets": "CSS Snippets",
     "openEmptyDirs": "Empty Folders",
     "openVaultLint": "Vault Lint",
