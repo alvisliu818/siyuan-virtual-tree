@@ -33,6 +33,7 @@ import {cm6FoldAnywhere} from "./cm6-fold";
 import {cm6CenteredCursor} from "./cm6-centered-cursor";
 import {cm6MediaTimestamps} from "./cm6-media-timestamps";
 import {cm6FormatToolbar} from "./cm6-format-toolbar";
+import {cm6SyncEmbeds} from "./cm6-sync-embeds";
 import {BLOCK_FONT_FAMILY, BLOCK_FONT_SIZE, BLOCK_LINE_HEIGHT} from "./monaco-block";
 import {getLinkIndex} from "../utils/wikilink";
 import {searchBlocksForRef} from "../utils/backlink";
@@ -66,6 +67,10 @@ export interface Cm6MarkdownOptions {
     centeredCursor?: boolean;
     /** 顶部格式工具条(editing-toolbar 最小版);只读态不挂 */
     formatToolbar?: boolean;
+    /** 同步嵌入块(sync-embeds 最小只读版);需要 currentPath 解析相对链接 */
+    syncEmbeds?: boolean;
+    currentPath?: string;
+    onOpenEmbed?: (path: string) => void;
     /** 思源块只读预览:开 = [[ 混合候选(文件 + 思源块)+ siyuan://blocks 链接
      *  在行下渲染只读块卡片;关 = [[ 只补文件、不渲染卡片 */
     siyuanBlockPreview?: boolean;
@@ -1004,6 +1009,10 @@ export function createCm6MarkdownEditor(
             search({top: true}),
             highlightSelectionMatches(),
             markdown({base: markdownLanguage, codeLanguages: languages, extensions: mdParserExtensions}),
+            // sync 围栏必须先于通用代码块渲染接管，否则先被画成 Monaco 代码卡片
+            ...(opts.syncEmbeds && opts.currentPath
+                ? [Prec.high(cm6SyncEmbeds({currentPath: opts.currentPath, onOpenEmbed: opts.onOpenEmbed}))]
+                : []),
             cm6MarkdownRender({resolveImageSrc: opts.resolveImageSrc}),
             // 表格可视化编辑(cm6-table.ts):光标在表格内时 Tab/Enter/方向键按
             // 单元格导航,粘贴 HTML 表格/TSV 自动转 markdown 表;点击渲染表格的

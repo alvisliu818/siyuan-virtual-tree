@@ -6157,6 +6157,82 @@ button.syfe-editor__arrow--exp:hover {
     }
 }
 
+/* ===== CM6 同步嵌入块(sync-embeds 最小只读版) ===== */
+.syfe-sync-embeds {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface-lighter, var(--b3-theme-surface));
+    padding: 4px 10px;
+    cursor: default;
+    user-select: none;
+}
+
+.syfe-sync-embeds__head {
+    display: flex;
+    align-items: center;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-sync-embeds__title {
+    font-weight: 500;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-sync-embeds__body {
+    padding: 4px 0 2px;
+}
+
+.syfe-sync-embed {
+    padding: 4px 0 8px;
+
+    & + & {
+        border-top: 1px dashed var(--b3-border-color);
+    }
+}
+
+.syfe-sync-embed__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 0 4px;
+}
+
+.syfe-sync-embed__label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-sync-embed__open {
+    margin-left: auto;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--b3-theme-primary);
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.syfe-sync-embed__content {
+    max-height: 360px;
+    overflow: auto;
+    padding: 0 2px;
+    font-size: 14px;
+    color: var(--b3-theme-on-surface);
+    user-select: text;
+
+    &.is-error {
+        color: var(--b3-theme-error);
+        font-size: 13px;
+    }
+}
+
 /* ===== 代码块卡片内 Monaco(cm6-markdown 编辑态,样式对齐 my-logseq) ===== */
 .syfe-cm-codeblock {
     .monaco-editor,
