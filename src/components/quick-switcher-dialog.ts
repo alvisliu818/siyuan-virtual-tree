@@ -1,15 +1,23 @@
 // 快速切换（Obsidian omnisearch 的轻量版）
 //
 // 默认按文件名/路径匹配；勾选「全文」后才会读取 Markdown 正文建立索引，
-// 按正文命中补分并显示摘要片段。不引入 MiniSearch / BM25。
+// 正文命中按 **BM25** 打分（IDF + 文档长度归一），并按得分显示摘要片段。
+// 不引入 MiniSearch：正文索引本来就有上限（≤300 篇），BM25 在这里几十行就够，
+// 多一个依赖反而拖慢启动。
 import {Dialog} from "siyuan";
 import {getLinkIndex} from "../utils/wikilink";
 import {fileIconHTML} from "../utils/icons";
 import {dirname, extname} from "../utils/path";
 import {loadMarkdownContentIndex, type MarkdownContentFile} from "../utils/markdown-content-index";
+import {buildBm25Corpus, bm25TermScore, type Bm25Corpus} from "../utils/bm25";
 
 const MAX_RESULTS = 60;
 const MAX_INDEX_FILES = 20000;
+
+// BM25 标准参数与权重:参数本身在 utils/bm25.ts,这里只决定它和文件名分怎么相加
+const CONTENT_BASE = 120;
+// BM25 原始分（常见 0~6）放大到与文件名分（最大 1400）同一量级
+const BM25_WEIGHT = 90;
 
 interface QuickFile {
     path: string;
@@ -130,9 +138,14 @@ function makeSnippet(text: string, index: number, length: number): string {
     return snippet;
 }
 
+// === 正文命中的打分 ===
+// 语料就是当前正文索引（≤300 篇 Markdown）。BM25 本体在 utils/bm25.ts：
+// 中文没有分词，这里把「整个查询词」当成 term、子串次数当 tf；df 按 term 惰性缓存，
+// 用户逐字输入的每个前缀只需要扫一遍语料。
 function rankFilesWithContent(
     files: QuickFile[],
     contentByPath: Map<string, MarkdownContentFile>,
+    corpus: Bm25Corpus<MarkdownContentFile>,
     query: string,
 ): QuickResult[] {
     const parsed = parseQuery(query);
@@ -154,8 +167,9 @@ function rankFilesWithContent(
             }
             if (nameScore > 0) score += nameScore;
             if (hit >= 0 && content) {
-                const count = countOccurrences(content.lower, token, 20);
-                score += 160 + count * 35;
+                const tf = countOccurrences(content.lower, token, 40);
+                const bm = bm25TermScore(corpus, content, token, tf);
+                score += CONTENT_BASE + bm * BM25_WEIGHT;
                 if (!snippet) snippet = makeSnippet(content.text, hit, token.length);
             }
         }
@@ -212,6 +226,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
     let contentProgress = "";
     let contentBuildToken = 0;
     let contentByPath = new Map<string, MarkdownContentFile>();
+    let corpus: Bm25Corpus<MarkdownContentFile> | null = null;
 
     const setActive = (next: number) => {
         if (!results.length) return;
@@ -237,7 +252,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         }
         const query = input.value.trim();
         const contentSuffix = contentMode
-            ? ` · 全文${contentTruncated ? "（索引已截断）" : ""}`
+            ? ` · 全文${contentTruncated ? "（索引已截断）" : ""} · BM25`
             : "";
         meta.textContent = query
             ? `${results.length} 个结果 · ${files.length} 个文件${truncated ? "（索引已截断）" : ""}${contentSuffix}`
@@ -266,6 +281,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
                 return;
             }
             contentByPath = new Map(index.files.map((f) => [f.path, f]));
+            corpus = buildBm25Corpus(index.files);
             contentReady = true;
             contentTruncated = index.truncated;
             render();
@@ -279,9 +295,9 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
     const render = () => {
         if (!ready) return;
         const query = input.value.trim();
-        const useContent = contentMode && contentReady && query.length >= 2;
+        const useContent = contentMode && contentReady && query.length >= 2 && !!corpus;
         results = useContent
-            ? rankFilesWithContent(files, contentByPath, query)
+            ? rankFilesWithContent(files, contentByPath, corpus!, query)
             : rankFiles(files, query).map((file) => ({...file}));
         active = 0;
         updateMeta();
