@@ -36,6 +36,7 @@ import {cm6FormatToolbar} from "./cm6-format-toolbar";
 import {cm6SyncEmbeds} from "./cm6-sync-embeds";
 import {cm6MystDirectives} from "./cm6-myst";
 import {cm6LmathPlots} from "./cm6-lmath";
+import {cm6MediaEmbed} from "./cm6-media-embed";
 import {BLOCK_FONT_FAMILY, BLOCK_FONT_SIZE, BLOCK_LINE_HEIGHT} from "./monaco-block";
 import {getLinkIndex} from "../utils/wikilink";
 import {searchBlocksForRef} from "../utils/backlink";
@@ -75,6 +76,8 @@ export interface Cm6MarkdownOptions {
     mystDirectives?: boolean;
     /** LMath 最小函数图(_graph/_system/_derivate)；只覆盖 CM6 编辑/阅读态 */
     lmath?: boolean;
+    /** 远程媒体嵌入块(media-extended 最小版)；只覆盖 CM6 编辑/阅读态 */
+    mediaEmbed?: boolean;
     currentPath?: string;
     onOpenEmbed?: (path: string) => void;
     /** 思源块只读预览:开 = [[ 混合候选(文件 + 思源块)+ siyuan://blocks 链接
@@ -1025,6 +1028,8 @@ export function createCm6MarkdownEditor(
                 : []),
             // LMath 图块只认 _graph/_system/_derivate 三种语言，先于通用代码块接管
             ...(opts.lmath ? [Prec.high(cm6LmathPlots())] : []),
+            // 远程媒体块只认 ```media，先于通用代码块接管
+            ...(opts.mediaEmbed ? [Prec.high(cm6MediaEmbed())] : []),
             cm6MarkdownRender({resolveImageSrc: opts.resolveImageSrc}),
             // 表格可视化编辑(cm6-table.ts):光标在表格内时 Tab/Enter/方向键按
             // 单元格导航,粘贴 HTML 表格/TSV 自动转 markdown 表;点击渲染表格的

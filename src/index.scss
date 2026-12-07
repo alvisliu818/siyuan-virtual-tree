@@ -11753,3 +11753,99 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-size: 12px;
     word-break: break-word;
 }
+
+/* 远程媒体嵌入：```media（media-extended 最小版） */
+.syfe-media-embed {
+    margin: 8px 0;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--b3-theme-background);
+}
+.syfe-media-embed__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-surface);
+}
+.syfe-media-embed__badge {
+    flex: 0 0 auto;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--b3-theme-primary-lightest);
+    color: var(--b3-theme-primary);
+    font-size: 11px;
+    line-height: 1.5;
+}
+.syfe-media-embed__badge--youtube { background: #fde8e8; color: #b42318; }
+.syfe-media-embed__badge--bilibili { background: #e8f4ff; color: #1677b3; }
+.syfe-media-embed__badge--vimeo { background: #e8f7ff; color: #0b7fa8; }
+.syfe-media-embed__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 600;
+}
+.syfe-media-embed__open {
+    flex: 0 0 auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    font-size: 11px;
+    padding: 2px 8px;
+    cursor: pointer;
+}
+.syfe-media-embed__open:hover { background: var(--b3-theme-surface); }
+.syfe-media-embed__stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    overflow: hidden;
+    background: #000;
+}
+.syfe-media-embed__stage--link {
+    background: var(--b3-theme-surface);
+    padding: 14px;
+}
+.syfe-media-embed__iframe {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+}
+.syfe-media-embed__media {
+    display: block;
+    width: 100%;
+    max-height: 100%;
+}
+.syfe-media-embed__link {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-primary);
+    font-size: 13px;
+}
+.syfe-media-embed__meta {
+    padding: 5px 10px;
+    border-top: 1px solid var(--b3-border-color);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-media-embed__error {
+    padding: 14px 12px;
+    color: var(--b3-theme-error);
+    font-size: 12px;
+    word-break: break-word;
+}
