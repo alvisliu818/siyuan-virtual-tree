@@ -33,6 +33,7 @@
 - **SQL 查询**:从 Obsidian super-useful-sql 迁移,设置 → 工具与诊断 → SQL 查询,直接查思源内核数据库(blocks / refs / attributes / assets / spans),内置常用查询,结果可复制为 Markdown 表格
 - **插件诊断**:从 Obsidian diagnostics 迁移,设置 → 工具与诊断 → 插件诊断,汇总环境、挂载树、双链索引、插件数据文件和最近错误,生成可复制的 Markdown 报告
 - **Shell 命令**:从 Obsidian shellcommands 迁移的桌面端最小版,设置 → 工具与诊断或命令面板「运行 Shell 命令」;自定义命令名/命令/工作目录/Shell(cmd、PowerShell、bash 等),支持 `{{workspace}}`、`{{data}}`、`{{file}}`、`{{file_dir}}`、`{{file_name}}`、`{{date}}`、`{{time}}`、`{{date:格式}}` 变量;输出可复制或插入当前 Markdown 页签,命令超时/输出有上限;命令只在本机执行,不内置任何系统命令
+- **高级 URI**:从 Obsidian advanced-uri 迁移的思源等价版;命令面板「高级 URI」或设置行打开执行框,支持 `obsidian://advanced-uri?…` / `adv-uri`,可按 `filepath`/`filename` 打开,`append`/`prepend`/`overwrite`/`new` 写入,`heading`/`block`/`line` 定位插入,`search`/`searchregex` 替换,`exists`/`reveal`、执行插件命令;文档内的高级 URI 链接点击会被插件捕获,写操作/命令先确认;Obsidian 专属 `workspace`/`canvas` 等明确报错
 - **Markdown 自动保存**:从 Obsidian save-control 迁移,设置 → 文件与打开 → Markdown 自动保存,可配置停顿 15/30/60/120 秒后自动保存;默认关闭,只保存有未保存修改的页签
 - **文档要点**:从 Obsidian doc-assist 迁移的只读提取,设置 → 文件与打开 →「提取文档要点…」或命令面板,扫描当前可见 Markdown 的标题/加粗/高亮/斜体/下划线/行内代码/代码块/标签/双链/链接/块引用,按类别筛选,点击跳行,可复制为 Markdown 列表;不修改文档
 - **文档清洗**:从 Obsidian doc-assist 迁移的写入型清洗,设置 → 文件与打开 →「文档清洗…」或命令面板,支持压缩连续空行、去行尾空白(保留两空格硬换行)、中英文加空格、移除不可见字符、清理 AI 引用标记;左右预览,点击「应用并保存」才写回,只处理当前源码页签;代码围栏内不处理,不调用 AI

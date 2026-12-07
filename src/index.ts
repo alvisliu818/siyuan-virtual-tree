@@ -120,6 +120,7 @@ import {initScrollPositions} from "./extensions/scroll-positions";
 import {initStyleSettings} from "./utils/style-settings";
 import {initShellCommands} from "./utils/shell-commands";
 import {openShellCommandsDialog} from "./components/shell-commands-dialog";
+import {openAdvancedUriDialog, installAdvancedUriLinkHandler} from "./utils/advanced-uri";
 import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
@@ -368,6 +369,8 @@ export default class FileEditorPlugin extends Plugin {
     private _unregisterDocExternalFiles?: () => void;
     // 顶部「+」劫持的 document 监听注销(不摘的话禁用插件后「+」仍被旧监听接管)
     private _unregisterNewTabHijack?: () => void;
+    // 文档内 obsidian://advanced-uri 链接捕获注销
+    private _unregisterAdvancedUri?: () => void;
     // 切换思源文档后刷新文件树的防抖 timer(见 switch-protyle 监听)
     private _docSwitchRefreshTimer?: number;
     // 全局阅读模式:Markdown 默认只读打开
@@ -717,7 +720,8 @@ export default class FileEditorPlugin extends Plugin {
         // 接管思源顶部「+」:点击改为打开新标签页(设置里可关闭,恢复原生新建文档);
         // 返回注销函数(onunload 摘除,防止思源重载插件后旧监听残留、点一次开两个标签页)
         this._unregisterNewTabHijack = installNewTabHijack(this as any, () => this.config.newTabReplacePlus !== false);
-
+        // 文档内高级 URI 链接:只捕获 obsidian://advanced-uri / adv-uri
+        this._unregisterAdvancedUri = installAdvancedUriLinkHandler(this as any);
         // 图标主题就绪/切换:文件树、页签头、新标签页都要按新的主题重画。
         // 扩展是异步加载的,它们首屏渲染时常还没有主题(画出来是思源内置图标),
         // 这里补画一次即可保证「一开始就显示虚拟文档树同款图标」。
@@ -824,6 +828,12 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "runShellCommand",
             hotkey: "",
             callback: () => openShellCommandsDialog(this as any),
+        });
+        // 命令:高级 URI(替代 Obsidian advanced-uri 的本地协议入口)
+        this.addCommand({
+            langKey: "advancedUri",
+            hotkey: "",
+            callback: () => openAdvancedUriDialog(this as any),
         });
         this.addCommand({
             langKey: "openAiChat",
@@ -1553,6 +1563,7 @@ export default class FileEditorPlugin extends Plugin {
             this._unregisterDocOpenTakeover?.();
             this._unregisterDocExternalFiles?.();
             this._unregisterNewTabHijack?.();
+            this._unregisterAdvancedUri?.();
             if (this._docSwitchRefreshTimer) {
                 window.clearTimeout(this._docSwitchRefreshTimer);
                 this._docSwitchRefreshTimer = undefined;
@@ -2621,6 +2632,12 @@ export default class FileEditorPlugin extends Plugin {
         shellCommandsBtn.textContent = "管理 Shell 命令…";
         shellCommandsBtn.addEventListener("click", () => openShellCommandsDialog(this as any));
         addRow("tools", "Shell 命令", "从 Obsidian shellcommands 迁移的最小版：保存常用系统命令并从命令面板打开运行；支持工作空间/当前文件/日期变量，输出可复制或插入当前 Markdown 笔记；仅桌面端，命令由你自己定义并承担风险", shellCommandsBtn);
+
+        const advUriBtn = document.createElement("button");
+        advUriBtn.className = "b3-button b3-button--outline";
+        advUriBtn.textContent = "执行高级 URI…";
+        advUriBtn.addEventListener("click", () => openAdvancedUriDialog(this as any));
+        addRow("tools", "高级 URI", "从 Obsidian advanced-uri 迁移的思源等价版：命令面板或本行打开执行框，支持 obsidian://advanced-uri?… 与 adv-uri；可按 filepath/filename 打开，append/prepend/overwrite/new 写入，heading/block/line 定位插入，search/searchregex 替换，exists/reveal，执行插件命令；文档内的高级 URI 链接点击也会被插件捕获（写操作/命令先确认）；Obsidian 专属 workspace/canvas 等明确报错", advUriBtn);
 
         // 双链:隐藏编辑区入链/出链面板(隐藏后不扫描)
         this.backlinkPanelHiddenInput = document.createElement("input");
