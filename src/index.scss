@@ -4003,6 +4003,33 @@ button.syfe-editor__arrow--exp:hover {
     font-size: 12px;
 }
 
+.syfe-start__dlog-wrap {
+    cursor: pointer;
+}
+
+.syfe-start__dlog {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.syfe-start__dlog-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-start__dlog-head strong {
+    font-weight: 600;
+}
+
+.syfe-start__dlog-row {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
 .syfe-start__heatmap {
     display: grid;
     grid-auto-flow: column;
