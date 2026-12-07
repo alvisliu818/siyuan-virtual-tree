@@ -340,6 +340,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private newTabShowRecentInput?: HTMLInputElement;
     private newTabShowFavoritesInput?: HTMLInputElement;
     private newTabShowPlannerInput?: HTMLInputElement;
+    private newTabShowDashboardInput?: HTMLInputElement;
     private newTabSectionOrderInput?: HTMLInputElement;
     private newTabItemSortSelect?: HTMLSelectElement;
     private newTabPlannerOrderInput?: HTMLInputElement;
@@ -3522,6 +3523,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.newTabShowPlannerInput.className = "b3-switch";
         addRow("newTab", "显示「习惯与目标」", "目标进度、今日习惯(可点打卡)、倒数日、当月日历的速览卡片;需先启用「习惯与目标」模块", this.newTabShowPlannerInput);
 
+        this.newTabShowDashboardInput = document.createElement("input");
+        this.newTabShowDashboardInput.type = "checkbox";
+        this.newTabShowDashboardInput.className = "b3-switch";
+        addRow("newTab", "显示「今日概览」", "从 Obsidian Hearth 迁移的仪表盘核心子集:文档总数、今日新建、今日更新与最近修改的 6 篇文档(点一行直接打开)。数据来自内核 SQL,不读文件、不建索引;Hearth 的 40+ 卡片与自由布局不迁", this.newTabShowDashboardInput);
+
         this.newTabSectionOrderInput = document.createElement("input");
         this.newTabSectionOrderInput.className = "b3-text-field";
         this.newTabSectionOrderInput.type = "text";
@@ -3711,6 +3717,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.newTabShowRecentInput) this.newTabShowRecentInput.checked = this.config.newTabShowRecent !== false;
         if (this.newTabShowFavoritesInput) this.newTabShowFavoritesInput.checked = this.config.newTabShowFavorites !== false;
         if (this.newTabShowPlannerInput) this.newTabShowPlannerInput.checked = this.config.newTabShowPlanner !== false;
+        if (this.newTabShowDashboardInput) this.newTabShowDashboardInput.checked = this.config.newTabShowDashboard !== false;
         if (this.newTabSectionOrderInput) this.newTabSectionOrderInput.value = this.config.newTabSectionOrder || "pinned,recent,favorites,planner";
         if (this.newTabItemSortSelect) this.newTabItemSortSelect.value = this.config.newTabItemSort || "time";
         if (this.newTabPlannerOrderInput) this.newTabPlannerOrderInput.value = this.config.newTabPlannerOrder || "goals,habits,countdowns,calendar";
@@ -3857,6 +3864,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             newTabShowRecent: this.newTabShowRecentInput?.checked ?? true,
             newTabShowFavorites: this.newTabShowFavoritesInput?.checked ?? true,
             newTabShowPlanner: this.newTabShowPlannerInput?.checked ?? true,
+            newTabShowDashboard: this.newTabShowDashboardInput?.checked ?? true,
             newTabSectionOrder: (this.newTabSectionOrderInput?.value || "").trim() || DEFAULT_CONFIG.newTabSectionOrder,
             newTabItemSort: (this.newTabItemSortSelect?.value as "time" | "name" | "type") || "time",
             newTabPlannerOrder: (this.newTabPlannerOrderInput?.value || "").trim() || DEFAULT_CONFIG.newTabPlannerOrder,
