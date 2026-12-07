@@ -176,7 +176,7 @@ function buildViewerDOM(container: HTMLElement): ViewerDOM {
                 <button class="b3-button b3-button--text" data-action="save" title="另存为">另存为</button>
                 <button class="b3-button b3-button--text" data-action="info" title="查看尺寸与 EXIF 信息">信息</button>
                 <span class="syfe-image__sep"></span>
-                <button class="b3-button b3-button--text" data-action="ai" title="用 AI 识别图片">AI 识图</button>
+                <button class="b3-button b3-button--text" data-action="ai" title="用 AI 识别图片并生成搜索索引 JSON">AI 识图</button>
                 <button class="b3-button b3-button--text" data-action="ocr" title="用 AI 提取图片中的文字">提取文字</button>
                 <span class="syfe-image__info"></span>
             </div>
@@ -443,6 +443,7 @@ function createViewer(dom: ViewerDOM, plugin: IPluginForImageTab, tab: ImageTabI
                 void openAiImageAnalyzeDialog(plugin as any, path, {
                     title: "提取图片文字",
                     initialPrompt: "请提取图片中的全部文字，保持原有换行和段落顺序。只输出识别到的文字，不要描述图片；没有文字时输出空内容。",
+                    structured: false,
                 });
                 break;
         }

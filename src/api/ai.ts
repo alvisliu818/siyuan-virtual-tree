@@ -58,14 +58,14 @@ function contentOf(json: any): string {
     return "";
 }
 
-export async function chatCompletion(cfg: AiConfig, messages: AiMessage[]): Promise<string> {
+export async function chatCompletion(cfg: AiConfig, messages: AiMessage[], options: {temperature?: number} = {}): Promise<string> {
     const url = endpointOf(cfg.baseUrl);
     const headers: Record<string, string> = {"Content-Type": "application/json"};
     if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
     const body = JSON.stringify({
         model: cfg.model,
         messages,
-        temperature: 0.7,
+        temperature: options.temperature ?? 0.7,
         stream: false,
     });
     const resp = await httpRequest(url, {method: "POST", headers, body});
