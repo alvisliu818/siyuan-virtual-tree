@@ -6,11 +6,16 @@
 // 不做 Logseq 的整篇接管、拖拽、多选、页面属性编辑、查询和闪卡；
 // 文件仍然是标准 Markdown，关掉扩展即可回到普通编辑。
 import {showMessage} from "siyuan";
+import Vditor from "vditor";
 import {EditorState, type Extension, type Range} from "@codemirror/state";
 import {
     Decoration, EditorView, ViewPlugin, WidgetType, keymap,
     type DecorationSet, type ViewUpdate,
 } from "@codemirror/view";
+import {readTextFile} from "../api/file";
+import {dirname, joinPath} from "../utils/path";
+import {resolveWikilink} from "../utils/wikilink";
+import {VDITOR_CDN, ensureVditorCSS} from "../utils/vditor-assets";
 import {cycleTaskLine, findLogseqBlock} from "../utils/logseq";
 import {findLogseqBlockAnywhere} from "../utils/logseq-index";
 
@@ -18,12 +23,16 @@ const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 const TASK_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)(TODO|DOING|DONE)\b/;
 const REF_RE = /\(\(([A-Za-z0-9_-]{1,64})\)\)/g;
 const EMBED_RE = /\{\{embed\s+\(\(([A-Za-z0-9_-]{1,64})\)\)\}\}/g;
+const PAGE_EMBED_RE = /\{\{embed\s+\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]\}\}/g;
 const INLINE_CODE_RE = /`[^`\n]*`/g;
+const MAX_EMBED_CHARS = 200_000;
 
 interface LogseqOptions {
     currentPath?: string;
     /** 跨文件命中后由宿主打开文件并定位（path, 1-based line） */
     onOpenExternal?: (path: string, line: number) => void;
+    /** 页面嵌入的「打开」按钮 */
+    onOpenPage?: (path: string) => void;
 }
 
 function blockedRanges(text: string): Array<{from: number; to: number}> {
@@ -178,6 +187,155 @@ class BlockEmbedWidget extends WidgetType {
     }
 }
 
+class PageEmbedWidget extends WidgetType {
+    constructor(
+        readonly target: string,
+        readonly alias: string,
+        readonly currentPath: string,
+        readonly onOpen?: (path: string) => void,
+        readonly onResolved?: () => void,
+    ) {
+        super();
+    }
+
+    eq(other: PageEmbedWidget): boolean {
+        return other.target === this.target
+            && other.alias === this.alias
+            && other.currentPath === this.currentPath;
+    }
+
+    get estimatedHeight(): number {
+        return 260;
+    }
+
+    toDOM(view: EditorView): HTMLElement {
+        const box = document.createElement("section");
+        box.className = "syfe-sync-embeds syfe-logseq-page-embed";
+        const head = document.createElement("div");
+        head.className = "syfe-sync-embeds__head";
+        const title = document.createElement("span");
+        title.className = "syfe-sync-embeds__title";
+        title.textContent = `页面嵌入 · ${this.alias || this.target}`;
+        head.appendChild(title);
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "syfe-sync-embed__open";
+        open.textContent = "打开";
+        open.style.marginLeft = "auto";
+        open.addEventListener("mousedown", (e) => e.preventDefault());
+        open.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const path = box.dataset.path;
+            if (path && this.onOpen) this.onOpen(path);
+        });
+        head.appendChild(open);
+        box.appendChild(head);
+
+        const body = document.createElement("div");
+        body.className = "syfe-sync-embeds__body";
+        const content = document.createElement("div");
+        content.className = "syfe-sync-embed__content vditor-reset";
+        content.textContent = "正在加载…";
+        body.appendChild(content);
+        box.appendChild(body);
+
+        ensureVditorCSS();
+        void this.render(content, box, open, view);
+        return box;
+    }
+
+    private async render(
+        content: HTMLDivElement,
+        box: HTMLElement,
+        open: HTMLButtonElement,
+        view: EditorView,
+    ): Promise<void> {
+        const path = await resolvePagePath(this.target, this.currentPath);
+        if (!path) {
+            content.textContent = `无法解析页面：${this.target}`;
+            content.classList.add("is-error");
+            open.style.display = "none";
+            this.onResolved?.();
+            return;
+        }
+        box.dataset.path = path;
+        open.title = `打开：${path}`;
+        try {
+            const text = await readTextFile(path);
+            if (!text) {
+                content.textContent = "目标文件为空";
+                return;
+            }
+            if (isMissingFilePayload(text)) {
+                content.textContent = `目标文件不存在或无法读取：${path}`;
+                content.classList.add("is-error");
+                return;
+            }
+            const clipped = text.length > MAX_EMBED_CHARS
+                ? `${text.slice(0, MAX_EMBED_CHARS)}\n\n…（内容过长，已截断）`
+                : text;
+            await Vditor.preview(content, stripFrontmatter(clipped), {
+                mode: themeMode(),
+                cdn: VDITOR_CDN,
+                theme: {current: themeMode(), path: `${VDITOR_CDN}/dist/css/content-theme`},
+            });
+            content.querySelectorAll("a").forEach((a) => {
+                a.setAttribute("target", "_blank");
+                a.setAttribute("rel", "noreferrer");
+            });
+        } catch (e) {
+            content.textContent = `读取失败：${(e as Error)?.message || e}`;
+            content.classList.add("is-error");
+        } finally {
+            if (box.isConnected) view.requestMeasure();
+            this.onResolved?.();
+        }
+    }
+
+    ignoreEvent(): boolean {
+        return true;
+    }
+}
+
+function themeMode(): "dark" | "light" {
+    return document.documentElement.classList.contains("theme-dark") ? "dark" : "light";
+}
+
+function stripFrontmatter(text: string): string {
+    if (!/^---\r?\n/.test(text)) return text;
+    const end = text.indexOf("\n---", 3);
+    if (end < 0) return text;
+    const after = text.indexOf("\n", end + 4);
+    return after >= 0 ? text.slice(after + 1) : "";
+}
+
+function isMissingFilePayload(text: string): boolean {
+    const t = text.trim();
+    if (!t.startsWith("{") || !/"code"\s*:/.test(t)) return false;
+    try {
+        const body = JSON.parse(t);
+        return typeof body?.code === "number" && body.code !== 0;
+    } catch {
+        return false;
+    }
+}
+
+async function resolvePagePath(target: string, fromPath: string): Promise<string | null> {
+    const core = target.split("#")[0]!.trim();
+    if (!core) return null;
+    const resolved = await resolveWikilink(core, dirname(fromPath));
+    let path = resolved?.path || "";
+    if (!path) {
+        const guess = core.startsWith("/") ? core : joinPath(dirname(fromPath), core);
+        path = guess;
+        if (!/\.[A-Za-z0-9]+$/.test(path)) path += ".md";
+    } else if (!/\.[A-Za-z0-9]+$/.test(path)) {
+        path += ".md";
+    }
+    return path || null;
+}
+
 function buildDecorations(state: EditorState, view: EditorView, opts: LogseqOptions): DecorationSet {
     const ranges: Array<Range<Decoration>> = [];
     const lines = state.doc.toString().split("\n");
@@ -220,6 +378,23 @@ function buildDecorations(state: EditorState, view: EditorView, opts: LogseqOpti
                     info?.text || "",
                     !!info,
                     (x) => jump(x, view, opts),
+                    () => view.requestMeasure(),
+                ),
+            }).range(from, to));
+        }
+
+        PAGE_EMBED_RE.lastIndex = 0;
+        let pm: RegExpExecArray | null;
+        while ((pm = PAGE_EMBED_RE.exec(text)) !== null) {
+            const from = line.from + pm.index;
+            const to = from + pm[0].length;
+            if (blocked.some((b) => from < line.from + b.to && to > line.from + b.from)) continue;
+            ranges.push(Decoration.replace({
+                widget: new PageEmbedWidget(
+                    pm[1]!.trim(),
+                    (pm[2] || "").trim(),
+                    opts.currentPath || "",
+                    opts.onOpenPage,
                     () => view.requestMeasure(),
                 ),
             }).range(from, to));
