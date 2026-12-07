@@ -13857,3 +13857,47 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
         color: var(--b3-theme-on-surface-light, #888);
     }
 }
+
+// 合并挂载对话框(从已挂载文件夹里选 2+ 个源,虚拟合并显示)
+.syfe-merge {
+    &__hint {
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--b3-theme-on-surface-light, #888);
+        margin-bottom: 10px;
+    }
+
+    &__list {
+        max-height: 320px;
+        overflow: auto;
+        border: 1px solid var(--b3-border-color, #ddd);
+        border-radius: 4px;
+        padding: 4px 6px;
+    }
+
+    &__row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 2px;
+        cursor: pointer;
+    }
+
+    &__name {
+        flex: 0 0 auto;
+        max-width: 40%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__path {
+        flex: 1 1 auto;
+        min-width: 0;
+        font-size: 12px;
+        color: var(--b3-theme-on-surface-light, #888);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+}

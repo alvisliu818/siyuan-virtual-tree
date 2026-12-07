@@ -42,6 +42,7 @@ import {
 } from "./native-fs";
 import {isLibraryPath} from "../utils/library-path";
 import {libraryListDir, libraryRemove, libraryRename, redirectLibraryPath} from "./library";
+import {getMergeSources, isMergePath, joinMergeSourcePath, mergePathOf, mergeRelOf, mergeUidOf} from "../utils/merge-mount";
 
 // 文件访问多后端:
 // - 内核路径(工作空间根相对路径:/data/...、/conf/...、/ 等,见 isKernelPath) → 思源内核 /api/file/*
@@ -80,6 +81,8 @@ export async function postJSON<T = any>(url: string, data: any): Promise<T> {
 // 读取文本文件内容(/api/file/getFile 返回原始二进制,必须用原生 fetch)
 // 自动检测编码:UTF-8 优先,失败回退 GBK(保存时统一写回 UTF-8)
 export async function readTextFile(path: string): Promise<string> {
+    // 合并挂载:先按源顺序定位真实文件,再走正常读取
+    if (isMergePath(path)) return readTextFile(await resolveMergePath(path));
     path = redirectLibraryPath(path);
     // 百度网盘路径走网盘接口下载
     if (isBaiduPath(path)) return decodeAuto(new Uint8Array(await bdDownloadFile(path)));
@@ -114,6 +117,7 @@ export async function readTextFile(path: string): Promise<string> {
 
 // 读取二进制文件内容
 export async function readBinaryFile(path: string): Promise<ArrayBuffer> {
+    if (isMergePath(path)) return readBinaryFile(await resolveMergePath(path));
     path = redirectLibraryPath(path);
     // 百度网盘路径走网盘接口下载
     if (isBaiduPath(path)) return bdDownloadFile(path);
@@ -137,6 +141,8 @@ export async function readBinaryFile(path: string): Promise<ArrayBuffer> {
 // 写入文件内容(/api/file/putFile,multipart)
 export async function writeFile(path: string, content: string): Promise<void> {
     bumpScanVersion();
+    // 合并挂载:已存在的文件写回它所在的源;新文件落到第一个源
+    if (isMergePath(path)) return writeFile(await resolveMergePath(path, true), content);
     if (isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path)) throw new Error("动作挂载为只读(点击条目执行;编辑请右键「编辑…」)");
     if (isWeblinkPath(path) || isBmarksPath(path)) throw new Error("链接/收藏挂载为只读");
     if (isOutlookPath(path)) throw new Error("邮箱挂载为只读,不支持修改邮件");
@@ -164,6 +170,7 @@ export async function writeFile(path: string, content: string): Promise<void> {
 // 用于 Office 文档(docx/xlsx/pptx)等二进制格式的保存
 export async function writeBinaryFile(path: string, data: ArrayBuffer | Uint8Array): Promise<void> {
     bumpScanVersion();
+    if (isMergePath(path)) return writeBinaryFile(await resolveMergePath(path, true), data);
     if (isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path)) throw new Error("动作挂载为只读");
     if (isWeblinkPath(path) || isBmarksPath(path)) throw new Error("链接/收藏挂载为只读");
     if (isOutlookPath(path)) throw new Error("邮箱挂载为只读,不支持修改邮件");
@@ -196,8 +203,77 @@ export async function writeBinaryFile(path: string, data: ArrayBuffer | Uint8Arr
     if (json.code !== 0) throw new Error(json.msg || `写入文件失败: ${path}`);
 }
 
+// ===== 合并挂载(union mount)=====
+// 虚拟路径 merge://<uid>[/<相对路径>] 不落盘:
+//   目录 → 各源对应相对目录的并集(同名目录继续合并,同名文件以靠前的源为准)
+//   文件 → 按源顺序找到第一个存在该文件的源;新建文件落到第一个源
+// 删除/改名/建目录等跨源语义不明确的操作在各自入口显式拒绝。
+
+// 列出合并目录:逐个源读同名相对目录,按文件名去重合并
+async function readMergeDir(path: string): Promise<DirEntry[]> {
+    const uid = mergeUidOf(path);
+    const rel = mergeRelOf(path);
+    const sources = getMergeSources(uid);
+    if (sources.length === 0) {
+        throw new Error("合并挂载的源已不存在(挂载项可能已被取消挂载)");
+    }
+    const out: DirEntry[] = [];
+    const index = new Map<string, number>();
+    for (const src of sources) {
+        if (isMergePath(src)) continue; // 不允许合并挂载套合并挂载
+        let list: DirEntry[] = [];
+        try {
+            list = await readDir(joinMergeSourcePath(src, rel));
+        } catch (e) {
+            // 某个源没有这一层目录/暂时不可达:跳过,不影响其它源
+            console.warn("[siyuan-file-editor] merge readDir skipped source:", src, rel, e);
+            continue;
+        }
+        for (const e of Array.isArray(list) ? list : []) {
+            const name = String(e?.name || "");
+            if (!name) continue;
+            const hit = index.get(name);
+            if (hit === undefined) {
+                index.set(name, out.length);
+                out.push({...e, path: mergePathOf(uid, rel ? `${rel}/${name}` : name)});
+            } else if (e.isDir && !out[hit].isDir) {
+                // 一边是文件一边是目录:按目录处理,展开时继续合并
+                out[hit] = {...out[hit], isDir: true, size: 0};
+            }
+        }
+    }
+    return out;
+}
+
+// 把合并路径落到真实源路径。
+// forWrite=false:必须找到真实存在的文件(读);forWrite=true:找不到时落到第一个源(新建)。
+export async function resolveMergePath(path: string, forWrite = false): Promise<string> {
+    const uid = mergeUidOf(path);
+    const rel = mergeRelOf(path);
+    const sources = getMergeSources(uid);
+    if (sources.length === 0) throw new Error("合并挂载的源已不存在(挂载项可能已被取消挂载)");
+    if (!rel) throw new Error("合并挂载的根目录不能直接读写文件");
+    const slash = rel.lastIndexOf("/");
+    const dirRel = slash >= 0 ? rel.slice(0, slash) : "";
+    const name = slash >= 0 ? rel.slice(slash + 1) : rel;
+    for (const src of sources) {
+        if (isMergePath(src)) continue;
+        try {
+            const list = await readDir(joinMergeSourcePath(src, dirRel));
+            if (Array.isArray(list) && list.some(e => String(e?.name || "") === name && !e.isDir)) {
+                return joinMergeSourcePath(src, rel);
+            }
+        } catch {
+            // 该源没有这层目录,继续看下一个源
+        }
+    }
+    if (forWrite) return joinMergeSourcePath(sources[0], rel);
+    throw new Error(`合并挂载中找不到文件: ${name}`);
+}
+
 // 创建目录(/api/file/putFile,isDir=true)
 export async function mkdir(path: string): Promise<void> {
+    if (isMergePath(path)) throw new Error("合并挂载是只读的目录视图:新建目录请在某个源文件夹里操作");
     if (isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path)) throw new Error("动作挂载为只读");
     if (isWeblinkPath(path) || isBmarksPath(path)) throw new Error("链接/收藏挂载为只读");
     if (isOutlookPath(path)) throw new Error("邮箱挂载为只读,不支持新建");
@@ -225,6 +301,8 @@ export async function mkdir(path: string): Promise<void> {
 // 列出目录内容(/api/file/readDir)
 // 兼容多种响应格式:data 可能是 {entries:[...]},也可能是数组,也可能是 null
 export async function readDir(path: string): Promise<DirEntry[]> {
+    // 合并挂载:多源目录并集(条目 path 改写为 merge:// 子路径,逐级可展开)
+    if (isMergePath(path)) return readMergeDir(path);
     // 百度网盘路径走网盘列目录接口(条目自带 bdpan:// 子路径)
     if (isBaiduPath(path)) return bdListDir(path);
     if (isOneDrivePath(path)) return odListDir(path);
@@ -248,6 +326,7 @@ export async function readDir(path: string): Promise<DirEntry[]> {
 // 重命名/移动文件(/api/file/renameFile)
 export async function renameFile(path: string, newPath: string): Promise<void> {
     bumpScanVersion();
+    if (isMergePath(path) || isMergePath(newPath)) throw new Error("合并挂载是只读的联合视图:改名请到对应的源文件夹里操作");
     if (isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path) || isWeblinkPath(newPath) || isBmarksPath(newPath)) throw new Error("动作挂载为只读(改名用右键「重命名」改显示名)");
     if (isWeblinkPath(path) || isBmarksPath(path) || isWeblinkPath(newPath) || isBmarksPath(newPath)) throw new Error("链接/收藏挂载为只读");
     if (isOutlookPath(path) || isOutlookPath(newPath)) throw new Error("邮箱挂载为只读,不支持改名");
@@ -264,6 +343,7 @@ export async function renameFile(path: string, newPath: string): Promise<void> {
 // 删除文件或目录(/api/file/removeFile)
 export async function removeFile(path: string, path2?: string): Promise<void> {
     bumpScanVersion();
+    if (isMergePath(path)) throw new Error("合并挂载是只读的联合视图:删除请到对应的源文件夹里操作");
     if (isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path)) throw new Error("动作挂载为只读(移除请右键「取消挂载」)");
     if (isWeblinkPath(path) || isBmarksPath(path)) throw new Error("链接/收藏挂载为只读");
     if (isOutlookPath(path)) throw new Error("邮箱挂载为只读,不支持删除邮件(请到邮箱客户端操作)");
@@ -279,6 +359,7 @@ export async function removeFile(path: string, path2?: string): Promise<void> {
 
 // 复制文件(/api/file/copyFile)
 export async function copyFile(src: string, dest: string): Promise<void> {
+    if (isMergePath(src) || isMergePath(dest)) throw new Error("合并挂载是只读的联合视图:复制请到对应的源文件夹里操作");
     src = redirectLibraryPath(src);
     dest = redirectLibraryPath(dest);
     // 百度网盘路径暂不支持复制(读端下载 + 写端分片上传的代价较高)
@@ -303,6 +384,7 @@ function normGuardPath(p: string): string {
 }
 
 function assertLocalBackend(p: string): void {
+    if (isMergePath(p)) throw new Error("合并挂载是只读的联合视图:移动/复制请到对应的源文件夹里操作");
     if (isBaiduPath(p)) throw new Error("百度网盘目录暂不支持移动/复制,请使用官方客户端");
     if (isGitRepoPath(p)) throw new Error("Git 仓库暂不支持移动/复制,请在仓库网页端操作");
 }

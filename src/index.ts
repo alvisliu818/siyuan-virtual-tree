@@ -54,7 +54,7 @@ import {buildEditorAllPanel, buildEditorGroupPanel, getEditorSubgroups} from "./
 import {createSettingsPanel, settingsRow, SettingsPanel} from "./settings/plugin-settings-dialog";
 // 自定义快捷键:录入(hotkeyFromEvent)+ 规范化/显示
 import {normalizeHotkeyText, formatHotkey, hotkeyFromEvent} from "./utils/hotkey";
-import {querySQL, lsNotebooks, readBinaryFile, uploadAsset} from "./api/file";
+import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile} from "./api/file";
 import {basename} from "./utils/path";
 import {isMobileFrontend} from "./utils/platform";
 import {openCreateSiyuanDocDialog, fileBaseName} from "./components/siyuan-new-doc";
@@ -201,7 +201,7 @@ import {registerDocExternalFilesMenu} from "./protyle/doc-external-files";
 import {registerMountMenu} from "./protyle/mount-menu";
 import {registerCodeBlockRun, disposeCodeBlockRun} from "./protyle/code-block-run";
 import {loadCodeBlockRunData, flushCodeBlockRunData} from "./protyle/code-block-run-store";
-import {initMountTree, reloadMountTreeIfChanged, migrateSyDocMounts, SYFE_RELATION_TREE_CHANGED_EVENT, getRoots, ensureLibraryMount} from "./mount-tree";
+import {initMountTree, reloadMountTreeIfChanged, migrateSyDocMounts, SYFE_RELATION_TREE_CHANGED_EVENT, getRoots, ensureLibraryMount, addMergeMount, removeMountItem} from "./mount-tree";
 import {createMountTreeDockConfig} from "./dock/mount-tree-dock";
 import {createBacklinkDockConfig} from "./dock/backlink-dock";
 import {createTerminalDockConfig} from "./dock/terminal-dock";
@@ -2155,6 +2155,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 脚本/测试用:后台扫描根(不可用时返回 null)
     daemonScanRoots() {
         return daemonScanRoots();
+    }
+
+    // 脚本/测试用:新建合并挂载(源为已挂载文件夹路径,至少两个)
+    addMergeMount(name: string, sources: string[], parentUid?: string | null) {
+        return addMergeMount(this, {name, sources}, parentUid ?? null);
+    }
+
+    // 脚本/测试用:读合并挂载目录(验证多源并集)
+    mergeReadDir(path: string) {
+        return readDir(path);
+    }
+
+    // 脚本/测试用:读合并挂载里的文件(验证按源顺序落到真实文件)
+    mergeReadText(path: string) {
+        return readTextFile(path);
+    }
+
+    // 脚本/测试用:写合并挂载里的文件(已有→写回所在源;新文件→第一个源)
+    mergeWriteText(path: string, content: string) {
+        return writeFile(path, content);
+    }
+
+    // 脚本/测试用:取消挂载(清理测试用合并挂载)
+    removeMountTest(uid: string) {
+        return removeMountItem(this, uid);
     }
 
     // 脚本/测试用:后台服务发现信息(pid/端口/版本)
