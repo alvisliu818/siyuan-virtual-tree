@@ -250,14 +250,18 @@ function renderRotateHandle(el: ExcalidrawElement): string {
         + `<circle class="syfe-excalidraw__rotate" data-excalidraw-rotate="1" cx="${cx}" cy="${hatch}" r="5"/>`;
 }
 
-function renderSvg(elements: ExcalidrawElement[], selectedId: string, files?: Record<string, any>): string {
+function renderSvg(elements: ExcalidrawElement[], selectedIds: string[] = [], files?: Record<string, any>, primaryId = ""): string {
+    const selectedSet = new Set(selectedIds);
     return elements.map((el, index) => {
         const inner = renderElement(el, files);
         if (!inner) return "";
         const id = String(el.id || `el-${index}`);
-        const isSelected = id === selectedId;
+        const isSelected = selectedSet.has(id);
         const selected = isSelected ? " syfe-excalidraw__el--selected" : "";
-        const handles = isSelected ? renderHandles(el) + renderResizeHandles(el) + renderRotateHandle(el) : "";
+        // 多选时只给主选元素画手柄，避免一张图铺满缩放/旋转控件。
+        const handles = isSelected && id === primaryId
+            ? renderHandles(el) + renderResizeHandles(el) + renderRotateHandle(el)
+            : "";
         return `<g class="syfe-excalidraw__el${selected}" data-excalidraw-id="${esc(id)}">${inner}${handles}</g>`;
     }).join("");
 }
@@ -354,9 +358,11 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             let doc: any = null;
             let elements: ExcalidrawElement[] = [];
             let selectedId = "";
+            let selectedIds = new Set<string>();
             let editing = false;
             let dirty = false;
             let dragId = "";
+            let dragStartPositions = new Map<string, {x: number; y: number}>();
             let dragHandleIndex = -1;
             let resizeHandle = "";
             let rotating = false;
@@ -392,19 +398,28 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 strokeWidthSelect.value = String([1, 2, 4, 6].includes(width) ? width : 2);
             };
             const renderAll = (): void => {
-                svg.innerHTML = renderSvg(elements, selectedId, doc?.files);
+                svg.innerHTML = renderSvg(elements, Array.from(selectedIds), doc?.files, selectedId);
                 syncInspector();
             };
-            const selectElement = (id: string, group: Element): void => {
-                selectedId = id;
-                stage.querySelectorAll(".syfe-excalidraw__el--selected").forEach(el => el.classList.remove("syfe-excalidraw__el--selected"));
-                group.classList.add("syfe-excalidraw__el--selected");
-                syncInspector();
+            const selectElement = (id: string, _group: Element, additive = false): void => {
+                if (additive) {
+                    if (selectedIds.has(id)) {
+                        selectedIds.delete(id);
+                        if (selectedId === id) selectedId = Array.from(selectedIds).pop() || "";
+                    } else {
+                        selectedIds.add(id);
+                        selectedId = id;
+                    }
+                } else {
+                    selectedIds = new Set([id]);
+                    selectedId = id;
+                }
+                renderAll();
             };
             const clearSelection = (): void => {
                 selectedId = "";
-                stage.querySelectorAll(".syfe-excalidraw__el--selected").forEach(el => el.classList.remove("syfe-excalidraw__el--selected"));
-                syncInspector();
+                selectedIds = new Set();
+                renderAll();
             };
             const setEditing = (value: boolean): void => {
                 editing = value;
@@ -412,6 +427,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 editBtn.textContent = value ? "完成" : "编辑";
                 if (!value) {
                     selectedId = "";
+                    selectedIds = new Set();
                     renderAll();
                 }
             };
@@ -434,6 +450,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     return;
                 }
                 selectedId = "";
+                selectedIds = new Set();
                 markDirty();
                 renderAll();
                 updateHistoryButtons();
@@ -505,6 +522,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 }
                 elements.push(el);
                 selectedId = id;
+                selectedIds = new Set([id]);
                 setEditing(true);
                 markDirty();
                 renderAll();
@@ -512,12 +530,11 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             };
 
             const deleteSelected = (): void => {
-                if (!selectedId) return;
-                const index = elements.findIndex(el => String(el.id || "") === selectedId);
-                if (index < 0) return;
+                if (!selectedIds.size) return;
                 const before = snapshot();
-                elements.splice(index, 1);
+                elements = elements.filter(el => !selectedIds.has(String(el.id || "")));
                 selectedId = "";
+                selectedIds = new Set();
                 markDirty();
                 renderAll();
                 pushUndo(before);
@@ -586,7 +603,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             };
 
             const buildSvg = (box: Box, scale = 1): string => {
-                const body = renderSvg(elements, "", doc?.files)
+                const body = renderSvg(elements, [], doc?.files)
                     .replace(/var\(--b3-theme-surface\)/g, "#ffffff")
                     .replace(/var\(--b3-theme-background\)/g, "#ffffff")
                     .replace(/var\(--b3-theme-on-surface-light\)/g, "#888888")
@@ -662,10 +679,11 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
             redoBtn.addEventListener("click", redo);
             inspector.addEventListener("pointerdown", (e: PointerEvent) => e.stopPropagation());
             const applyToSelected = (apply: (el: ExcalidrawElement) => void): void => {
-                const el = elements.find(item => String(item.id || "") === selectedId);
-                if (!el) return;
+                if (!selectedIds.size) return;
                 const before = snapshot();
-                apply(el);
+                for (const el of elements) {
+                    if (selectedIds.has(String(el.id || ""))) apply(el);
+                }
                 markDirty();
                 renderAll();
                 pushUndo(before);
@@ -770,11 +788,20 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     const id = target.getAttribute("data-excalidraw-id") || "";
                     const el = elements.find(item => String(item.id || "") === id);
                     if (el) {
-                        selectedId = id;
-                        if (el.type === "text") {
+                        const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+                        const wasSelected = selectedIds.has(id);
+                        if (additive) {
+                            selectElement(id, target, true);
+                        } else if (!wasSelected) {
                             selectElement(id, target);
                         } else {
+                            // 已有多选时点其中一项，保留其他选中项，只把主手柄移过去。
+                            selectedId = id;
                             renderAll();
+                        }
+                        if (!selectedIds.has(id)) {
+                            stage.style.cursor = "";
+                            return;
                         }
                         dragId = id;
                         dragHandleIndex = -1;
@@ -786,12 +813,17 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                         dragStartClientY = e.clientY;
                         dragStartX = n(el.x);
                         dragStartY = n(el.y);
+                        dragStartPositions = new Map(
+                            elements
+                                .filter(item => selectedIds.has(String(item.id || "")))
+                                .map(item => [String(item.id || ""), {x: n(item.x), y: n(item.y)}]),
+                        );
                         capturePointer(e.pointerId);
                         stage.style.cursor = "move";
                         return;
                     }
                 }
-                if (editing && selectedId) {
+                if (editing && selectedIds.size) {
                     clearSelection();
                 }
                 panning = true;
@@ -868,12 +900,21 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     return;
                 }
                 if (dragId) {
-                    const el = elements.find(item => String(item.id || "") === dragId);
+                    const primary = elements.find(item => String(item.id || "") === dragId);
                     const rect = stage.getBoundingClientRect();
-                    if (!el || !rect.width || !rect.height) return;
+                    if (!primary || !rect.width || !rect.height) return;
                     dragMoved = true;
-                    el.x = dragStartX + (e.clientX - dragStartClientX) * view.width / rect.width;
-                    el.y = dragStartY + (e.clientY - dragStartClientY) * view.height / rect.height;
+                    const dx = (e.clientX - dragStartClientX) * view.width / rect.width;
+                    const dy = (e.clientY - dragStartClientY) * view.height / rect.height;
+                    const positions = dragStartPositions.size
+                        ? dragStartPositions
+                        : new Map([[dragId, {x: dragStartX, y: dragStartY}]]);
+                    for (const [id, start] of positions) {
+                        const targetEl = elements.find(item => String(item.id || "") === id);
+                        if (!targetEl) continue;
+                        targetEl.x = start.x + dx;
+                        targetEl.y = start.y + dy;
+                    }
                     markDirty();
                     renderAll();
                     return;
@@ -895,6 +936,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                 rotating = false;
                 dragMoved = false;
                 dragBefore = "";
+                dragStartPositions = new Map();
                 panning = false;
                 stage.style.cursor = "";
             };
@@ -934,7 +976,7 @@ export function createExcalidrawTabConfig(_plugin: IPluginForExcalidrawTab) {
                     setEditing(false);
                     return;
                 }
-                if (editing && selectedId && (e.key === "Delete" || e.key === "Backspace")) {
+                if (editing && selectedIds.size && (e.key === "Delete" || e.key === "Backspace")) {
                     e.preventDefault();
                     deleteSelected();
                 }
