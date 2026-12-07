@@ -336,3 +336,60 @@ export function looksLikeExpression(text: string): boolean {
     if (FUNCTIONS[s.toLowerCase().split("(")[0]] !== undefined) return true;
     return false;
 }
+
+// ==== GROUP BY 的聚合列 ====
+//
+// 聚合函数不能像普通函数那样先求值再调用：count() 要知道整组有多少行，
+// sum(rating) 要拿到字段名而不是某一行求出来的值。所以单独识别这几种写法，
+// 由调用方按组计算。
+
+export interface AggregateSpec {
+    fn: "count" | "sum" | "avg" | "min" | "max";
+    /** 参与聚合的字段/表达式；count 可为空 */
+    field?: string;
+}
+
+const AGG_RE = /^(count|sum|avg|min|max)\s*\(\s*([^()]*?)\s*\)$/i;
+const FIELD_NAME_RE = /^[A-Za-z_\u4e00-\u9fa5][\w.\u4e00-\u9fa5]*$/;
+
+/** `count()` / `sum(rating)` 这类整列聚合；不是这种形式返回 null。 */
+export function parseAggregate(expr: string): AggregateSpec | null {
+    const src = String(expr || "").trim();
+    // length(rows) 是 Dataview 里惯用的「每组多少条」，等价于 count()
+    if (/^length\s*\(\s*rows\s*\)$/i.test(src)) return {fn: "count"};
+    const m = AGG_RE.exec(src);
+    if (!m) return null;
+    const fn = m[1].toLowerCase() as AggregateSpec["fn"];
+    const field = (m[2] || "").trim();
+    if (!field) return {fn};
+    // 参数必须是字段名（或字段表达式），否则交给普通表达式求值（如 sum("1,2,3")）
+    if (!FIELD_NAME_RE.test(field)) return null;
+    return {fn, field};
+}
+
+/** 数字优先的字符串比较（与属性查询的排序口径一致）。 */
+export function compareValues(a: string, b: string): number {
+    const na = toNumber(a);
+    const nb = toNumber(b);
+    if (na !== null && nb !== null) return na - nb;
+    return String(a ?? "").localeCompare(String(b ?? ""), "zh-CN", {numeric: true, sensitivity: "base"});
+}
+
+/**
+ * 按组计算一个聚合列的展示值。
+ * @param values 组内每一条在该字段上的取值（空串表示没有值）
+ */
+export function aggregateCell(spec: AggregateSpec, values: string[]): string {
+    if (spec.fn === "count") return String(values.length);
+    const present = values.map(v => String(v ?? "").trim()).filter(v => v !== "");
+    if (spec.fn === "sum" || spec.fn === "avg") {
+        const nums = present.map(toNumber).filter((n): n is number => n !== null);
+        if (!nums.length) return "";
+        const total = nums.reduce((s, n) => s + n, 0);
+        const out = spec.fn === "sum" ? total : total / nums.length;
+        return toText(Math.round(out * 1000) / 1000);
+    }
+    if (!present.length) return "";
+    const sorted = present.slice().sort(compareValues);
+    return spec.fn === "min" ? sorted[0] : sorted[sorted.length - 1];
+}

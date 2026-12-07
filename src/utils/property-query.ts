@@ -8,10 +8,20 @@
 // 表达式由 utils/query-expr.ts 求值（纯函数、可单测）；数据来自属性画廊同一套
 // frontmatter 扫描（scanPropertyNotes），所以只读、零依赖，字段值保持原始文本；
 // 排序时两边都是数字才按数字比。
-// 仍然不做：GROUP BY、FLATTEN、TASK/CALENDAR、JS。
+// 仍然不做：FLATTEN、TASK/CALENDAR、JS。
 import {normalizePath} from "./path";
 import {scanPropertyNotes, type PropertyNote} from "./property-browser";
-import {evalExpression, looksLikeExpression, splitTopLevel, toNumber, toText, type ExprContext} from "./query-expr";
+import {
+    evalExpression,
+    looksLikeExpression,
+    parseAggregate,
+    aggregateCell,
+    splitTopLevel,
+    toNumber,
+    toText,
+    type AggregateSpec,
+    type ExprContext,
+} from "./query-expr";
 
 export type QueryKind = "table" | "list";
 export type QueryOp = "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains";
@@ -21,6 +31,8 @@ export interface QueryField {
     label: string;
     /** key 是表达式（rating * 2 / length(tags)）时为原文，否则为空 */
     expr?: string;
+    /** key 是整列聚合（count() / sum(rating)）时的解析结果，只在 GROUP BY 下生效 */
+    agg?: AggregateSpec;
 }
 
 export interface QueryCondition {
@@ -40,6 +52,8 @@ export interface PropertyQuery {
     sort?: {field: string; desc: boolean};
     limit: number;
     raw: string;
+    /** GROUP BY 的字段或表达式；有值时按组出一行 */
+    groupBy?: string;
 }
 
 export interface PropertyQueryRow {
@@ -55,9 +69,11 @@ export interface PropertyQueryResult {
     scanned: number;
     skipped: number;
     truncated: boolean;
+    /** GROUP BY 时的分组数（未分组为 undefined） */
+    groupCount?: number;
 }
 
-const CLAUSE_RE = /\b(FROM|WHERE|SORT|LIMIT)\b/i;
+const CLAUSE_RE = /\b(FROM|WHERE|GROUP\s+BY|SORT|LIMIT)\b/i;
 const COND_RE = /^(.*?)\s*(contains|!=|>=|<=|=|>|<)\s*(.*)$/i;
 
 function unquote(s: string): string {
@@ -78,8 +94,9 @@ function parseFields(raw: string): QueryField[] {
         const key = (as ? as[1] : item).trim();
         if (!key) continue;
         const label = (as ? as[2] : key).trim().replace(/^["']|["']$/g, "") || key;
-        const expr = looksLikeExpression(key) ? key : undefined;
-        out.push({key, label, expr});
+        const agg = parseAggregate(key) ?? undefined;
+        const expr = agg ? undefined : (looksLikeExpression(key) ? key : undefined);
+        out.push({key, label, expr, agg});
     }
     return out.length ? out : [{key: "title", label: "title"}];
 }
@@ -123,15 +140,18 @@ export function parsePropertyQuery(input: string): PropertyQuery {
     let conditionGroups: QueryCondition[][] = [];
     let sort: {field: string; desc: boolean} | undefined;
     let limit = 200;
+    let groupBy: string | undefined;
     const fromM = /\bFROM\s+(?:"([^"]+)"|'([^']+)'|([^\s]+))/i.exec(rest);
     if (fromM) from = unquote(fromM[1] ?? fromM[2] ?? fromM[3] ?? "");
-    const whereM = /\bWHERE\s+([\s\S]+?)(?=\s+\bSORT\b|\s+\bLIMIT\b|$)/i.exec(rest);
+    const groupM = /\bGROUP\s+BY\s+([\s\S]+?)(?=\s+\bSORT\b|\s+\bLIMIT\b|$)/i.exec(rest);
+    if (groupM) groupBy = groupM[1].trim();
+    const whereM = /\bWHERE\s+([\s\S]+?)(?=\s+\b(GROUP\s+BY|SORT|LIMIT)\b|$)/i.exec(rest);
     if (whereM) conditionGroups = parseConditions(whereM[1]);
     const sortM = /\bSORT\s+([\s\S]+?)(?:\s+(ASC|DESC))?(?=\s+\bLIMIT\b|$)/i.exec(rest);
     if (sortM) sort = {field: sortM[1].trim(), desc: (sortM[2] || "").toUpperCase() === "DESC"};
     const limitM = /\bLIMIT\s+(\d+)/i.exec(rest);
     if (limitM) limit = Math.max(1, Math.min(1000, Number(limitM[1]) || 200));
-    return {kind, fields, from, conditionGroups, sort, limit, raw};
+    return {kind, fields, from, conditionGroups, sort, limit, raw, groupBy};
 }
 
 function fieldValue(note: PropertyNote, field: string): string {
@@ -214,8 +234,30 @@ function rowCells(note: PropertyNote, query: PropertyQuery): string[] {
         if (!f.expr && (key === "updated" || key === "file.mtime" || key === "mtime") && note.updatedMs > 0) {
             return new Date(note.updatedMs).toLocaleString("zh-CN", {hour12: false});
         }
+        if (f.agg) return aggregateForField(f.agg, [note]);
         return valueOf(note, f.key);
     });
+}
+
+// ==== GROUP BY ====
+//
+// 每组的展示值：聚合列按整组算，其余列取组内第一条（Dataview 也是这个口径）。
+// 点击行打开的就是那第一条笔记 —— 分组视图更多是"看分布"，不是逐条点开。
+function aggregateForField(spec: AggregateSpec, notes: PropertyNote[]): string {
+    if (spec.fn === "count") return String(notes.length);
+    const values = notes.map(n => (spec.field ? valueOf(n, spec.field) : ""));
+    return aggregateCell(spec, values);
+}
+
+function cellForField(field: QueryField, notes: PropertyNote[]): string {
+    if (field.agg) return aggregateForField(field.agg, notes);
+    const first = notes[0];
+    if (!first) return "";
+    const key = field.key.toLowerCase();
+    if (!field.expr && (key === "updated" || key === "file.mtime" || key === "mtime") && first.updatedMs > 0) {
+        return new Date(first.updatedMs).toLocaleString("zh-CN", {hour12: false});
+    }
+    return valueOf(first, field.key);
 }
 
 export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<typeof scanPropertyNotes>>): PropertyQueryResult {
@@ -226,6 +268,48 @@ export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<type
         if (!query.conditionGroups.length) return true;
         return query.conditionGroups.some(group => group.every(c => matches(n, c)));
     });
+
+    if (query.groupBy) {
+        const buckets = new Map<string, PropertyNote[]>();
+        for (const note of matchedNotes) {
+            const key = valueOf(note, query.groupBy).trim();
+            const list = buckets.get(key);
+            if (list) list.push(note);
+            else buckets.set(key, [note]);
+        }
+        let groups = Array.from(buckets.entries()).map(([key, notes]) => ({key, notes}));
+        if (query.sort) {
+            const {field, desc} = query.sort;
+            const qFields = query.fields;
+            const sortField: QueryField = qFields.find(f => f.key === field || f.label === field) ?? {key: field, label: field};
+            groups.sort((a, b) => {
+                const c = compare(cellForField(sortField, a.notes), cellForField(sortField, b.notes));
+                return desc ? -c : c;
+            });
+        } else {
+            groups.sort((a, b) => compare(a.key, b.key));
+        }
+        const headers = query.kind === "list"
+            ? [query.groupBy, "数量"]
+            : [query.groupBy, ...query.fields.map(f => f.label)];
+        const rows = groups.slice(0, query.limit).map(group => ({
+            note: group.notes[0],
+            cells: query.kind === "list"
+                ? [group.key, String(group.notes.length)]
+                : [group.key, ...query.fields.map(f => cellForField(f, group.notes))],
+        }));
+        return {
+            query,
+            headers,
+            rows,
+            matched: matchedNotes.length,
+            scanned: scanned.scanned,
+            skipped: scanned.skipped,
+            truncated: scanned.truncated,
+            groupCount: groups.length,
+        };
+    }
+
     if (query.sort) {
         const {field, desc} = query.sort;
         matchedNotes.sort((a, b) => {

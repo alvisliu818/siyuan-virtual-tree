@@ -23,7 +23,7 @@ export function openPropertyQueryDialog(plugin: Plugin): void {
     const dialog = new Dialog({
         title: "属性查询（Dataview 简化版）",
         content: `<div class="b3-dialog__content syfe-pquery">
-            <div class="syfe-pquery__hint">支持 <code>TABLE 字段1, 字段2</code> / <code>LIST</code>，可接 <code>FROM "目录"</code> 或 <code>FROM #标签</code>、<code>WHERE 字段 = "值" AND 字段2 >= 3</code>（也支持 <code>OR</code>）、<code>SORT 字段 DESC</code>、<code>LIMIT 50</code>。字段可用 frontmatter 键，或 <code>title / path / tags / updated</code>；也能写表达式列，如 <code>rating * 2 AS "加权分"</code>、<code>length(tags) AS "标签数"</code>，函数有 length / round / upper / lower / contains / default / join / sum / min / max / date。</div>
+            <div class="syfe-pquery__hint">支持 <code>TABLE 字段1, 字段2</code> / <code>LIST</code>，可接 <code>FROM "目录"</code> 或 <code>FROM #标签</code>、<code>WHERE 字段 = "值" AND 字段2 >= 3</code>（也支持 <code>OR</code>）、<code>SORT 字段 DESC</code>、<code>LIMIT 50</code>。字段可用 frontmatter 键，或 <code>title / path / tags / updated</code>；也能写表达式列，如 <code>rating * 2 AS "加权分"</code>、<code>length(tags) AS "标签数"</code>，函数有 length / round / upper / lower / contains / default / join / sum / min / max / date；再加 <code>GROUP BY status</code> 就按组出一行，组内可用 <code>count()</code> / <code>sum(rating)</code> / <code>avg(rating)</code> / <code>min(updated)</code> / <code>max(score)</code> 做整列聚合。</div>
             <textarea class="b3-text-field syfe-pquery__input" id="syfe-pquery-input" spellcheck="false">${escapeHTML(DEFAULT_QUERY)}</textarea>
             <div class="syfe-pquery__actions">
                 <button class="b3-button b3-button--text" id="syfe-pquery-sample">填入示例</button>
@@ -109,7 +109,9 @@ export function openPropertyQueryDialog(plugin: Plugin): void {
                 cachedAt = Date.now();
             }
             result = runPropertyQuery(input.value, cachedScan);
-            statusEl.textContent = `扫描 ${result.scanned} 篇，匹配 ${result.matched} 条，显示 ${result.rows.length} 条`;
+            statusEl.textContent = typeof result.groupCount === "number"
+                ? `扫描 ${result.scanned} 篇，匹配 ${result.matched} 条，分成 ${result.groupCount} 组，显示 ${result.rows.length} 行`
+                : `扫描 ${result.scanned} 篇，匹配 ${result.matched} 条，显示 ${result.rows.length} 条`;
             copyBtn.disabled = result.rows.length === 0;
             render();
         } catch (e) {
