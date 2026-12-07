@@ -9,6 +9,14 @@ import {querySQL} from "../api/file";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {dailyLogStreak, listDailyLogs, summarizeLogs, todayKeyOf, type DailyLogEntry, type DailyLogSummary} from "../utils/daily-log";
 
+interface DashTaskRow {
+    text: string;
+    due: string;
+    completed: string;
+    path: string;
+    line: number;
+}
+
 interface DashStats {
     total: number;
     todayNew: number;
@@ -38,6 +46,11 @@ function shortTime(stamp: string): string {
 
 let cached: DashStats | null = null;
 let loading = false;
+const TASK_TTL = 5 * 60 * 1000;
+let taskRows: DashTaskRow[] | null = null;
+let taskLoadedAt = 0;
+let taskLoading = false;
+let taskError = "";
 
 function statCell(id: string, label: string, value: number | null): string {
     return `<div class="syfe-start__dash-stat">
@@ -97,6 +110,45 @@ function dailyLogCardHTML(entries: DailyLogEntry[], summary: DailyLogSummary, st
     </div>`;
 }
 
+function taskCardHTML(): string {
+    if (!taskRows) {
+        if (taskError) return `<div class="syfe-start__dash-empty">${esc(taskError)}</div>`;
+        return `<div class="syfe-start__dash-empty">扫描中…</div>`;
+    }
+    if (!taskRows.length) return `<div class="syfe-start__dash-empty">没有未完成任务</div>`;
+    return taskRows.slice(0, 5).map(row => `<div class="syfe-start__dash-row syfe-start__dash-task"
+        data-dash-task-path="${esc(row.path)}" data-dash-task-line="${row.line}" title="${esc(row.text)}">
+        <span class="syfe-start__dash-doc">${esc(row.text)}</span>
+        <span class="syfe-start__dash-time">${esc(row.due || "无日期")}</span>
+    </div>`).join("");
+}
+
+async function loadDashboardTasks(plugin: any): Promise<void> {
+    if (!plugin?.runPropertyQuery || taskLoading) return;
+    if (taskRows && Date.now() - taskLoadedAt < TASK_TTL) return;
+    taskLoading = true;
+    taskError = "";
+    const el = document.getElementById("syfe-dash-tasks");
+    if (el) el.innerHTML = taskCardHTML();
+    try {
+        const result = await plugin.runPropertyQuery("TASK WHERE !completed SORT due ASC LIMIT 5");
+        taskRows = (result?.rows || []).map((row: any) => ({
+            text: String(row.cells?.[0] || ""),
+            due: String(row.cells?.[1] || ""),
+            completed: String(row.cells?.[2] || ""),
+            path: String(row.note?.path || ""),
+            line: Number(row.line) || 0,
+        })).filter((row: DashTaskRow) => row.text && row.path);
+        taskLoadedAt = Date.now();
+    } catch (e) {
+        taskError = `任务扫描失败：${(e as Error)?.message || e}`;
+    } finally {
+        taskLoading = false;
+        const current = document.getElementById("syfe-dash-tasks");
+        if (current) current.innerHTML = taskCardHTML();
+    }
+}
+
 /** 渲染「今日概览」分区；数据异步补齐（缓存命中时直接出数）。 */
 export function startDashboardSectionHTML(plugin?: any): string {
     const s = cached;
@@ -132,6 +184,10 @@ export function startDashboardSectionHTML(plugin?: any): string {
             <div class="syfe-start__dash-card">
                 <div class="syfe-start__dash-title">每日记录 <span class="syfe-start__dash-hint">Momentum 今日摘要</span></div>
                 <div id="syfe-dash-dlog" data-dash-action="daily-log" class="syfe-start__dlog-wrap">统计中…</div>
+            </div>
+            <div class="syfe-start__dash-card">
+                <div class="syfe-start__dash-title">待办 <span class="syfe-start__dash-hint">TASK 未完成</span></div>
+                <div id="syfe-dash-tasks" class="syfe-start__dash-list">${taskCardHTML()}</div>
             </div>
             <div class="syfe-start__dash-card syfe-start__dash-card--wide">
                 <div class="syfe-start__dash-title">活动热力图 <span class="syfe-start__dash-hint">近 12 周新建文档</span></div>
@@ -192,6 +248,7 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
                 dlogEl.textContent = "每日记录读取失败";
             }
         }
+        if (plugin) void loadDashboardTasks(plugin);
     } catch (e) {
         console.warn("[siyuan-virtual-tree] 今日概览取数失败:", e);
         const listEl = document.getElementById("syfe-dash-recent");
@@ -230,6 +287,19 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
                 (plugin?.commands || []).find((c: any) => c.langKey === langKey)?.callback?.();
             } catch (err) {
                 console.warn("[siyuan-virtual-tree] 快捷入口执行失败:", err);
+            }
+        }
+        return true;
+    }
+    const taskRow = (e.target as HTMLElement).closest("[data-dash-task-path]") as HTMLElement | null;
+    if (taskRow) {
+        const path = taskRow.dataset.dashTaskPath || "";
+        const line = Number(taskRow.dataset.dashTaskLine) || 1;
+        if (path) {
+            try {
+                plugin?.openFileAtLine?.(path, line);
+            } catch (err) {
+                console.warn("[siyuan-virtual-tree] 打开任务失败:", err);
             }
         }
         return true;
