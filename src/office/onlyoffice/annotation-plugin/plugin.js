@@ -35,6 +35,7 @@
         color: "yellow",
         busy: false,
         refreshing: false,
+        refreshPending: false,
         bubbleSuppressed: false,
         suppressUntil: 0,
         toastTimer: 0,
@@ -333,11 +334,18 @@
         } catch (e) { /* ignore */ }
     }
 
+    function sameRect(a, b) {
+        if (!a || !b) return a === b;
+        return Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 &&
+            Math.abs(a.w - b.w) < 0.5 && Math.abs(a.h - b.h) < 0.5;
+    }
+
     function setSelectionText(text, rect) {
         var next = String(text || "").trim();
-        var changed = next !== state.selectedText;
+        var nextRect = next && rect ? {x: rect.x, y: rect.y, w: rect.w, h: rect.h} : null;
+        var changed = next !== state.selectedText || !sameRect(nextRect, state.selectionRect);
         state.selectedText = next;
-        state.selectionRect = next && rect ? {x: rect.x, y: rect.y, w: rect.w, h: rect.h} : null;
+        state.selectionRect = nextRect;
         state.selectionStart = next && rect && typeof rect.start === "number" ? rect.start : null;
         state.selectionEnd = next && rect && typeof rect.end === "number" ? rect.end : null;
         if (changed && Date.now() > state.suppressUntil) state.bubbleSuppressed = false;
@@ -346,12 +354,29 @@
                 ? "已选中 " + next.length + " 个字符，点浮出的「标注」"
                 : "选中正文文字，点浮出的「标注」";
         }
-        postSelection();
+        // 轮询每 650ms 跑一次；选区和坐标都没变时不用重复 postMessage，
+        // 否则滚动后无限重复的旧 quote 会把引擎里的气泡按旧坐标摆回去。
+        if (changed) postSelection();
     }
 
-    function selectionBounds() {
+    // 一次 callCommand 同时取「文本 + 坐标 + start/end」：
+    // 原来 GetSelectedText 和 asc_GetSelectionBounds 是两次异步调用，
+    // 在程序化选中/键盘选中时容易一前一后错位，甚至把刷新标志卡住。
+    function selectionSnapshot() {
         return callCommand(function () {
             try {
+                var text = "";
+                var start = null, end = null;
+                try {
+                    var sel = Api.GetDocument().GetRangeBySelect();
+                    if (sel) {
+                        if (sel.GetText) text = String(sel.GetText() || "");
+                        start = sel.GetStartPos();
+                        end = sel.GetEndPos();
+                    }
+                } catch (e) { /* ignore */ }
+                text = text.replace(/\r/g, "").trim();
+
                 var bounds = editor.asc_GetSelectionBounds();
                 if (!bounds || !bounds.length) return null;
                 var xs = [], ys = [];
@@ -362,28 +387,38 @@
                     ys.push(Number(p[1]) || 0);
                 }
                 if (!xs.length || !ys.length) return null;
+
                 var st = editor.wa || {};
                 var dpr = Number(st.whf) || window.devicePixelRatio || 1;
-                var zoom = Number(st.rp) || 100;
-                var scale = zoom / 100 / dpr;
+                // asc_GetSelectionBounds() 返回的是「已经按当前缩放画好」的
+                // 画布像素：100% 时 [648,252]，110% 时同一处变成 [738,197]。
+                // 因此这里只按设备像素比折回 CSS 像素，绝不能再除一次 wa.rp，
+                // 否则 110%/150% 缩放下气泡会整体往左上飘。
+                var scale = 1 / dpr;
                 var minX = Math.min.apply(Math, xs);
                 var maxX = Math.max.apply(Math, xs);
                 var minY = Math.min.apply(Math, ys);
                 var maxY = Math.max.apply(Math, ys);
-                // 记下选区在文档里的字符位置。重复文字时，后面创建高亮
-                // 用 start/end 精确命中用户选中的那一处，而不是永远标第一处。
-                var start = null, end = null;
-                try {
-                    var sel = Api.GetDocument().GetRangeBySelect();
-                    if (sel) {
-                        start = sel.GetStartPos();
-                        end = sel.GetEndPos();
-                    }
-                } catch (e) { /* ignore */ }
+
+                // 多行选区只拿第一行的左右边界做锚点。用整体包围盒会把气泡
+                // 顶到两行中间，甚至在跨越整页时跑到屏幕外。
+                var topLeft = null, topRight = null;
+                for (var j = 0; j < bounds.length; j++) {
+                    var q = bounds[j];
+                    if (!q || q.length < 2) continue;
+                    if (Math.abs((Number(q[1]) || 0) - minY) > 0.75) continue;
+                    var qx = Number(q[0]) || 0;
+                    if (topLeft === null || qx < topLeft) topLeft = qx;
+                    if (topRight === null || qx > topRight) topRight = qx;
+                }
+                if (topLeft === null) topLeft = minX;
+                if (topRight === null) topRight = maxX;
+
                 return {
-                    x: (Number(st.ma) || 0) + minX * scale,
+                    text: text,
+                    x: (Number(st.ma) || 0) + topLeft * scale,
                     y: (Number(st.ka) || 64) + minY * scale,
-                    w: Math.max(1, (maxX - minX) * scale),
+                    w: Math.max(1, (topRight - topLeft) * scale),
                     h: Math.max(1, (maxY - minY) * scale),
                     start: start,
                     end: end
@@ -396,23 +431,30 @@
         });
     }
 
+    function finishRefresh() {
+        state.refreshing = false;
+        if (state.refreshPending) {
+            state.refreshPending = false;
+            refreshSelection();
+        }
+    }
+
     function refreshSelection() {
-        if (state.refreshing) return Promise.resolve();
+        if (state.refreshing) {
+            state.refreshPending = true;
+            return Promise.resolve();
+        }
         state.refreshing = true;
-        return call("GetSelectedText").then(function (text) {
-            var quote = String(text || "").trim();
-            if (!quote) {
-                state.refreshing = false;
+        return selectionSnapshot().then(function (snap) {
+            finishRefresh();
+            if (!snap || !snap.text) {
                 setSelectionText("", null);
                 return null;
             }
-            return selectionBounds().then(function (rect) {
-                state.refreshing = false;
-                setSelectionText(quote, rect);
-                return rect;
-            });
+            setSelectionText(snap.text, snap);
+            return snap;
         }).catch(function () {
-            state.refreshing = false;
+            finishRefresh();
             setSelectionText("", null);
         });
     }
@@ -900,19 +942,12 @@
         refreshSelection();
         loadAnnotations(true);
         // onSelectionChanged 在部分 ONLYOFFICE 构建里只对真实鼠标选区触发，
-        // 用低频轮询兜底，保证键盘选择、程序化选择后气泡也能跟上。
+        // 用低频轮询兜底，保证键盘选择、程序化选择、滚动和缩放后气泡都能跟上。
         setInterval(function () {
             if (state.refreshing || state.busy) return;
             // 正在浮层里写批注时不打扰编辑器焦点，也不重算选区。
             if (ui.pop && !ui.pop.hidden) return;
-            var current = state.selectedText;
-            call("GetSelectedText").then(function (text) {
-                var next = String(text || "").trim();
-                // 选区不变也重算一次坐标：滚动、缩放、右侧栏宽度变化后
-                // 气泡要跟着正文移动，不能停在旧位置。
-                if (next) refreshSelection();
-                else if (current) setSelectionText("", null);
-            }).catch(function () { /* ignore */ });
+            refreshSelection();
         }, 650);
     }
 
