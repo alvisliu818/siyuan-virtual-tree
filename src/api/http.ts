@@ -54,6 +54,18 @@ export function b64url(s: string): string {
     return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+// 跨域跳转不再转发凭据(OneDrive /content 会 302 到预签名 CDN:
+// 带 Authorization 访问 CDN 会 401,去掉后 200;Cookie 同理)
+function redirectHeaders(headers: Record<string, string>, from: URL, to: URL): Record<string, string> {
+    if (from.origin === to.origin) return headers;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+        if (/^(authorization|cookie|proxy-authorization)$/i.test(k)) continue;
+        out[k] = v;
+    }
+    return out;
+}
+
 // Node https/http 请求(桌面端):任意头、二进制 body,自动跟随 30x 跳转
 function nodeRequest(
     url: string,
@@ -83,7 +95,8 @@ function nodeRequest(
             const loc = res.headers?.location;
             if (status >= 300 && status < 400 && loc && redirects < 5) {
                 res.resume(); // 丢弃跳转响应体
-                nodeRequest(new URL(loc, u).toString(), method, headers, body, redirects + 1).then(resolve, reject);
+                const nextUrl = new URL(loc, u);
+                nodeRequest(nextUrl.toString(), method, redirectHeaders(headers, u, nextUrl), body, redirects + 1).then(resolve, reject);
                 return;
             }
             const chunks: Buffer[] = [];
