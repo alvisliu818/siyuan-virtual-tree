@@ -38,6 +38,7 @@ import {cm6MystDirectives} from "./cm6-myst";
 import {cm6LmathPlots} from "./cm6-lmath";
 import {cm6MediaEmbed} from "./cm6-media-embed";
 import {cm6MediaPlaylist} from "./cm6-media-playlist";
+import {cm6ChineseWordSelect} from "./cm6-chinese-word";
 import {cm6LogseqBlocks} from "./cm6-logseq";
 import {BLOCK_FONT_FAMILY, BLOCK_FONT_SIZE, BLOCK_LINE_HEIGHT} from "./monaco-block";
 import {getLinkIndex} from "../utils/wikilink";
@@ -70,6 +71,8 @@ export interface Cm6MarkdownOptions {
     /** 标题/列表/围栏代码任意位置折叠(obsidian fold-anywhere);缺省关闭 */
     foldAnywhere?: boolean;
     centeredCursor?: boolean;
+    /** 双击中文按词语选择(cm-chs-patch 最小版);缺省关闭 */
+    chineseWordSelect?: boolean;
     /** 顶部格式工具条(editing-toolbar 最小版);只读态不挂 */
     formatToolbar?: boolean;
     /** 同步嵌入块(sync-embeds 最小只读版);需要 currentPath 解析相对链接 */
@@ -999,6 +1002,7 @@ export function createCm6MarkdownEditor(
                 },
             }),
             ...(opts.foldAnywhere ? [cm6FoldAnywhere()] : []),
+            ...(opts.chineseWordSelect ? [cm6ChineseWordSelect()] : []),
             ...(opts.formatToolbar && !readOnly ? [cm6FormatToolbar()] : []),
             ...(opts.showMediaTimestamps && opts.onOpenMediaTime ? [cm6MediaTimestamps(opts.onOpenMediaTime, opts.onOpenMediaLoop)] : []),
             ...(opts.centeredCursor && !readOnly ? [cm6CenteredCursor()] : []),

@@ -18,6 +18,7 @@
     "openBrowser": "Web browser",
     "openRecorder": "Media recorder",
     "openStyleSettings": "Appearance variables",
+    "runShellCommand": "Run shell command",
     "openAiChat": "AI chat",
     "openVaultLog": "Vault change log",
     "openCodeSymbols": "Code symbol search",

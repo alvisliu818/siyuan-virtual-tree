@@ -57,6 +57,8 @@ export interface EditorConfig {
     // 关闭后代码块回落为 CM6 原生源码行(与点语言标签的围栏态一致)
     cm6CodeBlockMonaco: boolean;
     cm6FoldAnywhere: boolean;
+    // CM6 双击中文按词语选择(Obsidian cm-chs-patch 最小版)
+    cm6ChineseWordSelect: boolean;
     cm6CenteredCursor: boolean;
     // CM6 实时预览顶部常驻格式工具条(Obsidian editing-toolbar 最小版)
     cm6FormatToolbar: boolean;
@@ -350,6 +352,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     markdownReadingEngine: "structured", // 阅读态引擎:structured(只读实时编辑态)默认;vditor/cm6 备选
     cm6CodeBlockMonaco: true,     // CM6 代码块 Monaco 渲染/编辑默认开
     cm6FoldAnywhere: true,        // CM6 任意位置折叠默认开
+    cm6ChineseWordSelect: true,   // 双击中文按词选择默认开
     cm6CenteredCursor: false,     // 居中光标(打字机模式)默认关,避免抢滚动
     cm6FormatToolbar: false,      // CM6 顶部格式工具条默认关,避免占编辑高度
     cm6AutoCloseFence: true,      // 围栏 + Enter 自动补闭合围栏(默认开)

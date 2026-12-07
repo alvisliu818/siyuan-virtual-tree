@@ -12186,3 +12186,248 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     color: var(--b3-theme-on-surface-light);
     font-size: 11px;
 }
+
+/* Shell 命令（shellcommands 最小版） */
+.syfe-shellcmd {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-shellcmd__hint {
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 5px;
+    background: var(--b3-theme-surface-lighter, var(--b3-theme-surface));
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.55;
+
+    b {
+        color: var(--b3-theme-error);
+    }
+}
+
+.syfe-shellcmd__toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.syfe-shellcmd__status {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &.is-error {
+        color: var(--b3-theme-error);
+    }
+}
+
+.syfe-shellcmd__list {
+    flex: 1;
+    min-height: 90px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 5px;
+}
+
+.syfe-shellcmd__empty {
+    padding: 28px 16px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    text-align: center;
+}
+
+.syfe-shellcmd__row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 9px 10px;
+
+    & + & {
+        border-top: 1px solid var(--b3-border-color);
+    }
+
+    &:hover {
+        background: var(--b3-list-hover, rgba(0, 0, 0, .04));
+    }
+}
+
+.syfe-shellcmd__main {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-shellcmd__name {
+    color: var(--b3-theme-on-surface);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.syfe-shellcmd__cmd {
+    display: block;
+    margin: 3px 0;
+    overflow: hidden;
+    color: var(--b3-theme-primary);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-shellcmd__sub {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 10px;
+}
+
+.syfe-shellcmd__row-actions {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 5px;
+    padding-top: 2px;
+}
+
+.syfe-shellcmd__editor:empty {
+    display: none;
+}
+
+.syfe-shellcmd__form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--b3-theme-primary-light, var(--b3-border-color));
+    border-radius: 5px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-shellcmd__form-title {
+    color: var(--b3-theme-on-surface);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.syfe-shellcmd__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+
+    > span {
+        flex: 0 0 auto;
+    }
+
+    input, textarea, select {
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    textarea {
+        resize: vertical;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 12px;
+    }
+}
+
+.syfe-shellcmd__form-row {
+    display: flex;
+    gap: 8px;
+
+    .syfe-shellcmd__field {
+        flex: 1;
+    }
+
+    .syfe-shellcmd__field--shell {
+        flex: 0 0 190px;
+    }
+}
+
+.syfe-shellcmd__check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+
+.syfe-shellcmd__vars {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 10px;
+    line-height: 1.7;
+
+    code {
+        padding: 1px 3px;
+        border-radius: 3px;
+        background: var(--b3-theme-surface-lighter, var(--b3-theme-surface));
+        font-size: 10px;
+    }
+}
+
+.syfe-shellcmd__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.syfe-shellcmd__result {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-shellcmd__result-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+
+.syfe-shellcmd__result-status {
+    font-weight: 600;
+
+    &.is-ok {
+        color: var(--b3-theme-primary);
+    }
+
+    &.is-error {
+        color: var(--b3-theme-error);
+    }
+}
+
+.syfe-shellcmd__output {
+    flex: 1;
+    min-height: 160px;
+    margin: 0;
+    padding: 10px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 5px;
+    background: var(--b3-theme-surface-lighter, var(--b3-theme-surface));
+    color: var(--b3-theme-on-surface);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.syfe-shellcmd__result-cmd,
+.syfe-shellcmd__result-cwd {
+    overflow: hidden;
+    color: var(--b3-theme-on-surface-light);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 10px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
