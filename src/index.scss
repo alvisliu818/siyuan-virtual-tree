@@ -12653,6 +12653,77 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     gap: 10px;
 }
 
+.syfe-occ__tagbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-height: 26px;
+}
+
+.syfe-occ__taglabel {
+    flex: 0 0 auto;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+
+.syfe-occ__tagempty {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+
+.syfe-occ__tagchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 9px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font-size: 11px;
+    line-height: 1.5;
+    cursor: pointer;
+
+    &:hover {
+        border-color: var(--b3-theme-primary);
+    }
+
+    &.is-on {
+        border-color: var(--b3-theme-primary);
+        background: var(--b3-theme-primary-lightest, var(--b3-theme-surface));
+        color: var(--b3-theme-primary);
+    }
+}
+
+.syfe-occ__tagchip--edit {
+    cursor: default;
+    padding-right: 5px;
+}
+
+.syfe-occ__tagx {
+    padding: 0 2px;
+    color: var(--b3-theme-on-surface-light);
+    cursor: pointer;
+    font-size: 10px;
+
+    &:hover {
+        color: var(--b3-theme-error);
+    }
+}
+
+.syfe-occ__tagclear {
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+    cursor: pointer;
+
+    &:hover {
+        color: var(--b3-theme-primary);
+    }
+}
+
 .syfe-occ__listwrap {
     display: flex;
     flex: 0 0 42%;
@@ -12782,6 +12853,69 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     line-height: 1.7;
     white-space: pre-wrap;
     word-break: break-word;
+}
+
+.syfe-occ__review {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 9px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface-lighter, var(--b3-theme-surface));
+}
+
+.syfe-occ__reviewrow {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.syfe-occ__reviewrow--note {
+    align-items: stretch;
+}
+
+.syfe-occ__reviewlabel {
+    flex: 0 0 34px;
+    padding-top: 4px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+
+.syfe-occ__reviewtags {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-width: 0;
+}
+
+.syfe-occ__taginput {
+    flex: 1 0 150px;
+    height: 26px;
+    padding: 2px 7px;
+    font-size: 11px;
+}
+
+.syfe-occ__note {
+    flex: 1;
+    min-height: 54px;
+    min-width: 0;
+    padding: 5px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1.55;
+    resize: vertical;
+
+    &:focus {
+        border-color: var(--b3-theme-primary);
+        outline: none;
+    }
 }
 
 .syfe-occ__repo {
