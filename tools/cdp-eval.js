@@ -5,6 +5,10 @@
 // (second-instance 转发后测试库端口是随机的)。测试库窗口没开时直接报错。
 const http = require("http");
 
+// CDP 端口默认 9222(测试库实例);主库实例可能跑在别的端口(如 9221),
+// 用 SYFE_CDP_PORT 覆盖,选窗仍然按 workspaceDir 认,不按端口猜。
+const CDP_PORT = Number(process.env.SYFE_CDP_PORT || 9222);
+
 function getJson(url) {
     return new Promise((resolve, reject) => {
         http.get(url, (res) => {
@@ -58,7 +62,7 @@ async function main() {
     if (/\.js$/.test(js) && require("fs").existsSync(js)) {
         js = require("fs").readFileSync(js, "utf8");
     }
-    const targets = await getJson("http://127.0.0.1:9222/json/list");
+    const targets = await getJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
     const pages = targets.filter(t => t.type === "page" && /stage\/build\/app/.test(t.url));
     if (!pages.length) {
         console.error("no siyuan window target found");
