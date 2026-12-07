@@ -5,6 +5,7 @@
     "oneDriveSync": "OneDrive Sync",
     "webdavSync": "WebDAV Sync",
     "s3Sync": "S3 Sync",
+    "dropboxSync": "Dropbox Sync",
     "openUnlinkedFiles": "Unlinked Files",
     "openUnusedAttachments": "Unused Attachments",
     "openBrokenLinks": "Check Broken Links",
