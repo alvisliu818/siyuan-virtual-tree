@@ -6042,6 +6042,33 @@ button.syfe-editor__arrow--exp:hover {
     display: none;
 }
 
+/* 设置面板页签/分离窗口宿主 */
+.syfe-settings-tab {
+    height: 100%;
+    min-height: 0;
+
+    &__bar {
+        flex: 0 0 auto;
+        display: flex;
+        justify-content: flex-end;
+        padding: 4px 8px;
+        border-bottom: 1px solid var(--b3-border-color);
+    }
+
+    &__host {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    .syfe-set {
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+}
+
 /* 「代码编辑器」面板(编辑器父页内容) */
 .syfe-es {
     display: flex;
@@ -13926,8 +13953,7 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 }
 
 // AI 模型管理(多份模型配置 / 默认对话与识图)
-.syfe-mm {
-    display: flex;
+.syfe-mm {    display: flex;
     gap: 14px;
     height: 100%;
     min-height: 0;
@@ -14123,6 +14149,29 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
         cursor: pointer;
     }
 
+    &__prompt-btn {
+        flex: 0 0 auto;
+        padding: 1px 6px;
+        border: 1px solid var(--b3-border-color, #ddd);
+        border-radius: 3px;
+        background: transparent;
+        color: var(--b3-theme-on-surface-light, #888);
+        font-size: 10px;
+        line-height: 16px;
+        cursor: pointer;
+
+        &:hover {
+            color: var(--b3-theme-primary, #3578ff);
+            border-color: var(--b3-theme-primary, #3578ff);
+        }
+
+        &--set {
+            color: var(--b3-theme-primary, #3578ff);
+            border-color: var(--b3-theme-primary, #3578ff);
+            background: var(--b3-theme-primary-lightest, rgba(53, 120, 255, .12));
+        }
+    }
+
     &__model-status {
         flex: 0 0 auto;
         max-width: 220px;
@@ -14158,10 +14207,106 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     }
 }
 
+.syfe-mm-prompt {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    &__meta {
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--b3-theme-on-surface-light, #888);
+
+        code {
+            font-family: var(--b3-font-family-code);
+            color: var(--b3-theme-on-background);
+        }
+    }
+
+    textarea {
+        width: 100%;
+        box-sizing: border-box;
+        resize: vertical;
+        min-height: 150px;
+        font-family: var(--b3-font-family-code);
+        font-size: 12px;
+        line-height: 1.6;
+    }
+
+    &__inherit {
+        font-size: 12px;
+        color: var(--b3-theme-on-surface-light, #888);
+
+        summary {
+            cursor: pointer;
+        }
+
+        pre {
+            margin: 6px 0 0;
+            padding: 8px;
+            max-height: 140px;
+            overflow: auto;
+            white-space: pre-wrap;
+            word-break: break-word;
+            background: var(--b3-theme-surface, #f6f6f6);
+            border-radius: 4px;
+            font-family: var(--b3-font-family-code);
+        }
+    }
+
+    &__actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+}
+
+.syfe-model-tab {
+    height: 100%;
+    min-height: 0;
+
+    &__bar {
+        flex: 0 0 auto;
+        display: flex;
+        justify-content: flex-end;
+        padding: 4px 8px;
+        border-bottom: 1px solid var(--b3-border-color);
+    }
+
+    &__host {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    .syfe-embedded-dialog {
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+}
+
+.syfe-embedded-dialog {
+    position: relative;
+
+    .b3-dialog__container {
+        width: 100%;
+        height: 100%;
+        max-width: none;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+    }
+
+    .b3-dialog__content {
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+}
+
 .syfe-ai__model-select {
     max-width: 420px;
 }
-
 .syfe-ai-vision__model {
     display: flex;
     align-items: center;
