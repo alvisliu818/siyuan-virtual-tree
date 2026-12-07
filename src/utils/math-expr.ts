@@ -1,14 +1,15 @@
 // 极简数学表达式解析器（LMath 最小图形用）
 //
-// 支持一个自变量（默认 x，参数方程可传 t，极坐标可传 theta），
+// 支持变量（默认 x；参数方程传 t，极坐标传 theta；隐式方程传 x/y），
 // + - * / ^、括号、隐式乘法（2x、2sin(x)）、常量 pi/e/tau，
 // 以及常用单参/双参函数。没有 eval / new Function，
 // 因此笔记里的表达式不能执行任意 JavaScript。
 export type MathFunction = (x: number) => number;
+export type MathExpression = (scope: Record<string, number>) => number;
 
 type Node =
     | { k: "num"; v: number }
-    | { k: "var" }
+    | { k: "var"; name: string }
     | { k: "un"; op: "+" | "-"; arg: Node }
     | { k: "bin"; op: "+" | "-" | "*" | "/" | "^"; left: Node; right: Node }
     | { k: "call"; name: string; args: Node[] };
@@ -89,7 +90,10 @@ function tokenize(source: string): Token[] {
 
 class Parser {
     private pos = 0;
-    constructor(private readonly tokens: Token[], private readonly variable = "x") {}
+    private readonly variables: Set<string>;
+    constructor(private readonly tokens: Token[], variables: string[] = ["x"]) {
+        this.variables = new Set(variables.map((name) => name.toLowerCase()));
+    }
 
     parse(): Node {
         const node = this.parseAdd();
@@ -164,7 +168,7 @@ class Parser {
         }
         if (token.t === "id") {
             this.pos++;
-            if (token.v === this.variable) return {k: "var"};
+            if (this.variables.has(token.v)) return {k: "var", name: token.v};
             if (Object.prototype.hasOwnProperty.call(CONSTANTS, token.v)) {
                 return {k: "num", v: CONSTANTS[token.v]!};
             }
@@ -192,14 +196,14 @@ class Parser {
     }
 }
 
-function evaluate(node: Node, x: number): number {
+function evaluate(node: Node, scope: Record<string, number>): number {
     switch (node.k) {
         case "num": return node.v;
-        case "var": return x;
-        case "un": return node.op === "-" ? -evaluate(node.arg, x) : evaluate(node.arg, x);
+        case "var": return scope[node.name] ?? NaN;
+        case "un": return node.op === "-" ? -evaluate(node.arg, scope) : evaluate(node.arg, scope);
         case "bin": {
-            const a = evaluate(node.left, x);
-            const b = evaluate(node.right, x);
+            const a = evaluate(node.left, scope);
+            const b = evaluate(node.right, scope);
             switch (node.op) {
                 case "+": return a + b;
                 case "-": return a - b;
@@ -212,7 +216,7 @@ function evaluate(node: Node, x: number): number {
         case "call": {
             const fn = FUNCTIONS[node.name];
             if (!fn) throw new Error(`不支持函数：${node.name}`);
-            return fn(...node.args.map((arg) => evaluate(arg, x)));
+            return fn(...node.args.map((arg) => evaluate(arg, scope)));
         }
     }
 }
@@ -220,10 +224,28 @@ function evaluate(node: Node, x: number): number {
 export function compileMathExpression(source: string, variable = "x"): MathFunction {
     const normalized = normalizeMathExpression(source);
     if (!normalized) throw new Error("表达式为空");
-    const ast = new Parser(tokenize(normalized), variable).parse();
+    const name = variable.toLowerCase();
+    const ast = new Parser(tokenize(normalized), [name]).parse();
+    const scope: Record<string, number> = {[name]: 0};
     return (x: number) => {
+        scope[name] = x;
         try {
-            return evaluate(ast, x);
+            return evaluate(ast, scope);
+        } catch {
+            return NaN;
+        }
+    };
+}
+
+/** 多变量表达式，用于隐式方程 f(x,y)=0。 */
+export function compileMathExpression2(source: string, variables: string[]): MathExpression {
+    const normalized = normalizeMathExpression(source);
+    if (!normalized) throw new Error("表达式为空");
+    const names = variables.map((name) => name.toLowerCase());
+    const ast = new Parser(tokenize(normalized), names).parse();
+    return (scope: Record<string, number>) => {
+        try {
+            return evaluate(ast, scope);
         } catch {
             return NaN;
         }

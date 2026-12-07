@@ -4,7 +4,7 @@
 // 鼠标十字线读数。解析器在 utils/math-expr.ts，不使用 eval。
 import {EditorState, StateField, type Extension, type Range} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
-import {compileMathExpression, derivativeOf, type MathFunction} from "../utils/math-expr";
+import {compileMathExpression, compileMathExpression2, derivativeOf, type MathFunction} from "../utils/math-expr";
 
 const OPEN_FENCE = /^\s*```\s*(_graph|_system|_derivate)\s*$/i;
 const CLOSE_FENCE = /^\s*```\s*$/;
@@ -16,6 +16,8 @@ interface PlotSpec {
     fn?: MathFunction;
     /** 参数/极坐标曲线：t → [x,y] */
     curve?: (t: number) => [number, number];
+    /** 隐式方程 f(x,y)=0，用 marching squares 绘制 */
+    implicit?: (x: number, y: number) => number;
     tMin?: number;
     tMax?: number;
     color: string;
@@ -137,7 +139,24 @@ function buildSpecs(lang: string, source: string): PlotSpec[] {
                 color: COLORS[0]!,
             }];
         }
-        const expr = extractExpression(lines[0]!);
+        // 隐式方程：x^2 + y^2 = 4（只取第一个含 = 的表达式）
+        const first = lines[0]!;
+        const explicitForm = /^(?:y|f\s*\(\s*x\s*\))\s*=\s*([\s\S]+)$/i.exec(first);
+        const implicitForm = first.includes("=") && (!explicitForm || /\by\b/i.test(explicitForm[1]!));
+        if (implicitForm) {
+            const eq = first.indexOf("=");
+            const lhs = first.slice(0, eq).trim();
+            const rhs = first.slice(eq + 1).trim();
+            if (!lhs || !rhs) throw new Error("隐式方程缺少等号左侧或右侧");
+            if (!/[xy]/i.test(first)) throw new Error("隐式方程需要包含 x 或 y");
+            const fn = compileMathExpression2(`(${lhs})-(${rhs})`, ["x", "y"]);
+            return [{
+                label: `隐式曲线 ${first}`,
+                implicit: (x, y) => fn({x, y}),
+                color: COLORS[0]!,
+            }];
+        }
+        const expr = extractExpression(first);
         return [{label: `y = ${expr}`, fn: compileMathExpression(expr), color: COLORS[0]!}];
     }
     if (lang === "_derivate") {
@@ -237,6 +256,75 @@ class PlotRenderer {
         return this.cy - (py - this.height / 2) / this.scale;
     }
 
+    /** 用 marching squares 在屏幕网格上追踪 f(x,y)=0。 */
+    private traceImplicit(
+        ctx: CanvasRenderingContext2D,
+        fn: (x: number, y: number) => number,
+        bounds: {xMin: number; xMax: number; yMin: number; yMax: number},
+    ): void {
+        const w = this.width;
+        const h = this.height;
+        const cols = Math.max(60, Math.min(240, Math.round(w / 4)));
+        const rows = Math.max(40, Math.min(180, Math.round(h / 4)));
+        const stepX = (bounds.xMax - bounds.xMin) / cols;
+        const stepY = (bounds.yMax - bounds.yMin) / rows;
+        const cellW = w / cols;
+        const cellH = h / rows;
+        const values = new Float64Array((cols + 1) * (rows + 1));
+        for (let row = 0; row <= rows; row++) {
+            const y = bounds.yMax - row * stepY;
+            for (let col = 0; col <= cols; col++) {
+                values[row * (cols + 1) + col] = fn(bounds.xMin + col * stepX, y);
+            }
+        }
+        const point = (
+            x1: number, y1: number, v1: number,
+            x2: number, y2: number, v2: number,
+        ): [number, number] | null => {
+            if (!Number.isFinite(v1) || !Number.isFinite(v2)) return null;
+            if ((v1 >= 0) === (v2 >= 0)) return null;
+            const t = v1 / (v1 - v2);
+            return [x1 + (x2 - x1) * t, y1 + (y2 - y1) * t];
+        };
+        const segment = (a: [number, number], b: [number, number]): void => {
+            ctx.moveTo(a[0], a[1]);
+            ctx.lineTo(b[0], b[1]);
+        };
+        for (let row = 0; row < rows; row++) {
+            for (let col = 0; col < cols; col++) {
+                const i = row * (cols + 1) + col;
+                const a = values[i]!;
+                const b = values[i + 1]!;
+                const c = values[i + cols + 2]!;
+                const d = values[i + cols + 1]!;
+                if (![a, b, c, d].every(Number.isFinite)) continue;
+                const x0 = col * cellW;
+                const x1 = (col + 1) * cellW;
+                const y0 = row * cellH;
+                const y1 = (row + 1) * cellH;
+                const edges: Array<[number, number] | null> = [
+                    point(x0, y0, a, x1, y0, b),
+                    point(x1, y0, b, x1, y1, c),
+                    point(x1, y1, c, x0, y1, d),
+                    point(x0, y1, d, x0, y0, a),
+                ];
+                const hits = edges
+                    .map((p, index) => p ? {p, index} : null)
+                    .filter((item): item is {p: [number, number]; index: number} => !!item);
+                if (hits.length === 2) {
+                    segment(hits[0]!.p, hits[1]!.p);
+                } else if (hits.length === 4) {
+                    const at = (index: number) => hits.find((item) => item.index === index)!.p;
+                    const center = (a + b + c + d) / 4;
+                    const pairs = (center >= 0) === (a >= 0)
+                        ? [[0, 3], [1, 2]]
+                        : [[0, 1], [2, 3]];
+                    for (const [p, q] of pairs) segment(at(p!), at(q!));
+                }
+            }
+        }
+    }
+
     private draw(): void {
         const ctx = this.canvas.getContext("2d");
         if (!ctx || !this.width || !this.height) return;
@@ -311,8 +399,7 @@ class PlotRenderer {
             let started = false;
             let lastPy = 0;
             if (spec.curve) {
-                const steps = 1200;
-                const t0 = spec.tMin ?? 0;
+                const steps = 1200;                const t0 = spec.tMin ?? 0;
                 const t1 = spec.tMax ?? Math.PI * 2;
                 let lastPx = 0;
                 for (let i = 0; i <= steps; i++) {
@@ -333,6 +420,8 @@ class PlotRenderer {
                     lastPx = px;
                     lastPy = py;
                 }
+            } else if (spec.implicit) {
+                this.traceImplicit(ctx, spec.implicit, {xMin, xMax, yMin, yMax});
             } else if (spec.fn) {
                 for (let px = 0; px <= w; px++) {
                     const y = spec.fn(this.pxToX(px));
@@ -464,7 +553,8 @@ class LmathWidget extends WidgetType {
             return wrap;
         }
         if (this.lang === "_graph") {
-            if (specs[0]?.label.startsWith("r(")) title.textContent = "极坐标";
+            if (specs[0]?.implicit) title.textContent = "隐式曲线";
+            else if (specs[0]?.label.startsWith("r(")) title.textContent = "极坐标";
             else if (specs[0]?.curve) title.textContent = "参数曲线";
         }
 
