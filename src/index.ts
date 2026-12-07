@@ -121,6 +121,7 @@ import {initStyleSettings} from "./utils/style-settings";
 import {initShellCommands} from "./utils/shell-commands";
 import {openShellCommandsDialog} from "./components/shell-commands-dialog";
 import {openAdvancedUriDialog, installAdvancedUriLinkHandler} from "./utils/advanced-uri";
+import {openObsidianCommunityDialog} from "./components/obsidian-community-dialog";
 import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
@@ -834,6 +835,12 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "advancedUri",
             hotkey: "",
             callback: () => openAdvancedUriDialog(this as any),
+        });
+        // 命令:Obsidian 社区插件市场(浏览目录 + 克隆源码)
+        this.addCommand({
+            langKey: "obsidianCommunity",
+            hotkey: "",
+            callback: () => openObsidianCommunityDialog(this as any),
         });
         this.addCommand({
             langKey: "openAiChat",
@@ -2638,6 +2645,12 @@ export default class FileEditorPlugin extends Plugin {
         advUriBtn.textContent = "执行高级 URI…";
         advUriBtn.addEventListener("click", () => openAdvancedUriDialog(this as any));
         addRow("tools", "高级 URI", "从 Obsidian advanced-uri 迁移的思源等价版：命令面板或本行打开执行框，支持 obsidian://advanced-uri?… 与 adv-uri；可按 filepath/filename 打开，append/prepend/overwrite/new 写入，heading/block/line 定位插入，search/searchregex 替换，exists/reveal，执行插件命令；文档内的高级 URI 链接点击也会被插件捕获（写操作/命令先确认）；Obsidian 专属 workspace/canvas 等明确报错", advUriBtn);
+
+        const occBtn = document.createElement("button");
+        occBtn.className = "b3-button b3-button--outline";
+        occBtn.textContent = "打开社区插件市场…";
+        occBtn.addEventListener("click", () => openObsidianCommunityDialog(this as any));
+        addRow("tools", "Obsidian 社区插件市场", "从 Obsidian plugin-community 迁移：拉取官方 community-plugins.json + 下载量目录（7 天缓存，断网用旧缓存），按名称/作者/描述/仓库搜索，按下载量/更新时间/名称排序；详情显示仓库、下载量与更新时间，并可用本机 git clone --depth 1 把插件源码克隆到指定目录；已存在目录不覆盖，只读源码、不安装为思源插件；克隆需桌面端和 Git", occBtn);
 
         // 双链:隐藏编辑区入链/出链面板(隐藏后不扫描)
         this.backlinkPanelHiddenInput = document.createElement("input");

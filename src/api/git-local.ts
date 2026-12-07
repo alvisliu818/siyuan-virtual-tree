@@ -124,6 +124,23 @@ function gitLocalErrorMessage(err: any, stdout: string, stderr: string, args: st
     return raw.split("\n").filter(l => l.trim() && !l.trim().startsWith("hint:")).slice(0, 4).join("\n") || `git ${args[0] || ""} 失败`;
 }
 
+/**
+ * 克隆远端仓库到 dest（桌面端，git CLI）。
+ * - 只接受 https/git/ssh 的仓库 URL；调用方负责校验 owner/repo 形状
+ * - dest 必须不存在；父目录自动创建
+ * - 不经过 shell，仓库 URL 里的字符不会被解释成命令
+ */
+export async function cloneGitRepo(url: string, dest: string, timeout = 5 * 60_000): Promise<void> {
+    if (!/^(https?:\/\/|git@|ssh:\/\/)/i.test(url)) throw new Error(`不支持的仓库地址: ${url}`);
+    const req = getNativeRequire();
+    if (!req) throw new Error("克隆源码需要思源桌面端(移动端没有 Node)");
+    const fs = req("fs");
+    const parent = dirname(dest);
+    if (parent) fs.mkdirSync(parent, {recursive: true});
+    if (fs.existsSync(dest)) throw new Error(`目标目录已存在: ${dest}`);
+    await runGit(parent || ".", ["clone", "--depth", "1", url, dest], {timeout});
+}
+
 /** git CLI 是否可用(桌面端 + 已安装 git)。结果缓存:装没装 git 一个会话内不会变 */
 export async function isGitLocalAvailable(): Promise<boolean> {
     if (available !== null) return available;
