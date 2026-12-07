@@ -43,6 +43,8 @@ export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
             ${field("syfe-oo-server", "Document Server 地址", cfg.serverUrl, "http://127.0.0.1:8080")}
             ${field("syfe-oo-secret", "JWT 密钥", cfg.jwtSecret, "必须与容器 JWT_SECRET 一致；JWT_ENABLED=false 时才留空", "password")}
             ${field("syfe-oo-local", "回调主机", cfg.localAddress, "host.docker.internal")}
+            <label class="syfe-oo__check"><input id="syfe-oo-spellcheck" type="checkbox" class="b3-switch" ${cfg.spellcheck ? "checked" : ""}/> 拼写检查（关闭后文档不再显示红色波浪线）</label>
+            <label class="syfe-oo__check"><input id="syfe-oo-comments" type="checkbox" class="b3-switch" ${cfg.comments ? "checked" : ""}/> 批注/标注（显示批注入口，可添加和查看批注）</label>
             ${area("syfe-oo-folders", "只读目录（每行一个）", cfg.readOnlyFolders, "例如：资料/归档")}
             ${area("syfe-oo-white", "只读正则白名单（每行一个）", cfg.readOnlyWhitelist, "例如：^保密/")}
             ${area("syfe-oo-black", "可编辑正则黑名单（每行一个，优先级最高）", cfg.readOnlyBlacklist, "例如：^公开/")}
@@ -67,6 +69,8 @@ export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
         serverUrl: normalizeOnlyOfficeServerUrl(q("syfe-oo-server").value),
         jwtSecret: q("syfe-oo-secret").value.trim(),
         localAddress: q("syfe-oo-local").value.trim() || DEFAULT_ONLYOFFICE_SETTINGS.localAddress,
+        spellcheck: (q("syfe-oo-spellcheck") as HTMLInputElement).checked,
+        comments: (q("syfe-oo-comments") as HTMLInputElement).checked,
         readOnlyFolders: q("syfe-oo-folders").value,
         readOnlyWhitelist: q("syfe-oo-white").value,
         readOnlyBlacklist: q("syfe-oo-black").value,

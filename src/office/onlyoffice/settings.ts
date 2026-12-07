@@ -18,6 +18,10 @@ export interface OnlyOfficeSettings {
     jwtSecret: string;
     /** OnlyOffice 容器访问本机回调/文件服务时使用的主机名 */
     localAddress: string;
+    /** 打开文档时启用拼写检查；关闭可去掉满屏红色波浪线 */
+    spellcheck: boolean;
+    /** 允许批注/标注；关闭则隐藏批注入口 */
+    comments: boolean;
     /** 只读目录（每行一个，相对路径；空行忽略） */
     readOnlyFolders: string;
     /** 只读正则白名单（每行一个，命中即只读） */
@@ -33,6 +37,8 @@ export const DEFAULT_ONLYOFFICE_SETTINGS: OnlyOfficeSettings = {
     serverUrl: "http://127.0.0.1:8080",
     jwtSecret: "",
     localAddress: "host.docker.internal",
+    spellcheck: false,
+    comments: true,
     readOnlyFolders: "",
     readOnlyWhitelist: "",
     readOnlyBlacklist: "",
