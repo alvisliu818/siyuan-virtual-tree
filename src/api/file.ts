@@ -11,6 +11,7 @@ import {isActionPath, actionSpecOf} from "../utils/action-mount";
 import {mailListDir, mailReadFile} from "./outlook-mail";
 import {isGitRepoPath} from "../utils/git-repo-path";
 import {decodeAuto} from "../utils/encoding";
+import {bumpScanVersion} from "../utils/scan-cache";
 import {
     bdCreateDir,
     bdDownloadFile,
@@ -135,6 +136,7 @@ export async function readBinaryFile(path: string): Promise<ArrayBuffer> {
 
 // 写入文件内容(/api/file/putFile,multipart)
 export async function writeFile(path: string, content: string): Promise<void> {
+    bumpScanVersion();
     if (isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path)) throw new Error("动作挂载为只读(点击条目执行;编辑请右键「编辑…」)");
     if (isWeblinkPath(path) || isBmarksPath(path)) throw new Error("链接/收藏挂载为只读");
     if (isOutlookPath(path)) throw new Error("邮箱挂载为只读,不支持修改邮件");
@@ -161,6 +163,7 @@ export async function writeFile(path: string, content: string): Promise<void> {
 // 写入二进制文件内容(/api/file/putFile,multipart)
 // 用于 Office 文档(docx/xlsx/pptx)等二进制格式的保存
 export async function writeBinaryFile(path: string, data: ArrayBuffer | Uint8Array): Promise<void> {
+    bumpScanVersion();
     if (isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path)) throw new Error("动作挂载为只读");
     if (isWeblinkPath(path) || isBmarksPath(path)) throw new Error("链接/收藏挂载为只读");
     if (isOutlookPath(path)) throw new Error("邮箱挂载为只读,不支持修改邮件");
@@ -244,6 +247,7 @@ export async function readDir(path: string): Promise<DirEntry[]> {
 
 // 重命名/移动文件(/api/file/renameFile)
 export async function renameFile(path: string, newPath: string): Promise<void> {
+    bumpScanVersion();
     if (isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path) || isWeblinkPath(newPath) || isBmarksPath(newPath)) throw new Error("动作挂载为只读(改名用右键「重命名」改显示名)");
     if (isWeblinkPath(path) || isBmarksPath(path) || isWeblinkPath(newPath) || isBmarksPath(newPath)) throw new Error("链接/收藏挂载为只读");
     if (isOutlookPath(path) || isOutlookPath(newPath)) throw new Error("邮箱挂载为只读,不支持改名");
@@ -259,6 +263,7 @@ export async function renameFile(path: string, newPath: string): Promise<void> {
 
 // 删除文件或目录(/api/file/removeFile)
 export async function removeFile(path: string, path2?: string): Promise<void> {
+    bumpScanVersion();
     if (isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path)) throw new Error("动作挂载为只读(移除请右键「取消挂载」)");
     if (isWeblinkPath(path) || isBmarksPath(path)) throw new Error("链接/收藏挂载为只读");
     if (isOutlookPath(path)) throw new Error("邮箱挂载为只读,不支持删除邮件(请到邮箱客户端操作)");

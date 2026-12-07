@@ -3,7 +3,7 @@
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {basename} from "../utils/path";
-import {scanPropertyNotes} from "../utils/property-browser";
+import {scanPropertyNotesCached} from "../utils/property-browser";
 import {resultToMarkdown, runPropertyQuery, type PropertyQueryResult} from "../utils/property-query";
 import {openFileTab} from "../tabs/editor-tab";
 
@@ -16,8 +16,6 @@ function escapeHTML(s: string): string {
 
 export function openPropertyQueryDialog(plugin: Plugin): void {
     let result: PropertyQueryResult | null = null;
-    let cachedScan: Awaited<ReturnType<typeof scanPropertyNotes>> | null = null;
-    let cachedAt = 0;
     let running = false;
 
     const dialog = new Dialog({
@@ -101,14 +99,23 @@ export function openPropertyQueryDialog(plugin: Plugin): void {
         running = true;
         runBtn.disabled = true;
         copyBtn.disabled = true;
+        const started = Date.now();
+        let progressText = "";
+        const ticker = window.setInterval(() => {
+            const sec = Math.round((Date.now() - started) / 1000);
+            statusEl.textContent = progressText ? `${progressText}（${sec} 秒）` : `扫描 frontmatter…已 ${sec} 秒`;
+        }, 1000);
         statusEl.textContent = "扫描 frontmatter…";
         resultEl.innerHTML = "";
         try {
-            if (!cachedScan || Date.now() - cachedAt > 15000) {
-                cachedScan = await scanPropertyNotes();
-                cachedAt = Date.now();
-            }
-            result = runPropertyQuery(input.value, cachedScan);
+            const scan = await scanPropertyNotesCached((done, total) => {
+                progressText = total > 0
+                    ? `读取 frontmatter ${done}/${total}`
+                    : `正在列出文件（已访问 ${done} 个目录）`;
+                statusEl.textContent = progressText;
+            });
+            window.clearInterval(ticker);
+            result = runPropertyQuery(input.value, scan);
             statusEl.textContent = typeof result.groupCount === "number"
                 ? `扫描 ${result.scanned} 篇，匹配 ${result.matched} 条，分成 ${result.groupCount} 组，显示 ${result.rows.length} 行`
                 : `扫描 ${result.scanned} 篇，匹配 ${result.matched} 条，显示 ${result.rows.length} 条`;
@@ -119,6 +126,7 @@ export function openPropertyQueryDialog(plugin: Plugin): void {
             statusEl.textContent = `查询失败：${(e as Error)?.message || e}`;
             showMessage(statusEl.textContent, 5000, "error");
         } finally {
+            window.clearInterval(ticker);
             running = false;
             runBtn.disabled = false;
         }

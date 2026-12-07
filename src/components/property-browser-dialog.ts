@@ -7,7 +7,7 @@ import {
     propertyFieldEntries,
     propertyFileName,
     propertySubtitle,
-    scanPropertyNotes,
+    scanPropertyNotesCached,
     type PropertyNote,
 } from "../utils/property-browser";
 
@@ -149,7 +149,9 @@ export function openPropertyBrowserDialog(plugin: any): void {
         statsEl.textContent = "正在扫描 Markdown 属性…";
         gridEl.innerHTML = `<div class="syfe-pbrowser__empty">读取 frontmatter 中…</div>`;
         try {
-            const result = await scanPropertyNotes();
+            const result = await scanPropertyNotesCached((done, total) => {
+                if (total > 0) statsEl.textContent = `正在读取 frontmatter ${done}/${total}…`;
+            });
             allNotes = result.notes;
             properties = result.properties;
             scanned = result.scanned;

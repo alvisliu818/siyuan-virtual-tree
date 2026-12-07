@@ -80,6 +80,8 @@ export interface WalkOptions {
     maxDirs?: number;
     /** 过滤规则覆盖(双链扫描用独立白/黑名单);省略 = 文件名索引过滤 */
     filter?: IndexFilter;
+    /** 每访问一个目录回调一次(属性扫描用来显示「已访问 N 个目录」) */
+    onDir?: (dirs: number) => void;
 }
 
 // 递归收集目录下的文件(含全部扩展名)。过滤顺序:
@@ -101,6 +103,7 @@ export async function walkFiles(
     if (ctx) {
         if (opts.maxDirs !== undefined && ctx.dirs >= opts.maxDirs) return;
         ctx.dirs++;
+        opts.onDir?.(ctx.dirs);
     }
     let entries: DirEntry[];
     try {
