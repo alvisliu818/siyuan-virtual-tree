@@ -471,9 +471,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 当前代码会注册的 dock type;文件 dock 即使默认不注册也保留(设置里可开)
         const registered = [
             DOCK_TYPE, RECENT_DOCK_TYPE, TAG_DOCK_TYPE, MOUNT_TREE_DOCK_TYPE, TERMINAL_DOCK_TYPE, PLANNER_DOCK_TYPE, BACKLINK_DOCK_TYPE, DOC_PROPERTIES_DOCK_TYPE,
+            OD_SYNC_DOCK_TYPE,
         ];
-        // OneDrive 同步面板只在桌面端注册(移动端没有 onload 里的 OneDrive 配置初始化)
-        if (!isMobileFrontend()) registered.push(OD_SYNC_DOCK_TYPE);
+        // OneDrive 同步面板移动端也注册(移动端同样能跑自动/手动同步)
         // 浏览器面板只在总开关打开时才注册:关着却保留 docking 记录,重启后思源
         // 会反复尝试恢复三个不存在的 Dock;开启时则必须保留,否则书签/历史/下载
         // 三个面板会被当成“失效 dock”从布局里清掉。
@@ -551,6 +551,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createMountTreeDockConfig(this as any));
         this.addDockOnce(createBacklinkDockConfig(this as any));
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
+        // OneDrive 同步面板:移动端同样注册，自动/手动同步与桌面共用同一套引擎
+        try {
+            this.addDockOnce(createOdSyncDockConfig(this as any));
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 移动端注册 OneDrive 同步面板失败:", e);
+        }
         initDocProperties(this as any);
 
         onDidSaveModel((path) => {
@@ -567,6 +573,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "globalSearch",
             hotkey: "",
             callback: () => this.openSearch(WORKSPACE_ROOT),
+        });
+        // 移动端也要能从命令面板直接打开 OneDrive 同步面板
+        this.addCommand({
+            langKey: "oneDriveSyncPanel",
+            hotkey: "",
+            callback: () => this.openOdSyncPanel(),
         });
 
         this.settingsPanel = createSettingsPanel({
@@ -606,6 +618,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         disposeAllGlobal();
         // 全局插件引用:局域网同步的服务端共享根/客户端令牌兜底都从这里读
         (window as any).syfePlugin = this;
+        // OneDrive 凭据/任务配置在移动端同样要读:移动端的 onloadMobile 分支
+        // 不会走下面的桌面初始化;错过这一步，移动端会一直显示“未授权”。
+        try {
+            await initOneDriveStore(this);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 初始化 OneDrive 配置失败:", e);
+        }
         // 设备隧道 agent 运行时:移动端作为"服务端角色"接入对端 server 的执行器装配
         // (隧道请求落本机内核 API;本机任务经 agent 注册为共享根)
         initLanSyncAgentRuntime({
@@ -730,7 +749,6 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 邮箱/网盘配置:必须在 onload 内 await 完成 —— 布局恢复的页签早于 onLayoutReady,
         // 恢复页签的首次读取(如 IMAP 邮件)依赖这些配置(实测时序)
         try {
-            await initOneDriveStore(this);
             await initOutlookMailStore(this);
             await initImapMailStore(this);
             await initOnlyOfficeSettings(this);
@@ -1393,6 +1411,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private openOdSyncPanel(): void {
         const type = OD_SYNC_DOCK_TYPE;
         try {
+            // 移动端插件 Dock 不在 .dock__item 里，而是「更多」菜单下的
+            // [data-plugin-dock-key="plugin:<插件名>:<type>"] 项；点它才会把
+            // 面板推进全屏抽屉。桌面端没有这个节点，继续走下面的 dock 逻辑。
+            const mobileKey = `plugin:${this.name}:${type}`;
+            const mobileItem = document.querySelector(`[data-plugin-dock-key="${mobileKey}"]`) as HTMLElement | null;
+            if (mobileItem) {
+                mobileItem.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+                return;
+            }
             const item = document.querySelector(`.dock__item[data-type="${type}"], .dock__item[data-type="${this.name}${type}"]`) as HTMLElement | null;
             if (!item) {
                 showMessage("同步面板尚未注册,请重载插件后再试", 4000, "error");
@@ -3619,7 +3646,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         odSyncBtn.textContent = "云同步任务…";
         odSyncBtn.addEventListener("click", () => openOdSyncDialog(this));
         odSyncBtns.appendChild(odSyncBtn);
-        addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录双向同步(基线三方比对,冲突自动留副本,绝不自动删本地;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径。侧边栏「同步面板」可看每个任务的实时进度/上次结果,并直接同步或预览", odSyncBtns);
+        addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录双向同步(基线三方比对,冲突自动留副本,绝不自动删本地;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径,可点「选择…」直接从笔记本目录中挑选。侧边栏「同步面板」可看每个任务的实时进度/上次结果,并直接同步或预览", odSyncBtns);
 
         // WebDAV 同步(sync-engine 的 WebDAV 后端)
         const wdSyncBtn = document.createElement("button");

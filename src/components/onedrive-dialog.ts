@@ -20,6 +20,7 @@ import {
 import {startOdLiveSync} from "../api/onedrive-sync";
 import {oneDriveRootLabel, OD_PREFIX} from "../utils/onedrive-path";
 import {formatFileSize} from "../constants";
+import {isMobileFrontend} from "../utils/platform";
 
 function escapeHTML(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -45,7 +46,7 @@ export function openOneDriveDialog(opts: {
     const dialog = new Dialog({
         title,
         content: `
-            <div class="b3-dialog__content syfe-bdpan">
+            <div class="b3-dialog__content syfe-bdpan syfe-bdpan--od">
                 <div class="syfe-bdpan__sec">
                     <div class="syfe-bdpan__title">账号与授权</div>
                     ${expired ? `<div class="syfe-bdpan__hint syfe-bdpan__hint--warn" id="syfe-od-auth-issue">授权已失效:${escapeHTML(issue?.message || "刷新令牌被微软拒绝")}<br />同步已暂停,点「获取授权」重新授权后会立即恢复(已授权过的任务与基线不受影响)。</div>` : ""}
@@ -73,7 +74,7 @@ export function openOneDriveDialog(opts: {
                     <div class="syfe-mount__list" id="syfe-od-list"></div>
                 </div>
             </div>`,
-        width: "560px",
+        width: isMobileFrontend() ? "96vw" : "560px",
     });
     const listEl = dialog.element.querySelector("#syfe-od-list") as HTMLElement;
     const crumbEl = dialog.element.querySelector("#syfe-od-crumb") as HTMLElement;
@@ -135,17 +136,48 @@ export function openOneDriveDialog(opts: {
                 return;
             }
             authflowEl.style.display = "";
+            const mobile = isMobileFrontend();
             authflowEl.innerHTML = `
                 <div class="syfe-bdpan__hint">请在打开的微软页面输入验证码并确认:</div>
                 <div class="syfe-bdpan__usercode">${escapeHTML(auth.userCode)}</div>
-                <div class="syfe-bdpan__actions">
-                    <button class="b3-button b3-button--outline" id="syfe-od-open-auth">打开授权页面</button>
+                <div class="syfe-bdpan__authlinkrow">
+                    <a class="b3-button b3-button--outline syfe-bdpan__authlink" id="syfe-od-open-auth" href="${escapeHTML(auth.verificationUrl)}" target="_blank" rel="noopener noreferrer">打开授权页面</a>
+                    <button class="b3-button b3-button--text" id="syfe-od-copy-code">复制验证码</button>
+                    <button class="b3-button b3-button--text" id="syfe-od-copy-link">复制链接</button>
                     <span class="syfe-bdpan__status" id="syfe-od-poll-status">等待确认…</span>
-                </div>`;
-            authflowEl.querySelector("#syfe-od-open-auth")!.addEventListener("click", () => {
-                window.open(auth.verificationUrl, "_blank");
+                </div>
+                ${mobile ? `<div class="syfe-bdpan__hint">移动端请点击「打开授权页面」跳到系统浏览器；若没有反应，可长按上方验证码复制后手动打开 ${escapeHTML(auth.verificationUrl)}。</div>` : ""}`;
+            const openLink = authflowEl.querySelector("#syfe-od-open-auth") as HTMLAnchorElement | null;
+            openLink?.addEventListener("click", (ev) => {
+                // 桌面端用 Electron 的 window.open；移动端保留 <a target="_blank"> 的默认行为，
+                // 让 WebView 自己交给系统浏览器，避免异步 window.open 被当成弹窗拦截。
+                if (!mobile) {
+                    ev.preventDefault();
+                    window.open(auth.verificationUrl, "_blank");
+                }
             });
-            window.open(auth.verificationUrl, "_blank");
+            authflowEl.querySelector("#syfe-od-copy-code")?.addEventListener("click", () => {
+                void (async () => {
+                    try {
+                        await navigator.clipboard.writeText(auth.userCode);
+                        showMessage("验证码已复制", 2000, "info");
+                    } catch {
+                        showMessage("复制失败，请长按验证码手动复制", 3000, "error");
+                    }
+                })();
+            });
+            authflowEl.querySelector("#syfe-od-copy-link")?.addEventListener("click", () => {
+                void (async () => {
+                    try {
+                        await navigator.clipboard.writeText(auth.verificationUrl);
+                        showMessage("授权链接已复制，可粘贴到系统浏览器打开", 2500, "info");
+                    } catch {
+                        showMessage("复制失败，请长按链接手动复制", 3000, "error");
+                    }
+                })();
+            });
+            // 桌面端自动打开浏览器；移动端不自动弹，交给用户点链接
+            if (!mobile) window.open(auth.verificationUrl, "_blank");
             let interval = auth.interval * 1000;
             let failures = 0;
             const poll = async () => {

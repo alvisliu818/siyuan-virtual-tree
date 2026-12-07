@@ -257,6 +257,138 @@ span.syfe-mount__icon {
     word-break: break-all;
 }
 
+/* OneDrive 设备码授权:链接与复制按钮一行，窄屏自动换行 */
+.syfe-bdpan__authlinkrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-bdpan__authlink {
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+/* 移动端本端目录选择:笔记本列表 */
+.syfe-odpicker__list {
+    max-height: 260px;
+    overflow: auto;
+    margin: 8px 0;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+}
+
+.syfe-odpicker__item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 0;
+    border-bottom: 1px solid var(--b3-border-color);
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    text-align: left;
+    cursor: pointer;
+
+    &:last-child {
+        border-bottom: 0;
+    }
+
+    &:hover {
+        background: var(--b3-list-hover);
+    }
+
+    b {
+        font-size: 13px;
+    }
+
+    span {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 11px;
+        color: var(--b3-theme-on-surface-light);
+    }
+}
+
+/* 手机/窄屏:OneDrive 任务对话框由左右两栏改为上下堆叠，任务列表横滑 */
+@media (max-width: 760px) {
+    .syfe-lansync__layout {
+        flex-direction: column;
+        min-height: 0;
+        gap: 10px;
+    }
+
+    .syfe-lansync__side {
+        width: auto;
+        max-height: none;
+        border-right: 0;
+        border-bottom: 1px solid var(--b3-border-color);
+        padding: 0 0 8px;
+    }
+
+    .syfe-lansync__tasks {
+        display: flex;
+        flex-direction: row;
+        gap: 6px;
+        overflow-x: auto;
+        overflow-y: hidden;
+    }
+
+    .syfe-lansync__task {
+        flex: 0 0 auto;
+        min-width: 132px;
+        max-width: 62vw;
+    }
+
+    .syfe-lansync__side-actions {
+        border-top: 0;
+        padding-top: 6px;
+    }
+
+    .syfe-lansync--od .syfe-gitrepo__field {
+        flex-wrap: wrap;
+    }
+
+    .syfe-lansync--od .syfe-gitrepo__field > span {
+        width: 64px;
+        padding-top: 5px;
+    }
+
+    .syfe-lansync--od .syfe-gitrepo__field > .b3-text-field,
+    .syfe-lansync--od .syfe-gitrepo__field > .b3-select {
+        flex: 1 1 140px;
+        min-width: 0;
+    }
+
+    .syfe-lansync--od .syfe-gitrepo__actions {
+        flex-wrap: wrap;
+    }
+
+    .syfe-bdpan--od .syfe-bdpan__field {
+        flex-wrap: wrap;
+    }
+
+    .syfe-bdpan--od .syfe-bdpan__field > span {
+        width: 64px;
+        padding-top: 5px;
+    }
+
+    .syfe-bdpan--od .syfe-bdpan__field > .b3-text-field,
+    .syfe-bdpan--od .syfe-bdpan__field > .b3-select {
+        flex: 1 1 150px;
+        min-width: 0;
+    }
+
+    .syfe-lansync__report {
+        max-height: 140px;
+    }
+}
+
 .syfe-file-tree-dock {
     height: 100%;
 }
