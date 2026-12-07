@@ -396,7 +396,8 @@ export async function createOfficeAnnotation(path: string, ann: OfficeAnnotation
     next.anchorBlockId = ids.anchorId;
     next.noteId = ids.noteId;
     if (!next.noteId) throw new Error("标注已创建,但没有批注内容块");
-    if (next.note) await updateNoteBlock(next.noteId, next.note);
+    // 空批注也要清掉锚点里的占位「（批注）」；与浏览器插件新建空列表项一致。
+    await updateNoteBlock(next.noteId, next.note);
     await setBlockAttrs(ids.anchorId, anchorAttrs(next));
     return next;
 }

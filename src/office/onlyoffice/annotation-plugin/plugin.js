@@ -1,12 +1,16 @@
 /*
  * 思源标注 · ONLYOFFICE 右侧标注栏
  *
- * 这个脚本运行在 ONLYOFFICE 的插件 iframe 里，不是思源主窗口。
- * 它只通过 Asc.plugin 插件 API 与文档交互：
- * - onSelectionChanged + GetSelectedText 读取当前选区；
- * - AddComment / GetAllComments / MoveToComment / RemoveComments 管理原生批注，
- *   这样标注锚点、显示和 docx 保存都由 ONLYOFFICE 负责；
- * - 面板负责浏览器式标注体验：选中文字、写想法、列表、定位、删除。
+ * 运行在 ONLYOFFICE 的插件 iframe 里，不是思源主窗口。
+ * 交互对齐 siyuan-plugin-browser 的网页标注：
+ *   - 选中正文 → 思源页面上贴着选区浮出「颜色 + 标注」气泡；
+ *   - 点「标注」先落一条只有位置/颜色的标注，批注正文留空；
+ *   - 正文里写隐藏书签 + 彩色高亮，标注数据写入思源「Office标注」文档；
+ *   - 右侧栏只负责列表、定位、就地编辑批注和打开思源标注文档。
+ *
+ * 插件 iframe 拿不到正文 DOM；选区坐标通过 ONLYOFFICE 内部
+ * editor.asc_GetSelectionBounds() + editor.wa 的缩放/偏移换算成 iframe CSS 坐标，
+ * 再交给思源顶层页面画气泡。没有坐标时降级为右键菜单「用思源标注」。
  */
 (function () {
     "use strict";
@@ -15,20 +19,36 @@
     if (!plugin) return;
 
     var GUID = plugin.guid || "asc.{6F1D7A64-6C1E-4E2B-9A7D-3C8B5E0F2A11}";
+    var COLORS = ["yellow", "green", "blue", "pink", "purple"];
     var state = {
         initialized: false,
         readOnly: false,
-        comments: [],
+        annotations: [],
+        docId: "",
         selectedText: "",
+        selectionRect: null,
         activeId: "",
+        popId: "",
+        popColor: "yellow",
+        color: "yellow",
         busy: false,
-        toastTimer: 0
+        refreshing: false,
+        bubbleSuppressed: false,
+        suppressUntil: 0,
+        toastTimer: 0,
+        port: null,
+        portConnected: false,
+        connectTimer: 0
     };
 
     var ui = {};
 
     function $(id) {
         return document.getElementById(id);
+    }
+
+    function bodyAttr(name) {
+        return (document.body && document.body.getAttribute(name)) || "";
     }
 
     function ownOptions() {
@@ -72,6 +92,38 @@
         });
     }
 
+    function callCommand(fn) {
+        return new Promise(function (resolve, reject) {
+            var done = false;
+            var timer = setTimeout(function () {
+                if (!done) {
+                    done = true;
+                    reject(new Error("OnlyOffice 文档命令超时"));
+                }
+            }, 20000);
+
+            function finish(value) {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                if (typeof value === "string") {
+                    try { value = JSON.parse(value); } catch (e) { /* keep string */ }
+                }
+                resolve(value);
+            }
+
+            try {
+                Asc.plugin.callCommand(fn, false, false, function (result) {
+                    finish(result);
+                });
+            } catch (e) {
+                clearTimeout(timer);
+                done = true;
+                reject(e);
+            }
+        });
+    }
+
     function toast(message, isError) {
         if (!ui.toast) return;
         ui.toast.textContent = message;
@@ -89,58 +141,11 @@
         ui.hint.classList.toggle("is-error", !!isError);
     }
 
-    function pick(obj, names) {
-        if (!obj) return "";
-        for (var i = 0; i < names.length; i++) {
-            var v = obj[names[i]];
-            if (v !== undefined && v !== null && v !== "") return v;
-        }
-        return "";
-    }
-
-    function normalizeComment(raw) {
-        var id = String(pick(raw, ["Id", "id", "CommentId", "commentId"]) || "");
-        // Document API 返回 {Id, Data:{Text, QuoteText, UserName, Time, Replies}}；
-        // 兼容部分版本把字段平铺在顶层。
-        var data = (raw && (raw.Data || raw.data)) || raw || {};
-        var text = String(pick(data, ["Text", "text", "CommentText", "commentText"]) || "");
-        var quote = String(pick(data, ["QuoteText", "quoteText", "Quote", "quote"]) || "");
-        var author = String(pick(data, ["UserName", "userName", "AuthorName", "authorName", "UserId", "userId"]) || "SiYuan");
-        var time = pick(data, ["Time", "time", "TimeUTC", "timeUTC", "Date", "date"]);
-        var replies = pick(data, ["Replies", "replies", "RepliesCount", "repliesCount"]);
-        return {
-            id: id,
-            text: text,
-            quote: quote,
-            author: author,
-            time: time,
-            replies: Array.isArray(replies) ? replies.length : (Number(replies) || 0)
-        };
-    }
-
-    function formatTime(value) {
-        if (!value) return "";
-        var date;
-        if (typeof value === "number" || /^\d+$/.test(String(value))) {
-            var numeric = Number(value);
-            // ONLYOFFICE 的部分版本返回“服务器本地墙钟时间”的毫秒值，
-            // 按 UTC 解析会整体偏移到未来；若明显超前，则按本地时区回正。
-            if (numeric > Date.now() + 60 * 60 * 1000) {
-                var offset = new Date(numeric).getTimezoneOffset() * 60000;
-                if (Math.abs((numeric + offset) - Date.now()) < 12 * 60 * 60 * 1000) {
-                    numeric += offset;
-                }
-            }
-            date = new Date(numeric < 1e12 ? numeric * 1000 : numeric);
-        } else {
-            date = new Date(value);
-        }
-        if (isNaN(date.getTime())) return String(value);
-        var now = new Date();
-        var sameYear = date.getFullYear() === now.getFullYear();
-        var pad = function (n) { return n < 10 ? "0" + n : String(n); };
-        return (sameYear ? "" : date.getFullYear() + "/") + (date.getMonth() + 1) + "/" + date.getDate() +
-            " " + pad(date.getHours()) + ":" + pad(date.getMinutes());
+    function create(tag, className, text) {
+        var node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = text;
+        return node;
     }
 
     function truncate(value, max) {
@@ -149,86 +154,110 @@
         return s.slice(0, max) + "…";
     }
 
-    function create(tag, className, text) {
-        var node = document.createElement(tag);
-        if (className) node.className = className;
-        if (text !== undefined && text !== null) node.textContent = text;
-        return node;
+    function formatTime(value) {
+        var date = new Date(Number(value));
+        if (isNaN(date.getTime())) return "";
+        var now = new Date();
+        var sameYear = date.getFullYear() === now.getFullYear();
+        var pad = function (n) { return n < 10 ? "0" + n : String(n); };
+        return (sameYear ? "" : date.getFullYear() + "/") + (date.getMonth() + 1) + "/" + date.getDate() +
+            " " + pad(date.getHours()) + ":" + pad(date.getMinutes());
     }
 
-    function setSelectionText(text) {
-        state.selectedText = String(text || "");
-        if (ui.quote) {
-            ui.quote.textContent = state.selectedText ? truncate(state.selectedText, 260) : "";
-            ui.quote.hidden = !state.selectedText;
-        }
-        if (ui.selectionLabel) {
-            ui.selectionLabel.textContent = state.selectedText
-                ? "已选中 " + state.selectedText.length + " 个字符"
-                : "在文档中选中文字";
-        }
-        syncComposer();
+    function highlightColor(color) {
+        // ONLYOFFICE 的 ST_HighlightColor 里没有 pink/purple；用最接近的命名色。
+        if (color === "blue") return "cyan";
+        if (color === "pink") return "magenta";
+        if (color === "purple") return "darkMagenta";
+        if (color === "green") return "green";
+        return "yellow";
     }
 
-    function syncComposer() {
-        if (!ui.add) return;
-        var hasText = !!state.selectedText;
-        var hasNote = !!(ui.note && ui.note.value.trim());
-        ui.add.disabled = state.readOnly || state.busy || !hasText || !hasNote;
-        if (state.readOnly) {
-            setHint("当前文档只读，可查看标注");
-        } else if (state.busy) {
-            setHint("正在写入…");
-        } else if (!hasText) {
-            setHint("选中文字后添加标注");
-        } else if (!hasNote) {
-            setHint("写一句标注，再点添加");
-        } else {
-            setHint("Ctrl/⌘ + Enter 保存");
+    function bookmarkName(id) {
+        return "syfe_" + String(id || "").replace(/[^A-Za-z0-9_]/g, "_").slice(0, 32);
+    }
+
+    function request(action, payload) {
+        var url = bodyAttr("data-api-url");
+        if (!url) return Promise.reject(new Error("标注服务未配置"));
+        var init = {method: "GET", cache: "no-store"};
+        if (action) {
+            init.method = "POST";
+            init.headers = {"Content-Type": "application/json"};
+            init.body = JSON.stringify(Object.assign({action: action}, payload || {}));
         }
+        return fetch(url, init).then(function (response) {
+            return response.json().catch(function () { return {}; }).then(function (data) {
+                if (!response.ok || !data || data.ok !== true) {
+                    throw new Error((data && data.error) || ("标注服务 HTTP " + response.status));
+                }
+                return data;
+            });
+        });
+    }
+
+    function requestDocumentSave() {
+        if (state.readOnly) return;
+        var saveUrl = bodyAttr("data-save-url");
+        if (!saveUrl) return;
+        // 高亮/书签属于正文格式变更，正常会触发 forcesave；这里再兜底写一次完整 docx，
+        // 避免某些 Document Server 构建只把格式变更留在内存里。
+        call("GetFileToDownload", ["docx"]).then(function (url) {
+            if (!url) throw new Error("没有拿到文档下载地址");
+            return fetch(saveUrl, {
+                method: "POST",
+                headers: {"Content-Type": "text/plain"},
+                body: String(url)
+            });
+        }).then(function (response) {
+            if (!response.ok) throw new Error("保存失败 HTTP " + response.status);
+            return response.json();
+        }).then(function (result) {
+            if (!result || !result.ok) throw new Error((result && result.error) || "保存失败");
+        }).catch(function (e) {
+            setHint("标注已保存到思源，但文档保存失败；请点“保存”重试", true);
+            toast(String(e && e.message || e), true);
+        });
     }
 
     function renderReadOnly() {
-        if (!state.readOnly || !ui.compose) return;
+        if (!state.readOnly || !ui.app) return;
         var notice = create("div", "ann-readonly", "只读文档：可以查看和定位标注，不能新增。");
-        ui.compose.parentNode.insertBefore(notice, ui.compose);
+        var anchor = ui.tip || ui.listWrap || ui.app.firstChild;
+        if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(notice, anchor);
     }
 
     function renderCount() {
-        var count = state.comments.length;
+        var count = state.annotations.length;
         if (ui.count) {
             ui.count.textContent = String(count);
             ui.count.hidden = count === 0;
         }
         if (ui.total) ui.total.textContent = count + " 条";
         if (ui.empty) ui.empty.hidden = count > 0;
+        if (ui.doc) ui.doc.disabled = !state.docId;
     }
 
     function renderList() {
         if (!ui.list) return;
         ui.list.textContent = "";
-        state.comments.forEach(function (comment) {
+        state.annotations.forEach(function (ann) {
             var card = create("div", "ann-card");
             card.setAttribute("role", "button");
             card.setAttribute("tabindex", "0");
-            if (comment.id && comment.id === state.activeId) card.classList.add("is-active");
-            card.dataset.id = comment.id;
+            card.dataset.id = ann.id;
+            card.dataset.color = ann.color || "yellow";
+            if (ann.id && ann.id === state.activeId) card.classList.add("is-active");
 
-            var quote = create("div", "ann-card-quote",
-                truncate(comment.quote || "（无引用文字）", 120));
-            card.appendChild(quote);
-
-            var body = create("div", "ann-card-text" + (comment.text ? "" : " is-empty"),
-                comment.text || "（未填写标注内容）");
-            card.appendChild(body);
+            card.appendChild(create("div", "ann-card-quote",
+                truncate(ann.quote || "（无引用文字）", 120)));
+            card.appendChild(create("div", "ann-card-text" + (ann.note ? "" : " is-empty"),
+                ann.note || "（未填写批注，点开可写）"));
 
             var meta = create("div", "ann-card-meta");
-            var author = create("span", "ann-card-author", comment.author || "SiYuan");
-            meta.appendChild(author);
-
+            meta.appendChild(create("span", "ann-card-author", "思源标注"));
             var tail = create("span", "ann-card-tail");
-            if (comment.replies > 0) tail.appendChild(create("span", "", "回复 " + comment.replies + " · "));
-            tail.appendChild(create("span", "", formatTime(comment.time)));
+            tail.appendChild(create("span", "", formatTime(ann.createdAt)));
             meta.appendChild(tail);
             card.appendChild(meta);
 
@@ -239,17 +268,29 @@
             del.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13"><path d="M6 7h12M9 7V5h6v2m-8 0 1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
             del.addEventListener("click", function (event) {
                 event.stopPropagation();
-                removeComment(comment);
+                removeAnnotation(ann);
             });
             card.appendChild(del);
 
             card.addEventListener("click", function () {
-                jumpToComment(comment);
+                state.activeId = ann.id;
+                state.bubbleSuppressed = true;
+                state.suppressUntil = Date.now() + 1800;
+                postSelection();
+                renderList();
+                locateAnnotation(ann);
+                openPopover(ann);
             });
             card.addEventListener("keydown", function (event) {
                 if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-                    jumpToComment(comment);
+                    state.activeId = ann.id;
+                    state.bubbleSuppressed = true;
+                    state.suppressUntil = Date.now() + 1800;
+                    postSelection();
+                    renderList();
+                    locateAnnotation(ann);
+                    openPopover(ann);
                 }
             });
 
@@ -258,61 +299,15 @@
         renderCount();
     }
 
-    var saveTimer = 0;
-    var saveInFlight = false;
-    var savePending = false;
-
-    function requestDocumentSave() {
-        if (state.readOnly) return;
-        var saveUrl = document.body && document.body.getAttribute("data-save-url");
-        if (!saveUrl) return;
-        clearTimeout(saveTimer);
-        saveTimer = setTimeout(function () {
-            if (saveInFlight) {
-                savePending = true;
-                return;
-            }
-            saveInFlight = true;
-            // 批注不会触发 Document Server 的 forcesave（error 4），
-            // 先取一份包含批注的完整 docx，再交给本机保存端点写回。
-            call("GetFileToDownload", ["docx"]).then(function (url) {
-                if (!url) throw new Error("没有拿到文档下载地址");
-                return fetch(saveUrl, {
-                    method: "POST",
-                    headers: {"Content-Type": "text/plain"},
-                    body: String(url)
-                });
-            }).then(function (response) {
-                if (!response.ok) throw new Error("保存失败 HTTP " + response.status);
-                return response.json();
-            }).then(function (result) {
-                if (!result || !result.ok) throw new Error((result && result.error) || "保存失败");
-                toast("标注已自动保存");
-            }).catch(function (e) {
-                setHint("标注已写入，但自动保存失败；请点“保存”重试", true);
-                toast(String(e && e.message || e), true);
-            }).then(function () {
-                saveInFlight = false;
-                if (savePending) {
-                    savePending = false;
-                    requestDocumentSave();
-                }
-            });
-        }, 500);
-    }
-
-    function refreshComments(silent) {
-        return call("GetAllComments").then(function (result) {
-            var list = result;
-            if (result && !Array.isArray(result) && Array.isArray(result.comments)) list = result.comments;
-            if (!Array.isArray(list)) list = [];
-            state.comments = list.map(normalizeComment).filter(function (item) {
-                return !!item.id;
-            });
-            // 新的排在前面，符合浏览器标注侧栏的阅读习惯
-            state.comments.reverse();
+    function loadAnnotations(silent, keepOnEmpty) {
+        return request("", null).then(function (result) {
+            var list = Array.isArray(result.annotations) ? result.annotations : [];
+            if (!list.length && keepOnEmpty && state.annotations.length) return;
+            list.sort(function (a, b) { return Number(b.createdAt || 0) - Number(a.createdAt || 0); });
+            state.annotations = list;
+            state.docId = String(result.docId || (list.find(function (ann) { return ann.docId; }) || {}).docId || "");
             renderList();
-            if (!silent) setHint(state.comments.length ? "已刷新" : "还没有标注");
+            if (!silent) setHint(list.length ? "已刷新" : "还没有标注");
         }).catch(function (e) {
             if (!silent) {
                 setHint("读取标注失败", true);
@@ -321,79 +316,420 @@
         });
     }
 
-    function refreshSelection() {
-        return call("GetSelectedText").then(function (text) {
-            setSelectionText(text || "");
+    // ===== 选区坐标：贴到正文选区旁的思源顶层气泡 =====
+
+    function postSelection() {
+        if (!window.top) return;
+        var quote = state.bubbleSuppressed ? "" : state.selectedText;
+        try {
+            window.top.postMessage({
+                source: "syfe-onlyoffice-plugin",
+                type: "selection",
+                quote: quote,
+                rect: quote ? state.selectionRect : null
+            }, "*");
+        } catch (e) { /* ignore */ }
+    }
+
+    function setSelectionText(text, rect) {
+        var next = String(text || "").trim();
+        var changed = next !== state.selectedText;
+        state.selectedText = next;
+        state.selectionRect = next ? (rect || null) : null;
+        if (changed && Date.now() > state.suppressUntil) state.bubbleSuppressed = false;
+        if (ui.selectionLabel) {
+            ui.selectionLabel.textContent = next
+                ? "已选中 " + next.length + " 个字符，点浮出的「标注」"
+                : "选中正文文字，点浮出的「标注」";
+        }
+        postSelection();
+    }
+
+    function selectionBounds() {
+        return callCommand(function () {
+            try {
+                var bounds = editor.asc_GetSelectionBounds();
+                if (!bounds || !bounds.length) return null;
+                var xs = [], ys = [];
+                for (var i = 0; i < bounds.length; i++) {
+                    var p = bounds[i];
+                    if (!p || p.length < 2) continue;
+                    xs.push(Number(p[0]) || 0);
+                    ys.push(Number(p[1]) || 0);
+                }
+                if (!xs.length || !ys.length) return null;
+                var st = editor.wa || {};
+                var dpr = Number(st.whf) || window.devicePixelRatio || 1;
+                var zoom = Number(st.rp) || 100;
+                var scale = zoom / 100 / dpr;
+                var minX = Math.min.apply(Math, xs);
+                var maxX = Math.max.apply(Math, xs);
+                var minY = Math.min.apply(Math, ys);
+                var maxY = Math.max.apply(Math, ys);
+                return {
+                    x: (Number(st.ma) || 0) + minX * scale,
+                    y: (Number(st.ka) || 64) + minY * scale,
+                    w: Math.max(1, (maxX - minX) * scale),
+                    h: Math.max(1, (maxY - minY) * scale)
+                };
+            } catch (e) {
+                return null;
+            }
         }).catch(function () {
-            setSelectionText("");
+            return null;
         });
     }
 
-    function jumpToComment(comment) {
-        if (!comment || !comment.id) return;
-        state.activeId = comment.id;
-        renderList();
-        try {
-            // MoveToComment 没有返回值，不包 Promise，避免部分版本不回调造成假超时。
-            plugin.executeMethod("MoveToComment", [comment.id]);
-            plugin.executeMethod("ShowComment", [comment.id]);
-        } catch (e) {
-            toast(String(e && e.message || e), true);
-        }
+    function refreshSelection() {
+        if (state.refreshing) return Promise.resolve();
+        state.refreshing = true;
+        return call("GetSelectedText").then(function (text) {
+            var quote = String(text || "").trim();
+            if (!quote) {
+                state.refreshing = false;
+                setSelectionText("", null);
+                return null;
+            }
+            return selectionBounds().then(function (rect) {
+                state.refreshing = false;
+                setSelectionText(quote, rect);
+                return rect;
+            });
+        }).catch(function () {
+            state.refreshing = false;
+            setSelectionText("", null);
+        });
     }
 
-    function removeComment(comment) {
-        if (!comment || !comment.id) return;
-        if (!window.confirm("删除这条标注？删除后仍可用 Ctrl+Z 撤销。")) return;
-        try {
-            plugin.executeMethod("RemoveComments", [[comment.id]]);
-            if (state.activeId === comment.id) state.activeId = "";
-            toast("已删除标注");
-            requestDocumentSave();
-            setTimeout(function () { refreshComments(true); }, 220);
-        } catch (e) {
-            toast(String(e && e.message || e), true);
-        }
+    function clearSelection() {
+        return callCommand(function () {
+            try { editor.asc_RemoveSelection(); } catch (e) { /* ignore */ }
+            return true;
+        }).catch(function () { return false; });
     }
 
-    function addComment() {
+    // ===== 标注的正文高亮与书签 =====
+
+    function applyAnnotation(ann) {
+        var quote = String(ann.quote || "");
+        var color = highlightColor(ann.color);
+        var bookmark = bookmarkName(ann.id);
+        // callCommand 里的函数会被序列化，参数通过 Asc.scope 传进去。
+        Asc.scope.syfeAnn = {quote: quote, bookmark: bookmark, color: color};
+        return callCommand(function () {
+            var p = Asc.scope.syfeAnn || {};
+            var quoteText = String(p.quote || "");
+            var mark = String(p.bookmark || "");
+            var fill = String(p.color || "yellow");
+            var doc = Api.GetDocument();
+            var range = null;
+            var count = 0;
+            try {
+                var existing = doc.GetBookmarkRange(mark);
+                if (existing) range = existing;
+            } catch (e) { /* ignore */ }
+            if (!range && quoteText) {
+                var matches = doc.Search(quoteText);
+                count = matches ? matches.length : 0;
+                if (count) range = matches[0];
+            }
+            if (!range) return {ok: false, reason: "not-found", count: count};
+
+            // 书签范围可能把段末标记也算进去；尽量收窄到精确引述。
+            try {
+                var start = range.GetStartPos();
+                var exact = doc.GetRange(start, start + quoteText.length);
+                if (exact && String(exact.GetText()).indexOf(quoteText) === 0) range = exact;
+            } catch (e) { /* ignore */ }
+
+            try {
+                range.AddBookmark(mark);
+            } catch (e) { /* 书签已存在时忽略 */ }
+            try {
+                range.SetHighlight(fill);
+            } catch (e) {
+                return {ok: false, reason: "highlight-failed", message: String(e && e.message || e), count: count};
+            }
+            return {ok: true, start: range.GetStartPos(), end: range.GetEndPos(), count: count || 1};
+        });
+    }
+
+    function locateAnnotation(ann) {
+        if (!ann || !ann.id) return;
+        var quote = String(ann.quote || "");
+        var color = highlightColor(ann.color);
+        var bookmark = bookmarkName(ann.id);
+        Asc.scope.syfeAnn = {quote: quote, bookmark: bookmark, color: color};
+        callCommand(function () {
+            var p = Asc.scope.syfeAnn || {};
+            var quoteText = String(p.quote || "");
+            var mark = String(p.bookmark || "");
+            var fill = String(p.color || "yellow");
+            var doc = Api.GetDocument();
+            var range = null;
+            try {
+                var existing = doc.GetBookmarkRange(mark);
+                if (existing) range = existing;
+            } catch (e) { /* ignore */ }
+            if (!range && quoteText) {
+                var matches = doc.Search(quoteText);
+                if (matches && matches.length) range = matches[0];
+            }
+            if (!range) return {ok: false, reason: "not-found"};
+            try { range.SetHighlight(fill); } catch (e) { /* ignore */ }
+            try { range.Select(); } catch (e) { /* ignore */ }
+            return {ok: true};
+        }).then(function (result) {
+            if (!result || !result.ok) {
+                toast("正文中没找到这段文字；标注仍在思源文档里", true);
+            }
+        }).catch(function (e) {
+            toast(String(e && e.message || e), true);
+        });
+    }
+
+    function removeAnnotationVisual(ann) {
+        var quote = String(ann.quote || "");
+        var bookmark = bookmarkName(ann.id);
+        Asc.scope.syfeAnn = {quote: quote, bookmark: bookmark, color: ""};
+        return callCommand(function () {
+            var p = Asc.scope.syfeAnn || {};
+            var quoteText = String(p.quote || "");
+            var mark = String(p.bookmark || "");
+            var doc = Api.GetDocument();
+            var range = null;
+            try {
+                var existing = doc.GetBookmarkRange(mark);
+                if (existing) range = existing;
+            } catch (e) { /* ignore */ }
+            if (!range && quoteText) {
+                var matches = doc.Search(quoteText);
+                if (matches && matches.length) range = matches[0];
+            }
+            if (!range) return {ok: true, missing: true};
+            try { range.SetHighlight("none"); } catch (e) { /* ignore */ }
+            try { doc.DeleteBookmark(mark); } catch (e) { /* ignore */ }
+            return {ok: true};
+        });
+    }
+
+    // ===== 新建：气泡点「标注」直接落空批注（与浏览器插件一致） =====
+
+    function createFromSelection(payload) {
         if (state.readOnly || state.busy) return;
-        var note = ui.note ? ui.note.value.trim() : "";
-        if (!state.selectedText) {
+        var quote = String((payload && payload.quote) || state.selectedText || "").trim();
+        var color = (payload && payload.color) || state.color || "yellow";
+        if (!quote) {
             setHint("请先在文档中选中文字", true);
             refreshSelection();
             return;
         }
-        if (!note) {
-            setHint("先写一句标注", true);
-            if (ui.note) ui.note.focus();
-            return;
-        }
         state.busy = true;
-        syncComposer();
-        call("AddComment", [{
-            Text: note,
-            UserName: "SiYuan"
-        }]).then(function (result) {
-            state.busy = false;
-            if (result === null || result === false) {
-                syncComposer();
-                setHint("添加失败：请确认文档允许批注，并已选中文字", true);
-                return;
-            }
-            if (ui.note) ui.note.value = "";
-            syncComposer();
-            toast("已添加标注");
-            requestDocumentSave();
-            // 原生批注写入和 GetAllComments 更新之间可能有极短延迟
-            setTimeout(function () { refreshComments(true); }, 120);
+        state.bubbleSuppressed = true;
+        postSelection();
+        request("create", {quote: quote, note: "", color: color}).then(function (result) {
+            var created = result.annotation;
+            if (!created || !created.id) throw new Error("标注服务没有返回标注");
+            // 新建标注文档后，思源 SQL 索引可能还没刷新；先用创建结果更新面板，
+            // 避免列表短暂显示为空。
+            state.annotations = [created].concat(state.annotations.filter(function (item) {
+                return item.id !== created.id;
+            }));
+            state.docId = String(result.docId || created.docId || state.docId || "");
+            renderList();
+            return applyAnnotation(created).catch(function (e) {
+                return {ok: false, reason: "command-error", message: String(e && e.message || e)};
+            }).then(function (applied) {
+                state.busy = false;
+                if (applied && applied.ok) {
+                    setHint("已标注；点列表卡片可写批注");
+                    requestDocumentSave();
+                } else if (applied && applied.reason === "highlight-failed") {
+                    toast("已写入思源标注文档，但正文高亮失败", true);
+                } else {
+                    toast("已写入思源标注文档，但正文中没找到选区", true);
+                }
+                clearSelection().then(function () {
+                    setSelectionText("", null);
+                });
+                if (state.port) {
+                    try {
+                        state.port.postMessage({
+                            type: "annotation-created",
+                            ok: !!(applied && applied.ok),
+                            id: created.id,
+                            message: applied && applied.ok ? "已标注" : "已写入思源，正文高亮失败"
+                        });
+                    } catch (e) { /* ignore */ }
+                }
+            });
         }).catch(function (e) {
             state.busy = false;
-            syncComposer();
+            state.bubbleSuppressed = false;
+            postSelection();
             setHint("添加失败：" + String(e && e.message || e), true);
+            toast(String(e && e.message || e), true);
+            if (state.port) {
+                try {
+                    state.port.postMessage({type: "annotation-created", ok: false, message: String(e && e.message || e)});
+                } catch (err) { /* ignore */ }
+            }
+        });
+    }
+
+    function removeAnnotation(ann) {
+        if (!ann || !ann.id || state.readOnly || state.busy) return;
+        if (!window.confirm("删除这条标注？思源标注文档里的记录也会一起删除。")) return;
+        state.busy = true;
+        removeAnnotationVisual(ann).then(function () {
+            return request("delete", {id: ann.id});
+        }).then(function () {
+            state.busy = false;
+            state.annotations = state.annotations.filter(function (item) { return item.id !== ann.id; });
+            if (state.activeId === ann.id) state.activeId = "";
+            if (state.popId === ann.id) closePopover();
+            renderList();
+            toast("已删除标注");
+            requestDocumentSave();
+        }).catch(function (e) {
+            state.busy = false;
+            setHint("删除失败：" + String(e && e.message || e), true);
             toast(String(e && e.message || e), true);
         });
     }
+
+    // ===== 右侧列表里的就地编辑浮层 =====
+
+    function colorValue(color) {
+        return COLORS.indexOf(color) >= 0 ? color : "yellow";
+    }
+
+    function setPopColor(color) {
+        state.popColor = colorValue(color);
+        if (!ui.pop) return;
+        ui.pop.style.setProperty("--ann-pop-color", "var(--ann-color-" + state.popColor + ")");
+        if (ui.popDot) ui.popDot.style.background = "";
+        Array.prototype.forEach.call(ui.popColors.querySelectorAll(".ann-color"), function (btn) {
+            var on = btn.getAttribute("data-color") === state.popColor;
+            btn.classList.toggle("is-active", on);
+            btn.setAttribute("aria-checked", on ? "true" : "false");
+        });
+    }
+
+    function openPopover(ann) {
+        if (!ui.pop || !ann) return;
+        state.popId = ann.id;
+        state.popColor = colorValue(ann.color);
+        ui.pop.hidden = false;
+        ui.popQuote.textContent = ann.quote || "（无引用文字）";
+        ui.popNote.value = ann.note || "";
+        setPopColor(state.popColor);
+        ui.pop.style.setProperty("--ann-pop-color", "var(--ann-color-" + state.popColor + ")");
+        ui.popNote.focus();
+        try { ui.popNote.setSelectionRange(ui.popNote.value.length, ui.popNote.value.length); } catch (e) {}
+    }
+
+    function closePopover() {
+        if (!ui.pop) return;
+        state.popId = "";
+        ui.pop.hidden = true;
+    }
+
+    function savePopover() {
+        var ann = state.annotations.find(function (item) { return item.id === state.popId; });
+        if (!ann || !ui.pop) return;
+        var note = ui.popNote.value.replace(/\r/g, "").trim();
+        var color = state.popColor;
+        if (note === (ann.note || "") && color === (ann.color || "yellow")) {
+            closePopover();
+            return;
+        }
+        state.busy = true;
+        request("update", {id: ann.id, note: note, color: color}).then(function (result) {
+            var updated = (result && result.annotation) || Object.assign({}, ann, {note: note, color: color});
+            state.annotations = state.annotations.map(function (item) {
+                return item.id === ann.id ? Object.assign({}, item, updated) : item;
+            });
+            state.busy = false;
+            renderList();
+            closePopover();
+            toast(note ? "批注已保存" : "已清空批注");
+            if (color !== ann.color) {
+                applyAnnotation(updated).then(function (applied) {
+                    if (applied && applied.ok) requestDocumentSave();
+                });
+            }
+        }).catch(function (e) {
+            state.busy = false;
+            toast("保存失败：" + String(e && e.message || e), true);
+        });
+    }
+
+    function openAnnotationNote(ann) {
+        if (ann && ann.noteId) {
+            try {
+                window.top.postMessage({
+                    source: "syfe-onlyoffice-plugin",
+                    type: "open-annotation-note",
+                    noteId: String(ann.noteId)
+                }, "*");
+                toast("正在打开批注");
+                return;
+            } catch (e) { /* fall through */ }
+        }
+        openAnnotationDoc();
+    }
+
+    function openAnnotationDoc() {
+        if (!state.docId) {
+            toast("还没有标注文档；先添加一条标注", true);
+            return;
+        }
+        try {
+            // 插件 iframe 不能直接打开思源页签；交给顶层思源页面处理。
+            window.top.postMessage({
+                source: "syfe-onlyoffice-plugin",
+                type: "open-annotation-doc",
+                docId: state.docId
+            }, "*");
+            toast("正在打开标注文档");
+        } catch (e) {
+            toast("打开标注文档失败：" + String(e && e.message || e), true);
+        }
+    }
+
+    // ===== 与思源顶层页面的命令通道 =====
+
+    function connectTop() {
+        if (!window.top || typeof MessageChannel === "undefined") return;
+        if (state.portConnected) return;
+        try {
+            var channel = new MessageChannel();
+            channel.port1.onmessage = function (event) {
+                var data = event.data || {};
+                if (data.type === "connected") {
+                    state.portConnected = true;
+                    clearTimeout(state.connectTimer);
+                    return;
+                }
+                if (data.type === "create-annotation") {
+                    createFromSelection(data);
+                } else if (data.type === "hide-bubble") {
+                    state.bubbleSuppressed = true;
+                    postSelection();
+                }
+            };
+            state.port = channel.port1;
+            window.top.postMessage({
+                source: "syfe-onlyoffice-plugin",
+                type: "connect"
+            }, "*", [channel.port2]);
+        } catch (e) { /* ignore */ }
+        clearTimeout(state.connectTimer);
+        state.connectTimer = setTimeout(connectTop, 1200);
+    }
+
+    // ===== 绑定 UI =====
 
     function bindUi() {
         ui.app = $("app");
@@ -401,29 +737,68 @@
         ui.total = $("total");
         ui.list = $("list");
         ui.empty = $("empty");
-        ui.quote = $("quote");
+        ui.tip = $("tip");
         ui.selectionLabel = $("selectionLabel");
-        ui.note = $("note");
-        ui.add = $("add");
         ui.hint = $("hint");
         ui.toast = $("toast");
         ui.refresh = $("refresh");
-        ui.compose = $("compose");
+        ui.doc = $("doc");
+        ui.pop = $("pop");
+        ui.popQuote = $("popQuote");
+        ui.popNote = $("popNote");
+        ui.popColors = $("popColors");
+        ui.popDot = $("popDot");
+        ui.popClose = $("popClose");
+        ui.popDoc = $("popDoc");
+        ui.popDelete = $("popDelete");
+        ui.popSave = $("popSave");
 
-        if (ui.add) ui.add.addEventListener("click", addComment);
         if (ui.refresh) {
             ui.refresh.addEventListener("click", function () {
-                refreshComments(false);
+                loadAnnotations(false);
                 refreshSelection();
             });
         }
-        if (ui.note) {
-            ui.note.addEventListener("input", syncComposer);
-            ui.note.addEventListener("keydown", function (event) {
+        if (ui.doc) ui.doc.addEventListener("click", openAnnotationDoc);
+        if (ui.popClose) ui.popClose.addEventListener("click", closePopover);
+        if (ui.popDoc) {
+            ui.popDoc.addEventListener("click", function () {
+                var ann = state.annotations.find(function (item) { return item.id === state.popId; });
+                if (ann) openAnnotationNote(ann);
+                else openAnnotationDoc();
+            });
+        }
+        if (ui.popSave) ui.popSave.addEventListener("click", savePopover);
+        if (ui.popDelete) {
+            ui.popDelete.addEventListener("click", function () {
+                var ann = state.annotations.find(function (item) { return item.id === state.popId; });
+                if (ann) removeAnnotation(ann);
+            });
+        }
+        if (ui.popColors) {
+            ui.popColors.addEventListener("click", function (event) {
+                var btn = event.target && event.target.closest && event.target.closest("[data-color]");
+                if (btn) setPopColor(btn.getAttribute("data-color"));
+            });
+        }
+        if (ui.popNote) {
+            ui.popNote.addEventListener("keydown", function (event) {
                 if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
                     event.preventDefault();
-                    addComment();
+                    savePopover();
+                } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    closePopover();
                 }
+            });
+        }
+        // 点右侧栏（不是浮层）时收起贴着正文的气泡，避免选区还在气泡一直挂着。
+        if (ui.app) {
+            ui.app.addEventListener("pointerdown", function (event) {
+                if (ui.pop && ui.pop.contains(event.target)) return;
+                state.bubbleSuppressed = true;
+                state.suppressUntil = Date.now() + 1800;
+                postSelection();
             });
         }
     }
@@ -432,19 +807,8 @@
         if (!plugin.attachEditorEvent) return;
 
         plugin.attachEditorEvent("onSelectionChanged", function () {
+            state.bubbleSuppressed = false;
             refreshSelection();
-        });
-
-        plugin.attachEditorEvent("onAddComment", function () {
-            refreshComments(true);
-        });
-
-        plugin.attachEditorEvent("onChangeCommentData", function () {
-            refreshComments(true);
-        });
-
-        plugin.attachEditorEvent("onRemoveComment", function () {
-            refreshComments(true);
         });
 
         plugin.attachEditorEvent("onContextMenuShow", function (options) {
@@ -466,10 +830,7 @@
                     toast("只读文档不能新增标注", true);
                     return;
                 }
-                if (ui.note) {
-                    ui.note.focus();
-                    setHint("写一句标注，再点添加");
-                }
+                createFromSelection({quote: state.selectedText, color: state.color});
             });
         }
     }
@@ -482,19 +843,25 @@
         state.readOnly = options.readOnly === true;
         if (state.readOnly && ui.app) ui.app.classList.add("is-readonly");
         renderReadOnly();
-        syncComposer();
         registerEditorEvents();
+        connectTop();
         refreshSelection();
-        refreshComments(true);
+        loadAnnotations(true);
         // onSelectionChanged 在部分 ONLYOFFICE 构建里只对真实鼠标选区触发，
-        // 用低频轮询兜底，保证键盘选择、程序化选择后面板也能跟上。
+        // 用低频轮询兜底，保证键盘选择、程序化选择后气泡也能跟上。
         setInterval(function () {
-            if (state.busy) return;
+            if (state.refreshing || state.busy) return;
+            // 正在浮层里写批注时不打扰编辑器焦点，也不重算选区。
+            if (ui.pop && !ui.pop.hidden) return;
             var current = state.selectedText;
             call("GetSelectedText").then(function (text) {
-                if (String(text || "") !== current) setSelectionText(text || "");
+                var next = String(text || "").trim();
+                // 选区不变也重算一次坐标：滚动、缩放、右侧栏宽度变化后
+                // 气泡要跟着正文移动，不能停在旧位置。
+                if (next) refreshSelection();
+                else if (current) setSelectionText("", null);
             }).catch(function () { /* ignore */ });
-        }, 1200);
+        }, 650);
     }
 
     plugin.init = init;
@@ -512,4 +879,3 @@
         }, 300);
     }
 })();
-

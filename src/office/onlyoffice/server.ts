@@ -12,6 +12,15 @@ import {requestBuffer} from "./http";
 import {signOnlyOfficeToken, verifyOnlyOfficeToken} from "./jwt";
 import {isOnlyOfficeReadOnly, type OnlyOfficeSettings} from "./settings";
 import {basename} from "../../utils/path";
+import {
+    createOfficeAnnotation,
+    deleteOfficeAnnotation,
+    loadOfficeAnnotations,
+    newAnnotationId,
+    updateOfficeAnnotation,
+    type AnnColor,
+    type OfficeAnnotation,
+} from "../annotation-store";
 import annotationPluginHtml from "./annotation-plugin/index.html";
 import annotationPluginJs from "./annotation-plugin/plugin.js";
 import annotationPluginCss from "./annotation-plugin/plugin.css.txt";
@@ -72,6 +81,26 @@ function hashPath(path: string): string {
 
 function jsonForScript(obj: unknown): string {
     return JSON.stringify(obj).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
+function annotationColor(value: unknown): AnnColor {
+    const color = String(value || "");
+    return color === "green" || color === "blue" || color === "pink" || color === "purple" ? color : "yellow";
+}
+
+function annotationDto(ann: OfficeAnnotation): Record<string, unknown> {
+    return {
+        id: ann.id,
+        quote: String(ann.quote || "").trim(),
+        note: String(ann.note || "").trim(),
+        color: ann.color,
+        createdAt: ann.createdAt,
+        updatedAt: ann.updatedAt,
+        start: ann.start ?? null,
+        docId: ann.docId || "",
+        noteId: ann.noteId || "",
+        anchorBlockId: ann.anchorBlockId || "",
+    };
 }
 
 /** 极简宿主页：加载 OnlyOffice DocsAPI，创建编辑器，并把事件 postMessage 给思源页签。 */
@@ -292,6 +321,10 @@ export class OnlyOfficeLocalServer {
             await this.handleAnnotationSave(request, response, url);
             return;
         }
+        if (path === ANNOTATION_PLUGIN_PATH + "annotations") {
+            await this.handleAnnotations(request, response, url);
+            return;
+        }
         if (path.startsWith(ANNOTATION_PLUGIN_PATH)) {
             this.serveAnnotationPlugin(path, method, response);
             return;
@@ -406,6 +439,100 @@ export class OnlyOfficeLocalServer {
         }
     }
 
+    /**
+     * 标注数据接口：读写思源「Office标注」文档。
+     *
+     * ONLYOFFICE 插件 iframe 与思源页面跨域，拿不到思源 API 的鉴权头；
+     * 因此由本机服务在思源页面上下文里调用 annotation-store。
+     * 文档正文里的可见锚点由插件侧的高亮 + 书签负责，这里只存批注数据。
+     */
+    private async handleAnnotations(request: any, response: any, url: URL): Promise<void> {
+        const method = String(request.method || "GET").toUpperCase();
+        if (url.searchParams.get("token") !== this.token) {
+            response.writeHead(403, {"Content-Type": "application/json; charset=utf-8"});
+            response.end(JSON.stringify({ok: false, error: "forbidden"}));
+            return;
+        }
+        const send = (status: number, data: unknown) => {
+            response.writeHead(status, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"});
+            response.end(JSON.stringify(data));
+        };
+        try {
+            if (method === "GET") {
+                const annotations = await loadOfficeAnnotations(this.opts.path);
+                annotations.sort((a, b) => b.createdAt - a.createdAt);
+                send(200, {
+                    ok: true,
+                    annotations: annotations.map(annotationDto),
+                    docId: annotations.find((ann) => ann.docId)?.docId || "",
+                });
+                return;
+            }
+            if (method !== "POST") {
+                response.writeHead(405, {"Content-Type": "application/json; charset=utf-8", "Allow": "GET, POST"});
+                response.end(JSON.stringify({ok: false, error: "method not allowed"}));
+                return;
+            }
+            const body = await this.readBody(request);
+            let input: any;
+            try {
+                input = JSON.parse(body.toString("utf8") || "{}");
+            } catch {
+                send(400, {ok: false, error: "invalid json"});
+                return;
+            }
+            const action = String(input?.action || "");
+            if (action === "create") {
+                const quote = String(input.quote || "").trim();
+                const note = String(input.note || "").trim();
+                if (!quote) throw new Error("缺少选中文字");
+                // 与浏览器标注一致：先落一条只有位置/颜色的标注，
+                // 批注正文留空，用户随后在面板浮层或思源标注文档里补写。
+                const now = Date.now();
+                const saved = await createOfficeAnnotation(this.opts.path, {
+                    id: newAnnotationId(),
+                    target: "word",
+                    kind: "text",
+                    quote,
+                    prefix: "",
+                    suffix: "",
+                    start: Number.isFinite(Number(input.start)) ? Number(input.start) : undefined,
+                    note,
+                    color: annotationColor(input.color),
+                    createdAt: now,
+                    updatedAt: now,
+                });
+                send(200, {ok: true, annotation: annotationDto(saved), docId: saved.docId || ""});
+                return;
+            }
+            if (action === "update" || action === "delete") {
+                const id = String(input.id || "");
+                if (!id) throw new Error("缺少标注 id");
+                const annotations = await loadOfficeAnnotations(this.opts.path);
+                const found = annotations.find((ann) => ann.id === id);
+                if (action === "delete") {
+                    if (found) await deleteOfficeAnnotation(this.opts.path, found);
+                    // 幂等：本地面板已经移除、但服务端索引短暂滞后时，不报错。
+                    send(200, {ok: true, missing: !found});
+                    return;
+                }
+                if (!found) throw new Error("找不到这条标注；请在面板点刷新");
+                if (typeof input.note === "string") found.note = input.note.trim();
+                if (input.color) found.color = annotationColor(input.color);
+                if (typeof input.quote === "string" && input.quote.trim()) found.quote = input.quote.trim();
+                if (Number.isFinite(Number(input.start))) found.start = Number(input.start);
+                found.updatedAt = Date.now();
+                await updateOfficeAnnotation(this.opts.path, found, {updateNote: true});
+                send(200, {ok: true, annotation: annotationDto(found)});
+                return;
+            }
+            send(400, {ok: false, error: "未知操作"});
+        } catch (e) {
+            this.log("annotation api failed", e);
+            send(500, {ok: false, error: String((e as Error)?.message || e)});
+        }
+    }
+
     private serveAnnotationPlugin(path: string, method: string, response: any): void {
         if (method !== "GET" && method !== "HEAD") {
             response.writeHead(405, {"Content-Type": "text/plain; charset=utf-8", "Allow": "GET, HEAD"});
@@ -425,10 +552,10 @@ export class OnlyOfficeLocalServer {
                     baseUrl: this.annotationPluginBaseUrl,
                     version: "1.0.0",
                     variations: [{
-                        description: "在文档右侧管理标注：选中文字、写想法、跳转定位。",
+                        description: "选中正文浮出标注气泡，批注写入思源“Office标注”文档。",
                         descriptionLocale: {
-                            "zh": "在文档右侧管理标注：选中文字、写想法、跳转定位。",
-                            "en": "Manage annotations in a right-side panel: select text, write a note, and jump to it."
+                            "zh": "选中正文浮出标注气泡，批注写入思源“Office标注”文档。",
+                            "en": "Select text to annotate, with notes stored in a SiYuan Office annotations document."
                         },
                         url: "index.html",
                         icons: ["icon.svg"],
@@ -443,7 +570,7 @@ export class OnlyOfficeLocalServer {
                         initOnSelectionChanged: false,
                         isActivated: true,
                         buttons: [],
-                        events: ["onAddComment", "onChangeCommentData", "onRemoveComment", "onSelectionChanged", "onContextMenuShow", "onContextMenuClick"]
+                        events: ["onSelectionChanged", "onContextMenuShow", "onContextMenuClick"]
                     }]
                 });
                 type = "application/json; charset=utf-8";
@@ -452,6 +579,9 @@ export class OnlyOfficeLocalServer {
                 body = annotationPluginHtml
                     .split("__OO_SDK_BASE__").join(sdkBase)
                     .split("__OO_PLUGIN_CSS__").join(annotationPluginCss)
+                    .split("__OO_API_URL__").join(
+                        `http://127.0.0.1:${this.port}${ANNOTATION_PLUGIN_PATH}annotations?token=${encodeURIComponent(this.token)}`
+                    )
                     .split("__OO_SAVE_URL__").join(
                         `http://127.0.0.1:${this.port}${ANNOTATION_PLUGIN_PATH}save?token=${encodeURIComponent(this.token)}`
                     );
@@ -506,7 +636,8 @@ export class OnlyOfficeLocalServer {
         const readOnly = isOnlyOfficeReadOnly(this.opts.path);
         const ext = (this.opts.path.split(".").pop() || "docx").toLowerCase();
         const spellcheck = this.opts.settings.spellcheck === true;
-        const comments = this.opts.settings.comments !== false;
+        // 这里的 comments 开关现在表示“启用思源自定义标注”，不再使用 ONLYOFFICE 原生批注。
+        const annotationsEnabled = this.opts.settings.comments !== false;
         const document = {
             fileType: ext,
             key: this.documentKey,
@@ -517,7 +648,8 @@ export class OnlyOfficeLocalServer {
                 download: true,
                 print: true,
                 review: !readOnly,
-                comment: comments && !readOnly,
+                // 原生批注入口关闭；标注由右侧插件 + 思源标注文档接管。
+                comment: false,
                 fillForms: !readOnly,
                 modifyContent: !readOnly,
                 modifyFilter: !readOnly,
@@ -534,14 +666,14 @@ export class OnlyOfficeLocalServer {
             customization: {
                 autosave: true,
                 forcesave: true,
-                comments,
+                // 关闭 ONLYOFFICE 原生批注/审阅侧栏。
+                comments: false,
                 compactHeader: false,
                 toolbarNoTabs: false,
                 help: false,
                 hideRulers: false,
-                // 插件页签要显示，右侧标注栏插件才能被用户重新打开；
-                // 关闭批注时整条链路一起关闭。
-                plugins: comments,
+                // 插件页签要显示，右侧思源标注栏才能被用户重新打开。
+                plugins: annotationsEnabled,
                 chat: false,
                 feedback: false,
                 review: {showReviewChanges: false},
@@ -551,7 +683,7 @@ export class OnlyOfficeLocalServer {
             },
             coEditing: {mode: "fast", change: true},
         };
-        if (comments) {
+        if (annotationsEnabled) {
             // 插件由本机的 /oo-plugin/* 托管；pluginsData 是给浏览器拉取的清单 URL，
             // autostart 让右侧标注栏随文档一起出现。
             editorConfig.plugins = {

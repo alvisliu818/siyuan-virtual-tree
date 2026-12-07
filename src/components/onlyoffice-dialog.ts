@@ -44,7 +44,7 @@ export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
             ${field("syfe-oo-secret", "JWT 密钥", cfg.jwtSecret, "必须与容器 JWT_SECRET 一致；JWT_ENABLED=false 时才留空", "password")}
             ${field("syfe-oo-local", "回调主机", cfg.localAddress, "host.docker.internal")}
             <label class="syfe-oo__check"><input id="syfe-oo-spellcheck" type="checkbox" class="b3-switch" ${cfg.spellcheck ? "checked" : ""}/> 拼写检查（关闭后文档不再显示红色波浪线）</label>
-            <label class="syfe-oo__check"><input id="syfe-oo-comments" type="checkbox" class="b3-switch" ${cfg.comments ? "checked" : ""}/> 批注/标注（右侧显示“思源标注”栏，可选中文字添加、定位和删除标注）</label>
+            <label class="syfe-oo__check"><input id="syfe-oo-comments" type="checkbox" class="b3-switch" ${cfg.comments ? "checked" : ""}/> 自定义标注（选中正文浮出“标注”气泡，批注写入思源“Office标注”文档；右侧栏可定位和编辑；不再使用 ONLYOFFICE 原生批注）</label>
             ${area("syfe-oo-folders", "只读目录（每行一个）", cfg.readOnlyFolders, "例如：资料/归档")}
             ${area("syfe-oo-white", "只读正则白名单（每行一个）", cfg.readOnlyWhitelist, "例如：^保密/")}
             ${area("syfe-oo-black", "可编辑正则黑名单（每行一个，优先级最高）", cfg.readOnlyBlacklist, "例如：^公开/")}
