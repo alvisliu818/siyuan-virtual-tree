@@ -59,18 +59,35 @@ export interface LanSyncTask {
     lastSyncTs?: number;
 }
 
+export type SyncPlanKind = "push" | "pull" | "deleteRemote" | "remoteDeleted" | "conflict" | "skip";
+export type SyncPlanChoice = "keepLocal" | "keepRemote" | "skip" | "deleteLocal";
+
+/** 单个路径的同步计划项(面板的计划预览/逐项处理用) */
+export interface SyncPlanItem {
+    path: string;
+    kind: SyncPlanKind;
+    size?: number;
+    remoteSize?: number;
+    reason?: string;
+    /** 用户选择;缺省按引擎安全默认策略 */
+    choice?: SyncPlanChoice;
+}
+
 export interface LanSyncReport {
     pushed: string[];
     pulled: string[];
     deletedRemote: string[];
     remoteDeleted: string[];   // 对端已删除但本地保留,仅报告
+    deletedLocal: string[];    // 用户确认后删除的本机文件(云端已删)
     conflicts: string[];
     conflictCopies: string[];  // 冲突已留副本("原路径 → 副本路径")
     skipped: string[];         // 超限/读取失败等
+    plan: SyncPlanItem[];
+    cancelled?: boolean;
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
-    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], conflicts: [], conflictCopies: [], skipped: []};
+    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], skipped: [], plan: []};
 }
 
 // ===== 任务存取(配置里的 lanSyncTasks JSON 串) =====
@@ -498,6 +515,8 @@ interface SyncFs {
     write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void>;
     /** 单文件状态(pull 后取真实 mtime 记基线;拿不到返回 null) */
     stat(root: string, rel: string): Promise<FileMeta | null>;
+    /** 删除单个本机文件(仅在用户确认“云端已删 → 删除本机”时调用) */
+    remove?(root: string, rel: string): Promise<void>;
 }
 
 function metaOf(rel: string, e: {size: number; mtimeMs: number}): FileMeta | null {
@@ -570,6 +589,12 @@ const nativeSyncFs: SyncFs = {
         } catch {
             return null;
         }
+    },
+    async remove(root: string, rel: string): Promise<void> {
+        const nreq = reqNode();
+        const f = nreq("fs");
+        const pathMod = nreq("path");
+        f.unlinkSync(pathMod.join(root, rel));
     },
 };
 
@@ -791,6 +816,9 @@ const kernelSyncFs: SyncFs = {    async scan(root: string, allow?: (rel: string)
             return null;
         }
     },
+    async remove(root: string, rel: string): Promise<void> {
+        await removeFile(joinPath(root, rel));
+    },
 };
 
 // 选后端:桌面端优先原生(任意路径);移动端强制内核后端且要求 /data/... 内核路径
@@ -900,6 +928,10 @@ export interface ThreeWaySyncOptions {
     onProgress?: LanSyncProgress;
     /** 覆盖单文件上限(OneDrive 分片上传后可放宽;LAN 仍用默认 50MB/20MB) */
     maxFileBytes?: number;
+    /** 计划预览后用户对冲突/云端已删除文件的逐项选择(path → choice) */
+    choices?: Record<string, SyncPlanChoice>;
+    /** 取消信号:每个条目开始前检查,已开始的单个文件传输会跑完 */
+    signal?: AbortSignal;
 }
 
 // 单文件传输上限:桌面 50MB / 移动端 20MB(移动端 base64 中转的内存峰值约 3×文件大小)
@@ -914,10 +946,19 @@ export function syncMaxFileBytes(): number {
 //   无基线一侧独有 → 当作该侧新文件(首次同步语义)
 export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySyncOptions): Promise<LanSyncReport> {
     const report = emptyLanSyncReport();
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal} = opts;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
     const pushable = direction !== "pull";
     const pullable = direction !== "push";
+    const plan = (rel: string, kind: SyncPlanKind, l?: FileMeta, r?: FileMeta, reason?: string): void => {
+        report.plan.push({path: rel, kind, size: l?.size, remoteSize: r?.size, ...(reason ? {reason} : {}), ...(choices?.[rel] ? {choice: choices[rel]} : {})});
+    };
+    const aborted = (): boolean => !!signal?.aborted;
+    const checkAbort = (): boolean => {
+        if (!aborted()) return false;
+        report.cancelled = true;
+        return true;
+    };
 
     onProgress?.("扫描本地与远端...");
     const allLocal = await localFs.scan(localRoot, rel => relPathAllowed(rules, rel));
@@ -959,6 +1000,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
 
     // 推送(本地读→远端写→按远端真实 mtime/size/hash 记基线)
     const doPush = async (rel: string, meta: FileMeta): Promise<void> => {
+        if (choices?.[rel] === "skip") {
+            report.skipped.push(`${rel}(用户跳过)`);
+            return;
+        }
         const buf = await localFs.read(localRoot, rel);
         const wr = await remote.write(rel, buf.dataBase64, meta.mtimeMs);
         report.pushed.push(rel);
@@ -977,6 +1022,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     };
     // 拉取(远端读→本地写 modTime 对齐→**stat 回读校验落地**,size 不符视为失败不记基线)
     const doPull = async (rel: string, rmeta: FileMeta): Promise<void> => {
+        if (choices?.[rel] === "skip") {
+            report.skipped.push(`${rel}(用户跳过)`);
+            return;
+        }
         const buf = await remote.read(rel);
         await localFs.write(localRoot, rel, buf.dataBase64, buf.mtimeMs || rmeta.mtimeMs);
         const st = await localFs.stat(localRoot, rel);
@@ -1057,6 +1106,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     };
 
     for (const rel of rels) {
+        if (checkAbort()) break;
         const l = local[rel];
         const r = remoteMap[rel];
         const b = baseline[rel];
@@ -1070,12 +1120,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 const everRemote = b.remoteSize > 0 || b.remoteMtime > 0;
                 // 远端已删、本地还在:本地已改 → 推送重建远端;未改 → 只报告保留基线
                 const localChanged = localChangedOf(l, b);
+                const choice = choices?.[rel];
                 if (localChanged && pushable) {
                     if (l.size > cap) {
                         report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                        plan(rel, "skip", l, undefined, "超过单文件上限");
                         commit(rel, refresh(b, l));
                         continue;
                     }
+                    plan(rel, "push", l);
                     if (!preview) {
                         try {
                             await doPush(rel, l);
@@ -1091,15 +1144,50 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     // 从未上过云的本端文件(典型:pull-only 多出来的旧副本):静默保留
                     commit(rel, refresh(b, l));
                 } else {
-                    report.remoteDeleted.push(rel);
-                    commit(rel, refresh(b, l));
+                    // 云端已删、本机还在:默认保留本机;用户可确认删除本机,或保留并重新上传
+                    plan(rel, "remoteDeleted", l, undefined, "云端已删除");
+                    if (choice === "deleteLocal" && !preview) {
+                        if (!localFs.remove) {
+                            report.skipped.push(`${rel}(当前文件后端不支持删除本机文件)`);
+                            commit(rel, refresh(b, l));
+                        } else {
+                            try {
+                                await localFs.remove(localRoot, rel);
+                                report.deletedLocal.push(rel);
+                                commit(rel, null);
+                            } catch (e) {
+                                report.skipped.push(`${rel}(删除本机失败: ${(e as Error)?.message || e})`);
+                                commit(rel, refresh(b, l));
+                            }
+                        }
+                    } else if (choice === "keepLocal" && pushable) {
+                        if (l.size > cap) {
+                            report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                            commit(rel, refresh(b, l));
+                        } else if (!preview) {
+                            try {
+                                await doPush(rel, l);
+                            } catch (e) {
+                                report.skipped.push(`${rel}(重新上传失败: ${(e as Error)?.message || e})`);
+                                commit(rel, refresh(b, l));
+                            }
+                        } else {
+                            report.pushed.push(rel);
+                            commit(rel, refresh(b, l));
+                        }
+                    } else {
+                        report.remoteDeleted.push(rel);
+                        commit(rel, refresh(b, l));
+                    }
                 }
             } else if (pushable) {
                 // 本地新文件 → 推送
                 if (l.size > cap) {
                     report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                    plan(rel, "skip", l, undefined, "超过单文件上限");
                     continue;
                 }
+                plan(rel, "push", l);
                 if (!preview) {
                     try {
                         await doPush(rel, l);
@@ -1111,6 +1199,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
             } else {
                 // pull-only:本地多出来的文件不动,保持现状
+                plan(rel, "skip", l, undefined, "仅拉取模式,本机文件不上传");
                 commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: 0, remoteMtime: 0, ...(l.hash ? {localHash: l.hash} : {})});
             }
             continue;
@@ -1118,7 +1207,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!l && r) {
             if (b) {
                 // 本地已删、远端还在 → 提交远端删除(基线不再保留该条目,删除定案)
+                const choice = choices?.[rel];
+                if (choice === "skip" && pushable) {
+                    plan(rel, "deleteRemote", undefined, r, "用户跳过");
+                    report.skipped.push(`${rel}(用户跳过)`);
+                    commit(rel, refresh(b));
+                    continue;
+                }
                 if (pushable) {
+                    plan(rel, "deleteRemote", undefined, r, "本机已删除");
                     if (!preview) {
                         try {
                             await remote.remove(rel);
@@ -1135,14 +1232,17 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 } else {
                     // pull-only 不允许传播删除:报告方向限制,保留基线
                     report.skipped.push(`${rel}(本地已删除,但方向为仅拉取,无法提交远端删除)`);
+                    plan(rel, "skip", undefined, r, "仅拉取模式不传播删除");
                     commit(rel, refresh(b));
                 }
             } else if (pullable) {
                 // 远端新文件 → 拉取
                 if (r.size > cap) {
                     report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                    plan(rel, "skip", undefined, r, "超过单文件上限");
                     continue;
                 }
+                plan(rel, "pull", undefined, r);
                 if (!preview) {
                     try {
                         await doPull(rel, r);
@@ -1153,6 +1253,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     report.pulled.push(rel);
                 }
             } else {
+                plan(rel, "skip", undefined, r, "仅推送模式,云端文件不下载");
                 commit(rel, {size: 0, localMtime: 0, remoteSize: r.size, remoteMtime: r.mtimeMs, ...(r.hash ? {remoteHash: r.hash} : {})});
             }
             continue;
@@ -1167,8 +1268,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (localChanged && !remoteChanged && pushable) {
             if (l.size > cap) {
                 report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                plan(rel, "skip", l, r, "超过单文件上限");
                 continue;
             }
+            plan(rel, "push", l, r, "本机已修改");
             if (!preview) {
                 try {
                     await doPush(rel, l);
@@ -1185,8 +1288,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!localChanged && remoteChanged && pullable) {
             if (r.size > cap) {
                 report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                plan(rel, "skip", l, r, "超过单文件上限");
                 continue;
             }
+            plan(rel, "pull", l, r, "云端已修改");
             if (!preview) {
                 try {
                     await doPull(rel, r);
@@ -1201,16 +1306,84 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             continue;
         }
         // 两侧都改(或改的一侧不允许该方向)
+        const conflictChoice = choices?.[rel];
         if (!b) {
-            // 首次同步两侧都有且内容不同:不猜哪侧对,保留原样,基线记当前状态
+            // 首次同步两侧都有且内容不同:不猜哪侧对。用户明确选择时才动文件,
+            // 否则保留原样,基线记当前状态(下次不再反复报同一冲突)。
+            if (conflictChoice === "keepLocal" && pushable) {
+                plan(rel, "conflict", l, r, "首次同步:保留本机");
+                if (!preview) {
+                    try {
+                        await resolveConflict(rel, l, r);
+                    } catch (e) {
+                        report.skipped.push(`${rel}(保留本机失败: ${(e as Error)?.message || e})`);
+                        commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
+                    }
+                } else {
+                    report.conflicts.push(rel);
+                    commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
+                }
+                continue;
+            }
+            if (conflictChoice === "keepRemote" && pullable) {
+                plan(rel, "conflict", l, r, "首次同步:保留云端");
+                if (!preview) {
+                    try {
+                        const localBuf = await localFs.read(localRoot, rel);
+                        const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
+                        await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs);
+                        reserved.add(copyRel);
+                        report.conflictCopies.push(`${rel} → ${copyRel}`);
+                        await doPull(rel, r);
+                    } catch (e) {
+                        report.conflicts.push(rel);
+                        report.skipped.push(`${rel}(保留云端失败: ${(e as Error)?.message || e})`);
+                        commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
+                    }
+                } else {
+                    report.conflicts.push(rel);
+                    commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
+                }
+                continue;
+            }
             report.conflicts.push(rel);
+            plan(rel, "conflict", l, r, conflictChoice === "skip" ? "首次同步:用户选择跳过" : "首次同步两侧内容不同");
             commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs,
                 ...(l.hash ? {localHash: l.hash} : {}), ...(r.hash ? {remoteHash: r.hash} : {})});
             continue;
         }
         if (preview) {
             report.conflicts.push(rel);
-            report.conflictCopies.push(`${rel} → (预览)将保留冲突副本`);
+            plan(rel, "conflict", l, r, "两侧都已修改");
+            commit(rel, refresh(b, l, r));
+            continue;
+        }
+        plan(rel, "conflict", l, r, conflictChoice === "skip" ? "用户选择跳过" : "两侧都已修改");
+        if (conflictChoice === "skip") {
+            report.conflicts.push(rel);
+            commit(rel, refresh(b, l, r));
+            continue;
+        }
+        if (conflictChoice === "keepRemote" && pullable) {
+            try {
+                // 保留云端:先把被舍弃的本机版本留一份副本,再拉云端覆盖原路径
+                const localBuf = await localFs.read(localRoot, rel);
+                const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
+                await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs);
+                reserved.add(copyRel);
+                report.conflictCopies.push(`${rel} → ${copyRel}`);
+                await doPull(rel, r);
+            } catch (e) {
+                report.conflicts.push(rel);
+                report.skipped.push(`${rel}(保留云端失败: ${(e as Error)?.message || e})`);
+                commit(rel, refresh(b, l, r));
+            }
+            continue;
+        }
+        if (conflictChoice === "keepLocal" && !pushable) {
+            // 仅拉取模式无法上传本机版本:保留本机原样,等用户改方向
+            report.conflicts.push(rel);
+            report.skipped.push(`${rel}(仅拉取模式无法保留本机版本到云端)`);
             commit(rel, refresh(b, l, r));
             continue;
         }
@@ -1277,6 +1450,7 @@ export function formatLanSyncReport(report: LanSyncReport): string {
     push("拉取本地", report.pulled);
     push("已提交对端删除", report.deletedRemote);
     push("对端已删除(本地保留)", report.remoteDeleted);
+    push("已删除本机文件(云端已删)", report.deletedLocal);
     push("冲突已留副本", report.conflictCopies);
     push("冲突跳过", report.conflicts);
     push("其他跳过", report.skipped);

@@ -14884,3 +14884,152 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     border-radius: 4px;
 }
 
+/* ===== 同步计划(EasySync 式预览 + 逐项决策) ===== */
+.syfe-odsync__plan {
+    margin-top: 8px;
+    border-top: 1px dashed var(--b3-border-color);
+    padding-top: 6px;
+}
+
+.syfe-odsync__planhead {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px;
+    font-size: 11px;
+
+    b {
+        font-size: 12px;
+    }
+}
+
+.syfe-odsync__plancounts {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 10px;
+}
+
+.syfe-odsync__plantools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px;
+    margin: 4px 0;
+
+    .b3-button {
+        height: 20px;
+        line-height: 20px;
+        padding: 0 4px;
+        font-size: 10px;
+    }
+
+    .fn__flex-1 {
+        min-width: 4px;
+    }
+}
+
+.syfe-odsync__planmsg {
+    margin: 2px 0 4px;
+    font-size: 10px;
+    color: var(--b3-theme-primary);
+    word-break: break-all;
+}
+
+.syfe-odsync__planlist {
+    max-height: 340px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-odsync__planitem {
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+    padding: 4px 5px;
+    border-bottom: 1px solid var(--b3-border-color);
+
+    &:last-child {
+        border-bottom: 0;
+    }
+}
+
+.syfe-odsync__planitem--skip {
+    opacity: .55;
+}
+
+.syfe-odsync__planitem--conflict {
+    border-left: 2px solid var(--b3-card-error-color);
+}
+
+.syfe-odsync__planitem--remoteDeleted {
+    border-left: 2px solid var(--b3-card-warning-color);
+}
+
+.syfe-odsync__planicon {
+    flex: none;
+    width: 13px;
+    height: 13px;
+    margin-top: 2px;
+    opacity: .65;
+}
+
+.syfe-odsync__planbody {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-odsync__planpath {
+    font-size: 11px;
+    line-height: 1.4;
+    word-break: break-all;
+    user-select: text;
+}
+
+.syfe-odsync__planmeta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    font-size: 10px;
+    line-height: 1.4;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odsync__plankind {
+    flex: none;
+    color: var(--b3-theme-primary);
+}
+
+.syfe-odsync__planhint {
+    opacity: .8;
+}
+
+.syfe-odsync__planactions {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 1px;
+    max-width: 92px;
+}
+
+.syfe-odsync__choice {
+    height: 19px !important;
+    line-height: 19px !important;
+    padding: 0 4px !important;
+    font-size: 10px !important;
+    white-space: nowrap;
+}
+
+.syfe-odsync__choice--on {
+    color: var(--b3-theme-primary);
+    background: var(--b3-theme-primary-lightest, var(--b3-theme-surface-lighter));
+    border-radius: 3px;
+}
+
+.syfe-odsync__planempty {
+    padding: 8px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+

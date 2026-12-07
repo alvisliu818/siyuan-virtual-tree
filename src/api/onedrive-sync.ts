@@ -36,6 +36,7 @@ import {
     LanSyncProgress,
     RemoteFs,
     FileMeta,
+    SyncPlanChoice,
 } from "./lan-sync";
 import {dirname, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
@@ -391,10 +392,12 @@ export interface OdSyncRunState {
     finishedAt?: number;
     preview?: boolean;
     error?: string;
+    cancelled?: boolean;
     summary?: {
         pushed: number;
         pulled: number;
         deletedRemote: number;
+        deletedLocal?: number;
         remoteDeleted: number;
         conflicts: number;
         skipped: number;
@@ -494,7 +497,12 @@ export function getOdAutoLastTry(taskId: string): number {
     return autoLastTry.get(taskId) || 0;
 }
 
-export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, preview = false, onProgress?: LanSyncProgress): Promise<LanSyncReport> {
+export interface OdSyncRunOptions {
+    choices?: Record<string, SyncPlanChoice>;
+    signal?: AbortSignal;
+}
+
+export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, preview = false, onProgress?: LanSyncProgress, options?: OdSyncRunOptions): Promise<LanSyncReport> {
     const root = normOdRoot(task.remotePath);
     if (!task.remotePath || root === `${OD_PREFIX}/`) {
         throw new Error("请先配置 OneDrive 远端目录(onedrive:// 路径)");
@@ -531,16 +539,20 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             maxFileBytes: task.maxFileBytes && task.maxFileBytes > 0
                 ? Math.min(task.maxFileBytes, odMaxFileBytes())
                 : odMaxFileBytes(),
+            choices: options?.choices,
+            signal: options?.signal,
         });
         state = {
             ...state,
             phase: "done",
-            message: preview ? "预览完成" : "同步完成",
+            message: report.cancelled ? "同步已取消(已完成部分保留)" : (preview ? "预览完成" : "同步完成"),
             finishedAt: Date.now(),
+            cancelled: report.cancelled || undefined,
             summary: {
                 pushed: report.pushed.length,
                 pulled: report.pulled.length,
                 deletedRemote: report.deletedRemote.length,
+                deletedLocal: report.deletedLocal.length,
                 remoteDeleted: report.remoteDeleted.length,
                 conflicts: report.conflicts.length + report.conflictCopies.length,
                 skipped: report.skipped.length,
@@ -558,8 +570,8 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
     }
 }
 
-export async function previewOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, onProgress?: LanSyncProgress): Promise<LanSyncReport> {
-    return await runOdSyncTask(plugin, task, true, onProgress);
+export async function previewOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, onProgress?: LanSyncProgress, signal?: AbortSignal): Promise<LanSyncReport> {
+    return await runOdSyncTask(plugin, task, true, onProgress, {signal});
 }
 
 // ===== 自动同步(按任务的 autoMinutes 轮询;插件卸载时停表) =====
