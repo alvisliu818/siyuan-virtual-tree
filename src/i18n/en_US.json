@@ -3,6 +3,7 @@
   "openFileManager": "File Manager",
   "openTerminal": "Open Terminal",
   "oneDriveSync": "OneDrive Sync",
+  "oneDriveSyncPanel": "OneDrive Sync Panel",
   "webdavSync": "WebDAV Sync",
   "s3Sync": "S3 Sync",
   "dropboxSync": "Dropbox Sync",

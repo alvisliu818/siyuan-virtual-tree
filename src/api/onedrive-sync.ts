@@ -379,6 +379,121 @@ function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
 // 同一任务不允许并发(手动点 + 自动调度/多窗口)
 const runningTasks = new Set<string>();
 
+// ----- 运行状态(供侧边栏「OneDrive 同步」面板显示) -----
+// 内存态保存最新进度;开始/结束写 localStorage,让其他窗口也能看到。
+// 进度消息可能很密集,只在阶段变化时落盘,避免每个文件都写一次 localStorage。
+
+export interface OdSyncRunState {
+    taskId: string;
+    phase: "running" | "done" | "error";
+    message: string;
+    startedAt: number;
+    finishedAt?: number;
+    preview?: boolean;
+    error?: string;
+    summary?: {
+        pushed: number;
+        pulled: number;
+        deletedRemote: number;
+        remoteDeleted: number;
+        conflicts: number;
+        skipped: number;
+    };
+}
+
+export const OD_SYNC_STATE_EVENT = "syfe-od-sync-state";
+export const OD_SYNC_STATE_KEY = "syfe-od-sync-states";
+
+const runStates = new Map<string, OdSyncRunState>();
+let runStatesLoaded = false;
+
+function loadRunStates(): void {
+    if (runStatesLoaded) return;
+    runStatesLoaded = true;
+    try {
+        const raw = localStorage.getItem(OD_SYNC_STATE_KEY);
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        if (!data || typeof data !== "object") return;
+        for (const [id, st] of Object.entries<any>(data)) {
+            if (!st || typeof st !== "object") continue;
+            // 运行中的状态可能是别的窗口正在跑,不能一律当失败;
+            // 只有超过 30 分钟还没结束的才认为上次是被中断/崩溃留下的。
+            const startedAt = Number(st.startedAt) || 0;
+            const staleRunning = st.phase === "running" && startedAt > 0 && Date.now() - startedAt > 30 * 60_000;
+            const phase: OdSyncRunState["phase"] = st.phase === "running"
+                ? (staleRunning ? "error" : "running")
+                : (st.phase === "done" ? "done" : "error");
+            runStates.set(id, {
+                taskId: id,
+                phase,
+                message: staleRunning ? "上次同步被中断" : String(st.message || ""),
+                startedAt,
+                finishedAt: Number(st.finishedAt) || Date.now(),
+                preview: st.preview === true,
+                error: staleRunning ? "上次同步被中断" : (st.error ? String(st.error) : undefined),
+                summary: st.summary,
+            });
+        }
+    } catch {
+        // 坏数据当没有
+    }
+}
+
+function persistRunStates(): void {
+    try {
+        const out: Record<string, OdSyncRunState> = {};
+        for (const [id, st] of runStates) out[id] = st;
+        localStorage.setItem(OD_SYNC_STATE_KEY, JSON.stringify(out));
+    } catch {
+        // localStorage 不可用:只保留内存态
+    }
+}
+
+function publishOdState(state: OdSyncRunState, persist = false): void {
+    runStates.set(state.taskId, state);
+    if (persist) persistRunStates();
+    try {
+        window.dispatchEvent(new CustomEvent(OD_SYNC_STATE_EVENT, {detail: {...state}}));
+    } catch {
+        // 非浏览器环境(理论上不会走到)忽略
+    }
+}
+
+export function getOdSyncState(taskId: string): OdSyncRunState | undefined {
+    loadRunStates();
+    return runStates.get(taskId);
+}
+
+export function getOdSyncStates(): Record<string, OdSyncRunState> {
+    loadRunStates();
+    const out: Record<string, OdSyncRunState> = {};
+    for (const [id, st] of runStates) out[id] = st;
+    return out;
+}
+
+/** 其他窗口改了 localStorage 后重读;本窗口正在跑的任务保留内存里的实时进度 */
+export function reloadOdSyncStates(): Record<string, OdSyncRunState> {
+    const localRunning = new Map<string, OdSyncRunState>();
+    for (const [id, st] of runStates) {
+        if (runningTasks.has(id)) localRunning.set(id, st);
+    }
+    runStatesLoaded = false;
+    runStates.clear();
+    loadRunStates();
+    for (const [id, st] of localRunning) runStates.set(id, st);
+    return getOdSyncStates();
+}
+
+export function isOdTaskRunning(taskId: string): boolean {
+    return runningTasks.has(taskId);
+}
+
+/** 自动同步/实时同步上次尝试时间(用于面板估算下一次自动同步) */
+export function getOdAutoLastTry(taskId: string): number {
+    return autoLastTry.get(taskId) || 0;
+}
+
 export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, preview = false, onProgress?: LanSyncProgress): Promise<LanSyncReport> {
     const root = normOdRoot(task.remotePath);
     if (!task.remotePath || root === `${OD_PREFIX}/`) {
@@ -388,10 +503,19 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
         throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
     }
     runningTasks.add(task.id);
+    const startedAt = Date.now();
+    let state: OdSyncRunState = {
+        taskId: task.id,
+        phase: "running",
+        message: preview ? "预览差异…" : "扫描本地与远端…",
+        startedAt,
+        preview,
+    };
+    publishOdState(state, true);
     try {
         resetOdDirCache();
         const {fs: localFs, root: localRoot} = pickSyncFs(task);
-        return await runThreeWaySync(plugin, {
+        const report = await runThreeWaySync(plugin, {
             taskId: task.id,
             localRoot,
             localFs,
@@ -399,11 +523,36 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             direction: task.direction,
             rules: task,
             preview,
-            onProgress,
+            onProgress: (msg: string) => {
+                state = {...state, message: msg};
+                publishOdState(state);
+                onProgress?.(msg);
+            },
             maxFileBytes: task.maxFileBytes && task.maxFileBytes > 0
                 ? Math.min(task.maxFileBytes, odMaxFileBytes())
                 : odMaxFileBytes(),
         });
+        state = {
+            ...state,
+            phase: "done",
+            message: preview ? "预览完成" : "同步完成",
+            finishedAt: Date.now(),
+            summary: {
+                pushed: report.pushed.length,
+                pulled: report.pulled.length,
+                deletedRemote: report.deletedRemote.length,
+                remoteDeleted: report.remoteDeleted.length,
+                conflicts: report.conflicts.length + report.conflictCopies.length,
+                skipped: report.skipped.length,
+            },
+        };
+        publishOdState(state, true);
+        return report;
+    } catch (e) {
+        const msg = String((e as Error)?.message || e);
+        state = {...state, phase: "error", message: msg, error: msg, finishedAt: Date.now()};
+        publishOdState(state, true);
+        throw e;
     } finally {
         runningTasks.delete(task.id);
     }

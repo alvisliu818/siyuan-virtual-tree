@@ -13,6 +13,7 @@ import {
     TERMINAL_DOCK_TYPE,
     BACKLINK_DOCK_TYPE,
     DOC_PROPERTIES_DOCK_TYPE,
+    OD_SYNC_DOCK_TYPE,
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
 import {setupMonaco, applyTheme, getCurrentMode, disposeMonaco} from "./editor/monaco";
@@ -219,6 +220,7 @@ import {createMountTreeDockConfig} from "./dock/mount-tree-dock";
 import {createBacklinkDockConfig} from "./dock/backlink-dock";
 import {createTerminalDockConfig} from "./dock/terminal-dock";
 import {createGitDockConfig} from "./dock/git-dock";
+import {createOdSyncDockConfig} from "./dock/od-sync-dock";
 import {openExtensionMarket} from "./extensions/market-ui";
 import {clearAllGrammars} from "./extensions/grammar-loader";
 import {clearAllThemes, applyThemeByPreference, getLoadedThemes} from "./extensions/theme-loader";
@@ -469,6 +471,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const registered = [
             DOCK_TYPE, RECENT_DOCK_TYPE, TAG_DOCK_TYPE, MOUNT_TREE_DOCK_TYPE, TERMINAL_DOCK_TYPE, PLANNER_DOCK_TYPE, BACKLINK_DOCK_TYPE, DOC_PROPERTIES_DOCK_TYPE,
         ];
+        // OneDrive 同步面板只在桌面端注册(移动端没有 onload 里的 OneDrive 配置初始化)
+        if (!isMobileFrontend()) registered.push(OD_SYNC_DOCK_TYPE);
         // 浏览器面板只在总开关打开时才注册:关着却保留 docking 记录,重启后思源
         // 会反复尝试恢复三个不存在的 Dock;开启时则必须保留,否则书签/历史/下载
         // 三个面板会被当成“失效 dock”从布局里清掉。
@@ -802,6 +806,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createTerminalDockConfig(this as any));
         // 侧边栏「Git」面板(本地仓库操作,依赖 git CLI,移动端不注册)
         this.addDockOnce(createGitDockConfig(this as any));
+        // 侧边栏「OneDrive 同步」面板(任务状态/进度、立即同步、预览差异)
+        this.addDockOnce(createOdSyncDockConfig(this as any));
         // 侧边栏「双链」面板(入链/出链,跟随当前活动的文件页签)
         this.addDockOnce(createBacklinkDockConfig(this as any));
         // 侧边栏「文档属性」面板(思源文档块属性,跟随当前活动文档)
@@ -1153,6 +1159,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => this.openOdSyncMenu(),
         });
 
+        // 命令:打开 OneDrive 同步面板(侧边栏状态/进度/手动同步)
+        this.addCommand({
+            langKey: "oneDriveSyncPanel",
+            hotkey: "",
+            callback: () => this.openOdSyncPanel(),
+        });
+
         // 命令:打开 WebDAV 同步任务
         this.addCommand({
             langKey: "webdavSync",
@@ -1296,6 +1309,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 label: "配置 OneDrive 账号…",
                 click: () => openOneDriveDialog(),
             });
+            menu.addItem({
+                icon: "iconDock",
+                label: "同步面板…",
+                click: () => this.openOdSyncPanel(),
+            });
         } else if (tasks.length === 0) {
             menu.addItem({
                 icon: "iconCloud",
@@ -1306,6 +1324,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 icon: "iconSettings",
                 label: "OneDrive 账号…",
                 click: () => openOneDriveDialog(),
+            });
+            menu.addItem({
+                icon: "iconDock",
+                label: "同步面板…",
+                click: () => this.openOdSyncPanel(),
             });
         } else {
             for (const task of tasks) {
@@ -1322,6 +1345,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 click: () => openOdSyncDialog(this),
             });
             menu.addItem({
+                icon: "iconDock",
+                label: "同步面板…",
+                click: () => this.openOdSyncPanel(),
+            });
+            menu.addItem({
                 icon: "iconCloud",
                 label: "OneDrive 账号…",
                 click: () => openOneDriveDialog(),
@@ -1335,6 +1363,32 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 等当前事件循环结束再弹,命令面板/程序化调用则直接打开。
         if (event) setTimeout(show, 0);
         else show();
+    }
+
+    // 打开侧边栏「OneDrive 同步」面板:优先走思源内部 dock 实例的 toggleModel,
+    // 找不到再退回模拟点击 dock 图标(合成 click 在部分版本无效,仅兜底)。
+    private openOdSyncPanel(): void {
+        const type = OD_SYNC_DOCK_TYPE;
+        try {
+            const item = document.querySelector(`.dock__item[data-type="${type}"], .dock__item[data-type="${this.name}${type}"]`) as HTMLElement | null;
+            if (!item) {
+                showMessage("同步面板尚未注册,请重载插件后再试", 4000, "error");
+                return;
+            }
+            const layout = (window as any).siyuan?.layout;
+            const docks = [layout?.leftDock, layout?.rightDock, layout?.topDock, layout?.bottomDock];
+            for (const dock of docks) {
+                if (!dock || typeof dock.toggleModel !== "function") continue;
+                const key = Object.keys(dock.data || {}).find(k => k === type || k === this.name + type);
+                if (key) {
+                    dock.toggleModel(key, true, false, false, false, false);
+                    return;
+                }
+            }
+            item.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+        } catch (e) {
+            showMessage(`打开同步面板失败:${(e as Error)?.message || e}`, 5000, "error");
+        }
     }
 
     // 顶栏「立即同步」:直接跑指定任务,完成后把 lastSyncTs 落盘并提示摘要。
@@ -3525,11 +3579,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRow("onedrive", "OneDrive", "微软 OneDrive 接入:在 Azure 门户注册一个应用(个人类型,公共客户端流开启,权限 Files.ReadWrite.All + User.Read + offline_access;若只同步应用目录则用 Files.ReadWrite.AppFolder)拿 Client ID,设备码授权后即可在虚拟文档树挂载 OneDrive 目录,支持浏览、编辑并保存回网盘。Graph API 允许 CORS,移动端可用", odBtn);
 
         // OneDrive 云同步(参考 EasySync 模式:云中转,桌面/移动端同一套三方引擎)
+        const odSyncBtns = document.createElement("div");
+        odSyncBtns.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;";
+        const odPanelBtn = document.createElement("button");
+        odPanelBtn.className = "b3-button b3-button--text";
+        odPanelBtn.textContent = "同步面板…";
+        odPanelBtn.addEventListener("click", () => this.openOdSyncPanel());
+        odSyncBtns.appendChild(odPanelBtn);
         const odSyncBtn = document.createElement("button");
         odSyncBtn.className = "b3-button b3-button--text";
         odSyncBtn.textContent = "云同步任务…";
         odSyncBtn.addEventListener("click", () => openOdSyncDialog(this));
-        addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录双向同步(基线三方比对,冲突自动留副本,绝不自动删本地;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径", odSyncBtn);
+        odSyncBtns.appendChild(odSyncBtn);
+        addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录双向同步(基线三方比对,冲突自动留副本,绝不自动删本地;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径。侧边栏「同步面板」可看每个任务的实时进度/上次结果,并直接同步或预览", odSyncBtns);
 
         // WebDAV 同步(sync-engine 的 WebDAV 后端)
         const wdSyncBtn = document.createElement("button");
