@@ -2875,7 +2875,7 @@ export default class FileEditorPlugin extends Plugin {
         odSyncBtn.className = "b3-button b3-button--text";
         odSyncBtn.textContent = "云同步任务…";
         odSyncBtn.addEventListener("click", () => openOdSyncDialog(this));
-        addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录双向同步(基线三方比对,冲突自动留副本,绝不自动删本地;支持按分钟自动同步)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径", odSyncBtn);
+        addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录双向同步(基线三方比对,冲突自动留副本,绝不自动删本地;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径", odSyncBtn);
 
         // ---------- Outlook 邮箱 ----------
         const omBtn = document.createElement("button");
