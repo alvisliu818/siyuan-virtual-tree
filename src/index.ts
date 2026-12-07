@@ -96,6 +96,8 @@ import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopO
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openWebdavSyncDialog} from "./components/webdav-sync-dialog";
 import {startWebdavAutoSync, stopWebdavAutoSync} from "./api/webdav-sync";
+import {openS3SyncDialog} from "./components/s3-sync-dialog";
+import {startS3AutoSync, stopS3AutoSync} from "./api/s3-sync";
 import {openOneDriveDialog} from "./components/onedrive-dialog";
 import {initOneDriveStore, isOneDriveConfigured} from "./api/onedrive";
 import {initOutlookMailStore} from "./api/outlook-mail";
@@ -944,6 +946,13 @@ export default class FileEditorPlugin extends Plugin {
             callback: () => openWebdavSyncDialog(this),
         });
 
+        // 命令:打开 S3 同步任务
+        this.addCommand({
+            langKey: "s3Sync",
+            hotkey: "",
+            callback: () => openS3SyncDialog(this),
+        });
+
         // 顶栏图标:习惯与目标(勾形)。显隐跟随 plannerEnabled,onLayoutReady/saveSettings 里同步
         this.plannerTopBarIconEl = this.addTopBar({
             icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>`,
@@ -1139,6 +1148,7 @@ export default class FileEditorPlugin extends Plugin {
         // OneDrive 自动同步:按任务的 autoMinutes 轮询(启动 20s 后首查;配置就位后再起表)
         startOdAutoSync(this as any);
         startWebdavAutoSync(this as any);
+        startS3AutoSync(this as any);
         const mobile = isMobileFrontend();
         // settings.json(VS Code 风格用户设置):优先级高于 config.json。
         // 读完后把值回写进 config,这样所有读 plugin.config 的既有代码都自动拿到最终值,
@@ -1461,6 +1471,12 @@ export default class FileEditorPlugin extends Plugin {
         // WebDAV 自动同步:停轮询
         try {
             stopWebdavAutoSync();
+        } catch {
+            // ignore
+        }
+        // S3 自动同步:停轮询
+        try {
+            stopS3AutoSync();
         } catch {
             // ignore
         }
@@ -2900,6 +2916,13 @@ export default class FileEditorPlugin extends Plugin {
         wdSyncBtn.addEventListener("click", () => openWebdavSyncDialog(this));
         addRow("onedrive", "WebDAV 同步", "把本端目录与任意标准 WebDAV 根目录双向/仅推送/仅拉取同步(Nextcloud、ownCloud、坚果云、群晖等);使用 Basic 认证与 PROPFIND/GET/PUT/MKCOL/DELETE,支持白/黑名单正则、按分钟自动同步,复用同一套三方基线与冲突副本策略;桌面端可用,密码明文存插件配置,建议使用应用专用密码", wdSyncBtn);
 
+        // S3 同步(sync-engine 的 S3 后端)
+        const s3SyncBtn = document.createElement("button");
+        s3SyncBtn.className = "b3-button b3-button--text";
+        s3SyncBtn.textContent = "S3 同步任务…";
+        s3SyncBtn.addEventListener("click", () => openS3SyncDialog(this));
+        addRow("onedrive", "S3 同步", "把本端目录与 S3 / S3 兼容对象存储双向/仅推送/仅拉取同步(AWS S3、MinIO、R2、OSS/COS 的 S3 兼容端点);AWS Signature V4 + Access Key/Secret,支持 Path-style、前缀、白/黑名单正则与按分钟自动同步,复用同一套三方基线与冲突副本策略;对象存储无目录,空目录不同步;桌面端可用", s3SyncBtn);
+
         // ---------- Outlook 邮箱 ----------
         const omBtn = document.createElement("button");
         omBtn.className = "b3-button b3-button--text";
@@ -3546,6 +3569,8 @@ export default class FileEditorPlugin extends Plugin {
             odSyncTasks: this.config.odSyncTasks || "",
             // WebDAV 同步任务由「WebDAV 同步任务」对话框维护
             webdavSyncTasks: this.config.webdavSyncTasks || "",
+            // S3 同步任务由「S3 同步任务」对话框维护
+            s3SyncTasks: this.config.s3SyncTasks || "",
             lanSyncAgent: serializeAgentConfig({
                 enabled: this.lanSyncAgentEnabledInput?.checked ?? false,
                 serverUrl: (this.lanSyncAgentUrlInput?.value || "").trim(),
