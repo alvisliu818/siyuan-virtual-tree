@@ -15360,3 +15360,50 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     color: var(--b3-card-error-color);
 }
 
+/* ===== OneDrive 同步诊断 ===== */
+.syfe-oddiag {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 16px;
+    box-sizing: border-box;
+}
+
+.syfe-oddiag__hint {
+    flex: none;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-oddiag__report {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 12px 14px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+}
+
+.syfe-oddiag__footer {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-oddiag__status {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+

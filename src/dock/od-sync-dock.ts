@@ -27,6 +27,7 @@ import {openOdSyncDialog} from "../components/od-sync-dialog";
 import {openOneDriveDialog} from "../components/onedrive-dialog";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openOdTaskHistoryDialog} from "../components/od-history-dialog";
+import {openOdTaskDiagnosticsDialog} from "../components/od-diagnostics-dialog";
 import {LanSyncReport, SyncPlanChoice, SyncPlanKind} from "../api/lan-sync";
 
 export interface IPluginForOdSync {
@@ -313,6 +314,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                                 <button class="b3-button b3-button--text" data-sync="${esc(t.id)}"${busy ? " disabled" : ""}>${busy ? "同步中…" : "立即同步"}</button>
                                 <button class="b3-button b3-button--text" data-preview="${esc(t.id)}"${busy ? " disabled" : ""}>计划同步…</button>
                                 <button class="b3-button b3-button--text" data-history="${esc(t.id)}"${busy ? " disabled" : ""}>历史版本…</button>
+                                <button class="b3-button b3-button--text" data-diag="${esc(t.id)}">诊断…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>
                             ${self._reports?.[t.id] ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}`}
@@ -588,6 +590,12 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 if (historyEl) {
                     const task = tasksNow().find(t => t.id === String(historyEl.dataset.history || ""));
                     if (task) openOdTaskHistoryDialog(plugin as any, task);
+                    return;
+                }
+                const diagEl = target.closest("[data-diag]") as HTMLElement | null;
+                if (diagEl) {
+                    const task = tasksNow().find(t => t.id === String(diagEl.dataset.diag || ""));
+                    if (task) openOdTaskDiagnosticsDialog(plugin as any, task);
                     return;
                 }
                 const editEl = target.closest("[data-edit]") as HTMLElement | null;

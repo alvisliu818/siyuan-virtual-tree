@@ -42,6 +42,7 @@ import {dirname, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
 import {OD_PREFIX} from "../utils/onedrive-path";
 import {recordOdDeletions} from "./od-recovery";
+import {recordOdSyncRun} from "./od-diagnostics";
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 
@@ -574,12 +575,34 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
                 skipped: report.skipped.length,
             },
         };
+        try {
+            await recordOdSyncRun(plugin, task, {
+                startedAt,
+                preview,
+                report,
+                phase: report.cancelled ? "cancelled" : "done",
+                message: state.message,
+            });
+        } catch {
+            // 诊断记录失败不影响同步结果
+        }
         publishOdState(state, true);
         return report;
     } catch (e) {
         await flushDeletions();
         const msg = String((e as Error)?.message || e);
         state = {...state, phase: "error", message: msg, error: msg, finishedAt: Date.now()};
+        try {
+            await recordOdSyncRun(plugin, task, {
+                startedAt,
+                preview,
+                phase: "error",
+                message: msg,
+                error: msg,
+            });
+        } catch {
+            // 诊断记录失败不覆盖原始同步错误
+        }
         publishOdState(state, true);
         throw e;
     } finally {
