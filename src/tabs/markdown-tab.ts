@@ -1557,6 +1557,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 const cm = createCm6MarkdownEditor(self._contentEl!, {
                     value: self._model?.getValue() ?? "",
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,
+                    chineseWordSelect: plugin.config.cm6ChineseWordSelect !== false,
                     centeredCursor: plugin.config.cm6CenteredCursor === true,
                     formatToolbar: plugin.config.cm6FormatToolbar === true,
                     syncEmbeds: true,
@@ -1680,6 +1681,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     currentPath: path,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,
+                    chineseWordSelect: plugin.config.cm6ChineseWordSelect !== false,
                     centeredCursor: plugin.config.cm6CenteredCursor === true,
                     siyuanBlockPreview: plugin.config.siyuanBlockPreview !== false,
                     previewMaxHeight: plugin.config.siyuanBlockPreviewMaxHeight,

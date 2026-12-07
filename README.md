@@ -32,6 +32,7 @@
 - **文件属性**:从 Obsidian file-props 迁移,设置 → 文件与链接 → 编辑文件属性,按 key/value 行编辑 Markdown 顶部 YAML frontmatter;默认带出当前可见笔记。属性值里的 `[文字](链接)` 会显示为可点击链接,支持外链与当前文件相对路径(frontmatter-markdown-links 的最小版)
 - **SQL 查询**:从 Obsidian super-useful-sql 迁移,设置 → 工具与诊断 → SQL 查询,直接查思源内核数据库(blocks / refs / attributes / assets / spans),内置常用查询,结果可复制为 Markdown 表格
 - **插件诊断**:从 Obsidian diagnostics 迁移,设置 → 工具与诊断 → 插件诊断,汇总环境、挂载树、双链索引、插件数据文件和最近错误,生成可复制的 Markdown 报告
+- **Shell 命令**:从 Obsidian shellcommands 迁移的桌面端最小版,设置 → 工具与诊断或命令面板「运行 Shell 命令」;自定义命令名/命令/工作目录/Shell(cmd、PowerShell、bash 等),支持 `{{workspace}}`、`{{data}}`、`{{file}}`、`{{file_dir}}`、`{{file_name}}`、`{{date}}`、`{{time}}`、`{{date:格式}}` 变量;输出可复制或插入当前 Markdown 页签,命令超时/输出有上限;命令只在本机执行,不内置任何系统命令
 - **Markdown 自动保存**:从 Obsidian save-control 迁移,设置 → 文件与打开 → Markdown 自动保存,可配置停顿 15/30/60/120 秒后自动保存;默认关闭,只保存有未保存修改的页签
 - **文档要点**:从 Obsidian doc-assist 迁移的只读提取,设置 → 文件与打开 →「提取文档要点…」或命令面板,扫描当前可见 Markdown 的标题/加粗/高亮/斜体/下划线/行内代码/代码块/标签/双链/链接/块引用,按类别筛选,点击跳行,可复制为 Markdown 列表;不修改文档
 - **文档清洗**:从 Obsidian doc-assist 迁移的写入型清洗,设置 → 文件与打开 →「文档清洗…」或命令面板,支持压缩连续空行、去行尾空白(保留两空格硬换行)、中英文加空格、移除不可见字符、清理 AI 引用标记;左右预览,点击「应用并保存」才写回,只处理当前源码页签;代码围栏内不处理,不调用 AI
@@ -173,6 +174,7 @@ pnpm package    # 构建 + 打包(一条命令)
 - **外观变量**:从 Obsidian style-settings 迁移为轻量版,设置行「编辑外观变量…」或命令面板「外观变量」,可视化覆盖主题主色、背景、字体、字号、行高、圆角等常用 CSS 变量,并支持按 `--变量名: 值` 行追加任意自定义 CSS 变量;实时生效并持久化到 `style-settings.json`,不做主题 CSS 的 `@settings` 解析
 - **居中光标**:从 Obsidian scrolling 的 centered cursor 迁移,设置项「CM6 居中光标」开启后,Markdown(cm6)编辑时把接近视口边缘的光标滚回中央(打字机模式),默认关闭;阅读位置记忆沿用既有 `scroll-positions.json`
 - **顶部格式工具条**:从 Obsidian editing-toolbar 迁移的最小版,设置 → 文件与打开 →「CM6 顶部格式工具条」开启后,CM6 实时预览顶部常驻加粗、斜体、删除线、行内码、高亮、链接、H1-H3、文档大纲、无序/有序列表、任务列表、引用、提示块、代码块、公式块、图片、表格、分隔线 20 个按钮;「文档大纲」按 ATX/Setext 标题生成可筛选列表,点击跳到对应行;走 CM6 原生命令,保留选区与撤销栈,按钮不抢编辑器焦点,阅读态不显示;默认关闭
+- **中文分词选择**:从 Obsidian cm-chs-patch 迁移的最小版,设置 → 文件与打开 →「CM6 双击中文分词选择」默认开启;CM6 编辑/阅读态双击中文时用 `Intl.Segmenter` 按词语选中,单击/三击/拖拽保持原行为,不支持 Segmenter 的旧环境自动跳过
 - **同步嵌入**:从 Obsidian sync-embeds 迁移的最小只读版,Markdown(cm6)编辑/阅读态里写 ` ```sync ` 围栏块,块内每行 `![[笔记]]` 或 `![[目录/笔记#标题|别名]]`,整个围栏会替换成同步嵌入卡片;目标按双链索引/当前目录解析,读取后用 Vditor 渲染标题、列表、表格、公式与链接,卡片右上角可「打开」到插件页签;只读展示,不做双向同步,单文件超过 200KB 截断,不覆盖结构化内核与 Vditor 阅读面
 - **MyST 指令**:从 Obsidian myst-reader 迁移的有界子集,Markdown(cm6)编辑/阅读态支持反引号/冒号围栏的 `{note}`、`{tip}`、`{warning}`、`{danger}`、`{admonition}`、`{dropdown}`、`{math}`、`{code-block}`、`{figure}`、`{image}`、`{list-table}`、`{table}`、`{rubric}`、`{epigraph}`、`{pull-quote}`;admonition 渲染为带类型的卡片,公式走插件内 KaTeX,表格/图片/代码只读展示,嵌套指令递归处理;未知指令与 `raw` 保留源码,不执行 notebook、Sphinx 域或脚本;只覆盖 CM6 编辑/阅读态
 - **LMath 函数图**:从 Obsidian lmath 迁移的最小图形子集,Markdown(cm6)编辑/阅读态支持 ` ```_graph `、` ```_system `、` ```_derivate ` 三种围栏块;显式 `y=f(x)` 表达式(支持 `+ - * / ^`、括号、隐式乘法、`sin/cos/tan/sqrt/abs/ln/log/exp` 等函数与 `pi/e/tau`),`_graph` 还支持 `x(t)`/`y(t)` 参数方程、`r = f(θ)` 极坐标(默认 t/θ 范围 0–2π,可用 `tmin:`/`tmax:` 覆盖)与 `x²+y²=4` 这类隐式方程(marching squares 扫描,只取第一个含 `=` 的表达式);画布带自适应网格、坐标轴、曲线图例,支持拖动平移、滚轮缩放、十字线读数与重置;`_system` 每行一条显式曲线,`_derivate` 用数值差分画导数;不执行符号求导/积分与 Sturm 序列,也不覆盖结构化内核与 Vditor 阅读面

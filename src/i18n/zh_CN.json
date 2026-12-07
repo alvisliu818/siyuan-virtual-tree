@@ -18,6 +18,7 @@
     "openBrowser": "网页浏览器",
     "openRecorder": "媒体录制",
     "openStyleSettings": "外观变量",
+    "runShellCommand": "运行 Shell 命令",
     "openAiChat": "AI 对话",
     "openVaultLog": "库变更日志",
     "openCodeSymbols": "代码符号搜索",

@@ -110,6 +110,8 @@ import {initTemplates, openTemplatesDialog} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
 import {initStyleSettings} from "./utils/style-settings";
+import {initShellCommands} from "./utils/shell-commands";
+import {openShellCommandsDialog} from "./components/shell-commands-dialog";
 import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
@@ -298,6 +300,7 @@ export default class FileEditorPlugin extends Plugin {
     private markdownReadingEngineSelect?: HTMLSelectElement;
     private cm6CodeBlockMonacoInput?: HTMLInputElement;
     private cm6FoldAnywhereInput?: HTMLInputElement;
+    private cm6ChineseWordSelectInput?: HTMLInputElement;
     private cm6CenteredCursorInput?: HTMLInputElement;
     private cm6FormatToolbarInput?: HTMLInputElement;
     private cm6GutterOpacityInput?: HTMLInputElement;
@@ -598,6 +601,7 @@ export default class FileEditorPlugin extends Plugin {
             await initCssSnippets(this);
             await initTemplates(this);
             await initSpacedRepetition(this);
+            await initShellCommands(this);
             await initScrollPositions(this);
             await initStyleSettings(this);
             await initOpenTabSettings(this);
@@ -807,6 +811,11 @@ export default class FileEditorPlugin extends Plugin {
             langKey: "openStyleSettings",
             hotkey: "",
             callback: () => openStyleSettingsDialog(),
+        });
+        this.addCommand({
+            langKey: "runShellCommand",
+            hotkey: "",
+            callback: () => openShellCommandsDialog(this as any),
         });
         this.addCommand({
             langKey: "openAiChat",
@@ -2244,6 +2253,11 @@ export default class FileEditorPlugin extends Plugin {
         this.cm6FoldAnywhereInput.className = "b3-switch";
         addRow("openFiles", "CM6 任意位置折叠", "Markdown 编辑器 = cm6 时生效:标题折到下一个同级标题、列表按缩进折子树、围栏代码折到收围栏、frontmatter 折到结尾;折叠槽可点击,快捷键 Ctrl-Shift-[ / ]  与 foldKeymap 一致", this.cm6FoldAnywhereInput);
 
+        this.cm6ChineseWordSelectInput = document.createElement("input");
+        this.cm6ChineseWordSelectInput.type = "checkbox";
+        this.cm6ChineseWordSelectInput.className = "b3-switch";
+        addRow("openFiles", "CM6 双击中文分词选择", "Markdown 编辑器 = cm6 时生效:双击中文按词语选择(Intl.Segmenter),而不是按字/整段;单击、三击、拖拽保持原行为。默认开启", this.cm6ChineseWordSelectInput);
+
         // 居中光标(打字机模式):光标接近视口上下边缘时滚回中间
         this.cm6CenteredCursorInput = document.createElement("input");
         this.cm6CenteredCursorInput.type = "checkbox";
@@ -2537,6 +2551,12 @@ export default class FileEditorPlugin extends Plugin {
         diagBtn.textContent = "打开诊断…";
         diagBtn.addEventListener("click", () => openDiagnosticsDialog(this as any));
         addRow("tools", "插件诊断", "从 Obsidian diagnostics 迁移：汇总思源版本、插件版本、平台、工作空间、挂载树、双链索引规模、插件数据文件与最近错误，生成可复制的 Markdown 报告；只读", diagBtn);
+
+        const shellCommandsBtn = document.createElement("button");
+        shellCommandsBtn.className = "b3-button b3-button--outline";
+        shellCommandsBtn.textContent = "管理 Shell 命令…";
+        shellCommandsBtn.addEventListener("click", () => openShellCommandsDialog(this as any));
+        addRow("tools", "Shell 命令", "从 Obsidian shellcommands 迁移的最小版：保存常用系统命令并从命令面板打开运行；支持工作空间/当前文件/日期变量，输出可复制或插入当前 Markdown 笔记；仅桌面端，命令由你自己定义并承担风险", shellCommandsBtn);
 
         // 双链:隐藏编辑区入链/出链面板(隐藏后不扫描)
         this.backlinkPanelHiddenInput = document.createElement("input");
@@ -3345,6 +3365,7 @@ export default class FileEditorPlugin extends Plugin {
         if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = this.config.markdownReadingEngine || "vditor";
         if (this.cm6CodeBlockMonacoInput) this.cm6CodeBlockMonacoInput.checked = this.config.cm6CodeBlockMonaco !== false;
         if (this.cm6FoldAnywhereInput) this.cm6FoldAnywhereInput.checked = this.config.cm6FoldAnywhere !== false;
+        if (this.cm6ChineseWordSelectInput) this.cm6ChineseWordSelectInput.checked = this.config.cm6ChineseWordSelect !== false;
         if (this.cm6CenteredCursorInput) this.cm6CenteredCursorInput.checked = this.config.cm6CenteredCursor === true;
         if (this.cm6FormatToolbarInput) this.cm6FormatToolbarInput.checked = this.config.cm6FormatToolbar === true;
         if (this.cm6GutterOpacityInput) this.cm6GutterOpacityInput.value = String(this.config.cm6GutterOpacity ?? 0.4);
@@ -3463,6 +3484,7 @@ export default class FileEditorPlugin extends Plugin {
             markdownReadingEngine: (this.markdownReadingEngineSelect?.value as "vditor" | "cm6" | "structured") || "vditor",
             cm6CodeBlockMonaco: this.cm6CodeBlockMonacoInput?.checked ?? true,
             cm6FoldAnywhere: this.cm6FoldAnywhereInput?.checked ?? true,
+            cm6ChineseWordSelect: this.cm6ChineseWordSelectInput?.checked ?? true,
             cm6CenteredCursor: this.cm6CenteredCursorInput?.checked ?? false,
             cm6FormatToolbar: this.cm6FormatToolbarInput?.checked ?? false,
             // 这两项只在「代码编辑器 / settings.json」里配置,旧版面板无控件;
