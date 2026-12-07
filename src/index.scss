@@ -11966,6 +11966,146 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     word-break: break-word;
 }
 
+/* 播放列表块（media-extended 最小版） */
+.syfe-media-playlist {
+    margin: 8px 0;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface-lighter, var(--b3-theme-surface));
+    overflow: hidden;
+    cursor: default;
+}
+
+.syfe-media-playlist__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 12px;
+}
+
+.syfe-media-playlist__badge {
+    flex: 0 0 auto;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: var(--b3-theme-primary-lightest, var(--b3-theme-surface));
+    color: var(--b3-theme-primary);
+    font-size: 10px;
+}
+
+.syfe-media-playlist__title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface);
+    font-weight: 500;
+}
+
+.syfe-media-playlist__count {
+    flex: 0 0 auto;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+
+.syfe-media-playlist__nav {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    cursor: pointer;
+
+    &:disabled {
+        opacity: .4;
+        cursor: default;
+    }
+}
+
+.syfe-media-playlist__stage {
+    background: #000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    &.is-audio {
+        background: var(--b3-theme-background);
+    }
+}
+
+.syfe-media-playlist__media {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: contain;
+}
+
+.syfe-media-playlist__list {
+    max-height: 220px;
+    overflow: auto;
+    border-top: 1px solid var(--b3-border-color);
+}
+
+.syfe-media-playlist__item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 10px;
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    text-align: left;
+    font-size: 12px;
+    cursor: pointer;
+
+    & + & {
+        border-top: 1px dashed var(--b3-border-color);
+    }
+
+    &:hover {
+        background: var(--b3-list-hover, rgba(0, 0, 0, .04));
+    }
+
+    &.is-active {
+        background: var(--b3-theme-primary-lightest, var(--b3-theme-surface));
+        color: var(--b3-theme-primary);
+    }
+}
+
+.syfe-media-playlist__index {
+    flex: 0 0 22px;
+    color: var(--b3-theme-on-surface-light);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 10px;
+}
+
+.syfe-media-playlist__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-media-playlist__kind {
+    flex: 0 0 auto;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 10px;
+}
+
+.syfe-media-playlist__error {
+    padding: 14px 12px;
+    color: var(--b3-theme-error);
+    font-size: 12px;
+    word-break: break-word;
+}
+
 /* md-editor 最小版：Logseq 标记、块引用与块嵌入 */
 .syfe-logseq-marker {
     display: inline-block;
