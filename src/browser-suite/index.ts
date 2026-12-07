@@ -15,6 +15,7 @@ import { DownloadsStore } from "./storage/downloadsStore";
 import { SettingsStore } from "./storage/settingsStore";
 import { AnnotationStore } from "./storage/annotationStore";
 import { BrowserTab } from "./browser/BrowserTab";
+import { createAnnPopupTabConfig } from "./tabs/annotation-popup-tab";
 import type { IBrowserTabData, IWebviewTag, BrowserSettings, ProxyMode } from "./types";
 import { BookmarksDock } from "./docks/BookmarksDock";
 import { HistoryDock } from "./docks/HistoryDock";
@@ -354,6 +355,9 @@ export default class BrowserPlugin extends Plugin {
                 }
             },
         });
+
+        // 标注浮窗的页签/思源新窗口宿主（annotation-popup.html iframe）
+        this.addTab(createAnnPopupTabConfig(this));
 
         // 注册 Dock：书签 / 历史 / 下载（无条件注册，显隐由 applyIconVisibility 的
         // body class + CSS 控制——v3.8.7 removeDock 对 BottomRight 插件 Dock 有 NPE，

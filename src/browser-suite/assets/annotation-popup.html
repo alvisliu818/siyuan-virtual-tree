@@ -52,11 +52,16 @@
   .dot-purple{background:rgba(190,140,255,.9);}
   .lempty{color:#999;font-style:italic;padding:12px 0;}
   #resize{position:fixed;right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;z-index:9;}
+  /* 页签/思源新窗口内由宿主提供标题栏与关闭按钮 */
+  body.embedded #bar,body.embedded #resize{display:none;}
+  body.embedded #body{height:100%;}
 </style>
 </head>
 <body>
 <div id="bar">
   <span class="t">标注</span>
+  <button id="tab" title="在页签打开">▣</button>
+  <button id="win" title="在思源新窗口打开">⧉</button>
   <button id="pin" title="固定（置顶，点别处不消失）">📌</button>
   <button id="close" title="关闭">×</button>
 </div>
@@ -67,6 +72,8 @@
   var data = {};
   try { data = JSON.parse(decodeURIComponent(location.hash.slice(1) || "{}")); } catch (e) {}
   if (!data.id && data.listKey) data.id = data.listKey;
+  var embedded = !!data.embedded;
+  if (embedded) document.body.classList.add("embedded");
   var COLORS = ["yellow", "green", "blue", "pink", "purple"];
   var color = data.color || "yellow";
   var tags = (data.tags || []).slice();
@@ -74,7 +81,7 @@
   var chan = null;
   try { chan = new BroadcastChannel("sy-ann-float"); } catch (e) {}
   // 悬浮 opened（hover）未固定时：鼠标离开高亮+窗体 → 自动收起;点击 opened 常驻
-  var autoHide = !!data.hover;
+  var autoHide = !!data.hover && !embedded;
   var hovered = false;
   var hideT = null;
   // 交互中（拖动标题栏/缩放/编辑批注）一律不自动收起，避免拖到一半弹窗消失
@@ -122,6 +129,14 @@
   document.body.addEventListener("pointermove", function () { if (!hovered) { hovered = true; cancelHide(); } });
   function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
   function send() { if (chan) chan.postMessage({ type: "meta", id: data.id, color: color, tags: tags }); }
+  // 页签/新窗口内 window.close() 关不掉宿主：把关闭请求发给承载页签
+  function requestClose() {
+    if (embedded && data.popupKey) {
+      try { parent.postMessage({ syfeAnnPopupClose: data.popupKey }, "*"); } catch (e) {}
+      return;
+    }
+    window.close();
+  }
   function renderList() {
     var items = data.items || [];
     document.querySelector("#bar .t").textContent = "本页标注 (" + items.length + ")";
@@ -185,9 +200,9 @@
       chan.postMessage({ type: "removeDisplay", id: data.id, url: data.url, kind: "inline" });
     };
     var rc = document.getElementById("recap");
-    if (rc) rc.onclick = function () { if (chan) chan.postMessage({ type: "recapture", id: data.id }); window.close(); };
+    if (rc) rc.onclick = function () { if (chan) chan.postMessage({ type: "recapture", id: data.id }); requestClose(); };
     var rs = document.getElementById("reasel");
-    if (rs) rs.onclick = function () { if (chan) chan.postMessage({ type: "reanchorSel", id: data.id }); window.close(); };
+    if (rs) rs.onclick = function () { if (chan) chan.postMessage({ type: "reanchorSel", id: data.id }); requestClose(); };
     document.getElementById("noteTxt").onclick = openEditor;
   }
   // 批注简单编辑：textarea 就地编辑 → saveNote 经宿主写回思源批注块；
@@ -226,6 +241,12 @@
     this.classList.toggle("on", pinned);
     if (pinned) cancelHide();
     if (chan) chan.postMessage({ type: "pin", id: data.id, value: pinned });
+  };
+  document.getElementById("tab").onclick = function () {
+    if (chan) chan.postMessage({ type: "openTab", id: data.id, data: data });
+  };
+  document.getElementById("win").onclick = function () {
+    if (chan) chan.postMessage({ type: "openWindow", id: data.id, data: data });
   };
   document.getElementById("close").onclick = function () { if (chan) chan.postMessage({ type: "close", id: data.id }); };
   // 标题栏原生 app-region 拖拽移动窗口;这里只置 dragging 抑制自动收起。
