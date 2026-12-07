@@ -1,19 +1,13 @@
 // AI 对话对话框(llm-hub 的最小可用版)
 // OpenAI 兼容 Chat Completions;请求走 api/http 的 Node/内核代理,避免渲染进程 CORS。
-// 只保存在本机插件数据里,不上传到第三方(除了用户配置的 API 服务本身)。
-import {Dialog, showMessage} from "siyuan";
+// 模型来自「AI 模型管理」(ai-models.json,多份配置);旧 ai-hub.json 自动迁移。
+import {Dialog} from "siyuan";
 import type {Plugin} from "siyuan";
-import {
-    DEFAULT_AI_CONFIG,
-    chatCompletion,
-    normalizeAiConfig,
-    type AiConfig,
-    type AiMessage,
-} from "../api/ai";
+import {DEFAULT_AI_CONFIG, chatCompletion, type AiConfig, type AiMessage} from "../api/ai";
+import {loadModelHub, saveModelHub, toAiConfig, type ModelHubState, type ModelProfile} from "../api/model-hub";
+import {openModelManagerDialog} from "./model-manager-dialog";
 import {buildContextMessage, collectActiveTabContext} from "../utils/ai-context";
 import {buildRagContext, retrieveRelevantNotes, type RagHit} from "../utils/ai-rag";
-
-const STORAGE_KEY = "ai-hub.json";
 
 function escapeHTML(s: string): string {
     return s.replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
@@ -32,25 +26,13 @@ export function openAiChatDialog(plugin: Plugin): void {
         title: "AI 对话",
         content: `<div class="b3-dialog__content syfe-ai">
             <div class="syfe-ai__bar">
-                <span class="syfe-ai__model" id="syfe-ai-model"></span>
+                <select class="b3-select syfe-ai__model-select" id="syfe-ai-model-select"></select>
                 <span class="fn__flex-1"></span>
-                <button class="b3-button b3-button--text" id="syfe-ai-settings">接口设置</button>
+                <button class="b3-button b3-button--text" id="syfe-ai-settings">模型管理</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-clear">清空对话</button>
             </div>
-            <div class="syfe-ai__config" id="syfe-ai-config" style="display:none;">
-                <div class="syfe-ai__grid">
-                    <label>API 地址<input class="b3-text-field" id="syfe-ai-base" placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"></label>
-                    <label>模型<input class="b3-text-field" id="syfe-ai-model-input" placeholder="gpt-4o-mini"></label>
-                    <label>API Key<input class="b3-text-field" id="syfe-ai-key" type="password" placeholder="本地模型可留空"></label>
-                    <label>系统提示词<textarea class="b3-text-field fn__block" id="syfe-ai-system" rows="3"></textarea></label>
-                </div>
-                <div class="syfe-ai__config-actions">
-                    <button class="b3-button b3-button--outline" id="syfe-ai-save">保存设置</button>
-                    <span class="syfe-orphan__status" id="syfe-ai-config-status">Key 只保存在本机插件数据中</span>
-                </div>
-            </div>
             <div class="syfe-ai__messages" id="syfe-ai-messages">
-                <div class="syfe-ai__empty">配置接口后开始对话。支持 OpenAI 兼容服务，例如 OpenAI、Ollama、LM Studio、vLLM。</div>
+                <div class="syfe-ai__empty">在「模型管理」里配置 OpenAI 兼容接口后开始对话，支持 OpenAI、Ollama、LM Studio、vLLM 等。</div>
             </div>
             <div class="syfe-ai__compose">
                 <textarea class="b3-text-field" id="syfe-ai-input" rows="3" placeholder="输入问题，Enter 发送，Shift+Enter 换行"></textarea>
@@ -70,35 +52,50 @@ export function openAiChatDialog(plugin: Plugin): void {
         height: "680px",
     });
 
-    const modelEl = dialog.element.querySelector("#syfe-ai-model") as HTMLElement;
-    const configEl = dialog.element.querySelector("#syfe-ai-config") as HTMLElement;
+    const modelSelect = dialog.element.querySelector("#syfe-ai-model-select") as HTMLSelectElement;
     const messagesEl = dialog.element.querySelector("#syfe-ai-messages") as HTMLElement;
     const inputEl = dialog.element.querySelector("#syfe-ai-input") as HTMLTextAreaElement;
     const sendBtn = dialog.element.querySelector("#syfe-ai-send") as HTMLButtonElement;
     const contextEl = dialog.element.querySelector("#syfe-ai-context") as HTMLInputElement;
     const ragEl = dialog.element.querySelector("#syfe-ai-rag") as HTMLInputElement;
     const statusEl = dialog.element.querySelector("#syfe-ai-status") as HTMLElement;
-    const baseInput = dialog.element.querySelector("#syfe-ai-base") as HTMLInputElement;
-    const modelInput = dialog.element.querySelector("#syfe-ai-model-input") as HTMLInputElement;
-    const keyInput = dialog.element.querySelector("#syfe-ai-key") as HTMLInputElement;
-    const systemInput = dialog.element.querySelector("#syfe-ai-system") as HTMLTextAreaElement;
-    const configStatus = dialog.element.querySelector("#syfe-ai-config-status") as HTMLElement;
 
+    let hub: ModelHubState | null = null;
+    let profiles: ModelProfile[] = [];
     let cfg: AiConfig = {...DEFAULT_AI_CONFIG};
     let history: Array<{role: "user" | "assistant"; content: string}> = [];
     let busy = false;
 
-    const renderConfig = () => {
-        baseInput.value = cfg.baseUrl;
-        modelInput.value = cfg.model;
-        keyInput.value = cfg.apiKey;
-        systemInput.value = cfg.systemPrompt;
-        modelEl.textContent = cfg.model || "未配置模型";
+    const applyProfile = (id: string) => {
+        const p = profiles.find(x => x.id === id) || profiles[0] || null;
+        if (p) cfg = toAiConfig(p);
+    };
+
+    const renderModels = () => {
+        if (!profiles.length) {
+            modelSelect.innerHTML = `<option value="">未配置模型</option>`;
+            modelSelect.disabled = true;
+            return;
+        }
+        modelSelect.disabled = false;
+        const activeId = hub?.chatId || profiles[0].id;
+        modelSelect.innerHTML = profiles
+            .map(p => `<option value="${escapeHTML(p.id)}"${p.id === activeId ? " selected" : ""}>${escapeHTML(p.name || p.model || "未命名")} · ${escapeHTML(p.model)}</option>`)
+            .join("");
+        applyProfile(activeId);
+    };
+
+    const reloadModels = async () => {
+        hub = await loadModelHub(plugin);
+        profiles = hub.profiles;
+        renderModels();
     };
 
     const renderMessages = () => {
         if (!history.length) {
-            messagesEl.innerHTML = `<div class="syfe-ai__empty">配置接口后开始对话。支持 OpenAI 兼容服务，例如 OpenAI、Ollama、LM Studio、vLLM。</div>`;
+            messagesEl.innerHTML = profiles.length
+                ? `<div class="syfe-ai__empty">当前模型：${escapeHTML(cfg.model || "未配置")}。输入问题开始对话。</div>`
+                : `<div class="syfe-ai__empty">在「模型管理」里配置 OpenAI 兼容接口后开始对话，支持 OpenAI、Ollama、LM Studio、vLLM 等。</div>`;
             return;
         }
         messagesEl.innerHTML = history.map(m => bubbleHTML(m.role === "user" ? "user" : "assistant", m.content)).join("");
@@ -110,33 +107,12 @@ export function openAiChatDialog(plugin: Plugin): void {
         messagesEl.scrollTop = messagesEl.scrollHeight;
     };
 
-    const saveConfig = async () => {
-        cfg = normalizeAiConfig({
-            baseUrl: baseInput.value,
-            apiKey: keyInput.value,
-            model: modelInput.value,
-            systemPrompt: systemInput.value,
-        });
-        if (!cfg.baseUrl || !cfg.model) {
-            configStatus.textContent = "API 地址和模型不能为空";
-            return;
-        }
-        try {
-            await plugin.saveData(STORAGE_KEY, {version: 1, config: cfg});
-            renderConfig();
-            configStatus.textContent = "已保存";
-            showMessage("AI 接口设置已保存", 2000, "info");
-        } catch (e) {
-            configStatus.textContent = `保存失败：${(e as Error)?.message || e}`;
-        }
-    };
-
     const send = async () => {
         if (busy) return;
         const text = inputEl.value.trim();
         if (!text) return;
         if (!cfg.baseUrl || !cfg.model) {
-            statusEl.textContent = "先点「接口设置」配置 API 地址和模型";
+            statusEl.textContent = "先打开「模型管理」配置接口地址和模型";
             return;
         }
         busy = true;
@@ -192,11 +168,19 @@ export function openAiChatDialog(plugin: Plugin): void {
         }
     };
 
-    dialog.element.querySelector("#syfe-ai-settings")?.addEventListener("click", () => {
-        configEl.style.display = configEl.style.display === "none" ? "" : "none";
+    modelSelect.addEventListener("change", () => {
+        if (!hub) return;
+        hub.chatId = modelSelect.value;
+        applyProfile(modelSelect.value);
+        void saveModelHub(plugin, hub);
+        renderMessages();
     });
-    dialog.element.querySelector("#syfe-ai-save")?.addEventListener("click", () => void saveConfig());
-    dialog.element.querySelector("#syfe-ai-clear")?.addEventListener("click", () => {
+    dialog.element.querySelector("#syfe-ai-settings")!.addEventListener("click", () => {
+        void openModelManagerDialog(plugin, () => {
+            void reloadModels().then(renderMessages);
+        });
+    });
+    dialog.element.querySelector("#syfe-ai-clear")!.addEventListener("click", () => {
         history = [];
         renderMessages();
         statusEl.textContent = "";
@@ -209,14 +193,5 @@ export function openAiChatDialog(plugin: Plugin): void {
         }
     });
 
-    void (async () => {
-        try {
-            const raw = await plugin.loadData(STORAGE_KEY);
-            const src = typeof raw === "string" ? JSON.parse(raw) : raw;
-            cfg = normalizeAiConfig(src?.config || src || DEFAULT_AI_CONFIG);
-        } catch {
-            cfg = {...DEFAULT_AI_CONFIG};
-        }
-        renderConfig();
-    })();
+    void reloadModels().then(renderMessages);
 }

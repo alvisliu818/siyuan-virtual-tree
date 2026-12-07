@@ -146,6 +146,7 @@ import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
 import {openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
+import {openModelManagerDialog} from "./components/model-manager-dialog";
 import {openVaultLogDialog} from "./components/vault-log-dialog";
 import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog";
 import {setPendingRef} from "./utils/file-ref";
@@ -924,6 +925,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAiChat",
             hotkey: "",
             callback: () => openAiChatDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openModelManager",
+            hotkey: "",
+            callback: () => void openModelManagerDialog(this as any),
         });
         this.addCommand({
             langKey: "openVaultLog",
@@ -2279,6 +2285,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openAiChatDialog(this as any);
     }
 
+    // 命令/脚本用:打开 AI 模型管理(多份模型配置/默认对话与识图)
+    openModelManager() {
+        return openModelManagerDialog(this as any);
+    }
+
     // 脚本/测试用:AI 对话的本地笔记关键词检索
     retrieveAiContext(query: string): Promise<Array<{path: string; score: number; snippet: string}>> {
         return retrieveRelevantNotes(query);
@@ -2775,7 +2786,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         aiBtn.className = "b3-button b3-button--outline";
         aiBtn.textContent = "打开 AI 对话…";
         aiBtn.addEventListener("click", () => openAiChatDialog(this as any));
-        addRow("openFiles", "AI 对话", "OpenAI 兼容 Chat Completions（OpenAI / Ollama / LM Studio / vLLM），支持多轮对话、系统提示词与「引用相关笔记」关键词检索（非向量库）；接口地址、模型和 Key 存 ai-hub.json，请求走 Node/内核代理避免 CORS", aiBtn);
+        addRow("openFiles", "AI 对话", "OpenAI 兼容 Chat Completions（OpenAI / Ollama / LM Studio / vLLM），支持多轮对话、顶部切换模型与「引用相关笔记」关键词检索（非向量库）；配置来自「AI 模型管理」，请求走 Node/内核代理避免 CORS", aiBtn);
+
+        const modelBtn = document.createElement("button");
+        modelBtn.className = "b3-button b3-button--outline";
+        modelBtn.textContent = "打开模型管理…";
+        modelBtn.addEventListener("click", () => void openModelManagerDialog(this as any));
+        addRow("openFiles", "AI 模型管理", "维护多份 OpenAI 兼容模型配置（名称、API 地址、Key、模型、系统提示词、是否支持识图），可拉取模型列表、测试连接，并分别指定默认对话模型与默认识图模型；配置存 ai-models.json，旧的 ai-hub.json 自动迁移为「默认模型」", modelBtn);
 
         const vaultLogBtn = document.createElement("button");
         vaultLogBtn.className = "b3-button b3-button--outline";
