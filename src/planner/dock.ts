@@ -35,7 +35,7 @@ export function createPlannerDockConfig(plugin: IPluginForPlannerDock) {
         config: {
             position: "LeftTop" as const,
             size: {width: 280, height: 0},
-            icon: "iconList",
+            icon: "iconCheck",
             title: "习惯与目标",
             hotkey: "",
             show: true,
@@ -48,7 +48,7 @@ export function createPlannerDockConfig(plugin: IPluginForPlannerDock) {
             this.element.innerHTML = `
                 <div class="block__icons syfe-pl__toolbar">
                     <div class="block__logo">
-                        <svg class="block__logoicon"><use xlink:href="#iconList"></use></svg>
+                        <svg class="block__logoicon"><use xlink:href="#iconCheck"></use></svg>
                         <span class="block__logotext">习惯与目标</span>
                     </div>
                     <span class="fn__flex-1 fn__space"></span>

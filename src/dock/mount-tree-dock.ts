@@ -437,7 +437,7 @@ export function createMountTreeDockConfig(plugin: IPluginForMountTree) {
         config: {
             position: "LeftBottom" as const,
             size: {width: 260, height: 0},
-            icon: "iconList",
+            icon: "iconListTree",
             title: "虚拟文档树",
             hotkey: "",
             show: true,
