@@ -100,6 +100,8 @@ import {openS3SyncDialog} from "./components/s3-sync-dialog";
 import {startS3AutoSync, stopS3AutoSync} from "./api/s3-sync";
 import {openDropboxSyncDialog} from "./components/dropbox-sync-dialog";
 import {startDropboxAutoSync, stopDropboxAutoSync} from "./api/dropbox-sync";
+import {openGdriveSyncDialog} from "./components/gdrive-sync-dialog";
+import {startGdriveAutoSync, stopGdriveAutoSync} from "./api/gdrive-sync";
 import {openOneDriveDialog} from "./components/onedrive-dialog";
 import {initOneDriveStore, isOneDriveConfigured} from "./api/onedrive";
 import {initOutlookMailStore} from "./api/outlook-mail";
@@ -962,6 +964,13 @@ export default class FileEditorPlugin extends Plugin {
             callback: () => openDropboxSyncDialog(this),
         });
 
+        // 命令:打开 Google Drive 同步任务
+        this.addCommand({
+            langKey: "gdriveSync",
+            hotkey: "",
+            callback: () => openGdriveSyncDialog(this),
+        });
+
         // 顶栏图标:习惯与目标(勾形)。显隐跟随 plannerEnabled,onLayoutReady/saveSettings 里同步
         this.plannerTopBarIconEl = this.addTopBar({
             icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>`,
@@ -1159,6 +1168,7 @@ export default class FileEditorPlugin extends Plugin {
         startWebdavAutoSync(this as any);
         startS3AutoSync(this as any);
         startDropboxAutoSync(this as any);
+        startGdriveAutoSync(this as any);
         const mobile = isMobileFrontend();
         // settings.json(VS Code 风格用户设置):优先级高于 config.json。
         // 读完后把值回写进 config,这样所有读 plugin.config 的既有代码都自动拿到最终值,
@@ -1493,6 +1503,12 @@ export default class FileEditorPlugin extends Plugin {
         // Dropbox 自动同步:停轮询
         try {
             stopDropboxAutoSync();
+        } catch {
+            // ignore
+        }
+        // Google Drive 自动同步:停轮询
+        try {
+            stopGdriveAutoSync();
         } catch {
             // ignore
         }
@@ -2946,6 +2962,13 @@ export default class FileEditorPlugin extends Plugin {
         dbSyncBtn.addEventListener("click", () => openDropboxSyncDialog(this));
         addRow("onedrive", "Dropbox 同步", "把本端目录与 Dropbox 内指定目录双向/仅推送/仅拉取同步;支持直接粘贴 Access Token,或 Refresh Token + App Key/Secret 自动续期;使用 list_folder/download/upload/delete_v2,支持白/黑名单正则与按分钟自动同步,复用同一套三方基线与冲突副本策略;对象路径不区分大小写,空目录不同步;桌面端可用", dbSyncBtn);
 
+        // Google Drive 同步(sync-engine 的 Google Drive 后端)
+        const gdSyncBtn = document.createElement("button");
+        gdSyncBtn.className = "b3-button b3-button--text";
+        gdSyncBtn.textContent = "Google Drive 同步任务…";
+        gdSyncBtn.addEventListener("click", () => openGdriveSyncDialog(this));
+        addRow("onedrive", "Google Drive 同步", "把本端目录与 Google Drive 指定文件夹双向/仅推送/仅拉取同步;支持 Access Token,或 Refresh Token + Client ID/Secret 自动续期;使用 Drive v3 files.list/get/create/update/delete,文件夹按需创建,Google 原生文档不同步;支持白/黑名单正则与按分钟自动同步,复用同一套三方基线与冲突副本策略;桌面端可用", gdSyncBtn);
+
         // ---------- Outlook 邮箱 ----------
         const omBtn = document.createElement("button");
         omBtn.className = "b3-button b3-button--text";
@@ -3596,6 +3619,8 @@ export default class FileEditorPlugin extends Plugin {
             s3SyncTasks: this.config.s3SyncTasks || "",
             // Dropbox 同步任务由「Dropbox 同步任务」对话框维护
             dropboxSyncTasks: this.config.dropboxSyncTasks || "",
+            // Google Drive 同步任务由「Google Drive 同步任务」对话框维护
+            gdriveSyncTasks: this.config.gdriveSyncTasks || "",
             lanSyncAgent: serializeAgentConfig({
                 enabled: this.lanSyncAgentEnabledInput?.checked ?? false,
                 serverUrl: (this.lanSyncAgentUrlInput?.value || "").trim(),

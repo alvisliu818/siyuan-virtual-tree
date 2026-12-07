@@ -6,6 +6,7 @@
     "webdavSync": "WebDAV 同步",
     "s3Sync": "S3 同步",
     "dropboxSync": "Dropbox 同步",
+    "gdriveSync": "Google Drive 同步",
     "openUnlinkedFiles": "未链接文件",
     "openUnusedAttachments": "未引用附件",
     "openBrokenLinks": "失效双链与修复",

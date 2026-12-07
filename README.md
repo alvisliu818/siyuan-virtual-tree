@@ -55,6 +55,7 @@
 - **WebDAV 同步**:把本端目录与任意标准 WebDAV 根目录(Nextcloud / ownCloud / 坚果云 / 群晖等)做双向/仅推送/仅拉取同步;Basic 认证,PROPFIND / GET / PUT / MKCOL / DELETE,支持白/黑名单正则、按分钟自动同步,复用同一套三方基线与冲突副本策略;桌面端可用,密码明文保存在插件配置,建议使用应用专用密码
 - **S3 同步**:把本端目录与 S3 / S3 兼容对象存储(AWS S3、MinIO、Cloudflare R2、阿里云 OSS/腾讯 COS 的 S3 兼容端点)做双向/仅推送/仅拉取同步;AWS Signature V4 + Access Key/Secret,支持 Path-style、前缀、白/黑名单正则与按分钟自动同步,复用同一套三方基线与冲突副本策略;对象存储没有目录,空目录不会同步;桌面端可用
 - **Dropbox 同步**:把本端目录与 Dropbox 内指定目录做双向/仅推送/仅拉取同步;支持直接粘贴 Access Token,或 Refresh Token + App Key/Secret 自动续期;list_folder/download/upload/delete_v2,支持白/黑名单正则与按分钟自动同步,复用同一套三方基线与冲突副本策略;对象路径不区分大小写,空目录不会同步;桌面端可用
+- **Google Drive 同步**:把本端目录与 Google Drive 指定文件夹做双向/仅推送/仅拉取同步;支持 Access Token,或 Refresh Token + Client ID/Secret 自动续期;Drive v3 files.list/get/create/update/delete,文件夹按需创建,Google 原生文档不同步;支持白/黑名单正则与按分钟自动同步,复用同一套三方基线与冲突副本策略;桌面端可用
 - **百度网盘挂载**:把网盘文件和文件夹(含同步空间)挂进树里,浏览、编辑并保存回网盘
 - **主题同步**:编辑器代码主题与图标主题可独立选择,明暗模式跟随思源
 - **设置面板**:字体大小、Tab 宽度、自动换行、minimap、历史版本数量、删除方式等可配置
