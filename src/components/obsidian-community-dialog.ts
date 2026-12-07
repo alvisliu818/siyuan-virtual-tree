@@ -1,0 +1,307 @@
+// Obsidian 社区插件市场对话框：浏览官方目录、搜索/排序、查看详情、git clone 源码。
+import {Dialog, showMessage} from "siyuan";
+import {
+    cloneCommunityPlugin,
+    CommunitySettings,
+    defaultCloneDir,
+    formatDownloads,
+    formatUpdated,
+    loadCommunityCatalog,
+    loadCommunitySettings,
+    ObsidianCommunityPlugin,
+    openCloneDir,
+    saveCommunitySettings,
+} from "../api/obsidian-community";
+import {openExternalUrl} from "../utils/link-mount";
+import {isMobileFrontend} from "../utils/platform";
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+type SortKey = "downloads" | "updated" | "name";
+
+export function openObsidianCommunityDialog(plugin: any): void {
+    let all: ObsidianCommunityPlugin[] = [];
+    let filtered: ObsidianCommunityPlugin[] = [];
+    let selected: ObsidianCommunityPlugin | null = null;
+    let sort: SortKey = "downloads";
+    let query = "";
+    let cloneDir = defaultCloneDir();
+    let cloning = false;
+    let loaded = false;
+    let saveTimer: number | undefined;
+
+    const dialog = new Dialog({
+        title: "Obsidian 社区插件市场",
+        width: "1080px",
+        height: "780px",
+        content: `<div class="b3-dialog__content syfe-occ">
+            <div class="syfe-occ__top">
+                <div class="syfe-occ__search">
+                    <input class="b3-text-field" id="syfe-occ-search" placeholder="搜索插件名、作者、描述或仓库…" />
+                </div>
+                <select class="b3-select" id="syfe-occ-sort">
+                    <option value="downloads">按下载量</option>
+                    <option value="updated">按更新时间</option>
+                    <option value="name">按名称</option>
+                </select>
+                <button class="b3-button b3-button--outline" id="syfe-occ-refresh">刷新目录</button>
+                <button class="b3-button b3-button--cancel" id="syfe-occ-close">关闭</button>
+            </div>
+            <div class="syfe-occ__clonebar">
+                <span>克隆目录</span>
+                <input class="b3-text-field" id="syfe-occ-clonedir" placeholder="选择一个本地目录，例如 D:\\dev\\obsidian-plugins" />
+                <button class="b3-button b3-button--text" id="syfe-occ-savedir">保存目录</button>
+                <span class="syfe-occ__clonehint">使用本机 git clone --depth 1；已存在的目录不覆盖</span>
+            </div>
+            <div class="syfe-occ__body">
+                <div class="syfe-occ__listwrap">
+                    <div class="syfe-occ__count" id="syfe-occ-count">正在加载官方目录…</div>
+                    <div class="syfe-occ__list" id="syfe-occ-list"></div>
+                </div>
+                <div class="syfe-occ__detail" id="syfe-occ-detail">
+                    <div class="syfe-occ__empty">从左侧选择一个插件查看详情</div>
+                </div>
+            </div>
+            <div class="syfe-occ__status" id="syfe-occ-status"></div>
+        </div>`,
+    });
+
+    const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
+    const searchEl = q("#syfe-occ-search") as HTMLInputElement;
+    const sortEl = q("#syfe-occ-sort") as HTMLSelectElement;
+    const listEl = q("#syfe-occ-list");
+    const detailEl = q("#syfe-occ-detail");
+    const countEl = q("#syfe-occ-count");
+    const statusEl = q("#syfe-occ-status");
+    const cloneDirEl = q("#syfe-occ-clonedir") as HTMLInputElement;
+
+    const setStatus = (text: string) => {
+        statusEl.textContent = text;
+    };
+
+    const saveSettings = async (): Promise<void> => {
+        const settings: CommunitySettings = {cloneDir: cloneDir.trim()};
+        try {
+            await saveCommunitySettings(plugin, settings);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 保存社区插件设置失败", e);
+        }
+    };
+
+    const scheduleSaveDir = () => {
+        if (saveTimer) window.clearTimeout(saveTimer);
+        saveTimer = window.setTimeout(() => void saveSettings(), 600);
+    };
+
+    const sorted = (list: ObsidianCommunityPlugin[]): ObsidianCommunityPlugin[] => {
+        const out = list.slice();
+        if (sort === "name") out.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+        else if (sort === "updated") out.sort((a, b) => (b.updated || 0) - (a.updated || 0) || (b.downloads || 0) - (a.downloads || 0));
+        else out.sort((a, b) => (b.downloads || 0) - (a.downloads || 0) || a.name.localeCompare(b.name, "zh-CN"));
+        return out;
+    };
+
+    const renderList = () => {
+        const needle = query.trim().toLowerCase();
+        filtered = all.filter((p) => {
+            if (!needle) return true;
+            return `${p.name}\n${p.author}\n${p.description}\n${p.id}\n${p.repo}`.toLowerCase().includes(needle);
+        });
+        const list = sorted(filtered);
+        const shown = list.slice(0, 300);
+        if (!loaded) {
+            listEl.innerHTML = `<div class="syfe-occ__empty">正在加载…</div>`;
+            return;
+        }
+        if (!list.length) {
+            listEl.innerHTML = `<div class="syfe-occ__empty">没有匹配的插件</div>`;
+            countEl.textContent = `共 ${all.length} 个，当前 0 个`;
+            return;
+        }
+        countEl.textContent = `共 ${all.length} 个，匹配 ${list.length} 个${list.length > shown.length ? `，显示前 ${shown.length} 个` : ""}`;
+        listEl.innerHTML = shown.map((p) => `<button class="syfe-occ__item${selected?.id === p.id ? " is-on" : ""}" data-id="${esc(p.id)}">
+            <span class="syfe-occ__item-name">${esc(p.name)}</span>
+            <span class="syfe-occ__item-meta">${esc(p.author || "未知作者")} · ${formatDownloads(p.downloads)} 次下载</span>
+            <span class="syfe-occ__item-desc">${esc(p.description || "（无描述）")}</span>
+        </button>`).join("");
+    };
+
+    const renderDetail = () => {
+        const p = selected;
+        if (!p) {
+            detailEl.innerHTML = `<div class="syfe-occ__empty">从左侧选择一个插件查看详情</div>`;
+            return;
+        }
+        const repoUrl = p.repo ? `https://github.com/${p.repo}` : "";
+        detailEl.innerHTML = `<div class="syfe-occ__detailhead">
+            <div class="syfe-occ__detailname">${esc(p.name)}</div>
+            <div class="syfe-occ__detailby">${esc(p.author || "未知作者")}</div>
+        </div>
+        <div class="syfe-occ__stats">
+            <span>下载 ${formatDownloads(p.downloads)}</span>
+            <span>更新 ${formatUpdated(p.updated)}</span>
+            <span>ID <code>${esc(p.id)}</code></span>
+        </div>
+        <div class="syfe-occ__desc">${esc(p.description || "（无描述）")}</div>
+        <div class="syfe-occ__repo">
+            <span>仓库</span>
+            ${repoUrl ? `<a href="${esc(repoUrl)}" data-occ-repo="1">${esc(p.repo)}</a>` : `<span>—</span>`}
+            ${repoUrl ? `<button class="b3-button b3-button--text" id="syfe-occ-copyrepo">复制地址</button>` : ""}
+        </div>
+        <div class="syfe-occ__actions">
+            <button class="b3-button b3-button--text" id="syfe-occ-clone" ${p.repo ? "" : "disabled"}>克隆源码到本地</button>
+            <button class="b3-button b3-button--outline" id="syfe-occ-opendir" style="display:none">打开克隆目录</button>
+            <span class="syfe-occ__clonestatus" id="syfe-occ-clonestatus"></span>
+        </div>
+        <div class="syfe-occ__detailhint">
+            克隆会执行 <code>git clone --depth 1 https://github.com/${esc(p.repo || "owner/repo")}.git</code>，
+            目标为 <code>${esc(cloneDir || "（未设置）")}/${esc(p.repo.split("/")[1] || "")}</code>。
+            只读取源码，不会安装为思源插件。
+        </div>`;
+    };
+
+    const refreshDetailHint = () => {
+        if (!selected) return;
+        const hint = detailEl.querySelector(".syfe-occ__detailhint");
+        if (hint) {
+            hint.innerHTML = `克隆会执行 <code>git clone --depth 1 https://github.com/${esc(selected.repo)}.git</code>，
+                目标为 <code>${esc(cloneDir || "（未设置）")}/${esc(selected.repo.split("/")[1] || "")}</code>。
+                只读取源码，不会安装为思源插件。`;
+        }
+    };
+
+    const selectPlugin = (id: string) => {
+        selected = all.find((p) => p.id === id) || null;
+        renderList();
+        renderDetail();
+    };
+
+    const load = async (force: boolean) => {
+        loaded = false;
+        setStatus(force ? "正在刷新官方目录…" : "正在加载官方目录…");
+        renderList();
+        try {
+            all = await loadCommunityCatalog(plugin, force, (msg) => setStatus(msg));
+            loaded = true;
+            renderList();
+            setStatus(`目录已就绪${all.length ? `（${all.length} 个插件）` : ""}`);
+        } catch (e) {
+            loaded = true;
+            all = [];
+            renderList();
+            setStatus(`加载失败: ${(e as Error)?.message || e}`);
+        }
+    };
+
+    const doClone = async () => {
+        if (!selected || cloning) return;
+        if (isMobileFrontend()) {
+            showMessage("克隆源码只支持桌面端", 3000, "error");
+            return;
+        }
+        if (!cloneDir.trim()) {
+            showMessage("请先填写克隆目录", 3000, "error");
+            cloneDirEl.focus();
+            return;
+        }
+        const p = selected;
+        const btn = detailEl.querySelector("#syfe-occ-clone") as HTMLButtonElement | null;
+        const st = detailEl.querySelector("#syfe-occ-clonestatus") as HTMLElement | null;
+        const openBtn = detailEl.querySelector("#syfe-occ-opendir") as HTMLElement | null;
+        cloning = true;
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = "克隆中…";
+        }
+        if (st) st.textContent = "正在执行 git clone…（按仓库大小可能需要几十秒）";
+        setStatus(`正在克隆 ${p.repo}…`);
+        try {
+            await saveSettings();
+            const result = await cloneCommunityPlugin(plugin, p, cloneDir);
+            if (st) st.textContent = result.already ? `目录已存在（未覆盖）: ${result.dir}` : `已克隆到: ${result.dir}`;
+            setStatus(result.already ? `目录已存在: ${result.dir}` : `克隆完成: ${result.dir}`);
+            if (openBtn) {
+                openBtn.style.display = "";
+                (openBtn as HTMLButtonElement).dataset.dir = result.dir;
+            }
+        } catch (e) {
+            const msg = (e as Error)?.message || String(e);
+            if (st) st.textContent = `克隆失败: ${msg}`;
+            setStatus(`克隆失败: ${msg}`);
+        } finally {
+            cloning = false;
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = "克隆源码到本地";
+            }
+        }
+    };
+
+    searchEl.addEventListener("input", () => {
+        query = searchEl.value;
+        renderList();
+    });
+    sortEl.addEventListener("change", () => {
+        sort = (sortEl.value as SortKey) || "downloads";
+        renderList();
+    });
+    q("#syfe-occ-refresh").addEventListener("click", () => void load(true));
+    q("#syfe-occ-close").addEventListener("click", () => dialog.destroy());
+    q("#syfe-occ-savedir").addEventListener("click", async () => {
+        cloneDir = cloneDirEl.value.trim();
+        await saveSettings();
+        refreshDetailHint();
+        showMessage("克隆目录已保存", 1800, "info");
+    });
+    cloneDirEl.addEventListener("input", () => {
+        cloneDir = cloneDirEl.value;
+        scheduleSaveDir();
+        refreshDetailHint();
+    });
+
+    listEl.addEventListener("click", (e: MouseEvent) => {
+        const item = (e.target as HTMLElement).closest("[data-id]") as HTMLElement | null;
+        if (!item) return;
+        selectPlugin(item.dataset.id || "");
+    });
+
+    detailEl.addEventListener("click", (e: MouseEvent) => {
+        const target = e.target as HTMLElement;
+        if (target.closest("#syfe-occ-clone")) {
+            void doClone();
+            return;
+        }
+        if (target.closest("#syfe-occ-opendir")) {
+            const dir = (target.closest("#syfe-occ-opendir") as HTMLElement).dataset.dir || "";
+            if (dir) {
+                void openCloneDir(dir).catch((err) => showMessage(`打开目录失败: ${(err as Error)?.message || err}`, 4000, "error"));
+            }
+            return;
+        }
+        if (target.closest("#syfe-occ-copyrepo") && selected?.repo) {
+            void navigator.clipboard.writeText(`https://github.com/${selected.repo}`)
+                .then(() => showMessage("仓库地址已复制", 1800, "info"))
+                .catch(() => showMessage("复制失败", 2500, "error"));
+            return;
+        }
+        const repoLink = target.closest("[data-occ-repo]") as HTMLAnchorElement | null;
+        if (repoLink) {
+            e.preventDefault();
+            openExternalUrl(repoLink.href);
+        }
+    });
+
+    // 初始化克隆目录
+    void (async () => {
+        try {
+            const settings = await loadCommunitySettings(plugin);
+            cloneDir = settings.cloneDir || defaultCloneDir();
+            cloneDirEl.value = cloneDir;
+        } catch {
+            cloneDirEl.value = cloneDir;
+        }
+        await load(false);
+    })();
+}
