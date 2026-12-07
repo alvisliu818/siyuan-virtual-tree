@@ -280,14 +280,16 @@ interface ImageManifestState {
     loaded: boolean;
     map: Map<string, ImageAiIndex>;
     promise: Promise<Map<string, ImageAiIndex>> | null;
+    /** 串行化清单写入：手动识图与后台自动识图可能同时保存，读改写不能交叉 */
+    write: Promise<void> | null;
 }
 
 function manifestState(): ImageManifestState {
     const w = window as any;
     if (!w.__syfeImageIndexManifest) {
-        w.__syfeImageIndexManifest = {loaded: false, map: new Map(), promise: null};
+        w.__syfeImageIndexManifest = {loaded: false, map: new Map(), promise: null, write: null};
     }
-    return w.__syfeImageIndexManifest;
+    return w.__syfeImageIndexManifest as ImageManifestState;
 }
 
 export async function loadImageIndexManifest(plugin: any): Promise<Map<string, ImageAiIndex>> {
@@ -324,17 +326,28 @@ export async function loadImageIndexManifest(plugin: any): Promise<Map<string, I
 
 /** 识图成功后写回清单；失败不抛，侧车 JSON 已落盘。 */
 export async function upsertImageIndexManifest(plugin: any, imagePath: string, index: ImageAiIndex): Promise<void> {
-    const map = await loadImageIndexManifest(plugin);
-    map.set(imagePath, index);
-    const entries: Record<string, ImageAiIndex> = {};
-    for (const [path, value] of map) entries[path] = value;
-    await plugin?.saveData?.(STORAGE_IMAGE_INDEX, {version: 1, entries});
+    const st = manifestState();
+    const run = async (): Promise<void> => {
+        const map = await loadImageIndexManifest(plugin);
+        map.set(imagePath, index);
+        const entries: Record<string, ImageAiIndex> = {};
+        for (const [path, value] of map) entries[path] = value;
+        await plugin?.saveData?.(STORAGE_IMAGE_INDEX, {version: 1, entries});
+    };
+    // 同一窗口内多个保存来源排队，避免 A 读旧清单、B 写新清单、A 再覆盖掉 B。
+    const queued = (st.write || Promise.resolve()).catch(() => undefined).then(run);
+    let tail: Promise<void>;
+    tail = queued.finally(() => {
+        if (st.write === tail) st.write = null;
+    });
+    st.write = tail;
+    await queued;
 }
 
 /** 测试/重置用。 */
 export function clearImageIndexManifestCache(): void {
     const w = window as any;
-    w.__syfeImageIndexManifest = {loaded: false, map: new Map(), promise: null};
+    w.__syfeImageIndexManifest = {loaded: false, map: new Map(), promise: null, write: null};
 }
 
 /**
