@@ -83,6 +83,8 @@ export interface Cm6MarkdownOptions {
     logseqBlocks?: boolean;
     /** Logseq 块引用跨文件命中后打开文件（path, 1-based line） */
     onOpenLogseqBlock?: (path: string, line: number) => void;
+    /** Logseq 页面嵌入「打开」按钮 */
+    onOpenLogseqPage?: (path: string) => void;
     currentPath?: string;
     onOpenEmbed?: (path: string) => void;
     /** 思源块只读预览:开 = [[ 混合候选(文件 + 思源块)+ siyuan://blocks 链接
@@ -1039,6 +1041,7 @@ export function createCm6MarkdownEditor(
             ...(opts.logseqBlocks ? [Prec.high(cm6LogseqBlocks({
                 currentPath: opts.currentPath,
                 onOpenExternal: opts.onOpenLogseqBlock,
+                onOpenPage: opts.onOpenLogseqPage,
             }))] : []),
             cm6MarkdownRender({resolveImageSrc: opts.resolveImageSrc}),
             // 表格可视化编辑(cm6-table.ts):光标在表格内时 Tab/Enter/方向键按
