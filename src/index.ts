@@ -1031,6 +1031,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => this.openQuickSwitcher(),
         });
+        this.addCommand({
+            langKey: "openImageSearch",
+            hotkey: "",
+            callback: () => this.openImageSearch(),
+        });
 
         // 命令:打开终端
         this.addCommand({
@@ -2417,7 +2422,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     // 打开快速切换(文件名/路径加权定位,不是全文搜索)
     openQuickSwitcher(initialQuery = ""): void {
-        openQuickSwitcherDialog((path) => openFileTab(this as any, path), initialQuery);
+        openQuickSwitcherDialog((path) => openFileTab(this as any, path), initialQuery, {}, this as any);
+    }
+
+    // 搜索图片:只列图片,同时匹配 AI 索引里的描述/标签/OCR
+    openImageSearch(initialQuery = ""): void {
+        openQuickSwitcherDialog((path) => openFileTab(this as any, path), initialQuery, {imageOnly: true}, this as any);
     }
 
     // 打开终端

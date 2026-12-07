@@ -8,8 +8,11 @@ import {Dialog} from "siyuan";
 import {getLinkIndex} from "../utils/wikilink";
 import {fileIconHTML} from "../utils/icons";
 import {dirname, extname} from "../utils/path";
+import {isImageFile} from "../constants";
 import {loadMarkdownContentIndex, type MarkdownContentFile} from "../utils/markdown-content-index";
 import {buildBm25Corpus, bm25TermScore, type Bm25Corpus} from "../utils/bm25";
+import {isImageAiIndexPath, loadImageIndexEntries, loadImageIndexManifest, type ImageAiIndex} from "../api/image-index";
+import {querySQL} from "../api/file";
 
 const MAX_RESULTS = 60;
 const MAX_INDEX_FILES = 20000;
@@ -25,11 +28,33 @@ interface QuickFile {
     lowerName: string;
     lowerPath: string;
     stem: string;
+    /** 该图片已有 AI 索引，UI 显示徽标 */
+    imageIndexed?: boolean;
 }
 
 interface QuickResult extends QuickFile {
     snippet?: string;
 }
+
+interface ImageSearchEntry {
+    index: ImageAiIndex;
+    lowerTitle: string;
+    lowerDescription: string;
+    lowerTags: string[];
+    lowerOcr: string;
+    lowerText: string;
+}
+
+interface ImageMatch {
+    score: number;
+    snippet: string;
+}
+
+export interface QuickSwitcherOptions {
+    /** 只列图片（图片搜索入口） */
+    imageOnly?: boolean;
+}
+
 
 interface ParsedQuery {
     tokens: string[];
@@ -86,34 +111,41 @@ function fuzzyScore(file: QuickFile, token: string): number {
     return 320 - Math.min(220, gap * 12);
 }
 
-function rankFiles(files: QuickFile[], query: string): QuickFile[] {
+function rankFiles(files: QuickFile[], query: string, imageByPath?: Map<string, ImageSearchEntry>): QuickResult[] {
     const parsed = parseQuery(query);
     if (!parsed.tokens.length && !parsed.excludes.length && !parsed.ext) {
-        return files.slice(0, MAX_RESULTS);
+        return files.slice(0, MAX_RESULTS).map(file => ({...file}));
     }
-    const scored: Array<{file: QuickFile; score: number}> = [];
+    const scored: Array<{file: QuickFile; score: number; snippet?: string}> = [];
     for (const file of files) {
         if (parsed.ext && extname(file.name) !== parsed.ext) continue;
         if (parsed.excludes.some((x) => file.lowerPath.includes(x))) continue;
+        const imageEntry = imageByPath?.get(file.path);
         let score = 0;
         let ok = true;
+        let snippet = "";
         for (const token of parsed.tokens) {
             const s = fuzzyScore(file, token);
-            if (s < 0) {
+            const im = imageMatch(imageEntry, token);
+            if (s < 0 && !im) {
                 ok = false;
                 break;
             }
-            score += s;
+            if (s > 0) score += s;
+            if (im) {
+                score += im.score;
+                if (!snippet) snippet = im.snippet;
+            }
         }
         if (!ok) continue;
         // 短文件名在同等命中的情况下更可能是用户想找的那个
         score += Math.max(0, 80 - file.name.length);
-        scored.push({file, score});
+        scored.push({file, score, snippet: snippet || undefined});
     }
     scored.sort((a, b) => b.score - a.score
         || a.file.name.length - b.file.name.length
         || a.file.path.localeCompare(b.file.path));
-    return scored.slice(0, MAX_RESULTS).map((x) => x.file);
+    return scored.slice(0, MAX_RESULTS).map((x) => ({...x.file, snippet: x.snippet}));
 }
 
 function countOccurrences(text: string, token: string, limit: number): number {
@@ -138,6 +170,64 @@ function makeSnippet(text: string, index: number, length: number): string {
     return snippet;
 }
 
+// === 图片 AI 索引命中 ===
+// AI 索引的字段是结构化中文，不能只靠文件名。标签命中权重最高，其次标题、OCR、
+// 描述和汇总文本；每个 token 取命中的最高分字段，避免同一段文字被重复加分。
+function imageMatch(entry: ImageSearchEntry | undefined, token: string): ImageMatch | null {
+    if (!entry || !token) return null;
+    let best = 0;
+    let snippet = "";
+    const consider = (haystack: string, original: string, weight: number) => {
+        if (!haystack) return;
+        const hit = haystack.indexOf(token);
+        if (hit < 0) return;
+        const tf = countOccurrences(haystack, token, 20);
+        const score = weight + Math.min(180, tf * 24);
+        if (score > best) {
+            best = score;
+            snippet = makeSnippet(original, hit, token.length);
+        }
+    };
+
+    const exactTag = entry.index.tags.find(tag => tag.toLowerCase() === token);
+    if (exactTag) {
+        best = 1000;
+        snippet = `标签：${entry.index.tags.slice(0, 8).join("、")}`;
+    } else if (entry.lowerTags.some(tag => tag.includes(token))) {
+        consider(entry.lowerTags.join("\n"), entry.index.tags.join("\n"), 820);
+    }
+    consider(entry.lowerTitle, entry.index.title, 760);
+    consider(entry.lowerOcr, entry.index.ocrText, 600);
+    consider(entry.lowerDescription, entry.index.description, 560);
+    consider(entry.lowerText, entry.index.text, 420);
+    return best > 0 ? {score: best, snippet} : null;
+}
+
+function entryOf(index: ImageAiIndex): ImageSearchEntry {
+    return {
+        index,
+        lowerTitle: index.title.toLowerCase(),
+        lowerDescription: index.description.toLowerCase(),
+        lowerTags: index.tags.map(tag => tag.toLowerCase()),
+        lowerOcr: index.ocrText.toLowerCase(),
+        lowerText: index.text.toLowerCase(),
+    };
+}
+
+function makeQuickFiles(paths: Iterable<string>): QuickFile[] {
+    return Array.from(new Set(paths)).slice(0, MAX_INDEX_FILES).map((path) => {
+        const name = path.split(/[\\/]/).pop() || path;
+        const lowerName = name.toLowerCase();
+        return {
+            path,
+            name,
+            lowerName,
+            lowerPath: path.toLowerCase(),
+            stem: lowerName.replace(/\.[^.]+$/, ""),
+        };
+    }).sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
+}
+
 // === 正文命中的打分 ===
 // 语料就是当前正文索引（≤300 篇 Markdown）。BM25 本体在 utils/bm25.ts：
 // 中文没有分词，这里把「整个查询词」当成 term、子串次数当 tf；df 按 term 惰性缓存，
@@ -147,21 +237,24 @@ function rankFilesWithContent(
     contentByPath: Map<string, MarkdownContentFile>,
     corpus: Bm25Corpus<MarkdownContentFile>,
     query: string,
+    imageByPath?: Map<string, ImageSearchEntry>,
 ): QuickResult[] {
     const parsed = parseQuery(query);
-    if (!parsed.tokens.length) return rankFiles(files, query);
+    if (!parsed.tokens.length) return rankFiles(files, query, imageByPath);
     const scored: Array<{file: QuickFile; score: number; snippet?: string}> = [];
     for (const file of files) {
         if (parsed.ext && extname(file.name) !== parsed.ext) continue;
         if (parsed.excludes.some((x) => file.lowerPath.includes(x))) continue;
         const content = contentByPath.get(file.path);
+        const imageEntry = imageByPath?.get(file.path);
         let score = 0;
         let ok = true;
         let snippet = "";
         for (const token of parsed.tokens) {
             const nameScore = fuzzyScore(file, token);
             const hit = content ? content.lower.indexOf(token) : -1;
-            if (nameScore < 0 && hit < 0) {
+            const im = imageMatch(imageEntry, token);
+            if (nameScore < 0 && hit < 0 && !im) {
                 ok = false;
                 break;
             }
@@ -171,6 +264,10 @@ function rankFilesWithContent(
                 const bm = bm25TermScore(corpus, content, token, tf);
                 score += CONTENT_BASE + bm * BM25_WEIGHT;
                 if (!snippet) snippet = makeSnippet(content.text, hit, token.length);
+            }
+            if (im) {
+                score += im.score;
+                if (!snippet) snippet = im.snippet;
             }
         }
         if (!ok) continue;
@@ -190,18 +287,20 @@ function rankFilesWithContent(
  * 打开快速切换对话框。
  * @param onOpen 选中文件后的打开回调（由插件注入 openFileTab）
  * @param initialQuery 可选初始关键词（供命令/测试复用）
+ * @param options imageOnly=true 时只列图片，用于「搜索图片」入口
  */
-export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQuery = ""): void {
+export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQuery = "", options: QuickSwitcherOptions = {}, plugin?: any): void {
+    const imageOnly = !!options.imageOnly;
     const dialog = new Dialog({
-        title: "快速切换",
+        title: imageOnly ? "搜索图片" : "快速切换",
         width: "760px",
         height: "70vh",
         content: `<div class="b3-dialog__content syfe-quick-switcher">
             <div class="syfe-quick-switcher__bar">
                 <input class="b3-text-field syfe-quick-switcher__input" type="text"
-                    placeholder="搜索文件… 支持空格分词、&quot;短语&quot;、-排除、.md 过滤"
+                    placeholder="${imageOnly ? "按图片文件名、AI 描述、标签或 OCR 文字搜索…" : "搜索文件… 支持空格分词、&quot;短语&quot;、-排除、.md 过滤"}"
                     autocomplete="off" spellcheck="false">
-                <label class="syfe-quick-switcher__mode" title="读取 Markdown 正文，按内容命中并显示摘要">
+                <label class="syfe-quick-switcher__mode" title="读取 Markdown 正文，按内容命中并显示摘要"${imageOnly ? " hidden" : ""}>
                     <input type="checkbox" class="syfe-quick-switcher__content-toggle"> 全文
                 </label>
             </div>
@@ -227,6 +326,10 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
     let contentBuildToken = 0;
     let contentByPath = new Map<string, MarkdownContentFile>();
     let corpus: Bm25Corpus<MarkdownContentFile> | null = null;
+    let imageByPath = new Map<string, ImageSearchEntry>();
+    let imageReady = false;
+    let imageBuilding = false;
+    let imageIndexCount = 0;
 
     const setActive = (next: number) => {
         if (!results.length) return;
@@ -254,9 +357,14 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         const contentSuffix = contentMode
             ? ` · 全文${contentTruncated ? "（索引已截断）" : ""} · BM25`
             : "";
+        const imageSuffix = imageBuilding
+            ? " · 正在读取图片 AI 索引…"
+            : imageReady && imageIndexCount > 0
+                ? ` · 图片 AI 索引 ${imageIndexCount}`
+                : "";
         meta.textContent = query
-            ? `${results.length} 个结果 · ${files.length} 个文件${truncated ? "（索引已截断）" : ""}${contentSuffix}`
-            : `${files.length} 个文件${truncated ? "（索引已截断）" : ""} · 输入关键词开始筛选${contentSuffix}`;
+            ? `${results.length} 个结果 · ${files.length} 个文件${truncated ? "（索引已截断）" : ""}${contentSuffix}${imageSuffix}`
+            : `${files.length} 个文件${truncated ? "（索引已截断）" : ""} · 输入关键词开始筛选${contentSuffix}${imageSuffix}`;
     };
 
     const startContentIndex = () => {
@@ -294,15 +402,16 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
 
     const render = () => {
         if (!ready) return;
+        for (const file of files) file.imageIndexed = imageByPath.has(file.path);
         const query = input.value.trim();
         const useContent = contentMode && contentReady && query.length >= 2 && !!corpus;
         results = useContent
-            ? rankFilesWithContent(files, contentByPath, corpus!, query)
-            : rankFiles(files, query).map((file) => ({...file}));
+            ? rankFilesWithContent(files, contentByPath, corpus!, query, imageByPath)
+            : rankFiles(files, query, imageByPath);
         active = 0;
         updateMeta();
         if (!results.length) {
-            list.innerHTML = `<div class="syfe-quick-switcher__empty">没有匹配的文件</div>`;
+            list.innerHTML = `<div class="syfe-quick-switcher__empty">${imageOnly ? "没有匹配的图片" : "没有匹配的文件"}</div>`;
             return;
         }
         list.innerHTML = results.map((file, i) => {
@@ -310,7 +419,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
             return `<div class="syfe-quick-switcher__item${i === 0 ? " is-active" : ""}" data-index="${i}" role="option">
                 ${fileIconHTML(file.name)}
                 <div class="syfe-quick-switcher__main">
-                    <div class="syfe-quick-switcher__name">${escapeHTML(file.name)}</div>
+                    <div class="syfe-quick-switcher__name">${escapeHTML(file.name)}${file.imageIndexed ? '<span class="syfe-quick-switcher__badge">AI 图片</span>' : ""}</div>
                     <div class="syfe-quick-switcher__path">${escapeHTML(dir)}</div>
                     ${file.snippet ? `<div class="syfe-quick-switcher__snippet">${escapeHTML(file.snippet)}</div>` : ""}
                 </div>
@@ -361,13 +470,66 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
     input.focus();
     input.select();
 
+    const startImageOnlyIndex = () => {
+        imageBuilding = true;
+        updateMeta();
+        // 图片搜索不扫描 /data 文档树（大库 readDir 会卡到分钟级），
+        // 直接查 assets 表拿图片，再并入 AI 清单里可能存在的挂载图片。
+        void Promise.all([
+            loadImageIndexManifest(plugin).catch(() => new Map<string, ImageAiIndex>()),
+            querySQL("SELECT path FROM assets LIMIT 20000").catch(() => [] as any[]),
+        ]).then(([manifest, rows]) => {
+            if (!input.isConnected) return;
+            const paths: string[] = [];
+            const assetPaths = new Set<string>();
+            for (const row of rows) {
+                const rel = String(row?.path || "");
+                if (rel.startsWith("assets/")) {
+                    const path = `/data/${rel}`;
+                    if (!isImageFile(path)) continue;
+                    paths.push(path);
+                    assetPaths.add(path);
+                }
+            }
+            for (const imagePath of manifest.keys()) {
+                // assets 里的图以 assets 表为准（删掉的图不要留在搜索结果里）；
+                // 挂载目录图片不在 assets 表，按清单保留
+                if (imagePath.startsWith("/data/assets/") && !assetPaths.has(imagePath)) continue;
+                if (isImageFile(imagePath)) paths.push(imagePath);
+            }
+            files = makeQuickFiles(paths);
+            truncated = paths.length > MAX_INDEX_FILES;
+            imageByPath = new Map(Array.from(manifest, ([path, imageIndex]) => [path, entryOf(imageIndex)]));
+            imageIndexCount = files.filter(file => imageByPath.has(file.path)).length;
+            imageReady = true;
+            imageBuilding = false;
+            ready = true;
+            render();
+        }).catch(() => {
+            if (!input.isConnected) return;
+            ready = true;
+            imageReady = true;
+            imageBuilding = false;
+            render();
+        });
+    };
+
+    if (imageOnly) {
+        startImageOnlyIndex();
+        return;
+    }
+
     void getLinkIndex().then((index) => {
         if (!input.isConnected) return;             // 索引回来前对话框已关闭
         const paths = new Set<string>();
         for (const values of index.byName.values()) {
             for (const path of values) paths.add(path);
         }
-        files = Array.from(paths).slice(0, MAX_INDEX_FILES).map((path) => {
+        const allPaths = Array.from(paths);
+        // * _index.json 是图片 AI 索引，不作为普通文件展示/打开；图片搜索只保留图片
+        const visiblePaths = allPaths.filter(path =>
+            !isImageAiIndexPath(path) && (!imageOnly || isImageFile(path)));
+        files = visiblePaths.slice(0, MAX_INDEX_FILES).map((path) => {
             const name = path.split(/[\\/]/).pop() || path;
             const lowerName = name.toLowerCase();
             return {
@@ -378,10 +540,28 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
                 stem: lowerName.replace(/\.[^.]+$/, ""),
             };
         }).sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
-        truncated = index.truncated;
+        truncated = index.truncated || visiblePaths.length > MAX_INDEX_FILES;
         ready = true;
         render();
         if (contentMode) startContentIndex();
+
+        // 按图片所在目录扫 *_index.json，不依赖 getLinkIndex 的 5 分钟缓存，
+        // 保证「刚识图生成索引 → 立即搜图」能命中
+        imageBuilding = true;
+        updateMeta();
+        void loadImageIndexEntries(plugin, files.map(f => f.path)).then((loaded) => {
+            if (!input.isConnected) return;
+            imageByPath = new Map(Array.from(loaded, ([path, imageIndex]) => [path, entryOf(imageIndex)]));
+            imageIndexCount = files.filter(file => imageByPath.has(file.path)).length;
+            imageReady = true;
+            imageBuilding = false;
+            render();
+        }).catch(() => {
+            if (!input.isConnected) return;
+            imageBuilding = false;
+            imageReady = true;
+            updateMeta();
+        });
     }).catch(() => {
         if (!input.isConnected) return;
         meta.textContent = "文件索引不可用";

@@ -300,6 +300,21 @@ export async function mkdir(path: string): Promise<void> {
 
 // 列出目录内容(/api/file/readDir)
 // 兼容多种响应格式:data 可能是 {entries:[...]},也可能是数组,也可能是 null
+// /data/assets 可能有上万文件，思源内核 readDir 会慢到分钟级（实测 5k 文件 70s）。
+// assets 表里已有全部资源路径，直接 SQL 合成目录条目，避免扫描磁盘。
+async function readAssetsDirFromSQL(): Promise<DirEntry[]> {
+    const rows = await querySQL("SELECT path FROM assets LIMIT 20000");
+    return rows.map((row: any) => String(row?.path || ""))
+        .filter((p: string) => p.startsWith("assets/"))
+        .map((p: string) => ({
+            name: basename(p),
+            size: 0,
+            isDir: false,
+            updated: "",
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export async function readDir(path: string): Promise<DirEntry[]> {
     // 合并挂载:多源目录并集(条目 path 改写为 merge:// 子路径,逐级可展开)
     if (isMergePath(path)) return readMergeDir(path);
@@ -312,6 +327,9 @@ export async function readDir(path: string): Promise<DirEntry[]> {
     if (isGitRepoPath(path)) return gitListDir(path);
     // 插件库:桌面端读真实链接,移动端按注册表合成(条目自带 github:// 子路径)
     if (isLibraryPath(path)) return libraryListDir(path);
+    if (path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === "/data/assets") {
+        return readAssetsDirFromSQL();
+    }
     if (!isKernelPath(path)) return nativeReadDir(path);
     const data = await postJSON<any>("/api/file/readDir", {path});
     // 情况1:data 本身是数组

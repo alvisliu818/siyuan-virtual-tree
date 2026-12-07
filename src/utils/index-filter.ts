@@ -16,6 +16,9 @@
 // 用精确边界正则而非裸子串,避免误伤 "my-node_modules-notes.md" 这类名字。
 const BUILTIN_SKIP = "(^|/)(node_modules|\\.git|\\.svn|\\.hg|\\.Trash|\\$RECYCLE\\.BIN|System Volume Information)(/|$)";
 const SIYUAN_DATA_SKIP = "(^|/)data/(plugins|widgets|themes|icons|snippets|remnants|history|temp|push|storage|conf)(/|$)";
+// /repo 是思源资源对象库（tens of thousands git objects），/history 是文档历史；
+// 扫它们会让快速切换/双链索引卡到分钟级，且本来就不是用户文件。
+const SIYUAN_ROOT_SKIP = "^/(repo|history|temp|conf)(/|$)";
 
 export const DEFAULT_INDEX_BLACKLIST = [
     "# 每行一条规则;# 开头为注释。支持 /正则/flags、裸正则、普通子串(不区分大小写)",
@@ -24,6 +27,8 @@ export const DEFAULT_INDEX_BLACKLIST = [
     BUILTIN_SKIP,
     "# 思源工作空间 data 下的系统目录",
     SIYUAN_DATA_SKIP,
+    "# 思源工作空间根的系统目录(资源对象库/历史/临时/配置)",
+    SIYUAN_ROOT_SKIP,
 ].join("\n");
 
 export const DEFAULT_INDEX_WHITELIST = "";
