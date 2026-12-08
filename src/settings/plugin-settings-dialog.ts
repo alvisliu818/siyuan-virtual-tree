@@ -18,6 +18,11 @@ export interface DialogPage {
     /** 页面内容(轻装配:每次选中时调用,内部应返回缓存的 DOM) */
     build(): HTMLElement;
     /**
+     * 可选:页面被选中显示时调用。适合刷新依赖动态数据的下拉框
+     * (如笔记本重命名后，重新拉取最新名称)。
+     */
+    onShow?(): void | Promise<void>;
+    /**
      * 可选:页面内的独立配置(如浏览器/OnlyOffice)随面板底部「保存」一起落盘。
      * 返回 false 表示校验失败,面板保持打开;抛错也保持打开。
      */
@@ -160,6 +165,15 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         pageShell.innerHTML = "";
         pageShell.appendChild(page.build());
         pageShell.scrollTop = 0;
+        if (page.onShow) {
+            try {
+                void Promise.resolve(page.onShow()).catch((e) => {
+                    console.warn(`[siyuan-virtual-tree] 设置页 ${id} 刷新失败:`, e);
+                });
+            } catch (e) {
+                console.warn(`[siyuan-virtual-tree] 设置页 ${id} 刷新失败:`, e);
+            }
+        }
         // 树高亮
         navEl.querySelectorAll(".syfe-set__navitem").forEach(n => n.classList.remove("syfe-set__navitem--active"));
         const active = navEl.querySelector(`.syfe-set__navitem[data-page="${CSS.escape(id)}"]`);

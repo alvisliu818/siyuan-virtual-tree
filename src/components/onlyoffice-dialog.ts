@@ -30,6 +30,8 @@ function area(id: string, label: string, value: string, placeholder: string): st
 export interface OnlyOfficeSettingsForm {
     /** 已装配好的设置表单；主设置面板直接挂载，不再弹第二个 Dialog */
     el: HTMLElement;
+    /** 重新拉取笔记本列表（重命名后刷新显示；按 id 保留当前选择） */
+    refreshNotebooks(): Promise<void>;
     /** 校验并保存 onlyoffice.json；返回 false 时主面板保持打开 */
     save(silent?: boolean): Promise<boolean>;
 }
@@ -71,21 +73,39 @@ export function createOnlyOfficeSettingsForm(plugin?: Plugin): OnlyOfficeSetting
     const q = (id: string) => root.querySelector("#" + id) as HTMLInputElement | HTMLTextAreaElement;
     const annNotebook = root.querySelector("#syfe-oo-ann-nb") as HTMLSelectElement;
     let notebookReady = false;
-    // 笔记本列表要等宿主返回；先占位，加载失败也保留“自动”选项，不阻塞保存。
-    void (async () => {
+    let notebookLoadSeq = 0;
+
+    /**
+     * 笔记本列表不能只在表单创建时拉一次：思源里重命名笔记本后，列表项名称
+     * 会过期，用户会看到旧名字。每次页面显示 / 打开下拉 / 保存前都重新拉取；
+     * 按笔记本 id（而不是名称）回填选中项，所以重命名后仍能识别同一个本。
+     */
+    const refreshNotebooks = async (): Promise<void> => {
+        const seq = ++notebookLoadSeq;
+        // 首次加载按磁盘配置回填；后续刷新保留用户当前选择（包括“自动”）
+        const initialSelection = cfg.annotationNotebook || "";
         let list: any[] = [];
         try {
             list = (await lsNotebooks()) || [];
         } catch {
             list = [];
         }
+        // 并发刷新时只让最后一次结果落地，避免旧请求覆盖新名称
+        if (seq !== notebookLoadSeq) return;
         const open = list.filter((n: any) => n && n.id && !n.closed);
+        const wanted = notebookReady ? (annNotebook.value || "") : initialSelection;
         annNotebook.innerHTML = `<option value="">自动（新建文档目标笔记本 / 第一个可用）</option>` + open
             .map((n: any) => `<option value="${esc(String(n.id))}">${esc(String(n.name || n.id))}</option>`)
             .join("");
-        annNotebook.value = open.some((n: any) => String(n.id) === cfg.annotationNotebook) ? cfg.annotationNotebook : "";
+        // 笔记本改名不改 id；只要 id 还在列表里就保持选中，只更新显示名称
+        annNotebook.value = open.some((n: any) => String(n.id) === wanted) ? wanted : "";
         notebookReady = true;
-    })();
+    };
+    void refreshNotebooks();
+    // 页面打开期间思源里改了笔记本名：展开下拉时再刷新一次
+    annNotebook.addEventListener("focus", () => {
+        void refreshNotebooks();
+    });
 
     const status = root.querySelector("#syfe-oo-status") as HTMLElement;
     const setStatus = (text: string, error = false) => {
@@ -123,6 +143,8 @@ export function createOnlyOfficeSettingsForm(plugin?: Plugin): OnlyOfficeSetting
     });
 
     const save = async (silent = false): Promise<boolean> => {
+        // 保存前再拉一次列表，确保保存时选择的是当前打开/重命名后的笔记本
+        await refreshNotebooks();
         const next = read();
         if (next.enabled && !next.serverUrl) {
             setStatus("启用时必须填写 Document Server 地址", true);
@@ -146,7 +168,7 @@ export function createOnlyOfficeSettingsForm(plugin?: Plugin): OnlyOfficeSetting
         }
     };
 
-    return {el: root, save};
+    return {el: root, refreshNotebooks, save};
 }
 
 /** 兼容入口：命令/旧按钮仍可打开独立对话框；主设置面板用 createOnlyOfficeSettingsForm 内嵌。 */

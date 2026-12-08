@@ -3970,6 +3970,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             label: "OnlyOffice 设置",
             parent: "office",
             build: () => officeHost,
+            // 笔记本可能在思源里被重命名/新建/关闭，页面每次显示都重新拉取列表
+            onShow: () => officeForm.refreshNotebooks(),
             save: () => officeForm.save(true),
         });
         const officeHint = document.createElement("span");
