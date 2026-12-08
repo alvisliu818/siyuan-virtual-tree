@@ -59,6 +59,9 @@ importers:
       docx:
         specifier: ^9.7.1
         version: 9.15.0
+      docx-preview:
+        specifier: ^0.4.1
+        version: 0.4.1
       imapflow:
         specifier: ^2.11.0
         version: 2.11.0
@@ -1059,6 +1062,9 @@ packages:
 
   dingbat-to-unicode@1.0.2:
     resolution: {integrity: sha512-R0bRerYzy/EZP6QzD3Hkl6JjUDA1Mnn+pd928w0nWjPzihnbAR6dcjGJGiRyznj5E4S1duEKzWrTqw02DPcdzg==}
+
+  docx-preview@0.4.1:
+    resolution: {integrity: sha512-Dv4g+LeE0swHpPvNC0lAT0YsR5Zq5pAxw7d3vHQ8EChBLgIrqqe9VPL5nVt2HBJap8bEZbXUI0TJob7kBeNU9w==}
 
   docx@9.15.0:
     resolution: {integrity: sha512-+7gjG6c7aHdi7Yr4idGCsLe6oCXomrCT9cq4SwdNKDH1IQKNIP5t4LIRtCrIYd87k3EO7YTl3VobYCy8Gd+6qg==}
@@ -3009,6 +3015,10 @@ snapshots:
   diff-match-patch@1.0.5: {}
 
   dingbat-to-unicode@1.0.2: {}
+
+  docx-preview@0.4.1:
+    dependencies:
+      jszip: 3.10.2
 
   docx@9.15.0:
     dependencies:

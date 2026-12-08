@@ -9,6 +9,8 @@ export const PLUGIN_NAME = "siyuan-virtual-tree";
 export const TAB_TYPE = "siyuan-file-editor-tab";
 export const IMAGE_TAB_TYPE = "siyuan-file-editor-image";
 export const OFFICE_TAB_TYPE = "siyuan-file-editor-office";
+// Word 排版预览(docx-preview 只读,保留分页/页眉页脚)
+export const DOCX_PREVIEW_TAB_TYPE = "siyuan-file-editor-docx-preview";
 export const SEARCH_TAB_TYPE = "siyuan-file-editor-search";
 // 版本比较页签(历史版本 ↔ 当前内容,或两个历史版本互比)
 export const DIFF_TAB_TYPE = "siyuan-file-editor-diff";

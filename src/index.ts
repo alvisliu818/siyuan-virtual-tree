@@ -24,6 +24,7 @@ import {notifyCm6RenderConfigChanged} from "./editor/cm6-render";
 import {createEditorTabConfig, openFileTab} from "./tabs/editor-tab";
 import {createImageTabConfig, openImageTab} from "./tabs/image-tab";
 import {createOfficeTabConfig, openOfficeTab} from "./tabs/office-tab";
+import {createDocxPreviewTabConfig, openDocxPreviewTab} from "./tabs/docx-preview-tab";
 import {createMarkdownTabConfig, openMarkdownTab, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
 import {syncCm6StyleVars} from "./editor/cm6-markdown";
 import {createMediaTabConfig, openMediaTab} from "./tabs/media-tab";
@@ -843,6 +844,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             takeoverSplitOpen: this.config.takeoverSplitOpen === true,
         }));
         this.addTab(asSiyuanCustom(createOfficeTabConfig(this as any)));
+        this.addTab(asSiyuanCustom(createDocxPreviewTabConfig(this as any)));
         this.addTab(asSiyuanCustom(createMarkdownTabConfig(this as any)));
         this.addTab(asSiyuanCustom(createMediaTabConfig(this as any)));
         // PDF 只读查看(原生 Chromium PDF 阅读器)
@@ -2290,6 +2292,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     openOffice(path: string): void {
         void addRecent(this as any, path);
         openOfficeTab(this as any, path);
+    }
+
+    // 用 docx-preview 只读打开 Word,保留 Word 保存的分页/页眉页脚
+    openDocxPreview(path: string): void {
+        void addRecent(this as any, path);
+        openDocxPreviewTab(this as any, path);
     }
 
     // 设置入口(命令面板/脚本可直接调用)
