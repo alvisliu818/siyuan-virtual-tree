@@ -7325,37 +7325,16 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     background: transparent;
 }
 
-/* 代码块行号列(阅读态):行号是卡片滚动视图的一部分 —— sticky 钉在卡内
-   左缘,横向滚动时数字始终可见、代码从其下滚过;纵向逐行对齐。
-   宽度由重建时按最大行号位数内联定宽(ch),等宽字体下各行代码起始 x 对齐 */
+/* 代码块行容器:行号列已移除(用户 2026-12-08),代码从左侧统一内边距起排。 */
 .syfe-cm-cl {
     display: flex;
     align-items: flex-start;
     min-width: max-content;
 }
 
-.syfe-cm-cl-n {
-    flex: none;
-    position: sticky;
-    left: 0;
-    box-sizing: border-box;
-    // ⚠ 与内嵌编辑器的行号格同一套规格:padding 0 12px 0 5px(= 宿主
-    // syfeCmTheme .cm-lineNumbers .cm-gutterElement 的原生值,内嵌 CM6 继承)。
-    // 此前是 0 0.9em(盒 23.4px、字形左缘 = 盒x+11.7),内嵌 CM6 是 5/12
-    // (盒 24.2px、字形左缘 = 盒x+5),进出编辑行号字形横跳 6.7px、
-    // 代码起点横移 0.8px(用户反馈「行号会抖动」)。统一后两态逐像素同位。
-    // 不写内联/固定宽度:盒宽 = 数字内容 + padding,位数自适应。
-    // ⚠ 数字弱化用字色(on-surface-light)而非 opacity —— opacity 会让整格
-    // 半透明,横向滚动时内容从行号下透出、和行号重叠(用户反馈)。
-    padding: 0 12px 0 5px;
-    text-align: right;
-    color: var(--b3-theme-on-surface-light);
-    background: var(--b3-theme-surface);
-    user-select: none;
-}
-
 .syfe-cm-cl-c {
     flex: none;
+    padding-left: 0.9em;
     white-space: pre;
 }
 

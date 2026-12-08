@@ -391,17 +391,14 @@ export function evalCalcLines(code: string): CalcRow[] {
 
 function buildSourceRows(el: HTMLElement, rows: CalcRow[]): void {
     el.replaceChildren();
-    // 行号格不写内联宽度:与 .syfe-cm-cl-n 统一规格(padding 5/12 + min-width 2ch)
+    // 代码块内的行号已移除(用户 2026-12-08),源码行只保留代码格
     for (let i = 0; i < rows.length; i++) {
         const row = document.createElement("div");
         row.className = "syfe-cm-cl";
-        const n = document.createElement("span");
-        n.className = "syfe-cm-cl-n";
-        n.textContent = String(i + 1);
         const c = document.createElement("span");
         c.className = "syfe-cm-cl-c";
         c.textContent = rows[i].source;
-        row.append(n, c);
+        row.append(c);
         el.appendChild(row);
     }
 }

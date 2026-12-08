@@ -26,7 +26,7 @@ import {markdown, markdownLanguage} from "@codemirror/lang-markdown";
 import {languages} from "@codemirror/language-data";
 import {tags} from "@lezer/highlight";
 import {Menu} from "siyuan";
-import {beginCodeEdit, cm6MarkdownRender, preloadCm6Katex, registerCopyLineHandler} from "./cm6-render";
+import {beginCodeEdit, cm6MarkdownRender, preloadCm6Katex} from "./cm6-render";
 import {cm6InlineWysiwyg, mdParserExtensions} from "./cm6-inline";
 import {cm6SelectionBubble} from "./cm6-selection-bubble";
 import {cm6LineMenu, listBackspaceCommand, listIndentCommand, moveBlockCommand} from "./cm6-line-menu";
@@ -420,35 +420,6 @@ const syfeCmTheme = EditorView.theme({
     ".syfe-cm-table.syfe-cm-list-box-extend.is-box-last": {
         "border-bottom-left-radius": "8px",
         "border-bottom-right-radius": "8px",
-    },
-    // 被吞行的行号列(widget 自画,覆盖在槽列上):原生行号槽对 widget 块
-    // 不画号,卡片把被吞行的源码行号竖排补回(用户 2026-11-14「行号在代码
-    // 块位置没了」)。列挂 cm-lineNumbers 类、行挂 cm-gutterElement 类 ——
-    // 原生行号的字体/颜色/内边距/透明度规则原样作用到补画列,逐项一致
-    //(用户 2026-11-14:颜色/字体/样式/位置都不一样 → 直接复用原生类)。
-    // pointer-events 关掉,右键行为与旧行为一致(该区域本无行号可点)。
-    ".syfe-cm-codeblock-gutternums, .syfe-cm-table-gutternums": {
-        position: "absolute",
-        top: "0",
-        height: "100%",
-        display: "flex",
-        flexDirection: "column",
-        // 行号色与原生槽列一致:原生继承思源的 .cm-gutters 色(列不在槽列
-        // 里命中不了那条规则),这里显式取同一变量
-        color: "var(--b3-theme-on-surface-light)",
-        pointerEvents: "none",
-    },
-    ".syfe-cm-codeblock-gutternums .cm-gutterElement, .syfe-cm-table-gutternums .cm-gutterElement": {
-        flex: "1 1 0",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "flex-end",
-        // ⚠ 原生 .cm-gutterElement 的 line-height 会撑出 ~23px 的 min-content
-        // 高度,列高 100% 时行不肯压缩就溢出卡片、压到宿主后续行号上。
-        // 归零后行严格按 flex 均分卡片高度,两态一致且不重叠。
-        minHeight: "0",
-        // 列 pointer-events none,行自己开:每个数字可右键弹「复制第 N 行链接」
-        pointerEvents: "auto",
     },
     // 标题容器块化:标题行加底色(ATX 单行四角圆角;Setext 两行首末圆角)。
     // 取列表盒与引述盒的中间色:标题略重于列表、轻于引述。⚠ 排在 tablesrc/
@@ -1162,16 +1133,6 @@ export function createCm6MarkdownEditor(
     });
 
     const view = new EditorView({state, parent: container});
-    // 行号补画列(被吞行的行号,cm6-render)的右键菜单走同一套复制行链接
-    registerCopyLineHandler(view.dom, opts.onCopyLine ? (n, x, y) => {
-        const menu = new Menu();
-        menu.addItem({
-            icon: "iconLink",
-            label: `复制第 ${n} 行链接`,
-            click: () => opts.onCopyLine?.(n),
-        });
-        menu.open({x, y});
-    } : null);
 
     // CM6 的初始 measure 走 rAF;窗口失焦/页签在后台时可能迟迟不跑,行号槽会
     // 一直按 defaultLineHeight(=font-size 14px) 排布而不是真实行高 25px。

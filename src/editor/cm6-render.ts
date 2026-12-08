@@ -198,20 +198,16 @@ const COPY_ICON_SVG =
     '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>' +
     '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
 
-// colorize HTML → 带行号的逐行结构。
-// 行号是卡片滚动视图的一部分:每行 = 行号格(sticky left,横向滚动时钉在卡内
-// 左缘、始终可见)+ 代码格(pre,跟随横向滚动)。
-// ⚠ 行号格不再写内联 width:宽度交给内容 + .syfe-cm-cl-n 的统一规格
-// (padding 5/12 + min-width 2ch,与内嵌 CM6/Monaco 的行号格同款)——
-// 两态行号列宽、字形位置逐像素一致,进出编辑不抖(用户 2026-11-15)。
-function buildNumberedLines(html: string): string {
+// colorize HTML → 逐行结构。
+// 行号格已移除(用户 2026-12-08):代码块不再自绘左侧数字,只保留可横向滚动的
+// 代码行;滚动/选中仍按整行处理。
+function buildCodeLines(html: string): string {
     // colorize 以 <br> 分行;colorize 失败的兜底是 \n 分行的转义文本,一并支持
     const lines = html.split(/<br\s*\/?>|\n/);
     const rows: string[] = [];
     for (let i = 0; i < lines.length; i++) {
         rows.push(
             '<div class="syfe-cm-cl">' +
-            '<span class="syfe-cm-cl-n">' + (i + 1) + '</span>' +
             '<span class="syfe-cm-cl-c">' + (lines[i] || "") + '</span>' +
             '</div>',
         );
@@ -244,11 +240,6 @@ class CodeBlockWidget extends WidgetType {
          *  行首圆点由卡片自己画出并与卡片顶对齐(用户 2026-11-14:
          *  「代码块渲染应该在列表块顶部开始」) */
         readonly markerLeft = -1,
-        /** 被块级替换吞掉的源码行号序列(如 [5,6,7,8])。原生行号槽对 widget
-         *  块不画号(gutter 更新循环 Array.isArray(block.type) 只认行块),
-         *  卡片自己在槽列上补画这些数字(用户 2026-11-14「行号在代码块
-         *  位置没了」) */
-        readonly gutterNums: readonly number[] = [],
     ) {
         super();
     }
@@ -260,8 +251,7 @@ class CodeBlockWidget extends WidgetType {
         //   已被替换的旧代码)。编辑态跳过 code 比较,避免每次击键重建卡片
         //   打断 Monaco 挂载。
         if (other.key !== this.key || other.lang !== this.lang || other.editingFlag !== this.editingFlag
-            || other.indent !== this.indent || other.listBox !== this.listBox || other.markerLeft !== this.markerLeft
-            || other.gutterNums.join(",") !== this.gutterNums.join(",")) return false;
+            || other.indent !== this.indent || other.listBox !== this.listBox || other.markerLeft !== this.markerLeft) return false;
         if (!this.editingFlag && other.code !== this.code) return false;
         return this.editingFlag || other.themeSig === this.themeSig;
     }
@@ -382,62 +372,6 @@ class CodeBlockWidget extends WidgetType {
             dot.style.top = "7.5px";
             wrap.prepend(dot);
         }
-        // 被吞行的行号:原生行号槽对 widget 块不画号,卡片把数字列绝对定位
-        // 覆盖到槽列上(负偏移 = 卡片左缘到槽列左缘),高度随卡片内部行分布
-        if (this.gutterNums.length) {
-            // ⚠ 不要用 view.defaultLineHeight 算列高/卡片 minHeight:它在首帧
-            // 还是默认 14px、量完才变 23.09px,而 widget eq 相等不会重建 →
-            // 阅读态拿到 42px、编辑态拿到 69px,卡片高度两态不一致(用户反馈
-            // 「进编辑会收缩/抖动」)。改为列高 100% 跟随卡片 + 行 min-height:0
-            // 可压缩,既不会溢出压到宿主行号,也不依赖测量时机。
-            wrap.style.position = "relative";
-            // toDOM 可能跑在宿主 .cm-gutters 进 DOM 之前(首帧测量),此时拿不到
-            // 槽列几何就只能放弃补画,而 widget eq 相等又不会重建 → 阅读态常见
-            // 「3~6 行号整段消失」。改成拿到几何后重挂,最多重试 5 帧。
-            const attach = (): boolean => {
-                if (wrap.querySelector(".syfe-cm-codeblock-gutternums")) return true;
-                const gutters = view.dom.querySelector(".cm-gutters");
-                const contentEl = view.dom.querySelector(".cm-content");
-                if (!gutters || !contentEl) return false;
-                const gRect = gutters.getBoundingClientRect();
-                // 偏移用 content/gutters 的稳定几何算(toDOM 时 wrap 尚未入 DOM,
-                // 自己的 rect 是零)。wrap 与 content 同宽同左缘
-                const offset = contentEl.getBoundingClientRect().left - gRect.left;
-                const col = document.createElement("div");
-                col.className = "cm-lineNumbers syfe-cm-codeblock-gutternums";
-                // z-index 高过 .cm-gutters(sticky, z=200):槽列有不透明背景,
-                // 不抬层数字被盖住不可见
-                col.style.zIndex = "300";
-                col.style.overflow = "hidden";
-                col.style.left = `${(-Math.max(0, offset)).toFixed(1)}px`;
-                col.style.width = `${gRect.width.toFixed(1)}px`;
-                for (const n of this.gutterNums) {
-                    const el = document.createElement("div");
-                    el.className = "cm-gutterElement";
-                    el.textContent = String(n);
-                    // 右键单行号 → 「复制第 N 行链接」菜单(回调按编辑器实例登记)
-                    const fn = copyLineByEditor.get(view.dom);
-                    if (fn) {
-                        el.oncontextmenu = (e: MouseEvent) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            fn(n, e.clientX, e.clientY);
-                        };
-                    }
-                    col.appendChild(el);
-                }
-                wrap.prepend(col);
-                return true;
-            };
-            if (!attach() && typeof requestAnimationFrame !== "undefined") {
-                let tries = 5;
-                const retry = () => {
-                    if (!wrap.isConnected || tries-- <= 0 || attach()) return;
-                    requestAnimationFrame(retry);
-                };
-                requestAnimationFrame(retry);
-            }
-        }
         // colorize / Monaco 挂载会改变卡片高度 → 通知 CM6 重新测量行号槽
         observeWidgetResize(wrap, view);
         wrap.dataset.blockKey = this.key;
@@ -458,8 +392,7 @@ class CodeBlockWidget extends WidgetType {
         }
         const slot: HTMLElement = main ?? body;
         // 渲染正文:Monaco colorize(异步,先纯文本占位)。编辑态由 CSS 隐藏此层。
-        // colorize 结果重建为带行号的逐行结构(行号列 sticky,随卡片横向滚动
-        // 保持可见 —— 见 buildNumberedLines)
+        // colorize 结果重建为逐行结构(无行号列,见 buildCodeLines)。
         const colorizeDiv = document.createElement("div");
         colorizeDiv.className = "syfe-cm-codeblock-colorize";
         slot.appendChild(colorizeDiv);
@@ -480,7 +413,7 @@ class CodeBlockWidget extends WidgetType {
                 colorizeDiv.textContent = this.code;
                 void colorizeCached(this.lang, this.code).then(html => {
                     if (!colorizeDiv.isConnected) return;
-                    colorizeDiv.innerHTML = buildNumberedLines(html);
+                    colorizeDiv.innerHTML = buildCodeLines(html);
                     view.requestMeasure();
                 });
             }
@@ -1245,14 +1178,14 @@ class TableWidget extends WidgetType {
     /** KaTeX 是否已就绪 —— 参与 eq,保证首屏之后加载完成时表格 DOM 真的重建 */
     readonly katexReady: boolean;
 
-    constructor(readonly lines: string[], readonly indent = 0, readonly listBox = "", readonly gutterNums: readonly number[] = []) {
+    constructor(readonly lines: string[], readonly indent = 0, readonly listBox = "") {
         super();
         this.katexReady = !!(window as any).__syfeKatex;
     }
 
     eq(other: TableWidget): boolean {
         return other.lines.join("\n") === this.lines.join("\n") && other.katexReady === this.katexReady
-            && other.indent === this.indent && other.listBox === this.listBox && other.gutterNums.join(",") === this.gutterNums.join(",");
+            && other.indent === this.indent && other.listBox === this.listBox;
     }
 
     toDOM(view: EditorView): HTMLElement {
@@ -1261,41 +1194,6 @@ class TableWidget extends WidgetType {
         // 列表内的表格:同代码卡片,缩进用自身 padding-left + 盒带背景接管
         if (this.indent > 0) wrap.style.paddingLeft = `${this.indent.toFixed(1)}px`;
         if (this.listBox) wrap.classList.add(...this.listBox.split(" "));
-        // 被吞行的行号:同代码卡片
-        if (this.gutterNums.length) {
-            const gutters = view.dom.querySelector(".cm-gutters");
-            const contentEl = view.dom.querySelector(".cm-content");
-            if (gutters && contentEl) {
-                const gRect = gutters.getBoundingClientRect();
-                // 偏移用 content/gutters 的稳定几何算(toDOM 时 wrap 尚未入 DOM,
-                // 自己的 rect 是零)。wrap 与 content 同宽同左缘
-                const offset = contentEl.getBoundingClientRect().left - gRect.left;
-                wrap.style.position = "relative";
-                const col = document.createElement("div");
-                col.className = "cm-lineNumbers syfe-cm-table-gutternums";
-                // z-index 高过 .cm-gutters(sticky, z=200):槽列有不透明背景,
-                // 不抬层数字被盖住不可见
-                col.style.zIndex = "300";
-                col.style.left = `${(-Math.max(0, offset)).toFixed(1)}px`;
-                col.style.width = `${gRect.width.toFixed(1)}px`;
-                for (const n of this.gutterNums) {
-                    const el = document.createElement("div");
-                    el.className = "cm-gutterElement";
-                    el.textContent = String(n);
-                    // 右键单行号 → 「复制第 N 行链接」菜单(回调按编辑器实例登记)
-                    const fn = copyLineByEditor.get(view.dom);
-                    if (fn) {
-                        el.oncontextmenu = (e: MouseEvent) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            fn(n, e.clientX, e.clientY);
-                        };
-                    }
-                    col.appendChild(el);
-                }
-                wrap.prepend(col);
-            }
-        }
         guardScrollbarDrag(wrap);
         // 表格内公式重绘/字体加载会改变块高 → 通知 CM6 重新测量行号槽
         observeWidgetResize(wrap, view);
@@ -1655,17 +1553,6 @@ function topListBoxSpan(state: EditorState, pos: number): {fromLine: number; toL
     return {fromLine: doc.lineAt(outerList.from).number, toLine: doc.lineAt(Math.max(outerList.from, outerList.to - 1)).number};
 }
 
-// ===== 被吞行行号的右键菜单 =====
-// 编辑器实例 → 「复制第 N 行链接」菜单回调(cm6-markdown 创建编辑器时登记,
-// 菜单构建在登记侧以复用其 Menu 与 onCopyLine)。行号补画列的每个数字右键用
-// 它弹出菜单;按编辑器 DOM 分键,多页签互不串扰。
-const copyLineByEditor = new WeakMap<HTMLElement, (n: number, x: number, y: number) => void>();
-
-export function registerCopyLineHandler(editorDom: HTMLElement, fn: ((n: number, x: number, y: number) => void) | null): void {
-    if (fn) copyLineByEditor.set(editorDom, fn);
-    else copyLineByEditor.delete(editorDom);
-}
-
 // 语言标签点击:亮/收围栏(Obsidian 同款「点语言进源码」)。
 //   - 卡片态 → 光标放到开头围栏行尾(紧贴语言名,可直接改语言),渲染层对
 //     「光标在块内且未挂 Monaco」的块显示原始围栏(见 buildDecorations);
@@ -1857,6 +1744,10 @@ export function cm6MarkdownRender(opts: Cm6RenderOptions): Extension {
                 // 点击处在屏幕上的位置:渲染物被源码替换后块高会变(属性面板
                 // ↔ 4 行 YAML、公式 widget ↔ 源码文本),必须把该点锚住才不跳页
                 const anchorTop = wrap.getBoundingClientRect().top;
+                // 进入代码块编辑会重建 widget;CM6 可能借机消费此前遗留的
+                // scrollTarget(revealLine/恢复阅读位置),把整页滚走。先记下
+                // 用户此刻的滚动位置,挂载后还原(见 editMounter.sync)。
+                const outerScrollTop = view.scrollDOM.scrollTop;
                 const line = view.state.doc.lineAt(pos);
                 // 行内渲染物(公式/图片)直接落在自身位置,块级渲染物落到行首;
                 // 光标一进该行,该行的行内装饰即撤销 → 回到可编辑源码态
@@ -1885,6 +1776,7 @@ export function cm6MarkdownRender(opts: Cm6RenderOptions): Extension {
                             pendingBlockCursor = {
                                 key, x: event.clientX, y: event.clientY,
                                 scrollLeft: scrollBody ? scrollBody.scrollLeft : 0,
+                                outerScrollTop,
                             };
                             view.dispatch({effects: forceRenderEffect.of(null)});
                         }
@@ -2019,7 +1911,7 @@ export function cm6MarkdownRender(opts: Cm6RenderOptions): Extension {
     // 待穿透的光标:点击代码卡片进入编辑时的屏幕位置(editMounter 挂载后
     // 映射为内嵌编辑器光标 —— 此前挂载后光标固定在文档开头,用户反馈
     // 「光标位置没有穿透」)。带 key,挂载失败也不会污染下一个块。
-    let pendingBlockCursor: {key: string; x: number; y: number; scrollLeft: number} | null = null;
+    let pendingBlockCursor: {key: string; x: number; y: number; scrollLeft: number; outerScrollTop: number} | null = null;
 
     // 编辑态挂载器:CM6 重建会销毁/克隆 widget DOM,编辑器绝不在 toDOM 里挂载。
     // 每次更新后把单例编辑器安置进「当前编辑块」的真实宿主(过滤测量克隆):
@@ -2043,6 +1935,10 @@ export function cm6MarkdownRender(opts: Cm6RenderOptions): Extension {
         sync() {
             const key = getEditingKey();
             if (!key) return;
+            const preserveTop = pendingBlockCursor?.key === key ? pendingBlockCursor.outerScrollTop : null;
+            // 代码块重建会让 CM6 消费遗留的 scrollTarget;先把外层滚动拉回
+            // 用户点击时的位置,后续光标映射才会基于同一屏坐标。
+            if (preserveTop !== null) this.view.scrollDOM.scrollTop = preserveTop;
             const hosts: HTMLElement[] = [];
             this.view.dom.querySelectorAll(`.syfe-cm-codeblock[data-block-key="${key}"] .syfe-cm-codeblock-editorhost`)
                 .forEach(h => {
@@ -2084,6 +1980,16 @@ export function cm6MarkdownRender(opts: Cm6RenderOptions): Extension {
             if (pendingBlockCursor && pendingBlockCursor.key === key) {
                 setMountedCursorAtPoint(pendingBlockCursor.x, pendingBlockCursor.y);
                 pendingBlockCursor = null;
+            }
+            if (preserveTop !== null) {
+                // focus()/setTimeout(focus) 与后续 measure 还可能再动一次;
+                // 挂载当帧与下一帧各兜一次,保证页面不跳。
+                this.view.scrollDOM.scrollTop = preserveTop;
+                if (typeof requestAnimationFrame !== "undefined") {
+                    requestAnimationFrame(() => {
+                        if (this.view.dom.isConnected) this.view.scrollDOM.scrollTop = preserveTop;
+                    });
+                }
             }
         }
     });
@@ -2517,13 +2423,8 @@ function buildBlockDeco(
             }
             const from = swallowLine ? fenceLine.from : info.from;
             const markerLeft = hasMarker ? indent - 9.3 : -1;
-            const gutterNums: number[] = [];
-            if (swallowLine) {
-                const f2 = doc.lineAt(Math.max(info.from, info.to - 1)).number;
-                for (let k = fenceLine.number; k <= f2; k++) gutterNums.push(k);
-            }
             usedRanges.push({from, to: info.to});
-            const widget = new CodeBlockWidget(info.lang, info.codeView, String(info.from), indent, listBoxCls, markerLeft, gutterNums);
+            const widget = new CodeBlockWidget(info.lang, info.codeView, String(info.from), indent, listBoxCls, markerLeft);
             const replace = Decoration.replace({widget, block: true});
             ranges.push(replace.range(from, info.to));
         }
@@ -2570,9 +2471,7 @@ function buildBlockDeco(
                     if (endLn >= span.toLine) listBoxCls += " is-box-last";
                 }
             }
-            const gutterNums: number[] = [];
-            for (let k = fromLine; k <= toLine; k++) gutterNums.push(k);
-            const decoReplace = Decoration.replace({widget: new TableWidget(tableLines, indent, listBoxCls, gutterNums), block: true});
+            const decoReplace = Decoration.replace({widget: new TableWidget(tableLines, indent, listBoxCls), block: true});
             ranges.push(decoReplace.range(from, to));
         }
     }
@@ -2833,3 +2732,4 @@ export function preloadCm6Katex(): void {
         }
     });
 }
+
