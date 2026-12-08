@@ -379,9 +379,29 @@ function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
     };
 }
 
-// 任务远端文件清单(历史版本选择器用;复用同步的增量索引/全量回退逻辑)
+// 任务远端文件清单(历史版本选择器、冲突差异预览用;复用同步的增量索引/全量回退逻辑)
 export async function listOdTaskFiles(plugin: Plugin, task: OdSyncTask): Promise<Record<string, FileMeta>> {
     return await odRemoteFs(plugin, task).list();
+}
+
+/** 读取任务内某个文件的云端内容(冲突差异预览) */
+export async function readOdTaskRemoteFile(plugin: Plugin, task: OdSyncTask, rel: string): Promise<Uint8Array> {
+    const got = await odRemoteFs(plugin, task).read(rel);
+    return base64ToBytes(got.dataBase64);
+}
+
+/** 读取任务内某个文件的本端内容(冲突差异预览,桌面/移动端同一套解析) */
+export async function readOdTaskLocalFile(task: OdSyncTask, rel: string): Promise<Uint8Array> {
+    const {fs, root} = pickSyncFs(task);
+    const got = await fs.read(root, rel);
+    return base64ToBytes(got.dataBase64);
+}
+
+/** 写回任务内某个本端文本文件(仅用于用户确认后的冲突合并) */
+export async function writeOdTaskLocalText(task: OdSyncTask, rel: string, text: string): Promise<void> {
+    const {fs, root} = pickSyncFs(task);
+    const bytes = new TextEncoder().encode(text);
+    await fs.write(root, rel, bytesToBase64(bytes), Date.now());
 }
 
 // ===== 同步执行 =====

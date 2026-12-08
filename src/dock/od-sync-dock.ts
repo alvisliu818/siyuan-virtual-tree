@@ -28,6 +28,7 @@ import {openOneDriveDialog} from "../components/onedrive-dialog";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openOdTaskHistoryDialog} from "../components/od-history-dialog";
 import {openOdTaskDiagnosticsDialog} from "../components/od-diagnostics-dialog";
+import {openOdConflictDialog} from "../components/od-conflict-dialog";
 import {LanSyncReport, SyncPlanChoice, SyncPlanKind} from "../api/lan-sync";
 
 export interface IPluginForOdSync {
@@ -223,7 +224,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                         : (formatSize(item.size) || formatSize(item.remoteSize));
                     let actions = "";
                     if (item.kind === "conflict") {
-                        actions = `${pushable ? choiceBtn(item.path, "keepLocal", "保留本机") : ""}${pullable ? choiceBtn(item.path, "keepRemote", "保留云端") : ""}${choiceBtn(item.path, "skip", "跳过")}`;
+                        actions = `<button class="b3-button b3-button--text syfe-odsync__choice" data-conflict-view="${esc(item.path)}">差异…</button>${pushable ? choiceBtn(item.path, "keepLocal", "保留本机") : ""}${pullable ? choiceBtn(item.path, "keepRemote", "保留云端") : ""}${choiceBtn(item.path, "skip", "跳过")}`;
                     } else if (item.kind === "remoteDeleted") {
                         actions = `${pushable ? choiceBtn(item.path, "keepLocal", "重新上传") : ""}${choiceBtn(item.path, "deleteLocal", "删除本机")}${choiceBtn(item.path, "skip", "跳过")}`;
                     } else if (item.kind !== "skip") {
@@ -524,6 +525,24 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 const planRow = target.closest(".syfe-odsync__row") as HTMLElement | null;
                 const planId = String(planRow?.dataset.id || self._selected || "");
                 const plan = planId ? self._plans?.[planId] : undefined;
+                const conflictViewEl = target.closest("[data-conflict-view]") as HTMLElement | null;
+                if (conflictViewEl && plan) {
+                    e.stopPropagation();
+                    const path = String(conflictViewEl.dataset.conflictView || "");
+                    const task = parseOdSyncTasks(plugin.config?.odSyncTasks).find(t => t.id === planId);
+                    const conflictItem = plan.report.plan.find(i => i.path === path);
+                    if (!path || !task) return;
+                    openOdConflictDialog(plugin as any, task, path, {
+                        local: conflictItem?.size,
+                        remote: conflictItem?.remoteSize,
+                    }, choice => {
+                        const cur = self._plans?.[planId];
+                        if (!cur) return;
+                        cur.choices[path] = choice;
+                        render();
+                    });
+                    return;
+                }
                 const choiceEl = target.closest("[data-plan-choice]") as HTMLElement | null;
                 if (choiceEl && plan) {
                     e.stopPropagation();
