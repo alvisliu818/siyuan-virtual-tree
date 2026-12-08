@@ -33,6 +33,23 @@ export interface TineSnapshot {
     times: Record<string, number>;
 }
 
+/** Tine 图只认 Markdown；附件、PDF、源码文件靠这份宿主索引补进 `[[...]]`。 */
+export interface TineLinkTarget {
+    /** 方括号里可直接写到的名字（附件保留扩展名，另给一个去扩展名别名）。 */
+    name: string;
+    /** 相对 Tine 根的真实路径，打开时由宿主还原。 */
+    rel: string;
+    source: "vault";
+    origin: string;
+    ext: string;
+    alias?: boolean;
+}
+
+export interface TineLinkIndex {
+    targets: TineLinkTarget[];
+    truncated: boolean;
+}
+
 interface CacheEntry {
     mtime: number;
     time: number;
@@ -41,6 +58,16 @@ interface CacheEntry {
 
 const cacheByRoot = new Map<string, Map<string, CacheEntry>>();
 const SKIP_DIRS = new Set([".git", ".svn", "node_modules", ".webpack-cache", "dist", "build", ".siyuan"]);
+// 思源 data 根下除了 assets，其他多为插件/外观/历史等内部目录；把它们列进 Tine 的
+// 链接补全没有意义，还会让一次索引扫描背上几万个小文件。
+const SIYUAN_SKIP_DIRS = new Set([
+    "plugins", "widgets", "themes", "icons", "snippets", "remnants",
+    "history", "temp", "push", "storage", "conf", "repo",
+    "pyright", "vditor",
+]);
+const MAX_LINK_FILES = 6000;
+const LINK_INDEX_TTL_MS = 15_000;
+const linkIndexByRoot = new Map<string, {builtAt: number; index: TineLinkIndex}>();
 
 function slash(value: string): string {
     return value.replace(/\\/g, "/");
@@ -275,4 +302,113 @@ export function invalidateSnapshot(rootAbs: string, relPath?: string): void {
     if (!cache) return;
     if (relPath) cache.delete(slash(relPath).replace(/^\/+/, ""));
     else cache.clear();
+}
+
+function fileExt(name: string): string {
+    const match = /\.[A-Za-z0-9_-]+$/.exec(name);
+    return match ? match[0].slice(1).toLowerCase() : "";
+}
+
+function fileStem(name: string): string {
+    return name.replace(/\.[A-Za-z0-9_-]+$/, "");
+}
+
+function isNoisyFile(name: string): boolean {
+    const lower = name.toLowerCase();
+    return lower.startsWith("~$") || lower === ".ds_store" || lower === "thumbs.db" || lower === "desktop.ini";
+}
+
+function foldName(value: string): string {
+    return slash(value).replace(/^\/+|\/+$/g, "").replace(/\s+/g, " ").toLowerCase();
+}
+
+async function walkNonMarkdown(rootAbs: string, rel: string, files: string[], limit: number): Promise<void> {
+    if (files.length >= limit) return;
+    let entries: fs.Dirent[];
+    try {
+        entries = await fs.promises.readdir(path.join(rootAbs, rel), {withFileTypes: true});
+    } catch {
+        return;
+    }
+    const dirs: string[] = [];
+    for (const entry of entries) {
+        if (files.length >= limit) return;
+        const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+            const lower = entry.name.toLowerCase();
+            if (!SKIP_DIRS.has(lower) && !SIYUAN_SKIP_DIRS.has(lower)) dirs.push(childRel);
+        } else if (entry.isFile() && !isNoisyFile(entry.name)
+            && !/\.(md|markdown)$/i.test(entry.name) && !/\.sy$/i.test(entry.name)) {
+            files.push(childRel);
+        }
+    }
+    let next = 0;
+    const worker = async () => {
+        while (next < dirs.length && files.length < limit) {
+            const dir = dirs[next++];
+            await walkNonMarkdown(rootAbs, dir, files, limit);
+        }
+    };
+    await Promise.all(Array.from({length: Math.min(8, dirs.length)}, () => worker()));
+}
+
+/**
+ * 扫描根下非 Markdown 文件，作为 Tine 的 `links.index`。
+ *
+ * Tine 图只包含 `.md`；`[[photo.png]]`、`[[report.pdf]]` 如果没有这份索引，
+ * 会被渲染成「缺失页」并点进空白页。索引带一个去扩展名别名（`photo.png`
+ * 也接受 `[[photo]]`），但真实文件同名时别名让位，避免猜错。
+ */
+export async function readLinkIndex(rootAbs: string): Promise<TineLinkIndex> {
+    const hit = linkIndexByRoot.get(rootAbs);
+    if (hit && Date.now() - hit.builtAt < LINK_INDEX_TTL_MS) return hit.index;
+    const files: string[] = [];
+    await walkNonMarkdown(rootAbs, "", files, MAX_LINK_FILES);
+    files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const targets: TineLinkTarget[] = [];
+    for (const rel of files) {
+        const name = basename(rel);
+        const ext = fileExt(name);
+        const slash = rel.lastIndexOf("/");
+        targets.push({
+            name,
+            rel,
+            source: "vault",
+            origin: slash > 0 ? rel.slice(0, slash) : path.basename(rootAbs),
+            ext,
+        });
+    }
+    const claimed = new Set(targets.map(target => foldName(target.name)));
+    for (const target of targets) {
+        const stem = fileStem(target.name);
+        if (!target.ext || !stem || stem === target.name || claimed.has(foldName(stem))) continue;
+        claimed.add(foldName(stem));
+        targets.push({...target, name: stem, alias: true});
+    }
+    const index: TineLinkIndex = {targets, truncated: files.length >= MAX_LINK_FILES};
+    linkIndexByRoot.set(rootAbs, {builtAt: Date.now(), index});
+    return index;
+}
+
+/** 写入/删除后让下一次 links.index 重新扫描。 */
+export function invalidateLinkIndex(rootAbs: string): void {
+    linkIndexByRoot.delete(rootAbs);
+}
+
+/** 在宿主索引里按名字/相对路径找一个可打开的非 Markdown 文件。 */
+export function resolveLinkTarget(index: TineLinkIndex, raw: string): string | null {
+    let query = String(raw || "").trim();
+    if (query.startsWith("[[") && query.endsWith("]]")) query = query.slice(2, -2);
+    query = query.split("|")[0].split("#")[0].replace(/\^.*$/, "").trim();
+    if (!query) return null;
+    const byPath = index.targets.filter(target => foldName(target.rel) === foldName(query) && !target.alias);
+    if (byPath.length) return byPath[0].rel;
+    const byName = index.targets.filter(target => foldName(target.name) === foldName(query) && !target.alias);
+    if (byName.length === 1) return byName[0].rel;
+    const aliases = index.targets.filter(target => target.alias && foldName(target.name) === foldName(query));
+    if (aliases.length === 1) {
+        const owner = index.targets.find(target => !target.alias && target.rel === aliases[0].rel);
+        return owner?.rel ?? aliases[0].rel;
+    }
+    return null;
 }
