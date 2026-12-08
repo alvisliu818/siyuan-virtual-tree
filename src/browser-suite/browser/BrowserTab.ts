@@ -1989,6 +1989,12 @@ export class BrowserTab {
                 label: this.deps.i18n.settings,
                 click: () => {
                     try {
+                        // 合并插件统一用主设置弹窗；只有找不到宿主时才开旧设置对话框
+                        const main = (window as any).syfePlugin;
+                        if (main?.openSettingsPage) {
+                            main.openSettingsPage("browserSettings");
+                            return;
+                        }
                         const dlg = new SettingsDialog(this.deps.settings, this.deps.i18n);
                         dlg.extensionOpener = () => {
                             const plugin = (window as any).browserPlugin as any;

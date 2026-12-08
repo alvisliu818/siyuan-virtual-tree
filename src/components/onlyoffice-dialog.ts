@@ -1,5 +1,7 @@
-// OnlyOffice 设置对话框。
-// 独立于 EditorConfig：配置落在插件数据目录 onlyoffice.json，避免普通设置保存时丢字段。
+// OnlyOffice 设置表单。
+// 同一份 DOM/事件既用于独立的「OnlyOffice 设置」对话框（兼容旧入口），
+// 也嵌入主设置面板的 Office 子页；不再各自维护一套控件。
+// 配置独立于 EditorConfig：落在插件数据目录 onlyoffice.json，避免普通设置保存时丢字段。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {requestText} from "../office/onlyoffice/http";
@@ -25,47 +27,50 @@ function area(id: string, label: string, value: string, placeholder: string): st
     return `<label class="syfe-oo__field syfe-oo__field--area"><span>${esc(label)}</span><textarea id="${id}" class="b3-text-field fn__flex-1" rows="3" placeholder="${esc(placeholder)}">${esc(value)}</textarea></label>`;
 }
 
-export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
+export interface OnlyOfficeSettingsForm {
+    /** 已装配好的设置表单；主设置面板直接挂载，不再弹第二个 Dialog */
+    el: HTMLElement;
+    /** 校验并保存 onlyoffice.json；返回 false 时主面板保持打开 */
+    save(silent?: boolean): Promise<boolean>;
+}
+
+/** 构建可嵌入的设置表单（独立对话框与主设置面板共用）。 */
+export function createOnlyOfficeSettingsForm(plugin?: Plugin): OnlyOfficeSettingsForm {
     const p = plugin || (window as any).syfePlugin;
-    if (!p) {
-        showMessage("OnlyOffice 设置需要插件实例", 3000, "error");
-        return;
-    }
+    if (!p) throw new Error("OnlyOffice 设置需要插件实例");
     const cfg = getOnlyOfficeSettings();
-    const dialog = new Dialog({
-        title: "OnlyOffice 设置",
-        content: `<div class="b3-dialog__content syfe-oo">
-            <div class="syfe-oo__hint">
-                <b>OnlyOffice Document Server</b> 需要单独运行（Docker 推荐）：
-                <code>docker run -i -t -d -p 8080:80 --restart=always -e JWT_ENABLED=true -e JWT_SECRET=你的密钥 onlyoffice/documentserver</code><br>
-                本机/局域网地址填 Document Server 地址；<b>回调主机</b>是容器访问思源所在电脑的地址，Docker Desktop 用 <code>host.docker.internal</code>，Linux 填宿主机局域网 IP。<br>
-                <b>JWT 密钥必须与容器启动参数 <code>JWT_SECRET</code> 完全一致</b>；只有容器用 <code>JWT_ENABLED=false</code> 启动时才能留空。密钥不一致会提示“文档安全令牌的格式不正确”。
-            </div>
-            <label class="syfe-oo__check"><input id="syfe-oo-enabled" type="checkbox" class="b3-switch" ${cfg.enabled ? "checked" : ""}/> 启用 OnlyOffice（docx/xlsx/pptx/pdf 优先用 Document Server 打开）</label>
-            ${field("syfe-oo-server", "Document Server 地址", cfg.serverUrl, "http://127.0.0.1:8080")}
-            ${field("syfe-oo-secret", "JWT 密钥", cfg.jwtSecret, "必须与容器 JWT_SECRET 一致；JWT_ENABLED=false 时才留空", "password")}
-            ${field("syfe-oo-local", "回调主机", cfg.localAddress, "host.docker.internal")}
-            <label class="syfe-oo__check"><input id="syfe-oo-spellcheck" type="checkbox" class="b3-switch" ${cfg.spellcheck ? "checked" : ""}/> 拼写检查（关闭后文档不再显示红色波浪线）</label>
-            <label class="syfe-oo__check"><input id="syfe-oo-comments" type="checkbox" class="b3-switch" ${cfg.comments ? "checked" : ""}/> 自定义标注（选中正文浮出“标注”气泡，批注写入思源标注文档；右侧栏可定位和编辑；不再使用 ONLYOFFICE 原生批注）</label>
-            <label class="syfe-oo__field"><span>标注存放笔记本</span><select id="syfe-oo-ann-nb" class="b3-select fn__flex-1"><option value="">加载中…</option></select></label>
-            ${field("syfe-oo-ann-path", "标注存放路径", cfg.annotationParentPath || DEFAULT_ONLYOFFICE_SETTINGS.annotationParentPath, "/Office标注")}
-            <div class="syfe-oo__hint">
-                标注文档结构：<code>路径/Word|PPT · 文件名（路径短哈希）</code>。路径留空恢复 <code>/Office标注</code>；只影响新建文档，已有标注会按当前路径和文档标题兜底查找，改设置不会让旧批注消失。
-            </div>
-            ${area("syfe-oo-folders", "只读目录（每行一个）", cfg.readOnlyFolders, "例如：资料/归档")}
-            ${area("syfe-oo-white", "只读正则白名单（每行一个）", cfg.readOnlyWhitelist, "例如：^保密/")}
-            ${area("syfe-oo-black", "可编辑正则黑名单（每行一个，优先级最高）", cfg.readOnlyBlacklist, "例如：^公开/")}
-            <label class="syfe-oo__check"><input id="syfe-oo-debug" type="checkbox" class="b3-switch" ${cfg.debugLogging ? "checked" : ""}/> 输出调试日志</label>
-            <div class="syfe-oo__actions">
-                <button class="b3-button b3-button--outline" id="syfe-oo-test">测试连接</button>
-                <button class="b3-button b3-button--text" id="syfe-oo-save">保存</button>
-                <span class="syfe-oo__status" id="syfe-oo-status"></span>
-            </div>
-        </div>`,
-        width: "680px",
-    });
-    const q = (id: string) => dialog.element.querySelector("#" + id) as HTMLInputElement | HTMLTextAreaElement;
-    const annNotebook = dialog.element.querySelector("#syfe-oo-ann-nb") as HTMLSelectElement;
+    const root = document.createElement("div");
+    root.className = "syfe-oo syfe-oo--embedded";
+    root.innerHTML = `
+        <div class="syfe-oo__hint">
+            <b>OnlyOffice Document Server</b> 需要单独运行（Docker 推荐）：
+            <code>docker run -i -t -d -p 8080:80 --restart=always -e JWT_ENABLED=true -e JWT_SECRET=你的密钥 onlyoffice/documentserver</code><br>
+            本机/局域网地址填 Document Server 地址；<b>回调主机</b>是容器访问思源所在电脑的地址，Docker Desktop 用 <code>host.docker.internal</code>，Linux 填宿主机局域网 IP。<br>
+            <b>JWT 密钥必须与容器启动参数 <code>JWT_SECRET</code> 完全一致</b>；只有容器用 <code>JWT_ENABLED=false</code> 启动时才能留空。密钥不一致会提示“文档安全令牌的格式不正确”。
+        </div>
+        <label class="syfe-oo__check"><input id="syfe-oo-enabled" type="checkbox" class="b3-switch" ${cfg.enabled ? "checked" : ""}/> 启用 OnlyOffice（docx/xlsx/pptx/pdf 优先用 Document Server 打开）</label>
+        ${field("syfe-oo-server", "Document Server 地址", cfg.serverUrl, "http://127.0.0.1:8080")}
+        ${field("syfe-oo-secret", "JWT 密钥", cfg.jwtSecret, "必须与容器 JWT_SECRET 一致；JWT_ENABLED=false 时才留空", "password")}
+        ${field("syfe-oo-local", "回调主机", cfg.localAddress, "host.docker.internal")}
+        <label class="syfe-oo__check"><input id="syfe-oo-spellcheck" type="checkbox" class="b3-switch" ${cfg.spellcheck ? "checked" : ""}/> 拼写检查（关闭后文档不再显示红色波浪线）</label>
+        <label class="syfe-oo__check"><input id="syfe-oo-comments" type="checkbox" class="b3-switch" ${cfg.comments ? "checked" : ""}/> 自定义标注（选中正文浮出“标注”气泡，批注写入思源标注文档；右侧栏可定位和编辑；不再使用 ONLYOFFICE 原生批注）</label>
+        <label class="syfe-oo__field"><span>标注存放笔记本</span><select id="syfe-oo-ann-nb" class="b3-select fn__flex-1"><option value="">加载中…</option></select></label>
+        ${field("syfe-oo-ann-path", "标注存放路径", cfg.annotationParentPath || DEFAULT_ONLYOFFICE_SETTINGS.annotationParentPath, "/Office标注")}
+        <div class="syfe-oo__hint">
+            标注文档结构：<code>路径/Word|PPT · 文件名（路径短哈希）</code>。路径留空恢复 <code>/Office标注</code>；只影响新建文档，已有标注会按当前路径和文档标题兜底查找，改设置不会让旧批注消失。
+        </div>
+        ${area("syfe-oo-folders", "只读目录（每行一个）", cfg.readOnlyFolders, "例如：资料/归档")}
+        ${area("syfe-oo-white", "只读正则白名单（每行一个）", cfg.readOnlyWhitelist, "例如：^保密/")}
+        ${area("syfe-oo-black", "可编辑正则黑名单（每行一个，优先级最高）", cfg.readOnlyBlacklist, "例如：^公开/")}
+        <label class="syfe-oo__check"><input id="syfe-oo-debug" type="checkbox" class="b3-switch" ${cfg.debugLogging ? "checked" : ""}/> 输出调试日志</label>
+        <div class="syfe-oo__actions">
+            <button class="b3-button b3-button--outline" id="syfe-oo-test" type="button">测试连接</button>
+            <span class="syfe-oo__status" id="syfe-oo-status"></span>
+        </div>`;
+
+    const q = (id: string) => root.querySelector("#" + id) as HTMLInputElement | HTMLTextAreaElement;
+    const annNotebook = root.querySelector("#syfe-oo-ann-nb") as HTMLSelectElement;
+    let notebookReady = false;
     // 笔记本列表要等宿主返回；先占位，加载失败也保留“自动”选项，不阻塞保存。
     void (async () => {
         let list: any[] = [];
@@ -79,8 +84,10 @@ export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
             .map((n: any) => `<option value="${esc(String(n.id))}">${esc(String(n.name || n.id))}</option>`)
             .join("");
         annNotebook.value = open.some((n: any) => String(n.id) === cfg.annotationNotebook) ? cfg.annotationNotebook : "";
+        notebookReady = true;
     })();
-    const status = dialog.element.querySelector("#syfe-oo-status") as HTMLElement;
+
+    const status = root.querySelector("#syfe-oo-status") as HTMLElement;
     const setStatus = (text: string, error = false) => {
         status.textContent = text;
         status.classList.toggle("syfe-oo__status--error", error);
@@ -93,14 +100,16 @@ export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
         localAddress: q("syfe-oo-local").value.trim() || DEFAULT_ONLYOFFICE_SETTINGS.localAddress,
         spellcheck: (q("syfe-oo-spellcheck") as HTMLInputElement).checked,
         comments: (q("syfe-oo-comments") as HTMLInputElement).checked,
-        annotationNotebook: annNotebook?.value || "",
+        // 列表还没加载完时保留磁盘上的旧值，避免一次保存把已选笔记本清空
+        annotationNotebook: notebookReady ? (annNotebook?.value || "") : getOnlyOfficeSettings().annotationNotebook,
         annotationParentPath: normalizeAnnotationParentPath(q("syfe-oo-ann-path").value),
         readOnlyFolders: q("syfe-oo-folders").value,
         readOnlyWhitelist: q("syfe-oo-white").value,
         readOnlyBlacklist: q("syfe-oo-black").value,
         debugLogging: (q("syfe-oo-debug") as HTMLInputElement).checked,
     });
-    dialog.element.querySelector("#syfe-oo-test")?.addEventListener("click", async () => {
+
+    root.querySelector("#syfe-oo-test")?.addEventListener("click", async () => {
         const next = read();
         setStatus("测试中…");
         try {
@@ -112,22 +121,60 @@ export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
             setStatus(`连接失败：${(e as Error)?.message || e}`, true);
         }
     });
-    dialog.element.querySelector("#syfe-oo-save")?.addEventListener("click", async () => {
+
+    const save = async (silent = false): Promise<boolean> => {
         const next = read();
         if (next.enabled && !next.serverUrl) {
             setStatus("启用时必须填写 Document Server 地址", true);
-            return;
+            showMessage("启用 OnlyOffice 时必须填写 Document Server 地址", 3000, "error");
+            return false;
         }
         try {
             await saveOnlyOfficeSettings(p, next);
-            if (next.enabled && !next.jwtSecret) {
-                showMessage("OnlyOffice 设置已保存。JWT 密钥为空：如果 Document Server 启用了 JWT（默认启用），打开文档会提示“文档安全令牌的格式不正确”；请填写与容器 JWT_SECRET 相同的值，或用 JWT_ENABLED=false 启动容器。", 8000, "info");
-            } else {
-                showMessage("OnlyOffice 设置已保存；已打开的 Office 页签重开生效", 3500, "info");
+            if (!silent) {
+                if (next.enabled && !next.jwtSecret) {
+                    showMessage("OnlyOffice 设置已保存。JWT 密钥为空：如果 Document Server 启用了 JWT（默认启用），打开文档会提示“文档安全令牌的格式不正确”；请填写与容器 JWT_SECRET 相同的值，或用 JWT_ENABLED=false 启动容器。", 8000, "info");
+                } else {
+                    showMessage("OnlyOffice 设置已保存；已打开的 Office 页签重开生效", 3500, "info");
+                }
             }
-            dialog.destroy();
+            return true;
         } catch (e) {
             setStatus(`保存失败：${(e as Error)?.message || e}`, true);
+            showMessage(`OnlyOffice 设置保存失败：${(e as Error)?.message || e}`, 4000, "error");
+            return false;
         }
+    };
+
+    return {el: root, save};
+}
+
+/** 兼容入口：命令/旧按钮仍可打开独立对话框；主设置面板用 createOnlyOfficeSettingsForm 内嵌。 */
+export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
+    let form: OnlyOfficeSettingsForm;
+    try {
+        form = createOnlyOfficeSettingsForm(plugin);
+    } catch (e) {
+        showMessage((e as Error)?.message || "OnlyOffice 设置需要插件实例", 3000, "error");
+        return;
+    }
+    const dialog = new Dialog({
+        title: "OnlyOffice 设置",
+        content: `<div class="b3-dialog__content syfe-oo__host"></div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" id="syfe-oo-dlg-cancel">取消</button>
+                <button class="b3-button b3-button--text" id="syfe-oo-dlg-save">保存</button>
+            </div>`,
+        width: "680px",
     });
+    const host = dialog.element.querySelector(".syfe-oo__host") as HTMLElement;
+    host.appendChild(form.el);
+    const saveBtn = dialog.element.querySelector("#syfe-oo-dlg-save") as HTMLButtonElement;
+    saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        const ok = await form.save();
+        saveBtn.disabled = false;
+        if (ok) dialog.destroy();
+    });
+    dialog.element.querySelector("#syfe-oo-dlg-cancel")?.addEventListener("click", () => dialog.destroy());
 }

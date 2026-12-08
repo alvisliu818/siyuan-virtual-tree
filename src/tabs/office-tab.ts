@@ -134,7 +134,12 @@ export function createOfficeTabConfig(_plugin: IPluginForOfficeTab) {
             const ooSettingsBtn = this.element.querySelector("[data-act='oo-settings']") as HTMLElement | null;
             const self = this;
             if (ooSettingsBtn) {
-                ooSettingsBtn.addEventListener("click", () => openOnlyOfficeSettingsDialog(_plugin as any));
+                ooSettingsBtn.addEventListener("click", () => {
+                    // 与主设置面板共用同一个弹窗；找不到宿主才回退旧对话框
+                    const host = (window as any).syfePlugin;
+                    if (host?.openSettingsPage) host.openSettingsPage("officeSettings");
+                    else openOnlyOfficeSettingsDialog(_plugin as any);
+                });
             }
             // 页签头图标 → 虚拟文件树同款(重试版)
             applyFileTabHeadIconWhenReady(self, path, "iconFile");

@@ -313,7 +313,11 @@ export async function createOnlyOfficeEngine(path: string, onDirty: (dirty: bool
         },
         toolbarActions: [{
             label: "OnlyOffice 设置",
-            onClick: () => openOnlyOfficeSettingsDialog((window as any).syfePlugin),
+            onClick: () => {
+                const plugin = (window as any).syfePlugin;
+                if (plugin?.openSettingsPage) plugin.openSettingsPage("officeSettings");
+                else openOnlyOfficeSettingsDialog(plugin);
+            },
         }],
     };
 }

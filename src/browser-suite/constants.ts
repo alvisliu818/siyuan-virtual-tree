@@ -6,12 +6,19 @@ export const DOCK_BOOKMARKS = "browser-bookmarks";
 export const DOCK_HISTORY = "browser-history";
 export const DOCK_DOWNLOADS = "browser-downloads";
 
-/** Storage key */
+/**
+ * Storage key。
+ *
+ * 浏览器设置单独用 browser-settings.json：合并插件后，settings.json 是编辑器
+ * 自己的「VS Code 设置」文件，两者共用会在统一设置面板保存时互相覆盖。
+ */
 export const STORAGE_KEYS = {
     bookmarks: "bookmarks.json",
     history: "history.json",
     downloads: "downloads.json",
-    settings: "settings.json",
+    settings: "browser-settings.json",
+    /** 合并进本插件之前，浏览器设置曾写在 settings.json 里 */
+    legacySettings: "settings.json",
     annotations: "annotations.json",
 } as const;
 
