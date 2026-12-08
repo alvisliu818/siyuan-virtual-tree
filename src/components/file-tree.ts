@@ -47,6 +47,8 @@ export interface IFileTreeActions {
     openFile(path: string): void;
     openImage(path: string): void;
     openOffice(path: string): void;
+    // Word 排版预览(docx-preview 只读)
+    openDocxPreview?(path: string): void;
     // 音视频播放器(媒体文件时才需要)
     openMedia?(path: string): void;
     openMarkdown?(path: string, mode?: "live" | "source" | "reading"): void;
@@ -76,6 +78,7 @@ export function buildFileTreeActions(plugin: any, onTagsChanged?: () => void): I
         openFile: (p) => plugin.openFile(p),
         openImage: (p) => plugin.openImage(p),
         openOffice: (p) => plugin.openOffice(p),
+        openDocxPreview: (p) => plugin.openDocxPreview(p),
         openMedia: (p) => plugin.openMedia(p),
         openMarkdown: (p, mode) => plugin.openMarkdown(p, mode),
         openSearch: (rp) => plugin.openSearch(rp),
@@ -1191,6 +1194,13 @@ export function showFileTreeMenu(
                     click: () => actions.openOffice(path),
                 });
             }
+            if (extname(path).toLowerCase() === ".docx" && actions.openDocxPreview) {
+                openWith.push({
+                    icon: "iconFile",
+                    label: "Word 排版预览(docx-preview)",
+                    click: () => actions.openDocxPreview?.(path),
+                });
+            }
             // 下载到系统临时目录后交给系统默认应用(仅桌面端)
             if (isNativeFsAvailable()) {
                 openWith.push({
@@ -1421,6 +1431,13 @@ export function showFileTreeMenu(
                 icon: "iconFile",
                 label: "Office 查看器",
                 click: () => actions.openOffice(path),
+            });
+        }
+        if (extname(path).toLowerCase() === ".docx" && actions.openDocxPreview) {
+            openWith.push({
+                icon: "iconFile",
+                label: "Word 排版预览(docx-preview)",
+                click: () => actions.openDocxPreview?.(path),
             });
         }
         openWith.push({

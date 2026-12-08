@@ -14,6 +14,7 @@ import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
+import {openDocxPreviewTab} from "./docx-preview-tab";
 
 // Office 文档 Tab:统一承载表格 / 文档 / 演示文稿 / 旧版兜底四类引擎
 
@@ -113,6 +114,7 @@ export function createOfficeTabConfig(_plugin: IPluginForOfficeTab) {
                     <span class="syfe-office__dirty" style="display:none;">●</span>
                     <span class="syfe-office__actions">
                         <span class="syfe-office__extra"></span>
+                        ${kind === "document" && path.toLowerCase().endsWith(".docx") ? `<button class="b3-button b3-button--text" data-act="docx-preview" title="用 docx-preview 只读打开，保留 Word 分页/页眉页脚">排版预览</button>` : ""}
                         <button class="b3-button b3-button--text" data-act="oo-settings">OnlyOffice</button>
                         <button class="b3-button b3-button--text" data-act="save">保存</button>
                         <button class="b3-button b3-button--text" data-act="reload">重载</button>
@@ -132,7 +134,13 @@ export function createOfficeTabConfig(_plugin: IPluginForOfficeTab) {
             const extraEl = this.element.querySelector(".syfe-office__extra") as HTMLElement;
             const saveBtn = this.element.querySelector("[data-act='save']") as HTMLElement | null;
             const ooSettingsBtn = this.element.querySelector("[data-act='oo-settings']") as HTMLElement | null;
+            const docxPreviewBtn = this.element.querySelector("[data-act='docx-preview']") as HTMLElement | null;
             const self = this;
+            if (docxPreviewBtn) {
+                docxPreviewBtn.addEventListener("click", () => {
+                    openDocxPreviewTab(_plugin as any, path);
+                });
+            }
             if (ooSettingsBtn) {
                 ooSettingsBtn.addEventListener("click", () => {
                     // 与主设置面板共用同一个弹窗；找不到宿主才回退旧对话框

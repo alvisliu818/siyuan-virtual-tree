@@ -2545,6 +2545,49 @@ button.syfe-editor__arrow--exp:hover {
     color: #cd3131;
 }
 
+/* Word 排版预览(docx-preview):独立滚动,页面保持 Word 的分页尺寸 */
+.syfe-docx-preview__body {
+    display: block;
+    overflow: auto;
+    padding: 0;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-docx-preview__styles {
+    display: none;
+}
+
+.syfe-docx-preview__loading {
+    padding: 24px;
+    font-size: 13px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-docx-preview__stage {
+    box-sizing: border-box;
+    min-height: 100%;
+    width: max-content;
+    min-width: 100%;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    background: #e8ebef;
+}
+
+/* 覆盖 docx-preview 自带的灰底/外边距,但保留页面白底与阴影 */
+.syfe-docx-preview__stage .syfe-docx-page-wrapper {
+    background: transparent;
+    padding: 0;
+    gap: 16px;
+    align-items: center;
+}
+
+.syfe-docx-preview__stage .syfe-docx-page-wrapper > section.syfe-docx-page {
+    margin-bottom: 16px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, .18);
+}
+
 // 各引擎根节点
 .syfe-office {
     flex: 1;
