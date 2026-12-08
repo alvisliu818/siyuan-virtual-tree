@@ -262,7 +262,7 @@ function openEditorDialog(plugin: any, path: string): void {
         content: `<div class="b3-dialog__content syfe-mopen syfe-mopen--editor" style="${BODY_STYLE}">
             <div class="syfe-mopen__bar">
                 <span class="syfe-mopen__dirty"></span>
-                <button class="b3-button b3-button--outline syfe-mopen__tool syfe-mopen__lock" data-tool="readonly" aria-label="禁用编辑" title="禁用编辑后只能查看,防止移动端误触;再点一次恢复编辑">${readOnly ? "启用编辑" : "禁用编辑"}</button>
+                <button class="b3-button b3-button--outline syfe-mopen__tool syfe-mopen__lock" data-tool="readonly" aria-label="禁用编辑" title="禁用编辑后只能查看,防止移动端误触;再点一次恢复编辑">${readOnly ? "编辑" : "禁用编辑"}</button>
                 <button class="b3-button b3-button--outline syfe-mopen__tool" data-tool="undo" aria-label="撤销" title="撤销">↶</button>
                 <button class="b3-button b3-button--outline syfe-mopen__tool" data-tool="redo" aria-label="重做" title="重做">↷</button>
                 <button class="b3-button b3-button--outline syfe-mopen__tool" data-tool="indent-less" aria-label="减少缩进(Shift+Tab)" title="减少缩进(Shift+Tab)">⇤</button>
@@ -336,9 +336,10 @@ function openEditorDialog(plugin: any, path: string): void {
         if (!handle) return;
         fontValEl.textContent = String(handle.getFontSize());
         wrapBtn.classList.toggle("syfe-mopen__tool--on", handle.isWrap());
-        lockBtn.textContent = readOnly ? "启用编辑" : "禁用编辑";
+        lockBtn.textContent = readOnly ? "编辑" : "禁用编辑";
+        lockBtn.setAttribute("aria-label", readOnly ? "编辑" : "禁用编辑");
         lockBtn.title = readOnly
-            ? "当前为只读,点击恢复编辑"
+            ? "当前为只读,点击进入编辑"
             : "禁用编辑后只能查看,防止移动端误触;再点一次恢复编辑";
         lockBtn.classList.toggle("syfe-mopen__tool--on", readOnly);
     };

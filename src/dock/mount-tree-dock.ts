@@ -3045,9 +3045,9 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     const readonlyUse = readonlyBtn?.querySelector("use") as SVGUseElement | null;
                     readonlyBtn?.classList.toggle("syfe-mtree__icon--on", next);
                     readonlyUse?.setAttribute("xlink:href", next ? "#iconUnlock" : "#iconLock");
-                    readonlyBtn?.setAttribute("aria-label", next ? "移动端启用编辑" : "移动端禁用编辑");
+                    readonlyBtn?.setAttribute("aria-label", next ? "移动端编辑" : "移动端禁用编辑");
                     showMessage(next
-                        ? "移动端已默认禁用编辑:打开文件先只读,可在编辑器顶部点「启用编辑」"
+                        ? "移动端已默认禁用编辑:打开文件先只读,可在编辑器顶部点「编辑」"
                         : "移动端已允许编辑:打开文件直接进入可编辑状态", 3000, "info");
                 } else if (action === "search") {
                     // 在虚拟树已挂载的目录范围内搜索:优先最近点击的目录,否则第一个挂载文件夹
@@ -3163,7 +3163,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         // 引用关系按钮始终显示,开关关闭时点击给提示(见 runRelationAction)
                         const ro = k === "readonly" && (plugin as any).config?.mobileDefaultReadOnly === true;
                         const icon = k === "readonly" ? (ro ? "iconUnlock" : "iconLock") : b.icon;
-                        const label = k === "readonly" ? (ro ? "移动端启用编辑" : "移动端禁用编辑") : b.label;
+                        const label = k === "readonly" ? (ro ? "移动端编辑" : "移动端禁用编辑") : b.label;
                         const on = (k === "drag-mode" && dragMode) || (k === "type-view" && typeViewOn) || ro ? " syfe-mtree__icon--on" : "";
                         // block__icon--show:思源 3.8.8 起顶栏图标默认 opacity:0、悬停容器才浮现,
                         // 加官方常显修饰类让按钮始终可见

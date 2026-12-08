@@ -54,7 +54,7 @@ export interface MobileEditorHandle {
     setFontSize(px: number): void;
     isWrap(): boolean;
     setWrap(on: boolean): void;
-    /** 只读切换:移动端工具栏「禁用编辑 / 启用编辑」 */
+    /** 只读切换:移动端工具栏「禁用编辑 / 编辑」 */
     setReadOnly(on: boolean): void;
     isReadOnly(): boolean;
 }
