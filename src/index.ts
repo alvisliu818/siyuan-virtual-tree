@@ -355,6 +355,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 顶栏「OneDrive 同步」图标:点击弹出同步任务快捷菜单
     private odTopBarIconEl?: HTMLElement;
     private odSyncOnStartupInput?: HTMLInputElement;
+    private odMobileStatusInput?: HTMLInputElement;
     // 习惯与目标(并入自 siyuan-planner)总开关
     private plannerEnabledInput?: HTMLInputElement;
     // planner 细分设置控件(键见 buildSettingItems 的 plannerSpec;变更即时写 planner.json)
@@ -571,9 +572,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 移动端注册 OneDrive 同步面板失败:", e);
         }
-        // 移动端没有状态栏:右下角浮标显示同步中/待处理/首轮待计划
+        // 移动端没有状态栏:浮标默认关闭,设置 → OneDrive →「移动端同步状态浮标」开启后才创建
         try {
-            initOdMobileStatus(this);
+            if (this.config.odMobileStatusEnabled === true) {
+                initOdMobileStatus(this);
+            } else {
+                disposeOdMobileStatus();
+            }
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 移动端 OneDrive 状态浮标初始化失败:", e);
         }
@@ -3719,6 +3724,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.odSyncOnStartupInput.className = "b3-switch";
         addRow("onedrive", "启动后自动同步", "关闭时不在思源启动后 20 秒检查一轮,首次自动同步等到任务自己的间隔(如 30 分钟)之后;手动同步和实时同步不受影响。对应 EasySync 的 auto-sync-on-startup。", this.odSyncOnStartupInput);
 
+        this.odMobileStatusInput = document.createElement("input");
+        this.odMobileStatusInput.type = "checkbox";
+        this.odMobileStatusInput.className = "b3-switch";
+        addRow("onedrive", "移动端同步状态浮标", "默认关闭。开启后移动端右下角显示 OneDrive 同步中的小胶囊(同步中/待处理/首轮待计划/已授权状态),点击可打开同步面板;关闭后不创建浮标,不占用屏幕。仅移动端生效。", this.odMobileStatusInput);
+
         this.syncIgnorePathInput = document.createElement("input");
         this.syncIgnorePathInput.className = "b3-text-field";
         this.syncIgnorePathInput.type = "text";
@@ -4353,6 +4363,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
+        if (this.odMobileStatusInput) this.odMobileStatusInput.checked = this.config.odMobileStatusEnabled === true;
         {
             const agent = parseAgentConfig(this.config.lanSyncAgent);
             if (this.lanSyncAgentEnabledInput) this.lanSyncAgentEnabledInput.checked = agent.enabled;
@@ -4554,6 +4565,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // OneDrive 云同步任务同理由「云同步任务」对话框维护
             odSyncTasks: this.config.odSyncTasks || "",
             odSyncOnStartup: this.odSyncOnStartupInput?.checked ?? false,
+            odMobileStatusEnabled: this.odMobileStatusInput?.checked ?? false,
             // WebDAV 同步任务由「WebDAV 同步任务」对话框维护
             webdavSyncTasks: this.config.webdavSyncTasks || "",
             // S3 同步任务由「S3 同步任务」对话框维护
@@ -4630,6 +4642,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 解析失败保留原默认
         }
         await saveConfig(this, this.config);
+        // 移动端 OneDrive 浮标跟随设置即时创建/移除
+        if (isMobileFrontend()) {
+            try {
+                if (this.config.odMobileStatusEnabled === true) {
+                    initOdMobileStatus(this);
+                } else {
+                    disposeOdMobileStatus();
+                }
+            } catch (e) {
+                console.warn("[siyuan-file-editor] 移动端 OneDrive 状态浮标应用失败:", e);
+            }
+        }
         // 后台自动识图:开关/过滤/只识别新图改完立即生效；刚开启或从「补齐全部」
         // 切回「只识别新图」时重新取当前资源库作为基线，不追溯旧图。
         this.applyImageAutoIndexer({

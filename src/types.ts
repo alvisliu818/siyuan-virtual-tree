@@ -118,6 +118,7 @@ export interface EditorConfig {
     lanSyncAgent: string;            // 设备隧道 agent 配置(JSON,见 api/lan-sync-agent.ts LanSyncAgentConfig)
     odSyncTasks: string;             // OneDrive 云同步任务列表(JSON 数组,见 api/onedrive-sync.ts OdSyncTask)
     odSyncOnStartup: boolean;        // OneDrive 启动后立即检查一轮(关闭则等任务自己的自动间隔)
+    odMobileStatusEnabled: boolean;  // 移动端右下角 OneDrive 同步状态浮标(默认关闭)
     webdavSyncTasks: string;         // WebDAV 同步任务列表(JSON 数组,见 api/webdav-sync.ts WebdavSyncTask)
     s3SyncTasks: string;             // S3 同步任务列表(JSON 数组,见 api/s3-sync.ts S3SyncTask)
     dropboxSyncTasks: string;        // Dropbox 同步任务列表(JSON 数组,见 api/dropbox-sync.ts DropboxSyncTask)
@@ -428,6 +429,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncAgent: "",                // 空 = agent 关闭
     odSyncTasks: "",                 // 空 = 无 OneDrive 同步任务
     odSyncOnStartup: false,           // 默认不在启动后立即检查,等任务自己的自动间隔
+    odMobileStatusEnabled: false,     // 移动端同步状态浮标默认关闭,避免遮挡界面
     webdavSyncTasks: "",             // 空 = 无 WebDAV 同步任务
     s3SyncTasks: "",                 // 空 = 无 S3 同步任务
     dropboxSyncTasks: "",            // 空 = 无 Dropbox 同步任务
