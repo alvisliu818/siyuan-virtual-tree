@@ -389,12 +389,11 @@
                 if (!xs.length || !ys.length) return null;
 
                 var st = editor.wa || {};
-                var dpr = Number(st.whf) || window.devicePixelRatio || 1;
-                // asc_GetSelectionBounds() 返回的是「已经按当前缩放画好」的
-                // 画布像素：100% 时 [648,252]，110% 时同一处变成 [738,197]。
-                // 因此这里只按设备像素比折回 CSS 像素，绝不能再除一次 wa.rp，
-                // 否则 110%/150% 缩放下气泡会整体往左上飘。
-                var scale = 1 / dpr;
+                // asc_GetSelectionBounds() 返回的已经是 CSS 像素：
+                // sFc() 用 rp(缩放百分比) 和 96dpi 换算后，再加页面在
+                // viewer 里的 left/top；它不受 devicePixelRatio 影响。
+                // 再除一次 whf/dpr 会让气泡按 1/dpr 往左上缩，150% 屏幕
+                // 缩放下正好偏出半个选区。这里保持原始 CSS 坐标即可。
                 var minX = Math.min.apply(Math, xs);
                 var maxX = Math.max.apply(Math, xs);
                 var minY = Math.min.apply(Math, ys);
@@ -416,10 +415,10 @@
 
                 return {
                     text: text,
-                    x: (Number(st.ma) || 0) + topLeft * scale,
-                    y: (Number(st.ka) || 64) + minY * scale,
-                    w: Math.max(1, (topRight - topLeft) * scale),
-                    h: Math.max(1, (maxY - minY) * scale),
+                    x: (Number(st.ma) || 0) + topLeft,
+                    y: (Number(st.ka) || 64) + minY,
+                    w: Math.max(1, topRight - topLeft),
+                    h: Math.max(1, maxY - minY),
                     start: start,
                     end: end
                 };
