@@ -110,9 +110,9 @@ export function openOdSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field fn__flex-1" id="syfe-od-root" placeholder="/data/笔记 或 E:\\Notes" /><button class="b3-button b3-button--outline" id="syfe-od-pick-root">选择…</button></div>
                             <div class="syfe-gitrepo__field"><span>远端目录</span><input class="b3-text-field fn__flex-1" id="syfe-od-remote" placeholder="onedrive://docs/backup" /><button class="b3-button b3-button--outline" id="syfe-od-pick-remote">浏览…</button></div>
                             <div class="syfe-gitrepo__field">
-                                <span>方向</span>
+                                <span>同步方式</span>
                                 <select class="b3-select" id="syfe-od-dir">
-                                    <option value="both">双向</option>
+                                    <option value="both">拉取推送（推荐）</option>
                                     <option value="push">仅推送</option>
                                     <option value="pull">仅拉取</option>
                                 </select>
@@ -137,6 +137,8 @@ export function openOdSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__hint">
                                 白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。<br />
+                                <b>同步方式</b>:默认「拉取推送」,先拉取远端新增/远端修改,再推送本端新增/本端修改;
+                                冲突仍按原策略让本端版本接管,云端旧版留副本。仅推送/仅拉取时只处理单方向。<br />
                                 与局域网同步共用一套三方引擎:基线比对、绝不自动删除本地文件;
                                 两侧都改过的文件会自动留「（冲突副本 时间）」并让本端版本接管原路径,
                                 不再卡死在冲突里;远端删除后本地仍在的文件会持续提示,本地有新改动时会重建远端。<br />

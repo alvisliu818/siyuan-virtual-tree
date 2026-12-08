@@ -63,7 +63,7 @@ function esc(s: string): string {
 }
 
 function directionLabel(d: OdSyncTask["direction"]): string {
-    return d === "push" ? "仅推送" : d === "pull" ? "仅拉取" : "双向";
+    return d === "push" ? "仅推送" : d === "pull" ? "仅拉取" : "拉取推送";
 }
 
 function relativeTime(ts?: number): string {

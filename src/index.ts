@@ -3665,7 +3665,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         odSyncBtn.textContent = "云同步任务…";
         odSyncBtn.addEventListener("click", () => openOdSyncDialog(this));
         odSyncBtns.appendChild(odSyncBtn);
-        addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录双向同步(基线三方比对,冲突自动留副本,绝不自动删本地;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径,可点「选择…」直接从笔记本目录中挑选。侧边栏「同步面板」可看每个任务的实时进度/上次结果,并直接同步或预览", odSyncBtns);
+        addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录按「拉取推送」方式同步:先拉取远端新增/远端修改,再推送本端新增/本端修改(基线三方比对,冲突自动留副本,绝不自动删本地;也支持仅推送/仅拉取;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径,可点「选择…」直接从笔记本目录中挑选。侧边栏「同步面板」可看每个任务的实时进度/上次结果,并直接同步或预览", odSyncBtns);
 
         this.syncIgnorePathInput = document.createElement("input");
         this.syncIgnorePathInput.className = "b3-text-field";
