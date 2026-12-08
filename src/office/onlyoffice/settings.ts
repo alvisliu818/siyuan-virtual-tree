@@ -9,9 +9,14 @@
 import type {Plugin} from "siyuan";
 import {basename} from "../../utils/path";
 
+/** .docx 的默认打开方式：OnlyOffice（未启用时回退插件编辑器）或 docx-preview 只读排版预览 */
+export type DocxOpenMode = "onlyoffice" | "docx-preview";
+
 export interface OnlyOfficeSettings {
     /** 总开关；关闭时仍走插件自带的 docx/pptx/xlsx/pdf 预览引擎 */
     enabled: boolean;
+    /** .docx 双击时的默认打开方式；显式「打开方式」菜单不受影响 */
+    docxOpenMode: DocxOpenMode;
     /** OnlyOffice Document Server 地址，如 http://127.0.0.1:8080 */
     serverUrl: string;
     /** Document Server 的 JWT 密钥；必须与容器 JWT_SECRET 一致，留空仅适用于 JWT_ENABLED=false */
@@ -38,6 +43,7 @@ export interface OnlyOfficeSettings {
 
 export const DEFAULT_ONLYOFFICE_SETTINGS: OnlyOfficeSettings = {
     enabled: false,
+    docxOpenMode: "onlyoffice",
     serverUrl: "http://127.0.0.1:8080",
     jwtSecret: "",
     localAddress: "host.docker.internal",
@@ -99,6 +105,11 @@ export function isOnlyOfficeExtension(path: string): boolean {
 /** 当前配置下这个文件是否应该走 OnlyOffice */
 export function shouldUseOnlyOffice(path: string): boolean {
     return cache.enabled === true && normalizeOnlyOfficeServerUrl(cache.serverUrl) !== "" && isOnlyOfficeExtension(path);
+}
+
+/** 当前配置下 .docx 是否应默认用 docx-preview 只读打开（移动端由调用方回退到内置 Office 查看器） */
+export function shouldUseDocxPreview(path: string): boolean {
+    return cache.docxOpenMode === "docx-preview" && /\.docx$/i.test(path || "");
 }
 
 function normalizeRulePath(raw: string): string {

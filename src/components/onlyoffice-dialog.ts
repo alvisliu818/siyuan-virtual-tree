@@ -51,6 +51,11 @@ export function createOnlyOfficeSettingsForm(plugin?: Plugin): OnlyOfficeSetting
             <b>JWT 密钥必须与容器启动参数 <code>JWT_SECRET</code> 完全一致</b>；只有容器用 <code>JWT_ENABLED=false</code> 启动时才能留空。密钥不一致会提示“文档安全令牌的格式不正确”。
         </div>
         <label class="syfe-oo__check"><input id="syfe-oo-enabled" type="checkbox" class="b3-switch" ${cfg.enabled ? "checked" : ""}/> 启用 OnlyOffice（docx/xlsx/pptx/pdf 优先用 Document Server 打开）</label>
+        <label class="syfe-oo__field"><span>Word（.docx）默认打开方式</span><select id="syfe-oo-docx-mode" class="b3-select fn__flex-1">
+            <option value="onlyoffice"${cfg.docxOpenMode !== "docx-preview" ? " selected" : ""}>OnlyOffice（未启用时回退插件编辑器）</option>
+            <option value="docx-preview"${cfg.docxOpenMode === "docx-preview" ? " selected" : ""}>docx-preview 排版预览（只读，保留分页/页眉页脚）</option>
+        </select></label>
+        <div class="syfe-oo__hint">只影响双击 .docx 的默认行为；右键「打开方式」仍可随时改用 OnlyOffice / 插件编辑器或 docx-preview 排版预览。移动端没有 docx-preview，会回退到内置 Office 查看器。</div>
         ${field("syfe-oo-server", "Document Server 地址", cfg.serverUrl, "http://127.0.0.1:8080")}
         ${field("syfe-oo-secret", "JWT 密钥", cfg.jwtSecret, "必须与容器 JWT_SECRET 一致；JWT_ENABLED=false 时才留空", "password")}
         ${field("syfe-oo-local", "回调主机", cfg.localAddress, "host.docker.internal")}
@@ -71,6 +76,7 @@ export function createOnlyOfficeSettingsForm(plugin?: Plugin): OnlyOfficeSetting
         </div>`;
 
     const q = (id: string) => root.querySelector("#" + id) as HTMLInputElement | HTMLTextAreaElement;
+    const docxMode = root.querySelector("#syfe-oo-docx-mode") as HTMLSelectElement;
     const annNotebook = root.querySelector("#syfe-oo-ann-nb") as HTMLSelectElement;
     let notebookReady = false;
     let notebookLoadSeq = 0;
@@ -115,6 +121,7 @@ export function createOnlyOfficeSettingsForm(plugin?: Plugin): OnlyOfficeSetting
     const read = (): OnlyOfficeSettings => ({
         ...DEFAULT_ONLYOFFICE_SETTINGS,
         enabled: (q("syfe-oo-enabled") as HTMLInputElement).checked,
+        docxOpenMode: docxMode?.value === "docx-preview" ? "docx-preview" : "onlyoffice",
         serverUrl: normalizeOnlyOfficeServerUrl(q("syfe-oo-server").value),
         jwtSecret: q("syfe-oo-secret").value.trim(),
         localAddress: q("syfe-oo-local").value.trim() || DEFAULT_ONLYOFFICE_SETTINGS.localAddress,

@@ -37,6 +37,7 @@ import {isLibraryEntryRoot, isLibraryPath, libraryEntryNameOf} from "../utils/li
 import {openTagMenu, tagBadgesHTML} from "../tags/tag-ui";
 import {expandWithDescendants, pathMatchesFilter, pathHasAnyTag} from "../tags/tag-store";
 import {getOpenWithItems, openWithMatches} from "../open-with/open-with-store";
+import {shouldUseOnlyOffice} from "../office/onlyoffice/settings";
 import {DirEntry} from "../types";
 import {sortFileEntries} from "../utils/file-name-sort";
 
@@ -1429,7 +1430,7 @@ export function showFileTreeMenu(
         if (isOfficeFile(path)) {
             openWith.push({
                 icon: "iconFile",
-                label: "Office 查看器",
+                label: extname(path).toLowerCase() === ".docx" && shouldUseOnlyOffice(path) ? "OnlyOffice 编辑器" : "Office 查看器",
                 click: () => actions.openOffice(path),
             });
         }
