@@ -15,6 +15,7 @@ import {
     BACKLINK_DOCK_TYPE,
     DOC_PROPERTIES_DOCK_TYPE,
     OD_SYNC_DOCK_TYPE,
+    LAN_SYNC_DOCK_TYPE,
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
 import {setupMonaco, applyTheme, getCurrentMode, disposeMonaco} from "./editor/monaco";
@@ -492,7 +493,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 当前代码会注册的 dock type;文件 dock 即使默认不注册也保留(设置里可开)
         const registered = [
             DOCK_TYPE, RECENT_DOCK_TYPE, TAG_DOCK_TYPE, MOUNT_TREE_DOCK_TYPE, TERMINAL_DOCK_TYPE, PLANNER_DOCK_TYPE, BACKLINK_DOCK_TYPE, DOC_PROPERTIES_DOCK_TYPE,
-            OD_SYNC_DOCK_TYPE,
+            OD_SYNC_DOCK_TYPE, LAN_SYNC_DOCK_TYPE,
         ];
         // OneDrive 同步面板移动端也注册(移动端同样能跑自动/手动同步)
         // 浏览器面板只在总开关打开时才注册:关着却保留 docking 记录,重启后思源
