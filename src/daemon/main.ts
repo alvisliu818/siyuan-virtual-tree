@@ -594,6 +594,7 @@ function launchTray(): boolean {
         "-Token", token,
         "-Icon", icon,
         "-Exe", process.execPath,
+        "-Workspace", args.workspace,
         "-DaemonPid", String(process.pid),
     ];
     try {

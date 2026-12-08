@@ -3,6 +3,7 @@
     [Parameter(Mandatory = $true)][string]$Token,
     [string]$Icon = "",
     [string]$Exe = "",
+    [string]$Workspace = "",
     [int]$DaemonPid = 0
 )
 
@@ -44,9 +45,31 @@ try {
 } catch {
 }
 
+# 托盘名带上工作空间目录名,多开工作空间时能一眼区分。
+# NotifyIcon.Text 上限 63 个字符,超长时截断工作空间名而不是丢掉整个人工可读前缀。
+$workspaceName = ""
+try {
+    if ($Workspace) {
+        $ws = ($Workspace.Trim() -replace "[\\/]+$", "")
+        if ($ws) {
+            $workspaceName = [System.IO.Path]::GetFileName($ws)
+            if (-not $workspaceName) { $workspaceName = $ws }
+        }
+    }
+} catch {
+    $workspaceName = ""
+}
+$trayName = "虚拟文档树 · 后台服务"
+if ($workspaceName) {
+    $trayName = "$trayName · $workspaceName"
+}
+if ($trayName.Length -gt 63) {
+    $trayName = $trayName.Substring(0, 62) + "…"
+}
+
 $notify = New-Object System.Windows.Forms.NotifyIcon
 $notify.Icon = $iconObj
-$notify.Text = "虚拟文档树 · 后台服务"
+$notify.Text = $trayName
 $notify.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
@@ -134,7 +157,7 @@ $timer.add_Tick({
     $script:misses = 0
     if (-not $script:healthy) {
         $script:healthy = $true
-        $notify.ShowBalloonTip(3000, "虚拟文档树", "后台服务已就绪（端口 $Port）", [System.Windows.Forms.ToolTipIcon]::Info)
+        $notify.ShowBalloonTip(3000, $trayName, "后台服务已就绪（端口 $Port）", [System.Windows.Forms.ToolTipIcon]::Info)
     }
     $statusItem.Text = "状态：运行中 · 已运行 $(Format-Uptime $h.uptimeMs)"
     $ocrText = if ($h.ocr.warm) { "OCR 已预热" } else { "OCR 未预热" }
