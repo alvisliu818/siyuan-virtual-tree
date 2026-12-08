@@ -8,11 +8,15 @@ import * as path from "node:path";
 import {deleteToTrash} from "../utils/trash";
 import {mergeProperties, pageTextForTine, splitFrontmatter} from "./properties";
 import {
+    invalidateLinkIndex,
     invalidateSnapshot,
     matchSnapshotPath,
+    readLinkIndex,
     readSnapshot,
+    resolveLinkTarget,
     toAbsolutePath,
     toModelPath,
+    type TineLinkIndex,
     type TineSnapshot,
 } from "./paths";
 
@@ -79,6 +83,7 @@ export class TineBridge {
     private readonly times = new Map<string, number>();
     private readonly lastOwnWrite = new Map<string, number>();
     private snapshotPromise: Promise<TineSnapshot> | null = null;
+    private linkIndexPromise: Promise<TineLinkIndex> | null = null;
     private ready = false;
     private readyWaiters = new Set<(ready: boolean) => void>();
     private pongWaiter: {nonce: number; settle: () => void} | null = null;
@@ -219,7 +224,7 @@ export class TineBridge {
             case "open.link":
                 return this.openLink(payload as {linktext: string});
             case "links.index":
-                return {entries: [], truncated: false};
+                return this.linkIndex();
             case "links.open":
                 return this.openTreeLink(payload as {name: string; newTab?: boolean});
             case "page.openTab": {
@@ -330,6 +335,8 @@ export class TineBridge {
         this.times.set(rel, time);
         invalidateSnapshot(this.rootAbs, rel);
         this.snapshotPromise = null;
+        invalidateLinkIndex(this.rootAbs);
+        this.linkIndexPromise = null;
         const modelPath = toModelPath(this.rootAbs, rel);
         this.onAfterWrite(modelPath);
         this.notify("links.changed");
@@ -356,6 +363,8 @@ export class TineBridge {
         this.lastOwnWrite.set(rel, Date.now());
         invalidateSnapshot(this.rootAbs, rel);
         this.snapshotPromise = null;
+        invalidateLinkIndex(this.rootAbs);
+        this.linkIndexPromise = null;
         const modelPath = toModelPath(this.rootAbs, rel);
         this.onAfterWrite(modelPath);
         this.notify("links.changed");
@@ -396,6 +405,9 @@ export class TineBridge {
         }
         await fs.promises.mkdir(path.dirname(abs), {recursive: true});
         await fs.promises.writeFile(abs, bytes);
+        invalidateLinkIndex(this.rootAbs);
+        this.linkIndexPromise = null;
+        this.notify("links.changed");
         return {path: rel};
     }
 
@@ -405,6 +417,29 @@ export class TineBridge {
             throw Object.assign(new Error("Refused non-web URL"), {code: "refused-url"});
         }
         this.hostWindow.open(url, "_blank", "noopener,noreferrer");
+    }
+
+    /**
+     * Tine 的 `links.index`：补上 Tine 图不认识的非 Markdown 文件。
+     * 只把名字/来源/扩展名交给 iframe，绝对路径留在宿主。
+     */
+    private async linkIndex(): Promise<{entries: Array<{name: string; source: string; origin: string; ext: string; alias?: boolean}>; truncated: boolean}> {
+        const index = await (this.linkIndexPromise ??= readLinkIndex(this.rootAbs));
+        const seen = new Set<string>();
+        const entries: Array<{name: string; source: string; origin: string; ext: string; alias?: boolean}> = [];
+        for (const target of index.targets) {
+            const key = target.name.normalize("NFC").replace(/\\/g, "/").trim().toLowerCase();
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            entries.push({
+                name: target.name,
+                source: target.source,
+                origin: target.origin,
+                ext: target.ext,
+                ...(target.alias ? {alias: true} : {}),
+            });
+        }
+        return {entries, truncated: index.truncated};
     }
 
     private async resolveName(name: string): Promise<string | null> {
@@ -418,7 +453,10 @@ export class TineBridge {
         // 裸文件名：快照里唯一匹配才打开，避免猜错同名页。
         const base = path.basename(query);
         const matches = snapshot.paths.filter(p => path.basename(p) === base);
-        return matches.length === 1 ? matches[0] : null;
+        if (matches.length === 1) return matches[0];
+        // Tine 图只有 Markdown；附件/PDF/源码走宿主索引。
+        const index = await (this.linkIndexPromise ??= readLinkIndex(this.rootAbs));
+        return resolveLinkTarget(index, query);
     }
 
     private async openLink(payload: {linktext: string}): Promise<void> {
