@@ -106,8 +106,10 @@ import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAg
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync} from "./api/onedrive-sync";
+import {flushOdVersions} from "./api/od-versions";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
+import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
 import {openWebdavSyncDialog} from "./components/webdav-sync-dialog";
 import {startWebdavAutoSync, stopWebdavAutoSync} from "./api/webdav-sync";
 import {openS3SyncDialog} from "./components/s3-sync-dialog";
@@ -344,6 +346,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private plannerTopBarIconEl?: HTMLElement;
     // 顶栏「OneDrive 同步」图标:点击弹出同步任务快捷菜单
     private odTopBarIconEl?: HTMLElement;
+    private odSyncOnStartupInput?: HTMLInputElement;
     // 习惯与目标(并入自 siyuan-planner)总开关
     private plannerEnabledInput?: HTMLInputElement;
     // planner 细分设置控件(键见 buildSettingItems 的 plannerSpec;变更即时写 planner.json)
@@ -559,6 +562,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.addDockOnce(createOdSyncDockConfig(this as any));
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 移动端注册 OneDrive 同步面板失败:", e);
+        }
+        // 移动端没有状态栏:右下角浮标显示同步中/待处理/首轮待计划
+        try {
+            initOdMobileStatus(this);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 移动端 OneDrive 状态浮标初始化失败:", e);
         }
         initDocProperties(this as any);
 
@@ -1880,6 +1889,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // OneDrive 自动同步:停轮询
         try {
             stopOdAutoSync();
+        } catch {
+            // ignore
+        }
+        // 本机同步版本库:把防抖窗口里的内容强制落盘
+        try {
+            void flushOdVersions();
+        } catch {
+            // ignore
+        }
+        // 移动端 OneDrive 状态浮标
+        try {
+            disposeOdMobileStatus();
         } catch {
             // ignore
         }
@@ -3667,6 +3688,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         odSyncBtns.appendChild(odSyncBtn);
         addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录按「拉取推送」方式同步:先拉取远端新增/远端修改,再推送本端新增/本端修改(基线三方比对,冲突自动留副本,绝不自动删本地;也支持仅推送/仅拉取;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径,可点「选择…」直接从笔记本目录中挑选。侧边栏「同步面板」可看每个任务的实时进度/上次结果,并直接同步或预览", odSyncBtns);
 
+        this.odSyncOnStartupInput = document.createElement("input");
+        this.odSyncOnStartupInput.type = "checkbox";
+        this.odSyncOnStartupInput.className = "b3-switch";
+        addRow("onedrive", "启动后自动同步", "关闭时不在思源启动后 20 秒检查一轮,首次自动同步等到任务自己的间隔(如 30 分钟)之后;手动同步和实时同步不受影响。对应 EasySync 的 auto-sync-on-startup。", this.odSyncOnStartupInput);
+
         this.syncIgnorePathInput = document.createElement("input");
         this.syncIgnorePathInput.className = "b3-text-field";
         this.syncIgnorePathInput.type = "text";
@@ -4252,6 +4278,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncPortInput) this.lanSyncPortInput.value = String(this.config.lanSyncPort || 39099);
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
+        if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
         {
             const agent = parseAgentConfig(this.config.lanSyncAgent);
             if (this.lanSyncAgentEnabledInput) this.lanSyncAgentEnabledInput.checked = agent.enabled;
@@ -4451,6 +4478,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncTasks: this.config.lanSyncTasks || "",
             // OneDrive 云同步任务同理由「云同步任务」对话框维护
             odSyncTasks: this.config.odSyncTasks || "",
+            odSyncOnStartup: this.odSyncOnStartupInput?.checked ?? false,
             // WebDAV 同步任务由「WebDAV 同步任务」对话框维护
             webdavSyncTasks: this.config.webdavSyncTasks || "",
             // S3 同步任务由「S3 同步任务」对话框维护
