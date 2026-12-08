@@ -82,6 +82,7 @@ import {
     RelationNode,
 } from "../relation-tree/relation-tree";
 import {loadConfig, saveConfig} from "../utils/config";
+import {isMobileFrontend} from "../utils/platform";
 import {getAllEditor} from "siyuan";
 import type {RelationTreeConfig} from "../types";
 
@@ -275,6 +276,7 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
     {key: "locate-mount", attr: "action", value: "locate-mount", label: "定位当前文档", icon: "iconFocus"},
     {key: "tag-filter", attr: "action", value: "tag-filter", label: "标签筛选", icon: "iconTags"},
     {key: "drag-mode", attr: "action", value: "drag-mode", label: "拖拽排序模式", icon: "iconDrag"},
+    {key: "readonly", attr: "action", value: "readonly", label: "移动端禁用编辑", icon: "iconLock"},
     {key: "type-view", attr: "action", value: "type-view", label: "按类型浏览", icon: "iconFilter"},
     {key: "abstract-folder", attr: "action", value: "abstract-folder", label: "虚拟文件夹(frontmatter 关系树)", icon: "iconList"},
     {key: "search", attr: "action", value: "search", label: "搜索", icon: "iconSearch"},
@@ -3034,6 +3036,19 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     actionEl?.classList.toggle("syfe-mtree__icon--on", dragMode);
                     showMessage(dragMode ? "拖拽模式已开启:拖动挂载项/自动挂载项调整顺序(同层内),再点一次图标关闭" : "拖拽模式已关闭", 2500, "info");
                     render();
+                } else if (action === "readonly") {
+                    const next = !((plugin as any).config?.mobileDefaultReadOnly === true);
+                    const cfg = {...((plugin as any).config || {}), mobileDefaultReadOnly: next};
+                    (plugin as any).config = cfg;
+                    void saveConfig(plugin as any, cfg);
+                    const readonlyBtn = self.element.querySelector('[data-action="readonly"]') as HTMLElement | null;
+                    const readonlyUse = readonlyBtn?.querySelector("use") as SVGUseElement | null;
+                    readonlyBtn?.classList.toggle("syfe-mtree__icon--on", next);
+                    readonlyUse?.setAttribute("xlink:href", next ? "#iconUnlock" : "#iconLock");
+                    readonlyBtn?.setAttribute("aria-label", next ? "移动端启用编辑" : "移动端禁用编辑");
+                    showMessage(next
+                        ? "移动端已默认禁用编辑:打开文件先只读,可在编辑器顶部点「启用编辑」"
+                        : "移动端已允许编辑:打开文件直接进入可编辑状态", 3000, "info");
                 } else if (action === "search") {
                     // 在虚拟树已挂载的目录范围内搜索:优先最近点击的目录,否则第一个挂载文件夹
                     const target = currentDir
@@ -3074,6 +3089,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     const hidden = new Set(toolbarCfg.hidden.filter(k => k !== TOOLBAR_FIXED));
                     for (const k of resolvedOrder(toolbarCfg)) {
                         if (k === TOOLBAR_FIXED || !hidden.has(k)) continue;
+                        if (k === "readonly" && !isMobileFrontend()) continue;
                         const b = byKey(k)!;
                         m.addItem({
                             icon: b.icon,
@@ -3132,7 +3148,9 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             const renderToolbar = () => {
                 const order = resolvedOrder(toolbarCfg);
                 const hidden = new Set(toolbarCfg.hidden.filter(k => k !== TOOLBAR_FIXED));
-                const visible = order.filter(k => !hidden.has(k));
+                const mobile = isMobileFrontend();
+                // 「移动端禁用编辑」只在移动端顶部显示;桌面不占一个图标位
+                const visible = order.filter(k => !hidden.has(k) && (k !== "readonly" || mobile));
                 // 首尾按钮打 auto-margin 标记:按钮组在放得下时居中,
                 // 溢出时 auto margin 自动归零,横向滚动仍从左起(标准 flex 居中方案)
                 const first = visible[0];
@@ -3141,12 +3159,15 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     .map(k => {
                         const b = byKey(k)!;
                         const edge = k === first ? " syfe-mtree__btn--edge-start" : (k === last ? " syfe-mtree__btn--edge-end" : "");
-                        // 拖拽模式的开启态要跟着画(重绘配置后不丢);引用关系按钮始终显示,
-                        // 开关关闭时点击给提示(见 runRelationAction)
-                        const on = (k === "drag-mode" && dragMode) || (k === "type-view" && typeViewOn) ? " syfe-mtree__icon--on" : "";
+                        // 拖拽模式/类型视图/移动端只读的开启态要跟着画(重绘配置后不丢);
+                        // 引用关系按钮始终显示,开关关闭时点击给提示(见 runRelationAction)
+                        const ro = k === "readonly" && (plugin as any).config?.mobileDefaultReadOnly === true;
+                        const icon = k === "readonly" ? (ro ? "iconUnlock" : "iconLock") : b.icon;
+                        const label = k === "readonly" ? (ro ? "移动端启用编辑" : "移动端禁用编辑") : b.label;
+                        const on = (k === "drag-mode" && dragMode) || (k === "type-view" && typeViewOn) || ro ? " syfe-mtree__icon--on" : "";
                         // block__icon--show:思源 3.8.8 起顶栏图标默认 opacity:0、悬停容器才浮现,
                         // 加官方常显修饰类让按钮始终可见
-                        return `<span class="block__icon block__icon--show ariaLabel${edge}${on}" data-${b.attr}="${b.value}" aria-label="${b.label}" data-position="north"><svg><use xlink:href="#${b.icon}"></use></svg></span>`;
+                        return `<span class="block__icon block__icon--show ariaLabel${edge}${on}" data-${b.attr}="${b.value}" aria-label="${label}" data-position="north"><svg><use xlink:href="#${icon}"></use></svg></span>`;
                     })
                     .join("");
             };
@@ -3180,7 +3201,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 });
                 const rowsEl = dlg.element.querySelector(".syfe-tbedit__rows") as HTMLElement;
                 const draw = () => {
-                    const order = resolvedOrder(toolbarCfg);
+                    const order = resolvedOrder(toolbarCfg).filter(k => k !== "readonly" || isMobileFrontend());
                     const hidden = new Set(toolbarCfg.hidden);
                     rowsEl.innerHTML = order.map((k, i) => {
                         const b = byKey(k)!;

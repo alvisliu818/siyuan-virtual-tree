@@ -7,11 +7,17 @@
 // 读写一律走 api/file.ts:内核路径 → /api/file/*,远程路径(github:// 等)→
 // 官方 REST API,两条都不需要 Node,移动端可用。
 import {Dialog, showMessage, confirm} from "siyuan";
-import {basename, extname, normalizePath, joinPath} from "../utils/path";
+import {basename, extname, normalizePath, joinPath, dirname, isSiyuanPath} from "../utils/path";
 import {isDirectory} from "../utils/path-kind";
 import {readDir, readTextFile, readBinaryFile, writeFile} from "../api/file";
-import {BINARY_EXTENSIONS, isImageFile, isMediaFile, isOfficeFile, isNotebookFile} from "../constants";
-import {createMobileEditor, MobileEditorHandle} from "../editor/mobile-editor";
+import {BINARY_EXTENSIONS, isImageFile, isMediaFile, isOfficeFile, isNotebookFile, getMediaMime} from "../constants";
+import {
+    createMobileEditor,
+    createMobileMarkdownEditor,
+    isMarkdownPath,
+    MobileEditorHandle,
+    MobileEditorOptions,
+} from "../editor/mobile-editor";
 import {addRecent} from "../recent-files";
 import {buildFileRefMd, consumePendingRef} from "../utils/file-ref";
 import {DirEntry} from "../types";
@@ -202,7 +208,24 @@ function openImageDialog(path: string): void {
     });
 }
 
-/** 代码 / Markdown:CM6 全屏编辑器,顶部工具栏带保存与脏标记 */
+/**
+ * Markdown 相对图片地址 → 实际文件路径。
+ * 网络/内联/思源 /data 路径不转换;相对路径基于当前 md 所在目录解析。
+ */
+function resolveMobileImagePath(mdPath: string, src: string): string | null {
+    if (!src) return null;
+    if (/^(https?:|data:|blob:|file:|mailto:|\/\/|#)/i.test(src)) return null;
+    if (isSiyuanPath(src)) return src;
+    if (/^[A-Za-z]:[\\/]/.test(src) || src.startsWith("\\\\") || src.startsWith("/")) return src;
+    const baseDir = dirname(mdPath);
+    if (!baseDir) return null;
+    return joinPath(baseDir, src);
+}
+
+/**
+ * 移动端全屏编辑器。Markdown 走结构化 CM6(表格/公式/图片/代码块等富渲染),
+ * 其它文本走轻量源码编辑器;两者共用同一套工具栏与保存流程。
+ */
 function openEditorDialog(plugin: any, path: string): void {
     const existing = openDialogs.get(path);
     if (existing) return;
@@ -211,6 +234,26 @@ function openEditorDialog(plugin: any, path: string): void {
     let dirty = false;
     let saving = false;
     let loaded = false;
+    // 默认是否只读由设置控制;打开后仍可用工具栏锁按钮临时切换
+    let readOnly = plugin?.config?.mobileDefaultReadOnly === true;
+    const markdown = isMarkdownPath(path);
+    const blobUrls: string[] = [];
+    const blobCache = new Map<string, string>();
+    const resolveImageSrc = async (src: string): Promise<string | null> => {
+        const resolved = resolveMobileImagePath(path, src);
+        if (!resolved) return null;
+        const cached = blobCache.get(resolved);
+        if (cached) return cached;
+        try {
+            const buf = await readBinaryFile(resolved);
+            const url = URL.createObjectURL(new Blob([new Uint8Array(buf)], {type: getMediaMime(resolved)}));
+            blobCache.set(resolved, url);
+            blobUrls.push(url);
+            return url;
+        } catch {
+            return null;
+        }
+    };
 
     const dialog = new Dialog({
         title: basename(path),
@@ -219,6 +262,7 @@ function openEditorDialog(plugin: any, path: string): void {
         content: `<div class="b3-dialog__content syfe-mopen syfe-mopen--editor" style="${BODY_STYLE}">
             <div class="syfe-mopen__bar">
                 <span class="syfe-mopen__dirty"></span>
+                <button class="b3-button b3-button--outline syfe-mopen__tool syfe-mopen__lock" data-tool="readonly" aria-label="禁用编辑" title="禁用编辑后只能查看,防止移动端误触;再点一次恢复编辑">${readOnly ? "启用编辑" : "禁用编辑"}</button>
                 <button class="b3-button b3-button--outline syfe-mopen__tool" data-tool="undo" aria-label="撤销" title="撤销">↶</button>
                 <button class="b3-button b3-button--outline syfe-mopen__tool" data-tool="redo" aria-label="重做" title="重做">↷</button>
                 <button class="b3-button b3-button--outline syfe-mopen__tool" data-tool="indent-less" aria-label="减少缩进(Shift+Tab)" title="减少缩进(Shift+Tab)">⇤</button>
@@ -247,6 +291,8 @@ function openEditorDialog(plugin: any, path: string): void {
             openDialogs.delete(path);
             handle?.destroy();
             handle = null;
+            blobUrls.forEach(url => URL.revokeObjectURL(url));
+            blobUrls.length = 0;
         },
     } as MobileDialogOptions);
     openDialogs.set(path, dialog);
@@ -262,7 +308,7 @@ function openEditorDialog(plugin: any, path: string): void {
         if (!target) return;
         // 行号槽算"其它区域":点它复制链接并退出编辑,不误弹键盘
         const inEditor = editorEl.contains(target) && !target.closest(".cm-gutters");
-        if (inEditor) {
+        if (inEditor && !readOnly) {
             enableNativeEditorFocus();
             handle?.focus();
         } else {
@@ -276,13 +322,8 @@ function openEditorDialog(plugin: any, path: string): void {
     const barEl = dialog.element.querySelector(".syfe-mopen__bar") as HTMLElement;
     const fontValEl = dialog.element.querySelector(".syfe-mopen__fontval") as HTMLElement;
     const wrapBtn = dialog.element.querySelector(".syfe-mopen__wrap") as HTMLButtonElement;
+    const lockBtn = dialog.element.querySelector(".syfe-mopen__lock") as HTMLButtonElement;
     const pathEl = dialog.element.querySelector(".syfe-mopen__path") as HTMLElement;
-
-    const syncToolState = () => {
-        if (!handle) return;
-        fontValEl.textContent = String(handle.getFontSize());
-        wrapBtn.classList.toggle("syfe-mopen__tool--on", handle.isWrap());
-    };
 
     // 工具栏:撤销/重做/字号/换行。handle 异步就绪前先禁用,避免空点
     const toolBtns = Array.from(barEl.querySelectorAll("[data-tool]")) as HTMLButtonElement[];
@@ -290,10 +331,41 @@ function openEditorDialog(plugin: any, path: string): void {
     // Shift 是粘滞修饰键:点亮一次,下一次点 Tab 走反缩进,用完自动复位
     let shiftOn = false;
     const shiftBtn = barEl.querySelector('[data-tool="shift"]') as HTMLButtonElement;
+
+    const syncToolState = () => {
+        if (!handle) return;
+        fontValEl.textContent = String(handle.getFontSize());
+        wrapBtn.classList.toggle("syfe-mopen__tool--on", handle.isWrap());
+        lockBtn.textContent = readOnly ? "启用编辑" : "禁用编辑";
+        lockBtn.title = readOnly
+            ? "当前为只读,点击恢复编辑"
+            : "禁用编辑后只能查看,防止移动端误触;再点一次恢复编辑";
+        lockBtn.classList.toggle("syfe-mopen__tool--on", readOnly);
+    };
+    const EDIT_TOOLS = new Set(["undo", "redo", "indent-less", "shift", "tab"]);
+    const applyReadOnly = (on: boolean) => {
+        readOnly = on;
+        handle?.setReadOnly(on);
+        toolBtns.forEach(b => {
+            if (b.dataset.tool && EDIT_TOOLS.has(b.dataset.tool)) b.disabled = !loaded || on;
+        });
+        if (on) {
+            shiftOn = false;
+            shiftBtn.classList.remove("syfe-mopen__tool--on");
+            handle?.blur();
+        }
+        syncToolState();
+    };
+
     barEl.addEventListener("click", ev => {
         const btn = (ev.target as HTMLElement).closest("[data-tool]") as HTMLButtonElement | null;
         if (!btn || !handle) return;
         const tool = btn.dataset.tool;
+        if (tool === "readonly") {
+            applyReadOnly(!readOnly);
+            return;
+        }
+        if (readOnly) return;
         if (tool === "undo") handle.undo();
         else if (tool === "redo") handle.redo();
         else if (tool === "indent-less") handle.indentLess();
@@ -339,11 +411,23 @@ function openEditorDialog(plugin: any, path: string): void {
 
     void readTextFile(path).then(text => {
         editorEl.innerHTML = "";
-        handle = createMobileEditor(editorEl, {
+        const editorOptions: MobileEditorOptions = {
             value: text,
             path,
+            readOnly,
             onSave: () => void save(),
             onInput: () => setDirty(true),
+            resolveImageSrc,
+            onOpenLink: (url: string) => {
+                if (!url || url.startsWith("#")) return;
+                if (/^(https?:|mailto:)/i.test(url)) {
+                    window.open(url, "_blank");
+                    return;
+                }
+                if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return;
+                const target = resolveMobileImagePath(path, url);
+                if (target) openFileOnMobile(plugin, target, false);
+            },
             // 与桌面端「右键行号复制行链接」同一格式,移动端改为点击行号
             onCopyLine: (line: number) => {
                 // 虚拟路径(github:// / gitee:// 等)不能交给 toFileLink,
@@ -360,10 +444,14 @@ function openEditorDialog(plugin: any, path: string): void {
                 void copyTextMobile(md).then(ok =>
                     showMessage(ok ? `已复制第 ${line} 行链接` : "复制失败", 2000, ok ? "info" : "error"));
             },
-        });
+        };
+        handle = markdown
+            ? createMobileMarkdownEditor(editorEl, editorOptions)
+            : createMobileEditor(editorEl, editorOptions);
         loaded = true;
         setDirty(false);
         toolBtns.forEach(b => { b.disabled = false; });
+        applyReadOnly(readOnly);
         syncToolState();
         // 文档内行号链接(gitee://...?line=N)带过来的位置:打开后落到对应行
         const pendingRef = consumePendingRef(path);

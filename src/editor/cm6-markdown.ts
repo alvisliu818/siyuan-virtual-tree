@@ -10,12 +10,15 @@
 // 由宿主(md-tab)接线;块级富渲染(代码块/图片/公式/表格)在 cm6-render.ts,
 // 行内 WYSIWYM(标记隐藏/复选框/列表延续/格式化快捷键)在 cm6-inline.ts。
 
-import {EditorState, Prec} from "@codemirror/state";
+import {EditorState, Prec, Compartment} from "@codemirror/state";
 import {
     EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
     drawSelection, dropCursor, placeholder, Command,
 } from "@codemirror/view";
-import {defaultKeymap, history, historyKeymap, indentWithTab} from "@codemirror/commands";
+import {
+    defaultKeymap, history, historyKeymap, indentWithTab,
+    undo, redo, indentMore, indentLess,
+} from "@codemirror/commands";
 import {indentOnInput, bracketMatching, syntaxHighlighting, HighlightStyle} from "@codemirror/language";
 import {search, searchKeymap, highlightSelectionMatches, openSearchPanel} from "@codemirror/search";
 import {autocompletion, CompletionContext, Completion, CompletionResult} from "@codemirror/autocomplete";
@@ -114,6 +117,8 @@ export interface Cm6MarkdownHandle {
     getValue(): string;
     setValue(v: string): void;
     focus(): void;
+    /** 失焦(移动端工具栏点击后收起软键盘) */
+    blur(): void;
     /** 光标所在行(1-based;标题面包屑用) */
     currentLine(): number;
     /** 插入 Markdown 到光标处(媒体页签时间戳 / 图片粘贴落盘) */
@@ -123,6 +128,20 @@ export interface Cm6MarkdownHandle {
     /** 打开内置查找面板 */
     openSearch(): void;
     destroy(): void;
+    /** 撤销 / 重做(移动端工具栏) */
+    undo(): void;
+    redo(): void;
+    /** 缩进 / 反缩进(移动端工具栏) */
+    indentMore(): void;
+    indentLess(): void;
+    /** 字号(移动端工具栏) */
+    getFontSize(): number;
+    setFontSize(px: number): void;
+    isWrap(): boolean;
+    setWrap(on: boolean): void;
+    /** 只读切换(移动端「禁用编辑」;桌面阅读态仍用独立实例) */
+    setReadOnly(on: boolean): void;
+    isReadOnly(): boolean;
 }
 
 // ===== 主题(全部思源 CSS 变量,明暗自适应) =====
@@ -136,6 +155,20 @@ export function syncCm6StyleVars(cfg: {cm6GutterOpacity?: number; cm6HighlightAc
     const on = cfg.cm6HighlightActiveLine === true;
     root.style.setProperty("--syfe-cm-active-line-bg", on ? "var(--b3-list-hover, rgba(0,0,0,.03))" : "transparent");
     root.style.setProperty("--syfe-cm-active-gutter-color", on ? "var(--b3-theme-primary)" : "inherit");
+}
+
+const cm6FontTheme = (px: number) => EditorView.theme({
+    "&": {fontSize: `${px}px`},
+    ".cm-content": {fontSize: `${px}px`},
+});
+
+/** 只读态扩展(移动端锁;阅读态仍走独立实例,不依赖这里) */
+function cm6ReadOnlyExtensions(on: boolean): any[] {
+    return on ? [
+        EditorState.readOnly.of(true),
+        EditorView.editable.of(false),
+        EditorState.transactionFilter.of(tr => tr.docChanged ? [] : tr),
+    ] : [];
 }
 
 const syfeCmTheme = EditorView.theme({
@@ -955,7 +988,12 @@ export function createCm6MarkdownEditor(
 ): Cm6MarkdownHandle {
     // KaTeX 预热(本地资源,百毫秒级;首个公式渲染时基本已就绪)
     preloadCm6Katex();
-    const readOnly = opts.readOnly === true;
+    let readOnly = opts.readOnly === true;
+    let fontSize = 14;
+    let wrap = true;
+    const readOnlySlot = new Compartment();
+    const fontSlot = new Compartment();
+    const wrapSlot = new Compartment();
     const state = EditorState.create({
         doc: opts.value,
         extensions: [
@@ -1011,13 +1049,7 @@ export function createCm6MarkdownEditor(
             // state.readOnly 早退实现(cm6-render / cm6-inline),不再另起一套精简
             // 配置 —— 否则两态的行号/活动行/选区/查找/补全/键位会不一致
             // (用户 2026-11-10:两个应该是一样的,阅读态只是加了禁止点击进入编辑)。
-            ...(readOnly ? [
-                EditorState.readOnly.of(true),
-                EditorView.editable.of(false),
-                // 双保险:任何 docChanged 事务(快捷键/命令/程序 dispatch)一律丢弃,
-                // 阅读态绝不会被改出脏标记。selection/effect 事务照常(查找/定位可用)
-                EditorState.transactionFilter.of(tr => (tr.docChanged ? [] : tr)),
-            ] : []),
+            readOnlySlot.of(cm6ReadOnlyExtensions(readOnly)),
             highlightActiveLineGutter(),
             highlightActiveLine(),
             history(),
@@ -1078,8 +1110,9 @@ export function createCm6MarkdownEditor(
                 maxHeight: opts.previewMaxHeight,
                 app: opts.app,
             }),
-            EditorView.lineWrapping,
+            wrapSlot.of(wrap ? EditorView.lineWrapping : []),
             syfeCmTheme,
+            fontSlot.of(cm6FontTheme(fontSize)),
             // Ctrl/Cmd+S 保存 / Ctrl/Cmd+Shift+L 插入双链 —— 两态同挂
             // (阅读态宿主传入的 onSave/onInsertLink 本身就是 no-op)
             Prec.highest(keymap.of([{
@@ -1167,6 +1200,12 @@ export function createCm6MarkdownEditor(
             });
         },
         focus: () => view.focus(),
+        blur: () => {
+            const el = view.contentDOM;
+            if (el && (document.activeElement === el || el.contains(document.activeElement))) {
+                el.blur();
+            }
+        },
         currentLine: () => view.state.doc.lineAt(view.state.selection.main.head).number,
         insertAtCursor(md: string): boolean {
             if (readOnly) return false;
@@ -1202,5 +1241,30 @@ export function createCm6MarkdownEditor(
             view.focus();
         },
         destroy: () => view.destroy(),
+        undo: () => { undo(view); },
+        redo: () => { redo(view); },
+        indentMore: () => { indentMore(view); },
+        indentLess: () => { indentLess(view); },
+        getFontSize: () => fontSize,
+        setFontSize: (px: number) => {
+            fontSize = Math.max(11, Math.min(28, Math.round(px)));
+            view.dispatch({effects: fontSlot.reconfigure(cm6FontTheme(fontSize))});
+            view.requestMeasure();
+        },
+        isWrap: () => wrap,
+        setWrap: (on: boolean) => {
+            wrap = on;
+            view.dispatch({effects: wrapSlot.reconfigure(on ? EditorView.lineWrapping : [])});
+            view.requestMeasure();
+        },
+        setReadOnly: (on: boolean) => {
+            readOnly = on;
+            view.dispatch({effects: readOnlySlot.reconfigure(cm6ReadOnlyExtensions(on))});
+            if (on) {
+                const el = view.contentDOM;
+                if (el && (document.activeElement === el || el.contains(document.activeElement))) el.blur();
+            }
+        },
+        isReadOnly: () => readOnly,
     };
 }
