@@ -19,6 +19,7 @@ import type {Plugin} from "siyuan";
 import {getNativeRequire} from "../utils/native-require";
 import {isNativeFsAvailable} from "./native-fs";
 import {toSystemPath, getWorkspacePath} from "../utils/system-path";
+import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-defaults";
 import {isKernelPath, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
 import {readDir, readBinaryFile, removeFile} from "./file";
@@ -130,11 +131,20 @@ function compileRules(text: string): RegExp[] {
 }
 
 /** 相对路径是否通过任务的规则(黑名单优先;白名单空 = 全部包含)。 */
-export function relPathAllowed(task: {includeRules: string; excludeRules: string}, rel: string): boolean {
+export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string}, rel: string): boolean {
     const norm = rel.replace(/\\/g, "/");
     // 内核内部目录(.siyuan:回收站/快照/索引)绝不同步 —— 远端列表若含它们,
     // 不拦会把内核内部文件当"对端新文件"拉到本地 .siyuan,污染内核数据
     if (isKernelInternalRel(norm)) return false;
+    // 固定默认排除工作空间 data/external:移动端 OneDrive 外部资料暂存目录。
+    // 路径来自设置(默认 data/external,留空关闭),与任务黑名单无关;移动端任务不受影响。
+    if (task.localRoot) {
+        const cfg = (window as any)?.syfePlugin?.config;
+        const ignorePath = typeof cfg?.syncIgnorePath === "string" ? cfg.syncIgnorePath : DEFAULT_SYNC_IGNORE_PATH;
+        if (isDesktopSyncIgnoredPath(task.localRoot, norm, getWorkspacePath(), isMobileFrontend(), ignorePath)) {
+            return false;
+        }
+    }
     for (const re of compileRules(task.excludeRules)) {
         if (re.test(norm)) return false;
     }
@@ -924,7 +934,7 @@ export interface ThreeWaySyncOptions {
     localFs: SyncFs;
     remote: RemoteFs;
     direction: "both" | "push" | "pull";
-    rules: {includeRules: string; excludeRules: string};
+    rules: {includeRules: string; excludeRules: string; localRoot?: string};
     preview?: boolean;
     onProgress?: LanSyncProgress;
     /** 覆盖单文件上限(OneDrive 分片上传后可放宽;LAN 仍用默认 50MB/20MB) */
