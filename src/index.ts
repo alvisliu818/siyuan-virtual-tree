@@ -103,8 +103,10 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, runLanSyncTask, parseLanSyncTasks, formatLanSyncReport} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, formatLanSyncReport} from "./api/lan-sync";
+import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus} from "./api/lan-sync-runtime";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
+import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions} from "./api/od-versions";
@@ -379,6 +381,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncEnabledInput?: HTMLInputElement;
     private lanSyncPortInput?: HTMLInputElement;
     private lanSyncTokenInput?: HTMLInputElement;
+    private lanSyncOnStartupInput?: HTMLInputElement;
     private syncIgnorePathInput?: HTMLInputElement;
     private lanSyncAgentEnabledInput?: HTMLInputElement;
     private lanSyncAgentUrlInput?: HTMLInputElement;
@@ -573,6 +576,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.addDockOnce(createOdSyncDockConfig(this as any));
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 移动端注册 OneDrive 同步面板失败:", e);
+        }
+        try {
+            this.addDockOnce(createLanSyncDockConfig(this as any));
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 移动端注册局域网同步面板失败:", e);
         }
         // 移动端没有状态栏:浮标默认关闭,设置 → OneDrive →「移动端同步状态浮标」开启后才创建
         try {
@@ -870,6 +878,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createGitDockConfig(this as any));
         // 侧边栏「OneDrive 同步」面板(任务状态/进度、立即同步、预览差异)
         this.addDockOnce(createOdSyncDockConfig(this as any));
+        // 侧边栏「局域网同步」面板(任务状态/进度、暂停取消、计划同步)
+        this.addDockOnce(createLanSyncDockConfig(this as any));
         // 侧边栏「双链」面板(入链/出链,跟随当前活动的文件页签)
         this.addDockOnce(createBacklinkDockConfig(this as any));
         // 侧边栏「文档属性」面板(思源文档块属性,跟随当前活动文档)
@@ -1341,6 +1351,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         // 主题同步
         this.startThemeSync();
+        // 移动端:局域网任务按 autoMinutes 轮询(实时监听自动跳过),与桌面共用同一套运行层
+        try {
+            startLanSyncAutoSync(this as any);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 移动端局域网自动同步启动失败:", e);
+        }
     }
 
     // 注册「文件」侧边栏面板。
@@ -1571,6 +1587,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.config = await loadConfig(this);
         // OneDrive 自动同步:按任务的 autoMinutes 轮询(启动 20s 后首查;配置就位后再起表)
         startOdAutoSync(this as any);
+        startLanSyncAutoSync(this as any);
         startWebdavAutoSync(this as any);
         startS3AutoSync(this as any);
         startDropboxAutoSync(this as any);
@@ -1924,6 +1941,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // OneDrive 自动同步:停轮询
         try {
             stopOdAutoSync();
+        } catch {
+            // ignore
+        }
+        // 局域网自动同步/实时监听:停表
+        try {
+            stopLanSyncAutoSync();
         } catch {
             // ignore
         }
@@ -2687,8 +2710,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async runLanSyncTaskById(id: string, preview = false): Promise<string> {
         const task = parseLanSyncTasks(this.config.lanSyncTasks).find(t => t.id === id);
         if (!task) throw new Error(`没有局域网同步任务「${id}」`);
-        const report = await runLanSyncTask(this, task, preview);
+        const report = preview ? await previewLanSync(this, task) : await runLanSync(this, task, false);
         return formatLanSyncReport(report);
+    }
+
+    /** 调试/诊断:当前局域网实时监听的任务与错误 */
+    lanSyncLiveStatus(): string {
+        return JSON.stringify(getLanSyncLiveStatus());
+    }
+
+    /** 调试/诊断:按当前配置重启局域网实时监听 */
+    restartLanSyncLive(): void {
+        startLanSyncLiveSync(this as any);
     }
 
     async runOdSyncById(id: string, preview = false): Promise<string> {
@@ -4103,13 +4136,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncTokenInput.placeholder = "(留空 = 首次启用时自动生成)";
         addRow("lanSync", "同步令牌", "对端连接本机时必须携带的令牌(请求头 x-lansync-token);把它填到对端任务的「对端令牌」里", this.lanSyncTokenInput);
 
+        this.lanSyncOnStartupInput = document.createElement("input");
+        this.lanSyncOnStartupInput.type = "checkbox";
+        this.lanSyncOnStartupInput.className = "b3-switch";
+        addRow("lanSync", "启动后自动同步", "开启后思源启动 20 秒检查一轮任务;关闭时首次自动同步等到任务自己的间隔(如 30 分钟)之后。手动同步和实时同步不受影响", this.lanSyncOnStartupInput);
+
         const lanSyncTaskBtn = document.createElement("button");
         lanSyncTaskBtn.className = "b3-button b3-button--outline";
         lanSyncTaskBtn.textContent = "同步任务管理…";
         lanSyncTaskBtn.addEventListener("click", () => {
             openLanSyncDialog(this);
         });
-        addRow("lanSync", "同步任务", "配置要同步的目录(支持 /data/... 内核路径或系统绝对路径)、对端地址、方向与白/黑名单正则;支持预览差异后手动同步", lanSyncTaskBtn);
+        addRow("lanSync", "同步任务", "配置要同步的目录(支持 /data/... 内核路径或系统绝对路径)、对端地址、方向与白/黑名单正则;支持按分钟自动同步、桌面端实时监听、暂停/取消/继续;侧边栏「局域网同步」可查看进度并执行计划", lanSyncTaskBtn);
 
         // 设备隧道 agent:本机(移动端也可)主动连到对端 server,本机任务成为被同步的共享根
         this.lanSyncAgentEnabledInput = document.createElement("input");
@@ -4379,6 +4417,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncEnabledInput) this.lanSyncEnabledInput.checked = this.config.lanSyncEnabled === true;
         if (this.lanSyncPortInput) this.lanSyncPortInput.value = String(this.config.lanSyncPort || 39099);
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
+        if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
         if (this.odMobileStatusInput) this.odMobileStatusInput.checked = this.config.odMobileStatusEnabled === true;
@@ -4579,6 +4618,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncEnabled: this.lanSyncEnabledInput?.checked ?? false,
             lanSyncPort: Math.max(1, parseInt(this.lanSyncPortInput?.value || "39099", 10) || 39099),
             lanSyncToken: (this.lanSyncTokenInput?.value || "").trim(),
+            lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
             lanSyncTasks: this.config.lanSyncTasks || "",
             // OneDrive 云同步任务同理由「云同步任务」对话框维护
@@ -4703,6 +4743,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             } catch (e) {
                 showMessage(`局域网同步服务端启动失败: ${(e as Error)?.message || e}`, 4000, "error");
             }
+        }
+        // 局域网任务变更后重启桌面端实时监听(自动定时器每轮直接读最新任务)
+        try {
+            startLanSyncLiveSync(this as any);
+        } catch (e) {
+            console.warn("[siyuan-file-editor] 局域网实时同步监听重启失败:", e);
         }
         // 设备隧道 agent 跟随设置即时生效(移动端/桌面端都可)
         try {

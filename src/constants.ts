@@ -43,6 +43,7 @@ export const TERMINAL_DOCK_TYPE = "siyuan-file-editor-terminal-dock";
 export const GIT_DOCK_TYPE = "siyuan-file-editor-git-dock";
 // 侧边栏「OneDrive 同步」面板(任务状态/进度/手动同步/预览差异)
 export const OD_SYNC_DOCK_TYPE = "siyuan-file-editor-od-sync-dock";
+export const LAN_SYNC_DOCK_TYPE = "siyuan-file-editor-lan-sync-dock";
 
 // Markdown 扩展名(由独立的 Markdown Tab 打开,支持所见即所得/源码双模式)
 export const MARKDOWN_EXTENSIONS = new Set([".md", ".markdown"]);

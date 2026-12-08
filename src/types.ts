@@ -115,6 +115,7 @@ export interface EditorConfig {
     lanSyncPort: number;             // 服务端监听端口
     lanSyncToken: string;            // 同步令牌(空 = 首次使用自动生成)
     lanSyncTasks: string;            // 同步任务列表(JSON 数组,见 api/lan-sync.ts LanSyncTask)
+    lanSyncOnStartup: boolean;       // 启动后 20 秒先检查一轮自动同步任务
     lanSyncAgent: string;            // 设备隧道 agent 配置(JSON,见 api/lan-sync-agent.ts LanSyncAgentConfig)
     odSyncTasks: string;             // OneDrive 云同步任务列表(JSON 数组,见 api/onedrive-sync.ts OdSyncTask)
     odSyncOnStartup: boolean;        // OneDrive 启动后立即检查一轮(关闭则等任务自己的自动间隔)
@@ -429,6 +430,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncPort: 39099,
     lanSyncToken: "",
     lanSyncTasks: "",                // 空 = 无任务
+    lanSyncOnStartup: false,
     lanSyncAgent: "",                // 空 = agent 关闭
     odSyncTasks: "",                 // 空 = 无 OneDrive 同步任务
     odSyncOnStartup: false,           // 默认不在启动后立即检查,等任务自己的自动间隔
