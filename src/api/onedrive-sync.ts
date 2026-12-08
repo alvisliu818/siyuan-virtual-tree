@@ -548,6 +548,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             localFs,
             remote: odRemoteFs(plugin, task),
             direction: task.direction,
+            order: "pull-first",
             rules: task,
             preview,
             onProgress: (msg: string) => {

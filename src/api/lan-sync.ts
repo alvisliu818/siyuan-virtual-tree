@@ -934,6 +934,11 @@ export interface ThreeWaySyncOptions {
     localFs: SyncFs;
     remote: RemoteFs;
     direction: "both" | "push" | "pull";
+    /**
+     * 双向同步的执行顺序。默认 push-first（保持其它后端原行为）；
+     * OneDrive 使用 pull-first：先把远端新增/远端修改落到本端，再推送本端变化。
+     */
+    order?: "push-first" | "pull-first";
     rules: {includeRules: string; excludeRules: string; localRoot?: string};
     preview?: boolean;
     onProgress?: LanSyncProgress;
@@ -959,7 +964,7 @@ export function syncMaxFileBytes(): number {
 //   无基线一侧独有 → 当作该侧新文件(首次同步语义)
 export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySyncOptions): Promise<LanSyncReport> {
     const report = emptyLanSyncReport();
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first"} = opts;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
     const pushable = direction !== "pull";
     const pullable = direction !== "push";
@@ -1010,6 +1015,34 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         ...(r?.hash ? {remoteHash: r.hash} : {}),
     });
     const rels = Array.from(new Set([...Object.keys(local), ...Object.keys(remoteMap), ...Object.keys(baseline)]));
+    // OneDrive 默认「拉取推送」：远端新增/远端修改先落地，再处理本端新增/修改与删除。
+    // 冲突条目仍然走原有的本端优先 + 远端留副本策略，顺序只影响互不冲突的条目。
+    if (order === "pull-first") {
+        const rank = (rel: string): number => {
+            const l = local[rel];
+            const r = remoteMap[rel];
+            const b = baseline[rel];
+            if (l && r) {
+                const localChanged = !b || localChangedOf(l, b);
+                const remoteChanged = !b || remoteChangedOf(r, b);
+                if (!localChanged && remoteChanged) return 0; // 远端修改 → 先拉取
+                if (localChanged && !remoteChanged) return 2; // 本端修改 → 后推送
+                if (!localChanged && !remoteChanged) return 4;
+                return 3; // 两侧都改：保持原有冲突处理
+            }
+            if (!l && r) {
+                if (!b && pullable) return 0; // 远端新增 → 先拉取
+                return pushable ? 3 : 4; // 本端已删，提交远端删除
+            }
+            if (l && !r) {
+                if (!b && pushable) return 2; // 本端新增 → 后推送
+                if (b && pushable && localChangedOf(l, b)) return 2; // 远端已删，本地改过 → 重建远端
+                return 4; // 远端已删，本地未改：只报告
+            }
+            return 4;
+        };
+        rels.sort((a, b) => rank(a) - rank(b));
+    }
 
     // 推送(本地读→远端写→按远端真实 mtime/size/hash 记基线)
     const doPush = async (rel: string, meta: FileMeta): Promise<void> => {

@@ -228,7 +228,7 @@ export async function buildOdDiagnosticReport(plugin: Plugin, task: OdSyncTask):
         `- ID:${task.id}`,
         `- 本端目录:${task.localRoot}`,
         `- 远端目录:${normPath(task.remotePath)}`,
-        `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "双向"}`,
+        `- 同步方式:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "拉取推送"}`,
         `- 包含规则:${task.includeRules || "—"}`,
         `- 排除规则:${task.excludeRules || "—"}`,
         `- 自动同步:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"}`,
