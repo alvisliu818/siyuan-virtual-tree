@@ -17,7 +17,7 @@ import {openActionMountDialog} from "../components/action-mount-dialog";
 import {openAbstractFolderDialog} from "../components/abstract-folder-dialog";
 import {addScriptCommandMenu} from "../utils/script-menu";
 import {toFileLink, getWorkspacePath} from "../utils/system-path";
-import {virtualListDir, virtualId, isNotebookRoot, isBoxDocEnabled, VIRTUAL_PREFIX} from "../utils/virtual-tree";
+import {virtualListDir, virtualId, isNotebookRoot, isBoxDocEnabled, VIRTUAL_PREFIX, NOTEBOOK_PREFIX, getDocInfo} from "../utils/virtual-tree";
 import {docTreeIconHTML, cachedDocIcon, ensureDocIcons, getNotebookIcon} from "../utils/siyuan-icon";
 import {listChildBlocks, blockTitle, blockGutterIcon, soloImageInfo, BlockNode} from "../utils/blocks";
 import {loadBlockDisplayModes, blockDisplayMode, setBlockDisplayMode} from "../utils/block-names";
@@ -198,6 +198,39 @@ function mountPathHint(path: string): string {
     const d = dirname(path);
     if (!d || /^[A-Za-z][A-Za-z0-9+.-]*:$/.test(d)) return path;
     return d;
+}
+
+// 思源文档/笔记本挂载行的路径副标题。
+// hpath 是思源里的人类可读路径(如 /笔记/子文档),异步查一次后缓存;
+// 查询中/已删除时先显示虚拟路径兜底,相关异步结果回来后再重绘替换。
+const mountDocPathCache = new Map<string, string>();
+const mountDocPathChecked = new Set<string>();
+const mountDocPathPending = new Set<string>();
+
+function mountDocPathFallback(it: MountItem): string {
+    const id = it.targetId || "";
+    if (!id) return "";
+    return it.kind === "notebook" ? NOTEBOOK_PREFIX + id : VIRTUAL_PREFIX + id;
+}
+
+function ensureMountDocPaths(ids: string[], onChange: () => void): void {
+    const todo = Array.from(new Set(ids.filter(id => id && !mountDocPathChecked.has(id) && !mountDocPathPending.has(id))));
+    if (todo.length === 0) return;
+    todo.forEach(id => mountDocPathPending.add(id));
+    void (async () => {
+        for (const id of todo) {
+            try {
+                const info = await getDocInfo(id);
+                if (info?.hpath) mountDocPathCache.set(id, info.hpath);
+            } catch {
+                // 查询失败按无路径处理,仍旧用虚拟路径兜底
+            } finally {
+                mountDocPathPending.delete(id);
+                mountDocPathChecked.add(id);
+            }
+        }
+        onChange();
+    })();
 }
 
 export interface IPluginForMountTree {
@@ -1765,10 +1798,16 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         const it = r.item;
                         const name = it.name || (it.path ? basename(it.path) : it.targetId || "");
                         const merged = it.kind === "file" && Array.isArray(it.merge) && it.merge.length >= 2;
-                        // 合并挂载不显示 merge://uid,直接说清有几个源;悬停看完整源清单
+                        // 合并挂载不显示 merge://uid,直接说清有几个源;悬停看完整源清单。
+                        // 思源文档/笔记本挂载显示其在思源里的 hpath(如 /笔记/子文档),
+                        // 查不到时退回 sydoc:// 虚拟路径;文件/文件夹沿用父目录提示。
                         const sub = merged
                             ? `合并 ${it.merge!.length} 个源`
-                            : (it.kind === "file" ? mountPathHint(it.path || "") : "");
+                            : it.kind === "file"
+                                ? mountPathHint(it.path || "")
+                                : (it.kind === "doc" || it.kind === "notebook")
+                                    ? (it.targetId ? (mountDocPathCache.get(it.targetId) || mountDocPathFallback(it)) : "")
+                                    : "";
                         // 图标与思源文档树一致:文档/笔记本显示其自定义图标(emoji),
                         // 未设置时用与思源相同的默认图标(子文档数>0 用"文件夹"形态,否则"文档"形态)
                         let icon: string;
@@ -1794,7 +1833,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         <li class="syfe-mtree__row syfe-mtree__row--mount${r.expanded ? " syfe-mtree__row--open" : ""}${mountLocateFlashUid === r.uid ? " syfe-mtree__row--flash" : ""}"
                             data-idx="${i}" data-mount-uid="${escapeHTML(r.uid)}" draggable="${dragMode ? "true" : "false"}"
                             style="padding-left:${pad}px"
-                            title="${escapeHTML(merged ? `合并挂载:${it.merge!.join(" + ")}` : (it.kind === "file" ? (it.path || name) : (it.targetId || name)))}">
+                            title="${escapeHTML(merged ? `合并挂载:${it.merge!.join(" + ")}` : (it.kind === "file" ? (it.path || name) : (sub || it.targetId || name)))}">
                             ${arrow}
                             <span class="syfe-mtree__icon">${icon}</span>
                             <span class="syfe-mtree__text">
@@ -1857,6 +1896,12 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 const autoDocs = shown.filter((r): r is Extract<Row, {kind: "auto"}> =>
                     r.kind === "auto").map(r => r.docId);
                 ensureDocIcons(mountDocs.concat(autoDocs), () => render());
+                // 思源文档/笔记本挂载行的路径副标题:先按缓存画,后台查 hpath 后重绘一次
+                const mountPathIds = shown.filter((r): r is Extract<Row, {kind: "mount"}> =>
+                    r.kind === "mount" && (r.item.kind === "doc" || r.item.kind === "notebook"))
+                    .map(r => r.item.targetId || "")
+                    .filter(id => id);
+                ensureMountDocPaths(mountPathIds, () => render());
                 const nbIds = Array.from(new Set(shown.filter((r): r is Extract<Row, {kind: "mount"}> =>
                     r.kind === "mount" && r.item.kind === "notebook").map(r => r.item.targetId!)))
                     .filter(id => !self._nbIcons!.has(id));
