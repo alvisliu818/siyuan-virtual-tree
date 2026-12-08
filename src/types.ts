@@ -140,6 +140,9 @@ export interface EditorConfig {
     // 全局阅读模式:开启时所有 Markdown 文件默认以「阅读」(只读渲染)打开,
     // 需要编辑时再用页签顶部按钮切到实时预览/源码。优先级高于 markdownDefaultMode
     globalReadingMode: boolean;
+    // 移动端默认禁用编辑:打开全屏编辑器/Markdown 时先只读,顶部「启用编辑」可临时切换。
+    // 桌面端不生效。默认 false,保持原来的直接可编辑。
+    mobileDefaultReadOnly: boolean;
     // 版本控制:每次保存时把修改前的内容存为历史版本,保留的条数;0 = 关闭版本控制。
     // 文本文件通用(含代码文件);历史存独立的 file-versions.json,不放配置里
     versionKeepCount: number;
@@ -444,6 +447,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     docOpenTakeoverExts: "md,txt",
     // 默认开启:打开 Markdown 即只读渲染,编辑需手动切换(全局阅读模式)
     globalReadingMode: true,
+    // 移动端默认不禁用编辑;需要防误触时在设置里开,或用文档树工具栏的锁按钮切换
+    mobileDefaultReadOnly: false,
     // 默认保留最近 10 个修改前版本
     versionKeepCount: 10,
     // 删除默认走插件回收站(可一键恢复)

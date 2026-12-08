@@ -445,6 +445,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private _docSwitchRefreshTimer?: number;
     // 全局阅读模式:Markdown 默认只读打开
     private globalReadingModeInput?: HTMLInputElement;
+    // 移动端默认禁用编辑(仅移动端全屏编辑器生效)
+    private mobileDefaultReadOnlyInput?: HTMLInputElement;
     // 版本控制:每文件保留的历史版本条数
     private versionKeepCountInput?: HTMLInputElement;
     // 删除方式:插件回收站 / 系统回收站(没有"直接删除"选项)
@@ -2945,6 +2947,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.globalReadingModeInput.className = "b3-switch";
         addRow("openFiles", "全局阅读模式", "开启后所有 Markdown 文件默认以「阅读」(只读渲染)方式打开,需要编辑时再用页签顶部的按钮切换;关闭则使用上面的「Markdown 默认模式」", this.globalReadingModeInput);
 
+        // 移动端默认禁用编辑:移动端全屏编辑器/Markdown 打开时先只读,顶部工具条的锁按钮可临时切换
+        this.mobileDefaultReadOnlyInput = document.createElement("input");
+        this.mobileDefaultReadOnlyInput.type = "checkbox";
+        this.mobileDefaultReadOnlyInput.className = "b3-switch";
+        addRow("openFiles", "移动端默认禁用编辑", "移动端打开文件时先进入只读,需要修改时点顶部「启用编辑」;文档树工具栏的锁按钮也能快速切换这个默认值。桌面端不受影响", this.mobileDefaultReadOnlyInput);
+
         // Markdown 编辑器引擎(live 态的编辑面;对新开页签生效)
         this.markdownEditorSelect = document.createElement("select");
         this.markdownEditorSelect.className = "b3-select";
@@ -4356,6 +4364,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.cm6GutterOpacityInput) this.cm6GutterOpacityInput.value = String(this.config.cm6GutterOpacity ?? 0.4);
         if (this.cm6HighlightActiveLineInput) this.cm6HighlightActiveLineInput.checked = this.config.cm6HighlightActiveLine === true;
         if (this.globalReadingModeInput) this.globalReadingModeInput.checked = this.config.globalReadingMode !== false;
+        if (this.mobileDefaultReadOnlyInput) this.mobileDefaultReadOnlyInput.checked = this.config.mobileDefaultReadOnly === true;
         if (this.versionKeepCountInput) this.versionKeepCountInput.value = String(this.config.versionKeepCount ?? 10);
         if (this.deleteModeSelect) this.deleteModeSelect.value = this.config.deleteMode || "plugin";
         // 音视频快捷键:显示规范化串(空 = 禁用)
@@ -4535,6 +4544,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             cm6GutterOpacity: Math.min(1, Math.max(0, parseFloat(this.cm6GutterOpacityInput?.value || "0.4") || 0.4)),
             cm6HighlightActiveLine: this.cm6HighlightActiveLineInput?.checked ?? false,
             globalReadingMode: this.globalReadingModeInput?.checked ?? true,
+            mobileDefaultReadOnly: this.mobileDefaultReadOnlyInput?.checked ?? false,
             versionKeepCount: Math.max(0, parseInt(this.versionKeepCountInput?.value || "10", 10) || 0),
             deleteMode: ((this.deleteModeSelect?.value || "plugin") as "plugin" | "system"),
             filesBacklinkScanAllText: this.backlinkScanAllTextInput?.checked ?? true,

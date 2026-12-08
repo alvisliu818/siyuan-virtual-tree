@@ -20,6 +20,7 @@ import {closeBrackets, closeBracketsKeymap} from "@codemirror/autocomplete";
 import {markdown, markdownLanguage} from "@codemirror/lang-markdown";
 import {languages} from "@codemirror/language-data";
 import {extname} from "../utils/path";
+import {createCm6MarkdownEditor} from "./cm6-markdown";
 
 export interface MobileEditorOptions {
     value: string;
@@ -30,6 +31,10 @@ export interface MobileEditorOptions {
     onInput(): void;
     /** 点击行号槽:复制该行链接(移动端没有右键菜单,用点击代替) */
     onCopyLine?(line: number): void;
+    /** Markdown 结构化 CM6:相对/本地图片解析成 blob URL */
+    resolveImageSrc?(src: string): Promise<string | null>;
+    /** Markdown 结构化 CM6:Ctrl/Cmd+点击链接(移动端点按链接触发) */
+    onOpenLink?(url: string): void;
 }
 
 export interface MobileEditorHandle {
@@ -49,6 +54,9 @@ export interface MobileEditorHandle {
     setFontSize(px: number): void;
     isWrap(): boolean;
     setWrap(on: boolean): void;
+    /** 只读切换:移动端工具栏「禁用编辑 / 启用编辑」 */
+    setReadOnly(on: boolean): void;
+    isReadOnly(): boolean;
 }
 
 const MARKDOWN_EXTS = new Set([".md", ".markdown", ".mdown", ".mkd"]);
@@ -110,6 +118,14 @@ const mobileTheme = EditorView.theme({
 
 const fontTheme = (px: number) => EditorView.theme({"&": {fontSize: `${px}px`}});
 
+/** 只读态用 State facet 而不是重建编辑器:切换时保住光标、历史和滚动位置 */
+function mobileReadOnlyExtensions(on: boolean): any[] {
+    return on ? [
+        EditorState.readOnly.of(true),
+        EditorView.editable.of(false),
+    ] : [];
+}
+
 /** 按文件名取语言;Markdown 直接用同步可用的 markdown(),其余异步加载 */
 function resolveLanguage(path: string): {sync?: any; promise?: Promise<any>} {
     const name = path.split(/[\\/]/).pop() || path;
@@ -125,7 +141,8 @@ export function createMobileEditor(container: HTMLElement, opts: MobileEditorOpt
     const langSlot = new Compartment();
     const fontSlot = new Compartment();
     const wrapSlot = new Compartment();
-    const readOnly = opts.readOnly === true;
+    const readOnlySlot = new Compartment();
+    let readOnly = opts.readOnly === true;
     const initial = resolveLanguage(opts.path);
     let fontSize = MOBILE_FONT_DEFAULT;
     let wrap = true;
@@ -182,10 +199,7 @@ export function createMobileEditor(container: HTMLElement, opts: MobileEditorOpt
                     if (u.docChanged) opts.onInput();
                 }),
                 langSlot.of(initial.sync ? [initial.sync] : []),
-                ...(readOnly ? [
-                    EditorState.readOnly.of(true),
-                    EditorView.editable.of(false),
-                ] : []),
+                readOnlySlot.of(mobileReadOnlyExtensions(readOnly)),
             ],
         }),
     });
@@ -240,5 +254,76 @@ export function createMobileEditor(container: HTMLElement, opts: MobileEditorOpt
             wrap = on;
             view.dispatch({effects: wrapSlot.reconfigure(on ? EditorView.lineWrapping : [])});
         },
+        setReadOnly: (on: boolean) => {
+            readOnly = on;
+            view.dispatch({effects: readOnlySlot.reconfigure(mobileReadOnlyExtensions(on))});
+            if (on) {
+                const el = view.contentDOM;
+                if (el && (document.activeElement === el || el.contains(document.activeElement))) el.blur();
+            }
+        },
+        isReadOnly: () => readOnly,
+    };
+}
+
+/**
+ * 移动端 Markdown:用桌面同源的结构化 CM6 富渲染,而不是纯源码高亮。
+ * 支持表格/公式/图片/代码块/引用等块级渲染,外层接口与 MobileEditorHandle 一致,
+ * 工具栏逻辑不需要区分引擎。
+ */
+export function createMobileMarkdownEditor(container: HTMLElement, opts: MobileEditorOptions): MobileEditorHandle {
+    const inner = createCm6MarkdownEditor(container, {
+        value: opts.value,
+        readOnly: opts.readOnly === true,
+        foldAnywhere: true,
+        chineseWordSelect: true,
+        syncEmbeds: false,
+        mystDirectives: true,
+        lmath: true,
+        mediaEmbed: true,
+        logseqBlocks: false,
+        currentPath: opts.path,
+        resolveImageSrc: opts.resolveImageSrc,
+        onOpenLink: opts.onOpenLink,
+        onSave: opts.onSave,
+        onInput: opts.onInput,
+        onCopyLine: opts.onCopyLine,
+        placeholder: "输入 Markdown 内容...",
+    });
+
+    // 移动端没有右键:点行号直接复制该行链接(与源码编辑器同款交互)。
+    const gutter = container.querySelector(".cm-lineNumbers") as HTMLElement | null;
+    const onGutterClick = (e: MouseEvent): void => {
+        if (!opts.onCopyLine) return;
+        const el = (e.target as HTMLElement | null)?.closest(".cm-gutterElement") as HTMLElement | null;
+        if (!el) return;
+        const line = parseInt((el.textContent || "").trim(), 10);
+        if (!Number.isFinite(line) || line <= 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        opts.onCopyLine(line);
+    };
+    gutter?.addEventListener("click", onGutterClick);
+
+    return {
+        getValue: () => inner.getValue(),
+        setValue: (v: string) => inner.setValue(v),
+        focus: () => inner.focus(),
+        blur: () => inner.blur(),
+        destroy: () => {
+            gutter?.removeEventListener("click", onGutterClick);
+            inner.destroy();
+        },
+        undo: () => inner.undo(),
+        redo: () => inner.redo(),
+        indentMore: () => inner.indentMore(),
+        indentLess: () => inner.indentLess(),
+        revealLine: (line: number) => inner.revealLine(line, false),
+        getFontSize: () => inner.getFontSize(),
+        setFontSize: (px: number) => inner.setFontSize(px),
+        isWrap: () => inner.isWrap(),
+        setWrap: (on: boolean) => inner.setWrap(on),
+        setReadOnly: (on: boolean) => inner.setReadOnly(on),
+        isReadOnly: () => inner.isReadOnly(),
     };
 }
