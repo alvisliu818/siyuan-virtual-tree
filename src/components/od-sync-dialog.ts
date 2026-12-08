@@ -2,7 +2,7 @@
 // 任务 = 本端目录 + OneDrive 远端目录(onedrive:// 路径) + 方向 + 白/黑名单正则。
 // 预览差异/立即同步走与局域网同步同一个三方引擎(api/lan-sync.ts runThreeWaySync)。
 // 前置:先在「OneDrive」设置页完成账号授权(设备码登录)。
-import {Dialog, showMessage} from "siyuan";
+import {Dialog, confirm, showMessage} from "siyuan";
 import {
     OdSyncTask,
     parseOdSyncTasks,
@@ -11,6 +11,7 @@ import {
     runOdSyncTask,
     startOdLiveSync,
 } from "../api/onedrive-sync";
+import {clearSyncBaseline} from "../api/lan-sync";
 import {isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue} from "../api/onedrive";
 import {openOneDriveDialog} from "./onedrive-dialog";
 import {showOpenDialog} from "../utils/open-dialog";
@@ -172,6 +173,7 @@ export function openOdSyncDialog(plugin: any): void {
                             <button class="b3-button b3-button--text" id="syfe-od-save">保存任务</button>
                             <button class="b3-button b3-button--text" id="syfe-od-preview">预览差异</button>
                             <button class="b3-button b3-button--outline" id="syfe-od-run">立即同步</button>
+                            <button class="b3-button b3-button--text" id="syfe-od-reset" title="只清空比对基线，不删除本机或云端文件">重置基线…</button>
                         </div>
                         <div class="syfe-gitrepo__status" id="syfe-od-status"></div>
                         <pre class="syfe-lansync__report" id="syfe-od-report"></pre>
@@ -380,6 +382,28 @@ export function openOdSyncDialog(plugin: any): void {
     });
 
     q("#syfe-od-save").addEventListener("click", () => void saveCurrent());
+
+    q("#syfe-od-reset").addEventListener("click", () => {
+        if (syncing) return;
+        const t = cur();
+        if (!t) return;
+        confirm(
+            "重置同步基线",
+            `只清空任务「${t.name || t.id}」的比对基线，不删除本机或 OneDrive 上的任何文件。` +
+            "重置后下次「预览差异」会把云端文件当作首次同步重新比对；适合本端目录刚换过、或本地只剩极少数文件的情况。",
+            () => {
+                void (async () => {
+                    await clearSyncBaseline(plugin, t.id);
+                    t.lastSyncTs = 0;
+                    await saveOdSyncTasks(plugin, tasks);
+                    statusEl.textContent = "基线已重置，请先「预览差异」再同步";
+                    setReport("基线已清空。现在可以预览差异；若本地目录为空、云端有文件，会全部列为待拉取。");
+                    showMessage("同步基线已重置（未删除任何文件）", 3000, "info");
+                })();
+            },
+            () => {},
+        );
+    });
 
     q("#syfe-od-preview").addEventListener("click", withTask(async (t) => {
         statusEl.textContent = "比对中...";
