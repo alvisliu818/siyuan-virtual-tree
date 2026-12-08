@@ -151,7 +151,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             icon: "iconLink",
             title: "局域网同步",
             hotkey: "",
-            show: true,
+            show: false,
             // 与 mount-tree(1)/backlink(2)/recent(3)/tag(4)/git(5)/OneDrive(6) 错开
             index: 7,
         },
