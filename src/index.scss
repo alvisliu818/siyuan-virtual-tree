@@ -16068,10 +16068,12 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 }
 
 /* 移动端 OneDrive 同步浮标 */
+/* 思源移动端底部有 48px 工具栏 + 24px 状态条 + 8px 间距；浮标必须落在
+   --mobile-bottom-bar-offset 之上，否则会被工具栏盖住、点不到。 */
 .syfe-odmobile {
     position: fixed;
     right: calc(12px + env(safe-area-inset-right, 0px));
-    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(var(--mobile-bottom-bar-offset, 80px) + 6px);
     z-index: 60;
     display: inline-flex;
     align-items: center;
