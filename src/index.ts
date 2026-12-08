@@ -40,6 +40,7 @@ import {createRecentDockConfig} from "./dock/recent-dock";
 import {createTagDockConfig} from "./dock/tag-dock";
 import {createSearchTabConfig, openSearchTab} from "./components/search-panel";
 import {loadConfig, saveConfig} from "./utils/config";
+import {DEFAULT_SYNC_IGNORE_PATH} from "./utils/sync-defaults";
 import {
     applyEditorOptions,
     applyUserSettingsToConfig,
@@ -366,6 +367,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncEnabledInput?: HTMLInputElement;
     private lanSyncPortInput?: HTMLInputElement;
     private lanSyncTokenInput?: HTMLInputElement;
+    private syncIgnorePathInput?: HTMLInputElement;
     private lanSyncAgentEnabledInput?: HTMLInputElement;
     private lanSyncAgentUrlInput?: HTMLInputElement;
     private lanSyncAgentTokenInput?: HTMLInputElement;
@@ -3665,6 +3667,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         odSyncBtns.appendChild(odSyncBtn);
         addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录双向同步(基线三方比对,冲突自动留副本,绝不自动删本地;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径,可点「选择…」直接从笔记本目录中挑选。侧边栏「同步面板」可看每个任务的实时进度/上次结果,并直接同步或预览", odSyncBtns);
 
+        this.syncIgnorePathInput = document.createElement("input");
+        this.syncIgnorePathInput.className = "b3-text-field";
+        this.syncIgnorePathInput.type = "text";
+        this.syncIgnorePathInput.placeholder = "data/external(留空 = 关闭)";
+        addRow("onedrive", "桌面端同步忽略路径", "所有桌面端同步任务(OneDrive/局域网/WebDAV/S3/Dropbox/Google Drive)默认跳过此路径,不需要再写任务黑名单。填工作空间相对路径,默认 data/external;也可填 /data/... 内核路径或系统绝对路径;留空关闭。移动端任务不受影响,以 /data/external 为本端根仍可正常拉取。", this.syncIgnorePathInput);
+
         // WebDAV 同步(sync-engine 的 WebDAV 后端)
         const wdSyncBtn = document.createElement("button");
         wdSyncBtn.className = "b3-button b3-button--text";
@@ -4243,6 +4251,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncEnabledInput) this.lanSyncEnabledInput.checked = this.config.lanSyncEnabled === true;
         if (this.lanSyncPortInput) this.lanSyncPortInput.value = String(this.config.lanSyncPort || 39099);
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
+        if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         {
             const agent = parseAgentConfig(this.config.lanSyncAgent);
             if (this.lanSyncAgentEnabledInput) this.lanSyncAgentEnabledInput.checked = agent.enabled;
@@ -4450,6 +4459,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             dropboxSyncTasks: this.config.dropboxSyncTasks || "",
             // Google Drive 同步任务由「Google Drive 同步任务」对话框维护
             gdriveSyncTasks: this.config.gdriveSyncTasks || "",
+            // 桌面端所有同步任务的默认忽略路径(工作空间相对;空 = 关闭)
+            syncIgnorePath: (this.syncIgnorePathInput?.value ?? this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH).trim(),
             lanSyncAgent: serializeAgentConfig({
                 enabled: this.lanSyncAgentEnabledInput?.checked ?? false,
                 serverUrl: (this.lanSyncAgentUrlInput?.value || "").trim(),

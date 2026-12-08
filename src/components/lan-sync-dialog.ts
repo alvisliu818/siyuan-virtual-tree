@@ -62,6 +62,7 @@ export function openLanSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__hint">
                                 白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。示例:<code>\\.md$</code>、<code>assets/</code>、<code>temp/.*\\.log</code><br />
+                                <b>默认忽略</b>:桌面端任务会跳过设置里的「桌面端同步忽略路径」(默认 <code>data/external</code>,可修改或留空关闭);移动端以它为根的任务不受影响。<br />
                                 <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头),文件经思源内核 API 读写;
                                 服务端仅桌面端可开,对端地址填桌面机 IP。
                             </div>
