@@ -3,9 +3,11 @@
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {requestText} from "../office/onlyoffice/http";
+import {lsNotebooks} from "../api/file";
 import {
     DEFAULT_ONLYOFFICE_SETTINGS,
     getOnlyOfficeSettings,
+    normalizeAnnotationParentPath,
     normalizeOnlyOfficeServerUrl,
     saveOnlyOfficeSettings,
     type OnlyOfficeSettings,
@@ -44,7 +46,12 @@ export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
             ${field("syfe-oo-secret", "JWT 密钥", cfg.jwtSecret, "必须与容器 JWT_SECRET 一致；JWT_ENABLED=false 时才留空", "password")}
             ${field("syfe-oo-local", "回调主机", cfg.localAddress, "host.docker.internal")}
             <label class="syfe-oo__check"><input id="syfe-oo-spellcheck" type="checkbox" class="b3-switch" ${cfg.spellcheck ? "checked" : ""}/> 拼写检查（关闭后文档不再显示红色波浪线）</label>
-            <label class="syfe-oo__check"><input id="syfe-oo-comments" type="checkbox" class="b3-switch" ${cfg.comments ? "checked" : ""}/> 自定义标注（选中正文浮出“标注”气泡，批注写入思源“Office标注”文档；右侧栏可定位和编辑；不再使用 ONLYOFFICE 原生批注）</label>
+            <label class="syfe-oo__check"><input id="syfe-oo-comments" type="checkbox" class="b3-switch" ${cfg.comments ? "checked" : ""}/> 自定义标注（选中正文浮出“标注”气泡，批注写入思源标注文档；右侧栏可定位和编辑；不再使用 ONLYOFFICE 原生批注）</label>
+            <label class="syfe-oo__field"><span>标注存放笔记本</span><select id="syfe-oo-ann-nb" class="b3-select fn__flex-1"><option value="">加载中…</option></select></label>
+            ${field("syfe-oo-ann-path", "标注存放路径", cfg.annotationParentPath || DEFAULT_ONLYOFFICE_SETTINGS.annotationParentPath, "/Office标注")}
+            <div class="syfe-oo__hint">
+                标注文档结构：<code>路径/Word|PPT · 文件名（路径短哈希）</code>。路径留空恢复 <code>/Office标注</code>；只影响新建文档，已有标注会按当前路径和文档标题兜底查找，改设置不会让旧批注消失。
+            </div>
             ${area("syfe-oo-folders", "只读目录（每行一个）", cfg.readOnlyFolders, "例如：资料/归档")}
             ${area("syfe-oo-white", "只读正则白名单（每行一个）", cfg.readOnlyWhitelist, "例如：^保密/")}
             ${area("syfe-oo-black", "可编辑正则黑名单（每行一个，优先级最高）", cfg.readOnlyBlacklist, "例如：^公开/")}
@@ -58,6 +65,21 @@ export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
         width: "680px",
     });
     const q = (id: string) => dialog.element.querySelector("#" + id) as HTMLInputElement | HTMLTextAreaElement;
+    const annNotebook = dialog.element.querySelector("#syfe-oo-ann-nb") as HTMLSelectElement;
+    // 笔记本列表要等宿主返回；先占位，加载失败也保留“自动”选项，不阻塞保存。
+    void (async () => {
+        let list: any[] = [];
+        try {
+            list = (await lsNotebooks()) || [];
+        } catch {
+            list = [];
+        }
+        const open = list.filter((n: any) => n && n.id && !n.closed);
+        annNotebook.innerHTML = `<option value="">自动（新建文档目标笔记本 / 第一个可用）</option>` + open
+            .map((n: any) => `<option value="${esc(String(n.id))}">${esc(String(n.name || n.id))}</option>`)
+            .join("");
+        annNotebook.value = open.some((n: any) => String(n.id) === cfg.annotationNotebook) ? cfg.annotationNotebook : "";
+    })();
     const status = dialog.element.querySelector("#syfe-oo-status") as HTMLElement;
     const setStatus = (text: string, error = false) => {
         status.textContent = text;
@@ -71,6 +93,8 @@ export function openOnlyOfficeSettingsDialog(plugin?: Plugin): void {
         localAddress: q("syfe-oo-local").value.trim() || DEFAULT_ONLYOFFICE_SETTINGS.localAddress,
         spellcheck: (q("syfe-oo-spellcheck") as HTMLInputElement).checked,
         comments: (q("syfe-oo-comments") as HTMLInputElement).checked,
+        annotationNotebook: annNotebook?.value || "",
+        annotationParentPath: normalizeAnnotationParentPath(q("syfe-oo-ann-path").value),
         readOnlyFolders: q("syfe-oo-folders").value,
         readOnlyWhitelist: q("syfe-oo-white").value,
         readOnlyBlacklist: q("syfe-oo-black").value,

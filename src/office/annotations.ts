@@ -152,7 +152,7 @@ export class OfficeAnnotations {
                 <button class="b3-button b3-button--text syfe-ann-panel__refresh" data-act="reload" title="从思源文档重新读取批注">刷新</button>
                 <button class="b3-button b3-button--text syfe-ann-panel__close" data-act="close" title="收起标注栏">×</button>
             </div>
-            <div class="syfe-ann-panel__hint">选中正文文字后点「标注」；批注写进思源「Office标注」文档，可在思源里直接编辑。</div>
+            <div class="syfe-ann-panel__hint">选中正文文字后点「标注」；批注写进思源标注文档，可在思源里直接编辑。</div>
             <div class="syfe-ann-panel__list"></div>`;
         opts.host.appendChild(this.panel);
         this.listEl = this.panel.querySelector(".syfe-ann-panel__list") as HTMLElement;
