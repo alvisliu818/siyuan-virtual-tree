@@ -5,11 +5,18 @@
 import {Dialog, confirm, showMessage} from "siyuan";
 import {
     OdSyncTask,
+    OD_SYNC_STATE_EVENT,
+    OD_SYNC_STATE_KEY,
     parseOdSyncTasks,
     saveOdSyncTasks,
     previewOdSyncTask,
     runOdSyncTask,
     startOdLiveSync,
+    getOdSyncState,
+    isOdTaskRunning,
+    pauseOdSyncTask,
+    cancelOdSyncTask,
+    reloadOdSyncStates,
 } from "../api/onedrive-sync";
 import {clearSyncBaseline} from "../api/lan-sync";
 import {isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue} from "../api/onedrive";
@@ -172,7 +179,9 @@ export function openOdSyncDialog(plugin: any): void {
                         <div class="syfe-gitrepo__actions">
                             <button class="b3-button b3-button--text" id="syfe-od-save">保存任务</button>
                             <button class="b3-button b3-button--text" id="syfe-od-preview">预览差异</button>
-                            <button class="b3-button b3-button--outline" id="syfe-od-run">立即同步</button>
+                            <button class="b3-button b3-button--outline" id="syfe-od-run">开始同步</button>
+                            <button class="b3-button b3-button--text" id="syfe-od-pause" style="display:none">暂停</button>
+                            <button class="b3-button b3-button--text" id="syfe-od-cancel" style="display:none">取消同步</button>
                             <button class="b3-button b3-button--text" id="syfe-od-reset" title="只清空比对基线，不删除本机或云端文件">重置基线…</button>
                         </div>
                         <div class="syfe-gitrepo__status" id="syfe-od-status"></div>
@@ -188,6 +197,21 @@ export function openOdSyncDialog(plugin: any): void {
     const tasksEl = q("#syfe-od-tasks") as HTMLElement;
     const statusEl = q("#syfe-od-status") as HTMLElement;
     const reportEl = q("#syfe-od-report") as HTMLElement;
+    const runBtn = q("#syfe-od-run") as HTMLButtonElement;
+    const pauseBtn = q("#syfe-od-pause") as HTMLButtonElement;
+    const cancelBtn = q("#syfe-od-cancel") as HTMLButtonElement;
+
+    const refreshRunButtons = (): void => {
+        const st = currentId ? getOdSyncState(currentId) : undefined;
+        const running = !!currentId && (st?.phase === "running" || isOdTaskRunning(currentId));
+        const paused = st?.phase === "paused";
+        runBtn.textContent = running ? "同步中…" : paused ? "继续同步" : "开始同步";
+        runBtn.disabled = running || !currentId;
+        pauseBtn.style.display = running ? "" : "none";
+        pauseBtn.disabled = !running;
+        cancelBtn.style.display = running || paused ? "" : "none";
+        cancelBtn.disabled = !running && !paused;
+    };
     if (mobile) {
         // fs.watch 只在桌面端可用；已有任务保留原值，但移动端不让人新开实时同步
         const live = inputOf("#syfe-od-live");
@@ -200,6 +224,7 @@ export function openOdSyncDialog(plugin: any): void {
     const renderTasks = (): void => {
         if (tasks.length === 0) {
             tasksEl.innerHTML = `<div class="syfe-lansync__empty">还没有任务</div>`;
+            refreshRunButtons();
             return;
         }
         tasksEl.innerHTML = tasks.map(t => `
@@ -207,6 +232,7 @@ export function openOdSyncDialog(plugin: any): void {
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
                 <span class="syfe-lansync__task-sub">${esc(t.remotePath || t.localRoot)}</span>
             </div>`).join("");
+        refreshRunButtons();
     };
 
     const fillEditor = (): void => {
@@ -225,6 +251,7 @@ export function openOdSyncDialog(plugin: any): void {
         inputOf("#syfe-od-scope-plugin-data").checked = t?.scope?.pluginData === true;
         taOf("#syfe-od-include").value = t?.includeRules || "";
         taOf("#syfe-od-exclude").value = t?.excludeRules || "";
+        refreshRunButtons();
     };
 
     const setReport = (text: string): void => {
@@ -300,6 +327,7 @@ export function openOdSyncDialog(plugin: any): void {
             }
             void (async () => {
                 syncing = true;
+                refreshRunButtons();
                 try {
                     await saveCurrent(true);
                     const t = cur();
@@ -310,9 +338,26 @@ export function openOdSyncDialog(plugin: any): void {
                     setReport(`失败: ${(e as Error)?.message || e}`);
                 } finally {
                     syncing = false;
+                    refreshRunButtons();
                 }
             })();
         };
+    };
+
+    const stateHandler = (): void => refreshRunButtons();
+    window.addEventListener(OD_SYNC_STATE_EVENT, stateHandler);
+    const storageHandler = (e: StorageEvent): void => {
+        if (!e.key || e.key === OD_SYNC_STATE_KEY) {
+            reloadOdSyncStates();
+            refreshRunButtons();
+        }
+    };
+    window.addEventListener("storage", storageHandler);
+    const originalDestroy = dialog.destroy.bind(dialog);
+    (dialog as any).destroy = (): void => {
+        window.removeEventListener(OD_SYNC_STATE_EVENT, stateHandler);
+        window.removeEventListener("storage", storageHandler);
+        originalDestroy();
     };
 
     tasksEl.addEventListener("click", (e: MouseEvent) => {
@@ -415,14 +460,40 @@ export function openOdSyncDialog(plugin: any): void {
     q("#syfe-od-run").addEventListener("click", withTask(async (t) => {
         statusEl.textContent = "同步中...";
         const report = await runOdSyncTask(plugin, t, false, msg => (statusEl.textContent = msg));
-        t.lastSyncTs = Date.now();
-        await saveOdSyncTasks(plugin, tasks);
-        statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
-        setReport(formatReport(report));
+        if (report.cancelled) {
+            const paused = getOdSyncState(t.id)?.phase === "paused";
+            statusEl.textContent = paused
+                ? "已暂停，可点「继续同步」接着跑"
+                : "已取消，已完成部分保留";
+            setReport(formatReport(report, paused ? "paused" : "cancelled"));
+        } else {
+            t.lastSyncTs = Date.now();
+            await saveOdSyncTasks(plugin, tasks);
+            statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
+            setReport(formatReport(report));
+        }
     }));
 
+    q("#syfe-od-pause").addEventListener("click", () => {
+        if (!currentId) return;
+        if (!pauseOdSyncTask(currentId)) {
+            showMessage("当前没有正在运行的同步任务", 2500, "info");
+            return;
+        }
+        statusEl.textContent = "正在暂停：当前文件完成后停止…";
+    });
+
+    q("#syfe-od-cancel").addEventListener("click", () => {
+        if (!currentId) return;
+        if (!cancelOdSyncTask(currentId)) {
+            showMessage("当前没有正在运行的同步任务", 2500, "info");
+            return;
+        }
+        statusEl.textContent = "正在取消：当前文件完成后停止…";
+    });
+
     // 报告文本(与局域网同步同款分类;从 report 对象本地拼装,避免引 lan-sync 的展示函数)
-    function formatReport(report: {pushed: string[]; pulled: string[]; deletedRemote: string[]; remoteDeleted: string[]; deletedLocal?: string[]; conflicts: string[]; conflictCopies: string[]; skipped: string[]}): string {
+    function formatReport(report: {pushed: string[]; pulled: string[]; deletedRemote: string[]; remoteDeleted: string[]; deletedLocal?: string[]; conflicts: string[]; conflictCopies: string[]; skipped: string[]}, outcome?: "paused" | "cancelled"): string {
         const lines: string[] = [];
         const push = (label: string, list: string[]) => {
             if (list.length === 0) return;
@@ -440,6 +511,8 @@ export function openOdSyncDialog(plugin: any): void {
         push("冲突跳过", report.conflicts);
         push("其他跳过", report.skipped);
         if (lines.length === 0) lines.push("两侧已一致,无需同步");
+        if (outcome === "paused") lines.unshift("已暂停:以下为暂停前完成的部分");
+        else if (outcome === "cancelled") lines.unshift("已取消:以下为取消前完成的部分");
         return lines.join("\n");
     }
 

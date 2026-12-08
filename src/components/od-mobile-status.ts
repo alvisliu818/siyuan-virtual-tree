@@ -42,6 +42,10 @@ async function refresh(plugin: any): Promise<void> {
         labelFor(`同步中${running.length > 1 ? " " + running.length : ""}`, "run");
         return;
     }
+    if (states.some(s => s.phase === "paused")) {
+        labelFor("OneDrive 已暂停", "warn");
+        return;
+    }
     const failed = states.filter(s => s.phase === "error");
     const conflicts = states.reduce((n, s) => n + (Number(s.summary?.conflicts) || 0), 0);
     if (failed.length || conflicts > 0) {

@@ -484,15 +484,20 @@ const runningTasks = new Set<string>();
 // 内存态保存最新进度;开始/结束写 localStorage,让其他窗口也能看到。
 // 进度消息可能很密集,只在阶段变化时落盘,避免每个文件都写一次 localStorage。
 
+export type OdSyncRunPhase = "running" | "paused" | "done" | "error" | "cancelled";
+
 export interface OdSyncRunState {
     taskId: string;
-    phase: "running" | "done" | "error";
+    phase: OdSyncRunPhase;
     message: string;
     startedAt: number;
     finishedAt?: number;
     preview?: boolean;
     error?: string;
+    /** 运行被暂停或取消;两者都只保留已完成部分与基线,不会回滚文件 */
     cancelled?: boolean;
+    /** 暂停(而非取消):用户可用「继续同步」从差异处接着跑 */
+    paused?: boolean;
     summary?: {
         pushed: number;
         pulled: number;
@@ -525,9 +530,11 @@ function loadRunStates(): void {
             // 只有超过 30 分钟还没结束的才认为上次是被中断/崩溃留下的。
             const startedAt = Number(st.startedAt) || 0;
             const staleRunning = st.phase === "running" && startedAt > 0 && Date.now() - startedAt > 30 * 60_000;
-            const phase: OdSyncRunState["phase"] = st.phase === "running"
+            const rawPhase = String(st.phase || "");
+            const phase: OdSyncRunPhase = rawPhase === "running"
                 ? (staleRunning ? "error" : "running")
-                : (st.phase === "done" ? "done" : "error");
+                : rawPhase === "paused" || rawPhase === "cancelled" ? rawPhase
+                    : rawPhase === "done" ? "done" : "error";
             runStates.set(id, {
                 taskId: id,
                 phase,
@@ -536,6 +543,8 @@ function loadRunStates(): void {
                 finishedAt: Number(st.finishedAt) || Date.now(),
                 preview: st.preview === true,
                 error: staleRunning ? "上次同步被中断" : (st.error ? String(st.error) : undefined),
+                cancelled: st.cancelled === true || rawPhase === "cancelled" || undefined,
+                paused: st.paused === true || rawPhase === "paused" || undefined,
                 summary: st.summary,
             });
         }
@@ -593,6 +602,87 @@ export function isOdTaskRunning(taskId: string): boolean {
     return runningTasks.has(taskId);
 }
 
+// ----- 暂停/取消/继续 -----
+// 同步主循环每个文件之间检查 AbortSignal:暂停/取消都让当前文件先完成,基线按文件
+// 落盘,所以「继续同步」只需要重新跑一轮三方比对,已完成的文件会自动跳过。
+type OdSyncControlAction = "pause" | "cancel";
+interface ActiveOdRun {
+    taskId: string;
+    controller: AbortController;
+    intent?: OdSyncControlAction;
+}
+const activeRuns = new Map<string, ActiveOdRun>();
+const OD_CONTROL_KEY_PREFIX = "syfe-od-sync-control:";
+
+function applyOdControl(taskId: string, action: OdSyncControlAction): boolean {
+    const active = activeRuns.get(taskId);
+    if (!active) return false;
+    active.intent = action;
+    const st = runStates.get(taskId);
+    if (st?.phase === "running") {
+        publishOdState({
+            ...st,
+            message: action === "pause"
+                ? "正在暂停:当前文件完成后停止…"
+                : "正在取消:当前文件完成后停止…",
+        });
+    }
+    active.controller.abort();
+    return true;
+}
+
+function requestOdControl(taskId: string, action: OdSyncControlAction): boolean {
+    if (applyOdControl(taskId, action)) return true;
+    // 任务可能跑在另一个窗口(自动同步)。用 localStorage 命令让持有 active run
+    // 的窗口在 storage 事件里收到同一条暂停/取消指令。
+    try {
+        localStorage.setItem(OD_CONTROL_KEY_PREFIX + taskId, JSON.stringify({action, at: Date.now()}));
+    } catch {
+        // localStorage 不可用时退化为仅本窗口控制
+    }
+    // 本窗口没有 active run,但状态仍是 running:通常是插件刚重载、上次运行已中断。
+    // 把状态收敛成暂停/取消,避免 UI 永远显示「同步中」却无法操作。
+    const st = getOdSyncState(taskId);
+    if (st?.phase === "running") {
+        publishOdState({
+            ...st,
+            phase: action === "pause" ? "paused" : "cancelled",
+            message: action === "pause" ? "已暂停,可继续同步" : "同步已取消(已完成部分保留)",
+            error: undefined,
+            cancelled: true,
+            paused: action === "pause" || undefined,
+            finishedAt: Date.now(),
+        }, true);
+        return true;
+    }
+    return false;
+}
+
+/** 暂停当前任务:当前文件完成后停止,保留基线与已完成文件。 */
+export function pauseOdSyncTask(taskId: string): boolean {
+    return requestOdControl(taskId, "pause");
+}
+
+/** 取消当前任务:当前文件完成后停止,保留基线与已完成文件;下次可重新开始。 */
+export function cancelOdSyncTask(taskId: string): boolean {
+    const active = activeRuns.get(taskId);
+    if (active) return requestOdControl(taskId, "cancel");
+    const st = getOdSyncState(taskId);
+    if (st?.phase === "paused" || st?.phase === "running") {
+        publishOdState({
+            ...st,
+            phase: "cancelled",
+            message: "同步已取消(已完成部分保留)",
+            error: undefined,
+            cancelled: true,
+            paused: undefined,
+            finishedAt: Date.now(),
+        }, true);
+        return true;
+    }
+    return false;
+}
+
 /** 自动同步/实时同步上次尝试时间(用于面板估算下一次自动同步) */
 export function getOdAutoLastTry(taskId: string): number {
     return autoLastTry.get(taskId) || 0;
@@ -617,6 +707,36 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
     }
     runningTasks.add(task.id);
     const startedAt = Date.now();
+    const controller = new AbortController();
+    const active: ActiveOdRun = {taskId: task.id, controller};
+    activeRuns.set(task.id, active);
+    let detachExternal: (() => void) | undefined;
+    if (options?.signal) {
+        if (options.signal.aborted) controller.abort();
+        else {
+            const forward = (): void => controller.abort();
+            options.signal.addEventListener("abort", forward, {once: true});
+            detachExternal = () => options.signal?.removeEventListener("abort", forward);
+        }
+    }
+    let controlStorageHandler: ((e: StorageEvent) => void) | undefined;
+    if (typeof window !== "undefined") {
+        controlStorageHandler = (e: StorageEvent): void => {
+            if (e.key !== OD_CONTROL_KEY_PREFIX + task.id || !e.newValue) return;
+            if (activeRuns.get(task.id) !== active) return;
+            try {
+                const cmd = JSON.parse(e.newValue);
+                if (Date.now() - Number(cmd?.at) > 15_000) return;
+                if (cmd?.action === "pause" || cmd?.action === "cancel") {
+                    active.intent = cmd.action;
+                    controller.abort();
+                }
+            } catch {
+                // 坏命令忽略
+            }
+        };
+        window.addEventListener("storage", controlStorageHandler);
+    }
     let state: OdSyncRunState = {
         taskId: task.id,
         phase: "running",
@@ -653,7 +773,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
                 ? Math.min(task.maxFileBytes, odMaxFileBytes())
                 : odMaxFileBytes(),
             choices: options?.choices,
-            signal: options?.signal,
+            signal: controller.signal,
             pathFilter: odScopeFilter(task),
             contentHooks: {
                 autoMergeText: {
@@ -669,12 +789,19 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             },
         });
         await flushDeletions();
+        const paused = !!report.cancelled && active.intent === "pause";
+        const cancelled = !!report.cancelled;
         state = {
             ...state,
-            phase: "done",
-            message: report.cancelled ? "同步已取消(已完成部分保留)" : (preview ? "预览完成" : "同步完成"),
+            phase: paused ? "paused" : cancelled ? "cancelled" : "done",
+            message: paused
+                ? "同步已暂停,可继续"
+                : cancelled
+                    ? "同步已取消(已完成部分保留)"
+                    : (preview ? "预览完成" : "同步完成"),
             finishedAt: Date.now(),
-            cancelled: report.cancelled || undefined,
+            cancelled: cancelled || undefined,
+            paused: paused || undefined,
             summary: {
                 pushed: report.pushed.length,
                 pulled: report.pulled.length,
@@ -691,7 +818,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
                 startedAt,
                 preview,
                 report,
-                phase: report.cancelled ? "cancelled" : "done",
+                phase: paused ? "paused" : cancelled ? "cancelled" : "done",
                 message: state.message,
             });
         } catch {
@@ -717,6 +844,11 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
         publishOdState(state, true);
         throw e;
     } finally {
+        detachExternal?.();
+        if (controlStorageHandler && typeof window !== "undefined") {
+            window.removeEventListener("storage", controlStorageHandler);
+        }
+        if (activeRuns.get(task.id) === active) activeRuns.delete(task.id);
         runningTasks.delete(task.id);
     }
 }
@@ -802,6 +934,8 @@ async function odAutoTick(plugin: PluginWithConfig): Promise<void> {
         const minutes = Number(task.autoMinutes) || 0;
         if (minutes <= 0) continue;
         if (runningTasks.has(task.id)) continue;
+        // 用户手动暂停后,自动同步不再自动恢复;必须手动「继续同步」。
+        if (getOdSyncState(task.id)?.phase === "paused") continue;
         const last = Math.max(Number(task.lastSyncTs) || 0, autoLastTry.get(task.id) || 0);
         if (now - last < minutes * 60_000) continue;
         autoLastTry.set(task.id, now);
@@ -823,12 +957,15 @@ async function odAutoTick(plugin: PluginWithConfig): Promise<void> {
                 continue;
             }
             const report = await runOdSyncTask(plugin, task, false);
-            // 回写 lastSyncTs:重新读配置,避免覆盖对话框里未保存的编辑
-            const fresh = parseOdSyncTasks(plugin.config?.odSyncTasks);
-            const hit = fresh.find(t => t.id === task.id);
-            if (hit) {
-                hit.lastSyncTs = Date.now();
-                await saveOdSyncTasks(plugin, fresh);
+            // 回写 lastSyncTs:重新读配置,避免覆盖对话框里未保存的编辑。
+            // 暂停/取消不是完整同步,不能更新「上次同步」时间。
+            if (!report.cancelled) {
+                const fresh = parseOdSyncTasks(plugin.config?.odSyncTasks);
+                const hit = fresh.find(t => t.id === task.id);
+                if (hit) {
+                    hit.lastSyncTs = Date.now();
+                    await saveOdSyncTasks(plugin, fresh);
+                }
             }
             console.log("[siyuan-file-editor] OneDrive 自动同步完成:", formatLanSyncReport(report));
         } catch (e) {
@@ -934,6 +1071,7 @@ async function runLiveSync(taskId: string): Promise<void> {
     const live = liveWatches.get(taskId);
     if (!task?.liveSync || !live || Date.now() < live.suppressUntil) return;
     if (runningTasks.has(task.id)) return;
+    if (getOdSyncState(task.id)?.phase === "paused") return;
     const lock = acquireAutoLock(task.id);
     if (!lock) return;
     try {
@@ -943,11 +1081,13 @@ async function runLiveSync(taskId: string): Promise<void> {
         }
         const report = await runOdSyncTask(plugin, task, false);
         live.suppressUntil = Date.now() + 5000;
-        const fresh = parseOdSyncTasks(plugin.config?.odSyncTasks);
-        const hit = fresh.find(t => t.id === task.id);
-        if (hit) {
-            hit.lastSyncTs = Date.now();
-            await saveOdSyncTasks(plugin, fresh);
+        if (!report.cancelled) {
+            const fresh = parseOdSyncTasks(plugin.config?.odSyncTasks);
+            const hit = fresh.find(t => t.id === task.id);
+            if (hit) {
+                hit.lastSyncTs = Date.now();
+                await saveOdSyncTasks(plugin, fresh);
+            }
         }
         console.log("[siyuan-file-editor] OneDrive 实时同步完成:", formatLanSyncReport(report));
     } catch (e) {

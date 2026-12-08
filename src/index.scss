@@ -15305,6 +15305,16 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     opacity: .9;
 }
 
+.syfe-odsync__dot--paused {
+    background: #e6a23c;
+    opacity: 1;
+}
+
+.syfe-odsync__dot--cancelled {
+    background: #909399;
+    opacity: .8;
+}
+
 .syfe-odsync__dot--error {
     background: var(--b3-card-error-color);
     opacity: 1;

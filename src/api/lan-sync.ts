@@ -1192,7 +1192,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     onProgress?.("扫描本地与远端...");
     const allowPath = (rel: string): boolean => relPathAllowed(rules, rel) && (!pathFilter || pathFilter(rel));
     const allLocal = await localFs.scan(localRoot, rel => allowPath(rel));
+    if (checkAbort()) return report;
     const allRemote = await remote.list();
+    if (checkAbort()) return report;
     // 任务规则只作用于**同步范围**(双方都按同一套规则过滤,范围不一致的一侧条目按"另一侧不存在"处理)
     const local: Record<string, FileMeta> = {};
     for (const [rel, st] of Object.entries(allLocal)) {

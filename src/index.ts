@@ -106,7 +106,7 @@ import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, runLanSyncTask, parseLanSyncTasks, formatLanSyncReport} from "./api/lan-sync";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
-import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync} from "./api/onedrive-sync";
+import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions} from "./api/od-versions";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
@@ -1419,9 +1419,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             });
         } else {
             for (const task of tasks) {
+                const paused = getOdSyncState(task.id)?.phase === "paused";
                 menu.addItem({
                     icon: "iconRefresh",
-                    label: `立即同步 · ${task.name || task.id}`,
+                    label: `${paused ? "继续同步" : "开始同步"} · ${task.name || task.id}`,
                     click: () => void this.runOdSyncFromEntry(task.id),
                 });
             }
@@ -1505,6 +1506,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         showMessage(`OneDrive 同步开始:${task.name || task.id}`, 3000, "info");
         try {
             const report = await runOdSyncTask(this as any, task, false);
+            if (report.cancelled) {
+                showMessage(
+                    `OneDrive 同步已${getOdSyncState(task.id)?.phase === "paused" ? "暂停" : "取消"}:推送 ${report.pushed.length} · 拉取 ${report.pulled.length}`,
+                    5000,
+                    "info",
+                );
+                return;
+            }
             task.lastSyncTs = Date.now();
             await saveOdSyncTasks(this as any, tasks);
             const summary = `推送 ${report.pushed.length} · 拉取 ${report.pulled.length} · 删除远端 ${report.deletedRemote.length} · 跳过 ${report.skipped.length}`;
