@@ -17,6 +17,9 @@ import {DirEntry} from "../types";
 import {isOneDrivePath, oneDrivePathBody, OD_PREFIX} from "../utils/onedrive-path";
 import {basename, dirname} from "../utils/path";
 import {httpRequest} from "./http";
+import {nodeDownloadToFile} from "./http-download";
+import {odBrowserDownloadResumable, OD_BROWSER_CACHE_UNAVAILABLE} from "./onedrive-browser-resume";
+import {getNativeRequire} from "../utils/native-require";
 import {STORAGE_OD_CONFIG} from "../constants";
 
 export const GRAPH = "https://graph.microsoft.com/v1.0";
@@ -617,10 +620,291 @@ export async function odDelta(vPath: string, deltaLink?: string): Promise<{items
 
 // ==== 下载 ====
 
-export async function odDownloadFile(vPath: string): Promise<ArrayBuffer> {
+interface OdDownloadMeta {
+    /** 用于 If-Range 的强校验值(优先 ETag,其次 Last-Modified) */
+    validator?: string;
+    /** 完整文件大小;只用来判断临时文件是否已经下完 */
+    total?: number;
+    updatedAt?: number;
+}
+
+interface OdDownloadCache {
+    fs: any;
+    dir: string;
+    partPath: string;
+    metaPath: string;
+}
+
+// 断点缓存放系统临时目录(不能在插件数据目录:同步 data/storage 时会把 .part 一起上传)。
+// key 里带上任务 id/账号/根模式,避免两个任务或换账号后同路径互相覆盖。
+function odDownloadCacheFor(cloud: string, scope?: string): OdDownloadCache | null {
+    const req = getNativeRequire();
+    if (!req) return null;
+    try {
+        const fs = req("fs");
+        const os = req("os");
+        const path = req("path");
+        const crypto = req("crypto");
+        if (!fs?.promises || !os?.tmpdir || !path?.join || !crypto?.createHash) return null;
+        const dir = path.join(os.tmpdir(), "siyuan-virtual-tree", "onedrive-download");
+        const key = crypto.createHash("sha256")
+            .update(`${scope || ""}|${odConfig.account || ""}|${odRootMode()}|${cloud}`)
+            .digest("hex");
+        return {
+            fs,
+            dir,
+            partPath: path.join(dir, key + ".part"),
+            metaPath: path.join(dir, key + ".json"),
+        };
+    } catch {
+        return null;
+    }
+}
+
+async function odReadDownloadMeta(cache: OdDownloadCache): Promise<OdDownloadMeta | null> {
+    try {
+        const raw = await cache.fs.promises.readFile(cache.metaPath, "utf8");
+        const data = JSON.parse(raw);
+        if (!data || typeof data !== "object") return null;
+        const total = Number(data.total);
+        return {
+            validator: typeof data.validator === "string" && data.validator ? data.validator : undefined,
+            total: Number.isFinite(total) && total >= 0 ? total : undefined,
+            updatedAt: Number(data.updatedAt) || 0,
+        };
+    } catch {
+        return null;
+    }
+}
+
+async function odWriteDownloadMeta(cache: OdDownloadCache, meta: OdDownloadMeta): Promise<void> {
+    await cache.fs.promises.writeFile(cache.metaPath, JSON.stringify(meta), "utf8");
+}
+
+async function odDownloadPartSize(cache: OdDownloadCache): Promise<number> {
+    try {
+        const st = await cache.fs.promises.stat(cache.partPath);
+        return st && st.isFile() ? Number(st.size) || 0 : 0;
+    } catch {
+        return 0;
+    }
+}
+
+async function odDiscardDownload(cache: OdDownloadCache): Promise<void> {
+    try {
+        await cache.fs.promises.rm(cache.partPath, {force: true});
+    } catch {
+        // 临时文件清理失败不影响重下
+    }
+    try {
+        await cache.fs.promises.rm(cache.metaPath, {force: true});
+    } catch {
+        // 同上
+    }
+}
+
+async function odFinishDownload(cache: OdDownloadCache): Promise<ArrayBuffer> {
+    const buf = await cache.fs.promises.readFile(cache.partPath);
+    await odDiscardDownload(cache);
+    const out = new Uint8Array(buf.length);
+    out.set(buf);
+    return out.buffer as ArrayBuffer;
+}
+
+function odParseContentRange(value: string | undefined): {start: number; total?: number} | null {
+    const m = /bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec(String(value || ""));
+    if (!m) return null;
+    const start = Number(m[1]);
+    const total = m[3] === "*" ? undefined : Number(m[3]);
+    if (!Number.isFinite(start) || start < 0) return null;
+    if (total !== undefined && (!Number.isFinite(total) || total < 0)) return null;
+    return {start, total};
+}
+
+function odDownloadTotal(status: number, headers: Record<string, string>, meta: OdDownloadMeta | null): number | undefined {
+    if (status === 206) {
+        const cr = odParseContentRange(headers["content-range"]);
+        if (cr?.total !== undefined) return cr.total;
+        return meta?.total;
+    }
+    const length = Number(headers["content-length"]);
+    return Number.isFinite(length) && length >= 0 ? length : undefined;
+}
+
+function odDownloadValidator(headers: Record<string, string>): string | undefined {
+    const etag = String(headers.etag || "").trim();
+    if (etag) return etag;
+    const lastModified = String(headers["last-modified"] || "").trim();
+    return lastModified || undefined;
+}
+
+// 桌面端:流式写临时文件 + Range/If-Range 续传。
+// 进程退出时未完成的 .part 会留在系统临时目录,下一次同步从已有字节继续;
+// 云端文件变化(If-Range 不匹配)时服务端返回 200,自动从头覆盖,避免拼出坏文件。
+async function odDownloadResumable(cloud: string, cache: OdDownloadCache): Promise<ArrayBuffer> {
+    await cache.fs.promises.mkdir(cache.dir, {recursive: true});
+    let meta = await odReadDownloadMeta(cache);
+    let size = await odDownloadPartSize(cache);
+
+    // 已经完整落盘但还没来得及返回给同步引擎(上次退出在最后一步):直接读回
+    if (meta?.total !== undefined && size > meta.total) {
+        await odDiscardDownload(cache);
+        meta = null;
+        size = 0;
+    } else if (meta?.total !== undefined && size === meta.total) {
+        if (meta.validator || meta.total === 0) {
+            return await odFinishDownload(cache);
+        }
+        await odDiscardDownload(cache);
+        meta = null;
+        size = 0;
+    }
+
+    // 没有校验值就无法安全判断"旧前半段"是否仍属于当前云端版本,宁可重下
+    if (size > 0 && (!meta || !meta.validator || meta.total === undefined)) {
+        await odDiscardDownload(cache);
+        meta = null;
+        size = 0;
+    }
+
+    let offset = size;
+
+    for (let attempt = 0; attempt < 6; attempt++) {
+        const token = await ensureAccessToken();
+        const headers: Record<string, string> = {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/json",
+        };
+        if (offset > 0 && meta?.validator) {
+            headers.Range = `bytes=${offset}-`;
+            headers["If-Range"] = meta.validator;
+        }
+        const res = await nodeDownloadToFile(graphUrl(graphItemPath(cloud) + ":/content"), {
+            headers,
+            filePath: cache.partPath,
+            append: offset > 0,
+            // 响应头一到就把总大小/ETag 落盘:进程在这之后退出,.part 仍然可续传。
+            // 200 表示从头覆盖,先把旧半段清空,避免旧前缀和新内容拼在一起。
+            onResponse: async (status, responseHeaders) => {
+                if (status !== 200 && status !== 206) return;
+                if (status === 200 && offset > 0) {
+                    await cache.fs.promises.writeFile(cache.partPath, "");
+                }
+                const total = odDownloadTotal(status, responseHeaders, meta);
+                const nextMeta: OdDownloadMeta = {
+                    validator: odDownloadValidator(responseHeaders) || meta?.validator,
+                    total: total !== undefined ? total : 0,
+                    updatedAt: Date.now(),
+                };
+                await odWriteDownloadMeta(cache, nextMeta);
+                meta = nextMeta;
+            },
+        });
+
+        if (res.status === 401) {
+            // 令牌失效:刷新后从同一 offset 继续,不丢已下载字节
+            await refreshAccessToken();
+            continue;
+        }
+        if (res.status === 416) {
+            // 本地 offset 已经超过云端文件大小(云端变小):丢掉旧缓存重下
+            console.warn("[siyuan-file-editor] OneDrive 续传区间无效,重新下载:", cloud);
+            await odDiscardDownload(cache);
+            meta = null;
+            offset = 0;
+            continue;
+        }
+        if (RETRYABLE_STATUS.has(res.status)) {
+            const retryAfter = Number(res.headers?.["retry-after"]);
+            const delay = Number.isFinite(retryAfter) && retryAfter > 0
+                ? Math.min(retryAfter * 1000, 30_000)
+                : Math.min(1000 * Math.pow(2, attempt), 16_000);
+            console.warn(`[siyuan-file-editor] OneDrive 下载 ${res.status} 限流,${Math.round(delay / 1000)}s 后重试(${attempt + 1}/6)`);
+            await sleep(delay + Math.floor(Math.random() * 250));
+            continue;
+        }
+        if (res.status >= 400) {
+            let body: any = null;
+            try {
+                body = res.bodyText ? JSON.parse(res.bodyText) : null;
+            } catch {
+                body = {error: {message: res.bodyText.slice(0, 200)}};
+            }
+            throw graphError(body, "下载", res.status);
+        }
+
+        const cr = odParseContentRange(res.headers["content-range"]);
+        // 206 的起点必须等于本地已有字节;不一致说明服务端返回了错误区间
+        if (res.status === 206 && (!cr || cr.start !== offset)) {
+            console.warn("[siyuan-file-editor] OneDrive 续传响应区间不匹配,重新下载:", cloud, `${cr?.start} != ${offset}`);
+            await odDiscardDownload(cache);
+            meta = null;
+            offset = 0;
+            continue;
+        }
+        // 续传时云端总大小变化 = 文件已被替换,旧前半段作废
+        if (offset > 0 && res.status === 206 && meta?.total !== undefined
+            && cr?.total !== undefined && meta.total !== cr.total) {
+            console.warn("[siyuan-file-editor] OneDrive 云端文件大小变化,重新下载:", cloud, `${meta.total} -> ${cr.total}`);
+            await odDiscardDownload(cache);
+            meta = null;
+            offset = 0;
+            continue;
+        }
+        if (offset > 0 && res.status === 200) {
+            console.warn("[siyuan-file-editor] OneDrive 云端文件已变化或不支持 Range,从头下载:", cloud);
+        }
+
+        const total = odDownloadTotal(res.status, res.headers, meta);
+        const actual = await odDownloadPartSize(cache);
+        const nextMeta: OdDownloadMeta = {
+            validator: odDownloadValidator(res.headers) || meta?.validator,
+            total: total !== undefined ? total : actual,
+            updatedAt: Date.now(),
+        };
+        await odWriteDownloadMeta(cache, nextMeta);
+
+        // 连接正常结束但字节数不足(CDN 提前断开):保留 .part 与 meta,下一轮续传
+        if (total !== undefined && actual !== total) {
+            throw new Error(`OneDrive 下载未完成(已保存 ${actual} / ${total} 字节),下次同步将从断点继续`);
+        }
+        return await odFinishDownload(cache);
+    }
+    throw new Error("OneDrive 下载重试次数过多,已保留断点,请稍后再试");
+}
+
+export async function odDownloadFile(vPath: string, cacheScope?: string): Promise<ArrayBuffer> {
     const cloud = cloudDirOf(vPath);
     if (!cloud || cloud === "/") throw new Error("OneDrive 根目录不是文件");
-    return await odGraphBytes("GET", graphItemPath(cloud) + ":/content");
+    const cache = odDownloadCacheFor(cloud, cacheScope);
+    // 桌面端/Node 集成:流式写系统临时文件 + Range 续传
+    if (cache) return await odDownloadResumable(cloud, cache);
+    // 移动端/浏览器:按 4MB 分片写入工作空间 /temp,再用 Range 续传。
+    // 内核临时目录不可用时回退原来的整包下载(仍然不能续传,但不影响同步本身)。
+    try {
+        return await odBrowserDownloadResumable({
+            cloud,
+            cacheScope: `${cacheScope || ""}|${odConfig.account || ""}|${odRootMode()}`,
+            contentUrl: graphUrl(graphItemPath(cloud) + ":/content"),
+            getToken: ensureAccessToken,
+            refreshToken: refreshAccessToken,
+            makeError: (status, bodyText) => {
+                let body: any = null;
+                try {
+                    body = bodyText ? JSON.parse(bodyText) : null;
+                } catch {
+                    body = {error: {message: bodyText.slice(0, 200)}};
+                }
+                return graphError(body, "下载", status);
+            },
+        });
+    } catch (e) {
+        if ((e as any)?.code === OD_BROWSER_CACHE_UNAVAILABLE) {
+            console.warn("[siyuan-file-editor] OneDrive 移动端断点续传不可用,回退整包下载:", (e as Error)?.message || e);
+            return await odGraphBytes("GET", graphItemPath(cloud) + ":/content");
+        }
+        throw e;
+    }
 }
 
 // ==== 上传(≤4MB 简单 PUT;更大走上传会话分片)====

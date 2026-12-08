@@ -424,7 +424,7 @@ function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
             }
         },
         async read(rel: string): Promise<{dataBase64: string; size: number; mtimeMs: number}> {
-            const buf = new Uint8Array(await odDownloadFile(vPathOf(rel)));
+            const buf = new Uint8Array(await odDownloadFile(vPathOf(rel), task.id));
             return {dataBase64: bytesToBase64(buf), size: buf.length, mtimeMs: 0};
         },
         async write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}> {

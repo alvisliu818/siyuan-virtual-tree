@@ -892,17 +892,27 @@ const kernelSyncFs: SyncFs = {
                 } else {
                     count++;
                     const updated = Number((e as any).updated);
-                    const meta: FileMeta = {
+                    let meta: FileMeta = {
                         size: Number(e.size) || 0,
                         mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : 0,
                     };
+                    // 移动端 putFile 后 readDir 可能短暂返回 0 字节(目录缓存未刷新)。
+                    // 这种文件如果按 0 字节参与比对,会被误判成"本机改坏了"甚至重下;
+                    // 用 readBinaryFile 回读真实长度修正一次。
+                    let probed: Uint8Array | undefined;
+                    if (meta.size === 0) {
+                        try {
+                            probed = new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
+                            meta = {...meta, size: probed.length};
+                        } catch { /* 真 0 字节或读失败,保持原值 */ }
+                    }
                     // 8MB 以内算 SHA-256;命中缓存(同 size+mtime)不再读文件
                     if (meta.size <= HASH_MAX_BYTES) {
                         const key = hashKey(root, childRel, meta.size, meta.mtimeMs);
                         let hash = cachedHash(key);
                         if (!hash) {
                             try {
-                                const buf = new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
+                                const buf = probed || new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
                                 if (buf.length === meta.size) {
                                     const h = await sha256Hex(buf);
                                     if (h) hash = rememberHash(key, h);
@@ -945,6 +955,21 @@ const kernelSyncFs: SyncFs = {
             const name = rel.includes("/") ? rel.slice(rel.lastIndexOf("/") + 1) : rel;
             const entries = (await readDir(parent)) as DirEntry[];
             const hit = (entries || []).find(e => e.name === name && !e.isDir);
+            const full = joinPath(root, rel);
+            // putFile 刚写完时 readDir 可能是旧目录缓存:命中 0 字节或完全没命中,
+            // 用 readBinaryFile 回读一次真实长度,避免把刚落盘的文件判成写入失败。
+            if (!hit || (Number(hit.size) || 0) === 0) {
+                try {
+                    const buf = new Uint8Array(await readBinaryFile(full));
+                    if (!hit || buf.length > 0) {
+                        const updated = Number((hit as any)?.updated);
+                        return {
+                            size: buf.length,
+                            mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : Math.floor(Date.now() / 1000) * 1000,
+                        };
+                    }
+                } catch { /* 真 0 字节或读失败,继续按 readDir 结果 */ }
+            }
             if (!hit) return null;
             const updated = Number((hit as any).updated);
             return {
@@ -1332,6 +1357,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(localHash ? {localHash} : {}),
             ...(wr?.hash ? {remoteHash: wr.hash} : {}),
         });
+        // 每个文件完成后立即落盘基线:批量同步中途退出时,
+        // 已完成的文件必须被下一次扫描识别为"已同步",不能重新下载/上传。
+        if (!preview) await flushBaseline(plugin);
         if (!preview && contentHooks?.onSyncedVersion) {
             try {
                 await contentHooks.onSyncedVersion(rel, buf.dataBase64, meta.size);
@@ -1370,6 +1398,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(localHash ? {localHash} : {}),
             ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
         });
+        // 文件已经真正写回本端(stat 校验通过)才提交;提交后立刻持久化,
+        // 保证用户中途退出/刷新后,下一轮扫描不会把该文件当成"远端新增"重下。
+        if (!preview) await flushBaseline(plugin);
         if (!preview && contentHooks?.onSyncedVersion) {
             try {
                 await contentHooks.onSyncedVersion(rel, buf.dataBase64, rmeta.size);
@@ -1808,6 +1839,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     }
     return report;
     } catch (e) {
+        // 取消/中断/异常也要把已经提交的文件基线落盘,
+        // 否则下一次同步会按旧基线重新下载这些"已完成"的文件。
+        if (!preview) await flushBaseline(plugin);
         if (aborted()) {
             report.cancelled = true;
             return report;
