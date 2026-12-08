@@ -2951,7 +2951,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.mobileDefaultReadOnlyInput = document.createElement("input");
         this.mobileDefaultReadOnlyInput.type = "checkbox";
         this.mobileDefaultReadOnlyInput.className = "b3-switch";
-        addRow("openFiles", "移动端默认禁用编辑", "移动端打开文件时先进入只读,需要修改时点顶部「启用编辑」;文档树工具栏的锁按钮也能快速切换这个默认值。桌面端不受影响", this.mobileDefaultReadOnlyInput);
+        addRow("openFiles", "移动端默认禁用编辑", "默认开启;移动端打开文件时先进入只读,需要修改时点顶部「编辑」;文档树工具栏的锁按钮也能快速切换这个默认值。桌面端不受影响", this.mobileDefaultReadOnlyInput);
 
         // Markdown 编辑器引擎(live 态的编辑面;对新开页签生效)
         this.markdownEditorSelect = document.createElement("select");
@@ -4544,7 +4544,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             cm6GutterOpacity: Math.min(1, Math.max(0, parseFloat(this.cm6GutterOpacityInput?.value || "0.4") || 0.4)),
             cm6HighlightActiveLine: this.cm6HighlightActiveLineInput?.checked ?? false,
             globalReadingMode: this.globalReadingModeInput?.checked ?? true,
-            mobileDefaultReadOnly: this.mobileDefaultReadOnlyInput?.checked ?? false,
+            mobileDefaultReadOnly: this.mobileDefaultReadOnlyInput?.checked ?? true,
             versionKeepCount: Math.max(0, parseInt(this.versionKeepCountInput?.value || "10", 10) || 0),
             deleteMode: ((this.deleteModeSelect?.value || "plugin") as "plugin" | "system"),
             filesBacklinkScanAllText: this.backlinkScanAllTextInput?.checked ?? true,
