@@ -32,8 +32,6 @@ import {createNotebookTabConfig} from "./tabs/notebook-tab";
 import {createExcalidrawTabConfig} from "./tabs/excalidraw-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
-import {createTineTabConfig, openTinePicker, openTineTab} from "./tabs/tine-tab";
-import {stopTineServer} from "./tine/server";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
 import {createTerminalTabConfig, openTerminalTab, applyTerminalStatusBarVisibility} from "./tabs/terminal-tab";
 import {createMountTreeTabConfig, openMountTreeTab} from "./tabs/mount-tree-tab";
@@ -334,6 +332,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.settingsPanel.addPage({id: "codeRender", label: "代码块渲染", build: () => host});
     }
     private searchMaxSizeInput?: HTMLInputElement;
+    private searchWeightRulesInput?: HTMLTextAreaElement;
     private fileTreeRootInput?: HTMLInputElement;
     // 全局搜索服务地址(Everything 文件名 / AnyTXT 全文)
     private searchEverythingUrlInput?: HTMLInputElement;
@@ -844,10 +843,6 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addTab(asSiyuanCustom(createDiffTabConfig(this as any)));
         // 消息中心(snackbar 归档)
         this.addTab(asSiyuanCustom(createMessagesTabConfig(this as any)));
-        // Tine 大纲编辑器(本地 Markdown 的整篇大纲)
-        this.addTab(asSiyuanCustom(createTineTabConfig(this as any)));
-        // 运行时也挂一个公开入口：命令面板/文件树之外，脚本与其他插件可直接调用
-        (this as any).openTine = (path: string) => openTineTab(this as any, path);
         this.addTab(asSiyuanCustom(createTerminalTabConfig(this as any)));
         // 习惯与目标:全屏面板 Tab。工厂必须始终注册(布局恢复可能带着 planner 页签;
         // 功能开关只控制数据引擎与入口可见性,不控制 Tab 工厂)
@@ -880,7 +875,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 思源文档双链补全:[[ 留给思源原生引用,[[: 弹插件的任意文件补全
         // (落地 [名称](file:///...),支持 :行号 / #标题 与思源块);
         // 浮层上 Esc 可让行给原生 [[。设置里可关,关掉则完全只有原生 [[
-        registerDocWikilinkHint(() => this.config.docWikilinkHint !== false);
+        registerDocWikilinkHint(
+            () => this.config.docWikilinkHint !== false,
+            () => this.config.searchWeightRules || "",
+        );
 
         // 双链:文件保存后失效反链/出链缓存,并让目标文件已打开的双链面板立即重扫
         // (onDidSaveModel 是统一保存出口:Ctrl+S / 关闭确认 / 命令面板都走这里)
@@ -929,7 +927,6 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         };
         window.addEventListener(ICON_THEME_CHANGED_EVENT, onIconThemeChanged);
         onDispose(() => window.removeEventListener(ICON_THEME_CHANGED_EVENT, onIconThemeChanged));
-        onDispose(() => stopTineServer());
 
         // 命令:全局搜索
         this.addCommand({
@@ -1033,12 +1030,6 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openBrowser",
             hotkey: "",
             callback: () => openWebBrowserDialog(this as any),
-        });
-        // Tine 大纲编辑器(从本地 Markdown 里选一篇)
-        this.addCommand({
-            langKey: "openTineOutline",
-            hotkey: "",
-            callback: () => void openTinePicker(this as any, WORKSPACE_ROOT),
         });
         this.addCommand({
             langKey: "openRecorder",
@@ -2708,11 +2699,6 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const nowIn = await toggleInGroup(this as any, "favorites", item);
         showMessage(nowIn ? "已收藏" : "已取消收藏", 2000, "info");
     }
-    // 用 Tine 大纲编辑器打开一篇本地 Markdown（文件树右键与命令面板共用）
-    async openTine(path: string): Promise<void> {
-        await openTineTab(this as any, path);
-    }
-
     // 打开搜索面板
     openSearch(rootPath?: string): void {
         openSearchTab(this as any, rootPath || this.config.fileTreeRoot || WORKSPACE_ROOT);
@@ -3808,6 +3794,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.searchMaxSizeInput.max = "10240";
         addRow("fileTree", "搜索最大文件大小(KB)", "超过此大小的文件不参与搜索", this.searchMaxSizeInput);
 
+        // 路径权重规则：快速切换 + [[: 双链补全共用，逐行 `权重:正则`
+        this.searchWeightRulesInput = document.createElement("textarea");
+        this.searchWeightRulesInput.className = "b3-text-field fn__block";
+        this.searchWeightRulesInput.rows = 3;
+        this.searchWeightRulesInput.placeholder = "10:^Important/\n5:^Journal/";
+        this.searchWeightRulesInput.style.minWidth = "280px";
+        this.searchWeightRulesInput.style.fontFamily = "var(--b3-font-family-code)";
+        this.searchWeightRulesInput.style.resize = "vertical";
+        addRow("fileTree", "搜索路径权重", "逐行一条 `权重:正则`，例如 `10:^Important/`；路径命中第一条规则生效，权重越大越靠前。作用于快速切换结果和思源文档里的 [[: 双链补全；留空关闭", this.searchWeightRulesInput);
+
         // 本地搜索服务地址:全局搜索面板的「Everything」「AnyTXT」两个范围用
         this.searchEverythingUrlInput = document.createElement("input");
         this.searchEverythingUrlInput.className = "b3-text-field";
@@ -4319,6 +4315,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.searchMaxSizeInput) {
             this.searchMaxSizeInput.value = String(Math.round(this.config.searchMaxFileSize / 1024));
         }
+        if (this.searchWeightRulesInput) this.searchWeightRulesInput.value = this.config.searchWeightRules || "";
         if (this.fileTreeRootInput) this.fileTreeRootInput.value = this.config.fileTreeRoot;
         if (this.searchEverythingUrlInput) this.searchEverythingUrlInput.value = this.config.searchEverythingUrl || DEFAULT_CONFIG.searchEverythingUrl;
         if (this.searchAnytxtUrlInput) this.searchAnytxtUrlInput.value = this.config.searchAnytxtUrl || DEFAULT_CONFIG.searchAnytxtUrl;
@@ -4491,6 +4488,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             formatOnSave: getResolved("editor.formatOnSave") === true,
             showMinimap: getResolved("editor.minimap.enabled") !== false,
             searchMaxFileSize: (parseInt(this.searchMaxSizeInput?.value || "1024", 10)) * 1024,
+            searchWeightRules: this.searchWeightRulesInput?.value || "",
             fileTreeRoot: (this.fileTreeRootInput?.value || "").trim() || "/data",
             searchEverythingUrl: (this.searchEverythingUrlInput?.value || "").trim() || DEFAULT_CONFIG.searchEverythingUrl,
             searchAnytxtUrl: (this.searchAnytxtUrlInput?.value || "").trim() || DEFAULT_CONFIG.searchAnytxtUrl,

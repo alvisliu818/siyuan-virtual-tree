@@ -14,6 +14,7 @@ import {buildBm25Corpus, bm25TermScore, type Bm25Corpus} from "../utils/bm25";
 import {cjkFallbackTerms} from "../utils/cjk-tokenize";
 import {isImageAiIndexPath, loadImageIndexEntries, loadImageIndexManifest, type ImageAiIndex} from "../api/image-index";
 import {querySQL} from "../api/file";
+import {rankByWeight, weightRulesFromSetting, type WeightRule} from "../utils/weight-rules";
 
 const MAX_RESULTS = 60;
 const MAX_INDEX_FILES = 20000;
@@ -112,7 +113,7 @@ function fuzzyScore(file: QuickFile, token: string): number {
     return 320 - Math.min(220, gap * 12);
 }
 
-function rankFiles(files: QuickFile[], query: string, imageByPath?: Map<string, ImageSearchEntry>): QuickResult[] {
+function rankFiles(files: QuickFile[], query: string, imageByPath?: Map<string, ImageSearchEntry>, rules: readonly WeightRule[] = []): QuickResult[] {
     const parsed = parseQuery(query);
     if (!parsed.tokens.length && !parsed.excludes.length && !parsed.ext) {
         return files.slice(0, MAX_RESULTS).map(file => ({...file}));
@@ -143,10 +144,11 @@ function rankFiles(files: QuickFile[], query: string, imageByPath?: Map<string, 
         score += Math.max(0, 80 - file.name.length);
         scored.push({file, score, snippet: snippet || undefined});
     }
-    scored.sort((a, b) => b.score - a.score
+    const ranked = scored.sort((a, b) => b.score - a.score
         || a.file.name.length - b.file.name.length
-        || a.file.path.localeCompare(b.file.path));
-    return scored.slice(0, MAX_RESULTS).map((x) => ({...x.file, snippet: x.snippet}));
+        || a.file.path.localeCompare(b.file.path))
+        .map((x) => ({...x.file, snippet: x.snippet}));
+    return rankByWeight(ranked, rules).slice(0, MAX_RESULTS);
 }
 
 function countOccurrences(text: string, token: string, limit: number): number {
@@ -239,9 +241,10 @@ function rankFilesWithContent(
     corpus: Bm25Corpus<MarkdownContentFile>,
     query: string,
     imageByPath?: Map<string, ImageSearchEntry>,
+    rules: readonly WeightRule[] = [],
 ): QuickResult[] {
     const parsed = parseQuery(query);
-    if (!parsed.tokens.length) return rankFiles(files, query, imageByPath);
+    if (!parsed.tokens.length) return rankFiles(files, query, imageByPath, rules);
     const scored: Array<{file: QuickFile; score: number; snippet?: string}> = [];
     for (const file of files) {
         if (parsed.ext && extname(file.name) !== parsed.ext) continue;
@@ -296,13 +299,11 @@ function rankFilesWithContent(
         score += Math.max(0, 80 - file.name.length);
         scored.push({file, score, snippet: snippet || undefined});
     }
-    scored.sort((a, b) => b.score - a.score
+    const ranked = scored.sort((a, b) => b.score - a.score
         || a.file.name.length - b.file.name.length
-        || a.file.path.localeCompare(b.file.path));
-    return scored.slice(0, MAX_RESULTS).map((x) => ({
-        ...x.file,
-        snippet: x.snippet,
-    }));
+        || a.file.path.localeCompare(b.file.path))
+        .map((x) => ({...x.file, snippet: x.snippet}));
+    return rankByWeight(ranked, rules).slice(0, MAX_RESULTS);
 }
 
 /**
@@ -313,6 +314,7 @@ function rankFilesWithContent(
  */
 export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQuery = "", options: QuickSwitcherOptions = {}, plugin?: any): void {
     const imageOnly = !!options.imageOnly;
+    const weightRules = weightRulesFromSetting(plugin?.config?.searchWeightRules);
     const dialog = new Dialog({
         title: imageOnly ? "搜索图片" : "快速切换",
         width: "760px",
@@ -428,8 +430,8 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         const query = input.value.trim();
         const useContent = contentMode && contentReady && query.length >= 2 && !!corpus;
         results = useContent
-            ? rankFilesWithContent(files, contentByPath, corpus!, query, imageByPath)
-            : rankFiles(files, query, imageByPath);
+            ? rankFilesWithContent(files, contentByPath, corpus!, query, imageByPath, weightRules)
+            : rankFiles(files, query, imageByPath, weightRules);
         active = 0;
         updateMeta();
         if (!results.length) {

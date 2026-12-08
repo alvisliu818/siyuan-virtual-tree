@@ -12320,31 +12320,6 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     padding: 0 4px;
     line-height: 1;
 }
-/* Tine 大纲编辑器(整篇 Markdown 交给 iframe 内的 Tine 0.10) */
-.syfe-tine-tab {
-    position: relative;
-    height: 100%;
-    min-height: 0;
-    overflow: hidden;
-    background: var(--b3-theme-background);
-}
-.syfe-tine-tab__loading {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: 100%;
-    color: var(--b3-theme-on-surface);
-    opacity: .7;
-}
-.syfe-tine-frame {
-    display: block;
-    flex: 1 1 auto;
-    width: 100%;
-    height: 100%;
-    min-height: 0;
-    border: 0;
-    background: var(--b3-theme-background);
-}
 /* 消息中心(并入自 obsidian-messages) */
 .syfe-messages {
     height: 100%;

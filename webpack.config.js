@@ -345,8 +345,6 @@ module.exports = (env, argv) => {
                     // 着色不依赖 CDN(离线可用、加载确定性)
                     {from: "src/grammars/", to: "./grammars/"},
                     {from: ONIG_WASM, to: "./grammars/onig.wasm"},
-                    // Tine 大纲编辑器前端运行包（zip 由运行时静态服务按需读取）
-                    {from: "assets/tine-web.zip", to: "./tine/tine-web.zip"},
                 ],
             }),
         );
@@ -384,8 +382,6 @@ module.exports = (env, argv) => {
                     // 内置 TextMate 语法 + oniguruma WASM(同生产模式)
                     {from: "src/grammars/", to: "./grammars/"},
                     {from: ONIG_WASM, to: "./grammars/onig.wasm"},
-                    // Tine 大纲编辑器前端运行包（zip 由运行时静态服务按需读取）
-                    {from: "assets/tine-web.zip", to: "./tine/tine-web.zip"},
                 ],
             }),
         );

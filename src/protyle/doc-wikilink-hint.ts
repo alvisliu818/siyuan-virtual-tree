@@ -25,6 +25,7 @@ import {buildFileRefUrl, slugifyHeading} from "../utils/file-ref";
 import {basename} from "../utils/path";
 import {emitBacklinkRefresh} from "./slash-commands";
 import {onDispose} from "../utils/disposal";
+import {rankByWeight, weightRulesFromSetting} from "../utils/weight-rules";
 
 const POPUP_CLASS = "syfe-wikihint";
 // 加在思源原生 .protyle-hint 上:仅「[[: 浮层活动期间」隐藏原生 [[ 菜单,
@@ -58,6 +59,7 @@ let trigger: Trigger | null = null;
 let seq = 0;
 let suppressed: HTMLElement[] = [];
 let enabledFn: () => boolean = () => true;
+let weightSettingFn: () => string | readonly string[] | undefined = () => "";
 let registered = false;
 let selTimer = 0;
 // 本次 [[: 让给思源原生块/文档引用 hint:浮层上按 Esc 置位,期间既不弹我们的
@@ -212,6 +214,16 @@ async function buildItems(query: string): Promise<HintItem[]> {
     };
     collect(index.byName);
     if (fileCount < MAX_FILES) collect(index.byStem);
+
+    // 路径权重只作用于文件候选；思源块候选仍排在文件之后。
+    const weightRules = weightRulesFromSetting(weightSettingFn());
+    if (weightRules.length && out.length) {
+        const ranked = rankByWeight(
+            out.filter((item): item is HintItem & {path: string} => item.kind === "file" && !!item.path),
+            weightRules,
+        );
+        out.splice(0, out.length, ...ranked);
+    }
 
     // 思源块候选:与插件 md 页签的 (( 补全同数据源(空查询不搜,同思源行为)
     if (base) {
@@ -435,8 +447,12 @@ function onScroll(): void {
  * 避免热重载后监听器按份数累积 —— 与 utils/disposal.ts 的约定一致)。
  * isEnabled 每次输入时调用,设置保存后立即生效,无需重新注册。
  */
-export function registerDocWikilinkHint(isEnabled: () => boolean): () => void {
+export function registerDocWikilinkHint(
+    isEnabled: () => boolean,
+    getWeightSetting?: () => string | readonly string[] | undefined,
+): () => void {
     enabledFn = isEnabled;
+    weightSettingFn = getWeightSetting ?? (() => "");
     if (!registered) {
         registered = true;
         document.addEventListener("input", onInput, true);
