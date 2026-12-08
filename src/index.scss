@@ -6296,6 +6296,55 @@ button.syfe-editor__arrow--exp:hover {
     gap: 4px;
 }
 
+/* 嵌入在设置页里的整块表单（浏览器 / OnlyOffice / 外观变量） */
+.syfe-set__formpage {
+    gap: 10px;
+}
+
+.syfe-set__rowmuted {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    white-space: nowrap;
+}
+
+/* 浏览器设置沿用原 .sb-settings 表单，但放进统一面板后不再限制自身高度 */
+.sb-settings-host .sb-settings {
+    padding: 0;
+}
+
+.sb-settings-host .sb-settings .b3-form__row {
+    padding-left: 0;
+    padding-right: 0;
+}
+
+.sb-settings-section {
+    margin-top: 10px;
+    padding: 8px 0 2px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--b3-theme-on-surface);
+    border-top: 1px solid var(--b3-border-color);
+}
+
+/* OnlyOffice / 外观变量表单嵌入时交给设置页整体滚动 */
+.syfe-oo--embedded,
+.syfe-style--embedded {
+    max-height: none;
+    height: auto;
+    min-height: 0;
+}
+
+.syfe-style--embedded .syfe-style__list {
+    flex: none;
+    overflow: visible;
+}
+
+/* 独立对话框外壳 */
+.syfe-oo__host,
+.syfe-style__host {
+    overflow: auto;
+}
+
 /* 普通设置行:左标题+说明,右控件 */
 .syfe-set__row {
     display: flex;

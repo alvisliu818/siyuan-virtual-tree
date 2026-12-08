@@ -8,7 +8,7 @@ import {
     Menu,
     confirm,
 } from "siyuan";
-import { TAB_TYPE, DOCK_BOOKMARKS, DOCK_HISTORY, DOCK_DOWNLOADS, DEFAULT_SETTINGS, SEARCH_ENGINES } from "./constants";
+import { TAB_TYPE, DOCK_BOOKMARKS, DOCK_HISTORY, DOCK_DOWNLOADS, DEFAULT_SETTINGS, SEARCH_ENGINES, STORAGE_KEYS } from "./constants";
 import { BookmarksStore } from "./storage/bookmarksStore";
 import { HistoryStore } from "./storage/historyStore";
 import { DownloadsStore } from "./storage/downloadsStore";
@@ -108,7 +108,9 @@ export default class BrowserPlugin extends Plugin {
             fs.mkdirSync(newDir, {recursive: true});
             for (const name of ["bookmarks.json", "history.json", "downloads.json", "settings.json", "annotations.json", "extensions.json"]) {
                 const src = path.join(oldDir, name);
-                const dst = path.join(newDir, name);
+                // 旧独立插件的 settings.json 是纯浏览器设置；合并后
+                // settings.json 属于编辑器，必须改名迁移，否则会互相覆盖。
+                const dst = path.join(newDir, name === "settings.json" ? STORAGE_KEYS.settings : name);
                 if (fs.existsSync(src) && !fs.existsSync(dst)) {
                     fs.copyFileSync(src, dst);
                 }
@@ -403,8 +405,8 @@ export default class BrowserPlugin extends Plugin {
         // 注册快捷键
         registerShortcuts(this, this.i18n);
 
-        // 构建设置页（显示在思源「设置 → 插件」中）
-        this.buildSettingPage();
+        // 设置页统一由主插件的自绘设置面板承载（BrowserFeaturePlugin 的
+        // openSetting 也会委托过去）；不再单独构建思源原生设置页。
 
         // 标注文档链接跳转：在思源文档里点击标注块链接（url 带 #syann=<id> 片段）
         // → 用浏览器插件打开该网页并滚动到对应标注高亮。必须注册在全局链接拦截器
@@ -1494,9 +1496,15 @@ export default class BrowserPlugin extends Plugin {
 
     /** 思源设置对话框中点击「设置」时触发 */
     openSetting(): void {
-        // 重新构建以读取最新设置
+        // 合并插件后统一走主设置弹窗的「浏览器设置」子页；只有找不到宿主时
+        // 才回退到旧的思源原生设置页（兼容独立浏览器插件场景）。
+        const main = (window as any).syfePlugin;
+        if (main?.openSettingsPage) {
+            main.openSettingsPage("browserSettings");
+            return;
+        }
         this.buildSettingPage();
-        this.setting.open(this.name);
+        this.setting?.open(this.name);
     }
 
     /** 覆盖基类 onDataChanged（默认整体重载插件）。多窗口下任一实例 saveData 会

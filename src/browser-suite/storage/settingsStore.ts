@@ -16,6 +16,27 @@ export class SettingsStore {
             if (data) {
                 const parsed = typeof data === "string" ? JSON.parse(data) : data;
                 this.settings = { ...DEFAULT_SETTINGS, ...parsed };
+                return;
+            }
+        } catch {
+            // 新文件不存在/损坏时继续尝试旧位置
+        }
+
+        // 兼容合并进本插件前浏览器设置写在 settings.json 的旧数据：
+        // 只挑浏览器字段，不能把编辑器设置当成浏览器设置带进来。
+        try {
+            const legacy = await this.plugin.loadData(STORAGE_KEYS.legacySettings);
+            if (legacy) {
+                const parsed = typeof legacy === "string" ? JSON.parse(legacy) : legacy;
+                const browserOnly: Record<string, unknown> = {};
+                for (const key of Object.keys(DEFAULT_SETTINGS)) {
+                    if (parsed && Object.prototype.hasOwnProperty.call(parsed, key)) {
+                        browserOnly[key] = parsed[key];
+                    }
+                }
+                if (Object.keys(browserOnly).length > 0) {
+                    this.settings = { ...DEFAULT_SETTINGS, ...browserOnly };
+                }
             }
         } catch {
             this.settings = { ...DEFAULT_SETTINGS };

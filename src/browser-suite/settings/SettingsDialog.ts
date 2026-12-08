@@ -10,6 +10,10 @@ export class SettingsDialog {
     private store: SettingsStore;
     private i18n: Record<string, string>;
     private dialog?: Dialog;
+    private root?: HTMLElement;
+    private original?: BrowserSettings;
+    private embedded = false;
+    private onSaved?: () => void;
 
     constructor(store: SettingsStore, i18n: Record<string, string>) {
         this.store = store;
@@ -19,6 +23,8 @@ export class SettingsDialog {
     open(): void {
         const s = this.store.get();
         this.buildContent(s).then((content) => {
+            this.original = s;
+            this.embedded = false;
             this.dialog = new Dialog({
                 title: this.i18n.settings,
                 content,
@@ -41,9 +47,33 @@ export class SettingsDialog {
                         body.style.padding = "16px 24px";
                     }
                 }
-                this.bindEvents(s);
+                this.root = this.dialog?.element;
+                if (this.root) this.bindEvents(s, this.root, {close: () => this.dialog?.destroy()});
             });
         });
+    }
+
+    /**
+     * 把同一份浏览器设置表单挂进主设置面板。
+     * 嵌入式不显示表单自带的保存/取消行，由主面板底部「保存」统一触发 save()。
+     */
+    async mount(host: HTMLElement, options: {onSaved?: () => void} = {}): Promise<void> {
+        const s = this.store.get();
+        host.innerHTML = await this.buildContent(s);
+        host.classList.add("sb-settings-host");
+        const actions = host.querySelector(".sb-settings-actions");
+        actions?.remove();
+        this.root = host;
+        this.original = s;
+        this.embedded = true;
+        this.onSaved = options.onSaved;
+        this.bindEvents(s, host, {close: () => undefined});
+    }
+
+    /** 主设置面板底部保存 / 独立对话框保存共用入口 */
+    async save(silent = false): Promise<boolean> {
+        if (!this.root || !this.original) return true;
+        return await this.doSave(this.original, this.root, {close: false, silent});
     }
 
     private async buildContent(s: BrowserSettings): Promise<string> {
@@ -52,7 +82,7 @@ export class SettingsDialog {
         ).join("");
         const customUrlRow =
             s.searchEngine === "custom"
-                ? `<div class="b3-form__row"><label>${this.i18n.custom}</label><input id="sb-custom-search" type="text" value="${escapeAttr(s.customSearchUrl)}" placeholder="https://example.com/search?q={q}"/></div>`
+                ? `<div class="b3-form__row" id="sb-custom-search-row"><label>${this.i18n.custom}</label><input id="sb-custom-search" type="text" value="${escapeAttr(s.customSearchUrl)}" placeholder="https://example.com/search?q={q}"/></div>`
                 : "";
         // 新标签页扩展下拉：列出声明了 chrome_url_overrides.newtab 的扩展
         let newTabExtOptions = "";
@@ -171,6 +201,13 @@ export class SettingsDialog {
                 <label>${this.i18n.excerptAssets || "摘录下载资源"}</label>
                 <input id="sb-excerpt-assets" type="checkbox" ${s.excerptAssets !== false ? "checked" : ""} />
             </div>
+            <div class="sb-settings-section">${this.i18n.excerptExp || "摘录前处理"}</div>
+            ${expRow("sb-exp-bold", this.i18n.excerptExpBoldTitle || "粗体样式转 <b>", this.i18n.excerptExpBoldDesc, s.excerptExpBold === true)}
+            ${expRow("sb-exp-italic", this.i18n.excerptExpItalicTitle || "斜体样式转 <i>", this.i18n.excerptExpItalicDesc, s.excerptExpItalic === true)}
+            ${expRow("sb-exp-underline", this.i18n.excerptExpUnderlineTitle || "下划线样式转 <u>", this.i18n.excerptExpUnderlineDesc, s.excerptExpUnderline === true)}
+            ${expRow("sb-exp-remove-img-link", this.i18n.excerptExpRemoveImgLinkTitle || "移除图片外层链接", this.i18n.excerptExpRemoveImgLinkDesc, s.excerptExpRemoveImgLink === true)}
+            ${expRow("sb-exp-span", this.i18n.excerptExpSpanTitle || "span 换行转 <br>", this.i18n.excerptExpSpanDesc, s.excerptExpSpan === true)}
+            ${expRow("sb-exp-svg", this.i18n.excerptExpSvgToImgTitle || "内嵌 SVG 转图片", this.i18n.excerptExpSvgToImgDesc, s.excerptExpSvgToImg === true)}
             <div class="b3-form__row">
                 <label>${this.i18n.annotationNotebook || "标注保存笔记本"}</label>
                 <select id="sb-ann-nb">
@@ -254,6 +291,11 @@ export class SettingsDialog {
             <div class="b3-form__row" style="font-size:12px;color:var(--b3-theme-on-surface-light);">
                 ${this.i18n.autoFixScriptMatchDesc || "开启后自动把油猴脚本里非法的 @match 通配符替换为合法写法，避免页面崩溃。"}
             </div>
+            <div class="sb-settings-section">顶栏与侧栏图标</div>
+            <div class="b3-form__row"><label>${this.i18n.showExtIcon || "显示顶栏「Chrome 扩展」图标"}</label><input id="sb-show-ext-icon" type="checkbox" ${s.showExtIcon !== false ? "checked" : ""} /></div>
+            <div class="b3-form__row"><label>${this.i18n.showBookmarksDock || "显示「书签」面板图标"}</label><input id="sb-show-bookmarks-dock" type="checkbox" ${s.showBookmarksDock !== false ? "checked" : ""} /></div>
+            <div class="b3-form__row"><label>${this.i18n.showHistoryDock || "显示「历史」面板图标"}</label><input id="sb-show-history-dock" type="checkbox" ${s.showHistoryDock !== false ? "checked" : ""} /></div>
+            <div class="b3-form__row"><label>${this.i18n.showDownloadsDock || "显示「下载」面板图标"}</label><input id="sb-show-downloads-dock" type="checkbox" ${s.showDownloadsDock !== false ? "checked" : ""} /></div>
             <div class="b3-form__row sb-settings-actions">
                 <button class="b3-button" id="sb-save">${this.i18n.save}</button>
                 <button class="b3-button b3-button--cancel" id="sb-cancel">${this.i18n.cancel}</button>
@@ -267,12 +309,11 @@ export class SettingsDialog {
     /** 由外部注入：扩展数据目录变更后的迁移入口；返回 ok=false 时阻止保存新路径 */
     extensionsDirMigrator?: (target: string) => Promise<{ ok: boolean; error?: string; moved?: number }>;
 
-    private bindEvents(original: BrowserSettings): void {
-        const root = this.dialog!.element;
+    private bindEvents(original: BrowserSettings, root: HTMLElement, opts: {close: () => void}): void {
         const engineSel = root.querySelector("#sb-engine") as HTMLSelectElement;
         engineSel.addEventListener("change", () => {
-            const wrap = root.querySelector(".sb-settings");
-            const existing = wrap!.querySelector("#sb-custom-search-row");
+            const wrap = root.querySelector(".sb-settings") || root;
+            const existing = wrap.querySelector("#sb-custom-search-row");
             if (existing) existing.remove();
             if (engineSel.value === "custom") {
                 const row = document.createElement("div");
@@ -302,58 +343,93 @@ export class SettingsDialog {
             }
         });
 
-        root.querySelector("#sb-save")!.addEventListener("click", async () => {
-            const extensionsDir = (root.querySelector("#sb-ext-dir") as HTMLInputElement | null)?.value.trim() || "";
-            if (extensionsDir && !isAbsolutePath(extensionsDir)) {
-                showMessage(this.i18n.extensionsDirInvalid || "扩展数据目录必须是绝对路径。", 4000, "error");
-                return;
-            }
+        root.querySelector("#sb-save")?.addEventListener("click", async () => {
+            const ok = await this.doSave(original, root, {close: !this.embedded});
+            if (ok && !this.embedded) opts.close();
+        });
 
-            const doSave = async (migrated: number) => {
-                const patch: Partial<BrowserSettings> = {
-                    homepage: (root.querySelector("#sb-homepage") as HTMLInputElement).value.trim() || "about:blank",
-                    searchEngine: engineSel.value,
-                    customSearchUrl: (root.querySelector("#sb-custom-search") as HTMLInputElement)?.value.trim() || "",
-                    historyLimit: parseInt((root.querySelector("#sb-history-limit") as HTMLInputElement).value, 10) || 5000,
-                    recordHistory: (root.querySelector("#sb-record-history") as HTMLInputElement).checked,
-                    vmAutoConfirm: (root.querySelector("#sb-vm-auto-confirm") as HTMLInputElement)?.checked !== false,
-                    downloadTarget: (root.querySelector("#sb-download-target") as HTMLSelectElement).value as DownloadTarget,
-                    userAgent: (root.querySelector("#sb-useragent") as HTMLInputElement).value.trim(),
-                    proxyMode: ((root.querySelector("#sb-proxy-mode") as HTMLSelectElement)?.value || "system") as ProxyMode,
-                    proxyCustomUrl: (root.querySelector("#sb-proxy-url") as HTMLInputElement)?.value.trim() || "",
-                    enablePreload: (root.querySelector("#sb-preload") as HTMLInputElement).checked,
-                    popupDevtools: (root.querySelector("#sb-popup-devtools") as HTMLInputElement).checked,
-                    excerptNotebook: (root.querySelector("#sb-excerpt-nb") as HTMLSelectElement).value,
-                    excerptParentPath: (root.querySelector("#sb-excerpt-path") as HTMLInputElement).value.trim() || "/",
-                    excerptTags: (root.querySelector("#sb-excerpt-tags") as HTMLInputElement).value.trim(),
-                    excerptAssets: (root.querySelector("#sb-excerpt-assets") as HTMLInputElement).checked,
-                    annotationNotebook: (root.querySelector("#sb-ann-nb") as HTMLSelectElement)?.value || "",
-                    annotationParentPath: (root.querySelector("#sb-ann-path") as HTMLInputElement)?.value.trim() || "/网页标注",
-                    showAnnBubble: (root.querySelector("#sb-ann-bubble") as HTMLInputElement)?.checked !== false,
-                    showAnnRemove: (root.querySelector("#sb-ann-remove") as HTMLInputElement)?.checked !== false,
-                    showAnnFloat: (root.querySelector("#sb-ann-float") as HTMLInputElement)?.checked !== false,
-                    interceptAllLinks: (root.querySelector("#sb-intercept-all") as HTMLInputElement).checked,
-                    excludedSites: (root.querySelector("#sb-excluded-sites") as HTMLTextAreaElement).value,
-                    adBlockEnabled: (root.querySelector("#sb-adblock") as HTMLInputElement).checked,
-                    adBlockRules: (root.querySelector("#sb-adblock-rules") as HTMLTextAreaElement).value,
-                    autoFixScriptMatch: (root.querySelector("#sb-autofix-match") as HTMLInputElement)?.checked !== false,
-                    newTabExtId: (root.querySelector("#sb-newtab-ext") as HTMLSelectElement)?.value || "",
-                    extensionsDir,
-                };
+        root.querySelector("#sb-cancel")?.addEventListener("click", () => opts.close());
+
+        const extBtn = root.querySelector("#sb-ext-manager") as HTMLButtonElement | null;
+        extBtn?.addEventListener("click", () => {
+            // 打开扩展管理前先关闭独立设置对话框，避免叠层；嵌入主面板时不关面板
+            if (!this.embedded) opts.close();
+            this.extensionOpener?.();
+        });
+    }
+
+    private async doSave(original: BrowserSettings, root: HTMLElement, opts: {close: boolean; silent?: boolean}): Promise<boolean> {
+        const extensionsDir = (root.querySelector("#sb-ext-dir") as HTMLInputElement | null)?.value.trim() || "";
+        if (extensionsDir && !isAbsolutePath(extensionsDir)) {
+            showMessage(this.i18n.extensionsDirInvalid || "扩展数据目录必须是绝对路径。", 4000, "error");
+            return false;
+        }
+
+        const engineSel = root.querySelector("#sb-engine") as HTMLSelectElement;
+        const patch: Partial<BrowserSettings> = {
+            homepage: (root.querySelector("#sb-homepage") as HTMLInputElement).value.trim() || "about:blank",
+            searchEngine: engineSel.value,
+            customSearchUrl: (root.querySelector("#sb-custom-search") as HTMLInputElement)?.value.trim() || "",
+            historyLimit: parseInt((root.querySelector("#sb-history-limit") as HTMLInputElement).value, 10) || 5000,
+            recordHistory: (root.querySelector("#sb-record-history") as HTMLInputElement).checked,
+            vmAutoConfirm: (root.querySelector("#sb-vm-auto-confirm") as HTMLInputElement)?.checked !== false,
+            downloadTarget: (root.querySelector("#sb-download-target") as HTMLSelectElement).value as DownloadTarget,
+            userAgent: (root.querySelector("#sb-useragent") as HTMLInputElement).value.trim(),
+            proxyMode: ((root.querySelector("#sb-proxy-mode") as HTMLSelectElement)?.value || "system") as ProxyMode,
+            proxyCustomUrl: (root.querySelector("#sb-proxy-url") as HTMLInputElement)?.value.trim() || "",
+            enablePreload: (root.querySelector("#sb-preload") as HTMLInputElement).checked,
+            popupDevtools: (root.querySelector("#sb-popup-devtools") as HTMLInputElement).checked,
+            excerptNotebook: (root.querySelector("#sb-excerpt-nb") as HTMLSelectElement).value,
+            excerptParentPath: (root.querySelector("#sb-excerpt-path") as HTMLInputElement).value.trim() || "/",
+            excerptTags: (root.querySelector("#sb-excerpt-tags") as HTMLInputElement).value.trim(),
+            excerptAssets: (root.querySelector("#sb-excerpt-assets") as HTMLInputElement).checked,
+            excerptExpBold: (root.querySelector("#sb-exp-bold") as HTMLInputElement)?.checked === true,
+            excerptExpItalic: (root.querySelector("#sb-exp-italic") as HTMLInputElement)?.checked === true,
+            excerptExpUnderline: (root.querySelector("#sb-exp-underline") as HTMLInputElement)?.checked === true,
+            excerptExpRemoveImgLink: (root.querySelector("#sb-exp-remove-img-link") as HTMLInputElement)?.checked === true,
+            excerptExpSpan: (root.querySelector("#sb-exp-span") as HTMLInputElement)?.checked === true,
+            excerptExpSvgToImg: (root.querySelector("#sb-exp-svg") as HTMLInputElement)?.checked === true,
+            annotationNotebook: (root.querySelector("#sb-ann-nb") as HTMLSelectElement)?.value || "",
+            annotationParentPath: (root.querySelector("#sb-ann-path") as HTMLInputElement)?.value.trim() || "/网页标注",
+            showAnnBubble: (root.querySelector("#sb-ann-bubble") as HTMLInputElement)?.checked !== false,
+            showAnnRemove: (root.querySelector("#sb-ann-remove") as HTMLInputElement)?.checked !== false,
+            showAnnFloat: (root.querySelector("#sb-ann-float") as HTMLInputElement)?.checked !== false,
+            interceptAllLinks: (root.querySelector("#sb-intercept-all") as HTMLInputElement).checked,
+            excludedSites: (root.querySelector("#sb-excluded-sites") as HTMLTextAreaElement).value,
+            adBlockEnabled: (root.querySelector("#sb-adblock") as HTMLInputElement).checked,
+            adBlockRules: (root.querySelector("#sb-adblock-rules") as HTMLTextAreaElement).value,
+            autoFixScriptMatch: (root.querySelector("#sb-autofix-match") as HTMLInputElement)?.checked !== false,
+            newTabExtId: (root.querySelector("#sb-newtab-ext") as HTMLSelectElement)?.value || "",
+            showExtIcon: (root.querySelector("#sb-show-ext-icon") as HTMLInputElement)?.checked !== false,
+            showBookmarksDock: (root.querySelector("#sb-show-bookmarks-dock") as HTMLInputElement)?.checked !== false,
+            showHistoryDock: (root.querySelector("#sb-show-history-dock") as HTMLInputElement)?.checked !== false,
+            showDownloadsDock: (root.querySelector("#sb-show-downloads-dock") as HTMLInputElement)?.checked !== false,
+            extensionsDir,
+        };
+
+        const doSave = async (migrated: number): Promise<boolean> => {
+            try {
                 await this.store.save(patch);
                 const suffix = migrated > 0
                     ? "（" + (this.i18n.extensionsDirMigrated || "已迁移 {0} 项").replace("{0}", String(migrated)) + "）"
                     : "";
-                showMessage(this.i18n.save + " ✓" + suffix, 2500, "info");
-                this.dialog?.destroy();
-            };
+                if (!opts.silent) showMessage(this.i18n.save + " ✓" + suffix, 2500, "info");
+                this.onSaved?.();
+                if (opts.close) this.dialog?.destroy();
+                return true;
+            } catch (e: any) {
+                showMessage(String(e?.message || e), 4000, "error");
+                return false;
+            }
+        };
 
-            const changed = extensionsDir !== (original.extensionsDir || "");
-            const migrateChecked = (root.querySelector("#sb-migrate-ext-dir") as HTMLInputElement)?.checked !== false;
-            if (changed && migrateChecked && this.extensionsDirMigrator) {
-                const targetLabel = extensionsDir || (this.i18n.extensionsDirDefault || "库内默认目录");
-                const detail = (this.i18n.migrateExtensionsDesc || "将把当前扩展数据移动到：{0}\n并重新加载扩展。确认继续？")
-                    .replace("{0}", targetLabel);
+        const changed = extensionsDir !== (original.extensionsDir || "");
+        const migrateChecked = (root.querySelector("#sb-migrate-ext-dir") as HTMLInputElement)?.checked !== false;
+        if (changed && migrateChecked && this.extensionsDirMigrator) {
+            const targetLabel = extensionsDir || (this.i18n.extensionsDirDefault || "库内默认目录");
+            const detail = (this.i18n.migrateExtensionsDesc || "将把当前扩展数据移动到：{0}\n并重新加载扩展。确认继续？")
+                .replace("{0}", targetLabel);
+            return await new Promise<boolean>((resolve) => {
                 confirm(this.i18n.migrateExtensionsTitle || "迁移扩展数据目录", detail, async () => {
                     try {
                         const result = await this.extensionsDirMigrator!(extensionsDir);
@@ -364,9 +440,10 @@ export class SettingsDialog {
                                 5000,
                                 "error"
                             );
+                            resolve(false);
                             return;
                         }
-                        await doSave(result.moved || 0);
+                        resolve(await doSave(result.moved || 0));
                     } catch (e: any) {
                         showMessage(
                             (this.i18n.extensionsDirMoveFailed || "扩展数据迁移失败：{0}")
@@ -374,29 +451,26 @@ export class SettingsDialog {
                             5000,
                             "error"
                         );
+                        resolve(false);
                     }
-                });
-                return;
-            }
-            await doSave(0);
-        });
-
-        root.querySelector("#sb-cancel")!.addEventListener("click", () => {
-            this.dialog?.destroy();
-        });
-
-        const extBtn = root.querySelector("#sb-ext-manager") as HTMLButtonElement | null;
-        extBtn?.addEventListener("click", () => {
-            // 打开扩展管理前先关闭设置对话框，避免叠层
-            this.dialog?.destroy();
-            this.extensionOpener?.();
-        });
-
+                }, () => resolve(false));
+            });
+        }
+        return await doSave(0);
     }
 }
 
 function escapeAttr(s: string): string {
     return s.replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** 摘录前处理的开关行：标题里的 <b>/<i> 是字面说明，要转义后显示。 */
+function expRow(id: string, title: string, desc: string | undefined, checked: boolean): string {
+    return `<div class="b3-form__row">
+        <label title="${escapeAttr(desc || "")}">${escapeAttr(title)}</label>
+        <input id="${id}" type="checkbox" ${checked ? "checked" : ""} />
+    </div>
+    <div class="b3-form__row sb-settings-desc">${escapeAttr(desc || "")}</div>`;
 }
 
 /** 只允许绝对路径：Windows 盘符 / UNC，或 POSIX 根路径 */

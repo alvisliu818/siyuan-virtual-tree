@@ -1,6 +1,7 @@
 import {Dialog, Menu, Plugin, confirm, fetchSyncPost, showMessage} from "siyuan";
 import BrowserFeaturePlugin from "./browser-suite";
 import {DOCK_BOOKMARKS, DOCK_DOWNLOADS, DOCK_HISTORY} from "./browser-suite/constants";
+import {SettingsDialog as BrowserSettingsDialog} from "./browser-suite/settings/SettingsDialog";
 import {
     WORKSPACE_ROOT,
     DEFAULT_TERMINAL_SERVER_URL,
@@ -127,7 +128,7 @@ import {openOutlookMailDialog} from "./components/outlook-mail-dialog";
 import {initGitRepoStore} from "./api/git-repo";
 import {initLibraryStore} from "./api/library";
 import {openGitRepoDialog} from "./components/git-repo-dialog";
-import {openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
+import {createOnlyOfficeSettingsForm, openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {initCssSnippets, openCssSnippetsDialog} from "./extensions/css-snippets";
 import {initTemplates, openTemplatesDialog} from "./extensions/templates";
@@ -159,7 +160,7 @@ import {openLinkConvertDialog} from "./components/link-convert-dialog";
 import {openDrawioDialog} from "./components/drawio-dialog";
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
-import {openStyleSettingsDialog} from "./components/style-settings-dialog";
+import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {createModelManagerTabConfig, openModelManagerDialog} from "./components/model-manager-dialog";
 import {openVaultLogDialog} from "./components/vault-log-dialog";
@@ -292,6 +293,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 内核设置菜单点击时打开自绘设置面板(覆盖 Plugin.openSetting 默认实现) */
     public openSetting(): void {
         this.settingsPanel?.open();
+    }
+
+    /** 供模块入口复用主设置弹窗：打开并切到指定页，不再叠第二个设置框 */
+    public openSettingsPage(id: string): void {
+        if (!this.settingsPanel) return;
+        this.settingsPanel.openPage(id);
     }
 
     /** 供设置页签宿主（含分离窗口）取当前窗口的 SettingsPanel */
@@ -655,6 +662,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 在移动端要么空实现要么没有 Node,中途抛错会让思源跳过 kernelInit 与
         // onLayoutReady,连移动端官方支持的 dock 都注册不上(见 utils/platform.ts)。
         if (isMobileFrontend()) {
+            // 移动端也要先把 OnlyOffice / 外观变量配置读进缓存：设置面板在
+            // onloadMobile 里立即装配，不能再用默认值渲染或覆盖配置文件。
+            try {
+                await initOnlyOfficeSettings(this);
+                await initStyleSettings(this);
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 移动端初始化设置缓存失败:", e);
+            }
             this.onloadMobile();
             return;
         }
@@ -1020,7 +1035,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addCommand({
             langKey: "openStyleSettings",
             hotkey: "",
-            callback: () => openStyleSettingsDialog(),
+            callback: () => this.openStyleSettings(),
         });
         this.addCommand({
             langKey: "runShellCommand",
@@ -2236,6 +2251,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     // 设置入口(命令面板/脚本可直接调用)
     openOnlyOfficeSettings(): void {
+        if (this.settingsPanel) {
+            this.settingsPanel.openPage("officeSettings");
+            return;
+        }
         openOnlyOfficeSettingsDialog(this as any);
     }
 
@@ -2539,6 +2558,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     // 命令/脚本用:打开外观变量编辑器
     openStyleSettings(): void {
+        if (this.settingsPanel) {
+            this.settingsPanel.openPage("appearanceStyle");
+            return;
+        }
         openStyleSettingsDialog();
     }
 
@@ -3062,11 +3085,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         recorderBtn.addEventListener("click", () => openMediaRecorderDialog(this));
         addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源资源并可复制链接或插入当前笔记；支持质量档位、画中画、保存目录、麦克风回声消除；屏幕录制走系统选择器", recorderBtn);
 
-        const styleBtn = document.createElement("button");
-        styleBtn.className = "b3-button b3-button--outline";
-        styleBtn.textContent = "编辑外观变量…";
-        styleBtn.addEventListener("click", () => openStyleSettingsDialog());
-        addRow("openFiles", "外观变量", "可视化覆盖主题主色、背景、字体、字号、行高、圆角等常用 CSS 变量，实时生效并持久化；清空即恢复默认", styleBtn);
+        // 外观变量并入「外观」子页；不再另开设置对话框
+        const stylePanel = createStyleSettingsPanel();
+        stylePanel.classList.add("syfe-set__page");
+        panel.addPage({id: "appearanceStyle", label: "外观变量", parent: "appearance", build: () => stylePanel});
 
         const aiBtn = document.createElement("button");
         aiBtn.className = "b3-button b3-button--outline";
@@ -3937,11 +3959,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRow("appearance", "CSS 片段", "从 Obsidian css-editor 迁移的外观能力：新建/编辑/启用 CSS 片段，立即注入思源界面；只影响外观，不改文档内容", cssSnippetsBtn);
 
         // ---------- Office / OnlyOffice ----------
-        const onlyOfficeBtn = document.createElement("button");
-        onlyOfficeBtn.className = "b3-button b3-button--outline";
-        onlyOfficeBtn.textContent = "OnlyOffice 设置…";
-        onlyOfficeBtn.addEventListener("click", () => openOnlyOfficeSettingsDialog(this as any));
-        addRow("office", "OnlyOffice 编辑器", "接入独立运行的 OnlyOffice Document Server，用完整编辑器打开 docx/xlsx/pptx/pdf；不启用时仍走插件自带的 Office 预览/标注引擎。配置独立保存在 onlyoffice.json", onlyOfficeBtn);
+        // 旧版这里是「OnlyOffice 设置…」按钮，会再弹一个 Dialog；现在表单直接
+        // 嵌到 Office 子页，底部主「保存」会先落盘 onlyoffice.json 再保存主配置。
+        const officeForm = createOnlyOfficeSettingsForm(this as any);
+        const officeHost = document.createElement("div");
+        officeHost.className = "syfe-set__page syfe-set__formpage";
+        officeHost.appendChild(officeForm.el);
+        panel.addPage({
+            id: "officeSettings",
+            label: "OnlyOffice 设置",
+            parent: "office",
+            build: () => officeHost,
+            save: () => officeForm.save(true),
+        });
+        const officeHint = document.createElement("span");
+        officeHint.className = "syfe-set__rowmuted";
+        officeHint.textContent = "在左侧「OnlyOffice 设置」子页中配置";
+        addRow("office", "OnlyOffice 编辑器", "接入独立运行的 OnlyOffice Document Server，用完整编辑器打开 docx/xlsx/pptx/pdf；不启用时仍走插件自带的 Office 预览/标注引擎。配置独立保存在 onlyoffice.json", officeHint);
 
         // ---------- 音视频播放器 ----------
         // 快捷键录入控件:点击输入框后直接按组合键(纯修饰键等待,Esc 取消);× 清空 = 禁用
@@ -4201,20 +4235,43 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 this.browserEnabledInput,
             );
 
-            // 细分设置仍在浏览器自己的思源原生插件设置页（主页、代理、扩展管理等）
-            const openBrowserSetting = document.createElement("button");
-            openBrowserSetting.className = "b3-button b3-button--outline";
-            openBrowserSetting.textContent = "打开浏览器设置";
-            openBrowserSetting.addEventListener("click", () => {
-                const setting = (this as any).setting;
-                if (!setting?.open) {
-                    showMessage("浏览器细分设置需要先启用网页浏览器并重启思源", 5000, "info");
-                    return;
-                }
-                this.settingsPanel?.close();
-                setting.open(this.name);
-            });
-            addRow("browser", "浏览器细分设置", "主页、搜索引擎、代理、Chrome 扩展管理、摘录与标注、广告过滤规则、链接接管与排除网站", openBrowserSetting);
+            // 浏览器细分设置并入同一个设置弹窗；不再切到思源原生插件设置页。
+            // 浏览器运行时关闭时 settingsStore 还没初始化，先给入口提示，启用重启后自动出现。
+            const browserStore = (this as any).settingsStore as any;
+            const browserHost = document.createElement("div");
+            browserHost.className = "syfe-set__page syfe-set__formpage";
+            if (browserStore) {
+                const browserForm = new BrowserSettingsDialog(browserStore, this.i18n);
+                browserForm.extensionOpener = () => (this as any).extensionHost?.openManager(this.i18n);
+                browserForm.extensionsDirMigrator = async (target: string) => {
+                    const host = (this as any).extensionHost;
+                    if (!host?.migrateExtensionsDir) return {ok: false, error: "extension host unavailable"};
+                    return await host.migrateExtensionsDir(target);
+                };
+                // mount 是异步的；保存按钮可能在表单尚未挂完时点击，先等它完成，
+                // 否则第一次保存会被静默跳过。
+                const browserFormReady = browserForm.mount(browserHost).catch((e) => {
+                    console.error("[siyuan-virtual-tree] 构建浏览器设置页失败:", e);
+                });
+                panel.addPage({
+                    id: "browserSettings",
+                    label: "浏览器设置",
+                    parent: "browser",
+                    build: () => browserHost,
+                    save: async () => {
+                        await browserFormReady;
+                        return browserForm.save(true);
+                    },
+                });
+            } else {
+                browserHost.innerHTML = `<div class="syfe-set__empty">浏览器细分设置需要先启用网页浏览器并重启思源；启用后本页会自动出现。</div>`;
+                panel.addPage({
+                    id: "browserSettings",
+                    label: "浏览器设置",
+                    parent: "browser",
+                    build: () => browserHost,
+                });
+            }
 
             addRowsPage("browser", "浏览器");
         }

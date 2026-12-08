@@ -17,6 +17,11 @@ export interface DialogPage {
     parent?: string;
     /** 页面内容(轻装配:每次选中时调用,内部应返回缓存的 DOM) */
     build(): HTMLElement;
+    /**
+     * 可选:页面内的独立配置(如浏览器/OnlyOffice)随面板底部「保存」一起落盘。
+     * 返回 false 表示校验失败,面板保持打开;抛错也保持打开。
+     */
+    save?(): boolean | void | Promise<boolean | void>;
 }
 
 export interface SettingsPanelOptions {
@@ -36,6 +41,8 @@ export interface SettingsPanelOptions {
 export interface SettingsPanel {
     addPage(page: DialogPage): void;
     open(): void;
+    /** 打开面板并直接切到指定页(供各模块的「设置」入口复用同一个弹窗) */
+    openPage(id: string): void;
     /** 关闭当前面板（用于从本面板跳转到另一套设置界面） */
     close(): void;
     /** 把面板挂到页签/分离窗口容器（不创建 Dialog） */
@@ -103,6 +110,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     let detailLabel: HTMLElement | undefined;
     let built = false;
     let currentId = "";
+    const visitedPages = new Set<string>();
     let dialog: Dialog | undefined;
     let hostEl: HTMLElement | undefined;
     let tabModel: any;
@@ -126,6 +134,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         const page = pages.find(p => p.id === id);
         if (!page || !pageShell || !navEl) return;
         currentId = id;
+        visitedPages.add(id);
         if (!keepSearch) restoreMoved();
         if (resultEl) {
             resultEl.style.display = "none";
@@ -277,10 +286,27 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         const saveBtn = document.createElement("button");
         saveBtn.className = "b3-button b3-button--text";
         saveBtn.textContent = "保存";
-        saveBtn.addEventListener("click", () => {
-            Promise.resolve(options.onSave ? options.onSave() : undefined)
-                .catch(err => console.error("[siyuan-virtual-tree] 保存设置失败:", err))
-                .finally(() => dialog?.destroy());
+        let saving = false;
+        saveBtn.addEventListener("click", async () => {
+            if (saving) return;
+            saving = true;
+            saveBtn.disabled = true;
+            try {
+                // 页面自己带独立存储(如浏览器 settings.json、OnlyOffice json)时,
+                // 先落盘这些页,再保存主配置;任一页校验失败则保持面板打开。
+                for (const page of pages) {
+                    if (!page.save || !visitedPages.has(page.id)) continue;
+                    const ok = await page.save();
+                    if (ok === false) return;
+                }
+                await options.onSave?.();
+                dialog?.destroy();
+            } catch (err) {
+                console.error("[siyuan-virtual-tree] 保存设置失败:", err);
+            } finally {
+                saving = false;
+                saveBtn.disabled = false;
+            }
         });
         footer.appendChild(saveBtn);
         mainEl.appendChild(footer);
@@ -298,6 +324,9 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
             height: narrow() ? "100%" : (options.height || "660px"),
             destroyCallback: () => {
                 if (dialog === self) dialog = undefined;
+                // 关闭即结束本轮编辑：下次打开重新记录访问过的页，
+                // 避免取消后残留的表单值被另一次保存顺手写盘。
+                visitedPages.clear();
                 // 重复 open 留下的空壳销毁时,mainEl 已经搬到复用中的 Dialog;
                 // 这里若无条件搬回缓存,会把正在显示的内容一起抽走
                 if (mainEl && self?.element.contains(mainEl)) cacheHost.appendChild(mainEl);
@@ -379,12 +408,21 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         select(currentId);
     };
 
+    const openPage = (id: string): void => {
+        ensureReady();
+        if (pages.some(p => p.id === id)) currentId = id;
+        open();
+        // 面板已经挂在页签里时 open() 只负责聚焦页签,仍需主动切页
+        if (hostEl) select(currentId, false, true);
+    };
+
     return {
         addPage(page) {
             if (built) throw new Error("addPage 必须在首次 open 之前调用");
             pages.push(page);
         },
         open,
+        openPage,
         close() {
             dialog?.destroy();
             dialog = undefined;
