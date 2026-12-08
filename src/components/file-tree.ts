@@ -1392,13 +1392,6 @@ export function showFileTreeMenu(
                 label: "文本编辑器",
                 click: () => actions.openMarkdown?.(path, "source"),
             });
-            openWith.push({
-                icon: "iconList",
-                label: "Tine 大纲编辑器",
-                click: () => {
-                    void import("../tabs/tine-tab").then(mod => mod.openTineTab(actions.plugin, path));
-                },
-            });
         } else if (!BINARY_EXTENSIONS.has(extname(path)) && !isOfficeFile(path) && !isMediaFile(path)) {
             openWith.push({
                 icon: "iconCode",

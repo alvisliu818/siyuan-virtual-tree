@@ -46,6 +46,8 @@ export interface EditorConfig {
     showMinimap: boolean;
     formatOnSave: boolean;
     searchMaxFileSize: number;
+    /** 逐行 `权重:正则`，例如 `10:^Important/`；快速切换与 `[[:` 双链提示按路径权重排序 */
+    searchWeightRules: string;
     fileTreeRoot: string; // 文件树根目录路径
     terminalBackend: "auto" | "builtin" | "server"; // 终端后端:auto(优先内置)|builtin(内置)|server(外部服务)
     terminalShell: string; // 终端 shell:auto|pwsh|powershell|cmd|bash(Git Bash)
@@ -375,6 +377,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     showMinimap: true,
     formatOnSave: false,
     searchMaxFileSize: 1024 * 1024, // 1MB
+    searchWeightRules: "",
     fileTreeRoot: "/data", // 默认思源工作空间 data 目录
     terminalBackend: "auto", // 自动选择(桌面端优先内置)
     terminalShell: "auto", // auto 自动检测,可选 pwsh|powershell|cmd|bash(Git Bash)
