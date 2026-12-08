@@ -6247,6 +6247,9 @@ button.syfe-editor__arrow--exp:hover {
 }
 
 .syfe-set__navitem {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     padding: 4px 10px;
     margin: 1px 0;
     border-radius: 4px;
@@ -6262,8 +6265,68 @@ button.syfe-editor__arrow--exp:hover {
     }
 }
 
+/* 折叠箭头：展开时旋转朝下，叶子用同宽占位保持对齐 */
+.syfe-set__caret {
+    flex: 0 0 14px;
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-surface-light);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    &::before {
+        content: "";
+        width: 0;
+        height: 0;
+        border-left: 4px solid currentColor;
+        border-top: 3px solid transparent;
+        border-bottom: 3px solid transparent;
+        transition: transform 0.12s ease;
+    }
+
+    &:hover {
+        color: var(--b3-theme-primary);
+    }
+
+    &:focus-visible {
+        outline: 1px solid var(--b3-theme-primary);
+        outline-offset: 1px;
+        border-radius: 3px;
+    }
+}
+
+.syfe-set__caret--expanded::before {
+    transform: rotate(90deg);
+}
+
+.syfe-set__caret--placeholder {
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.syfe-set__navlabel {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-set__navgroup {
+    display: block;
+}
+
+.syfe-set__navchildren[hidden] {
+    display: none;
+}
+
 .syfe-set__navitem--child {
-    padding-left: 26px;
+    padding-left: 28px;
     font-size: 12.5px;
     color: var(--b3-theme-on-surface);
 }
@@ -8499,8 +8562,15 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
         font-size: 14px;
     }
 
+    /* 折叠箭头也加宽，方便触屏点中；子项缩进跟着对齐 */
+    .syfe-set__caret {
+        flex-basis: 20px;
+        width: 20px;
+        height: 20px;
+    }
+
     .syfe-set__navitem--child {
-        padding-left: 30px;
+        padding-left: 36px;
         font-size: 13px;
     }
 
