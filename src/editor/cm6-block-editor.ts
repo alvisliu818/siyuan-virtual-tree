@@ -241,8 +241,8 @@ export function mountBlockEditor(o: MountOptions): void {
         state: EditorState.create({
             doc: o.value,
             extensions: [
-                // 附加选项的「关掉内置扩展」类开关(extra-codemirror-options)
-                ...(extra.lineNumbers === false ? [] : [lineNumbers({})]),
+                // 代码块内默认不再画行号(用户 2026-12-08);显式 lineNumbers:true 可恢复
+                ...(extra.lineNumbers === true ? [lineNumbers({})] : []),
                 history(),
                 drawSelection(),
                 ...(extra.highlightActiveLineGutter === false ? [] : [highlightActiveLineGutter()]),
