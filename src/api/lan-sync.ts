@@ -1195,6 +1195,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         return true;
     };
 
+    // 取消可能发生在扫描/远端 list 的 await 中:网络请求被 Abort 打断后
+    // 会抛 ECONNRESET 等错误,不能把它当同步失败——只要 signal 已 abort,
+    // 就把已完成的报告标记为 cancelled 返回,由调用方展示「已取消/暂停」。
+    try {
     onProgress?.("扫描本地与远端...");
     const allowPath = (rel: string): boolean => relPathAllowed(rules, rel) && (!pathFilter || pathFilter(rel));
     const allLocal = await localFs.scan(localRoot, rel => allowPath(rel));
@@ -1803,6 +1807,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         await flushBaseline(plugin);
     }
     return report;
+    } catch (e) {
+        if (aborted()) {
+            report.cancelled = true;
+            return report;
+        }
+        throw e;
+    }
 }
 
 // LAN 远端实现:HTTP 对端直连/内核代理/agent 隧道请求(写入返回远端 utimes 后的真实值)
