@@ -32,7 +32,7 @@ export interface OdSyncRunRecord {
     finishedAt: number;
     durationMs: number;
     preview: boolean;
-    phase: "done" | "error" | "cancelled";
+    phase: "done" | "error" | "cancelled" | "paused";
     message: string;
     error?: string;
     direction: string;
@@ -81,7 +81,9 @@ function sanitizeRuns(raw: unknown): OdSyncRunRecord[] {
             finishedAt: Number(x.finishedAt) || 0,
             durationMs: Number(x.durationMs) || 0,
             preview: x.preview === true,
-            phase: x.phase === "error" ? "error" : x.phase === "cancelled" ? "cancelled" : "done",
+            phase: x.phase === "error" ? "error"
+                : x.phase === "cancelled" ? "cancelled"
+                    : x.phase === "paused" ? "paused" : "done",
             message: String(x.message || ""),
             error: x.error ? String(x.error) : undefined,
             direction: String(x.direction || "both"),
@@ -128,7 +130,7 @@ export async function recordOdSyncRun(
         startedAt: number;
         preview: boolean;
         report?: LanSyncReport;
-        phase: "done" | "error" | "cancelled";
+        phase: "done" | "error" | "cancelled" | "paused";
         message: string;
         error?: string;
     },
@@ -193,6 +195,7 @@ function fmtDuration(ms: number): string {
 function resultLabel(run: OdSyncRunRecord): string {
     if (run.phase === "error") return "失败";
     if (run.phase === "cancelled") return "已取消";
+    if (run.phase === "paused") return "已暂停";
     return run.preview ? "预览" : "完成";
 }
 

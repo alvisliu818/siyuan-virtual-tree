@@ -14,6 +14,7 @@ import {
     OD_SYNC_STATE_KEY,
     OdSyncRunState,
     getOdSyncStates,
+    getOdSyncState,
     getOdAutoLastTry,
     isOdTaskRunning,
     parseOdSyncTasks,
@@ -21,6 +22,8 @@ import {
     runOdSyncTask,
     previewOdSyncTask,
     saveOdSyncTasks,
+    pauseOdSyncTask,
+    cancelOdSyncTask,
 } from "../api/onedrive-sync";
 import {isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue, reloadOdAuthIssue, OD_AUTH_ISSUE_KEY, OD_AUTH_ISSUE_EVENT} from "../api/onedrive";
 import {openOdSyncDialog} from "../components/od-sync-dialog";
@@ -80,12 +83,14 @@ function relativeTime(ts?: number): string {
 function stateSummary(st?: OdSyncRunState, hasSynced = false): string {
     if (!st) return hasSynced ? "上次同步完成(结果未记录)" : "尚未同步";
     if (st.phase === "running") return `同步中 · ${st.message || "准备中…"}`;
+    if (st.phase === "paused") return `已暂停 · 可继续同步`;
+    if (st.phase === "cancelled") return "已取消 · 已完成部分保留";
     if (st.phase === "error") return `失败 · ${st.error || st.message || "未知错误"}`;
     const s = st.summary;
     const counts = s
         ? `推送 ${s.pushed} · 拉取 ${s.pulled}${s.deletedRemote ? ` · 远端删除 ${s.deletedRemote}` : ""}${s.deletedLocal ? ` · 本机删除 ${s.deletedLocal}` : ""}${s.conflicts ? ` · 冲突 ${s.conflicts}` : ""}${s.skipped ? ` · 跳过 ${s.skipped}` : ""}`
         : "";
-    return `${st.cancelled ? "已取消" : st.preview ? "预览完成" : "同步完成"}${counts ? ` · ${counts}` : ""}`;
+    return `${st.preview ? "预览完成" : "同步完成"}${counts ? ` · ${counts}` : ""}`;
 }
 
 function nextAutoText(t: OdSyncTask): string {
@@ -121,7 +126,7 @@ function formatSize(n?: number): string {
     return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function formatReport(report: LanSyncReport): string {
+function formatReport(report: LanSyncReport, outcome?: "paused" | "cancelled"): string {
     const lines: string[] = [];
     const push = (label: string, list: string[]) => {
         if (!list.length) return;
@@ -139,7 +144,8 @@ function formatReport(report: LanSyncReport): string {
     push("冲突跳过", report.conflicts);
     push("其他跳过", report.skipped);
     if (!lines.length) lines.push("两侧已一致,无需同步");
-    if (report.cancelled) lines.unshift("已取消:以下为取消前完成的部分");
+    if (outcome === "paused") lines.unshift("已暂停:以下为暂停前完成的部分");
+    else if (outcome === "cancelled" || report.cancelled) lines.unshift("已取消:以下为取消前完成的部分");
     return lines.join("\n");
 }
 
@@ -198,6 +204,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 const items = [...p.report.plan].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
                 const count = (k: SyncPlanKind): number => p.report.plan.filter(i => i.kind === k).length;
                 const running = !!self._busy && self._abortId === t.id;
+                const paused = getOdSyncState(t.id)?.phase === "paused";
                 const pushable = t.direction !== "pull";
                 const pullable = t.direction !== "push";
                 const conflicts = count("conflict");
@@ -261,8 +268,9 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                         <button class="b3-button b3-button--text" data-plan-batch="conflictSkip">冲突跳过</button>
                         <button class="b3-button b3-button--text" data-plan-batch="reset">重置</button>` : ""}
                         <span class="fn__flex-1"></span>
-                        <button class="b3-button b3-button--text" data-plan-run="${esc(t.id)}"${running || !items.length ? " disabled" : ""}>${running ? "执行中…" : "执行计划"}</button>
-                        ${running ? `<button class="b3-button b3-button--text" data-plan-cancel="${esc(t.id)}">取消</button>` : ""}
+                        <button class="b3-button b3-button--text" data-plan-run="${esc(t.id)}"${running || !items.length ? " disabled" : ""}>${running ? "执行中…" : paused ? "继续执行" : "执行计划"}</button>
+                        ${running ? `<button class="b3-button b3-button--text" data-plan-pause="${esc(t.id)}">暂停</button>
+                        <button class="b3-button b3-button--text" data-plan-cancel="${esc(t.id)}">取消</button>` : paused ? `<button class="b3-button b3-button--text" data-plan-cancel="${esc(t.id)}">取消</button>` : ""}
                         <button class="b3-button b3-button--text" data-plan-close="${esc(t.id)}"${running ? " disabled" : ""}>关闭</button>
                     </div>
                     ${p.message ? `<div class="syfe-odsync__planmsg">${esc(p.message)}</div>` : ""}
@@ -311,6 +319,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     if (t.direction !== "both") badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
                     const on = self._selected === t.id;
                     const busy = phase === "running" || isOdTaskRunning(t.id);
+                    const paused = phase === "paused";
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(t.localRoot)}">${esc(t.localRoot)}</b></div>
@@ -319,7 +328,11 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs))}</b></div>
                             ${self._plans?.[t.id] ? renderPlan(t, self._plans[t.id]) : `
                             <div class="syfe-odsync__actions">
-                                <button class="b3-button b3-button--text" data-sync="${esc(t.id)}"${busy ? " disabled" : ""}>${busy ? "同步中…" : "立即同步"}</button>
+                                ${busy
+                                    ? `<button class="b3-button b3-button--text" data-pause="${esc(t.id)}">暂停</button>
+                                       <button class="b3-button b3-button--text" data-cancel="${esc(t.id)}">取消</button>`
+                                    : `<button class="b3-button b3-button--text" data-sync="${esc(t.id)}">${paused ? "继续同步" : "开始同步"}</button>
+                                       ${paused ? `<button class="b3-button b3-button--text" data-cancel="${esc(t.id)}">取消</button>` : ""}`}
                                 <button class="b3-button b3-button--text" data-preview="${esc(t.id)}"${busy ? " disabled" : ""}>计划同步…</button>
                                 <button class="b3-button b3-button--text" data-history="${esc(t.id)}"${busy ? " disabled" : ""}>历史版本…</button>
                                 <button class="b3-button b3-button--text" data-diag="${esc(t.id)}">诊断…</button>
@@ -333,7 +346,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                             <span class="syfe-odsync__dot syfe-odsync__dot--${busy ? "running" : phase}"></span>
                             <span class="syfe-odsync__name" title="${esc(t.name || t.id)}">${esc(t.name || t.id)}</span>
                             ${badges.join("")}
-                            <span class="syfe-odsync__run" data-run="${esc(t.id)}" title="立即同步">
+                            <span class="syfe-odsync__run" data-run="${esc(t.id)}" title="${busy ? "同步中" : paused ? "继续同步" : "开始同步"}">
                                 <svg><use xlink:href="#iconPlay"></use></svg>
                             </span>
                         </div>
@@ -396,15 +409,27 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                         void msg;
                         scheduleRender();
                     });
-                    self._reports = {...self._reports, [id]: formatReport(report)};
-                    await saveLastSync(id);
+                    const paused = getOdSyncState(id)?.phase === "paused";
+                    const outcome = report.cancelled ? (paused ? "paused" as const : "cancelled" as const) : undefined;
+                    self._reports = {...self._reports, [id]: formatReport(report, outcome)};
+                    if (!report.cancelled) await saveLastSync(id);
                     if (!silent) {
                         const s = report;
-                        showMessage(
-                            `同步完成:推送 ${s.pushed.length} · 拉取 ${s.pulled.length}${s.conflicts.length + s.conflictCopies.length ? ` · 冲突 ${s.conflicts.length + s.conflictCopies.length}` : ""}`,
-                            5000,
-                            "info",
-                        );
+                        if (report.cancelled) {
+                            showMessage(
+                                paused
+                                    ? `同步已暂停:已完成推送 ${s.pushed.length} · 拉取 ${s.pulled.length}`
+                                    : `同步已取消:已完成推送 ${s.pushed.length} · 拉取 ${s.pulled.length}`,
+                                5000,
+                                "info",
+                            );
+                        } else {
+                            showMessage(
+                                `同步完成:推送 ${s.pushed.length} · 拉取 ${s.pulled.length}${s.conflicts.length + s.conflictCopies.length ? ` · 冲突 ${s.conflicts.length + s.conflictCopies.length}` : ""}`,
+                                5000,
+                                "info",
+                            );
+                        }
                     }
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
@@ -442,7 +467,13 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                         scheduleRender();
                     }, self._abort.signal);
                     self._plans = {...self._plans, [id]: {report, choices: {}}};
-                    showMessage(`计划已生成:共 ${report.plan.length} 项(未修改任何文件)`, 3000, "info");
+                    showMessage(
+                        report.cancelled
+                            ? "计划生成已取消"
+                            : `计划已生成:共 ${report.plan.length} 项(未修改任何文件)`,
+                        3000,
+                        "info",
+                    );
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
                     delete self._plans?.[id];
@@ -479,17 +510,24 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                         const cur = self._plans?.[id];
                         if (cur) cur.message = msg;
                         scheduleRender();
-                    }, {choices: p.choices, signal: self._abort.signal});
-                    self._reports = {...self._reports, [id]: formatReport(report)};
-                    delete self._plans?.[id];
-                    await saveLastSync(id);
+                    }, {choices: p.choices, signal: self._abort?.signal});
+                    const paused = getOdSyncState(id)?.phase === "paused";
+                    if (report.cancelled) {
+                        const cur = self._plans?.[id];
+                        if (cur) cur.message = paused ? "已暂停,可继续执行" : "已取消,可重新执行";
+                        self._reports = {...self._reports, [id]: formatReport(report, paused ? "paused" : "cancelled")};
+                    } else {
+                        self._reports = {...self._reports, [id]: formatReport(report)};
+                        delete self._plans?.[id];
+                        await saveLastSync(id);
+                    }
                     const extra = report.deletedLocal.length ? ` · 删本机 ${report.deletedLocal.length}` : "";
                     showMessage(
                         report.cancelled
-                            ? `同步已取消:已完成推送 ${report.pushed.length} · 拉取 ${report.pulled.length}${extra}`
+                            ? `${paused ? "同步已暂停" : "同步已取消"}:已完成推送 ${report.pushed.length} · 拉取 ${report.pulled.length}${extra}`
                             : `同步完成:推送 ${report.pushed.length} · 拉取 ${report.pulled.length}${extra}${report.conflicts.length + report.conflictCopies.length ? ` · 冲突 ${report.conflicts.length + report.conflictCopies.length}` : ""}`,
                         5000,
-                        report.cancelled ? "info" : "info",
+                        "info",
                     );
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
@@ -586,10 +624,20 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     void executePlan(String(planRunEl.dataset.planRun || ""));
                     return;
                 }
+                const planPauseEl = target.closest("[data-plan-pause]") as HTMLElement | null;
+                if (planPauseEl) {
+                    e.stopPropagation();
+                    const id = String(planPauseEl.dataset.planPause || "");
+                    if (!pauseOdSyncTask(id)) showMessage("当前没有正在运行的同步任务", 2500, "info");
+                    else scheduleRender();
+                    return;
+                }
                 const planCancelEl = target.closest("[data-plan-cancel]") as HTMLElement | null;
                 if (planCancelEl) {
                     e.stopPropagation();
-                    self._abort?.abort();
+                    const id = String(planCancelEl.dataset.planCancel || "");
+                    if (!cancelOdSyncTask(id)) showMessage("当前没有正在运行的同步任务", 2500, "info");
+                    else scheduleRender();
                     return;
                 }
                 const planCloseEl = target.closest("[data-plan-close]") as HTMLElement | null;
@@ -604,6 +652,22 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 if (runEl) {
                     e.stopPropagation();
                     void runOne(String(runEl.dataset.run || ""));
+                    return;
+                }
+                const pauseEl = target.closest("[data-pause]") as HTMLElement | null;
+                if (pauseEl) {
+                    e.stopPropagation();
+                    const id = String(pauseEl.dataset.pause || "");
+                    if (!pauseOdSyncTask(id)) showMessage("当前没有正在运行的同步任务", 2500, "info");
+                    else scheduleRender();
+                    return;
+                }
+                const cancelEl = target.closest("[data-cancel]") as HTMLElement | null;
+                if (cancelEl) {
+                    e.stopPropagation();
+                    const id = String(cancelEl.dataset.cancel || "");
+                    if (!cancelOdSyncTask(id)) showMessage("当前没有正在运行的同步任务", 2500, "info");
+                    else scheduleRender();
                     return;
                 }
                 const syncEl = target.closest("[data-sync]") as HTMLElement | null;
