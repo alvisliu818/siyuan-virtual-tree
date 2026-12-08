@@ -6,6 +6,7 @@ import {
     setBlockAttrs,
 } from "../api/file";
 import {getOfficeAnnotationNotebook} from "../utils/config";
+import {getOnlyOfficeSettings, normalizeAnnotationParentPath} from "./onlyoffice/settings";
 
 // Office 标注的思源文档存储。
 //
@@ -16,8 +17,9 @@ import {getOfficeAnnotationNotebook} from "../utils/config";
 //   - 重新打开 Word/PPT 时按 custom-syfe-ann 查回标注,恢复高亮和侧栏。
 //
 // 一个 Office 文件对应一个标注文档:
-//   /Office标注/<Word|PPT> · <文件名>（<路径短哈希>）
-// 文档放在「新建思源文档」设置的笔记本里;未设置时用第一个未关闭的笔记本。
+//   <标注父路径>/<Word|PPT> · <文件名>（<路径短哈希>）
+// 父路径与目标笔记本可在「OnlyOffice 设置」里改;未设置时沿用 /Office标注
+// 和「新建思源文档」目标笔记本。改路径不清空旧文档:查找时按当前路径和文档标题兜底。
 
 export type AnnColor = "yellow" | "green" | "blue" | "pink" | "purple";
 
@@ -58,7 +60,6 @@ interface BlockRow {
     parent_id: string;
 }
 
-const DOC_ROOT = "/Office标注";
 const ATTR = "custom-syfe-ann";
 const docPending = new Map<string, Promise<OfficeAnnDoc>>();
 
@@ -130,11 +131,19 @@ function kindLabel(path: string): string {
     return "Word";
 }
 
-function docHPath(path: string): string {
-    const title = `${kindLabel(path)} · ${safeSegment(basename(path))}（${shortHash(path.toLowerCase())}）`;
+function annotationRoot(): string {
+    return normalizeAnnotationParentPath(getOnlyOfficeSettings().annotationParentPath);
+}
+
+function docTitle(path: string): string {
+    return `${kindLabel(path)} · ${safeSegment(basename(path))}（${shortHash(path.toLowerCase())}）`;
+}
+
+function docHPath(path: string, root = annotationRoot()): string {
+    const title = docTitle(path);
     // 不再按 Word/PPT 分两层:createDocWithMd 会把每一层路径都建成真实文档,
     // 结果多出一个空的「Word」文档;扁平一层只留当前文件的标注文档。
-    return `${DOC_ROOT}/${title}`;
+    return `${root === "/" ? "" : root}/${title}`;
 }
 
 function metaMarkdown(path: string): string {
@@ -227,7 +236,7 @@ function noteMarkdown(note: string): string {
 async function pickNotebook(): Promise<string> {
     const list = (await lsNotebooks()).filter((n: any) => n && !n.closed);
     if (!list.length) throw new Error("没有打开的笔记本，无法创建标注文档");
-    const configured = getOfficeAnnotationNotebook();
+    const configured = String(getOnlyOfficeSettings().annotationNotebook || "").trim() || getOfficeAnnotationNotebook();
     const found = list.find((n: any) => String(n.id) === configured);
     return String(found?.id || list[0].id);
 }
@@ -235,14 +244,21 @@ async function pickNotebook(): Promise<string> {
 async function findDoc(path: string): Promise<OfficeAnnDoc | null> {
     const hpath = docHPath(path);
     const rows = await querySQL(
-        `SELECT id FROM blocks WHERE type='d' AND hpath='${escSql(hpath)}' LIMIT 1`,
+        `SELECT id, hpath FROM blocks WHERE type='d' AND hpath='${escSql(hpath)}' LIMIT 1`,
     );
     const docId = String(rows?.[0]?.id || "");
-    if (!docId) {
-        // 用户可能在思源里删掉了标注文档
-        return null;
-    }
-    return {docId, hpath};
+    if (docId) return {docId, hpath: String(rows[0].hpath || hpath)};
+    // 浏览器标注用“网址→文档 id”的映射保留旧文档；这里没有映射，就按带路径
+    // 短哈希的文档标题兜底，用户改过自定义父路径后，旧标注仍能找回来。
+    // 多个旧路径都存在时取较新的文档（block id 带创建时间），优先新数据。
+    const title = docTitle(path);
+    const anyRows = await querySQL(
+        `SELECT id, hpath FROM blocks WHERE type='d' AND hpath LIKE '%/${escSql(title)}' ORDER BY id DESC LIMIT 1`,
+    );
+    const anyId = String(anyRows?.[0]?.id || "");
+    if (anyId) return {docId: anyId, hpath: String(anyRows[0].hpath || docHPath(path))};
+    // 用户可能在思源里删掉了标注文档
+    return null;
 }
 
 async function getDocTopBlocks(docId: string): Promise<any[]> {

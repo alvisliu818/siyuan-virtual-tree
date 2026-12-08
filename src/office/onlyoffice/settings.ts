@@ -22,6 +22,10 @@ export interface OnlyOfficeSettings {
     spellcheck: boolean;
     /** 允许批注/标注；关闭则隐藏批注入口 */
     comments: boolean;
+    /** Office 标注文档建在哪个笔记本；空 = 「新建思源文档」目标笔记本，再回退第一个打开的本 */
+    annotationNotebook: string;
+    /** Office 标注文档的父路径；默认 /Office标注 */
+    annotationParentPath: string;
     /** 只读目录（每行一个，相对路径；空行忽略） */
     readOnlyFolders: string;
     /** 只读正则白名单（每行一个，命中即只读） */
@@ -39,6 +43,8 @@ export const DEFAULT_ONLYOFFICE_SETTINGS: OnlyOfficeSettings = {
     localAddress: "host.docker.internal",
     spellcheck: false,
     comments: true,
+    annotationNotebook: "",
+    annotationParentPath: "/Office标注",
     readOnlyFolders: "",
     readOnlyWhitelist: "",
     readOnlyBlacklist: "",
@@ -74,6 +80,14 @@ export async function saveOnlyOfficeSettings(plugin: Plugin, next: OnlyOfficeSet
 
 export function normalizeOnlyOfficeServerUrl(raw: string): string {
     return (raw || "").trim().replace(/\/+$/, "");
+}
+
+/** 规范化标注父路径:统一斜杠、去掉空段；空值回退默认 /Office标注，"/" 表示根。 */
+export function normalizeAnnotationParentPath(raw: string): string {
+    const trimmed = String(raw || "").trim().replace(/\\/g, "/");
+    if (!trimmed) return DEFAULT_ONLYOFFICE_SETTINGS.annotationParentPath;
+    const segments = trimmed.split("/").map(s => s.trim()).filter(Boolean);
+    return segments.length ? "/" + segments.join("/") : "/";
 }
 
 /** 文件扩展名是否由 OnlyOffice 接管 */
