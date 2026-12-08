@@ -285,6 +285,7 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
     {key: "new-file", attr: "action", value: "new-file", label: "在当前目录新建文件", icon: "iconFile"},
     {key: "new-folder", attr: "action", value: "new-folder", label: "在当前目录新建文件夹", icon: "iconFolder"},
     {key: "mount", attr: "action", value: "mount-menu", label: "挂载到虚拟文档树", icon: "iconAdd"},
+    {key: "mount-all-notebooks", attr: "action", value: "mount-all-notebooks", label: "挂载所有思源笔记本", icon: "iconNotebook"},
     {key: "trash", attr: "action", value: "trash", label: "打开回收站", icon: "iconTrashcan"},
     {key: "reload-tags", attr: "action", value: "reload-tags", label: "重新加载标签", icon: "iconRefresh"},
     {key: "rel-refresh", attr: "rel-action", value: "refresh", label: "刷新引用关系", icon: "iconRefresh"},
@@ -3016,6 +3017,65 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 const r = btn ? btn.getBoundingClientRect() : null;
                 menu.open({x: r ? r.left : innerWidth / 2, y: r ? r.bottom + 4 : 80});
             };
+            // 一键把当前所有已打开的思源笔记本挂到虚拟树顶层。
+            // 已挂载的跳过;closed=true 的笔记本无法列文档,不参与挂载。
+            let mountingAllNotebooks = false;
+            const mountAllNotebooks = async () => {
+                if (mountingAllNotebooks) return;
+                mountingAllNotebooks = true;
+                try {
+                    const allNotebooks = await lsNotebooks();
+                    const notebooks = allNotebooks
+                        .filter((n: any) => n && n.id && n.closed !== true);
+                    const closed = allNotebooks.filter((n: any) => n && n.id && n.closed === true).length;
+                    if (!notebooks.length) {
+                        showMessage(closed
+                            ? `没有已打开的思源笔记本（${closed} 个未打开）`
+                            : "没有已打开的思源笔记本", 3000, "info");
+                        return;
+                    }
+                    // 按笔记本挂载(即使“启用顶层笔记本文档”开启也能正常展开子文档)。
+                    // 已存在的 doc/notebook 同目标都算已挂载,避免重复行。
+                    const hasNotebookMounted = (id: string): boolean => {
+                        const walk = (list: MountItem[]): boolean => list.some(it =>
+                            (it.targetId === id && (it.kind === "notebook" || it.kind === "doc"))
+                            || walk(it.children || []));
+                        return walk(getRoots());
+                    };
+                    let added = 0;
+                    let skipped = 0;
+                    let failed = 0;
+                    for (const nb of notebooks) {
+                        if (hasNotebookMounted(String(nb.id))) {
+                            skipped++;
+                            continue;
+                        }
+                        try {
+                            const item = await addMountItem(plugin as any, {
+                                kind: "notebook",
+                                name: String(nb.name || "未命名笔记本"),
+                                targetId: String(nb.id),
+                            }, null);
+                            if (item) added++;
+                        } catch {
+                            failed++;
+                        }
+                    }
+                    if (!added && skipped && !failed && !closed) {
+                        showMessage(`所有思源笔记本都已在虚拟文档树中（共 ${skipped} 个）`, 3000, "info");
+                        return;
+                    }
+                    const bits = [`已挂载 ${added} 个思源笔记本`];
+                    if (skipped) bits.push(`跳过 ${skipped} 个已存在`);
+                    if (closed) bits.push(`${closed} 个未打开`);
+                    if (failed) bits.push(`${failed} 个失败`);
+                    showMessage(bits.join("，"), failed ? 4000 : 3000, failed ? "error" : "info");
+                } catch (e) {
+                    showMessage(`挂载所有笔记本失败: ${e}`, 4000, "error");
+                } finally {
+                    mountingAllNotebooks = false;
+                }
+            };
             // 工具栏动作统一入口:顶栏按钮与「更多」菜单共用,避免两份实现漂移。
             // 「更多」= 收进去的按钮(hidden)的动态菜单 + 固定的「编辑工具栏」入口。
             const runToolbarAction = (action: string) => {
@@ -3075,6 +3135,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     const m = new Menu();
                     for (const it of mountMenuItems(null, "")) m.addItem(it as any);
                     openMenuAtButton("action", "mount-menu", m);
+                } else if (action === "mount-all-notebooks") {
+                    void mountAllNotebooks();
                 } else if (action === "trash") {
                     openTrashDialog(plugin as any);
                 } else if (action === "abstract-folder") {
