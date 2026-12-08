@@ -4060,7 +4060,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const officeHint = document.createElement("span");
         officeHint.className = "syfe-set__rowmuted";
         officeHint.textContent = "在左侧「OnlyOffice 设置」子页中配置";
-        addRow("office", "OnlyOffice 编辑器", "接入独立运行的 OnlyOffice Document Server，用完整编辑器打开 docx/xlsx/pptx/pdf；不启用时仍走插件自带的 Office 预览/标注引擎。配置独立保存在 onlyoffice.json", officeHint);
+        addRow("office", "OnlyOffice 编辑器", "接入独立运行的 OnlyOffice Document Server，用完整编辑器打开 docx/xlsx/pptx/pdf；不启用时仍走插件自带的 Office 预览/标注引擎。Word 可在下方设置中选择默认用 OnlyOffice 或 docx-preview 排版预览。配置独立保存在 onlyoffice.json", officeHint);
 
         // ---------- 音视频播放器 ----------
         // 快捷键录入控件:点击输入框后直接按组合键(纯修饰键等待,Esc 取消);× 清空 = 禁用

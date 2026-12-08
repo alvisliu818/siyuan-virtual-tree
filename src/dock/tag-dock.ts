@@ -31,6 +31,7 @@ import {showDocMenu} from "../components/doc-menu";
 import {openFileTab} from "../tabs/editor-tab";
 import {openImageTab} from "../tabs/image-tab";
 import {openOfficeTab} from "../tabs/office-tab";
+import {openDocxPreviewTab} from "../tabs/docx-preview-tab";
 import {openMediaTab} from "../tabs/media-tab";
 
 // 面板所需的插件接口
@@ -472,6 +473,7 @@ export function createTagDockConfig(plugin: IPluginForTagDock) {
                 openFile: (p) => openFileTab(plugin as any, p),
                 openImage: (p) => openImageTab(plugin as any, p),
                 openOffice: (p) => openOfficeTab(plugin as any, p),
+                openDocxPreview: (p) => openDocxPreviewTab(plugin as any, p),
                 openMedia: (p) => openMediaTab(plugin as any, p),
                 openMarkdown: (p, mode) => (plugin as any).openMarkdown(p, mode),
                 openSearch: (rp) => (plugin as any).openSearch(rp),

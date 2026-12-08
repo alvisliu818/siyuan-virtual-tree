@@ -17,6 +17,7 @@ import {openFilePicker} from "../components/file-picker";
 import {openMediaTab} from "./media-tab";
 import {openImageTab} from "./image-tab";
 import {openOfficeTab} from "./office-tab";
+import {openDocxPreviewTab} from "./docx-preview-tab";
 import {openMarkdownTab} from "./markdown-tab";
 import {openNotebookTab} from "./notebook-tab";
 import {openPdfTab} from "./pdf-tab";
@@ -36,6 +37,7 @@ import {
     consumePendingReveal,
 } from "../editor/model-manager";
 import {getGlobalDefaultChoice, kernelPythonOf} from "../utils/kernel/registry";
+import {shouldUseDocxPreview} from "../office/onlyoffice/settings";
 import {getResolved} from "../settings/user-settings";
 import {createBacklinkPanel} from "../components/backlink-panel";
 import {addRecent} from "../recent-files";
@@ -221,7 +223,12 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
         return;
     }
     // Office 文档(docx/xlsx/pptx、csv、旧版 doc/xls/ppt)交由独立的 Office Tab 处理
+    // .docx 可按设置默认走 docx-preview 只读排版预览；显式「Office 查看器」仍走编辑器
     if (isOfficeFile(path)) {
+        if (extname(path).toLowerCase() === ".docx" && shouldUseDocxPreview(path)) {
+            openDocxPreviewTab(plugin as any, path, opts);
+            return;
+        }
         openOfficeTab(plugin as any, path, opts);
         return;
     }

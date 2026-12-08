@@ -8,6 +8,7 @@ import {joinPath, extname, dirname, isRemotePath} from "../utils/path";
 import {openFileTab, IPluginForTab} from "../tabs/editor-tab";
 import {openImageTab} from "../tabs/image-tab";
 import {openOfficeTab} from "../tabs/office-tab";
+import {openDocxPreviewTab} from "../tabs/docx-preview-tab";
 import {openMediaTab} from "../tabs/media-tab";
 import {setPendingReveal} from "../editor/model-manager";
 import {fileIconHTML, folderIconHTML} from "../utils/icons";
@@ -851,6 +852,7 @@ export function createSearchTabConfig(plugin: IPluginForSearch) {
                     openFile: (p: string) => openFileTab(plugin as IPluginForTab, p),
                     openImage: (p: string) => openImageTab(plugin as any, p),
                     openOffice: (p: string) => openOfficeTab(plugin as any, p),
+                    openDocxPreview: (p: string) => openDocxPreviewTab(plugin as any, p),
                     openMedia: (p: string) => openMediaTab(plugin as any, p),
                     openMarkdown: (p: string, mode?: "live" | "source" | "reading") => (plugin as any).openMarkdown(p, mode),
                     openSearch: (rp?: string) => plugin.openSearch(rp),
