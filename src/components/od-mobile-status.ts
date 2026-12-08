@@ -68,6 +68,7 @@ async function refresh(plugin: any): Promise<void> {
 
 export function initOdMobileStatus(plugin: any): void {
     disposeOdMobileStatus();
+    if (plugin.config?.odMobileStatusEnabled !== true) return;
     chip = document.createElement("button");
     chip.type = "button";
     chip.className = "syfe-odmobile";
