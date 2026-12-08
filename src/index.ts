@@ -32,6 +32,8 @@ import {createNotebookTabConfig} from "./tabs/notebook-tab";
 import {createExcalidrawTabConfig} from "./tabs/excalidraw-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
+import {createTineTabConfig, openTinePicker, openTineTab} from "./tabs/tine-tab";
+import {stopTineServer} from "./tine/server";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
 import {createTerminalTabConfig, openTerminalTab, applyTerminalStatusBarVisibility} from "./tabs/terminal-tab";
 import {createMountTreeTabConfig, openMountTreeTab} from "./tabs/mount-tree-tab";
@@ -842,6 +844,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addTab(asSiyuanCustom(createDiffTabConfig(this as any)));
         // 消息中心(snackbar 归档)
         this.addTab(asSiyuanCustom(createMessagesTabConfig(this as any)));
+        // Tine 大纲编辑器(本地 Markdown 的整篇大纲)
+        this.addTab(asSiyuanCustom(createTineTabConfig(this as any)));
+        // 运行时也挂一个公开入口：命令面板/文件树之外，脚本与其他插件可直接调用
+        (this as any).openTine = (path: string) => openTineTab(this as any, path);
         this.addTab(asSiyuanCustom(createTerminalTabConfig(this as any)));
         // 习惯与目标:全屏面板 Tab。工厂必须始终注册(布局恢复可能带着 planner 页签;
         // 功能开关只控制数据引擎与入口可见性,不控制 Tab 工厂)
@@ -923,6 +929,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         };
         window.addEventListener(ICON_THEME_CHANGED_EVENT, onIconThemeChanged);
         onDispose(() => window.removeEventListener(ICON_THEME_CHANGED_EVENT, onIconThemeChanged));
+        onDispose(() => stopTineServer());
 
         // 命令:全局搜索
         this.addCommand({
@@ -1026,6 +1033,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openBrowser",
             hotkey: "",
             callback: () => openWebBrowserDialog(this as any),
+        });
+        // Tine 大纲编辑器(从本地 Markdown 里选一篇)
+        this.addCommand({
+            langKey: "openTineOutline",
+            hotkey: "",
+            callback: () => void openTinePicker(this as any, WORKSPACE_ROOT),
         });
         this.addCommand({
             langKey: "openRecorder",
@@ -2695,6 +2708,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const nowIn = await toggleInGroup(this as any, "favorites", item);
         showMessage(nowIn ? "已收藏" : "已取消收藏", 2000, "info");
     }
+    // 用 Tine 大纲编辑器打开一篇本地 Markdown（文件树右键与命令面板共用）
+    async openTine(path: string): Promise<void> {
+        await openTineTab(this as any, path);
+    }
+
     // 打开搜索面板
     openSearch(rootPath?: string): void {
         openSearchTab(this as any, rootPath || this.config.fileTreeRoot || WORKSPACE_ROOT);
