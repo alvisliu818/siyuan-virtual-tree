@@ -639,6 +639,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             localRoot,
             localFs,
             remote: odRemoteFs(plugin, task),
+            remoteIdentity: root,
             direction: task.direction,
             order: "pull-first",
             rules: task,
@@ -809,7 +810,7 @@ async function odAutoTick(plugin: PluginWithConfig): Promise<void> {
         try {
             // 首轮强制计划:自动同步绝不能在没有基线时直接大范围写文件。
             // 用户必须先点「计划同步」预览并执行一次,或手动「立即同步」。
-            if (!(await hasSyncBaseline(plugin, task.id))) {
+            if (!(await hasSyncBaseline(plugin, task.id, task.localRoot, normOdRoot(task.remotePath)))) {
                 publishOdState({
                     taskId: task.id,
                     phase: "done",
@@ -936,7 +937,7 @@ async function runLiveSync(taskId: string): Promise<void> {
     const lock = acquireAutoLock(task.id);
     if (!lock) return;
     try {
-        if (!(await hasSyncBaseline(plugin, task.id))) {
+        if (!(await hasSyncBaseline(plugin, task.id, task.localRoot, normOdRoot(task.remotePath)))) {
             console.log("[siyuan-file-editor] OneDrive 实时同步跳过:首轮需先生成计划", task.name || task.id);
             return;
         }

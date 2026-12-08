@@ -542,6 +542,13 @@ const nativeSyncFs: SyncFs = {
         const f = nreq("fs");
         const pathMod = nreq("path");
         const crypto = nreq("crypto");
+        let rootStat: any;
+        try {
+            rootStat = f.statSync(root);
+        } catch {
+            throw new Error(`本地同步目录不存在或无法读取：「${root}」`);
+        }
+        if (!rootStat.isDirectory()) throw new Error(`本地同步目录不是文件夹：「${root}」`);
         const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
         walkFiles(f, pathMod, root, "", files, allow);
         const out: Record<string, FileMeta> = {};
@@ -851,7 +858,13 @@ export function agentOwnRoots(deviceId: string): Array<{id: string; name: string
     }));
 }
 
-const kernelSyncFs: SyncFs = {    async scan(root: string, allow?: (rel: string) => boolean): Promise<Record<string, FileMeta>> {
+const kernelSyncFs: SyncFs = {
+    async scan(root: string, allow?: (rel: string) => boolean): Promise<Record<string, FileMeta>> {
+        try {
+            await readDir(root);
+        } catch {
+            throw new Error(`本地同步目录不存在或无法读取：「${root}」（移动端请确认 /data/... 路径）`);
+        }
         const out: Record<string, FileMeta> = {};
         let count = 0;
         const walk = async (dir: string, rel: string): Promise<void> => {
@@ -971,8 +984,52 @@ interface BaselineEntry {
 
 type BaselineStore = Record<string, Record<string, BaselineEntry>>; // taskId → rel → entry
 const BASELINE_KEY = "lan-sync-baseline.json";
+const BASELINE_SCOPE_KEY = "lan-sync-baseline-scope.json";
 
 let baselineCache: BaselineStore | null = null;
+let baselineScopeCache: Record<string, {localRoot: string; remoteIdentity: string}> | null = null;
+
+function normBaselineScope(value: string): string {
+    return String(value || "").replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+async function loadBaselineScopes(plugin: Plugin): Promise<Record<string, {localRoot: string; remoteIdentity: string}>> {
+    const cache = baselineScopeCache;
+    if (cache) return cache;
+    try {
+        const data = await plugin.loadData(BASELINE_SCOPE_KEY);
+        const loaded = data && typeof data === "object" ? data : {};
+        baselineScopeCache = loaded;
+        return loaded;
+    } catch {
+        const empty = {};
+        baselineScopeCache = empty;
+        return empty;
+    }
+}
+
+async function saveBaselineScopes(plugin: Plugin): Promise<void> {
+    if (!baselineScopeCache) return;
+    try {
+        await plugin.saveData(BASELINE_SCOPE_KEY, JSON.parse(JSON.stringify(baselineScopeCache)));
+    } catch (e) {
+        console.error("[siyuan-file-editor] 保存同步基线范围失败:", e);
+    }
+}
+
+/** 清空某任务的基线；用于用户手动重建基线，或本端/远端根变化后自动重置。 */
+export async function clearSyncBaseline(plugin: Plugin, taskId: string): Promise<void> {
+    const all = await loadBaseline(plugin);
+    if (all[taskId]) {
+        delete all[taskId];
+        await flushBaseline(plugin);
+    }
+    const scopes = await loadBaselineScopes(plugin);
+    if (scopes[taskId]) {
+        delete scopes[taskId];
+        await saveBaselineScopes(plugin);
+    }
+}
 let baselineWriteChain: Promise<void> = Promise.resolve();
 let baselineFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -988,9 +1045,23 @@ async function loadBaseline(plugin: Plugin): Promise<BaselineStore> {
 }
 
 /** 某个任务是否已有非空基线:首轮强制计划的判断依据。 */
-export async function hasSyncBaseline(plugin: Plugin, taskId: string): Promise<boolean> {
+export async function hasSyncBaseline(
+    plugin: Plugin,
+    taskId: string,
+    localRoot?: string,
+    remoteIdentity?: string,
+): Promise<boolean> {
     const all = await loadBaseline(plugin);
-    return Object.keys(all[taskId] || {}).length > 0;
+    if (Object.keys(all[taskId] || {}).length === 0) return false;
+    if (localRoot) {
+        const scopes = await loadBaselineScopes(plugin);
+        const scope = scopes[taskId];
+        if (scope) {
+            if (scope.localRoot !== normBaselineScope(localRoot)) return false;
+            if (remoteIdentity && scope.remoteIdentity !== normBaselineScope(remoteIdentity)) return false;
+        }
+    }
+    return true;
 }
 
 function scheduleBaselineSave(plugin: Plugin): void {
@@ -1068,6 +1139,8 @@ export interface ThreeWaySyncOptions {
     localRoot: string;
     localFs: SyncFs;
     remote: RemoteFs;
+    /** 远端根标识(OneDrive 传 remotePath);用于在任务换了远端目录时重置基线 */
+    remoteIdentity?: string;
     direction: "both" | "push" | "pull";
     /**
      * 双向同步的执行顺序。默认 push-first（保持其它后端原行为）；
@@ -1102,7 +1175,7 @@ export function syncMaxFileBytes(): number {
 //   无基线一侧独有 → 当作该侧新文件(首次同步语义)
 export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySyncOptions): Promise<LanSyncReport> {
     const report = emptyLanSyncReport();
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity} = opts;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
     const pushable = direction !== "pull";
     const pullable = direction !== "push";
@@ -1132,7 +1205,49 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
 
     onProgress?.("比对差异...");
     const baselineAll = await loadBaseline(plugin);
-    const baseline: Record<string, BaselineEntry> = baselineAll[taskId] || {};
+    let baseline: Record<string, BaselineEntry> = baselineAll[taskId] || {};
+    // 基线只对“同一个本端根 + 同一个远端根”成立。换目录后继续沿用旧基线，
+    // 会把新目录里不存在的旧文件全部判成“本机已删除”并提交远端删除。
+    const scope = {
+        localRoot: normBaselineScope(localRoot),
+        remoteIdentity: normBaselineScope(remoteIdentity || ""),
+    };
+    const scopes = await loadBaselineScopes(plugin);
+    const prevScope = scopes[taskId];
+    if (prevScope && (prevScope.localRoot !== scope.localRoot
+        || (remoteIdentity && prevScope.remoteIdentity !== scope.remoteIdentity))) {
+        baselineAll[taskId] = {};
+        baseline = {};
+        scopes[taskId] = scope;
+        await flushBaseline(plugin);
+        await saveBaselineScopes(plugin);
+        onProgress?.("本端/远端目录已变更，已重置同步基线");
+    } else if (!prevScope) {
+        scopes[taskId] = scope;
+        await saveBaselineScopes(plugin);
+    }
+    // 安全阀：本地扫描为空/只剩极少数文件但基线仍有一大批条目，最可能是
+    // 移动端路径错、目录未就绪，或任务换过本端根。若继续按三方比对，会把
+    // 每一个远端文件判成「本机已删除」并清空云端。
+    const localCount = Object.keys(local).length;
+    const scopedBaselineCount = Object.keys(baseline).filter(allowPath).length;
+    const remoteMissingLocal = Object.keys(baseline)
+        .filter(rel => allowPath(rel) && !local[rel] && remoteMap[rel]).length;
+    const massRemoteDeletion = remoteMissingLocal >= 20
+        && scopedBaselineCount > 0
+        && localCount <= scopedBaselineCount * 0.25
+        && remoteMissingLocal >= scopedBaselineCount * 0.5;
+    if (pushable && scopedBaselineCount > 0 && (localCount === 0 || massRemoteDeletion)) {
+        throw new Error(
+            `本地同步目录「${localRoot}」只扫描到 ${localCount} 个文件，但同步基线里有 ${scopedBaselineCount} 项，` +
+            `其中 ${remoteMissingLocal} 项远端仍存在。若继续，会把它们当成“本机已删除”并清空 OneDrive。` +
+            "本次同步已停止；请检查本端目录是否正确，或在任务里点「重置基线…」后重新预览/同步。"
+        );
+    }
+    const remoteCount = Object.keys(remoteMap).length;
+    if (localCount === 0 && pullable && remoteCount > 0) {
+        onProgress?.(`本地目录为空，准备从云端拉取 ${remoteCount} 个文件…`);
+    }
     // 旧基线的副本:未访问到的条目保留原值(中途崩溃不丢基线)
     const next: Record<string, BaselineEntry> = {...baseline};
     const commit = (rel: string, entry: BaselineEntry | null): void => {
@@ -1182,6 +1297,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         };
         rels.sort((a, b) => rank(a) - rank(b));
     }
+    if (!rels.length) onProgress?.("没有需要同步的差异");
 
     // 推送(本地读→远端写→按远端真实 mtime/size/hash 记基线)
     const doPush = async (rel: string, meta: FileMeta): Promise<void> => {
@@ -1360,7 +1476,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         await doPush(rel, l);
     };
 
-    for (const rel of rels) {
+    for (let index = 0; index < rels.length; index++) {
+        const rel = rels[index];
+        if (index === 0 || index % 20 === 0 || index === rels.length - 1) {
+            onProgress?.(`同步中 ${index + 1}/${rels.length}：${rel}`);
+        }
         if (checkAbort()) break;
         const l = local[rel];
         const r = remoteMap[rel];

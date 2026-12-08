@@ -6,6 +6,7 @@ import {
     getOdSyncStates,
     OD_SYNC_STATE_EVENT,
     hasSyncBaseline,
+    normOdRoot,
 } from "../api/onedrive-sync";
 import {isOneDriveConfigured, odAuthNeedsReauth, OD_AUTH_ISSUE_EVENT} from "../api/onedrive";
 
@@ -52,7 +53,7 @@ async function refresh(plugin: any): Promise<void> {
     let firstRun = false;
     for (const t of tasks) {
         const auto = (Number(t.autoMinutes) || 0) > 0;
-        if ((auto || t.liveSync === true) && !(await hasSyncBaseline(plugin, t.id))) {
+        if ((auto || t.liveSync === true) && !(await hasSyncBaseline(plugin, t.id, t.localRoot, normOdRoot(t.remotePath)))) {
             firstRun = true;
             break;
         }
