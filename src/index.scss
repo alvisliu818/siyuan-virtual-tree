@@ -15868,3 +15868,186 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     color: var(--b3-theme-on-surface-light);
 }
 
+/* ===== OneDrive 同步冲突差异预览 ===== */
+.syfe-odconf {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 16px;
+    box-sizing: border-box;
+}
+
+.syfe-odconf__head {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.syfe-odconf__path {
+    font-size: 12px;
+    word-break: break-all;
+    user-select: text;
+}
+
+.syfe-odconf__status {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odconf__columns {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.syfe-odconf__colhead {
+    flex: none;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    border-bottom: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-surface);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.syfe-odconf__colhead span {
+    padding: 7px 10px;
+}
+
+.syfe-odconf__colhead span + span {
+    border-left: 1px solid var(--b3-border-color);
+}
+
+.syfe-odconf__diff {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    font-family: var(--b3-font-family-code, monospace);
+    font-size: 11px;
+    line-height: 1.55;
+    background: var(--b3-theme-background);
+}
+
+.syfe-odconf__row {
+    display: grid;
+    grid-template-columns: 42px minmax(0, 1fr) 42px minmax(0, 1fr);
+    border-bottom: 1px solid color-mix(in srgb, var(--b3-border-color) 55%, transparent);
+}
+
+.syfe-odconf__ln {
+    padding: 1px 6px;
+    text-align: right;
+    color: var(--b3-theme-on-surface-light);
+    border-right: 1px solid var(--b3-border-color);
+    user-select: none;
+}
+
+.syfe-odconf__ln:nth-child(3) {
+    border-left: 1px solid var(--b3-border-color);
+}
+
+.syfe-odconf__code {
+    padding: 1px 8px;
+    min-width: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+}
+
+.syfe-odconf__row--del .syfe-odconf__code:nth-child(2) {
+    background: var(--b3-card-error-background, rgba(220, 38, 38, .10));
+}
+
+.syfe-odconf__row--add .syfe-odconf__code:nth-child(4) {
+    background: var(--b3-card-success-background, rgba(22, 163, 74, .10));
+}
+
+.syfe-odconf__foot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.syfe-odconf__hint {
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+    line-height: 1.3;
+}
+.syfe-odconf__same {
+    display: flex;
+    flex-direction: column;
+    padding: 2px 8px;
+    color: var(--b3-theme-on-surface-light);
+    border-bottom: 1px solid color-mix(in srgb, var(--b3-border-color) 45%, transparent);
+}
+
+.syfe-odconf__same span {
+    min-height: 1.55em;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.syfe-odconf__hunk {
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-odconf__hunkbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    background: var(--b3-theme-surface);
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 10px;
+}
+
+.syfe-odconf__pick {
+    height: 19px !important;
+    line-height: 19px !important;
+    padding: 0 6px !important;
+    font-size: 10px !important;
+}
+
+.syfe-odconf__pick--on {
+    color: var(--b3-theme-primary);
+    background: var(--b3-theme-primary-lightest, var(--b3-theme-surface-lighter));
+    border-radius: 3px;
+}
+
+.syfe-odconf__hunkgrid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.syfe-odconf__hunkside {
+    min-width: 0;
+    overflow: auto;
+}
+
+.syfe-odconf__hunkside + .syfe-odconf__hunkside {
+    border-left: 1px solid var(--b3-border-color);
+}
+
+.syfe-odconf__hunkside pre {
+    margin: 0;
+    padding: 4px 8px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: inherit;
+}
+
+.syfe-odconf__hunkside--left pre {
+    background: var(--b3-card-error-background, rgba(220, 38, 38, .08));
+}
+
+.syfe-odconf__hunkside--right pre {
+    background: var(--b3-card-success-background, rgba(22, 163, 74, .08));
+}
