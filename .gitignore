@@ -2,6 +2,8 @@ node_modules/
 dist/
 build/
 *.zip
+# Tine 大纲编辑器的完整前端运行包（部署必需，压缩后约 14MB）
+!assets/tine-web.zip
 .trae/
 *.log
 .DS_Store
