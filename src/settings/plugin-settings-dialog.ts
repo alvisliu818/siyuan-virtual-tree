@@ -111,6 +111,10 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     let built = false;
     let currentId = "";
     const visitedPages = new Set<string>();
+    /** 被用户折叠的父分类；面板关闭后仍保留，重新打开时恢复同一棵树状态 */
+    const collapsedParents = new Set<string>();
+    /** 父分类 id → 展开/折叠函数；打开指定子页时用来自动展开祖先 */
+    const parentExpanders = new Map<string, (expanded: boolean) => void>();
     let dialog: Dialog | undefined;
     let hostEl: HTMLElement | undefined;
     let tabModel: any;
@@ -130,11 +134,23 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         moved.length = 0;
     };
 
+    /** 打开某个子页时，把它所有折叠的祖先分类展开，避免当前页在树里“消失” */
+    const revealPage = (id: string): void => {
+        let parentId = pages.find(p => p.id === id)?.parent;
+        const seen = new Set<string>();
+        while (parentId && !seen.has(parentId)) {
+            seen.add(parentId);
+            parentExpanders.get(parentId)?.(true);
+            parentId = pages.find(p => p.id === parentId)?.parent;
+        }
+    };
+
     const select = (id: string, keepSearch = false, enterDetail = false): void => {
         const page = pages.find(p => p.id === id);
         if (!page || !pageShell || !navEl) return;
         currentId = id;
         visitedPages.add(id);
+        revealPage(id);
         if (!keepSearch) restoreMoved();
         if (resultEl) {
             resultEl.style.display = "none";
@@ -198,20 +214,71 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
 
     const buildTree = (): HTMLElement => {
         navEl = h("div", "syfe-set__nav");
+        navEl.setAttribute("role", "tree");
         const tops = pages.filter(p => !p.parent);
         for (const page of tops) {
-            navEl.appendChild(treeItem(page, false));
-            for (const child of pages.filter(c => c.parent === page.id)) {
-                navEl.appendChild(treeItem(child, true));
+            const children = pages.filter(c => c.parent === page.id);
+            const group = h("div", "syfe-set__navgroup");
+            const item = treeItem(page, false, children.length > 0);
+            group.appendChild(item);
+
+            if (children.length > 0) {
+                const childWrap = h("div", "syfe-set__navchildren");
+                childWrap.dataset.parent = page.id;
+                childWrap.setAttribute("role", "group");
+                for (const child of children) {
+                    childWrap.appendChild(treeItem(child, true, false));
+                }
+                group.appendChild(childWrap);
+
+                const caret = item.querySelector(".syfe-set__caret") as HTMLButtonElement | null;
+                const apply = (expanded: boolean): void => {
+                    childWrap.hidden = !expanded;
+                    item.classList.toggle("syfe-set__navitem--collapsed", !expanded);
+                    item.setAttribute("aria-expanded", expanded ? "true" : "false");
+                    caret?.classList.toggle("syfe-set__caret--expanded", expanded);
+                    caret?.setAttribute("aria-expanded", expanded ? "true" : "false");
+                    if (expanded) collapsedParents.delete(page.id);
+                    else collapsedParents.add(page.id);
+                };
+                parentExpanders.set(page.id, apply);
+                caret?.addEventListener("click", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    apply(childWrap.hidden);
+                });
+                apply(!collapsedParents.has(page.id));
             }
+            navEl.appendChild(group);
         }
         return navEl;
     };
 
-    const treeItem = (page: DialogPage, child: boolean): HTMLElement => {
-        const item = h("div", `syfe-set__navitem${child ? " syfe-set__navitem--child" : ""}`, page.label);
+    const treeItem = (page: DialogPage, child: boolean, hasChildren: boolean): HTMLElement => {
+        const item = h("div", `syfe-set__navitem${child ? " syfe-set__navitem--child" : ""}`);
         item.dataset.page = page.id;
+        item.setAttribute("role", "treeitem");
+        if (child) item.setAttribute("aria-level", "2");
         item.title = page.label;
+
+        // 父节点前的折叠箭头；叶子也保留同宽占位，保证同级标签对齐
+        if (!child) {
+            const caret = document.createElement("button");
+            caret.type = "button";
+            caret.className = "syfe-set__caret";
+            if (hasChildren) {
+                caret.title = `折叠/展开「${page.label}」`;
+                caret.setAttribute("aria-label", `折叠或展开「${page.label}」`);
+            } else {
+                caret.classList.add("syfe-set__caret--placeholder");
+                caret.tabIndex = -1;
+                caret.setAttribute("aria-hidden", "true");
+            }
+            item.appendChild(caret);
+        }
+
+        const label = h("span", "syfe-set__navlabel", page.label);
+        item.appendChild(label);
         item.addEventListener("click", () => {
             if (searchInput) searchInput.value = "";
             select(page.id, false, true);
