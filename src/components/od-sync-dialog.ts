@@ -206,7 +206,7 @@ export function openOdSyncDialog(plugin: any): void {
         const running = !!currentId && (st?.phase === "running" || isOdTaskRunning(currentId));
         const paused = st?.phase === "paused";
         runBtn.textContent = running ? "同步中…" : paused ? "继续同步" : "开始同步";
-        runBtn.disabled = running || !currentId;
+        runBtn.disabled = running || syncing || !currentId;
         pauseBtn.style.display = running ? "" : "none";
         pauseBtn.disabled = !running;
         cancelBtn.style.display = running || paused ? "" : "none";
