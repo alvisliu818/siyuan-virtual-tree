@@ -16051,3 +16051,66 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 .syfe-odconf__hunkside--right pre {
     background: var(--b3-card-success-background, rgba(22, 163, 74, .08));
 }
+
+/* OneDrive 任务同步范围开关 */
+.syfe-gitrepo__field--scope > .syfe-odscope {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 12px;
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-odscope .syfe-lansync__check {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 移动端 OneDrive 同步浮标 */
+.syfe-odmobile {
+    position: fixed;
+    right: calc(12px + env(safe-area-inset-right, 0px));
+    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    z-index: 60;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 52vw;
+    padding: 7px 11px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 999px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-background);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, .16);
+    font-size: 12px;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-odmobile::before {
+    content: "☁";
+    font-size: 13px;
+    opacity: .85;
+}
+
+.syfe-odmobile[data-tone="run"] {
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
+}
+
+.syfe-odmobile[data-tone="warn"] {
+    border-color: var(--b3-card-warning-outline, #d97706);
+    color: var(--b3-card-warning-outline, #d97706);
+}
+
+.syfe-odmobile[data-tone="ok"] {
+    border-color: var(--b3-card-success-outline, #16a34a);
+    color: var(--b3-card-success-outline, #16a34a);
+}
+
+.syfe-odmobile[hidden] {
+    display: none;
+}

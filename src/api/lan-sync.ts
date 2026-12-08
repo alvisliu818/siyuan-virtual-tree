@@ -26,6 +26,7 @@ import {readDir, readBinaryFile, removeFile} from "./file";
 import {localHttp} from "./search-service";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, forwardToAgent, handleAgentUpgrade} from "./lan-sync-agent";
+import {mergeTextThreeWay} from "../utils/version-diff";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
 type PluginWithConfig = Plugin & {config: any};
@@ -82,13 +83,14 @@ export interface LanSyncReport {
     deletedLocal: string[];    // 用户确认后删除的本机文件(云端已删)
     conflicts: string[];
     conflictCopies: string[];  // 冲突已留副本("原路径 → 副本路径")
+    autoMerged?: string[];     // 非重叠文本自动合并
     skipped: string[];         // 超限/读取失败等
     plan: SyncPlanItem[];
     cancelled?: boolean;
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
-    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], skipped: [], plan: []};
+    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], plan: []};
 }
 
 // ===== 任务存取(配置里的 lanSyncTasks JSON 串) =====
@@ -677,6 +679,114 @@ async function sha256Hex(bytes: Uint8Array): Promise<string | undefined> {
     return undefined;
 }
 
+async function sha1Hex(bytes: Uint8Array): Promise<string | undefined> {
+    const subtle = (globalThis as any).crypto?.subtle;
+    if (subtle) {
+        try {
+            const digest = await subtle.digest("SHA-1", bytes);
+            return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+        } catch {
+            // 继续 Node
+        }
+    }
+    try {
+        const nreq = getNativeRequire();
+        if (nreq) {
+            const crypto = nreq("crypto");
+            return crypto.createHash("sha1").update(Buffer.from(bytes)).digest("hex");
+        }
+    } catch {
+        // ignore
+    }
+    return undefined;
+}
+
+// QuickXORHash:OneDrive/SharePoint 的 160 位非加密哈希(20 字节,
+// 按 11 位循环移位 XOR,再把文件长度 XOR 到低 8 字节)。
+// 移植自微软公开的 C# 实现;用 BigInt 保 64 位无符号语义。
+export function quickXorHash(bytes: Uint8Array): Uint8Array {
+    const ONE = BigInt(1);
+    const ZERO = BigInt(0);
+    const EIGHT = BigInt(8);
+    const FF = BigInt(255);
+    const data = [ZERO, ZERO, ZERO];
+    const MASK64 = (ONE << BigInt(64)) - ONE;
+    const MASK32 = (ONE << BigInt(32)) - ONE;
+    const len = bytes.length;
+    let shift = 0;
+    const iterations = Math.min(len, 160);
+    for (let i = 0; i < iterations; i++) {
+        const index = Math.floor(shift / 64);
+        const offset = shift % 64;
+        const lastCell = index === 2;
+        const bits = lastCell ? 32 : 64;
+        let index2: number | null = null;
+        if (offset <= bits - 8) {
+            for (let j = i; j < len; j += 160) {
+                data[index] ^= BigInt(bytes[j]) << BigInt(offset);
+            }
+        } else {
+            index2 = lastCell ? 0 : index + 1;
+            const low = bits - offset;
+            let x = 0;
+            for (let j = i; j < len; j += 160) x ^= bytes[j];
+            data[index] ^= BigInt(x) << BigInt(offset);
+            data[index2] ^= BigInt(x) >> BigInt(low);
+        }
+        data[index] &= lastCell ? MASK32 : MASK64;
+        if (index2 !== null) data[index2] &= index2 === 2 ? MASK32 : MASK64;
+        shift += 11;
+        if (shift >= 160) shift -= 160;
+    }
+    const out = new Uint8Array(20);
+    const writeCell = (cell: bigint, at: number, count: number): void => {
+        let v = cell;
+        for (let i = 0; i < count; i++) {
+            out[at + i] = Number(v & FF);
+            v >>= EIGHT;
+        }
+    };
+    writeCell(data[0], 0, 8);
+    writeCell(data[1], 8, 8);
+    writeCell(data[2], 16, 4);
+    // 文件长度(小端 8 字节)XOR 到低 8 字节(offset 12..19)
+    let v = BigInt(len);
+    for (let i = 0; i < 8; i++) {
+        out[12 + i] ^= Number(v & FF);
+        v >>= EIGHT;
+    }
+    return out;
+}
+
+/** 本地实现 quickXorHash,用于下载内容校验。 */
+export function quickXorHashBase64(bytes: Uint8Array): string {
+    return bytesToBase64(quickXorHash(bytes));
+}
+
+/**
+ * 下载内容哈希校验。OneDrive personal 常见 quickXorHash;Graph 也提供
+ * sha256/sha1 时同样校验。未知算法只做大小校验;返回 false 时调用方必须拒绝写盘。
+ */
+export async function verifyRemoteContentHash(bytes: Uint8Array, remoteHash?: string): Promise<boolean> {
+    const raw = String(remoteHash || "").trim();
+    if (!raw) return true;
+    const h = raw.toLowerCase();
+    if (h.startsWith("sha256:")) {
+        const actual = await sha256Hex(bytes);
+        return !!actual && actual.toLowerCase() === h.slice("sha256:".length);
+    }
+    if (h.startsWith("sha1:")) {
+        const actual = await sha1Hex(bytes);
+        return !!actual && `sha1:${actual}` === h;
+    }
+    if (h.startsWith("qx:")) {
+        const strip = (s: string): string => s.replace(/=+$/, "");
+        return strip(quickXorHashBase64(bytes)) === strip(raw.slice("qx:".length));
+    }
+    // 未知算法:服务端哈希算法不同,不能拿 SHA-256 硬比;仍由 size/stat 兜底
+    return true;
+}
+
 // 内核路径 → 移动端安全写:逐级建父目录(putFile isDir 幂等,已存在报错也忽略)
 async function kernelEnsureDirs(root: string, rel: string): Promise<void> {
     const segs = rel.split("/").slice(0, -1).filter(Boolean);
@@ -877,6 +987,12 @@ async function loadBaseline(plugin: Plugin): Promise<BaselineStore> {
     return baselineCache;
 }
 
+/** 某个任务是否已有非空基线:首轮强制计划的判断依据。 */
+export async function hasSyncBaseline(plugin: Plugin, taskId: string): Promise<boolean> {
+    const all = await loadBaseline(plugin);
+    return Object.keys(all[taskId] || {}).length > 0;
+}
+
 function scheduleBaselineSave(plugin: Plugin): void {
     if (baselineFlushTimer) return;
     baselineFlushTimer = setTimeout(() => {
@@ -928,6 +1044,25 @@ export interface RemoteFs {
     remove(rel: string): Promise<string | void>;
 }
 
+/**
+ * 同步执行期间的内容钩子。放在通用引擎里,OneDrive 用来记本机版本/自动合并;
+ * 其他后端不传则不产生任何额外 IO。
+ */
+export interface SyncContentHooks {
+    /** 自动非重叠文本合并:loadBase 返回上次同步内容(纯文本);失败走人工冲突 */
+    autoMergeText?: {
+        maxBytes?: number;
+        loadBase: (rel: string) => Promise<string | undefined>;
+        onMerged?: (rel: string, text: string) => void | Promise<void>;
+    };
+    /** 成功推送/拉取后,记录这一版的同步内容 */
+    onSyncedVersion?: (rel: string, dataBase64: string, size: number) => void | Promise<void>;
+    /** 冲突保留云端/只拉取时,被舍弃的本机内容 */
+    onDiscardedLocal?: (rel: string, dataBase64: string, size: number, note?: string) => void | Promise<void>;
+    /** 用户确认删除本机前,留一份可恢复内容 */
+    onLocalDelete?: (rel: string, dataBase64: string, size: number) => void | Promise<void>;
+}
+
 export interface ThreeWaySyncOptions {
     taskId: string;             // 基线 store 的 key(LAN 任务与 OneDrive 任务共存,各自全局唯一 id)
     localRoot: string;
@@ -950,6 +1085,9 @@ export interface ThreeWaySyncOptions {
     signal?: AbortSignal;
     /** 云端删除成功后回调(rel, 远端对象 id):OneDrive 用来记录回收站恢复线索 */
     onRemoteDeleted?: (rel: string, remoteId?: string) => void | Promise<void>;
+    /** 任务级额外的路径过滤(同步范围开关);在任务白/黑名单之后再叠加 */
+    pathFilter?: (rel: string) => boolean;
+    contentHooks?: SyncContentHooks;
 }
 
 // 单文件传输上限:桌面 50MB / 移动端 20MB(移动端 base64 中转的内存峰值约 3×文件大小)
@@ -964,7 +1102,7 @@ export function syncMaxFileBytes(): number {
 //   无基线一侧独有 → 当作该侧新文件(首次同步语义)
 export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySyncOptions): Promise<LanSyncReport> {
     const report = emptyLanSyncReport();
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first"} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks} = opts;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
     const pushable = direction !== "pull";
     const pullable = direction !== "push";
@@ -979,16 +1117,17 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     };
 
     onProgress?.("扫描本地与远端...");
-    const allLocal = await localFs.scan(localRoot, rel => relPathAllowed(rules, rel));
+    const allowPath = (rel: string): boolean => relPathAllowed(rules, rel) && (!pathFilter || pathFilter(rel));
+    const allLocal = await localFs.scan(localRoot, rel => allowPath(rel));
     const allRemote = await remote.list();
     // 任务规则只作用于**同步范围**(双方都按同一套规则过滤,范围不一致的一侧条目按"另一侧不存在"处理)
     const local: Record<string, FileMeta> = {};
     for (const [rel, st] of Object.entries(allLocal)) {
-        if (relPathAllowed(rules, rel)) local[rel] = st;
+        if (allowPath(rel)) local[rel] = st;
     }
     const remoteMap: Record<string, FileMeta> = {};
     for (const [rel, st] of Object.entries(allRemote)) {
-        if (relPathAllowed(rules, rel)) remoteMap[rel] = st;
+        if (allowPath(rel)) remoteMap[rel] = st;
     }
 
     onProgress?.("比对差异...");
@@ -1065,6 +1204,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(localHash ? {localHash} : {}),
             ...(wr?.hash ? {remoteHash: wr.hash} : {}),
         });
+        if (!preview && contentHooks?.onSyncedVersion) {
+            try {
+                await contentHooks.onSyncedVersion(rel, buf.dataBase64, meta.size);
+            } catch (e) {
+                console.warn("[siyuan-file-editor] 记录同步版本失败:", rel, e);
+            }
+        }
     };
     // 拉取(远端读→本地写 modTime 对齐→**stat 回读校验落地**,size 不符视为失败不记基线)
     const doPull = async (rel: string, rmeta: FileMeta): Promise<void> => {
@@ -1073,6 +1219,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             return;
         }
         const buf = await remote.read(rel);
+        const downloaded = base64ToBytes(buf.dataBase64);
+        if (rmeta.hash && !(await verifyRemoteContentHash(downloaded, rmeta.hash))) {
+            throw new Error("下载内容哈希与云端记录不一致,已拒绝写入");
+        }
         await localFs.write(localRoot, rel, buf.dataBase64, buf.mtimeMs || rmeta.mtimeMs);
         const st = await localFs.stat(localRoot, rel);
         if (!st || (rmeta.size > 0 && st.size !== rmeta.size)) {
@@ -1082,7 +1232,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         // 数据已在手,顺手算本地哈希(>8MB 不算,与 scan 口径一致)
         let localHash: string | undefined;
         if (rmeta.size <= HASH_MAX_BYTES) {
-            localHash = await sha256Hex(base64ToBytes(buf.dataBase64));
+            localHash = await sha256Hex(downloaded);
         }
         commit(rel, {
             size: rmeta.size,
@@ -1092,6 +1242,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(localHash ? {localHash} : {}),
             ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
         });
+        if (!preview && contentHooks?.onSyncedVersion) {
+            try {
+                await contentHooks.onSyncedVersion(rel, buf.dataBase64, rmeta.size);
+            } catch (e) {
+                console.warn("[siyuan-file-editor] 记录同步版本失败:", rel, e);
+            }
+        }
     };
 
     // ===== 冲突副本 =====
@@ -1128,6 +1285,57 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 远端副本的 mtime 是上传时间(不是源文件时间),只按大小判同,避免失败重试每轮再造一份
     const sameCopySize = (meta: FileMeta | undefined, src: FileMeta): boolean =>
         !!meta && meta.size === src.size;
+    const rememberDiscarded = async (rel: string, dataBase64: string, size: number, note: string): Promise<void> => {
+        if (preview || !contentHooks?.onDiscardedLocal) return;
+        try {
+            await contentHooks.onDiscardedLocal(rel, dataBase64, size, note);
+        } catch (e) {
+            console.warn("[siyuan-file-editor] 记录本机舍弃版本失败:", rel, e);
+        }
+    };
+    const decodeText = (bytes: Uint8Array): string | undefined => {
+        try {
+            const text = new TextDecoder("utf-8", {fatal: true}).decode(bytes);
+            return text.includes("\u0000") ? undefined : text;
+        } catch {
+            return undefined;
+        }
+    };
+    // 两侧都改且改的是不同行:以「上次同步内容」为基线自动合并并推送;
+    // 重叠、二进制、超大、无基线都返回 false,继续原有人工冲突流程。
+    const tryAutoMerge = async (rel: string, l: FileMeta, r: FileMeta): Promise<boolean> => {
+        const hook = contentHooks?.autoMergeText;
+        if (preview || !hook) return false;
+        const max = Math.max(64 * 1024, Math.min(hook.maxBytes || 2 * 1024 * 1024, cap, 8 * 1024 * 1024));
+        if (l.size > max || r.size > max) return false;
+        const baseText = await hook.loadBase(rel).catch(() => undefined);
+        if (baseText === undefined) return false;
+        const localBuf = await localFs.read(localRoot, rel);
+        const remoteBuf = await remote.read(rel);
+        const localBytes = base64ToBytes(localBuf.dataBase64);
+        const remoteBytes = base64ToBytes(remoteBuf.dataBase64);
+        if (localBytes.length > max || remoteBytes.length > max) return false;
+        const localText = decodeText(localBytes);
+        const remoteText = decodeText(remoteBytes);
+        if (localText === undefined || remoteText === undefined) return false;
+        const merged = mergeTextThreeWay(baseText, localText, remoteText);
+        if (!merged.ok || merged.text === undefined) return false;
+        const bytes = new TextEncoder().encode(merged.text);
+        await localFs.write(localRoot, rel, bytesToBase64(bytes), Date.now());
+        const st = await localFs.stat(localRoot, rel);
+        if (!st || st.size !== bytes.length) return false;
+        plan(rel, "conflict", l, r, "两侧改到不同行,已自动合并");
+        await doPush(rel, st);
+        report.autoMerged!.push(rel);
+        if (hook.onMerged) {
+            try {
+                await hook.onMerged(rel, merged.text);
+            } catch (e) {
+                console.warn("[siyuan-file-editor] 自动合并回调失败:", rel, e);
+            }
+        }
+        return true;
+    };
     const resolveConflict = async (rel: string, l: FileMeta, r: FileMeta): Promise<void> => {
         if (l.size > cap || r.size > cap) {
             throw new Error(`超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
@@ -1139,6 +1347,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs);
             reserved.add(copyRel);
             report.conflictCopies.push(`${rel} → ${copyRel}`);
+            await rememberDiscarded(rel, localBuf.dataBase64, l.size, `仅拉取冲突,本机版本另存为 ${copyRel}`);
             await doPull(rel, r);
             return;
         }
@@ -1198,6 +1407,14 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             commit(rel, refresh(b, l));
                         } else {
                             try {
+                                if (!preview && contentHooks?.onLocalDelete) {
+                                    try {
+                                        const localBuf = await localFs.read(localRoot, rel);
+                                        await contentHooks.onLocalDelete(rel, localBuf.dataBase64, l.size);
+                                    } catch (e) {
+                                        console.warn("[siyuan-file-editor] 记录待删本机版本失败:", rel, e);
+                                    }
+                                }
                                 await localFs.remove(localRoot, rel);
                                 report.deletedLocal.push(rel);
                                 commit(rel, null);
@@ -1381,6 +1598,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs);
                         reserved.add(copyRel);
                         report.conflictCopies.push(`${rel} → ${copyRel}`);
+                        await rememberDiscarded(rel, localBuf.dataBase64, l.size, `首次同步保留云端,本机版本另存为 ${copyRel}`);
                         await doPull(rel, r);
                     } catch (e) {
                         report.conflicts.push(rel);
@@ -1398,6 +1616,14 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs,
                 ...(l.hash ? {localHash: l.hash} : {}), ...(r.hash ? {remoteHash: r.hash} : {})});
             continue;
+        }
+        // 两侧都改:先尝试非重叠文本自动合并;失败再走人工冲突。
+        if (!conflictChoice) {
+            try {
+                if (await tryAutoMerge(rel, l, r)) continue;
+            } catch (e) {
+                report.skipped.push(`${rel}(自动合并失败,转人工冲突: ${(e as Error)?.message || e})`);
+            }
         }
         if (preview) {
             report.conflicts.push(rel);
@@ -1419,6 +1645,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs);
                 reserved.add(copyRel);
                 report.conflictCopies.push(`${rel} → ${copyRel}`);
+                await rememberDiscarded(rel, localBuf.dataBase64, l.size, `保留云端,本机版本另存为 ${copyRel}`);
                 await doPull(rel, r);
             } catch (e) {
                 report.conflicts.push(rel);
@@ -1499,6 +1726,7 @@ export function formatLanSyncReport(report: LanSyncReport): string {
     push("对端已删除(本地保留)", report.remoteDeleted);
     push("已删除本机文件(云端已删)", report.deletedLocal);
     push("冲突已留副本", report.conflictCopies);
+    if (report.autoMerged?.length) push("自动合并", report.autoMerged);
     push("冲突跳过", report.conflicts);
     push("其他跳过", report.skipped);
     if (lines.length === 0) lines.push("两侧已一致,无需同步");

@@ -135,6 +135,7 @@ function formatReport(report: LanSyncReport): string {
     push("云端已删除(本地保留)", report.remoteDeleted);
     push("已删除本机(云端已删)", report.deletedLocal);
     push("冲突已留副本", report.conflictCopies);
+    if (report.autoMerged?.length) push("自动合并", report.autoMerged);
     push("冲突跳过", report.conflicts);
     push("其他跳过", report.skipped);
     if (!lines.length) lines.push("两侧已一致,无需同步");

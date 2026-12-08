@@ -132,17 +132,31 @@ export function openOdSyncDialog(plugin: any): void {
                                 <span>单文件上限</span>
                                 <input class="b3-text-field" id="syfe-od-maxmb" type="number" min="0" step="1" placeholder="0 = 默认(桌面 256MB);单位 MB" />
                             </div>
+                            <div class="syfe-gitrepo__field syfe-gitrepo__field--scope">
+                                <span>同步范围</span>
+                                <div class="syfe-odscope">
+                                    <label class="syfe-lansync__check"><input id="syfe-od-scope-conf" type="checkbox" /> 工作空间配置(快捷键/conf)</label>
+                                    <label class="syfe-lansync__check"><input id="syfe-od-scope-appearance" type="checkbox" /> 外观/主题/片段</label>
+                                    <label class="syfe-lansync__check"><input id="syfe-od-scope-bookmarks" type="checkbox" /> 书签与界面状态</label>
+                                    <label class="syfe-lansync__check"><input id="syfe-od-scope-plugins" type="checkbox" /> 插件文件(data/plugins)</label>
+                                    <label class="syfe-lansync__check"><input id="syfe-od-scope-plugin-data" type="checkbox" /> 插件数据(data/storage/petal)</label>
+                                </div>
+                            </div>
                         </div>
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__hint">
                                 白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。<br />
+                                <b>同步范围</b>:仅当本端目录覆盖整个工作空间或 data 根时生效。
+                                默认只同步笔记和附件;配置、外观、书签、插件与插件数据需要逐项勾选,
+                                避免把一台设备的插件配置直接覆盖到另一台设备。本端目录已经是 data/plugins 等子目录时不再过滤。
                                 <b>同步方式</b>:默认「拉取推送」,先拉取远端新增/远端修改,再推送本端新增/本端修改;
                                 冲突仍按原策略让本端版本接管,云端旧版留副本。仅推送/仅拉取时只处理单方向。<br />
                                 与局域网同步共用一套三方引擎:基线比对、绝不自动删除本地文件;
                                 两侧都改过的文件会自动留「（冲突副本 时间）」并让本端版本接管原路径,
                                 不再卡死在冲突里;远端删除后本地仍在的文件会持续提示,本地有新改动时会重建远端。<br />
-                                自动同步按分钟轮询(0 = 关闭;插件启动 20 秒后开始检查,仅本窗口运行)。<br />
+                                自动同步按分钟轮询(0 = 关闭;开启「启动后自动同步」时启动 20 秒后检查一次,否则等任务间隔;仅本窗口运行)。<br />
+                                <b>首轮强制计划</b>:任务还没有同步基线时,自动/实时同步会跳过,必须先用「计划同步…」预览并执行一次,避免首次直接大范围写文件。<br />
                                 <b>实时同步</b>:桌面端监听本端目录,改动后 3.5 秒触发一次增量同步;
                                 只负责本机改动,远端改动仍由自动同步轮询拉取。<br />
                                 <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头)，可点「选择…」直接挑笔记本目录；云端经 Graph API 直连,
@@ -202,6 +216,11 @@ export function openOdSyncDialog(plugin: any): void {
         inputOf("#syfe-od-auto").value = t ? String(t.autoMinutes || 0) : "";
         inputOf("#syfe-od-live").checked = t?.liveSync === true;
         inputOf("#syfe-od-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
+        inputOf("#syfe-od-scope-conf").checked = t?.scope?.workspaceConfig === true;
+        inputOf("#syfe-od-scope-appearance").checked = t?.scope?.appearance === true;
+        inputOf("#syfe-od-scope-bookmarks").checked = t?.scope?.bookmarks === true;
+        inputOf("#syfe-od-scope-plugins").checked = t?.scope?.pluginFiles === true;
+        inputOf("#syfe-od-scope-plugin-data").checked = t?.scope?.pluginData === true;
         taOf("#syfe-od-include").value = t?.includeRules || "";
         taOf("#syfe-od-exclude").value = t?.excludeRules || "";
     };
@@ -224,6 +243,13 @@ export function openOdSyncDialog(plugin: any): void {
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-od-auto").value) || 0)),
             liveSync: inputOf("#syfe-od-live").checked,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
+            scope: {
+                workspaceConfig: inputOf("#syfe-od-scope-conf").checked,
+                appearance: inputOf("#syfe-od-scope-appearance").checked,
+                bookmarks: inputOf("#syfe-od-scope-bookmarks").checked,
+                pluginFiles: inputOf("#syfe-od-scope-plugins").checked,
+                pluginData: inputOf("#syfe-od-scope-plugin-data").checked,
+            },
             lastSyncTs: existing?.lastSyncTs,
         };
     };
@@ -386,6 +412,7 @@ export function openOdSyncDialog(plugin: any): void {
         push("云端已删除(本地保留)", report.remoteDeleted);
         push("已删除本机(云端已删)", report.deletedLocal || []);
         push("冲突已留副本", report.conflictCopies);
+        push("自动合并", (report as any).autoMerged || []);
         push("冲突跳过", report.conflicts);
         push("其他跳过", report.skipped);
         if (lines.length === 0) lines.push("两侧已一致,无需同步");

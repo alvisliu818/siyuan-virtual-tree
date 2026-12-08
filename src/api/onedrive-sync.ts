@@ -39,12 +39,16 @@ import {
     RemoteFs,
     FileMeta,
     SyncPlanChoice,
+    hasSyncBaseline,
 } from "./lan-sync";
 import {dirname, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
 import {OD_PREFIX} from "../utils/onedrive-path";
 import {recordOdDeletions} from "./od-recovery";
 import {recordOdSyncRun} from "./od-diagnostics";
+import {getOdBaseText, recordOdVersion} from "./od-versions";
+
+export {hasSyncBaseline};
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 
@@ -52,6 +56,19 @@ import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 type PluginWithConfig = Plugin & {config: any};
 
 // ===== 任务存取(配置里的 odSyncTasks JSON 串) =====
+
+export interface OdSyncScope {
+    /** 工作空间配置(conf/):快捷键、工作空间设置 */
+    workspaceConfig?: boolean;
+    /** 外观、主题、代码片段、图标 */
+    appearance?: boolean;
+    /** 书签与界面状态(data/storage/local.json) */
+    bookmarks?: boolean;
+    /** 已安装插件文件(data/plugins/) */
+    pluginFiles?: boolean;
+    /** 插件数据(data/storage/petal、data/storage/siyuan-plugin-*) */
+    pluginData?: boolean;
+}
 
 export interface OdSyncTask {
     id: string;
@@ -65,6 +82,8 @@ export interface OdSyncTask {
     /** 本地文件变化后自动推送(实时同步;桌面端) */
     liveSync?: boolean;
     maxFileBytes?: number;  // 本任务单文件上限(空 = 用 odMaxFileBytes 默认)
+    /** 任务级同步范围:默认只同步笔记/附件,思源配置与插件需显式勾选 */
+    scope?: OdSyncScope;
     lastSyncTs?: number;
 }
 
@@ -339,6 +358,58 @@ export function normOdRoot(remotePath: string): string {
     return body ? `${OD_PREFIX}/${body}` : `${OD_PREFIX}/`;
 }
 
+// 把任务本端根映射到工作空间相对路径;不在工作空间内返回 undefined(范围开关不生效)。
+function workspaceRelRoot(localRoot: string): string | undefined {
+    const ws = getWorkspacePath();
+    if (!ws) return undefined;
+    const norm = (p: string): string => p.replace(/\\/g, "/").replace(/\/+$/, "");
+    const wsNorm = norm(ws);
+    const rawNorm = norm(localRoot);
+    // 移动端/桌面端可能直接存的是系统绝对路径,先按前缀判,避免再次被 toSystemPath 拼成 ws/data/...
+    let rootNorm = rawNorm;
+    if (rootNorm.toLowerCase() !== wsNorm.toLowerCase() && !rootNorm.toLowerCase().startsWith(wsNorm.toLowerCase() + "/")) {
+        try {
+            rootNorm = norm(toSystemPath(localRoot, ws));
+        } catch {
+            rootNorm = rawNorm;
+        }
+    }
+    // Windows 路径大小写不敏感;按长度截取,保留原大小写给后续正则。
+    if (rootNorm.toLowerCase() === wsNorm.toLowerCase()) return "";
+    if (rootNorm.toLowerCase().startsWith(wsNorm.toLowerCase() + "/")) return rootNorm.slice(wsNorm.length + 1);
+    return undefined;
+}
+
+const OD_SCOPE_MATCHERS: Array<[keyof OdSyncScope, RegExp]> = [
+    ["appearance", /^(conf\/appearance|data\/(themes|snippets|icons|widgets|emojis|storage\/appearance))\//],
+    ["workspaceConfig", /^conf\//],
+    ["bookmarks", /^data\/storage\/local\.json$/],
+    ["pluginFiles", /^data\/plugins\//],
+    ["pluginData", /^data\/storage\/(petal|siyuan-plugin-)/],
+];
+
+/**
+ * 任务级同步范围过滤:
+ * - 本端根不是「工作空间根」或「data 根」(普通笔记目录/网盘/子目录)→ 不生效;
+ * - 大范围任务里,只有显式勾选的思源配置/插件类别才同步;
+ * - 笔记、附件、data 下的笔记本目录始终同步。
+ */
+export function odScopeFilter(task: OdSyncTask): ((rel: string) => boolean) | undefined {
+    const root = workspaceRelRoot(task.localRoot);
+    if (root === undefined) return undefined;
+    // 只对「工作空间根」或「data 根」这种大范围任务生效。
+    // 用户已经明确只选 data/plugins、data/storage 等子目录时,尊重选择,不再二次过滤。
+    if (root !== "" && root.toLowerCase() !== "data") return undefined;
+    const scope = task.scope || {};
+    return (rel: string): boolean => {
+        const wsRel = ((root ? root.toLowerCase() + "/" : "") + rel.replace(/\\/g, "/")).toLowerCase();
+        for (const [key, re] of OD_SCOPE_MATCHERS) {
+            if (re.test(wsRel)) return scope[key] === true;
+        }
+        return true;
+    };
+}
+
 function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
     const root = normOdRoot(task.remotePath);
     const vPathOf = (rel: string): string => joinPath(root, rel);
@@ -429,6 +500,7 @@ export interface OdSyncRunState {
         deletedLocal?: number;
         remoteDeleted: number;
         conflicts: number;
+        autoMerged?: number;
         skipped: number;
     };
 }
@@ -581,6 +653,16 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
                 : odMaxFileBytes(),
             choices: options?.choices,
             signal: options?.signal,
+            pathFilter: odScopeFilter(task),
+            contentHooks: {
+                autoMergeText: {
+                    maxBytes: 2 * 1024 * 1024,
+                    loadBase: (rel: string) => getOdBaseText(plugin, task.id, rel),
+                },
+                onSyncedVersion: (rel, dataBase64, size) => recordOdVersion(plugin, task, rel, dataBase64, "base", `同步内容 ${size} B`),
+                onDiscardedLocal: (rel, dataBase64, size, note) => recordOdVersion(plugin, task, rel, dataBase64, "discardedLocal", note),
+                onLocalDelete: (rel, dataBase64, size) => recordOdVersion(plugin, task, rel, dataBase64, "localDeleted", `云端已删,删除本机前留档 ${size} B`),
+            },
             onRemoteDeleted: (rel: string, remoteId?: string) => {
                 if (remoteId) deletedItems.push({rel, remoteId: String(remoteId)});
             },
@@ -599,6 +681,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
                 deletedLocal: report.deletedLocal.length,
                 remoteDeleted: report.remoteDeleted.length,
                 conflicts: report.conflicts.length + report.conflictCopies.length,
+                autoMerged: report.autoMerged?.length || 0,
                 skipped: report.skipped.length,
             },
         };
@@ -684,8 +767,17 @@ function releaseAutoLock(taskId: string, token: string): void {
 
 export function startOdAutoSync(plugin: PluginWithConfig): void {
     stopOdAutoSync();
-    // 启动后 20s 先看一轮(避开思源启动高峰),之后每分钟检查
-    setTimeout(() => void odAutoTick(plugin), 20_000);
+    // 独立启动同步开关:关闭时不跑启动后 20s 的首轮检查,把自动同步的首次
+    // 触发时间推到任务自己的间隔之后;开着才在启动高峰过后立即检查一次。
+    const startupSync = plugin.config?.odSyncOnStartup === true;
+    if (!startupSync) {
+        const now = Date.now();
+        for (const task of parseOdSyncTasks(plugin.config?.odSyncTasks)) {
+            autoLastTry.set(task.id, now);
+        }
+    } else {
+        setTimeout(() => void odAutoTick(plugin), 20_000);
+    }
     autoTimer = setInterval(() => void odAutoTick(plugin), 60_000);
     startOdLiveSync(plugin);
 }
@@ -715,6 +807,20 @@ async function odAutoTick(plugin: PluginWithConfig): Promise<void> {
         const lock = acquireAutoLock(task.id);
         if (!lock) continue;
         try {
+            // 首轮强制计划:自动同步绝不能在没有基线时直接大范围写文件。
+            // 用户必须先点「计划同步」预览并执行一次,或手动「立即同步」。
+            if (!(await hasSyncBaseline(plugin, task.id))) {
+                publishOdState({
+                    taskId: task.id,
+                    phase: "done",
+                    message: "首轮同步需先生成计划(自动同步未修改文件)",
+                    startedAt: now,
+                    finishedAt: Date.now(),
+                    preview: true,
+                    summary: {pushed: 0, pulled: 0, deletedRemote: 0, deletedLocal: 0, remoteDeleted: 0, conflicts: 0, skipped: 0},
+                }, true);
+                continue;
+            }
             const report = await runOdSyncTask(plugin, task, false);
             // 回写 lastSyncTs:重新读配置,避免覆盖对话框里未保存的编辑
             const fresh = parseOdSyncTasks(plugin.config?.odSyncTasks);
@@ -830,6 +936,10 @@ async function runLiveSync(taskId: string): Promise<void> {
     const lock = acquireAutoLock(task.id);
     if (!lock) return;
     try {
+        if (!(await hasSyncBaseline(plugin, task.id))) {
+            console.log("[siyuan-file-editor] OneDrive 实时同步跳过:首轮需先生成计划", task.name || task.id);
+            return;
+        }
         const report = await runOdSyncTask(plugin, task, false);
         live.suppressUntil = Date.now() + 5000;
         const fresh = parseOdSyncTasks(plugin.config?.odSyncTasks);
