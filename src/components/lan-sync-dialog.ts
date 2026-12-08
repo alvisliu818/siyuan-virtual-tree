@@ -8,10 +8,20 @@ import {
     parseLanSyncTasks,
     saveLanSyncTasks,
     lanPing,
-    previewLanSyncTask,
-    runLanSyncTask,
     formatLanSyncReport,
 } from "../api/lan-sync";
+import {
+    LAN_SYNC_STATE_EVENT,
+    getLanSyncState,
+    isLanTaskRunning,
+    pauseLanSyncTask,
+    cancelLanSyncTask,
+    previewLanSync,
+    reloadLanSyncStates,
+    runLanSync,
+    startLanSyncLiveSync,
+} from "../api/lan-sync-runtime";
+import {isMobileFrontend} from "../utils/platform";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -57,6 +67,21 @@ export function openLanSyncDialog(plugin: any): void {
                                 </select>
                                 <select class="b3-select" id="syfe-ls-remote-root" title="对端共享根(测试连接后选择)"></select>
                             </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>自动同步</span>
+                                <input class="b3-text-field" id="syfe-ls-auto" type="number" min="0" step="1" placeholder="0 = 关闭;单位分钟" />
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>实时同步</span>
+                                <label class="syfe-lansync__check">
+                                    <input id="syfe-ls-live" type="checkbox" />
+                                    本地文件变化后 3.5 秒自动同步(仅桌面端)
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>单文件上限</span>
+                                <input class="b3-text-field" id="syfe-ls-maxmb" type="number" min="0" step="1" placeholder="0 = 默认(桌面 50MB / 移动端 20MB);单位 MB" />
+                            </div>
                         </div>
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__hint">
@@ -74,6 +99,8 @@ export function openLanSyncDialog(plugin: any): void {
                             <button class="b3-button b3-button--text" id="syfe-ls-ping">测试连接</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-preview">预览差异</button>
                             <button class="b3-button b3-button--outline" id="syfe-ls-run">立即同步</button>
+                            <button class="b3-button b3-button--text" id="syfe-ls-pause" style="display:none">暂停</button>
+                            <button class="b3-button b3-button--text" id="syfe-ls-cancel" style="display:none">取消同步</button>
                         </div>
                         <div class="syfe-gitrepo__status" id="syfe-ls-status"></div>
                         <pre class="syfe-lansync__report" id="syfe-ls-report"></pre>
@@ -89,6 +116,28 @@ export function openLanSyncDialog(plugin: any): void {
     const remoteRootSel = q("#syfe-ls-remote-root") as HTMLSelectElement;
     const statusEl = q("#syfe-ls-status") as HTMLElement;
     const reportEl = q("#syfe-ls-report") as HTMLElement;
+    const runBtn = q("#syfe-ls-run") as HTMLButtonElement;
+    const pauseBtn = q("#syfe-ls-pause") as HTMLButtonElement;
+    const cancelBtn = q("#syfe-ls-cancel") as HTMLButtonElement;
+
+    const mobile = isMobileFrontend();
+    if (mobile) {
+        const live = q("#syfe-ls-live") as HTMLInputElement;
+        live.disabled = true;
+        live.title = "移动端不支持实时监听，请用自动同步的分钟轮询";
+    }
+
+    const refreshRunButtons = (): void => {
+        const st = currentId ? getLanSyncState(currentId) : undefined;
+        const running = !!currentId && (st?.phase === "running" || isLanTaskRunning(currentId));
+        const paused = st?.phase === "paused";
+        runBtn.textContent = running ? "同步中…" : paused ? "继续同步" : "立即同步";
+        runBtn.disabled = running || syncing || !currentId;
+        pauseBtn.style.display = running ? "" : "none";
+        pauseBtn.disabled = !running;
+        cancelBtn.style.display = running || paused ? "" : "none";
+        cancelBtn.disabled = !running && !paused;
+    };
 
     const cur = (): LanSyncTask | undefined => tasks.find(t => t.id === currentId);
 
@@ -100,7 +149,7 @@ export function openLanSyncDialog(plugin: any): void {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(t.localRoot)}</span>
+                <span class="syfe-lansync__task-sub">${esc(t.localRoot)}${Number(t.autoMinutes) > 0 ? ` · 自动 ${Number(t.autoMinutes)}′` : ""}${t.liveSync ? " · 实时" : ""}</span>
             </div>`).join("");
     };
 
@@ -111,6 +160,9 @@ export function openLanSyncDialog(plugin: any): void {
         inputOf("#syfe-ls-url").value = t?.remoteUrl || "";
         inputOf("#syfe-ls-token").value = t?.remoteToken || "";
         (q("#syfe-ls-dir") as HTMLSelectElement).value = t?.direction || "both";
+        inputOf("#syfe-ls-auto").value = t ? String(t.autoMinutes || 0) : "";
+        inputOf("#syfe-ls-live").checked = t?.liveSync === true;
+        inputOf("#syfe-ls-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
         taOf("#syfe-ls-include").value = t?.includeRules || "";
         taOf("#syfe-ls-exclude").value = t?.excludeRules || "";
         remoteRootSel.innerHTML = t?.remoteRootId
@@ -123,6 +175,7 @@ export function openLanSyncDialog(plugin: any): void {
 
     const collectEditor = (): LanSyncTask => {
         const existing = cur();
+        const maxMb = Math.max(0, Math.floor(Number(inputOf("#syfe-ls-maxmb").value) || 0));
         return {
             id: existing?.id || newTaskId(),
             name: inputOf("#syfe-ls-name").value.trim() || "同步任务",
@@ -133,6 +186,9 @@ export function openLanSyncDialog(plugin: any): void {
             direction: ((q("#syfe-ls-dir") as HTMLSelectElement).value || "both") as LanSyncTask["direction"],
             includeRules: taOf("#syfe-ls-include").value,
             excludeRules: taOf("#syfe-ls-exclude").value,
+            autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-ls-auto").value) || 0)),
+            liveSync: inputOf("#syfe-ls-live").checked,
+            maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
             lastSyncTs: existing?.lastSyncTs,
         };
     };
@@ -160,7 +216,9 @@ export function openLanSyncDialog(plugin: any): void {
         if (idx >= 0) tasks[idx] = t; else tasks.push(t);
         currentId = t.id;
         await saveLanSyncTasks(plugin, tasks);
+        startLanSyncLiveSync(plugin);
         renderTasks();
+        refreshRunButtons();
         if (!silent) showMessage("任务已保存", 2000, "info");
     };
 
@@ -180,6 +238,7 @@ export function openLanSyncDialog(plugin: any): void {
                     setReport(null, `失败: ${(e as Error)?.message || e}`);
                 } finally {
                     syncing = false;
+                    refreshRunButtons();
                 }
             })();
         };
@@ -194,6 +253,7 @@ export function openLanSyncDialog(plugin: any): void {
         fillEditor();
         setReport(null, "");
         statusEl.textContent = "";
+        refreshRunButtons();
     });
 
     q("#syfe-ls-new").addEventListener("click", () => {
@@ -212,6 +272,7 @@ export function openLanSyncDialog(plugin: any): void {
         currentId = t.id;
         renderTasks();
         fillEditor();
+        refreshRunButtons();
     });
 
     q("#syfe-ls-del").addEventListener("click", () => {
@@ -222,6 +283,7 @@ export function openLanSyncDialog(plugin: any): void {
         renderTasks();
         fillEditor();
         setReport(null, "");
+        refreshRunButtons();
     });
 
     q("#syfe-ls-save").addEventListener("click", () => void saveCurrent());
@@ -241,20 +303,59 @@ export function openLanSyncDialog(plugin: any): void {
 
     q("#syfe-ls-preview").addEventListener("click", withTask(async (t) => {
         statusEl.textContent = "比对中...";
-        const report = await previewLanSyncTask(plugin, t, msg => (statusEl.textContent = msg));
-        statusEl.textContent = "差异预览(未做任何修改)";
+        const report = await previewLanSync(plugin, t, msg => (statusEl.textContent = msg));
+        statusEl.textContent = report.cancelled ? "差异预览已取消" : "差异预览(未做任何修改)";
         setReport(report);
     }));
 
     q("#syfe-ls-run").addEventListener("click", withTask(async (t) => {
         statusEl.textContent = "同步中...";
-        const report = await runLanSyncTask(plugin, t, false, msg => (statusEl.textContent = msg));
-        t.lastSyncTs = Date.now();
-        await saveLanSyncTasks(plugin, tasks);
-        statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
+        const report = await runLanSync(plugin, t, false, msg => (statusEl.textContent = msg));
+        if (!report.cancelled) {
+            t.lastSyncTs = Date.now();
+            await saveLanSyncTasks(plugin, tasks);
+            statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
+        } else {
+            const st = getLanSyncState(t.id);
+            statusEl.textContent = st?.phase === "paused" ? "同步已暂停,可继续" : "同步已取消(已完成部分保留)";
+        }
         setReport(report);
+        refreshRunButtons();
     }));
+
+    pauseBtn.addEventListener("click", () => {
+        if (!currentId) return;
+        if (!pauseLanSyncTask(currentId)) showMessage("当前没有正在运行的同步任务", 2500, "info");
+        refreshRunButtons();
+    });
+    cancelBtn.addEventListener("click", () => {
+        if (!currentId) return;
+        if (!cancelLanSyncTask(currentId)) showMessage("当前没有正在运行的同步任务", 2500, "info");
+        refreshRunButtons();
+    });
+
+    const stateHandler = (): void => {
+        const st = currentId ? getLanSyncState(currentId) : undefined;
+        if (st?.phase === "running") statusEl.textContent = st.message || "同步中...";
+        refreshRunButtons();
+    };
+    window.addEventListener(LAN_SYNC_STATE_EVENT, stateHandler);
+    const storageHandler = (e: StorageEvent): void => {
+        if (!e.key || /lanSyncTasks|config/i.test(e.key)) {
+            reloadLanSyncStates();
+            refreshRunButtons();
+        }
+    };
+    window.addEventListener("storage", storageHandler);
+    dialog.destroy = ((origDestroy: () => void) => {
+        return () => {
+            window.removeEventListener(LAN_SYNC_STATE_EVENT, stateHandler);
+            window.removeEventListener("storage", storageHandler);
+            origDestroy();
+        };
+    })(dialog.destroy.bind(dialog));
 
     renderTasks();
     fillEditor();
+    refreshRunButtons();
 }

@@ -58,6 +58,12 @@ export interface LanSyncTask {
     direction: "both" | "push" | "pull";
     includeRules: string;   // 白名单正则,每行一条(相对路径,/ 分隔;空 = 全部包含)
     excludeRules: string;   // 黑名单正则,每行一条(命中即排除,优先于白名单)
+    /** 自动同步间隔(分钟;0/空 = 关闭) */
+    autoMinutes?: number;
+    /** 本机文件变化后自动同步(桌面端 fs.watch;移动端不生效) */
+    liveSync?: boolean;
+    /** 本任务单文件上限(空 = 默认:桌面 50MB / 移动端 20MB) */
+    maxFileBytes?: number;
     lastSyncTs?: number;
 }
 
@@ -1097,8 +1103,8 @@ export interface LanSyncProgress {
 }
 
 // 预览差异:不做任何写入,只算报告
-export async function previewLanSyncTask(plugin: PluginWithConfig, task: LanSyncTask, onProgress?: LanSyncProgress): Promise<LanSyncReport> {
-    return runLanSyncTask(plugin, task, true, onProgress);
+export async function previewLanSyncTask(plugin: PluginWithConfig, task: LanSyncTask, onProgress?: LanSyncProgress, signal?: AbortSignal): Promise<LanSyncReport> {
+    return runLanSyncTask(plugin, task, true, onProgress, {signal});
 }
 
 // ===== 通用三方同步引擎(LAN 与 OneDrive 同步共用) =====
@@ -1242,7 +1248,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     if (pushable && scopedBaselineCount > 0 && (localCount === 0 || massRemoteDeletion)) {
         throw new Error(
             `本地同步目录「${localRoot}」只扫描到 ${localCount} 个文件，但同步基线里有 ${scopedBaselineCount} 项，` +
-            `其中 ${remoteMissingLocal} 项远端仍存在。若继续，会把它们当成“本机已删除”并清空 OneDrive。` +
+            `其中 ${remoteMissingLocal} 项远端仍存在。若继续，会把它们当成“本机已删除”并清空远端。` +
             "本次同步已停止；请检查本端目录是否正确，或在任务里点「重置基线…」后重新预览/同步。"
         );
     }
@@ -1812,7 +1818,18 @@ function lanRemoteFs(task: LanSyncTask): RemoteFs {
     };
 }
 
-export async function runLanSyncTask(plugin: PluginWithConfig, task: LanSyncTask, preview = false, onProgress?: LanSyncProgress): Promise<LanSyncReport> {
+export interface LanSyncRunOptions {
+    choices?: Record<string, SyncPlanChoice>;
+    signal?: AbortSignal;
+}
+
+export async function runLanSyncTask(
+    plugin: PluginWithConfig,
+    task: LanSyncTask,
+    preview = false,
+    onProgress?: LanSyncProgress,
+    options?: LanSyncRunOptions,
+): Promise<LanSyncReport> {
     const {fs: localFs, root: localRoot} = pickSyncFs(task);
 
     onProgress?.("连接对端...");
@@ -1826,10 +1843,16 @@ export async function runLanSyncTask(plugin: PluginWithConfig, task: LanSyncTask
         localRoot,
         localFs,
         remote: lanRemoteFs(task),
+        remoteIdentity: `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`,
         direction: task.direction,
         rules: task,
         preview,
         onProgress,
+        maxFileBytes: task.maxFileBytes && task.maxFileBytes > 0
+            ? Math.min(task.maxFileBytes, syncMaxFileBytes())
+            : syncMaxFileBytes(),
+        choices: options?.choices,
+        signal: options?.signal,
     });
 }
 
@@ -1842,11 +1865,11 @@ export function formatLanSyncReport(report: LanSyncReport): string {
         for (const it of list.slice(0, 50)) lines.push("  " + it);
         if (list.length > 50) lines.push(`  … 共 ${list.length} 条`);
     };
-    push("推送对端", report.pushed);
+    push("推送远端", report.pushed);
     push("拉取本地", report.pulled);
-    push("已提交对端删除", report.deletedRemote);
-    push("对端已删除(本地保留)", report.remoteDeleted);
-    push("已删除本机文件(云端已删)", report.deletedLocal);
+    push("已提交远端删除", report.deletedRemote);
+    push("远端已删除(本地保留)", report.remoteDeleted);
+    push("已删除本机文件(远端已删)", report.deletedLocal);
     push("冲突已留副本", report.conflictCopies);
     if (report.autoMerged?.length) push("自动合并", report.autoMerged);
     push("冲突跳过", report.conflicts);

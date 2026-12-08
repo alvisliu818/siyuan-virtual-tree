@@ -1,0 +1,613 @@
+// 局域网同步运行层:状态、暂停/取消/继续、自动轮询与桌面端实时监听。
+//
+// 与 OneDrive 同步共用一套交互语义:
+//   - 同一任务同一时间只跑一轮,手动/自动/实时互斥;
+//   - 主循环按文件检查 AbortSignal,暂停/取消都让当前文件先完成,基线逐文件保留;
+//   - 暂停后「继续同步」重新跑一轮三方比对,已完成的文件会自动跳过;
+//   - 自动同步只在本窗口跑;多窗口用 localStorage 租约,避免重复推送;
+//   - 实时同步只负责本机改动,对端改动仍由自动同步轮询拉取。
+import type {Plugin} from "siyuan";
+import {
+    LanSyncTask,
+    LanSyncReport,
+    LanSyncProgress,
+    SyncPlanChoice,
+    parseLanSyncTasks,
+    saveLanSyncTasks,
+    runLanSyncTask,
+    hasSyncBaseline,
+    pickSyncFs,
+    formatLanSyncReport,
+} from "./lan-sync";
+import {getNativeRequire} from "../utils/native-require";
+import {isMobileFrontend} from "../utils/platform";
+import {getWorkspacePath, toSystemPath} from "../utils/system-path";
+
+type PluginWithConfig = Plugin & {config: any};
+
+// ----- 运行状态(侧边栏/任务对话框共用) -----
+
+export type LanSyncRunPhase = "running" | "paused" | "done" | "error" | "cancelled";
+
+export interface LanSyncRunState {
+    taskId: string;
+    phase: LanSyncRunPhase;
+    message: string;
+    startedAt: number;
+    finishedAt?: number;
+    preview?: boolean;
+    error?: string;
+    cancelled?: boolean;
+    paused?: boolean;
+    summary?: {
+        pushed: number;
+        pulled: number;
+        deletedRemote: number;
+        deletedLocal?: number;
+        remoteDeleted: number;
+        conflicts: number;
+        autoMerged?: number;
+        skipped: number;
+    };
+}
+
+export const LAN_SYNC_STATE_EVENT = "syfe-lan-sync-state";
+export const LAN_SYNC_STATE_KEY = "syfe-lan-sync-states";
+
+const runningTasks = new Set<string>();
+const runStates = new Map<string, LanSyncRunState>();
+let runStatesLoaded = false;
+
+function loadRunStates(): void {
+    if (runStatesLoaded) return;
+    runStatesLoaded = true;
+    try {
+        const raw = localStorage.getItem(LAN_SYNC_STATE_KEY);
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        if (!data || typeof data !== "object") return;
+        for (const [id, st] of Object.entries<any>(data)) {
+            if (!st || typeof st !== "object") continue;
+            const startedAt = Number(st.startedAt) || 0;
+            // 超过 30 分钟仍显示 running:大概率是上次插件重载/崩溃留下的状态
+            const staleRunning = st.phase === "running" && startedAt > 0 && Date.now() - startedAt > 30 * 60_000;
+            const rawPhase = String(st.phase || "");
+            const phase: LanSyncRunPhase = rawPhase === "running"
+                ? (staleRunning ? "error" : "running")
+                : rawPhase === "paused" || rawPhase === "cancelled" ? rawPhase
+                    : rawPhase === "done" ? "done" : "error";
+            runStates.set(id, {
+                taskId: id,
+                phase,
+                message: staleRunning ? "上次同步被中断" : String(st.message || ""),
+                startedAt,
+                finishedAt: Number(st.finishedAt) || Date.now(),
+                preview: st.preview === true,
+                error: staleRunning ? "上次同步被中断" : (st.error ? String(st.error) : undefined),
+                cancelled: st.cancelled === true || rawPhase === "cancelled" || undefined,
+                paused: st.paused === true || rawPhase === "paused" || undefined,
+                summary: st.summary,
+            });
+        }
+    } catch {
+        // 坏数据当没有
+    }
+}
+
+function persistRunStates(): void {
+    try {
+        const out: Record<string, LanSyncRunState> = {};
+        for (const [id, st] of runStates) out[id] = st;
+        localStorage.setItem(LAN_SYNC_STATE_KEY, JSON.stringify(out));
+    } catch {
+        // localStorage 不可用:只保留内存态
+    }
+}
+
+function publishLanState(state: LanSyncRunState, persist = false): void {
+    runStates.set(state.taskId, state);
+    if (persist) persistRunStates();
+    try {
+        window.dispatchEvent(new CustomEvent(LAN_SYNC_STATE_EVENT, {detail: {...state}}));
+    } catch {
+        // 非浏览器环境忽略
+    }
+}
+
+export function getLanSyncState(taskId: string): LanSyncRunState | undefined {
+    loadRunStates();
+    return runStates.get(taskId);
+}
+
+export function getLanSyncStates(): Record<string, LanSyncRunState> {
+    loadRunStates();
+    const out: Record<string, LanSyncRunState> = {};
+    for (const [id, st] of runStates) out[id] = st;
+    return out;
+}
+
+/** 其他窗口写 localStorage 后重读;本窗口正在跑的任务保留实时进度。 */
+export function reloadLanSyncStates(): Record<string, LanSyncRunState> {
+    const localRunning = new Map<string, LanSyncRunState>();
+    for (const [id, st] of runStates) {
+        if (runningTasks.has(id)) localRunning.set(id, st);
+    }
+    runStatesLoaded = false;
+    runStates.clear();
+    loadRunStates();
+    for (const [id, st] of localRunning) runStates.set(id, st);
+    return getLanSyncStates();
+}
+
+export function isLanTaskRunning(taskId: string): boolean {
+    return runningTasks.has(taskId);
+}
+
+// ----- 暂停/取消/继续 -----
+
+type LanSyncControlAction = "pause" | "cancel";
+interface ActiveLanRun {
+    taskId: string;
+    controller: AbortController;
+    intent?: LanSyncControlAction;
+}
+const activeRuns = new Map<string, ActiveLanRun>();
+const LAN_CONTROL_KEY_PREFIX = "syfe-lan-sync-control:";
+
+function applyLanControl(taskId: string, action: LanSyncControlAction): boolean {
+    const active = activeRuns.get(taskId);
+    if (!active) return false;
+    active.intent = action;
+    const st = runStates.get(taskId);
+    if (st?.phase === "running") {
+        publishLanState({
+            ...st,
+            message: action === "pause"
+                ? "正在暂停:当前文件完成后停止…"
+                : "正在取消:当前文件完成后停止…",
+        });
+    }
+    active.controller.abort();
+    return true;
+}
+
+function requestLanControl(taskId: string, action: LanSyncControlAction): boolean {
+    if (applyLanControl(taskId, action)) return true;
+    // 任务可能跑在另一个窗口(自动同步)。用 localStorage 命令通知持有 active run 的窗口。
+    try {
+        localStorage.setItem(LAN_CONTROL_KEY_PREFIX + taskId, JSON.stringify({action, at: Date.now()}));
+    } catch {
+        // localStorage 不可用时退化为仅本窗口控制
+    }
+    const st = getLanSyncState(taskId);
+    if (st?.phase === "running") {
+        publishLanState({
+            ...st,
+            phase: action === "pause" ? "paused" : "cancelled",
+            message: action === "pause" ? "已暂停,可继续同步" : "同步已取消(已完成部分保留)",
+            error: undefined,
+            cancelled: true,
+            paused: action === "pause" || undefined,
+            finishedAt: Date.now(),
+        }, true);
+        return true;
+    }
+    return false;
+}
+
+export function pauseLanSyncTask(taskId: string): boolean {
+    return requestLanControl(taskId, "pause");
+}
+
+export function cancelLanSyncTask(taskId: string): boolean {
+    const st = getLanSyncState(taskId);
+    if (!st) return false;
+    // 任务可能跑在另一个窗口:即使本窗口没有 active run,也要先发取消命令,
+    // 否则只改本窗口状态、对端窗口的同步会继续写文件。
+    if (st.phase === "running") return requestLanControl(taskId, "cancel");
+    if (st.phase === "paused") {
+        publishLanState({
+            ...st,
+            phase: "cancelled",
+            message: "同步已取消(已完成部分保留)",
+            error: undefined,
+            cancelled: true,
+            paused: undefined,
+            finishedAt: Date.now(),
+        }, true);
+        return true;
+    }
+    return false;
+}
+
+export interface LanSyncRunOptions {
+    choices?: Record<string, SyncPlanChoice>;
+    signal?: AbortSignal;
+}
+
+export async function runLanSync(
+    plugin: PluginWithConfig,
+    task: LanSyncTask,
+    preview = false,
+    onProgress?: LanSyncProgress,
+    options?: LanSyncRunOptions,
+): Promise<LanSyncReport> {
+    if (runningTasks.has(task.id)) {
+        throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
+    }
+    runningTasks.add(task.id);
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const active: ActiveLanRun = {taskId: task.id, controller};
+    activeRuns.set(task.id, active);
+    let detachExternal: (() => void) | undefined;
+    if (options?.signal) {
+        if (options.signal.aborted) controller.abort();
+        else {
+            const forward = (): void => controller.abort();
+            options.signal.addEventListener("abort", forward, {once: true});
+            detachExternal = () => options.signal?.removeEventListener("abort", forward);
+        }
+    }
+    let controlStorageHandler: ((e: StorageEvent) => void) | undefined;
+    if (typeof window !== "undefined") {
+        controlStorageHandler = (e: StorageEvent): void => {
+            if (e.key !== LAN_CONTROL_KEY_PREFIX + task.id || !e.newValue) return;
+            if (activeRuns.get(task.id) !== active) return;
+            try {
+                const cmd = JSON.parse(e.newValue);
+                if (Date.now() - Number(cmd?.at) > 15_000) return;
+                if (cmd?.action === "pause" || cmd?.action === "cancel") {
+                    active.intent = cmd.action;
+                    controller.abort();
+                }
+            } catch {
+                // 坏命令忽略
+            }
+        };
+        window.addEventListener("storage", controlStorageHandler);
+    }
+    let state: LanSyncRunState = {
+        taskId: task.id,
+        phase: "running",
+        message: preview ? "预览差异…" : "扫描本地与对端…",
+        startedAt,
+        preview,
+    };
+    publishLanState(state, true);
+    try {
+        const report = await runLanSyncTask(plugin, task, preview, (msg: string) => {
+            state = {...state, message: msg};
+            publishLanState(state);
+            onProgress?.(msg);
+        }, {choices: options?.choices, signal: controller.signal});
+        const paused = !!report.cancelled && active.intent === "pause";
+        const cancelled = !!report.cancelled;
+        state = {
+            ...state,
+            phase: paused ? "paused" : cancelled ? "cancelled" : "done",
+            message: paused
+                ? "同步已暂停,可继续"
+                : cancelled
+                    ? "同步已取消(已完成部分保留)"
+                    : (preview ? "预览完成" : "同步完成"),
+            finishedAt: Date.now(),
+            cancelled: cancelled || undefined,
+            paused: paused || undefined,
+            summary: {
+                pushed: report.pushed.length,
+                pulled: report.pulled.length,
+                deletedRemote: report.deletedRemote.length,
+                deletedLocal: report.deletedLocal.length,
+                remoteDeleted: report.remoteDeleted.length,
+                conflicts: report.conflicts.length + report.conflictCopies.length,
+                autoMerged: report.autoMerged?.length || 0,
+                skipped: report.skipped.length,
+            },
+        };
+        publishLanState(state, true);
+        return report;
+    } catch (e) {
+        const msg = String((e as Error)?.message || e);
+        state = {...state, phase: "error", message: msg, error: msg, finishedAt: Date.now()};
+        publishLanState(state, true);
+        throw e;
+    } finally {
+        detachExternal?.();
+        if (controlStorageHandler && typeof window !== "undefined") {
+            window.removeEventListener("storage", controlStorageHandler);
+        }
+        if (activeRuns.get(task.id) === active) activeRuns.delete(task.id);
+        runningTasks.delete(task.id);
+    }
+}
+
+export async function previewLanSync(plugin: PluginWithConfig, task: LanSyncTask, onProgress?: LanSyncProgress, signal?: AbortSignal): Promise<LanSyncReport> {
+    return await runLanSync(plugin, task, true, onProgress, {signal});
+}
+
+// ----- 自动同步(按任务 autoMinutes 轮询;插件卸载时停表) -----
+
+let autoTimer: ReturnType<typeof setInterval> | null = null;
+const autoLastTry = new Map<string, number>();
+
+const AUTO_LOCK_PREFIX = "syfe-lan-autosync-lock:";
+const AUTO_LOCK_TTL = 15 * 60_000;
+
+function acquireAutoLock(taskId: string): string | null {
+    const key = AUTO_LOCK_PREFIX + taskId;
+    const token = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    try {
+        const raw = localStorage.getItem(key);
+        if (raw) {
+            try {
+                const held = JSON.parse(raw);
+                if (Number(held?.until) > Date.now()) return null;
+            } catch {
+                // 坏值按过期处理
+            }
+        }
+        localStorage.setItem(key, JSON.stringify({token, until: Date.now() + AUTO_LOCK_TTL}));
+        return token;
+    } catch {
+        return token; // localStorage 不可用:退化为单窗口语义
+    }
+}
+
+function releaseAutoLock(taskId: string, token: string): void {
+    const key = AUTO_LOCK_PREFIX + taskId;
+    try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return;
+        const held = JSON.parse(raw);
+        if (held?.token === token) localStorage.removeItem(key);
+    } catch {
+        // ignore
+    }
+}
+
+export function getLanAutoLastTry(taskId: string): number {
+    return autoLastTry.get(taskId) || 0;
+}
+
+export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
+    stopLanSyncAutoSync();
+    // 与 OneDrive 一致:关闭「启动后自动同步」时,首次自动同步等到任务间隔之后;
+    // 开启时在启动高峰过后(20 秒)先检查一轮。
+    if (plugin.config?.lanSyncOnStartup !== true) {
+        const now = Date.now();
+        for (const task of parseLanSyncTasks(plugin.config?.lanSyncTasks)) autoLastTry.set(task.id, now);
+    } else {
+        setTimeout(() => void lanAutoTick(plugin), 20_000);
+    }
+    autoTimer = setInterval(() => void lanAutoTick(plugin), 60_000);
+    startLanSyncLiveSync(plugin);
+}
+
+export function stopLanSyncAutoSync(): void {
+    if (autoTimer) {
+        clearInterval(autoTimer);
+        autoTimer = null;
+    }
+    stopLanSyncLiveSync();
+}
+
+async function lanAutoTick(plugin: PluginWithConfig): Promise<void> {
+    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    if (tasks.length === 0) return;
+    const now = Date.now();
+    for (const task of tasks) {
+        const minutes = Number(task.autoMinutes) || 0;
+        if (minutes <= 0) continue;
+        if (runningTasks.has(task.id)) continue;
+        // 用户手动暂停后,自动同步不再自动恢复;必须手动「继续同步」。
+        if (getLanSyncState(task.id)?.phase === "paused") continue;
+        const last = Math.max(Number(task.lastSyncTs) || 0, autoLastTry.get(task.id) || 0);
+        if (now - last < minutes * 60_000) continue;
+        autoLastTry.set(task.id, now);
+        const lock = acquireAutoLock(task.id);
+        if (!lock) continue;
+        try {
+            // 首轮强制计划:没有基线时自动同步不能直接大范围写文件。
+            const remoteIdentity = `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`;
+            if (!(await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity))) {
+                publishLanState({
+                    taskId: task.id,
+                    phase: "done",
+                    message: "首轮同步需先生成计划(自动同步未修改文件)",
+                    startedAt: now,
+                    finishedAt: Date.now(),
+                    preview: true,
+                    summary: {pushed: 0, pulled: 0, deletedRemote: 0, deletedLocal: 0, remoteDeleted: 0, conflicts: 0, skipped: 0},
+                }, true);
+                continue;
+            }
+            const report = await runLanSync(plugin, task, false);
+            if (!report.cancelled) {
+                const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+                const hit = fresh.find(t => t.id === task.id);
+                if (hit) {
+                    hit.lastSyncTs = Date.now();
+                    await saveLanSyncTasks(plugin, fresh);
+                }
+            }
+            console.log("[siyuan-file-editor] 局域网自动同步完成:", formatLanSyncReport(report));
+        } catch (e) {
+            console.error("[siyuan-file-editor] 局域网自动同步失败:", task.name || task.id, e);
+        } finally {
+            releaseAutoLock(task.id, lock);
+        }
+    }
+}
+
+// ----- 实时同步(桌面端 fs.watch;本机改动防抖后触发一次增量同步) -----
+
+interface LiveWatch {
+    watcher: any;
+    timer: ReturnType<typeof setTimeout> | null;
+    suppressUntil: number;
+    root: string;
+    lastEventAt?: number;
+    lastEventPath?: string;
+    lastRunAt?: number;
+    lastError?: string;
+}
+
+const liveWatches = new Map<string, LiveWatch>();
+const liveErrors = new Map<string, string>();
+let livePlugin: PluginWithConfig | null = null;
+
+export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string}>; errors: Record<string, string>} {
+    return {
+        watched: Array.from(liveWatches.entries()).map(([taskId, live]) => ({
+            taskId,
+            root: live.root,
+            lastEventAt: live.lastEventAt,
+            lastEventPath: live.lastEventPath,
+            lastRunAt: live.lastRunAt,
+            lastError: live.lastError,
+        })),
+        errors: Object.fromEntries(liveErrors),
+    };
+}
+
+function liveRootOf(task: LanSyncTask): string {
+    try {
+        return toSystemPath(task.localRoot, getWorkspacePath()) || task.localRoot;
+    } catch {
+        return task.localRoot;
+    }
+}
+
+// 基线 scope 存的是引擎实际使用的根:桌面端为系统绝对路径,移动端为 /data/...。
+// 自动/实时做首轮检查时必须用同一个根,否则 /data/... 与 E:\... 会被判成两个目录。
+function baselineRootOf(task: LanSyncTask): string {
+    try {
+        return pickSyncFs(task).root;
+    } catch {
+        return task.localRoot;
+    }
+}
+
+function shouldIgnoreLivePath(filename: string | Buffer | null): boolean {
+    const text = String(filename || "").replace(/\\/g, "/");
+    if (!text) return false;
+    return /(^|\/)(\.git|node_modules|\.siyuan|\.tmp|trash)(\/|$)/i.test(text);
+}
+
+export function stopLanSyncLiveSync(): void {
+    for (const live of liveWatches.values()) {
+        if (live.timer) clearTimeout(live.timer);
+        try {
+            live.watcher?.close?.();
+        } catch {
+            // 忽略
+        }
+    }
+    liveWatches.clear();
+    liveErrors.clear();
+    livePlugin = null;
+}
+
+export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
+    stopLanSyncLiveSync();
+    livePlugin = plugin;
+    if (!plugin || isMobileFrontend()) return;
+    const req = getNativeRequire();
+    if (!req) {
+        liveErrors.set("*", "当前环境没有 Node require");
+        return;
+    }
+    let fs: any;
+    try {
+        fs = req("fs");
+    } catch {
+        liveErrors.set("*", "无法加载 fs");
+        return;
+    }
+    if (!fs?.watch) {
+        liveErrors.set("*", "fs.watch 不可用");
+        return;
+    }
+    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    for (const task of tasks) {
+        if (!task.liveSync || task.direction === "pull") continue;
+        const root = liveRootOf(task);
+        if (!root) continue;
+        try {
+            if (!fs.statSync(root).isDirectory()) {
+                liveErrors.set(task.id, `目录不存在: ${root}`);
+                continue;
+            }
+        } catch (e) {
+            liveErrors.set(task.id, `目录不可读: ${root} (${(e as Error)?.message || e})`);
+            continue;
+        }
+        const live: LiveWatch = {watcher: null, timer: null, suppressUntil: 0, root};
+        const schedule = (filename: string | Buffer | null): void => {
+            live.lastEventAt = Date.now();
+            live.lastEventPath = String(filename || "");
+            if (Date.now() < live.suppressUntil || shouldIgnoreLivePath(filename)) return;
+            if (live.timer) clearTimeout(live.timer);
+            live.timer = setTimeout(() => {
+                live.timer = null;
+                void runLiveSync(task.id);
+            }, 3500);
+        };
+        try {
+            // Windows/macOS 支持 recursive;Linux 退化为根目录监听(子目录改动仍会触发)
+            const platform = (window as any).process?.platform || "";
+            try {
+                live.watcher = fs.watch(root, {recursive: platform === "win32" || platform === "darwin"}, (_event: string, filename: string | Buffer | null) => schedule(filename));
+            } catch {
+                live.watcher = fs.watch(root, {recursive: false}, (_event: string, filename: string | Buffer | null) => schedule(filename));
+            }
+            liveWatches.set(task.id, live);
+            console.log("[siyuan-file-editor] 局域网实时同步监听:", task.name || task.id, root);
+        } catch (e) {
+            liveErrors.set(task.id, String((e as Error)?.message || e));
+            console.warn("[siyuan-file-editor] 局域网实时同步无法监听:", task.name || task.id, e);
+        }
+    }
+}
+
+async function runLiveSync(taskId: string): Promise<void> {
+    const plugin = livePlugin;
+    if (!plugin) return;
+    const task = parseLanSyncTasks(plugin.config?.lanSyncTasks).find(t => t.id === taskId);
+    const live = liveWatches.get(taskId);
+    if (!task?.liveSync || !live || Date.now() < live.suppressUntil) return;
+    if (runningTasks.has(task.id)) return;
+    if (getLanSyncState(task.id)?.phase === "paused") return;
+    live.lastRunAt = Date.now();
+    live.lastError = undefined;
+    const lock = acquireAutoLock(task.id);
+    if (!lock) {
+        live.lastError = "自动同步锁被其他窗口占用";
+        return;
+    }
+    try {
+        const remoteIdentity = `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`;
+        if (!(await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity))) {
+            live.lastError = "首轮需先生成计划";
+            console.log("[siyuan-file-editor] 局域网实时同步跳过:首轮需先生成计划", task.name || task.id);
+            return;
+        }
+        const report = await runLanSync(plugin, task, false);
+        live.suppressUntil = Date.now() + 5000;
+        if (!report.cancelled) {
+            const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+            const hit = fresh.find(t => t.id === task.id);
+            if (hit) {
+                hit.lastSyncTs = Date.now();
+                await saveLanSyncTasks(plugin, fresh);
+            }
+        }
+        console.log("[siyuan-file-editor] 局域网实时同步完成:", formatLanSyncReport(report));
+    } catch (e) {
+        live.lastError = String((e as Error)?.message || e);
+        console.error("[siyuan-file-editor] 局域网实时同步失败:", task.name || task.id, e);
+    } finally {
+        releaseAutoLock(task.id, lock);
+    }
+}
