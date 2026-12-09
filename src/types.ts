@@ -207,6 +207,12 @@ export interface EditorConfig {
     newDocSubPath: string;
     // 右键的是**文件**时,新文档名默认与文件同名(取主名去扩展名);关闭则默认留空
     newDocSameName: boolean;
+    // 日志流(Journals)目标位置:笔记本 ID(空 = 沿用 newDocNotebook,再退到第一个未关闭笔记本)
+    journalNotebook: string;
+    // 日志目录(笔记本内子路径),默认 journals
+    journalSubPath: string;
+    // 日志文档名日期格式:yyyy-MM-dd / yyyy_MM_dd / yyyyMMdd / yyyy年MM月dd日
+    journalDateFormat: string;
     // 虚拟文档树里右键**文件**挂载思源文档时的落点:file=挂到文件下(文件建挂载行,文档为其子行)
     // folder=挂到文件所在的文件夹下
     fileMountTarget: "file" | "folder";
@@ -503,6 +509,10 @@ export const DEFAULT_CONFIG: EditorConfig = {
     newDocNotebook: "",
     newDocSubPath: "",
     newDocSameName: true,
+    // 日志流:默认沿用「新建思源文档」的笔记本,目录 journals,文件名 ISO 日期
+    journalNotebook: "",
+    journalSubPath: "journals",
+    journalDateFormat: "yyyy-MM-dd",
     // 文件右键挂载思源文档:默认挂到文件下
     fileMountTarget: "file",
     // 习惯与目标默认开启;关闭后 Dock 图标需重启思源才消失(思源无 removeDock),面板/命令会提示已停用

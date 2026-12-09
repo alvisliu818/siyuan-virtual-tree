@@ -35,6 +35,8 @@ import {createExcalidrawTabConfig} from "./tabs/excalidraw-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
+import {createJournalsTabConfig, openJournals} from "./tabs/journals-tab";
+import {JOURNALS_CONFIG_CHANGED_EVENT} from "./journals/view";
 import {createTerminalTabConfig, openTerminalTab, applyTerminalStatusBarVisibility} from "./tabs/terminal-tab";
 import {createMountTreeTabConfig, openMountTreeTab} from "./tabs/mount-tree-tab";
 import {initDocProperties, destroyDocProperties, notifyDocPropertiesConfigChanged, createDocPropertiesDockConfig} from "./doc-properties";
@@ -228,6 +230,7 @@ import {registerCodeBlockRun, disposeCodeBlockRun} from "./protyle/code-block-ru
 import {loadCodeBlockRunData, flushCodeBlockRunData} from "./protyle/code-block-run-store";
 import {initMountTree, reloadMountTreeIfChanged, migrateSyDocMounts, SYFE_RELATION_TREE_CHANGED_EVENT, getRoots, ensureLibraryMount, addMergeMount, removeMountItem} from "./mount-tree";
 import {createMountTreeDockConfig} from "./dock/mount-tree-dock";
+import {createJournalsDockConfig} from "./dock/journals-dock";
 import {createBacklinkDockConfig} from "./dock/backlink-dock";
 import {createTerminalDockConfig} from "./dock/terminal-dock";
 import {createGitDockConfig} from "./dock/git-dock";
@@ -437,6 +440,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private newDocNotebookSelect?: HTMLSelectElement;
     private newDocSubPathInput?: HTMLInputElement;
     private newDocSameNameInput?: HTMLInputElement;
+    // 日志流(Journals):目标笔记本 + 目录 + 日期格式
+    private journalNotebookSelect?: HTMLSelectElement;
+    private journalSubPathInput?: HTMLInputElement;
+    private journalDateFormatSelect?: HTMLSelectElement;
     // 文件右键挂载思源文档的落点(文件下 / 所在文件夹下)
     private fileMountTargetSelect?: HTMLSelectElement;
     // 插件库「取消同步」时对已绑定 Git 远端的处理方式
@@ -573,6 +580,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createRecentDockConfig(this as any));
         this.addDockOnce(createTagDockConfig(this as any));
         this.addDockOnce(createMountTreeDockConfig(this as any));
+        // 侧边栏「日志流」面板(思源原生文档按日期组成的连续日志流)
+        this.addDockOnce(createJournalsDockConfig(this as any));
         this.addDockOnce(createBacklinkDockConfig(this as any));
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
         // OneDrive 同步面板:移动端同样注册，自动/手动同步与桌面共用同一套引擎
@@ -834,6 +843,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 注册 Tab 类型
         this.addTab(asSiyuanCustom(createMountTreeTabConfig(this as any)));
+        this.addTab(asSiyuanCustom(createJournalsTabConfig(this as any)));
         this.addTab(asSiyuanCustom(createEditorTabConfig(this as any)));
         this.addTab(asSiyuanCustom(createImageTabConfig(this as any)));
         // 版本控制:接入独立存储(file-versions.json)并应用保留条数。
@@ -882,6 +892,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createTagDockConfig(this as any));
         // 侧边栏「虚拟文档树」面板(初始为空,挂载文件/文件夹/思源文档/思源块,支持嵌套)
         this.addDockOnce(createMountTreeDockConfig(this as any));
+        // 侧边栏「日志流」面板(思源原生文档按日期组成的连续日志流)
+        this.addDockOnce(createJournalsDockConfig(this as any));
         // 侧边栏「终端」面板(复用终端 Tab 的 xterm 实现,常驻底部,与终端 Tab 互相独立)
         this.addDockOnce(createTerminalDockConfig(this as any));
         // 侧边栏「Git」面板(本地仓库操作,依赖 git CLI,移动端不注册)
@@ -960,6 +972,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "globalSearch",
             hotkey: "⇧⌘F",
             callback: () => this.openSearch(WORKSPACE_ROOT),
+        });
+
+        // 命令:日志流(Journals)
+        this.addCommand({
+            langKey: "openJournals",
+            hotkey: "",
+            callback: () => openJournals(this as any),
         });
 
         // 命令:扩展市场
@@ -2705,6 +2724,30 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openStartTab(this as any);
     }
 
+    // 打开日志流(工具栏/命令/设置入口共用;桌面开页签,移动端开浮层)
+    openJournals(): void {
+        openJournals(this as any);
+    }
+
+    // 设置面板用:刷新「日志流」目标笔记本下拉(与新建文档共用笔记本列表,但选择独立)
+    refreshJournalSettingUI(): void {
+        const sel = this.journalNotebookSelect;
+        if (!sel) return;
+        const cur = String(this.config?.journalNotebook || "");
+        void (async () => {
+            let list: any[] = [];
+            try {
+                list = (await lsNotebooks()) || [];
+            } catch {
+                list = [];
+            }
+            const open = list.filter((n: any) => n && n.id && !n.closed);
+            const esc = (s: string) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+            sel.innerHTML = `<option value="">跟随「新建思源文档」笔记本（自动）</option>` + open.map((n: any) => `<option value="${esc(n.id)}">${esc(String(n.name || n.id))}</option>`).join("");
+            sel.value = open.some((n: any) => n.id === cur) ? cur : "";
+        })();
+    }
+
     // 局域网同步服务端:手动启停(设置保存时自动调用;命令/调试探针也可用)
     async startLanSync(): Promise<void> {
         await startLanSyncServer(this);
@@ -3548,6 +3591,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRow("openFiles", "版本控制:保留版本数", "每次保存时自动把修改前的内容存为历史版本(文本文件通用,含代码文件),页签顶部「历史版本」可查看与恢复;0 = 关闭版本控制", this.versionKeepCountInput);
 
         // ---------- 虚拟文档树 ----------
+        // 日志流(Journals):用思源原生文档按日期承载每日日志。
+        // 默认沿用「新建思源文档」的笔记本；目录固定默认 journals，避免把整个笔记本都当日志。
+        this.journalNotebookSelect = document.createElement("select");
+        this.journalNotebookSelect.className = "b3-select";
+        this.journalNotebookSelect.innerHTML = `<option value="">(加载中…)</option>`;
+        addRow("virtualTree", "日志流:目标笔记本", "日志流里的每日日志会创建到这个笔记本。留空或配置的笔记本被关闭/删除时，自动沿用「新建思源文档」的笔记本，再退到第一个未关闭笔记本", this.journalNotebookSelect);
+        this.journalSubPathInput = document.createElement("input");
+        this.journalSubPathInput.className = "b3-text-field";
+        this.journalSubPathInput.placeholder = "journals 或 /日记/{{now | date \"2006/01\"}}/{{now | date \"2006-01-02\"}}";
+        addRow("virtualTree", "日志流:存放路径", "支持日期模板变量，例如 /日记/{{now | date \"2006/01\"}}/{{now | date \"2006-01-02\"}}。模板按“当天”替换，每天一个文档；路径末段不是日期时会按下面的日期格式补文件名", this.journalSubPathInput);
+        this.journalDateFormatSelect = document.createElement("select");
+        this.journalDateFormatSelect.className = "b3-select";
+        this.journalDateFormatSelect.innerHTML = `
+            <option value="yyyy-MM-dd">2026-12-09</option>
+            <option value="yyyy_MM_dd">2026_12_09</option>
+            <option value="yyyyMMdd">20261209</option>
+            <option value="yyyy年MM月dd日">2026年12月09日</option>`;
+        addRow("virtualTree", "日志流:日期格式", "新建日志文档时使用的文件名格式；浏览时也能识别常见的 - _ . 和中文日期写法，方便导入历史日志", this.journalDateFormatSelect);
+        const openJournalsBtn = document.createElement("button");
+        openJournalsBtn.className = "b3-button b3-button--outline";
+        openJournalsBtn.textContent = "打开日志流…";
+        openJournalsBtn.addEventListener("click", () => openJournals(this as any));
+        addRow("virtualTree", "日志流:打开", "打开全宽日志流页签；侧边栏也有「日志流」面板，移动端会以浮层打开", openJournalsBtn);
+        this.refreshJournalSettingUI();
+
         // 行末「查看引用」链接图标开关
         this.treeBacklinkIconInput = document.createElement("input");
         this.treeBacklinkIconInput.type = "checkbox";
@@ -4476,6 +4544,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.refreshNewDocSettingUI();
         if (this.newDocSubPathInput) this.newDocSubPathInput.value = this.config.newDocSubPath || "";
         if (this.newDocSameNameInput) this.newDocSameNameInput.checked = this.config.newDocSameName !== false;
+        // 日志流回填:笔记本选项异步刷新;目录/日期格式同步
+        this.refreshJournalSettingUI();
+        if (this.journalSubPathInput) this.journalSubPathInput.value = this.config.journalSubPath || "journals";
+        if (this.journalDateFormatSelect) this.journalDateFormatSelect.value = this.config.journalDateFormat || "yyyy-MM-dd";
         if (this.fileMountTargetSelect) this.fileMountTargetSelect.value = this.config.fileMountTarget === "folder" ? "folder" : "file";
         if (this.browserEnabledInput) this.browserEnabledInput.checked = this.config.browserEnabled === true;
         if (this.libraryUnlinkModeSelect) this.libraryUnlinkModeSelect.value = this.config.libraryUnlinkMode || "push";
@@ -4687,6 +4759,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             newDocNotebook: (this.newDocNotebookSelect?.value || "").trim(),
             newDocSubPath: (this.newDocSubPathInput?.value || "").trim().replace(/^[\\/]+/, "").replace(/[\\/]+$/, ""),
             newDocSameName: this.newDocSameNameInput?.checked ?? true,
+            journalNotebook: (this.journalNotebookSelect?.value || "").trim(),
+            journalSubPath: (this.journalSubPathInput?.value || "").trim().replace(/^[\\/]+/, "").replace(/[\\/]+$/, "") || "journals",
+            journalDateFormat: this.journalDateFormatSelect?.value || "yyyy-MM-dd",
             fileMountTarget: ((this.fileMountTargetSelect?.value || "file") as "file" | "folder"),
             libraryUnlinkMode: ((this.libraryUnlinkModeSelect?.value || "push") as "push" | "keep" | "deleteRemote"),
             closeUnsavedAction: ((this.closeUnsavedSelect?.value || "ask") as "ask" | "discard" | "save"),
@@ -4730,6 +4805,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 解析失败保留原默认
         }
         await saveConfig(this, this.config);
+        // 日志流目标/目录/日期格式可能改了：通知已打开的页签与 Dock 重新解析目标
+        window.dispatchEvent(new CustomEvent(JOURNALS_CONFIG_CHANGED_EVENT));
         // 移动端 OneDrive 浮标跟随设置即时创建/移除
         if (isMobileFrontend()) {
             try {

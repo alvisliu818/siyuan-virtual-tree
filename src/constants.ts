@@ -35,6 +35,10 @@ export const RECENT_DOCK_TYPE = "siyuan-file-editor-recent-dock";
 export const TAG_DOCK_TYPE = "siyuan-file-editor-tag-dock";
 // 侧边栏「虚拟文档树」面板(用户自建树,初始为空,可挂载文件/文件夹/思源文档/思源块)
 export const MOUNT_TREE_DOCK_TYPE = "siyuan-file-editor-mount-tree-dock";
+// 侧边栏「日志流」面板(用思源原生文档承载的每日日志,按日期连续流)
+export const JOURNALS_DOCK_TYPE = "siyuan-file-editor-journals-dock";
+// 日志流独立页签(宽屏连续流;移动端走同等视图的浮层)
+export const JOURNALS_TAB_TYPE = "siyuan-file-editor-journals";
 export const BACKLINK_DOCK_TYPE = "siyuan-file-editor-backlink-dock";
 export const MOUNT_TREE_TAB_TYPE = "siyuan-file-editor-mount-tree";
 // 侧边栏「文档属性」面板(思源文档块属性编辑,跟随当前活动文档)
