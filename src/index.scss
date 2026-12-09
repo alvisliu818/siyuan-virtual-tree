@@ -16546,6 +16546,11 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     min-height: 0;
     padding: 0;
     background: transparent;
+    overflow: visible;
+}
+
+.syfe-journal__editor .protyle-gutters {
+    clip-path: none !important;
 }
 
 .syfe-journal__editor .protyle-content {
