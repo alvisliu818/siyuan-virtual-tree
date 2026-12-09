@@ -43,6 +43,7 @@ import {
 } from "./lan-sync";
 import {dirname, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
+import {holdScreenAwake} from "../utils/screen-awake";
 import {OD_PREFIX} from "../utils/onedrive-path";
 import {recordOdDeletions} from "./od-recovery";
 import {recordOdSyncRun} from "./od-diagnostics";
@@ -706,6 +707,8 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
         throw new Error(getOdAuthIssue()?.message || "OneDrive 授权已失效,请重新授权");
     }
     runningTasks.add(task.id);
+    // 移动端同步期间临时保持屏幕常亮；手动开关打开时由 screen-awake 自己叠加。
+    const releaseAwake = holdScreenAwake();
     const startedAt = Date.now();
     const controller = new AbortController();
     const active: ActiveOdRun = {taskId: task.id, controller};
@@ -844,6 +847,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
         publishOdState(state, true);
         throw e;
     } finally {
+        releaseAwake();
         detachExternal?.();
         if (controlStorageHandler && typeof window !== "undefined") {
             window.removeEventListener("storage", controlStorageHandler);

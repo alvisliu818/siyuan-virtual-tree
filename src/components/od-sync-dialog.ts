@@ -23,6 +23,8 @@ import {isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue} from "../api/on
 import {openOneDriveDialog} from "./onedrive-dialog";
 import {showOpenDialog} from "../utils/open-dialog";
 import {isMobileFrontend} from "../utils/platform";
+import {getScreenAwakeMode, isManualScreenAwake, setManualScreenAwake} from "../utils/screen-awake";
+import {saveConfig} from "../utils/config";
 import {lsNotebooks} from "../api/file";
 
 function esc(s: string): string {
@@ -150,6 +152,13 @@ export function openOdSyncDialog(plugin: any): void {
                                     <label class="syfe-lansync__check"><input id="syfe-od-scope-plugin-data" type="checkbox" /> 插件数据(data/storage/petal)</label>
                                 </div>
                             </div>
+                            <div class="syfe-gitrepo__field" id="syfe-od-awake-row" style="display:none">
+                                <span>屏幕常亮</span>
+                                <label class="syfe-lansync__check">
+                                    <input id="syfe-od-awake" type="checkbox" />
+                                    独立开关，开启后不同步也保持屏幕常亮；同步期间插件会自动临时常亮
+                                </label>
+                            </div>
                         </div>
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__hint">
@@ -217,6 +226,28 @@ export function openOdSyncDialog(plugin: any): void {
         const live = inputOf("#syfe-od-live");
         live.disabled = true;
         live.title = "移动端不支持实时监听，请用自动同步的分钟轮询";
+        // 移动端独立常亮开关：不跟任务走，开启后即使不同步也保持屏幕常亮
+        const awakeRow = q("#syfe-od-awake-row");
+        const awake = inputOf("#syfe-od-awake");
+        awakeRow.style.display = "";
+        awake.checked = plugin.config?.mobileKeepScreenAwake === true || isManualScreenAwake();
+        awake.addEventListener("change", () => {
+            plugin.config = {...plugin.config, mobileKeepScreenAwake: awake.checked};
+            setManualScreenAwake(awake.checked);
+            void saveConfig(plugin, plugin.config).catch((e: Error) => {
+                showMessage(`保存屏幕常亮设置失败: ${e?.message || e}`, 3500, "error");
+            });
+            if (awake.checked) {
+                const mode = getScreenAwakeMode();
+                if (mode === "unsupported") {
+                    showMessage("当前 WebView 不支持屏幕常亮，系统息屏仍会生效", 4500, "error");
+                } else {
+                    showMessage(mode === "video" ? "屏幕常亮已开启（兼容模式）" : "屏幕常亮已开启", 2500, "info");
+                }
+            } else {
+                showMessage("屏幕常亮已关闭；同步进行中仍会临时保持", 2500, "info");
+            }
+        });
     }
 
     const cur = (): OdSyncTask | undefined => tasks.find(t => t.id === currentId);
