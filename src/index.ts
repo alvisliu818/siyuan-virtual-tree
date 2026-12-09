@@ -70,6 +70,7 @@ import {normalizeHotkeyText, formatHotkey, hotkeyFromEvent} from "./utils/hotkey
 import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile} from "./api/file";
 import {basename} from "./utils/path";
 import {isMobileFrontend} from "./utils/platform";
+import {disposeScreenAwake, initScreenAwake, setManualScreenAwake} from "./utils/screen-awake";
 import {isDetachedSiYuanWindow} from "./utils/window-role";
 import {openCreateSiyuanDocDialog, fileBaseName} from "./components/siyuan-new-doc";
 import {loadAllExtensions} from "./extensions/extension-manager";
@@ -360,6 +361,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private odTopBarIconEl?: HTMLElement;
     private odSyncOnStartupInput?: HTMLInputElement;
     private odMobileStatusInput?: HTMLInputElement;
+    private mobileKeepScreenAwakeInput?: HTMLInputElement;
     // 习惯与目标(并入自 siyuan-planner)总开关
     private plannerEnabledInput?: HTMLInputElement;
     // planner 细分设置控件(键见 buildSettingItems 的 plannerSpec;变更即时写 planner.json)
@@ -593,6 +595,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             }
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 移动端 OneDrive 状态浮标初始化失败:", e);
+        }
+        try {
+            initScreenAwake(this.config.mobileKeepScreenAwake === true);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 移动端屏幕常亮初始化失败:", e);
         }
         initDocProperties(this as any);
 
@@ -1887,6 +1894,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     onunload(): void {
+        // 屏幕常亮是页面级资源，插件卸载时必须释放
+        try {
+            disposeScreenAwake();
+        } catch {
+            // ignore
+        }
         // 自动快照的定时器由插件自己持有,停用时必须显式清掉
         this.stopSnapshotScheduler();
         // 后台自动识图:停轮询，避免插件重载后旧队列继续请求接口
@@ -3788,6 +3801,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.odMobileStatusInput.className = "b3-switch";
         addRow("onedrive", "移动端同步状态浮标", "默认关闭。开启后移动端右下角显示 OneDrive 同步中的小胶囊(同步中/待处理/首轮待计划/已授权状态),点击可打开同步面板;关闭后不创建浮标,不占用屏幕。仅移动端生效。", this.odMobileStatusInput);
 
+        this.mobileKeepScreenAwakeInput = document.createElement("input");
+        this.mobileKeepScreenAwakeInput.type = "checkbox";
+        this.mobileKeepScreenAwakeInput.className = "b3-switch";
+        addRow("onedrive", "移动端屏幕常亮", "独立开关。开启后移动端不区分是否在同步都保持屏幕常亮，绕过系统的自动息屏；同步任务运行期间插件也会自动临时常亮，结束后释放。优先走 Screen Wake Lock，WebView 不支持时用隐藏视频兜底；切到后台或手动锁屏无法保持。仅移动端生效。", this.mobileKeepScreenAwakeInput);
+
         this.syncIgnorePathInput = document.createElement("input");
         this.syncIgnorePathInput.className = "b3-text-field";
         this.syncIgnorePathInput.type = "text";
@@ -4430,6 +4448,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
         if (this.odMobileStatusInput) this.odMobileStatusInput.checked = this.config.odMobileStatusEnabled === true;
+        if (this.mobileKeepScreenAwakeInput) this.mobileKeepScreenAwakeInput.checked = this.config.mobileKeepScreenAwake === true;
         {
             const agent = parseAgentConfig(this.config.lanSyncAgent);
             if (this.lanSyncAgentEnabledInput) this.lanSyncAgentEnabledInput.checked = agent.enabled;
@@ -4634,6 +4653,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             odSyncTasks: this.config.odSyncTasks || "",
             odSyncOnStartup: this.odSyncOnStartupInput?.checked ?? false,
             odMobileStatusEnabled: this.odMobileStatusInput?.checked ?? false,
+            mobileKeepScreenAwake: this.mobileKeepScreenAwakeInput?.checked ?? false,
             // WebDAV 同步任务由「WebDAV 同步任务」对话框维护
             webdavSyncTasks: this.config.webdavSyncTasks || "",
             // S3 同步任务由「S3 同步任务」对话框维护
@@ -4712,6 +4732,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         await saveConfig(this, this.config);
         // 移动端 OneDrive 浮标跟随设置即时创建/移除
         if (isMobileFrontend()) {
+            try {
+                setManualScreenAwake(this.config.mobileKeepScreenAwake === true);
+            } catch {
+                // ignore
+            }
             try {
                 if (this.config.odMobileStatusEnabled === true) {
                     initOdMobileStatus(this);

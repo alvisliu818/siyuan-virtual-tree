@@ -22,6 +22,7 @@ import {toSystemPath, getWorkspacePath} from "../utils/system-path";
 import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-defaults";
 import {isKernelPath, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
+import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile} from "./file";
 import {localHttp} from "./search-service";
 import {DirEntry} from "../types";
@@ -1876,29 +1877,34 @@ export async function runLanSyncTask(
     options?: LanSyncRunOptions,
 ): Promise<LanSyncReport> {
     const {fs: localFs, root: localRoot} = pickSyncFs(task);
+    const releaseAwake = holdScreenAwake();
 
-    onProgress?.("连接对端...");
-    const ping = await lanPing(task);
-    if (!ping.roots.some(r => r.id === task.remoteRootId)) {
-        throw new Error(`对端没有共享根「${task.remoteRootId}」(对端需建同名 id 的任务)`);
+    try {
+        onProgress?.("连接对端...");
+        const ping = await lanPing(task);
+        if (!ping.roots.some(r => r.id === task.remoteRootId)) {
+            throw new Error(`对端没有共享根「${task.remoteRootId}」(对端需建同名 id 的任务)`);
+        }
+
+        return await runThreeWaySync(plugin, {
+            taskId: task.id,
+            localRoot,
+            localFs,
+            remote: lanRemoteFs(task),
+            remoteIdentity: `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`,
+            direction: task.direction,
+            rules: task,
+            preview,
+            onProgress,
+            maxFileBytes: task.maxFileBytes && task.maxFileBytes > 0
+                ? Math.min(task.maxFileBytes, syncMaxFileBytes())
+                : syncMaxFileBytes(),
+            choices: options?.choices,
+            signal: options?.signal,
+        });
+    } finally {
+        releaseAwake();
     }
-
-    return await runThreeWaySync(plugin, {
-        taskId: task.id,
-        localRoot,
-        localFs,
-        remote: lanRemoteFs(task),
-        remoteIdentity: `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`,
-        direction: task.direction,
-        rules: task,
-        preview,
-        onProgress,
-        maxFileBytes: task.maxFileBytes && task.maxFileBytes > 0
-            ? Math.min(task.maxFileBytes, syncMaxFileBytes())
-            : syncMaxFileBytes(),
-        choices: options?.choices,
-        signal: options?.signal,
-    });
 }
 
 // 报告 → 可展示文本(空类别不显示)
