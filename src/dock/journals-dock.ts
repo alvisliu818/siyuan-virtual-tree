@@ -16,7 +16,7 @@ export function createJournalsDockConfig(plugin: IPluginForJournals) {
             icon: "iconCalendar",
             title: "日志流",
             hotkey: "",
-            show: true,
+            show: false,
             index: 0,
         },
         data: {},
