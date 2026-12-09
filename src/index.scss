@@ -16267,3 +16267,356 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 .syfe-odmobile[hidden] {
     display: none;
 }
+
+/* === 日志流(Journals) === */
+.syfe-journal {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-background);
+}
+
+.syfe-journal__top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--b3-border-color);
+    flex-wrap: wrap;
+    flex-shrink: 0;
+}
+
+.syfe-journal__brand {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+
+.syfe-journal__brand-icon {
+    width: 16px;
+    height: 16px;
+    color: var(--b3-theme-primary);
+    flex-shrink: 0;
+}
+
+.syfe-journal__title {
+    font-weight: 600;
+    font-size: 14px;
+    white-space: nowrap;
+}
+
+.syfe-journal__target {
+    font-size: 12px;
+    opacity: .58;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 320px;
+}
+
+.syfe-journal__actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+    flex-wrap: wrap;
+}
+
+.syfe-journal__btn,
+.syfe-journal__icon-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--b3-border-radius);
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    cursor: pointer;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.syfe-journal__icon-btn {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+    opacity: .7;
+}
+
+.syfe-journal__icon-btn:hover,
+.syfe-journal__btn:hover {
+    background: var(--b3-list-hover);
+    opacity: 1;
+}
+
+.syfe-journal__icon-btn svg,
+.syfe-journal__btn svg {
+    width: 14px;
+    height: 14px;
+}
+
+.syfe-journal__sort-label {
+    font-size: 11px;
+    line-height: 1;
+}
+
+.syfe-journal__scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+
+.syfe-journal__list {
+    max-width: 920px;
+    margin: 0 auto;
+    padding: 8px 22px 26px;
+    box-sizing: border-box;
+}
+
+.syfe-journal--dock .syfe-journal__top {
+    padding: 6px 8px;
+    gap: 6px;
+}
+
+.syfe-journal--dock .syfe-journal__title {
+    font-size: 13px;
+}
+
+.syfe-journal--dock .syfe-journal__target {
+    display: none;
+}
+
+.syfe-journal--dock .syfe-journal__actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+}
+
+.syfe-journal--dock .syfe-journal__btn {
+    padding: 0 5px;
+}
+
+.syfe-journal--dock .syfe-journal__list {
+    padding: 6px 10px 18px;
+}
+
+.syfe-journal__today-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 10px 0 2px;
+    padding: 8px 10px;
+    border: 1px dashed var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+    color: var(--b3-theme-on-surface);
+    font-size: 12px;
+    opacity: .85;
+}
+
+.syfe-journal__month {
+    margin: 20px 0 8px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    color: var(--b3-theme-on-surface);
+    opacity: .56;
+}
+
+.syfe-journal__entry {
+    border-bottom: 1px solid var(--b3-border-color);
+    padding: 0 0 10px;
+    transition: background .2s ease;
+}
+
+.syfe-journal__entry--flash {
+    animation: syfe-journal-flash 1.2s ease;
+}
+
+@keyframes syfe-journal-flash {
+    0% { background: var(--b3-theme-primary-lightest); }
+    100% { background: transparent; }
+}
+
+.syfe-journal__entry-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 0 6px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-journal__date {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    cursor: pointer;
+    padding: 0;
+    min-width: 0;
+}
+
+.syfe-journal__date-main {
+    font-size: 15px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.syfe-journal__date-meta {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    opacity: .62;
+    white-space: nowrap;
+}
+
+.syfe-journal__path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    opacity: .42;
+}
+
+.syfe-journal__open {
+    width: 26px;
+    height: 26px;
+    border: 0;
+    border-radius: var(--b3-border-radius);
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: .55;
+    flex-shrink: 0;
+}
+
+.syfe-journal__open:hover {
+    opacity: 1;
+    background: var(--b3-list-hover);
+}
+
+.syfe-journal__open svg {
+    width: 14px;
+    height: 14px;
+}
+
+.syfe-journal__body {
+    min-height: 26px;
+}
+
+.syfe-journal__loading,
+.syfe-journal__empty-doc,
+.syfe-journal__error {
+    padding: 6px 0 10px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    opacity: .55;
+}
+
+.syfe-journal__error {
+    color: var(--b3-card-error-color, #d33);
+    opacity: .9;
+}
+
+.syfe-journal__protyle {
+    padding: 0;
+    background: transparent;
+}
+
+.syfe-journal__protyle .protyle-wysiwyg {
+    padding: 2px 0 10px;
+    font-size: 14px;
+    line-height: 1.7;
+}
+
+.syfe-journal--dock .syfe-journal__protyle .protyle-wysiwyg {
+    font-size: 13px;
+    line-height: 1.62;
+}
+
+.syfe-journal__empty {
+    padding: 48px 20px;
+    text-align: center;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-journal__empty-icon {
+    color: var(--b3-theme-primary);
+    font-size: 24px;
+    opacity: .5;
+    margin-bottom: 8px;
+}
+
+.syfe-journal__empty-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--b3-theme-on-background);
+    margin-bottom: 5px;
+}
+
+.syfe-journal__empty-sub {
+    font-size: 12px;
+    opacity: .6;
+    margin-bottom: 14px;
+    line-height: 1.6;
+}
+
+.syfe-journal__footer {
+    padding: 4px 0 20px;
+    text-align: center;
+}
+
+.syfe-journal__more {
+    font-size: 12px;
+}
+
+.syfe-journal__end {
+    min-height: 18px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    opacity: .34;
+}
+
+.syfe-journal-backfill__hint {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    margin-bottom: 8px;
+    line-height: 1.6;
+}
+
+.syfe-journal-backfill__path {
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    opacity: .55;
+    word-break: break-all;
+}
+
+.syfe-journal-dialog__host {
+    height: min(72vh, 760px);
+    display: flex;
+}
+
+.syfe-journal-tab {
+    height: 100%;
+}
+
+.syfe-journal-dock {
+    min-height: 0;
+}

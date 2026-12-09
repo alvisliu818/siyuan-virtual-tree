@@ -28,6 +28,7 @@ import {openOutlookMailDialog} from "../components/outlook-mail-dialog";
 import {openImapMailDialog} from "../components/imap-mail-dialog";
 import {isNodeModulesAvailable} from "../utils/native-require";
 import {openMountTreeTab} from "../tabs/mount-tree-tab";
+import {openJournals} from "../tabs/journals-tab";
 import {openGitRepoDialog} from "../components/git-repo-dialog";
 import {tagIconHTML} from "../tags/tag-ui";
 import {
@@ -278,6 +279,7 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
     {key: "drag-mode", attr: "action", value: "drag-mode", label: "拖拽排序模式", icon: "iconDrag"},
     {key: "readonly", attr: "action", value: "readonly", label: "移动端禁用编辑", icon: "iconLock"},
     {key: "type-view", attr: "action", value: "type-view", label: "按类型浏览", icon: "iconFilter"},
+    {key: "journals", attr: "action", value: "journals", label: "日志流", icon: "iconCalendar"},
     {key: "abstract-folder", attr: "action", value: "abstract-folder", label: "虚拟文件夹(frontmatter 关系树)", icon: "iconList"},
     {key: "search", attr: "action", value: "search", label: "搜索", icon: "iconSearch"},
     {key: "refresh", attr: "action", value: "refresh", label: "刷新", icon: "iconRefresh"},
@@ -3124,6 +3126,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     renderToolbar();
                     if (typeViewOn) void renderTypeView();
                     else render();
+                } else if (action === "journals") {
+                    openJournals(plugin as any);
                 } else if (action === "locate-mount") {
                     void locateActiveInMountTree();
                 } else if (action === "new-file") {

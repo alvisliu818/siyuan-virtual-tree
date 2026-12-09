@@ -2,7 +2,7 @@
   "name": "siyuan-virtual-tree",
   "author": "alvisliu818",
   "url": "https://github.com/alvisliu818/siyuan-virtual-tree",
-  "version": "0.5.55",
+  "version": "0.5.58",
   "minAppVersion": "3.7.0",
   "kernels": [
     "all"
@@ -41,4 +41,3 @@
     "recycle bin"
   ]
 }
-

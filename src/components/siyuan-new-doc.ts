@@ -55,7 +55,7 @@ async function ensureParentChain(notebook: string, subPath: string): Promise<str
         const esc = hpath.replace(/'/g, "''");
         let rows: any[] = [];
         try {
-            rows = (await querySQL(`SELECT id FROM blocks WHERE type='d' AND box_id='${notebook.replace(/'/g, "''")}' AND hpath='${esc}'`)) || [];
+            rows = (await querySQL(`SELECT id FROM blocks WHERE type='d' AND box='${notebook.replace(/'/g, "''")}' AND hpath='${esc}'`)) || [];
         } catch {
             rows = [];
         }
