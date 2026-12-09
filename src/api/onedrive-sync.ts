@@ -40,6 +40,7 @@ import {
     FileMeta,
     SyncPlanChoice,
     hasSyncBaseline,
+    isTransientSyncError,
 } from "./lan-sync";
 import {dirname, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
@@ -254,12 +255,12 @@ function is410(e: unknown): boolean {
 }
 
 // 增量列目录:首次全量枚举,之后按 deltaLink 只拉变更。目录不存在(404)按空远端。
-async function odListViaDelta(plugin: Plugin, taskId: string, root: string): Promise<Record<string, FileMeta>> {
+async function odListViaDelta(plugin: Plugin, taskId: string, root: string, signal?: AbortSignal): Promise<Record<string, FileMeta>> {
     const index = await getIndex(plugin, taskId, root);
     // 每轮重取根 id:目录被删后重建会换 id,旧索引/旧 deltaLink 全部作废
     let rootId = "";
     try {
-        rootId = await odItemId(root);
+        rootId = await odItemId(root, signal);
     } catch (e) {
         if (is404(e)) return {};
         throw e;
@@ -272,14 +273,14 @@ async function odListViaDelta(plugin: Plugin, taskId: string, root: string): Pro
     }
     let resp;
     try {
-        resp = await odDelta(root, index.link || undefined);
+        resp = await odDelta(root, index.link || undefined, signal);
     } catch (e) {
         // delta 游标过期(Graph 410 resyncRequired):清索引重建一次
         if (index.link && is410(e)) {
             index.link = "";
             index.files = {};
             index.folders = {};
-            resp = await odDelta(root);
+            resp = await odDelta(root, undefined, signal);
         } else {
             throw e;
         }
@@ -291,7 +292,7 @@ async function odListViaDelta(plugin: Plugin, taskId: string, root: string): Pro
 }
 
 // 全量递归列目录(delta 不可用时的兜底;不建增量索引,下一轮重新走 delta)
-async function odListFull(root: string): Promise<Record<string, FileMeta>> {
+async function odListFull(root: string, signal?: AbortSignal): Promise<Record<string, FileMeta>> {
     const out: Record<string, FileMeta> = {};
     // Graph children 兜底也限制并发:移动端串行递归在大目录下会被
     // 每个目录的往返延迟拖慢;3 路并发低于触发限流的阈值。
@@ -313,7 +314,7 @@ async function odListFull(root: string): Promise<Record<string, FileMeta>> {
     const walk = async (vDir: string, rel: string): Promise<void> => {
         let entries;
         try {
-            entries = await withDirSlot(() => odListDir(vDir));
+            entries = await withDirSlot(() => odListDir(vDir, signal));
         } catch (e) {
             // 远端目录尚未创建(首次同步常态):按空远端处理,后续写入会逐级建目录;
             // 其他错误(网络/令牌)照常抛出
@@ -349,7 +350,7 @@ export function resetOdDirCache(): void {
     ensuredDirs = new Set();
 }
 
-async function odEnsureDirs(vDir: string): Promise<void> {
+async function odEnsureDirs(vDir: string, signal?: AbortSignal): Promise<void> {
     const body = vDir.slice(OD_PREFIX.length).replace(/^\/+/, "").replace(/\/+$/, "");
     if (!body) return;
     let cloud = "";
@@ -357,7 +358,7 @@ async function odEnsureDirs(vDir: string): Promise<void> {
         cloud = cloud ? cloud + "/" + seg : seg;
         if (ensuredDirs.has(cloud)) continue;
         try {
-            await odCreateDir(`${OD_PREFIX}/${cloud}`);
+            await odCreateDir(`${OD_PREFIX}/${cloud}`, signal);
         } catch (e) {
             // 已存在(409 nameAlreadyExists)是常态;其他错误不缓存,留给实际写入报
             const msg = String((e as Error)?.message || e);
@@ -433,39 +434,47 @@ export function odScopeFilter(task: OdSyncTask): ((rel: string) => boolean) | un
 function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
     const root = normOdRoot(task.remotePath);
     const vPathOf = (rel: string): string => joinPath(root, rel);
+    let signal: AbortSignal | undefined;
     return {
+        setSignal(next?: AbortSignal): void {
+            signal = next;
+        },
         async list(): Promise<Record<string, FileMeta>> {
             try {
-                return await odListViaDelta(plugin, task.id, root);
+                return await odListViaDelta(plugin, task.id, root, signal);
             } catch (e) {
+                if (signal?.aborted) throw e;
+                // 网络/超时不是“delta 不支持”:回退全量只会再失败一次,
+                // 而且会把 deltaLink 重置,下一轮又要全量枚举。
+                if (isTransientSyncError(e)) throw e;
                 console.warn("[siyuan-file-editor] OneDrive 增量扫描失败,回退全量扫描:", e);
                 await resetIndex(plugin, task.id, root);
-                return await odListFull(root);
+                return await odListFull(root, signal);
             }
         },
         async read(rel: string): Promise<{dataBase64: string; size: number; mtimeMs: number}> {
-            const buf = new Uint8Array(await odDownloadFile(vPathOf(rel), task.id));
+            const buf = new Uint8Array(await odDownloadFile(vPathOf(rel), task.id, signal));
             return {dataBase64: bytesToBase64(buf), size: buf.length, mtimeMs: 0};
         },
         async write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}> {
             const vPath = vPathOf(rel);
-            await odEnsureDirs(dirname(vPath));
+            await odEnsureDirs(dirname(vPath), signal);
             const bytes = base64ToBytes(dataBase64);
             try {
                 void mtimeMs; // PUT /content 不能设云端 mtime;基线记云端响应的真实时间即可
-                return await odUploadFileMeta(vPath, bytes);
+                return await odUploadFileMeta(vPath, bytes, signal);
             } catch (e) {
                 // 目录缓存可能与云端不一致(目录被别处删除):清缓存重建一次
-                if (is404(e)) {
+                if (!signal?.aborted && is404(e)) {
                     resetOdDirCache();
-                    await odEnsureDirs(dirname(vPath));
-                    return await odUploadFileMeta(vPath, bytes);
+                    await odEnsureDirs(dirname(vPath), signal);
+                    return await odUploadFileMeta(vPath, bytes, signal);
                 }
                 throw e;
             }
         },
         async remove(rel: string): Promise<string> {
-            return await odRemoveWithId(vPathOf(rel));
+            return await odRemoveWithId(vPathOf(rel), signal);
         },
     };
 }
@@ -512,8 +521,12 @@ export interface OdSyncRunState {
     message: string;
     startedAt: number;
     finishedAt?: number;
+    /** 最近一次进度/心跳时间:插件崩溃或应用被杀后,靠它判断 running 是否已失效 */
+    updatedAt?: number;
     preview?: boolean;
     error?: string;
+    /** 本次失败是网络/服务端瞬时故障;网络恢复后应自动再试一次 */
+    networkError?: boolean;
     /** 运行被暂停或取消;两者都只保留已完成部分与基线,不会回滚文件 */
     cancelled?: boolean;
     /** 暂停(而非取消):用户可用「继续同步」从差异处接着跑 */
@@ -547,9 +560,10 @@ function loadRunStates(): void {
         for (const [id, st] of Object.entries<any>(data)) {
             if (!st || typeof st !== "object") continue;
             // 运行中的状态可能是别的窗口正在跑,不能一律当失败;
-            // 只有超过 30 分钟还没结束的才认为上次是被中断/崩溃留下的。
+            // 但超过 90s 没有心跳/进度,基本就是应用退出或网络把请求挂死了。
             const startedAt = Number(st.startedAt) || 0;
-            const staleRunning = st.phase === "running" && startedAt > 0 && Date.now() - startedAt > 30 * 60_000;
+            const updatedAt = Number(st.updatedAt) || startedAt;
+            const staleRunning = st.phase === "running" && updatedAt > 0 && Date.now() - updatedAt > 90_000;
             const rawPhase = String(st.phase || "");
             const phase: OdSyncRunPhase = rawPhase === "running"
                 ? (staleRunning ? "error" : "running")
@@ -558,11 +572,13 @@ function loadRunStates(): void {
             runStates.set(id, {
                 taskId: id,
                 phase,
-                message: staleRunning ? "上次同步被中断" : String(st.message || ""),
+                message: staleRunning ? "上次同步被中断(网络中断或应用退出)" : String(st.message || ""),
                 startedAt,
+                updatedAt,
                 finishedAt: Number(st.finishedAt) || Date.now(),
                 preview: st.preview === true,
-                error: staleRunning ? "上次同步被中断" : (st.error ? String(st.error) : undefined),
+                error: staleRunning ? "上次同步被中断(网络中断或应用退出)" : (st.error ? String(st.error) : undefined),
+                networkError: staleRunning ? true : (st.networkError === true || undefined),
                 cancelled: st.cancelled === true || rawPhase === "cancelled" || undefined,
                 paused: st.paused === true || rawPhase === "paused" || undefined,
                 summary: st.summary,
@@ -584,6 +600,7 @@ function persistRunStates(): void {
 }
 
 function publishOdState(state: OdSyncRunState, persist = false): void {
+    state.updatedAt = Date.now();
     runStates.set(state.taskId, state);
     if (persist) persistRunStates();
     try {
@@ -680,11 +697,13 @@ function requestOdControl(taskId: string, action: OdSyncControlAction): boolean 
 
 /** 暂停当前任务:当前文件完成后停止,保留基线与已完成文件。 */
 export function pauseOdSyncTask(taskId: string): boolean {
+    clearOdNetworkRetry(taskId);
     return requestOdControl(taskId, "pause");
 }
 
 /** 取消当前任务:当前文件完成后停止,保留基线与已完成文件;下次可重新开始。 */
 export function cancelOdSyncTask(taskId: string): boolean {
+    clearOdNetworkRetry(taskId);
     const active = activeRuns.get(taskId);
     if (active) return requestOdControl(taskId, "cancel");
     const st = getOdSyncState(taskId);
@@ -708,9 +727,162 @@ export function getOdAutoLastTry(taskId: string): number {
     return autoLastTry.get(taskId) || 0;
 }
 
+// ----- 网络中断后的自动续同步 -----
+// 网络故障不是“文件坏了”:保留基线/断点，短退避后重跑同一任务即可从已完成
+// 文件之后继续。最多 5 次（10s/30s/60s/2min/5min），之后交回正常自动间隔；
+// 浏览器 online 事件会立即打断等待，不必等满定时器。
+const NETWORK_RETRY_DELAYS = [10_000, 30_000, 60_000, 120_000, 300_000];
+const networkRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const networkRetryAttempts = new Map<string, number>();
+let networkRetryPlugin: PluginWithConfig | null = null;
+
+function clearOdNetworkRetry(taskId: string, resetAttempts = true): void {
+    const timer = networkRetryTimers.get(taskId);
+    if (timer) clearTimeout(timer);
+    networkRetryTimers.delete(taskId);
+    if (resetAttempts) networkRetryAttempts.delete(taskId);
+}
+
+function clearAllOdNetworkRetries(): void {
+    for (const timer of networkRetryTimers.values()) clearTimeout(timer);
+    networkRetryTimers.clear();
+    networkRetryAttempts.clear();
+}
+
+async function saveOdLastSync(plugin: PluginWithConfig, taskId: string): Promise<void> {
+    try {
+        const fresh = parseOdSyncTasks(plugin.config?.odSyncTasks);
+        const hit = fresh.find(t => t.id === taskId);
+        if (!hit) return;
+        hit.lastSyncTs = Date.now();
+        await saveOdSyncTasks(plugin, fresh);
+    } catch {
+        // 回写失败不影响同步结果
+    }
+}
+
+function scheduleOdNetworkRetry(plugin: PluginWithConfig, taskId: string): void {
+    networkRetryPlugin = plugin;
+    if (networkRetryTimers.has(taskId)) return;
+    const attempt = networkRetryAttempts.get(taskId) || 0;
+    if (attempt >= NETWORK_RETRY_DELAYS.length) {
+        const st = runStates.get(taskId);
+        if (st?.phase === "error" && st.networkError) {
+            publishOdState({
+                ...st,
+                message: "网络仍不可用,已停止自动重试;可点「开始」或等下次自动同步",
+            }, true);
+        }
+        return;
+    }
+    const delay = NETWORK_RETRY_DELAYS[attempt];
+    networkRetryAttempts.set(taskId, attempt + 1);
+    const timer = setTimeout(() => {
+        networkRetryTimers.delete(taskId);
+        void fireOdNetworkRetry(taskId);
+    }, delay);
+    networkRetryTimers.set(taskId, timer);
+    const st = runStates.get(taskId);
+    if (st?.phase === "error" && st.networkError) {
+        publishOdState({
+            ...st,
+            message: `网络中断,${Math.round(delay / 1000)} 秒后自动重试…`,
+        }, true);
+    }
+    console.warn(`[siyuan-file-editor] OneDrive 同步将在 ${Math.round(delay / 1000)}s 后自动重试:`, taskId);
+}
+
+async function fireOdNetworkRetry(taskId: string): Promise<void> {
+    const plugin = networkRetryPlugin;
+    if (!plugin) return;
+    if (runningTasks.has(taskId)) {
+        // 已有另一轮在跑,它的结束逻辑会决定是否再排一次。
+        return;
+    }
+    const task = parseOdSyncTasks(plugin.config?.odSyncTasks).find(t => t.id === taskId);
+    if (!task) {
+        clearOdNetworkRetry(taskId);
+        return;
+    }
+    const st = getOdSyncState(taskId);
+    if (st?.preview) {
+        clearOdNetworkRetry(taskId);
+        return;
+    }
+    if (st?.phase === "paused" || st?.phase === "cancelled") {
+        clearOdNetworkRetry(taskId);
+        return;
+    }
+    const lock = acquireAutoLock(taskId);
+    if (!lock) return;
+    try {
+        const report = await runOdSyncTask(plugin, task, false, undefined, {networkRetry: true});
+        if (!report.cancelled) {
+            await saveOdLastSync(plugin, taskId);
+            clearOdNetworkRetry(taskId);
+        } else {
+            clearOdNetworkRetry(taskId);
+        }
+        console.log("[siyuan-file-editor] OneDrive 网络恢复后自动续同步完成:", formatLanSyncReport(report));
+    } catch (e) {
+        // runOdSyncTask 的错误分支已经安排了下一次退避;这里只记录。
+        console.warn("[siyuan-file-editor] OneDrive 自动重试仍失败:", task.name || task.id, e);
+    } finally {
+        releaseAutoLock(taskId, lock);
+    }
+}
+
+function handleOdOnline(): void {
+    const plugin = networkRetryPlugin;
+    if (!plugin) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    // 定时器等不到网络恢复:online 事件直接提前触发
+    for (const [taskId, timer] of Array.from(networkRetryTimers)) {
+        clearTimeout(timer);
+        networkRetryTimers.delete(taskId);
+        void fireOdNetworkRetry(taskId);
+    }
+    // 已耗尽重试次数、停在 error 的任务,网络恢复后再给一次机会
+    for (const [taskId, st] of Object.entries(getOdSyncStates())) {
+        if (st.phase !== "error" || !st.networkError) continue;
+        if (st.preview) continue;
+        if (runningTasks.has(taskId) || networkRetryTimers.has(taskId)) continue;
+        networkRetryAttempts.delete(taskId);
+        scheduleOdNetworkRetry(plugin, taskId);
+    }
+}
+
+// 移动端切回前台时也补一次:部分 WebView 在后台恢复网络时不会派发 online。
+function handleOdVisibility(): void {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        handleOdOnline();
+    }
+}
+
+/** 插件重载/应用被杀后,把没有心跳的 running 收敛成可重试的 error */
+function reapStaleOdRuns(): void {
+    reloadOdSyncStates();
+    for (const [taskId, st] of Array.from(runStates)) {
+        if (st.phase !== "running" || runningTasks.has(taskId)) continue;
+        if (st.preview) continue;
+        if (Date.now() - (Number(st.updatedAt) || st.startedAt) <= 90_000) continue;
+        publishOdState({
+            ...st,
+            phase: "error",
+            message: "上次同步被中断(网络中断或应用退出)",
+            error: "上次同步被中断(网络中断或应用退出)",
+            networkError: true,
+            finishedAt: Date.now(),
+        }, true);
+        if (networkRetryPlugin) scheduleOdNetworkRetry(networkRetryPlugin, taskId);
+    }
+}
+
 export interface OdSyncRunOptions {
     choices?: Record<string, SyncPlanChoice>;
     signal?: AbortSignal;
+    /** 内部网络重试标记:不要重置退避计数,否则断网时会无限快速重试 */
+    networkRetry?: boolean;
 }
 
 export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, preview = false, onProgress?: LanSyncProgress, options?: OdSyncRunOptions): Promise<LanSyncReport> {
@@ -721,6 +893,8 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
     if (runningTasks.has(task.id)) {
         throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
     }
+    // 手动「开始/继续」或自动调度是一次新的尝试;内部网络重试则保留退避计数。
+    if (!options?.networkRetry) clearOdNetworkRetry(task.id);
     // 授权已失效:直接给可执行结论,不等到 Graph 401 才报"令牌无效"
     if (odAuthNeedsReauth()) {
         throw new Error(getOdAuthIssue()?.message || "OneDrive 授权已失效,请重新授权");
@@ -767,6 +941,15 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
         preview,
     };
     publishOdState(state, true);
+    // 每 20s 写一次心跳:应用被系统杀掉/断电后,下次启动能判断
+    // localStorage 里的 running 已经失效,而不是继续显示“同步中”卡住操作。
+    const heartbeatTimer = setInterval(() => {
+        const cur = runStates.get(task.id);
+        if (cur?.phase === "running" && runningTasks.has(task.id)) {
+            runStates.set(task.id, {...cur, updatedAt: Date.now()});
+            persistRunStates();
+        }
+    }, 20_000);
     const deletedItems: {rel: string; remoteId: string}[] = [];
     const flushDeletions = async (): Promise<void> => {
         if (!deletedItems.length) return;
@@ -813,6 +996,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
         await flushDeletions();
         const paused = !!report.cancelled && active.intent === "pause";
         const cancelled = !!report.cancelled;
+        const incomplete = !!report.incomplete && !preview && !cancelled;
         state = {
             ...state,
             phase: paused ? "paused" : cancelled ? "cancelled" : "done",
@@ -820,10 +1004,13 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
                 ? "同步已暂停,可继续"
                 : cancelled
                     ? "同步已取消(已完成部分保留)"
-                    : (preview ? "预览完成" : "同步完成"),
+                    : incomplete
+                        ? "同步完成,部分下载已保留断点,正在续传…"
+                        : (preview ? "预览完成" : "同步完成"),
             finishedAt: Date.now(),
             cancelled: cancelled || undefined,
             paused: paused || undefined,
+            networkError: undefined,
             summary: {
                 pushed: report.pushed.length,
                 pulled: report.pulled.length,
@@ -847,11 +1034,25 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             // 诊断记录失败不影响同步结果
         }
         publishOdState(state, true);
+        if (incomplete) {
+            scheduleOdNetworkRetry(plugin, task.id);
+        } else if (!cancelled) {
+            clearOdNetworkRetry(task.id);
+        }
         return report;
     } catch (e) {
         await flushDeletions();
         const msg = String((e as Error)?.message || e);
-        state = {...state, phase: "error", message: msg, error: msg, finishedAt: Date.now()};
+        const transient = isTransientSyncError(e);
+        const userCancelled = controller.signal.aborted;
+        state = {
+            ...state,
+            phase: "error",
+            message: msg,
+            error: msg,
+            finishedAt: Date.now(),
+            networkError: transient && !userCancelled || undefined,
+        };
         try {
             await recordOdSyncRun(plugin, task, {
                 startedAt,
@@ -864,8 +1065,14 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             // 诊断记录失败不覆盖原始同步错误
         }
         publishOdState(state, true);
+        if (transient && !userCancelled && !preview) {
+            scheduleOdNetworkRetry(plugin, task.id);
+        } else {
+            clearOdNetworkRetry(task.id);
+        }
         throw e;
     } finally {
+        clearInterval(heartbeatTimer);
         releaseAwake();
         detachExternal?.();
         if (controlStorageHandler && typeof window !== "undefined") {
@@ -923,6 +1130,13 @@ function releaseAutoLock(taskId: string, token: string): void {
 
 export function startOdAutoSync(plugin: PluginWithConfig): void {
     stopOdAutoSync();
+    networkRetryPlugin = plugin;
+    if (typeof window !== "undefined") {
+        window.addEventListener("online", handleOdOnline);
+    }
+    if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", handleOdVisibility);
+    }
     // 独立启动同步开关:关闭时不跑启动后 20s 的首轮检查,把自动同步的首次
     // 触发时间推到任务自己的间隔之后;开着才在启动高峰过后立即检查一次。
     const startupSync = plugin.config?.odSyncOnStartup === true;
@@ -936,6 +1150,18 @@ export function startOdAutoSync(plugin: PluginWithConfig): void {
     }
     autoTimer = setInterval(() => void odAutoTick(plugin), 60_000);
     startOdLiveSync(plugin);
+    // 上次网络失败/应用被杀留下的可重试状态:启动后尽快接上,不要等 30 分钟自动间隔。
+    setTimeout(() => {
+        if (networkRetryPlugin !== plugin) return;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+        for (const [taskId, st] of Object.entries(getOdSyncStates())) {
+            if (st.phase !== "error" || !st.networkError) continue;
+            if (st.preview) continue;
+            if (runningTasks.has(taskId) || networkRetryTimers.has(taskId)) continue;
+            networkRetryAttempts.delete(taskId);
+            scheduleOdNetworkRetry(plugin, taskId);
+        }
+    }, 5_000);
 }
 
 export function stopOdAutoSync(): void {
@@ -943,10 +1169,19 @@ export function stopOdAutoSync(): void {
         clearInterval(autoTimer);
         autoTimer = null;
     }
+    if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleOdOnline);
+    }
+    if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleOdVisibility);
+    }
+    clearAllOdNetworkRetries();
+    networkRetryPlugin = null;
     stopOdLiveSync();
 }
 
 async function odAutoTick(plugin: PluginWithConfig): Promise<void> {
+    reapStaleOdRuns();
     if (!isOneDriveConfigured()) return;
     // 授权失效时自动同步整体暂停:refresh token 已死,每轮都只会拿到同一批 401
     if (odAuthNeedsReauth()) return;

@@ -34,7 +34,12 @@ interface BrowserResumeOptions {
     getToken: () => Promise<string>;
     refreshToken: () => Promise<void>;
     makeError: (status: number, bodyText: string) => Error;
+    /** 同步暂停/取消信号:中止等待中的 fetch/流读取,已落盘分片保留 */
+    signal?: AbortSignal;
 }
+
+const HEAD_TIMEOUT_MS = 45_000;
+const READ_IDLE_TIMEOUT_MS = 45_000;
 
 function unavailable(message: string): Error {
     const err = new Error(message);
@@ -254,8 +259,100 @@ async function cancelBody(resp: Response): Promise<void> {
     }
 }
 
-async function sleep(ms: number): Promise<void> {
-    await new Promise(resolve => setTimeout(resolve, ms));
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw abortError();
+    await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        const onAbort = (): void => {
+            clearTimeout(timer);
+            reject(abortError());
+        };
+        signal?.addEventListener("abort", onAbort, {once: true});
+    });
+}
+
+function abortError(): Error {
+    const err = new Error("请求已取消");
+    err.name = "AbortError";
+    return err;
+}
+
+function timeoutError(label: string): Error {
+    const err = new Error(`请求超时(${Math.round(HEAD_TIMEOUT_MS / 1000)}s ${label})`);
+    (err as any).code = "ETIMEDOUT";
+    return err;
+}
+
+/** 只给“等响应头”计时;拿到 body 后由读取循环按每次 read 的空闲时间计时 */
+async function fetchWithHeaderTimeout(url: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
+    const controller = new AbortController();
+    let timedOut = false;
+    const onAbort = (): void => {
+        if (!controller.signal.aborted) controller.abort();
+    };
+    if (signal) {
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, {once: true});
+    }
+    const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+    }, HEAD_TIMEOUT_MS);
+    try {
+        const resp = await fetch(url, {...init, signal: controller.signal});
+        clearTimeout(timer);
+        // 响应头已到,body 的取消由 readWithIdleTimeout 自己的 signal 监听负责,
+        // 这里摘掉监听,避免每个文件都留一个长期存活的 abort listener。
+        signal?.removeEventListener("abort", onAbort);
+        return resp;
+    } catch (e) {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        if (signal?.aborted) throw abortError();
+        if (timedOut) throw timeoutError("无响应");
+        throw e;
+    }
+}
+
+function readWithIdleTimeout(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    signal?: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+    return new Promise((resolve, reject) => {
+        let finished = false;
+        const finish = (fn: (v: any) => void, value: any): void => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            fn(value);
+        };
+        const onAbort = (): void => {
+            try {
+                void reader.cancel();
+            } catch {
+                // ignore
+            }
+            finish(reject, abortError());
+        };
+        const timer = setTimeout(() => {
+            try {
+                void reader.cancel();
+            } catch {
+                // ignore
+            }
+            finish(reject, timeoutError("无数据"));
+        }, READ_IDLE_TIMEOUT_MS);
+        if (signal?.aborted) {
+            onAbort();
+            return;
+        }
+        signal?.addEventListener("abort", onAbort, {once: true});
+        reader.read().then(v => finish(resolve, v), e => finish(reject, e));
+    });
 }
 
 async function writeChunk(dir: string, index: number, bytes: Uint8Array): Promise<void> {
@@ -272,7 +369,7 @@ function isRetryable(status: number): boolean {
  * 失败时保留已写完的分片,下一次同任务/同路径的下载从分片总字节数继续。
  */
 export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Promise<ArrayBuffer> {
-    const {cloud, cacheScope, contentUrl, getToken, refreshToken, makeError} = opts;
+    const {cloud, cacheScope, contentUrl, getToken, refreshToken, makeError, signal} = opts;
     const key = await cacheKey(cloud, cacheScope);
     const dir = `${CACHE_ROOT}/${key}`;
     await ensureKernelDir(CACHE_ROOT);
@@ -313,6 +410,7 @@ export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Pr
     }
 
     for (let attempt = 0; attempt < 6; attempt++) {
+        if (signal?.aborted) throw abortError();
         const token = await getToken();
         const headers: Record<string, string> = {
             Authorization: `Bearer ${token}`,
@@ -326,19 +424,20 @@ export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Pr
         }
         let resp: Response;
         try {
-            resp = await fetch(contentUrl, {
+            resp = await fetchWithHeaderTimeout(contentUrl, {
                 method: "GET",
                 headers,
                 redirect: "follow",
                 cache: "no-store",
-            });
+            }, signal);
         } catch (e) {
+            if (signal?.aborted) throw abortError();
             // 已有分片时,直连失败多半是网络中断/切网,绝不能清缓存:
             // 保留断点,下一次同任务/同路径从 offset 继续。
             if (offset > 0 || chunks.length > 0) {
                 console.warn(`[siyuan-file-editor] OneDrive 移动端下载网络中断,保留断点 ${offset} 字节:`, (e as Error)?.message || e);
                 if (attempt < 2) {
-                    await sleep(1000 * Math.pow(2, attempt));
+                    await sleep(1000 * Math.pow(2, attempt), signal);
                     continue;
                 }
                 throw incomplete(`OneDrive 下载网络中断(已保存 ${offset} 字节),下次同步将从断点继续`);
@@ -370,7 +469,7 @@ export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Pr
                 : Math.min(1000 * Math.pow(2, attempt), 16_000);
             await cancelBody(resp);
             console.warn(`[siyuan-file-editor] OneDrive 移动端下载 ${resp.status} 限流,${Math.round(delay / 1000)}s 后重试(${attempt + 1}/6)`);
-            await sleep(delay + Math.floor(Math.random() * 250));
+            await sleep(delay + Math.floor(Math.random() * 250), signal);
             continue;
         }
         if (resp.status >= 400) {
@@ -470,7 +569,7 @@ export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Pr
         let remaining = meta.total !== undefined ? Math.max(0, meta.total - offset - used) : Infinity;
         try {
             while (true) {
-                const {done, value} = await reader.read();
+                const {done, value} = await readWithIdleTimeout(reader, signal);
                 if (done) break;
                 if (!value || !value.length) continue;
                 let src = value;
@@ -520,6 +619,7 @@ export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Pr
                     // 尾部落盘失败时保留之前已写完的整分片
                 }
             }
+            if (signal?.aborted) throw abortError();
             throw incomplete(`OneDrive 下载中断(已保存 ${offset} 字节),下次同步将从断点继续`);
         }
 

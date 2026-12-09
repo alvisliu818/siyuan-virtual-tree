@@ -37,6 +37,10 @@ export interface HttpRequestOptions {
     /** 非桌面端跳过直连、强制走内核代理。凭据在 Cookie/UA 头里的请求(如百度网盘)
      *  必须开启:浏览器禁设这两个头,直连即使"成功"也是无凭据响应。 */
     forceProxy?: boolean;
+    /** 响应头超时(毫秒);浏览器端默认 45s。Node 端使用 socket 60s 超时。 */
+    timeoutMs?: number;
+    /** 取消信号:暂停同步/页面退出时中止正在等待的请求。 */
+    signal?: AbortSignal;
 }
 
 // 内核鉴权头(与 api/file.ts 一致;本地桌面端无需 token,此处防御性补充)
@@ -66,6 +70,136 @@ function redirectHeaders(headers: Record<string, string>, from: URL, to: URL): R
     return out;
 }
 
+// 浏览器端超时:移动网络切网/断网时 fetch 可能既不返回也不抛错,
+// 必须主动 abort,否则同步会一直停在“同步中”。
+const BROWSER_HEAD_TIMEOUT = 45_000;
+const BROWSER_BODY_IDLE_TIMEOUT = 45_000;
+
+function abortError(message = "请求已取消"): Error {
+    const err = new Error(message);
+    err.name = "AbortError";
+    return err;
+}
+
+function timeoutError(label: string, timeoutMs: number): Error {
+    const err = new Error(`请求超时(${Math.round(timeoutMs / 1000)}s ${label})`);
+    (err as any).code = "ETIMEDOUT";
+    return err;
+}
+
+interface AbortGate {
+    signal: AbortSignal;
+    timedOut: () => boolean;
+    /** 响应头已到,停止头部计时;body 读取另用空闲超时 */
+    clearHeaderTimer: () => void;
+    dispose: () => void;
+}
+
+function makeAbortGate(timeoutMs: number, external?: AbortSignal): AbortGate {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
+    const onAbort = (): void => {
+        if (!controller.signal.aborted) controller.abort();
+    };
+    if (external) {
+        if (external.aborted) onAbort();
+        else external.addEventListener("abort", onAbort, {once: true});
+    }
+    if (timeoutMs > 0 && !controller.signal.aborted) {
+        timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, timeoutMs);
+    }
+    return {
+        signal: controller.signal,
+        timedOut: () => timedOut,
+        clearHeaderTimer: () => {
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+        },
+        dispose: () => {
+            if (timer) clearTimeout(timer);
+            timer = null;
+            external?.removeEventListener("abort", onAbort);
+        },
+    };
+}
+
+// 每次 read 单独计时:只要还有数据到达就不算超时,避免大文件被总时长误杀。
+function readStreamWithIdleTimeout(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    idleMs: number,
+    signal: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+    return new Promise((resolve, reject) => {
+        let finished = false;
+        const finish = (fn: (v: any) => void, value: any): void => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            signal.removeEventListener("abort", onAbort);
+            fn(value);
+        };
+        const onAbort = (): void => {
+            try {
+                void reader.cancel();
+            } catch {
+                // ignore
+            }
+            finish(reject, abortError());
+        };
+        const timer = setTimeout(() => {
+            try {
+                void reader.cancel();
+            } catch {
+                // ignore
+            }
+            finish(reject, timeoutError("无数据", idleMs));
+        }, idleMs);
+        if (signal.aborted) {
+            onAbort();
+            return;
+        }
+        signal.addEventListener("abort", onAbort, {once: true});
+        reader.read().then(v => finish(resolve, v), e => finish(reject, e));
+    });
+}
+
+async function readBodyWithIdleTimeout(resp: Response, idleMs: number, signal: AbortSignal): Promise<ArrayBuffer> {
+    if (!resp.body) return await resp.arrayBuffer();
+    const reader = resp.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+        while (true) {
+            const {done, value} = await readStreamWithIdleTimeout(reader, idleMs, signal);
+            if (done) break;
+            if (!value || value.length === 0) continue;
+            chunks.push(value);
+            total += value.length;
+        }
+    } catch (e) {
+        try {
+            void reader.cancel();
+        } catch {
+            // ignore
+        }
+        throw e;
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.length;
+    }
+    return out.buffer;
+}
+
+
 // Node https/http 请求(桌面端):任意头、二进制 body,自动跟随 30x 跳转
 function nodeRequest(
     url: string,
@@ -73,6 +207,7 @@ function nodeRequest(
     headers: Record<string, string>,
     body: string | Uint8Array | null,
     redirects = 0,
+    signal?: AbortSignal,
 ): Promise<HttpResponse> {
     return new Promise((resolve, reject) => {
         const req = getNativeRequire()!;
@@ -96,7 +231,7 @@ function nodeRequest(
             if (status >= 300 && status < 400 && loc && redirects < 5) {
                 res.resume(); // 丢弃跳转响应体
                 const nextUrl = new URL(loc, u);
-                nodeRequest(nextUrl.toString(), method, redirectHeaders(headers, u, nextUrl), body, redirects + 1).then(resolve, reject);
+                nodeRequest(nextUrl.toString(), method, redirectHeaders(headers, u, nextUrl), body, redirects + 1, signal).then(resolve, reject);
                 return;
             }
             const chunks: Buffer[] = [];
@@ -109,6 +244,12 @@ function nodeRequest(
             });
             res.on("error", reject);
         });
+        const onAbort = (): void => r.destroy(abortError());
+        if (signal) {
+            if (signal.aborted) onAbort();
+            else signal.addEventListener("abort", onAbort, {once: true});
+        }
+        r.on("close", () => signal?.removeEventListener("abort", onAbort));
         r.on("timeout", () => r.destroy(new Error("请求超时(60s)")));
         r.on("error", reject);
         if (body !== null) {
@@ -132,10 +273,13 @@ async function proxyRequest(
     method: string,
     headers: Record<string, string>,
     body: string | Uint8Array | null,
+    opts: HttpRequestOptions = {},
 ): Promise<HttpResponse> {
     if (proxyMode !== "old") {
         // 新版内核(v3.8+):/api/network/proxy?u=<b64url>&h=<b64url(headers)>&t=<timeout>
         // 方法与请求体由本请求透传;响应为原始字节流(上限 32MB)
+        const headTimeout = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 95_000;
+        const gate = makeAbortGate(headTimeout, opts.signal);
         try {
             // 内核要求 h 是 map[string][]string(Go http.Header 的形状),
             // 传扁平的 string 值会被拒:parse [h] failed: cannot unmarshal string into []string
@@ -149,20 +293,27 @@ async function proxyRequest(
                     ...(body !== null ? {"Content-Type": headers["Content-Type"] || "application/x-www-form-urlencoded"} : {}),
                 },
                 body: body !== null ? (body as unknown as BodyInit) : undefined,
+                signal: gate.signal,
             });
+            gate.clearHeaderTimer();
             if (resp.status !== 404) {
                 proxyMode = "new";
                 // 代理把自身 Content-Type 固定成 application/octet-stream(防嗅探),
                 // 上游真实类型在 Siyuan-Proxy-Content-Type 里
                 return {
                     status: resp.status,
-                    bytes: await resp.arrayBuffer(),
+                    bytes: await readBodyWithIdleTimeout(resp, BROWSER_BODY_IDLE_TIMEOUT, gate.signal),
                     contentType: resp.headers.get("siyuan-proxy-content-type") || resp.headers.get("content-type") || "",
                     headers: headerRecord(resp.headers),
                 };
             }
-        } catch {
-            // 请求失败继续尝试旧端点
+        } catch (e) {
+            if (opts.signal?.aborted) throw abortError();
+            if (gate.timedOut()) throw timeoutError("无响应", headTimeout);
+            if ((e as any)?.code === "ETIMEDOUT") throw e;
+            // 其他失败继续尝试旧端点
+        } finally {
+            gate.dispose();
         }
         if (proxyMode === "") proxyMode = "old";
     }
@@ -170,22 +321,33 @@ async function proxyRequest(
     if (body instanceof Uint8Array) {
         throw new Error("当前思源内核版本不支持经代理上传(需 3.8+ 或使用桌面端)");
     }
-    const resp = await fetch("/api/fetch/proxy", {
-        method: "POST",
-        headers: {"Content-Type": "application/json", ...kernelAuthHeaders()},
-        body: JSON.stringify({
-            url,
-            method,
-            headers,
-            timeout: 90000,
-            ...(body !== null ? {contentType: headers["Content-Type"] || "application/x-www-form-urlencoded", payload: body} : {}),
-        }),
-    });
-    if (resp.status === 404) {
-        throw new Error("思源内核代理不可用,请升级思源或使用桌面端");
+    const gate = makeAbortGate(95_000, opts.signal);
+    try {
+        const resp = await fetch("/api/fetch/proxy", {
+            method: "POST",
+            headers: {"Content-Type": "application/json", ...kernelAuthHeaders()},
+            body: JSON.stringify({
+                url,
+                method,
+                headers,
+                timeout: 90000,
+                ...(body !== null ? {contentType: headers["Content-Type"] || "application/x-www-form-urlencoded", payload: body} : {}),
+            }),
+            signal: gate.signal,
+        });
+        gate.clearHeaderTimer();
+        if (resp.status === 404) {
+            throw new Error("思源内核代理不可用,请升级思源或使用桌面端");
+        }
+        proxyMode = "old";
+        return {status: resp.status, bytes: await readBodyWithIdleTimeout(resp, BROWSER_BODY_IDLE_TIMEOUT, gate.signal), contentType: resp.headers.get("content-type") || "", headers: headerRecord(resp.headers)};
+    } catch (e) {
+        if (opts.signal?.aborted) throw abortError();
+        if (gate.timedOut()) throw timeoutError("无响应", 95_000);
+        throw e;
+    } finally {
+        gate.dispose();
     }
-    proxyMode = "old";
-    return {status: resp.status, bytes: await resp.arrayBuffer(), contentType: resp.headers.get("content-type") || "", headers: headerRecord(resp.headers)};
 }
 
 // 浏览器/移动端直连:令牌留在**真实请求头**里。
@@ -199,13 +361,27 @@ async function directRequest(
     method: string,
     headers: Record<string, string>,
     body: string | Uint8Array | null,
+    opts: HttpRequestOptions = {},
 ): Promise<HttpResponse> {
-    const resp = await fetch(url, {
-        method,
-        headers,
-        body: body === null ? undefined : (typeof body === "string" ? body : new Uint8Array(body)),
-    });
-    return {status: resp.status, bytes: await resp.arrayBuffer(), contentType: resp.headers.get("content-type") || "", headers: headerRecord(resp.headers)};
+    const headTimeout = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : BROWSER_HEAD_TIMEOUT;
+    const gate = makeAbortGate(headTimeout, opts.signal);
+    try {
+        const resp = await fetch(url, {
+            method,
+            headers,
+            body: body === null ? undefined : (typeof body === "string" ? body : new Uint8Array(body)),
+            signal: gate.signal,
+        });
+        gate.clearHeaderTimer();
+        const bytes = await readBodyWithIdleTimeout(resp, BROWSER_BODY_IDLE_TIMEOUT, gate.signal);
+        return {status: resp.status, bytes, contentType: resp.headers.get("content-type") || "", headers: headerRecord(resp.headers)};
+    } catch (e) {
+        if (gate.timedOut()) throw timeoutError("无响应", headTimeout);
+        if (opts.signal?.aborted) throw abortError();
+        throw e;
+    } finally {
+        gate.dispose();
+    }
 }
 
 // 统一请求入口:桌面端走 Node https,浏览器端优先直连、失败回退内核代理。
@@ -216,20 +392,31 @@ export async function httpRequest(url: string, opts: HttpRequestOptions = {}): P
     const headers = opts.headers || {};
     const body = opts.body === undefined ? null : opts.body;
     if (isNodeModulesAvailable()) {
-        return await nodeRequest(url, method, headers, body);
+        return await nodeRequest(url, method, headers, body, 0, opts.signal);
+    }
+    // 移动端明确离线时不要先等 45s 直连超时再回退内核代理;直接给可重试的结论。
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        throw new Error("设备当前离线,等待网络恢复后自动重试");
     }
     if (opts.forceProxy) {
         if (proxyMode === "old" && body instanceof Uint8Array) {
             throw new Error("当前思源内核版本不支持经代理上传(需 3.8+ 或使用桌面端)");
         }
-        return await proxyRequest(url, method, headers, body);
+        return await proxyRequest(url, method, headers, body, opts);
     }
     try {
-        return await directRequest(url, method, headers, body);
-    } catch {
+        return await directRequest(url, method, headers, body, opts);
+    } catch (e) {
+        if (opts.signal?.aborted) throw abortError();
+        // 超时/离线不是 CORS 问题,回退代理只会让用户再等 95s;直接交给同步层
+        // 判定为网络中断并保留断点,网络恢复后重试。
+        if ((e as any)?.code === "ETIMEDOUT") throw e;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+            throw new Error("设备当前离线,等待网络恢复后自动重试");
+        }
         // 直连失败(跨域被拒 / 网络不通 / 需要系统代理):回退内核代理。
         // 注意只在 fetch **抛异常**时回退 —— 401/403/404 是正常响应,
         // 再发一次等于把同一份凭据又塞进 URL 一遍
     }
-    return await proxyRequest(url, method, headers, body);
+    return await proxyRequest(url, method, headers, body, opts);
 }
