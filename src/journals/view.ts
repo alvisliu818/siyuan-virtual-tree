@@ -42,6 +42,7 @@ interface JournalViewState {
 export interface JournalViewHandle {
     refresh(): Promise<void>;
     scrollToToday(): Promise<void>;
+    scrollToDate(dateKey: string): Promise<void>;
     destroy(): void;
 }
 
@@ -90,13 +91,13 @@ function mountBackfillDialog(plugin: IPluginForJournals, view: JournalViewHandle
         width: "420px",
         content: `
             <div class="b3-dialog__content syfe-journal-backfill">
-                <div class="syfe-journal-backfill__hint">选择一个日期，创建或打开对应的思源日志文档。</div>
+                <div class="syfe-journal-backfill__hint">选择一个日期，创建或定位对应的思源日志文档；正文可在日志流内直接编辑。</div>
                 <input class="b3-text-field fn__block" type="date" id="syfe-journal-backfill-date" value="${today}" />
                 <div class="syfe-journal-backfill__path" id="syfe-journal-backfill-path"></div>
             </div>
             <div class="b3-dialog__action">
                 <button class="b3-button b3-button--cancel" id="syfe-journal-backfill-cancel">取消</button>
-                <button class="b3-button b3-button--text" id="syfe-journal-backfill-ok">创建并打开</button>
+                <button class="b3-button b3-button--text" id="syfe-journal-backfill-ok">创建并定位</button>
             </div>`,
     });
     const input = dialog.element.querySelector("#syfe-journal-backfill-date") as HTMLInputElement;
@@ -113,10 +114,10 @@ function mountBackfillDialog(plugin: IPluginForJournals, view: JournalViewHandle
         const ok = dialog.element.querySelector("#syfe-journal-backfill-ok") as HTMLButtonElement;
         ok.disabled = true;
         try {
-            const doc = await ensureJournalDoc(target, dateKey);
+            await ensureJournalDoc(target, dateKey);
             close();
             await view.refresh();
-            openSiyuanDoc(doc.id, plugin.app);
+            await view.scrollToDate(dateKey);
         } catch (e) {
             ok.disabled = false;
             showMessage(`创建日志失败：${e}`, 4000, "error");
@@ -425,28 +426,38 @@ export function mountJournalsView(
     };
     window.addEventListener(JOURNALS_CONFIG_CHANGED_EVENT, onConfigChanged);
 
-    const scrollToToday = async () => {
+    const scrollToDate = async (dateKey: string) => {
         if (!state.target) return;
-        state.today = localDateKey();
-        const doc = state.docs.find(d => d.date === state.today);
+        const doc = state.docs.find(d => d.date === dateKey);
         if (!doc) return;
         const idx = [...state.docs].sort((a, b) =>
             state.newestFirst ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date))
-            .findIndex(d => d.date === state.today);
+            .findIndex(d => d.date === dateKey);
         if (idx >= state.visibleCount) {
             state.visibleCount = Math.ceil((idx + 1) / PAGE_SIZE) * PAGE_SIZE;
             renderList();
         }
-        requestAnimationFrame(() => {
+        const scrollToEntry = (behavior: ScrollBehavior) => {
             const entry = listEl.querySelector(`[data-journal-entry="${doc.id}"]`) as HTMLElement | null;
             if (!entry) return;
-            entry.scrollIntoView({block: "start", behavior: "smooth"});
+            const delta = entry.getBoundingClientRect().top
+                - scrollEl.getBoundingClientRect().top
+                + scrollEl.scrollTop;
+            scrollEl.scrollTo({top: Math.max(0, delta - 6), behavior});
             entry.classList.add("syfe-journal__entry--flash");
             setTimeout(() => entry.classList.remove("syfe-journal__entry--flash"), 1200);
-        });
+        };
+        requestAnimationFrame(() => scrollToEntry("smooth"));
+        // Protyle 挂载会改变上方条目高度，延后再校正一次，保证目标日期真的滚到顶部。
+        setTimeout(() => scrollToEntry("auto"), 450);
     };
 
-    const createToday = async (openAfter: boolean) => {
+    const scrollToToday = async () => {
+        state.today = localDateKey();
+        await scrollToDate(state.today);
+    };
+
+    const createToday = async () => {
         if (state.busy || !alive) return;
         state.today = localDateKey();
         const target = state.target || await resolveJournalTarget(plugin.config);
@@ -456,12 +467,8 @@ export function mountJournalsView(
         }
         setBusy(true);
         try {
-            const doc = await ensureJournalDoc(target, state.today);
+            await ensureJournalDoc(target, state.today);
             await reload(true);
-            if (openAfter) {
-                openSiyuanDoc(doc.id, plugin.app);
-                return;
-            }
             await scrollToToday();
         } catch (e) {
             showMessage(`创建今天日志失败：${e}`, 4000, "error");
@@ -484,10 +491,10 @@ export function mountJournalsView(
         const action = el.dataset.journalAction || "";
         if (action === "today") {
             state.today = localDateKey();
-            if (!state.docs.some(d => d.date === state.today)) void createToday(true);
+            if (!state.docs.some(d => d.date === state.today)) void createToday();
             else void scrollToToday();
         } else if (action === "today-create") {
-            void createToday(true);
+            void createToday();
         } else if (action === "backfill") {
             if (state.target) mountBackfillDialog(plugin, handle, state.target);
         } else if (action === "sort") {
@@ -513,6 +520,7 @@ export function mountJournalsView(
     const handle: JournalViewHandle = {
         refresh: () => reload(true),
         scrollToToday,
+        scrollToDate,
         destroy() {
             alive = false;
             state.generation++;
