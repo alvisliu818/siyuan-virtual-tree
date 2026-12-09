@@ -311,6 +311,7 @@ async function tokenRequest(
     body: string,
     onResult: (json: any) => Promise<"pending" | "slow" | "done">,
     onSuccess: (tokens: any) => Promise<"pending" | "slow" | "done">,
+    signal?: AbortSignal,
 ): Promise<"pending" | "slow" | "done"> {
     const resp = await httpRequest(
         `https://login.microsoftonline.com/${odConfig.authority || "common"}/oauth2/v2.0/token`,
@@ -321,6 +322,7 @@ async function tokenRequest(
             // 设备码轮询/刷新令牌同理：浏览器直连 token 端点会被微软按
             // AADSTS90023 拒绝(Origin 不在 Native/SPA 白名单)，必须走内核代理。
             forceProxy: true,
+            signal,
         },
     );
     const json = decodeJson(resp, "令牌请求");
@@ -329,7 +331,7 @@ async function tokenRequest(
 }
 
 // 用 refresh token 换新 access token;失败抛错(调用方降级为未登录提示)
-async function refreshAccessToken(): Promise<void> {
+async function refreshAccessToken(signal?: AbortSignal): Promise<void> {
     if (!odConfig.refreshToken) {
         const msg = "OneDrive 未授权或凭据已失效,请重新授权";
         setOdAuthIssue({kind: "reauth", message: msg, at: Date.now()});
@@ -350,7 +352,7 @@ async function refreshAccessToken(): Promise<void> {
                 expiresAt: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
             });
             return "done";
-        });
+        }, signal);
     } catch (e) {
         const issue = authIssueOfError(String((e as Error)?.message || e), (e as any)?.code);
         if (issue) setOdAuthIssue(issue);
@@ -359,9 +361,9 @@ async function refreshAccessToken(): Promise<void> {
 }
 
 // 确保访问令牌可用(过期前 60s 自动刷新)
-async function ensureAccessToken(): Promise<string> {
+async function ensureAccessToken(signal?: AbortSignal): Promise<string> {
     if (!odConfig.accessToken || Date.now() > odConfig.expiresAt - 60_000) {
-        await refreshAccessToken();
+        await refreshAccessToken(signal);
     }
     return odConfig.accessToken;
 }
@@ -390,15 +392,35 @@ function graphUrl(pathOrUrl: string): string {
 
 // 429/503/504 退避重试(Graph 大目录/高频同步会撞限流;优先尊重 Retry-After)
 const RETRYABLE_STATUS = new Set([429, 503, 504]);
-const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+function abortedError(): Error {
+    const err = new Error("请求已取消");
+    err.name = "AbortError";
+    return err;
+}
+const sleep = (ms: number, signal?: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+        reject(abortedError());
+        return;
+    }
+    const onAbort = (): void => {
+        clearTimeout(timer);
+        reject(abortedError());
+    };
+    const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, {once: true});
+});
 
 async function requestWithRetry(
     url: string,
     init: {method: string; headers: Record<string, string>; body: string | Uint8Array | null},
+    signal?: AbortSignal,
 ): Promise<{status: number; json?: any; bytes: ArrayBuffer; headers: Record<string, string>}> {
     let last: {status: number; bytes: ArrayBuffer; headers: Record<string, string>} | null = null;
     for (let attempt = 0; attempt < 5; attempt++) {
-        const resp = await httpRequest(url, init);
+        const resp = await httpRequest(url, {...init, signal});
         last = resp;
         if (!RETRYABLE_STATUS.has(resp.status)) return resp;
         const retryAfter = Number(resp.headers?.["retry-after"]);
@@ -406,13 +428,15 @@ async function requestWithRetry(
             ? Math.min(retryAfter * 1000, 30_000)
             : Math.min(1000 * Math.pow(2, attempt), 16_000);
         console.warn(`[siyuan-file-editor] Graph ${resp.status} 限流,${Math.round(delay / 1000)}s 后重试(${attempt + 1}/5): ${url.slice(0, 160)}`);
-        await sleep(delay + Math.floor(Math.random() * 250));
+        if (signal?.aborted) throw new Error("请求已取消");
+        await sleep(delay + Math.floor(Math.random() * 250), signal);
+        if (signal?.aborted) throw new Error("请求已取消");
     }
     return last!;
 }
 
 // Graph 请求(JSON 响应);401 时刷新令牌重试一次,429/5xx 退避
-async function odGraph<T = any>(method: string, graphPath: string, body?: string | Uint8Array, contentType?: string): Promise<{status: number; json: T | null; bytes: ArrayBuffer}> {
+async function odGraph<T = any>(method: string, graphPath: string, body?: string | Uint8Array, contentType?: string, signal?: AbortSignal): Promise<{status: number; json: T | null; bytes: ArrayBuffer}> {
     const doReq = async (token: string) => await requestWithRetry(graphUrl(graphPath), {
         method,
         headers: {
@@ -421,11 +445,11 @@ async function odGraph<T = any>(method: string, graphPath: string, body?: string
             ...(body !== undefined && contentType ? {"Content-Type": contentType} : {}),
         },
         body: body ?? null,
-    });
-    let resp = await doReq(await ensureAccessToken());
+    }, signal);
+    let resp = await doReq(await ensureAccessToken(signal));
     if (resp.status === 401) {
-        await refreshAccessToken();
-        resp = await doReq(await ensureAccessToken());
+        await refreshAccessToken(signal);
+        resp = await doReq(await ensureAccessToken(signal));
     }
     if (resp.status >= 400) {
         throw graphError(decodeJson(resp, "Graph 请求"), "Graph 请求", resp.status);
@@ -435,16 +459,16 @@ async function odGraph<T = any>(method: string, graphPath: string, body?: string
 }
 
 // Graph 请求(二进制响应,如文件下载)
-async function odGraphBytes(method: string, graphPath: string): Promise<ArrayBuffer> {
+async function odGraphBytes(method: string, graphPath: string, signal?: AbortSignal): Promise<ArrayBuffer> {
     const doReq = async (token: string) => await requestWithRetry(graphUrl(graphPath), {
         method,
         headers: {Authorization: `Bearer ${token}`, Accept: "application/json"},
         body: null,
-    });
-    let resp = await doReq(await ensureAccessToken());
+    }, signal);
+    let resp = await doReq(await ensureAccessToken(signal));
     if (resp.status === 401) {
-        await refreshAccessToken();
-        resp = await doReq(await ensureAccessToken());
+        await refreshAccessToken(signal);
+        resp = await doReq(await ensureAccessToken(signal));
     }
     if (resp.status >= 400) {
         throw graphError(decodeJson(resp, "Graph 请求"), "Graph 请求", resp.status);
@@ -523,7 +547,7 @@ export function odHashOf(fileFacet: any): string | undefined {
 }
 
 // 列目录(支持 onedrive:// 虚拟路径;分页拉全,条目 path 为子虚拟路径)
-export async function odListDir(vPath: string): Promise<DirEntry[]> {
+export async function odListDir(vPath: string, signal?: AbortSignal): Promise<DirEntry[]> {
     if (!isOneDrivePath(vPath)) throw new Error(`不是 OneDrive 路径: ${vPath}`);
     const cloud = cloudDirOf(vPath);
     const cached = listCache.get(cloud);
@@ -535,7 +559,7 @@ export async function odListDir(vPath: string): Promise<DirEntry[]> {
         + "?$top=999&$select=id,name,size,folder,file,lastModifiedDateTime";
     let guard = 0;
     while (next && guard++ < 200) {
-        const page: any = await odGraph<any>("GET", next);
+        const page: any = await odGraph<any>("GET", next, undefined, undefined, signal);
         const json: any = page.json;
         for (const it of (json?.value || []) as any[]) {
             const name = String(it.name || "");
@@ -584,10 +608,10 @@ export interface OdDeltaItem {
 }
 
 // 目录条目 id(同步根解析用;不存在时抛 404)
-export async function odItemId(vPath: string): Promise<string> {
+export async function odItemId(vPath: string, signal?: AbortSignal): Promise<string> {
     if (!isOneDrivePath(vPath)) throw new Error(`不是 OneDrive 路径: ${vPath}`);
     const cloud = cloudDirOf(vPath);
-    const {json} = await odGraph<any>("GET", graphItemPath(cloud) + "?$select=id");
+    const {json} = await odGraph<any>("GET", graphItemPath(cloud) + "?$select=id", undefined, undefined, signal);
     const id = String(json?.id || "");
     if (!id) throw new Error("无法解析 OneDrive 条目 ID");
     return id;
@@ -595,7 +619,7 @@ export async function odItemId(vPath: string): Promise<string> {
 
 // 查询目录的 delta:首次(无 deltaLink)返回该目录下全量条目,末尾给 deltaLink;
 // 之后带 deltaLink 只返回变更(含 deleted 墓碑)。分页 nextLink 按服务端原样请求。
-export async function odDelta(vPath: string, deltaLink?: string): Promise<{items: OdDeltaItem[]; deltaLink: string}> {
+export async function odDelta(vPath: string, deltaLink?: string, signal?: AbortSignal): Promise<{items: OdDeltaItem[]; deltaLink: string}> {
     if (!isOneDrivePath(vPath)) throw new Error(`不是 OneDrive 路径: ${vPath}`);
     const cloud = cloudDirOf(vPath);
     // 只信任 Graph 自己的续页/增量链接,避免把令牌发给任意主机
@@ -607,7 +631,7 @@ export async function odDelta(vPath: string, deltaLink?: string): Promise<{items
     let link = "";
     let guard = 0;
     while (next && guard++ < 200) {
-        const json: any = (await odGraph<any>("GET", next)).json;
+        const json: any = (await odGraph<any>("GET", next, undefined, undefined, signal)).json;
         for (const it of (json?.value || []) as OdDeltaItem[]) {
             if (it && it.id) items.push(it);
         }
@@ -749,7 +773,7 @@ function odDownloadValidator(headers: Record<string, string>): string | undefine
 // 桌面端:流式写临时文件 + Range/If-Range 续传。
 // 进程退出时未完成的 .part 会留在系统临时目录,下一次同步从已有字节继续;
 // 云端文件变化(If-Range 不匹配)时服务端返回 200,自动从头覆盖,避免拼出坏文件。
-async function odDownloadResumable(cloud: string, cache: OdDownloadCache): Promise<ArrayBuffer> {
+async function odDownloadResumable(cloud: string, cache: OdDownloadCache, signal?: AbortSignal): Promise<ArrayBuffer> {
     await cache.fs.promises.mkdir(cache.dir, {recursive: true});
     let meta = await odReadDownloadMeta(cache);
     let size = await odDownloadPartSize(cache);
@@ -778,7 +802,8 @@ async function odDownloadResumable(cloud: string, cache: OdDownloadCache): Promi
     let offset = size;
 
     for (let attempt = 0; attempt < 6; attempt++) {
-        const token = await ensureAccessToken();
+        if (signal?.aborted) throw new Error("请求已取消");
+        const token = await ensureAccessToken(signal);
         const headers: Record<string, string> = {
             Authorization: `Bearer ${token}`,
             Accept: "application/json",
@@ -811,7 +836,7 @@ async function odDownloadResumable(cloud: string, cache: OdDownloadCache): Promi
 
         if (res.status === 401) {
             // 令牌失效:刷新后从同一 offset 继续,不丢已下载字节
-            await refreshAccessToken();
+            await refreshAccessToken(signal);
             continue;
         }
         if (res.status === 416) {
@@ -828,7 +853,7 @@ async function odDownloadResumable(cloud: string, cache: OdDownloadCache): Promi
                 ? Math.min(retryAfter * 1000, 30_000)
                 : Math.min(1000 * Math.pow(2, attempt), 16_000);
             console.warn(`[siyuan-file-editor] OneDrive 下载 ${res.status} 限流,${Math.round(delay / 1000)}s 后重试(${attempt + 1}/6)`);
-            await sleep(delay + Math.floor(Math.random() * 250));
+            await sleep(delay + Math.floor(Math.random() * 250), signal);
             continue;
         }
         if (res.status >= 400) {
@@ -881,12 +906,12 @@ async function odDownloadResumable(cloud: string, cache: OdDownloadCache): Promi
     throw odIncompleteDownload("OneDrive 下载重试次数过多,已保留断点,请稍后再试");
 }
 
-export async function odDownloadFile(vPath: string, cacheScope?: string): Promise<ArrayBuffer> {
+export async function odDownloadFile(vPath: string, cacheScope?: string, signal?: AbortSignal): Promise<ArrayBuffer> {
     const cloud = cloudDirOf(vPath);
     if (!cloud || cloud === "/") throw new Error("OneDrive 根目录不是文件");
     const cache = odDownloadCacheFor(cloud, cacheScope);
     // 桌面端/Node 集成:流式写系统临时文件 + Range 续传
-    if (cache) return await odDownloadResumable(cloud, cache);
+    if (cache) return await odDownloadResumable(cloud, cache, signal);
     // 移动端/浏览器:按 4MB 分片写入工作空间 /temp,再用 Range 续传。
     // 内核临时目录不可用时回退原来的整包下载(仍然不能续传,但不影响同步本身)。
     try {
@@ -894,8 +919,8 @@ export async function odDownloadFile(vPath: string, cacheScope?: string): Promis
             cloud,
             cacheScope: `${cacheScope || ""}|${odConfig.account || ""}|${odRootMode()}`,
             contentUrl: graphUrl(graphItemPath(cloud) + ":/content"),
-            getToken: ensureAccessToken,
-            refreshToken: refreshAccessToken,
+            getToken: () => ensureAccessToken(signal),
+            refreshToken: () => refreshAccessToken(signal),
             makeError: (status, bodyText) => {
                 let body: any = null;
                 try {
@@ -905,11 +930,12 @@ export async function odDownloadFile(vPath: string, cacheScope?: string): Promis
                 }
                 return graphError(body, "下载", status);
             },
+            signal,
         });
     } catch (e) {
         if ((e as any)?.code === OD_BROWSER_CACHE_UNAVAILABLE) {
             console.warn("[siyuan-file-editor] OneDrive 移动端断点续传不可用,回退整包下载:", (e as Error)?.message || e);
-            return await odGraphBytes("GET", graphItemPath(cloud) + ":/content");
+            return await odGraphBytes("GET", graphItemPath(cloud) + ":/content", signal);
         }
         throw e;
     }
@@ -922,12 +948,13 @@ const SIMPLE_PUT_LIMIT = 4 * 1024 * 1024;
 const UPLOAD_CHUNK = 5 * 1024 * 1024;
 
 // 创建上传会话并逐片 PUT;返回末片响应里的 driveItem(拿服务端 size/mtime/hashes)
-async function odUploadSession(cloud: string, data: Uint8Array): Promise<any> {
+async function odUploadSession(cloud: string, data: Uint8Array, signal?: AbortSignal): Promise<any> {
     const {json: session} = await odGraph<any>(
         "POST",
         graphItemPath(cloud) + ":/createUploadSession",
         JSON.stringify({item: {"@microsoft.graph.conflictBehavior": "replace"}}),
         "application/json",
+        signal,
     );
     const uploadUrl = String(session?.uploadUrl || "");
     if (!/^https:\/\//i.test(uploadUrl)) throw new Error("OneDrive 上传会话未返回有效的 uploadUrl");
@@ -942,7 +969,7 @@ async function odUploadSession(cloud: string, data: Uint8Array): Promise<any> {
                 "Content-Range": `bytes ${start}-${end}/${total}`,
             },
             body: data.subarray(start, end + 1),
-        });
+        }, signal);
         if (resp.status >= 400) {
             throw graphError(decodeJson(resp, "分片上传"), "分片上传", resp.status);
         }
@@ -954,14 +981,14 @@ async function odUploadSession(cloud: string, data: Uint8Array): Promise<any> {
     }
     if (!item) {
         // 末片响应被代理吞掉时回查元数据(上传本身已成功)
-        const {json} = await odGraph<any>("GET", graphItemPath(cloud) + "?$select=id,size,lastModifiedDateTime,file");
+        const {json} = await odGraph<any>("GET", graphItemPath(cloud) + "?$select=id,size,lastModifiedDateTime,file", undefined, undefined, signal);
         item = json;
     }
     return item;
 }
 
 // 上传并返回服务端元数据(size + lastModifiedDateTime + 内容哈希)—— 同步引擎记基线用
-export async function odUploadFileMeta(vPath: string, data: Uint8Array): Promise<{size: number; mtimeMs: number; hash?: string}> {
+export async function odUploadFileMeta(vPath: string, data: Uint8Array, signal?: AbortSignal): Promise<{size: number; mtimeMs: number; hash?: string}> {
     const cloud = cloudDirOf(vPath);
     if (!cloud || cloud === "/") throw new Error("OneDrive 根目录不可作为文件写入");
     if (data.length > 2 * 1024 * 1024 * 1024) {
@@ -969,8 +996,8 @@ export async function odUploadFileMeta(vPath: string, data: Uint8Array): Promise
     }
     // 小文件简单 PUT;大文件上传会话分片(桌面/浏览器都走 httpRequest,内核代理可转发二进制)
     const json = data.length <= SIMPLE_PUT_LIMIT
-        ? (await odGraph<any>("PUT", graphItemPath(cloud) + ":/content", data, "application/octet-stream")).json
-        : await odUploadSession(cloud, data);
+        ? (await odGraph<any>("PUT", graphItemPath(cloud) + ":/content", data, "application/octet-stream", signal)).json
+        : await odUploadSession(cloud, data, signal);
     clearOneDriveListCache(dirname(vPath));
     const mtime = json?.lastModifiedDateTime ? new Date(json.lastModifiedDateTime).getTime() : NaN;
     return {
@@ -986,37 +1013,37 @@ export async function odUploadFile(vPath: string, data: Uint8Array): Promise<voi
 
 // ==== 新建目录 ====
 
-export async function odCreateDir(vPath: string): Promise<void> {
+export async function odCreateDir(vPath: string, signal?: AbortSignal): Promise<void> {
     const cloud = cloudDirOf(vPath);
     if (!cloud || cloud === "/") throw new Error("OneDrive 根目录无需创建");
     const parent = dirname(cloud) || "/";
     const name = basename(cloud);
-    await odGraph<any>("POST", graphChildrenPath(parent), JSON.stringify({name, folder: {}}), "application/json");
+    await odGraph<any>("POST", graphChildrenPath(parent), JSON.stringify({name, folder: {}}), "application/json", signal);
     clearOneDriveListCache(dirname(vPath));
 }
 
 // ==== 删除 / 改名(经 driveItem id)====
 
-async function resolveItemId(cloud: string): Promise<string> {
+async function resolveItemId(cloud: string, signal?: AbortSignal): Promise<string> {
     const hit = idCache.get(cloud);
     if (hit) return hit;
-    const {json} = await odGraph<any>("GET", graphItemPath(cloud) + "?$select=id");
+    const {json} = await odGraph<any>("GET", graphItemPath(cloud) + "?$select=id", undefined, undefined, signal);
     const id = String(json?.id || "");
     if (!id) throw new Error("无法解析 OneDrive 条目 ID");
     idCache.set(cloud, id);
     return id;
 }
 
-export async function odRemove(vPath: string): Promise<void> {
-    await odRemoveWithId(vPath);
+export async function odRemove(vPath: string, signal?: AbortSignal): Promise<void> {
+    await odRemoveWithId(vPath, signal);
 }
 
 // 删除并返回被删 driveItem 的 id:回收站恢复唯一可用的入口(见 api/od-recovery.ts)。
-export async function odRemoveWithId(vPath: string): Promise<string> {
+export async function odRemoveWithId(vPath: string, signal?: AbortSignal): Promise<string> {
     const cloud = cloudDirOf(vPath);
     if (!cloud || cloud === "/") throw new Error("OneDrive 根目录不可删除");
-    const id = await resolveItemId(cloud);
-    await odGraph<any>("DELETE", `/me/drive/items/${id}`);
+    const id = await resolveItemId(cloud, signal);
+    await odGraph<any>("DELETE", `/me/drive/items/${id}`, undefined, undefined, signal);
     clearOneDriveListCache(dirname(vPath));
     return id;
 }

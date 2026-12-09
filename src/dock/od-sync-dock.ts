@@ -85,7 +85,9 @@ function stateSummary(st?: OdSyncRunState, hasSynced = false): string {
     if (st.phase === "running") return `同步中 · ${st.message || "准备中…"}`;
     if (st.phase === "paused") return `已暂停 · 可继续同步`;
     if (st.phase === "cancelled") return "已取消 · 已完成部分保留";
-    if (st.phase === "error") return `失败 · ${st.error || st.message || "未知错误"}`;
+    if (st.phase === "error") return st.networkError
+        ? `网络中断 · ${st.message || "等待自动重试…"}`
+        : `失败 · ${st.error || st.message || "未知错误"}`;
     const s = st.summary;
     const counts = s
         ? `推送 ${s.pushed} · 拉取 ${s.pulled}${s.deletedRemote ? ` · 远端删除 ${s.deletedRemote}` : ""}${s.deletedLocal ? ` · 本机删除 ${s.deletedLocal}` : ""}${s.conflicts ? ` · 冲突 ${s.conflicts}` : ""}${s.skipped ? ` · 跳过 ${s.skipped}` : ""}`
@@ -144,6 +146,7 @@ function formatReport(report: LanSyncReport, outcome?: "paused" | "cancelled"): 
     push("冲突跳过", report.conflicts);
     push("其他跳过", report.skipped);
     if (!lines.length) lines.push("两侧已一致,无需同步");
+    if (report.incomplete) lines.unshift("有文件未下载完:断点已保留,将自动续传");
     if (outcome === "paused") lines.unshift("已暂停:以下为暂停前完成的部分");
     else if (outcome === "cancelled" || report.cancelled) lines.unshift("已取消:以下为取消前完成的部分");
     return lines.join("\n");
