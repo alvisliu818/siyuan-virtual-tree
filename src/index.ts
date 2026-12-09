@@ -16,6 +16,7 @@ import {
     DOC_PROPERTIES_DOCK_TYPE,
     OD_SYNC_DOCK_TYPE,
     LAN_SYNC_DOCK_TYPE,
+    JOURNALS_DOCK_TYPE,
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
 import {setupMonaco, applyTheme, getCurrentMode, disposeMonaco} from "./editor/monaco";
@@ -502,7 +503,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 当前代码会注册的 dock type;文件 dock 即使默认不注册也保留(设置里可开)
         const registered = [
             DOCK_TYPE, RECENT_DOCK_TYPE, TAG_DOCK_TYPE, MOUNT_TREE_DOCK_TYPE, TERMINAL_DOCK_TYPE, PLANNER_DOCK_TYPE, BACKLINK_DOCK_TYPE, DOC_PROPERTIES_DOCK_TYPE,
-            OD_SYNC_DOCK_TYPE, LAN_SYNC_DOCK_TYPE,
+            OD_SYNC_DOCK_TYPE, LAN_SYNC_DOCK_TYPE, JOURNALS_DOCK_TYPE,
         ];
         // OneDrive 同步面板移动端也注册(移动端同样能跑自动/手动同步)
         // 浏览器面板只在总开关打开时才注册:关着却保留 docking 记录,重启后思源
@@ -535,6 +536,34 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             }
         } catch {
             // storage 结构异常不影响插件加载
+        }
+    }
+
+    /**
+     * 一次性把「日志流」Dock 的默认状态改为收起。
+     *
+     * 0.5.63 之前 pruneStalePluginDocks 漏了 JOURNALS_DOCK_TYPE，插件每次启动
+     * 都会把这条 dock 记录当僵尸删掉再以 show:true 重建，所以用户每次开思源
+     * 右侧日志侧栏都会被强制拉开。修复后先保留记录，再把历史遗留的 show:true
+     * 归零一次；之后用户手动开/关都会由思源自己持久化。
+     */
+    private async migrateJournalDockDefaultClosed(): Promise<void> {
+        try {
+            const marker = await this.loadData("journal-dock-default-closed") as {done?: boolean} | null;
+            if (marker?.done) return;
+            const storage = (window as any).siyuan?.storage?.["local-plugin-docks"];
+            const entry = storage?.[this.name]?.[this.name + JOURNALS_DOCK_TYPE];
+            if (entry && entry.show === true) {
+                entry.show = false;
+                await fetchSyncPost("/api/storage/setLocalStorageVal", {
+                    key: "local-plugin-docks",
+                    val: storage,
+                    app: "",
+                });
+            }
+            await this.saveData("journal-dock-default-closed", {done: true, at: Date.now()});
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 修正日志侧栏默认展开状态失败:", e);
         }
     }
 
@@ -761,6 +790,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 必须在注册 dock 之前:先把改名/卸载留下的僵尸 dock 记录摘掉,
         // 否则它们会和现役 dock 抢同一批 index/position 槽位(见方法注释)
         this.pruneStalePluginDocks();
+        // 日志流侧栏曾因 dock 记录被误删而以 show:true 反复重建；启动时只归零一次，
+        // 之后尊重用户手动开/关留下的持久化状态。
+        await this.migrateJournalDockDefaultClosed();
         // 内核选择的持久化走插件存储(workspace 级),onload 注册
         registerKernelChoicePersistence({
             load: async () => {
