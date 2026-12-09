@@ -532,7 +532,7 @@ export async function odListDir(vPath: string): Promise<DirEntry[]> {
     const vBase = OD_PREFIX + (cloud === "/" ? "" : cloud);
     const entries: DirEntry[] = [];
     let next: string | null = graphChildrenPath(cloud)
-        + "?$top=200&$select=id,name,size,folder,file,lastModifiedDateTime";
+        + "?$top=999&$select=id,name,size,folder,file,lastModifiedDateTime";
     let guard = 0;
     while (next && guard++ < 200) {
         const page: any = await odGraph<any>("GET", next);
@@ -601,7 +601,7 @@ export async function odDelta(vPath: string, deltaLink?: string): Promise<{items
     // 只信任 Graph 自己的续页/增量链接,避免把令牌发给任意主机
     const trusted = deltaLink && /^https:\/\/graph\.microsoft\.com\//i.test(deltaLink) ? deltaLink : "";
     const initial = graphItemPath(cloud) + (cloud === "/" ? "/delta" : ":/delta")
-        + `?$top=500&$select=${DELTA_SELECT}`;
+        + `?$top=999&$select=${DELTA_SELECT}`;
     let next: string | null = trusted || initial;
     const items: OdDeltaItem[] = [];
     let link = "";
@@ -709,6 +709,14 @@ async function odFinishDownload(cache: OdDownloadCache): Promise<ArrayBuffer> {
     const out = new Uint8Array(buf.length);
     out.set(buf);
     return out.buffer as ArrayBuffer;
+}
+
+// 与移动端分片下载使用同一个错误码:同步引擎看到它就不会推进基线,
+// 下一轮会继续使用保留的临时文件/分片。
+function odIncompleteDownload(message: string): Error {
+    const err = new Error(message);
+    (err as any).code = "OD_BROWSER_DOWNLOAD_INCOMPLETE";
+    return err;
 }
 
 function odParseContentRange(value: string | undefined): {start: number; total?: number} | null {
@@ -866,11 +874,11 @@ async function odDownloadResumable(cloud: string, cache: OdDownloadCache): Promi
 
         // 连接正常结束但字节数不足(CDN 提前断开):保留 .part 与 meta,下一轮续传
         if (total !== undefined && actual !== total) {
-            throw new Error(`OneDrive 下载未完成(已保存 ${actual} / ${total} 字节),下次同步将从断点继续`);
+            throw odIncompleteDownload(`OneDrive 下载未完成(已保存 ${actual} / ${total} 字节),下次同步将从断点继续`);
         }
         return await odFinishDownload(cache);
     }
-    throw new Error("OneDrive 下载重试次数过多,已保留断点,请稍后再试");
+    throw odIncompleteDownload("OneDrive 下载重试次数过多,已保留断点,请稍后再试");
 }
 
 export async function odDownloadFile(vPath: string, cacheScope?: string): Promise<ArrayBuffer> {

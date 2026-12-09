@@ -9,6 +9,8 @@
 // 只依赖浏览器 fetch + 内核文件 API,因此 Android/iOS 移动端可用;
 // 桌面端仍优先走 http-download.ts 的原生流式路径(单文件、无需分片)。
 export const OD_BROWSER_CACHE_UNAVAILABLE = "OD_BROWSER_CACHE_UNAVAILABLE";
+/** 下载尚未完成,但断点分片仍在;同步引擎应保留基线并让下一轮继续,而不是当成已完成。 */
+export const OD_BROWSER_DOWNLOAD_INCOMPLETE = "OD_BROWSER_DOWNLOAD_INCOMPLETE";
 
 const CACHE_ROOT = "/temp/syfe-od-download";
 const CHUNK_BYTES = 4 * 1024 * 1024;
@@ -37,6 +39,12 @@ interface BrowserResumeOptions {
 function unavailable(message: string): Error {
     const err = new Error(message);
     (err as any).code = OD_BROWSER_CACHE_UNAVAILABLE;
+    return err;
+}
+
+function incomplete(message: string): Error {
+    const err = new Error(message);
+    (err as any).code = OD_BROWSER_DOWNLOAD_INCOMPLETE;
     return err;
 }
 
@@ -207,7 +215,7 @@ async function clearCache(dir: string, metaPath: string, chunks: ChunkFile[]): P
 async function assembleChunks(dir: string, metaPath: string, chunks: ChunkFile[], expected?: number): Promise<ArrayBuffer> {
     const total = chunks.reduce((sum, c) => sum + c.size, 0);
     if (expected !== undefined && total !== expected) {
-        throw new Error(`OneDrive 下载未完成(已保存 ${total} / ${expected} 字节),下次同步将从断点继续`);
+        throw incomplete(`OneDrive 下载未完成(已保存 ${total} / ${expected} 字节),下次同步将从断点继续`);
     }
     const out = new Uint8Array(total);
     let offset = 0;
@@ -300,6 +308,9 @@ export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Pr
     }
 
     let chunkIndex = chunks.length;
+    if (offset > 0) {
+        console.log(`[siyuan-file-editor] OneDrive 移动端断点续传:已有 ${offset} 字节，将从该位置继续:`, cloud);
+    }
 
     for (let attempt = 0; attempt < 6; attempt++) {
         const token = await getToken();
@@ -307,7 +318,12 @@ export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Pr
             Authorization: `Bearer ${token}`,
             Accept: "application/json",
         };
-        if (offset > 0) headers.Range = `bytes=${offset}-`;
+        if (offset > 0) {
+            headers.Range = `bytes=${offset}-`;
+            // 用首次响应的 ETag/Last-Modified 做 If-Range:云端文件变了会返回 200,
+            // 下面的逻辑才会废弃旧分片;没变则稳定返回 206 续传。
+            if (meta?.validator) headers["If-Range"] = meta.validator;
+        }
         let resp: Response;
         try {
             resp = await fetch(contentUrl, {
@@ -317,7 +333,18 @@ export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Pr
                 cache: "no-store",
             });
         } catch (e) {
-            // 浏览器直连失败(CORS/网络):清掉未完成分片,让调用方回退整包下载
+            // 已有分片时,直连失败多半是网络中断/切网,绝不能清缓存:
+            // 保留断点,下一次同任务/同路径从 offset 继续。
+            if (offset > 0 || chunks.length > 0) {
+                console.warn(`[siyuan-file-editor] OneDrive 移动端下载网络中断,保留断点 ${offset} 字节:`, (e as Error)?.message || e);
+                if (attempt < 2) {
+                    await sleep(1000 * Math.pow(2, attempt));
+                    continue;
+                }
+                throw incomplete(`OneDrive 下载网络中断(已保存 ${offset} 字节),下次同步将从断点继续`);
+            }
+            // 还没有任何可续传字节:可能是 WebView 不支持直连(CORS),清空后
+            // 交给调用方走内核代理整包下载。
             await clearCache(dir, metaPath, chunks);
             throw unavailable(`OneDrive 直连下载失败: ${(e as Error)?.message || e}`);
         }
@@ -413,9 +440,34 @@ export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Pr
         const reader = resp.body.getReader();
         let pending = new Uint8Array(CHUNK_BYTES);
         let used = 0;
+        // 上次网络中断可能留下一个不足 4MB 的尾分片。续传必须先把它的
+        // 剩余空间填满,否则它会变成“中间的小分片”,拼接时被判为缺口。
+        if (offset > 0 && chunks.length > 0) {
+            const last = chunks[chunks.length - 1];
+            if (last.size > 0 && last.size < CHUNK_BYTES) {
+                try {
+                    const buf = await kernelGetFile(`${dir}/${last.name}`);
+                    if (buf.byteLength !== last.size) throw new Error("尾分片大小不一致");
+                    pending.set(new Uint8Array(buf), 0);
+                    used = last.size;
+                    chunks.pop();
+                    chunkIndex = last.index;
+                    offset -= last.size;
+                } catch (e) {
+                    await cancelBody(resp);
+                    await clearCache(dir, metaPath, chunks);
+                    chunks = [];
+                    meta = null;
+                    offset = 0;
+                    chunkIndex = 0;
+                    console.warn("[siyuan-file-editor] OneDrive 断点尾分片不可用,从头下载:", (e as Error)?.message || e);
+                    continue;
+                }
+            }
+        }
         // 云端返回的 body 不应该超过已声明的总大小;超出部分直接丢弃,
         // 避免 CDN/代理异常或重复响应把缓存写成超过 total 的坏分片。
-        let remaining = meta.total !== undefined ? Math.max(0, meta.total - offset) : Infinity;
+        let remaining = meta.total !== undefined ? Math.max(0, meta.total - offset - used) : Infinity;
         try {
             while (true) {
                 const {done, value} = await reader.read();
@@ -455,12 +507,24 @@ export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Pr
                 offset += used;
             }
         } catch (e) {
-            // 网络中断:已写完的分片和 meta 保留,下一次继续;不要把 .part 删掉
-            throw e;
+            // 网络中断:把已经读到的尾部也落盘,下一轮可以从精确字节继续,
+            // 不要丢掉整个文件已经下载的部分。
+            if (used > 0) {
+                try {
+                    await writeChunk(dir, chunkIndex, pending.subarray(0, used));
+                    chunks.push({index: chunkIndex, name: `${chunkIndex}.bin`, size: used});
+                    chunkIndex++;
+                    offset += used;
+                    used = 0;
+                } catch {
+                    // 尾部落盘失败时保留之前已写完的整分片
+                }
+            }
+            throw incomplete(`OneDrive 下载中断(已保存 ${offset} 字节),下次同步将从断点继续`);
         }
 
         if (meta.total !== undefined && offset !== meta.total) {
-            throw new Error(`OneDrive 下载未完成(已保存 ${offset} / ${meta.total} 字节),下次同步将从断点继续`);
+            throw incomplete(`OneDrive 下载未完成(已保存 ${offset} / ${meta.total} 字节),下次同步将从断点继续`);
         }
         if (meta.total === undefined) {
             meta = {...meta, total: offset, updatedAt: Date.now()};
@@ -468,5 +532,5 @@ export async function odBrowserDownloadResumable(opts: BrowserResumeOptions): Pr
         }
         return await assembleChunks(dir, metaPath, chunks, meta.total);
     }
-    throw new Error("OneDrive 移动端下载重试次数过多,已保留断点,请稍后再试");
+    throw incomplete("OneDrive 移动端下载重试次数过多,已保留断点,请稍后再试");
 }

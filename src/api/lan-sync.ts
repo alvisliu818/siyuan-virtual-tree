@@ -44,6 +44,12 @@ function isKernelInternalRel(rel: string): boolean {
     return rel.split("/").includes(".siyuan");
 }
 
+// OneDrive 移动端下载未完成但断点仍在:本轮不能把它记成“已同步”,
+// 否则下一轮会跳过这个文件,断点永远不会再被使用。
+function isIncompleteDownload(e: unknown): boolean {
+    return (e as any)?.code === "OD_BROWSER_DOWNLOAD_INCOMPLETE";
+}
+
 // 单文件传输上限:超限跳过(局域网 JSON base64 传输,体积敏感)
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 // 目录递归扫描的文件数上限(防失控);只统计通过任务规则的条目
@@ -527,9 +533,16 @@ export interface FileMeta {
     hash?: string;
 }
 
+/** 上一轮基线里可用于“跳过重复哈希”的本端状态 */
+interface ScanHint {
+    size: number;
+    mtimeMs: number;
+    hash?: string;
+}
+
 interface SyncFs {
     /** 递归清单;allow 用于遍历期整棵跳过被规则排除的目录(目录传 "rel/") */
-    scan(root: string, allow?: (rel: string) => boolean): Promise<Record<string, FileMeta>>;
+    scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>): Promise<Record<string, FileMeta>>;
     read(root: string, rel: string): Promise<{dataBase64: string; size: number}>;
     write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void>;
     /** 单文件状态(pull 后取真实 mtime 记基线;拿不到返回 null) */
@@ -544,7 +557,7 @@ function metaOf(rel: string, e: {size: number; mtimeMs: number}): FileMeta | nul
 }
 
 const nativeSyncFs: SyncFs = {
-    async scan(root: string, allow?: (rel: string) => boolean): Promise<Record<string, FileMeta>> {
+    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>): Promise<Record<string, FileMeta>> {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
@@ -562,6 +575,14 @@ const nativeSyncFs: SyncFs = {
         for (const [rel, meta] of Object.entries(files)) {
             const m = metaOf(rel, meta);
             if (!m) continue;
+            const hint = hints?.[rel];
+            // 基线里同 size+mtime 且已有哈希:内容不可能变,直接复用基线哈希,
+            // 不再读盘。基线没有哈希(大文件)或没有基线条目(新文件)时也不需要
+            // 在扫描阶段算哈希,真正要传输时再算。
+            if (hints && (!hint || !hint.hash || (hint.size === m.size && hint.mtimeMs > 0 && hint.mtimeMs === m.mtimeMs))) {
+                out[rel] = m;
+                continue;
+            }
             // 8MB 以内算内容哈希(size+mtime+ctime 相同则命中缓存,不重复读盘)
             if (m.size <= HASH_MAX_BYTES) {
                 const key = hashKey(root, rel, m.size, m.mtimeMs, Number(meta.ctimeMs) || 0);
@@ -866,7 +887,7 @@ export function agentOwnRoots(deviceId: string): Array<{id: string; name: string
 }
 
 const kernelSyncFs: SyncFs = {
-    async scan(root: string, allow?: (rel: string) => boolean): Promise<Record<string, FileMeta>> {
+    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>): Promise<Record<string, FileMeta>> {
         try {
             await readDir(root);
         } catch {
@@ -874,59 +895,96 @@ const kernelSyncFs: SyncFs = {
         }
         const out: Record<string, FileMeta> = {};
         let count = 0;
+        // 本地目录读取限并发:移动端内核 API 每次都要走一次 HTTP,
+        // 串行递归在几千个目录上会非常慢;4 路并发足以掩盖往返延迟。
+        const DIR_CONCURRENCY = 4;
+        let activeDirs = 0;
+        const dirWaiters: Array<() => void> = [];
+        const withDirSlot = async <T>(fn: () => Promise<T>): Promise<T> => {
+            if (activeDirs >= DIR_CONCURRENCY) {
+                await new Promise<void>(resolve => dirWaiters.push(resolve));
+            }
+            activeDirs++;
+            try {
+                return await fn();
+            } finally {
+                activeDirs--;
+                dirWaiters.shift()?.();
+            }
+        };
         const walk = async (dir: string, rel: string): Promise<void> => {
             if (count >= MAX_SCAN_FILES) return;
             let entries: DirEntry[];
             try {
-                entries = (await readDir(dir)) as DirEntry[];
+                entries = (await withDirSlot(() => readDir(dir))) as DirEntry[];
             } catch {
                 return;
             }
+            const childDirs: Promise<void>[] = [];
             for (const e of entries || []) {
                 if ((e as any).isSymlink) continue;
                 const childRel = rel ? rel + "/" + e.name : e.name;
                 if (isKernelInternalRel(childRel)) continue;
                 if (allow && !allow(e.isDir ? childRel + "/" : childRel)) continue;
                 if (e.isDir) {
-                    await walk(joinPath(dir, e.name), childRel);
-                    if (count >= MAX_SCAN_FILES) return;
-                } else {
-                    count++;
-                    const updated = Number((e as any).updated);
-                    let meta: FileMeta = {
-                        size: Number(e.size) || 0,
-                        mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : 0,
-                    };
-                    // 移动端 putFile 后 readDir 可能短暂返回 0 字节(目录缓存未刷新)。
-                    // 这种文件如果按 0 字节参与比对,会被误判成"本机改坏了"甚至重下;
-                    // 用 readBinaryFile 回读真实长度修正一次。
-                    let probed: Uint8Array | undefined;
-                    if (meta.size === 0) {
-                        try {
-                            probed = new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
-                            meta = {...meta, size: probed.length};
-                        } catch { /* 真 0 字节或读失败,保持原值 */ }
-                    }
-                    // 8MB 以内算 SHA-256;命中缓存(同 size+mtime)不再读文件
-                    if (meta.size <= HASH_MAX_BYTES) {
-                        const key = hashKey(root, childRel, meta.size, meta.mtimeMs);
-                        let hash = cachedHash(key);
-                        if (!hash) {
-                            try {
-                                const buf = probed || new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
-                                if (buf.length === meta.size) {
-                                    const h = await sha256Hex(buf);
-                                    if (h) hash = rememberHash(key, h);
-                                }
-                            } catch { /* 读失败回退 size+mtime */ }
-                        }
-                        if (hash) meta.hash = hash;
-                    }
-                    out[childRel] = meta;
+                    childDirs.push(walk(joinPath(dir, e.name), childRel));
+                    continue;
                 }
+                count++;
+                const updated = Number((e as any).updated);
+                let meta: FileMeta = {
+                    size: Number(e.size) || 0,
+                    mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : 0,
+                };
+                // 移动端 putFile 后 readDir 可能短暂返回 0 字节(目录缓存未刷新)。
+                // 这种文件如果按 0 字节参与比对,会被误判成"本机改坏了"甚至重下;
+                // 用 readBinaryFile 回读真实长度修正一次。基线明确记录它本来就是
+                // 0 字节且 mtime 未变时,不必每轮都回读。
+                const hint = hints?.[childRel];
+                const knownEmpty = !!hint && hint.size === 0 && hint.mtimeMs > 0 && hint.mtimeMs === meta.mtimeMs;
+                if (meta.size === 0 && !knownEmpty) {
+                    try {
+                        const probed = new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
+                        meta = {...meta, size: probed.length};
+                    } catch { /* 真 0 字节或读失败,保持原值 */ }
+                }
+                out[childRel] = meta;
             }
+            if (childDirs.length > 0) await Promise.all(childDirs);
         };
         await walk(root, "");
+
+        // 扫描阶段不再无差别读取每个小文件:只有“基线里有哈希、但当前
+        // size/mtime 变了”的文件才需要重算哈希确认内容是否真的变了。
+        // 首轮同步(没有基线)和未变文件因此完全不读文件内容。
+        const hashJobs = Object.entries(out).filter(([rel, m]) => {
+            if (m.size > HASH_MAX_BYTES) return false;
+            if (!hints) return true;
+            const hint = hints[rel];
+            if (!hint || !hint.hash) return false;
+            return !(hint.size === m.size && hint.mtimeMs > 0 && hint.mtimeMs === m.mtimeMs);
+        });
+        let hashCursor = 0;
+        const hashWorkers = Array.from({length: Math.min(4, hashJobs.length)}, async () => {
+            while (true) {
+                const i = hashCursor++;
+                if (i >= hashJobs.length) return;
+                const [rel, meta] = hashJobs[i];
+                const key = hashKey(root, rel, meta.size, meta.mtimeMs);
+                let hash = cachedHash(key);
+                if (!hash) {
+                    try {
+                        const buf = new Uint8Array(await readBinaryFile(joinPath(root, rel)));
+                        if (buf.length === meta.size) {
+                            const h = await sha256Hex(buf);
+                            if (h) hash = rememberHash(key, h);
+                        }
+                    } catch { /* 读失败回退 size+mtime */ }
+                }
+                if (hash) out[rel] = {...meta, hash};
+            }
+        });
+        await Promise.all(hashWorkers);
         return out;
     },
     async read(root: string, rel: string): Promise<{dataBase64: string; size: number}> {
@@ -1227,9 +1285,23 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     try {
     onProgress?.("扫描本地与远端...");
     const allowPath = (rel: string): boolean => relPathAllowed(rules, rel) && (!pathFilter || pathFilter(rel));
-    const allLocal = await localFs.scan(localRoot, rel => allowPath(rel));
-    if (checkAbort()) return report;
-    const allRemote = await remote.list();
+    // 基线提前读:扫描时拿它跳过“size/mtime 未变”的重复哈希,
+    // 而不是每个小文件都读一遍再算 SHA-256。
+    const baselineAll = await loadBaseline(plugin);
+    const scanHints: Record<string, ScanHint> = {};
+    for (const [rel, b] of Object.entries(baselineAll[taskId] || {})) {
+        scanHints[rel] = {
+            size: b.size,
+            mtimeMs: b.localMtime,
+            ...(b.localHash ? {hash: b.localHash} : {}),
+        };
+    }
+    // 本地读目录和云端 delta 互不依赖:并行跑,移动端总耗时接近两者较大值,
+    // 而不是本地扫完再等一轮 Graph 请求。
+    const [allLocal, allRemote] = await Promise.all([
+        localFs.scan(localRoot, allowPath, scanHints),
+        remote.list(),
+    ]);
     if (checkAbort()) return report;
     // 任务规则只作用于**同步范围**(双方都按同一套规则过滤,范围不一致的一侧条目按"另一侧不存在"处理)
     const local: Record<string, FileMeta> = {};
@@ -1242,7 +1314,6 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     }
 
     onProgress?.("比对差异...");
-    const baselineAll = await loadBaseline(plugin);
     let baseline: Record<string, BaselineEntry> = baselineAll[taskId] || {};
     // 基线只对“同一个本端根 + 同一个远端根”成立。换目录后继续沿用旧基线，
     // 会把新目录里不存在的旧文件全部判成“本机已删除”并提交远端删除。
@@ -1725,6 +1796,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     await doPull(rel, r);
                 } catch (e) {
                     report.skipped.push(`${rel}(拉取失败: ${(e as Error)?.message || e})`);
+                    // 下载分片还在,只是本轮没下完:不要推进基线,否则下一轮会
+                    // 认为这个文件已经同步完成,永远不会再续传。
+                    if (isIncompleteDownload(e)) {
+                        continue;
+                    }
                     commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
                 }
             } else {
@@ -1767,6 +1843,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     } catch (e) {
                         report.conflicts.push(rel);
                         report.skipped.push(`${rel}(保留云端失败: ${(e as Error)?.message || e})`);
+                        if (isIncompleteDownload(e)) throw e;
                         commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
                     }
                 } else {
@@ -1814,6 +1891,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             } catch (e) {
                 report.conflicts.push(rel);
                 report.skipped.push(`${rel}(保留云端失败: ${(e as Error)?.message || e})`);
+                if (isIncompleteDownload(e)) throw e;
                 commit(rel, refresh(b, l, r));
             }
             continue;
@@ -1830,6 +1908,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         } catch (e) {
             report.conflicts.push(rel);
             report.skipped.push(`${rel}(冲突留副本失败: ${(e as Error)?.message || e})`);
+            if (isIncompleteDownload(e)) throw e;
             commit(rel, refresh(b, l, r));
         }
     }

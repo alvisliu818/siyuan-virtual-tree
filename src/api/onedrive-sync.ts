@@ -293,19 +293,37 @@ async function odListViaDelta(plugin: Plugin, taskId: string, root: string): Pro
 // 全量递归列目录(delta 不可用时的兜底;不建增量索引,下一轮重新走 delta)
 async function odListFull(root: string): Promise<Record<string, FileMeta>> {
     const out: Record<string, FileMeta> = {};
+    // Graph children 兜底也限制并发:移动端串行递归在大目录下会被
+    // 每个目录的往返延迟拖慢;3 路并发低于触发限流的阈值。
+    const DIR_CONCURRENCY = 3;
+    let activeDirs = 0;
+    const dirWaiters: Array<() => void> = [];
+    const withDirSlot = async <T>(fn: () => Promise<T>): Promise<T> => {
+        if (activeDirs >= DIR_CONCURRENCY) {
+            await new Promise<void>(resolve => dirWaiters.push(resolve));
+        }
+        activeDirs++;
+        try {
+            return await fn();
+        } finally {
+            activeDirs--;
+            dirWaiters.shift()?.();
+        }
+    };
     const walk = async (vDir: string, rel: string): Promise<void> => {
         let entries;
         try {
-            entries = await odListDir(vDir);
+            entries = await withDirSlot(() => odListDir(vDir));
         } catch (e) {
             // 远端目录尚未创建(首次同步常态):按空远端处理,后续写入会逐级建目录;
             // 其他错误(网络/令牌)照常抛出
             if (is404(e)) return;
             throw e;
         }
+        const childDirs: Promise<void>[] = [];
         for (const e of entries || []) {
             if (e.isDir) {
-                await walk(e.path || joinPath(vDir, e.name), rel ? rel + "/" + e.name : e.name);
+                childDirs.push(walk(e.path || joinPath(vDir, e.name), rel ? rel + "/" + e.name : e.name));
             } else {
                 const relChild = rel ? rel + "/" + e.name : e.name;
                 if (!relChild) continue;
@@ -317,6 +335,7 @@ async function odListFull(root: string): Promise<Record<string, FileMeta>> {
                 };
             }
         }
+        if (childDirs.length > 0) await Promise.all(childDirs);
     };
     await walk(root, "");
     return out;
