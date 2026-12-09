@@ -16411,6 +16411,10 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     padding: 6px 10px 18px;
 }
 
+.syfe-journal--dock .syfe-journal__entry-head {
+    padding-left: 18px;
+}
+
 .syfe-journal__today-banner {
     display: flex;
     align-items: center;
@@ -16456,7 +16460,7 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 10px 0 6px;
+    padding: 10px 0 6px 12px;
     background: var(--b3-theme-background);
 }
 
@@ -16554,12 +16558,13 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 .syfe-journal__editor .protyle-wysiwyg {
     height: auto;
     min-height: 26px;
-    padding: 2px 0 10px;
+    padding: 2px 0 10px 12px !important;
     font-size: 14px;
     line-height: 1.7;
 }
 
 .syfe-journal--dock .syfe-journal__editor .protyle-wysiwyg {
+    padding-left: 18px !important;
     font-size: 13px;
     line-height: 1.62;
 }
