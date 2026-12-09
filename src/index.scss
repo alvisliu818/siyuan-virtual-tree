@@ -16348,6 +16348,11 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     opacity: .7;
 }
 
+.syfe-journal__sort-btn {
+    width: auto;
+    padding: 0 7px;
+}
+
 .syfe-journal__icon-btn:hover,
 .syfe-journal__btn:hover {
     background: var(--b3-list-hover);
@@ -16518,6 +16523,55 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 
 .syfe-journal__body {
     min-height: 26px;
+}
+
+/* 内嵌 Protyle：去掉页签式编辑器的大边距/标题/滚动条，只留正文，
+   让日志流保持“一段接一段”的连续阅读感。 */
+.syfe-journal__editor {
+    min-height: 28px;
+    border-radius: var(--b3-border-radius);
+    transition: background .15s ease;
+}
+
+.syfe-journal__editor:focus-within {
+    background: var(--b3-theme-surface);
+}
+
+.syfe-journal__editor .protyle {
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    background: transparent;
+}
+
+.syfe-journal__editor .protyle-content {
+    height: auto;
+    min-height: 0;
+    padding: 0 !important;
+    overflow: visible;
+}
+
+.syfe-journal__editor .protyle-wysiwyg {
+    height: auto;
+    min-height: 26px;
+    padding: 2px 0 10px;
+    font-size: 14px;
+    line-height: 1.7;
+}
+
+.syfe-journal--dock .syfe-journal__editor .protyle-wysiwyg {
+    font-size: 13px;
+    line-height: 1.62;
+}
+
+.syfe-journal__editor .protyle-scroll {
+    display: none;
+}
+
+.syfe-journal__editor .protyle-title,
+.syfe-journal__editor .protyle-breadcrumb,
+.syfe-journal__editor .protyle-gutter {
+    display: none;
 }
 
 .syfe-journal__loading,

@@ -3,9 +3,10 @@
 // 交互对齐 Logseq Journals 的核心习惯：
 //   - 按日期分段的连续流，最新在前（可切换正序）；
 //   - 今天 / 补写某天：直接创建对应的思源文档；
-//   - 每段可跳到思源原生文档编辑，不在插件里造第二套编辑器；
+//   - 每段内嵌思源原生 Protyle 编辑器，可直接在日志流里输入；
+//   - 仍保留「在思源中打开」入口，需要完整文档操作时可跳原生页签；
 //   - 滚动到哪一段才加载哪一段的正文，避免一次拉几十篇文档拖慢面板。
-import {Dialog, showMessage} from "siyuan";
+import {Dialog, Protyle, showMessage} from "siyuan";
 import {getDocBlockDOM, sanitizeProtyleDOM} from "../api/block-io";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {
@@ -45,6 +46,9 @@ export interface JournalViewHandle {
 }
 
 const PAGE_SIZE = 40;
+// 同时挂载的 Protyle 实例上限。日志流是连续文档，全部实例常驻会拖慢滚动；
+// 超出时优先回收已经滚出视口、且不在编辑焦点的实例，滚回来再按需重建。
+const MAX_MOUNTED_EDITORS = 8;
 export const JOURNALS_CONFIG_CHANGED_EVENT = "syfe-journals-config-changed";
 
 function escapeHTML(s: string): string {
@@ -165,7 +169,7 @@ export function mountJournalsView(
                 <button class="b3-button b3-button--text syfe-journal__btn" data-journal-action="backfill" title="补写某一天">
                     <svg><use xlink:href="#iconAdd"></use></svg>补写
                 </button>
-                <button class="syfe-journal__icon-btn" data-journal-action="sort" title="切换时间顺序" aria-label="切换时间顺序">
+                <button class="syfe-journal__icon-btn syfe-journal__sort-btn" data-journal-action="sort" title="切换时间顺序" aria-label="切换时间顺序">
                     <span class="syfe-journal__sort-label">倒序 ${sortDot(true)}</span>
                 </button>
                 <button class="syfe-journal__icon-btn" data-journal-action="refresh" title="刷新日志" aria-label="刷新日志">
@@ -190,6 +194,9 @@ export function mountJournalsView(
     let alive = true;
     let observer: IntersectionObserver | null = null;
     const contentCache = new Map<string, string>();
+    // docId -> 已挂载的 Protyle。日志流直接复用宿主编辑器：输入即写入原生文档，
+    // 不再拿 getDocBlockDOM 的只读 HTML 做静态预览。
+    const editors = new Map<string, Protyle>();
     let renderedDocs = new Map<string, JournalDoc>();
 
     const setBusy = (busy: boolean) => {
@@ -200,29 +207,107 @@ export function mountJournalsView(
         });
     };
 
+    const entryBody = (docId: string): HTMLElement | null =>
+        listEl.querySelector(`[data-journal-body="${docId}"]`) as HTMLElement | null;
+
+    const isEditingBody = (docId: string): boolean => {
+        const body = entryBody(docId);
+        const active = document.activeElement;
+        return !!(body && active && body.contains(active));
+    };
+
+    const destroyEditor = (docId: string, resetBody = true) => {
+        const editor = editors.get(docId);
+        if (!editor) return;
+        editors.delete(docId);
+        try {
+            // 销毁前把尚未落盘的事务刷出去，避免最后几个字丢在内存里。
+            (editor as any).flushPendingTransactions?.();
+            editor.destroy();
+        } catch { /* 已销毁/内核断开时忽略 */ }
+        if (!resetBody) return;
+        const body = entryBody(docId);
+        if (body && body.isConnected) {
+            body.dataset.journalState = "";
+            body.innerHTML = `<div class="syfe-journal__loading">滚动到此处加载…</div>`;
+        }
+    };
+
+    const destroyAllEditors = () => {
+        for (const id of [...editors.keys()]) destroyEditor(id, false);
+    };
+
+    // 日志流可以很长；只保留视口附近有限个 Protyle，回收滚出视口且没有焦点的实例。
+    const reclaimEditors = (keepId: string) => {
+        if (editors.size <= MAX_MOUNTED_EDITORS) return;
+        const viewport = scrollEl.getBoundingClientRect();
+        for (const id of [...editors.keys()]) {
+            if (editors.size <= MAX_MOUNTED_EDITORS) break;
+            if (id === keepId || isEditingBody(id)) continue;
+            const body = entryBody(id);
+            if (body && body.isConnected) {
+                const rect = body.getBoundingClientRect();
+                if (rect.bottom > viewport.top && rect.top < viewport.bottom) continue;
+            }
+            destroyEditor(id);
+        }
+    };
+
     const loadEntry = async (docId: string, bodyEl: HTMLElement) => {
         if (!alive || bodyEl.dataset.journalState === "loading" || bodyEl.dataset.journalState === "done") return;
-        const cached = contentCache.get(docId);
-        if (cached !== undefined) {
-            bodyEl.innerHTML = cached;
-            bodyEl.dataset.journalState = "done";
-            return;
-        }
+        const doc = renderedDocs.get(docId);
+        if (!doc) return;
         bodyEl.dataset.journalState = "loading";
+        bodyEl.innerHTML = `<div class="syfe-journal__loading">加载日志编辑器…</div>`;
         try {
-            const dom = await getDocBlockDOM(docId);
-            if (!alive || !bodyEl.isConnected) return;
-            const safe = sanitizeProtyleDOM(dom || "");
-            const html = safe.trim()
-                ? `<div class="syfe-journal__protyle protyle"><div class="protyle-wysiwyg">${safe}</div></div>`
-                : `<div class="syfe-journal__empty-doc">空白日志。点击右上角「在思源中打开」开始写。</div>`;
-            contentCache.set(docId, html);
-            bodyEl.innerHTML = html;
+            if (typeof Protyle !== "function") throw new Error("宿主未导出 Protyle");
+            // Protyle 构造器会接管传入元素的 class，因此用稳定的外层 + 内层编辑器节点，
+            // 外层留给日志流的布局/间距样式。
+            const shell = document.createElement("div");
+            shell.className = "syfe-journal__editor";
+            const editorHost = document.createElement("div");
+            shell.appendChild(editorHost);
+            bodyEl.innerHTML = "";
+            bodyEl.appendChild(shell);
+
+            const editor = new Protyle(plugin.app, editorHost, {
+                blockId: doc.id,
+                rootId: doc.id,
+                notebookId: state.target?.notebook,
+                mode: "wysiwyg",
+                render: {
+                    background: false,
+                    title: false,
+                    gutter: false,
+                    breadcrumb: false,
+                    scroll: true,
+                },
+            });
+            if (!alive || !bodyEl.isConnected) {
+                try { editor.destroy(); } catch { /* ignore */ }
+                return;
+            }
+            editors.set(docId, editor);
             bodyEl.dataset.journalState = "done";
-        } catch {
+            reclaimEditors(docId);
+        } catch (e) {
             if (!alive) return;
-            bodyEl.dataset.journalState = "";
-            bodyEl.innerHTML = `<div class="syfe-journal__error">加载失败，点击刷新重试</div>`;
+            // 极老版本/移动端宿主没有 Protyle 时退回只读预览，至少不让日志流空白。
+            try {
+                const dom = await getDocBlockDOM(docId);
+                if (!alive || !bodyEl.isConnected) return;
+                const safe = sanitizeProtyleDOM(dom || "");
+                const html = safe.trim()
+                    ? `<div class="syfe-journal__protyle protyle"><div class="protyle-wysiwyg">${safe}</div></div>`
+                    : `<div class="syfe-journal__empty-doc">空白日志。点击右上角「在思源中打开」开始写。</div>`;
+                contentCache.set(docId, html);
+                bodyEl.innerHTML = html;
+                bodyEl.dataset.journalState = "done";
+            } catch {
+                if (!alive) return;
+                bodyEl.dataset.journalState = "";
+                bodyEl.innerHTML = `<div class="syfe-journal__error">加载失败，点击刷新重试</div>`;
+            }
         }
     };
 
@@ -241,6 +326,7 @@ export function mountJournalsView(
 
     const renderList = (keepScroll = false) => {
         const oldTop = scrollEl.scrollTop;
+        destroyAllEditors();
         renderedDocs = new Map<string, JournalDoc>();
         const docs = [...state.docs].sort((a, b) =>
             state.newestFirst ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date));
@@ -278,7 +364,7 @@ export function mountJournalsView(
         listEl.innerHTML = html;
         if (keepScroll) scrollEl.scrollTop = oldTop;
 
-        // 缓存命中时直接填充，不等 Observer
+        // 只读兜底缓存命中时直接填充，不等 Observer（正常路径走 Protyle，不写缓存）
         listEl.querySelectorAll("[data-journal-body]").forEach(el => {
             const body = el as HTMLElement;
             const id = body.dataset.journalBody || "";
@@ -332,6 +418,7 @@ export function mountJournalsView(
     // 否则它们会一直停留在旧目标上，直到用户手动点刷新。
     const onConfigChanged = () => {
         if (!alive) return;
+        destroyAllEditors();
         contentCache.clear();
         state.visibleCount = PAGE_SIZE;
         void reload(true);
@@ -410,6 +497,7 @@ export function mountJournalsView(
             renderList();
             scrollEl.scrollTop = 0;
         } else if (action === "refresh") {
+            destroyAllEditors();
             contentCache.clear();
             void reload(true);
         } else if (action === "more") {
@@ -430,6 +518,7 @@ export function mountJournalsView(
             state.generation++;
             observer?.disconnect();
             observer = null;
+            destroyAllEditors();
             window.removeEventListener(JOURNALS_CONFIG_CHANGED_EVENT, onConfigChanged);
             host.removeEventListener("click", actionHandler);
             contentCache.clear();
