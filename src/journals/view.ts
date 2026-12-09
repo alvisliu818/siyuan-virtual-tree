@@ -279,7 +279,7 @@ export function mountJournalsView(
                 render: {
                     background: false,
                     title: false,
-                    gutter: false,
+                    gutter: true,
                     breadcrumb: false,
                     scroll: true,
                 },
