@@ -118,7 +118,7 @@ export async function loadConfig(plugin: Plugin): Promise<EditorConfig> {
             }
             merged.syncContentScope = normalizeSyncScope(merged.syncContentScope);
             // 单份范围升级为多份命名配置：首次加载生成 id=default 的“默认”配置；
-            // 旧任务没有 scopeId 时继续落到默认配置，行为与升级前一致。
+            // 旧任务没有 scopeId 且没有任务级 scope 时落到默认配置，有任务级 scope 的保持原范围。
             // 注意不能直接用 merged.syncContentProfiles：DEFAULT_CONFIG 自带一份空配置，
             // 会把旧版 syncContentScope 盖掉，必须看磁盘配置里是否真的有多份配置。
             const savedProfiles = Array.isArray(parsed.syncContentProfiles) && parsed.syncContentProfiles.length > 0
