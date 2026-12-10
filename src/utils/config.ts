@@ -2,7 +2,7 @@ import {EditorConfig, DEFAULT_CONFIG, CustomMenuItem} from "../types";
 import {STORAGE_CONFIG} from "../constants";
 import type {Plugin} from "siyuan";
 import {compileFilter, IndexFilter} from "./index-filter";
-import {normalizeSyncScope} from "./sync-scope";
+import {normalizeSyncProfiles, normalizeSyncScope, resolveSyncProfile} from "./sync-scope";
 
 // 内存里的配置缓存:供**无 plugin 参数**的深层模块读取设置
 // (如 components/file-tree.ts 的导入流程,拿不到 plugin 实例)
@@ -71,6 +71,26 @@ export function getBacklinkScanFilter(): IndexFilter {
     return backlinkScanFilterCache.rules;
 }
 
+// 把没有 scopeId 的旧任务钉到默认同步内容配置，避免以后改默认配置时老任务跟着漂移。
+function pinDefaultScopeId(raw: string, defaultId: string): string {
+    if (!raw || !raw.trim() || !defaultId) return raw;
+    try {
+        const tasks = JSON.parse(raw);
+        if (!Array.isArray(tasks)) return raw;
+        let changed = false;
+        for (const task of tasks) {
+            // 旧任务自带 scope 的继续用它自己的范围；只有完全没范围信息的才钉默认配置。
+            if (task && typeof task === "object" && !task.scopeId && !task.scope) {
+                task.scopeId = defaultId;
+                changed = true;
+            }
+        }
+        return changed ? JSON.stringify(tasks) : raw;
+    } catch {
+        return raw;
+    }
+}
+
 // 加载配置(合并默认值)
 export async function loadConfig(plugin: Plugin): Promise<EditorConfig> {
     try {
@@ -97,6 +117,18 @@ export async function loadConfig(plugin: Plugin): Promise<EditorConfig> {
                 }
             }
             merged.syncContentScope = normalizeSyncScope(merged.syncContentScope);
+            // 单份范围升级为多份命名配置：首次加载生成 id=default 的“默认”配置；
+            // 旧任务没有 scopeId 时继续落到默认配置，行为与升级前一致。
+            // 注意不能直接用 merged.syncContentProfiles：DEFAULT_CONFIG 自带一份空配置，
+            // 会把旧版 syncContentScope 盖掉，必须看磁盘配置里是否真的有多份配置。
+            const savedProfiles = Array.isArray(parsed.syncContentProfiles) && parsed.syncContentProfiles.length > 0
+                ? merged.syncContentProfiles
+                : undefined;
+            merged.syncContentProfiles = normalizeSyncProfiles(savedProfiles, merged.syncContentScope);
+            merged.syncContentDefaultId = resolveSyncProfile(merged.syncContentProfiles, merged.syncContentDefaultId).id;
+            merged.syncContentScope = resolveSyncProfile(merged.syncContentProfiles, merged.syncContentDefaultId).scope;
+            merged.odSyncTasks = pinDefaultScopeId(merged.odSyncTasks, merged.syncContentDefaultId);
+            merged.lanSyncTasks = pinDefaultScopeId(merged.lanSyncTasks, merged.syncContentDefaultId);
             // 兼容旧配置:旧版"所见即所得"(wysiwyg)已并入"实时预览"(live)
             if ((merged.markdownDefaultMode as string) === "wysiwyg") {
                 merged.markdownDefaultMode = "live";
