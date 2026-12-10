@@ -1536,14 +1536,13 @@ openWith.push({
                 click: () => actions.createSiyuanDoc!(path, true),
             });
         }
-        // 新建思源文档链接:同上落点建文档,并在这个文件夹里生成 .url(双击用思源打开)
-        if (isNativeFsAvailable()) {
-            menu.addItem({
-                icon: "iconLink",
-                label: "新建思源文档链接…",
-                click: () => void createSiyuanDocLink(path, actions, rootEl, rootPath),
-            });
-        }
+        // 新建思源文档链接:同上落点建文档,并在这个文件夹里生成 .url(单击/点按用思源打开)。
+        // 全走内核 /api/file 读写,移动端同样可用,不做桌面端限制。
+        menu.addItem({
+            icon: "iconLink",
+            label: "新建思源文档链接…",
+            click: () => void createSiyuanDocLink(path, actions, rootEl, rootPath),
+        });
         menu.addSeparator();
         menu.addItem({
             icon: "iconSearch",

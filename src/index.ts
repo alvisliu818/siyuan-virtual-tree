@@ -441,6 +441,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private newDocNotebookSelect?: HTMLSelectElement;
     private newDocSubPathInput?: HTMLInputElement;
     private newDocParentInput?: HTMLInputElement;
+    private docLinkSameNameSelect?: HTMLSelectElement;
     private newDocSameNameInput?: HTMLInputElement;
     // 日志流(Journals):目标笔记本 + 目录 + 日期格式
     private journalNotebookSelect?: HTMLSelectElement;
@@ -3627,6 +3628,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
         newDocParentWrap.append(this.newDocParentInput, newDocParentPick);
         addRow("openFiles", "新建思源文档:父文档", "填父文档 ID 就在这篇文档下创建,优先级高于「目标笔记本 + 子路径」;留空则沿用笔记本模式。右键「新建思源文档链接」也按这个落点建文档", newDocParentWrap);
+        // 生成 .url 时同名文件怎么处理:直接加序号,或弹窗让用户选覆盖 / 加序号
+        this.docLinkSameNameSelect = document.createElement("select");
+        this.docLinkSameNameSelect.className = "b3-select";
+        this.docLinkSameNameSelect.innerHTML = `
+            <option value="auto">自动加序号(文档名 (2).url)</option>
+            <option value="ask">弹窗选择(覆盖 / 加序号 / 取消)</option>`;
+        addRow("openFiles", "新建思源文档链接:同名 .url", "右键「新建思源文档链接」生成 .url 时,文件夹里已有同名文件:自动加「 (2)」序号,还是弹窗让你选覆盖、加序号或取消(取消时连思源文档也不会创建)", this.docLinkSameNameSelect);
         this.newDocSameNameInput = document.createElement("input");
         this.newDocSameNameInput.type = "checkbox";
         this.newDocSameNameInput.className = "b3-switch";
@@ -4602,6 +4610,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.refreshNewDocSettingUI();
         if (this.newDocSubPathInput) this.newDocSubPathInput.value = this.config.newDocSubPath || "";
         if (this.newDocParentInput) this.newDocParentInput.value = this.config.newDocParentId || "";
+        if (this.docLinkSameNameSelect) this.docLinkSameNameSelect.value = this.config.docLinkSameName === "ask" ? "ask" : "auto";
         if (this.newDocSameNameInput) this.newDocSameNameInput.checked = this.config.newDocSameName !== false;
         // 日志流回填:笔记本选项异步刷新;目录/日期格式同步
         this.refreshJournalSettingUI();
@@ -4818,6 +4827,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             newDocNotebook: (this.newDocNotebookSelect?.value || "").trim(),
             newDocSubPath: (this.newDocSubPathInput?.value || "").trim().replace(/^[\\/]+/, "").replace(/[\\/]+$/, ""),
             newDocParentId: (this.newDocParentInput?.value || "").trim(),
+            docLinkSameName: (this.docLinkSameNameSelect?.value === "ask" ? "ask" : "auto"),
             newDocSameName: this.newDocSameNameInput?.checked ?? true,
             journalNotebook: (this.journalNotebookSelect?.value || "").trim(),
             journalSubPath: (this.journalSubPathInput?.value || "").trim().replace(/^[\\/]+/, "").replace(/[\\/]+$/, "") || "journals",

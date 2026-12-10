@@ -280,6 +280,9 @@ export async function createSiyuanDocLinkFile(plugin: any, dirPath: string): Pro
     }
     const name = await promptDocLinkName(target);
     if (!name) return null;
+    // 先把文件名定下来(可能要用户选:覆盖 / 加序号),再建文档 —— 用户取消时不留孤儿文档
+    const plan = await planUrlFileName(dirPath, toUrlFileName(name), plugin?.config);
+    if (!plan) return null;
     let id = "";
     try {
         id = await createDocInTarget(target, name);
@@ -291,25 +294,95 @@ export async function createSiyuanDocLinkFile(plugin: any, dirPath: string): Pro
         showMessage(`创建失败:内核未返回文档 id(${targetHPath(target, name)})`, 4000, "error");
         return null;
     }
-    // 文件名去重:列一次目录,冲突就加 " (n)"
-    const base = toUrlFileName(name);
-    let fileName = base + ".url";
-    try {
-        const entries = (await readDir(dirPath)) || [];
-        const used = new Set(entries.map((x: any) => String(x?.name || "").toLowerCase()));
-        let n = 2;
-        while (used.has(fileName.toLowerCase())) fileName = `${base} (${n++}).url`;
-    } catch {
-        // 列不了目录(远端抖动等)就按原名写,覆盖同名
-    }
-    const filePath = joinPath(dirPath, fileName);
+    const filePath = joinPath(dirPath, plan.fileName);
     try {
         await writeFile(filePath, buildInternetShortcut(id));
     } catch (e) {
         showMessage(`思源文档已创建(${targetHPath(target, name)}),但链接文件写入失败: ${(e as Error)?.message || e}`, 6000, "error");
         return {id, title: name, fileName: "", filePath: ""};
     }
-    return {id, title: name, fileName, filePath};
+    return {id, title: name, fileName: plan.fileName, filePath};
+}
+
+// 目录里已存在的文件名(小写);列不出来时返回 null(远端抖动等,按"无冲突"处理)
+async function existingFileNames(dirPath: string): Promise<Set<string> | null> {
+    try {
+        const entries = (await readDir(dirPath)) || [];
+        return new Set(entries.map((x: any) => String(x?.name || "").toLowerCase()));
+    } catch {
+        return null;
+    }
+}
+
+function nextFreeUrlName(base: string, used: Set<string>): string {
+    let n = 2;
+    let fileName = `${base}.url`;
+    while (used.has(fileName.toLowerCase())) fileName = `${base} (${n++}).url`;
+    return fileName;
+}
+
+/**
+ * 决定 .url 的文件名。重名时按设置:
+ *   auto(默认) → 直接加 " (2)" 序号;ask → 弹窗让用户选 覆盖 / 加序号(取消 = 整个操作放弃)
+ * 返回 null 表示用户取消。
+ */
+async function planUrlFileName(
+    dirPath: string,
+    base: string,
+    config: any,
+): Promise<{fileName: string; overwrite: boolean} | null> {
+    const used = await existingFileNames(dirPath);
+    const plain = base + ".url";
+    if (!used) return {fileName: plain, overwrite: true};
+    if (!used.has(plain.toLowerCase())) return {fileName: plain, overwrite: false};
+    if (String(config?.docLinkSameName || "auto") !== "ask") {
+        return {fileName: nextFreeUrlName(base, used), overwrite: false};
+    }
+    const autoName = nextFreeUrlName(base, used);
+    const action = await askSameUrlName(plain, autoName);
+    if (!action) return null;
+    if (action === "overwrite") return {fileName: plain, overwrite: true};
+    return {fileName: autoName, overwrite: false};
+}
+
+function askSameUrlName(fileName: string, autoName: string): Promise<"overwrite" | "auto" | null> {
+    return new Promise(resolve => {
+        let done = false;
+        const dialog: Dialog = new Dialog({
+            title: "同名文件已存在",
+            width: "460px",
+            content: `
+                <div class="b3-dialog__content">
+                    <div>文件夹里已有 <b>${escapeHTML(fileName)}</b>。</div>
+                    <div style="margin-top:8px;font-size:12px;opacity:.7;">覆盖:用新文档的链接替换它(旧链接失效)</div>
+                    <div style="font-size:12px;opacity:.7;">加序号:保存为 <b>${escapeHTML(autoName)}</b></div>
+                    <div style="margin-top:6px;font-size:12px;opacity:.55;">默认行为可在 设置 →「文件与打开」→「新建思源文档链接:同名 .url」里改为自动加序号。</div>
+                </div>
+                <div class="b3-dialog__action">
+                    <button class="b3-button b3-button--cancel" id="syfe-sameurl-cancel">取消</button>
+                    <button class="b3-button b3-button--outline" id="syfe-sameurl-auto">加序号</button>
+                    <button class="b3-button b3-button--text" id="syfe-sameurl-overwrite">覆盖</button>
+                </div>`,
+            destroyCallback: () => {
+                if (done) return;
+                done = true;
+                resolve(null);
+            },
+        });
+        const finish = (value: "overwrite" | "auto" | null) => {
+            if (done) return;
+            done = true;
+            dialog.destroy();
+            resolve(value);
+        };
+        dialog.element.querySelector("#syfe-sameurl-overwrite")!.addEventListener("click", () => finish("overwrite"));
+        dialog.element.querySelector("#syfe-sameurl-auto")!.addEventListener("click", () => finish("auto"));
+        dialog.element.querySelector("#syfe-sameurl-cancel")!.addEventListener("click", () => finish(null));
+    });
+}
+
+function escapeHTML(s: string): string {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 function promptDocLinkName(target: NewDocTarget): Promise<string | null> {
