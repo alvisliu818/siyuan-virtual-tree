@@ -18,7 +18,6 @@ Add-Type -AssemblyName System.Drawing
 $baseUrl = "http://127.0.0.1:$Port"
 $headers = @{ "x-syfe-token" = $Token }
 $script:misses = 0
-$script:healthy = $false
 
 function Get-Health {
     try {
@@ -144,7 +143,6 @@ $timer.add_Tick({
             return
         }
         $script:misses++
-        $script:healthy = $false
         if ($script:misses -ge 24) {
             $notify.Visible = $false
             $notify.Dispose()
@@ -155,10 +153,8 @@ $timer.add_Tick({
         return
     }
     $script:misses = 0
-    if (-not $script:healthy) {
-        $script:healthy = $true
-        $notify.ShowBalloonTip(3000, $trayName, "后台服务已就绪（端口 $Port）", [System.Windows.Forms.ToolTipIcon]::Info)
-    }
+    # 启动/恢复健康时不弹气泡通知:托盘图标本身已表示"在跑",
+    # 每次开机弹一次"后台服务已就绪"属于打扰(用户 2026-12-11 明确要求)。
     $statusItem.Text = "状态：运行中 · 已运行 $(Format-Uptime $h.uptimeMs)"
     $ocrText = if ($h.ocr.warm) { "OCR 已预热" } else { "OCR 未预热" }
     $detailItem.Text = "端口 $($h.port) · $($h.version) · $ocrText · 索引 $($h.index.cached) 篇"
