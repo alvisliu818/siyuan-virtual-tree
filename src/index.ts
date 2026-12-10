@@ -19,7 +19,15 @@ import {
     JOURNALS_DOCK_TYPE,
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
-import {SYNC_SCOPE_ITEMS, type SyncScope} from "./utils/sync-scope";
+import {SYNC_SCOPE_ITEMS, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
+import {
+    createSyncProfile,
+    fillSyncProfileSelect,
+    loadSyncProfiles,
+    persistSyncProfiles,
+    promptSyncProfileName,
+    syncProfileSummary,
+} from "./components/sync-scope-profile";
 import {setupMonaco, applyTheme, getCurrentMode, disposeMonaco} from "./editor/monaco";
 import {disposeAllGlobal, onDispose} from "./utils/disposal";
 import {disposeAll} from "./editor/model-manager";
@@ -368,6 +376,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private odSyncOnStartupInput?: HTMLInputElement;
     private odMobileStatusInput?: HTMLInputElement;
     private syncScopeInputs: Partial<Record<keyof SyncScope, HTMLInputElement>> = {};
+    private syncProfiles: SyncContentProfile[] = [];
+    private syncProfileId = "";
+    private syncProfileSelect?: HTMLSelectElement;
+    private syncProfileSummaryEl?: HTMLElement;
     private mobileKeepScreenAwakeInput?: HTMLInputElement;
     // 习惯与目标(并入自 siyuan-planner)总开关
     private plannerEnabledInput?: HTMLInputElement;
@@ -3935,9 +3947,36 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         odSyncBtns.appendChild(odSyncBtn);
         addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录按「拉取推送」方式同步:先拉取远端新增/远端修改,再推送本端新增/本端修改(基线三方比对,冲突自动留副本,绝不自动删本地;也支持仅推送/仅拉取;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径,可点「选择…」直接从笔记本目录中挑选。侧边栏「同步面板」可看每个任务的实时进度/上次结果,并直接同步或预览", odSyncBtns);
 
-        // 同步内容:OneDrive 与局域网共用同一份范围配置
+        // 同步内容：可保存多份命名配置，OneDrive / 局域网任务各自选择引用
+        const initialProfiles = loadSyncProfiles(this);
+        this.syncProfiles = initialProfiles.profiles;
+        this.syncProfileId = initialProfiles.defaultId;
         const scopeBox = document.createElement("div");
-        scopeBox.style.cssText = "display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:flex-end;max-width:560px;";
+        scopeBox.style.cssText = "display:flex;flex-direction:column;gap:8px;align-items:flex-end;max-width:620px;";
+
+        const profileBar = document.createElement("div");
+        profileBar.style.cssText = "display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;width:100%;";
+        const profileSelect = document.createElement("select");
+        profileSelect.className = "b3-select";
+        profileSelect.style.cssText = "flex:1;min-width:180px;";
+        this.syncProfileSelect = profileSelect;
+        const newProfileBtn = document.createElement("button");
+        newProfileBtn.className = "b3-button b3-button--outline";
+        newProfileBtn.textContent = "新建";
+        newProfileBtn.addEventListener("click", () => void this.addSyncProfileFromSettings());
+        const renameProfileBtn = document.createElement("button");
+        renameProfileBtn.className = "b3-button b3-button--text";
+        renameProfileBtn.textContent = "改名";
+        renameProfileBtn.addEventListener("click", () => void this.renameSyncProfileFromSettings());
+        const deleteProfileBtn = document.createElement("button");
+        deleteProfileBtn.className = "b3-button b3-button--text";
+        deleteProfileBtn.textContent = "删除";
+        deleteProfileBtn.addEventListener("click", () => void this.deleteSyncProfileFromSettings());
+        profileBar.append(profileSelect, newProfileBtn, renameProfileBtn, deleteProfileBtn);
+        scopeBox.appendChild(profileBar);
+
+        const scopeChecks = document.createElement("div");
+        scopeChecks.style.cssText = "display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:flex-end;";
         for (const item of SYNC_SCOPE_ITEMS) {
             const label = document.createElement("label");
             label.style.cssText = "display:inline-flex;align-items:center;gap:4px;white-space:nowrap;";
@@ -3947,9 +3986,30 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.syncScopeInputs[item.key] = cb;
             label.appendChild(cb);
             label.appendChild(document.createTextNode(item.label));
-            scopeBox.appendChild(label);
+            scopeChecks.appendChild(label);
         }
-        addRow("onedrive", "同步内容（共用）", "OneDrive 与局域网同步任务共用这一份范围配置。只对本端目录覆盖整个工作空间或 data 根的任务生效:笔记、附件与 data 下的笔记本目录始终同步;下面这些思源配置/插件类别默认不同步,勾选后才同步,避免把一台设备的插件配置直接覆盖到另一台。本端目录已经是 data/plugins、data/storage 等子目录时,任务自身范围已很明确,不再二次过滤。", scopeBox);
+        scopeBox.appendChild(scopeChecks);
+
+        const summaryEl = document.createElement("div");
+        summaryEl.style.cssText = "font-size:12px;opacity:.6;text-align:right;";
+        this.syncProfileSummaryEl = summaryEl;
+        scopeBox.appendChild(summaryEl);
+
+        profileSelect.addEventListener("change", () => {
+            this.commitSyncProfileScope();
+            this.syncProfileId = profileSelect.value;
+            this.renderSyncProfileControls();
+        });
+        for (const item of SYNC_SCOPE_ITEMS) {
+            this.syncScopeInputs[item.key]?.addEventListener("change", () => {
+                this.commitSyncProfileScope();
+                this.renderSyncProfileSummary();
+            });
+        }
+        this.renderSyncProfileControls();
+
+        addRow("onedrive", "同步内容（多份配置）", "可保存多份命名配置（如「完整同步」「仅笔记」「插件配置」），OneDrive 与局域网任务各自在下拉框里选择引用，互不影响；下拉中选中的一份同时作为未指定任务时的默认配置。选中某份配置后，下面的勾选项就是它的内容；只对本端目录覆盖整个工作空间或 data 根的任务生效:笔记、附件与 data 下的笔记本目录始终同步，思源配置/外观/书签/插件文件/插件数据默认不同步、勾选后才同步。本端目录已经是 data/plugins、data/storage 等子目录时不再二次过滤。", scopeBox);
+
 
         this.odSyncOnStartupInput = document.createElement("input");
         this.odSyncOnStartupInput.type = "checkbox";
@@ -4626,9 +4686,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
         if (this.odMobileStatusInput) this.odMobileStatusInput.checked = this.config.odMobileStatusEnabled === true;
-        for (const item of SYNC_SCOPE_ITEMS) {
-            const input = this.syncScopeInputs[item.key];
-            if (input) input.checked = this.config.syncContentScope?.[item.key] === true;
+        {
+            const loaded = loadSyncProfiles(this);
+            this.syncProfiles = loaded.profiles;
+            this.syncProfileId = loaded.defaultId;
+            this.renderSyncProfileControls();
         }
         if (this.mobileKeepScreenAwakeInput) this.mobileKeepScreenAwakeInput.checked = this.config.mobileKeepScreenAwake === true;
         {
@@ -4756,6 +4818,94 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
     }
 
+    // ===== 同步内容多份配置 =====
+    private currentSyncProfile(): SyncContentProfile | undefined {
+        return this.syncProfiles.find(profile => profile.id === this.syncProfileId) || this.syncProfiles[0];
+    }
+
+    private readSyncScopeFromCheckboxes(): SyncScope {
+        const scope: SyncScope = {};
+        for (const item of SYNC_SCOPE_ITEMS) {
+            scope[item.key] = this.syncScopeInputs[item.key]?.checked === true;
+        }
+        return scope;
+    }
+
+    /** 把当前勾选写回选中的配置（切换配置/保存设置前调用） */
+    private commitSyncProfileScope(): void {
+        const index = this.syncProfiles.findIndex(profile => profile.id === this.syncProfileId);
+        if (index < 0) return;
+        this.syncProfiles[index] = {...this.syncProfiles[index], scope: this.readSyncScopeFromCheckboxes()};
+    }
+
+    private renderSyncProfileSummary(): void {
+        if (!this.syncProfileSummaryEl) return;
+        const profile = this.currentSyncProfile();
+        this.syncProfileSummaryEl.textContent = profile
+            ? `当前：${profile.name} · ${syncProfileSummary(profile)}`
+            : "当前：仅笔记与附件";
+    }
+
+    private renderSyncProfileControls(): void {
+        if (!this.syncProfiles.some(profile => profile.id === this.syncProfileId)) {
+            this.syncProfileId = this.syncProfiles[0]?.id || "";
+        }
+        if (this.syncProfileSelect) {
+            fillSyncProfileSelect(this.syncProfileSelect, this.syncProfiles, this.syncProfileId, false);
+            this.syncProfileSelect.value = this.syncProfileId;
+        }
+        const profile = this.currentSyncProfile();
+        for (const item of SYNC_SCOPE_ITEMS) {
+            const input = this.syncScopeInputs[item.key];
+            if (input) input.checked = profile?.scope?.[item.key] === true;
+        }
+        this.renderSyncProfileSummary();
+    }
+
+    private async persistSyncProfilesFromSettings(defaultId = this.syncProfileId): Promise<void> {
+        const saved = await persistSyncProfiles(this, this.syncProfiles, defaultId);
+        this.syncProfiles = saved.profiles;
+        this.syncProfileId = saved.defaultId;
+        this.renderSyncProfileControls();
+    }
+
+    private async addSyncProfileFromSettings(): Promise<void> {
+        this.commitSyncProfileScope();
+        const name = await promptSyncProfileName("新建同步内容配置");
+        if (name === null) return;
+        const created = createSyncProfile(this.syncProfiles, name);
+        this.syncProfiles = [...this.syncProfiles, created];
+        this.syncProfileId = created.id;
+        await this.persistSyncProfilesFromSettings(created.id);
+    }
+
+    private async renameSyncProfileFromSettings(): Promise<void> {
+        const profile = this.currentSyncProfile();
+        if (!profile) return;
+        const name = await promptSyncProfileName("重命名同步内容配置", profile.name);
+        if (name === null || name === profile.name) return;
+        this.commitSyncProfileScope();
+        this.syncProfiles = this.syncProfiles.map(item => item.id === profile.id ? {...item, name} : item);
+        await this.persistSyncProfilesFromSettings(profile.id);
+    }
+
+    private async deleteSyncProfileFromSettings(): Promise<void> {
+        const profile = this.currentSyncProfile();
+        if (!profile) return;
+        if (this.syncProfiles.length <= 1) {
+            showMessage("至少保留一份同步内容配置", 3000, "error");
+            return;
+        }
+        confirm("删除同步内容配置", `删除「${profile.name}」后，引用它的任务会回退到默认配置；本机与云端文件不会被删除。`, () => {
+            void (async () => {
+                this.syncProfiles = this.syncProfiles.filter(item => item.id !== profile.id);
+                const nextId = this.syncProfiles[0].id;
+                this.syncProfileId = nextId;
+                await this.persistSyncProfilesFromSettings(nextId);
+            })();
+        });
+    }
+
     // 保存设置
     private async saveSettings(): Promise<void> {
         const prevBrowserEnabled = this.config.browserEnabled === true;        // 挂载关系配置:customOrder 字段已废弃(自动挂载层顺序在挂载配置),剔除旧值避免误导
@@ -4764,10 +4914,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const prevImageOnlyNew = this.config.imageAutoIndexOnlyNew !== false;
         delete (prevRelation as Record<string, unknown>).customOrder;
         const mobileMaxMb = parseInt(this.lanSyncMobileMaxInput?.value || "20", 10);
-        const syncContentScope: SyncScope = {...(this.config.syncContentScope || {})};
-        for (const item of SYNC_SCOPE_ITEMS) {
-            syncContentScope[item.key] = this.syncScopeInputs[item.key]?.checked === true;
+        if (this.syncProfiles.length === 0) {
+            const loaded = loadSyncProfiles(this);
+            this.syncProfiles = loaded.profiles;
+            this.syncProfileId = loaded.defaultId;
         }
+        this.commitSyncProfileScope();
+        const syncContentProfiles = this.syncProfiles.map(profile => ({
+            ...profile,
+            scope: {...profile.scope},
+        }));
+        const syncContentDefaultId = syncContentProfiles.some(profile => profile.id === this.syncProfileId)
+            ? this.syncProfileId
+            : syncContentProfiles[0].id;
+        const syncContentScope = syncContentProfiles.find(profile => profile.id === syncContentDefaultId)?.scope
+            || {...DEFAULT_CONFIG.syncContentScope};
         this.config = {
             // 编辑器相关的字段不再由本面板直接编辑(已并入「代码编辑器」分组),
             // 这里从 settings.json 的生效值回写,保证读 plugin.config 的老代码一致
@@ -4848,6 +5009,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             odSyncOnStartup: this.odSyncOnStartupInput?.checked ?? false,
             odMobileStatusEnabled: this.odMobileStatusInput?.checked ?? false,
             syncContentScope,
+            syncContentProfiles,
+            syncContentDefaultId,
             mobileKeepScreenAwake: this.mobileKeepScreenAwakeInput?.checked ?? false,
             // WebDAV 同步任务由「WebDAV 同步任务」对话框维护
             webdavSyncTasks: this.config.webdavSyncTasks || "",

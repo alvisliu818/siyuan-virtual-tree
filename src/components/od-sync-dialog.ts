@@ -25,6 +25,7 @@ import {showOpenDialog} from "../utils/open-dialog";
 import {isMobileFrontend} from "../utils/platform";
 import {getScreenAwakeMode, isManualScreenAwake, setManualScreenAwake} from "../utils/screen-awake";
 import {saveConfig} from "../utils/config";
+import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 import {lsNotebooks} from "../api/file";
 
 function esc(s: string): string {
@@ -97,6 +98,9 @@ function openMobileRootPicker(initial: string, onPick: (path: string) => void): 
 export function openOdSyncDialog(plugin: any): void {
     let tasks: OdSyncTask[] = parseOdSyncTasks(plugin.config?.odSyncTasks);
     let currentId: string = tasks[0]?.id || "";
+    let syncProfiles = loadSyncProfiles(plugin);
+    // 旧版任务自带 scope：打开表单时转成一份命名配置，保存后任务只引用配置 id
+    let legacyProfilesDirty = attachLegacyTaskProfiles(syncProfiles.profiles, tasks);
     let syncing = false;
 
     const mobile = isMobileFrontend();
@@ -142,6 +146,12 @@ export function openOdSyncDialog(plugin: any): void {
                                 <span>单文件上限</span>
                                 <input class="b3-text-field" id="syfe-od-maxmb" type="number" min="0" step="1" placeholder="0 = 默认(桌面 256MB);单位 MB" />
                             </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>同步内容</span>
+                                <select class="b3-select fn__flex-1" id="syfe-od-scope-profile"></select>
+                                <button class="b3-button b3-button--text" id="syfe-od-scope-edit">编辑…</button>
+                                <button class="b3-button b3-button--outline" id="syfe-od-scope-new">新建…</button>
+                            </div>
                             <div class="syfe-gitrepo__field" id="syfe-od-awake-row" style="display:none">
                                 <span>屏幕常亮</span>
                                 <label class="syfe-lansync__check">
@@ -154,9 +164,10 @@ export function openOdSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__hint">
                                 白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。<br />
-                                <b>同步内容</b>:在「设置 → OneDrive」顶部统一勾选,OneDrive 与局域网任务共用;
+                                <b>同步内容</b>:任务上方可选择一份已有配置，或点「新建…」现场创建；
+                                OneDrive 与局域网共用同一份配置库（设置 → OneDrive → 同步内容）。
                                 仅当本端目录覆盖整个工作空间或 data 根时生效。默认只同步笔记和附件;
-                                配置、外观、书签、插件与插件数据需要逐项勾选,避免把一台设备的插件配置直接覆盖到另一台。
+                                配置、外观、书签、插件与插件数据需要在该配置里勾选,避免把一台设备的插件配置直接覆盖到另一台。
                                 本端目录已经是 data/plugins 等子目录时不再过滤。<br />
                                 <b>同步方式</b>:默认「拉取推送」,先拉取远端新增/远端修改,再推送本端新增/本端修改;
                                 冲突仍按原策略让本端版本接管,云端旧版留副本。仅推送/仅拉取时只处理单方向。<br />
@@ -266,6 +277,7 @@ export function openOdSyncDialog(plugin: any): void {
         inputOf("#syfe-od-auto").value = t ? String(t.autoMinutes || 0) : "";
         inputOf("#syfe-od-live").checked = t?.liveSync === true;
         inputOf("#syfe-od-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
+        fillSyncProfileSelect(q("#syfe-od-scope-profile") as HTMLSelectElement, syncProfiles.profiles, t?.scopeId || syncProfiles.defaultId);
         taOf("#syfe-od-include").value = t?.includeRules || "";
         taOf("#syfe-od-exclude").value = t?.excludeRules || "";
         refreshRunButtons();
@@ -289,6 +301,9 @@ export function openOdSyncDialog(plugin: any): void {
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-od-auto").value) || 0)),
             liveSync: inputOf("#syfe-od-live").checked,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
+            scopeId: (q("#syfe-od-scope-profile") as HTMLSelectElement).value !== "__new__"
+                ? (q("#syfe-od-scope-profile") as HTMLSelectElement).value || undefined
+                : undefined,
             lastSyncTs: existing?.lastSyncTs,
         };
     };
@@ -318,6 +333,11 @@ export function openOdSyncDialog(plugin: any): void {
         const idx = tasks.findIndex(x => x.id === t.id);
         if (idx >= 0) tasks[idx] = t; else tasks.push(t);
         currentId = t.id;
+        if (legacyProfilesDirty) {
+            const saved = await persistSyncProfiles(plugin, syncProfiles.profiles, syncProfiles.defaultId);
+            syncProfiles = saved;
+            legacyProfilesDirty = false;
+        }
         await saveOdSyncTasks(plugin, tasks);
         startOdLiveSync(plugin);
         renderTasks();
@@ -434,6 +454,34 @@ export function openOdSyncDialog(plugin: any): void {
         renderTasks();
         fillEditor();
         setReport("");
+    });
+
+    // 同步内容配置：任务只引用 id；「新建…」立即生成一份空配置并选中
+    q("#syfe-od-scope-profile").addEventListener("change", () => {
+        const select = q("#syfe-od-scope-profile") as HTMLSelectElement;
+        if (select.value !== "__new__") return;
+        void (async () => {
+            const result = await createSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId);
+            syncProfiles = {profiles: result.profiles, defaultId: result.defaultId};
+            fillSyncProfileSelect(select, syncProfiles.profiles, result.created?.id || syncProfiles.defaultId);
+        })();
+    });
+    q("#syfe-od-scope-new").addEventListener("click", () => {
+        void (async () => {
+            const result = await createSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId);
+            syncProfiles = {profiles: result.profiles, defaultId: result.defaultId};
+            const select = q("#syfe-od-scope-profile") as HTMLSelectElement;
+            fillSyncProfileSelect(select, syncProfiles.profiles, result.created?.id || syncProfiles.defaultId);
+        })();
+    });
+    q("#syfe-od-scope-edit").addEventListener("click", () => {
+        void (async () => {
+            const select = q("#syfe-od-scope-profile") as HTMLSelectElement;
+            const profile = syncProfiles.profiles.find(item => item.id === select.value);
+            if (!profile) return;
+            syncProfiles = await editSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId, profile);
+            fillSyncProfileSelect(select, syncProfiles.profiles, profile.id);
+        })();
     });
 
     q("#syfe-od-save").addEventListener("click", () => void saveCurrent());

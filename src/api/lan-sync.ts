@@ -24,7 +24,7 @@ import {getNativeRequire} from "../utils/native-require";
 import {isNativeFsAvailable} from "./native-fs";
 import {toSystemPath, getWorkspacePath} from "../utils/system-path";
 import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-defaults";
-import {syncScopeFilter} from "../utils/sync-scope";
+import {resolveTaskSyncScope, syncScopeFilter} from "../utils/sync-scope";
 import {isKernelPath, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -138,6 +138,8 @@ export interface LanSyncTask {
     liveSync?: boolean;
     /** 本任务单文件上限(空 = 默认:桌面端不限 / 移动端按设置 20/50/100MB) */
     maxFileBytes?: number;
+    /** 引用的同步内容配置 id；空 = 用全局默认配置 */
+    scopeId?: string;
     lastSyncTs?: number;
 }
 
@@ -2462,7 +2464,7 @@ export async function runLanSyncTask(
             remoteIdentity: `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`,
             direction: task.direction,
             rules: task,
-            pathFilter: syncScopeFilter(localRoot, plugin.config?.syncContentScope),
+            pathFilter: syncScopeFilter(localRoot, resolveTaskSyncScope(plugin.config, task.scopeId)),
             preview,
             onProgress,
             maxFileBytes: task.maxFileBytes && task.maxFileBytes > 0

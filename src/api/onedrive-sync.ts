@@ -53,7 +53,7 @@ import {getOdBaseText, recordOdVersion} from "./od-versions";
 export {hasSyncBaseline};
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
-import {syncScopeFilter, type SyncScope} from "../utils/sync-scope";
+import {resolveTaskSyncScope, syncScopeFilter, type SyncScope} from "../utils/sync-scope";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
 type PluginWithConfig = Plugin & {config: any};
@@ -75,7 +75,9 @@ export interface OdSyncTask {
     /** 本地文件变化后自动推送(实时同步;桌面端) */
     liveSync?: boolean;
     maxFileBytes?: number;  // 本任务单文件上限(空 = 用 odMaxFileBytes 默认)
-    /** 任务级同步范围:默认只同步笔记/附件,思源配置与插件需显式勾选 */
+    /** 引用的同步内容配置 id；空 = 用全局默认配置 */
+    scopeId?: string;
+    /** @deprecated 旧版任务级范围；仅在没有任何新配置时兜底 */
     scope?: OdSyncScope;
     lastSyncTs?: number;
 }
@@ -923,7 +925,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
                 : odMaxFileBytes(),
             choices: options?.choices,
             signal: controller.signal,
-            pathFilter: odScopeFilter(task, plugin.config?.syncContentScope),
+            pathFilter: odScopeFilter(task, resolveTaskSyncScope(plugin.config, task.scopeId, task.scope)),
             contentHooks: {
                 autoMergeText: {
                     maxBytes: 2 * 1024 * 1024,

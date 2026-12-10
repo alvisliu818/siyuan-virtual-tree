@@ -18,12 +18,27 @@ export interface SyncScope {
     pluginData?: boolean;
 }
 
+/** 一份命名的同步内容配置；任务通过 id 引用，可被多个任务复用 */
+export interface SyncContentProfile {
+    id: string;
+    name: string;
+    scope: SyncScope;
+}
+
+export const DEFAULT_SYNC_PROFILE_ID = "default";
+
 export const DEFAULT_SYNC_SCOPE: SyncScope = {
     workspaceConfig: false,
     appearance: false,
     bookmarks: false,
     pluginFiles: false,
     pluginData: false,
+};
+
+export const DEFAULT_SYNC_PROFILE: SyncContentProfile = {
+    id: DEFAULT_SYNC_PROFILE_ID,
+    name: "默认",
+    scope: DEFAULT_SYNC_SCOPE,
 };
 
 /** 同步内容勾选项（设置页与任务表单共用同一套文案与顺序） */
@@ -41,6 +56,53 @@ export function normalizeSyncScope(raw: any): SyncScope {
         out[item.key] = raw?.[item.key] === true;
     }
     return out;
+}
+
+/** 生成一份同步内容配置的唯一 id */
+export function newSyncProfileId(): string {
+    return "sc-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+/**
+ * 规范化多份同步内容配置：
+ * - 过滤无效项、补齐 id/name、按 id 去重；
+ * - 一份都没有时，用旧版单份 scope 生成“默认”，保证升级后行为不变。
+ */
+export function normalizeSyncProfiles(raw: any, legacyScope?: any): SyncContentProfile[] {
+    const out: SyncContentProfile[] = [];
+    if (Array.isArray(raw)) {
+        for (const item of raw) {
+            if (!item || typeof item !== "object") continue;
+            let id = typeof item.id === "string" && item.id.trim() ? item.id.trim() : newSyncProfileId();
+            if (out.some(profile => profile.id === id)) id = newSyncProfileId();
+            const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : `同步内容配置 ${out.length + 1}`;
+            out.push({id, name, scope: normalizeSyncScope(item.scope)});
+        }
+    }
+    if (out.length > 0) return out;
+    return [{
+        ...DEFAULT_SYNC_PROFILE,
+        scope: normalizeSyncScope(legacyScope),
+    }];
+}
+
+/** 按 id 找配置；找不到时回退第一份，保证永远有一份可用 */
+export function resolveSyncProfile(profiles: SyncContentProfile[], id?: string): SyncContentProfile {
+    return profiles.find(profile => profile.id === id) || profiles[0] || {
+        ...DEFAULT_SYNC_PROFILE,
+        scope: {...DEFAULT_SYNC_SCOPE},
+    };
+}
+
+/** 任务解析最终范围：任务选中的配置 → 全局默认配置 → 旧版任务自带 scope */
+export function resolveTaskSyncScope(config: any, scopeId?: string, fallbackScope?: SyncScope): SyncScope {
+    // 没有 scopeId 的旧任务优先用自己任务里存的范围，保持升级前行为
+    if (!scopeId && fallbackScope) return normalizeSyncScope(fallbackScope);
+    const profiles = normalizeSyncProfiles(config?.syncContentProfiles, config?.syncContentScope ?? fallbackScope);
+    const wanted = scopeId && profiles.some(profile => profile.id === scopeId)
+        ? scopeId
+        : config?.syncContentDefaultId;
+    return resolveSyncProfile(profiles, wanted).scope;
 }
 
 /** 把任务本端根映射到工作空间相对路径;不在工作空间内返回 undefined(范围开关不生效)。 */

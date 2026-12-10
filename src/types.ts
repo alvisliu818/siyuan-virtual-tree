@@ -1,5 +1,5 @@
 import {DEFAULT_INDEX_BLACKLIST, DEFAULT_INDEX_WHITELIST} from "./utils/index-filter";
-import {DEFAULT_SYNC_SCOPE, type SyncScope} from "./utils/sync-scope";
+import {DEFAULT_SYNC_PROFILE, DEFAULT_SYNC_SCOPE, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
 
 // 思源内核 /api/file/readDir 返回的目录项
 export interface DirEntry {
@@ -122,9 +122,12 @@ export interface EditorConfig {
     odSyncTasks: string;             // OneDrive 云同步任务列表(JSON 数组,见 api/onedrive-sync.ts OdSyncTask)
     odSyncOnStartup: boolean;        // OneDrive 启动后立即检查一轮(关闭则等任务自己的自动间隔)
     odMobileStatusEnabled: boolean;  // 移动端右下角 OneDrive 同步状态浮标(默认关闭)
-    /** 同步内容范围（OneDrive 与局域网同步共用）：工作空间根/data 根等大范围任务里
-     *  勾选后才同步 conf、外观、书签、插件文件、插件数据；笔记与附件始终同步。 */
+    /** 同步内容范围（旧版单份字段；仅用于升级迁移和回退兼容，新代码读 syncContentProfiles） */
     syncContentScope: SyncScope;
+    /** 多份命名的同步内容配置；OneDrive / 局域网任务按 id 引用 */
+    syncContentProfiles: SyncContentProfile[];
+    /** 任务未显式选择时使用的同步内容配置 id */
+    syncContentDefaultId: string;
     mobileKeepScreenAwake: boolean;  // 移动端单独开关:不区分是否在同步,都保持屏幕常亮
     webdavSyncTasks: string;         // WebDAV 同步任务列表(JSON 数组,见 api/webdav-sync.ts WebdavSyncTask)
     s3SyncTasks: string;             // S3 同步任务列表(JSON 数组,见 api/s3-sync.ts S3SyncTask)
@@ -454,6 +457,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     odSyncOnStartup: false,           // 默认不在启动后立即检查,等任务自己的自动间隔
     odMobileStatusEnabled: false,     // 移动端同步状态浮标默认关闭,避免遮挡界面
     syncContentScope: DEFAULT_SYNC_SCOPE,
+    syncContentProfiles: [{...DEFAULT_SYNC_PROFILE, scope: {...DEFAULT_SYNC_SCOPE}}],
+    syncContentDefaultId: DEFAULT_SYNC_PROFILE.id,
     mobileKeepScreenAwake: false,     // 移动端独立常亮默认关闭;同步期间仍会自动临时常亮
     webdavSyncTasks: "",             // 空 = 无 WebDAV 同步任务
     s3SyncTasks: "",                 // 空 = 无 S3 同步任务

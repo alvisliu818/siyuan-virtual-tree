@@ -22,6 +22,7 @@ import {
     startLanSyncLiveSync,
 } from "../api/lan-sync-runtime";
 import {isMobileFrontend} from "../utils/platform";
+import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -36,6 +37,8 @@ export function openLanSyncDialog(plugin: any): void {
     // 对端地址填桌面端服务端(http://桌面机IP:39099)。服务端本身仅桌面端可开。
     let tasks: LanSyncTask[] = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     let currentId: string = tasks[0]?.id || "";
+    let syncProfiles = loadSyncProfiles(plugin);
+    let legacyProfilesDirty = attachLegacyTaskProfiles(syncProfiles.profiles, tasks);
     let syncing = false;
 
     const dialog = new Dialog({
@@ -82,14 +85,21 @@ export function openLanSyncDialog(plugin: any): void {
                                 <span>单文件上限</span>
                                 <input class="b3-text-field" id="syfe-ls-maxmb" type="number" min="0" step="1" placeholder="0 = 默认(桌面端不限,受磁盘空间限制 / 移动端按设置 20/50/100MB);单位 MB" />
                             </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>同步内容</span>
+                                <select class="b3-select" id="syfe-ls-scope-profile" style="flex:1"></select>
+                                <button class="b3-button b3-button--text" id="syfe-ls-scope-edit">编辑…</button>
+                                <button class="b3-button b3-button--outline" id="syfe-ls-scope-new">新建…</button>
+                            </div>
                         </div>
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__hint">
                                 白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。示例:<code>\\.md$</code>、<code>assets/</code>、<code>temp/.*\\.log</code><br />
                                 <b>默认忽略</b>:桌面端任务会跳过设置里的「桌面端同步忽略路径」(默认 <code>data/external</code>,可修改或留空关闭);移动端以它为根的任务不受影响。<br />
-                                <b>同步内容</b>:与 OneDrive 共用「设置 → OneDrive → 同步内容（共用）」;仅当本端根覆盖整个工作空间或 data 根时生效,
-                                笔记与附件始终同步,配置/外观/书签/插件文件/插件数据需勾选后才同步。<br />
+                                <b>同步内容</b>:任务上方可选择一份已有配置，或点「新建…」现场创建；
+                                配置库与 OneDrive 共用（设置 → OneDrive → 同步内容）。仅当本端根覆盖整个工作空间或 data 根时生效,
+                                笔记与附件始终同步,配置/外观/书签/插件文件/插件数据需在该配置里勾选后才同步。<br />
                                 <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头),文件经思源内核 API 读写;
                                 服务端仅桌面端可开,对端地址填桌面机 IP。
                             </div>
@@ -165,6 +175,7 @@ export function openLanSyncDialog(plugin: any): void {
         inputOf("#syfe-ls-auto").value = t ? String(t.autoMinutes || 0) : "";
         inputOf("#syfe-ls-live").checked = t?.liveSync === true;
         inputOf("#syfe-ls-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
+        fillSyncProfileSelect(q("#syfe-ls-scope-profile") as HTMLSelectElement, syncProfiles.profiles, t?.scopeId || syncProfiles.defaultId);
         taOf("#syfe-ls-include").value = t?.includeRules || "";
         taOf("#syfe-ls-exclude").value = t?.excludeRules || "";
         remoteRootSel.innerHTML = t?.remoteRootId
@@ -191,6 +202,9 @@ export function openLanSyncDialog(plugin: any): void {
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-ls-auto").value) || 0)),
             liveSync: inputOf("#syfe-ls-live").checked,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
+            scopeId: (q("#syfe-ls-scope-profile") as HTMLSelectElement).value !== "__new__"
+                ? (q("#syfe-ls-scope-profile") as HTMLSelectElement).value || undefined
+                : undefined,
             lastSyncTs: existing?.lastSyncTs,
         };
     };
@@ -217,6 +231,11 @@ export function openLanSyncDialog(plugin: any): void {
         const idx = tasks.findIndex(x => x.id === t.id);
         if (idx >= 0) tasks[idx] = t; else tasks.push(t);
         currentId = t.id;
+        if (legacyProfilesDirty) {
+            const saved = await persistSyncProfiles(plugin, syncProfiles.profiles, syncProfiles.defaultId);
+            syncProfiles = saved;
+            legacyProfilesDirty = false;
+        }
         await saveLanSyncTasks(plugin, tasks);
         startLanSyncLiveSync(plugin);
         renderTasks();
@@ -286,6 +305,33 @@ export function openLanSyncDialog(plugin: any): void {
         fillEditor();
         setReport(null, "");
         refreshRunButtons();
+    });
+
+    q("#syfe-ls-scope-profile").addEventListener("change", () => {
+        const select = q("#syfe-ls-scope-profile") as HTMLSelectElement;
+        if (select.value !== "__new__") return;
+        void (async () => {
+            const result = await createSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId);
+            syncProfiles = {profiles: result.profiles, defaultId: result.defaultId};
+            fillSyncProfileSelect(select, syncProfiles.profiles, result.created?.id || syncProfiles.defaultId);
+        })();
+    });
+    q("#syfe-ls-scope-new").addEventListener("click", () => {
+        void (async () => {
+            const result = await createSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId);
+            syncProfiles = {profiles: result.profiles, defaultId: result.defaultId};
+            const select = q("#syfe-ls-scope-profile") as HTMLSelectElement;
+            fillSyncProfileSelect(select, syncProfiles.profiles, result.created?.id || syncProfiles.defaultId);
+        })();
+    });
+    q("#syfe-ls-scope-edit").addEventListener("click", () => {
+        void (async () => {
+            const select = q("#syfe-ls-scope-profile") as HTMLSelectElement;
+            const profile = syncProfiles.profiles.find(item => item.id === select.value);
+            if (!profile) return;
+            syncProfiles = await editSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId, profile);
+            fillSyncProfileSelect(select, syncProfiles.profiles, profile.id);
+        })();
     });
 
     q("#syfe-ls-save").addEventListener("click", () => void saveCurrent());
