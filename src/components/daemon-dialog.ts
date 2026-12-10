@@ -34,7 +34,7 @@ export function openDaemonDialog(): void {
         width: "620px",
         content: `<div class="b3-dialog__content syfe-daemon">
     <div class="syfe-daemon__hint">
-        属性索引、OCR、长任务都在独立的后台进程里跑，不占编辑器主线程；开启托盘后关掉思源也会常驻，右下角图标可随时停止。
+        属性索引、OCR、长任务都在独立的后台进程里跑，不占编辑器主线程；开启托盘后思源运行期间常驻，退出思源时后台服务一并结束，右下角图标可随时停止。
     </div>
     <div class="syfe-daemon__status" id="syfe-daemon-status">检测中…</div>
     <div class="syfe-daemon__actions">
@@ -50,7 +50,7 @@ export function openDaemonDialog(): void {
         </label>
         <label class="syfe-daemon__check">
             <input type="checkbox" id="syfe-daemon-tray" />
-            <span>托盘常驻（关闭思源后继续运行，空闲不退出）</span>
+            <span>托盘常驻（思源运行期间常驻、空闲不退出；退出思源即结束）</span>
         </label>
         <label class="syfe-daemon__field">
             <span>空闲退出（分钟，0 = 不退出）</span>
@@ -92,6 +92,7 @@ export function openDaemonDialog(): void {
                 <span>OCR 引擎</span><span>${ocr}</span>
                 <span>索引缓存</span><span>${health.index?.cached ?? 0} 篇</span>
                 <span>空闲退出</span><span>${(health.idleMinutes ?? 0) > 0 ? `${health.idleMinutes} 分钟（剩余 ${fmtDuration(health.idleLeftMs)}）` : "不退出（托盘常驻）"}</span>
+                <span>跟随内核</span><span>${health.kernelPort ? `退出思源后自动结束（内核端口 ${health.kernelPort}）` : "未启用"}</span>
                 <span>进行中任务</span><span>${health.jobs?.length ? health.jobs.map(j => `${j.kind}:${j.detail}`).join("、") : "无"}</span>
             </div>`;
     };

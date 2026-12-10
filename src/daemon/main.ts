@@ -7,6 +7,7 @@
 //   - 只监听 127.0.0.1 的随机端口，请求必须带一次性 token（每次启动重新生成）；
 //   - 把端口/token/pid 写进插件数据目录的 daemon.json，前端读它来发现；
 //   - 空闲 N 分钟自动退出（托盘常驻时 N=0，不退出）；
+//   - 给了 --kernel-port 就跟随思源内核：内核退出后约 12 秒内自行退出，不留孤儿；
 //   - OCR 用**常驻 Python worker**（stdin/stdout JSON 行），引擎只加载一次；
 //   - 属性扫描直接走 fs（比内核 readDir 快一到两个数量级），按 mtime+size 增量，
 //     缓存落盘，重启后第一次扫描也只读变化的文件。
@@ -33,6 +34,8 @@ interface Args {
     workspace: string;
     idleMinutes: number;
     tray: boolean;
+    /** 思源内核 HTTP 端口；给了就跟随内核退出（内核没了服务也退） */
+    kernelPort: number;
 }
 
 interface JobInfo {
@@ -46,7 +49,7 @@ const VERSION = typeof __SYFE_VERSION__ === "string" ? __SYFE_VERSION__ : "0.0.0
 
 // ===== 参数 =====
 function parseArgs(argv: string[]): Args {
-    const out: Args = {dataDir: "", workspace: "", idleMinutes: 30, tray: false};
+    const out: Args = {dataDir: "", workspace: "", idleMinutes: 30, tray: false, kernelPort: 0};
     for (let i = 0; i < argv.length; i++) {
         const key = argv[i];
         const val = argv[i + 1];
@@ -55,6 +58,10 @@ function parseArgs(argv: string[]): Args {
             i++;
         } else if (key === "--workspace" && val) {
             out.workspace = val;
+            i++;
+        } else if (key === "--kernel-port" && val) {
+            const n = Number(val);
+            out.kernelPort = Number.isFinite(n) && n > 0 && n < 65536 ? Math.round(n) : 0;
             i++;
         } else if (key === "--idle" && val) {
             const n = Number(val);
@@ -656,6 +663,7 @@ function health(): any {
         idleLeftMs: args.idleMinutes > 0 ? Math.max(0, args.idleMinutes * 60000 - (Date.now() - lastActivity)) : -1,
         workspace: args.workspace,
         tray: args.tray,
+        kernelPort: args.kernelPort,
         ocr: {warm: ocr.alive, model: ocr.modelLoaded},
         index: {cached: indexCache.size},
         jobs: [...jobs.values()],
@@ -747,6 +755,69 @@ function shutdown(reason: string): void {
     setTimeout(() => process.exit(0), 3000);
 }
 
+// ===== 跟随思源内核退出 =====
+// 用户要求：退出思源时后台服务一并退出，不再留托盘孤儿。
+// 判活只探内核 HTTP 端口：任意响应（含 401）都说明内核在；连接被拒/超时才计失败，
+// 连续 3 次（约 12 秒）才退，避免内核卡顿或重启的瞬间把服务带走。
+const KERNEL_WATCH_INTERVAL_MS = 4000;
+const KERNEL_WATCH_STRIKES = 3;
+
+function pingKernel(port: number): Promise<boolean> {
+    return new Promise((resolve) => {
+        let settled = false;
+        let timer: any = null;
+        const finish = (alive: boolean) => {
+            if (settled) return;
+            settled = true;
+            if (timer) clearTimeout(timer);
+            resolve(alive);
+        };
+        const req = http.request({
+            host: "127.0.0.1",
+            port,
+            path: "/api/system/version",
+            method: "GET",
+            timeout: 2500,
+        }, (res) => {
+            res.resume();
+            finish(true);
+        });
+        timer = setTimeout(() => {
+            req.destroy();
+            finish(false);
+        }, 3000);
+        req.on("timeout", () => {
+            req.destroy();
+            finish(false);
+        });
+        req.on("error", () => finish(false));
+        req.end();
+    });
+}
+
+function startKernelWatchdog(): void {
+    if (!args.kernelPort) {
+        log("未提供 --kernel-port，退出思源时不跟随退出");
+        return;
+    }
+    let strikes = 0;
+    log(`kernel watchdog: 127.0.0.1:${args.kernelPort}`);
+    setInterval(() => {
+        if (shuttingDown) return;
+        void pingKernel(args.kernelPort).then((alive) => {
+            if (shuttingDown) return;
+            if (alive) {
+                if (strikes) log("kernel watchdog: 内核恢复响应，重新计数");
+                strikes = 0;
+                return;
+            }
+            strikes++;
+            log(`kernel watchdog: 内核无响应 ${strikes}/${KERNEL_WATCH_STRIKES}`);
+            if (strikes >= KERNEL_WATCH_STRIKES) shutdown("kernel-exit");
+        });
+    }, KERNEL_WATCH_INTERVAL_MS).unref();
+}
+
 const server = http.createServer((req, res) => {
     handle(req, res).catch((e) => {
         log(`unhandled: ${(e as Error)?.stack || e}`);
@@ -772,6 +843,7 @@ server.listen(0, "127.0.0.1", () => {
         workspace: args.workspace,
         idleMinutes: args.idleMinutes,
         tray: args.tray,
+        kernelPort: args.kernelPort,
     };
     const tmp = discoveryFile + ".tmp";
     fs.writeFileSync(tmp, JSON.stringify(info, null, 2), {encoding: "utf8"});
@@ -789,6 +861,8 @@ if (args.idleMinutes > 0) {
         if (Date.now() - lastActivity > args.idleMinutes * 60000) shutdown("idle");
     }, 30000).unref();
 }
+
+startKernelWatchdog();
 
 process.on("SIGTERM", () => shutdown("sigterm"));
 process.on("SIGINT", () => shutdown("sigint"));
