@@ -80,7 +80,7 @@ export function openLanSyncDialog(plugin: any): void {
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>单文件上限</span>
-                                <input class="b3-text-field" id="syfe-ls-maxmb" type="number" min="0" step="1" placeholder="0 = 默认(桌面 50MB / 移动端 20MB);单位 MB" />
+                                <input class="b3-text-field" id="syfe-ls-maxmb" type="number" min="0" step="1" placeholder="0 = 默认(桌面 2048MB 分片续传 / 移动端 20MB);单位 MB" />
                             </div>
                         </div>
                         <div class="syfe-gitrepo__sec">
