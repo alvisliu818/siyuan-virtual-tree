@@ -205,6 +205,9 @@ export interface EditorConfig {
     newDocNotebook: string;
     // 目标笔记本下的子路径(如 "journal",斜杠分隔多级;空 = 笔记本根)
     newDocSubPath: string;
+    // 父文档 ID:填了就在这篇文档下创建(优先级高于 newDocNotebook + newDocSubPath);
+    // 空 = 沿用笔记本模式。右键「新建思源文档链接」也按这个落点建文档
+    newDocParentId: string;
     // 右键的是**文件**时,新文档名默认与文件同名(取主名去扩展名);关闭则默认留空
     newDocSameName: boolean;
     // 日志流(Journals)目标位置:笔记本 ID(空 = 沿用 newDocNotebook,再退到第一个未关闭笔记本)
@@ -508,6 +511,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     // 右键「新建思源文档」:默认用第一个未关闭笔记本、建在笔记本根;文件同名预填默认开
     newDocNotebook: "",
     newDocSubPath: "",
+    newDocParentId: "",
     newDocSameName: true,
     // 日志流:默认沿用「新建思源文档」的笔记本,目录 journals,文件名 ISO 日期
     journalNotebook: "",

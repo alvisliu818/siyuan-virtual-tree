@@ -4,8 +4,9 @@
 //   - 其余(文件夹 / 同名开关关闭)→ 留空由用户填。
 // 目标位置在设置里配置(「文件与打开」页:目标笔记本 + 子路径),对话框里只展示与填名。
 import {Dialog, showMessage} from "siyuan";
-import {createDocWithMd, lsNotebooks, querySQL, getBlockAttrs, setBlockAttrs} from "../api/file";
+import {createDocWithMd, lsNotebooks, querySQL, getBlockAttrs, setBlockAttrs, getBlockInfo, getHPathByID, readDir, writeFile} from "../api/file";
 import {addMountItem} from "../mount-tree";
+import {joinPath} from "../utils/path";
 
 // 文件主名:去最后一个扩展名(".lock" 这类点开头隐藏文件整名保留)
 export function fileBaseName(p: string): string {
@@ -18,9 +19,13 @@ export interface NewDocTarget {
     notebook: string;
     notebookName: string;
     subPath: string;
+    /** 父文档 ID:有值时就建在它下面,忽略 subPath */
+    parentId?: string;
+    /** 父文档的 HPath(以 / 开头),用于展示与拼路径 */
+    parentHPath?: string;
 }
 
-// 解析设置里的目标位置:指定笔记本不存在(已删/已关)时回退第一个未关闭笔记本。
+// 解析设置里的目标位置:父文档优先;否则指定笔记本(不存在/已关时回退第一个未关闭笔记本)。
 // 返回 null = 没有任何可用笔记本。
 export async function resolveNewDocTarget(config: any): Promise<NewDocTarget | null> {
     let list: any[] = [];
@@ -32,10 +37,45 @@ export async function resolveNewDocTarget(config: any): Promise<NewDocTarget | n
     const open = list.filter((n: any) => n && n.id && !n.closed);
     if (open.length === 0) return null;
     const conf = config || {};
+    // 父文档模式:取它的所属笔记本与 HPath;取不到(已删/ID 写错)就静默退回笔记本模式
+    const parentRaw = String(conf.newDocParentId || "").trim();
+    if (parentRaw) {
+        try {
+            const info = await getBlockInfo(parentRaw);
+            const box = String(info?.box || "");
+            const hpath = String((await getHPathByID(parentRaw)) || "");
+            if (box && hpath) {
+                const nb = open.find((n: any) => n.id === box);
+                return {
+                    notebook: box,
+                    notebookName: String(nb?.name || box),
+                    subPath: "",
+                    parentId: parentRaw,
+                    parentHPath: hpath,
+                };
+            }
+        } catch {
+            // 父文档不可用:退回下面的笔记本模式
+        }
+    }
     const picked = open.find((n: any) => n.id === conf.newDocNotebook) || open[0];
     // 子路径:剥两端斜杠,保留用户写的 "a/b" 形态(内核 hpath 按段拼接)
     const sub = String(conf.newDocSubPath || "").replace(/^[\\/]+/, "").replace(/[\\/]+$/, "");
     return {notebook: picked.id, notebookName: String(picked.name || picked.id), subPath: sub};
+}
+
+// 目标路径的人类可读形态:父文档模式 = 父 HPath/名字;笔记本模式 = /子路径/名字
+function targetHPath(target: NewDocTarget, name: string): string {
+    if (target.parentId) return `${target.parentHPath || ""}/${name}`;
+    return joinHPath(target.subPath, name);
+}
+
+// 在解析出的位置上建文档,返回新文档 id
+async function createDocInTarget(target: NewDocTarget, name: string): Promise<string> {
+    if (target.parentId) return await createDocWithMd(target.notebook, "/" + name, "", target.parentId);
+    // 先逐级确保父级存在(见 ensureParentChain 注释),再以 parentID 挂到最深父级下
+    const parentID = await ensureParentChain(target.notebook, target.subPath);
+    return await createDocWithMd(target.notebook, "/" + name, "", parentID || undefined);
 }
 
 // hpath = 笔记本内人类可读路径,如 "/journal/读书笔记";subPath 为空时直接 "/名字"
@@ -116,7 +156,7 @@ export async function openCreateSiyuanDocDialog(
         showMessage("没有已打开的笔记本,无法新建思源文档", 3500, "error");
         return;
     }
-    const locText = joinHPath(target.subPath, defaultName || "未命名文档");
+    const locText = targetHPath(target, defaultName || "未命名文档");
     const absPath = toAbsoluteSourcePath(sourcePath || "");
     // 别名 = 绝对路径\文档名:文档名按路径段接在来源路径后(形如文档是它下面的文件),
     // 路径前缀稳定可 LIKE 反查;尾部文档名区分同源多文档
@@ -127,7 +167,7 @@ export async function openCreateSiyuanDocDialog(
             <div class="b3-dialog__content">
                 <div style="margin-bottom:6px;">文档名称</div>
                 <input class="b3-text-field fn__block" id="syfe-newdoc-name" placeholder="未命名文档" value="${defaultName.replace(/"/g, "&quot;")}" />
-                <div style="margin-top:8px;font-size:12px;opacity:.7;">创建到:${target.notebookName} ${target.subPath ? "/ " + target.subPath : ""}(目标位置可在设置 →「文件与打开」→「新建思源文档」中修改)</div>
+                <div style="margin-top:8px;font-size:12px;opacity:.7;">创建到:${target.notebookName} ${target.parentId ? (target.parentHPath || "") : (target.subPath ? "/ " + target.subPath : "")}(目标位置可在设置 →「文件与打开」→「新建思源文档」中修改)</div>
                 <div class="syfe-newdoc__preview" style="margin-top:4px;font-size:12px;opacity:.55;">${locText}</div>
                 ${aliasHint ? `<div class="syfe-newdoc__alias" style="margin-top:4px;font-size:12px;opacity:.55;">创建后设置别名:${aliasHint.replace(/"/g, "&quot;")}</div>` : ""}
             </div>
@@ -147,11 +187,9 @@ export async function openCreateSiyuanDocDialog(
             showMessage("请填写文档名称", 2000, "error");
             return;
         }
-        const hpath = joinHPath(target.subPath, name);
+        const hpath = targetHPath(target, name);
         try {
-            // 先逐级确保父级存在(见 ensureParentChain 注释),再以 parentID 挂到最深父级下
-            const parentID = await ensureParentChain(target.notebook, target.subPath);
-            const id = await createDocWithMd(target.notebook, "/" + name, "", parentID || undefined);
+            const id = await createDocInTarget(target, name);
             close();
             if (!id) {
                 showMessage(`创建失败:内核未返回文档 id(${hpath})`, 3500, "error");
@@ -186,7 +224,7 @@ export async function openCreateSiyuanDocDialog(
     // 名字变化时同步预览路径
     inputEl.addEventListener("input", () => {
         const name = inputEl.value.trim() || "未命名文档";
-        previewEl.textContent = joinHPath(target.subPath, name);
+        previewEl.textContent = targetHPath(target, name);
     });
     inputEl.addEventListener("keydown", (e: KeyboardEvent) => {
         if (e.key === "Enter") {
@@ -199,4 +237,137 @@ export async function openCreateSiyuanDocDialog(
     inputEl.focus();
     // 有默认名时全选,直接输入即覆盖
     if (defaultName) inputEl.select();
+}
+
+// ===== 新建思源文档链接(.url) =====
+// 右键文件夹:先在设置指定的位置(父文档优先,否则笔记本 + 子路径)建一篇思源文档,
+// 再在那个文件夹里生成一个 .url 指向它。双击 .url 走 siyuan://blocks/<id> 直接打开。
+// 文件名取文档名(Windows 非法字符替换为 _),重名自动加 " (2)"。
+
+const WINDOWS_BAD_CHARS = /[\\/:*?"<>|]/g;
+
+/** 文档名 → 安全的 .url 文件名(不含扩展名) */
+export function toUrlFileName(name: string): string {
+    let s = String(name || "").replace(WINDOWS_BAD_CHARS, "_").replace(/[\r\n\t]+/g, " ").trim();
+    s = s.replace(/[. ]+$/g, ""); // Windows 不允许文件名以点或空格结尾
+    if (!s) s = "思源文档";
+    if (s.length > 80) s = s.slice(0, 80).trim();
+    return s;
+}
+
+// .url 是 INI 格式,换行必须是 CRLF;IconFile 用当前思源可执行文件(拿不到就不写)
+function buildInternetShortcut(docId: string): string {
+    const exe = String((window as any).process?.execPath || "").trim();
+    const lines = ["[InternetShortcut]", `URL=siyuan://blocks/${docId}`];
+    if (exe) lines.push(`IconFile=${exe},0`);
+    return lines.join("\r\n") + "\r\n";
+}
+
+export interface CreatedDocLink {
+    id: string;
+    title: string;
+    /** 写成功的文件名;写失败时为空串 */
+    fileName: string;
+    filePath: string;
+}
+
+/** 在 dirPath 里生成一个指向新建思源文档的 .url;取消返回 null,仅建了文档但写文件失败时 fileName 为空 */
+export async function createSiyuanDocLinkFile(plugin: any, dirPath: string): Promise<CreatedDocLink | null> {
+    const target = await resolveNewDocTarget(plugin?.config);
+    if (!target) {
+        showMessage("没有已打开的笔记本,无法新建思源文档", 3500, "error");
+        return null;
+    }
+    const name = await promptDocLinkName(target);
+    if (!name) return null;
+    let id = "";
+    try {
+        id = await createDocInTarget(target, name);
+    } catch (e) {
+        showMessage(`创建思源文档失败: ${(e as Error)?.message || e}`, 4000, "error");
+        return null;
+    }
+    if (!id) {
+        showMessage(`创建失败:内核未返回文档 id(${targetHPath(target, name)})`, 4000, "error");
+        return null;
+    }
+    // 文件名去重:列一次目录,冲突就加 " (n)"
+    const base = toUrlFileName(name);
+    let fileName = base + ".url";
+    try {
+        const entries = (await readDir(dirPath)) || [];
+        const used = new Set(entries.map((x: any) => String(x?.name || "").toLowerCase()));
+        let n = 2;
+        while (used.has(fileName.toLowerCase())) fileName = `${base} (${n++}).url`;
+    } catch {
+        // 列不了目录(远端抖动等)就按原名写,覆盖同名
+    }
+    const filePath = joinPath(dirPath, fileName);
+    try {
+        await writeFile(filePath, buildInternetShortcut(id));
+    } catch (e) {
+        showMessage(`思源文档已创建(${targetHPath(target, name)}),但链接文件写入失败: ${(e as Error)?.message || e}`, 6000, "error");
+        return {id, title: name, fileName: "", filePath: ""};
+    }
+    return {id, title: name, fileName, filePath};
+}
+
+function promptDocLinkName(target: NewDocTarget): Promise<string | null> {
+    return new Promise(resolve => {
+        const where = target.parentId
+            ? `${target.notebookName}${target.parentHPath || ""}`
+            : `${target.notebookName}${target.subPath ? " / " + target.subPath : ""}`;
+        let done = false;
+        const dialog: Dialog = new Dialog({
+            title: "新建思源文档链接",
+            width: "460px",
+            content: `
+                <div class="b3-dialog__content">
+                    <div style="margin-bottom:6px;">文档名称</div>
+                    <input class="b3-text-field fn__block" id="syfe-doclink-name" placeholder="未命名文档" />
+                    <div style="margin-top:8px;font-size:12px;opacity:.7;">创建到:${where}</div>
+                    <div class="syfe-doclink__file" style="margin-top:4px;font-size:12px;opacity:.55;">将生成:未命名文档.url</div>
+                    <div style="margin-top:6px;font-size:12px;opacity:.55;">落点可在 设置 →「文件与打开」→「新建思源文档」里改;父文档优先于笔记本 + 子路径。</div>
+                </div>
+                <div class="b3-dialog__action">
+                    <button class="b3-button b3-button--cancel" id="syfe-doclink-cancel">取消</button>
+                    <button class="b3-button b3-button--text" id="syfe-doclink-ok">创建</button>
+                </div>`,
+            destroyCallback: () => {
+                if (done) return;
+                done = true;
+                resolve(null);
+            },
+        });
+        const inputEl = dialog.element.querySelector("#syfe-doclink-name") as HTMLInputElement;
+        const fileEl = dialog.element.querySelector(".syfe-doclink__file") as HTMLElement;
+        const finish = (value: string | null) => {
+            if (done) return;
+            done = true;
+            dialog.destroy();
+            resolve(value);
+        };
+        const syncPreview = () => {
+            const name = inputEl.value.trim() || "未命名文档";
+            fileEl.textContent = `将生成:${toUrlFileName(name)}.url`;
+        };
+        const submit = () => {
+            const name = inputEl.value.trim();
+            if (!name) {
+                showMessage("请填写文档名称", 2000, "error");
+                return;
+            }
+            finish(name);
+        };
+        inputEl.addEventListener("input", syncPreview);
+        inputEl.addEventListener("keydown", (e: KeyboardEvent) => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                submit();
+            }
+        });
+        dialog.element.querySelector("#syfe-doclink-ok")!.addEventListener("click", submit);
+        dialog.element.querySelector("#syfe-doclink-cancel")!.addEventListener("click", () => finish(null));
+        inputEl.focus();
+    });
 }
