@@ -16,6 +16,8 @@ export interface DaemonInfo {
     workspace?: string;
     idleMinutes?: number;
     tray?: boolean;
+    /** 跟随的思源内核端口（0/undefined = 不跟随内核退出，老版本 daemon 没有这个字段） */
+    kernelPort?: number;
 }
 
 export interface DaemonHealth extends DaemonInfo {
@@ -43,6 +45,12 @@ function node(): {fs: any; path: any; cp: any} {
 
 function workspaceDir(): string {
     return String((window as any).siyuan?.config?.system?.workspaceDir || "").replace(/[\\/]+$/, "");
+}
+
+/** 内核 HTTP 端口：渲染进程本身就挂在内核端口上，直接取 location.port。 */
+function kernelApiPort(): number {
+    const p = Number(window.location.port);
+    return Number.isFinite(p) && p > 0 && p < 65536 ? Math.round(p) : 0;
 }
 
 /** 插件数据目录（petal）：daemon.json / index-cache.json / prefs 都放这里。 */
@@ -77,6 +85,7 @@ export function readDaemonInfo(): DaemonInfo | null {
             workspace: raw.workspace ? String(raw.workspace) : undefined,
             idleMinutes: Number(raw.idleMinutes) || 0,
             tray: !!raw.tray,
+            kernelPort: Number(raw.kernelPort) || 0,
         };
     } catch {
         return null;
@@ -145,13 +154,32 @@ export function saveDaemonPrefs(prefs: DaemonPrefs): void {
 
 let starting: Promise<DaemonInfo> | null = null;
 
+/** 让指定 daemon 自行退出（不等待进程真正消失）。 */
+async function askDaemonExit(info: DaemonInfo): Promise<void> {
+    try {
+        await fetchJson(`http://127.0.0.1:${info.port}/shutdown`, {
+            method: "POST",
+            headers: {"x-syfe-token": info.token},
+        }, 3000);
+    } catch {
+        // 已经没了也算达到目的
+    }
+}
+
 /** 确保 daemon 在跑：探活 → 失败则拉起 → 轮询到就绪。 */
 export async function ensureDaemon(
     prefs: DaemonPrefs = loadDaemonPrefs(),
     onStatus?: (text: string) => void,
 ): Promise<DaemonInfo> {
+    const kernelPort = kernelApiPort();
     const alive = await pingDaemon();
-    if (alive) return alive;
+    // 老版本 daemon 没跟随内核（kernelPort 缺失/不一致）：先请它退出，再按新参数拉起，
+    // 否则退出思源后它会一直挂着托盘。
+    if (alive && (!kernelPort || Number(alive.kernelPort) === kernelPort)) return alive;
+    if (alive) {
+        await askDaemonExit(alive);
+        await new Promise(r => window.setTimeout(r, 600));
+    }
     if (starting) return starting;
     starting = (async () => {
         const {fs, path, cp} = node();
@@ -165,6 +193,7 @@ export async function ensureDaemon(
         if (!execPath) throw new Error("拿不到 Electron 可执行文件路径");
         const idle = prefs.tray ? 0 : Math.max(0, Math.round(prefs.idleMinutes));
         const argv = [js, "--data-dir", dir, "--workspace", ws, "--idle", String(idle)];
+        if (kernelPort) argv.push("--kernel-port", String(kernelPort));
         if (prefs.tray) argv.push("--tray");
         onStatus?.("正在启动后台服务…");
         const child = cp.spawn(execPath, argv, {
