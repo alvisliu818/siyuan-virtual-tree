@@ -158,6 +158,7 @@ import {openCustomMenuEditor} from "./components/custom-menu-dialog";
 import {openDailyLogDialog} from "./components/daily-log-dialog";
 import {setCommandHost} from "./utils/command-registry";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
+import {openDevicePushDialog} from "./components/device-push-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {openUnusedAttachmentsDialog} from "./components/unused-attachments-dialog";
 import {openSafeRenameDialog} from "./components/safe-rename-dialog";
@@ -1062,6 +1063,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openDiagnostics",
             hotkey: "",
             callback: () => openDiagnosticsDialog(this as any),
+        });
+        // 命令:向局域网内另一台思源推送一条消息(snackbar)
+        this.addCommand({
+            langKey: "devicePush",
+            hotkey: "",
+            callback: () => openDevicePushDialog(this as any),
         });
         this.addCommand({
             langKey: "openVaultSnapshot",
@@ -4343,6 +4350,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             showMessage(`设备隧道: ${text}${st.error ? "(" + st.error + ")" : ""}`, 3000, st.state === "connected" ? "info" : "error");
         });
         addRow("lanSync", "隧道连接状态", "查看设备隧道当前是否已连上服务端", lanSyncAgentStatusBtn);
+
+        // 设备消息推送:向同一局域网内另一台思源发一条 snackbar(独立于同步任务)
+        const devicePushBtn = document.createElement("button");
+        devicePushBtn.className = "b3-button b3-button--outline";
+        devicePushBtn.textContent = "发送消息…";
+        devicePushBtn.addEventListener("click", () => openDevicePushDialog(this as any));
+        addRow("lanSync", "设备消息推送", "向同一局域网内的另一台思源(手机/另一台电脑)弹一条提示:填对方「IP:6806」和它的 API token(设置 → 关于)。设备列表保存在插件数据 push-devices.json;桌面端与移动端都可用", devicePushBtn);
 
         this.newTabShowPinnedInput = document.createElement("input");
         this.newTabShowPinnedInput.type = "checkbox";
