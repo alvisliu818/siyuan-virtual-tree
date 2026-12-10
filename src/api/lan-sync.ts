@@ -24,6 +24,7 @@ import {getNativeRequire} from "../utils/native-require";
 import {isNativeFsAvailable} from "./native-fs";
 import {toSystemPath, getWorkspacePath} from "../utils/system-path";
 import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-defaults";
+import {syncScopeFilter} from "../utils/sync-scope";
 import {isKernelPath, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -2461,6 +2462,7 @@ export async function runLanSyncTask(
             remoteIdentity: `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`,
             direction: task.direction,
             rules: task,
+            pathFilter: syncScopeFilter(localRoot, plugin.config?.syncContentScope),
             preview,
             onProgress,
             maxFileBytes: task.maxFileBytes && task.maxFileBytes > 0

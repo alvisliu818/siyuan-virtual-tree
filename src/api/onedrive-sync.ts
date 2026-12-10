@@ -53,24 +53,15 @@ import {getOdBaseText, recordOdVersion} from "./od-versions";
 export {hasSyncBaseline};
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
+import {syncScopeFilter, type SyncScope} from "../utils/sync-scope";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
 type PluginWithConfig = Plugin & {config: any};
 
 // ===== 任务存取(配置里的 odSyncTasks JSON 串) =====
 
-export interface OdSyncScope {
-    /** 工作空间配置(conf/):快捷键、工作空间设置 */
-    workspaceConfig?: boolean;
-    /** 外观、主题、代码片段、图标 */
-    appearance?: boolean;
-    /** 书签与界面状态(data/storage/local.json) */
-    bookmarks?: boolean;
-    /** 已安装插件文件(data/plugins/) */
-    pluginFiles?: boolean;
-    /** 插件数据(data/storage/petal、data/storage/siyuan-plugin-*) */
-    pluginData?: boolean;
-}
+// 同步内容范围类型保留旧导出名，实际定义在 utils/sync-scope.ts，供 OneDrive 与局域网共用
+export type OdSyncScope = SyncScope;
 
 export interface OdSyncTask {
     id: string;
@@ -379,56 +370,9 @@ export function normOdRoot(remotePath: string): string {
     return body ? `${OD_PREFIX}/${body}` : `${OD_PREFIX}/`;
 }
 
-// 把任务本端根映射到工作空间相对路径;不在工作空间内返回 undefined(范围开关不生效)。
-function workspaceRelRoot(localRoot: string): string | undefined {
-    const ws = getWorkspacePath();
-    if (!ws) return undefined;
-    const norm = (p: string): string => p.replace(/\\/g, "/").replace(/\/+$/, "");
-    const wsNorm = norm(ws);
-    const rawNorm = norm(localRoot);
-    // 移动端/桌面端可能直接存的是系统绝对路径,先按前缀判,避免再次被 toSystemPath 拼成 ws/data/...
-    let rootNorm = rawNorm;
-    if (rootNorm.toLowerCase() !== wsNorm.toLowerCase() && !rootNorm.toLowerCase().startsWith(wsNorm.toLowerCase() + "/")) {
-        try {
-            rootNorm = norm(toSystemPath(localRoot, ws));
-        } catch {
-            rootNorm = rawNorm;
-        }
-    }
-    // Windows 路径大小写不敏感;按长度截取,保留原大小写给后续正则。
-    if (rootNorm.toLowerCase() === wsNorm.toLowerCase()) return "";
-    if (rootNorm.toLowerCase().startsWith(wsNorm.toLowerCase() + "/")) return rootNorm.slice(wsNorm.length + 1);
-    return undefined;
-}
-
-const OD_SCOPE_MATCHERS: Array<[keyof OdSyncScope, RegExp]> = [
-    ["appearance", /^(conf\/appearance|data\/(themes|snippets|icons|widgets|emojis|storage\/appearance))\//],
-    ["workspaceConfig", /^conf\//],
-    ["bookmarks", /^data\/storage\/local\.json$/],
-    ["pluginFiles", /^data\/plugins\//],
-    ["pluginData", /^data\/storage\/(petal|siyuan-plugin-)/],
-];
-
-/**
- * 任务级同步范围过滤:
- * - 本端根不是「工作空间根」或「data 根」(普通笔记目录/网盘/子目录)→ 不生效;
- * - 大范围任务里,只有显式勾选的思源配置/插件类别才同步;
- * - 笔记、附件、data 下的笔记本目录始终同步。
- */
-export function odScopeFilter(task: OdSyncTask): ((rel: string) => boolean) | undefined {
-    const root = workspaceRelRoot(task.localRoot);
-    if (root === undefined) return undefined;
-    // 只对「工作空间根」或「data 根」这种大范围任务生效。
-    // 用户已经明确只选 data/plugins、data/storage 等子目录时,尊重选择,不再二次过滤。
-    if (root !== "" && root.toLowerCase() !== "data") return undefined;
-    const scope = task.scope || {};
-    return (rel: string): boolean => {
-        const wsRel = ((root ? root.toLowerCase() + "/" : "") + rel.replace(/\\/g, "/")).toLowerCase();
-        for (const [key, re] of OD_SCOPE_MATCHERS) {
-            if (re.test(wsRel)) return scope[key] === true;
-        }
-        return true;
-    };
+/** OneDrive 任务范围过滤（实现与局域网共用；scope 未传时使用任务旧字段，兼容旧调用） */
+export function odScopeFilter(task: OdSyncTask, scope?: SyncScope): ((rel: string) => boolean) | undefined {
+    return syncScopeFilter(task.localRoot, scope ?? task.scope);
 }
 
 function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
@@ -979,7 +923,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
                 : odMaxFileBytes(),
             choices: options?.choices,
             signal: controller.signal,
-            pathFilter: odScopeFilter(task),
+            pathFilter: odScopeFilter(task, plugin.config?.syncContentScope),
             contentHooks: {
                 autoMergeText: {
                     maxBytes: 2 * 1024 * 1024,

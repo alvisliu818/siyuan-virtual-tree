@@ -19,6 +19,7 @@ import {
     JOURNALS_DOCK_TYPE,
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
+import {SYNC_SCOPE_ITEMS, type SyncScope} from "./utils/sync-scope";
 import {setupMonaco, applyTheme, getCurrentMode, disposeMonaco} from "./editor/monaco";
 import {disposeAllGlobal, onDispose} from "./utils/disposal";
 import {disposeAll} from "./editor/model-manager";
@@ -366,6 +367,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private odTopBarIconEl?: HTMLElement;
     private odSyncOnStartupInput?: HTMLInputElement;
     private odMobileStatusInput?: HTMLInputElement;
+    private syncScopeInputs: Partial<Record<keyof SyncScope, HTMLInputElement>> = {};
     private mobileKeepScreenAwakeInput?: HTMLInputElement;
     // 习惯与目标(并入自 siyuan-planner)总开关
     private plannerEnabledInput?: HTMLInputElement;
@@ -3933,6 +3935,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         odSyncBtns.appendChild(odSyncBtn);
         addRow("onedrive", "云同步任务", "把选定目录与 OneDrive 远端目录按「拉取推送」方式同步:先拉取远端新增/远端修改,再推送本端新增/本端修改(基线三方比对,冲突自动留副本,绝不自动删本地;也支持仅推送/仅拉取;支持按分钟自动同步与桌面端实时监听;实时同步只负责本机改动,远端改动仍靠轮询)。与局域网同步共用同一引擎;移动端本端目录须为 /data/... 内核路径,可点「选择…」直接从笔记本目录中挑选。侧边栏「同步面板」可看每个任务的实时进度/上次结果,并直接同步或预览", odSyncBtns);
 
+        // 同步内容:OneDrive 与局域网共用同一份范围配置
+        const scopeBox = document.createElement("div");
+        scopeBox.style.cssText = "display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:flex-end;max-width:560px;";
+        for (const item of SYNC_SCOPE_ITEMS) {
+            const label = document.createElement("label");
+            label.style.cssText = "display:inline-flex;align-items:center;gap:4px;white-space:nowrap;";
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.dataset.scopeKey = item.key;
+            this.syncScopeInputs[item.key] = cb;
+            label.appendChild(cb);
+            label.appendChild(document.createTextNode(item.label));
+            scopeBox.appendChild(label);
+        }
+        addRow("onedrive", "同步内容（共用）", "OneDrive 与局域网同步任务共用这一份范围配置。只对本端目录覆盖整个工作空间或 data 根的任务生效:笔记、附件与 data 下的笔记本目录始终同步;下面这些思源配置/插件类别默认不同步,勾选后才同步,避免把一台设备的插件配置直接覆盖到另一台。本端目录已经是 data/plugins、data/storage 等子目录时,任务自身范围已很明确,不再二次过滤。", scopeBox);
+
         this.odSyncOnStartupInput = document.createElement("input");
         this.odSyncOnStartupInput.type = "checkbox";
         this.odSyncOnStartupInput.className = "b3-switch";
@@ -4608,6 +4626,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
         if (this.odMobileStatusInput) this.odMobileStatusInput.checked = this.config.odMobileStatusEnabled === true;
+        for (const item of SYNC_SCOPE_ITEMS) {
+            const input = this.syncScopeInputs[item.key];
+            if (input) input.checked = this.config.syncContentScope?.[item.key] === true;
+        }
         if (this.mobileKeepScreenAwakeInput) this.mobileKeepScreenAwakeInput.checked = this.config.mobileKeepScreenAwake === true;
         {
             const agent = parseAgentConfig(this.config.lanSyncAgent);
@@ -4742,6 +4764,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const prevImageOnlyNew = this.config.imageAutoIndexOnlyNew !== false;
         delete (prevRelation as Record<string, unknown>).customOrder;
         const mobileMaxMb = parseInt(this.lanSyncMobileMaxInput?.value || "20", 10);
+        const syncContentScope: SyncScope = {...(this.config.syncContentScope || {})};
+        for (const item of SYNC_SCOPE_ITEMS) {
+            syncContentScope[item.key] = this.syncScopeInputs[item.key]?.checked === true;
+        }
         this.config = {
             // 编辑器相关的字段不再由本面板直接编辑(已并入「代码编辑器」分组),
             // 这里从 settings.json 的生效值回写,保证读 plugin.config 的老代码一致
@@ -4821,6 +4847,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             odSyncTasks: this.config.odSyncTasks || "",
             odSyncOnStartup: this.odSyncOnStartupInput?.checked ?? false,
             odMobileStatusEnabled: this.odMobileStatusInput?.checked ?? false,
+            syncContentScope,
             mobileKeepScreenAwake: this.mobileKeepScreenAwakeInput?.checked ?? false,
             // WebDAV 同步任务由「WebDAV 同步任务」对话框维护
             webdavSyncTasks: this.config.webdavSyncTasks || "",

@@ -2,6 +2,7 @@ import {EditorConfig, DEFAULT_CONFIG, CustomMenuItem} from "../types";
 import {STORAGE_CONFIG} from "../constants";
 import type {Plugin} from "siyuan";
 import {compileFilter, IndexFilter} from "./index-filter";
+import {normalizeSyncScope} from "./sync-scope";
 
 // 内存里的配置缓存:供**无 plugin 参数**的深层模块读取设置
 // (如 components/file-tree.ts 的导入流程,拿不到 plugin 实例)
@@ -77,6 +78,25 @@ export async function loadConfig(plugin: Plugin): Promise<EditorConfig> {
         if (data) {
             const parsed = typeof data === "string" ? JSON.parse(data) : data;
             const merged: EditorConfig = {...DEFAULT_CONFIG, ...parsed};
+            // 旧版同步内容勾选在 OneDrive 任务里;升级到全局共用配置时取所有任务的并集,
+            // 避免用户原来勾选的 conf/插件数据在升级后突然不同步。
+            if (!parsed.syncContentScope && typeof parsed.odSyncTasks === "string" && parsed.odSyncTasks.trim()) {
+                try {
+                    const legacy: Record<string, boolean> = {};
+                    const tasks = JSON.parse(parsed.odSyncTasks);
+                    if (Array.isArray(tasks)) {
+                        for (const task of tasks) {
+                            for (const [key, value] of Object.entries(task?.scope || {})) {
+                                if (value === true) legacy[key] = true;
+                            }
+                        }
+                    }
+                    merged.syncContentScope = normalizeSyncScope(legacy);
+                } catch {
+                    // 旧任务 JSON 损坏时保持默认(全部不勾选)
+                }
+            }
+            merged.syncContentScope = normalizeSyncScope(merged.syncContentScope);
             // 兼容旧配置:旧版"所见即所得"(wysiwyg)已并入"实时预览"(live)
             if ((merged.markdownDefaultMode as string) === "wysiwyg") {
                 merged.markdownDefaultMode = "live";
