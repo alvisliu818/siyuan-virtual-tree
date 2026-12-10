@@ -88,6 +88,8 @@ export function openLanSyncDialog(plugin: any): void {
                                 白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。示例:<code>\\.md$</code>、<code>assets/</code>、<code>temp/.*\\.log</code><br />
                                 <b>默认忽略</b>:桌面端任务会跳过设置里的「桌面端同步忽略路径」(默认 <code>data/external</code>,可修改或留空关闭);移动端以它为根的任务不受影响。<br />
+                                <b>同步内容</b>:与 OneDrive 共用「设置 → OneDrive → 同步内容（共用）」;仅当本端根覆盖整个工作空间或 data 根时生效,
+                                笔记与附件始终同步,配置/外观/书签/插件文件/插件数据需勾选后才同步。<br />
                                 <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头),文件经思源内核 API 读写;
                                 服务端仅桌面端可开,对端地址填桌面机 IP。
                             </div>
