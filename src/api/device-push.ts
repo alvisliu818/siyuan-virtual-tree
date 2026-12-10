@@ -2,6 +2,7 @@
 // 走思源的 /api/notification/pushMsg,鉴权头 Authorization: Token <对方 API token>。
 // 请求统一用 localHttp:桌面端走 Node 直连(不受 CORS 限制),移动端走内核代理。
 import {localHttp, normalizeServiceUrl} from "./search-service";
+import {parseStoredData} from "../utils/stored-data";
 
 export interface PushDevice {
     id: string;
@@ -104,13 +105,7 @@ interface DeviceFile {
 }
 
 function toDeviceFile(raw: any): DeviceFile {
-    const obj = typeof raw === "string" ? (() => {
-        try {
-            return JSON.parse(raw);
-        } catch {
-            return null;
-        }
-    })() : raw;
+    const obj = parseStoredData(raw);
     const arr = Array.isArray(obj) ? obj : obj?.devices;
     const devices: PushDevice[] = [];
     if (Array.isArray(arr)) {
