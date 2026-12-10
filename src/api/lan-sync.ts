@@ -43,6 +43,36 @@ function reqNode(): any {
     return req;
 }
 
+function formatDiskBytes(n: number): string {
+    if (!Number.isFinite(n) || n < 0) return "未知";
+    if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)}GB`;
+    if (n >= 1024 ** 2) return `${Math.round(n / 1024 ** 2)}MB`;
+    return `${Math.round(n / 1024)}KB`;
+}
+
+/** 目录所在磁盘可用字节;拿不到(移动端/旧 Node)返回 null,不阻断同步 */
+function diskFreeBytes(dir: string): number | null {
+    try {
+        const f = reqNode()("fs");
+        if (typeof f.statfsSync !== "function") return null;
+        const st = f.statfsSync(dir);
+        const free = Number(st.bavail) * Number(st.bsize);
+        return Number.isFinite(free) && free >= 0 ? free : null;
+    } catch {
+        return null;
+    }
+}
+
+/** 大文件落盘前先确认空间:剩余字节 + 256MB 余量,不够就明确报错而不是传一半写爆磁盘 */
+function ensureDiskSpace(dir: string, needBytes: number, where: string): void {
+    const free = diskFreeBytes(dir);
+    if (free === null) return;
+    const margin = 256 * 1024 * 1024;
+    if (free < needBytes + margin) {
+        throw new Error(`${where}空间不足:需要 ${formatDiskBytes(needBytes + margin)},可用 ${formatDiskBytes(free)}`);
+    }
+}
+
 // 内核内部目录(回收站/快照等),任何后端都不同步
 function isKernelInternalRel(rel: string): boolean {
     return rel.split("/").includes(".siyuan");
@@ -75,9 +105,11 @@ export function isTransientSyncError(e: unknown): boolean {
     return /(failed to fetch|networkerror|network request failed|fetch failed|load failed|econnreset|econnrefused|etimedout|enetunreach|ehostunreach|epipe|socket hang up|network is unreachable|internet disconnected|err_internet_disconnected|请求超时|下载超时|网络中断|连接被中断|连接超时|请求已取消|network down|offline)/i.test(msg);
 }
 
-// 单文件传输上限:分片传输后放宽到 2GB(移动端受内核代理与内存限制仍用 20MB)
-const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
-const MOBILE_MAX_FILE_BYTES = 20 * 1024 * 1024;
+// 单文件传输上限:桌面端分片后续传,不再设固定上限(实际受磁盘剩余空间与文件系统限制)。
+// 移动端仍受内核整文件 base64 通道约束,默认 20MB,可在设置里放宽到 50/100MB。
+const MAX_FILE_BYTES = Number.MAX_SAFE_INTEGER;
+const MOBILE_MAX_FILE_MB_DEFAULT = 20;
+const MOBILE_MAX_FILE_MB_CHOICES = [20, 50, 100];
 // 大文件分片大小:base64 后约 5.4MB/请求,断点续传的最小单位
 const CHUNK_BYTES = 4 * 1024 * 1024;
 // 旧版对端(不支持 offset 分片)单次整文件读取的上限;超过则明确要求升级
@@ -103,7 +135,7 @@ export interface LanSyncTask {
     autoMinutes?: number;
     /** 本机文件变化后自动同步(桌面端 fs.watch;移动端不生效) */
     liveSync?: boolean;
-    /** 本任务单文件上限(空 = 默认:桌面 50MB / 移动端 20MB) */
+    /** 本任务单文件上限(空 = 默认:桌面端不限 / 移动端按设置 20/50/100MB) */
     maxFileBytes?: number;
     lastSyncTs?: number;
 }
@@ -473,10 +505,16 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     json(res, 200, {ok: true, resync: true, offset: cur, size: cur, mtimeMs: 0, done: false});
                     return;
                 }
+                // 写盘前先确认对端磁盘空间,别把服务端磁盘写满
+                ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘");
                 const buf = Buffer.from(String(body.data || ""), "base64");
                 if (cur === 0) f.writeFileSync(tmp, buf);
                 else f.appendFileSync(tmp, buf);
                 const after = cur + buf.length;
+                if (after > total) {
+                    json(res, 400, {error: "分片长度超出文件总大小"});
+                    return;
+                }
                 if (after < total) {
                     json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
                     return;
@@ -1564,7 +1602,7 @@ export interface ThreeWaySyncOptions {
     rules: {includeRules: string; excludeRules: string; localRoot?: string};
     preview?: boolean;
     onProgress?: LanSyncProgress;
-    /** 覆盖单文件上限(OneDrive 分片上传后可放宽;LAN 仍用默认 50MB/20MB) */
+    /** 覆盖单文件上限(OneDrive 分片上传后可放宽;LAN 桌面端默认不限、移动端按设置) */
     maxFileBytes?: number;
     /** 计划预览后用户对冲突/云端已删除文件的逐项选择(path → choice) */
     choices?: Record<string, SyncPlanChoice>;
@@ -1577,10 +1615,12 @@ export interface ThreeWaySyncOptions {
     contentHooks?: SyncContentHooks;
 }
 
-// 单文件传输上限:桌面 50MB / 移动端 20MB(移动端 base64 中转的内存峰值约 3×文件大小)
+// 单文件传输上限:桌面端不设固定上限;移动端受内核整文件 base64 通道限制,按设置取 20/50/100MB
 export function syncMaxFileBytes(): number {
-    // 移动端内核后端只能整文件收发,维持 20MB;桌面端分片后续传,放宽到 2GB
-    return isMobileFrontend() ? MOBILE_MAX_FILE_BYTES : MAX_FILE_BYTES;
+    if (!isMobileFrontend()) return MAX_FILE_BYTES;
+    const raw = Number((window as any).syfePlugin?.config?.lanSyncMobileMaxMb);
+    const mb = MOBILE_MAX_FILE_MB_CHOICES.includes(raw) ? raw : MOBILE_MAX_FILE_MB_DEFAULT;
+    return mb * 1024 * 1024;
 }
 
 // 删除语义(EasySync automatic-handling-policy 对齐,刻意不对称的安全边界):
@@ -1774,6 +1814,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             }
             wr = {size: last?.size || meta.size, mtimeMs: last?.mtimeMs || meta.mtimeMs};
         } else {
+            // 对端不支持分片(旧版/设备隧道/移动端内核):整文件 base64 读入内存,
+            // 桌面端超过 64MB 直接拒绝,避免把渲染进程内存打爆
+            if (!isMobileFrontend() && meta.size > LEGACY_READ_LIMIT) {
+                throw new Error(`对端不支持分片传输,「${rel}」超过 ${Math.round(LEGACY_READ_LIMIT / 1024 / 1024)}MB,无法整文件推送(请升级对端)`);
+            }
             const buf = await withRetry(() => localFs.read(localRoot, rel), signal);
             wr = await withRetry(() => remote.write(rel, buf.dataBase64, meta.mtimeMs), signal);
             if (!localHash && meta.size <= HASH_MAX_BYTES) {
@@ -1816,6 +1861,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 await localFs.dropPart!(localRoot, rel, rmeta.size, rmeta.mtimeMs);
                 offset = 0;
             }
+            // 落盘前先确认空间,避免传到一半写爆磁盘(拿不到磁盘信息时跳过)
+            ensureDiskSpace(localRoot, Math.max(0, rmeta.size - offset), "本地磁盘");
             let guard = 0;
             const maxSteps = Math.ceil(rmeta.size / CHUNK_BYTES) + 16;
             while (offset < rmeta.size) {
@@ -1853,6 +1900,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             });
             if (!preview) await flushBaseline(plugin);
             return;
+        }
+        if (!isMobileFrontend() && rmeta.size > LEGACY_READ_LIMIT) {
+            throw new Error(`对端不支持分片传输,「${rel}」超过 ${Math.round(LEGACY_READ_LIMIT / 1024 / 1024)}MB,无法整文件拉取(请升级对端)`);
         }
         const buf = await withRetry(() => remote.read(rel), signal);
         const downloaded = base64ToBytes(buf.dataBase64);

@@ -391,6 +391,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncPortInput?: HTMLInputElement;
     private lanSyncTokenInput?: HTMLInputElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
+    private lanSyncMobileMaxInput?: HTMLSelectElement;
     private syncIgnorePathInput?: HTMLInputElement;
     private lanSyncAgentEnabledInput?: HTMLInputElement;
     private lanSyncAgentUrlInput?: HTMLInputElement;
@@ -4309,6 +4310,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncOnStartupInput.className = "b3-switch";
         addRow("lanSync", "启动后自动同步", "开启后思源启动 20 秒检查一轮任务;关闭时首次自动同步等到任务自己的间隔(如 30 分钟)之后。手动同步和实时同步不受影响", this.lanSyncOnStartupInput);
 
+        this.lanSyncMobileMaxInput = document.createElement("select");
+        this.lanSyncMobileMaxInput.className = "b3-select";
+        for (const mb of [20, 50, 100]) {
+            const opt = document.createElement("option");
+            opt.value = String(mb);
+            opt.textContent = `${mb} MB`;
+            this.lanSyncMobileMaxInput.appendChild(opt);
+        }
+        addRow("lanSync", "移动端单文件上限", "移动端没有 Node fs,只能整文件 base64 读写,内存峰值约为文件大小的 3 倍;20MB 最稳,50/100MB 仅建议高配机。桌面端已不限制单文件大小(受磁盘空间与文件系统约束)", this.lanSyncMobileMaxInput);
+
         const lanSyncTaskBtn = document.createElement("button");
         lanSyncTaskBtn.className = "b3-button b3-button--outline";
         lanSyncTaskBtn.textContent = "同步任务管理…";
@@ -4593,6 +4604,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncPortInput) this.lanSyncPortInput.value = String(this.config.lanSyncPort || 39099);
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
+        if (this.lanSyncMobileMaxInput) this.lanSyncMobileMaxInput.value = String(this.config.lanSyncMobileMaxMb || 20);
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
         if (this.odMobileStatusInput) this.odMobileStatusInput.checked = this.config.odMobileStatusEnabled === true;
@@ -4729,6 +4741,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const prevImageAutoIndex = this.config.imageAutoIndex === true;
         const prevImageOnlyNew = this.config.imageAutoIndexOnlyNew !== false;
         delete (prevRelation as Record<string, unknown>).customOrder;
+        const mobileMaxMb = parseInt(this.lanSyncMobileMaxInput?.value || "20", 10);
         this.config = {
             // 编辑器相关的字段不再由本面板直接编辑(已并入「代码编辑器」分组),
             // 这里从 settings.json 的生效值回写,保证读 plugin.config 的老代码一致
@@ -4803,6 +4816,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
             lanSyncTasks: this.config.lanSyncTasks || "",
+            lanSyncMobileMaxMb: [20, 50, 100].includes(mobileMaxMb) ? mobileMaxMb : 20,
             // OneDrive 云同步任务同理由「云同步任务」对话框维护
             odSyncTasks: this.config.odSyncTasks || "",
             odSyncOnStartup: this.odSyncOnStartupInput?.checked ?? false,
