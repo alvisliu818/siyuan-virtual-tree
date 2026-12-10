@@ -142,16 +142,6 @@ export function openOdSyncDialog(plugin: any): void {
                                 <span>单文件上限</span>
                                 <input class="b3-text-field" id="syfe-od-maxmb" type="number" min="0" step="1" placeholder="0 = 默认(桌面 256MB);单位 MB" />
                             </div>
-                            <div class="syfe-gitrepo__field syfe-gitrepo__field--scope">
-                                <span>同步范围</span>
-                                <div class="syfe-odscope">
-                                    <label class="syfe-lansync__check"><input id="syfe-od-scope-conf" type="checkbox" /> 工作空间配置(快捷键/conf)</label>
-                                    <label class="syfe-lansync__check"><input id="syfe-od-scope-appearance" type="checkbox" /> 外观/主题/片段</label>
-                                    <label class="syfe-lansync__check"><input id="syfe-od-scope-bookmarks" type="checkbox" /> 书签与界面状态</label>
-                                    <label class="syfe-lansync__check"><input id="syfe-od-scope-plugins" type="checkbox" /> 插件文件(data/plugins)</label>
-                                    <label class="syfe-lansync__check"><input id="syfe-od-scope-plugin-data" type="checkbox" /> 插件数据(data/storage/petal)</label>
-                                </div>
-                            </div>
                             <div class="syfe-gitrepo__field" id="syfe-od-awake-row" style="display:none">
                                 <span>屏幕常亮</span>
                                 <label class="syfe-lansync__check">
@@ -164,9 +154,10 @@ export function openOdSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__hint">
                                 白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。<br />
-                                <b>同步范围</b>:仅当本端目录覆盖整个工作空间或 data 根时生效。
-                                默认只同步笔记和附件;配置、外观、书签、插件与插件数据需要逐项勾选,
-                                避免把一台设备的插件配置直接覆盖到另一台设备。本端目录已经是 data/plugins 等子目录时不再过滤。
+                                <b>同步内容</b>:在「设置 → OneDrive」顶部统一勾选,OneDrive 与局域网任务共用;
+                                仅当本端目录覆盖整个工作空间或 data 根时生效。默认只同步笔记和附件;
+                                配置、外观、书签、插件与插件数据需要逐项勾选,避免把一台设备的插件配置直接覆盖到另一台。
+                                本端目录已经是 data/plugins 等子目录时不再过滤。<br />
                                 <b>同步方式</b>:默认「拉取推送」,先拉取远端新增/远端修改,再推送本端新增/本端修改;
                                 冲突仍按原策略让本端版本接管,云端旧版留副本。仅推送/仅拉取时只处理单方向。<br />
                                 与局域网同步共用一套三方引擎:基线比对、绝不自动删除本地文件;
@@ -275,11 +266,6 @@ export function openOdSyncDialog(plugin: any): void {
         inputOf("#syfe-od-auto").value = t ? String(t.autoMinutes || 0) : "";
         inputOf("#syfe-od-live").checked = t?.liveSync === true;
         inputOf("#syfe-od-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
-        inputOf("#syfe-od-scope-conf").checked = t?.scope?.workspaceConfig === true;
-        inputOf("#syfe-od-scope-appearance").checked = t?.scope?.appearance === true;
-        inputOf("#syfe-od-scope-bookmarks").checked = t?.scope?.bookmarks === true;
-        inputOf("#syfe-od-scope-plugins").checked = t?.scope?.pluginFiles === true;
-        inputOf("#syfe-od-scope-plugin-data").checked = t?.scope?.pluginData === true;
         taOf("#syfe-od-include").value = t?.includeRules || "";
         taOf("#syfe-od-exclude").value = t?.excludeRules || "";
         refreshRunButtons();
@@ -303,13 +289,6 @@ export function openOdSyncDialog(plugin: any): void {
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-od-auto").value) || 0)),
             liveSync: inputOf("#syfe-od-live").checked,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
-            scope: {
-                workspaceConfig: inputOf("#syfe-od-scope-conf").checked,
-                appearance: inputOf("#syfe-od-scope-appearance").checked,
-                bookmarks: inputOf("#syfe-od-scope-bookmarks").checked,
-                pluginFiles: inputOf("#syfe-od-scope-plugins").checked,
-                pluginData: inputOf("#syfe-od-scope-plugin-data").checked,
-            },
             lastSyncTs: existing?.lastSyncTs,
         };
     };
