@@ -5,8 +5,12 @@
 // 协议(HTTP JSON,鉴权头 x-lansync-token):
 //   GET  /api/lan-sync/ping                → {device, roots:[{id,name}]}  roots=本机全部任务的 localRoot
 //   GET  /api/lan-sync/list?rootId=...     → {files: {rel: {size, mtimeMs}}}
-//   GET  /api/lan-sync/read?rootId=&path=  → {data: base64}
-//   POST /api/lan-sync/write               → {rootId, path, data(base64), mtimeMs}
+//   GET  /api/lan-sync/read?rootId=&path=[&offset=&length=] → {data,total,offset,eof}
+//        无 offset 返回整文件(旧版客户端);带 offset 按 4MB 分片,供断点续传
+//   POST /api/lan-sync/write               → {rootId, path, data(base64), mtimeMs[, offset, total]}
+//        带 offset/total 时分片写临时文件,收齐后 rename;不带则整文件覆盖(旧版)
+//   GET  /api/lan-sync/upload-status?rootId=&path=&total=&mtimeMs= → {offset}
+//        查询分片上传已收到多少字节,断线后从这里继续
 //   POST /api/lan-sync/delete              → {rootId, path}
 //
 // 同步模型(与 library-sync 一致的三方比对,刻意不对称的安全边界):
@@ -71,8 +75,17 @@ export function isTransientSyncError(e: unknown): boolean {
     return /(failed to fetch|networkerror|network request failed|fetch failed|load failed|econnreset|econnrefused|etimedout|enetunreach|ehostunreach|epipe|socket hang up|network is unreachable|internet disconnected|err_internet_disconnected|请求超时|下载超时|网络中断|连接被中断|连接超时|请求已取消|network down|offline)/i.test(msg);
 }
 
-// 单文件传输上限:超限跳过(局域网 JSON base64 传输,体积敏感)
-const MAX_FILE_BYTES = 50 * 1024 * 1024;
+// 单文件传输上限:分片传输后放宽到 2GB(移动端受内核代理与内存限制仍用 20MB)
+const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
+const MOBILE_MAX_FILE_BYTES = 20 * 1024 * 1024;
+// 大文件分片大小:base64 后约 5.4MB/请求,断点续传的最小单位
+const CHUNK_BYTES = 4 * 1024 * 1024;
+// 旧版对端(不支持 offset 分片)单次整文件读取的上限;超过则明确要求升级
+const LEGACY_READ_LIMIT = 64 * 1024 * 1024;
+// 请求体上限:兼容旧版整文件上传(最大 64MB → base64 约 85MB)
+const MAX_BODY_BYTES = 96 * 1024 * 1024;
+// 冲突副本要在内存里整读两侧内容,超过这个大小不自动处理,避免把大文件读爆
+const CONFLICT_MAX_INLINE = 64 * 1024 * 1024;
 // 目录递归扫描的文件数上限(防失控);只统计通过任务规则的条目
 const MAX_SCAN_FILES = 50000;
 
@@ -235,7 +248,7 @@ function readBody(req: any): Promise<Buffer> {
         let size = 0;
         req.on("data", (c: Buffer) => {
             size += c.length;
-            if (size > MAX_FILE_BYTES * 4 / 3 + 1024 * 1024) {
+            if (size > MAX_BODY_BYTES) {
                 reject(new Error("请求体过大"));
                 req.destroy();
                 return;
@@ -267,6 +280,8 @@ function walkFiles(
     }
     for (const e of entries) {
         if (e.isSymbolicLink()) continue;
+        // 分片传输的中间文件(.lansync-part-*/.lansync-upload-*)永远不同步
+        if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
         const childAbs = pathMod.join(abs, e.name);
         const childRel = rel ? rel + "/" + e.name : e.name;
         if (allow && !allow(e.isDirectory() ? childRel + "/" : childRel)) continue;
@@ -325,7 +340,11 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         json(res, 200, {
             device: "SiYuan",
             // 本地任务根 + 各 agent 设备上报的根(移动端经隧道接入)
-            roots: [...roots.map(r => ({id: r.id, name: r.name})), ...agentRootsAll()],
+            // chunked 表示该根支持分片/断点续传;设备隧道仍是整文件转发
+            roots: [
+                ...roots.map(r => ({id: r.id, name: r.name, chunked: true})),
+                ...agentRootsAll().map(r => ({id: r.id, name: r.name, chunked: false})),
+            ],
         });
         return;
     }
@@ -345,6 +364,11 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         return;
     }
     if (pathname === "/api/lan-sync/read" && req.method === "GET") {
+        // 设备隧道只能整文件转发,分片请求直接拒绝,让对端回退整文件路径
+        if (query.has("offset") && findAgentForRoot(query.get("rootId") || "")) {
+            json(res, 400, {error: "设备隧道不支持分片读取,请使用桌面端共享根"});
+            return;
+        }
         if (await tryAgentRoute("read", query.get("rootId") || "", {rel: query.get("path") || ""})) return;
         const abs = findRoot(query.get("rootId") || "");
         const rel = query.get("path") || "";
@@ -359,12 +383,46 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const full = pathMod.join(abs, rel);
             const st = f.statSync(full);
             if (st.size > MAX_FILE_BYTES) {
-                json(res, 413, {error: `文件超过 ${MAX_FILE_BYTES} 字节上限`});
+                json(res, 413, {error: `文件超过 ${Math.round(MAX_FILE_BYTES / 1024 / 1024)}MB 上限`});
                 return;
             }
-            const data = f.readFileSync(full);
+            // offset 存在即分片读取;旧版客户端不带 offset,仍返回整文件,
+            // 但超过 LEGACY_READ_LIMIT 会被整文件 base64 撑爆内存,直接要求升级。
+            const ranged = query.has("offset");
+            if (!ranged && st.size > LEGACY_READ_LIMIT) {
+                json(res, 413, {error: `文件超过 ${Math.round(LEGACY_READ_LIMIT / 1024 / 1024)}MB,对端插件版本过旧,请升级后使用分片传输`});
+                return;
+            }
+            const offset = ranged ? Math.min(Math.max(0, Number(query.get("offset")) || 0), st.size) : 0;
+            const want = ranged ? Number(query.get("length")) || CHUNK_BYTES : st.size;
+            const length = Math.max(0, Math.min(want, st.size - offset));
+            let data: Buffer;
+            if (ranged) {
+                data = Buffer.alloc(length);
+                const fd = f.openSync(full, "r");
+                let read = 0;
+                try {
+                    while (read < length) {
+                        const n = f.readSync(fd, data, read, length - read, offset + read);
+                        if (!n || n <= 0) break;
+                        read += n;
+                    }
+                } finally {
+                    f.closeSync(fd);
+                }
+                data = data.subarray(0, read);
+            } else {
+                data = f.readFileSync(full);
+            }
             const st2 = f.statSync(full);
-            json(res, 200, {data: data.toString("base64"), mtimeMs: st2.mtimeMs, size: st2.size});
+            json(res, 200, {
+                data: data.toString("base64"),
+                mtimeMs: st2.mtimeMs,
+                size: ranged ? data.length : st2.size,
+                total: st2.size,
+                offset,
+                eof: offset + data.length >= st2.size,
+            });
         } catch (e) {
             json(res, 500, {error: String((e as Error)?.message || e)});
         }
@@ -373,6 +431,10 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     if (pathname === "/api/lan-sync/write" && req.method === "POST") {
         try {
             const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+            if (body.offset !== undefined && body.offset !== null && findAgentForRoot(String(body.rootId || ""))) {
+                json(res, 400, {error: "设备隧道不支持分片上传,请使用桌面端共享根"});
+                return;
+            }
             if (await tryAgentRoute("write", String(body.rootId || ""), {
                 rel: String(body.path || ""),
                 dataBase64: String(body.data || ""),
@@ -389,17 +451,81 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const pathMod = nreq("path");
             const full = pathMod.join(abs, rel);
             ensureParentDirs(f, pathMod, full);
+            const mtimeMs = Number(body.mtimeMs);
+            const hasOffset = body.offset !== undefined && body.offset !== null;
+            if (hasOffset) {
+                // 分片写入:先落到 `<目标>.lansync-upload-<total>-<mtime>` 临时文件,
+                // 全部到齐后 rename 覆盖目标 —— 中途断网不会留下半个“正式文件”。
+                const total = Number(body.total) || 0;
+                if (!Number.isFinite(total) || total <= 0 || total > MAX_FILE_BYTES) {
+                    json(res, 400, {error: "分片参数无效"});
+                    return;
+                }
+                const mtimeKey = Number.isFinite(mtimeMs) && mtimeMs > 0 ? Math.round(mtimeMs) : 0;
+                const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
+                let cur = 0;
+                try {
+                    cur = f.statSync(tmp).size;
+                } catch { /* 没有临时文件,从头写 */ }
+                const offset = Number(body.offset) || 0;
+                if (offset !== cur) {
+                    // 客户端与服务端进度不一致:把真实偏移回给客户端,让它从断点继续
+                    json(res, 200, {ok: true, resync: true, offset: cur, size: cur, mtimeMs: 0, done: false});
+                    return;
+                }
+                const buf = Buffer.from(String(body.data || ""), "base64");
+                if (cur === 0) f.writeFileSync(tmp, buf);
+                else f.appendFileSync(tmp, buf);
+                const after = cur + buf.length;
+                if (after < total) {
+                    json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
+                    return;
+                }
+                f.renameSync(tmp, full);
+                if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+                    try {
+                        f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
+                    } catch { /* utimes 失败不影响写入 */ }
+                }
+                const st = f.statSync(full);
+                json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
+                return;
+            }
             const buf = Buffer.from(String(body.data || ""), "base64");
             f.writeFileSync(full, buf);
             // 对齐对端的 mtime,后续三方比对的基线才有稳定参照
-            const mtimeMs = Number(body.mtimeMs);
             if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                 try {
                     f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
                 } catch { /* utimes 失败不影响写入 */ }
             }
             const st = f.statSync(full);
-            json(res, 200, {ok: true, size: st.size, mtimeMs: st.mtimeMs});
+            json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
+        } catch (e) {
+            json(res, 500, {error: String((e as Error)?.message || e)});
+        }
+        return;
+    }
+    // 分片续传进度:客户端重试前先问服务端已经收到多少字节
+    if (pathname === "/api/lan-sync/upload-status" && req.method === "GET") {
+        const abs = findRoot(query.get("rootId") || "");
+        const rel = query.get("path") || "";
+        if (!abs || !rel || rel.includes("..")) {
+            json(res, 400, {error: "参数无效"});
+            return;
+        }
+        try {
+            const nreq = reqNode();
+            const f = nreq("fs");
+            const pathMod = nreq("path");
+            const full = pathMod.join(abs, rel);
+            const total = Number(query.get("total")) || 0;
+            const mtimeKey = Math.round(Number(query.get("mtimeMs")) || 0);
+            let offset = 0;
+            try {
+                offset = f.statSync(`${full}.lansync-upload-${total}-${mtimeKey}`).size;
+            } catch { /* 无临时文件 */ }
+            json(res, 200, {offset, total});
         } catch (e) {
             json(res, 500, {error: String((e as Error)?.message || e)});
         }
@@ -507,14 +633,44 @@ async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | 
         // 非 JSON 响应按空处理,下面的 status 检查给出错误
     }
     if (resp.status < 200 || resp.status >= 300) {
-        throw new Error(data?.error || `请求失败: HTTP ${resp.status}`);
+        const err = new Error(data?.error || `请求失败: HTTP ${resp.status}`);
+        // 把状态码挂到错误上,withRetry 才能识别 5xx 做退避重试
+        (err as any).status = resp.status;
+        throw err;
     }
     return data;
 }
 
 export interface LanPingResult {
     device: string;
-    roots: Array<{id: string; name: string}>;
+    roots: Array<{id: string; name: string; chunked?: boolean}>;
+}
+
+// 网络抖动重试:只对瞬时错误(5xx/超时/连接重置)退避重试,
+// 4xx、参数错误、哈希不一致等仍然立刻失败,避免掩盖真问题。
+const RETRY_DELAYS = [400, 1200, 3000];
+function sleepMs(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+async function withRetry<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
+        if (signal?.aborted) {
+            const err = new Error("已取消");
+            err.name = "AbortError";
+            throw err;
+        }
+        try {
+            return await fn();
+        } catch (e) {
+            lastErr = e;
+            if ((e as any)?.name === "AbortError") throw e;
+            if (attempt >= RETRY_DELAYS.length || !isTransientSyncError(e)) throw e;
+            console.warn(`[siyuan-file-editor] 局域网请求失败,${RETRY_DELAYS[attempt]}ms 后重试:`, (e as Error)?.message || e);
+            await sleepMs(RETRY_DELAYS[attempt]);
+        }
+    }
+    throw lastErr;
 }
 
 export async function lanPing(task: LanSyncTask): Promise<LanPingResult> {
@@ -528,6 +684,35 @@ async function lanList(task: LanSyncTask): Promise<Record<string, {size: number;
 
 async function lanRead(task: LanSyncTask, rel: string): Promise<{data: string; mtimeMs: number; size: number}> {
     return await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET");
+}
+
+// 分片读取:offset/length 以字节计,服务端返回 total/eof 供客户端校验进度
+async function lanReadRange(task: LanSyncTask, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs: number; eof: boolean}> {
+    const data = await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&length=${length}`, "GET");
+    return {
+        dataBase64: String(data?.data || ""),
+        size: Number(data?.size) || 0,
+        total: Number(data?.total) || 0,
+        mtimeMs: Number(data?.mtimeMs) || 0,
+        eof: !!data?.eof,
+    };
+}
+
+// 分片上传进度:重试前问服务端已经收到多少字节,从断点继续
+async function lanUploadOffset(task: LanSyncTask, rel: string, total: number, mtimeMs: number): Promise<number> {
+    const data = await remoteJson(task, `/api/lan-sync/upload-status?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&total=${total}&mtimeMs=${Math.round(mtimeMs || 0)}`, "GET");
+    return Number(data?.offset) || 0;
+}
+
+async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean}> {
+    const body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, offset, total}));
+    return {
+        offset: Number(body?.offset) || 0,
+        size: Number(body?.size) || 0,
+        mtimeMs: Number(body?.mtimeMs) || 0,
+        done: !!body?.done,
+        resync: !!body?.resync,
+    };
 }
 
 async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number}> {
@@ -572,6 +757,17 @@ interface SyncFs {
     stat(root: string, rel: string): Promise<FileMeta | null>;
     /** 删除单个本机文件(仅在用户确认“云端已删 → 删除本机”时调用) */
     remove?(root: string, rel: string): Promise<void>;
+    // ===== 分片/断点续传(仅原生 fs 后端提供;内核后端整文件收发) =====
+    /** 读取本地文件的 [offset, offset+length) 片段 */
+    readRange?(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}>;
+    /** 已下载的断点字节数(没有断点或断点与本次 total/mtime 不匹配返回 0) */
+    partSize?(root: string, rel: string, total: number, mtimeMs: number): Promise<number>;
+    /** 追加分片到断点文件;返回追加后的字节数 */
+    appendPart?(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<number>;
+    /** 断点文件落成正式文件(rename + 对齐 mtime),返回真实 stat */
+    commitPart?(root: string, rel: string, total: number, mtimeMs: number): Promise<FileMeta>;
+    /** 丢弃断点文件 */
+    dropPart?(root: string, rel: string, total: number, mtimeMs: number): Promise<void>;
 }
 
 function metaOf(rel: string, e: {size: number; mtimeMs: number}): FileMeta | null {
@@ -666,7 +862,104 @@ const nativeSyncFs: SyncFs = {
         const pathMod = nreq("path");
         f.unlinkSync(pathMod.join(root, rel));
     },
+    async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}> {
+        const nreq = reqNode();
+        const f = nreq("fs");
+        const pathMod = nreq("path");
+        const full = pathMod.join(root, rel);
+        const st = f.statSync(full);
+        const start = Math.max(0, Math.min(Number(offset) || 0, st.size));
+        const len = Math.max(0, Math.min(Number(length) || 0, st.size - start));
+        const buf = Buffer.alloc(len);
+        const fd = f.openSync(full, "r");
+        let read = 0;
+        try {
+            while (read < len) {
+                const n = f.readSync(fd, buf, read, len - read, start + read);
+                if (!n || n <= 0) break;
+                read += n;
+            }
+        } finally {
+            f.closeSync(fd);
+        }
+        return {dataBase64: buf.subarray(0, read).toString("base64"), size: read, total: st.size};
+    },
+    async partSize(root: string, rel: string, total: number, mtimeMs: number): Promise<number> {
+        const nreq = reqNode();
+        const f = nreq("fs");
+        try {
+            const st = f.statSync(partPathFor(root, rel, total, mtimeMs));
+            return st.size <= total ? st.size : 0;
+        } catch {
+            return 0;
+        }
+    },
+    async appendPart(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<number> {
+        const nreq = reqNode();
+        const f = nreq("fs");
+        const p = partPathFor(root, rel, total, mtimeMs);
+        const buf = Buffer.from(dataBase64, "base64");
+        let cur = 0;
+        try {
+            cur = f.statSync(p).size;
+        } catch { /* 新断点 */ }
+        if (cur !== offset) {
+            // 断点比客户端认为的长:截断到 offset 后继续;
+            // 比客户端短(文件被删/回滚):直接返回磁盘进度,让调用方回到该偏移重读
+            if (offset > cur) return cur;
+            try {
+                f.truncateSync(p, offset);
+            } catch { /* 文件不存在,下面按 0 处理 */ }
+        }
+        if (offset === 0) f.writeFileSync(p, buf);
+        else f.appendFileSync(p, buf);
+        return offset + buf.length;
+    },
+    async commitPart(root: string, rel: string, total: number, mtimeMs: number): Promise<FileMeta> {
+        const nreq = reqNode();
+        const f = nreq("fs");
+        const pathMod = nreq("path");
+        const full = pathMod.join(root, rel);
+        const p = partPathFor(root, rel, total, mtimeMs);
+        try {
+            f.unlinkSync(full);
+        } catch { /* 目标不存在 */ }
+        f.renameSync(p, full);
+        // 清掉同目标的历史断点(源文件改过导致 total/mtime 变了,旧断点已无意义)
+        try {
+            const dir = pathMod.dirname(full);
+            const base = pathMod.basename(full) + ".lansync-part-";
+            for (const name of f.readdirSync(dir)) {
+                if (String(name).startsWith(base) && pathMod.join(dir, String(name)) !== p) {
+                    try {
+                        f.unlinkSync(pathMod.join(dir, String(name)));
+                    } catch { /* 忽略 */ }
+                }
+            }
+        } catch { /* 清理失败不影响同步 */ }
+        if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+            try {
+                f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
+            } catch { /* 忽略 */ }
+        }
+        const st = f.statSync(full);
+        return {size: st.size, mtimeMs: st.mtimeMs};
+    },
+    async dropPart(root: string, rel: string, total: number, mtimeMs: number): Promise<void> {
+        const nreq = reqNode();
+        const f = nreq("fs");
+        try {
+            f.unlinkSync(partPathFor(root, rel, total, mtimeMs));
+        } catch { /* 忽略 */ }
+    },
 };
+
+/** 断点文件名携带 total/mtime:源文件一变,旧断点自然失效,不会被误续 */
+function partPathFor(root: string, rel: string, total: number, mtimeMs: number): string {
+    const nreq = reqNode();
+    const pathMod = nreq("path");
+    return pathMod.join(root, rel) + `.lansync-part-${total}-${Math.round(mtimeMs || 0)}`;
+}
 
 // ArrayBuffer/Uint8Array ⇄ base64(浏览器环境,分块防栈溢出)
 export function bytesToBase64(bytes: Uint8Array): string {
@@ -946,6 +1239,8 @@ const kernelSyncFs: SyncFs = {
             const childDirs: Promise<void>[] = [];
             for (const e of entries || []) {
                 if ((e as any).isSymlink) continue;
+                // 分片传输的中间文件(.lansync-part-*/.lansync-upload-*)永远不同步
+                if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
                 const childRel = rel ? rel + "/" + e.name : e.name;
                 if (isKernelInternalRel(childRel)) continue;
                 if (allow && !allow(e.isDir ? childRel + "/" : childRel)) continue;
@@ -1226,6 +1521,10 @@ export interface RemoteFs {
     write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}>;
     /** 删除远端文件;返回远端对象 id(若后端提供),供回收站记录恢复线索 */
     remove(rel: string): Promise<string | void>;
+    // ===== 分片/断点续传(后端不支持时引擎回退整文件) =====
+    readRange?(rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs: number; eof: boolean}>;
+    uploadOffset?(rel: string, total: number, mtimeMs: number): Promise<number>;
+    writeRange?(rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean}>;
     /** 绑定本轮取消信号:后端应把它传给长请求,暂停/取消/超时时尽快退出 */
     setSignal?(signal?: AbortSignal): void;
 }
@@ -1280,7 +1579,8 @@ export interface ThreeWaySyncOptions {
 
 // 单文件传输上限:桌面 50MB / 移动端 20MB(移动端 base64 中转的内存峰值约 3×文件大小)
 export function syncMaxFileBytes(): number {
-    return isMobileFrontend() ? 20 * 1024 * 1024 : MAX_FILE_BYTES;
+    // 移动端内核后端只能整文件收发,维持 20MB;桌面端分片后续传,放宽到 2GB
+    return isMobileFrontend() ? MOBILE_MAX_FILE_BYTES : MAX_FILE_BYTES;
 }
 
 // 删除语义(EasySync automatic-handling-policy 对齐,刻意不对称的安全边界):
@@ -1441,13 +1741,46 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             report.skipped.push(`${rel}(用户跳过)`);
             return;
         }
-        const buf = await localFs.read(localRoot, rel);
-        const wr = await remote.write(rel, buf.dataBase64, meta.mtimeMs);
-        report.pushed.push(rel);
+        let wr: {size: number; mtimeMs: number; hash?: string} | undefined;
         let localHash = meta.hash;
-        if (!localHash && meta.size <= HASH_MAX_BYTES) {
-            localHash = await sha256Hex(base64ToBytes(buf.dataBase64));
+        // 大文件走分片上传:服务端先写临时文件,断开后凭 upload-status 从断点继续
+        const streamable = !!(remote.writeRange && remote.uploadOffset && localFs.readRange) && meta.size > HASH_MAX_BYTES;
+        if (streamable) {
+            let offset = await withRetry(() => remote.uploadOffset!(rel, meta.size, meta.mtimeMs), signal);
+            if (!Number.isFinite(offset) || offset < 0 || offset >= meta.size) offset = 0;
+            let last: {size: number; mtimeMs: number} | undefined;
+            let guard = 0;
+            const maxSteps = Math.ceil(meta.size / CHUNK_BYTES) + 16;
+            while (offset < meta.size) {
+                if (signal?.aborted) {
+                    const err = new Error("已取消");
+                    err.name = "AbortError";
+                    throw err;
+                }
+                if (++guard > maxSteps) throw new Error("分片上传重试次数过多,已中止");
+                const want = Math.min(CHUNK_BYTES, meta.size - offset);
+                const chunk = await localFs.readRange!(localRoot, rel, offset, want);
+                if (!chunk.size) throw new Error(`读取本地分片失败:${rel}`);
+                const res = await withRetry(() => remote.writeRange!(rel, chunk.dataBase64, offset, meta.size, meta.mtimeMs), signal);
+                if (res.resync) {
+                    // 服务端进度与客户端不一致:回到服务端真实偏移继续
+                    offset = res.offset >= 0 && res.offset <= meta.size ? res.offset : 0;
+                    continue;
+                }
+                offset = res.size > 0 ? res.size : offset + chunk.size;
+                last = {size: res.size || offset, mtimeMs: res.mtimeMs || 0};
+                if (res.done) break;
+                onProgress?.(`推送 ${rel} ${Math.min(100, Math.round(offset / meta.size * 100))}%`);
+            }
+            wr = {size: last?.size || meta.size, mtimeMs: last?.mtimeMs || meta.mtimeMs};
+        } else {
+            const buf = await withRetry(() => localFs.read(localRoot, rel), signal);
+            wr = await withRetry(() => remote.write(rel, buf.dataBase64, meta.mtimeMs), signal);
+            if (!localHash && meta.size <= HASH_MAX_BYTES) {
+                localHash = await sha256Hex(base64ToBytes(buf.dataBase64));
+            }
         }
+        report.pushed.push(rel);
         commit(rel, {
             size: meta.size,
             localMtime: meta.mtimeMs,
@@ -1459,8 +1792,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         // 每个文件完成后立即落盘基线:批量同步中途退出时,
         // 已完成的文件必须被下一次扫描识别为"已同步",不能重新下载/上传。
         if (!preview) await flushBaseline(plugin);
-        if (!preview && contentHooks?.onSyncedVersion) {
+        if (!preview && contentHooks?.onSyncedVersion && !streamable) {
             try {
+                const buf = await localFs.read(localRoot, rel);
                 await contentHooks.onSyncedVersion(rel, buf.dataBase64, meta.size);
             } catch (e) {
                 console.warn("[siyuan-file-editor] 记录同步版本失败:", rel, e);
@@ -1473,7 +1807,54 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             report.skipped.push(`${rel}(用户跳过)`);
             return;
         }
-        const buf = await remote.read(rel);
+        // 大文件走分片下载:先落 .lansync-part 断点文件,到齐后 rename 成正式文件。
+        // 中途断网/退出时断点保留,下一次从 partSize 继续,不重下整个文件。
+        const streamable = !!(remote.readRange && localFs.partSize && localFs.appendPart && localFs.commitPart && localFs.dropPart) && rmeta.size > HASH_MAX_BYTES;
+        if (streamable) {
+            let offset = await localFs.partSize!(localRoot, rel, rmeta.size, rmeta.mtimeMs);
+            if (!Number.isFinite(offset) || offset < 0 || offset > rmeta.size) {
+                await localFs.dropPart!(localRoot, rel, rmeta.size, rmeta.mtimeMs);
+                offset = 0;
+            }
+            let guard = 0;
+            const maxSteps = Math.ceil(rmeta.size / CHUNK_BYTES) + 16;
+            while (offset < rmeta.size) {
+                if (signal?.aborted) {
+                    const err = new Error("已取消");
+                    err.name = "AbortError";
+                    throw err;
+                }
+                if (++guard > maxSteps) throw new Error("分片下载重试次数过多,已中止");
+                const want = Math.min(CHUNK_BYTES, rmeta.size - offset);
+                const chunk = await withRetry(() => remote.readRange!(rel, offset, want), signal);
+                if (!chunk.size) throw new Error(`对端返回空分片:${rel}`);
+                if (chunk.total && chunk.total !== rmeta.size) {
+                    throw new Error("对端文件在传输过程中发生变化,本轮跳过(下一轮重新同步)");
+                }
+                if (chunk.mtimeMs && rmeta.mtimeMs && Math.abs(chunk.mtimeMs - rmeta.mtimeMs) > 2000) {
+                    throw new Error("对端文件在传输过程中被修改,本轮跳过(下一轮重新同步)");
+                }
+                const next = await localFs.appendPart!(localRoot, rel, chunk.dataBase64, offset, rmeta.size, rmeta.mtimeMs);
+                if (next <= offset) throw new Error("断点写入失败");
+                offset = next;
+                onProgress?.(`拉取 ${rel} ${Math.min(100, Math.round(offset / rmeta.size * 100))}%`);
+            }
+            const st = await localFs.commitPart!(localRoot, rel, rmeta.size, rmeta.mtimeMs);
+            if (!st || (rmeta.size > 0 && st.size !== rmeta.size)) {
+                throw new Error(`写入后校验失败(期望 ${rmeta.size} 字节,实际 ${st ? st.size : "无"})`);
+            }
+            report.pulled.push(rel);
+            commit(rel, {
+                size: rmeta.size,
+                localMtime: st.mtimeMs,
+                remoteSize: rmeta.size,
+                remoteMtime: rmeta.mtimeMs,
+                ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
+            });
+            if (!preview) await flushBaseline(plugin);
+            return;
+        }
+        const buf = await withRetry(() => remote.read(rel), signal);
         const downloaded = base64ToBytes(buf.dataBase64);
         if (rmeta.hash && !(await verifyRemoteContentHash(downloaded, rmeta.hash))) {
             throw new Error("下载内容哈希与云端记录不一致,已拒绝写入");
@@ -1597,6 +1978,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const resolveConflict = async (rel: string, l: FileMeta, r: FileMeta): Promise<void> => {
         if (l.size > cap || r.size > cap) {
             throw new Error(`超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+        }
+        // 冲突副本需要整读两侧内容做比较/另存;超大文件交给用户手动处理,
+        // 否则 1GB 文件的 base64 会把渲染进程内存打爆。
+        if (l.size > CONFLICT_MAX_INLINE || r.size > CONFLICT_MAX_INLINE) {
+            throw new Error(`文件超过 ${Math.round(CONFLICT_MAX_INLINE / 1024 / 1024)}MB,冲突副本需手动处理(两侧内容均未改动)`);
         }
         if (pullable && !pushable) {
             // 仅拉取:远端胜。本地旧版留本地副本,再拉远端覆盖原路径。
@@ -1975,16 +2361,23 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
 }
 
 // LAN 远端实现:HTTP 对端直连/内核代理/agent 隧道请求(写入返回远端 utimes 后的真实值)
-function lanRemoteFs(task: LanSyncTask): RemoteFs {
-    return {
-        list: () => lanList(task),
+function lanRemoteFs(task: LanSyncTask, chunked = false): RemoteFs {
+    const fs: RemoteFs = {
+        list: () => withRetry(() => lanList(task)),
         read: async (rel) => {
-            const rd = await lanRead(task, rel);
+            const rd = await withRetry(() => lanRead(task, rel));
             return {dataBase64: rd.data, size: rd.size, mtimeMs: rd.mtimeMs};
         },
-        write: async (rel, dataBase64, mtimeMs) => await lanWrite(task, rel, dataBase64, mtimeMs),
-        remove: (rel) => lanDelete(task, rel),
+        write: async (rel, dataBase64, mtimeMs) => await withRetry(() => lanWrite(task, rel, dataBase64, mtimeMs)),
+        remove: (rel) => withRetry(() => lanDelete(task, rel)),
     };
+    // 只有对端声明支持分片(本地根,非设备隧道)时才启用,旧版对端自动回退整文件
+    if (chunked) {
+        fs.readRange = (rel, offset, length) => lanReadRange(task, rel, offset, length);
+        fs.uploadOffset = (rel, total, mtimeMs) => lanUploadOffset(task, rel, total, mtimeMs);
+        fs.writeRange = (rel, dataBase64, offset, total, mtimeMs) => lanWriteRange(task, rel, dataBase64, offset, total, mtimeMs);
+    }
+    return fs;
 }
 
 export interface LanSyncRunOptions {
@@ -2004,8 +2397,9 @@ export async function runLanSyncTask(
 
     try {
         onProgress?.("连接对端...");
-        const ping = await lanPing(task);
-        if (!ping.roots.some(r => r.id === task.remoteRootId)) {
+        const ping = await withRetry(() => lanPing(task), options?.signal);
+        const remoteRoot = ping.roots.find(r => r.id === task.remoteRootId);
+        if (!remoteRoot) {
             throw new Error(`对端没有共享根「${task.remoteRootId}」(对端需建同名 id 的任务)`);
         }
 
@@ -2013,7 +2407,7 @@ export async function runLanSyncTask(
             taskId: task.id,
             localRoot,
             localFs,
-            remote: lanRemoteFs(task),
+            remote: lanRemoteFs(task, remoteRoot.chunked === true),
             remoteIdentity: `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`,
             direction: task.direction,
             rules: task,
