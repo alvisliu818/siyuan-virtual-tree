@@ -40,7 +40,7 @@ import {createJournalsTabConfig, openJournals} from "./tabs/journals-tab";
 import {JOURNALS_CONFIG_CHANGED_EVENT} from "./journals/view";
 import {createTerminalTabConfig, openTerminalTab, applyTerminalStatusBarVisibility} from "./tabs/terminal-tab";
 import {createMountTreeTabConfig, openMountTreeTab} from "./tabs/mount-tree-tab";
-import {initDocProperties, destroyDocProperties, notifyDocPropertiesConfigChanged, createDocPropertiesDockConfig} from "./doc-properties";
+import {initDocProperties, destroyDocProperties, notifyDocPropertiesConfigChanged, createDocPropertiesDockConfig, getCurrentDocId} from "./doc-properties";
 import {registerBlockPlanner, destroyBlockPlanner} from "./block-planner";
 import {createRecentDockConfig} from "./dock/recent-dock";
 import {createTagDockConfig} from "./dock/tag-dock";
@@ -437,9 +437,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 接管思源文档内文件打开:模式下拉 + 扩展名白名单
     private docOpenTakeoverSelect?: HTMLSelectElement;
     private docOpenTakeoverExtsInput?: HTMLInputElement;
-    // 右键「新建思源文档」:目标笔记本下拉 + 子路径 + 文件同名开关
+    // 右键「新建思源文档」:目标笔记本下拉 + 子路径 + 父文档 + 文件同名开关
     private newDocNotebookSelect?: HTMLSelectElement;
     private newDocSubPathInput?: HTMLInputElement;
+    private newDocParentInput?: HTMLInputElement;
     private newDocSameNameInput?: HTMLInputElement;
     // 日志流(Journals):目标笔记本 + 目录 + 日期格式
     private journalNotebookSelect?: HTMLSelectElement;
@@ -3601,6 +3602,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.newDocSubPathInput.className = "b3-text-field";
         this.newDocSubPathInput.placeholder = "如 journal 或 book/golang;留空 = 笔记本根";
         addRow("openFiles", "新建思源文档:子路径", "目标笔记本下的子路径(斜杠分隔多级,不存在时由内核自动创建父级);留空则建在笔记本根", this.newDocSubPathInput);
+        // 父文档优先于「笔记本 + 子路径」:填了就在这篇文档下建。右侧按钮取编辑器里正打开的文档
+        this.newDocParentInput = document.createElement("input");
+        this.newDocParentInput.className = "b3-text-field";
+        this.newDocParentInput.placeholder = "父文档 ID;留空 = 用上面的笔记本 + 子路径";
+        const newDocParentWrap = document.createElement("div");
+        newDocParentWrap.style.display = "flex";
+        newDocParentWrap.style.gap = "6px";
+        newDocParentWrap.style.alignItems = "center";
+        const newDocParentPick = document.createElement("button");
+        newDocParentPick.className = "b3-button b3-button--outline";
+        newDocParentPick.textContent = "取当前文档";
+        newDocParentPick.addEventListener("click", () => {
+            if (!this.newDocParentInput) return;
+            const fromState = String(getCurrentDocId() || "").trim();
+            const dom = (document.querySelector(".layout__wnd--active .protyle-title[data-node-id]")
+                || document.querySelector(".protyle-title[data-node-id]")) as HTMLElement | null;
+            const id = fromState || String(dom?.getAttribute("data-node-id") || "");
+            if (!id) {
+                showMessage("没找到当前打开的文档", 2500, "info");
+                return;
+            }
+            this.newDocParentInput.value = id;
+        });
+        newDocParentWrap.append(this.newDocParentInput, newDocParentPick);
+        addRow("openFiles", "新建思源文档:父文档", "填父文档 ID 就在这篇文档下创建,优先级高于「目标笔记本 + 子路径」;留空则沿用笔记本模式。右键「新建思源文档链接」也按这个落点建文档", newDocParentWrap);
         this.newDocSameNameInput = document.createElement("input");
         this.newDocSameNameInput.type = "checkbox";
         this.newDocSameNameInput.className = "b3-switch";
@@ -4575,6 +4601,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 「新建思源文档」回填:笔记本下拉选项异步刷新,子路径/同名开关同步
         this.refreshNewDocSettingUI();
         if (this.newDocSubPathInput) this.newDocSubPathInput.value = this.config.newDocSubPath || "";
+        if (this.newDocParentInput) this.newDocParentInput.value = this.config.newDocParentId || "";
         if (this.newDocSameNameInput) this.newDocSameNameInput.checked = this.config.newDocSameName !== false;
         // 日志流回填:笔记本选项异步刷新;目录/日期格式同步
         this.refreshJournalSettingUI();
@@ -4790,6 +4817,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             docOpenTakeoverExts: (this.docOpenTakeoverExtsInput?.value || "").trim() || "md,txt",
             newDocNotebook: (this.newDocNotebookSelect?.value || "").trim(),
             newDocSubPath: (this.newDocSubPathInput?.value || "").trim().replace(/^[\\/]+/, "").replace(/[\\/]+$/, ""),
+            newDocParentId: (this.newDocParentInput?.value || "").trim(),
             newDocSameName: this.newDocSameNameInput?.checked ?? true,
             journalNotebook: (this.journalNotebookSelect?.value || "").trim(),
             journalSubPath: (this.journalSubPathInput?.value || "").trim().replace(/^[\\/]+/, "").replace(/[\\/]+$/, "") || "journals",

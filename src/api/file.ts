@@ -618,3 +618,9 @@ export async function getRefText(id: string): Promise<string> {
 export async function getHPathByID(id: string): Promise<string> {
     return await postJSON<string>("/api/filetree/getHPathByID", {id});
 }
+
+// 块/文档信息(/api/block/getBlockInfo → {box, path, ...});box = 所属笔记本 ID。
+// 不存在的 id 内核返回 500,调用方自行 try/catch。
+export async function getBlockInfo(id: string): Promise<{box?: string; path?: string}> {
+    return await postJSON<{box?: string; path?: string}>("/api/block/getBlockInfo", {id});
+}
