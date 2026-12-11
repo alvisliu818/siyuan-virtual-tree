@@ -40,6 +40,7 @@ import {cm6SyncEmbeds} from "./cm6-sync-embeds";
 import {cm6MystDirectives} from "./cm6-myst";
 import {cm6LmathPlots} from "./cm6-lmath";
 import {cm6MediaEmbed} from "./cm6-media-embed";
+import {cm6ExcalidrawEmbed} from "./cm6-excalidraw-embed";
 import {cm6MediaPlaylist} from "./cm6-media-playlist";
 import {cm6ChineseWordSelect} from "./cm6-chinese-word";
 import {cm6LogseqBlocks} from "./cm6-logseq";
@@ -86,6 +87,8 @@ export interface Cm6MarkdownOptions {
     lmath?: boolean;
     /** 远程媒体嵌入块(media-extended 最小版)；只覆盖 CM6 编辑/阅读态 */
     mediaEmbed?: boolean;
+    /** Excalidraw 嵌入预览(`![[drawing.excalidraw]]`)；需要 currentPath */
+    excalidrawEmbeds?: boolean;
     /** Logseq 风格 TODO / ((块引用)) / {{embed}}（md-editor 最小版） */
     logseqBlocks?: boolean;
     /** Logseq 块引用跨文件命中后打开文件（path, 1-based line） */
@@ -1036,6 +1039,10 @@ export function createCm6MarkdownEditor(
             // sync 围栏必须先于通用代码块渲染接管，否则先被画成 Monaco 代码卡片
             ...(opts.syncEmbeds && opts.currentPath
                 ? [Prec.high(cm6SyncEmbeds({currentPath: opts.currentPath, onOpenEmbed: opts.onOpenEmbed}))]
+                : []),
+            // Excalidraw 嵌入：只接管独占一行的 `![[*.excalidraw(.md)]]`
+            ...(opts.excalidrawEmbeds !== false && opts.currentPath
+                ? [Prec.high(cm6ExcalidrawEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
                 : []),
             // MyST 指令和 sync 一样要先于通用代码块渲染接管
             ...(opts.mystDirectives && opts.currentPath

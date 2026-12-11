@@ -29,6 +29,7 @@ import {pickDestDirDialog} from "./dest-picker";
 import {addToLibrary, unlinkLibrary} from "./library-menu";
 import {openLibrarySyncDialog} from "./library-sync-dialog";
 import {createSiyuanDocLinkFile, openSiyuanDocById} from "./siyuan-new-doc";
+import {createNewExcalidraw} from "../tabs/excalidraw-tab";
 import {openGitHistoryDialog} from "./git-history-dialog";
 import {openGitCommitDialog, openGitLocalHistoryDialog} from "./git-local-dialogs";
 import {findRepoRoot, gitLocalPushCurrent} from "../api/git-local";
@@ -1530,6 +1531,14 @@ openWith.push({
             label: "新建文件夹",
             click: () => createNewFolder(path, rootEl, rootPath),
         });
+        // 新建 Excalidraw：直接落到当前右键目录，避免只能从设置页建到根目录
+        if (!isRemotePath(path) && !isVirtualPath(path)) {
+            menu.addItem({
+                icon: "iconDraw",
+                label: "新建 Excalidraw 绘图…",
+                click: () => void createNewExcalidraw(actions.plugin, path),
+            });
+        }
         // 新建思源文档:位置(笔记本/子路径)在设置里配置;对话框里只填名字
         if (actions.createSiyuanDoc) {
             menu.addItem({

@@ -160,6 +160,66 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
     return btoa(binary);
 }
 
+/**
+ * 只负责把 Excalidraw 场景导出成 SVG 的隐藏渲染页（?render=1）。
+ *
+ * 为什么不复用编辑器 iframe：编辑器只接受一次 initialData，切换文件要么重建
+ * iframe（每个嵌入都加载 20MB 资源），要么改 React state；这里直接调用官方
+ * exportToSvg，不挂 Excalidraw UI，一个隐藏 iframe 就能连续渲染整篇笔记里的
+ * 所有嵌入。
+ */
+function installRenderBridge(): void {
+    let queue: Promise<void> = Promise.resolve();
+    const handle = (msg: any): void => {
+        if (!msg || msg.type !== "preview-render") return;
+        const requestId = String(msg.requestId || "");
+        const task = async () => {
+            try {
+                const path = String(msg.path || "");
+                const parsed = parseScene(String(msg.content || ""), path);
+                if (!parsed) throw new Error("没有可渲染的 Excalidraw 场景");
+                if (!parsed.elements?.length) {
+                    post({
+                        type: "preview-data",
+                        requestId,
+                        format: "svg",
+                        data: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"160\"></svg>",
+                    });
+                    return;
+                }
+                await document.fonts?.ready;
+                const appState = {
+                    ...parsed.appState,
+                    exportBackground: true,
+                    viewBackgroundColor: parsed.appState?.viewBackgroundColor || "#ffffff",
+                };
+                const svg = await exportToSvg({
+                    elements: parsed.elements || [],
+                    appState,
+                    files: parsed.files || {},
+                    exportPadding: 16,
+                    exportWithDarkMode: msg.theme === "dark",
+                });
+                post({
+                    type: "preview-data",
+                    requestId,
+                    format: "svg",
+                    data: new XMLSerializer().serializeToString(svg),
+                });
+            } catch (e) {
+                post({type: "preview-error", requestId, message: String((e as Error)?.message || e)});
+            }
+        };
+        queue = queue.then(task, task);
+    };
+    window.addEventListener("message", (event: MessageEvent) => {
+        // 与编辑器页保持同一套来源校验：只接受父窗口消息
+        if (window.parent !== window && event.source !== window.parent) return;
+        handle(event.data);
+    });
+    post({type: "render-ready"});
+}
+
 const App: React.FC = () => {
     const [scene, setScene] = React.useState<any>(undefined);
     const [theme, setTheme] = React.useState<Theme>("light");
@@ -337,6 +397,9 @@ const App: React.FC = () => {
 };
 
 const rootEl = document.getElementById("root");
-if (rootEl) {
+const renderOnly = new URLSearchParams(window.location.search).get("render") === "1";
+if (renderOnly) {
+    installRenderBridge();
+} else if (rootEl) {
     createRoot(rootEl).render(<App/>);
 }

@@ -26,6 +26,7 @@ import {BacklinkItem, findBacklinksCached} from "../utils/backlink";
 // 双链:链接点击打开 + 插入双链(文件选择器 → [[wikilink]])+ 行内检测(ir 渲染态点击)
 import {openLinkFromEditor, buildWikilink, findLinkInLine} from "../utils/wikilink";
 import {findMediaEmbeddings} from "../utils/media-timestamp";
+import {currentPreviewTheme, parseExcalidrawEmbed, readExcalidrawEmbed, renderExcalidrawEmbed} from "../utils/excalidraw-preview";
 import {openFilePicker} from "../components/file-picker";
 import {openFileTab, syncExternalChange} from "./editor-tab";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
@@ -220,6 +221,96 @@ function processWikilinks(tab: MarkdownTabInstance): void {
         if (!replaced) continue;
         if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
         textNode.parentNode?.replaceChild(frag, textNode);
+    }
+}
+
+// ===== Vditor 阅读态的 Excalidraw 嵌入 =====
+// Vditor 把 `![[drawing.excalidraw]]` 当普通段落文本；阅读态只读，可以安全地
+// 把整段替换成预览卡。实时预览（ir）不替换：Vditor 会把注入的 DOM 序列化回
+// 源码，容易丢标记；CM6 编辑/阅读态由 cm6-excalidraw-embed.ts 接管。
+function processExcalidrawEmbeds(tab: MarkdownTabInstance, plugin: IPluginForMarkdownTab): void {
+    const contentEl = tab._contentEl;
+    if (!contentEl || tab._mode !== "reading") return;
+    const paragraphs = Array.from(contentEl.querySelectorAll("p")) as HTMLParagraphElement[];
+    for (const paragraph of paragraphs) {
+        // 注意：Vditor 的整个正文容器本身就是 <pre class="vditor-reset">，
+        // 不能简单 closest("pre")，否则所有段落都会被当成代码块跳过。
+        const codeHost = paragraph.closest("code, .syfe-excalidraw-embed");
+        const preHost = paragraph.closest("pre");
+        if (codeHost || (preHost && !preHost.classList.contains("vditor-reset"))) continue;
+        const spec = parseExcalidrawEmbed(paragraph.textContent || "");
+        if (!spec) continue;
+
+        const wrap = document.createElement("div");
+        wrap.className = "syfe-excalidraw-embed";
+        if (spec.align) wrap.classList.add(`syfe-excalidraw-embed--${spec.align}`);
+        wrap.contentEditable = "false";
+        wrap.title = `Excalidraw 嵌入：${spec.target}`;
+
+        const head = document.createElement("div");
+        head.className = "syfe-excalidraw-embed__head";
+        const badge = document.createElement("span");
+        badge.className = "syfe-excalidraw-embed__badge";
+        badge.textContent = "Excalidraw";
+        head.appendChild(badge);
+        const name = document.createElement("span");
+        name.className = "syfe-excalidraw-embed__name";
+        name.textContent = spec.alias || spec.target;
+        head.appendChild(name);
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "syfe-excalidraw-embed__open";
+        open.textContent = "打开";
+        open.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (wrap.dataset.path) openFileTab(plugin, wrap.dataset.path);
+        });
+        head.appendChild(open);
+        wrap.appendChild(head);
+
+        const stage = document.createElement("div");
+        stage.className = "syfe-excalidraw-embed__stage";
+        stage.textContent = "正在渲染…";
+        if (spec.width) {
+            wrap.style.width = `${spec.width + 20}px`;
+            wrap.style.maxWidth = "100%";
+            stage.style.width = "100%";
+            if (spec.height) stage.style.height = `${spec.height + 20}px`;
+        }
+        wrap.appendChild(stage);
+        wrap.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (wrap.dataset.path) openFileTab(plugin, wrap.dataset.path);
+        });
+
+        paragraph.replaceWith(wrap);
+        void (async () => {
+            const loaded = await readExcalidrawEmbed(spec, tab.data?.path || tab._path || "");
+            if (!loaded) {
+                stage.classList.add("is-error");
+                stage.textContent = `找不到 Excalidraw 文件：${spec.target}`;
+                return;
+            }
+            wrap.dataset.path = loaded.path;
+            name.title = loaded.path;
+            try {
+                const src = await renderExcalidrawEmbed(loaded.content, loaded.path, currentPreviewTheme());
+                stage.textContent = "";
+                const img = document.createElement("img");
+                img.className = "syfe-excalidraw-embed__image";
+                img.alt = spec.alias || spec.target;
+                img.draggable = false;
+                if (spec.width) img.style.width = "100%";
+                if (spec.height) img.style.maxHeight = `${spec.height}px`;
+                img.src = src;
+                stage.appendChild(img);
+            } catch (e) {
+                stage.classList.add("is-error");
+                stage.textContent = `渲染失败：${(e as Error)?.message || e}`;
+            }
+        })();
     }
 }
 
@@ -1118,10 +1209,18 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
 
             // 阅读态引擎独立配置(不再跟随 live 的 markdownEditor):
             // cm6 = CM6 只读富渲染(禁止点击进入编辑);vditor = Vditor wysiwyg disabled
-            const mdReadingKind = (): "vditor" | "cm6" | "structured" =>
-                plugin.config.markdownReadingEngine === "cm6" ? "cm6"
-                    : plugin.config.markdownReadingEngine === "structured" ? "structured"
-                    : "vditor";
+            // 含 Excalidraw 嵌入时结构化内核暂时没有对应 NodeView，阅读态自动改用
+            // Vditor（静态只读，嵌入卡由 processExcalidrawEmbeds 注入），避免设置
+            // 默认 structured 的用户完全看不到绘图。
+            const hasExcalidrawEmbeds = (): boolean =>
+                plugin.config.excalidrawEmbeds !== false
+                && /!\[\[[^\]]*\.excalidraw(?:\.md|\.json)?[^\]]*\]\]/i.test(self._model?.getValue() || "");
+            const mdReadingKind = (): "vditor" | "cm6" | "structured" => {
+                const configured = plugin.config.markdownReadingEngine;
+                if (configured === "cm6") return "cm6";
+                if (configured === "structured") return hasExcalidrawEmbeds() ? "vditor" : "structured";
+                return "vditor";
+            };
 
             // CM6 两个面(live 编辑 / reading 只读)共用的图片地址解析
             const resolveCmImageSrc = async (src: string): Promise<string | null> => {
@@ -1510,6 +1609,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         }
                         processImages(self);
                         processWikilinks(self);
+                        if (readOnly) processExcalidrawEmbeds(self, plugin);
                         // 初始渲染完成,启动观察器捕获后续编辑插入的图片(阅读模式无编辑)
                         if (self._contentEl && !readOnly) {
                             self._imgObserver?.observe(self._contentEl, {childList: true, subtree: true});
@@ -1535,7 +1635,10 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 // 构造后立即尝试 patch(lute 可能已就绪;未就绪由 after 回调兜底)
                 patchLuteDOM2Md(self, vditor);
                 // 兜底扫描(after 可能早于图片 DOM 插入;观察器此时未启动需手动扫一次)
-                setTimeout(() => processImages(self), 200);
+                setTimeout(() => {
+                    processImages(self);
+                    if (readOnly) processExcalidrawEmbeds(self, plugin);
+                }, 200);
             };
 
             // ===== CM6 编辑面(设置「Markdown 编辑器 = cm6」)=====
@@ -1564,6 +1667,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     mystDirectives: true,
                     lmath: true,
                     mediaEmbed: true,
+                    excalidrawEmbeds: plugin.config.excalidrawEmbeds !== false,
                     logseqBlocks: true,
                     onOpenLogseqBlock: (p: string, line: number) => {
                         setPendingRef(p, {path: p, line});
@@ -1672,6 +1776,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     mystDirectives: true,
                     lmath: true,
                     mediaEmbed: true,
+                    excalidrawEmbeds: plugin.config.excalidrawEmbeds !== false,
                     logseqBlocks: true,
                     onOpenLogseqBlock: (p: string, line: number) => {
                         setPendingRef(p, {path: p, line});
