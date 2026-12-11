@@ -1,0 +1,342 @@
+// 独立 iframe 内的 Excalidraw 编辑器。
+//
+// 为什么放在 iframe：Excalidraw 的 CSS 是全局的（.excalidraw / :root 变量），
+// 直接塞进思源页面会污染原有 UI；iframe 里还自带一份 React，避免和宿主
+// 的 DOM/事件/样式互相影响。文件读写全部通过 postMessage 交给父页签。
+import * as React from "react";
+import {createRoot} from "react-dom/client";
+import LZString from "lz-string";
+import {
+    Excalidraw,
+    exportToBlob,
+    exportToSvg,
+    restore,
+    serializeAsJSON,
+} from "@excalidraw/excalidraw";
+import "@excalidraw/excalidraw/index.css";
+import "./app.css";
+
+type Theme = "light" | "dark";
+
+const EXCALIDRAW_MD_HEADER = `---
+excalidraw-plugin: parsed
+tags: [excalidraw]
+---
+==⚠  Switch to EXCALIDRAW VIEW in the MORE OPTIONS menu of this document. ⚠== You can decompress Drawing data with the command palette: 'Decompress current Excalidraw file'. For more info check in plugin settings under 'Saving'
+
+
+# Excalidraw Data
+`;
+
+function post(message: any): void {
+    try {
+        window.parent.postMessage(message, "*");
+    } catch {
+        // iframe 已被移除
+    }
+}
+
+function isMarkdownDrawing(path: string): boolean {
+    return /\.excalidraw\.md$/i.test(path);
+}
+
+function extractFence(content: string, lang: string): string | null {
+    const match = new RegExp("```" + lang + "\\s*\\r?\\n([\\s\\S]*?)```", "i").exec(content);
+    return match ? match[1].trim() : null;
+}
+
+/** 把 .excalidraw / .excalidraw.md 的内容还原成 Excalidraw 场景 JSON 字符串。 */
+function extractSceneJson(content: string, path: string): string | null {
+    if (!content || !content.trim()) return null;
+    // Obsidian 的 .excalidraw.md 默认把场景放在 ## Drawing 下的 compressed-json
+    // 里；只在 Drawing 段内找，避免误取正文里的示例 json 代码块。
+    const drawingSection = isMarkdownDrawing(path)
+        ? /^##[ \t]+Drawing[ \t]*$/m.exec(content)
+        : null;
+    const search = drawingSection ? content.slice(drawingSection.index) : content;
+    const compressed = extractFence(search, "compressed-json");
+    if (compressed) {
+        const plain = LZString.decompressFromBase64(compressed.replace(/[\r\n]/g, ""));
+        if (!plain) throw new Error("compressed-json 解压失败，文件可能不是 LZ-String 压缩格式");
+        return plain;
+    }
+    const jsonFence = extractFence(search, "json");
+    if (jsonFence) return jsonFence;
+    if (content.trim().startsWith("{")) return content.trim();
+    if (isMarkdownDrawing(path)) throw new Error("没有找到 ## Drawing 下的 compressed-json / json 数据块");
+    return null;
+}
+
+function parseScene(content: string, path: string): any {
+    const raw = extractSceneJson(content, path);
+    if (!raw) return null;
+    if (!raw.trim().startsWith("{")) throw new Error("Drawing 数据块不是有效的 Excalidraw JSON");
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== "object") throw new Error("Excalidraw 文件内容为空");
+    const restored = restore(data, null, null);
+    return {
+        elements: restored.elements,
+        appState: restored.appState,
+        files: restored.files,
+        scrollToContent: false,
+    };
+}
+
+function serializeScene(api: any, latest: any, path: string, markdownSource: string): string {
+    const elements = api?.getSceneElements?.() ?? latest?.elements ?? [];
+    const appState = api?.getAppState?.() ?? latest?.appState ?? {};
+    const files = api?.getFiles?.() ?? latest?.files ?? {};
+    const json = serializeAsJSON(elements, appState, files, "local");
+    if (!isMarkdownDrawing(path)) return json;
+    return buildMarkdown(markdownSource, json, elements);
+}
+
+function textElementsBlock(elements: any[]): string {
+    return elements
+        .filter((element: any) => element?.type === "text" && typeof element.text === "string" && element.text.trim())
+        .map((element: any) => `${element.text.replace(/\r?\n/g, " ")} ^${element.id}`)
+        .join("\n\n");
+}
+
+function replaceTextElements(markdown: string, elements: any[]): string {
+    const body = textElementsBlock(elements);
+    const section = /^##[ \t]+Text Elements[ \t]*$/m.exec(markdown);
+    if (!section) {
+        // 没有该节时，插到 ## Drawing 之前（没有 Drawing 就追加到末尾），
+        // 保持 Obsidian 的「文本元素可被块引用」能力。
+        const insert = `\n\n## Text Elements\n\n${body}\n`;
+        const drawing = /^##[ \t]+Drawing[ \t]*$/m.exec(markdown);
+        if (drawing) return markdown.slice(0, drawing.index) + insert + "\n" + markdown.slice(drawing.index);
+        return markdown.replace(/\s*$/, "") + insert;
+    }
+    const start = section.index + section[0].length;
+    const next = /^##[ \t]+/m.exec(markdown.slice(start));
+    const end = next ? start + next.index : markdown.length;
+    const before = markdown.slice(0, start);
+    const after = markdown.slice(end);
+    // Obsidian 在 Text Elements 和 Drawing 之间用 %% 把绘图数据包成注释；
+    // 替换文本索引时必须把这个标记保留下来，否则 Markdown 会少一个 %%。
+    const markers = markdown.slice(start, end).split(/\r?\n/)
+        .map((line: string) => line.trim())
+        .filter((line: string) => line === "%%")
+        .join("\n");
+    const nextBody = [body, markers].filter(Boolean).join("\n\n");
+    return `${before}\n\n${nextBody}\n\n${after.replace(/^\s*/, "")}`;
+}
+
+function replaceDrawingBlock(markdown: string, fence: string): string {
+    const drawing = /^##[ \t]+Drawing[ \t]*$/m.exec(markdown);
+    if (!drawing) {
+        return `${markdown.replace(/\s*$/, "")}\n\n## Drawing\n\n${fence}\n`;
+    }
+    const afterHeading = drawing.index + drawing[0].length;
+    const tail = markdown.slice(afterHeading);
+    const fenceMatch = /```(?:compressed-json|json)\s*\r?\n[\s\S]*?```/i.exec(tail);
+    if (fenceMatch) {
+        const before = markdown.slice(0, afterHeading) + tail.slice(0, fenceMatch.index);
+        const after = tail.slice(fenceMatch.index + fenceMatch[0].length);
+        return `${before}${fence}${after}`;
+    }
+    return `${markdown.slice(0, afterHeading)}\n\n${fence}\n`;
+}
+
+/** 把纯场景 JSON 写回 Obsidian .excalidraw.md，保留 frontmatter、说明和 %% 包裹。 */
+function buildMarkdown(source: string, sceneJson: string, elements: any[]): string {
+    let markdown = source && source.trim()
+        ? source
+        : `${EXCALIDRAW_MD_HEADER}\n## Text Elements\n\n## Drawing\n\n`;
+    markdown = replaceTextElements(markdown, elements);
+    const compressed = LZString.compressToBase64(sceneJson);
+    return replaceDrawingBlock(markdown, `\`\`\`compressed-json\n${compressed}\n\`\`\``);
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+}
+
+const App: React.FC = () => {
+    const [scene, setScene] = React.useState<any>(undefined);
+    const [theme, setTheme] = React.useState<Theme>("light");
+    const [langCode, setLangCode] = React.useState("zh-CN");
+    const [viewMode, setViewMode] = React.useState(false);
+    const apiRef = React.useRef<any>(null);
+    const latestRef = React.useRef<any>(null);
+    const readyRef = React.useRef(false);
+    const changeTimer = React.useRef<number | undefined>(undefined);
+    const pathRef = React.useRef("");
+    const markdownRef = React.useRef("");
+    const [error, setError] = React.useState("");
+
+    React.useEffect(() => {
+        const onMessage = (event: MessageEvent) => {
+            if (window.parent !== window && event.source !== window.parent) return;
+            const msg = event.data;
+            if (!msg || typeof msg !== "object") return;
+            if (msg.type === "load") {
+                pathRef.current = String(msg.path || "");
+                markdownRef.current = isMarkdownDrawing(pathRef.current) ? String(msg.content || "") : "";
+                try {
+                    setScene(parseScene(String(msg.content || ""), pathRef.current) || {elements: [], appState: {}, files: {}});
+                    setTheme(msg.theme === "dark" ? "dark" : "light");
+                    setLangCode(String(msg.langCode || "zh-CN"));
+                    setViewMode(msg.viewMode === true);
+                    setError("");
+                } catch (e) {
+                    setScene({elements: [], appState: {}, files: {}});
+                    setError(String((e as Error)?.message || e));
+                }
+                return;
+            }
+            if (msg.type === "theme") {
+                setTheme(msg.theme === "dark" ? "dark" : "light");
+                return;
+            }
+            if (msg.type === "set-view-mode") {
+                setViewMode(msg.value === true);
+                return;
+            }
+            if (msg.type === "save-request") {
+                try {
+                    post({type: "scene", requestId: msg.requestId, content: serializeScene(apiRef.current, latestRef.current, pathRef.current, markdownRef.current)});
+                } catch (e) {
+                    post({type: "error", message: `保存失败：${String((e as Error)?.message || e)}`});
+                }
+                return;
+            }
+            if (msg.type === "export-request") {
+                const requestId = msg.requestId;
+                const format = msg.format === "svg" ? "svg" : "png";
+                void (async () => {
+                    try {
+                        const elements = apiRef.current?.getSceneElements?.() ?? latestRef.current?.elements ?? [];
+                        const appState = apiRef.current?.getAppState?.() ?? latestRef.current?.appState ?? {};
+                        const files = apiRef.current?.getFiles?.() ?? latestRef.current?.files ?? {};
+                        if (format === "svg") {
+                            const svg = await exportToSvg({
+                                elements,
+                                appState,
+                                files,
+                                exportPadding: 16,
+                                exportWithDarkMode: theme === "dark",
+                            });
+                            const text = new XMLSerializer().serializeToString(svg);
+                            post({type: "export-data", requestId, format: "svg", data: text});
+                        } else {
+                            const blob = await exportToBlob({
+                                elements,
+                                appState,
+                                files,
+                                mimeType: "image/png",
+                                exportPadding: 16,
+                                exportWithDarkMode: theme === "dark",
+                                exportBackground: true,
+                                exportScale: 2,
+                            });
+                            const buffer = await blob.arrayBuffer();
+                            post({
+                                type: "export-data",
+                                requestId,
+                                format: "png",
+                                data: arrayBufferToBase64(buffer),
+                                mimeType: "image/png",
+                            });
+                        }
+                    } catch (e) {
+                        post({type: "export-error", requestId, message: String((e as Error)?.message || e)});
+                    }
+                })();
+            }
+        };
+        window.addEventListener("message", onMessage);
+        if (window.parent !== window) post({type: "init"});
+        else setScene({elements: [], appState: {}, files: {}});
+        return () => window.removeEventListener("message", onMessage);
+    }, []);
+
+    React.useEffect(() => {
+        if (scene === undefined) return;
+        document.documentElement.dataset.theme = theme;
+        document.body.classList.toggle("excalidraw-app--dark", theme === "dark");
+    }, [scene, theme]);
+
+    React.useEffect(() => {
+        return () => {
+            if (changeTimer.current) window.clearTimeout(changeTimer.current);
+        };
+    }, []);
+
+    const sendChange = React.useCallback((elements: any, appState: any, files: any) => {
+        latestRef.current = {elements, appState, files};
+        if (!readyRef.current) return;
+        if (changeTimer.current) window.clearTimeout(changeTimer.current);
+        changeTimer.current = window.setTimeout(() => {
+            try {
+                post({type: "change", content: serializeScene(apiRef.current, {elements, appState, files}, pathRef.current, markdownRef.current)});
+            } catch (e) {
+                post({type: "error", message: `序列化失败：${String((e as Error)?.message || e)}`});
+            }
+        }, 450);
+    }, []);
+
+    if (scene === undefined) {
+        return (
+            <div className="excalidraw-app-loading">
+                <span className="excalidraw-app-loading__dot"/>
+                <span>正在加载 Excalidraw…</span>
+            </div>
+        );
+    }
+
+    if (error && (!scene.elements || !scene.elements.length)) {
+        return (
+            <div className="excalidraw-app-error">
+                <b>无法打开这个 Excalidraw 文件</b>
+                {error}
+            </div>
+        );
+    }
+
+    return (
+        <Excalidraw
+            initialData={scene}
+            theme={theme}
+            langCode={langCode as any}
+            viewModeEnabled={viewMode}
+            autoFocus={true}
+            handleKeyboardGlobally={false}
+            excalidrawAPI={(api: any) => {
+                apiRef.current = api;
+                if (!readyRef.current) {
+                    readyRef.current = true;
+                    // 等一帧，确保 initialData 已经进入 Excalidraw 的 store
+                    window.setTimeout(() => post({type: "ready"}), 120);
+                }
+            }}
+            onChange={(elements: any, appState: any, files: any) => {
+                if (!readyRef.current) {
+                    latestRef.current = {elements, appState, files};
+                    return;
+                }
+                sendChange(elements, appState, files);
+            }}
+            onLinkOpen={(element: any, event: any) => {
+                const link = element?.link;
+                if (!link) return;
+                event?.preventDefault?.();
+                event?.detail?.nativeEvent?.preventDefault?.();
+                post({type: "open-link", link: String(link)});
+            }}
+        />
+    );
+};
+
+const rootEl = document.getElementById("root");
+if (rootEl) {
+    createRoot(rootEl).render(<App/>);
+}

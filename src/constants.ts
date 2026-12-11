@@ -64,9 +64,9 @@ export function isPdfFile(path: string): boolean {
     return extname(path) === ".pdf";
 }
 
-// 是否为 Excalidraw JSON(走只读预览 Tab)
+// 是否为 Excalidraw 绘图(纯 JSON / JSON 后缀 / Obsidian 的 .excalidraw.md)
 export function isExcalidrawFile(path: string): boolean {
-    return extname(path) === ".excalidraw";
+    return /\.excalidraw(\.md|\.json)?$/i.test(path);
 }
 
 // 终端服务默认 WebSocket 地址
