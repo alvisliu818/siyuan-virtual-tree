@@ -124,6 +124,10 @@ export interface Cm6MarkdownHandle {
     blur(): void;
     /** 光标所在行(1-based;标题面包屑用) */
     currentLine(): number;
+    /** 当前选中文本(Shell 变量 {{selection}} 用) */
+    getSelection(): string;
+    /** 当前光标行/列/偏移(Shell 变量 {{caret_position}} / {{caret_paragraph}} 用) */
+    getCaret(): {text: string; line: number; column: number; offset: number};
     /** 插入 Markdown 到光标处(媒体页签时间戳 / 图片粘贴落盘) */
     insertAtCursor(md: string): boolean;
     /** 跳到某行并置中(搜索跳转 / ?line= 链接);focus=false 不抢焦点 */
@@ -1175,6 +1179,15 @@ export function createCm6MarkdownEditor(
             }
         },
         currentLine: () => view.state.doc.lineAt(view.state.selection.main.head).number,
+        getSelection(): string {
+            const sel = view.state.selection.main;
+            return sel.from === sel.to ? "" : view.state.sliceDoc(sel.from, sel.to);
+        },
+        getCaret(): {text: string; line: number; column: number; offset: number} {
+            const pos = view.state.selection.main.head;
+            const line = view.state.doc.lineAt(pos);
+            return {text: line.text, line: line.number, column: pos - line.from + 1, offset: pos};
+        },
         insertAtCursor(md: string): boolean {
             if (readOnly) return false;
             try {

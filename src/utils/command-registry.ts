@@ -29,7 +29,8 @@ function labelOf(plugin: any, command: any): string {
     const key = String(command?.langKey || "");
     const dict = plugin?.i18n;
     const translated = key && dict ? dict[key] : "";
-    return String(translated || command?.name || key || "未命名命令");
+    // 动态命令（如 Shell 命令）没有写进 i18n，只能靠 addCommand 时带的 langText 显示。
+    return String(translated || command?.langText || command?.name || key || "未命名命令");
 }
 
 function hotkeyOf(command: any): string {

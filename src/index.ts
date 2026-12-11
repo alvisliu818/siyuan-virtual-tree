@@ -152,7 +152,7 @@ import {initTemplates, openTemplatesDialog} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
 import {initStyleSettings} from "./utils/style-settings";
-import {initShellCommands} from "./utils/shell-commands";
+import {initShellCommands, disposeShellCommands, getLastShellCommandId, getShellCommand, runShellCommandInteractive} from "./utils/shell-commands";
 import {openShellCommandsDialog} from "./components/shell-commands-dialog";
 import {registerScriptMenu} from "./utils/script-menu";
 import {openAdvancedUriDialog, installAdvancedUriLinkHandler} from "./utils/advanced-uri";
@@ -1148,6 +1148,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => openShellCommandsDialog(this as any),
         });
+        this.addCommand({
+            langKey: "runLastShellCommand",
+            hotkey: "",
+            callback: () => {
+                const id = getLastShellCommandId();
+                if (!id) {
+                    showMessage("还没有运行过 Shell 命令", 3000, "info");
+                    return;
+                }
+                const def = getShellCommand(id);
+                if (!def) return;
+                void runShellCommandInteractive(this as any, def).catch((e: any) => {
+                    showMessage(`执行失败：${e?.message || e}`, 5000, "error");
+                });
+            },
+        });
         // 命令:高级 URI(替代 Obsidian advanced-uri 的本地协议入口)
         this.addCommand({
             langKey: "advancedUri",
@@ -1975,6 +1991,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     onunload(): void {
+        // Shell 命令事件/URI 监听与定时器需要显式释放，避免插件重载后重复触发
+        try {
+            disposeShellCommands();
+        } catch {
+            // ignore
+        }
         // 屏幕常亮是页面级资源，插件卸载时必须释放
         try {
             disposeScreenAwake();
@@ -3500,7 +3522,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         shellCommandsBtn.className = "b3-button b3-button--outline";
         shellCommandsBtn.textContent = "管理 Shell 命令…";
         shellCommandsBtn.addEventListener("click", () => openShellCommandsDialog(this as any));
-        addRow("tools", "Shell 命令", "从 Obsidian shellcommands 迁移的最小版：保存常用系统命令并从命令面板打开运行；支持工作空间/当前文件/日期变量，输出可复制或插入当前 Markdown 笔记；仅桌面端，命令由你自己定义并承担风险", shellCommandsBtn);
+        addRow("tools", "Shell 命令", "完整移植 Obsidian shellcommands 的主要能力：多命令管理、平台专属命令与 Shell、自定义 Shell/PATH、文件/编辑器/日期/环境变量与 {{!变量}} 不转义、Prompt 输入字段（含默认值变量展开）、10 种输出通道与实时输出、启动/退出/切换/文件新建/修改/删除/移动/重命名/定时事件，文档与文件夹右键 Shell 子菜单、命令面板、URI 与设置 JSON 导入导出；仅桌面端，命令由你自己定义并承担风险", shellCommandsBtn);
 
         this.scriptMenuFolderInput = document.createElement("input");
         this.scriptMenuFolderInput.type = "text";
