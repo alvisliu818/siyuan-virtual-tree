@@ -57,7 +57,9 @@ function Open-DocLink([string]$mode) {
     if ($Workspace) { $argLine += (' -Workspace "{0}"' -f $Workspace) }
     if ($Exe) { $argLine += (' -Exe "{0}"' -f $Exe) }
     if ($Icon) { $argLine += (' -Icon "{0}"' -f $Icon) }
-    Start-Process -FilePath "powershell.exe" -ArgumentList $argLine -WindowStyle Hidden | Out-Null
+    $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    if (-not (Test-Path -LiteralPath $psExe)) { $psExe = "powershell.exe" }
+    Start-Process -FilePath $psExe -ArgumentList $argLine -WindowStyle Hidden | Out-Null
 }
 
 # ===== 文档链接快捷键：可配置 / 可关闭 =====

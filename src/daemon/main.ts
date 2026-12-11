@@ -627,7 +627,9 @@ function launchTray(): boolean {
     try {
         // 不用 detached：托盘是 daemon 的子进程，daemon 退出时一并结束；
         // 托盘侧也会在连续 3 次探活失败后自行退出（daemon 崩溃的兜底）。
-        trayChild = spawn("powershell.exe", argv, {stdio: "ignore", windowsHide: true});
+        // 思源启动的 daemon 有时 PATH 里没有 System32，直接 spawn "powershell.exe" 会 ENOENT。
+        const psExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        trayChild = spawn(fs.existsSync(psExe) ? psExe : "powershell.exe", argv, {stdio: "ignore", windowsHide: true});
         trayChild.on("exit", (code) => {
             log(`tray exit code=${code}`);
             trayChild = null;
