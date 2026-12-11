@@ -7973,6 +7973,115 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     line-height: 20px;
 }
 
+// 属性值双链:有链接时收起输入框,只渲染名称;点空白/名称回到原文编辑
+.syfe-dp__linkfield {
+    position: relative;
+    display: block;
+    width: 100%;
+    min-width: 0;
+}
+
+.syfe-dp__linkfield .syfe-dp__linkinput {
+    box-sizing: border-box;
+    width: 100%;
+}
+
+.syfe-dp__linkview {
+    display: none;
+    min-height: 22px;
+    padding: 2px 4px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    line-height: 18px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    cursor: text;
+
+    &:hover {
+        border-color: var(--b3-border-color);
+    }
+}
+
+.syfe-dp__linkfield.has-links:not(.is-editing) {
+    .syfe-dp__linkinput {
+        display: none;
+    }
+
+    .syfe-dp__linkview {
+        display: block;
+    }
+}
+
+.syfe-dp__link {
+    padding: 0 1px;
+    border-bottom: 1px dashed color-mix(in srgb, var(--b3-theme-primary) 55%, transparent);
+    border-radius: 2px;
+    color: var(--b3-theme-primary);
+    text-decoration: none;
+    cursor: pointer;
+
+    &:hover {
+        background: var(--b3-theme-primary-lightest, var(--b3-list-hover));
+        border-bottom-style: solid;
+    }
+
+    &.is-unresolved {
+        border-bottom-style: dotted;
+        color: var(--b3-theme-on-surface);
+        opacity: .78;
+    }
+}
+
+.syfe-dp__plain {
+    color: var(--b3-theme-on-background);
+    white-space: pre-wrap;
+}
+
+// [[ 文档 / (( 块 的候选浮层(挂在 body 上,避免被面板滚动容器裁掉)
+.syfe-dp-linkpop {
+    position: fixed;
+    z-index: 9999;
+    box-sizing: border-box;
+    max-height: 260px;
+    padding: 4px;
+    overflow-y: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 5px;
+    background: var(--b3-theme-background);
+    box-shadow: var(--b3-dialog-shadow, 0 4px 16px rgba(0, 0, 0, .18));
+    font-size: 12px;
+}
+
+.syfe-dp-linkpop__item {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 4px 7px;
+    border-radius: 3px;
+    cursor: pointer;
+
+    &.is-active,
+    &:hover {
+        background: var(--b3-list-hover);
+    }
+}
+
+.syfe-dp-linkpop__title {
+    overflow: hidden;
+    color: var(--b3-theme-on-background);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-dp-linkpop__detail {
+    overflow: hidden;
+    color: var(--b3-theme-on-surface);
+    font-size: 10px;
+    opacity: .72;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .syfe-dp__check {
     width: 16px;
     height: 16px;

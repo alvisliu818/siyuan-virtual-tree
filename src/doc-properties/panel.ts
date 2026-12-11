@@ -9,6 +9,10 @@ import {
     parseSchema, removeEntry, saveEntry, schemaFor, suggestNames, suggestValues,
     DOC_PROPERTIES_CHANGED_EVENT,
 } from "./store";
+import {
+    LinkSegment, attachLinkAutocomplete, formatLink, getLinkTarget, linkViewHTML,
+    normalizeLinkValue, openLinkContextMenu, openSiyuanLink, parsePropValue, pickLinkTarget,
+} from "./link";
 
 let panelSeq = 0;
 
@@ -52,7 +56,21 @@ function controlHTML(e: PropEntry, listId: string): string {
         case "select":
             return `<input type="text" class="b3-text-field syfe-dp__input" ${attr} list="${listId}" value="${v}">
                 <datalist id="${listId}">${e.options.map(o => `<option value="${esc(o)}"></option>`).join("")}</datalist>`;
-        default: // text / tags / link
+        case "text":
+            return `<span class="syfe-dp__linkfield" ${attr}>
+                <input type="text" class="b3-text-field syfe-dp__input syfe-dp__linkinput" ${attr}
+                    list="${listId}" autocomplete="off" spellcheck="false" value="${v}">
+                <span class="syfe-dp__linkview"></span>
+                <datalist id="${listId}"></datalist>
+            </span>`;
+        case "link":
+            return `<span class="syfe-dp__linkfield" ${attr}>
+                <input type="text" class="b3-text-field syfe-dp__input syfe-dp__linkinput" ${attr}
+                    autocomplete="off" spellcheck="false" value="${v}"
+                    placeholder="输入 [[文档]] 或 ((块))，也可右键链接编辑">
+                <span class="syfe-dp__linkview"></span>
+            </span>`;
+        default: // tags
             return `<input type="text" class="b3-text-field syfe-dp__input" ${attr} list="${listId}" value="${v}"
                 placeholder="${e.type === "tags" ? "逗号分隔多个值" : ""}">
                 <datalist id="${listId}"></datalist>`;
@@ -70,12 +88,87 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
     let disposed = false;
     let loadSeq = 0;
     const timers = new Map<string, number>();
+    const autoHandles: Array<() => void> = [];
 
     const schemas = () => parseSchema(opts.plugin.config?.docPropertiesSchema || "");
 
     const emit = () => window.dispatchEvent(new CustomEvent(DOC_PROPERTIES_CHANGED_EVENT, {
         detail: {source: uid},
     }));
+
+    function clearAuto(): void {
+        for (const destroy of autoHandles.splice(0)) {
+            try {
+                destroy();
+            } catch {
+                // 输入框已被重建时销毁浮层失败不影响面板
+            }
+        }
+    }
+
+    function syncLinkField(field: HTMLElement): void {
+        const input = field.querySelector<HTMLInputElement>(".syfe-dp__linkinput");
+        const view = field.querySelector<HTMLElement>(".syfe-dp__linkview");
+        if (!input || !view) return;
+        const html = linkViewHTML(input.value);
+        view.innerHTML = html;
+        const hasLinks = !!html;
+        field.classList.toggle("has-links", hasLinks);
+        if (!hasLinks) field.classList.add("is-editing");
+    }
+
+    function applyFieldValue(field: HTMLElement, next: string): void {
+        const input = field.querySelector<HTMLInputElement>(".syfe-dp__linkinput");
+        if (!input) return;
+        input.value = next;
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        syncLinkField(field);
+        if (!field.contains(document.activeElement)) field.classList.remove("is-editing");
+    }
+
+    function startLinkEdit(field: HTMLElement): void {
+        const input = field.querySelector<HTMLInputElement>(".syfe-dp__linkinput");
+        if (!input) return;
+        field.classList.add("is-editing");
+        input.focus();
+        const end = input.value.length;
+        input.setSelectionRange(end, end);
+    }
+
+    async function editLinkAt(field: HTMLElement, linkEl: HTMLElement): Promise<void> {
+        const input = field.querySelector<HTMLInputElement>(".syfe-dp__linkinput");
+        if (!input) return;
+        const start = Number(linkEl.dataset.start || -1);
+        const end = Number(linkEl.dataset.end || -1);
+        if (!(start >= 0 && end >= start)) return;
+        const id = linkEl.dataset.id || "";
+        const current = id ? await getLinkTarget(id) : null;
+        const target = await pickLinkTarget({
+            kind: current?.kind || "any",
+            title: "编辑链接",
+            initial: linkEl.dataset.label || "",
+        });
+        if (!target) return;
+        applyFieldValue(field, input.value.slice(0, start) + formatLink(target) + input.value.slice(end));
+    }
+
+    function wireLinkFields(): void {
+        element.querySelectorAll<HTMLElement>(".syfe-dp__linkfield").forEach(field => {
+            const input = field.querySelector<HTMLInputElement>(".syfe-dp__linkinput");
+            if (!input) return;
+            syncLinkField(field);
+            if (field.classList.contains("has-links")) field.classList.remove("is-editing");
+            else field.classList.add("is-editing");
+            autoHandles.push(attachLinkAutocomplete(input, {
+                onInsert: () => {
+                    syncLinkField(field);
+                    // 选中一个完整链接后直接回到「只显示名称」，要继续编辑点名称即可
+                    input.blur();
+                    if (field.classList.contains("has-links")) field.classList.remove("is-editing");
+                },
+            }));
+        });
+    }
 
     function rowHTML(e: PropEntry, i: number): string {
         const listId = `syfe-dp-val-${uid}-${i}`;
@@ -98,6 +191,7 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
     }
 
     function render(): void {
+        clearAuto();
         const label = opts.getLabel?.() || "文档属性";
         element.innerHTML = `
             <div class="syfe-dp__head" title="${esc(docId || "")}">
@@ -114,6 +208,7 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
                        placeholder="+ 添加属性(输入名称后回车)" />
                 <datalist id="${nameListId}"></datalist>
             </div>`;
+        wireLinkFields();
     }
 
     /** 异步补候选:属性名(全库 + schema)与每行的值(按类型),并行查询。 */
@@ -123,7 +218,7 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
         const nameDl = element.querySelector(`#${nameListId}`);
         if (nameDl) nameDl.innerHTML = names.map(n => `<option value="${esc(n)}"></option>`).join("");
         await Promise.all(entries.map(async (e, i) => {
-            if (e.readonly || e.type === "select") return;   // 只读行无需候选;下拉选项已在 render 里填好
+            if (e.readonly || e.type === "select" || e.type === "link") return;   // 只读行无需候选;下拉选项已在 render 里填好;link 走 [[ / (( 浮层
             const vals = await suggestValues(e);
             if (disposed || seq !== loadSeq) return;
             const dl = element.querySelector(`#syfe-dp-val-${uid}-${i}`);
@@ -165,7 +260,17 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
             timers.delete(key);
             if (!docId || disposed) return;
             try {
-                await saveEntry(docId, key, value);
+                const normalized = await normalizeLinkValue(value);
+                const targetDocId = docId;
+                if (disposed || !targetDocId) return;
+                const field = element.querySelector<HTMLElement>(
+                    `.syfe-dp__linkfield[data-key="${key}"]`);
+                const input = field?.querySelector<HTMLInputElement>(".syfe-dp__linkinput");
+                if (field && input && input.value !== normalized) {
+                    input.value = normalized;
+                    syncLinkField(field);
+                }
+                await saveEntry(targetDocId, key, normalized);
                 pending = pending.filter(n => customKey(n) !== key);
                 emit();
             } catch (err) {
@@ -180,11 +285,29 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
         const key = el.dataset.key || "";
         if (!key) return;
         const value = el.dataset.type === "checkbox" ? String(el.checked) : el.value;
+        const field = el.closest(".syfe-dp__linkfield") as HTMLElement | null;
+        if (field) syncLinkField(field);
         scheduleSave(key, value);
     };
 
     const onClick = (ev: MouseEvent) => {
         const target = ev.target as HTMLElement;
+        const linkEl = target.closest(".syfe-dp__link") as HTMLElement | null;
+        if (linkEl) {
+            ev.preventDefault();
+            const field = linkEl.closest(".syfe-dp__linkfield") as HTMLElement | null;
+            if (!field) return;
+            const id = linkEl.dataset.id || "";
+            if (id) openSiyuanLink(id, opts.plugin?.app);
+            else void editLinkAt(field, linkEl);
+            return;
+        }
+        const field = target.closest(".syfe-dp__linkfield") as HTMLElement | null;
+        if (field && !target.closest("input") && !field.classList.contains("is-editing")) {
+            ev.preventDefault();
+            startLinkEdit(field);
+            return;
+        }
         const btn = target.closest("[data-act]") as HTMLElement | null;
         if (!btn) return;
         const act = btn.dataset.act;
@@ -203,6 +326,44 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
                 }
             })();
         }
+    };
+
+    const onContextMenu = (ev: MouseEvent) => {
+        const linkEl = (ev.target as HTMLElement).closest(".syfe-dp__link") as HTMLElement | null;
+        if (!linkEl) return;
+        const field = linkEl.closest(".syfe-dp__linkfield") as HTMLElement | null;
+        const input = field?.querySelector<HTMLInputElement>(".syfe-dp__linkinput");
+        if (!field || !input) return;
+        const start = Number(linkEl.dataset.start || -1);
+        const end = Number(linkEl.dataset.end || -1);
+        const segment: LinkSegment | undefined = parsePropValue(input.value).segments.find(
+            s => s.link && s.start === start && s.end === end);
+        if (!segment) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        openLinkContextMenu({
+            ev,
+            value: input.value,
+            segment,
+            app: opts.plugin?.app,
+            replace: next => applyFieldValue(field, next),
+            notify: message => showMessage(message, 2200, "info"),
+        });
+    };
+
+    const onFocusIn = (ev: FocusEvent) => {
+        const input = (ev.target as HTMLElement).closest(".syfe-dp__linkinput") as HTMLElement | null;
+        input?.closest(".syfe-dp__linkfield")?.classList.add("is-editing");
+    };
+
+    const onFocusOut = (ev: FocusEvent) => {
+        const field = (ev.target as HTMLElement).closest(".syfe-dp__linkfield") as HTMLElement | null;
+        if (!field) return;
+        window.setTimeout(() => {
+            if (!field.isConnected || field.contains(document.activeElement)) return;
+            syncLinkField(field);
+            if (field.classList.contains("has-links")) field.classList.remove("is-editing");
+        }, 120);
     };
 
     const onKeydown = (ev: KeyboardEvent) => {
@@ -242,6 +403,9 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
     element.addEventListener("input", onValueChange);
     element.addEventListener("change", onValueChange);
     element.addEventListener("click", onClick);
+    element.addEventListener("contextmenu", onContextMenu);
+    element.addEventListener("focusin", onFocusIn);
+    element.addEventListener("focusout", onFocusOut);
     element.addEventListener("keydown", onKeydown);
     window.addEventListener(DOC_PROPERTIES_CHANGED_EVENT, onExternal);
     void refresh();
@@ -251,11 +415,15 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
         refresh: () => void refresh(),
         dispose() {
             disposed = true;
+            clearAuto();
             for (const t of timers.values()) window.clearTimeout(t);
             timers.clear();
             element.removeEventListener("input", onValueChange);
             element.removeEventListener("change", onValueChange);
             element.removeEventListener("click", onClick);
+            element.removeEventListener("contextmenu", onContextMenu);
+            element.removeEventListener("focusin", onFocusIn);
+            element.removeEventListener("focusout", onFocusOut);
             element.removeEventListener("keydown", onKeydown);
             window.removeEventListener(DOC_PROPERTIES_CHANGED_EVENT, onExternal);
         },
