@@ -82,6 +82,13 @@ export function openLanSyncDialog(plugin: any): void {
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>忽略路径</span>
+                                <label class="syfe-lansync__check" title="只对本任务放行；不修改设置里的全局忽略路径">
+                                    <input id="syfe-ls-allow-ignored" type="checkbox" />
+                                    允许同步默认忽略路径（如 data/external）
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>单文件上限</span>
                                 <input class="b3-text-field" id="syfe-ls-maxmb" type="number" min="0" step="1" placeholder="0 = 默认(桌面端不限,受磁盘空间限制 / 移动端按设置 20/50/100MB);单位 MB" />
                             </div>
@@ -96,7 +103,7 @@ export function openLanSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__hint">
                                 白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。示例:<code>\\.md$</code>、<code>assets/</code>、<code>temp/.*\\.log</code><br />
-                                <b>默认忽略</b>:桌面端任务会跳过设置里的「桌面端同步忽略路径」(默认 <code>data/external</code>,可修改或留空关闭);移动端以它为根的任务不受影响。<br />
+                                <b>默认忽略</b>:桌面端任务会跳过设置里的「桌面端同步忽略路径」(默认 <code>data/external</code>,可修改或留空关闭);移动端以它为根的任务不受影响。确实要同步该目录时,勾选上方「允许同步默认忽略路径」,只对本任务放行。<br />
                                 <b>同步内容</b>:任务上方可选择一份已有配置，或点「新建…」现场创建；
                                 配置库与 OneDrive 共用（设置 → OneDrive → 同步内容）。仅当本端根覆盖整个工作空间或 data 根时生效,
                                 笔记与附件始终同步,配置/外观/书签/插件文件/插件数据需在该配置里勾选后才同步。<br />
@@ -174,6 +181,7 @@ export function openLanSyncDialog(plugin: any): void {
         (q("#syfe-ls-dir") as HTMLSelectElement).value = t?.direction || "both";
         inputOf("#syfe-ls-auto").value = t ? String(t.autoMinutes || 0) : "";
         inputOf("#syfe-ls-live").checked = t?.liveSync === true;
+        inputOf("#syfe-ls-allow-ignored").checked = t?.allowIgnoredPath === true;
         inputOf("#syfe-ls-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
         fillSyncProfileSelect(q("#syfe-ls-scope-profile") as HTMLSelectElement, syncProfiles.profiles, t?.scopeId || syncProfiles.defaultId);
         taOf("#syfe-ls-include").value = t?.includeRules || "";
@@ -201,6 +209,7 @@ export function openLanSyncDialog(plugin: any): void {
             excludeRules: taOf("#syfe-ls-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-ls-auto").value) || 0)),
             liveSync: inputOf("#syfe-ls-live").checked,
+            allowIgnoredPath: inputOf("#syfe-ls-allow-ignored").checked || undefined,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
             scopeId: (q("#syfe-ls-scope-profile") as HTMLSelectElement).value !== "__new__"
                 ? (q("#syfe-ls-scope-profile") as HTMLSelectElement).value || undefined

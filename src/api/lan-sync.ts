@@ -140,6 +140,8 @@ export interface LanSyncTask {
     maxFileBytes?: number;
     /** 引用的同步内容配置 id；空 = 用全局默认配置 */
     scopeId?: string;
+    /** 显式允许本任务同步桌面端默认忽略路径(如 data/external);仅本任务生效 */
+    allowIgnoredPath?: boolean;
     lastSyncTs?: number;
 }
 
@@ -217,14 +219,15 @@ function compileRules(text: string): RegExp[] {
 }
 
 /** 相对路径是否通过任务的规则(黑名单优先;白名单空 = 全部包含)。 */
-export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string}, rel: string): boolean {
+export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string; allowIgnoredPath?: boolean}, rel: string): boolean {
     const norm = rel.replace(/\\/g, "/");
     // 内核内部目录(.siyuan:回收站/快照/索引)绝不同步 —— 远端列表若含它们,
     // 不拦会把内核内部文件当"对端新文件"拉到本地 .siyuan,污染内核数据
     if (isKernelInternalRel(norm)) return false;
     // 固定默认排除工作空间 data/external:移动端 OneDrive 外部资料暂存目录。
     // 路径来自设置(默认 data/external,留空关闭),与任务黑名单无关;移动端任务不受影响。
-    if (task.localRoot) {
+    // 任务显式勾选 allowIgnoredPath 时只为本任务放行,不改变全局设置与其他任务。
+    if (task.localRoot && task.allowIgnoredPath !== true) {
         const cfg = (window as any)?.syfePlugin?.config;
         const ignorePath = typeof cfg?.syncIgnorePath === "string" ? cfg.syncIgnorePath : DEFAULT_SYNC_IGNORE_PATH;
         if (isDesktopSyncIgnoredPath(task.localRoot, norm, getWorkspacePath(), isMobileFrontend(), ignorePath)) {
