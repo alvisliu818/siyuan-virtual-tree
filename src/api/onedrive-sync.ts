@@ -41,6 +41,7 @@ import {
     SyncPlanChoice,
     hasSyncBaseline,
     isTransientSyncError,
+    relPathAllowed,
 } from "./lan-sync";
 import {dirname, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
@@ -428,6 +429,48 @@ function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
 // 任务远端文件清单(历史版本选择器、冲突差异预览用;复用同步的增量索引/全量回退逻辑)
 export async function listOdTaskFiles(plugin: Plugin, task: OdSyncTask): Promise<Record<string, FileMeta>> {
     return await odRemoteFs(plugin, task).list();
+}
+
+export interface OdRemoteOnlyFile {
+    rel: string;
+    size: number;
+    mtimeMs: number;
+}
+
+export interface OdRemoteOnlyListing {
+    /** 云端存在、本端同一相对路径不存在的文件(已按任务规则与同步范围过滤) */
+    files: OdRemoteOnlyFile[];
+    /** 云端任务范围内文件总数 */
+    remoteCount: number;
+    /** 本端任务范围内文件总数 */
+    localCount: number;
+}
+
+/**
+ * 列出「云端有、本地没有」的文件，供 OneDrive 选择性拉取面板使用。
+ * 只扫描清单，不写本端、不改基线；真正下载仍复用 runThreeWaySync，
+ * 由它负责目录创建、断点续传、单文件上限与基线落盘。
+ */
+export async function listOdRemoteOnlyFiles(
+    plugin: PluginWithConfig,
+    task: OdSyncTask,
+    onProgress?: LanSyncProgress,
+): Promise<OdRemoteOnlyListing> {
+    const scopeFilter = odScopeFilter(task, resolveTaskSyncScope(plugin.config, task.scopeId, task.scope));
+    const allow = (rel: string): boolean => relPathAllowed(task, rel) && (!scopeFilter || scopeFilter(rel));
+    const {fs: localFs, root: localRoot} = pickSyncFs(task);
+    onProgress?.("扫描本端文件…");
+    // 面板只判断“路径是否存在”，传空 hints 让扫描跳过内容哈希（大目录快很多）。
+    const local = await localFs.scan(localRoot, allow, {});
+    onProgress?.("读取 OneDrive 文件清单…");
+    const remote = await listOdTaskFiles(plugin, task);
+    const files: OdRemoteOnlyFile[] = [];
+    for (const [rel, meta] of Object.entries(remote)) {
+        if (!allow(rel) || local[rel]) continue;
+        files.push({rel, size: Number(meta.size) || 0, mtimeMs: Number(meta.mtimeMs) || 0});
+    }
+    files.sort((a, b) => a.rel.localeCompare(b.rel));
+    return {files, remoteCount: Object.keys(remote).filter(allow).length, localCount: Object.keys(local).length};
 }
 
 /** 读取任务内某个文件的云端内容(冲突差异预览) */
@@ -829,6 +872,15 @@ export interface OdSyncRunOptions {
     signal?: AbortSignal;
     /** 内部网络重试标记:不要重置退避计数,否则断网时会无限快速重试 */
     networkRetry?: boolean;
+    /** 只处理这些相对路径(选择性拉取面板用;其余文件不扫描、不推送、不动基线) */
+    onlyPaths?: string[];
+    /** 覆盖任务方向(选择性拉取固定用 pull) */
+    direction?: OdSyncTask["direction"];
+}
+
+/** 把选中路径拼成精确匹配的白名单，避免用户原有白名单/正则把选择性拉取挡掉 */
+function exactPathRules(paths: string[]): string {
+    return paths.map(rel => `^${rel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`).join("\n");
 }
 
 export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, preview = false, onProgress?: LanSyncProgress, options?: OdSyncRunOptions): Promise<LanSyncReport> {
@@ -836,6 +888,12 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
     if (!task.remotePath || root === `${OD_PREFIX}/`) {
         throw new Error("请先配置 OneDrive 远端目录(onedrive:// 路径)");
     }
+    const onlyPaths = Array.from(new Set((options?.onlyPaths || []).map(rel => String(rel || "").replace(/\\/g, "/")).filter(Boolean)));
+    if (options?.onlyPaths && onlyPaths.length === 0) {
+        throw new Error("没有选择要拉取的文件");
+    }
+    const direction = options?.direction || task.direction;
+    const engineRules = onlyPaths.length ? {...task, includeRules: exactPathRules(onlyPaths)} : task;
     if (runningTasks.has(task.id)) {
         throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
     }
@@ -911,9 +969,11 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             localFs,
             remote: odRemoteFs(plugin, task),
             remoteIdentity: root,
-            direction: task.direction,
+            direction,
             order: "pull-first",
-            rules: task,
+            rules: engineRules,
+            preserveFilteredBaseline: onlyPaths.length > 0,
+            forcePullPaths: onlyPaths.length > 0 ? new Set(onlyPaths) : undefined,
             preview,
             onProgress: (msg: string) => {
                 state = {...state, message: msg};
