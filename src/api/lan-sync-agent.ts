@@ -218,7 +218,8 @@ export function findAgentForRoot(rootId: string): AgentEntry | null {
     return null;
 }
 
-// 转发请求到 agent(60s 超时;reqId 单调递增,resp 按 reqId 配对)
+// 转发请求到 agent(240s 超时;移动端扫描大目录要走内核 API,60s 常常不够;
+// reqId 单调递增,resp 按 reqId 配对)
 let fwdSeq = 0;
 const pendingFwd = new Map<number, {resolve: (v: any) => void; reject: (e: Error) => void; timer: any}>();
 
@@ -232,7 +233,7 @@ export function forwardToAgent(agent: AgentEntry, payload: Record<string, unknow
         const timer = setTimeout(() => {
             pendingFwd.delete(reqId);
             reject(new Error(`agent「${agent.device}」响应超时`));
-        }, 60000);
+        }, 240000);
         pendingFwd.set(reqId, {resolve, reject, timer});
         agent.conn.sendText(JSON.stringify({type: "req", reqId, ...payload}));
     });
