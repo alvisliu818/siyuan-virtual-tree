@@ -73,6 +73,11 @@ export function isDesktopSyncIgnoredPath(
     if (!ws && !root.startsWith("/data") && root !== "/") return false;
     const ignored = ignoreAbsolute(ignorePath, ws);
     if (!ignored) return false;
+    // 任务根本身就在忽略目录内(例如桌面端任务显式以 /data/external 为根)时，
+    // 说明用户就是要同步这个目录；此时不能再按“工作空间下的 data/external”整棵排除，
+    // 否则任务会静默扫描到 0 个文件。
+    const rootAbs = absolutePath(localRoot, "", ws);
+    if (startsWithPath(rootAbs, ignored, ws)) return false;
     const target = absolutePath(root, child, ws);
     return startsWithPath(target, ignored, ws);
 }

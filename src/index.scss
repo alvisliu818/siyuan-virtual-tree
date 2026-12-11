@@ -257,6 +257,150 @@ span.syfe-mount__icon {
     word-break: break-all;
 }
 
+/* OneDrive「云端有、本地没有」选择性拉取面板 */
+.syfe-odmissing {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    height: 100%;
+    min-height: 0;
+    box-sizing: border-box;
+}
+
+/* 任务操作按钮较多：窄窗口允许换行，按钮文字不被 flex 压扁 */
+.syfe-lansync--od .syfe-gitrepo__actions {
+    flex-wrap: wrap;
+}
+
+.syfe-lansync--od .syfe-gitrepo__actions > .b3-button {
+    flex-shrink: 0;
+}
+
+.syfe-odmissing__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.syfe-odmissing__title {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.syfe-odmissing__sub {
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+
+.syfe-odmissing__stat {
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    text-align: right;
+    line-height: 1.6;
+}
+
+.syfe-odmissing__toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-odmissing__all {
+    flex: 0 0 auto;
+    color: var(--b3-theme-on-background);
+    font-size: 12px;
+}
+
+.syfe-odmissing__count {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odmissing__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 5px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-odmissing__row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    cursor: pointer;
+
+    &:last-child {
+        border-bottom: 0;
+    }
+
+    &:hover {
+        background: var(--b3-list-hover);
+    }
+
+    input[type="checkbox"] {
+        flex: 0 0 auto;
+        margin: 0;
+    }
+}
+
+.syfe-odmissing__path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+}
+
+.syfe-odmissing__meta {
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-odmissing__empty {
+    padding: 28px 14px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+@media (max-width: 760px) {
+    .syfe-odmissing__head {
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .syfe-odmissing__stat {
+        text-align: left;
+    }
+
+    .syfe-odmissing__row {
+        align-items: flex-start;
+        flex-wrap: wrap;
+    }
+
+    .syfe-odmissing__path {
+        flex: 1 1 calc(100% - 28px);
+        white-space: normal;
+        word-break: break-all;
+    }
+
+    .syfe-odmissing__meta {
+        margin-left: 24px;
+    }
+}
+
 /* OneDrive 设备码授权:链接与复制按钮一行，窄屏自动换行 */
 .syfe-bdpan__authlinkrow {
     display: flex;

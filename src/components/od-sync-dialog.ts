@@ -21,6 +21,7 @@ import {
 import {clearSyncBaseline} from "../api/lan-sync";
 import {isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue} from "../api/onedrive";
 import {openOneDriveDialog} from "./onedrive-dialog";
+import {openOdRemoteOnlyDialog} from "./od-remote-only-dialog";
 import {showOpenDialog} from "../utils/open-dialog";
 import {isMobileFrontend} from "../utils/platform";
 import {getScreenAwakeMode, isManualScreenAwake, setManualScreenAwake} from "../utils/screen-awake";
@@ -190,6 +191,7 @@ export function openOdSyncDialog(plugin: any): void {
                         <div class="syfe-gitrepo__actions">
                             <button class="b3-button b3-button--text" id="syfe-od-save">保存任务</button>
                             <button class="b3-button b3-button--text" id="syfe-od-preview">预览差异</button>
+                            <button class="b3-button b3-button--text" id="syfe-od-missing" title="查看 OneDrive 有、本端没有的文件，可勾选拉取">云端独有…</button>
                             <button class="b3-button b3-button--outline" id="syfe-od-run">开始同步</button>
                             <button class="b3-button b3-button--text" id="syfe-od-pause" style="display:none">暂停</button>
                             <button class="b3-button b3-button--text" id="syfe-od-cancel" style="display:none">取消同步</button>
@@ -308,7 +310,7 @@ export function openOdSyncDialog(plugin: any): void {
         };
     };
 
-    const saveCurrent = async (silent = false): Promise<void> => {
+    const saveCurrent = async (silent = false): Promise<boolean> => {
         const t = collectEditor();
         for (const [label, text] of [["白名单", t.includeRules], ["黑名单", t.excludeRules]] as Array<[string, string]>) {
             for (const line of text.split(/\r?\n/)) {
@@ -318,17 +320,17 @@ export function openOdSyncDialog(plugin: any): void {
                     new RegExp(s);
                 } catch {
                     showMessage(`${label}正则无效: ${s}`, 4000, "error");
-                    return;
+                    return false;
                 }
             }
         }
         if (!t.localRoot || !t.remotePath) {
             showMessage("请填写本端目录与 OneDrive 远端目录", 3000, "error");
-            return;
+            return false;
         }
         if (isMobileFrontend() && !/^\/data(\/|$)/.test(t.localRoot)) {
             showMessage("移动端本端目录必须以 /data/ 开头，可点「选择…」挑笔记本目录", 4000, "error");
-            return;
+            return false;
         }
         const idx = tasks.findIndex(x => x.id === t.id);
         if (idx >= 0) tasks[idx] = t; else tasks.push(t);
@@ -342,6 +344,7 @@ export function openOdSyncDialog(plugin: any): void {
         startOdLiveSync(plugin);
         renderTasks();
         if (!silent) showMessage("任务已保存", 2000, "info");
+        return true;
     };
 
     const withTask = (fn: (t: OdSyncTask) => Promise<void>): (() => void) => {
@@ -359,7 +362,7 @@ export function openOdSyncDialog(plugin: any): void {
                 syncing = true;
                 refreshRunButtons();
                 try {
-                    await saveCurrent(true);
+                    if (!(await saveCurrent(true))) return;
                     const t = cur();
                     if (!t) return;
                     await fn(t);
@@ -514,6 +517,38 @@ export function openOdSyncDialog(plugin: any): void {
         statusEl.textContent = "差异预览(未做任何修改)";
         setReport(formatReport(report));
     }));
+
+    // 云端独有：只读扫描远端清单，勾选后单向拉取；不在面板里做全量同步
+    q("#syfe-od-missing").addEventListener("click", () => {
+        if (syncing) return;
+        if (!isOneDriveConfigured()) {
+            showMessage("请先在设置 → OneDrive 完成账号授权", 4000, "error");
+            return;
+        }
+        if (odAuthNeedsReauth()) {
+            showMessage(getOdAuthIssue()?.message || "OneDrive 授权已失效,请重新授权", 6000, "error");
+            return;
+        }
+        void (async () => {
+            syncing = true;
+            refreshRunButtons();
+            try {
+                if (!(await saveCurrent(true))) return;
+                const t = cur();
+                if (!t) return;
+                openOdRemoteOnlyDialog(plugin, t, {
+                    onDownloaded: async () => {
+                        t.lastSyncTs = Date.now();
+                        await saveOdSyncTasks(plugin, tasks);
+                        refreshRunButtons();
+                    },
+                });
+            } finally {
+                syncing = false;
+                refreshRunButtons();
+            }
+        })();
+    });
 
     q("#syfe-od-run").addEventListener("click", withTask(async (t) => {
         statusEl.textContent = "同步中...";

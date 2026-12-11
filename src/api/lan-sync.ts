@@ -1618,6 +1618,16 @@ export interface ThreeWaySyncOptions {
     onRemoteDeleted?: (rel: string, remoteId?: string) => void | Promise<void>;
     /** 任务级额外的路径过滤(同步范围开关);在任务白/黑名单之后再叠加 */
     pathFilter?: (rel: string) => boolean;
+    /**
+     * 只同步选定路径时，保留被规则过滤掉的基线条目。
+     * 默认 false（规则变动后未被扫描到的基线照旧清理）；OneDrive 选择性拉取传 true。
+     */
+    preserveFilteredBaseline?: boolean;
+    /**
+     * 选择性恢复：这些路径即使基线里存在，只要本地缺失、远端仍在也强制拉取。
+     * 用于「云端有、本地没有」面板恢复用户曾经删掉的本端文件。
+     */
+    forcePullPaths?: Set<string>;
     contentHooks?: SyncContentHooks;
 }
 
@@ -1636,7 +1646,7 @@ export function syncMaxFileBytes(): number {
 //   无基线一侧独有 → 当作该侧新文件(首次同步语义)
 export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySyncOptions): Promise<LanSyncReport> {
     const report = emptyLanSyncReport();
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths} = opts;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
     const pushable = direction !== "pull";
     const pullable = direction !== "push";
@@ -2062,6 +2072,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
 
     for (let index = 0; index < rels.length; index++) {
         const rel = rels[index];
+        // 选择性拉取只扫描选定路径时，基线里其他条目不参与比对，
+        // 更不能因为「本地/远端这次都没扫描到」被 commit(null) 误删。
+        if (preserveFilteredBaseline && !allowPath(rel)) continue;
         if (index === 0 || index % 20 === 0 || index === rels.length - 1) {
             onProgress?.(`同步中 ${index + 1}/${rels.length}：${rel}`);
         }
@@ -2175,7 +2188,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             continue;
         }
         if (!l && r) {
-            if (b) {
+            if (b && !forcePullPaths?.has(rel)) {
                 // 本地已删、远端还在 → 提交远端删除(基线不再保留该条目,删除定案)
                 const choice = choices?.[rel];
                 if (choice === "skip" && pushable) {
