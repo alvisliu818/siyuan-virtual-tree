@@ -17759,6 +17759,11 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-size: 13px;
     background: var(--b3-theme-background);
 }
+/* display:flex 会盖掉 UA 的 [hidden]{display:none}，加载完成后遮罩必须真正消失 */
+.syfe-excalidraw__loading[hidden],
+.syfe-excalidraw__error[hidden] {
+    display: none;
+}
 .syfe-excalidraw__spinner {
     width: 16px;
     height: 16px;
