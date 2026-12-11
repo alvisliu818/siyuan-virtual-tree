@@ -123,7 +123,7 @@ async function proxyRequest(
     if (proxyMode !== "old") {
         try {
             const h = kernelProxyHeaders(headers);
-            const resp = await fetch(`/api/network/proxy?u=${b64url(url)}&h=${encodeURIComponent(h)}&t=30s`, {
+            const resp = await fetch(`/api/network/proxy?u=${b64url(url)}&h=${encodeURIComponent(h)}&t=300s`, {
                 method,
                 headers: {
                     ...kernelAuthHeaders(),
@@ -147,7 +147,7 @@ async function proxyRequest(
             url,
             method,
             headers,
-            timeout: 30000,
+            timeout: 300000,
             ...(body !== null ? {contentType: headers["Content-Type"] || "application/json", payload: body} : {}),
         }),
     });

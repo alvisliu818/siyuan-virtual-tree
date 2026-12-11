@@ -664,11 +664,11 @@ function remoteUrl(task: LanSyncTask, pathQuery: string): string {
 
 // 客户端请求走 localHttp:桌面端 Node http 直连;移动端/浏览器端经思源内核代理
 // (/api/network/proxy 或旧版 /api/fetch/proxy),绕过跨域与 mixed-content 限制。
-// 大文件同步耗时,超时放宽到 120s。
+// 大文件同步耗时,超时放宽到 300s;移动端 agent 扫描大目录也走这条链路
 async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | "POST", body?: string): Promise<any> {
     const headers = remoteHeaders(task);
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const resp = await localHttp(remoteUrl(task, pathQuery), method, headers, body ?? null, 120000);
+    const resp = await localHttp(remoteUrl(task, pathQuery), method, headers, body ?? null, 300000);
     const text = new TextDecoder("utf-8").decode(new Uint8Array(resp.bytes));
     let data: any = null;
     try {
