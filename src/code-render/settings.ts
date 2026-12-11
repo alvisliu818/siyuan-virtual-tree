@@ -135,8 +135,10 @@ export function bindPersist(fn: (s: Settings) => void): void {
 }
 
 export function replaceSettings(next: Settings): void {
+    // 仅替换内存值:initCodeRender 在插件每次重载时都会调用本函数,
+    // 若这里顺带落盘,会把 code-render-settings.json 写进正在恢复的思源同步,
+    // 触发「同步过程中文件被修改」并让整轮同步失败。
     current = next;
-    persistFn?.(current);
 }
 
 export function updateSettings(patch: Partial<Settings>): void {

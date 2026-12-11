@@ -221,6 +221,18 @@ export function findAgentForRoot(rootId: string): AgentEntry | null {
     return null;
 }
 
+// 对端(发起同步的一侧)完成一次成功后,通知共享根所属的 agent,
+// 让它的本机任务也记下 lastSyncTs,避免移动端一直显示「尚未同步」。
+export function notifyAgentSynced(rootId: string, ts: number): void {
+    const agent = findAgentForRoot(rootId);
+    if (!agent) return;
+    try {
+        agent.conn.sendText(JSON.stringify({type: "synced", rootId, ts}));
+    } catch {
+        // 通知失败不影响同步结果
+    }
+}
+
 // 转发请求到 agent(240s 超时;移动端扫描大目录要走内核 API,60s 常常不够;
 // reqId 单调递增,resp 按 reqId 配对)
 let fwdSeq = 0;
@@ -360,9 +372,10 @@ function stopAgentHeartbeat(): void {
 let runtime: {
     execOp: (op: string, rootId: string, args: any) => Promise<any>;
     getRoots: () => AgentRoot[];
+    onRemoteSynced?: (rootId: string, ts: number) => void | Promise<void>;
 } | null = null;
 
-export function initLanSyncAgentRuntime(r: {execOp: (op: string, rootId: string, args: any) => Promise<any>; getRoots: () => AgentRoot[]}): void {
+export function initLanSyncAgentRuntime(r: {execOp: (op: string, rootId: string, args: any) => Promise<any>; getRoots: () => AgentRoot[]; onRemoteSynced?: (rootId: string, ts: number) => void | Promise<void>}): void {
     runtime = r;
 }
 
@@ -409,6 +422,10 @@ function agentConnect(plugin: PluginWithConfig): void {
             try {
                 msg = JSON.parse(String(ev.data));
             } catch {
+                return;
+            }
+            if (msg.type === "synced" && runtime) {
+                void runtime.onRemoteSynced?.(String(msg.rootId || ""), Number(msg.ts) || Date.now());
                 return;
             }
             if (msg.type !== "req" || !runtime) return;

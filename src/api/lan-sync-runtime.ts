@@ -24,6 +24,7 @@ import {isMobileFrontend} from "../utils/platform";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {recordLanSyncRun} from "./lan-diagnostics";
 import type {LanSyncRunTrigger} from "./lan-diagnostics";
+import {notifyAgentSynced} from "./lan-sync-agent";
 
 type PluginWithConfig = Plugin & {config: any};
 
@@ -330,6 +331,10 @@ export async function runLanSync(
         } catch (e) {
             // 记录失败不影响同步结果
             console.warn("[siyuan-file-editor] 写入局域网同步记录失败:", e);
+        }
+        // 对端由 agent 隧道共享根时,把完成时间回传;手机端任务才不会一直显示「尚未同步」
+        if (!preview && !cancelled && task.remoteRootId.startsWith("agent:")) {
+            notifyAgentSynced(task.remoteRootId, Date.now());
         }
         return report;
     } catch (e) {

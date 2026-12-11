@@ -82,7 +82,7 @@ import {normalizeHotkeyText, formatHotkey, hotkeyFromEvent} from "./utils/hotkey
 import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile} from "./api/file";
 import {basename} from "./utils/path";
 import {isMobileFrontend} from "./utils/platform";
-import {disposeScreenAwake, initScreenAwake, setManualScreenAwake} from "./utils/screen-awake";
+import {disposeScreenAwake, getScreenAwakeMode, initScreenAwake, setManualScreenAwake} from "./utils/screen-awake";
 import {isDetachedSiYuanWindow} from "./utils/window-role";
 import {openCreateSiyuanDocDialog, fileBaseName} from "./components/siyuan-new-doc";
 import {loadAllExtensions} from "./extensions/extension-manager";
@@ -118,7 +118,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, formatLanSyncReport} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport} from "./api/lan-sync";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus} from "./api/lan-sync-runtime";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
@@ -690,6 +690,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => this.openOdSyncPanel(),
         });
+        // 屏幕常亮是移动端独立开关,放进命令面板方便随时切换,不必每次进设置
+        this.addCommand({
+            langKey: "toggleMobileScreenAwake",
+            hotkey: "",
+            callback: () => this.toggleMobileScreenAwake(),
+        });
 
         this.settingsPanel = createSettingsPanel({
             title: "虚拟文档树 设置",
@@ -740,6 +746,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         initLanSyncAgentRuntime({
             execOp: executeAgentOp,
             getRoots: () => agentOwnRoots(parseAgentConfig(this.config?.lanSyncAgent).deviceId),
+            onRemoteSynced: (rootId: string, ts: number) => {
+                // 对端发起并完成同步后回传时间:更新本机共享任务的「上次同步」,
+                // 否则移动端侧栏会一直显示「尚未同步」。
+                const taskId = String(rootId).replace(/^agent:[^:]*:/, "");
+                const tasks = parseLanSyncTasks(this.config?.lanSyncTasks);
+                const hit = tasks.find(t => t.id === taskId);
+                if (!hit || (Number(hit.lastSyncTs) || 0) >= ts) return;
+                hit.lastSyncTs = ts;
+                void saveLanSyncTasks(this, tasks).catch(e => {
+                    console.warn("[siyuan-virtual-tree] 回写对端同步时间失败:", e);
+                });
+            },
         });
         // 移动端走独立的注册链:桌面 onload 里的 addTab / Monaco / 终端 / Python LSP
         // 在移动端要么空实现要么没有 Node,中途抛错会让思源跳过 kernelInit 与
@@ -1621,6 +1639,28 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch (e) {
             showMessage(`打开同步面板失败:${(e as Error)?.message || e}`, 5000, "error");
         }
+    }
+
+    // 切换移动端屏幕常亮:立即生效并写入配置,重启后由 initScreenAwake 恢复。
+    private toggleMobileScreenAwake(): void {
+        const next = !(this.config.mobileKeepScreenAwake === true);
+        this.config.mobileKeepScreenAwake = next;
+        setManualScreenAwake(next);
+        void saveConfig(this, this.config).catch(e => {
+            console.warn("[siyuan-virtual-tree] 保存屏幕常亮设置失败:", e);
+        });
+        if (!next) {
+            showMessage("屏幕常亮已关闭；同步进行中仍会临时保持", 2500, "info");
+            return;
+        }
+        // 申请 Wake Lock 是异步的,稍后再判断是否真的被 WebView 支持
+        setTimeout(() => {
+            if (getScreenAwakeMode() === "unsupported") {
+                showMessage("当前 WebView 不支持屏幕常亮，系统息屏仍会生效", 4500, "error");
+            } else {
+                showMessage("屏幕常亮已开启", 2000, "info");
+            }
+        }, 700);
     }
 
     // 顶栏「立即同步」:直接跑指定任务,完成后把 lastSyncTs 落盘并提示摘要。
