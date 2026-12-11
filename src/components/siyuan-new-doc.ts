@@ -245,11 +245,17 @@ export async function openCreateSiyuanDocDialog(
 // 再在那个文件夹里生成一个 .url 指向它。双击 .url 走 siyuan://blocks/<id> 直接打开。
 // 文件名取文档名(Windows 非法字符替换为 _),重名自动加 " (2)"。
 
-const WINDOWS_BAD_CHARS = /[\\/:*?"<>|]/g;
+// 思源 3.9 内核的 putFile 路径校验会拒绝大量标点(3.9.0 的 #14658):
+// 括号、方括号、花括号、# ! $ % & ; ' ~ = 等都会直接返回 invalid file path。
+// 这里按“只保留字母/数字/中文/点/短横/下划线/空格”的思路，把危险标点统一换成 _。
+const INVALID_FILE_NAME_CHARS = /[\\/:*?"<>|()\[\]{}#!$%&;'~=,^@+`]/g;
 
 /** 文档名 → 安全的 .url 文件名(不含扩展名) */
 export function toUrlFileName(name: string): string {
-    let s = String(name || "").replace(WINDOWS_BAD_CHARS, "_").replace(/[\r\n\t]+/g, " ").trim();
+    let s = String(name || "")
+        .replace(INVALID_FILE_NAME_CHARS, "_")
+        .replace(/[\u0000-\u001f\u007f]+/g, " ")
+        .trim();
     s = s.replace(/[. ]+$/g, ""); // Windows 不允许文件名以点或空格结尾
     if (!s) s = "思源文档";
     if (s.length > 80) s = s.slice(0, 80).trim();
@@ -308,39 +314,47 @@ export interface CreatedDocLink {
     /** 写成功的文件名;写失败时为空串 */
     fileName: string;
     filePath: string;
+    /** new=本次新建了文档;existing=链接到已有文档(不新建) */
+    mode: "new" | "existing";
 }
 
-/** 在 dirPath 里生成一个指向新建思源文档的 .url;取消返回 null,仅建了文档但写文件失败时 fileName 为空 */
+/** 在 dirPath 里生成一个指向思源文档的 .url;取消返回 null,仅建了文档但写文件失败时 fileName 为空 */
 export async function createSiyuanDocLinkFile(plugin: any, dirPath: string): Promise<CreatedDocLink | null> {
     const target = await resolveNewDocTarget(plugin?.config);
     if (!target) {
         showMessage("没有已打开的笔记本,无法新建思源文档", 3500, "error");
         return null;
     }
-    const name = await promptDocLinkName(target);
-    if (!name) return null;
+    const choice = await promptDocLinkChoice(target);
+    if (!choice) return null;
+    const title = choice.kind === "new" ? choice.name : choice.doc.title;
     // 先把文件名定下来(可能要用户选:覆盖 / 加序号),再建文档 —— 用户取消时不留孤儿文档
-    const plan = await planUrlFileName(dirPath, toUrlFileName(name), plugin?.config);
+    const plan = await planUrlFileName(dirPath, toUrlFileName(title), plugin?.config);
     if (!plan) return null;
     let id = "";
-    try {
-        id = await createDocInTarget(target, name);
-    } catch (e) {
-        showMessage(`创建思源文档失败: ${(e as Error)?.message || e}`, 4000, "error");
-        return null;
-    }
-    if (!id) {
-        showMessage(`创建失败:内核未返回文档 id(${targetHPath(target, name)})`, 4000, "error");
-        return null;
+    if (choice.kind === "new") {
+        try {
+            id = await createDocInTarget(target, choice.name);
+        } catch (e) {
+            showMessage(`创建思源文档失败: ${(e as Error)?.message || e}`, 4000, "error");
+            return null;
+        }
+        if (!id) {
+            showMessage(`创建失败:内核未返回文档 id(${targetHPath(target, choice.name)})`, 4000, "error");
+            return null;
+        }
+    } else {
+        id = choice.doc.id;
     }
     const filePath = joinPath(dirPath, plan.fileName);
     try {
         await writeFile(filePath, buildInternetShortcut(id));
     } catch (e) {
-        showMessage(`思源文档已创建(${targetHPath(target, name)}),但链接文件写入失败: ${(e as Error)?.message || e}`, 6000, "error");
-        return {id, title: name, fileName: "", filePath: ""};
+        const where = choice.kind === "new" ? `思源文档已创建(${targetHPath(target, choice.name)})` : `目标思源文档:${choice.doc.title}`;
+        showMessage(`${where},但链接文件写入失败: ${(e as Error)?.message || e}`, 6000, "error");
+        return {id, title, fileName: "", filePath: "", mode: choice.kind};
     }
-    return {id, title: name, fileName: plan.fileName, filePath};
+    return {id, title, fileName: plan.fileName, filePath, mode: choice.kind};
 }
 
 // 目录里已存在的文件名(小写);列不出来时返回 null(远端抖动等,按"无冲突"处理)
@@ -424,26 +438,83 @@ function escapeHTML(s: string): string {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function promptDocLinkName(target: NewDocTarget): Promise<string | null> {
+interface ExistingSiyuanDoc {
+    id: string;
+    title: string;
+    hpath: string;
+    notebookName: string;
+}
+
+type DocLinkChoice =
+    | {kind: "new"; name: string}
+    | {kind: "existing"; doc: ExistingSiyuanDoc};
+
+/**
+ * 搜索可链接的已有思源文档。只取未关闭笔记本里的文档，避免选中后打不开。
+ * 关键词同时匹配文档标题与人类可读路径；空关键词返回最近更新的文档。
+ */
+async function listSiyuanDocsForPicker(keyword: string): Promise<ExistingSiyuanDoc[]> {
+    let notebooks: any[] = [];
+    try {
+        notebooks = (await lsNotebooks()) || [];
+    } catch {
+        notebooks = [];
+    }
+    const open = new Map<string, string>();
+    for (const nb of notebooks) {
+        if (nb?.id && !nb.closed) open.set(String(nb.id), String(nb.name || nb.id));
+    }
+    if (open.size === 0) return [];
+    const q = String(keyword || "").trim().replace(/'/g, "''");
+    const boxCond = Array.from(open.keys())
+        .map(id => `'${id.replace(/'/g, "''")}'`)
+        .join(",");
+    const cond = q ? ` AND (instr(content, '${q}') > 0 OR instr(hpath, '${q}') > 0)` : "";
+    const rows = (await querySQL(
+        `SELECT id, content, hpath, box FROM blocks WHERE type='d' AND box IN (${boxCond})${cond} ORDER BY updated DESC LIMIT 200`,
+    )) || [];
+    const out: ExistingSiyuanDoc[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+        const id = String(row?.id || "");
+        const box = String(row?.box || "");
+        if (!id || seen.has(id) || !open.has(box)) continue;
+        const hpath = String(row?.hpath || "");
+        const title = String(row?.content || "").trim()
+            || hpath.split("/").filter(Boolean).pop()
+            || "未命名文档";
+        seen.add(id);
+        out.push({
+            id,
+            title,
+            hpath: hpath || "/" + title,
+            notebookName: open.get(box) || box,
+        });
+    }
+    return out;
+}
+
+/** 选择已有思源文档：搜索标题/路径，单击选中，双击或点「选择」确认。 */
+function pickExistingSiyuanDoc(): Promise<ExistingSiyuanDoc | null> {
     return new Promise(resolve => {
-        const where = target.parentId
-            ? `${target.notebookName}${target.parentHPath || ""}`
-            : `${target.notebookName}${target.subPath ? " / " + target.subPath : ""}`;
+        const mobile = isMobileFrontend();
+        let docs: ExistingSiyuanDoc[] = [];
+        let selected: ExistingSiyuanDoc | null = null;
+        let loading = false;
         let done = false;
-        const dialog: Dialog = new Dialog({
-            title: "新建思源文档链接",
-            width: "460px",
+        let seq = 0;
+        let timer = 0;
+        const dialog = new Dialog({
+            title: "选择已有思源文档",
+            width: mobile ? "92vw" : "560px",
             content: `
-                <div class="b3-dialog__content">
-                    <div style="margin-bottom:6px;">文档名称</div>
-                    <input class="b3-text-field fn__block" id="syfe-doclink-name" placeholder="未命名文档" />
-                    <div style="margin-top:8px;font-size:12px;opacity:.7;">创建到:${where}</div>
-                    <div class="syfe-doclink__file" style="margin-top:4px;font-size:12px;opacity:.55;">将生成:未命名文档.url</div>
-                    <div style="margin-top:6px;font-size:12px;opacity:.55;">落点可在 设置 →「文件与打开」→「新建思源文档」里改;父文档优先于笔记本 + 子路径。</div>
+                <div class="b3-dialog__content syfe-doclink-picker">
+                    <input class="b3-text-field fn__block syfe-doclink-search" id="syfe-docpick-search" placeholder="搜索文档标题或路径…" />
+                    <div class="syfe-doclink-list" id="syfe-docpick-list"><div class="syfe-doclink-empty">正在读取文档…</div></div>
                 </div>
                 <div class="b3-dialog__action">
-                    <button class="b3-button b3-button--cancel" id="syfe-doclink-cancel">取消</button>
-                    <button class="b3-button b3-button--text" id="syfe-doclink-ok">创建</button>
+                    <button class="b3-button b3-button--cancel" id="syfe-docpick-cancel">取消</button>
+                    <button class="b3-button b3-button--text" id="syfe-docpick-ok" disabled>选择</button>
                 </div>`,
             destroyCallback: () => {
                 if (done) return;
@@ -451,28 +522,218 @@ function promptDocLinkName(target: NewDocTarget): Promise<string | null> {
                 resolve(null);
             },
         });
-        const inputEl = dialog.element.querySelector("#syfe-doclink-name") as HTMLInputElement;
-        const fileEl = dialog.element.querySelector(".syfe-doclink__file") as HTMLElement;
-        const finish = (value: string | null) => {
+        const searchEl = dialog.element.querySelector("#syfe-docpick-search") as HTMLInputElement;
+        const listEl = dialog.element.querySelector("#syfe-docpick-list") as HTMLElement;
+        const okEl = dialog.element.querySelector("#syfe-docpick-ok") as HTMLButtonElement;
+
+        const finish = (doc: ExistingSiyuanDoc | null) => {
+            if (done) return;
+            done = true;
+            dialog.destroy();
+            resolve(doc);
+        };
+
+        const render = (): void => {
+            if (loading) {
+                listEl.innerHTML = `<div class="syfe-doclink-empty">正在读取文档…</div>`;
+                okEl.disabled = true;
+                return;
+            }
+            if (docs.length === 0) {
+                listEl.innerHTML = `<div class="syfe-doclink-empty">${searchEl.value.trim() ? "没有匹配的文档。" : "当前没有可链接的思源文档。"}</div>`;
+                okEl.disabled = true;
+                return;
+            }
+            listEl.innerHTML = docs.map(doc => `<div class="syfe-doclink-row${selected?.id === doc.id ? " is-selected" : ""}" data-id="${escapeHTML(doc.id)}">
+                <div class="syfe-doclink-row__title">${escapeHTML(doc.title)}</div>
+                <div class="syfe-doclink-row__path">${escapeHTML(doc.notebookName)} · ${escapeHTML(doc.hpath)}</div>
+            </div>`).join("");
+            okEl.disabled = !selected;
+        };
+
+        const load = async (): Promise<void> => {
+            const mySeq = ++seq;
+            loading = true;
+            render();
+            try {
+                const got = await listSiyuanDocsForPicker(searchEl.value);
+                if (done || mySeq !== seq) return;
+                docs = got;
+                if (selected && !got.some(doc => doc.id === selected!.id)) selected = null;
+            } catch {
+                if (done || mySeq !== seq) return;
+                docs = [];
+                selected = null;
+            } finally {
+                if (!done && mySeq === seq) {
+                    loading = false;
+                    render();
+                }
+            }
+        };
+
+        const selectFromEvent = (target: EventTarget | null): ExistingSiyuanDoc | null => {
+            const row = (target as HTMLElement | null)?.closest?.(".syfe-doclink-row") as HTMLElement | null;
+            const id = row?.dataset.id || "";
+            return docs.find(doc => doc.id === id) || null;
+        };
+
+        searchEl.addEventListener("input", () => {
+            window.clearTimeout(timer);
+            timer = window.setTimeout(() => void load(), 180);
+        });
+        searchEl.addEventListener("keydown", (e: KeyboardEvent) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            const doc = selected || (docs.length === 1 ? docs[0] : null);
+            if (doc) finish(doc);
+        });
+        listEl.addEventListener("click", (e: Event) => {
+            const doc = selectFromEvent(e.target);
+            if (!doc) return;
+            selected = doc;
+            // 只切选中态，不重建列表：否则第二次点击落在新 DOM 上，双击选不中
+            listEl.querySelectorAll<HTMLElement>(".syfe-doclink-row").forEach(row => {
+                row.classList.toggle("is-selected", row.dataset.id === doc.id);
+            });
+            okEl.disabled = false;
+        });
+        listEl.addEventListener("dblclick", (e: Event) => {
+            const doc = selectFromEvent(e.target);
+            if (doc) finish(doc);
+        });
+        okEl.addEventListener("click", () => {
+            if (selected) finish(selected);
+            else showMessage("请先选择一篇文档", 2000, "info");
+        });
+        dialog.element.querySelector("#syfe-docpick-cancel")!.addEventListener("click", () => finish(null));
+        void load();
+        searchEl.focus();
+    });
+}
+
+/** 文档链接对话框：新建一篇文档，或选择一篇已有文档；两种模式都只生成一个 .url。 */
+function promptDocLinkChoice(target: NewDocTarget): Promise<DocLinkChoice | null> {
+    return new Promise(resolve => {
+        const mobile = isMobileFrontend();
+        const where = target.parentId
+            ? `${target.notebookName}${target.parentHPath || ""}`
+            : `${target.notebookName}${target.subPath ? " / " + target.subPath : ""}`;
+        let done = false;
+        let mode: "new" | "existing" = "new";
+        let chosen: ExistingSiyuanDoc | null = null;
+        const dialog: Dialog = new Dialog({
+            title: "新建思源文档链接",
+            width: mobile ? "92vw" : "520px",
+            content: `
+                <div class="b3-dialog__content">
+                    <div class="syfe-doclink-tabs">
+                        <button type="button" class="syfe-doclink-tab is-active" id="syfe-doclink-tab-new">新建文档</button>
+                        <button type="button" class="syfe-doclink-tab" id="syfe-doclink-tab-existing">选择已有文档</button>
+                    </div>
+                    <div id="syfe-doclink-new-pane">
+                        <div style="margin-bottom:6px;">文档名称</div>
+                        <input class="b3-text-field fn__block" id="syfe-doclink-name" placeholder="未命名文档" />
+                        <div style="margin-top:8px;font-size:12px;opacity:.7;">创建到:${escapeHTML(where)}</div>
+                        <div style="margin-top:6px;font-size:12px;opacity:.55;">落点可在 设置 →「文件与打开」→「新建思源文档」里改;父文档优先于笔记本 + 子路径。</div>
+                    </div>
+                    <div id="syfe-doclink-existing-pane" style="display:none">
+                        <div class="syfe-doclink-picked">
+                            <div class="syfe-doclink-picked__title" id="syfe-doclink-picked-title">尚未选择文档</div>
+                            <div class="syfe-doclink-picked__path" id="syfe-doclink-picked-path">点击下方按钮，搜索并选择一篇已有思源文档</div>
+                        </div>
+                        <button type="button" class="b3-button b3-button--outline" id="syfe-doclink-pick" style="margin-top:8px">选择已有文档…</button>
+                        <div style="margin-top:6px;font-size:12px;opacity:.55;">只生成 .url 链接文件，不会新建或修改这篇文档。</div>
+                    </div>
+                    <div class="syfe-doclink-file" id="syfe-doclink-file" style="margin-top:10px;font-size:12px;opacity:.55;">将生成:未命名文档.url</div>
+                </div>
+                <div class="b3-dialog__action">
+                    <button class="b3-button b3-button--cancel" id="syfe-doclink-cancel">取消</button>
+                    <button class="b3-button b3-button--text" id="syfe-doclink-ok">创建链接</button>
+                </div>`,
+            destroyCallback: () => {
+                if (done) return;
+                done = true;
+                resolve(null);
+            },
+        });
+        const nameEl = dialog.element.querySelector("#syfe-doclink-name") as HTMLInputElement;
+        const fileEl = dialog.element.querySelector("#syfe-doclink-file") as HTMLElement;
+        const newPane = dialog.element.querySelector("#syfe-doclink-new-pane") as HTMLElement;
+        const existingPane = dialog.element.querySelector("#syfe-doclink-existing-pane") as HTMLElement;
+        const tabNew = dialog.element.querySelector("#syfe-doclink-tab-new") as HTMLButtonElement;
+        const tabExisting = dialog.element.querySelector("#syfe-doclink-tab-existing") as HTMLButtonElement;
+        const pickedTitle = dialog.element.querySelector("#syfe-doclink-picked-title") as HTMLElement;
+        const pickedPath = dialog.element.querySelector("#syfe-doclink-picked-path") as HTMLElement;
+        const pickBtn = dialog.element.querySelector("#syfe-doclink-pick") as HTMLButtonElement;
+
+        const syncPreview = (): void => {
+            const title = mode === "new"
+                ? (nameEl.value.trim() || "未命名文档")
+                : (chosen?.title || "未命名文档");
+            fileEl.textContent = `将生成:${toUrlFileName(title)}.url`;
+        };
+
+        const renderExisting = (): void => {
+            if (chosen) {
+                pickedTitle.textContent = chosen.title;
+                pickedPath.textContent = `${chosen.notebookName} · ${chosen.hpath}`;
+                pickBtn.textContent = "重新选择…";
+            } else {
+                pickedTitle.textContent = "尚未选择文档";
+                pickedPath.textContent = "点击下方按钮，搜索并选择一篇已有思源文档";
+                pickBtn.textContent = "选择已有文档…";
+            }
+            syncPreview();
+        };
+
+        const setMode = (next: "new" | "existing"): void => {
+            mode = next;
+            const isNew = mode === "new";
+            tabNew.classList.toggle("is-active", isNew);
+            tabExisting.classList.toggle("is-active", !isNew);
+            newPane.style.display = isNew ? "" : "none";
+            existingPane.style.display = isNew ? "none" : "";
+            syncPreview();
+            if (isNew) nameEl.focus();
+        };
+
+        const finish = (value: DocLinkChoice | null) => {
             if (done) return;
             done = true;
             dialog.destroy();
             resolve(value);
         };
-        const syncPreview = () => {
-            const name = inputEl.value.trim() || "未命名文档";
-            fileEl.textContent = `将生成:${toUrlFileName(name)}.url`;
-        };
-        const submit = () => {
-            const name = inputEl.value.trim();
-            if (!name) {
-                showMessage("请填写文档名称", 2000, "error");
+
+        const submit = (): void => {
+            if (mode === "new") {
+                const name = nameEl.value.trim();
+                if (!name) {
+                    showMessage("请填写文档名称", 2000, "error");
+                    return;
+                }
+                finish({kind: "new", name});
                 return;
             }
-            finish(name);
+            if (!chosen) {
+                showMessage("请先选择一篇已有文档", 2000, "info");
+                return;
+            }
+            finish({kind: "existing", doc: chosen});
         };
-        inputEl.addEventListener("input", syncPreview);
-        inputEl.addEventListener("keydown", (e: KeyboardEvent) => {
+
+        tabNew.addEventListener("click", () => setMode("new"));
+        tabExisting.addEventListener("click", () => setMode("existing"));
+        pickBtn.addEventListener("click", () => {
+            void (async () => {
+                const doc = await pickExistingSiyuanDoc();
+                if (!doc || done) return;
+                chosen = doc;
+                renderExisting();
+            })();
+        });
+        nameEl.addEventListener("input", syncPreview);
+        nameEl.addEventListener("keydown", (e: KeyboardEvent) => {
             if (e.key === "Enter") {
                 e.preventDefault();
                 submit();
@@ -480,6 +741,7 @@ function promptDocLinkName(target: NewDocTarget): Promise<string | null> {
         });
         dialog.element.querySelector("#syfe-doclink-ok")!.addEventListener("click", submit);
         dialog.element.querySelector("#syfe-doclink-cancel")!.addEventListener("click", () => finish(null));
-        inputEl.focus();
+        renderExisting();
+        setMode("new");
     });
 }

@@ -678,7 +678,8 @@ async function createSiyuanDocLink(dir: string, actions: IFileTreeActions, rootE
     }
     notifyFilesChanged();
     openSiyuanDocById(created.id, actions.plugin?.app);
-    showMessage(`已创建思源文档「${created.title}」并生成 ${created.fileName}`, 4000, "info");
+    const verb = created.mode === "existing" ? "已链接" : "已创建";
+    showMessage(`${verb}思源文档「${created.title}」并生成 ${created.fileName}`, 4000, "info");
 }
 
 // 重命名

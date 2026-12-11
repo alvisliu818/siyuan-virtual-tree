@@ -17558,3 +17558,87 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 @keyframes syfe-excalidraw-spin {
     to { transform: rotate(360deg); }
 }
+
+// 「新建思源文档链接」：新建 / 选择已有文档
+.syfe-doclink-tabs {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+.syfe-doclink-tab {
+    padding: 4px 10px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    cursor: pointer;
+}
+.syfe-doclink-tab:hover {
+    background: var(--b3-list-hover);
+    color: var(--b3-theme-on-surface);
+}
+.syfe-doclink-tab.is-active {
+    background: var(--b3-theme-primary-lightest);
+    color: var(--b3-theme-primary);
+}
+.syfe-doclink-picked {
+    padding: 9px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+}
+.syfe-doclink-picked__title {
+    font-weight: 600;
+    word-break: break-word;
+}
+.syfe-doclink-picked__path {
+    margin-top: 4px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.4;
+    word-break: break-all;
+}
+.syfe-doclink-list {
+    max-height: min(48vh, 340px);
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+}
+.syfe-doclink-row {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    cursor: pointer;
+}
+.syfe-doclink-row:last-child {
+    border-bottom: 0;
+}
+.syfe-doclink-row:hover {
+    background: var(--b3-list-hover);
+}
+.syfe-doclink-row.is-selected {
+    background: var(--b3-theme-primary-lightest);
+}
+.syfe-doclink-row__title {
+    font-size: 13px;
+    color: var(--b3-theme-on-surface);
+    word-break: break-word;
+}
+.syfe-doclink-row__path {
+    margin-top: 2px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.35;
+    word-break: break-all;
+}
+.syfe-doclink-empty {
+    padding: 24px 10px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    text-align: center;
+}
+.syfe-doclink-search {
+    margin-bottom: 8px;
+}
