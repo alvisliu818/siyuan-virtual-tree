@@ -16803,3 +16803,112 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 .syfe-journal-dock {
     min-height: 0;
 }
+
+/* Excalidraw 官方编辑器（iframe 隔离） */
+.syfe-excalidraw-tab {
+    height: 100%;
+    min-height: 0;
+}
+.syfe-excalidraw {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+.syfe-excalidraw__bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 8px;
+    min-height: 34px;
+    box-sizing: border-box;
+}
+.syfe-excalidraw__name {
+    max-width: 34%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-excalidraw__sep {
+    flex: 1;
+    width: auto;
+    height: auto;
+    margin: 0;
+}
+.syfe-excalidraw__dirty {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    white-space: nowrap;
+}
+.syfe-excalidraw__badge {
+    font-size: 10px;
+    line-height: 16px;
+    padding: 0 6px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    color: var(--b3-theme-on-surface-light);
+    opacity: .72;
+    white-space: nowrap;
+}
+.syfe-excalidraw__stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    cursor: default;
+    background: var(--b3-theme-background);
+}
+.syfe-excalidraw__frame {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: var(--b3-theme-background);
+}
+.syfe-excalidraw__loading {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    z-index: 2;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 13px;
+    background: var(--b3-theme-background);
+}
+.syfe-excalidraw__spinner {
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--b3-border-color);
+    border-top-color: var(--b3-theme-primary);
+    border-radius: 50%;
+    animation: syfe-excalidraw-spin .8s linear infinite;
+}
+.syfe-excalidraw__error {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    z-index: 3;
+    max-width: min(720px, 86%);
+    max-height: 70%;
+    overflow: auto;
+    transform: translate(-50%, -50%);
+    padding: 14px 18px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-error, #c62828);
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+}
+.syfe-excalidraw__dirty.is-error {
+    color: var(--b3-theme-error, #c62828);
+}
+@keyframes syfe-excalidraw-spin {
+    to { transform: rotate(360deg); }
+}

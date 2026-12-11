@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <title>Excalidraw</title>
+    <link rel="stylesheet" href="./index.css">
+</head>
+<body>
+<div id="root"></div>
+<script>
+    // Excalidraw 的字体/语言资源按这个前缀加载；iframe 页面在
+    // <插件目录>/excalidraw/index.html，因此相对当前目录即可。
+    window.EXCALIDRAW_ASSET_PATH = new URL("./", window.location.href).toString();
+</script>
+<script src="./index.js"></script>
+</body>
+</html>

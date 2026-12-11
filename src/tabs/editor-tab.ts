@@ -232,7 +232,7 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
         openOfficeTab(plugin as any, path, opts);
         return;
     }
-    // Excalidraw(.excalidraw JSON)只读预览,不把 JSON 直接倒进代码编辑器
+    // Excalidraw(.excalidraw / .excalidraw.md)走官方画布,不把 JSON 直接倒进代码编辑器
     if (isExcalidrawFile(path)) {
         openExcalidrawTab(plugin as any, path, opts);
         return;

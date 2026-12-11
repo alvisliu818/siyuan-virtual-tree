@@ -41,7 +41,7 @@ import {syncCm6StyleVars} from "./editor/cm6-markdown";
 import {createMediaTabConfig, openMediaTab} from "./tabs/media-tab";
 import {createPdfTabConfig, openPdfTab} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
-import {createExcalidrawTabConfig} from "./tabs/excalidraw-tab";
+import {createExcalidrawTabConfig, createNewExcalidraw} from "./tabs/excalidraw-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
@@ -919,7 +919,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addTab(asSiyuanCustom(createPdfTabConfig(this as any)));
         // Jupyter Notebook(.ipynb)查看与编辑
         this.addTab(asSiyuanCustom(createNotebookTabConfig(this as any)));
-        // Excalidraw(.excalidraw JSON)只读预览
+        // Excalidraw(.excalidraw / .excalidraw.md)官方画布页签
         this.addTab(asSiyuanCustom(createExcalidrawTabConfig(this as any)));
         // 新标签页(接管顶部「+」后打开的启动台:搜索 + 固定 + 最近打开 + 收藏)
         this.addTab(asSiyuanCustom(createStartTabConfig(this as any)));
@@ -1159,6 +1159,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "obsidianCommunity",
             hotkey: "",
             callback: () => openObsidianCommunityDialog(this as any),
+        });
+        // 命令:新建 Excalidraw 绘图（落到文件树根目录）
+        this.addCommand({
+            langKey: "newExcalidraw",
+            hotkey: "",
+            callback: () => void createNewExcalidraw(this as any),
         });
         this.addCommand({
             langKey: "openAiChat",
@@ -3513,6 +3519,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         occBtn.textContent = "打开社区插件市场…";
         occBtn.addEventListener("click", () => openObsidianCommunityDialog(this as any));
         addRow("tools", "Obsidian 社区插件市场", "从 Obsidian plugin-community 迁移：拉取官方 community-plugins.json + 下载量目录（7 天缓存，断网用旧缓存），按名称/作者/描述/仓库搜索，按下载量/更新时间/名称排序；详情显示仓库、下载量与更新时间，可给插件加标签与备注、按标签筛选；可用本机 git clone --depth 1 把插件源码克隆到指定目录，已克隆目录显示「✓ 已克隆」，可打开目录、按模板复制路径或用 git pull --ff-only 更新；已存在目录不覆盖，只读源码、不安装为思源插件；克隆需桌面端和 Git", occBtn);
+
+        const newDrawingBtn = document.createElement("button");
+        newDrawingBtn.className = "b3-button b3-button--outline";
+        newDrawingBtn.textContent = "新建 Excalidraw 绘图…";
+        newDrawingBtn.addEventListener("click", () => void createNewExcalidraw(this as any));
+        addRow("tools", "Excalidraw 绘图", "打开官方 @excalidraw/excalidraw 画布（独立 iframe，保留思源主题与快捷键）。新建默认生成 Obsidian 原生的 .excalidraw.md：支持 compressed-json（LZ-String）解压/压缩，保存时同步更新 Text Elements，可在 Obsidian Excalidraw 插件与思源之间直接互通；也兼容纯 JSON 的 .excalidraw / .excalidraw.json", newDrawingBtn);
 
         // 双链:隐藏编辑区入链/出链面板(隐藏后不扫描)
         this.backlinkPanelHiddenInput = document.createElement("input");
