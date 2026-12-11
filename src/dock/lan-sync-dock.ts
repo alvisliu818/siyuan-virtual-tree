@@ -75,7 +75,7 @@ function relativeTime(ts?: number): string {
 }
 
 function stateSummary(st?: LanSyncRunState, hasSynced = false): string {
-    if (!st) return hasSynced ? "上次同步完成(结果未记录)" : "尚未同步";
+    if (!st) return hasSynced ? "上次同步完成" : "尚未同步";
     if (st.phase === "running") return `同步中 · ${st.message || "准备中…"}`;
     if (st.phase === "paused") return "已暂停 · 可继续同步";
     if (st.phase === "cancelled") return "已取消 · 已完成部分保留";
