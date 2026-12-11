@@ -7995,7 +7995,7 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     line-height: 18px;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    cursor: text;
+    cursor: pointer;
 
     &:hover {
         border-color: var(--b3-border-color);

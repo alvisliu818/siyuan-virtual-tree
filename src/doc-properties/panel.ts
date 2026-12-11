@@ -10,8 +10,8 @@ import {
     DOC_PROPERTIES_CHANGED_EVENT,
 } from "./store";
 import {
-    LinkSegment, attachLinkAutocomplete, formatLink, getLinkTarget, linkViewHTML,
-    normalizeLinkValue, openLinkContextMenu, openSiyuanLink, parsePropValue, pickLinkTarget,
+    LinkSegment, attachLinkAutocomplete, linkViewHTML, normalizeLinkValue, openLinkContextMenu,
+    openSiyuanLink, parsePropValue, searchLinkTargets,
 } from "./link";
 
 let panelSeq = 0;
@@ -67,7 +67,7 @@ function controlHTML(e: PropEntry, listId: string): string {
             return `<span class="syfe-dp__linkfield" ${attr}>
                 <input type="text" class="b3-text-field syfe-dp__input syfe-dp__linkinput" ${attr}
                     autocomplete="off" spellcheck="false" value="${v}"
-                    placeholder="输入 [[文档]] 或 ((块))，也可右键链接编辑">
+                    placeholder="输入 [[文档]] 或 ((块))；点击打开，右键编辑">
                 <span class="syfe-dp__linkview"></span>
             </span>`;
         default: // tags
@@ -135,21 +135,30 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
         input.setSelectionRange(end, end);
     }
 
-    async function editLinkAt(field: HTMLElement, linkEl: HTMLElement): Promise<void> {
-        const input = field.querySelector<HTMLInputElement>(".syfe-dp__linkinput");
-        if (!input) return;
-        const start = Number(linkEl.dataset.start || -1);
-        const end = Number(linkEl.dataset.end || -1);
-        if (!(start >= 0 && end >= start)) return;
+    function firstLinkOf(field: HTMLElement): HTMLElement | null {
+        return field.querySelector<HTMLElement>(".syfe-dp__link");
+    }
+
+    /** 点击链接：直接打开对应文档/块；手写的 [[名称]] / ((内容)) 先按名称解析一次。 */
+    async function openLinkElement(linkEl: HTMLElement): Promise<void> {
         const id = linkEl.dataset.id || "";
-        const current = id ? await getLinkTarget(id) : null;
-        const target = await pickLinkTarget({
-            kind: current?.kind || "any",
-            title: "编辑链接",
-            initial: linkEl.dataset.label || "",
-        });
-        if (!target) return;
-        applyFieldValue(field, input.value.slice(0, start) + formatLink(target) + input.value.slice(end));
+        if (id) {
+            openSiyuanLink(id, opts.plugin?.app);
+            return;
+        }
+        const label = String(linkEl.dataset.label || linkEl.textContent || "").trim();
+        if (!label) return;
+        const hits = await searchLinkTargets("any", label, 30);
+        const exact = hits.find(hit => hit.label === label);
+        const target = exact || (hits.length === 1 ? hits[0] : null);
+        if (!target) {
+            showMessage("链接尚未解析，右键可编辑", 2600, "info");
+            return;
+        }
+        linkEl.dataset.id = target.id;
+        linkEl.classList.remove("is-unresolved");
+        linkEl.title = "点击打开 · 右键编辑";
+        openSiyuanLink(target.id, opts.plugin?.app);
     }
 
     function wireLinkFields(): void {
@@ -162,7 +171,7 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
             autoHandles.push(attachLinkAutocomplete(input, {
                 onInsert: () => {
                     syncLinkField(field);
-                    // 选中一个完整链接后直接回到「只显示名称」，要继续编辑点名称即可
+                    // 选中一个完整链接后直接回到「只显示名称」；点击名称打开，右键编辑
                     input.blur();
                     if (field.classList.contains("has-links")) field.classList.remove("is-editing");
                 },
@@ -295,18 +304,18 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
         const linkEl = target.closest(".syfe-dp__link") as HTMLElement | null;
         if (linkEl) {
             ev.preventDefault();
-            const field = linkEl.closest(".syfe-dp__linkfield") as HTMLElement | null;
-            if (!field) return;
-            const id = linkEl.dataset.id || "";
-            if (id) openSiyuanLink(id, opts.plugin?.app);
-            else void editLinkAt(field, linkEl);
+            void openLinkElement(linkEl);
             return;
         }
+        // 链接值的空白处也按“点击打开”处理，不再切到输入框；编辑统一走右键。
         const field = target.closest(".syfe-dp__linkfield") as HTMLElement | null;
         if (field && !target.closest("input") && !field.classList.contains("is-editing")) {
-            ev.preventDefault();
-            startLinkEdit(field);
-            return;
+            const hit = firstLinkOf(field);
+            if (hit) {
+                ev.preventDefault();
+                void openLinkElement(hit);
+                return;
+            }
         }
         const btn = target.closest("[data-act]") as HTMLElement | null;
         if (!btn) return;
@@ -329,11 +338,18 @@ export function createDocPropertiesPanel(opts: DocPropertiesPanelOptions): DocPr
     };
 
     const onContextMenu = (ev: MouseEvent) => {
-        const linkEl = (ev.target as HTMLElement).closest(".syfe-dp__link") as HTMLElement | null;
-        if (!linkEl) return;
-        const field = linkEl.closest(".syfe-dp__linkfield") as HTMLElement | null;
-        const input = field?.querySelector<HTMLInputElement>(".syfe-dp__linkinput");
-        if (!field || !input) return;
+        const target = ev.target as HTMLElement;
+        const field = target.closest(".syfe-dp__linkfield") as HTMLElement | null;
+        if (!field || target.closest("input")) return;
+        const linkEl = (target.closest(".syfe-dp__link") as HTMLElement | null) || firstLinkOf(field);
+        if (!linkEl) {
+            // 没有链接时右键直接进入原始值编辑。
+            ev.preventDefault();
+            startLinkEdit(field);
+            return;
+        }
+        const input = field.querySelector<HTMLInputElement>(".syfe-dp__linkinput");
+        if (!input) return;
         const start = Number(linkEl.dataset.start || -1);
         const end = Number(linkEl.dataset.end || -1);
         const segment: LinkSegment | undefined = parsePropValue(input.value).segments.find(
