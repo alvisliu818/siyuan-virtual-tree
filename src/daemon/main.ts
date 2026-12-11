@@ -594,6 +594,7 @@ function launchTray(): boolean {
         return false;
     }
     const icon = path.join(__dirname, "icon.png");
+    const linkScript = path.join(__dirname, "tray-doc-link.ps1");
     const argv = [
         "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
         "-File", script,
@@ -603,6 +604,8 @@ function launchTray(): boolean {
         "-Exe", process.execPath,
         "-Workspace", args.workspace,
         "-DaemonPid", String(process.pid),
+        "-KernelPort", String(args.kernelPort || 0),
+        "-LinkScript", linkScript,
     ];
     try {
         // 不用 detached：托盘是 daemon 的子进程，daemon 退出时一并结束；

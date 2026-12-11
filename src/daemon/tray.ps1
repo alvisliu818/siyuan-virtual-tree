@@ -4,7 +4,10 @@
     [string]$Icon = "",
     [string]$Exe = "",
     [string]$Workspace = "",
-    [int]$DaemonPid = 0
+    [int]$DaemonPid = 0,
+    [int]$KernelPort = 0,
+    [string]$LinkScript = "",
+    [string]$Hotkey = "Ctrl+Alt+L"
 )
 
 # 虚拟文档树 · 后台服务托盘
@@ -18,6 +21,43 @@ Add-Type -AssemblyName System.Drawing
 $baseUrl = "http://127.0.0.1:$Port"
 $headers = @{ "x-syfe-token" = $Token }
 $script:misses = 0
+
+# ===== 思源文档链接：全局快捷键 + 子进程命令窗口 =====
+# 托盘注册一个隐藏窗口收 WM_HOTKEY；命令窗口由 tray-doc-link.ps1 单独进程承载，
+# 这样开关窗口不影响托盘常驻。
+Add-Type -TypeDefinition @'
+using System;
+using System.Windows.Forms;
+using System.Runtime.InteropServices;
+public class SyfeHotKeyWindow : Form {
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    public event EventHandler HotKey;
+    public bool Register(uint mods, uint vk) { return RegisterHotKey(this.Handle, 0x5359, mods, vk); }
+    public void Unregister() { UnregisterHotKey(this.Handle, 0x5359); }
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0312) {
+            EventHandler h = HotKey;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+        base.WndProc(ref m);
+    }
+}
+'@ -ReferencedAssemblies System.Windows.Forms
+
+function Open-DocLink([string]$mode) {
+    if (-not $LinkScript -or -not (Test-Path -LiteralPath $LinkScript)) {
+        [System.Windows.Forms.MessageBox]::Show("找不到 tray-doc-link.ps1，请重新构建插件后再试。", "思源文档链接") | Out-Null
+        return
+    }
+    $argLine = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -KernelPort {1} -Mode {2}' -f $LinkScript, $KernelPort, $mode
+    if ($Workspace) { $argLine += (' -Workspace "{0}"' -f $Workspace) }
+    if ($Exe) { $argLine += (' -Exe "{0}"' -f $Exe) }
+    if ($Icon) { $argLine += (' -Icon "{0}"' -f $Icon) }
+    Start-Process -FilePath "powershell.exe" -ArgumentList $argLine -WindowStyle Hidden | Out-Null
+}
 
 function Get-Health {
     try {
@@ -84,6 +124,20 @@ $detailItem.Enabled = $false
 
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
+$linkItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$linkText = "思源文档链接…"
+if ($Hotkey) { $linkText = "$linkText    $Hotkey" }
+$linkItem.Text = $linkText
+$linkItem.add_Click({ Open-DocLink "existing" })
+[void]$menu.Items.Add($linkItem)
+
+$newLinkItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$newLinkItem.Text = "新建思源文档…"
+$newLinkItem.add_Click({ Open-DocLink "new" })
+[void]$menu.Items.Add($newLinkItem)
+
+[void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+
 $openItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $openItem.Text = "打开思源"
 $openItem.add_Click({
@@ -124,6 +178,43 @@ $notify.add_MouseDoubleClick({
         Start-Process -FilePath $Exe | Out-Null
     }
 })
+
+# 全局快捷键：默认 Ctrl+Alt+L 打开「链接已有文档」；被别的软件占用时静默失败，托盘菜单仍可用
+$script:hotMods = 0
+$script:hotVk = 0
+if ($Hotkey) {
+    foreach ($part in $Hotkey.Split("+")) {
+        $key = $part.Trim()
+        switch ($key.ToLower()) {
+            "ctrl" { $script:hotMods = $script:hotMods -bor 0x0002 }
+            "control" { $script:hotMods = $script:hotMods -bor 0x0002 }
+            "alt" { $script:hotMods = $script:hotMods -bor 0x0001 }
+            "shift" { $script:hotMods = $script:hotMods -bor 0x0004 }
+            "win" { $script:hotMods = $script:hotMods -bor 0x0008 }
+            default {
+                if ($key.Length -eq 1) {
+                    $script:hotVk = [int][char]($key.ToUpper())
+                } elseif ($key -match "^F(\d{1,2})$") {
+                    $script:hotVk = 0x70 + [int]$Matches[1] - 1
+                }
+            }
+        }
+    }
+}
+$hotWindow = $null
+if ($script:hotVk -gt 0) {
+    try {
+        $hotWindow = New-Object SyfeHotKeyWindow
+        $hotWindow.ShowInTaskbar = $false
+        $hotWindow.FormBorderStyle = "None"
+        $hotWindow.WindowState = "Minimized"
+        $hotWindow.Opacity = 0
+        [void]$hotWindow.Handle
+        $hotWindow.add_HotKey({ Open-DocLink "existing" })
+        [void]$hotWindow.Register([uint32]$script:hotMods, [uint32]$script:hotVk)
+    } catch {
+    }
+}
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 5000
