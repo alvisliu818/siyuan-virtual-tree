@@ -28,7 +28,7 @@ import {addMountMenuItem} from "./mount-menu";
 import {pickDestDirDialog} from "./dest-picker";
 import {addToLibrary, unlinkLibrary} from "./library-menu";
 import {openLibrarySyncDialog} from "./library-sync-dialog";
-import {createSiyuanDocLinkFile} from "./siyuan-new-doc";
+import {createSiyuanDocLinkFile, openSiyuanDocById} from "./siyuan-new-doc";
 import {openGitHistoryDialog} from "./git-history-dialog";
 import {openGitCommitDialog, openGitLocalHistoryDialog} from "./git-local-dialogs";
 import {findRepoRoot, gitLocalPushCurrent} from "../api/git-local";
@@ -662,7 +662,8 @@ export async function createNewFolder(parentDir: string, rootEl: HTMLElement | n
 }
 
 // 新建思源文档链接:在设置落点(父文档优先,否则笔记本 + 子路径)建一篇思源文档,
-// 并在当前文件夹里写一个指向它的 .url。落点解析与创建逻辑都在 siyuan-new-doc.ts。
+// 并在当前文件夹里写一个指向它的 .url;链接写好后直接打开新文档。
+// 落点解析与创建逻辑都在 siyuan-new-doc.ts。
 async function createSiyuanDocLink(dir: string, actions: IFileTreeActions, rootEl: HTMLElement | null, rootPath: string): Promise<void> {
     const created = await createSiyuanDocLinkFile(actions.plugin, dir);
     if (!created) return;
@@ -675,6 +676,7 @@ async function createSiyuanDocLink(dir: string, actions: IFileTreeActions, rootE
         // 刷新失败不影响结果
     }
     notifyFilesChanged();
+    openSiyuanDocById(created.id, actions.plugin?.app);
     showMessage(`已创建思源文档「${created.title}」并生成 ${created.fileName}`, 4000, "info");
 }
 
