@@ -14,6 +14,9 @@ import {
     type DaemonHealth,
     type DaemonPrefs,
 } from "../utils/daemon-client";
+import {formatHotkey, hotkeyFromEvent, normalizeHotkeyText} from "../utils/hotkey";
+
+const DEFAULT_HOTKEY = "Ctrl+Alt+L";
 
 function fmtDuration(ms: number): string {
     if (!Number.isFinite(ms) || ms < 0) return "—";
@@ -56,6 +59,14 @@ export function openDaemonDialog(): void {
             <span>空闲退出（分钟，0 = 不退出）</span>
             <input class="b3-text-field" id="syfe-daemon-idle" type="number" min="0" step="5" />
         </label>
+        <label class="syfe-daemon__field">
+            <span>文档链接快捷键（点输入框后直接按组合键）</span>
+            <input class="b3-text-field" id="syfe-daemon-hotkey" type="text" placeholder="Ctrl+Alt+L" spellcheck="false" />
+        </label>
+        <label class="syfe-daemon__check">
+            <input type="checkbox" id="syfe-daemon-hotkey-enabled" />
+            <span>启用全局快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
+        </label>
         <div class="syfe-daemon__actions">
             <button class="b3-button" id="syfe-daemon-save">保存设置</button>
             <button class="b3-button b3-button--outline" id="syfe-daemon-restart">保存并重启</button>
@@ -71,10 +82,30 @@ export function openDaemonDialog(): void {
     const autoEl = root.querySelector("#syfe-daemon-auto") as HTMLInputElement;
     const trayEl = root.querySelector("#syfe-daemon-tray") as HTMLInputElement;
     const idleEl = root.querySelector("#syfe-daemon-idle") as HTMLInputElement;
+    const hotkeyEl = root.querySelector("#syfe-daemon-hotkey") as HTMLInputElement;
+    const hotkeyEnabledEl = root.querySelector("#syfe-daemon-hotkey-enabled") as HTMLInputElement;
 
     autoEl.checked = prefs.autoStart;
     trayEl.checked = prefs.tray;
     idleEl.value = String(prefs.idleMinutes);
+    hotkeyEl.value = formatHotkey(prefs.docLinkHotkey) || DEFAULT_HOTKEY;
+    hotkeyEnabledEl.checked = prefs.docLinkHotkeyEnabled;
+
+    // 点进输入框后按组合键直接录入；Backspace/Delete 清空
+    hotkeyEl.addEventListener("keydown", (e: KeyboardEvent) => {
+        if (e.key === "Tab") return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Backspace" || e.key === "Delete") {
+            hotkeyEl.value = "";
+            return;
+        }
+        const text = hotkeyFromEvent(e);
+        if (text) hotkeyEl.value = text;
+    });
+    hotkeyEl.addEventListener("blur", () => {
+        hotkeyEl.value = normalizeHotkeyText(hotkeyEl.value);
+    });
 
     const setBusy = (busy: boolean): void => {
         for (const el of Array.from(root.querySelectorAll<HTMLButtonElement>("button"))) el.disabled = busy;
@@ -102,21 +133,42 @@ export function openDaemonDialog(): void {
         render(health);
     };
 
-    const readPrefs = (): DaemonPrefs => ({
-        autoStart: autoEl.checked,
-        tray: trayEl.checked,
-        idleMinutes: Math.max(0, Number(idleEl.value) || 0),
-    });
+    const readPrefs = (): DaemonPrefs | null => {
+        const hotkey = normalizeHotkeyText(hotkeyEl.value);
+        const enabled = hotkeyEnabledEl.checked;
+        if (enabled) {
+            if (!hotkey) {
+                showMessage("请先录入快捷键，或取消勾选「启用全局快捷键」");
+                hotkeyEl.focus();
+                return null;
+            }
+            if (!hotkey.includes("+")) {
+                showMessage("全局快捷键至少需要一个修饰键（Ctrl / Alt / Shift / Win）");
+                hotkeyEl.focus();
+                return null;
+            }
+        }
+        hotkeyEl.value = hotkey;
+        return {
+            autoStart: autoEl.checked,
+            tray: trayEl.checked,
+            idleMinutes: Math.max(0, Number(idleEl.value) || 0),
+            docLinkHotkey: hotkey,
+            docLinkHotkeyEnabled: enabled,
+        };
+    };
 
     (root.querySelector("#syfe-daemon-refresh") as HTMLButtonElement).addEventListener("click", () => {
         void refresh();
     });
 
     (root.querySelector("#syfe-daemon-start") as HTMLButtonElement).addEventListener("click", async () => {
+        const next = readPrefs();
+        if (!next) return;
         setBusy(true);
         footEl.textContent = "正在启动…";
         try {
-            await ensureDaemon(readPrefs());
+            await ensureDaemon(next);
             await refresh();
             footEl.textContent = "已启动";
         } catch (e) {
@@ -153,15 +205,19 @@ export function openDaemonDialog(): void {
     });
 
     (root.querySelector("#syfe-daemon-save") as HTMLButtonElement).addEventListener("click", () => {
-        prefs = readPrefs();
+        const next = readPrefs();
+        if (!next) return;
+        prefs = next;
         saveDaemonPrefs(prefs);
-        showMessage("设置已保存（托盘/空闲退出在下次启动后台服务时生效）");
+        showMessage("设置已保存（快捷键约 5 秒内生效；托盘/空闲退出在下次启动后台服务时生效）");
         footEl.textContent = "设置已保存";
     });
 
     (root.querySelector("#syfe-daemon-restart") as HTMLButtonElement).addEventListener("click", async () => {
+        const next = readPrefs();
+        if (!next) return;
         setBusy(true);
-        prefs = readPrefs();
+        prefs = next;
         saveDaemonPrefs(prefs);
         footEl.textContent = "正在重启…";
         try {

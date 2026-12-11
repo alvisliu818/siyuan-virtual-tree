@@ -33,9 +33,19 @@ export interface DaemonPrefs {
     autoStart: boolean;
     tray: boolean;
     idleMinutes: number;
+    /** 托盘「创建思源文档链接文件」的全局快捷键，如 "Ctrl+Alt+L"；空串 = 关闭 */
+    docLinkHotkey: string;
+    /** 是否启用上面的全局快捷键（false 时保留组合，但托盘不注册） */
+    docLinkHotkeyEnabled: boolean;
 }
 
-export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {autoStart: true, tray: true, idleMinutes: 30};
+export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {
+    autoStart: true,
+    tray: true,
+    idleMinutes: 30,
+    docLinkHotkey: "Ctrl+Alt+L",
+    docLinkHotkeyEnabled: true,
+};
 
 function node(): {fs: any; path: any; cp: any} {
     const req = getNativeRequire();
@@ -139,6 +149,8 @@ export function loadDaemonPrefs(): DaemonPrefs {
             autoStart: raw?.autoStart !== false,
             tray: raw?.tray !== false,
             idleMinutes: Number.isFinite(Number(raw?.idleMinutes)) ? Math.max(0, Number(raw.idleMinutes)) : 30,
+            docLinkHotkey: typeof raw?.docLinkHotkey === "string" ? raw.docLinkHotkey : DEFAULT_DAEMON_PREFS.docLinkHotkey,
+            docLinkHotkeyEnabled: raw?.docLinkHotkeyEnabled !== false,
         };
     } catch {
         return {...DEFAULT_DAEMON_PREFS};

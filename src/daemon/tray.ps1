@@ -7,7 +7,8 @@
     [int]$DaemonPid = 0,
     [int]$KernelPort = 0,
     [string]$LinkScript = "",
-    [string]$Hotkey = "Ctrl+Alt+L"
+    [string]$Hotkey = "Ctrl+Alt+L",
+    [string]$PrefsFile = ""
 )
 
 # 虚拟文档树 · 后台服务托盘
@@ -57,6 +58,104 @@ function Open-DocLink([string]$mode) {
     if ($Exe) { $argLine += (' -Exe "{0}"' -f $Exe) }
     if ($Icon) { $argLine += (' -Icon "{0}"' -f $Icon) }
     Start-Process -FilePath "powershell.exe" -ArgumentList $argLine -WindowStyle Hidden | Out-Null
+}
+
+# ===== 文档链接快捷键：可配置 / 可关闭 =====
+# 优先级：daemon-prefs.json 的 docLinkHotkey/docLinkHotkeyEnabled > 启动参数 -Hotkey。
+# 托盘每 5 秒随健康检查重读一次；在后台服务面板保存后约 5 秒内自动生效，无需重启 daemon。
+function Get-DesiredHotkey {
+    if ($PrefsFile -and (Test-Path -LiteralPath $PrefsFile)) {
+        try {
+            $p = Get-Content -LiteralPath $PrefsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($p.docLinkHotkeyEnabled -eq $false) { return "" }
+            if ($null -ne $p.docLinkHotkey) { return [string]$p.docLinkHotkey }
+        } catch {
+        }
+    }
+    return $Hotkey
+}
+
+function Convert-KeyToVk([string]$key) {
+    if (-not $key) { return 0 }
+    $k = $key.Trim()
+    if ($k.Length -eq 1) {
+        $c = $k.ToUpperInvariant()
+        if ($c -match '^[A-Z0-9]$') { return [int][char]$c }
+        $punct = @{
+            ';' = 0xBA; '=' = 0xBB; ',' = 0xBC; '-' = 0xBD; '.' = 0xBE;
+            '/' = 0xBF; '`' = 0xC0; '[' = 0xDB; '\' = 0xDC; ']' = 0xDD; "'" = 0xDE
+        }
+        if ($punct.ContainsKey($k)) { return [int]$punct[$k] }
+        return 0
+    }
+    $named = @{
+        "space" = 0x20; "tab" = 0x09; "enter" = 0x0D; "return" = 0x0D;
+        "backspace" = 0x08; "escape" = 0x1B; "esc" = 0x1B;
+        "delete" = 0x2E; "del" = 0x2E; "insert" = 0x2D;
+        "home" = 0x24; "end" = 0x23; "pageup" = 0x21; "pagedown" = 0x22;
+        "left" = 0x25; "arrowleft" = 0x25; "up" = 0x26; "arrowup" = 0x26;
+        "right" = 0x27; "arrowright" = 0x27; "down" = 0x28; "arrowdown" = 0x28
+    }
+    $low = $k.ToLowerInvariant()
+    if ($named.ContainsKey($low)) { return [int]$named[$low] }
+    if ($low -match '^f(\d{1,2})$') {
+        $n = [int]$Matches[1]
+        if ($n -ge 1 -and $n -le 24) { return 0x70 + $n - 1 }
+    }
+    return 0
+}
+
+# 只接受“至少一个修饰键 + 一个主键”，避免把单个字母注册成全局热键影响打字
+function Convert-Hotkey([string]$text) {
+    if (-not $text) { return $null }
+    $parts = @($text.Split("+") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+    if ($parts.Count -lt 2) { return $null }
+    $mods = 0
+    $vk = 0
+    for ($i = 0; $i -lt $parts.Count; $i++) {
+        $low = $parts[$i].ToLowerInvariant()
+        if ($i -lt ($parts.Count - 1)) {
+            switch ($low) {
+                "ctrl" { $mods = $mods -bor 0x0002 }
+                "control" { $mods = $mods -bor 0x0002 }
+                "alt" { $mods = $mods -bor 0x0001 }
+                "shift" { $mods = $mods -bor 0x0004 }
+                "win" { $mods = $mods -bor 0x0008 }
+                "meta" { $mods = $mods -bor 0x0008 }
+                "super" { $mods = $mods -bor 0x0008 }
+                default { return $null }
+            }
+        } else {
+            $vk = Convert-KeyToVk $parts[$i]
+            if ($vk -le 0) { return $null }
+        }
+    }
+    if ($mods -eq 0 -or $vk -le 0) { return $null }
+    return @{ Mods = $mods; Vk = $vk }
+}
+
+function Set-DocLinkHotkey([string]$text) {
+    if ($null -eq $script:hotWindow) { return }
+    if ($text -eq $script:currentHotkey -and $script:hotkeyRegistered) { return }
+    try { $script:hotWindow.Unregister() } catch {
+    }
+    $script:hotkeyRegistered = $false
+    $def = Convert-Hotkey $text
+    if ($def) {
+        try {
+            $script:hotkeyRegistered = [bool]$script:hotWindow.Register([uint32]$def.Mods, [uint32]$def.Vk)
+        } catch {
+            $script:hotkeyRegistered = $false
+        }
+    }
+    $script:currentHotkey = $text
+    if ($null -ne $script:linkItem) {
+        if ($script:hotkeyRegistered) {
+            $script:linkItem.Text = "思源文档链接…    $text"
+        } else {
+            $script:linkItem.Text = "思源文档链接…"
+        }
+    }
 }
 
 function Get-Health {
@@ -124,12 +223,10 @@ $detailItem.Enabled = $false
 
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
-$linkItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$linkText = "思源文档链接…"
-if ($Hotkey) { $linkText = "$linkText    $Hotkey" }
-$linkItem.Text = $linkText
-$linkItem.add_Click({ Open-DocLink "existing" })
-[void]$menu.Items.Add($linkItem)
+$script:linkItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$script:linkItem.Text = "思源文档链接…"
+$script:linkItem.add_Click({ Open-DocLink "existing" })
+[void]$menu.Items.Add($script:linkItem)
 
 $newLinkItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $newLinkItem.Text = "新建思源文档…"
@@ -179,46 +276,31 @@ $notify.add_MouseDoubleClick({
     }
 })
 
-# 全局快捷键：默认 Ctrl+Alt+L 打开「链接已有文档」；被别的软件占用时静默失败，托盘菜单仍可用
-$script:hotMods = 0
-$script:hotVk = 0
-if ($Hotkey) {
-    foreach ($part in $Hotkey.Split("+")) {
-        $key = $part.Trim()
-        switch ($key.ToLower()) {
-            "ctrl" { $script:hotMods = $script:hotMods -bor 0x0002 }
-            "control" { $script:hotMods = $script:hotMods -bor 0x0002 }
-            "alt" { $script:hotMods = $script:hotMods -bor 0x0001 }
-            "shift" { $script:hotMods = $script:hotMods -bor 0x0004 }
-            "win" { $script:hotMods = $script:hotMods -bor 0x0008 }
-            default {
-                if ($key.Length -eq 1) {
-                    $script:hotVk = [int][char]($key.ToUpper())
-                } elseif ($key -match "^F(\d{1,2})$") {
-                    $script:hotVk = 0x70 + [int]$Matches[1] - 1
-                }
-            }
-        }
-    }
-}
-$hotWindow = $null
-if ($script:hotVk -gt 0) {
-    try {
-        $hotWindow = New-Object SyfeHotKeyWindow
-        $hotWindow.ShowInTaskbar = $false
-        $hotWindow.FormBorderStyle = "None"
-        $hotWindow.WindowState = "Minimized"
-        $hotWindow.Opacity = 0
-        [void]$hotWindow.Handle
-        $hotWindow.add_HotKey({ Open-DocLink "existing" })
-        [void]$hotWindow.Register([uint32]$script:hotMods, [uint32]$script:hotVk)
-    } catch {
-    }
+# 全局快捷键：默认 Ctrl+Alt+L，可在后台服务面板改成任意组合或关闭；
+# 被别的软件占用时静默失败，托盘菜单仍可用。
+$script:hotWindow = $null
+$script:currentHotkey = ""
+$script:hotkeyRegistered = $false
+try {
+    $script:hotWindow = New-Object SyfeHotKeyWindow
+    $script:hotWindow.ShowInTaskbar = $false
+    $script:hotWindow.FormBorderStyle = "None"
+    $script:hotWindow.WindowState = "Minimized"
+    $script:hotWindow.Opacity = 0
+    [void]$script:hotWindow.Handle
+    $script:hotWindow.add_HotKey({ Open-DocLink "existing" })
+    Set-DocLinkHotkey (Get-DesiredHotkey)
+} catch {
 }
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 5000
 $timer.add_Tick({
+    # 后台服务面板保存后无需重启：每轮健康检查顺带同步快捷键设置
+    $desiredHotkey = Get-DesiredHotkey
+    if ($desiredHotkey -ne $script:currentHotkey -or (-not $script:hotkeyRegistered -and $desiredHotkey)) {
+        Set-DocLinkHotkey $desiredHotkey
+    }
     $h = Get-Health
     if ($null -eq $h) {
         # 先看 daemon 进程还在不在：大索引/OCR 期间 /health 可能短暂超时，
