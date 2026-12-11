@@ -4536,7 +4536,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.docPropertiesSchemaInput.className = "b3-text-field";
         this.docPropertiesSchemaInput.rows = 6;
         this.docPropertiesSchemaInput.placeholder = "status=select:未开始,进行中,完成\ndue=date\npriority=number";
-        addRow("docProperties", "属性类型配置", "每行一条:属性名=类型:选项(多个选项用逗号分隔),例「status=select:未开始,进行中,完成」。⚠ 属性名只能用小写英文字母/数字/连字符且以字母开头(思源内核限制),存为 custom-<属性名>。类型:text 文本 / number 数字 / checkbox 复选框 / date 日期 / datetime 日期时间 / tags 标签 / select 下拉 / link 链接。未配置的属性按文本处理;属性名与属性值都有自动补全", this.docPropertiesSchemaInput);
+        addRow("docProperties", "属性类型配置", "每行一条:属性名=类型:选项(多个选项用逗号分隔),例「status=select:未开始,进行中,完成」。⚠ 属性名只能用小写英文字母/数字/连字符且以字母开头(思源内核限制),存为 custom-<属性名>。类型:text 文本 / number 数字 / checkbox 复选框 / date 日期 / datetime 日期时间 / tags 标签 / select 下拉 / link 链接。text/link 输入 [[ 提示思源文档、(( 提示思源块，选中后保存为思源链接格式，面板只显示名称，右键链接可打开/编辑/复制/移除。未配置的属性按文本处理;属性名与属性值都有自动补全", this.docPropertiesSchemaInput);
 
         // ---------- 运行内核 ----------
         // 默认运行内核:代码块(内核模式)/py 文件 ▶ 运行/ipynb 共用的全局兜底环境。
