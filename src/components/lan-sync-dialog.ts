@@ -358,7 +358,7 @@ export function openLanSyncDialog(plugin: any): void {
 
     q("#syfe-ls-run").addEventListener("click", withTask(async (t) => {
         statusEl.textContent = "同步中...";
-        const report = await runLanSync(plugin, t, false, msg => (statusEl.textContent = msg));
+        const report = await runLanSync(plugin, t, false, msg => (statusEl.textContent = msg), {trigger: "manual"});
         if (!report.cancelled) {
             t.lastSyncTs = Date.now();
             await saveLanSyncTasks(plugin, tasks);

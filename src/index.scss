@@ -16019,6 +16019,126 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     color: var(--b3-theme-on-surface-light);
 }
 
+/* ===== 局域网同步记录 ===== */
+.syfe-lanhist {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 16px;
+    box-sizing: border-box;
+}
+
+.syfe-lanhist__summary {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanhist__scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-lanhist__table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+
+.syfe-lanhist__table th,
+.syfe-lanhist__table td {
+    padding: 7px 9px;
+    border-bottom: 1px solid var(--b3-border-color);
+    text-align: left;
+    white-space: nowrap;
+}
+
+.syfe-lanhist__table th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--b3-theme-surface);
+    font-weight: 600;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanhist__table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.syfe-lanhist__row {
+    cursor: pointer;
+}
+
+.syfe-lanhist__row:hover {
+    background: var(--b3-list-hover);
+}
+
+.syfe-lanhist__num {
+    text-align: right !important;
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-lanhist__detailrow td {
+    padding: 0;
+    white-space: normal;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-lanhist__detail {
+    max-height: 280px;
+    margin: 0;
+    padding: 10px 12px;
+    overflow: auto;
+    background: var(--b3-theme-background);
+    font-family: var(--b3-font-family-code);
+    font-size: 11px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+}
+
+.syfe-lanhist__empty {
+    padding: 28px 12px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanhist__footer {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-lanhist__status {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanhist__phase--ok {
+    color: var(--b3-card-success-color, #2e7d32);
+}
+
+.syfe-lanhist__phase--warn {
+    color: var(--b3-card-warning-color, #8a6116);
+}
+
+.syfe-lanhist__phase--error {
+    color: var(--b3-card-error-color);
+}
+
 /* ===== OneDrive 同步冲突差异预览 ===== */
 .syfe-odconf {
     display: flex;

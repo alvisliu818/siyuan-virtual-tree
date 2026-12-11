@@ -29,6 +29,7 @@ import {
     runLanSync,
 } from "../api/lan-sync-runtime";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
+import {openLanSyncHistoryDialog} from "../components/lan-sync-history-dialog";
 
 export interface IPluginForLanSync extends Plugin {
     app: any;
@@ -315,6 +316,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                     : `<button class="b3-button b3-button--text" data-sync="${esc(t.id)}">${paused ? "继续同步" : "开始同步"}</button>
                                        ${paused ? `<button class="b3-button b3-button--text" data-cancel="${esc(t.id)}">取消</button>` : ""}`}
                                 <button class="b3-button b3-button--text" data-preview="${esc(t.id)}"${busy ? " disabled" : ""}>计划同步…</button>
+                                <button class="b3-button b3-button--text" data-history="${esc(t.id)}">同步记录…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>
                             ${self._reports?.[t.id] ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}`}
@@ -369,7 +371,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 delete self._plans?.[id];
                 scheduleRender();
                 try {
-                    const report = await runLanSync(plugin, task, false, () => scheduleRender());
+                    const report = await runLanSync(plugin, task, false, () => scheduleRender(), {trigger: "manual"});
                     const paused = getLanSyncState(id)?.phase === "paused";
                     const outcome = report.cancelled ? (paused ? "paused" as const : "cancelled" as const) : undefined;
                     self._reports = {...self._reports, [id]: formatReport(report, outcome)};
@@ -449,7 +451,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         const cur = self._plans?.[id];
                         if (cur) cur.message = msg;
                         scheduleRender();
-                    }, {choices: p.choices});
+                    }, {choices: p.choices, trigger: "plan"});
                     const paused = getLanSyncState(id)?.phase === "paused";
                     if (report.cancelled) {
                         const cur = self._plans?.[id];
@@ -590,6 +592,12 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 const previewEl = target.closest("[data-preview]") as HTMLElement | null;
                 if (previewEl) {
                     void previewOne(String(previewEl.dataset.preview || ""));
+                    return;
+                }
+                const historyEl = target.closest("[data-history]") as HTMLElement | null;
+                if (historyEl) {
+                    const task = tasksNow().find(t => t.id === String(historyEl.dataset.history || ""));
+                    if (task) openLanSyncHistoryDialog(plugin, task);
                     return;
                 }
                 const editEl = target.closest("[data-edit]") as HTMLElement | null;
