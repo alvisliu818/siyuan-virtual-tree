@@ -1,266 +1,1102 @@
-// 虚拟文件夹(abstract-folder 的思源轻量版)。
+// 虚拟文件夹（Abstract Folder 的思源完整移植）数据层。
 //
-// 规则:Markdown frontmatter 的 parent/parents/up(或中文「父级」)指向父笔记,
-// children/child(或「子级」)由父笔记反向声明子笔记。文件始终留在原目录,
-// 这里只构建一棵可浏览的关系树;链接支持 [[wikilink]]、[md](link) 和裸文件名。
-import {basename, dirname, normalizePath} from "./path";
-import {readTextFile} from "../api/file";
-import {collectScanRoots, walkFiles} from "./wikilink";
-import {parsePropertyFields, splitFrontmatter, updatedTimeMs} from "./property-browser";
+// 与 Obsidian 版的根本差别：思源没有 YAML frontmatter 作为文档属性，文档属性
+// 存在 blocks.ial 的 custom-* 里（例如 custom-parent="[...](siyuan://blocks/id)"）。
+// 这里直接查询 blocks 表，解析文档属性，构建支持多父级、循环检测、未解析引用、
+// 隐藏节点、分组、排序指标与关系写回的图。
+//
+// 文档始终留在原位置；树只是属性关系的投影，不做物理移动（转换工具除外）。
+import {
+    createDocWithMd,
+    flushTransaction,
+    getBlockAttrs,
+    lsNotebooks,
+    moveDocsByID,
+    querySQL,
+    removeDocByID,
+    renameDocByID,
+    setBlockAttrs,
+} from "../api/file";
+import {formatLink, parsePropValue} from "../doc-properties/link";
+import {saveConfig} from "./config";
+
+export type VirtualSortKey = "name" | "updated" | "created" | "thermal" | "rot" | "gravity";
+export type VirtualSortOrder = "asc" | "desc";
+export type VirtualViewStyle = "tree" | "column";
+
+export interface VirtualFolderGroup {
+    id: string;
+    name: string;
+    roots: string[];
+    sortKey?: VirtualSortKey;
+    sortOrder?: VirtualSortOrder;
+    viewStyle?: VirtualViewStyle;
+}
+
+export interface VirtualFolderSettings {
+    parentProps: string[];
+    childProps: string[];
+    showAliases: boolean;
+    relatedOnly: boolean;
+    viewStyle: VirtualViewStyle;
+    sortKey: VirtualSortKey;
+    sortOrder: VirtualSortOrder;
+    foldersFirst: boolean;
+    rainbowIndents: boolean;
+    showIcons: boolean;
+    showHidden: boolean;
+    conflictStyle: "parent" | "path";
+    excludedPaths: string[];
+    maxDocs: number;
+    groups: VirtualFolderGroup[];
+}
 
 export interface VirtualFolderNode {
-    path: string;
+    id: string;
     title: string;
-    fields: Record<string, string>;
+    rawTitle: string;
+    alias: string[];
+    name: string;
+    hpath: string;
+    path: string;
+    box: string;
+    notebook: string;
+    parentIdPhysical: string;
+    icon: string;
+    createdMs: number;
+    updatedMs: number;
+    attrs: Record<string, string>;
     tags: string[];
+    hidden: boolean;
     parents: string[];
     children: string[];
-    updatedMs: number;
+}
+
+export interface VirtualFolderEdge {
+    parentId: string;
+    childId: string;
+    source: "parent" | "child" | "both";
+}
+
+export interface VirtualUnresolvedRef {
+    from: string;
+    fromTitle: string;
+    field: string;
+    raw: string;
 }
 
 export interface VirtualFolderGraph {
     nodes: Map<string, VirtualFolderNode>;
     roots: string[];
+    hiddenRoots: string[];
+    edges: VirtualFolderEdge[];
     cycles: string[][];
-    relations: number;
+    unresolved: VirtualUnresolvedRef[];
+    notebooks: Map<string, string>;
     scanned: number;
-    skipped: number;
     truncated: boolean;
+    settings: VirtualFolderSettings;
 }
 
-const PARENT_FIELDS = ["parent", "parents", "up", "父级"];
-const CHILD_FIELDS = ["children", "child", "子级"];
-const MAX_FILES = 3000;
-const MAX_BYTES = 1024 * 1024;
-const READ_CONCURRENCY = 8;
-
-function stripMd(path: string): string {
-    return path.replace(/\.md$/i, "");
+export interface VirtualFolderPatch {
+    parentProps?: string[];
+    childProps?: string[];
+    showAliases?: boolean;
+    relatedOnly?: boolean;
+    viewStyle?: VirtualViewStyle;
+    sortKey?: VirtualSortKey;
+    sortOrder?: VirtualSortOrder;
+    foldersFirst?: boolean;
+    rainbowIndents?: boolean;
+    showIcons?: boolean;
+    showHidden?: boolean;
+    conflictStyle?: "parent" | "path";
+    excludedPaths?: string[];
+    maxDocs?: number;
+    groups?: VirtualFolderGroup[];
 }
 
-function extractTargets(value: string): string[] {
-    const out: string[] = [];
-    const raw = String(value || "");
-    // [[target|alias]] / [[target#heading]]；markdown [label](target)
-    const wiki = /\[\[([^\]]+)\]\]/g;
+const DEFAULT_PARENT_PROPS = ["parent", "parents", "up", "父级"];
+const DEFAULT_CHILD_PROPS = ["children", "child", "子级"];
+const DEFAULT_MAX_DOCS = 5000;
+const BLOCK_ID_RE = /^[0-9]{14}-[a-z0-9]{7}$/i;
+const BLOCK_ID_ANY_RE = /\b[0-9]{14}-[a-z0-9]{7}\b/gi;
+const SIYUAN_BLOCK_PREFIX = "siyuan://blocks/";
+const collator = new Intl.Collator("zh-CN", {numeric: true, sensitivity: "base"});
+
+function asString(value: unknown): string {
+    return String(value ?? "");
+}
+
+function splitList(value: unknown, fallback: string[]): string[] {
+    if (Array.isArray(value)) {
+        return value.map(v => asString(v).trim()).filter(Boolean);
+    }
+    const out = asString(value).split(/[,，;；\n]+/).map(v => v.trim()).filter(Boolean);
+    return out.length ? out : fallback.slice();
+}
+
+function sqlStr(value: string): string {
+    return String(value || "").replace(/'/g, "''");
+}
+
+function nowMs(): number {
+    return Date.now();
+}
+
+function timeMs(value: unknown): number {
+    const text = asString(value).trim();
+    if (!text) return 0;
+    if (/^\d{14}$/.test(text)) {
+        // 思源 created/updated 是 14 位本地时间：YYYYMMDDHHmmss
+        return Date.UTC(
+            Number(text.slice(0, 4)), Number(text.slice(4, 6)) - 1, Number(text.slice(6, 8)),
+            Number(text.slice(8, 10)), Number(text.slice(10, 12)), Number(text.slice(12, 14)),
+        );
+    }
+    const numeric = Number(text);
+    if (Number.isFinite(numeric) && numeric > 0) return numeric;
+    const parsed = Date.parse(text);
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function decodeIalValue(value: string): string {
+    return asString(value)
+        .replace(/\\"/g, "\"")
+        .replace(/\\n/g, "\n")
+        .replace(/\\t/g, "\t")
+        .replace(/&quot;/g, "\"")
+        .replace(/&#39;|&apos;/g, "'")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&amp;/g, "&");
+}
+
+/** 解析思源 blocks.ial：`{: id="..." custom-parent="..."}`。 */
+export function parseIal(raw: unknown): Record<string, string> {
+    let text = asString(raw).trim();
+    if (text.startsWith("{:")) text = text.slice(2);
+    if (text.endsWith("}")) text = text.slice(0, -1);
+    const attrs: Record<string, string> = {};
+    const re = /([A-Za-z0-9_\-\u3400-\u9fff]+)="((?:\\.|[^"\\])*)"/g;
     let m: RegExpExecArray | null;
-    while ((m = wiki.exec(raw))) {
-        const target = m[1].split("|")[0].split("#")[0].trim();
-        if (target) out.push(target);
+    while ((m = re.exec(text))) {
+        attrs[m[1]] = decodeIalValue(m[2]);
     }
-    const md = /\[[^\]]*\]\(([^)]+)\)/g;
-    while ((m = md.exec(raw))) {
-        const target = m[1].replace(/^<|>$/g, "").split("#")[0].trim();
-        if (target && !/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) out.push(target);
-    }
-    if (!out.length) {
-        for (const part of raw.split(/[,，;；]+/)) {
-            const target = part.trim().replace(/^["']|["']$/g, "");
-            if (target && target.toLowerCase() !== "hidden" && !/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) out.push(target);
-        }
-    }
-    return out;
+    return attrs;
 }
 
-function fieldValues(fields: Record<string, string>, lists: Record<string, string[]>, names: string[]): string[] {
-    const out: string[] = [];
-    for (const name of names) {
-        if (lists[name]?.length) out.push(...lists[name]);
-        else if (fields[name]) out.push(fields[name]);
+/** 兼容 custom-parent / parent / custom-父级 等写法。 */
+export function attrValue(attrs: Record<string, string>, name: string): string {
+    const key = asString(name).trim();
+    if (!key) return "";
+    const candidates = key.startsWith("custom-") ? [key] : [`custom-${key}`, key];
+    for (const candidate of candidates) {
+        if (Object.prototype.hasOwnProperty.call(attrs, candidate)) return asString(attrs[candidate]);
     }
-    return out;
+    return "";
 }
 
-function parseTags(fields: Record<string, string>, lists: Record<string, string[]>): string[] {
-    const raw = lists.tags || lists.tag || (fields.tags || fields.tag ? [fields.tags || fields.tag] : []);
-    return raw.flatMap(v => String(v).split(/[,，;；\s]+/))
-        .map(t => t.replace(/^#+/, "").trim())
-        .filter(Boolean);
+export function attrKey(name: string): string {
+    const key = asString(name).trim() || "parent";
+    return key.startsWith("custom-") ? key : `custom-${key}`;
 }
 
-function noteTitle(path: string, fields: Record<string, string>): string {
-    const title = String(fields.title || fields.aliases || "").trim();
-    if (title) return title.split(/[,，]/)[0].trim() || title;
-    return basename(path).replace(/\.md$/i, "");
+function isBlockId(value: string): boolean {
+    return BLOCK_ID_RE.test(asString(value).trim());
 }
 
-async function readInChunks<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-    const out: R[] = [];
-    for (let i = 0; i < items.length; i += size) {
-        out.push(...await Promise.all(items.slice(i, i + size).map(fn)));
-    }
-    return out;
+interface RawRef {
+    target: string;
+    label: string;
+    id?: string;
 }
 
-export async function scanVirtualFolderGraph(): Promise<VirtualFolderGraph> {
-    const scanRoots = ["/data", ...collectScanRoots()];
-    const seenRoot = new Set<string>();
-    const files: {path: string; name: string; size: number; updated: string}[] = [];
-    const ctx = {dirs: 0};
-    for (const root of scanRoots) {
-        const key = normalizePath(root);
-        if (!key || seenRoot.has(key)) continue;
-        if (key !== "/data" && key.startsWith("/data/")) continue;
-        seenRoot.add(key);
-        await walkFiles(root, files, {
-            exts: new Set([".md"]),
-            maxBytes: MAX_BYTES,
-            maxFiles: MAX_FILES,
-            maxDirs: 6000,
-        }, false, 0, ctx);
-        if (files.length >= MAX_FILES) break;
-    }
-    const unique = new Map<string, {path: string; name: string; size: number; updated: string}>();
-    for (const file of files) unique.set(normalizePath(file.path), file);
-    const list = [...unique.values()].sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
-    let skipped = 0;
-    const rawNotes = await readInChunks(list, READ_CONCURRENCY, async (file) => {
-        try {
-            const text = await readTextFile(file.path);
-            const fm = splitFrontmatter(text);
-            if (!fm) {
-                return {
-                    path: file.path,
-                    title: basename(file.path).replace(/\.md$/i, ""),
-                    fields: {} as Record<string, string>,
-                    lists: {} as Record<string, string[]>,
-                    updatedMs: updatedTimeMs(file.updated),
-                };
-            }
-            const parsed = parsePropertyFields(fm.raw);
-            return {
-                path: file.path,
-                title: noteTitle(file.path, parsed.fields),
-                fields: parsed.fields,
-                lists: parsed.lists,
-                updatedMs: updatedTimeMs(file.updated),
-            };
-        } catch {
-            skipped++;
-            return null;
-        }
-    });
-    const source = rawNotes.filter((n): n is NonNullable<typeof n> => !!n);
-    const byPath = new Map<string, string>();
-    const byName = new Map<string, string[]>();
-    const byTitle = new Map<string, string[]>();
-    for (const note of source) {
-        const key = normalizePath(note.path).toLowerCase();
-        byPath.set(key, note.path);
-        byPath.set(stripMd(key), note.path);
-        const base = basename(note.path).toLowerCase();
-        const stem = base.replace(/\.md$/i, "");
-        for (const name of [base, stem]) {
-            byName.set(name, [...(byName.get(name) || []), note.path]);
-        }
-        byTitle.set(note.title.toLowerCase(), [...(byTitle.get(note.title.toLowerCase()) || []), note.path]);
-    }
-
-    const resolveTarget = (from: string, raw: string): string | null => {
-        const target = String(raw || "").trim().replace(/^\[\[|\]\]$/g, "").split("|")[0].split("#")[0].trim();
-        if (!target) return null;
-        const normalized = target.replace(/\\/g, "/").replace(/^\.\//, "");
-        const candidates = new Set<string>();
-        const push = (p?: string) => { if (p) candidates.add(p); };
-        push(byPath.get(normalized.toLowerCase()));
-        push(byPath.get(stripMd(normalized).toLowerCase()));
-        if (normalized.startsWith("/")) {
-            push(byPath.get(normalized.toLowerCase()));
-        } else {
-            push(byPath.get(normalizePath(`${dirname(from)}/${normalized}`).toLowerCase()));
-            push(byPath.get(normalizePath(`${dirname(from)}/${stripMd(normalized)}`).toLowerCase()));
-        }
-        const base = basename(normalized).toLowerCase();
-        const stem = base.replace(/\.md$/i, "");
-        for (const name of [base, stem]) {
-            const hits = byName.get(name) || [];
-            if (hits.length === 1) push(hits[0]);
-            if (hits.length > 1) {
-                const sameDir = hits.find(p => dirname(p) === dirname(from));
-                if (sameDir) push(sameDir);
-            }
-        }
-        const titleHits = byTitle.get(normalized.toLowerCase()) || [];
-        if (titleHits.length === 1) push(titleHits[0]);
-        return candidates.size ? [...candidates][0] : null;
+/** 从属性值提取链接引用：Markdown 链接、[[wiki]]、((块))、裸 id、逗号/换行列表。 */
+export function extractTargetRefs(value: unknown): RawRef[] {
+    const text = asString(value).trim();
+    if (!text) return [];
+    const out: RawRef[] = [];
+    const seen = new Set<string>();
+    const push = (target: string, label = "", id?: string) => {
+        const clean = asString(target).trim().replace(/^<|>$/g, "");
+        if (!clean) return;
+        const key = `${id || ""}|${clean}|${label}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({target: clean, label: asString(label).trim(), id});
     };
 
-    const nodes = new Map<string, VirtualFolderNode>();
-    for (const note of source) {
-        nodes.set(note.path, {
-            path: note.path,
-            title: note.title,
-            fields: note.fields,
-            tags: parseTags(note.fields, note.lists),
-            parents: [],
-            children: [],
-            updatedMs: note.updatedMs,
-        });
+    // [标题](siyuan://blocks/<id>) / [标题](<id>) / [标题](/path)
+    let m: RegExpExecArray | null;
+    const mdRe = /\[([^\]\n]*)\]\((siyuan:\/\/blocks\/[^)\s]+|[^)\s]+)\)/gi;
+    while ((m = mdRe.exec(text))) {
+        const target = m[2].replace(/^<|>$/g, "");
+        const id = target.startsWith(SIYUAN_BLOCK_PREFIX) ? target.slice(SIYUAN_BLOCK_PREFIX.length) : "";
+        if (id && isBlockId(id)) push(id, m[1], id);
+        else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) push(target, m[1]);
     }
-    let relations = 0;
-    for (const note of source) {
-        const child = nodes.get(note.path);
-        if (!child) continue;
-        for (const raw of fieldValues(note.fields, note.lists, PARENT_FIELDS)) {
-            for (const target of extractTargets(raw)) {
-                const parentPath = resolveTarget(note.path, target);
-                if (!parentPath || parentPath === note.path) continue;
-                const parent = nodes.get(parentPath);
-                if (!parent) continue;
-                if (!parent.children.includes(note.path)) parent.children.push(note.path);
-                if (!child.parents.includes(parentPath)) child.parents.push(parentPath);
-                relations++;
-            }
-        }
-        for (const raw of fieldValues(note.fields, note.lists, CHILD_FIELDS)) {
-            for (const target of extractTargets(raw)) {
-                const childPath = resolveTarget(note.path, target);
-                if (!childPath || childPath === note.path) continue;
-                const targetNode = nodes.get(childPath);
-                if (!targetNode) continue;
-                if (!child.children.includes(childPath)) child.children.push(childPath);
-                if (!targetNode.parents.includes(note.path)) targetNode.parents.push(note.path);
-                relations++;
-            }
-        }
-    }
-    for (const node of nodes.values()) {
-        node.children.sort((a, b) => (nodes.get(a)?.title || a).localeCompare(nodes.get(b)?.title || b, "zh-CN"));
-        node.parents.sort((a, b) => (nodes.get(a)?.title || a).localeCompare(nodes.get(b)?.title || b, "zh-CN"));
-    }
-    relations = [...nodes.values()].reduce((n, node) => n + node.parents.length, 0);
-    const roots = [...nodes.values()]
-        .filter(n => n.parents.length === 0)
-        .map(n => n.path)
-        .sort((a, b) => (nodes.get(a)?.title || a).localeCompare(nodes.get(b)?.title || b, "zh-CN"));
 
-    // 环检测:只在有父级的节点里 DFS,避免把普通根节点误报为环。
-    const cycles: string[][] = [];
+    // [[目标|显示名]] / [[目标#标题]]
+    const wikiRe = /\[\[([^\[\]\n]+)\]\]/g;
+    while ((m = wikiRe.exec(text))) {
+        const body = m[1];
+        const bar = body.lastIndexOf("|");
+        const target = (bar >= 0 ? body.slice(0, bar) : body).split("#")[0].trim();
+        const label = (bar >= 0 ? body.slice(bar + 1) : "").trim();
+        if (!target) continue;
+        const id = target.startsWith(SIYUAN_BLOCK_PREFIX) ? target.slice(SIYUAN_BLOCK_PREFIX.length) : "";
+        if (id && isBlockId(id)) push(id, label, id);
+        else push(target, label);
+    }
+
+    // ((<id> "名称")) / ((块内容))
+    const blockRe = /\(\(([^()\n]+)\)\)/g;
+    while ((m = blockRe.exec(text))) {
+        const body = m[1].trim();
+        const idMatch = body.match(/^([0-9]{14}-[a-z0-9]{7})\b/i);
+        if (idMatch && isBlockId(idMatch[1])) {
+            const label = body.match(/"([^"]*)"/)?.[1] || "";
+            push(idMatch[1], label, idMatch[1]);
+        } else {
+            push(body);
+        }
+    }
+
+    // 裸 siyuan://blocks/<id>
+    const protocolRe = /siyuan:\/\/blocks\/([0-9]{14}-[a-z0-9]{7})/gi;
+    while ((m = protocolRe.exec(text))) push(m[1], "", m[1]);
+
+    // 裸块 id
+    const idRe = /\b([0-9]{14}-[a-z0-9]{7})\b/gi;
+    while ((m = idRe.exec(text))) push(m[1], "", m[1]);
+
+    // 没有结构化链接时，按逗号/换行拆普通名称列表；JSON 数组的括号与引号会被清掉。
+    if (!out.length) {
+        const plain = text.replace(/^\[|\]$/g, "").replace(/^["']|["']$/g, "").trim();
+        for (const part of plain.split(/[,，;；\n]+/)) {
+            const target = part.trim().replace(/^["'[\]]+|["'[\]]+$/g, "").trim();
+            if (target) push(target);
+        }
+    }
+    return out;
+}
+
+export function splitAliases(value: unknown): string[] {
+    return asString(value).split(/[,，;；\n]+/).map(v => v.trim()).filter(Boolean);
+}
+
+function normalizePathKey(value: string): string {
+    return asString(value)
+        .replace(/\\/g, "/")
+        .replace(/^\/+|\/+$/g, "")
+        .replace(/\.sy$/i, "")
+        .toLowerCase();
+}
+
+function pathTail(value: string): string {
+    const parts = asString(value).replace(/\\/g, "/").split("/").filter(Boolean);
+    return parts[parts.length - 1] || "";
+}
+
+function hpathParent(value: string): string {
+    const text = asString(value).replace(/\\/g, "/");
+    const idx = text.lastIndexOf("/");
+    if (idx <= 0) return "/";
+    return text.slice(0, idx) || "/";
+}
+
+function parseGroups(value: unknown): VirtualFolderGroup[] {
+    let raw = value;
+    if (typeof raw === "string") {
+        if (!raw.trim()) return [];
+        try {
+            raw = JSON.parse(raw);
+        } catch {
+            return [];
+        }
+    }
+    if (!Array.isArray(raw)) return [];
+    const out: VirtualFolderGroup[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const record = item as Record<string, unknown>;
+        const name = asString(record.name).trim();
+        if (!name) continue;
+        let id = asString(record.id).trim();
+        if (!id || seen.has(id)) id = `g${Date.now().toString(36)}${out.length}`;
+        seen.add(id);
+        const roots = Array.isArray(record.roots)
+            ? record.roots.map(v => asString(v).trim()).filter(Boolean)
+            : extractTargetRefs(record.roots).map(v => v.id || v.target);
+        const sortKey = ["name", "updated", "created", "thermal", "rot", "gravity"].includes(asString(record.sortKey))
+            ? asString(record.sortKey) as VirtualSortKey : undefined;
+        const sortOrder = record.sortOrder === "asc" || record.sortOrder === "desc"
+            ? record.sortOrder : undefined;
+        const viewStyle = record.viewStyle === "tree" || record.viewStyle === "column"
+            ? record.viewStyle : undefined;
+        out.push({id, name, roots, sortKey, sortOrder, viewStyle});
+    }
+    return out;
+}
+
+function configValue(plugin: any, key: string): unknown {
+    return plugin?.config?.[key];
+}
+
+export function readVirtualFolderSettings(plugin?: any): VirtualFolderSettings {
+    const config = plugin?.config || {};
+    const viewStyle = configValue(plugin, "abstractFolderViewStyle") === "column" ? "column" : "tree";
+    const sortKeyRaw = asString(configValue(plugin, "abstractFolderSortKey"));
+    const sortKey: VirtualSortKey = ["name", "updated", "created", "thermal", "rot", "gravity"].includes(sortKeyRaw)
+        ? sortKeyRaw as VirtualSortKey : "name";
+    const sortOrderRaw = asString(configValue(plugin, "abstractFolderSortOrder"));
+    const sortOrder: VirtualSortOrder = sortOrderRaw === "desc" ? "desc" : "asc";
+    const excluded = asString(configValue(plugin, "abstractFolderExcludedPaths"));
+    const maxDocs = Number(configValue(plugin, "abstractFolderMaxDocs"));
+    return {
+        parentProps: splitList(configValue(plugin, "abstractFolderParentProps"), DEFAULT_PARENT_PROPS),
+        childProps: splitList(configValue(plugin, "abstractFolderChildProps"), DEFAULT_CHILD_PROPS),
+        showAliases: configValue(plugin, "abstractFolderShowAliases") !== false,
+        relatedOnly: configValue(plugin, "abstractFolderRelatedOnly") !== false,
+        viewStyle,
+        sortKey,
+        sortOrder,
+        foldersFirst: configValue(plugin, "abstractFolderFoldersFirst") !== false,
+        rainbowIndents: configValue(plugin, "abstractFolderRainbowIndents") !== false,
+        showIcons: configValue(plugin, "abstractFolderShowIcons") !== false,
+        showHidden: configValue(plugin, "abstractFolderShowHidden") !== false,
+        conflictStyle: configValue(plugin, "abstractFolderConflictStyle") === "path" ? "path" : "parent",
+        excludedPaths: splitList(excluded, []),
+        maxDocs: Number.isFinite(maxDocs) && maxDocs > 0 ? Math.min(50000, Math.floor(maxDocs)) : DEFAULT_MAX_DOCS,
+        groups: parseGroups(configValue(plugin, "abstractFolderGroups")),
+    };
+}
+
+export async function saveVirtualFolderSettings(plugin: any, patch: VirtualFolderPatch): Promise<VirtualFolderSettings> {
+    const next: Record<string, unknown> = {...(plugin?.config || {})};
+    if (patch.parentProps) next.abstractFolderParentProps = patch.parentProps.join(",");
+    if (patch.childProps) next.abstractFolderChildProps = patch.childProps.join(",");
+    if (patch.showAliases !== undefined) next.abstractFolderShowAliases = patch.showAliases;
+    if (patch.relatedOnly !== undefined) next.abstractFolderRelatedOnly = patch.relatedOnly;
+    if (patch.viewStyle !== undefined) next.abstractFolderViewStyle = patch.viewStyle;
+    if (patch.sortKey !== undefined) next.abstractFolderSortKey = patch.sortKey;
+    if (patch.sortOrder !== undefined) next.abstractFolderSortOrder = patch.sortOrder;
+    if (patch.foldersFirst !== undefined) next.abstractFolderFoldersFirst = patch.foldersFirst;
+    if (patch.rainbowIndents !== undefined) next.abstractFolderRainbowIndents = patch.rainbowIndents;
+    if (patch.showIcons !== undefined) next.abstractFolderShowIcons = patch.showIcons;
+    if (patch.showHidden !== undefined) next.abstractFolderShowHidden = patch.showHidden;
+    if (patch.conflictStyle !== undefined) next.abstractFolderConflictStyle = patch.conflictStyle;
+    if (patch.excludedPaths !== undefined) next.abstractFolderExcludedPaths = patch.excludedPaths.join("\n");
+    if (patch.maxDocs !== undefined) next.abstractFolderMaxDocs = patch.maxDocs;
+    if (patch.groups !== undefined) next.abstractFolderGroups = JSON.stringify(patch.groups);
+    plugin.config = next;
+    await saveConfig(plugin, next as any);
+    return readVirtualFolderSettings(plugin);
+}
+
+interface RawDoc {
+    id: string;
+    title: string;
+    alias: string[];
+    name: string;
+    hpath: string;
+    path: string;
+    box: string;
+    parentIdPhysical: string;
+    createdMs: number;
+    updatedMs: number;
+    attrs: Record<string, string>;
+    tags: string[];
+    hidden: boolean;
+    icon: string;
+}
+
+function tagsOf(attrs: Record<string, string>): string[] {
+    const raw = attrValue(attrs, "tags") || attrValue(attrs, "tag") || "";
+    return splitAliases(raw).flatMap(v => v.split(/[\s]+/))
+        .map(v => v.replace(/^#+/, "").trim()).filter(Boolean);
+}
+
+function iconOf(attrs: Record<string, string>): string {
+    return asString(attrs["custom-icon"] || attrs.icon || attrs["custom-emoji"] || "").trim();
+}
+
+function isHiddenDoc(attrs: Record<string, string>): boolean {
+    const raw = attrValue(attrs, "hidden") || attrs["custom-af-hidden"] || "";
+    return /^(true|1|yes|是)$/i.test(asString(raw).trim());
+}
+
+function docTitle(row: Record<string, any>): string {
+    return asString(row.content || row.name || pathTail(row.hpath) || row.id).trim() || asString(row.id);
+}
+
+function buildIndexes(nodes: Map<string, VirtualFolderNode>): {
+    byPath: Map<string, string>;
+    byTitle: Map<string, string[]>;
+    byAlias: Map<string, string[]>;
+    byName: Map<string, string[]>;
+} {
+    const byPath = new Map<string, string>();
+    const byTitle = new Map<string, string[]>();
+    const byAlias = new Map<string, string[]>();
+    const byName = new Map<string, string[]>();
+    const add = (map: Map<string, string[]>, key: string, id: string) => {
+        const k = asString(key).trim().toLowerCase();
+        if (!k) return;
+        const list = map.get(k) || [];
+        if (!list.includes(id)) list.push(id);
+        map.set(k, list);
+    };
+    for (const node of nodes.values()) {
+        for (const key of [node.hpath, node.path, node.hpath.replace(/^\//, ""), node.path.replace(/^\//, "")]) {
+            const k = normalizePathKey(key);
+            if (k) byPath.set(k, node.id);
+        }
+        add(byTitle, node.title, node.id);
+        add(byTitle, node.rawTitle, node.id);
+        for (const alias of node.alias) add(byAlias, alias, node.id);
+        add(byName, node.name, node.id);
+        const stem = node.name.replace(/\.sy$/i, "");
+        if (stem !== node.name) add(byName, stem, node.id);
+    }
+    return {byPath, byTitle, byAlias, byName};
+}
+
+function resolveRef(
+    ref: RawRef,
+    fromId: string,
+    nodes: Map<string, VirtualFolderNode>,
+    indexes: ReturnType<typeof buildIndexes>,
+): string | null {
+    if (ref.id && nodes.has(ref.id)) return ref.id;
+    if (isBlockId(ref.target) && nodes.has(ref.target)) return ref.target;
+    const target = asString(ref.target).replace(/\\/g, "/").trim();
+    if (!target) return null;
+    if (target.startsWith(SIYUAN_BLOCK_PREFIX)) {
+        const id = target.slice(SIYUAN_BLOCK_PREFIX.length);
+        return nodes.has(id) ? id : null;
+    }
+    const key = normalizePathKey(target);
+    const direct = indexes.byPath.get(key);
+    if (direct && direct !== fromId) return direct;
+    const titleHits = indexes.byTitle.get(target.toLowerCase()) || [];
+    if (titleHits.length === 1) return titleHits[0];
+    const aliasHits = indexes.byAlias.get(target.toLowerCase()) || [];
+    if (aliasHits.length === 1) return aliasHits[0];
+    const nameHits = indexes.byName.get(target.toLowerCase()) || [];
+    if (nameHits.length === 1) return nameHits[0];
+    // 多候选时按标题精确匹配，仍不唯一就不猜。
+    return null;
+}
+
+function addEdge(
+    edges: Map<string, VirtualFolderEdge>,
+    parentId: string,
+    childId: string,
+    source: "parent" | "child",
+): void {
+    if (!parentId || !childId || parentId === childId) return;
+    const key = `${parentId}\u0000${childId}`;
+    const old = edges.get(key);
+    if (!old) {
+        edges.set(key, {parentId, childId, source});
+    } else if (old.source !== source && old.source !== "both") {
+        old.source = "both";
+    }
+}
+
+function detectCycles(nodes: Map<string, VirtualFolderNode>): string[][] {
     const state = new Map<string, 1 | 2>();
     const stack: string[] = [];
-    const visit = (path: string) => {
-        if (state.get(path) === 2) return;
-        if (state.get(path) === 1) {
-            const start = stack.indexOf(path);
-            if (start >= 0) cycles.push(stack.slice(start).concat(path));
+    const cycles: string[][] = [];
+    const seenCycle = new Set<string>();
+    const visit = (id: string) => {
+        if (state.get(id) === 2) return;
+        if (state.get(id) === 1) {
+            const start = stack.indexOf(id);
+            if (start >= 0) {
+                const cycle = stack.slice(start).concat(id);
+                const key = cycle.slice(0, -1).slice().sort().join("|");
+                if (!seenCycle.has(key)) {
+                    seenCycle.add(key);
+                    cycles.push(cycle);
+                }
+            }
             return;
         }
-        state.set(path, 1);
-        stack.push(path);
-        const node = nodes.get(path);
-        for (const parent of node?.parents || []) visit(parent);
+        state.set(id, 1);
+        stack.push(id);
+        for (const child of nodes.get(id)?.children || []) visit(child);
         stack.pop();
-        state.set(path, 2);
+        state.set(id, 2);
     };
-    for (const node of nodes.values()) if (node.parents.length) visit(node.path);
+    for (const id of nodes.keys()) visit(id);
+    return cycles;
+}
+
+/** 扫描思源文档属性，构建虚拟文件夹图。 */
+export async function scanSiYuanVirtualFolderGraph(plugin?: any): Promise<VirtualFolderGraph> {
+    const settings = readVirtualFolderSettings(plugin);
+    const limit = Math.max(1, Math.min(50000, settings.maxDocs || DEFAULT_MAX_DOCS));
+    let rows: any[] = [];
+    try {
+        rows = await querySQL(
+            `SELECT id, box, path, hpath, name, alias, memo, content, created, updated, parent_id, ial
+             FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT ${limit}`,
+        );
+    } catch (error) {
+        // 极老内核可能没有 parent_id：退回不查 parent_id 的列集。
+        rows = await querySQL(
+            `SELECT id, box, path, hpath, name, alias, memo, content, created, updated, ial
+             FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT ${limit}`,
+        );
+    }
+    const notebooks = new Map<string, string>();
+    try {
+        const list = await lsNotebooks();
+        for (const item of list) {
+            const id = asString(item?.id);
+            if (id) notebooks.set(id, asString(item?.name || id));
+        }
+    } catch {
+        // 笔记本名只是装饰，失败不影响树
+    }
+
+    const excluded = settings.excludedPaths
+        .map(v => asString(v).trim().replace(/\\/g, "/"))
+        .filter(Boolean);
+    const isExcluded = (node: RawDoc): boolean => excluded.some(rule => {
+        const clean = rule.replace(/^\/+|\/+$/g, "").toLowerCase();
+        if (!clean) return false;
+        const hpath = node.hpath.replace(/^\/+/, "").toLowerCase();
+        const path = node.path.replace(/^\/+/, "").toLowerCase();
+        return hpath === clean || hpath.startsWith(clean + "/")
+            || path === clean || path.startsWith(clean + "/")
+            || hpath.includes("/" + clean + "/");
+    });
+
+    const rawDocs: RawDoc[] = [];
+    for (const row of rows) {
+        const attrs = parseIal(row.ial);
+        const doc: RawDoc = {
+            id: asString(row.id),
+            title: docTitle(row),
+            alias: splitAliases(row.alias),
+            name: asString(row.name || pathTail(row.hpath) || row.id),
+            hpath: asString(row.hpath || ""),
+            path: asString(row.path || ""),
+            box: asString(row.box || ""),
+            parentIdPhysical: asString(row.parent_id || ""),
+            createdMs: timeMs(row.created),
+            updatedMs: timeMs(row.updated) || nowMs(),
+            attrs,
+            tags: tagsOf(attrs),
+            hidden: isHiddenDoc(attrs),
+            icon: iconOf(attrs),
+        };
+        if (!doc.id || isExcluded(doc)) continue;
+        rawDocs.push(doc);
+    }
+
+    const nodes = new Map<string, VirtualFolderNode>();
+    for (const doc of rawDocs) {
+        nodes.set(doc.id, {
+            id: doc.id,
+            title: doc.title,
+            rawTitle: doc.title,
+            alias: doc.alias,
+            name: doc.name,
+            hpath: doc.hpath,
+            path: doc.path,
+            box: doc.box,
+            notebook: notebooks.get(doc.box) || doc.box,
+            parentIdPhysical: doc.parentIdPhysical,
+            icon: doc.icon,
+            createdMs: doc.createdMs,
+            updatedMs: doc.updatedMs,
+            attrs: doc.attrs,
+            tags: doc.tags,
+            hidden: doc.hidden,
+            parents: [],
+            children: [],
+        });
+    }
+    const indexes = buildIndexes(nodes);
+    const edgeMap = new Map<string, VirtualFolderEdge>();
+    const unresolved: VirtualUnresolvedRef[] = [];
+
+    const processField = (
+        from: VirtualFolderNode,
+        fieldName: string,
+        kind: "parent" | "child",
+    ) => {
+        const raw = attrValue(from.attrs, fieldName);
+        if (!raw.trim()) return;
+        for (const ref of extractTargetRefs(raw)) {
+            const targetId = resolveRef(ref, from.id, nodes, indexes);
+            if (!targetId || targetId === from.id) {
+                if (!ref.id && ref.target) {
+                    unresolved.push({
+                        from: from.id,
+                        fromTitle: from.title,
+                        field: fieldName,
+                        raw: ref.label || ref.target,
+                    });
+                }
+                continue;
+            }
+            if (kind === "parent") addEdge(edgeMap, targetId, from.id, "parent");
+            else addEdge(edgeMap, from.id, targetId, "child");
+        }
+    };
+
+    for (const node of nodes.values()) {
+        for (const fieldName of settings.parentProps) processField(node, fieldName, "parent");
+        for (const fieldName of settings.childProps) processField(node, fieldName, "child");
+    }
+
+    for (const edge of edgeMap.values()) {
+        const parent = nodes.get(edge.parentId);
+        const child = nodes.get(edge.childId);
+        if (!parent || !child) continue;
+        if (!parent.children.includes(child.id)) parent.children.push(child.id);
+        if (!child.parents.includes(parent.id)) child.parents.push(parent.id);
+    }
+    for (const node of nodes.values()) {
+        node.children.sort((a, b) => collator.compare(nodes.get(a)?.title || a, nodes.get(b)?.title || b));
+        node.parents.sort((a, b) => collator.compare(nodes.get(a)?.title || a, nodes.get(b)?.title || b));
+    }
+
+    const roots = [...nodes.values()]
+        .filter(node => node.parents.length === 0)
+        .map(node => node.id)
+        .sort((a, b) => collator.compare(nodes.get(a)?.title || a, nodes.get(b)?.title || b));
+    const hiddenRoots = roots.filter(id => nodes.get(id)?.hidden);
 
     return {
         nodes,
         roots,
-        cycles,
-        relations,
-        scanned: list.length,
-        skipped,
-        truncated: list.length >= MAX_FILES,
+        hiddenRoots,
+        edges: [...edgeMap.values()],
+        cycles: detectCycles(nodes),
+        unresolved,
+        notebooks,
+        scanned: rows.length,
+        truncated: rows.length >= limit,
+        settings,
     };
+}
+
+/** 兼容旧调用名；旧实现扫 frontmatter，新实现扫思源文档属性。 */
+export async function scanVirtualFolderGraph(plugin?: any): Promise<VirtualFolderGraph> {
+    return await scanSiYuanVirtualFolderGraph(plugin);
+}
+
+// ===== 排序 =====
+
+const metricsCache = new WeakMap<VirtualFolderGraph, Map<string, {gravity: number; rot: number; thermal: number}>>();
+
+function computeMetrics(graph: VirtualFolderGraph): Map<string, {gravity: number; rot: number; thermal: number}> {
+    const cached = metricsCache.get(graph);
+    if (cached) return cached;
+    const counts = new Map<string, number>();
+    const count = (id: string, seen: Set<string>): number => {
+        const known = counts.get(id);
+        if (known !== undefined) return known;
+        if (seen.has(id)) return 0;
+        seen.add(id);
+        let total = 0;
+        for (const child of graph.nodes.get(id)?.children || []) {
+            total += 1 + count(child, seen);
+        }
+        counts.set(id, total);
+        seen.delete(id);
+        return total;
+    };
+    const now = Date.now();
+    const out = new Map<string, {gravity: number; rot: number; thermal: number}>();
+    for (const node of graph.nodes.values()) {
+        const gravity = count(node.id, new Set());
+        const days = Math.max(0, (now - node.updatedMs) / 86400000);
+        const degree = node.parents.length + node.children.length;
+        out.set(node.id, {
+            gravity,
+            rot: days * (1 + Math.log1p(gravity) + Math.log1p(degree)),
+            thermal: Math.exp(-days / 30) * 100 + degree * 8 + Math.log1p(gravity) * 6,
+        });
+    }
+    metricsCache.set(graph, out);
+    return out;
+}
+
+export function sortVirtualIds(
+    ids: string[],
+    graph: VirtualFolderGraph,
+    key: VirtualSortKey = graph.settings.sortKey,
+    order: VirtualSortOrder = graph.settings.sortOrder,
+    foldersFirst = graph.settings.foldersFirst,
+): string[] {
+    const metrics = computeMetrics(graph);
+    const sign = order === "asc" ? 1 : -1;
+    const titleOf = (id: string) => graph.nodes.get(id)?.title || id;
+    return ids.slice().sort((a, b) => {
+        const na = graph.nodes.get(a);
+        const nb = graph.nodes.get(b);
+        if (!na || !nb) return collator.compare(titleOf(a), titleOf(b)) * sign;
+        if (foldersFirst) {
+            const fa = na.children.length ? 0 : 1;
+            const fb = nb.children.length ? 0 : 1;
+            if (fa !== fb) return fa - fb;
+        }
+        let diff = 0;
+        if (key === "name") diff = collator.compare(na.title, nb.title);
+        else if (key === "updated") diff = na.updatedMs - nb.updatedMs;
+        else if (key === "created") diff = na.createdMs - nb.createdMs;
+        else if (key === "thermal") diff = (metrics.get(a)?.thermal || 0) - (metrics.get(b)?.thermal || 0);
+        else if (key === "rot") diff = (metrics.get(a)?.rot || 0) - (metrics.get(b)?.rot || 0);
+        else if (key === "gravity") diff = (metrics.get(a)?.gravity || 0) - (metrics.get(b)?.gravity || 0);
+        if (diff === 0) diff = collator.compare(na.title, nb.title);
+        return diff * sign;
+    });
+}
+
+export function sortOrderFor(key: VirtualSortKey): VirtualSortOrder {
+    return key === "name" ? "asc" : "desc";
+}
+
+// ===== 关系写回 =====
+
+function parentAttrKey(settings: VirtualFolderSettings): string {
+    return attrKey(settings.parentProps[0] || "parent");
+}
+
+function childAttrKeys(settings: VirtualFolderSettings): string[] {
+    return (settings.childProps.length ? settings.childProps : ["children"]).map(attrKey);
+}
+
+export function parentPropertyKey(settings: VirtualFolderSettings): string {
+    return parentAttrKey(settings);
+}
+
+function linkTextFor(id: string, graph: VirtualFolderGraph): string {
+    const node = graph.nodes.get(id);
+    return formatLink({id, label: node?.title || id});
+}
+
+function refMatchesId(raw: string, id: string, title?: string): boolean {
+    const text = asString(raw).trim();
+    if (!text) return false;
+    if (text.includes(`siyuan://blocks/${id}`)) return true;
+    if (text === id) return true;
+    if (title && (text === title || text === `[[${title}]]`)) return true;
+    return false;
+}
+
+async function removeChildRef(
+    parentId: string,
+    childId: string,
+    settings: VirtualFolderSettings,
+    childTitle = "",
+): Promise<void> {
+    let attrs: Record<string, string>;
+    try {
+        attrs = await getBlockAttrs(parentId);
+    } catch {
+        return;
+    }
+    const patch: Record<string, string> = {};
+    for (const key of childAttrKeys(settings)) {
+        const value = asString(attrs[key]);
+        if (!value.trim()) continue;
+        const parsed = parsePropValue(value);
+        const kept: string[] = [];
+        let removed = false;
+        for (const segment of parsed.segments) {
+            if (segment.link && segment.id === childId) {
+                removed = true;
+                continue;
+            }
+            if (!segment.link && refMatchesId(segment.text, childId, childTitle)) {
+                removed = true;
+                continue;
+            }
+            kept.push(segment.link && segment.id
+                ? formatLink({id: segment.id, label: segment.label || segment.text})
+                : segment.text);
+        }
+        if (removed) patch[key] = kept.join("").trim();
+    }
+    if (Object.keys(patch).length) {
+        try {
+            await setBlockAttrs(parentId, patch);
+        } catch {
+            // 单个父级清理失败不阻断整体移动
+        }
+    }
+}
+
+/**
+ * 设置某文档的父级。replace = 移动（旧父级移除），add = 增加父级（Ctrl 拖拽）。
+ * 写子文档的 parent 属性；同时清理旧父级 children 属性里的反向引用，避免幽灵关系。
+ */
+export async function setNodeParents(
+    id: string,
+    parentIds: string[],
+    graph: VirtualFolderGraph,
+    mode: "replace" | "add" = "replace",
+): Promise<void> {
+    const node = graph.nodes.get(id);
+    if (!node) throw new Error("文档不在当前图中");
+    const settings = graph.settings;
+    const current = node.parents.slice();
+    const next: string[] = [];
+    for (const pid of mode === "add" ? current.concat(parentIds) : parentIds) {
+        if (pid && pid !== id && graph.nodes.has(pid) && !next.includes(pid)) next.push(pid);
+    }
+    const key = parentAttrKey(settings);
+    const value = next.map(pid => linkTextFor(pid, graph)).join("\n");
+    await setBlockAttrs(id, {[key]: value});
+    const removed = current.filter(pid => !next.includes(pid));
+    for (const pid of removed) await removeChildRef(pid, id, settings, node.title);
+    try {
+        await flushTransaction();
+    } catch {
+        // 让 blocks.ial 尽快刷入 SQL，失败时下一次重扫会兜底
+    }
+}
+
+/** 从某个父级移除（右键菜单用）。 */
+export async function removeNodeFromParent(
+    id: string,
+    parentId: string,
+    graph: VirtualFolderGraph,
+): Promise<void> {
+    const node = graph.nodes.get(id);
+    if (!node) return;
+    await setNodeParents(id, node.parents.filter(pid => pid !== parentId), graph, "replace");
+}
+
+/** 把文档设为根：清空 parent 属性，并清理所有旧父级的 children 反向引用。 */
+export async function makeNodeRoot(id: string, graph: VirtualFolderGraph): Promise<void> {
+    await setNodeParents(id, [], graph, "replace");
+}
+
+export async function renameVirtualNode(id: string, title: string): Promise<void> {
+    const clean = asString(title).trim();
+    if (!clean) throw new Error("标题不能为空");
+    await renameDocByID(id, clean);
+    try {
+        await flushTransaction();
+    } catch {
+        // 忽略刷新失败，下一次扫描会兜底
+    }
+}
+
+export interface CreateChildResult {
+    id: string;
+}
+
+export async function createVirtualChild(
+    parentId: string,
+    title: string,
+    graph: VirtualFolderGraph,
+): Promise<CreateChildResult> {
+    const clean = asString(title).trim();
+    if (!clean) throw new Error("标题不能为空");
+    const parent = parentId ? graph.nodes.get(parentId) : null;
+    let notebook = parent?.box || "";
+    if (!notebook) {
+        const notebooks = await lsNotebooks();
+        notebook = asString(notebooks.find((n: any) => !n?.closed)?.id || notebooks[0]?.id);
+    }
+    if (!notebook) throw new Error("没有可用笔记本");
+    const pathTitle = clean.replace(/[\\/]+/g, "-");
+    const id = await createDocWithMd(notebook, `/${pathTitle}`, "", parent?.id || undefined);
+    await flushTransaction();
+    if (parent) {
+        await setBlockAttrs(id, {[parentAttrKey(graph.settings)]: linkTextFor(parent.id, graph)});
+    }
+    return {id};
+}
+
+export async function createVirtualRoot(title: string, graph: VirtualFolderGraph): Promise<CreateChildResult> {
+    return await createVirtualChild("", title, graph);
+}
+
+export async function deleteVirtualNode(id: string, graph: VirtualFolderGraph): Promise<void> {
+    const node = graph.nodes.get(id);
+    if (!node) return;
+    for (const parentId of node.parents) await removeChildRef(parentId, id, graph.settings, node.title);
+    for (const childId of node.children) {
+        const child = graph.nodes.get(childId);
+        if (!child) continue;
+        const next = child.parents.filter(pid => pid !== id);
+        await setBlockAttrs(childId, {
+            [parentAttrKey(graph.settings)]: next.map(pid => linkTextFor(pid, graph)).join("\n"),
+        });
+    }
+    await removeDocByID(id);
+    try {
+        await flushTransaction();
+    } catch {
+        // 忽略刷新失败
+    }
+}
+
+// ===== 迁移工具 =====
+
+export interface MigrationProgress {
+    done: number;
+    total: number;
+    current: string;
+}
+
+export interface MigrationResult {
+    updated: number;
+    skipped: number;
+    failed: number;
+    messages: string[];
+}
+
+function physicalParentHPath(hpath: string): string {
+    return hpathParent(hpath);
+}
+
+/** 物理目录 → 虚拟关系：按 hpath 找物理父文档，写入 parent 属性。 */
+export async function convertPhysicalToVirtual(
+    graph: VirtualFolderGraph,
+    options: {overwrite?: boolean; onProgress?: (p: MigrationProgress) => void} = {},
+): Promise<MigrationResult> {
+    const byHPath = new Map<string, VirtualFolderNode>();
+    for (const node of graph.nodes.values()) {
+        if (node.hpath) byHPath.set(normalizePathKey(node.hpath), node);
+    }
+    const result: MigrationResult = {updated: 0, skipped: 0, failed: 0, messages: []};
+    const total = graph.nodes.size;
+    let done = 0;
+    for (const node of graph.nodes.values()) {
+        done++;
+        options.onProgress?.({done, total, current: node.title});
+        if (!node.hpath || node.hpath === "/") {
+            result.skipped++;
+            continue;
+        }
+        let parentHPath = physicalParentHPath(node.hpath);
+        let parent: VirtualFolderNode | undefined;
+        while (parentHPath && parentHPath !== "/") {
+            parent = byHPath.get(normalizePathKey(parentHPath));
+            if (parent) break;
+            parentHPath = physicalParentHPath(parentHPath);
+        }
+        if (!parent || parent.id === node.id) {
+            result.skipped++;
+            continue;
+        }
+        const next = options.overwrite ? [parent.id] : (node.parents.includes(parent.id)
+            ? node.parents.slice() : node.parents.concat(parent.id));
+        try {
+            await setBlockAttrs(node.id, {
+                [parentAttrKey(graph.settings)]: next.map(pid => linkTextFor(pid, graph)).join("\n"),
+            });
+            result.updated++;
+        } catch (error) {
+            result.failed++;
+            if (result.messages.length < 30) {
+                result.messages.push(`${node.title}: ${(error as Error)?.message || String(error)}`);
+            }
+        }
+    }
+    if (result.updated) {
+        try {
+            await flushTransaction();
+        } catch {
+            // 刷新 SQL 失败不影响已写入的属性
+        }
+    }
+    return result;
+}
+
+/**
+ * 虚拟树 → 物理目录：只处理“恰好一个父级”的节点，按树自顶向下移动。
+ * 多父级节点无法映射成单一物理目录，跳过并报告；跨笔记本也跳过。
+ */
+export async function convertVirtualToPhysical(
+    graph: VirtualFolderGraph,
+    options: {onProgress?: (p: MigrationProgress) => void} = {},
+): Promise<MigrationResult> {
+    const result: MigrationResult = {updated: 0, skipped: 0, failed: 0, messages: []};
+    const cycleNodes = new Set<string>(graph.cycles.flat());
+    const order: string[] = [];
+    const visited = new Set<string>();
+    const walk = (id: string) => {
+        if (visited.has(id)) return;
+        visited.add(id);
+        order.push(id);
+        for (const child of sortVirtualIds(graph.nodes.get(id)?.children || [], graph, "name", "asc", false)) {
+            walk(child);
+        }
+    };
+    for (const root of sortVirtualIds(graph.roots, graph, "name", "asc", false)) walk(root);
+    for (const id of graph.nodes.keys()) if (!visited.has(id)) walk(id);
+    const total = order.length;
+    let done = 0;
+    for (const id of order) {
+        done++;
+        const node = graph.nodes.get(id);
+        if (!node) continue;
+        options.onProgress?.({done, total, current: node.title});
+        if (cycleNodes.has(id)) {
+            result.skipped++;
+            if (result.messages.length < 30) result.messages.push(`${node.title}: 处于循环引用中，已跳过`);
+            continue;
+        }
+        if (node.parents.length > 1) {
+            result.skipped++;
+            if (result.messages.length < 30) result.messages.push(`${node.title}: 有多个父级，无法映射单一物理目录`);
+            continue;
+        }
+        const parentId = node.parents[0] || "";
+        if (!parentId) {
+            result.skipped++;
+            continue;
+        }
+        const parent = graph.nodes.get(parentId);
+        if (!parent) {
+            result.skipped++;
+            continue;
+        }
+        if (parent.box !== node.box) {
+            result.skipped++;
+            if (result.messages.length < 30) result.messages.push(`${node.title}: 与父级不在同一笔记本，已跳过`);
+            continue;
+        }
+        if (node.parentIdPhysical === parent.id) {
+            result.skipped++;
+            continue;
+        }
+        try {
+            await moveDocsByID([node.id], parent.id);
+            result.updated++;
+        } catch (error) {
+            result.failed++;
+            if (result.messages.length < 30) {
+                result.messages.push(`${node.title}: ${(error as Error)?.message || String(error)}`);
+            }
+        }
+    }
+    if (result.updated) {
+        try {
+            await flushTransaction();
+        } catch {
+            // 刷新 SQL 失败不影响已完成的移动
+        }
+    }
+    return result;
+}
+
+/** 从单个文档读取属性（右键“编辑属性”/排障用）。 */
+export async function readNodeAttrs(id: string): Promise<Record<string, string>> {
+    return await getBlockAttrs(id);
 }

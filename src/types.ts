@@ -140,6 +140,22 @@ export interface EditorConfig {
     syncIgnorePath: string;          // 桌面端所有同步任务默认忽略的工作空间路径(空 = 关闭)
     docPropertiesShowInDoc: boolean; // 是否在思源文档标题下插入属性面板(侧边 dock 常驻)
     docPropertiesSchema: string;     // 属性名 → 类型/选项 全局配置(每行 名称=类型:选项)
+    // 虚拟文件夹（Abstract Folder 思源移植）：父子关系属性、视图、排序与分组
+    abstractFolderParentProps: string;   // 父级属性名，逗号分隔；写入时自动 custom-
+    abstractFolderChildProps: string;    // 子级属性名，逗号分隔
+    abstractFolderShowAliases: boolean;  // 优先显示别名
+    abstractFolderRelatedOnly: boolean;  // 默认只显示有父子关系的文档
+    abstractFolderViewStyle: "tree" | "column";
+    abstractFolderSortKey: "name" | "updated" | "created" | "thermal" | "rot" | "gravity";
+    abstractFolderSortOrder: "asc" | "desc";
+    abstractFolderFoldersFirst: boolean;
+    abstractFolderRainbowIndents: boolean;
+    abstractFolderShowIcons: boolean;
+    abstractFolderShowHidden: boolean;
+    abstractFolderConflictStyle: "parent" | "path";
+    abstractFolderExcludedPaths: string; // 每行一个路径前缀
+    abstractFolderMaxDocs: number;
+    abstractFolderGroups: string;        // 分组 JSON 数组
     // 导入 Markdown 到思源时,是否把源文件作为资源插入到文档顶部的引述块(保留出处,便于回溯原文件)
     importMdSourceAsset: boolean;
     // 「文件」面板是否显示。文件浏览/重命名/删除等能力已由「虚拟文档树」面板承接,
@@ -474,6 +490,22 @@ export const DEFAULT_CONFIG: EditorConfig = {
     syncIgnorePath: "data/external", // 桌面端同步默认忽略工作空间 data/external;空 = 关闭
     docPropertiesShowInDoc: false,   // 文档内面板默认隐藏(侧边 dock 常驻可用)
     docPropertiesSchema: "",         // 未配置的属性按文本处理
+    // 虚拟文件夹(Abstract Folder 移植)默认值
+    abstractFolderParentProps: "parent,parents,up,父级",
+    abstractFolderChildProps: "children,child,子级",
+    abstractFolderShowAliases: true,
+    abstractFolderRelatedOnly: true,
+    abstractFolderViewStyle: "tree",
+    abstractFolderSortKey: "name",
+    abstractFolderSortOrder: "asc",
+    abstractFolderFoldersFirst: true,
+    abstractFolderRainbowIndents: true,
+    abstractFolderShowIcons: true,
+    abstractFolderShowHidden: true,
+    abstractFolderConflictStyle: "parent",
+    abstractFolderExcludedPaths: "",
+    abstractFolderMaxDocs: 5000,
+    abstractFolderGroups: "",
     importMdSourceAsset: false,      // 默认不插入源文件资源引述块
     showFileTreeDock: false,         // 默认不显示「文件」面板(功能已由虚拟文档树承接)
     // 默认不接管文档内文件打开(保持思源原生行为);开启后按扩展名或全部交给本插件

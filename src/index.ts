@@ -210,7 +210,7 @@ import {openPropertyBrowserDialog} from "./components/property-browser-dialog";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
 import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
-import {openAbstractFolderDialog, registerAbstractFolderMenu} from "./components/abstract-folder-dialog";
+import {openAbstractFolderDialog, registerAbstractFolderMenu, createAbstractFolderDockConfig} from "./components/abstract-folder-dialog";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
 import {openDictDialog} from "./components/dict-dialog";
 import {openWordbookDialog} from "./components/wordbook-dialog";
@@ -631,6 +631,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createJournalsDockConfig(this as any));
         this.addDockOnce(createBacklinkDockConfig(this as any));
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
+        // 侧边栏「虚拟文件夹」面板(Abstract Folder 移植):和浮层共用同一份实现
+        this.addDockOnce(createAbstractFolderDockConfig(this as any));
         // OneDrive 同步面板:移动端同样注册，自动/手动同步与桌面共用同一套引擎
         try {
             this.addDockOnce(createOdSyncDockConfig(this as any));
@@ -956,6 +958,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createBacklinkDockConfig(this as any));
         // 侧边栏「文档属性」面板(思源文档块属性,跟随当前活动文档)
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
+        // 侧边栏「虚拟文件夹」面板(Abstract Folder 移植,与浮层/页签共用实现)
+        this.addDockOnce(createAbstractFolderDockConfig(this as any));
         initDocProperties(this as any);
 
         // 注册思源编辑器斜杆命令(输入 /file 或 /文件 插入文件链接)
@@ -3244,7 +3248,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         abstractFolderBtn.className = "b3-button b3-button--outline";
         abstractFolderBtn.textContent = "打开虚拟文件夹…";
         abstractFolderBtn.addEventListener("click", () => openAbstractFolderDialog(this));
-        addRow("openFiles", "虚拟文件夹", "从 Obsidian abstract-folder 迁移：只读扫描 Markdown frontmatter，按 parent / parents / up（父级）与 children / child（子级）构建关系树，同一笔记可出现在多个父级下；左侧树浏览、右侧查看父子与属性，双击或「打开笔记」进入插件页签。文件始终留在原目录，不做物理移动", abstractFolderBtn);
+        addRow("openFiles", "虚拟文件夹", "从 Obsidian abstract-folder 完整移植：直接读取思源文档属性（custom-parent / custom-children 等，可在浮层设置里改名），按属性构建支持多父级、文件即文件夹的虚拟树；树/列视图、Groups 分组、名称/时间/热度/荒废度/引力排序、搜索、拖拽移动或 Ctrl 拖拽增加父级、右键菜单、创建/重命名/删除文档、从物理目录构建关系、按虚拟树整理物理目录。文档始终保留原位置，关系只写属性。除浮层外也可停靠在侧边功能栏（左侧栏「虚拟文件夹」图标）", abstractFolderBtn);
 
         const musicBtn = document.createElement("button");
         musicBtn.className = "b3-button b3-button--outline";
@@ -5076,6 +5080,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             newTabPlannerOrder: (this.newTabPlannerOrderInput?.value || "").trim() || DEFAULT_CONFIG.newTabPlannerOrder,
             docPropertiesShowInDoc: this.docPropertiesShowInDocInput?.checked ?? false,
             docPropertiesSchema: this.docPropertiesSchemaInput?.value ?? "",
+            // 虚拟文件夹设置由「虚拟文件夹」浮层里的设置对话框维护；设置页保存时原样保留
+            abstractFolderParentProps: this.config.abstractFolderParentProps ?? DEFAULT_CONFIG.abstractFolderParentProps,
+            abstractFolderChildProps: this.config.abstractFolderChildProps ?? DEFAULT_CONFIG.abstractFolderChildProps,
+            abstractFolderShowAliases: this.config.abstractFolderShowAliases ?? DEFAULT_CONFIG.abstractFolderShowAliases,
+            abstractFolderRelatedOnly: this.config.abstractFolderRelatedOnly ?? DEFAULT_CONFIG.abstractFolderRelatedOnly,
+            abstractFolderViewStyle: this.config.abstractFolderViewStyle ?? DEFAULT_CONFIG.abstractFolderViewStyle,
+            abstractFolderSortKey: this.config.abstractFolderSortKey ?? DEFAULT_CONFIG.abstractFolderSortKey,
+            abstractFolderSortOrder: this.config.abstractFolderSortOrder ?? DEFAULT_CONFIG.abstractFolderSortOrder,
+            abstractFolderFoldersFirst: this.config.abstractFolderFoldersFirst ?? DEFAULT_CONFIG.abstractFolderFoldersFirst,
+            abstractFolderRainbowIndents: this.config.abstractFolderRainbowIndents ?? DEFAULT_CONFIG.abstractFolderRainbowIndents,
+            abstractFolderShowIcons: this.config.abstractFolderShowIcons ?? DEFAULT_CONFIG.abstractFolderShowIcons,
+            abstractFolderShowHidden: this.config.abstractFolderShowHidden ?? DEFAULT_CONFIG.abstractFolderShowHidden,
+            abstractFolderConflictStyle: this.config.abstractFolderConflictStyle ?? DEFAULT_CONFIG.abstractFolderConflictStyle,
+            abstractFolderExcludedPaths: this.config.abstractFolderExcludedPaths ?? DEFAULT_CONFIG.abstractFolderExcludedPaths,
+            abstractFolderMaxDocs: this.config.abstractFolderMaxDocs ?? DEFAULT_CONFIG.abstractFolderMaxDocs,
+            abstractFolderGroups: this.config.abstractFolderGroups ?? DEFAULT_CONFIG.abstractFolderGroups,
             importMdSourceAsset: this.importMdSourceAssetInput?.checked ?? false,
             docOpenTakeover: ((this.docOpenTakeoverSelect?.value || "off") as "off" | "exts" | "all"),
             docOpenTakeoverExts: (this.docOpenTakeoverExtsInput?.value || "").trim() || "md,txt",
