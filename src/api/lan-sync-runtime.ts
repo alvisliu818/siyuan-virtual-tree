@@ -22,6 +22,8 @@ import {
 import {getNativeRequire} from "../utils/native-require";
 import {isMobileFrontend} from "../utils/platform";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
+import {recordLanSyncRun} from "./lan-diagnostics";
+import type {LanSyncRunTrigger} from "./lan-diagnostics";
 
 type PluginWithConfig = Plugin & {config: any};
 
@@ -223,6 +225,8 @@ export function cancelLanSyncTask(taskId: string): boolean {
 export interface LanSyncRunOptions {
     choices?: Record<string, SyncPlanChoice>;
     signal?: AbortSignal;
+    /** 触发方式,用于同步记录;默认手动。 */
+    trigger?: LanSyncRunTrigger;
 }
 
 export async function runLanSync(
@@ -306,11 +310,44 @@ export async function runLanSync(
             },
         };
         publishLanState(state, true);
+        try {
+            const noop = !report.pushed.length && !report.pulled.length
+                && !report.deletedRemote.length && !report.deletedLocal.length
+                && !report.remoteDeleted.length && !report.conflicts.length
+                && !report.conflictCopies.length && !(report.autoMerged?.length)
+                && !report.skipped.length;
+            // 实时同步由文件监听触发,无变更的重复扫描不写入历史,避免刷屏。
+            if (!(options?.trigger === "live" && noop)) {
+                await recordLanSyncRun(plugin, task, {
+                    startedAt,
+                    preview,
+                    trigger: options?.trigger,
+                    report,
+                    phase: paused ? "paused" : cancelled ? "cancelled" : "done",
+                    message: state.message,
+                });
+            }
+        } catch (e) {
+            // 记录失败不影响同步结果
+            console.warn("[siyuan-file-editor] 写入局域网同步记录失败:", e);
+        }
         return report;
     } catch (e) {
         const msg = String((e as Error)?.message || e);
         state = {...state, phase: "error", message: msg, error: msg, finishedAt: Date.now()};
         publishLanState(state, true);
+        try {
+            await recordLanSyncRun(plugin, task, {
+                startedAt,
+                preview,
+                trigger: options?.trigger,
+                phase: "error",
+                message: state.message,
+                error: msg,
+            });
+        } catch (recordError) {
+            console.warn("[siyuan-file-editor] 写入局域网同步记录失败:", recordError);
+        }
         throw e;
     } finally {
         detachExternal?.();
@@ -422,7 +459,7 @@ async function lanAutoTick(plugin: PluginWithConfig): Promise<void> {
                 }, true);
                 continue;
             }
-            const report = await runLanSync(plugin, task, false);
+            const report = await runLanSync(plugin, task, false, undefined, {trigger: "auto"});
             if (!report.cancelled) {
                 const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
                 const hit = fresh.find(t => t.id === task.id);
@@ -593,7 +630,7 @@ async function runLiveSync(taskId: string): Promise<void> {
             console.log("[siyuan-file-editor] 局域网实时同步跳过:首轮需先生成计划", task.name || task.id);
             return;
         }
-        const report = await runLanSync(plugin, task, false);
+        const report = await runLanSync(plugin, task, false, undefined, {trigger: "live"});
         live.suppressUntil = Date.now() + 5000;
         if (!report.cancelled) {
             const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
