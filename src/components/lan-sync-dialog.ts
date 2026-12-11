@@ -348,14 +348,42 @@ export function openLanSyncDialog(plugin: any): void {
     q("#syfe-ls-ping").addEventListener("click", withTask(async (t) => {
         statusEl.textContent = "连接中...";
         const ping = await lanPing(t);
-        remoteRootSel.innerHTML = ping.roots.map(r => `<option value="${esc(r.id)}">${esc(r.name || r.id)}(${esc(r.id)})</option>`).join("")
-            || `<option value="">(对端还没有任务)</option>`;
-        if (ping.roots.length > 0) {
-            // 已配置的 rootId 还在对端就选中它,否则选第一个
-            remoteRootSel.value = ping.roots.some(r => r.id === t.remoteRootId) ? t.remoteRootId : ping.roots[0].id;
-            await saveCurrent();
+        const wantedAgent = t.remoteRootId.startsWith("agent:");
+        const agentRoots = ping.roots.filter(r => r.id.startsWith("agent:"));
+        // 任务指向设备隧道时只列设备根。否则手机掉线时会把桌面自己的
+        // lan-xxx 根选进来，下一次同步就变成“桌面同步桌面”。
+        const candidates = wantedAgent ? agentRoots : ping.roots;
+        const exact = candidates.find(r => r.id === t.remoteRootId);
+        if (candidates.length > 0) {
+            remoteRootSel.innerHTML = candidates
+                .map(r => `<option value="${esc(r.id)}">${esc(r.name || r.id)}(${esc(r.id)})</option>`)
+                .join("");
+            if (!exact) {
+                remoteRootSel.insertAdjacentHTML("afterbegin", `<option value="" disabled selected>请选择共享根</option>`);
+                remoteRootSel.value = "";
+            }
+        } else {
+            // 保留原值,避免“测试连接失败”后随手点保存把 remoteRootId 清空
+            const fallback = t.remoteRootId || "";
+            remoteRootSel.innerHTML = fallback
+                ? `<option value="${esc(fallback)}">${esc(fallback)} — ${wantedAgent ? "手机端未连接" : "对端没有此任务"}</option>`
+                : `<option value="">(${wantedAgent ? "手机端未连接" : "对端还没有任务"})</option>`;
         }
-        statusEl.textContent = `连接成功,对端共享根 ${ping.roots.length} 个`;
+        if (exact) {
+            remoteRootSel.value = exact.id;
+            await saveCurrent();
+            statusEl.textContent = `连接成功,已确认共享根 ${exact.id}`;
+        } else if (candidates.length === 1) {
+            remoteRootSel.value = candidates[0].id;
+            await saveCurrent();
+            statusEl.textContent = `连接成功,已切换到共享根 ${candidates[0].id}`;
+        } else if (candidates.length > 1) {
+            statusEl.textContent = `发现 ${candidates.length} 个共享根,请选择后保存`;
+        } else {
+            statusEl.textContent = wantedAgent
+                ? "连接成功,但手机端隧道未连接或任务未注册;请在手机上打开思源并确认设备接入在线"
+                : "连接成功,但对端还没有共享任务";
+        }
     }));
 
     q("#syfe-ls-preview").addEventListener("click", withTask(async (t) => {

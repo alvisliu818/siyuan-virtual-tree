@@ -2454,9 +2454,44 @@ export async function runLanSyncTask(
     try {
         onProgress?.("连接对端...");
         const ping = await withRetry(() => lanPing(task), options?.signal);
-        const remoteRoot = ping.roots.find(r => r.id === task.remoteRootId);
+        let remoteRoot = ping.roots.find(r => r.id === task.remoteRootId);
         if (!remoteRoot) {
-            throw new Error(`对端没有共享根「${task.remoteRootId}」(对端需建同名 id 的任务)`);
+            const wantedAgent = task.remoteRootId.startsWith("agent:");
+            const agentRoots = ping.roots.filter(r => r.id.startsWith("agent:"));
+            if (wantedAgent && agentRoots.length === 0) {
+                throw new Error(
+                    `手机/设备隧道未连接：对端当前只返回本机共享根。请打开手机端思源并确认「局域网同步 → 作为设备接入」在线，再重试`,
+                );
+            }
+            if (wantedAgent) {
+                // 设备重装/清数据后 deviceId 会变，但同一任务的 id 通常不变。
+                // 只有在后缀唯一时才自动接管，避免把两个同名任务混在一起。
+                const wantedTaskId = /^agent:[^:]+:(.+)$/.exec(task.remoteRootId)?.[1] || "";
+                const sameTask = wantedTaskId
+                    ? agentRoots.filter(r => r.id.endsWith(`:${wantedTaskId}`))
+                    : [];
+                if (sameTask.length === 1) {
+                    remoteRoot = sameTask[0];
+                    // 本次运行的所有远端请求都读 task.remoteRootId,先同步到内存;
+                    // 预览模式不落配置(预览承诺“不做任何修改”)。
+                    task.remoteRootId = remoteRoot.id;
+                    if (!preview) {
+                        const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+                        const stored = tasks.find(t => t.id === task.id);
+                        if (stored) {
+                            stored.remoteRootId = remoteRoot.id;
+                            await saveLanSyncTasks(plugin, tasks);
+                        }
+                    }
+                }
+            }
+            if (!remoteRoot) {
+                const available = ping.roots.map(r => r.id).join("、") || "无";
+                throw new Error(
+                    `对端没有共享根「${task.remoteRootId}」。对端当前可用：${available}。` +
+                    `请在任务里点“测试连接”重新选择共享根`,
+                );
+            }
         }
 
         return await runThreeWaySync(plugin, {
