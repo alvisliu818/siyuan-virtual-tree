@@ -523,7 +523,7 @@ export function hasMounted(parentUid: string | null, kind: MountKind, path?: str
 export function mountTreeEmptyHint(): string {
     return escapeHTML(
         "还没有挂载任何内容。\n" +
-        "· 在本面板空白处右键,选择「挂载思源文档/笔记本…」或「挂载文件/文件夹…」;\n" +
+        "· 在本面板空白处右键,选择「挂载」→「思源文档/笔记本…」或「文件/文件夹…」;\n" +
         "· 或在插件文件树里右键文件/文件夹,在思源文档树、正文块上右键,选择「挂载到虚拟文档树」。",
     );
 }

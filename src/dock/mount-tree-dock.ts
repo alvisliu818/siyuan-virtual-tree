@@ -2322,13 +2322,14 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             const fileTreeActions = buildFileTreeActions(plugin as any, () => render());
 
             // 面板内挂载入口(挂到顶层,或挂到右键命中的那个挂载节点下)。
-            // 返回菜单项描述,供空白处菜单直接 addItem,也供文档/笔记本菜单的 extra 追加。
-            // parentUid 可传解析函数:虚拟文档/块行不是挂载项(没有 uid),点击时才解析出
-            // 它对应的挂载项(复用或自动创建),见 ensureTargetMountItem。
-            const mountMenuItems = (parentUid: string | null | (() => Promise<string | null>), where: string): DocMenuItem[] => {
+            // 返回一个「挂载」二级菜单:所有具体来源收进 submenu,避免右键菜单被
+            // 十几个挂载项撑长。parentUid 可传解析函数:虚拟文档/块行不是挂载项
+            // (没有 uid),点击时才解析出它对应的挂载项(复用或自动创建),见
+            // ensureTargetMountItem。
+            const mountMenuItems = (parentUid: string | null | (() => Promise<string | null>), where: string): any[] => {
                 const uidOf = async (): Promise<string | null> =>
                     typeof parentUid === "function" ? await parentUid() : parentUid;
-                return [
+                const items: DocMenuItem[] = [
                     {
                         icon: "iconFile",
                         label: `挂载思源文档/笔记本${where}`,
@@ -2517,6 +2518,19 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         },
                     },
                 ];
+                // 「「插件库」下」→「插件库」;二级菜单项去掉重复的“挂载”和位置后缀
+                const whereLabel = where.replace(/下$/, "");
+                const leafLabel = (label: string): string => {
+                    let text = label.startsWith("挂载") ? label.slice(2) : label;
+                    if (where) text = text.replace(where, "");
+                    return text.trim();
+                };
+                return [{
+                    icon: "iconAdd",
+                    label: whereLabel ? `挂载到${whereLabel}` : "挂载",
+                    type: "submenu",
+                    submenu: items.map(it => ({...it, label: leafLabel(it.label)})),
+                }];
             };
 
             // 把挂载入口项追加到**已有内容**的自建菜单(前置分隔线与上方菜单项隔开);
