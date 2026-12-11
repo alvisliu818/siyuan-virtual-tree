@@ -3,8 +3,9 @@
 //   - 右键的是文件且「与文件同名」开启 → 预填文件主名(去扩展名);
 //   - 其余(文件夹 / 同名开关关闭)→ 留空由用户填。
 // 目标位置在设置里配置(「文件与打开」页:目标笔记本 + 子路径),对话框里只展示与填名。
-import {Dialog, showMessage} from "siyuan";
+import {Dialog, openTab, showMessage} from "siyuan";
 import {createDocWithMd, lsNotebooks, querySQL, getBlockAttrs, setBlockAttrs, getBlockInfo, getHPathByID, readDir, writeFile} from "../api/file";
+import {isMobileFrontend} from "../utils/platform";
 import {addMountItem} from "../mount-tree";
 import {joinPath} from "../utils/path";
 
@@ -261,6 +262,44 @@ function buildInternetShortcut(docId: string): string {
     const lines = ["[InternetShortcut]", `URL=siyuan://blocks/${docId}`];
     if (exe) lines.push(`IconFile=${exe},0`);
     return lines.join("\r\n") + "\r\n";
+}
+
+function openDocByProtocol(id: string): void {
+    const a = document.createElement("a");
+    a.href = `siyuan://blocks/${id}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+}
+
+/**
+ * 新建文档链接后直接打开目标文档。
+ * 桌面端优先应用内 openTab（能定位到已打开页签，也不依赖 siyuan:// 协议注册）；
+ * 失败再退回协议。移动端 openTab 是空实现，走思源自己的 URL 入口。
+ */
+export function openSiyuanDocById(id: string, app?: any): void {
+    if (!id) return;
+    if (isMobileFrontend()) {
+        const openByURL = (window as any).openFileByURL;
+        if (typeof openByURL === "function") {
+            openByURL(`siyuan://blocks/${id}`);
+            return;
+        }
+        openDocByProtocol(id);
+        return;
+    }
+    if (app) {
+        try {
+            const result: any = openTab({app, doc: {id}});
+            if (result && typeof result.then === "function") {
+                result.then(() => undefined, () => openDocByProtocol(id));
+            }
+            return;
+        } catch {
+            // openTab 不可用时退回协议
+        }
+    }
+    openDocByProtocol(id);
 }
 
 export interface CreatedDocLink {
