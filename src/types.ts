@@ -65,6 +65,10 @@ export interface EditorConfig {
     // 阅读模式的渲染引擎(独立于实时预览的 markdownEditor):
     // vditor = Vditor wysiwyg 只读;cm6 = CM6 只读富渲染,禁止点击进入编辑
     markdownReadingEngine: "vditor" | "cm6" | "structured";
+    // Excalidraw 集成：Markdown 嵌入预览、保存后自动导出、新建绘图默认子目录
+    excalidrawEmbeds: boolean;
+    excalidrawAutoExport: "none" | "svg" | "png" | "both";
+    excalidrawNewFolder: string;
     // CM6 编辑面代码块是否用 Monaco 渲染/编辑(colorize 卡片 + 单例编辑器);
     // 关闭后代码块回落为 CM6 原生源码行(与点语言标签的围栏态一致)
     cm6CodeBlockMonaco: boolean;
@@ -415,6 +419,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     markdownDefaultMode: "live", // 实时预览(类 Obsidian Live Preview)
     markdownEditor: "structured",    // 结构化内核为唯一 markdown 编辑引擎
     markdownReadingEngine: "structured", // 阅读态引擎:structured(只读实时编辑态)默认;vditor/cm6 备选
+    excalidrawEmbeds: true,
+    excalidrawAutoExport: "none",
+    excalidrawNewFolder: "",
     cm6CodeBlockMonaco: true,     // CM6 代码块 Monaco 渲染/编辑默认开
     cm6FoldAnywhere: true,        // CM6 任意位置折叠默认开
     cm6ChineseWordSelect: true,   // 双击中文按词选择默认开

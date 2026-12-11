@@ -8,19 +8,22 @@ import LZString from "lz-string";
 import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {EXCALIDRAW_TAB_TYPE} from "../constants";
-import {basename, joinPath} from "../utils/path";
-import {readTextFile, writeBinaryFile, writeFile} from "../api/file";
+import {basename, dirname, joinPath} from "../utils/path";
+import {readTextFile, writeBinaryFile, writeFile, mkdir} from "../api/file";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
+import {openSiyuanDocById} from "../components/siyuan-new-doc";
+import {resolveWikilink} from "../utils/wikilink";
 
 export interface IPluginForExcalidrawTab {
     app: any;
     name: string;
     config?: any;
     getOpenedTab(): { [key: string]: any[] };
+    openMarkdown?(path: string, mode?: string): void;
 }
 
 interface ExcalidrawTabInstance {
@@ -142,24 +145,41 @@ async function fileExists(path: string): Promise<boolean> {
     }
 }
 
-/** 新建一个 .excalidraw.md（Obsidian 原生格式）文件并打开。默认落在文件树根目录。 */
-export async function createNewExcalidraw(plugin: IPluginForExcalidrawTab): Promise<void> {
+/** 依次创建 root 下的子目录；目录已存在时忽略。 */
+async function ensureSubDirs(root: string, sub: string): Promise<void> {
+    if (!sub) return;
+    let cur = root;
+    for (const seg of sub.split("/").map(s => s.trim()).filter(Boolean)) {
+        cur = joinPath(cur, seg);
+        try {
+            await mkdir(cur);
+        } catch {
+            // 已存在或后端不支持显式建目录；留给 writeFile 报真实错误
+        }
+    }
+}
+
+/** 新建一个 .excalidraw.md（Obsidian 原生格式）文件并打开。默认落在文件树根目录；传入 dir 时落在该目录。 */
+export async function createNewExcalidraw(plugin: IPluginForExcalidrawTab, dir?: string): Promise<void> {
     const root = String(plugin.config?.fileTreeRoot || "").trim();
     if (!root) {
         showMessage("请先在插件设置里配置文件树根目录，再新建 Excalidraw", 5000, "error");
         return;
     }
-    const typed = await promptText("新建 Excalidraw 绘图", "新绘图.excalidraw.md");
+    const sub = String(plugin.config?.excalidrawNewFolder || "").replace(/^[\\/]+|[\\/]+$/g, "");
+    const targetDir = (dir || (sub ? joinPath(root, sub) : root)).replace(/\\/g, "/");
+    if (!dir && sub) await ensureSubDirs(root, sub);
+    const typed = await promptText(`新建 Excalidraw 绘图${dir ? `（${basename(targetDir)}）` : ""}`, "新绘图.excalidraw.md");
     if (!typed) return;
     let name = typed;
     if (!/\.excalidraw(\.md|\.json)?$/i.test(name)) name += ".excalidraw.md";
-    let fullPath = joinPath(root, name);
+    let fullPath = joinPath(targetDir, name);
     if (await fileExists(fullPath)) {
         const match = /\.excalidraw(\.md|\.json)?$/i.exec(name);
         const stem = match ? name.slice(0, match.index) : name;
         const suffix = match ? match[0] : ".excalidraw.md";
         for (let i = 2; i < 100; i++) {
-            const candidate = joinPath(root, `${stem}-${i}${suffix}`);
+            const candidate = joinPath(targetDir, `${stem}-${i}${suffix}`);
             if (!(await fileExists(candidate))) {
                 fullPath = candidate;
                 break;
@@ -223,6 +243,60 @@ function base64ToBytes(base64: string): Uint8Array {
     return bytes;
 }
 
+/** Excalidraw 元素上的链接：思源块、Obsidian wikilink、本地文件、网页。 */
+async function openExcalidrawLink(plugin: IPluginForExcalidrawTab, rawLink: string, fromPath: string): Promise<void> {
+    const link = String(rawLink || "").trim();
+    if (!link) return;
+
+    const doc = /^siyuan:\/\/blocks\/([0-9a-zA-Z-]+)/i.exec(link);
+    if (doc) {
+        openSiyuanDocById(doc[1], plugin.app);
+        return;
+    }
+    if (/^https?:\/\//i.test(link)) {
+        window.open(link, "_blank", "noopener,noreferrer");
+        return;
+    }
+    if (/^file:\/\//i.test(link)) {
+        let path = link.replace(/^file:\/\//i, "");
+        try {
+            path = decodeURIComponent(path);
+        } catch {
+            // 保留原值
+        }
+        // Windows 的 file:///E:/x 会剩下 /E:/x，去掉盘符前的斜杠
+        path = path.replace(/^\/([A-Za-z]:[\\/])/, "$1");
+        (plugin as any).openFile?.(path);
+        return;
+    }
+    if (link.startsWith("#")) {
+        showMessage("这是一个页内锚点，请在 Markdown 页签中打开", 3000, "info");
+        return;
+    }
+
+    // [[Note|Alias]] / ![[drawing.excalidraw#^id]]
+    const wiki = /^!?\[\[([^\]]+)\]\]$/.exec(link);
+    if (wiki) {
+        const target = wiki[1].split("|")[0].split("#")[0].trim();
+        if (!target) return;
+        const resolved = await resolveWikilink(target, dirname(fromPath));
+        const path = resolved?.path || "";
+        if (!path) {
+            showMessage(`找不到链接目标：${target}`, 3500, "error");
+            return;
+        }
+        (plugin as any).openFile?.(path);
+        return;
+    }
+
+    // 裸路径（含 .excalidraw / .md 等）直接交给插件页签路由
+    if (/^[A-Za-z]:[\\/]/.test(link) || /\.(excalidraw(\.md|\.json)?|md|markdown|canvas|pdf)$/i.test(link)) {
+        (plugin as any).openFile?.(link);
+        return;
+    }
+    showMessage(`暂不支持打开这个链接：${link}`, 4000, "info");
+}
+
 export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
     return {
         type: EXCALIDRAW_TAB_TYPE,
@@ -244,6 +318,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
         <button class="b3-button b3-button--text" data-excalidraw-action="save" title="保存 (Ctrl+S)">保存</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="export-png" title="导出 PNG 到同目录">PNG</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="export-svg" title="导出 SVG 到同目录">SVG</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="source" title="在 Markdown 源码模式查看这个 .excalidraw.md" hidden>源码</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="edit" title="进入编辑模式" hidden>编辑</button>
         <span class="syfe-excalidraw__dirty" data-excalidraw-dirty></span>
         <span class="syfe-excalidraw__badge">Excalidraw</span>
@@ -269,6 +344,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             const saveButton = this.element.querySelector('[data-excalidraw-action="save"]') as HTMLButtonElement;
             const pngButton = this.element.querySelector('[data-excalidraw-action="export-png"]') as HTMLButtonElement;
             const svgButton = this.element.querySelector('[data-excalidraw-action="export-svg"]') as HTMLButtonElement;
+            const sourceButton = this.element.querySelector('[data-excalidraw-action="source"]') as HTMLButtonElement;
             const setStatus = (text: string, isError = false) => {
                 dirtyLabel.textContent = text;
                 dirtyLabel.classList.toggle("is-error", isError);
@@ -287,6 +363,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             let readyTimer: number | undefined;
             let requestSeq = 0;
             const pending = new Map<string, PendingRequest>();
+            let maybeAutoExport: (() => void) | null = null;
             const pendingRequest = (payload: any, timeout = 15000): Promise<any> => {
                 const requestId = `ex-${++requestSeq}`;
                 return new Promise((resolve, reject) => {
@@ -314,7 +391,10 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     if (current === version) {
                         latestContent = content;
                         setDirty(false);
-                        if (explicit) showMessage("Excalidraw 已保存", 1200, "info");
+                        if (explicit) {
+                            showMessage("Excalidraw 已保存", 1200, "info");
+                            maybeAutoExport?.();
+                        }
                     }
                 } catch (e) {
                     setStatus(`保存失败: ${(e as Error)?.message || e}`, true);
@@ -346,13 +426,13 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 const content = await requestScene();
                 await writeScene(content, true);
             };
-            const exportDrawing = async (format: "png" | "svg") => {
+            const exportDrawing = async (format: "png" | "svg", silent = false) => {
                 if (!ready) {
-                    showMessage("Excalidraw 还没有加载完成", 3000, "error");
+                    if (!silent) showMessage("Excalidraw 还没有加载完成", 3000, "error");
                     return;
                 }
                 try {
-                    setStatus(`导出 ${format.toUpperCase()}…`);
+                    if (!silent) setStatus(`导出 ${format.toUpperCase()}…`);
                     const response = await pendingRequest({type: "export-request", format}, 30000);
                     const outBase = path.replace(/\.excalidraw(\.md|\.json)?$/i, "");
                     if (format === "svg") {
@@ -361,7 +441,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                         await writeBinaryFile(`${outBase}.png`, base64ToBytes(String(response.data || "")));
                     }
                     setStatus("");
-                    showMessage(`已导出 ${basename(outBase)}.${format}`, 2200, "info");
+                    if (!silent) showMessage(`已导出 ${basename(outBase)}.${format}`, 2200, "info");
                     try {
                         window.dispatchEvent(new CustomEvent("syfe:files-changed"));
                     } catch {
@@ -369,8 +449,14 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     }
                 } catch (e) {
                     setStatus(`导出失败: ${(e as Error)?.message || e}`, true);
-                    showMessage(`导出失败: ${(e as Error)?.message || e}`, 5000, "error");
+                    if (!silent) showMessage(`导出失败: ${(e as Error)?.message || e}`, 5000, "error");
                 }
+            };
+            maybeAutoExport = () => {
+                if (viewMode) return;
+                const mode = String(plugin.config?.excalidrawAutoExport || "none");
+                if (mode === "svg" || mode === "both") void exportDrawing("svg", true);
+                if (mode === "png" || mode === "both") void exportDrawing("png", true);
             };
 
             const onMessage = (event: MessageEvent) => {
@@ -426,7 +512,9 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     return;
                 }
                 if (msg.type === "open-link") {
-                    showMessage(`Excalidraw 链接：${String(msg.link || "")}`, 5000, "info");
+                    void openExcalidrawLink(plugin, String(msg.link || ""), path).catch((e) => {
+                        showMessage(`打开链接失败：${(e as Error)?.message || e}`, 4000, "error");
+                    });
                 }
             };
             window.addEventListener("message", onMessage);
@@ -454,6 +542,23 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             saveButton.addEventListener("click", () => void saveExplicit());
             pngButton.addEventListener("click", () => void exportDrawing("png"));
             svgButton.addEventListener("click", () => void exportDrawing("svg"));
+            sourceButton.hidden = !/\.excalidraw\.md$/i.test(path) || typeof plugin.openMarkdown !== "function";
+            sourceButton.addEventListener("click", () => {
+                void (async () => {
+                    // 先把画布最新状态落盘，再打开源码，避免源码页看到旧 compressed-json
+                    try {
+                        await saveExplicit();
+                    } catch (e) {
+                        showMessage(`保存失败，未打开源码：${(e as Error)?.message || e}`, 5000, "error");
+                        return;
+                    }
+                    try {
+                        plugin.openMarkdown?.(path, "source");
+                    } catch (e) {
+                        showMessage(`打开源码失败：${(e as Error)?.message || e}`, 5000, "error");
+                    }
+                })();
+            });
             editButton.addEventListener("click", () => {
                 viewMode = false;
                 editButton.hidden = true;

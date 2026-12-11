@@ -814,6 +814,7 @@ export const EDITOR_DEFS: SettingDef[] = [
 const G_FILES = "文件";
 const G_SEARCH = "搜索";
 const G_MD = "Markdown";
+const G_EXCALIDRAW = "Excalidraw";
 const G_TERM = "终端";
 const G_WORKBENCH = "工作台";
 const G_TREE = "虚拟文档树";
@@ -1128,6 +1129,42 @@ export const PLUGIN_DEFS: SettingDef[] = [
         set: (c, v) => {
             c.markdownReadingEngine = v === "cm6" ? "cm6" : v === "structured" ? "structured" : "vditor";
         },
+    },
+    {
+        key: "excalidraw.embeds",
+        kind: "boolean",
+        group: G_EXCALIDRAW,
+        title: "Markdown 嵌入预览",
+        description: "在 Markdown 阅读态把独占一行的 `![[drawing.excalidraw]]`、`![[drawing.excalidraw.md]]` " +
+            "渲染成真实画布预览；支持 Obsidian 的 `|宽度`、`|宽x高`、`|left/right/center` 写法。首次渲染会懒加载一个隐藏的 " +
+            "Excalidraw 导出器，之后整篇笔记复用",
+        default: true,
+        get: (c) => c.excalidrawEmbeds !== false,
+        set: (c, v) => { c.excalidrawEmbeds = v !== false; },
+    },
+    {
+        key: "excalidraw.autoExport",
+        kind: "enum",
+        group: G_EXCALIDRAW,
+        title: "保存时自动导出",
+        description: "每次保存 .excalidraw / .excalidraw.md 后，按设置在同目录生成同名 SVG/PNG；" +
+            "对应 Obsidian Excalidraw 的 Auto-export。none = 关闭，svg/png = 只导一种，both = 两种都导",
+        default: "none",
+        enum: ["none", "svg", "png", "both"],
+        enumLabels: {none: "关闭", svg: "SVG", png: "PNG", both: "SVG + PNG"},
+        get: (c) => c.excalidrawAutoExport || "none",
+        set: (c, v) => { c.excalidrawAutoExport = v === "svg" || v === "png" || v === "both" ? v : "none"; },
+    },
+    {
+        key: "excalidraw.newFolder",
+        kind: "string",
+        group: G_EXCALIDRAW,
+        title: "新建绘图默认文件夹",
+        description: "相对文件树根目录的子路径；留空落在根目录。文件树右键「新建 Excalidraw」始终以右键目录为准",
+        default: "",
+        placeholder: "例如：drawings",
+        get: (c) => c.excalidrawNewFolder || "",
+        set: (c, v) => { c.excalidrawNewFolder = String(v ?? "").replace(/^[\\/]+|[\\/]+$/g, ""); },
     },
     {
         key: "markdown.cm6CodeBlockMonaco",
@@ -1485,7 +1522,7 @@ export function defByKey(key: string): SettingDef | undefined {
 /** 分组顺序(GUI 与生成的 settings.json 都按此顺序) */
 export const GROUP_ORDER: string[] = [
     G_FONT, G_WRAP, G_INDENT, G_CURSOR, G_GUIDE, G_FOLD, G_SCROLL, G_EDIT, G_SUGGEST, G_LOOK, G_DIAG,
-    G_FILES, G_SEARCH, G_MD, G_TERM, G_WORKBENCH, G_TREE, G_MEDIA,
+    G_FILES, G_SEARCH, G_MD, G_EXCALIDRAW, G_TERM, G_WORKBENCH, G_TREE, G_MEDIA,
 ];
 
 /** Monaco 里的键路径;返回 null 表示这一项不进 Monaco 选项 */
