@@ -30,6 +30,7 @@
   "openRecorder": "媒体录制",
   "openStyleSettings": "外观变量",
   "runShellCommand": "运行 Shell 命令",
+  "runLastShellCommand": "重新运行上一条 Shell 命令",
   "advancedUri": "高级 URI",
   "obsidianCommunity": "Obsidian 社区插件市场",
   "newExcalidraw": "新建 Excalidraw 绘图",

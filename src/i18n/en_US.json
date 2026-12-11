@@ -30,6 +30,7 @@
   "openRecorder": "Media recorder",
   "openStyleSettings": "Appearance variables",
   "runShellCommand": "Run shell command",
+  "runLastShellCommand": "Re-run last shell command",
   "advancedUri": "Advanced URI",
   "obsidianCommunity": "Obsidian Community Plugins",
   "newExcalidraw": "New Excalidraw Drawing",

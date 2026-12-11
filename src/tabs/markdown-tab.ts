@@ -114,6 +114,8 @@ export interface MarkdownTabInstance {
     _clipboard?: MdClipboardHandle;
     // 外部(媒体页签 Shift+K 打时间戳)把 Markdown 片段插入光标处
     _insertMarkdown?: (md: string) => boolean;
+    // 外部(Shell 命令输出到当前笔记顶部/底部)整篇替换；结构化编辑面不支持时返回 false
+    _replaceMarkdown?: (md: string) => boolean;
     // 配置加载完成后按当前配置重进当前模式(布局恢复时序补偿;引擎没挂错是 no-op)
     _resyncEngineForConfig?: () => void;
     // 设置保存后按「隐藏双链面板」开关挂载/卸载面板
@@ -907,6 +909,24 @@ export function getVisibleMarkdownContent(
         return {path: inst.data?.path || inst._path || "", text, tab: inst};
     }
     return null;
+}
+
+// 整篇替换当前可见 Markdown 页签正文；阅读态/结构化编辑面不支持时返回 false。
+export function replaceVisibleMarkdown(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+    md: string,
+): boolean {
+    const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
+    for (const inst of opened as MarkdownTabInstance[]) {
+        const el = inst?.element;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        try {
+            if (inst._replaceMarkdown?.(md)) return true;
+        } catch {
+            // 继续尝试下一个可见页签
+        }
+    }
+    return false;
 }
 
 // 文档清洗前确保当前可见 Markdown 处于源码模式(源码模式才有整篇替换能力)。
@@ -2044,6 +2064,27 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 updateDirtyUI(true);
                 self._hcrumbsHandle?.refresh();
                 return true;
+            };
+            // 整篇替换：仅阅读/结构化编辑面之外的模式可靠；结构化块的 schema 不接受裸文本整篇替换。
+            self._replaceMarkdown = (md: string): boolean => {
+                try {
+                    if (self._mode === "live" && self._cm6) {
+                        self._cm6.setValue(md);
+                        self._cm6.focus?.();
+                    } else if (self._mode === "live" && self._vditor) {
+                        self._vditor.setValue(md);
+                    } else if (self._mode === "source" && self._model) {
+                        self._model.setValue(md);
+                    } else {
+                        return false;
+                    }
+                    markDirty(path, true);
+                    updateDirtyUI(true);
+                    self._hcrumbsHandle?.refresh();
+                    return true;
+                } catch {
+                    return false;
+                }
             };
             this._clipboard = installMarkdownClipboard({
                 contentEl: () => self._contentEl,
