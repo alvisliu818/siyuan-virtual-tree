@@ -22,6 +22,7 @@ import {
     updateCommunityClone,
 } from "../api/obsidian-community";
 import {openExternalUrl} from "../utils/link-mount";
+import {fetchObsidianReadme, renderObsidianReadme} from "../utils/obsidian-readme";
 import {isMobileFrontend} from "../utils/platform";
 
 function esc(s: string): string {
@@ -38,6 +39,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
     let query = "";
     let cloning = false;
     let loaded = false;
+    let readmeSeq = 0;
     let saveTimer: number | undefined;
     let settings: CommunitySettings = {
         cloneDir: defaultCloneDir(),
@@ -163,12 +165,38 @@ export function openObsidianCommunityDialog(plugin: any): void {
         countEl.textContent = `${active ? `标签「${active}」 · ` : ""}共 ${all.length} 个，匹配 ${list.length} 个${list.length > shown.length ? `，显示前 ${shown.length} 个` : ""}`;
         listEl.innerHTML = shown.map((p) => {
             const tags = settings.reviews[p.id]?.tags || [];
-            return `<button class="syfe-occ__item${selected?.id === p.id ? " is-on" : ""}" data-id="${esc(p.id)}">
+            const description = String(p.description || "").trim() || "官方目录没有提供说明";
+            return `<button class="syfe-occ__item${selected?.id === p.id ? " is-on" : ""}" data-id="${esc(p.id)}" title="${esc(description)}">
                 <span class="syfe-occ__item-name">${esc(p.name)}</span>
                 <span class="syfe-occ__item-meta">${esc(p.author || "未知作者")} · ${formatDownloads(p.downloads)} 次下载${tags.length ? ` · ${tags.map(esc).join(" / ")}` : ""}</span>
-                <span class="syfe-occ__item-desc">${esc(p.description || "（无描述）")}</span>
+                <span class="syfe-occ__item-desc">${esc(description)}</span>
             </button>`;
         }).join("");
+    };
+
+    const loadReadme = async (p: ObsidianCommunityPlugin, force = false) => {
+        const seq = ++readmeSeq;
+        const body = detailEl.querySelector("#syfe-occ-readme") as HTMLElement | null;
+        if (!body) return;
+        if (!p.repo) {
+            body.innerHTML = `<div class="syfe-occ__readmestatus">这个插件没有配置 GitHub 仓库，无法读取 README。</div>`;
+            return;
+        }
+        body.innerHTML = `<div class="syfe-occ__readmestatus">正在加载 README…</div>`;
+        try {
+            const readme = await fetchObsidianReadme(p.repo, force);
+            if (seq !== readmeSeq || selected?.id !== p.id) return;
+            if (!readme) {
+                body.innerHTML = `<div class="syfe-occ__readmestatus">仓库根目录没有找到 README。<a href="https://github.com/${esc(p.repo)}" data-readme-github="1">在 GitHub 查看</a></div>`;
+                return;
+            }
+            const html = await renderObsidianReadme(readme, p.repo);
+            if (seq !== readmeSeq || selected?.id !== p.id) return;
+            body.innerHTML = html;
+        } catch (error) {
+            if (seq !== readmeSeq || selected?.id !== p.id) return;
+            body.innerHTML = `<div class="syfe-occ__readmestatus">README 加载失败：${esc((error as Error)?.message || String(error))}</div>`;
+        }
     };
 
     const renderDetail = () => {
@@ -183,6 +211,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
         const target = communityCloneTarget(settings.cloneDir, p);
         const cloned = isCommunityPluginCloned(target);
         const copyText = renderCommunityTemplate(settings.template || DEFAULT_TEMPLATE, p, target);
+        const description = String(p.description || "").trim();
         detailEl.innerHTML = `<div class="syfe-occ__detailhead">
             <div class="syfe-occ__detailname">${esc(p.name)}</div>
             <div class="syfe-occ__detailby">${esc(p.author || "未知作者")}</div>
@@ -192,7 +221,18 @@ export function openObsidianCommunityDialog(plugin: any): void {
             <span>更新 ${formatUpdated(p.updated)}</span>
             <span>ID <code>${esc(p.id)}</code></span>
         </div>
-        <div class="syfe-occ__desc">${esc(p.description || "（无描述）")}</div>
+        <div class="syfe-occ__desc">
+            <div class="syfe-occ__deschead">插件说明</div>
+            <div class="syfe-occ__desctext">${esc(description || "官方目录没有提供这个插件的说明。")}</div>
+            ${repoUrl ? `<a class="syfe-occ__desclink" href="${esc(repoUrl)}#readme" data-occ-repo="1">在 GitHub 查看完整 README ↗</a>` : ""}
+        </div>
+        <div class="syfe-occ__readme">
+            <div class="syfe-occ__readmehead">
+                <span class="syfe-occ__readmetitle">README</span>
+                ${p.repo ? `<button class="b3-button b3-button--text syfe-occ__readmerefresh" id="syfe-occ-readmerefresh">刷新</button>` : ""}
+            </div>
+            <div class="syfe-occ__readmebody" id="syfe-occ-readme"><div class="syfe-occ__readmestatus">正在加载 README…</div></div>
+        </div>
 
         <div class="syfe-occ__review">
             <div class="syfe-occ__reviewrow">
@@ -225,6 +265,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
             目标为 <code>${esc(target || (settings.cloneDir ? `${settings.cloneDir}/${p.repo.split("/")[1] || ""}` : "（未设置克隆目录）"))}</code>。
             只读取源码，不会安装为思源插件。
         </div>`;
+        void loadReadme(p);
     };
 
     const refreshDetailHint = () => {
@@ -474,6 +515,19 @@ export function openObsidianCommunityDialog(plugin: any): void {
             void navigator.clipboard.writeText(`https://github.com/${selected.repo}`)
                 .then(() => showMessage("仓库地址已复制", 1800, "info"))
                 .catch(() => showMessage("复制失败", 2500, "error"));
+            return;
+        }
+        if (target.closest("#syfe-occ-readmerefresh") && selected) {
+            void loadReadme(selected, true);
+            return;
+        }
+        const readmeLink = target.closest(".syfe-occ__readmebody a, [data-readme-github]") as HTMLAnchorElement | null;
+        if (readmeLink) {
+            const href = readmeLink.getAttribute("href") || "";
+            if (/^(?:https?:|mailto:)/i.test(href)) {
+                e.preventDefault();
+                openExternalUrl(href);
+            }
             return;
         }
         const repoLink = target.closest("[data-occ-repo]") as HTMLAnchorElement | null;

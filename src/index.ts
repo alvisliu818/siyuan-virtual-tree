@@ -3540,7 +3540,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         occBtn.className = "b3-button b3-button--outline";
         occBtn.textContent = "打开社区插件市场…";
         occBtn.addEventListener("click", () => openObsidianCommunityDialog(this as any));
-        addRow("tools", "Obsidian 社区插件市场", "从 Obsidian plugin-community 迁移：拉取官方 community-plugins.json + 下载量目录（7 天缓存，断网用旧缓存），按名称/作者/描述/仓库搜索，按下载量/更新时间/名称排序；详情显示仓库、下载量与更新时间，可给插件加标签与备注、按标签筛选；可用本机 git clone --depth 1 把插件源码克隆到指定目录，已克隆目录显示「✓ 已克隆」，可打开目录、按模板复制路径或用 git pull --ff-only 更新；已存在目录不覆盖，只读源码、不安装为思源插件；克隆需桌面端和 Git", occBtn);
+        addRow("tools", "Obsidian 社区插件市场", "从 Obsidian plugin-community 迁移：拉取官方 community-plugins.json + 下载量目录（7 天缓存，断网用旧缓存），按名称/作者/说明/仓库搜索，按下载量/更新时间/名称排序；详情显示插件说明并直接渲染仓库 README、仓库、下载量与更新时间，可给插件加标签与备注、按标签筛选；可用本机 git clone --depth 1 把插件源码克隆到指定目录，已克隆目录显示「✓ 已克隆」，可打开目录、按模板复制路径或用 git pull --ff-only 更新；已存在目录不覆盖，只读源码、不安装为思源插件；克隆需桌面端和 Git", occBtn);
 
         const newDrawingBtn = document.createElement("button");
         newDrawingBtn.className = "b3-button b3-button--outline";
