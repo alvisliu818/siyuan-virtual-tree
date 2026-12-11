@@ -14,6 +14,8 @@ const STATS_URL = "https://raw.githubusercontent.com/obsidianmd/obsidian-release
 const CATALOG_KEY = "obsidian-community-catalog.json";
 const SETTINGS_KEY = "obsidian-community.json";
 const CATALOG_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// v1 的旧缓存可能没有 description；升到 v2 后首次打开会重新拉取一次。
+const CATALOG_VERSION = 2;
 
 export interface ObsidianCommunityPlugin {
     id: string;
@@ -26,7 +28,7 @@ export interface ObsidianCommunityPlugin {
 }
 
 interface CatalogFile {
-    v: 1;
+    v: 1 | 2;
     fetchedAt: number;
     plugins: ObsidianCommunityPlugin[];
 }
@@ -54,6 +56,7 @@ const TAG_MAX = 24;
 
 let memCatalog: ObsidianCommunityPlugin[] | null = null;
 let memFetchedAt = 0;
+let memCatalogVersion = 0;
 let loading: Promise<ObsidianCommunityPlugin[]> | null = null;
 
 function normRepo(value: string): string {
@@ -90,10 +93,12 @@ function parseCache(raw: any): ObsidianCommunityPlugin[] | null {
     if (!raw) return null;
     try {
         const data: CatalogFile = typeof raw === "string" ? JSON.parse(raw) : raw;
-        if (data?.v !== 1 || !Array.isArray(data.plugins) || !data.plugins.length) return null;
-        return data.plugins.filter((p) =>
-            p && typeof p.id === "string" && typeof p.name === "string" && typeof p.repo === "string"
-        );
+        if ((data?.v !== 1 && data?.v !== CATALOG_VERSION) || !Array.isArray(data.plugins) || !data.plugins.length) return null;
+        return data.plugins
+            .filter((p) =>
+                p && typeof p.id === "string" && typeof p.name === "string" && typeof p.repo === "string"
+            )
+            .map((p) => ({...p, description: String((p as any).description || "")}));
     } catch {
         return null;
     }
@@ -104,23 +109,27 @@ export async function loadCommunityCatalog(
     force = false,
     onStatus?: (msg: string) => void,
 ): Promise<ObsidianCommunityPlugin[]> {
-    if (!force && memCatalog && Date.now() - memFetchedAt < CATALOG_TTL_MS) return memCatalog;
+    if (!force && memCatalog && memCatalogVersion === CATALOG_VERSION && Date.now() - memFetchedAt < CATALOG_TTL_MS) return memCatalog;
     if (loading) return loading;
 
     loading = (async () => {
         let cached: ObsidianCommunityPlugin[] | null = null;
         let cachedAt = 0;
+        let cacheVersion = 0;
         try {
             const raw = await plugin.loadData(CATALOG_KEY);
             const data: CatalogFile | null = typeof raw === "string" ? JSON.parse(raw) : raw;
             cached = parseCache(data);
             cachedAt = Number(data?.fetchedAt) || 0;
+            cacheVersion = Number(data?.v) || 0;
         } catch {
             // 旧缓存坏了就当没有
         }
-        if (!force && cached && Date.now() - cachedAt < CATALOG_TTL_MS) {
+        // v1 缓存可能是旧版本写入的，没有 description，不能直接当作新缓存。
+        if (!force && cacheVersion === CATALOG_VERSION && cached && Date.now() - cachedAt < CATALOG_TTL_MS) {
             memCatalog = cached;
             memFetchedAt = cachedAt;
+            memCatalogVersion = CATALOG_VERSION;
             return cached;
         }
         onStatus?.("正在拉取官方社区插件目录…");
@@ -146,12 +155,14 @@ export async function loadCommunityCatalog(
             const fetchedAt = Date.now();
             memCatalog = plugins;
             memFetchedAt = fetchedAt;
-            await plugin.saveData(CATALOG_KEY, {v: 1, fetchedAt, plugins} satisfies CatalogFile);
+            memCatalogVersion = CATALOG_VERSION;
+            await plugin.saveData(CATALOG_KEY, {v: CATALOG_VERSION, fetchedAt, plugins} satisfies CatalogFile);
             return plugins;
         } catch (e) {
             if (cached?.length) {
                 memCatalog = cached;
                 memFetchedAt = cachedAt;
+                memCatalogVersion = cacheVersion;
                 onStatus?.(`拉取失败，使用 ${cachedAt ? new Date(cachedAt).toLocaleDateString() : "旧"} 缓存`);
                 return cached;
             }

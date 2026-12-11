@@ -14081,12 +14081,15 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     align-items: flex-start;
     gap: 2px;
     width: 100%;
+    height: auto;
+    min-height: 0;
     padding: 8px 9px;
     border: 0;
     border-radius: 5px;
     background: transparent;
     color: var(--b3-theme-on-surface);
     text-align: left;
+    white-space: normal;
     cursor: pointer;
 
     &:hover {
@@ -14118,13 +14121,14 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 }
 
 .syfe-occ__item-desc {
-    display: -webkit-box;
-    overflow: hidden;
+    display: block;
+    width: 100%;
+    overflow: visible;
     color: var(--b3-theme-on-surface-light);
-    font-size: 11px;
+    font-size: 11.5px;
     line-height: 1.45;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    white-space: normal;
+    word-break: break-word;
 }
 
 .syfe-occ__detail {
@@ -14176,8 +14180,170 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     color: var(--b3-theme-on-surface);
     font-size: 13px;
     line-height: 1.7;
+}
+
+.syfe-occ__deschead {
+    margin-bottom: 3px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.syfe-occ__desctext {
     white-space: pre-wrap;
     word-break: break-word;
+}
+
+.syfe-occ__desclink {
+    display: inline-block;
+    margin-top: 5px;
+    color: var(--b3-theme-primary);
+    font-size: 11px;
+    text-decoration: none;
+
+    &:hover {
+        text-decoration: underline;
+    }
+}
+
+.syfe-occ__readme {
+    margin: 10px 0 4px;
+    padding-top: 10px;
+    border-top: 1px solid var(--b3-border-color);
+}
+
+.syfe-occ__readmehead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+}
+
+.syfe-occ__readmetitle {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .3px;
+}
+
+.syfe-occ__readmerefresh {
+    min-height: 0;
+    padding: 0 4px;
+    font-size: 11px;
+}
+
+.syfe-occ__readmebody {
+    max-height: 52vh;
+    overflow: auto;
+    padding: 2px 2px 4px;
+    font-size: 13px;
+    line-height: 1.65;
+    word-break: break-word;
+
+    h1, h2, h3, h4, h5, h6 {
+        margin: .75em 0 .35em;
+        line-height: 1.35;
+    }
+
+    h1 {
+        font-size: 18px;
+    }
+
+    h2 {
+        font-size: 16px;
+    }
+
+    h3, h4, h5, h6 {
+        font-size: 14px;
+    }
+
+    p {
+        margin: .45em 0;
+    }
+
+    ul, ol {
+        margin: .45em 0;
+        padding-left: 1.5em;
+    }
+
+    li {
+        margin: .15em 0;
+    }
+
+    a {
+        color: var(--b3-theme-primary);
+        text-decoration: none;
+
+        &:hover {
+            text-decoration: underline;
+        }
+    }
+
+    img {
+        display: inline-block;
+        max-width: 100%;
+        height: auto;
+        border-radius: 4px;
+        vertical-align: middle;
+    }
+
+    pre {
+        margin: .5em 0;
+        padding: 8px 10px;
+        overflow: auto;
+        border-radius: 4px;
+        background: var(--b3-theme-surface-light);
+        font-size: 12px;
+        line-height: 1.5;
+    }
+
+    code {
+        font-size: .92em;
+    }
+
+    table {
+        display: block;
+        max-width: 100%;
+        margin: .5em 0;
+        overflow: auto;
+        border-collapse: collapse;
+    }
+
+    th, td {
+        padding: 4px 7px;
+        border: 1px solid var(--b3-border-color);
+        text-align: left;
+    }
+
+    blockquote {
+        margin: .5em 0;
+        padding: 2px 10px;
+        border-left: 3px solid var(--b3-border-color);
+        color: var(--b3-theme-on-surface-light);
+    }
+
+    hr {
+        margin: .8em 0;
+        border: 0;
+        border-top: 1px solid var(--b3-border-color);
+    }
+}
+
+.syfe-occ__readmestatus {
+    padding: 6px 0;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+
+.syfe-occ__readmefallback {
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.syfe-occ__readmetruncated {
+    margin-top: 6px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
 }
 
 .syfe-occ__review {
