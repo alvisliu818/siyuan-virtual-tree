@@ -1,15 +1,48 @@
-// 虚拟文件夹(abstract-folder 轻量版):按 frontmatter 关系浏览笔记,不移动真实文件。
-// 左树只读,右栏显示父子关系;打开笔记仍走插件自己的 Markdown 页签。
-import {Dialog} from "siyuan";
+// 虚拟文件夹（Abstract Folder 思源完整版）：属性驱动、多父级、树/列/Groups、
+// 排序、搜索、拖拽、右键菜单、关系写回与物理目录迁移。
+import {Dialog, Menu, openTab, showMessage} from "siyuan";
 import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
+import {getCurrentDocId} from "../doc-properties/index";
+import {openSiyuanLink, pickLinkTarget} from "../doc-properties/link";
+import {unicode2Emoji} from "../utils/siyuan-icon";
 import {
-    scanVirtualFolderGraph,
+    convertPhysicalToVirtual,
+    convertVirtualToPhysical,
+    createVirtualChild,
+    createVirtualRoot,
+    deleteVirtualNode,
+    makeNodeRoot,
+    parentPropertyKey,
+    readVirtualFolderSettings,
+    removeNodeFromParent,
+    renameVirtualNode,
+    saveVirtualFolderSettings,
+    scanSiYuanVirtualFolderGraph,
+    setNodeParents,
+    sortOrderFor,
+    sortVirtualIds,
     type VirtualFolderGraph,
+    type VirtualFolderGroup,
     type VirtualFolderNode,
+    type VirtualFolderPatch,
+    type VirtualFolderSettings,
+    type VirtualSortKey,
+    type VirtualSortOrder,
+    type VirtualViewStyle,
 } from "../utils/abstract-folder";
 
-const MAX_TREE_NODES = 800;
-const MAX_SEARCH = 200;
+const MAX_TREE_RENDER = 1400;
+const MAX_SEARCH = 400;
+const MAX_COLUMN_ROWS = 600;
+const UI_KEY = "abstract-folder-ui";
+const SORT_OPTIONS: Array<{value: VirtualSortKey; label: string}> = [
+    {value: "name", label: "名称"},
+    {value: "updated", label: "更新时间"},
+    {value: "created", label: "创建时间"},
+    {value: "thermal", label: "热度 Thermal"},
+    {value: "rot", label: "荒废度 Rot"},
+    {value: "gravity", label: "引力 Gravity"},
+];
 
 function esc(value: unknown): string {
     return String(value ?? "")
@@ -19,244 +52,1549 @@ function esc(value: unknown): string {
         .replace(/"/g, "&quot;");
 }
 
-function shortPath(path: string): string {
-    return String(path || "").replace(/^\/data\/?/, "/");
+function iconSvg(name: string): string {
+    return `<svg class="syfe-afolder__svg" aria-hidden="true"><use xlink:href="#${esc(name)}"></use></svg>`;
 }
 
-export function openAbstractFolderDialog(plugin: any): Dialog {
-    let graph: VirtualFolderGraph | null = null;
-    let selected = "";
-    let query = "";
-    let relatedOnly = true;
-    let loading = false;
-    let renderedCount = 0;
-    const collapsed = new Set<string>();
+function splitText(value: string, fallback: string[] = []): string[] {
+    const out = String(value || "").split(/[,，;；\n]+/).map(v => v.trim()).filter(Boolean);
+    return out.length ? out : fallback.slice();
+}
 
-    const dialog = new Dialog({
-        title: "虚拟文件夹",
-        content: `<div class="b3-dialog__content syfe-afolder">
-            <div class="syfe-afolder__bar">
-                <input class="b3-text-field syfe-afolder__search" id="syfe-afolder-search" placeholder="搜索标题、路径或标签">
-                <label class="syfe-afolder__toggle"><input type="checkbox" id="syfe-afolder-related" checked> 仅显示有关系的笔记</label>
-                <button class="b3-button b3-button--outline" id="syfe-afolder-reload">重新扫描</button>
+function fmtTime(ms: number): string {
+    if (!ms) return "";
+    const date = new Date(ms);
+    if (Number.isNaN(date.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function shortPath(path: string): string {
+    return String(path || "").replace(/^\/data\/?/, "/") || "/";
+}
+
+function lastPathPart(path: string): string {
+    const parts = String(path || "").replace(/\\/g, "/").split("/").filter(Boolean);
+    return parts[parts.length - 1] || "";
+}
+
+function nodeIcon(node: VirtualFolderNode, hasChildren: boolean): string {
+    const raw = String(node.icon || "").trim();
+    if (raw && !raw.startsWith("icon")) {
+        // 思源图标属性是十六进制码点（如 1f604）或自定义表情文件名，按思源同样规则转换
+        const html = unicode2Emoji(raw, "syfe-afolder__emoji");
+        if (html) return html;
+        // 已是字面 emoji/图片文件名的，直接显示
+        if (!/^[0-9a-fA-F-]+$/.test(raw)) return `<span class="syfe-afolder__emoji">${esc(raw)}</span>`;
+    }
+    return iconSvg(raw.startsWith("icon") ? raw : (hasChildren ? "iconFolder" : "iconDoc"));
+}
+
+async function copyText(text: string): Promise<boolean> {
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+            return true;
+        }
+    } catch {
+        // fallback below
+    }
+    try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        ta.remove();
+        return ok;
+    } catch {
+        return false;
+    }
+}
+
+function promptText(title: string, initial = "", placeholder = ""): Promise<string | null> {
+    return new Promise(resolve => {
+        let done = false;
+        const dialog = new Dialog({
+            title,
+            width: "480px",
+            content: `<div class="b3-dialog__content syfe-afolder-dialog">
+                <input class="b3-text-field fn__block syfe-afolder-prompt__input" value="${esc(initial)}" placeholder="${esc(placeholder)}" />
             </div>
-            <div class="syfe-afolder__stats" id="syfe-afolder-stats">正在扫描 frontmatter 关系…</div>
-            <div class="syfe-afolder__body">
-                <div class="syfe-afolder__tree" id="syfe-afolder-tree"></div>
-                <div class="syfe-afolder__detail" id="syfe-afolder-detail"></div>
-            </div>
-        </div>`,
-        width: "980px",
-        height: "700px",
-    });
-    const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
-    const searchEl = q("#syfe-afolder-search") as HTMLInputElement;
-    const relatedEl = q("#syfe-afolder-related") as HTMLInputElement;
-    const reloadBtn = q("#syfe-afolder-reload") as HTMLButtonElement;
-    const statsEl = q("#syfe-afolder-stats");
-    const treeEl = q("#syfe-afolder-tree");
-    const detailEl = q("#syfe-afolder-detail");
-
-    const nodeOf = (path: string): VirtualFolderNode | undefined => graph?.nodes.get(path);
-
-    const detailHtml = (node: VirtualFolderNode): string => {
-        const fields = Object.entries(node.fields)
-            .filter(([k, v]) => !["title", "tags", "tag", "parent", "parents", "up", "children", "child", "父级", "子级"].includes(k) && String(v || "").trim())
-            .slice(0, 8)
-            .map(([k, v]) => `<div class="syfe-afolder__field"><span>${esc(k)}</span><b>${esc(v)}</b></div>`)
-            .join("");
-        const links = (paths: string[], empty: string) => {
-            if (!paths.length) return `<div class="syfe-afolder__muted">${esc(empty)}</div>`;
-            return paths.map(p => {
-                const n = nodeOf(p);
-                return `<button class="syfe-afolder__chip" data-select="${esc(p)}">${esc(n?.title || p)}</button>`;
-            }).join("");
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel syfe-afolder-prompt__cancel">取消</button>
+                <button class="b3-button b3-button--text syfe-afolder-prompt__ok">确定</button>
+            </div>`,
+            destroyCallback: () => {
+                if (done) return;
+                done = true;
+                resolve(null);
+            },
+        });
+        const input = dialog.element.querySelector(".syfe-afolder-prompt__input") as HTMLInputElement;
+        const finish = (value: string | null) => {
+            if (done) return;
+            done = true;
+            dialog.destroy();
+            resolve(value);
         };
-        return `<div class="syfe-afolder__detailhead">
-                <div class="syfe-afolder__detailtitle">${esc(node.title)}</div>
-                <div class="syfe-afolder__detailpath">${esc(shortPath(node.path))}</div>
+        dialog.element.querySelector(".syfe-afolder-prompt__cancel")?.addEventListener("click", () => finish(null));
+        dialog.element.querySelector(".syfe-afolder-prompt__ok")?.addEventListener("click", () => {
+            const value = input.value.trim();
+            if (!value) {
+                showMessage("不能为空", 2200, "error");
+                input.focus();
+                return;
+            }
+            finish(value);
+        });
+        input.addEventListener("keydown", event => {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                dialog.element.querySelector<HTMLButtonElement>(".syfe-afolder-prompt__ok")?.click();
+            } else if (event.key === "Escape") {
+                event.preventDefault();
+                finish(null);
+            }
+        });
+        window.setTimeout(() => {
+            input.focus();
+            input.select();
+        }, 30);
+    });
+}
+
+function confirmAction(title: string, message: string, okLabel = "继续"): Promise<boolean> {
+    return new Promise(resolve => {
+        let done = false;
+        const dialog = new Dialog({
+            title,
+            width: "520px",
+            content: `<div class="b3-dialog__content syfe-afolder-dialog">
+                <div class="syfe-afolder-confirm__text">${esc(message)}</div>
             </div>
-            <div class="syfe-afolder__actions">
-                <button class="b3-button b3-button--text" id="syfe-afolder-open">打开笔记</button>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel syfe-afolder-confirm__cancel">取消</button>
+                <button class="b3-button b3-button--text syfe-afolder-confirm__ok">${esc(okLabel)}</button>
+            </div>`,
+            destroyCallback: () => {
+                if (done) return;
+                done = true;
+                resolve(false);
+            },
+        });
+        const finish = (value: boolean) => {
+            if (done) return;
+            done = true;
+            dialog.destroy();
+            resolve(value);
+        };
+        dialog.element.querySelector(".syfe-afolder-confirm__cancel")?.addEventListener("click", () => finish(false));
+        dialog.element.querySelector(".syfe-afolder-confirm__ok")?.addEventListener("click", () => finish(true));
+    });
+}
+
+function panelInnerHtml(): string {
+    return `<div class="syfe-afolder__hero">
+                <div>
+                    <div class="syfe-afolder__hero-title">虚拟文件夹 <span class="syfe-afolder__hero-badge">Abstract Folder</span></div>
+                    <div class="syfe-afolder__hero-sub">思源文档属性驱动 · 多父级 · 文件即文件夹 · 不移动真实文档</div>
+                </div>
+                <div class="syfe-afolder__hero-stats" id="syfe-afolder-stats">准备读取…</div>
             </div>
-            <div class="syfe-afolder__tags">${node.tags.slice(0, 12).map(t => `<span class="syfe-afolder__tag">#${esc(t)}</span>`).join("")}</div>
-            <div class="syfe-afolder__section"><h4>父级</h4>${links(node.parents, "没有父级")}</div>
-            <div class="syfe-afolder__section"><h4>子级</h4>${links(node.children, "没有子级")}</div>
-            ${fields ? `<div class="syfe-afolder__section"><h4>属性</h4>${fields}</div>` : ""}
-            <div class="syfe-afolder__hint">关系来自 frontmatter 的 parent / children 字段；移动文件不会改变这棵树。</div>`;
+            <div class="syfe-afolder__bar">
+                <div class="syfe-afolder__searchwrap">
+                    ${iconSvg("iconSearch")}
+                    <input class="b3-text-field syfe-afolder__search" id="syfe-afolder-search" placeholder="搜索标题、别名、路径、标签或属性值…">
+                    <button class="syfe-afolder__clear" id="syfe-afolder-clear" title="清空搜索">×</button>
+                </div>
+                <select class="b3-select syfe-afolder__group" id="syfe-afolder-group" title="分组视图"></select>
+                <div class="syfe-afolder__seg" role="group" aria-label="视图">
+                    <button data-view="tree" class="syfe-afolder__segbtn is-active" title="树视图">${iconSvg("iconList")}树</button>
+                    <button data-view="column" class="syfe-afolder__segbtn" title="列视图">${iconSvg("iconLayout")}列</button>
+                </div>
+                <select class="b3-select syfe-afolder__sort" id="syfe-afolder-sort" title="排序方式">
+                    ${SORT_OPTIONS.map(o => `<option value="${o.value}">${esc(o.label)}</option>`).join("")}
+                </select>
+                <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-order" title="切换升降序">↑</button>
+                <label class="syfe-afolder__check" title="只显示有父子关系的文档"><input type="checkbox" id="syfe-afolder-related"> 有关系</label>
+                <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-expand" title="展开全部">${iconSvg("iconDown")}</button>
+                <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-collapse" title="折叠全部">${iconSvg("iconUp")}</button>
+                <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-refresh" title="重新扫描属性">${iconSvg("iconRefresh")}</button>
+                <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-more" title="更多操作">${iconSvg("iconMore")}</button>
+            </div>
+            <div class="syfe-afolder__body">
+                <div class="syfe-afolder__main" id="syfe-afolder-main"></div>
+                <aside class="syfe-afolder__detail" id="syfe-afolder-detail"></aside>
+            </div>
+            <div class="syfe-afolder__foot">
+                <span id="syfe-afolder-foot-text">拖动文档到另一个文档 = 移动父级；按住 Ctrl/Cmd 拖动 = 增加一个父级；双击打开。</span>
+            </div>`;
+}
+
+export interface AbstractFolderPanelHandle {
+    reload: () => Promise<void>;
+    destroy: () => void;
+}
+
+/**
+ * 把虚拟文件夹面板挂到任意容器：Dialog 浮层、页签、独立窗口、侧边 dock 共用同一份实现。
+ * root 已经带 syfe-afolder 类（Dialog 直接把内容写在 b3-dialog__content 上）时不再重复渲染。
+ */
+export function mountAbstractFolderPanel(
+    plugin: any,
+    root: HTMLElement,
+    opts: {variant?: "dialog" | "dock"} = {},
+): AbstractFolderPanelHandle {
+    let graph: VirtualFolderGraph | null = null;
+    let settings: VirtualFolderSettings = readVirtualFolderSettings(plugin);
+    let selected = "";
+    let selectedParent = "";
+    let query = "";
+    let viewStyle: VirtualViewStyle = settings.viewStyle;
+    let sortKey: VirtualSortKey = settings.sortKey;
+    let sortOrder: VirtualSortOrder = settings.sortOrder;
+    let activeGroupId = "";
+    let collapsed = new Set<string>();
+    let columnPath: string[] = [];
+    let loading = false;
+    let migrating = false;
+    let statusText = "";
+    let renderedCount = 0;
+    let renderLimitHit = false;
+    let uiSaveTimer = 0;
+
+    // dock/页签里 root 是空的挂载点，需要先渲染面板；Dialog 则复用已经渲染好的内容
+    let host = root;
+    if (!host.classList.contains("syfe-afolder")) {
+        host.innerHTML = `<div class="syfe-afolder${opts.variant === "dock" ? " syfe-afolder--dock" : ""}">${panelInnerHtml()}</div>`;
+        host = host.firstElementChild as HTMLElement;
+    }
+
+    const q = (sel: string): HTMLElement => host.querySelector(sel) as HTMLElement;
+    const qInput = (sel: string): HTMLInputElement => q(sel) as HTMLInputElement;
+    const qSelect = (sel: string): HTMLSelectElement => q(sel) as HTMLSelectElement;
+    const qButton = (sel: string): HTMLButtonElement => q(sel) as HTMLButtonElement;
+    const searchEl = qInput("#syfe-afolder-search");
+    const clearEl = qButton("#syfe-afolder-clear");
+    const groupEl = qSelect("#syfe-afolder-group");
+    const sortEl = qSelect("#syfe-afolder-sort");
+    const orderEl = qButton("#syfe-afolder-order");
+    const relatedEl = qInput("#syfe-afolder-related");
+    const statsEl = q("#syfe-afolder-stats");
+    const mainEl = q("#syfe-afolder-main");
+    const detailEl = q("#syfe-afolder-detail");
+    const footEl = q("#syfe-afolder-foot-text");
+    const moreEl = qButton("#syfe-afolder-more");
+    const refreshEl = qButton("#syfe-afolder-refresh");
+    const expandEl = qButton("#syfe-afolder-expand");
+    const collapseEl = qButton("#syfe-afolder-collapse");
+
+    const nodeOf = (id: string): VirtualFolderNode | undefined => graph?.nodes.get(id);
+    const titleOf = (id: string): string => nodeOf(id)?.title || id;
+    const activeGroup = (): VirtualFolderGroup | undefined =>
+        settings.groups.find(group => group.id === activeGroupId);
+
+    const saveUi = () => {
+        if (uiSaveTimer) window.clearTimeout(uiSaveTimer);
+        uiSaveTimer = window.setTimeout(() => {
+            const data = {
+                viewStyle, sortKey, sortOrder, activeGroupId,
+                collapsed: [...collapsed].slice(0, 2000),
+            };
+            try {
+                const result = plugin?.saveData?.(UI_KEY, data);
+                if (result && typeof result.catch === "function") result.catch(() => undefined);
+            } catch {
+                // 记忆展开状态失败不影响使用
+            }
+        }, 350);
     };
 
-    const renderDetail = () => {
-        const node = selected ? nodeOf(selected) : undefined;
-        detailEl.innerHTML = node ? detailHtml(node) : `<div class="syfe-afolder__placeholder">从左侧选择一篇笔记</div>`;
-        if (!node) return;
-        detailEl.querySelector("#syfe-afolder-open")?.addEventListener("click", () => {
-            if (plugin?.openFile) plugin.openFile(node.path);
-        });
-        detailEl.querySelectorAll<HTMLElement>("[data-select]").forEach(el => {
-            el.addEventListener("click", () => {
-                selected = el.dataset.select || "";
-                renderTree();
-                renderDetail();
-            });
-        });
+    const restoreUi = async () => {
+        try {
+            const raw = await plugin?.loadData?.(UI_KEY);
+            const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+            if (!data || typeof data !== "object") return;
+            if (data.viewStyle === "tree" || data.viewStyle === "column") viewStyle = data.viewStyle;
+            if (["name", "updated", "created", "thermal", "rot", "gravity"].includes(data.sortKey)) sortKey = data.sortKey;
+            if (data.sortOrder === "asc" || data.sortOrder === "desc") sortOrder = data.sortOrder;
+            if (typeof data.activeGroupId === "string") activeGroupId = data.activeGroupId;
+            if (Array.isArray(data.collapsed)) collapsed = new Set(data.collapsed.map((v: unknown) => String(v)));
+        } catch {
+            // 忽略损坏的 UI 记忆
+        }
     };
 
-    const nodeRow = (path: string, depth: number, ancestors: Set<string>): string => {
-        if (renderedCount >= MAX_TREE_NODES) return "";
-        const node = nodeOf(path);
+    const groupScope = (): Set<string> | null => {
+        const group = activeGroup();
+        const g = graph;
+        if (!group || !g) return null;
+        const roots = group.roots.filter(id => g.nodes.has(id));
+        if (!roots.length) return new Set();
+        const scope = new Set<string>();
+        const queue = roots.slice();
+        const guard = new Set<string>();
+        while (queue.length) {
+            const id = queue.shift() as string;
+            if (!id || scope.has(id) || guard.has(id)) continue;
+            guard.add(id);
+            scope.add(id);
+            for (const child of g.nodes.get(id)?.children || []) queue.push(child);
+        }
+        return scope;
+    };
+
+    const baseName = (node: VirtualFolderNode): string => {
+        if (settings.showAliases && node.alias.length) return node.alias[0];
+        return node.title;
+    };
+
+    const displayName = (node: VirtualFolderNode, parentId = ""): string => {
+        if (!graph) return baseName(node);
+        const base = baseName(node);
+        const siblings = parentId
+            ? (graph.nodes.get(parentId)?.children || [])
+            : (activeGroup()?.roots || graph.roots);
+        const same = siblings.filter(id => {
+            const sibling = graph?.nodes.get(id);
+            return sibling ? baseName(sibling) === base : false;
+        });
+        if (same.length <= 1) return base;
+        const pathLabel = shortPath(node.hpath).replace(/^\/+/, "") || node.name;
+        const samePath = same.filter(id => {
+            const sibling = graph?.nodes.get(id);
+            return sibling ? (shortPath(sibling.hpath).replace(/^\/+/, "") || sibling.name) === pathLabel : false;
+        });
+        return `${base} · ${pathLabel}${samePath.length > 1 ? ` · ${node.id.slice(-4)}` : ""}`;
+    };
+
+    const subtreeHasRelation = (id: string): boolean => {
+        if (!graph) return false;
+        const queue = [id];
+        const seen = new Set<string>();
+        while (queue.length) {
+            const current = queue.shift() as string;
+            if (!current || seen.has(current)) continue;
+            seen.add(current);
+            const node = graph.nodes.get(current);
+            if (!node) continue;
+            if (node.parents.length || node.children.length) return true;
+            for (const child of node.children) queue.push(child);
+        }
+        return false;
+    };
+
+    const visibleRoots = (): string[] => {
+        if (!graph) return [];
+        const group = activeGroup();
+        let roots = group ? group.roots.filter(id => graph?.nodes.has(id)) : graph.roots.slice();
+        roots = roots.filter(id => {
+            const node = graph?.nodes.get(id);
+            return !!node && !node.hidden;
+        });
+        if (settings.relatedOnly) roots = roots.filter(id => subtreeHasRelation(id));
+        return sortVirtualIds(roots, graph, sortKey, sortOrder, settings.foldersFirst);
+    };
+
+    const searchHits = (): string[] => {
+        if (!graph) return [];
+        const needle = query.toLowerCase();
+        const scope = groupScope();
+        const out: string[] = [];
+        for (const node of graph.nodes.values()) {
+            if (scope && !scope.has(node.id)) continue;
+            if (!settings.showHidden && node.hidden) continue;
+            const hay = [
+                node.title, node.rawTitle, node.name, node.hpath, node.path,
+                ...node.alias, ...node.tags,
+                ...Object.entries(node.attrs).map(([k, v]) => `${k} ${v}`),
+            ].join("\n").toLowerCase();
+            if (!hay.includes(needle)) continue;
+            out.push(node.id);
+            if (out.length >= MAX_SEARCH) break;
+        }
+        return sortVirtualIds(out, graph, sortKey, sortOrder, settings.foldersFirst);
+    };
+
+    const rowHtml = (id: string, depth: number, parentId: string, ancestors: Set<string>): string => {
+        if (!graph || renderedCount >= MAX_TREE_RENDER) {
+            renderLimitHit = true;
+            return "";
+        }
+        const node = graph.nodes.get(id);
         if (!node) return "";
+        if (ancestors.has(id)) {
+            return `<div class="syfe-afolder__cycle" style="padding-left:${depth * 15 + 22}px">↻ 循环引用：${esc(displayName(node, parentId))}</div>`;
+        }
         renderedCount++;
         const hasChildren = node.children.length > 0;
-        const isCollapsed = collapsed.has(path);
-        const active = path === selected ? " is-active" : "";
+        const isCollapsed = collapsed.has(id);
+        const active = id === selected ? " is-active" : "";
+        const hidden = node.hidden ? " is-hidden" : "";
+        const multi = node.parents.length > 1
+            ? `<span class="syfe-afolder__badge syfe-afolder__badge--multi" title="出现在 ${node.parents.length} 个父级下">${node.parents.length} 父级</span>` : "";
+        const hiddenBadge = node.hidden ? `<span class="syfe-afolder__badge">隐藏</span>` : "";
         const caret = hasChildren
-            ? `<button class="syfe-afolder__caret" data-toggle="${esc(path)}" title="${isCollapsed ? "展开" : "折叠"}">${isCollapsed ? "▸" : "▾"}</button>`
+            ? `<button class="syfe-afolder__caret" data-toggle="${esc(id)}" title="${isCollapsed ? "展开" : "折叠"}">${isCollapsed ? "▸" : "▾"}</button>`
             : `<span class="syfe-afolder__caret is-empty"></span>`;
-        let html = `<div class="syfe-afolder__node${active}" data-path="${esc(path)}" style="padding-left:${depth * 14 + 4}px">
-            ${caret}<span class="syfe-afolder__name" data-select="${esc(path)}">${esc(node.title)}</span>
-            ${node.children.length ? `<span class="syfe-afolder__count">${node.children.length}</span>` : ""}
+        let html = `<div class="syfe-afolder__node${active}${hidden}" data-id="${esc(id)}" data-parent="${esc(parentId)}" data-depth="${depth}" draggable="true" style="padding-left:${depth * 15 + 4}px" title="${esc(node.title)}\n${esc(shortPath(node.hpath))}">
+            <span class="syfe-afolder__rail" aria-hidden="true"></span>
+            ${caret}
+            ${settings.showIcons ? `<span class="syfe-afolder__icon">${nodeIcon(node, hasChildren)}</span>` : ""}
+            <button class="syfe-afolder__name" data-select="${esc(id)}">${esc(displayName(node, parentId))}</button>
+            ${multi}${hiddenBadge}
+            ${hasChildren ? `<span class="syfe-afolder__count">${node.children.length}</span>` : ""}
         </div>`;
         if (hasChildren && !isCollapsed) {
             const next = new Set(ancestors);
-            next.add(path);
-            for (const child of node.children) {
-                if (next.has(child)) {
-                    html += `<div class="syfe-afolder__cycle" style="padding-left:${(depth + 1) * 14 + 4}px">↻ 循环引用：${esc(nodeOf(child)?.title || child)}</div>`;
-                    continue;
-                }
-                html += nodeRow(child, depth + 1, next);
+            next.add(id);
+            for (const child of sortVirtualIds(node.children, graph, sortKey, sortOrder, settings.foldersFirst)) {
+                html += rowHtml(child, depth + 1, id, next);
+                if (renderLimitHit) break;
             }
         }
         return html;
     };
 
+    const rootDropHtml = (): string =>
+        `<div class="syfe-afolder__rootdrop" id="syfe-afolder-rootdrop" title="拖动到这里，清空父级并设为根">
+            ${iconSvg("iconUp")} 拖到这里设为根
+        </div>`;
+
     const renderTree = () => {
         if (!graph) return;
         renderedCount = 0;
+        renderLimitHit = false;
+        positionColumnState();
+        mainEl.classList.toggle("is-rainbow", settings.rainbowIndents);
         if (query) {
-            const needle = query.toLowerCase();
-            const hits = [...graph.nodes.values()].filter(n =>
-                [n.title, n.path, ...n.tags].join("\n").toLowerCase().includes(needle)
-            ).slice(0, MAX_SEARCH);
-            treeEl.innerHTML = hits.length
-                ? hits.map(n => `<div class="syfe-afolder__node${n.path === selected ? " is-active" : ""}" data-path="${esc(n.path)}">
-                    <span class="syfe-afolder__name" data-select="${esc(n.path)}">${esc(n.title)}</span>
-                    <span class="syfe-afolder__count">${n.children.length}</span>
-                </div>`).join("")
-                : `<div class="syfe-afolder__placeholder">没有匹配的笔记</div>`;
-            if (hits.length >= MAX_SEARCH) {
-                treeEl.insertAdjacentHTML("beforeend", `<div class="syfe-afolder__more">仅显示前 ${MAX_SEARCH} 条</div>`);
-            }
+            const hits = searchHits();
+            mainEl.innerHTML = hits.length
+                ? `<div class="syfe-afolder__searchhead">搜索到 ${hits.length} 篇文档${hits.length >= MAX_SEARCH ? "（仅显示前 400 条）" : ""}</div>` +
+                    hits.map(id => {
+                        const node = graph?.nodes.get(id);
+                        if (!node) return "";
+                        return `<div class="syfe-afolder__node syfe-afolder__node--search${id === selected ? " is-active" : ""}" data-id="${esc(id)}" data-parent="">
+                            ${settings.showIcons ? `<span class="syfe-afolder__icon">${nodeIcon(node, node.children.length > 0)}</span>` : ""}
+                            <button class="syfe-afolder__name" data-select="${esc(id)}">${esc(displayName(node))}</button>
+                            <span class="syfe-afolder__path">${esc(shortPath(node.hpath))}</span>
+                        </div>`;
+                    }).join("")
+                : `<div class="syfe-afolder__placeholder">没有匹配的文档</div>`;
             return;
         }
-        let roots = graph.roots.slice();
-        if (relatedOnly) {
-            roots = roots.filter(p => (nodeOf(p)?.children.length || 0) > 0);
-            // 纯环没有根:把环上的节点补进来,否则会显示成空树
-            if (!roots.length && graph.cycles.length) {
-                roots = [...new Set(graph.cycles.map(c => c[0]))];
-            }
-        }
+        const roots = visibleRoots();
         if (!roots.length) {
-            treeEl.innerHTML = `<div class="syfe-afolder__placeholder">还没有 parent / children 关系。在笔记 frontmatter 里写 <code>parent: "[[父笔记]]"</code> 或 <code>children: ["[[子笔记]]"]</code>。</div>`;
+            mainEl.innerHTML = `${rootDropHtml()}<div class="syfe-afolder__placeholder">
+                <b>还没有可显示的虚拟文件夹</b><br>
+                在文档属性里添加 <code>${esc(parentPropertyKey(settings))}</code>，值为 <code>[[父文档]]</code> 或思源链接；<br>
+                也可以点「更多」→「从物理目录构建关系…」，按当前目录层级批量生成。
+            </div>`;
             return;
         }
-        treeEl.innerHTML = roots.map(p => nodeRow(p, 0, new Set())).join("")
-            || `<div class="syfe-afolder__placeholder">关系树为空</div>`;
+        let html = rootDropHtml();
+        html += roots.map(id => rowHtml(id, 0, "", new Set())).join("");
+        if (settings.showHidden && !activeGroup() && graph.hiddenRoots.length) {
+            html += `<div class="syfe-afolder__sectionhead">隐藏节点</div>` +
+                graph.hiddenRoots.map(id => rowHtml(id, 0, "__hidden__", new Set())).join("");
+        }
         if (graph.cycles.length) {
-            const cycleRoots = [...new Set(graph.cycles.map(c => c[0]))].filter(p => !roots.includes(p));
+            const cycleRoots = [...new Set(graph.cycles.map(c => c[0]))]
+                .filter(id => graph?.nodes.has(id) && !roots.includes(id));
             if (cycleRoots.length) {
-                treeEl.insertAdjacentHTML("beforeend", `<div class="syfe-afolder__cyclehead">循环引用</div>` +
-                    cycleRoots.map(p => nodeRow(p, 0, new Set())).join(""));
+                html += `<div class="syfe-afolder__sectionhead syfe-afolder__sectionhead--error">循环引用</div>` +
+                    cycleRoots.map(id => rowHtml(id, 0, "", new Set())).join("");
             }
         }
-        if (renderedCount >= MAX_TREE_NODES) {
-            treeEl.insertAdjacentHTML("beforeend", `<div class="syfe-afolder__more">树节点过多，仅显示前 ${MAX_TREE_NODES} 个</div>`);
-        }
+        if (renderLimitHit) html += `<div class="syfe-afolder__more">树节点过多，仅显示前 ${MAX_TREE_RENDER} 个；可用搜索或分组缩小范围</div>`;
+        mainEl.innerHTML = html;
     };
 
-    const updateStats = () => {
+    const columnRowHtml = (id: string, columnIndex: number, parentId: string): string => {
+        const node = graph?.nodes.get(id);
+        if (!node) return "";
+        const active = id === selected ? " is-active" : "";
+        const hasChildren = node.children.length > 0;
+        return `<div class="syfe-afolder__node syfe-afolder__node--column${active}" data-id="${esc(id)}" data-parent="${esc(parentId)}" data-column="${columnIndex}" draggable="true" title="${esc(node.title)}\n${esc(shortPath(node.hpath))}">
+            ${settings.showIcons ? `<span class="syfe-afolder__icon">${nodeIcon(node, hasChildren)}</span>` : ""}
+            <button class="syfe-afolder__name" data-select="${esc(id)}">${esc(displayName(node, parentId))}</button>
+            ${node.parents.length > 1 ? `<span class="syfe-afolder__badge syfe-afolder__badge--multi">${node.parents.length}</span>` : ""}
+            ${hasChildren ? `<span class="syfe-afolder__count">${node.children.length}</span>` : ""}
+            ${hasChildren ? `<span class="syfe-afolder__chev">›</span>` : ""}
+        </div>`;
+    };
+
+    const positionColumnState = () => {
+        if (!graph) {
+            columnPath = [];
+            return;
+        }
+        columnPath = columnPath.filter(id => graph?.nodes.has(id)).slice(0, 12);
+    };
+
+    const renderColumns = () => {
         if (!graph) return;
-        const bits = [
-            `${graph.nodes.size} 篇笔记`,
-            `${graph.relations} 条关系`,
-            `${graph.roots.filter(p => (nodeOf(p)?.children.length || 0) > 0).length} 个根`,
-            `扫描 ${graph.scanned} 个 Markdown`,
+        positionColumnState();
+        if (query) {
+            renderTree();
+            return;
+        }
+        const roots = visibleRoots();
+        if (!roots.length) {
+            mainEl.innerHTML = rootDropHtml() + `<div class="syfe-afolder__placeholder">还没有可显示的虚拟文件夹</div>`;
+            return;
+        }
+        const columns: Array<{label: string; parentId: string; ids: string[]}> = [
+            {label: activeGroup()?.name || "根", parentId: "", ids: roots.slice(0, MAX_COLUMN_ROWS)},
         ];
+        for (const id of columnPath) {
+            const node = graph.nodes.get(id);
+            if (!node || !node.children.length) break;
+            columns.push({
+                label: displayName(node),
+                parentId: id,
+                ids: sortVirtualIds(node.children, graph, sortKey, sortOrder, settings.foldersFirst).slice(0, MAX_COLUMN_ROWS),
+            });
+        }
+        mainEl.innerHTML = `<div class="syfe-afolder__columns">` + columns.map((column, index) =>
+            `<div class="syfe-afolder__column">
+                <div class="syfe-afolder__column-head" title="${esc(column.label)}">${esc(column.label)}</div>
+                <div class="syfe-afolder__column-body">
+                    ${column.ids.length
+                        ? column.ids.map(id => columnRowHtml(id, index, column.parentId)).join("")
+                        : `<div class="syfe-afolder__muted" style="padding:12px">空</div>`}
+                </div>
+            </div>`,
+        ).join("") + `</div>`;
+    };
+
+    const renderStats = () => {
+        if (!graph) {
+            statsEl.textContent = statusText || "准备读取…";
+            return;
+        }
+        if (statusText) {
+            statsEl.textContent = statusText;
+            return;
+        }
+        const bits = [
+            `${graph.nodes.size} 篇文档`,
+            `${graph.edges.length} 条关系`,
+            `${graph.roots.length} 个根`,
+            `扫描 ${graph.scanned}`,
+        ];
+        if (graph.hiddenRoots.length) bits.push(`${graph.hiddenRoots.length} 个隐藏根`);
+        if (graph.unresolved.length) bits.push(`${graph.unresolved.length} 条未解析`);
         if (graph.cycles.length) bits.push(`${graph.cycles.length} 处循环`);
-        if (graph.truncated) bits.push("已达文件上限");
+        if (graph.truncated) bits.push("已达扫描上限");
         statsEl.textContent = bits.join(" · ");
     };
 
+    const detailAttrs = (node: VirtualFolderNode): string => {
+        const rows = Object.entries(node.attrs)
+            .filter(([key, value]) => (key.startsWith("custom-") || key === "memo") && String(value || "").trim())
+            .slice(0, 20)
+            .map(([key, value]) => `<div class="syfe-afolder__field"><span>${esc(key)}</span><b title="${esc(value)}">${esc(value)}</b></div>`)
+            .join("");
+        return rows || `<div class="syfe-afolder__muted">没有自定义属性</div>`;
+    };
+
+    const chip = (id: string, role: "parent" | "child", removable = false): string => {
+        const node = nodeOf(id);
+        if (!node) return "";
+        return `<span class="syfe-afolder__chipwrap">
+            <button class="syfe-afolder__chip" data-chip-id="${esc(id)}" data-chip-role="${role}" title="${esc(node.title)}">${esc(displayName(node))}</button>
+            ${removable ? `<button class="syfe-afolder__chipx" data-remove-parent="${esc(id)}" title="从这个父级移除">×</button>` : ""}
+        </span>`;
+    };
+
+    const detailHtml = (node: VirtualFolderNode): string => {
+        const parents = node.parents.map(id => chip(id, "parent", true)).join("");
+        const children = node.children.map(id => chip(id, "child")).join("");
+        return `<div class="syfe-afolder__detailhead">
+                <div class="syfe-afolder__detailicon">${nodeIcon(node, node.children.length > 0)}</div>
+                <div class="syfe-afolder__detailtitles">
+                    <div class="syfe-afolder__detailtitle">${esc(displayName(node))}</div>
+                    ${node.alias.length ? `<div class="syfe-afolder__detailalias">别名：${esc(node.alias.join(" / "))}</div>` : ""}
+                    <div class="syfe-afolder__detailpath" title="${esc(node.hpath)}">${esc(shortPath(node.hpath))} · ${esc(node.notebook || node.box)}</div>
+                </div>
+            </div>
+            <div class="syfe-afolder__actions">
+                <button class="b3-button b3-button--text" data-action="open">打开</button>
+                <button class="b3-button b3-button--text" data-action="new-child">新建子文档</button>
+                <button class="b3-button b3-button--text" data-action="add-parent">添加父级</button>
+            </div>
+            <div class="syfe-afolder__tags">
+                ${node.tags.slice(0, 12).map(t => `<span class="syfe-afolder__tag">#${esc(t)}</span>`).join("")}
+                ${node.hidden ? `<span class="syfe-afolder__tag syfe-afolder__tag--warn">隐藏</span>` : ""}
+                ${node.parents.length > 1 ? `<span class="syfe-afolder__tag syfe-afolder__tag--multi">多父级 ${node.parents.length}</span>` : ""}
+            </div>
+            <div class="syfe-afolder__section">
+                <h4>父级 <span>${node.parents.length}</span></h4>
+                <div class="syfe-afolder__chips">${parents || `<span class="syfe-afolder__muted">没有父级（根节点）</span>`}</div>
+            </div>
+            <div class="syfe-afolder__section">
+                <h4>子级 <span>${node.children.length}</span></h4>
+                <div class="syfe-afolder__chips">${children || `<span class="syfe-afolder__muted">没有子级</span>`}</div>
+            </div>
+            <div class="syfe-afolder__section">
+                <h4>属性</h4>
+                ${detailAttrs(node)}
+            </div>
+            <div class="syfe-afolder__meta">
+                <span>创建 ${fmtTime(node.createdMs) || "—"}</span>
+                <span>更新 ${fmtTime(node.updatedMs) || "—"}</span>
+            </div>
+            <div class="syfe-afolder__detailactions">
+                <button class="b3-button b3-button--outline" data-action="rename">重命名</button>
+                <button class="b3-button b3-button--outline" data-action="make-root" ${node.parents.length ? "" : "disabled"}>设为根</button>
+                <button class="b3-button b3-button--outline" data-action="copy-link">复制链接</button>
+                <button class="b3-button b3-button--outline syfe-afolder__danger" data-action="delete">删除</button>
+            </div>
+            <div class="syfe-afolder__hint">关系字段：${esc(parentPropertyKey(settings))} / ${esc((settings.childProps || []).join(", "))}。拖动=移动，Ctrl/Cmd+拖动=增加父级。</div>`;
+    };
+
+    const renderDetail = () => {
+        if (!graph) {
+            detailEl.innerHTML = `<div class="syfe-afolder__placeholder">读取文档属性中…</div>`;
+            return;
+        }
+        const node = selected ? nodeOf(selected) : undefined;
+        if (!node) {
+            const current = getCurrentDocId();
+            detailEl.innerHTML = `<div class="syfe-afolder__placeholder">
+                从左侧选择一篇文档${current ? "<br>当前文档不在虚拟文件夹中" : ""}<br>
+                <span class="syfe-afolder__muted">关系来自思源文档属性，不会移动真实文档。</span>
+            </div>`;
+            return;
+        }
+        detailEl.innerHTML = detailHtml(node);
+        detailEl.querySelectorAll<HTMLElement>("[data-action]").forEach(el => {
+            el.addEventListener("click", () => void handleDetailAction(el.dataset.action || "", node));
+        });
+        detailEl.querySelectorAll<HTMLElement>("[data-chip-id]").forEach(el => {
+            el.addEventListener("click", () => {
+                const id = el.dataset.chipId || "";
+                if (!graph?.nodes.has(id)) return;
+                selected = id;
+                selectedParent = el.dataset.chipRole === "parent" ? node.id : "";
+                renderAll();
+            });
+        });
+        detailEl.querySelectorAll<HTMLElement>("[data-remove-parent]").forEach(el => {
+            el.addEventListener("click", event => {
+                event.stopPropagation();
+                const parentId = el.dataset.removeParent || "";
+                if (!parentId) return;
+                void (async () => {
+                    try {
+                        await removeNodeFromParent(node.id, parentId, graph as VirtualFolderGraph);
+                        showMessage("已从该父级移除", 2200, "info");
+                        await load();
+                    } catch (error) {
+                        showMessage(`移除失败：${(error as Error)?.message || error}`, 4200, "error");
+                    }
+                })();
+            });
+        });
+    };
+
+    const updateToolbar = () => {
+        sortEl.value = sortKey;
+        orderEl.textContent = sortOrder === "asc" ? "↑" : "↓";
+        orderEl.title = sortOrder === "asc" ? "升序（点击切换为降序）" : "降序（点击切换为升序）";
+        relatedEl.checked = settings.relatedOnly;
+        host.querySelectorAll<HTMLElement>("[data-view]").forEach(el => {
+            el.classList.toggle("is-active", el.dataset.view === viewStyle);
+        });
+        renderGroupSelect();
+    };
+
+    const renderGroupSelect = () => {
+        groupEl.innerHTML = `<option value="">全部文档</option>` +
+            settings.groups.map(group => `<option value="${esc(group.id)}">${esc(group.name)} (${group.roots.length})</option>`).join("") +
+            `<option value="__manage__">管理分组…</option>`;
+        groupEl.value = settings.groups.some(group => group.id === activeGroupId) ? activeGroupId : "";
+        if (!settings.groups.some(group => group.id === activeGroupId)) activeGroupId = "";
+    };
+
     const renderAll = () => {
-        updateStats();
-        renderTree();
+        renderStats();
+        if (viewStyle === "column") renderColumns();
+        else renderTree();
         renderDetail();
+        updateToolbar();
+        footEl.textContent = `${parentPropertyKey(settings)} / ${(settings.childProps || []).join(", ")} · 拖动文档到另一个文档=移动；Ctrl/Cmd+拖动=增加父级；双击打开`;
     };
 
     const load = async () => {
-        if (loading) return;
+        if (loading || migrating) return;
         loading = true;
-        reloadBtn.disabled = true;
-        statsEl.textContent = "正在扫描 frontmatter 关系…";
-        treeEl.innerHTML = `<div class="syfe-afolder__placeholder">读取中…</div>`;
+        refreshEl.disabled = true;
+        statusText = "正在读取思源文档属性…";
+        renderStats();
+        mainEl.innerHTML = `<div class="syfe-afolder__placeholder">读取 blocks.ial 属性中…</div>`;
         detailEl.innerHTML = `<div class="syfe-afolder__placeholder">读取中…</div>`;
         try {
-            graph = await scanVirtualFolderGraph();
-            if (selected && !graph.nodes.has(selected)) selected = "";
-            if (!selected && graph.roots.length) selected = graph.roots[0];
+            settings = readVirtualFolderSettings(plugin);
+            graph = await scanSiYuanVirtualFolderGraph(plugin);
+            const group = activeGroup();
+            if (group?.viewStyle) viewStyle = group.viewStyle;
+            if (group?.sortKey) sortKey = group.sortKey;
+            if (group?.sortOrder) sortOrder = group.sortOrder;
+            const current = getCurrentDocId();
+            if (!selected || !graph.nodes.has(selected)) {
+                selected = current && graph.nodes.has(current) ? current : "";
+            }
+            if (!selected) selected = visibleRoots()[0] || "";
+            if (!settings.showHidden && selected && nodeOf(selected)?.hidden) selected = "";
+            expandAncestors(selected);
+            if (selected && nodeOf(selected)) {
+                for (const parent of nodeOf(selected)?.parents || []) collapsed.delete(parent);
+            }
+            statusText = "";
             renderAll();
-        } catch (e) {
-            statsEl.textContent = `扫描失败：${(e as Error)?.message || String(e)}`;
-            treeEl.innerHTML = `<div class="syfe-afolder__placeholder">无法读取关系树</div>`;
+            requestAnimationFrame(revealSelected);
+        } catch (error) {
+            statusText = `扫描失败：${(error as Error)?.message || String(error)}`;
+            renderStats();
+            mainEl.innerHTML = `<div class="syfe-afolder__placeholder">无法读取虚拟文件夹<br><span class="syfe-afolder__muted">${esc((error as Error)?.message || String(error))}</span></div>`;
         } finally {
             loading = false;
-            reloadBtn.disabled = false;
+            refreshEl.disabled = false;
         }
     };
 
-    treeEl.addEventListener("click", (e) => {
-        const target = e.target as HTMLElement;
+    const revealSelected = () => {
+        if (!selected) return;
+        const row = mainEl.querySelector<HTMLElement>(`.syfe-afolder__node[data-id="${selected}"]`);
+        if (!row) return;
+        const rowRect = row.getBoundingClientRect();
+        const mainRect = mainEl.getBoundingClientRect();
+        if (rowRect.top < mainRect.top || rowRect.bottom > mainRect.bottom) {
+            mainEl.scrollTop += Math.round(rowRect.top - mainRect.top - 40);
+        }
+    };
+
+    const expandAncestors = (id: string) => {
+        if (!graph || !id) return;
+        let current = id;
+        const seen = new Set<string>();
+        while (current && !seen.has(current)) {
+            seen.add(current);
+            const node = graph.nodes.get(current);
+            if (!node) break;
+            for (const parent of node.parents) {
+                collapsed.delete(parent);
+                current = parent;
+            }
+            if (!node.parents.length) break;
+        }
+    };
+
+    const selectNode = (id: string, parentId = "") => {
+        if (!graph?.nodes.has(id)) return;
+        selected = id;
+        selectedParent = parentId;
+        renderAll();
+    };
+
+    const openDoc = (id: string) => {
+        if (!id) return;
+        openSiyuanLink(id, plugin?.app);
+    };
+
+    const handleDetailAction = async (action: string, node: VirtualFolderNode) => {
+        if (!graph) return;
+        if (action === "open") {
+            openDoc(node.id);
+        } else if (action === "new-child") {
+            const title = await promptText("新建子文档", "未命名文档", "文档标题");
+            if (title === null) return;
+            try {
+                const result = await createVirtualChild(node.id, title, graph);
+                await load();
+                if (graph.nodes.has(result.id)) selectNode(result.id);
+                else showMessage("已创建，但扫描索引尚未刷新，请点刷新", 3800, "info");
+                openDoc(result.id);
+            } catch (error) {
+                showMessage(`创建失败：${(error as Error)?.message || error}`, 5000, "error");
+            }
+        } else if (action === "add-parent") {
+            const target = await pickLinkTarget({kind: "doc", title: "选择要添加的父文档", initial: node.title});
+            if (!target) return;
+            try {
+                await setNodeParents(node.id, [target.id], graph, "add");
+                showMessage("已增加父级", 2200, "info");
+                await load();
+            } catch (error) {
+                showMessage(`操作失败：${(error as Error)?.message || error}`, 5000, "error");
+            }
+        } else if (action === "rename") {
+            const title = await promptText("重命名文档", node.title, "新的文档标题");
+            if (title === null) return;
+            try {
+                await renameVirtualNode(node.id, title);
+                await load();
+            } catch (error) {
+                showMessage(`重命名失败：${(error as Error)?.message || error}`, 5000, "error");
+            }
+        } else if (action === "make-root") {
+            try {
+                await makeNodeRoot(node.id, graph);
+                showMessage("已设为根节点", 2200, "info");
+                await load();
+            } catch (error) {
+                showMessage(`操作失败：${(error as Error)?.message || error}`, 5000, "error");
+            }
+        } else if (action === "copy-link") {
+            const text = `[${node.title}](siyuan://blocks/${node.id})`;
+            const ok = await copyText(text);
+            showMessage(ok ? "已复制文档链接" : "复制失败", 2200, ok ? "info" : "error");
+        } else if (action === "delete") {
+            const ok = await confirmAction("删除文档", `确定删除「${node.title}」？文档会进入思源删除流程，无法从虚拟文件夹撤销。`, "删除");
+            if (!ok) return;
+            try {
+                await deleteVirtualNode(node.id, graph);
+                selected = "";
+                await load();
+                showMessage("已删除", 2200, "info");
+            } catch (error) {
+                showMessage(`删除失败：${(error as Error)?.message || error}`, 5000, "error");
+            }
+        }
+    };
+
+    const moveNode = async (sourceId: string, targetId: string, addParent: boolean) => {
+        if (!graph || !sourceId || !targetId || sourceId === targetId) return;
+        const targetNode = graph.nodes.get(targetId);
+        if (!targetNode) return;
+        let cursor = targetId;
+        const seen = new Set<string>();
+        while (cursor && !seen.has(cursor)) {
+            seen.add(cursor);
+            if (cursor === sourceId) {
+                showMessage("不能把文档移动到自己的子树里", 3000, "error");
+                return;
+            }
+            cursor = graph.nodes.get(cursor)?.parents[0] || "";
+        }
+        try {
+            await setNodeParents(sourceId, [targetId], graph, addParent ? "add" : "replace");
+            showMessage(addParent ? "已增加父级" : "已移动", 2200, "info");
+            await load();
+            selectNode(sourceId, targetId);
+        } catch (error) {
+            showMessage(`移动失败：${(error as Error)?.message || error}`, 5000, "error");
+        }
+    };
+
+    const rootDrop = async (sourceId: string) => {
+        if (!graph || !sourceId) return;
+        try {
+            await makeNodeRoot(sourceId, graph);
+            showMessage("已设为根", 2200, "info");
+            await load();
+        } catch (error) {
+            showMessage(`操作失败：${(error as Error)?.message || error}`, 5000, "error");
+        }
+    };
+
+    const contextMenu = (event: MouseEvent, id: string, parentId: string) => {
+        if (!graph) return;
+        const node = nodeOf(id);
+        if (!node) return;
+        event.preventDefault();
+        event.stopPropagation();
+        selected = id;
+        selectedParent = parentId;
+        renderAll();
+        const menu = new Menu();
+        menu.addItem({icon: "iconOpen", label: "打开", click: () => openDoc(id)});
+        menu.addItem({
+            icon: "iconOpen",
+            label: "在新页签打开",
+            click: () => {
+                try {
+                    const result: any = openTab({app: plugin?.app, doc: {id}});
+                    if (result && typeof result.catch === "function") result.catch(() => openDoc(id));
+                } catch {
+                    openDoc(id);
+                }
+            },
+        });
+        menu.addSeparator();
+        menu.addItem({
+            icon: "iconAdd",
+            label: "新建子文档…",
+            click: () => void handleDetailAction("new-child", node),
+        });
+        menu.addItem({
+            icon: "iconEdit",
+            label: "重命名…",
+            click: () => void handleDetailAction("rename", node),
+        });
+        menu.addItem({
+            icon: "iconLink",
+            label: "设置父级…",
+            click: () => {
+                void (async () => {
+                    const target = await pickLinkTarget({kind: "doc", title: "选择父文档", initial: node.title});
+                    if (!target || !graph) return;
+                    try {
+                        await setNodeParents(id, [target.id], graph, "replace");
+                        showMessage("父级已更新", 2200, "info");
+                        await load();
+                    } catch (error) {
+                        showMessage(`操作失败：${(error as Error)?.message || error}`, 5000, "error");
+                    }
+                })();
+            },
+        });
+        menu.addItem({
+            icon: "iconAdd",
+            label: "添加父级…",
+            click: () => void handleDetailAction("add-parent", node),
+        });
+        if (parentId && parentId !== "__hidden__") {
+            menu.addItem({
+                icon: "iconClose",
+                label: "从当前父级移除",
+                click: () => {
+                    void (async () => {
+                        try {
+                            await removeNodeFromParent(id, parentId, graph as VirtualFolderGraph);
+                            showMessage("已从当前父级移除", 2200, "info");
+                            await load();
+                        } catch (error) {
+                            showMessage(`操作失败：${(error as Error)?.message || error}`, 5000, "error");
+                        }
+                    })();
+                },
+            });
+        }
+        if (node.parents.length) {
+            menu.addItem({
+                icon: "iconUp",
+                label: "设为根节点",
+                click: () => void handleDetailAction("make-root", node),
+            });
+        }
+        menu.addSeparator();
+        menu.addItem({
+            icon: "iconCopy",
+            label: "复制文档链接",
+            click: () => void handleDetailAction("copy-link", node),
+        });
+        menu.addItem({
+            icon: "iconTrashcan",
+            label: "删除文档…",
+            click: () => void handleDetailAction("delete", node),
+        });
+        menu.open({x: event.clientX, y: event.clientY});
+    };
+
+    const clearDropMarks = () => {
+        mainEl.querySelectorAll(".is-drop, .is-drop-copy").forEach(el => el.classList.remove("is-drop", "is-drop-copy"));
+    };
+
+    const handleTreeEvent = (event: MouseEvent, columnMode: boolean) => {
+        const target = event.target as HTMLElement;
+        const remove = target.closest<HTMLElement>("[data-remove-parent]");
+        if (remove) {
+            event.stopPropagation();
+            return;
+        }
         const toggle = target.closest<HTMLElement>("[data-toggle]");
         if (toggle) {
-            e.stopPropagation();
-            const path = toggle.dataset.toggle || "";
-            if (!path) return;
-            if (collapsed.has(path)) collapsed.delete(path);
-            else collapsed.add(path);
+            event.stopPropagation();
+            const id = toggle.dataset.toggle || "";
+            if (!id) return;
+            if (collapsed.has(id)) collapsed.delete(id);
+            else collapsed.add(id);
+            saveUi();
             renderTree();
             return;
         }
-        const select = target.closest<HTMLElement>("[data-select]");
-        const path = select?.dataset.select || target.closest<HTMLElement>("[data-path]")?.dataset.path;
-        if (path) {
-            selected = path;
-            renderTree();
-            renderDetail();
+        const name = target.closest<HTMLElement>("[data-select]");
+        const row = target.closest<HTMLElement>("[data-id]");
+        const id = name?.dataset.select || row?.dataset.id || "";
+        if (!id) return;
+        const parentId = row?.dataset.parent || "";
+        if (columnMode) {
+            const columnIndex = Number(row?.dataset.column || 0);
+            selected = id;
+            selectedParent = parentId;
+            const node = nodeOf(id);
+            columnPath = columnPath.slice(0, columnIndex);
+            if (node?.children.length) columnPath.push(id);
+            renderAll();
+        } else {
+            selectNode(id, parentId);
         }
+    };
+
+    mainEl.addEventListener("click", event => handleTreeEvent(event as MouseEvent, viewStyle === "column"));
+    mainEl.addEventListener("dblclick", event => {
+        const target = event.target as HTMLElement;
+        if (target.closest("[data-toggle]") || target.closest("[data-remove-parent]")) return;
+        const row = target.closest<HTMLElement>("[data-id]");
+        if (row?.dataset.id) openDoc(row.dataset.id);
     });
-    treeEl.addEventListener("dblclick", (e) => {
-        const path = (e.target as HTMLElement).closest<HTMLElement>("[data-path]")?.dataset.path;
-        if (path && plugin?.openFile) plugin.openFile(path);
+    mainEl.addEventListener("contextmenu", event => {
+        const target = event.target as HTMLElement;
+        if (target.closest("[data-toggle]")) return;
+        const row = target.closest<HTMLElement>("[data-id]");
+        if (row?.dataset.id) contextMenu(event, row.dataset.id, row.dataset.parent || "");
     });
+    mainEl.addEventListener("dragstart", event => {
+        const target = event.target as HTMLElement;
+        const row = target.closest<HTMLElement>("[data-id]");
+        if (!row?.dataset.id) return;
+        const payload = JSON.stringify({id: row.dataset.id});
+        event.dataTransfer?.setData("application/x-syfe-afolder", payload);
+        event.dataTransfer?.setData("text/plain", payload);
+        if (event.dataTransfer) event.dataTransfer.effectAllowed = "copyMove";
+    });
+    mainEl.addEventListener("dragover", event => {
+        const target = event.target as HTMLElement;
+        const row = target.closest<HTMLElement>("[data-id]");
+        const drop = target.closest<HTMLElement>("#syfe-afolder-rootdrop");
+        if (!row && !drop) return;
+        event.preventDefault();
+        clearDropMarks();
+        if (drop) drop.classList.add("is-drop");
+        else if (row) row.classList.add(event.ctrlKey || event.metaKey ? "is-drop-copy" : "is-drop");
+        if (event.dataTransfer) event.dataTransfer.dropEffect = event.ctrlKey || event.metaKey ? "copy" : "move";
+    });
+    mainEl.addEventListener("dragleave", event => {
+        const target = event.target as HTMLElement;
+        if (!target.closest("[data-id]") && !target.closest("#syfe-afolder-rootdrop")) return;
+        clearDropMarks();
+    });
+    mainEl.addEventListener("drop", event => {
+        const target = event.target as HTMLElement;
+        const row = target.closest<HTMLElement>("[data-id]");
+        const drop = target.closest<HTMLElement>("#syfe-afolder-rootdrop");
+        if (!row && !drop) return;
+        event.preventDefault();
+        clearDropMarks();
+        let sourceId = "";
+        try {
+            const raw = event.dataTransfer?.getData("application/x-syfe-afolder")
+                || event.dataTransfer?.getData("text/plain") || "";
+            sourceId = String(JSON.parse(raw)?.id || "");
+        } catch {
+            sourceId = "";
+        }
+        if (!sourceId) return;
+        if (drop) {
+            void rootDrop(sourceId);
+            return;
+        }
+        if (row?.dataset.id) void moveNode(sourceId, row.dataset.id, event.ctrlKey || event.metaKey);
+    });
+    mainEl.addEventListener("dragend", clearDropMarks);
+
     searchEl.addEventListener("input", () => {
         query = searchEl.value.trim();
-        renderTree();
+        clearEl.style.display = query ? "inline-flex" : "none";
+        renderAll();
+    });
+    clearEl.addEventListener("click", () => {
+        query = "";
+        searchEl.value = "";
+        clearEl.style.display = "none";
+        renderAll();
+        searchEl.focus();
     });
     relatedEl.addEventListener("change", () => {
-        relatedOnly = relatedEl.checked;
-        renderTree();
+        settings.relatedOnly = relatedEl.checked;
+        void saveVirtualFolderSettings(plugin, {relatedOnly: settings.relatedOnly}).catch(() => undefined);
+        renderAll();
     });
-    reloadBtn.addEventListener("click", () => void load());
-    void load();
-    // 与其它浮层一致:标题栏右侧给「页签 / 窗口」,可停靠成页签或分离窗口
+    sortEl.addEventListener("change", () => {
+        sortKey = sortEl.value as VirtualSortKey;
+        sortOrder = sortOrderFor(sortKey);
+        saveUi();
+        renderAll();
+    });
+    orderEl.addEventListener("click", () => {
+        sortOrder = sortOrder === "asc" ? "desc" : "asc";
+        saveUi();
+        renderAll();
+    });
+    host.querySelectorAll<HTMLElement>("[data-view]").forEach(el => {
+        el.addEventListener("click", () => {
+            viewStyle = el.dataset.view === "column" ? "column" : "tree";
+            columnPath = [];
+            saveUi();
+            renderAll();
+        });
+    });
+    groupEl.addEventListener("change", () => {
+        if (groupEl.value === "__manage__") {
+            groupEl.value = activeGroupId;
+            void openGroupsDialog();
+            return;
+        }
+        activeGroupId = groupEl.value;
+        const group = activeGroup();
+        if (group?.viewStyle) viewStyle = group.viewStyle;
+        if (group?.sortKey) sortKey = group.sortKey;
+        if (group?.sortOrder) sortOrder = group.sortOrder;
+        columnPath = [];
+        selected = "";
+        saveUi();
+        renderAll();
+    });
+    refreshEl.addEventListener("click", () => void load());
+    expandEl.addEventListener("click", () => {
+        collapsed.clear();
+        saveUi();
+        renderAll();
+    });
+    collapseEl.addEventListener("click", () => {
+        if (!graph) return;
+        const next = new Set<string>();
+        for (const node of graph.nodes.values()) if (node.children.length) next.add(node.id);
+        collapsed = next;
+        saveUi();
+        renderAll();
+    });
+    moreEl.addEventListener("click", event => {
+        const rect = moreEl.getBoundingClientRect();
+        const menu = new Menu();
+        menu.addItem({icon: "iconSettings", label: "虚拟文件夹设置…", click: () => void openSettingsDialog()});
+        menu.addItem({icon: "iconList", label: "管理分组…", click: () => void openGroupsDialog()});
+        menu.addSeparator();
+        menu.addItem({icon: "iconAdd", label: "新建根文档…", click: () => void createRootDoc()});
+        menu.addItem({
+            icon: "iconFolder",
+            label: "从物理目录构建关系…",
+            click: () => void runMigration("to-virtual"),
+        });
+        menu.addItem({
+            icon: "iconFolder",
+            label: "按虚拟树整理物理目录…",
+            click: () => void runMigration("to-physical"),
+        });
+        menu.addSeparator();
+        menu.addItem({icon: "iconRefresh", label: "重新扫描", click: () => void load()});
+        menu.open({x: rect.left, y: rect.bottom + 4});
+    });
+
+    const createRootDoc = async () => {
+        if (!graph) return;
+        const title = await promptText("新建根文档", "未命名文档", "文档标题");
+        if (title === null) return;
+        try {
+            const result = await createVirtualRoot(title, graph);
+            await load();
+            if (graph.nodes.has(result.id)) selectNode(result.id);
+            openDoc(result.id);
+        } catch (error) {
+            showMessage(`创建失败：${(error as Error)?.message || error}`, 5000, "error");
+        }
+    };
+
+    const runMigration = async (kind: "to-virtual" | "to-physical") => {
+        if (!graph || migrating) return;
+        const ok = await confirmAction(
+            kind === "to-virtual" ? "从物理目录构建关系" : "按虚拟树整理物理目录",
+            kind === "to-virtual"
+                ? "将按当前思源文档的物理目录层级，为每个文档追加 parent 属性（已有的父级保留，不覆盖）。不会移动任何文档。继续？"
+                : "将按当前虚拟树把“只有一个父级”的文档移动到对应父文档下（物理移动，思源会同步更新引用）。多父级、跨笔记本节点会跳过。此操作会改变真实目录结构，继续？",
+            kind === "to-virtual" ? "开始构建" : "开始整理",
+        );
+        if (!ok) return;
+        migrating = true;
+        try {
+            const onProgress = (p: {done: number; total: number; current: string}) => {
+                statusText = `${kind === "to-virtual" ? "构建关系" : "整理目录"} ${p.done}/${p.total}：${p.current}`;
+                renderStats();
+            };
+            const result = kind === "to-virtual"
+                ? await convertPhysicalToVirtual(graph, {overwrite: false, onProgress})
+                : await convertVirtualToPhysical(graph, {onProgress});
+            const summary = `完成：更新 ${result.updated}，跳过 ${result.skipped}，失败 ${result.failed}`;
+            showMessage(summary + (result.messages.length ? `；${result.messages[0]}` : ""), 6500, result.failed ? "error" : "info");
+        } catch (error) {
+            showMessage(`迁移失败：${(error as Error)?.message || error}`, 6000, "error");
+        } finally {
+            migrating = false;
+            statusText = "";
+            await load();
+        }
+    };
+
+    const openSettingsDialog = () => {
+        const dialogSettings = new Dialog({
+            title: "虚拟文件夹设置",
+            width: "720px",
+            height: "680px",
+            content: `<div class="b3-dialog__content syfe-afolder-settings">
+                <div class="syfe-afolder-settings__section">
+                    <h4>关系属性</h4>
+                    <label class="syfe-afolder-settings__row"><span>父级属性名</span>
+                        <input class="b3-text-field" id="af-settings-parents" value="${esc(settings.parentProps.join(","))}" placeholder="parent,parents,up,父级">
+                    </label>
+                    <div class="syfe-afolder-settings__hint">多个属性名用逗号分隔。写入时会自动加 custom- 前缀（如 parent → custom-parent）。</div>
+                    <label class="syfe-afolder-settings__row"><span>子级属性名</span>
+                        <input class="b3-text-field" id="af-settings-children" value="${esc(settings.childProps.join(","))}" placeholder="children,child,子级">
+                    </label>
+                </div>
+                <div class="syfe-afolder-settings__section">
+                    <h4>显示</h4>
+                    <label class="syfe-afolder-settings__row"><span>默认视图</span>
+                        <select class="b3-select" id="af-settings-view">
+                            <option value="tree">树视图</option>
+                            <option value="column">列视图</option>
+                        </select>
+                    </label>
+                    <label class="syfe-afolder-settings__row"><span>默认排序</span>
+                        <select class="b3-select" id="af-settings-sort">
+                            ${SORT_OPTIONS.map(o => `<option value="${o.value}">${esc(o.label)}</option>`).join("")}
+                        </select>
+                    </label>
+                    <label class="syfe-afolder-settings__row"><span>排序方向</span>
+                        <select class="b3-select" id="af-settings-order">
+                            <option value="asc">升序</option><option value="desc">降序</option>
+                        </select>
+                    </label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-aliases"> 优先显示别名</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-related"> 默认只显示有关系的文档</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-folders"> 文件夹优先排序</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-rainbow"> 彩虹缩进</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-icons"> 显示文档图标</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-hidden"> 显示隐藏节点</label>
+                    <label class="syfe-afolder-settings__row"><span>重名处理</span>
+                        <select class="b3-select" id="af-settings-conflict">
+                            <option value="parent">追加父级名称</option><option value="path">追加路径末段</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="syfe-afolder-settings__section">
+                    <h4>范围与性能</h4>
+                    <label class="syfe-afolder-settings__row"><span>排除路径</span>
+                        <textarea class="b3-text-field" id="af-settings-excluded" rows="3" placeholder="每行一个路径前缀，例如 journals 或 inbox/草稿"></textarea>
+                    </label>
+                    <label class="syfe-afolder-settings__row"><span>扫描上限</span>
+                        <input class="b3-text-field" type="number" min="100" max="50000" step="100" id="af-settings-maxdocs" value="${esc(settings.maxDocs)}">
+                    </label>
+                </div>
+                <div class="syfe-afolder-settings__section">
+                    <h4>分组</h4>
+                    <div class="syfe-afolder-settings__grouprow">
+                        <span>当前 ${settings.groups.length} 个分组</span>
+                        <button class="b3-button b3-button--outline" id="af-settings-groups">管理分组…</button>
+                    </div>
+                </div>
+            </div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" id="af-settings-cancel">取消</button>
+                <button class="b3-button b3-button--text" id="af-settings-save">保存并重新扫描</button>
+            </div>`,
+        });
+        const el = dialogSettings.element;
+        const parentInput = el.querySelector("#af-settings-parents") as HTMLInputElement;
+        const childInput = el.querySelector("#af-settings-children") as HTMLInputElement;
+        const viewSelect = el.querySelector("#af-settings-view") as HTMLSelectElement;
+        const sortSelect = el.querySelector("#af-settings-sort") as HTMLSelectElement;
+        const orderSelect = el.querySelector("#af-settings-order") as HTMLSelectElement;
+        const aliases = el.querySelector("#af-settings-aliases") as HTMLInputElement;
+        const related = el.querySelector("#af-settings-related") as HTMLInputElement;
+        const folders = el.querySelector("#af-settings-folders") as HTMLInputElement;
+        const rainbow = el.querySelector("#af-settings-rainbow") as HTMLInputElement;
+        const icons = el.querySelector("#af-settings-icons") as HTMLInputElement;
+        const hidden = el.querySelector("#af-settings-hidden") as HTMLInputElement;
+        const conflict = el.querySelector("#af-settings-conflict") as HTMLSelectElement;
+        const excluded = el.querySelector("#af-settings-excluded") as HTMLTextAreaElement;
+        const maxDocs = el.querySelector("#af-settings-maxdocs") as HTMLInputElement;
+        viewSelect.value = settings.viewStyle;
+        sortSelect.value = settings.sortKey;
+        orderSelect.value = settings.sortOrder;
+        aliases.checked = settings.showAliases;
+        related.checked = settings.relatedOnly;
+        folders.checked = settings.foldersFirst;
+        rainbow.checked = settings.rainbowIndents;
+        icons.checked = settings.showIcons;
+        hidden.checked = settings.showHidden;
+        conflict.value = settings.conflictStyle;
+        excluded.value = settings.excludedPaths.join("\n");
+        el.querySelector("#af-settings-cancel")?.addEventListener("click", () => dialogSettings.destroy());
+        el.querySelector("#af-settings-groups")?.addEventListener("click", () => void openGroupsDialog());
+        el.querySelector("#af-settings-save")?.addEventListener("click", () => {
+            void (async () => {
+                const patch: VirtualFolderPatch = {
+                    parentProps: splitText(parentInput.value, ["parent", "parents", "up", "父级"]),
+                    childProps: splitText(childInput.value, ["children", "child", "子级"]),
+                    showAliases: aliases.checked,
+                    relatedOnly: related.checked,
+                    viewStyle: viewSelect.value === "column" ? "column" : "tree",
+                    sortKey: sortSelect.value as VirtualSortKey,
+                    sortOrder: orderSelect.value === "desc" ? "desc" : "asc",
+                    foldersFirst: folders.checked,
+                    rainbowIndents: rainbow.checked,
+                    showIcons: icons.checked,
+                    showHidden: hidden.checked,
+                    conflictStyle: conflict.value === "path" ? "path" : "parent",
+                    excludedPaths: splitText(excluded.value, []),
+                    maxDocs: Math.max(100, Math.min(50000, Number(maxDocs.value) || 5000)),
+                };
+                try {
+                    settings = await saveVirtualFolderSettings(plugin, patch);
+                    viewStyle = settings.viewStyle;
+                    sortKey = settings.sortKey;
+                    sortOrder = settings.sortOrder;
+                    activeGroupId = "";
+                    dialogSettings.destroy();
+                    await load();
+                    showMessage("设置已保存", 2200, "info");
+                } catch (error) {
+                    showMessage(`保存失败：${(error as Error)?.message || error}`, 5000, "error");
+                }
+            })();
+        });
+    };
+
+    const chooseGroupRoots = (initial: string[]): Promise<string[] | null> => new Promise(resolve => {
+        let done = false;
+        const selectedRoots = new Set(initial.filter(Boolean));
+        const dialogRoots = new Dialog({
+            title: "选择分组根文档",
+            width: "680px",
+            height: "640px",
+            content: `<div class="b3-dialog__content syfe-afolder-group-picker">
+                <input class="b3-text-field fn__block" id="af-roots-search" placeholder="搜索文档标题、路径或别名…">
+                <div class="syfe-afolder-group-picker__bar">
+                    <span id="af-roots-count">已选 ${selectedRoots.size}</span>
+                    <button class="b3-button b3-button--text" id="af-roots-all">全选当前结果</button>
+                    <button class="b3-button b3-button--text" id="af-roots-none">清空</button>
+                </div>
+                <div class="syfe-afolder-group-picker__list" id="af-roots-list"></div>
+            </div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" id="af-roots-cancel">取消</button>
+                <button class="b3-button b3-button--text" id="af-roots-ok">确定</button>
+            </div>`,
+            destroyCallback: () => {
+                if (done) return;
+                done = true;
+                resolve(null);
+            },
+        });
+        const el = dialogRoots.element;
+        const search = el.querySelector("#af-roots-search") as HTMLInputElement;
+        const list = el.querySelector("#af-roots-list") as HTMLElement;
+        const count = el.querySelector("#af-roots-count") as HTMLElement;
+        let visibleIds: string[] = [];
+        const finish = (value: string[] | null) => {
+            if (done) return;
+            done = true;
+            dialogRoots.destroy();
+            resolve(value);
+        };
+        const render = () => {
+            if (!graph) return;
+            const needle = search.value.trim().toLowerCase();
+            visibleIds = [...graph.nodes.values()]
+                .filter(node => !needle || [node.title, node.hpath, ...node.alias].join("\n").toLowerCase().includes(needle))
+                .sort((a, b) => a.title.localeCompare(b.title, "zh-CN"))
+                .slice(0, 500)
+                .map(node => node.id);
+            list.innerHTML = visibleIds.length ? visibleIds.map(id => {
+                const node = graph?.nodes.get(id);
+                if (!node) return "";
+                return `<label class="syfe-afolder-group-picker__row">
+                    <input type="checkbox" data-root-id="${esc(id)}" ${selectedRoots.has(id) ? "checked" : ""}>
+                    <span class="syfe-afolder-group-picker__title">${esc(displayName(node))}</span>
+                    <span class="syfe-afolder-group-picker__path">${esc(shortPath(node.hpath))}</span>
+                </label>`;
+            }).join("") : `<div class="syfe-afolder__placeholder">没有匹配的文档</div>`;
+            count.textContent = `已选 ${selectedRoots.size}`;
+        };
+        list.addEventListener("change", event => {
+            const input = (event.target as HTMLElement).closest<HTMLInputElement>("[data-root-id]");
+            if (!input) return;
+            if (input.checked) selectedRoots.add(input.dataset.rootId || "");
+            else selectedRoots.delete(input.dataset.rootId || "");
+            count.textContent = `已选 ${selectedRoots.size}`;
+        });
+        search.addEventListener("input", render);
+        el.querySelector("#af-roots-all")?.addEventListener("click", () => {
+            for (const id of visibleIds) selectedRoots.add(id);
+            render();
+        });
+        el.querySelector("#af-roots-none")?.addEventListener("click", () => {
+            selectedRoots.clear();
+            render();
+        });
+        el.querySelector("#af-roots-cancel")?.addEventListener("click", () => finish(null));
+        el.querySelector("#af-roots-ok")?.addEventListener("click", () => finish([...selectedRoots]));
+        render();
+    });
+
+    const openGroupsDialog = async () => {
+        const dialogGroups = new Dialog({
+            title: "虚拟文件夹分组",
+            width: "620px",
+            height: "600px",
+            content: `<div class="b3-dialog__content syfe-afolder-groups">
+                <div class="syfe-afolder-groups__head">
+                    <div>分组把多个根文档收进一个视图，根文档的子树共享排序和列视图。</div>
+                    <button class="b3-button b3-button--outline" id="af-groups-new">新建分组</button>
+                </div>
+                <div class="syfe-afolder-groups__list" id="af-groups-list"></div>
+            </div>`,
+        });
+        const el = dialogGroups.element;
+        const list = el.querySelector("#af-groups-list") as HTMLElement;
+        const render = () => {
+            list.innerHTML = settings.groups.length ? settings.groups.map(group =>
+                `<div class="syfe-afolder-groups__row" data-group-id="${esc(group.id)}">
+                    <div class="syfe-afolder-groups__main">
+                        <b>${esc(group.name)}</b>
+                        <span>${group.roots.length} 个根${group.viewStyle ? ` · ${group.viewStyle === "column" ? "列视图" : "树视图"}` : ""}</span>
+                    </div>
+                    <button class="b3-button b3-button--text" data-edit-group="${esc(group.id)}">编辑</button>
+                    <button class="b3-button b3-button--text syfe-afolder__danger" data-delete-group="${esc(group.id)}">删除</button>
+                </div>`,
+            ).join("") : `<div class="syfe-afolder__placeholder">还没有分组。新建一个分组，把多个根文档组织成一个视图。</div>`;
+            list.querySelectorAll<HTMLElement>("[data-edit-group]").forEach(button => {
+                button.addEventListener("click", () => {
+                    const group = settings.groups.find(g => g.id === button.dataset.editGroup);
+                    if (group) void editGroup(group);
+                });
+            });
+            list.querySelectorAll<HTMLElement>("[data-delete-group]").forEach(button => {
+                button.addEventListener("click", () => {
+                    const group = settings.groups.find(g => g.id === button.dataset.deleteGroup);
+                    if (group) void deleteGroup(group);
+                });
+            });
+        };
+        const editGroup = async (group: VirtualFolderGroup | null) => {
+            const name = await promptText(group ? "编辑分组" : "新建分组", group?.name || "", "分组名称，例如：项目 / 阅读");
+            if (name === null) return;
+            const roots = await chooseGroupRoots(group?.roots || []);
+            if (roots === null) return;
+            const next = settings.groups.slice();
+            const id = group?.id || `g${Date.now().toString(36)}`;
+            const item: VirtualFolderGroup = {
+                id,
+                name,
+                roots: [...new Set(roots)],
+                sortKey: group?.sortKey,
+                sortOrder: group?.sortOrder,
+                viewStyle: group?.viewStyle,
+            };
+            const index = next.findIndex(g => g.id === id);
+            if (index >= 0) next[index] = item;
+            else next.push(item);
+            try {
+                settings = await saveVirtualFolderSettings(plugin, {groups: next});
+                activeGroupId = id;
+                render();
+                renderGroupSelect();
+                renderAll();
+                showMessage("分组已保存", 2200, "info");
+            } catch (error) {
+                showMessage(`保存分组失败：${(error as Error)?.message || error}`, 5000, "error");
+            }
+        };
+        const deleteGroup = async (group: VirtualFolderGroup) => {
+            const ok = await confirmAction("删除分组", `删除分组「${group.name}」？只删除视图，不会改动任何文档属性。`, "删除");
+            if (!ok) return;
+            const next = settings.groups.filter(g => g.id !== group.id);
+            try {
+                settings = await saveVirtualFolderSettings(plugin, {groups: next});
+                if (activeGroupId === group.id) activeGroupId = "";
+                render();
+                renderGroupSelect();
+                renderAll();
+            } catch (error) {
+                showMessage(`删除分组失败：${(error as Error)?.message || error}`, 5000, "error");
+            }
+        };
+        el.querySelector("#af-groups-new")?.addEventListener("click", () => void editGroup(null));
+        render();
+    };
+
+    // 初始化
+    relatedEl.checked = settings.relatedOnly;
+    sortEl.value = sortKey;
+    clearEl.style.display = "none";
+    renderGroupSelect();
+    void (async () => {
+        await restoreUi();
+        settings = readVirtualFolderSettings(plugin);
+        viewStyle = viewStyle === "column" || viewStyle === "tree" ? viewStyle : settings.viewStyle;
+        await load();
+    })();
+    return {
+        reload: () => load(),
+        destroy: () => {
+            if (uiSaveTimer) window.clearTimeout(uiSaveTimer);
+        },
+    };
+}
+
+/** 浮层 / 页签 / 分离窗口入口：内容和侧边 dock 共用同一份面板实现。 */
+export function openAbstractFolderDialog(plugin: any): Dialog {
+    const dialog = new Dialog({
+        title: "虚拟文件夹",
+        width: "1120px",
+        height: "760px",
+        content: `<div class="b3-dialog__content syfe-afolder">${panelInnerHtml()}</div>`,
+    });
+    const panelRoot = dialog.element.querySelector(".syfe-afolder") as HTMLElement;
+    const panel = mountAbstractFolderPanel(plugin, panelRoot, {variant: "dialog"});
     markDialogHost(dialog, "abstractFolder", "虚拟文件夹");
     decorateDialogHost(plugin, dialog, {title: "虚拟文件夹", factoryId: "abstractFolder"});
+    const disposeDialog = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        panel.destroy();
+        disposeDialog();
+    };
     return dialog;
 }
 
-/** 思源原生文档树右键菜单加一条「虚拟文件夹…」入口(与命令面板、虚拟文档树工具栏共用同一浮层) */
+export const ABSTRACT_FOLDER_DOCK_TYPE = "siyuan-file-editor-abstract-folder-dock";
+
+/** 侧边功能栏（dock）配置：和「文档属性」「日志流」一样可拖到左右侧栏。 */
+export function createAbstractFolderDockConfig(plugin: any) {
+    return {
+        type: ABSTRACT_FOLDER_DOCK_TYPE,
+        config: {
+            position: "LeftBottom" as const,
+            size: {width: 340, height: 0},
+            icon: "iconFolder",
+            title: "虚拟文件夹",
+            hotkey: "",
+            show: false,
+            index: 5,
+        },
+        data: {},
+        init(this: any) {
+            this.element.classList.add("syfe-afolder-dock", "fn__flex-column");
+            this.element.innerHTML = "";
+            const body = document.createElement("div");
+            body.className = "syfe-afolder-dock__body fn__flex-1";
+            this.element.appendChild(body);
+            this._afPanel = mountAbstractFolderPanel(plugin, body, {variant: "dock"});
+        },
+        destroy(this: any) {
+            this._afPanel?.destroy();
+            this._afPanel = undefined;
+        },
+    };
+}
+
+/** 思源原生文档树右键菜单加一条「虚拟文件夹…」入口。 */
 export function registerAbstractFolderMenu(plugin: any): void {
     plugin.eventBus.on("open-menu-doctree", (event: any) => {
         const menu = event?.detail?.menu || event?.menu;
