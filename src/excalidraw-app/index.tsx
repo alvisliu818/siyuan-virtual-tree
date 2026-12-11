@@ -228,6 +228,8 @@ const App: React.FC = () => {
     const apiRef = React.useRef<any>(null);
     const latestRef = React.useRef<any>(null);
     const readyRef = React.useRef(false);
+    /** 载入时的程序化滚动/居中会触发 onChange，用它避免把文件误标成已修改 */
+    const suppressChangeRef = React.useRef(false);
     const changeTimer = React.useRef<number | undefined>(undefined);
     const pathRef = React.useRef("");
     const markdownRef = React.useRef("");
@@ -374,11 +376,37 @@ const App: React.FC = () => {
                 apiRef.current = api;
                 if (!readyRef.current) {
                     readyRef.current = true;
+                    // 文件里没存视口(scrollX/scrollY/zoom)时，Excalidraw 会落在原点；
+                    // 元素画在远离原点的地方就会像“空白画布”，这里直接把内容居中并适配缩放。
+                    try {
+                        const st: any = scene?.appState || {};
+                        const hasViewport = Number.isFinite(st.scrollX) && Number.isFinite(st.scrollY) && Number.isFinite(st.zoom);
+                        if (!hasViewport && scene?.elements?.length) {
+                            // 程序化居中不是用户编辑，别把文件标记成「未保存」
+                            suppressChangeRef.current = true;
+                            window.setTimeout(() => {
+                                try {
+                                    api.scrollToContent(scene.elements, {fitToContent: true, animate: false});
+                                } catch {
+                                    // 老版本 API 不支持参数时忽略
+                                }
+                                window.setTimeout(() => {
+                                    suppressChangeRef.current = false;
+                                }, 400);
+                            }, 0);
+                        }
+                    } catch {
+                        // ignore
+                    }
                     // 等一帧，确保 initialData 已经进入 Excalidraw 的 store
                     window.setTimeout(() => post({type: "ready"}), 120);
                 }
             }}
             onChange={(elements: any, appState: any, files: any) => {
+                if (suppressChangeRef.current) {
+                    latestRef.current = {elements, appState, files};
+                    return;
+                }
                 if (!readyRef.current) {
                     latestRef.current = {elements, appState, files};
                     return;

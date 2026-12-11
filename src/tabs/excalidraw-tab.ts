@@ -532,9 +532,10 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             this.element.addEventListener("keydown", onKeyDown, true);
 
             iframe.addEventListener("load", () => {
+                // 首次冷启动要拉 Excalidraw 主包与字体，慢机器上 12s 容易误报超时
                 readyTimer = window.setTimeout(() => {
                     if (!ready) showError("Excalidraw iframe 加载超时。请确认插件目录下存在 excalidraw/index.html（重新构建部署）");
-                }, 12000);
+                }, 30000);
             });
             iframe.addEventListener("error", () => showError("Excalidraw iframe 加载失败"));
             iframe.src = iframeUrl(plugin);
