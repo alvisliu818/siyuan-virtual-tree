@@ -595,6 +595,19 @@ function launchTray(): boolean {
     }
     const icon = path.join(__dirname, "icon.png");
     const linkScript = path.join(__dirname, "tray-doc-link.ps1");
+    // 快捷键偏好由托盘每 5 秒重读，这里传初始值，避免托盘启动瞬间没有热键
+    const prefsFile = path.join(args.dataDir, "daemon-prefs.json");
+    let hotkey = "Ctrl+Alt+L";
+    try {
+        const prefs = JSON.parse(fs.readFileSync(prefsFile, "utf8"));
+        if (prefs?.docLinkHotkeyEnabled === false) {
+            hotkey = "";
+        } else if (typeof prefs?.docLinkHotkey === "string") {
+            hotkey = prefs.docLinkHotkey.trim();
+        }
+    } catch {
+        // 没有偏好文件时用默认值
+    }
     const argv = [
         "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
         "-File", script,
@@ -606,6 +619,8 @@ function launchTray(): boolean {
         "-DaemonPid", String(process.pid),
         "-KernelPort", String(args.kernelPort || 0),
         "-LinkScript", linkScript,
+        "-Hotkey", hotkey,
+        "-PrefsFile", prefsFile,
     ];
     try {
         // 不用 detached：托盘是 daemon 的子进程，daemon 退出时一并结束；

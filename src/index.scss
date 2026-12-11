@@ -15443,6 +15443,11 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
         input {
             width: 90px;
         }
+
+        #syfe-daemon-hotkey {
+            width: 190px;
+            font-family: var(--b3-font-family-code, monospace);
+        }
     }
 
     &__foot {
