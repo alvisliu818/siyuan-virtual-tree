@@ -4,6 +4,7 @@
 // 这样做的原因：Excalidraw 的样式是全局的，直接挂在思源布局里会污染主题、
 // 快捷键和 DOM；iframe 同时把 React/字体/语言包隔离在独立文档里。
 import {Dialog, showMessage} from "siyuan";
+import LZString from "lz-string";
 import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {EXCALIDRAW_TAB_TYPE} from "../constants";
@@ -55,6 +56,7 @@ function drawingJson(): string {
 /** 新绘图内容：.excalidraw.md 使用 Obsidian Excalidraw 的 Markdown 包装。 */
 function drawingContent(path: string): string {
     if (!/\.excalidraw\.md$/i.test(path)) return drawingJson();
+    const compressed = LZString.compressToBase64(drawingJson());
     return `---
 excalidraw-plugin: parsed
 tags: [excalidraw]
@@ -69,8 +71,8 @@ tags: [excalidraw]
 %%
 ## Drawing
 
-\`\`\`json
-${drawingJson()}
+\`\`\`compressed-json
+${compressed}
 \`\`\`
 %%
 `;
