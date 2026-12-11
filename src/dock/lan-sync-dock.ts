@@ -61,7 +61,7 @@ function esc(s: string): string {
 }
 
 function directionLabel(d: LanSyncTask["direction"]): string {
-    return d === "push" ? "仅推送" : d === "pull" ? "仅拉取" : "拉取推送";
+    return d === "push" ? "仅推送" : d === "pull" ? "仅拉取" : "双向";
 }
 
 function relativeTime(ts?: number): string {
@@ -298,7 +298,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const badges: string[] = [];
                     if (autoText) badges.push(`<span class="syfe-odsync__badge" title="${esc(autoText)}">自动 ${Number(t.autoMinutes)}′</span>`);
                     if (t.liveSync) badges.push(`<span class="syfe-odsync__badge">实时</span>`);
-                    if (t.direction !== "both") badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
+                    badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
                     const on = self._selected === t.id;
                     const busy = phase === "running" || isLanTaskRunning(t.id);
                     const paused = phase === "paused";
