@@ -204,16 +204,19 @@ export interface AgentRoot {
 
 // 所有 agent 上报的共享根(ping 时与 server 本地根聚合)
 export function agentRootsAll(): AgentRoot[] {
-    const out: AgentRoot[] = [];
+    // 同一设备重连时旧连接可能尚未触发 onClose,按 rootId 去重且以最新连接为准
+    const byId = new Map<string, AgentRoot>();
     for (const a of agents.values()) {
-        for (const r of a.roots) out.push(r);
+        for (const r of a.roots) byId.set(r.id, r);
     }
-    return out;
+    return Array.from(byId.values());
 }
 
 export function findAgentForRoot(rootId: string): AgentEntry | null {
-    for (const a of agents.values()) {
-        if (a.roots.some(r => r.id === rootId)) return a;
+    // 倒序遍历:优先命中最新注册的连接,避免把请求转发到重连前的僵尸连接
+    const list = Array.from(agents.values());
+    for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].roots.some(r => r.id === rootId)) return list[i];
     }
     return null;
 }
@@ -251,6 +254,16 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string)
         entry.roots = Array.isArray(msg.roots)
             ? msg.roots.filter((r: any) => r && typeof r.id === "string").map((r: any) => ({id: String(r.id), name: String(r.name || r.id)}))
             : [];
+        // 同一共享根只保留最新连接:清理重连残留的旧连接,避免 ping 返回重复设备
+        const rootIds = new Set(entry.roots.map(r => r.id));
+        for (const [id, a] of Array.from(agents.entries())) {
+            if (a === entry) continue;
+            if (!a.roots.some(r => rootIds.has(r.id))) continue;
+            agents.delete(id);
+            try {
+                (a.conn as any).socket?.destroy?.();
+            } catch { /* 忽略 */ }
+        }
         return;
     }
     if (msg.type === "res" && typeof msg.reqId === "number") {
