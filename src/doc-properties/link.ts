@@ -139,7 +139,7 @@ export function linkViewHTML(value: string): string {
         return `<a class="syfe-dp__link${id ? "" : " is-unresolved"}" data-link="1"
             data-start="${s.start}" data-end="${s.end}" data-id="${escapeHTML(id)}"
             data-label="${escapeHTML(s.label || s.text)}"
-            title="${escapeHTML(id ? LINK_OPEN + id : "尚未解析的链接，右键可编辑")}">${escapeHTML(s.label || s.text)}</a>`;
+            title="${escapeHTML(id ? "点击打开 · 右键编辑" : "点击尝试打开 · 右键编辑")}">${escapeHTML(s.label || s.text)}</a>`;
     }).join("");
 }
 
@@ -647,13 +647,6 @@ export function openLinkContextMenu(opts: {
     const id = segment.id || "";
     const label = segment.label || segment.text;
     const menu = new Menu("syfe-dp-link-menu");
-    if (id) {
-        menu.addItem({
-            icon: "iconOpen",
-            label: "打开链接",
-            click: () => openSiyuanLink(id, app),
-        });
-    }
     menu.addItem({
         icon: "iconEdit",
         label: "编辑链接…",
@@ -663,7 +656,7 @@ export function openLinkContextMenu(opts: {
                 const target = await pickLinkTarget({
                     kind: current?.kind || "any",
                     title: "编辑链接",
-                    initial: label,
+                    initial: current?.label || label,
                 });
                 if (!target) return;
                 const next = value.slice(0, segment.start) + formatLink(target) + value.slice(segment.end);
@@ -672,6 +665,13 @@ export function openLinkContextMenu(opts: {
             })();
         },
     });
+    if (id) {
+        menu.addItem({
+            icon: "iconOpen",
+            label: "打开链接",
+            click: () => openSiyuanLink(id, app),
+        });
+    }
     if (id) {
         menu.addItem({
             icon: "iconCopy",
