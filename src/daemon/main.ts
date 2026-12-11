@@ -619,9 +619,11 @@ function launchTray(): boolean {
         "-DaemonPid", String(process.pid),
         "-KernelPort", String(args.kernelPort || 0),
         "-LinkScript", linkScript,
-        "-Hotkey", hotkey,
-        "-PrefsFile", prefsFile,
     ];
+    // PowerShell 会丢掉空字符串参数，关闭快捷键时干脆不传 -Hotkey，
+    // 由托盘读 -PrefsFile 里的 docLinkHotkeyEnabled=false 决定不注册。
+    if (hotkey) argv.push("-Hotkey", hotkey);
+    argv.push("-PrefsFile", prefsFile);
     try {
         // 不用 detached：托盘是 daemon 的子进程，daemon 退出时一并结束；
         // 托盘侧也会在连续 3 次探活失败后自行退出（daemon 崩溃的兜底）。
