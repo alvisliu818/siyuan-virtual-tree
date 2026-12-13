@@ -663,7 +663,7 @@ export async function createNewFolder(parentDir: string, rootEl: HTMLElement | n
 }
 
 // 新建思源文档链接:在设置落点(父文档优先,否则笔记本 + 子路径)建一篇思源文档,
-// 并在当前文件夹里写一个指向它的 .url;链接写好后直接打开新文档。
+// 并在当前文件夹里写一个指向它的 .syfe;链接写好后直接打开新文档。
 // 落点解析与创建逻辑都在 siyuan-new-doc.ts。
 async function createSiyuanDocLink(dir: string, actions: IFileTreeActions, rootEl: HTMLElement | null, rootPath: string): Promise<void> {
     const created = await createSiyuanDocLinkFile(actions.plugin, dir);
@@ -1548,7 +1548,7 @@ openWith.push({
                 click: () => actions.createSiyuanDoc!(path, true),
             });
         }
-        // 新建思源文档链接:同上落点建文档,并在这个文件夹里生成 .url(单击/点按用思源打开)。
+        // 新建思源文档链接:同上落点建文档,并在这个文件夹里生成 .syfe(单击/点按用思源打开)。
         // 全走内核 /api/file 读写,移动端同样可用,不做桌面端限制。
         menu.addItem({
             icon: "iconLink",
