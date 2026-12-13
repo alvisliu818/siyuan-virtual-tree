@@ -7,6 +7,7 @@
   "oneDriveSyncPanel": "OneDrive Sync Panel",
   "toggleMobileScreenAwake": "Toggle Screen Awake",
   "importDocLinkPlacements": "Import Doc Link Locations",
+  "checkDocLinkFiles": "Check Doc Link Files",
   "oneDriveRecovery": "OneDrive Sync Recycle Bin",
   "webdavSync": "WebDAV Sync",
   "s3Sync": "S3 Sync",

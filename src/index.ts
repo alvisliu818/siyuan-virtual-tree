@@ -123,6 +123,7 @@ import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanS
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
+import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions} from "./api/od-versions";
@@ -1432,6 +1433,32 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 启动文档链接位置导入失败:", e);
         }
+
+        // 属性面板里的路径胶囊：点击定位到文件，文件不存在时标红
+        try {
+            onDispose(installDocLinkAttrHint());
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 安装链接路径提示失败:", e);
+        }
+
+        // 命令:全库检查链接文件是否还在
+        this.addCommand({
+            langKey: "checkDocLinkFiles",
+            hotkey: "",
+            callback: async () => {
+                const r = await checkAllDocLinkFiles();
+                if (!r.blocks) {
+                    showMessage("没有带链接路径属性的块", 3000, "info");
+                    return;
+                }
+                if (!r.missing.length) {
+                    showMessage(`检查 ${r.blocks} 个块、${r.paths} 条路径，文件都在`, 4000, "info");
+                    return;
+                }
+                const head = r.missing.slice(0, 3).join("\n");
+                showMessage(`检查 ${r.blocks} 个块、${r.paths} 条路径，${r.missing.length} 个文件不存在:\n${head}`, 8000, "error");
+            },
+        });
 
         // 顶栏图标:习惯与目标(勾形)。显隐跟随 plannerEnabled,onLayoutReady/saveSettings 里同步
         this.plannerTopBarIconEl = this.addTopBar({
