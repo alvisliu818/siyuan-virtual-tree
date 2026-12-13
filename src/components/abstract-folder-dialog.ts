@@ -298,6 +298,8 @@ export function mountAbstractFolderPanel(
     let barTimer = 0;
     let barAuto = false;
     let barHover = false;
+    let barHoverTimer = 0;
+    let barHoverInZone = false;
     const BAR_IDLE_MS = 3000;
     const setBarCollapsed = (value: boolean): void => {
         host.dataset.afbar = value ? "collapsed" : "open";
@@ -327,16 +329,48 @@ export function mountAbstractFolderPanel(
             barHover = false;
             scheduleBarCollapse();
         });
-        // 收起后不留任何可见小把手：指针移到「原来工具栏所在的那条位置」就自动展开
+        // 收起后不留任何可见小把手：指针在「原来工具栏所在的那条位置」停留 N 毫秒才展开
+        // （N 可在设置里改，默认 500ms；0 = 一进入就展开）
+        const cancelHover = (): void => {
+            barHoverInZone = false;
+            if (barHoverTimer) {
+                window.clearTimeout(barHoverTimer);
+                barHoverTimer = 0;
+            }
+        };
         host.addEventListener("pointermove", (event) => {
-            if (host.dataset.afbar !== "collapsed") return;
+            if (host.dataset.afbar !== "collapsed") {
+                cancelHover();
+                return;
+            }
             const top = barEl.getBoundingClientRect().top;
-            if (event.clientY >= top - 8 && event.clientY <= top + 36) expandBar();
+            const inZone = event.clientY >= top - 8 && event.clientY <= top + 36;
+            if (!inZone) {
+                cancelHover();
+                return;
+            }
+            if (barHoverInZone) return;
+            barHoverInZone = true;
+            const delayRaw = Number(settings?.barHoverDelayMs);
+            const delay = Number.isFinite(delayRaw) ? Math.max(0, delayRaw) : 500;
+            if (delay <= 0) {
+                expandBar();
+                return;
+            }
+            barHoverTimer = window.setTimeout(() => {
+                barHoverTimer = 0;
+                if (host.dataset.afbar === "collapsed" && barHoverInZone) expandBar();
+            }, delay);
         });
+        host.addEventListener("pointerleave", cancelHover);
         host.addEventListener("pointerdown", (event) => {
-            if (host.dataset.afbar !== "collapsed") return;
+            if (host.dataset.afbar !== "collapsed") {
+                scheduleBarCollapse();
+                return;
+            }
             const top = barEl.getBoundingClientRect().top;
             if (event.clientY >= top - 8 && event.clientY <= top + 36) {
+                cancelHover();
                 expandBar();
                 return;
             }
@@ -1334,6 +1368,10 @@ export function mountAbstractFolderPanel(
                             <option value="parent">追加父级名称</option><option value="path">追加路径末段</option>
                         </select>
                     </label>
+                    <label class="syfe-afolder-settings__row"><span>工具栏悬浮展开延迟</span>
+                        <input class="b3-text-field" type="number" min="0" max="5000" step="100" id="af-settings-hoverdelay" value="${esc(settings.barHoverDelayMs)}">
+                    </label>
+                    <div class="syfe-afolder-settings__hint">工具栏静止 3 秒自动收起；指针在顶部停放多少毫秒后展开，默认 500，0 表示立即展开。</div>
                 </div>
                 <div class="syfe-afolder-settings__section">
                     <h4>范围与性能</h4>
@@ -1372,6 +1410,7 @@ export function mountAbstractFolderPanel(
         const conflict = el.querySelector("#af-settings-conflict") as HTMLSelectElement;
         const excluded = el.querySelector("#af-settings-excluded") as HTMLTextAreaElement;
         const maxDocs = el.querySelector("#af-settings-maxdocs") as HTMLInputElement;
+        const hoverDelay = el.querySelector("#af-settings-hoverdelay") as HTMLInputElement;
         viewSelect.value = settings.viewStyle;
         sortSelect.value = settings.sortKey;
         orderSelect.value = settings.sortOrder;
@@ -1402,6 +1441,9 @@ export function mountAbstractFolderPanel(
                     conflictStyle: conflict.value === "path" ? "path" : "parent",
                     excludedPaths: splitText(excluded.value, []),
                     maxDocs: Math.max(100, Math.min(50000, Number(maxDocs.value) || 5000)),
+                    barHoverDelayMs: Number.isFinite(Number(hoverDelay.value))
+                        ? Math.max(0, Math.min(5000, Math.floor(Number(hoverDelay.value))))
+                        : 500,
                 };
                 try {
                     settings = await saveVirtualFolderSettings(plugin, patch);
@@ -1598,6 +1640,7 @@ export function mountAbstractFolderPanel(
         destroy: () => {
             if (uiSaveTimer) window.clearTimeout(uiSaveTimer);
             if (barTimer) window.clearTimeout(barTimer);
+            if (barHoverTimer) window.clearTimeout(barHoverTimer);
             barAuto = false;
         },
     };
