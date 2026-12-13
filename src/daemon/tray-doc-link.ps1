@@ -13,8 +13,9 @@
 # 思源文档链接 · 小命令窗口
 # 由 tray.ps1（托盘/全局快捷键）拉起，也可单独运行：
 #   powershell -File tray-doc-link.ps1 -KernelPort 6806 -Workspace E:\HOME\SiYuan -Mode existing
-# 选一个已有文档，或新建一个，然后生成 .url 文件放进剪贴板，
+# 选一个已有文档，或新建一个，然后生成 .syfe 链接文件放进剪贴板，
 # 到资源管理器/其他软件的文件夹里 Ctrl+V 就能粘贴出一个指向思源的链接文件。
+# 双击这个文件会打开对应文档，同时把「文件被粘贴到的位置」记进块属性。
 
 $ErrorActionPreference = "Stop"
 $script:traceFile = Join-Path $env:TEMP "syfe-doc-link.log"
@@ -278,16 +279,26 @@ function New-SyfeLinkFile([string]$docId, [string]$title) {
     return $file
 }
 
+function Copy-FileToClipboard([string]$file) {
+    try {
+        Set-Clipboard -Path $file
+    } catch {
+        # 剪贴板偶尔被别的程序占用，等一拍再试一次
+        Start-Sleep -Milliseconds 250
+        Set-Clipboard -Path $file
+    }
+}
+
 function Copy-LinkToClipboard([string]$docId, [string]$title) {
     $launcher = Get-SyfeLauncher
     if ($launcher -and (Ensure-SyfeAssociation $launcher)) {
         $file = New-SyfeLinkFile $docId $title
-        Set-Clipboard -Path $file
+        Copy-FileToClipboard $file
         return $file
     }
     # 没有 csc / 注册表被锁：退回 .url，至少双击还能打开（只是记不到粘贴位置）
     $file = New-LinkFile $docId $title
-    Set-Clipboard -Path $file
+    Copy-FileToClipboard $file
     return $file
 }
 
@@ -385,7 +396,7 @@ $lblNewHint.Dock = "Top"
 $lblNewHint.AutoSize = $false
 $lblNewHint.Height = 46
 $lblNewHint.ForeColor = [System.Drawing.Color]::FromArgb(120, 120, 120)
-$lblNewHint.Text = "点「创建并复制链接」后会立刻建好文档，并把 .url 链接文件放进剪贴板；到任意文件夹 Ctrl+V 就能粘贴。"
+$lblNewHint.Text = "点「创建并复制链接」后会立刻建好文档，并把 .syfe 链接文件放进剪贴板；粘贴到任意文件夹后双击即可打开思源（同时记下这个位置）。"
 $tabNew.Controls.Add($lblNewHint)
 
 $panelNew = New-Object System.Windows.Forms.Panel
