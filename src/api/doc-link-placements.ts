@@ -157,13 +157,16 @@ export async function importDocLinkPlacements(): Promise<DocLinkImportResult> {
             const attrs = await getBlockAttrs(id) || {};
             const prev = String((attrs as any)[DOC_LINK_ATTR_PATHS] || "");
             const merged = mergePaths(prev, group.paths);
-            if (merged === prev.trim()) {
+            const prevStamp = String((attrs as any)[DOC_LINK_ATTR_UPDATED] || "");
+            const stamp = formatStamp(group.ts) || formatStamp(Date.now());
+            // 只要有新落点记录就整条重写：重复双击同一路径也算"最近一次登记"，时间要跟着变
+            if (merged === prev.trim() && stamp === prevStamp && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(prevStamp)) {
                 result.skipped += 1;
                 continue;
             }
             await setBlockAttrs(id, {
                 [DOC_LINK_ATTR_PATHS]: merged,
-                [DOC_LINK_ATTR_UPDATED]: formatStamp(group.ts) || formatStamp(Date.now()),
+                [DOC_LINK_ATTR_UPDATED]: stamp,
             });
             result.written += 1;
         } catch (e) {
@@ -182,9 +185,35 @@ export async function importDocLinkPlacements(): Promise<DocLinkImportResult> {
     return result;
 }
 
+/** 把老数据里的 13 位毫秒时间戳一次性换成可读格式；返回修了几条。 */
+export async function migrateDocLinkStamps(): Promise<number> {
+    let rows: any[] = [];
+    try {
+        rows = await querySQL(`SELECT id FROM blocks WHERE ial LIKE '%${DOC_LINK_ATTR_UPDATED}%'`) || [];
+    } catch {
+        return 0;
+    }
+    let fixed = 0;
+    for (const row of rows) {
+        const id = String(row?.id || "");
+        if (!id) continue;
+        try {
+            const attrs: any = await getBlockAttrs(id) || {};
+            const value = String(attrs[DOC_LINK_ATTR_UPDATED] || "").trim();
+            if (!/^\d{12,}$/.test(value)) continue;
+            await setBlockAttrs(id, {[DOC_LINK_ATTR_UPDATED]: formatStamp(Number(value))});
+            fixed += 1;
+        } catch {
+            // 单块失败跳过，下次启动再试
+        }
+    }
+    return fixed;
+}
+
 /** 定时导入（首次立即跑一轮）。返回停止函数。 */
 export function startDocLinkPlacementWatcher(intervalMs = 20000): () => void {
     stopDocLinkPlacementWatcher();
+    void migrateDocLinkStamps().catch(() => 0);
     const tick = async (): Promise<void> => {
         if (running) return;
         running = true;
