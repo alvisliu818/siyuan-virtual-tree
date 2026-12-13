@@ -122,6 +122,7 @@ import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAg
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus} from "./api/lan-sync-runtime";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
+import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions} from "./api/od-versions";
@@ -1412,6 +1413,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => openGdriveSyncDialog(this),
         });
+
+        // 命令:立即把 .syfe 双击记录的位置写回块属性(平时由定时器自动跑)
+        this.addCommand({
+            langKey: "importDocLinkPlacements",
+            hotkey: "",
+            callback: async () => {
+                const r = await importDocLinkPlacements();
+                const tail = r.errors.length ? `，失败 ${r.errors.length}` : "";
+                showMessage(`文档链接位置:写入 ${r.written} 个块，跳过 ${r.skipped}${tail}`,
+                    4000, r.errors.length ? "error" : "info");
+            },
+        });
+
+        // .syfe 双击后启动器只落 jsonl，这里定时合并进块属性（文档=文档属性，块=块属性）
+        try {
+            onDispose(startDocLinkPlacementWatcher(20000));
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 启动文档链接位置导入失败:", e);
+        }
 
         // 顶栏图标:习惯与目标(勾形)。显隐跟随 plannerEnabled,onLayoutReady/saveSettings 里同步
         this.plannerTopBarIconEl = this.addTopBar({

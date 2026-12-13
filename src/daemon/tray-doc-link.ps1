@@ -6,6 +6,7 @@
     [ValidateSet("existing", "new")][string]$Mode = "existing",
     [string]$TestDocId = "",
     [string]$TestNewTitle = "",
+    [string]$TestLauncher = "",
     [string]$Snapshot = ""
 )
 
@@ -25,6 +26,82 @@ function Trace([string]$m) {
     }
 }
 Trace "start pid=$PID mode=$Mode kernel=$KernelPort"
+
+# ===== .syfe 启动器源码（双击时把文件位置写回块属性） =====
+# 为什么不用 .url：协议处理器只收到 siyuan://blocks/<id>，Windows 不会把被双击
+# 文件的路径传给它，位置信息在 rundll32 那一跳就丢了。换成自有扩展名后，
+# 注册表命令里的 %1 就是文件的完整路径，启动器同时拿到「文档 id」和「粘贴位置」。
+# 启动器必须是 GUI 子系统（winexe）才会双击无黑窗，所以这里用 csc 编译成 exe，
+# 产物缓存在 %LOCALAPPDATA%\SyfeDocLink，源码哈希变化才重编译。
+$script:launcherSource = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+
+internal static class SyfeOpen
+{
+    private static string Esc(string s)
+    {
+        if (s == null) return "";
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c == '\\') b.Append("\\\\");
+            else if (c == '"') b.Append("\\\"");
+            else if (c == '\r') b.Append("\\r");
+            else if (c == '\n') b.Append("\\n");
+            else if (c == '\t') b.Append("\\t");
+            else b.Append(c);
+        }
+        return b.ToString();
+    }
+
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        try
+        {
+            if (args.Length < 1) return;
+            string file = args[0];
+            if (!File.Exists(file)) return;
+            string text = File.ReadAllText(file, Encoding.UTF8);
+            string docId = null;
+            Match m = Regex.Match(text, "siyuan://blocks/([0-9A-Za-z\\-]+)");
+            if (m.Success) docId = m.Groups[1].Value;
+            if (docId == null)
+            {
+                Match m2 = Regex.Match(text, "docId\\s*=\\s*([0-9A-Za-z\\-]+)");
+                if (m2.Success) docId = m2.Groups[1].Value;
+            }
+            string dir = Path.GetDirectoryName(file);
+            long ts = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+            try
+            {
+                string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SyfeDocLink");
+                Directory.CreateDirectory(logDir);
+                string line = "{\"docId\":\"" + Esc(docId) + "\",\"path\":\"" + Esc(file)
+                    + "\",\"dir\":\"" + Esc(dir) + "\",\"title\":\"" + Esc(Path.GetFileNameWithoutExtension(file))
+                    + "\",\"ts\":" + ts.ToString() + "}";
+                File.AppendAllText(Path.Combine(logDir, "placements.jsonl"), line + "\r\n", new UTF8Encoding(false));
+            }
+            catch
+            {
+            }
+            if (docId != null && Environment.GetEnvironmentVariable("SYFE_LINK_DRY") != "1")
+            {
+                Process.Start(new ProcessStartInfo("siyuan://blocks/" + docId) { UseShellExecute = true });
+            }
+        }
+        catch
+        {
+        }
+    }
+}
+'@
+
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Trace "assemblies loaded"
@@ -64,7 +141,109 @@ function ConvertTo-SafeName([string]$name) {
     return $safe
 }
 
-# 生成 .url（Internet 快捷方式）：双击走 siyuan:// 协议直接打开思源文档
+function Get-SyfeLinkDir {
+    $dir = Join-Path $env:LOCALAPPDATA "SyfeDocLink"
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    return $dir
+}
+
+# 编译（或复用缓存的）.syfe 打开器。返回 exe 路径；失败返回空串。
+function Get-SyfeLauncher {
+    $dir = Get-SyfeLinkDir
+    $exe = Join-Path $dir "syfe-open.exe"
+    $stamp = Join-Path $dir "syfe-open.sha"
+    $hash = [System.BitConverter]::ToString(
+        [System.Security.Cryptography.SHA256]::Create().ComputeHash(
+            [System.Text.Encoding]::UTF8.GetBytes($script:launcherSource)))
+    if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $stamp)) {
+        try {
+            if (([System.IO.File]::ReadAllText($stamp).Trim()) -eq $hash) { return $exe }
+        } catch {
+        }
+    }
+    $csc = $null
+    foreach ($p in @(
+        (Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+        (Join-Path $env:SystemRoot "Microsoft.NET\Framework\v4.0.30319\csc.exe"))) {
+        if (Test-Path -LiteralPath $p) { $csc = $p; break }
+    }
+    if (-not $csc) { return "" }
+    $cs = Join-Path $dir "syfe-open.cs"
+    [System.IO.File]::WriteAllText($cs, $script:launcherSource, (New-Object System.Text.UTF8Encoding($false)))
+    try {
+        & $csc /nologo /target:winexe "/out:$exe" $cs 2>&1 | Out-Null
+    } catch {
+        return ""
+    }
+    if (-not (Test-Path -LiteralPath $exe)) { return "" }
+    [System.IO.File]::WriteAllText($stamp, $hash, (New-Object System.Text.UTF8Encoding($false)))
+    return $exe
+}
+
+# 读注册表键值；键或值不存在返回空串，避免 Get-Item 抛错打断流程
+function Get-RegValue([string]$key, [string]$name) {
+    try {
+        $k = Get-Item -LiteralPath $key -ErrorAction Stop
+        return [string]$k.GetValue($name, "")
+    } catch {
+        return ""
+    }
+}
+
+function Set-RegValue([string]$key, [string]$name, [string]$value) {
+    if (-not (Test-Path -LiteralPath $key)) {
+        New-Item -Path $key -Force | Out-Null
+    }
+    Set-Item -LiteralPath $key -Value $value -ErrorAction Stop
+    return $true
+}
+
+# 文件关联只写 HKCU，不需要管理员，也不污染系统 HKLM。
+# 值没变就不写、也不通知 Shell，避免每次生成链接都刷新一遍资源管理器图标。
+function Ensure-SyfeAssociation([string]$launcher) {
+    if (-not $launcher) { return $false }
+    try {
+        $classes = "HKCU:\Software\Classes"
+        $ext = Join-Path $classes ".syfe"
+        $prog = Join-Path $classes "SyfeDocLink"
+        $iconKey = Join-Path $prog "DefaultIcon"
+        $cmdKey = Join-Path $prog "shell\open\command"
+        if ($Exe -and (Test-Path -LiteralPath $Exe)) {
+            $iconValue = '"{0}",0' -f $Exe
+        } else {
+            $iconValue = '"{0}",0' -f $launcher
+        }
+        $cmdValue = '"{0}" "%1"' -f $launcher
+
+        $changed = $false
+        if ((Get-RegValue $ext "") -ne "SyfeDocLink") { Set-RegValue $ext "" "SyfeDocLink" | Out-Null; $changed = $true }
+        if ((Get-RegValue $prog "") -ne "思源文档链接") { Set-RegValue $prog "" "思源文档链接" | Out-Null; $changed = $true }
+        if ((Get-RegValue $iconKey "") -ne $iconValue) { Set-RegValue $iconKey "" $iconValue | Out-Null; $changed = $true }
+        if ((Get-RegValue $cmdKey "") -ne $cmdValue) { Set-RegValue $cmdKey "" $cmdValue | Out-Null; $changed = $true }
+        if ($changed) { Update-ShellAssociations }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+# 关联改完通知 shell 立即生效（不然图标/打开方式要等下一次登录才刷新）
+function Update-ShellAssociations {
+    try {
+        if (-not ("Syfe.ShellNotify" -as [type])) {
+            Add-Type -Namespace Syfe -Name ShellNotify -MemberDefinition @'
+[DllImport("shell32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+public static extern void SHChangeNotify(int wEventId, int uFlags, IntPtr dwItem1, IntPtr dwItem2);
+'@
+        }
+        [Syfe.ShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+    } catch {
+    }
+}
+
+# 生成 .url（Internet 快捷方式）：关联注册失败时的回退形态，双击走 siyuan:// 协议
 function New-LinkFile([string]$docId, [string]$title) {
     $dir = Join-Path $env:TEMP "syfe-doc-links"
     if (-not (Test-Path -LiteralPath $dir)) {
@@ -81,10 +260,45 @@ function New-LinkFile([string]$docId, [string]$title) {
     return $file
 }
 
+# 生成 .syfe：双击时由 syfe-open.exe 记录「文件所在目录」，再打开思源
+function New-SyfeLinkFile([string]$docId, [string]$title) {
+    $dir = Join-Path $env:TEMP "syfe-doc-links"
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    $file = Join-Path $dir ((ConvertTo-SafeName $title) + ".syfe")
+    $lines = @(
+        "[SyfeLink]",
+        "docId=$docId",
+        "title=$title",
+        "url=siyuan://blocks/$docId",
+        ("created=" + [DateTimeOffset]::Now.ToUnixTimeMilliseconds())
+    )
+    [System.IO.File]::WriteAllText($file, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+    return $file
+}
+
 function Copy-LinkToClipboard([string]$docId, [string]$title) {
+    $launcher = Get-SyfeLauncher
+    if ($launcher -and (Ensure-SyfeAssociation $launcher)) {
+        $file = New-SyfeLinkFile $docId $title
+        Set-Clipboard -Path $file
+        return $file
+    }
+    # 没有 csc / 注册表被锁：退回 .url，至少双击还能打开（只是记不到粘贴位置）
     $file = New-LinkFile $docId $title
     Set-Clipboard -Path $file
     return $file
+}
+
+# ===== 自测模式：只编译启动器 + 注册关联，不开窗口，不依赖内核 =====
+if ($TestLauncher) {
+    $launcher = Get-SyfeLauncher
+    $ok = Ensure-SyfeAssociation $launcher
+    if ($ok) { Update-ShellAssociations }
+    Write-Output ("launcher=" + $launcher)
+    Write-Output ("association=" + $ok)
+    exit 0
 }
 
 # ===== 自测模式：只生成并复制，不开窗口 =====
