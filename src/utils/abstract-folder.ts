@@ -48,6 +48,8 @@ export interface VirtualFolderSettings {
     conflictStyle: "parent" | "path";
     excludedPaths: string[];
     maxDocs: number;
+    /** 工具栏收起后，指针在顶部停留多久展开（毫秒）；0 = 立即 */
+    barHoverDelayMs: number;
     groups: VirtualFolderGroup[];
 }
 
@@ -113,12 +115,21 @@ export interface VirtualFolderPatch {
     conflictStyle?: "parent" | "path";
     excludedPaths?: string[];
     maxDocs?: number;
+    barHoverDelayMs?: number;
     groups?: VirtualFolderGroup[];
 }
 
 const DEFAULT_PARENT_PROPS = ["parent", "parents", "up", "父级"];
 const DEFAULT_CHILD_PROPS = ["children", "child", "子级"];
 const DEFAULT_MAX_DOCS = 5000;
+const DEFAULT_BAR_HOVER_DELAY_MS = 500;
+
+// 工具栏收起后，指针在顶部停留多久才展开（毫秒）；0 表示立即展开
+function normalizeBarHoverDelay(value: unknown): number {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) return DEFAULT_BAR_HOVER_DELAY_MS;
+    return Math.max(0, Math.min(5000, Math.floor(n)));
+}
 const BLOCK_ID_RE = /^[0-9]{14}-[a-z0-9]{7}$/i;
 const BLOCK_ID_ANY_RE = /\b[0-9]{14}-[a-z0-9]{7}\b/gi;
 const SIYUAN_BLOCK_PREFIX = "siyuan://blocks/";
@@ -370,6 +381,7 @@ export function readVirtualFolderSettings(plugin?: any): VirtualFolderSettings {
         conflictStyle: configValue(plugin, "abstractFolderConflictStyle") === "path" ? "path" : "parent",
         excludedPaths: splitList(excluded, []),
         maxDocs: Number.isFinite(maxDocs) && maxDocs > 0 ? Math.min(50000, Math.floor(maxDocs)) : DEFAULT_MAX_DOCS,
+        barHoverDelayMs: normalizeBarHoverDelay(configValue(plugin, "abstractFolderBarHoverDelayMs")),
         groups: parseGroups(configValue(plugin, "abstractFolderGroups")),
     };
 }
@@ -390,6 +402,7 @@ export async function saveVirtualFolderSettings(plugin: any, patch: VirtualFolde
     if (patch.conflictStyle !== undefined) next.abstractFolderConflictStyle = patch.conflictStyle;
     if (patch.excludedPaths !== undefined) next.abstractFolderExcludedPaths = patch.excludedPaths.join("\n");
     if (patch.maxDocs !== undefined) next.abstractFolderMaxDocs = patch.maxDocs;
+    if (patch.barHoverDelayMs !== undefined) next.abstractFolderBarHoverDelayMs = patch.barHoverDelayMs;
     if (patch.groups !== undefined) next.abstractFolderGroups = JSON.stringify(patch.groups);
     plugin.config = next;
     await saveConfig(plugin, next as any);
