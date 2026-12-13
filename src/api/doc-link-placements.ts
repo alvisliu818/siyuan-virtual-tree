@@ -4,7 +4,7 @@
 //   %LOCALAPPDATA%\SyfeDocLink\placements.jsonl
 // 本模块把记录合并进对应块的自定义属性：
 //   custom-syfe-link-paths    每行一个绝对路径，最近的在前，最多 20 条
-//   custom-syfe-link-updated  最近一次登记时间（毫秒）
+//   custom-syfe-link-updated  最近一次登记时间，本地可读格式 2026-12-14 00:41:07
 // 文档 id 本身就是块 id，所以文档写的是文档属性、块写的是块属性，一套逻辑。
 //
 // 为什么先落 jsonl 而不是启动器直接调内核：启动器跑在思源之外，没有 token，
@@ -72,6 +72,15 @@ function mergePaths(prev: string, incoming: string[]): string {
     for (const p of incoming) push(p);
     for (const p of String(prev || "").split(/\r?\n/)) push(p);
     return list.slice(0, MAX_PATHS).join("\n");
+}
+
+// 时间戳写成属性时用本地可读格式（2026-12-14 00:41:07），比 13 位毫秒好认
+function formatStamp(ms: number): string {
+    const date = new Date(Number(ms) || Date.now());
+    if (Number.isNaN(date.getTime())) return "";
+    const pad = (n: number): string => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+        + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 let running = false;
@@ -154,7 +163,7 @@ export async function importDocLinkPlacements(): Promise<DocLinkImportResult> {
             }
             await setBlockAttrs(id, {
                 [DOC_LINK_ATTR_PATHS]: merged,
-                [DOC_LINK_ATTR_UPDATED]: String(group.ts || Date.now()),
+                [DOC_LINK_ATTR_UPDATED]: formatStamp(group.ts) || formatStamp(Date.now()),
             });
             result.written += 1;
         } catch (e) {
