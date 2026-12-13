@@ -51,23 +51,42 @@ function dirName(path: string): string {
     return i > 0 ? text.slice(0, i) : text;
 }
 
+// 走思源自己的 IPC：渲染进程 send("siyuan-cmd", {cmd, filePath})，
+// 主进程用 shell.showItemInFolder / openPath 处理。比自己 spawn explorer.exe 稳，
+// 也不会因为参数里的空格/中文被 explorer 解析错（之前就是点了没反应）。
+function siyuanCmd(cmd: "showItemInFolder" | "openPath", filePath: string): boolean {
+    const req = getNativeRequire();
+    if (!req) return false;
+    try {
+        const electron = req("electron");
+        const ipc = electron?.ipcRenderer;
+        if (!ipc || typeof ipc.send !== "function") return false;
+        ipc.send("siyuan-cmd", {cmd, filePath});
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 // 资源管理器定位并选中文件;文件没了就打开它原来的目录(目录也没了就只提示)
 function revealPath(path: string): void {
     const api = nodeApi();
     if (!api) return;
     const exists = pathExists(path, true);
     if (exists) {
-        try {
-            api.cp.execFile("explorer.exe", ["/select," + path], {windowsHide: true});
-        } catch {
-            showMessage(`打开文件位置失败:${path}`, 4000, "error");
+        if (!siyuanCmd("showItemInFolder", path)) {
+            try {
+                api.cp.execFile("explorer.exe", ["/select," + path], {windowsHide: true});
+            } catch {
+                showMessage(`打开文件位置失败:${path}`, 4000, "error");
+            }
         }
         return;
     }
     const dir = dirName(path);
     const dirExists = dir ? pathExists(dir, true) : false;
     showMessage(`链接文件已不存在:${path}`, 6000, "error");
-    if (dirExists) {
+    if (dirExists && !siyuanCmd("openPath", dir)) {
         try {
             api.cp.execFile("explorer.exe", [dir], {windowsHide: true});
         } catch {
