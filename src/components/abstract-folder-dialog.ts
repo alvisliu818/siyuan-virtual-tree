@@ -292,6 +292,63 @@ export function mountAbstractFolderPanel(
     const expandEl = qButton("#syfe-afolder-expand");
     const collapseEl = qButton("#syfe-afolder-collapse");
 
+    // ===== 工具栏自动收起：静止 3 秒后收成悬浮小胶囊，鼠标移上去再展开 =====
+    // 只在有真实指针的设备上启用；手机/平板没有 hover，收起后反而点不出来。
+    const barEl = q(".syfe-afolder__bar");
+    let barTimer = 0;
+    let barAuto = false;
+    let barHover = false;
+    const BAR_IDLE_MS = 3000;
+    const setBarCollapsed = (value: boolean): void => {
+        host.dataset.afbar = value ? "collapsed" : "open";
+    };
+    const scheduleBarCollapse = (): void => {
+        if (!barAuto) return;
+        if (barTimer) window.clearTimeout(barTimer);
+        barTimer = window.setTimeout(() => {
+            barTimer = 0;
+            if (!barAuto || barHover || barEl.contains(document.activeElement)) return;
+            setBarCollapsed(true);
+        }, BAR_IDLE_MS);
+    };
+    const expandBar = (): void => {
+        if (host.dataset.afbar === "collapsed") setBarCollapsed(false);
+        scheduleBarCollapse();
+    };
+    const bindBarAutoCollapse = (): void => {
+        if (!barEl || window.matchMedia("(hover: none)").matches) return;
+        barAuto = true;
+        const wrap = document.createElement("div");
+        wrap.className = "syfe-afolder__barwrap";
+        barEl.parentElement?.insertBefore(wrap, barEl);
+        wrap.appendChild(barEl);
+        const handle = document.createElement("button");
+        handle.type = "button";
+        handle.className = "syfe-afolder__barhandle";
+        handle.title = "展开工具栏";
+        handle.innerHTML = `${iconSvg("iconMore")}<span>工具栏</span>`;
+        wrap.appendChild(handle);
+        // 指针停在工具栏上、或者正在输入，就一直保持展开；离开后重新计时
+        wrap.addEventListener("pointerenter", () => {
+            barHover = true;
+            expandBar();
+        });
+        wrap.addEventListener("pointerleave", () => {
+            barHover = false;
+            scheduleBarCollapse();
+        });
+        for (const ev of ["pointerdown", "focusin", "input"]) {
+            wrap.addEventListener(ev, expandBar, true);
+        }
+        handle.addEventListener("click", expandBar);
+        host.addEventListener("pointerdown", (event) => {
+            if (!barEl.contains(event.target as Node)) scheduleBarCollapse();
+        });
+        setBarCollapsed(false);
+        scheduleBarCollapse();
+    };
+    bindBarAutoCollapse();
+
     const nodeOf = (id: string): VirtualFolderNode | undefined => graph?.nodes.get(id);
     const titleOf = (id: string): string => nodeOf(id)?.title || id;
     const activeGroup = (): VirtualFolderGroup | undefined =>
@@ -1539,6 +1596,8 @@ export function mountAbstractFolderPanel(
         reload: () => load(),
         destroy: () => {
             if (uiSaveTimer) window.clearTimeout(uiSaveTimer);
+            if (barTimer) window.clearTimeout(barTimer);
+            barAuto = false;
         },
     };
 }
