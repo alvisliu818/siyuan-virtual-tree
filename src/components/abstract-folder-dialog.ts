@@ -318,32 +318,33 @@ export function mountAbstractFolderPanel(
     const bindBarAutoCollapse = (): void => {
         if (!barEl || window.matchMedia("(hover: none)").matches) return;
         barAuto = true;
-        const wrap = document.createElement("div");
-        wrap.className = "syfe-afolder__barwrap";
-        barEl.parentElement?.insertBefore(wrap, barEl);
-        wrap.appendChild(barEl);
-        const handle = document.createElement("button");
-        handle.type = "button";
-        handle.className = "syfe-afolder__barhandle";
-        handle.title = "展开工具栏";
-        handle.innerHTML = `${iconSvg("iconMore")}<span>工具栏</span>`;
-        wrap.appendChild(handle);
-        // 指针停在工具栏上、或者正在输入，就一直保持展开；离开后重新计时
-        wrap.addEventListener("pointerenter", () => {
+        // 指针停在已展开的工具栏上时保持展开；离开再计时
+        barEl.addEventListener("pointerenter", () => {
             barHover = true;
             expandBar();
         });
-        wrap.addEventListener("pointerleave", () => {
+        barEl.addEventListener("pointerleave", () => {
             barHover = false;
             scheduleBarCollapse();
         });
-        for (const ev of ["pointerdown", "focusin", "input"]) {
-            wrap.addEventListener(ev, expandBar, true);
-        }
-        handle.addEventListener("click", expandBar);
-        host.addEventListener("pointerdown", (event) => {
-            if (!barEl.contains(event.target as Node)) scheduleBarCollapse();
+        // 收起后不留任何可见小把手：指针移到「原来工具栏所在的那条位置」就自动展开
+        host.addEventListener("pointermove", (event) => {
+            if (host.dataset.afbar !== "collapsed") return;
+            const top = barEl.getBoundingClientRect().top;
+            if (event.clientY >= top - 8 && event.clientY <= top + 36) expandBar();
         });
+        host.addEventListener("pointerdown", (event) => {
+            if (host.dataset.afbar !== "collapsed") return;
+            const top = barEl.getBoundingClientRect().top;
+            if (event.clientY >= top - 8 && event.clientY <= top + 36) {
+                expandBar();
+                return;
+            }
+            scheduleBarCollapse();
+        });
+        for (const ev of ["focusin", "input"]) {
+            host.addEventListener(ev, expandBar, true);
+        }
         setBarCollapsed(false);
         scheduleBarCollapse();
     };
