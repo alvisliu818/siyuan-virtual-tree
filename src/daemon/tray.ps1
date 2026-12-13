@@ -8,7 +8,8 @@
     [int]$KernelPort = 0,
     [string]$LinkScript = "",
     [string]$Hotkey = "Ctrl+Alt+L",
-    [string]$PrefsFile = ""
+    [string]$PrefsFile = "",
+    [int]$TestDocLinkHealth = 0
 )
 
 # 虚拟文档树 · 后台服务托盘
@@ -22,6 +23,14 @@ Add-Type -AssemblyName System.Drawing
 $baseUrl = "http://127.0.0.1:$Port"
 $headers = @{ "x-syfe-token" = $Token }
 $script:misses = 0
+$script:kernelToken = ""
+$script:notified = New-Object System.Collections.Generic.HashSet[string]
+$script:docLinkMissing = @()
+$script:docLinkItem = $null
+$script:baseIcon = $null
+$script:badgeIcon = $null
+$script:docLinkScanOk = $true
+$script:badgeCount = 0
 
 # ===== 思源文档链接：全局快捷键 + 子进程命令窗口 =====
 # 托盘注册一个隐藏窗口收 WM_HOTKEY；命令窗口由 tray-doc-link.ps1 单独进程承载，
@@ -176,6 +185,203 @@ function Format-Uptime([double]$ms) {
     return "{0:0}秒" -f $ts.TotalSeconds
 }
 
+# ===== 文档链接文件失效监测 =====
+# 每 60 秒查一次全库：哪些块登记了 custom-syfe-link-paths，属性里写的 .syfe 还在不在。
+# 发现失效就弹系统通知，并给托盘图标加一个红点角标；同一条失效只提醒一次
+# （已提醒集合落在 doc-link-health.json，重启不重复弹）。
+function Get-KernelToken {
+    if ($script:kernelToken) { return $script:kernelToken }
+    if (-not $KernelPort) { return "" }
+    try {
+        if ($Workspace) {
+            $conf = Join-Path $Workspace "conf\conf.json"
+            if (Test-Path -LiteralPath $conf) {
+                $j = Get-Content -LiteralPath $conf -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($j.api.token) {
+                    $script:kernelToken = [string]$j.api.token
+                }
+            }
+        }
+    } catch {
+    }
+    return $script:kernelToken
+}
+
+function Get-DocLinkHealthFile {
+    if (-not $PrefsFile) { return "" }
+    try {
+        $dir = Split-Path -Parent $PrefsFile
+        if ($dir) { return (Join-Path $dir "doc-link-health.json") }
+    } catch {
+    }
+    return ""
+}
+
+function Load-NotifiedMissing {
+    $script:notified = New-Object System.Collections.Generic.HashSet[string]
+    $f = Get-DocLinkHealthFile
+    if (-not $f -or -not (Test-Path -LiteralPath $f)) { return }
+    try {
+        $j = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($k in @($j.missing)) {
+            if ($k) { [void]$script:notified.Add([string]$k) }
+        }
+    } catch {
+    }
+}
+
+function Save-NotifiedMissing {
+    $f = Get-DocLinkHealthFile
+    if (-not $f) { return }
+    try {
+        $obj = @{
+            missing = @($script:notified)
+            updated = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        }
+        $obj | ConvertTo-Json -Compress -Depth 3 | Set-Content -LiteralPath $f -Encoding UTF8
+    } catch {
+    }
+}
+
+function Get-DocLinkMissing {
+    $script:docLinkScanOk = $false
+    $list = New-Object System.Collections.ArrayList
+    $script:docLinkStats = @{ blocks = 0; paths = 0; scannedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") }
+    if (-not $KernelPort) { return , $list }
+    $kt = Get-KernelToken
+    if (-not $kt) { return , $list }
+    $headers2 = @{ "Authorization" = "Token $kt" }
+    try {
+        $sql = "SELECT id FROM blocks WHERE ial LIKE '%custom-syfe-link-paths%'"
+        $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$KernelPort/api/query/sql" -Headers $headers2 -Method Post `
+            -ContentType "application/json" -Body (@{ stmt = $sql } | ConvertTo-Json -Compress) -TimeoutSec 4
+        if ($null -eq $resp -or $resp.code -ne 0) { return , $list }
+        $script:docLinkScanOk = $true
+    } catch {
+        return , $list
+    }
+    foreach ($row in @($resp.data)) {
+        $id = [string]$row.id
+        if (-not $id) { continue }
+        $script:docLinkStats.blocks++
+        try {
+            $a = Invoke-RestMethod -Uri "http://127.0.0.1:$KernelPort/api/attr/getBlockAttrs" -Headers $headers2 -Method Post `
+                -ContentType "application/json" -Body (@{ id = $id } | ConvertTo-Json -Compress) -TimeoutSec 4
+            if ($null -eq $a -or $a.code -ne 0) { continue }
+            $text = [string]$a.data.'custom-syfe-link-paths'
+        } catch {
+            continue
+        }
+        foreach ($p in ($text -split "`r?`n")) {
+            $t = $p.Trim()
+            if (-not $t) { continue }
+            $script:docLinkStats.paths++
+            if (-not (Test-Path -LiteralPath $t)) {
+                [void]$list.Add([pscustomobject]@{ id = $id; path = $t })
+            }
+        }
+    }
+    return , $list
+}
+
+# 托盘图标角标：在 32px 底色右上角画一个红圆 + 数字
+function New-TrayBadgeIcon([System.Drawing.Icon]$base, [int]$count) {
+    try {
+        $size = 32
+        $bmp = New-Object System.Drawing.Bitmap($size, $size)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $g.DrawIcon($base, (New-Object System.Drawing.Rectangle(0, 0, $size, $size)))
+        $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(214, 64, 64))
+        $g.FillEllipse($brush, 15, 0, 17, 17)
+        $font = New-Object System.Drawing.Font("Segoe UI", 8, [System.Drawing.FontStyle]::Bold)
+        $text = if ($count -gt 9) { "9+" } else { [string]$count }
+        $g.DrawString($text, $font, [System.Drawing.Brushes]::White, 16, 1)
+        $g.Dispose()
+        return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+    } catch {
+        return $base
+    }
+}
+
+# NotifyIcon.Text 上限 63 字符：先保前缀，再把失效角标塞进去
+function Get-TrayText([int]$count) {
+    $suffix = if ($count -gt 0) { " · ⚠$count 条链接失效" } else { "" }
+    $limit = 63
+    $base = $trayName
+    if ($suffix) {
+        if (($base.Length + $suffix.Length) -le $limit) { return ($base + $suffix) }
+        $keep = $limit - $suffix.Length
+        if ($keep -gt 0 -and $base.Length -gt $keep) {
+            $base = $base.Substring(0, $keep - 1) + "…"
+        }
+    }
+    if ($base.Length -gt $limit) { $base = $base.Substring(0, $limit - 1) + "…" }
+    return ($base + $suffix)
+}
+
+function Update-DocLinkStatus {
+    $missing = Get-DocLinkMissing
+    if (-not $script:docLinkScanOk) { return }
+    $count = @($missing).Count
+    $currentKeys = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($m in @($missing)) {
+        if ($m) { [void]$currentKeys.Add("$($m.id)|$($m.path)") }
+    }
+    $newKeys = New-Object System.Collections.ArrayList
+    foreach ($k in $currentKeys) {
+        if (-not $script:notified.Contains($k)) { [void]$newKeys.Add($k) }
+    }
+
+    $script:docLinkMissing = @($missing)
+    if ($null -ne $script:docLinkItem) {
+        if ($count -gt 0) {
+            $script:docLinkItem.Text = "文档链接失效：$count 条（打开思源查看清单）"
+            $script:docLinkItem.Enabled = $true
+        } else {
+            $script:docLinkItem.Text = "文档链接：全部正常"
+            $script:docLinkItem.Enabled = $false
+        }
+    }
+    if ($null -ne $notify) {
+        try {
+            if ($count -gt 0) {
+                # 数量没变就不重画图标（每次 GetHicon 都会占用一个 GDI 句柄）
+                if ($count -ne $script:badgeCount) {
+                    $script:badgeIcon = New-TrayBadgeIcon $script:baseIcon $count
+                    $notify.Icon = $script:badgeIcon
+                    $script:badgeCount = $count
+                }
+            } elseif ($script:baseIcon -and $script:badgeCount -ne 0) {
+                $notify.Icon = $script:baseIcon
+                $script:badgeCount = 0
+            }
+            $notify.Text = Get-TrayText $count
+        } catch {
+        }
+    }
+
+    if ($newKeys.Count -gt 0) {
+        $first = @($missing | Select-Object -First 3 | ForEach-Object { Split-Path -Path $_.path -Leaf })
+        $detail = ($first -join "、")
+        if ($newKeys.Count -gt 3) { $detail += " 等" }
+        $tip = "有 $($newKeys.Count) 个 .syfe 链接文件已不存在：$detail。`n在思源命令面板运行「文档链接路径清单」可按状态筛选查看。"
+        try {
+            if ($null -ne $notify) {
+                $notify.ShowBalloonTip(6000, "文档链接文件失效", $tip, [System.Windows.Forms.ToolTipIcon]::Warning)
+            }
+        } catch {
+        }
+        $script:notified = $currentKeys
+        Save-NotifiedMissing
+    } elseif ($script:notified.Count -ne $currentKeys.Count) {
+        # 失效项被清理掉（文件又回来了/属性改了），同步一次文件，避免旧记录无限增长
+        $script:notified = $currentKeys
+        Save-NotifiedMissing
+    }
+}
+
 $iconObj = [System.Drawing.SystemIcons]::Application
 try {
     if ($Icon -and (Test-Path -LiteralPath $Icon)) {
@@ -184,6 +390,24 @@ try {
     }
 } catch {
 }
+$script:baseIcon = $iconObj
+
+# 自测入口：只跑一次失效扫描并打印结果，不建托盘（构建验证时用）
+if ($TestDocLinkHealth -gt 0) {
+    Load-NotifiedMissing
+    $m = Get-DocLinkMissing
+    $out = @{
+        ok = $script:docLinkScanOk
+        kernelPort = $KernelPort
+        stats = $script:docLinkStats
+        count = @($m).Count
+        items = @($m)
+    }
+    $out | ConvertTo-Json -Depth 5 -Compress
+    exit 0
+}
+
+Load-NotifiedMissing
 
 # 托盘名带上工作空间目录名,多开工作空间时能一眼区分。
 # NotifyIcon.Text 上限 63 个字符,超长时截断工作空间名而不是丢掉整个人工可读前缀。
@@ -222,6 +446,17 @@ $detailItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $detailItem.Text = "端口 / 版本：—"
 $detailItem.Enabled = $false
 [void]$menu.Items.Add($detailItem)
+
+# 文档链接失效提醒：有失效时变成可点的警告项，点开思源去看清单
+$script:docLinkItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$script:docLinkItem.Text = "文档链接：检测中…"
+$script:docLinkItem.Enabled = $false
+$script:docLinkItem.add_Click({
+    if ($Exe -and (Test-Path -LiteralPath $Exe)) {
+        Start-Process -FilePath $Exe | Out-Null
+    }
+})
+[void]$menu.Items.Add($script:docLinkItem)
 
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
@@ -335,5 +570,15 @@ $timer.add_Tick({
     $detailItem.Text = "端口 $($h.port) · $($h.version) · $ocrText · 索引 $($h.index.cached) 篇"
 })
 $timer.Start()
+
+# 文档链接失效扫描：启动 5 秒后先跑一轮，之后每 60 秒一轮
+$docTimer = New-Object System.Windows.Forms.Timer
+$docTimer.Interval = 5000
+$docTimer.add_Tick({
+    if ($docTimer.Interval -ne 60000) { $docTimer.Interval = 60000 }
+    try { Update-DocLinkStatus } catch {
+    }
+})
+$docTimer.Start()
 
 [System.Windows.Forms.Application]::Run()

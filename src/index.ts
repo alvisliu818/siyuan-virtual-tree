@@ -124,6 +124,7 @@ import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
+import {openDocLinkPanel} from "./components/doc-link-panel";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions} from "./api/od-versions";
@@ -1458,6 +1459,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 const head = r.missing.slice(0, 3).join("\n");
                 showMessage(`检查 ${r.blocks} 个块、${r.paths} 条路径，${r.missing.length} 个文件不存在:\n${head}`, 8000, "error");
             },
+        });
+
+        // 命令:文档链接路径清单（表格 + 按失效状态筛选）
+        this.addCommand({
+            langKey: "docLinkPanel",
+            hotkey: "",
+            callback: () => openDocLinkPanel(this as any),
         });
 
         // 顶栏图标:习惯与目标(勾形)。显隐跟随 plannerEnabled,onLayoutReady/saveSettings 里同步

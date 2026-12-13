@@ -218,6 +218,16 @@ export interface DocLinkCheckResult {
     missing: string[];
 }
 
+/** 面板/命令复用：判断路径存在（带 3 秒缓存，force 时直读） */
+export function docLinkPathExists(path: string, force = true): boolean {
+    return pathExists(path, force);
+}
+
+/** 面板/命令复用：资源管理器定位文件（不存在时提示并开父目录） */
+export function revealDocLinkPath(path: string): void {
+    revealPath(path);
+}
+
 /** 全库检查:查出所有带 custom-syfe-link-paths 的块,逐个验路径是否还在 */
 export async function checkAllDocLinkFiles(): Promise<DocLinkCheckResult> {
     const result: DocLinkCheckResult = {blocks: 0, paths: 0, missing: []};
