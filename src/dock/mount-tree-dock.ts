@@ -2006,10 +2006,11 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         : []);
             };
 
-            // .url 快捷方式(右键「新建思源文档链接」生成):单击/单指点按直接打开它指向的
-            // 思源文档,而不是把 InternetShortcut 的 INI 文本当普通文件打开。
-            // 内容里没有 siyuan://blocks/<id> 的 .url 仍按普通文件处理。
+            // .url/.syfe 快捷方式(右键「新建思源文档链接」生成):单击/单指点按直接打开
+            // 它指向的思源文档,而不是把链接文件的 INI 文本当普通文件打开。
+            // 内容里没有 siyuan://blocks/<id> 也没有 docId= 的仍按普通文件处理。
             const SIYUAN_URL_ID_RE = /siyuan:\/\/blocks\/([0-9a-zA-Z-]+)/i;
+            const SYFE_DOC_ID_RE = /^docId\s*=\s*([0-9a-zA-Z-]+)/im;
             const openUrlShortcutFile = async (path: string): Promise<void> => {
                 let text = "";
                 try {
@@ -2018,12 +2019,13 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     openFileTab(plugin as any, path);
                     return;
                 }
-                const m = SIYUAN_URL_ID_RE.exec(text || "");
-                if (!m) {
+                const src = text || "";
+                const id = SIYUAN_URL_ID_RE.exec(src)?.[1] || SYFE_DOC_ID_RE.exec(src)?.[1] || "";
+                if (!id) {
                     openFileTab(plugin as any, path);
                     return;
                 }
-                void openSiyuanDoc(m[1], plugin.app);
+                void openSiyuanDoc(id, plugin.app);
             };
 
             // 打开挂载项(文件→编辑器;笔记本→打开其中第一篇文档;文档/块→思源协议定位)
@@ -2031,7 +2033,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             // 协议未注册/唤起失败时静默失败(什么都不打开)。
             const openMount = (item: MountItem) => {
                 if (item.kind === "file" && item.path) {
-                    if (/\.url$/i.test(item.path)) void openUrlShortcutFile(item.path);
+                    if (/\.(url|syfe)$/i.test(item.path)) void openUrlShortcutFile(item.path);
                     else openFileTab(plugin as any, item.path);
                 } else if (item.kind === "notebook" && item.targetId) {
                     // 笔记本 id 用 openSiyuanDoc(openTab/协议)打不开,走打开其中第一篇文档
@@ -2245,8 +2247,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     } else {
                         // 预览页签:单击先预览,双击交给 dblclick 转常驻
                         if (e.detail > 1) return;
-                        // .url 快捷方式:单击(移动端单指点按同一条路径)直达思源文档
-                        if (/\.url$/i.test(row.path)) {
+                        // .url/.syfe 快捷方式:单击(移动端单指点按同一条路径)直达思源文档
+                        if (/\.(url|syfe)$/i.test(row.path)) {
                             void openUrlShortcutFile(row.path);
                             return;
                         }
@@ -2291,8 +2293,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             const dblClickHandler = (e: MouseEvent) => {
                 const row = rowOf((e.target as HTMLElement).closest(".syfe-mtree__row") as HTMLElement | null);
                 if (!row || row.kind !== "file" || row.isDir) return;
-                // .url 已在单击时直接打开目标文档,双击不再开一个文本页签
-                if (/\.url$/i.test(row.path)) return;
+                // .url/.syfe 已在单击时直接打开目标文档,双击不再开一个文本页签
+                if (/\.(url|syfe)$/i.test(row.path)) return;
                 requestPermanentPreview(row.path);
                 openFileTab(plugin as any, row.path);
             };
