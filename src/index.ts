@@ -221,7 +221,7 @@ import {openEudicSyncDialog} from "./components/eudic-sync-dialog";
 import {openOcrDialog} from "./components/ocr-dialog";
 import {openDaemonDialog} from "./components/daemon-dialog";
 import {startImageAutoIndexer, stopImageAutoIndexer, getImageAutoIndexStatus} from "./api/image-auto-index";
-import {ensureDaemon, loadDaemonPrefs, readDaemonInfo, daemonStatus} from "./utils/daemon-client";
+import {ensureDaemon, loadDaemonPrefs, readDaemonInfo, daemonStatus, saveDaemonPrefs} from "./utils/daemon-client";
 import {runOcr as runOcrFile} from "./utils/ocr";
 import {initWordbook, disposeWordbook} from "./utils/wordbook";
 import {scanAudioTracks as scanAudioTracksData} from "./utils/audio-library";
@@ -405,6 +405,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private startSearchBlocksInput?: HTMLInputElement;
     private startSearchWebUrlInput?: HTMLInputElement;
     private lanSyncEnabledInput?: HTMLInputElement;
+    private daemonAutoStartInput?: HTMLInputElement;
     private lanSyncPortInput?: HTMLInputElement;
     private lanSyncTokenInput?: HTMLInputElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
@@ -3812,6 +3813,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRow("openFiles", "版本控制:保留版本数", "每次保存时自动把修改前的内容存为历史版本(文本文件通用,含代码文件),页签顶部「历史版本」可查看与恢复;0 = 关闭版本控制", this.versionKeepCountInput);
 
         // ---------- 虚拟文档树 ----------
+        // 后台服务（虚拟文档树“内核”）是否随思源启动：与「后台服务」面板共用 daemon-prefs.json
+        this.daemonAutoStartInput = document.createElement("input");
+        this.daemonAutoStartInput.type = "checkbox";
+        this.daemonAutoStartInput.className = "b3-switch";
+        addRow("virtualTree", "内核:随思源启动", "打开思源后自动拉起虚拟文档树的后台服务进程（属性索引、OCR、长任务都在里面跑），不需要每次手动点启动；关闭后仍可从命令面板或「后台服务」页手动启动。与「后台服务」面板里的同名开关是同一个设置，改一边另一边同步", this.daemonAutoStartInput);
+
+        const daemonPanelBtn = document.createElement("button");
+        daemonPanelBtn.className = "b3-button b3-button--outline";
+        daemonPanelBtn.textContent = "后台服务面板…";
+        daemonPanelBtn.addEventListener("click", () => openDaemonDialog());
+        addRow("virtualTree", "内核:状态与设置", "查看后台服务是否在运行、预热 OCR、托盘常驻、空闲退出与文档链接快捷键", daemonPanelBtn);
+
         // 日志流(Journals):用思源原生文档按日期承载每日日志。
         // 默认沿用「新建思源文档」的笔记本；目录固定默认 journals，避免把整个笔记本都当日志。
         this.journalNotebookSelect = document.createElement("select");
@@ -4757,6 +4770,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     // 同步设置面板控件值为当前配置
     private syncSettingUI(): void {
+        if (this.daemonAutoStartInput) {
+            try {
+                this.daemonAutoStartInput.checked = loadDaemonPrefs().autoStart;
+            } catch {
+                this.daemonAutoStartInput.checked = true;
+            }
+        }
         if (this.closeUnsavedSelect) this.closeUnsavedSelect.value = this.config.closeUnsavedAction || "ask";
         if (this.takeoverSplitOpenInput) this.takeoverSplitOpenInput.checked = this.config.takeoverSplitOpen === true;
         if (this.treeBacklinkIconInput) this.treeBacklinkIconInput.checked = this.config.treeBacklinkIcon !== false;
@@ -5041,6 +5061,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     // 保存设置
     private async saveSettings(): Promise<void> {
+        const prevDaemonAutoStart = (() => {
+            try {
+                return loadDaemonPrefs().autoStart;
+            } catch {
+                return true;
+            }
+        })();
         const prevBrowserEnabled = this.config.browserEnabled === true;        // 挂载关系配置:customOrder 字段已废弃(自动挂载层顺序在挂载配置),剔除旧值避免误导
         const prevRelation = {...(this.config.mountTreeRelation || {})};
         const prevImageAutoIndex = this.config.imageAutoIndex === true;
@@ -5245,6 +5272,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 解析失败保留原默认
         }
         await saveConfig(this, this.config);
+        // 内核（后台服务）随思源启动：写 daemon-prefs.json；从关切到开时顺手拉起来，
+        // 不必等下次启动（从开切到关只改设置，不强行停掉正在跑的服务）。
+        if (this.daemonAutoStartInput) {
+            try {
+                const prefs = {...loadDaemonPrefs(), autoStart: this.daemonAutoStartInput.checked};
+                saveDaemonPrefs(prefs);
+                if (prefs.autoStart && !prevDaemonAutoStart) {
+                    void ensureDaemon(prefs).catch((e) => {
+                        console.warn("[siyuan-virtual-tree] 后台服务启动失败:", e);
+                    });
+                }
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 保存后台服务设置失败:", e);
+            }
+        }
         // 日志流目标/目录/日期格式可能改了：通知已打开的页签与 Dock 重新解析目标
         window.dispatchEvent(new CustomEvent(JOURNALS_CONFIG_CHANGED_EVENT));
         // 移动端 OneDrive 浮标跟随设置即时创建/移除
