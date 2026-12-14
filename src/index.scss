@@ -257,6 +257,51 @@ span.syfe-mount__icon {
     word-break: break-all;
 }
 
+.syfe-lansync__peers {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 2px 0 6px;
+}
+
+.syfe-lansync__peer,
+.syfe-lansync__peer-empty {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    font-size: 12px;
+}
+
+.syfe-lansync__peer-empty {
+    color: var(--b3-theme-on-surface-light);
+    line-height: 1.5;
+}
+
+.syfe-lansync__peer-main {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-lansync__peer-main b {
+    font-size: 13px;
+}
+
+.syfe-lansync__peer-sub {
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lansync__hint {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+
 /* OneDrive「云端有、本地没有」选择性拉取面板 */
 .syfe-odmissing {
     display: flex;

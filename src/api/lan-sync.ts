@@ -27,6 +27,7 @@ import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-
 import {resolveTaskSyncScope, syncScopeFilter} from "../utils/sync-scope";
 import {isKernelPath, joinPath} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
+import {setLanDiscoveryAdvertise} from "./lan-sync-discovery";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile} from "./file";
 import {localHttp} from "./search-service";
@@ -200,6 +201,8 @@ export async function saveLanSyncTasks(plugin: PluginWithConfig, tasks: LanSyncT
     plugin.config.lanSyncTasks = serializeLanSyncTasks(tasks);
     const {saveConfig} = await import("../utils/config");
     await saveConfig(plugin, plugin.config);
+    // 任务增删/换根后,服务端共享根监听也要跟着换
+    if (server) watchServerRoots(plugin);
 }
 
 // ===== 规则匹配(白/黑名单正则,每行一条,匹配相对路径) =====
@@ -247,6 +250,94 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
 let server: any = null;
 let serverPort = 0;
 let serverToken = "";
+// 服务端实例 id + 共享根版本号:对端实时同步轮询 /revision 判断「有没有新改动」。
+// 版本号来自两条:① 经本服务端写入/删除(含 agent 隧道);② 共享根被本机其他程序
+// 直接改动(fs.watch 监听)。服务端重启后 instance 变化,对端会重新比对一轮,不会漏掉。
+let serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const rootRevisions = new Map<string, {revision: number; updatedAt: number}>();
+
+const rootWatchSuppressUntil = new Map<string, number>();
+// 同步引擎自己写盘时挂起监听:这些写入只是把对端内容落到本机,
+// 不应再被当成「本机新改动」推回对端,否则两端会来回触发。
+const rootWatchHolds = new Set<string>();
+
+export function holdLanSyncRootWatch(rootId: string): void {
+    const key = String(rootId || "");
+    if (key) rootWatchHolds.add(key);
+}
+
+export function releaseLanSyncRootWatch(rootId: string, quietMs = 2500): void {
+    const key = String(rootId || "");
+    if (!key) return;
+    rootWatchHolds.delete(key);
+    rootWatchSuppressUntil.set(key, Date.now() + quietMs);
+}
+
+function touchRootRevision(rootId: string, fromApi = false): void {
+    const key = String(rootId || "");
+    if (!key) return;
+    // API 写入会同时触发 fs.watch;短暂忽略同一次写入的监听回调,避免版本号翻倍
+    if (fromApi) rootWatchSuppressUntil.set(key, Date.now() + 2500);
+    const prev = rootRevisions.get(key);
+    rootRevisions.set(key, {revision: (prev?.revision || 0) + 1, updatedAt: Date.now()});
+}
+
+// 服务端本机目录也可能被资源管理器/其他程序直接改动,不经过 /write 接口。
+// 这些改动同样要推进版本号,否则作为客户端的另一端轮询永远看不到。
+const rootWatchers = new Map<string, any>();
+
+function stopRootWatchers(): void {
+    for (const watcher of rootWatchers.values()) {
+        try {
+            watcher?.close?.();
+        } catch {
+            // 忽略
+        }
+    }
+    rootWatchers.clear();
+}
+
+function watchServerRoots(plugin: PluginWithConfig): void {
+    stopRootWatchers();
+    if (!isNativeFsAvailable()) return;
+    let fs: any;
+    try {
+        fs = reqNode()("fs");
+    } catch {
+        return;
+    }
+    const platform = String((window as any).process?.platform || "");
+    for (const root of serverRoots(plugin)) {
+        try {
+            if (!fs.statSync(root.abs).isDirectory()) continue;
+            const attach = (recursive: boolean): any => fs.watch(root.abs, {recursive}, () => {
+                if (rootWatchHolds.has(root.id)) return;
+                if (Date.now() < (rootWatchSuppressUntil.get(root.id) || 0)) return;
+                touchRootRevision(root.id);
+            });
+            let watcher: any;
+            try {
+                watcher = attach(platform === "win32" || platform === "darwin");
+            } catch {
+                watcher = attach(false);
+            }
+            watcher.on?.("error", (e: Error) => {
+                console.warn("[siyuan-file-editor] 局域网共享根监听失败:", root.name || root.id, e?.message || e);
+                try {
+                    watcher.close();
+                } catch {
+                    // 忽略
+                }
+                if (rootWatchers.get(root.id) === watcher) rootWatchers.delete(root.id);
+            });
+            rootWatchers.set(root.id, watcher);
+        } catch (e) {
+            // 根目录可能还没建好;下一次保存设置/重启服务端会再试
+            console.warn("[siyuan-file-editor] 局域网共享根暂不可监听:", root.name || root.id, (e as Error)?.message || e);
+        }
+    }
+}
+
 
 export function lanSyncServerPort(): number {
     return serverPort;
@@ -258,10 +349,10 @@ function resolveRootAbs(localRoot: string): string {
 }
 
 // 本机共享根:全部任务的 localRoot(id → 系统绝对路径)。
-function serverRoots(): Array<{id: string; name: string; abs: string}> {
-    const plugin = (window as any).syfePlugin;
-    if (!plugin) return [];
-    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+function serverRoots(plugin?: PluginWithConfig): Array<{id: string; name: string; abs: string}> {
+    const p = plugin || (window as any).syfePlugin;
+    if (!p) return [];
+    const tasks = parseLanSyncTasks(p.config?.lanSyncTasks);
     return tasks.map(t => ({
         id: t.id,
         name: t.name || t.id,
@@ -362,6 +453,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         if (!agent) return false;
         try {
             const result = await forwardToAgent(agent, {op, rootId, ...args});
+            // 隧道写入/删除也推进版本号,桌面端实时轮询才能看到手机侧的新改动
+            if (op === "write" || op === "delete") touchRootRevision(rootId, true);
             json(res, 200, result);
         } catch (e) {
             json(res, 502, {error: `设备隧道失败: ${(e as Error)?.message || e}`});
@@ -383,6 +476,23 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 ...roots.map(r => ({id: r.id, name: r.name, chunked: true})),
                 ...agentRootsAll().map(r => ({id: r.id, name: r.name, chunked: false})),
             ],
+        });
+        return;
+    }
+    if (pathname === "/api/lan-sync/revision" && req.method === "GET") {
+        const rootId = query.get("rootId") || "";
+        // agent 隧道根在手机离线时 findAgentForRoot 会返回空,但任务仍然有效;
+        // 这里按前缀认作已知根,避免把「暂时离线」误判成旧版对端而停掉实时轮询。
+        const known = roots.some(r => r.id === rootId) || rootId.startsWith("agent:") || rootRevisions.has(rootId);
+        if (!known) {
+            json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
+            return;
+        }
+        const rev = rootRevisions.get(rootId);
+        json(res, 200, {
+            serverId: serverInstanceId,
+            revision: rev?.revision || 0,
+            updatedAt: rev?.updatedAt || 0,
         });
         return;
     }
@@ -532,6 +642,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     } catch { /* utimes 失败不影响写入 */ }
                 }
                 const st = f.statSync(full);
+                touchRootRevision(String(body.rootId || ""), true);
                 json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
                 return;
             }
@@ -544,6 +655,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 } catch { /* utimes 失败不影响写入 */ }
             }
             const st = f.statSync(full);
+            touchRootRevision(String(body.rootId || ""), true);
             json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
         } catch (e) {
             json(res, 500, {error: String((e as Error)?.message || e)});
@@ -590,6 +702,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const pathMod = nreq("path");
             const full = pathMod.join(abs, rel);
             f.unlinkSync(full);
+            touchRootRevision(String(body.rootId || ""), true);
             json(res, 200, {ok: true});
         } catch (e) {
             json(res, 500, {error: String((e as Error)?.message || e)});
@@ -633,6 +746,11 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
         server.listen(port, "0.0.0.0", () => resolve());
     });
     serverPort = port;
+    // 重启服务端 = 新实例,旧版本号不能复用;对端看到 instance 变化会重新比对一轮
+    serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    rootRevisions.clear();
+    setLanDiscoveryAdvertise(port);
+    watchServerRoots(plugin);
 }
 
 export function stopLanSyncServer(): void {
@@ -644,6 +762,10 @@ export function stopLanSyncServer(): void {
     }
     serverPort = 0;
     serverToken = "";
+    stopRootWatchers();
+    rootWatchHolds.clear();
+    rootWatchSuppressUntil.clear();
+    setLanDiscoveryAdvertise(0);
 }
 
 export function isLanSyncServerRunning(): boolean {
@@ -665,10 +787,10 @@ function remoteUrl(task: LanSyncTask, pathQuery: string): string {
 // 客户端请求走 localHttp:桌面端 Node http 直连;移动端/浏览器端经思源内核代理
 // (/api/network/proxy 或旧版 /api/fetch/proxy),绕过跨域与 mixed-content 限制。
 // 大文件同步耗时,超时放宽到 300s;移动端 agent 扫描大目录也走这条链路
-async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | "POST", body?: string): Promise<any> {
+async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | "POST", body?: string, timeoutMs = 300000): Promise<any> {
     const headers = remoteHeaders(task);
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const resp = await localHttp(remoteUrl(task, pathQuery), method, headers, body ?? null, 300000);
+    const resp = await localHttp(remoteUrl(task, pathQuery), method, headers, body ?? null, timeoutMs);
     const text = new TextDecoder("utf-8").decode(new Uint8Array(resp.bytes));
     let data: any = null;
     try {
@@ -719,6 +841,31 @@ async function withRetry<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise
 
 export async function lanPing(task: LanSyncTask): Promise<LanPingResult> {
     return await remoteJson(task, "/api/lan-sync/ping", "GET") as LanPingResult;
+}
+
+export interface LanRemoteRevision {
+    serverId: string;
+    revision: number;
+    updatedAt: number;
+}
+
+/**
+ * 对端共享根版本号。实时同步用它判断「对方有没有新改动」,轮询很短(6 秒超时),
+ * 离线时不会像同步请求那样挂 300 秒。旧版对端没有该端点,调用方按不支持处理。
+ */
+export async function lanRemoteRevision(task: LanSyncTask): Promise<LanRemoteRevision> {
+    const data = await remoteJson(
+        task,
+        `/api/lan-sync/revision?rootId=${encodeURIComponent(task.remoteRootId || "")}`,
+        "GET",
+        undefined,
+        6000,
+    );
+    return {
+        serverId: String(data?.serverId || ""),
+        revision: Number(data?.revision) || 0,
+        updatedAt: Number(data?.updatedAt) || 0,
+    };
 }
 
 async function lanList(task: LanSyncTask): Promise<Record<string, {size: number; mtimeMs: number}>> {
@@ -2463,6 +2610,9 @@ export async function runLanSyncTask(
 ): Promise<LanSyncReport> {
     const {fs: localFs, root: localRoot} = pickSyncFs(task);
     const releaseAwake = holdScreenAwake();
+    // 同步期间本机写盘不是「新改动」:挂起共享根监听,避免把对端内容写回后再推给对端
+    const watchHold = preview ? "" : String(task.id || "");
+    if (watchHold) holdLanSyncRootWatch(watchHold);
 
     try {
         onProgress?.("连接对端...");
@@ -2525,6 +2675,7 @@ export async function runLanSyncTask(
             signal: options?.signal,
         });
     } finally {
+        if (watchHold) releaseLanSyncRootWatch(watchHold);
         releaseAwake();
     }
 }
