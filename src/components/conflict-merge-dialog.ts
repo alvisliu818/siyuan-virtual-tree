@@ -8,7 +8,7 @@ import {mkdir, readTextFile, writeFile} from "../api/file";
 import {basename, dirname, joinPath} from "../utils/path";
 import {deleteToTrash} from "../utils/trash";
 import {notifyFilesChanged} from "./file-tree";
-import {buildMergeHunks, mergeHunks, type MergeChoice, type MergeHunk} from "../utils/version-diff";
+import {buildMergeHunks, mergeHunks, type MergeChoice, type MergeHunk} from "../diff/text-diff";
 import type {ConflictFile} from "../utils/conflicts";
 
 function stamp(): string {

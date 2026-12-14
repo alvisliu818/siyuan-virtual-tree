@@ -33,7 +33,7 @@ import {readDir, readBinaryFile, removeFile} from "./file";
 import {localHttp} from "./search-service";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, forwardToAgent, handleAgentUpgrade} from "./lan-sync-agent";
-import {mergeTextThreeWay} from "../utils/version-diff";
+import {mergeTextThreeWay} from "../diff/text-diff";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
 type PluginWithConfig = Plugin & {config: any};

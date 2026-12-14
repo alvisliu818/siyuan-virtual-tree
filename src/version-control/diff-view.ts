@@ -5,20 +5,16 @@
 //   number    = 某条历史版本的时间戳(版本列表里 time 唯一,比下标稳:
 //               新快照 unshift 进列表也不会让页签里选中的版本错位)
 //
-// 渲染共用:历史版本对话框(version-ui.ts)与独立比较页签(tabs/diff-tab.ts)
-// 都调这里,保证两处看到的差异完全一致。
+// 差异算法/渲染本身在 src/diff/ 下,与通用比较、OneDrive 冲突、冲突合并
+// 共用同一套结果;这里只保留「版本来源」的解析。
 
 import {readTextFile} from "../api/file";
 import {peekModel} from "../editor/model-manager";
 import {getVersions} from "./file-versions";
-import {diffText, toSideBySide, toInline, diffStats, type DiffOp, type DiffRow, type DiffInlineRow} from "./diff";
+import {computeTextDiff, diffStatsText, renderDiffView, type DiffMode, type DiffResult} from "../diff/diff-view";
 
 export type SideId = number | "current";
-export type DiffMode = "inline" | "side";
-
-function escapeHTML(s: string): string {
-    return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
+export type {DiffMode, DiffResult};
 
 export function fmtTime(t: number): string {
     const d = new Date(t);
@@ -68,87 +64,23 @@ export function sideLabel(path: string, id: SideId): string {
     return v ? fmtTime(v.time) : "已删除的版本";
 }
 
-export interface DiffResult {
-    ops: DiffOp[];
-    added: number;
-    removed: number;
-    blocks: number;
-    leftEmpty: boolean;
-    rightEmpty: boolean;
-}
-
 // 算差异(两侧内容都在这里取,调用方不需要关心来源)
 export async function computeDiff(path: string, left: SideId, right: SideId): Promise<DiffResult> {
     const [a, b] = await Promise.all([loadSide(path, left), loadSide(path, right)]);
-    const ops = diffText(a, b);
-    const st = diffStats(ops);
-    return {
-        ops,
-        added: st.added,
-        removed: st.removed,
-        blocks: st.blocks,
-        leftEmpty: a.length === 0,
-        rightEmpty: b.length === 0,
-    };
+    return computeTextDiff(a, b);
 }
 
-// 一次渲染的最大行数:超大文件的 DOM 会把思源拖垮,超了就截断并提示
-const MAX_RENDER_ROWS = 4000;
-
-function rowTextCell(no: number, text: string, type: string): string {
-    return `<span class="syfe-diff__no">${no || ""}</span><span class="syfe-diff__text">${escapeHTML(text)}</span>`;
-}
-
-function sideRowHTML(rows: DiffRow[]): string {
-    return rows.map(r => {
-        const l = r.left;
-        const rr = r.right;
-        const leftCls = l ? `syfe-diff__cell syfe-diff__cell--${l.type}` : "syfe-diff__cell syfe-diff__cell--empty";
-        const rightCls = rr ? `syfe-diff__cell syfe-diff__cell--${rr.type}` : "syfe-diff__cell syfe-diff__cell--empty";
-        const lText = l ? rowTextCell(l.no, l.text, l.type) : "";
-        const rText = rr ? rowTextCell(rr.no, rr.text, rr.type) : "";
-        return `<div class="syfe-diff__row"><div class="${leftCls}">${lText}</div><div class="${rightCls}">${rText}</div></div>`;
-    }).join("");
-}
-
-function inlineRowHTML(rows: DiffInlineRow[]): string {
-    return rows.map(r => {
-        const sign = r.type === "add" ? "+" : r.type === "del" ? "-" : " ";
-        return `<div class="syfe-diff__row syfe-diff__row--${r.type}"><span class="syfe-diff__sign">${sign}</span>${rowTextCell(r.no, r.text, r.type)}</div>`;
-    }).join("");
-}
-
-// 把差异渲染进容器。
-// onlyChanges = 只看改动行(equal 行整段滤掉),大文件定位改动时很有用。
-// 返回被截断的行数(0 = 完整渲染),调用方据此提示用户。
+// 把差异渲染进容器;返回被截断的行数(0 = 完整渲染)
 export function renderDiff(
     container: HTMLElement,
     res: DiffResult,
     mode: DiffMode,
     onlyChanges: boolean,
 ): number {
-    const ops = onlyChanges ? res.ops.filter(o => o.type !== "equal") : res.ops;
-    let truncated = 0;
-    if (mode === "side") {
-        let rows = toSideBySide(ops);
-        if (rows.length > MAX_RENDER_ROWS) {
-            truncated = rows.length - MAX_RENDER_ROWS;
-            rows = rows.slice(0, MAX_RENDER_ROWS);
-        }
-        container.innerHTML = `<div class="syfe-diff syfe-diff--side">${sideRowHTML(rows)}</div>`;
-    } else {
-        let rows = toInline(ops);
-        if (rows.length > MAX_RENDER_ROWS) {
-            truncated = rows.length - MAX_RENDER_ROWS;
-            rows = rows.slice(0, MAX_RENDER_ROWS);
-        }
-        container.innerHTML = `<div class="syfe-diff syfe-diff--inline">${inlineRowHTML(rows)}</div>`;
-    }
-    return truncated;
+    return renderDiffView(container, res.ops, {mode, onlyChanges, maxRows: 4000}).truncated;
 }
 
 // 统计文案:"共 3 处改动(+5 -2)"
 export function statsText(res: DiffResult): string {
-    if (res.blocks === 0) return "两侧内容一致";
-    return `共 ${res.blocks} 处改动(+${res.added} -${res.removed})`;
+    return diffStatsText(res);
 }

@@ -6256,6 +6256,143 @@ button.syfe-editor__arrow--exp:hover {
     color: var(--b3-theme-on-background);
 }
 
+.syfe-diff__empty {
+    padding: 16px;
+    color: var(--b3-theme-on-surface);
+    font-size: 12px;
+}
+
+/* === 通用差异对比对话框(文件/文本/版本/冲突共用) === */
+.syfe-diffdlg {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 16px;
+    box-sizing: border-box;
+}
+
+.syfe-diffdlg__sub {
+    flex: none;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+
+.syfe-diffdlg__head {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    flex: none;
+}
+
+.syfe-diffdlg__side {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+
+    b {
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    span {
+        font-size: 11px;
+        color: var(--b3-theme-on-surface-light);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+}
+
+.syfe-diffdlg__swap {
+    flex: none;
+    align-self: center;
+}
+
+.syfe-diffdlg__bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    flex-wrap: wrap;
+    font-size: 12px;
+}
+
+.syfe-diffdlg__chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.syfe-diffdlg__stats {
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-diffdlg__body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-diffdlg__foot {
+    flex: none;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.syfe-diffpick {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.syfe-diffpick__hint {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    line-height: 1.5;
+}
+
+.syfe-diffpick__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-diffpick__lb {
+    flex: none;
+    width: 36px;
+    font-size: 12px;
+}
+
+.syfe-diffpick__status {
+    min-height: 18px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-diffpick__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
 /* === 独立版本比较页签 === */
 .syfe-difftab {
     display: flex;
@@ -17148,6 +17285,18 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-size: 11px;
     line-height: 1.55;
     background: var(--b3-theme-background);
+}
+
+/* 冲突摘要复用通用 diff 视图:去掉外框,长行优先换行,避免横向滚动抢空间 */
+.syfe-odconf__diff .syfe-diff {
+    border: 0;
+    border-radius: 0;
+    min-width: 0;
+}
+
+.syfe-odconf__diff .syfe-diff__text {
+    white-space: pre-wrap;
+    word-break: break-word;
 }
 
 .syfe-odconf__row {
