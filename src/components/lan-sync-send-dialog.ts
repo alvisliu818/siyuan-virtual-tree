@@ -1,0 +1,237 @@
+// 「发送文件/文件夹到局域网设备」对话框。
+//
+// 与同步任务无关:选择一台已配对设备(或手动填连接信息),把本地一个文件或
+// 整个文件夹一次性推到对端共享根。对端沿用 /api/lan-sync/write,无需新接口。
+import {Dialog, showMessage} from "siyuan";
+import type {Plugin} from "siyuan";
+import {LanSyncTask, lanPing, lanSendLocalPath, parseLanSyncTasks} from "../api/lan-sync";
+import {showOpenDialog} from "../utils/open-dialog";
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function parseConnectionString(text: string): { url: string; token: string; rootId: string } | null {
+    const raw = String(text || "").trim();
+    if (!raw) return null;
+    try {
+        const httpUrl = raw.replace(/^syfe-lan:/i, "http:");
+        const u = new URL(httpUrl);
+        if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+        return {
+            url: `${u.protocol}//${u.host}`,
+            token: u.searchParams.get("token") || "",
+            rootId: u.searchParams.get("root") || u.searchParams.get("rootId") || "",
+        };
+    } catch {
+        return null;
+    }
+}
+
+export interface LanSendDialogOptions {
+    /** 从文件树右键进来时预填的本地文件/文件夹 */
+    initialPath?: string;
+    /** 预填项是否按文件夹处理(仅用于提示,真正递归由发送 API 判断) */
+    isDir?: boolean;
+}
+
+export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendDialogOptions = {}): void {
+    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    const taskOptions = tasks.map(t =>
+        `<option value="${esc(t.id)}">${esc(t.name || t.id)} · ${esc(t.remoteUrl)} / ${esc(t.remoteRootId)}</option>`,
+    ).join("");
+
+    const dialog = new Dialog({
+        title: "发送文件 / 文件夹到局域网设备",
+        width: "600px",
+        content: `
+<div class="b3-dialog__content syfe-lansend">
+    <div class="syfe-lansend__sec">
+        <div class="syfe-lansend__label">目标设备</div>
+        <select class="b3-select fn__block" id="syfe-lansend-target">
+            <option value="">手动填写连接信息…</option>
+            ${taskOptions}
+        </select>
+        <div class="syfe-lansend__hint" id="syfe-lansend-target-hint">选择已有同步任务可直接复用它的地址、令牌和共享根。</div>
+    </div>
+    <div class="syfe-lansend__manual" id="syfe-lansend-manual">
+        <div class="syfe-lansend__grid">
+            <label>对端地址</label><input class="b3-text-field fn__block" id="syfe-lansend-url" placeholder="http://192.168.1.2:39099" />
+            <label>令牌</label><input class="b3-text-field fn__block" id="syfe-lansend-token" placeholder="留空则用本机令牌" />
+            <label>共享根</label><select class="b3-select fn__block" id="syfe-lansend-root"><option value="">先测试连接获取共享根</option></select>
+        </div>
+        <div class="syfe-lansend__row">
+            <button class="b3-button b3-button--outline" id="syfe-lansend-ping">测试连接</button>
+            <button class="b3-button b3-button--text" id="syfe-lansend-import">粘贴连接串</button>
+            <span class="fn__flex-1"></span>
+            <label class="syfe-lansend__check"><input type="checkbox" id="syfe-lansend-encrypt" /> 链路加密</label>
+        </div>
+    </div>
+    <div class="syfe-lansend__sec">
+        <div class="syfe-lansend__label">要发送的本地文件或文件夹</div>
+        <div class="syfe-lansend__row">
+            <input class="b3-text-field fn__flex-1" id="syfe-lansend-path" placeholder="例如 E:\\HOME\\资料 或 E:\\HOME\\资料\\a.pdf" />
+            <button class="b3-button b3-button--outline" id="syfe-lansend-pick-file">选择文件…</button>
+            <button class="b3-button b3-button--outline" id="syfe-lansend-pick-dir">选择文件夹…</button>
+        </div>
+        <div class="syfe-lansend__hint">文件夹会保留目录结构;空文件夹暂不创建。单文件上限 200MB。</div>
+    </div>
+    <div class="syfe-lansend__sec">
+        <div class="syfe-lansend__label">对端子目录（留空 = 共享根）</div>
+        <input class="b3-text-field fn__block" id="syfe-lansend-remotedir" placeholder="例如 incoming/从电脑发送" />
+        <div class="syfe-lansend__hint">同名文件自动改名为「发送副本」，不会静默覆盖对端现有文件。</div>
+    </div>
+    <div class="syfe-lansend__progress" id="syfe-lansend-progress"></div>
+    <div class="syfe-lansend__result" id="syfe-lansend-result"></div>
+</div>
+<div class="b3-dialog__action">
+    <button class="b3-button b3-button--cancel" id="syfe-lansend-close">关闭</button>
+    <button class="b3-button b3-button--text" id="syfe-lansend-run">开始发送</button>
+</div>`,
+    });
+
+    const q = <T extends HTMLElement>(sel: string): T => dialog.element.querySelector(sel) as T;
+    const targetSel = q<HTMLSelectElement>("#syfe-lansend-target");
+    const targetHint = q<HTMLElement>("#syfe-lansend-target-hint");
+    const manualEl = q<HTMLElement>("#syfe-lansend-manual");
+    const urlEl = q<HTMLInputElement>("#syfe-lansend-url");
+    const tokenEl = q<HTMLInputElement>("#syfe-lansend-token");
+    const rootEl = q<HTMLSelectElement>("#syfe-lansend-root");
+    const encryptEl = q<HTMLInputElement>("#syfe-lansend-encrypt");
+    const pathEl = q<HTMLInputElement>("#syfe-lansend-path");
+    if (opts.initialPath) pathEl.value = opts.initialPath;
+    const remoteDirEl = q<HTMLInputElement>("#syfe-lansend-remotedir");
+    const progressEl = q<HTMLElement>("#syfe-lansend-progress");
+    const resultEl = q<HTMLElement>("#syfe-lansend-result");
+    const runBtn = q<HTMLButtonElement>("#syfe-lansend-run");
+    let busy = false;
+
+    const currentTask = (): LanSyncTask | undefined => {
+        const id = targetSel.value;
+        return id ? tasks.find(t => t.id === id) : undefined;
+    };
+    const syncTargetUi = (): void => {
+        const task = currentTask();
+        manualEl.style.display = task ? "none" : "";
+        targetHint.textContent = task
+            ? `将发送到该任务的对端共享根：${task.remoteRootId}${task.encrypt ? " · 已启用链路加密" : ""}`
+            : "手动填写对端地址、令牌和共享根；可先测试连接获取共享根。";
+        if (task) encryptEl.checked = task.encrypt === true;
+    };
+    targetSel.addEventListener("change", syncTargetUi);
+    if (opts.initialPath && tasks.length) targetSel.value = tasks[0].id;
+    syncTargetUi();
+
+    const pick = async (properties: Array<"openFile" | "openDirectory">): Promise<void> => {
+        const p = await showOpenDialog({properties, title: properties[0] === "openDirectory" ? "选择要发送的文件夹" : "选择要发送的文件"});
+        if (p) pathEl.value = p;
+    };
+    q<HTMLButtonElement>("#syfe-lansend-pick-file").addEventListener("click", () => void pick(["openFile"]));
+    q<HTMLButtonElement>("#syfe-lansend-pick-dir").addEventListener("click", () => void pick(["openDirectory"]));
+
+    q<HTMLButtonElement>("#syfe-lansend-ping").addEventListener("click", async () => {
+        const rawUrl = urlEl.value.trim();
+        if (!rawUrl) {
+            showMessage("先填写对端地址", 2500, "error");
+            return;
+        }
+        const btn = q<HTMLButtonElement>("#syfe-lansend-ping");
+        btn.disabled = true;
+        btn.textContent = "连接中…";
+        try {
+            const ping = await lanPing({
+                id: "__send_probe__", name: "发送探针", localRoot: "", remoteUrl: rawUrl.replace(/\/+$/, ""),
+                remoteRootId: "", remoteToken: tokenEl.value.trim(), direction: "push", includeRules: "", excludeRules: "",
+            });
+            rootEl.innerHTML = (ping.roots || []).map(r =>
+                `<option value="${esc(r.id)}">${esc(r.name || r.id)} (${esc(r.id)})</option>`).join("") || `<option value="">对端没有共享根</option>`;
+            showMessage(`已连接:${ping.device || "对端"} · ${(ping.roots || []).length} 个共享根`, 3000, "info");
+        } catch (e) {
+            showMessage(`连接失败:${(e as Error)?.message || e}`, 5000, "error");
+        } finally {
+            btn.disabled = false;
+            btn.textContent = "测试连接";
+        }
+    });
+
+    q<HTMLButtonElement>("#syfe-lansend-import").addEventListener("click", () => {
+        const text = window.prompt("粘贴连接串（syfe-lan://… 或含 token/root 参数的地址）");
+        if (!text) return;
+        const parsed = parseConnectionString(text);
+        if (!parsed) {
+            showMessage("无法识别连接串", 3000, "error");
+            return;
+        }
+        targetSel.value = "";
+        syncTargetUi();
+        urlEl.value = parsed.url;
+        tokenEl.value = parsed.token;
+        if (parsed.rootId) rootEl.innerHTML = `<option value="${esc(parsed.rootId)}">${esc(parsed.rootId)}</option>`;
+        showMessage("已填入连接信息，可点「测试连接」确认", 2500, "info");
+    });
+
+    q<HTMLButtonElement>("#syfe-lansend-close").addEventListener("click", () => {
+        if (busy) {
+            showMessage("正在发送，请等当前文件完成", 2500, "info");
+            return;
+        }
+        dialog.destroy();
+    });
+
+    runBtn.addEventListener("click", async () => {
+        if (busy) return;
+        const localPath = pathEl.value.trim();
+        if (!localPath) {
+            showMessage("请选择或填写要发送的文件/文件夹", 2500, "error");
+            return;
+        }
+        let target;
+        const task = currentTask();
+        if (task) {
+            target = {
+                remoteUrl: task.remoteUrl,
+                remoteToken: task.remoteToken || plugin.config?.lanSyncToken || "",
+                remoteRootId: task.remoteRootId,
+                encrypt: encryptEl.checked,
+            };
+        } else {
+            const remoteUrl = urlEl.value.trim();
+            const remoteRootId = rootEl.value;
+            if (!remoteUrl || !remoteRootId) {
+                showMessage("请先填写对端地址并选择共享根（可点「测试连接」获取）", 3000, "error");
+                return;
+            }
+            target = {
+                remoteUrl,
+                remoteToken: tokenEl.value.trim() || plugin.config?.lanSyncToken || "",
+                remoteRootId,
+                encrypt: encryptEl.checked,
+            };
+        }
+        busy = true;
+        runBtn.disabled = true;
+        runBtn.textContent = "发送中…";
+        progressEl.innerHTML = `<div class="syfe-lansend__bar"><i style="width:0%"></i></div><div class="syfe-lansend__msg">准备中…</div>`;
+        resultEl.innerHTML = "";
+        try {
+            const result = await lanSendLocalPath(target as any, localPath, remoteDirEl.value.trim(), p => {
+                const pct = p.bytesTotal > 0 ? Math.min(100, Math.round(p.bytesDone / p.bytesTotal * 100)) : 0;
+                progressEl.innerHTML = `<div class="syfe-lansend__bar"><i style="width:${pct}%"></i></div>
+                    <div class="syfe-lansend__msg">${esc(p.message)}${p.bytesTotal ? ` · ${pct}%` : ""}</div>`;
+            });
+            const sent = result.sent.slice(0, 30);
+            resultEl.innerHTML = `<div class="syfe-lansend__ok">已发送 ${result.sent.length} 个文件${result.skipped.length ? `，跳过 ${result.skipped.length} 个` : ""}</div>
+                <div class="syfe-lansend__sent">${sent.map(p => `<div title="${esc(p)}">${esc(p)}</div>`).join("")}${result.sent.length > sent.length ? `<div>… 共 ${result.sent.length} 个</div>` : ""}</div>
+                ${result.skipped.length ? `<div class="syfe-lansend__skipped">${result.skipped.slice(0, 10).map(s => `<div>${esc(s)}</div>`).join("")}${result.skipped.length > 10 ? `<div>… 共 ${result.skipped.length} 个</div>` : ""}</div>` : ""}`;
+            showMessage(`发送完成:${result.sent.length} 个文件`, 4000, "info");
+        } catch (e) {
+            const msg = String((e as Error)?.message || e);
+            resultEl.innerHTML = `<div class="syfe-lansend__err">发送失败:${esc(msg)}</div>`;
+            showMessage(`发送失败:${msg}`, 6000, "error");
+        } finally {
+            busy = false;
+            runBtn.disabled = false;
+            runBtn.textContent = "开始发送";
+        }
+    });
+}

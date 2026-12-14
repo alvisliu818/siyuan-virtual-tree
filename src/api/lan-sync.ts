@@ -25,7 +25,7 @@ import {isNativeFsAvailable} from "./native-fs";
 import {toSystemPath, getWorkspacePath} from "../utils/system-path";
 import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-defaults";
 import {resolveTaskSyncScope, syncScopeFilter} from "../utils/sync-scope";
-import {isKernelPath, joinPath} from "../utils/path";
+import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
 import {isMobileFrontend} from "../utils/platform";
 import {setLanDiscoveryAdvertise} from "./lan-sync-discovery";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -1015,6 +1015,234 @@ async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtim
 
 async function lanDelete(task: LanSyncTask, rel: string): Promise<void> {
     await remoteJson(task, "/api/lan-sync/delete", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel}));
+}
+
+// ===== 主动发送文件/文件夹到局域网设备 =====
+//
+// 与「同步」不同:发送是一次性单向复制,不写基线、不改双方任务配置。
+// 走对端已有的 /api/lan-sync/write(自动创建父目录、分片续传、AES 链路),
+// 因此接收端不需要额外接口;同名文件默认改成「发送副本」而不是静默覆盖。
+
+export interface LanSendTarget {
+    remoteUrl: string;
+    remoteToken: string;
+    remoteRootId: string;
+    /** 与对端任务一致时走 AES-256-GCM */
+    encrypt?: boolean;
+}
+
+export interface LanSendProgress {
+    /** 当前阶段文字 */
+    message: string;
+    /** 已处理文件数 / 总文件数 */
+    current: number;
+    total: number;
+    /** 已发送字节 / 总字节 */
+    bytesDone: number;
+    bytesTotal: number;
+}
+
+export interface LanSendResult {
+    sent: string[];
+    skipped: string[];
+    totalBytes: number;
+}
+
+const SEND_CHUNK_BYTES = 4 * 1024 * 1024;
+const SEND_MAX_FILE_BYTES = 200 * 1024 * 1024;
+
+function sendTaskOf(target: LanSendTarget): LanSyncTask {
+    return {
+        id: "__lan_send__",
+        name: "主动发送",
+        localRoot: "",
+        remoteUrl: String(target.remoteUrl || "").replace(/\/+$/, ""),
+        remoteRootId: String(target.remoteRootId || ""),
+        remoteToken: String(target.remoteToken || ""),
+        direction: "push",
+        includeRules: "",
+        excludeRules: "",
+        ...(target.encrypt === true ? {encrypt: true} : {}),
+    };
+}
+
+function cleanSendRel(rel: string): string {
+    return String(rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+}
+
+function uniqueRemotePath(rel: string, existing: Set<string>, label: string): string {
+    if (!existing.has(rel)) return rel;
+    const dir = dirname(rel);
+    const name = basename(rel);
+    const dot = name.lastIndexOf(".");
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : "";
+    const stamp = new Date().toLocaleString("zh-CN", {hour12: false}).replace(/[/:]/g, "-");
+    for (let n = 1; n < 10000; n++) {
+        const suffix = ` (${label || "发送副本"} ${stamp}${n > 1 ? `-${n}` : ""})`;
+        const candidate = cleanSendRel(`${dir ? dir + "/" : ""}${stem}${suffix}${ext}`);
+        if (!existing.has(candidate)) return candidate;
+    }
+    throw new Error("同名文件过多,无法生成副本名");
+}
+
+async function localPathKind(localPath: string): Promise<"file" | "dir"> {
+    const clean = String(localPath || "").replace(/[\\/]+$/, "");
+    if (!clean) throw new Error("请填写要发送的本地文件或文件夹路径");
+    const parent = dirname(clean);
+    const name = basename(clean);
+    if (!parent) throw new Error("无法识别本地路径的父目录");
+    let entries: DirEntry[];
+    try {
+        entries = await readDir(parent);
+    } catch (e) {
+        throw new Error(`读取本地目录失败: ${(e as Error)?.message || e}`);
+    }
+    const hit = entries.find(e => e.name === name);
+    if (!hit) throw new Error(`本地路径不存在: ${clean}`);
+    return hit.isDir ? "dir" : "file";
+}
+
+async function walkSendFiles(
+    dir: string,
+    relPrefix: string,
+    out: Array<{rel: string; path: string; size: number}>,
+    onScan?: (count: number) => void,
+): Promise<void> {
+    const entries = await readDir(dir);
+    for (const e of entries) {
+        if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
+        const childPath = joinPath(dir, e.name);
+        const childRel = cleanSendRel(relPrefix ? `${relPrefix}/${e.name}` : e.name);
+        if (e.isDir) {
+            await walkSendFiles(childPath, childRel, out, onScan);
+        } else {
+            out.push({rel: childRel, path: childPath, size: Number(e.size) || 0});
+            onScan?.(out.length);
+        }
+    }
+}
+
+/** 主动把一个本地文件/文件夹发送到对端共享根;同名默认保留副本。 */
+export async function lanSendLocalPath(
+    target: LanSendTarget,
+    localPath: string,
+    remoteDir = "",
+    onProgress?: (p: LanSendProgress) => void,
+): Promise<LanSendResult> {
+    const task = sendTaskOf(target);
+    const src = String(localPath || "").replace(/[\\/]+$/, "");
+    const kind = await localPathKind(src);
+    const base = basename(src);
+    let prefix = cleanSendRel(remoteDir);
+    if (prefix.includes("..")) throw new Error("远端目录不能包含 ..");
+    if (kind === "dir") prefix = cleanSendRel(prefix ? `${prefix}/${base}` : base);
+
+    onProgress?.({message: "正在扫描本地文件…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
+    const files: Array<{rel: string; path: string; size: number}> = [];
+    if (kind === "file") {
+        const parent = dirname(src);
+        const size = (await readDir(parent)).find(e => e.name === base)?.size || 0;
+        files.push({rel: base, path: src, size: Number(size) || 0});
+    } else {
+        await walkSendFiles(src, "", files, n => {
+            onProgress?.({message: `正在扫描本地文件… ${n} 个`, current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
+        });
+    }
+    if (!files.length) throw new Error("没有可发送的文件(空文件夹暂不支持)");
+
+    let existing = new Set<string>();
+    try {
+        existing = new Set(Object.keys(await lanList(task)));
+    } catch { /* 列目录失败不阻断发送,退化为直接覆盖 */ }
+
+    // 文件夹名与对端已有目录冲突时,整体换成「发送副本」目录,避免混在一起
+    if (kind === "dir" && [...existing].some(rel => rel.startsWith(`${prefix}/`))) {
+        let candidate = prefix;
+        for (let i = 0; i < 1000; i++) {
+            candidate = uniqueRemotePath(candidate, new Set([candidate]), "发送副本");
+            if (![...existing].some(rel => rel.startsWith(`${candidate}/`))) break;
+        }
+        prefix = candidate;
+    }
+
+    const totalBytes = files.reduce((n, f) => n + Math.max(0, f.size), 0);
+    let bytesDone = 0;
+    const sent: string[] = [];
+    const skipped: string[] = [];
+
+    for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        let targetRel = cleanSendRel(prefix ? `${prefix}/${f.rel}` : f.rel);
+        if (targetRel.includes("..")) {
+            skipped.push(`${f.rel}: 路径非法`);
+            continue;
+        }
+        if (f.size > SEND_MAX_FILE_BYTES) {
+            skipped.push(`${f.rel}: 超过 ${Math.round(SEND_MAX_FILE_BYTES / 1024 / 1024)}MB 单文件上限`);
+            continue;
+        }
+        targetRel = uniqueRemotePath(targetRel, existing, "发送副本");
+        onProgress?.({
+            message: `发送 ${i + 1}/${files.length}: ${f.rel}`,
+            current: i + 1,
+            total: files.length,
+            bytesDone,
+            bytesTotal: totalBytes,
+        });
+        try {
+            const buf = new Uint8Array(await readBinaryFile(f.path));
+            if (buf.length > SEND_MAX_FILE_BYTES) {
+                skipped.push(`${f.rel}: 超过 ${Math.round(SEND_MAX_FILE_BYTES / 1024 / 1024)}MB 单文件上限`);
+                continue;
+            }
+            const total = buf.length;
+            const mtimeMs = Date.now();
+            if (target.remoteRootId.startsWith("agent:") || total <= SEND_CHUNK_BYTES) {
+                await lanWrite(task, targetRel, bytesToBase64(buf), mtimeMs);
+            } else {
+                let offset = 0;
+                let guard = 0;
+                while (offset < total && guard++ < 100000) {
+                    const end = Math.min(total, offset + SEND_CHUNK_BYTES);
+                    const chunk = bytesToBase64(buf.subarray(offset, end));
+                    let res: Awaited<ReturnType<typeof lanWriteRange>> | null = null;
+                    let lastErr: unknown = null;
+                    for (let attempt = 0; attempt < 3; attempt++) {
+                        try {
+                            res = await lanWriteRange(task, targetRel, chunk, offset, total, mtimeMs);
+                            break;
+                        } catch (e) {
+                            lastErr = e;
+                            await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+                        }
+                    }
+                    if (!res) throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "分片发送失败"));
+                    if (res.done) break;
+                    if (res.resync && res.offset !== offset) {
+                        offset = Math.max(0, Math.min(total, res.offset));
+                        continue;
+                    }
+                    if (res.offset <= offset) throw new Error("分片上传进度未前进");
+                    offset = Math.min(total, res.offset);
+                }
+            }
+            existing.add(targetRel);
+            sent.push(targetRel);
+            bytesDone += total;
+            onProgress?.({
+                message: `已发送 ${i + 1}/${files.length}: ${f.rel}`,
+                current: i + 1,
+                total: files.length,
+                bytesDone,
+                bytesTotal: totalBytes,
+            });
+        } catch (e) {
+            skipped.push(`${f.rel}: ${(e as Error)?.message || e}`);
+        }
+    }
+    if (!sent.length) throw new Error(`发送失败: ${skipped[0] || "没有文件发送成功"}`);
+    return {sent, skipped, totalBytes: bytesDone};
 }
 
 // ===== 本地文件访问(双后端) =====

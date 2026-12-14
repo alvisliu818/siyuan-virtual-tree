@@ -1,0 +1,113 @@
+/* ===== 局域网同步:计划勾选 ===== */
+.syfe-odsync__plancheck {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin: 0 2px 0 0;
+    align-self: center;
+    accent-color: var(--b3-theme-primary);
+}
+.syfe-odsync__plancheck--empty {
+    display: inline-block;
+}
+.syfe-odsync__selectall {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    opacity: .8;
+    cursor: pointer;
+}
+.syfe-odsync__selectall input {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--b3-theme-primary);
+}
+
+/* ===== 发送文件/文件夹对话框 ===== */
+.syfe-lansend {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+.syfe-lansend__sec { display: flex; flex-direction: column; gap: 6px; }
+.syfe-lansend__label { font-weight: 600; }
+.syfe-lansend__hint { font-size: 12px; opacity: .6; line-height: 1.5; }
+.syfe-lansend__row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.syfe-lansend__grid {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+}
+.syfe-lansend__grid label { font-size: 12px; opacity: .7; }
+.syfe-lansend__manual { display: flex; flex-direction: column; gap: 8px; }
+.syfe-lansend__check { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+.syfe-lansend__progress { min-height: 18px; }
+.syfe-lansend__bar {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--b3-border-color);
+    overflow: hidden;
+}
+.syfe-lansend__bar i {
+    display: block;
+    height: 100%;
+    background: var(--b3-theme-primary);
+    transition: width .2s ease;
+}
+.syfe-lansend__msg { margin-top: 6px; font-size: 12px; opacity: .7; }
+.syfe-lansend__result { font-size: 12px; line-height: 1.6; max-height: 200px; overflow: auto; }
+.syfe-lansend__ok { color: #2e9e6b; font-weight: 600; }
+.syfe-lansend__err { color: #d04a4a; font-weight: 600; }
+.syfe-lansend__sent { margin-top: 6px; opacity: .75; }
+.syfe-lansend__skipped { margin-top: 6px; color: #b7771b; }
+
+/* ===== 未同步中心 ===== */
+.syfe-unsynced { display: flex; flex-direction: column; gap: 10px; min-height: 420px; }
+.syfe-unsynced__head { display: flex; align-items: center; gap: 8px; }
+.syfe-unsynced__status { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; opacity: .7; }
+.syfe-unsynced__tablewrap {
+    flex: 1;
+    min-height: 240px;
+    max-height: 56vh;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+}
+.syfe-unsynced__table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.syfe-unsynced__table th,
+.syfe-unsynced__table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--b3-border-color);
+    text-align: left;
+    vertical-align: middle;
+}
+.syfe-unsynced__table th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--b3-theme-surface);
+    font-weight: 600;
+}
+.syfe-unsynced__check { width: 28px; text-align: center !important; }
+.syfe-unsynced__task { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-unsynced__path { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-unsynced__reason { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .65; }
+.syfe-unsynced__size { white-space: nowrap; opacity: .7; }
+.syfe-unsynced__kind {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 8px;
+    background: var(--b3-border-color);
+    white-space: nowrap;
+}
+.syfe-unsynced__kind--push { color: #2e9e6b; }
+.syfe-unsynced__kind--pull { color: #3b82f6; }
+.syfe-unsynced__kind--conflict { color: #d04a4a; }
+.syfe-unsynced__kind--deleteRemote,
+.syfe-unsynced__kind--remoteDeleted { color: #b7771b; }
+.syfe-unsynced__empty { padding: 28px 8px; text-align: center; opacity: .55; }
+.syfe-unsynced__errors { font-size: 12px; color: #b7771b; max-height: 100px; overflow: auto; }
+.syfe-unsynced__errhead { font-weight: 600; }
+.syfe-unsynced__selcount { font-size: 12px; opacity: .7; }

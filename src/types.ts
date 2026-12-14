@@ -127,6 +127,12 @@ export interface EditorConfig {
     odSyncTasks: string;             // OneDrive 云同步任务列表(JSON 数组,见 api/onedrive-sync.ts OdSyncTask)
     odSyncOnStartup: boolean;        // OneDrive 启动后立即检查一轮(关闭则等任务自己的自动间隔)
     odMobileStatusEnabled: boolean;  // 移动端右下角 OneDrive 同步状态浮标(默认关闭)
+    /** 本机同步版本库保留天数(默认 30;0 = 不按时间清理) */
+    syncHistoryKeepDays?: number;
+    /** 本机同步版本库总容量上限 MB(默认 64) */
+    syncHistoryMaxMB?: number;
+    /** 单条版本内容上限 MB(默认 8) */
+    syncHistoryMaxEntryMB?: number;
     /** 同步内容范围（旧版单份字段；仅用于升级迁移和回退兼容，新代码读 syncContentProfiles） */
     syncContentScope: SyncScope;
     /** 多份命名的同步内容配置；OneDrive / 局域网任务按 id 引用 */
@@ -481,6 +487,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     odSyncTasks: "",                 // 空 = 无 OneDrive 同步任务
     odSyncOnStartup: false,           // 默认不在启动后立即检查,等任务自己的自动间隔
     odMobileStatusEnabled: false,     // 移动端同步状态浮标默认关闭,避免遮挡界面
+    syncHistoryKeepDays: 30,          // 同步版本库默认保留 30 天
+    syncHistoryMaxMB: 64,             // 总容量默认 64MB
+    syncHistoryMaxEntryMB: 8,         // 单条默认 8MB
     syncContentScope: DEFAULT_SYNC_SCOPE,
     syncContentProfiles: [{...DEFAULT_SYNC_PROFILE, scope: {...DEFAULT_SYNC_SCOPE}}],
     syncContentDefaultId: DEFAULT_SYNC_PROFILE.id,

@@ -127,6 +127,7 @@ import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
+import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
 import {startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
@@ -388,6 +389,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private odTopBarIconEl?: HTMLElement;
     private odSyncOnStartupInput?: HTMLInputElement;
     private odMobileStatusInput?: HTMLInputElement;
+    private syncHistoryKeepDaysInput?: HTMLInputElement;
+    private syncHistoryMaxMBInput?: HTMLInputElement;
+    private syncHistoryMaxEntryMBInput?: HTMLInputElement;
     private syncScopeInputs: Partial<Record<keyof SyncScope, HTMLInputElement>> = {};
     private syncProfiles: SyncContentProfile[] = [];
     private syncProfileId = "";
@@ -2915,6 +2919,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         void openCreateSiyuanDocDialog(this as any, defaultName, path, mountParent, onMounted);
     }
 
+    /** 文件树右键/局域网面板共用:把本地文件或文件夹发送到已配对设备 */
+    openLanSendDialog(path?: string, isDir?: boolean): void {
+        openLanSendDialog(this as any, {initialPath: path, isDir});
+    }
+
     // 设置面板用:刷新「新建思源文档」目标笔记本下拉的选项与当前值
     refreshNewDocSettingUI(): void {
         const sel = this.newDocNotebookSelect;
@@ -4260,6 +4269,33 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.mobileKeepScreenAwakeInput.className = "b3-switch";
         addRow("onedrive", "移动端屏幕常亮", "独立开关。开启后移动端不区分是否在同步都保持屏幕常亮，绕过系统的自动息屏；同步任务运行期间插件也会自动临时常亮，结束后释放。优先走 Screen Wake Lock，WebView 不支持时用隐藏视频兜底；切到后台或手动锁屏无法保持。仅移动端生效。", this.mobileKeepScreenAwakeInput);
 
+        this.syncHistoryKeepDaysInput = document.createElement("input");
+        this.syncHistoryKeepDaysInput.type = "number";
+        this.syncHistoryKeepDaysInput.min = "0";
+        this.syncHistoryKeepDaysInput.step = "1";
+        this.syncHistoryKeepDaysInput.className = "b3-text-field";
+        this.syncHistoryKeepDaysInput.style.width = "96px";
+        this.syncHistoryKeepDaysInput.placeholder = "30";
+        addRow("onedrive", "同步历史保留天数", "OneDrive 与局域网共用的本机版本库（冲突副本、last-synced base、恢复版本）保留天数。默认 30 天；0 = 不按时间清理，只受下面的容量上限约束。修改后下一次写入即按新规则裁剪。", this.syncHistoryKeepDaysInput);
+
+        this.syncHistoryMaxMBInput = document.createElement("input");
+        this.syncHistoryMaxMBInput.type = "number";
+        this.syncHistoryMaxMBInput.min = "1";
+        this.syncHistoryMaxMBInput.step = "1";
+        this.syncHistoryMaxMBInput.className = "b3-text-field";
+        this.syncHistoryMaxMBInput.style.width = "96px";
+        this.syncHistoryMaxMBInput.placeholder = "64";
+        addRow("onedrive", "同步历史总容量上限（MB）", "本机版本库所有记录相加的容量上限，默认 64MB。超出后从最旧记录开始丢弃；磁盘紧张可调小，需要更长的恢复窗口可调大。", this.syncHistoryMaxMBInput);
+
+        this.syncHistoryMaxEntryMBInput = document.createElement("input");
+        this.syncHistoryMaxEntryMBInput.type = "number";
+        this.syncHistoryMaxEntryMBInput.min = "1";
+        this.syncHistoryMaxEntryMBInput.step = "1";
+        this.syncHistoryMaxEntryMBInput.className = "b3-text-field";
+        this.syncHistoryMaxEntryMBInput.style.width = "96px";
+        this.syncHistoryMaxEntryMBInput.placeholder = "8";
+        addRow("onedrive", "单条历史内容上限（MB）", "单个文件版本最多存多大内容，默认 8MB。超过该值的文件不进入版本库（仍可正常同步，只是无法从本机历史恢复）。", this.syncHistoryMaxEntryMBInput);
+
         this.syncIgnorePathInput = document.createElement("input");
         this.syncIgnorePathInput.className = "b3-text-field";
         this.syncIgnorePathInput.type = "text";
@@ -4940,6 +4976,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
         if (this.odMobileStatusInput) this.odMobileStatusInput.checked = this.config.odMobileStatusEnabled === true;
+        if (this.syncHistoryKeepDaysInput) this.syncHistoryKeepDaysInput.value = String(this.config.syncHistoryKeepDays ?? 30);
+        if (this.syncHistoryMaxMBInput) this.syncHistoryMaxMBInput.value = String(this.config.syncHistoryMaxMB ?? 64);
+        if (this.syncHistoryMaxEntryMBInput) this.syncHistoryMaxEntryMBInput.value = String(this.config.syncHistoryMaxEntryMB ?? 8);
         {
             const loaded = loadSyncProfiles(this);
             this.syncProfiles = loaded.profiles;
@@ -5360,6 +5399,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             odSyncTasks: this.config.odSyncTasks || "",
             odSyncOnStartup: this.odSyncOnStartupInput?.checked ?? false,
             odMobileStatusEnabled: this.odMobileStatusInput?.checked ?? false,
+            syncHistoryKeepDays: Math.max(0, Math.min(3650, parseInt(this.syncHistoryKeepDaysInput?.value || "30", 10) || 0)),
+            syncHistoryMaxMB: Math.max(1, Math.min(10240, parseInt(this.syncHistoryMaxMBInput?.value || "64", 10) || 64)),
+            syncHistoryMaxEntryMB: Math.max(1, Math.min(1024, parseInt(this.syncHistoryMaxEntryMBInput?.value || "8", 10) || 8)),
             syncContentScope,
             syncContentProfiles,
             syncContentDefaultId,

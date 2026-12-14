@@ -1,6 +1,6 @@
 // 本机同步版本库(OneDrive 云同步专用)。
 //
-// 记录四类内容,统一保留 30 天:
+// 记录四类内容,保留天数/总容量/单条上限由设置页配置(默认 30 天 / 64MB / 8MB):
 //   base            上次成功同步后的内容(自动非重叠合并的公共基线)
 //   previousBase    再上一次成功同步的内容(恢复「上次同步前」版本)
 //   discardedLocal  冲突保留云端时被舍弃的本机版本
@@ -14,11 +14,27 @@ import {pickSyncFs, base64ToBytes, bytesToBase64} from "./lan-sync";
 import {basename, dirname, extname, joinPath} from "../utils/path";
 
 export const OD_VERSIONS_STORE = "od-versions.json";
-export const OD_VERSIONS_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const OD_VERSIONS_DEFAULT_KEEP_DAYS = 30;
+export const OD_VERSIONS_DEFAULT_MAX_MB = 64;
+export const OD_VERSIONS_DEFAULT_ENTRY_MB = 8;
+export const OD_VERSIONS_RETENTION_MS = OD_VERSIONS_DEFAULT_KEEP_DAYS * 24 * 60 * 60 * 1000;
 const STORE_VERSION = 2;
-const MAX_ENTRY_BYTES = 8 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRIES = 3000;
+
+function historyLimits(plugin?: Plugin): {retentionMs: number; maxEntryBytes: number; maxTotalBytes: number} {
+    const cfg: any = (plugin as any)?.config || {};
+    const keepDaysRaw = Number(cfg.syncHistoryKeepDays);
+    const keepDays = Number.isFinite(keepDaysRaw) && keepDaysRaw >= 0 ? keepDaysRaw : OD_VERSIONS_DEFAULT_KEEP_DAYS;
+    const maxMbRaw = Number(cfg.syncHistoryMaxMB);
+    const maxMb = Number.isFinite(maxMbRaw) && maxMbRaw > 0 ? maxMbRaw : OD_VERSIONS_DEFAULT_MAX_MB;
+    const entryMbRaw = Number(cfg.syncHistoryMaxEntryMB);
+    const entryMb = Number.isFinite(entryMbRaw) && entryMbRaw > 0 ? entryMbRaw : OD_VERSIONS_DEFAULT_ENTRY_MB;
+    return {
+        retentionMs: keepDays > 0 ? keepDays * 24 * 60 * 60 * 1000 : Number.MAX_SAFE_INTEGER,
+        maxEntryBytes: Math.max(1, Math.round(entryMb * 1024 * 1024)),
+        maxTotalBytes: Math.max(1, Math.round(maxMb * 1024 * 1024)),
+    };
+}
 
 export type OdVersionKind = "base" | "previousBase" | "discardedLocal" | "localDeleted";
 
@@ -85,7 +101,7 @@ async function load(plugin: Plugin): Promise<OdVersionStore> {
             const e = normalize(it);
             if (e) cache.entries.push(e);
         }
-        trim(cache);
+        trim(cache, Date.now(), historyLimits(plugin));
         return cache;
     } catch {
         cache = emptyStore();
@@ -93,12 +109,12 @@ async function load(plugin: Plugin): Promise<OdVersionStore> {
     }
 }
 
-function trim(store: OdVersionStore, now = Date.now()): void {
-    const cutoff = now - OD_VERSIONS_RETENTION_MS;
+function trim(store: OdVersionStore, now = Date.now(), limits = historyLimits()): void {
+    const cutoff = limits.retentionMs >= Number.MAX_SAFE_INTEGER ? 0 : now - limits.retentionMs;
     store.entries = store.entries.filter(e => e.ts >= cutoff);
     store.entries.sort((a, b) => a.ts - b.ts);
     let total = store.entries.reduce((n, e) => n + e.size, 0);
-    while (store.entries.length > MAX_ENTRIES || total > MAX_TOTAL_BYTES) {
+    while (store.entries.length > MAX_ENTRIES || total > limits.maxTotalBytes) {
         const dropped = store.entries.shift();
         if (!dropped) break;
         total -= dropped.size;
@@ -141,8 +157,9 @@ export async function recordOdVersion(
     note?: string,
 ): Promise<void> {
     if (!dataBase64 || !rel) return;
+    const limits = historyLimits(plugin);
     const size = base64ToBytes(dataBase64).length;
-    if (size > MAX_ENTRY_BYTES) return;
+    if (size > limits.maxEntryBytes) return;
     const store = await load(plugin);
     const key = `${task.id}\u0000${rel}\u0000${kind}`;
     let idx = -1;
@@ -186,7 +203,7 @@ export async function recordOdVersion(
         }
     }
     if (idx >= 0) store.entries[idx] = entry; else store.entries.push(entry);
-    trim(store);
+    trim(store, Date.now(), limits);
     scheduleSave(plugin);
 }
 
@@ -207,7 +224,7 @@ export async function getOdBaseText(plugin: Plugin, taskId: string, rel: string)
 
 export async function listOdVersions(plugin: Plugin, taskId?: string): Promise<OdVersionEntry[]> {
     const store = await load(plugin);
-    trim(store);
+    trim(store, Date.now(), historyLimits(plugin));
     return store.entries
         .filter(e => !taskId || e.taskId === taskId)
         .map(({dataBase64, ...meta}) => meta)
