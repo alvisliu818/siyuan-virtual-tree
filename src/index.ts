@@ -159,6 +159,7 @@ import {initScrollPositions} from "./extensions/scroll-positions";
 import {initStyleSettings} from "./utils/style-settings";
 import {initShellCommands, disposeShellCommands, getLastShellCommandId, getShellCommand, runShellCommandInteractive} from "./utils/shell-commands";
 import {openShellCommandsDialog} from "./components/shell-commands-dialog";
+import {openFileDiffPicker} from "./diff/diff-dialog";
 import {registerScriptMenu} from "./utils/script-menu";
 import {openAdvancedUriDialog, installAdvancedUriLinkHandler} from "./utils/advanced-uri";
 import {openObsidianCommunityDialog} from "./components/obsidian-community-dialog";
@@ -1052,6 +1053,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "globalSearch",
             hotkey: "⇧⌘F",
             callback: () => this.openSearch(WORKSPACE_ROOT),
+        });
+
+        // 命令:通用差异比较(选两个文件;文件树右键也可直接进)
+        this.addCommand({
+            langKey: "compareFiles",
+            hotkey: "",
+            callback: () => openFileDiffPicker(),
         });
 
         // 命令:日志流(Journals)

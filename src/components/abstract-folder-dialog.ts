@@ -4,6 +4,8 @@ import {Dialog, Menu, openTab, showMessage} from "siyuan";
 import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 import {getCurrentDocId} from "../doc-properties/index";
 import {openSiyuanLink, pickLinkTarget} from "../doc-properties/link";
+import {exportMdContent} from "../api/file";
+import {openTextDiffDialog} from "../diff/diff-dialog";
 import {unicode2Emoji} from "../utils/siyuan-icon";
 import {
     convertPhysicalToVirtual,
@@ -995,6 +997,31 @@ export function mountAbstractFolderPanel(
         }
     };
 
+    const compareNode = async (node: VirtualFolderNode): Promise<void> => {
+        const target = await pickLinkTarget({kind: "doc", title: "选择要比较的文档", initial: node.title});
+        if (!target) return;
+        if (target.id === node.id) {
+            showMessage("请选择另一篇文档", 2500, "info");
+            return;
+        }
+        // 同一篇文档在交换左右/重新比较时只导出一次,避免反复打内核
+        const cache = new Map<string, string>();
+        const load = async (id: string): Promise<string> => {
+            const hit = cache.get(id);
+            if (hit !== undefined) return hit;
+            const res = await exportMdContent(id);
+            const text = String(res?.content ?? "");
+            cache.set(id, text);
+            return text;
+        };
+        openTextDiffDialog({
+            title: `比较 · ${node.title} ↔ ${target.label}`,
+            subtitle: "两侧均为思源文档导出的 Markdown（只读，不会修改文档）",
+            left: {label: node.title, detail: node.hpath || node.id, load: () => load(node.id)},
+            right: {label: target.label, detail: target.detail || target.id, load: () => load(target.id)},
+        });
+    };
+
     const contextMenu = (event: MouseEvent, id: string, parentId: string) => {
         if (!graph) return;
         const node = nodeOf(id);
@@ -1080,6 +1107,11 @@ export function mountAbstractFolderPanel(
             icon: "iconCopy",
             label: "复制文档链接",
             click: () => void handleDetailAction("copy-link", node),
+        });
+        menu.addItem({
+            icon: "iconHistory",
+            label: "比较差异…",
+            click: () => void compareNode(node),
         });
         menu.addItem({
             icon: "iconTrashcan",

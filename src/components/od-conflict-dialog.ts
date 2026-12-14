@@ -15,12 +15,11 @@ import type {SyncPlanChoice} from "../api/lan-sync";
 import {basename} from "../utils/path";
 import {
     buildMergeHunks,
-    diffLines,
     mergeHunks,
-    summarizeDiff,
     type MergeChoice,
     type MergeHunk,
-} from "../utils/version-diff";
+} from "../diff/text-diff";
+import {computeTextDiff, diffStatsText, renderDiffView} from "../diff/diff-view";
 import {isMobileFrontend} from "../utils/platform";
 
 const MAX_PREVIEW_BYTES = 4 * 1024 * 1024;
@@ -51,33 +50,6 @@ function decodeText(bytes: Uint8Array): string | null {
 
 function lineCount(text: string): number {
     return text.length ? text.split(/\r?\n/).length : 0;
-}
-
-function renderDiffRows(local: string, remote: string): {html: string; added: number; removed: number} {
-    const ops = diffLines(local, remote);
-    const stat = summarizeDiff(ops);
-    let rows = 0;
-    const html: string[] = [];
-    for (const op of ops) {
-        if (rows++ >= MAX_DIFF_ROWS) break;
-        if (op.type === "same") {
-            html.push(`<div class="syfe-odconf__row">
-                <span class="syfe-odconf__ln">${op.oldLine}</span><span class="syfe-odconf__code">${esc(op.text)}</span>
-                <span class="syfe-odconf__ln">${op.newLine}</span><span class="syfe-odconf__code">${esc(op.text)}</span>
-            </div>`);
-        } else if (op.type === "del") {
-            html.push(`<div class="syfe-odconf__row syfe-odconf__row--del">
-                <span class="syfe-odconf__ln">${op.oldLine}</span><span class="syfe-odconf__code">${esc(op.text)}</span>
-                <span class="syfe-odconf__ln"></span><span class="syfe-odconf__code"></span>
-            </div>`);
-        } else {
-            html.push(`<div class="syfe-odconf__row syfe-odconf__row--add">
-                <span class="syfe-odconf__ln"></span><span class="syfe-odconf__code"></span>
-                <span class="syfe-odconf__ln">${op.newLine}</span><span class="syfe-odconf__code">${esc(op.text)}</span>
-            </div>`);
-        }
-    }
-    return {html: html.join(""), added: stat.added, removed: stat.removed};
 }
 
 function renderMergeHunks(hunks: MergeHunk[], choices: MergeChoice[]): {html: string; changes: number} {
@@ -170,11 +142,11 @@ export function openOdConflictDialog(
 
     const renderDiff = (): void => {
         if (localText === null || remoteText === null) return;
-        const {html, added, removed} = renderDiffRows(localText, remoteText);
-        diffEl.innerHTML = html;
-        const changed = added > 0 || removed > 0;
+        const res = computeTextDiff(localText, remoteText);
+        renderDiffView(diffEl, res.ops, {mode: "side", onlyChanges: false, maxRows: MAX_DIFF_ROWS});
+        const changed = res.added > 0 || res.removed > 0;
         statusEl.textContent = changed
-            ? `本机 ${lineCount(localText)} 行 / 云端 ${lineCount(remoteText)} 行 · 仅本机 ${removed} 行 · 仅云端 ${added} 行`
+            ? `本机 ${lineCount(localText)} 行 / 云端 ${lineCount(remoteText)} 行 · ${diffStatsText(res)}`
             : "两侧文本内容一致，可能只是元数据差异。";
     };
 

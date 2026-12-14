@@ -42,6 +42,7 @@ import {getOpenWithItems, openWithMatches} from "../open-with/open-with-store";
 import {shouldUseOnlyOffice} from "../office/onlyoffice/settings";
 import {DirEntry} from "../types";
 import {sortFileEntries} from "../utils/file-name-sort";
+import {openFileDiffPicker} from "../diff/diff-dialog";
 
 // 文件树操作接口(由插件入口提供)
 export interface IFileTreeActions {
@@ -1142,6 +1143,12 @@ export function pickMountTargetDialog(title: string, onPicked: (vPath: string, l
 // 右键菜单(文件树与搜索结果共用)
 // rootEl/rootPath 用于操作后就地刷新文件树,可为 null(此时仅跳过树刷新)
 // li:被右键的 <li> 节点(文件树传入;用于挂载条目的「取消挂载」定位父目录)
+function canCompareText(path: string, isDir: boolean): boolean {
+    if (isDir || isVirtualPath(path)) return false;
+    const ext = extname(path).toLowerCase();
+    return !BINARY_EXTENSIONS.has(ext) && !isOfficeFile(path) && !isMediaFile(path);
+}
+
 export function showFileTreeMenu(
     e: MouseEvent,
     path: string,
@@ -1276,6 +1283,13 @@ export function showFileTreeMenu(
                     {label: "在右侧分栏打开", click: () => actions.openFileSplit!(path, "right")},
                     {label: "在下方分栏打开", click: () => actions.openFileSplit!(path, "bottom")},
                 ],
+            });
+        }
+        if (canCompareText(path, isDir)) {
+            menu.addItem({
+                icon: "iconHistory",
+                label: "比较差异…",
+                click: () => openFileDiffPicker({leftPath: path}),
             });
         }
         menu.addSeparator();
@@ -1517,6 +1531,13 @@ openWith.push({
                 {label: "在右侧分栏打开", click: () => actions.openFileSplit!(path, "right")},
                 {label: "在下方分栏打开", click: () => actions.openFileSplit!(path, "bottom")},
             ],
+        });
+    }
+    if (canCompareText(path, isDir)) {
+        menu.addItem({
+            icon: "iconHistory",
+            label: "比较差异…",
+            click: () => openFileDiffPicker({leftPath: path}),
         });
     }
 
