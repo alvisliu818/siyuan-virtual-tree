@@ -121,7 +121,9 @@ import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport} from "./api/lan-sync";
 import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus} from "./api/lan-sync-runtime";
+import {listLanSyncEvents} from "./api/lan-sync-events";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
+import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
 import {startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
@@ -3000,6 +3002,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 调试/诊断:按当前配置重启局域网实时监听 */
     restartLanSyncLive(): void {
         startLanSyncLiveSync(this as any);
+    }
+
+    /** 调试/诊断:最近局域网实时事件(JSON) */
+    lanSyncEvents(): string {
+        return JSON.stringify(listLanSyncEvents(200));
+    }
+
+    /** 打开局域网实时事件窗口 */
+    openLanSyncEvents(): void {
+        openLanSyncEventsDialog();
     }
 
     async runOdSyncById(id: string, preview = false): Promise<string> {

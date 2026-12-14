@@ -31,6 +31,7 @@ import {
 } from "../api/lan-sync-runtime";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {openLanSyncHistoryDialog} from "../components/lan-sync-history-dialog";
+import {openLanSyncEventsDialog} from "../components/lan-sync-events-dialog";
 
 export interface IPluginForLanSync extends Plugin {
     app: any;
@@ -182,6 +183,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     </span>
                     <span class="block__icon ariaLabel" data-action="refresh" aria-label="刷新" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="events" aria-label="实时事件日志" data-position="north">
+                        <svg><use xlink:href="#iconList"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="manage" aria-label="管理同步任务" data-position="north">
                         <svg><use xlink:href="#iconSettings"></use></svg>
@@ -624,6 +628,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const action = actionEl.dataset.action;
                     if (action === "sync-all") void runAll();
                     else if (action === "refresh") render();
+                    else if (action === "events") openLanSyncEventsDialog();
                     else if (action === "manage") openLanSyncDialog(plugin as any);
                     else if (action === "new") openLanSyncDialog(plugin as any);
                     return;

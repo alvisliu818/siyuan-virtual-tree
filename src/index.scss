@@ -17220,6 +17220,24 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     color: var(--b3-card-error-color);
 }
 
+/* 局域网实时事件 */
+.syfe-lanevents__tools {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.syfe-lanevents__message {
+    white-space: normal !important;
+    word-break: break-word;
+}
+
+.syfe-lanevents__detail {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
 /* ===== OneDrive 同步冲突差异预览 ===== */
 .syfe-odconf {
     display: flex;
