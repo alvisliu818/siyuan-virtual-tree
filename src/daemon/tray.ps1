@@ -45,10 +45,14 @@ public class SyfeHotKeyWindow : Form {
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     public event EventHandler HotKey;
+    public int HotKeyId = 0;
     public bool Register(uint mods, uint vk) { return RegisterHotKey(this.Handle, 0x5359, mods, vk); }
     public void Unregister() { UnregisterHotKey(this.Handle, 0x5359); }
+    public bool Register2(uint mods, uint vk) { return RegisterHotKey(this.Handle, 0x535A, mods, vk); }
+    public void Unregister2() { UnregisterHotKey(this.Handle, 0x535A); }
     protected override void WndProc(ref Message m) {
         if (m.Msg == 0x0312) {
+            HotKeyId = m.WParam.ToInt32();
             EventHandler h = HotKey;
             if (h != null) h(this, EventArgs.Empty);
         }
@@ -71,6 +75,34 @@ function Open-DocLink([string]$mode) {
     Start-Process -FilePath $psExe -ArgumentList $argLine -WindowStyle Hidden | Out-Null
 }
 
+# 渲染进程命令信箱：托盘只负责追加一行 JSON，插件轮询后执行（如打开日志流）。
+# 文件与 daemon-prefs.json 同目录：data/storage/petal/<插件>/ui-commands.jsonl。
+function Get-CommandFile {
+    if (-not $PrefsFile) { return "" }
+    try {
+        $dir = Split-Path -Parent $PrefsFile
+        if (-not $dir) { return "" }
+        return (Join-Path $dir "ui-commands.jsonl")
+    } catch {
+        return ""
+    }
+}
+
+function Send-UiCommand([string]$cmd) {
+    $file = Get-CommandFile
+    if (-not $file) { return }
+    try {
+        $line = (@{ cmd = $cmd; ts = (Get-Date).ToUniversalTime().ToString("o") } | ConvertTo-Json -Compress)
+        $enc = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::AppendAllText($file, $line + "`r`n", $enc)
+    } catch {
+    }
+}
+
+function Open-Journals {
+    Send-UiCommand "openJournals"
+}
+
 # ===== 文档链接快捷键：可配置 / 可关闭 =====
 # 优先级：daemon-prefs.json 的 docLinkHotkey/docLinkHotkeyEnabled > 启动参数 -Hotkey。
 # 托盘每 5 秒随健康检查重读一次；在后台服务面板保存后约 5 秒内自动生效，无需重启 daemon。
@@ -84,6 +116,21 @@ function Get-DesiredHotkey {
         }
     }
     return $Hotkey
+}
+
+# 日志流快捷键：默认 Ctrl+Alt+J；prefs 里没有旧字段时也用默认，保证升级后开箱可用。
+function Get-DesiredJournalHotkey {
+    $fallback = "Ctrl+Alt+J"
+    if ($PrefsFile -and (Test-Path -LiteralPath $PrefsFile)) {
+        try {
+            $p = Get-Content -LiteralPath $PrefsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($p.journalsHotkeyEnabled -eq $false) { return "" }
+            if ($null -ne $p.journalsHotkey) { return ([string]$p.journalsHotkey).Trim() }
+            return $fallback
+        } catch {
+        }
+    }
+    return $fallback
 }
 
 function Convert-KeyToVk([string]$key) {
@@ -165,6 +212,30 @@ function Set-DocLinkHotkey([string]$text) {
             $script:linkItem.Text = "思源文档链接…    $text"
         } else {
             $script:linkItem.Text = "思源文档链接…"
+        }
+    }
+}
+
+function Set-JournalHotkey([string]$text) {
+    if ($null -eq $script:hotWindow) { return }
+    if ($text -eq $script:currentJournalHotkey -and $script:journalHotkeyRegistered) { return }
+    try { $script:hotWindow.Unregister2() } catch {
+    }
+    $script:journalHotkeyRegistered = $false
+    $def = Convert-Hotkey $text
+    if ($def) {
+        try {
+            $script:journalHotkeyRegistered = [bool]$script:hotWindow.Register2([uint32]$def.Mods, [uint32]$def.Vk)
+        } catch {
+            $script:journalHotkeyRegistered = $false
+        }
+    }
+    $script:currentJournalHotkey = $text
+    if ($null -ne $script:journalItem) {
+        if ($script:journalHotkeyRegistered) {
+            $script:journalItem.Text = "打开日志流…    $text"
+        } else {
+            $script:journalItem.Text = "打开日志流…"
         }
     }
 }
@@ -470,6 +541,11 @@ $newLinkItem.Text = "新建思源文档…"
 $newLinkItem.add_Click({ Open-DocLink "new" })
 [void]$menu.Items.Add($newLinkItem)
 
+$script:journalItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$script:journalItem.Text = "打开日志流…"
+$script:journalItem.add_Click({ Open-Journals })
+[void]$menu.Items.Add($script:journalItem)
+
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
 $openItem = New-Object System.Windows.Forms.ToolStripMenuItem
@@ -518,6 +594,8 @@ $notify.add_MouseDoubleClick({
 $script:hotWindow = $null
 $script:currentHotkey = ""
 $script:hotkeyRegistered = $false
+$script:currentJournalHotkey = ""
+$script:journalHotkeyRegistered = $false
 try {
     $script:hotWindow = New-Object SyfeHotKeyWindow
     $script:hotWindow.ShowInTaskbar = $false
@@ -525,8 +603,15 @@ try {
     $script:hotWindow.WindowState = "Minimized"
     $script:hotWindow.Opacity = 0
     [void]$script:hotWindow.Handle
-    $script:hotWindow.add_HotKey({ Open-DocLink "existing" })
+    $script:hotWindow.add_HotKey({
+        if ($script:hotWindow.HotKeyId -eq 0x535A) {
+            Open-Journals
+        } else {
+            Open-DocLink "existing"
+        }
+    })
     Set-DocLinkHotkey (Get-DesiredHotkey)
+    Set-JournalHotkey (Get-DesiredJournalHotkey)
 } catch {
 }
 
@@ -537,6 +622,10 @@ $timer.add_Tick({
     $desiredHotkey = Get-DesiredHotkey
     if ($desiredHotkey -ne $script:currentHotkey -or (-not $script:hotkeyRegistered -and $desiredHotkey)) {
         Set-DocLinkHotkey $desiredHotkey
+    }
+    $desiredJournalHotkey = Get-DesiredJournalHotkey
+    if ($desiredJournalHotkey -ne $script:currentJournalHotkey -or (-not $script:journalHotkeyRegistered -and $desiredJournalHotkey)) {
+        Set-JournalHotkey $desiredJournalHotkey
     }
     $h = Get-Health
     if ($null -eq $h) {

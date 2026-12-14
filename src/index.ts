@@ -123,6 +123,7 @@ import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanS
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
+import {startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
 import {openDocLinkPanel} from "./components/doc-link-panel";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
@@ -1441,6 +1442,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             onDispose(installDocLinkAttrHint());
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 安装链接路径提示失败:", e);
+        }
+
+        // 后台服务（托盘全局快捷键）→ 渲染进程的小命令信箱：例如一键打开日志流
+        if (!isMobileFrontend()) {
+            try {
+                onDispose(startDaemonUiCommandWatcher(this));
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 启动后台服务命令监听失败:", e);
+            }
         }
 
         // 命令:全库检查链接文件是否还在
