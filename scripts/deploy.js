@@ -14,15 +14,27 @@
  * bundle,即使 webpack.config.js 的 jsonp 重置 banner 已经消除了 runtime 累积,
  * 整页刷新仍能一次性清掉 V8 inspector 保留的旧 eval 源码与所有残留单例。
  *
+ * 默认部署前会关闭思源并等待它完成退出同步(桌面端 Windows):
+ * - 通过 Electron 远程调试端口(CDP)触发思源自己的退出流程,让思源执行
+ *   「sync before exit」,而不是直接杀进程,也不是只把窗口收进托盘;
+ * - 等待 SiYuan.exe / SiYuan-Kernel.exe 全部退出,再留 SYFI_SYNC_SETTLE_MS
+ *   让文件落盘,然后才清空插件目录;
+ * - 部署完成后按关闭前的命令行重新启动思源。
+ *
  * 用法:
  *   node tools/clean-env-run.js scripts/deploy.js
  *   SYFI_PLUGIN_DIR=<目录> node tools/clean-env-run.js scripts/deploy.js
  *   SYFI_SKIP_RELOAD=1 ...        # 只同步文件,不刷新界面
+ *   SYFI_SKIP_CLOSE=1 ...         # 不关闭思源(旧行为,可能遇到 EBUSY)
+ *   SYFI_KEEP_CLOSED=1 ...        # 关闭后不自动重启,保持关闭
+ *   SYFI_CLOSE_TIMEOUT_MS=...     # 等待退出超时,默认 180000
+ *   SYFI_SYNC_SETTLE_MS=...       # 退出后等待落盘,默认 3000
  *   SYFI_API_PORT=6806 ...        # 内核端口(默认 6806)
  *   SYFI_API_TOKEN=<token> ...    # 可选;本地请求默认免鉴权
  */
 const fs = require("fs");
 const path = require("path");
+const {closeSiYuanForDeploy, restartSiYuan} = require("./siyuan-app-control");
 
 // 插件名以 plugin.json 为唯一来源。改名后这里不用改,也不会出现
 // 「部署目标名校验失败」这种因为名字写死而卡住的情况。
@@ -48,6 +60,41 @@ if (!fs.existsSync(path.join(SRC, "index.js"))) fail(`源目录中没有 index.j
 if (path.basename(DEST) !== PLUGIN_NAME) {
     fail(`目标目录名(${path.basename(DEST)})与 plugin.json 的 name(${PLUGIN_NAME})不一致,拒绝操作: ${DEST}`);
 }
+
+// ---- 关闭思源并等待退出同步 ----
+// 必须在清理目标目录之前完成:只要思源还活着,pyright/node-pty 就会锁住插件目录。
+let appState = null;
+let appRestarted = false;
+if (process.env.SYFI_SKIP_CLOSE === "1") {
+    console.log("[deploy] 已跳过关闭思源(SYFI_SKIP_CLOSE=1)");
+} else {
+    console.log("[deploy] 正在关闭思源,等待退出同步完成…");
+    try {
+        appState = closeSiYuanForDeploy();
+    } catch (e) {
+        fail((e && e.message) || String(e));
+    }
+    if (appState && appState.wasRunning) {
+        console.log(
+            `[deploy] 思源已退出(ID ${appState.pid || "?"},等待 ${appState.waitedMs ?? "?"}ms),` +
+            "退出同步已结束,可以开始部署",
+        );
+    } else if (appState && appState.supported === false) {
+        console.log("[deploy] 当前平台不支持自动关闭思源,继续部署(可能出现文件占用)");
+    } else {
+        console.log("[deploy] 思源未运行,直接部署");
+    }
+}
+// 部署失败/异常退出时也把思源拉起来,避免部署脚本中途失败后应用一直关着。
+process.on("exit", () => {
+    if (appState?.wasRunning && !appRestarted && process.env.SYFI_KEEP_CLOSED !== "1") {
+        try {
+            restartSiYuan(appState);
+        } catch {
+            // 退出阶段无法再提示,用户手动打开即可
+        }
+    }
+});
 
 // 递归删除目录内容(保留目录本身)
 //
@@ -223,4 +270,23 @@ function reloadUI() {
     req.end(body);
 }
 
-reloadUI();
+if (appState?.wasRunning) {
+    if (process.env.SYFI_KEEP_CLOSED === "1") {
+        console.log("[deploy] 思源保持关闭(SYFI_KEEP_CLOSED=1),部署完成后请手动打开");
+    } else {
+        try {
+            const restarted = restartSiYuan(appState);
+            appRestarted = restarted.started;
+            if (restarted.started) {
+                console.log(`[deploy] 已按原命令行重新启动思源(PID ${restarted.pid})`);
+            } else {
+                console.warn(`[deploy] 未重启思源:${restarted.reason || "未知原因"};请手动打开`);
+            }
+        } catch (e) {
+            console.warn(`[deploy] 重启思源失败:${(e && e.message) || e};请手动打开`);
+        }
+    }
+} else {
+    // 思源本来没运行,或当前平台不支持自动关闭:沿用原来的整页刷新逻辑。
+    reloadUI();
+}
