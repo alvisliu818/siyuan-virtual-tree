@@ -17870,6 +17870,13 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     clip-path: none !important;
 }
 
+/* 滚动期间不显示块图标:gutter 是 position:fixed,只随鼠标移动定位,
+   日志流滚动时留在原处会形成滞后残影;停下后由 Protyle 重新按块定位。 */
+.syfe-journal--scrolling .protyle-gutters {
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+
 .syfe-journal__editor .protyle-content {
     height: auto;
     min-height: 0;
