@@ -88,9 +88,9 @@ export function openLanSyncDialog(plugin: any): void {
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>实时同步</span>
-                                <label class="syfe-lansync__check">
+                                <label class="syfe-lansync__check" title="桌面端监听本机目录并接收对端 WebSocket 通知；移动端主要接收对端通知，本机改动建议配合自动同步间隔">
                                     <input id="syfe-ls-live" type="checkbox" />
-                                    本机或对端变化后自动同步(仅桌面端)
+                                    本机或对端变化后自动同步（移动端为对端实时推送）
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
@@ -160,8 +160,9 @@ export function openLanSyncDialog(plugin: any): void {
     const mobile = isMobileFrontend();
     if (mobile) {
         const live = q("#syfe-ls-live") as HTMLInputElement;
-        live.disabled = true;
-        live.title = "移动端不支持实时监听，请用自动同步的分钟轮询";
+        // 移动端没有 Node fs.watch,但可以订阅对端 WebSocket revision 并在收到通知后拉取;
+        // 本机改动仍建议设置自动同步间隔,这里不再禁用实时开关。
+        live.title = "移动端接收对端实时推送；本机改动建议同时设置自动同步间隔";
     }
 
     const refreshRunButtons = (): void => {
