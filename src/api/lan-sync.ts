@@ -159,6 +159,11 @@ export interface LanSyncTask {
     allowIgnoredPath?: boolean;
     /** 链路加密(AES-256-GCM,密钥由对端令牌派生);两端都需为 0.6.20+ */
     encrypt?: boolean;
+    /**
+     * 跟随删除:对端删了本端还没改过的文件,本端也移入插件回收站(可恢复),
+     * 不再只报告等人确认。默认关闭;桌面端/移动端各自保存本机目录,该开关随任务同步。
+     */
+    mirrorDeletes?: boolean;
     lastSyncTs?: number;
 }
 
@@ -2228,6 +2233,11 @@ export interface ThreeWaySyncOptions {
      */
     forcePullPaths?: Set<string>;
     contentHooks?: SyncContentHooks;
+    /**
+     * 跟随删除:对端删了、本端还在且本端没改过时,自动把本端也移入插件回收站(可恢复),
+     * 而不是只报告等人确认。任务上 mirrorDeletes=true 时由 LAN 同步开启。
+     */
+    mirrorDeletes?: boolean;
 }
 
 // 单文件传输上限:桌面端不设固定上限;移动端受内核整文件 base64 通道限制,按设置取 20/50/100MB
@@ -2245,7 +2255,7 @@ export function syncMaxFileBytes(): number {
 //   无基线一侧独有 → 当作该侧新文件(首次同步语义)
 export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySyncOptions): Promise<LanSyncReport> {
     const report = emptyLanSyncReport();
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, mirrorDeletes = false} = opts;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
     const pushable = direction !== "pull";
     const pullable = direction !== "push";
@@ -2738,9 +2748,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     // 从未上过云的本端文件(典型:pull-only 多出来的旧副本):静默保留
                     commit(rel, refresh(b, l));
                 } else {
-                    // 云端已删、本机还在:默认保留本机;用户可确认删除本机,或保留并重新上传
-                    plan(rel, "remoteDeleted", l, undefined, "云端已删除");
-                    if (choice === "deleteLocal" && !preview) {
+                    // 云端已删、本机还在:本机没改过时,任务开了「跟随删除」就直接移入插件回收站
+                    // (可恢复,不物理删除);没开则只报告,等人确认。
+                    plan(rel, "remoteDeleted", l, undefined, mirrorDeletes ? "云端已删除,本端移入回收站" : "云端已删除");
+                    const autoDelete = mirrorDeletes && choice !== "keepLocal" && choice !== "skip";
+                    if ((choice === "deleteLocal" || autoDelete) && !preview) {
                         if (!localFs.remove) {
                             report.skipped.push(`${rel}(当前文件后端不支持删除本机文件)`);
                             commit(rel, refresh(b, l));
@@ -3158,6 +3170,7 @@ export async function runLanSyncTask(
             choices: options?.choices,
             signal: options?.signal,
             contentHooks: options?.contentHooks,
+            mirrorDeletes: task.mirrorDeletes === true,
         });
     } finally {
         if (watchHold) releaseLanSyncRootWatch(watchHold);
