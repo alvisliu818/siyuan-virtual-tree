@@ -55,6 +55,7 @@ export {hasSyncBaseline};
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {resolveTaskSyncScope, syncScopeFilter, type SyncScope} from "../utils/sync-scope";
+import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
 type PluginWithConfig = Plugin & {config: any};
@@ -102,6 +103,8 @@ export async function saveOdSyncTasks(plugin: PluginWithConfig, tasks: OdSyncTas
     plugin.config.odSyncTasks = serializeOdSyncTasks(tasks);
     const {saveConfig} = await import("../utils/config");
     await saveConfig(plugin, plugin.config);
+    // 虚拟文档树行末圆点依赖任务范围,任务变化后立即重绘
+    window.dispatchEvent(new CustomEvent(SYNC_TASKS_CHANGED_EVENT));
 }
 
 // ===== 增量索引(按任务持久化;路径由 parent 链现算) =====
