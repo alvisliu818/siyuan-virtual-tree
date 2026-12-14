@@ -256,11 +256,37 @@ export function forwardToAgent(agent: AgentEntry, payload: Record<string, unknow
         const reqId = ++fwdSeq;
         const timer = setTimeout(() => {
             pendingFwd.delete(reqId);
-            reject(new Error(`agent「${agent.device}」响应超时`));
+            // 关键:超时的请求体还挂在 socket 发送队列里,只标记跳过不会释放内存。
+            // 手机端内核一旦变慢,废弃的大帧会越堆越多(实测渲染进程 619MB → 1053MB 后被杀),
+            // 所以这里直接断开整条连接,让队列随 socket 一起释放;
+            // 手机端 5 秒后会自动重连并重新注册共享根,下一轮继续。
+            try {
+                (agent.conn as any).socket?.destroy?.();
+            } catch { /* 忽略 */ }
+            agent.conn.alive = false;
+            reject(new Error(`agent「${agent.device}」响应超时(已重置连接)`));
         }, timeoutMs);
         pendingFwd.set(reqId, {resolve, reject, timer});
-        agent.conn.sendText(JSON.stringify({type: "req", reqId, ...payload}));
+        try {
+            agent.conn.sendText(JSON.stringify({type: "req", reqId, ...payload}));
+        } catch (e) {
+            clearTimeout(timer);
+            pendingFwd.delete(reqId);
+            reject(e instanceof Error ? e : new Error(String(e)));
+        }
     });
+}
+
+// 等 socket 发送队列降到水位以下(块传输的背压)。
+// Syncthing 用 pullerMaxPendingKiB 限制待发数据;这里用 socket.writableLength 近似,
+// 超时也放行,避免对端彻底不动时把整轮同步卡死。
+export async function waitAgentWritable(agent: AgentEntry, limitBytes: number, timeoutMs: number): Promise<void> {
+    const sock: any = (agent.conn as any).socket;
+    if (!sock || typeof sock.writableLength !== "number") return;
+    const deadline = Date.now() + timeoutMs;
+    while (agent.conn.alive && sock.writableLength > limitBytes && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 20));
+    }
 }
 
 function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string): void {
