@@ -17854,12 +17854,9 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 .syfe-journal__editor {
     min-height: 28px;
     border-radius: var(--b3-border-radius);
-    transition: background .15s ease;
 }
 
-.syfe-journal__editor:focus-within {
-    background: var(--b3-theme-surface);
-}
+/* 点进编辑不要出现整块灰底:编辑前后保持同一个背景,只靠光标/工具栏表达焦点 */
 
 .syfe-journal__editor .protyle {
     height: auto;
@@ -17886,6 +17883,15 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     padding: 2px 0 10px 12px !important;
     font-size: 14px;
     line-height: 1.7;
+    /* 宿主主题会给可编辑正文铺底色,日志流里统一透出父级背景 */
+    background: transparent;
+}
+
+/* 进入编辑后内核会给 protyle 容器挂状态类,这里一并压掉底色,避免出现整块灰 */
+.syfe-journal__editor .protyle-content,
+.syfe-journal__editor .protyle-wysiwyg--select,
+.syfe-journal__editor .protyle-wysiwyg:hover {
+    background: transparent;
 }
 
 .syfe-journal--dock .syfe-journal__editor .protyle-wysiwyg {
