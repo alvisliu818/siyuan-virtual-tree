@@ -96,24 +96,36 @@ function revealPath(path: string): void {
     }
 }
 
+type DotTone = "explorer" | "tree" | "bad";
+
 /**
- * 「虚拟树定位」入口:文件还在、且能落到虚拟文档树的某个挂载根下时才给。
- * 两处 UI(属性面板胶囊 / 链接清单面板)共用,保证判定与文案不漂移。
+ * 行尾的小圆点动作:资源管理器定位、虚拟树定位都用同一个点样式,
+ * 含义靠颜色区分 + 悬浮提示说明(不占文字宽度)。
  */
-export function buildMountLocateChip(path: string, exists: boolean, extraClass = ""): HTMLElement | null {
+export function buildActionDot(title: string, tone: DotTone, onClick: () => void): HTMLElement {
+    const btn = document.createElement("span");
+    btn.className = `syfe-dl-act is-${tone}`;
+    btn.title = title;
+    btn.addEventListener("click", e => {
+        e.preventDefault();
+        e.stopPropagation();
+        onClick();
+    });
+    const dot = document.createElement("i");
+    dot.className = "syfe-dl-act__dot";
+    btn.appendChild(dot);
+    return btn;
+}
+
+/**
+ * 「虚拟树定位」圆点:文件还在、且能落到虚拟文档树的某个挂载根下时才给。
+ * 属性面板行 / 链接清单面板共用,保证判定与提示文案不漂移。
+ */
+export function buildMountLocateDot(path: string, exists: boolean): HTMLElement | null {
     if (!exists) return null;
     const hit = mountScopeFor(path);
     if (!hit) return null;
-    const chip = document.createElement("span");
-    chip.className = `syfe-dl-tree${extraClass ? " " + extraClass : ""}`;
-    chip.textContent = "虚拟树定位";
-    chip.title = `在虚拟文档树中定位到该文件\n挂载点:${hit.root}`;
-    chip.addEventListener("click", e => {
-        e.preventDefault();
-        e.stopPropagation();
-        locatePathInMountTree(path);
-    });
-    return chip;
+    return buildActionDot(`在虚拟文档树中定位到该文件\n挂载点:${hit.root}`, "tree", () => locatePathInMountTree(path));
 }
 
 function buildRow(path: string): HTMLElement {
@@ -121,7 +133,7 @@ function buildRow(path: string): HTMLElement {
     const row = document.createElement("div");
     row.className = "syfe-dl-hint__row";
     row.dataset.path = path;
-    row.title = exists ? `${path}\n点击在资源管理器中定位` : `${path}\n文件不存在`;
+    row.title = path;
 
     const dot = document.createElement("span");
     dot.className = "syfe-dl-hint__dot";
@@ -145,17 +157,16 @@ function buildRow(path: string): HTMLElement {
         badge.textContent = "文件不存在";
         badge.style.cssText = "flex:none;color:#d04a4a;font-weight:500;";
         row.append(badge);
-    } else {
-        // 资源管理器定位是整行点击,这里在右侧补一个「虚拟树定位」
-        const chip = buildMountLocateChip(path, exists);
-        if (chip) row.append(chip);
     }
-    row.style.cssText = "display:flex;align-items:center;gap:6px;font-size:12px;line-height:20px;cursor:pointer;";
-    row.addEventListener("click", e => {
-        e.preventDefault();
-        e.stopPropagation();
-        revealPath(path);
-    });
+    // 行尾两个小圆点:资源管理器定位(文件没了点它开所在目录)、虚拟树定位
+    row.append(buildActionDot(
+        exists ? "在资源管理器中定位并选中该文件" : "文件不存在,点击打开所在目录",
+        exists ? "explorer" : "bad",
+        () => revealPath(path),
+    ));
+    const treeDot = buildMountLocateDot(path, exists);
+    if (treeDot) row.append(treeDot);
+    row.style.cssText = "display:flex;align-items:center;gap:6px;font-size:12px;line-height:20px;";
     return row;
 }
 
