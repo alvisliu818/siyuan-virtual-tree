@@ -47,6 +47,7 @@ export interface JournalViewHandle {
 }
 
 const PAGE_SIZE = 40;
+const WIDE_MODE_KEY = "syfe-journal-wide";
 // 同时挂载的 Protyle 实例上限。日志流是连续文档，全部实例常驻会拖慢滚动；
 // 超出时优先回收已经滚出视口、且不在编辑焦点的实例，滚回来再按需重建。
 const MAX_MOUNTED_EDITORS = 8;
@@ -156,6 +157,19 @@ export function mountJournalsView(
 
     host.classList.add("syfe-journal");
     if (mode !== "tab") host.classList.add("syfe-journal--" + mode);
+    // 宽屏模式只对独立页签有意义（Dock 只有 340px，对话框本身 960px）。
+    // 第一次打开默认铺满页签，用户可在工具栏切回 920px 居中窄屏。
+    const canWide = mode === "tab";
+    let wide = false;
+    if (canWide) {
+        try {
+            const saved = localStorage.getItem(WIDE_MODE_KEY);
+            wide = saved === null ? true : saved === "1";
+        } catch {
+            wide = true;
+        }
+    }
+    host.classList.toggle("syfe-journal--wide", wide);
     host.innerHTML = `
         <div class="syfe-journal__top">
             <div class="syfe-journal__brand">
@@ -176,6 +190,9 @@ export function mountJournalsView(
                 <button class="syfe-journal__icon-btn" data-journal-action="refresh" title="刷新日志" aria-label="刷新日志">
                     <svg><use xlink:href="#iconRefresh"></use></svg>
                 </button>
+                ${canWide ? `<button class="syfe-journal__icon-btn" data-journal-action="wide" title="${wide ? "切换到居中窄屏" : "切换到宽屏模式"}" aria-label="切换宽屏模式" aria-pressed="${wide}">
+                    <svg><use xlink:href="#${wide ? "iconContract" : "iconExpand"}"></use></svg>
+                </button>` : ""}
                 <button class="syfe-journal__icon-btn" data-journal-action="settings" title="日志流设置" aria-label="日志流设置">
                     <svg><use xlink:href="#iconSettings"></use></svg>
                 </button>
@@ -510,6 +527,17 @@ export function mountJournalsView(
         } else if (action === "more") {
             state.visibleCount += PAGE_SIZE;
             renderList(true);
+        } else if (action === "wide") {
+            wide = !host.classList.contains("syfe-journal--wide");
+            host.classList.toggle("syfe-journal--wide", wide);
+            try {
+                localStorage.setItem(WIDE_MODE_KEY, wide ? "1" : "0");
+            } catch {
+                // localStorage 不可用时只在本次会话生效
+            }
+            el.title = wide ? "切换到居中窄屏" : "切换到宽屏模式";
+            el.setAttribute("aria-pressed", wide ? "true" : "false");
+            el.innerHTML = `<svg><use xlink:href="#${wide ? "iconContract" : "iconExpand"}"></use></svg>`;
         } else if (action === "settings") {
             if (typeof plugin.openSettingsPage === "function") plugin.openSettingsPage("virtualTree");
             else showMessage("请到 设置 → 虚拟文档树 配置日志流", 3500, "info");
