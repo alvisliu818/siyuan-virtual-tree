@@ -3,6 +3,7 @@
 // 复制(含令牌)传递,避免同一网段的任意设备直接拿到同步权限。
 import {getNativeRequire} from "../utils/native-require";
 import {isMobileFrontend} from "../utils/platform";
+import {parseLanSharedRoots} from "../utils/lan-shared-roots";
 
 const MAGIC = "syfe-lan-sync";
 export const DISCOVERY_PORT = 39098;
@@ -122,16 +123,27 @@ function deviceName(): string {
 }
 
 function sharedRoots(): LanPeerRoot[] {
+    const out: LanPeerRoot[] = [];
+    const ids = new Set<string>();
     try {
         const raw = String(pluginRef?.config?.lanSyncTasks || "");
         const tasks = raw ? JSON.parse(raw) : [];
-        if (!Array.isArray(tasks)) return [];
-        return tasks
-            .filter((task: any) => task && task.id && task.localRoot)
-            .map((task: any) => ({id: String(task.id), name: String(task.name || task.id), chunked: true}));
+        if (Array.isArray(tasks)) {
+            for (const task of tasks) {
+                if (!task || !task.id || !task.localRoot || ids.has(String(task.id))) continue;
+                ids.add(String(task.id));
+                out.push({id: String(task.id), name: String(task.name || task.id), chunked: true});
+            }
+        }
     } catch {
-        return [];
+        // 坏配置忽略,独立共享根仍然可用
     }
+    for (const root of parseLanSharedRoots(pluginRef?.config?.lanSyncSharedRoots)) {
+        if (ids.has(root.id)) continue;
+        ids.add(root.id);
+        out.push({id: root.id, name: root.name || root.id, chunked: true});
+    }
+    return out;
 }
 
 function packet(): Uint8Array {

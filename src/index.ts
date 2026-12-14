@@ -167,7 +167,7 @@ import {initScrollPositions} from "./extensions/scroll-positions";
 import {initStyleSettings} from "./utils/style-settings";
 import {initShellCommands, disposeShellCommands, getLastShellCommandId, getShellCommand, runShellCommandInteractive} from "./utils/shell-commands";
 import {openShellCommandsDialog} from "./components/shell-commands-dialog";
-import {openFileDiffPicker} from "./diff/diff-dialog";
+import {openFileDiffPicker, openFileDiffDialog} from "./diff/diff-dialog";
 import {registerScriptMenu} from "./utils/script-menu";
 import {openAdvancedUriDialog, installAdvancedUriLinkHandler} from "./utils/advanced-uri";
 import {openObsidianCommunityDialog} from "./components/obsidian-community-dialog";
@@ -2924,6 +2924,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openLanSendDialog(this as any, {initialPath: path, isDir});
     }
 
+    /** 通用差异入口:文本/二进制由 diff-dialog 自动分流 */
+    openFileDiffDialog(leftPath: string, rightPath: string): void {
+        openFileDiffDialog(leftPath, rightPath);
+    }
+
     // 设置面板用:刷新「新建思源文档」目标笔记本下拉的选项与当前值
     refreshNewDocSettingUI(): void {
         const sel = this.newDocNotebookSelect;
@@ -5394,6 +5399,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
             lanSyncTasks: this.config.lanSyncTasks || "",
+            // 独立共享根由「共享根管理」对话框维护
+            lanSyncSharedRoots: this.config.lanSyncSharedRoots || "",
             lanSyncMobileMaxMb: [20, 50, 100].includes(mobileMaxMb) ? mobileMaxMb : 20,
             // OneDrive 云同步任务同理由「云同步任务」对话框维护
             odSyncTasks: this.config.odSyncTasks || "",

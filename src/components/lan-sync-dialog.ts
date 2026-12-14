@@ -26,6 +26,7 @@ import {isMobileFrontend} from "../utils/platform";
 import {DISCOVERY_PORT, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery} from "../api/lan-sync-discovery";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
+import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
 import {lanEncryptionSupported} from "../api/lan-sync-crypto";
 
 function esc(s: string): string {
@@ -134,8 +135,8 @@ export function openLanSyncDialog(plugin: any): void {
                                 服务端仅桌面端可开,对端地址填桌面端 IP。<br />
                                 <b>连接</b>:同一 Wi-Fi/热点下点「扫描同网段设备」可自动填地址和共享根;令牌用设置页「连接信息」里复制的连接串粘贴到上方,连令牌一起填好。
                             </div>
-                            <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-ls-include" rows="3" style="flex:1"></textarea></div>
-                            <div class="syfe-gitrepo__field"><span>黑名单</span><textarea class="b3-text-field" id="syfe-ls-exclude" rows="3" style="flex:1"></textarea></div>
+                            <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-ls-include" rows="3" style="flex:1"></textarea><button class="b3-button b3-button--outline" id="syfe-ls-include-tree">目录选择…</button></div>
+                            <div class="syfe-gitrepo__field"><span>黑名单</span><textarea class="b3-text-field" id="syfe-ls-exclude" rows="3" style="flex:1"></textarea><button class="b3-button b3-button--outline" id="syfe-ls-exclude-tree">目录选择…</button></div>
                         </div>
                         <div class="syfe-gitrepo__actions">
                             <button class="b3-button b3-button--text" id="syfe-ls-save">保存任务</button>
@@ -166,6 +167,22 @@ export function openLanSyncDialog(plugin: any): void {
     const runBtn = q("#syfe-ls-run") as HTMLButtonElement;
     const pauseBtn = q("#syfe-ls-pause") as HTMLButtonElement;
     const cancelBtn = q("#syfe-ls-cancel") as HTMLButtonElement;
+
+    const pickScopeTree = (mode: "include" | "exclude"): void => {
+        const root = inputOf("#syfe-ls-root").value.trim();
+        const current = mode === "include" ? taOf("#syfe-ls-include").value : taOf("#syfe-ls-exclude").value;
+        openSyncScopeTreeDialog({
+            root,
+            mode,
+            existingRules: current,
+            onApply: (rules, appliedMode) => {
+                const target = appliedMode === "include" ? taOf("#syfe-ls-include") : taOf("#syfe-ls-exclude");
+                target.value = rules;
+            },
+        });
+    };
+    q("#syfe-ls-include-tree").addEventListener("click", () => pickScopeTree("include"));
+    q("#syfe-ls-exclude-tree").addEventListener("click", () => pickScopeTree("exclude"));
 
     const mobile = isMobileFrontend();
     if (!lanEncryptionSupported()) {

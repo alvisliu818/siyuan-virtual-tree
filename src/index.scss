@@ -18414,3 +18414,342 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     color: #d04a4a;
     font-weight: 500;
 }
+
+/* === 同步目录范围树 === */
+.syfe-scopetree {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+    box-sizing: border-box;
+}
+
+.syfe-scopetree__root {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    min-width: 0;
+    font-size: 12px;
+
+    b {
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        direction: rtl;
+        text-align: left;
+    }
+}
+
+.syfe-scopetree__rootlb {
+    flex: none;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-scopetree__bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-scopetree__body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+    padding: 6px 8px;
+}
+
+.syfe-scopetree__rootfiles {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 2px 8px;
+    margin-bottom: 4px;
+    border-bottom: 1px dashed var(--b3-border-color);
+    font-size: 12px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.syfe-scopetree__dir {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    padding: 1px 2px;
+    border-radius: 3px;
+    font-size: 12px;
+
+    &--on {
+        background: var(--b3-theme-surface);
+    }
+}
+
+.syfe-scopetree__toggle {
+    flex: none;
+    width: 18px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-surface-light);
+    cursor: pointer;
+    font-size: 12px;
+    line-height: 20px;
+}
+
+.syfe-scopetree__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-scopetree__children {
+    display: none;
+    margin-left: 20px;
+    border-left: 1px dashed var(--b3-border-color);
+    padding-left: 4px;
+}
+
+.syfe-scopetree__loading,
+.syfe-scopetree__empty {
+    padding: 3px 6px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-scopetree__preview {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 150px;
+}
+
+.syfe-scopetree__previewhead {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-scopetree__preview pre {
+    margin: 0;
+    max-height: 110px;
+    overflow: auto;
+    padding: 6px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    font-family: var(--b3-font-family-code);
+    font-size: 11px;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.syfe-scopetree__replace {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    user-select: none;
+}
+
+.syfe-scopetree__foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    flex: none;
+}
+
+/* === 独立局域网共享根 === */
+.syfe-lanroots {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+    box-sizing: border-box;
+}
+
+.syfe-lanroots__hint {
+    flex: none;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanroots__bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    font-size: 12px;
+}
+
+.syfe-lanroots__count {
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanroots__body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    padding: 4px 8px;
+}
+
+.syfe-lanroots__row {
+    display: grid;
+    grid-template-columns: minmax(90px, 0.55fr) minmax(180px, 1.2fr) auto minmax(120px, 0.8fr) auto auto;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 0;
+    border-bottom: 1px dashed var(--b3-border-color);
+
+    &:last-child {
+        border-bottom: 0;
+    }
+}
+
+.syfe-lanroots__id {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanroots__empty {
+    padding: 20px 12px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanroots__foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    flex: none;
+}
+
+/* === 二进制文件差异 === */
+.syfe-bindiff {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 16px;
+    box-sizing: border-box;
+}
+
+.syfe-bindiff__sub {
+    flex: none;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+
+.syfe-bindiff__head {
+    display: flex;
+    gap: 8px;
+    flex: none;
+}
+
+.syfe-bindiff__bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    font-size: 12px;
+}
+
+.syfe-bindiff__stats {
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-bindiff__body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-bindiff__table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--b3-font-family-code);
+    font-size: 11px;
+
+    th {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        padding: 4px 6px;
+        text-align: left;
+        background: var(--b3-theme-surface);
+        border-bottom: 1px solid var(--b3-border-color);
+        font-weight: 500;
+    }
+
+    td {
+        padding: 3px 6px;
+        vertical-align: top;
+        border-bottom: 1px solid var(--b3-border-color);
+    }
+}
+
+.syfe-bindiff__off {
+    width: 78px;
+    color: var(--b3-theme-on-surface-light);
+    white-space: nowrap;
+}
+
+.syfe-bindiff__bytes {
+    white-space: nowrap;
+}
+
+.syfe-bindiff__byte {
+    display: inline-block;
+    min-width: 18px;
+    text-align: center;
+    border-radius: 2px;
+}
+
+.syfe-bindiff__byte--diff {
+    background: rgba(217, 72, 80, .22);
+    color: var(--b3-theme-on-surface);
+    font-weight: 600;
+}
+
+.syfe-bindiff__same,
+.syfe-bindiff__empty {
+    padding: 16px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    line-height: 1.6;
+}
+
+.syfe-bindiff__foot {
+    display: flex;
+    justify-content: flex-end;
+    flex: none;
+}

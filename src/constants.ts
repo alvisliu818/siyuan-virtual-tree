@@ -106,7 +106,9 @@ export const BINARY_EXTENSIONS = new Set([
     ".pdf", ".zip", ".gz", ".tar", ".rar", ".7z",
     ".mp3", ".mp4", ".wav", ".webm", ".mov", ".avi",
     ".ttf", ".otf", ".woff", ".woff2", ".eot",
-    ".exe", ".dll", ".so", ".dylib", ".class",
+    ".exe", ".dll", ".so", ".dylib", ".class", ".jar", ".war", ".apk",
+    ".bin", ".dat", ".iso", ".dmg", ".msi", ".wasm", ".pyc", ".o", ".a", ".lib", ".obj",
+    ".db", ".sqlite", ".sqlite3", ".pak", ".psd",
 ]);
 
 // 图片扩展名(以图片查看 Tab 打开,而非文本编辑器)
