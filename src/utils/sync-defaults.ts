@@ -21,8 +21,9 @@ function absolutePath(localRoot: string, rel: string, workspaceDir: string): str
     const root = normPath(localRoot);
     const ws = normPath(workspaceDir);
     const child = normPath(rel).replace(/^\/+/, "");
-    // 内核路径(/data、/data/xxx、/conf、/)以工作空间为基准;系统绝对路径原样拼接。
-    if (root === "/data" || root.startsWith("/data/") || root === "/conf" || root.startsWith("/conf/") || root === "/") {
+    // 内核路径以工作空间为基准(思源内核把工作空间当根:/data、/conf、/external、/);
+    // 盘符与 UNC 是系统绝对路径,原样拼接。
+    if (root.startsWith("/") && !root.startsWith("//")) {
         const prefix = root === "/" ? ws : `${ws}${root}`;
         return normPath(`${prefix}/${child}`);
     }
@@ -33,7 +34,7 @@ function ignoreAbsolute(ignorePath: string, workspaceDir: string): string {
     const p = normPath(ignorePath);
     if (!p) return "";
     // 内核路径按工作空间还原;系统绝对路径原样使用;其余按工作空间相对路径。
-    if (p === "/data" || p.startsWith("/data/") || p === "/conf" || p.startsWith("/conf/") || p === "/") {
+    if (p.startsWith("/") && !p.startsWith("//")) {
         const prefix = p === "/" ? workspaceDir : `${workspaceDir}${p}`;
         return normPath(prefix);
     }

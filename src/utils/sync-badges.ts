@@ -4,6 +4,7 @@
 // 只做只读判断,不触发任何同步;任务配置变化由 SYNC_TASKS_CHANGED_EVENT 通知面板重绘。
 import {getWorkspacePath} from "./system-path";
 import {resolveTaskSyncScope, syncScopeFilter} from "./sync-scope";
+import {deviceLocalRoot, type PlatformScopedRoot} from "./sync-root";
 import {relPathAllowed} from "../api/lan-sync";
 
 export type SyncBadgeKind = "lan" | "od";
@@ -16,11 +17,18 @@ export interface SyncBadgeTarget {
 
 interface RawSyncTask {
     localRoot?: unknown;
+    localRootDesktop?: unknown;
+    localRootMobile?: unknown;
     includeRules?: unknown;
     excludeRules?: unknown;
     scopeId?: unknown;
     scope?: unknown;
     allowIgnoredPath?: unknown;
+}
+
+// 配置里的字段是 unknown,读的时候统一走 deviceLocalRoot 归一成字符串
+function taskRoot(task: RawSyncTask): string {
+    return deviceLocalRoot(task as unknown as PlatformScopedRoot);
 }
 
 export const SYNC_BADGE_LABELS: Record<SyncBadgeKind, string> = {
@@ -53,16 +61,20 @@ function parseTasks(raw: unknown): RawSyncTask[] {
     }
     if (!Array.isArray(data)) return [];
     return data.filter((task): task is RawSyncTask =>
-        !!task && typeof task === "object" && typeof (task as RawSyncTask).localRoot === "string");
+        !!task && typeof task === "object"
+        && (typeof (task as RawSyncTask).localRoot === "string"
+            || typeof (task as RawSyncTask).localRootDesktop === "string"
+            || typeof (task as RawSyncTask).localRootMobile === "string"));
 }
 
 function buildTaskTest(task: RawSyncTask, config: any): (rel: string) => boolean {
+    const root = taskRoot(task);
     const scopeFilter = syncScopeFilter(
-        String(task.localRoot || ""),
+        root,
         resolveTaskSyncScope(config, typeof task.scopeId === "string" ? task.scopeId : undefined, task.scope as any),
     );
     const allowedTask = {
-        localRoot: String(task.localRoot || ""),
+        localRoot: root,
         includeRules: String(task.includeRules || ""),
         excludeRules: String(task.excludeRules || ""),
         allowIgnoredPath: task.allowIgnoredPath === true,
@@ -77,12 +89,12 @@ function buildTaskTest(task: RawSyncTask, config: any): (rel: string) => boolean
 export function collectSyncBadgeTargets(config: any): SyncBadgeTarget[] {
     const out: SyncBadgeTarget[] = [];
     for (const task of parseTasks(config?.lanSyncTasks)) {
-        const root = canonicalPath(String(task.localRoot || ""));
+        const root = canonicalPath(taskRoot(task));
         if (!root) continue;
         out.push({kind: "lan", root, test: buildTaskTest(task, config)});
     }
     for (const task of parseTasks(config?.odSyncTasks)) {
-        const root = canonicalPath(String(task.localRoot || ""));
+        const root = canonicalPath(taskRoot(task));
         if (!root) continue;
         out.push({kind: "od", root, test: buildTaskTest(task, config)});
     }

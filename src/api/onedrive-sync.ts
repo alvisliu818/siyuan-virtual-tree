@@ -55,6 +55,8 @@ export {hasSyncBaseline};
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {resolveTaskSyncScope, syncScopeFilter, type SyncScope} from "../utils/sync-scope";
+import {deviceLocalRoot} from "../utils/sync-root";
+import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
@@ -68,7 +70,12 @@ export type OdSyncScope = SyncScope;
 export interface OdSyncTask {
     id: string;
     name: string;
-    localRoot: string;      // 本端目录:桌面端内核路径/绝对路径均可;移动端必须 /data/...
+    /** 旧字段/共用值:平台专属字段缺失时回退到它(见 utils/sync-root.ts) */
+    localRoot?: string;
+    /** 桌面端专用本端目录(内核路径或盘符/UNC) */
+    localRootDesktop?: string;
+    /** 移动端专用本端目录(工作空间内路径,如 /data/xxx、/external) */
+    localRootMobile?: string;
     remotePath: string;     // OneDrive 目录(onedrive:// 虚拟路径,如 onedrive:///docs/backup)
     direction: "both" | "push" | "pull";
     includeRules: string;
@@ -89,7 +96,8 @@ export function parseOdSyncTasks(raw: string | undefined): OdSyncTask[] {
     try {
         const data = JSON.parse(raw);
         if (!Array.isArray(data)) return [];
-        return data.filter((t: any) => t && typeof t.id === "string" && typeof t.localRoot === "string") as OdSyncTask[];
+        return data.filter((t: any) => t && typeof t.id === "string"
+            && (typeof t.localRoot === "string" || typeof t.localRootDesktop === "string" || typeof t.localRootMobile === "string")) as OdSyncTask[];
     } catch {
         return [];
     }
@@ -145,7 +153,7 @@ let indexWriteChain: Promise<void> = Promise.resolve();
 async function loadIndexStore(plugin: Plugin): Promise<OdIndexStore> {
     if (indexCache) return indexCache;
     try {
-        const data = await plugin.loadData(OD_INDEX_KEY);
+        const data = await loadLocalStateJsonMigrated<OdIndexStore>(plugin, OD_INDEX_KEY);
         indexCache = data && typeof data === "object" ? data as OdIndexStore : {};
     } catch {
         indexCache = {};
@@ -159,7 +167,7 @@ function saveIndexStore(plugin: Plugin): Promise<void> {
     const snapshot = JSON.parse(JSON.stringify(indexCache)) as OdIndexStore;
     indexWriteChain = indexWriteChain.then(async () => {
         try {
-            await plugin.saveData(OD_INDEX_KEY, snapshot);
+            await saveLocalStateJson(OD_INDEX_KEY, snapshot);
         } catch (e) {
             console.error("[siyuan-file-editor] 保存 OneDrive 增量索引失败:", e);
         }
@@ -378,7 +386,7 @@ export function normOdRoot(remotePath: string): string {
 
 /** OneDrive 任务范围过滤（实现与局域网共用；scope 未传时使用任务旧字段，兼容旧调用） */
 export function odScopeFilter(task: OdSyncTask, scope?: SyncScope): ((rel: string) => boolean) | undefined {
-    return syncScopeFilter(task.localRoot, scope ?? task.scope);
+    return syncScopeFilter(deviceLocalRoot(task), scope ?? task.scope);
 }
 
 function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
@@ -1211,7 +1219,7 @@ async function odAutoTick(plugin: PluginWithConfig): Promise<void> {
         try {
             // 首轮强制计划:自动同步绝不能在没有基线时直接大范围写文件。
             // 用户必须先点「计划同步」预览并执行一次,或手动「立即同步」。
-            if (!(await hasSyncBaseline(plugin, task.id, task.localRoot, normOdRoot(task.remotePath)))) {
+            if (!(await hasSyncBaseline(plugin, task.id, deviceLocalRoot(task), normOdRoot(task.remotePath)))) {
                 publishOdState({
                     taskId: task.id,
                     phase: "done",
@@ -1259,9 +1267,10 @@ let livePlugin: PluginWithConfig | null = null;
 
 function liveRootOf(task: OdSyncTask): string {
     try {
-        return toSystemPath(task.localRoot, getWorkspacePath()) || task.localRoot;
+        const root = deviceLocalRoot(task);
+        return toSystemPath(root, getWorkspacePath()) || root;
     } catch {
-        return task.localRoot;
+        return deviceLocalRoot(task);
     }
 }
 
@@ -1342,7 +1351,7 @@ async function runLiveSync(taskId: string): Promise<void> {
     const lock = acquireAutoLock(task.id);
     if (!lock) return;
     try {
-        if (!(await hasSyncBaseline(plugin, task.id, task.localRoot, normOdRoot(task.remotePath)))) {
+        if (!(await hasSyncBaseline(plugin, task.id, deviceLocalRoot(task), normOdRoot(task.remotePath)))) {
             console.log("[siyuan-file-editor] OneDrive 实时同步跳过:首轮需先生成计划", task.name || task.id);
             return;
         }

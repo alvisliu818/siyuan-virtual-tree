@@ -1,7 +1,8 @@
 // 文件版本控制存储
-// 持久化:plugin.saveData/loadData("file-versions.json")(存到 data/storage/petal/<plugin>/)
+// 持久化:工作空间 /external/siyuan-virtual-tree/file-versions.json(见 utils/local-state.ts)
+// 放在 /external:本地可读、不参与官方云同步、写盘不触发插件重载。
 //
-// 为什么用独立的 saveData 文件而不是塞进 EditorConfig:
+// 为什么用独立文件而不是塞进 EditorConfig:
 //   saveSettings 是整体覆写 this.config(见 index.ts 注释),版本历史这种列表型
 //   大体积数据放配置里,一次设置保存就会被冲掉 —— 学 tags/tag-store.ts / open-with-store.ts
 //   用独立文件 + 内存缓存。
@@ -11,6 +12,7 @@
 // 所有走 saveModel 的文本文件(markdown 页签、代码页签、关闭确认的保存)自动覆盖。
 
 import type {Plugin} from "siyuan";
+import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 
 const STORAGE_KEY = "file-versions.json";
 const DATA_VERSION = 1;
@@ -64,9 +66,10 @@ function totalChars(): number {
 export async function initFileVersions(
     plugin: {loadData(key: string): Promise<any>; saveData(key: string, data: any): Promise<void>},
 ): Promise<void> {
-    saver = (data) => plugin.saveData(STORAGE_KEY, data);
+    // 版本历史属于本机数据(体积大、且没必要跨设备同步),写到工作空间 /external 下
+    saver = (data) => saveLocalStateJson(STORAGE_KEY, data);
     try {
-        const raw = await plugin.loadData(STORAGE_KEY);
+        const raw = await loadLocalStateJsonMigrated(plugin, STORAGE_KEY);
         // 坑:文件从未保存过时 loadData 返回空串而不是 null,必须安全解析
         if (raw && typeof raw === "object" && raw.files && typeof raw.files === "object") {
             cached = {version: DATA_VERSION, files: raw.files};

@@ -8,6 +8,7 @@ import type {Plugin} from "siyuan";
 import {getOneDriveConfig, odRestoreItem} from "./onedrive";
 import {joinPath} from "../utils/path";
 import {OD_PREFIX} from "../utils/onedrive-path";
+import {loadLocalStateTextMigrated, saveLocalStateJson} from "../utils/local-state";
 
 export const OD_RECOVERY_STORE = "od-sync-deletions.json";
 export const OD_RECOVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -64,7 +65,7 @@ function normalizeEntry(raw: any): OdDeletionEntry | null {
 
 async function loadStore(plugin: Plugin): Promise<OdDeletionStore> {
     try {
-        const raw = await plugin.loadData(OD_RECOVERY_STORE);
+        const raw = await loadLocalStateTextMigrated(plugin, OD_RECOVERY_STORE);
         if (!raw) return emptyStore();
         const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
         if (!parsed || Number(parsed.version) !== STORE_VERSION || !Array.isArray(parsed.entries)) {
@@ -84,7 +85,7 @@ async function loadStore(plugin: Plugin): Promise<OdDeletionStore> {
 
 async function saveStore(plugin: Plugin, store: OdDeletionStore): Promise<void> {
     try {
-        await plugin.saveData(OD_RECOVERY_STORE, JSON.stringify(store));
+        await saveLocalStateJson(OD_RECOVERY_STORE, JSON.stringify(store));
     } catch (e) {
         console.warn("[siyuan-file-editor] 保存 OneDrive 删除记录失败:", e);
     }

@@ -5,6 +5,7 @@
 // 30 天内拒绝旧内容复活；用户在删除后重新创建同名文件（mtime 更新）时，
 // 墓碑自动失效，不会阻止正常编辑。
 import type {Plugin} from "siyuan";
+import {loadLocalStateTextMigrated, saveLocalStateJson} from "../utils/local-state";
 
 export const LAN_TOMBSTONES_STORE = "lan-sync-tombstones.json";
 export const LAN_TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -54,7 +55,7 @@ function prune(store: TombstoneStore, now = Date.now()): void {
 async function load(plugin: Plugin): Promise<TombstoneStore> {
     if (cache) return cache;
     try {
-        const raw = await plugin.loadData(LAN_TOMBSTONES_STORE);
+        const raw = await loadLocalStateTextMigrated(plugin, LAN_TOMBSTONES_STORE);
         const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
         if (!parsed || Number(parsed.version) !== STORE_VERSION || !parsed.tasks || typeof parsed.tasks !== "object") {
             cache = emptyStore();
@@ -94,7 +95,7 @@ export async function flushLanTombstones(): Promise<void> {
     const store = cache;
     saveChain = saveChain.then(async () => {
         try {
-            await plugin.saveData(LAN_TOMBSTONES_STORE, JSON.stringify(store));
+            await saveLocalStateJson(LAN_TOMBSTONES_STORE, JSON.stringify(store));
         } catch (e) {
             console.warn("[siyuan-file-editor] 保存删除墓碑失败:", e);
         }
@@ -171,5 +172,5 @@ export async function clearLanTombstones(plugin: Plugin): Promise<void> {
     await saveChain;
     cache = emptyStore();
     savePlugin = plugin;
-    await plugin.saveData(LAN_TOMBSTONES_STORE, JSON.stringify(cache));
+    await saveLocalStateJson(LAN_TOMBSTONES_STORE, JSON.stringify(cache));
 }

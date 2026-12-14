@@ -23,6 +23,7 @@ import {
     startLanSyncLiveSync,
 } from "../api/lan-sync-runtime";
 import {isMobileFrontend} from "../utils/platform";
+import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot, rootScopeTitle} from "../utils/sync-root";
 import {DISCOVERY_PORT, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery} from "../api/lan-sync-discovery";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
@@ -63,7 +64,8 @@ export function openLanSyncDialog(plugin: any): void {
                     <div class="syfe-lansync__main">
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field" id="syfe-ls-name" /></div>
-                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-ls-root" placeholder="/data/笔记 或 E:\\Notes" /></div>
+                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-ls-root" placeholder="移动端:/data/笔记 或 /external;桌面端:/data/笔记 或 E:\\Notes" /></div>
+                            <div class="syfe-gitrepo__field"><span></span><span class="syfe-lansync__hint" id="syfe-ls-root-scope"></span></div>
                             <div class="syfe-gitrepo__field"><span>对端地址</span><input class="b3-text-field" id="syfe-ls-url" placeholder="http://192.168.1.20:39099" /></div>
                             <div class="syfe-gitrepo__field">
                                 <span>连接串</span>
@@ -131,8 +133,9 @@ export function openLanSyncDialog(plugin: any): void {
                                 <b>同步内容</b>:任务上方可选择一份已有配置，或点「新建…」现场创建；
                                 配置库与 OneDrive 共用（设置 → OneDrive → 同步内容）。仅当本端根覆盖整个工作空间或 data 根时生效,
                                 笔记与附件始终同步,配置/外观/书签/插件文件/插件数据需在该配置里勾选后才同步。<br />
-                                <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头),文件经思源内核 API 读写;
+                                <b>移动端</b>:本端目录须为工作空间内路径(如 <code>/data/笔记</code>、<code>/external</code>),文件经思源内核 API 读写;
                                 服务端仅桌面端可开,对端地址填桌面端 IP。<br />
+                                <b>按设备保存</b>:桌面端和移动端各存一份本端目录(配置仍随官方同步整份传递),在手机改目录不会改到电脑端。<br />
                                 <b>连接</b>:同一 Wi-Fi/热点下点「扫描同网段设备」可自动填地址和共享根;令牌用设置页「连接信息」里复制的连接串粘贴到上方,连令牌一起填好。
                             </div>
                             <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-ls-include" rows="3" style="flex:1"></textarea><button class="b3-button b3-button--outline" id="syfe-ls-include-tree">目录选择…</button></div>
@@ -220,14 +223,20 @@ export function openLanSyncDialog(plugin: any): void {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(t.localRoot)}${Number(t.autoMinutes) > 0 ? ` · 自动 ${Number(t.autoMinutes)}′` : ""}${t.liveSync ? " · 实时" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${Number(t.autoMinutes) > 0 ? ` · 自动 ${Number(t.autoMinutes)}′` : ""}${t.liveSync ? " · 实时" : ""}</span>
             </div>`).join("");
     };
 
     const fillEditor = (): void => {
         const t = cur();
         inputOf("#syfe-ls-name").value = t?.name || "";
-        inputOf("#syfe-ls-root").value = t?.localRoot || "";
+        inputOf("#syfe-ls-root").value = t ? deviceLocalRoot(t) : "";
+        inputOf("#syfe-ls-root").title = t ? rootScopeTitle(t) : "";
+        // 只展示本机目录;另一平台的目录在提示行里说明,避免用户以为被清空了
+        const other = otherPlatformRoot(t);
+        q("#syfe-ls-root-scope").textContent = other.path
+            ? `${other.label}用的是 ${other.path},本机修改不会改动它`
+            : "";
         inputOf("#syfe-ls-url").value = t?.remoteUrl || "";
         inputOf("#syfe-ls-token").value = t?.remoteToken || "";
         (q("#syfe-ls-dir") as HTMLSelectElement).value = t?.direction || "both";
@@ -294,10 +303,12 @@ export function openLanSyncDialog(plugin: any): void {
     const collectEditor = (): LanSyncTask => {
         const existing = cur();
         const maxMb = Math.max(0, Math.floor(Number(inputOf("#syfe-ls-maxmb").value) || 0));
-        return {
+        const base: LanSyncTask = {
             id: existing?.id || newTaskId(),
             name: inputOf("#syfe-ls-name").value.trim() || "同步任务",
-            localRoot: inputOf("#syfe-ls-root").value.trim(),
+            localRoot: existing?.localRoot,
+            localRootDesktop: existing?.localRootDesktop,
+            localRootMobile: existing?.localRootMobile,
             remoteUrl: inputOf("#syfe-ls-url").value.trim(),
             remoteRootId: remoteRootSel.value || existing?.remoteRootId || "",
             remoteToken: inputOf("#syfe-ls-token").value.trim(),
@@ -314,6 +325,8 @@ export function openLanSyncDialog(plugin: any): void {
                 : undefined,
             lastSyncTs: existing?.lastSyncTs,
         };
+        // 只写本机平台的目录字段,另一端保持原样
+        return applyDeviceRoot(base, inputOf("#syfe-ls-root").value.trim());
     };
 
     const saveCurrent = async (silent = false): Promise<void> => {
@@ -331,8 +344,10 @@ export function openLanSyncDialog(plugin: any): void {
                 }
             }
         }
-        if (!t.localRoot) {
-            showMessage("请填写本端目录", 3000, "error");
+        if (!deviceLocalRoot(t)) {
+            showMessage(isMobileFrontend()
+                ? "请填写本端目录:移动端填工作空间内路径,如 /data/笔记 或 /external"
+                : "请填写本端目录:/data/笔记 或本机路径 E:\\Notes", 4000, "error");
             return;
         }
         const idx = tasks.findIndex(x => x.id === t.id);

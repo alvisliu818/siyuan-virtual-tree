@@ -8,6 +8,7 @@ import {lanSyncAgentStatus, parseAgentConfig} from "./lan-sync-agent";
 import {lanLocalIPv4} from "./lan-sync-discovery";
 import {formatLanSyncEvents, listLanSyncEvents} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
+import {deviceLocalRoot} from "../utils/sync-root";
 import {listLanTombstones} from "./lan-sync-tombstones";
 function maskToken(value: string | undefined): string {
     return value ? "(已配置)" : "(空)";
@@ -73,7 +74,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
             lines.push(
                 `### ${task.name || task.id}`,
                 "",
-                `- 本端:${task.localRoot}`,
+                `- 本端:${deviceLocalRoot(task)}`,
                 `- 对端:${task.remoteUrl} · ${task.remoteRootId}`,
                 `- 对端令牌:${maskToken(task.remoteToken)}`,
                 `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "双向"}`,

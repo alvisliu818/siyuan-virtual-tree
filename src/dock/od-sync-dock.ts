@@ -27,6 +27,7 @@ import {
 } from "../api/onedrive-sync";
 import {isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue, reloadOdAuthIssue, OD_AUTH_ISSUE_KEY, OD_AUTH_ISSUE_EVENT} from "../api/onedrive";
 import {openOdSyncDialog} from "../components/od-sync-dialog";
+import {deviceLocalRoot, rootScopeTitle} from "../utils/sync-root";
 import {openOneDriveDialog} from "../components/onedrive-dialog";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openOdTaskHistoryDialog} from "../components/od-history-dialog";
@@ -325,7 +326,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     const paused = phase === "paused";
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
-                            <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(t.localRoot)}">${esc(t.localRoot)}</b></div>
+                            <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
                             <div class="syfe-odsync__kv"><span>远端</span><b title="${esc(t.remotePath)}">${esc(t.remotePath)}</b></div>
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs))}</b></div>

@@ -30,6 +30,7 @@ import {
     runLanSync,
 } from "../api/lan-sync-runtime";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
+import {deviceLocalRoot, rootScopeTitle} from "../utils/sync-root";
 import {openLanSendDialog} from "../components/lan-sync-send-dialog";
 import {openLanSyncRootsDialog} from "../components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "../components/lan-sync-history-dialog";
@@ -351,7 +352,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const paused = phase === "paused";
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
-                            <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(t.localRoot)}">${esc(t.localRoot)}</b></div>
+                            <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
                             <div class="syfe-odsync__kv"><span>对端</span><b title="${esc(t.remoteUrl)}">${esc(t.remoteUrl)} · ${esc(t.remoteRootId)}</b></div>
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs))}</b></div>
