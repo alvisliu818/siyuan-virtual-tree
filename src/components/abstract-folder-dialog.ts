@@ -294,8 +294,9 @@ export function mountAbstractFolderPanel(
     const expandEl = qButton("#syfe-afolder-expand");
     const collapseEl = qButton("#syfe-afolder-collapse");
 
-    // ===== 工具栏自动收起：静止 3 秒后收成悬浮小胶囊，鼠标移上去再展开 =====
+    // ===== 工具栏默认隐藏：静止 3 秒后收成悬浮条，鼠标移上去再展开 =====
     // 只在有真实指针的设备上启用；手机/平板没有 hover，收起后反而点不出来。
+    // 设置里关掉「工具栏自动隐藏」后，工具栏常显，不绑定任何收起逻辑。
     const barEl = q(".syfe-afolder__bar");
     let barTimer = 0;
     let barAuto = false;
@@ -320,7 +321,12 @@ export function mountAbstractFolderPanel(
         scheduleBarCollapse();
     };
     const bindBarAutoCollapse = (): void => {
-        if (!barEl || window.matchMedia("(hover: none)").matches) return;
+        if (!barEl || settings.barAutoHide === false || window.matchMedia("(hover: none)").matches) {
+            // 关闭自动隐藏（或无指针设备）：工具栏常显
+            barAuto = false;
+            setBarCollapsed(false);
+            return;
+        }
         barAuto = true;
         // 指针停在已展开的工具栏上时保持展开；离开再计时
         barEl.addEventListener("pointerenter", () => {
@@ -381,8 +387,8 @@ export function mountAbstractFolderPanel(
         for (const ev of ["focusin", "input"]) {
             host.addEventListener(ev, expandBar, true);
         }
-        setBarCollapsed(false);
-        scheduleBarCollapse();
+        // 默认就是隐藏的:进入面板先收起来,指针停到顶部那条位置才展开
+        setBarCollapsed(true);
     };
     bindBarAutoCollapse();
 
@@ -1400,10 +1406,11 @@ export function mountAbstractFolderPanel(
                             <option value="parent">追加父级名称</option><option value="path">追加路径末段</option>
                         </select>
                     </label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-barautohide"> 工具栏默认隐藏（指针停到顶部再展开）</label>
                     <label class="syfe-afolder-settings__row"><span>工具栏悬浮展开延迟</span>
                         <input class="b3-text-field" type="number" min="0" max="5000" step="100" id="af-settings-hoverdelay" value="${esc(settings.barHoverDelayMs)}">
                     </label>
-                    <div class="syfe-afolder-settings__hint">工具栏静止 3 秒自动收起；指针在顶部停放多少毫秒后展开，默认 500，0 表示立即展开。</div>
+                    <div class="syfe-afolder-settings__hint">默认隐藏：进入面板时工具栏是收起的，指针在顶部那条位置停留多少毫秒才展开（默认 500，0 表示立即展开）；展开后静止 3 秒自动收起。取消勾选则工具栏常显。</div>
                 </div>
                 <div class="syfe-afolder-settings__section">
                     <h4>范围与性能</h4>
@@ -1443,6 +1450,7 @@ export function mountAbstractFolderPanel(
         const excluded = el.querySelector("#af-settings-excluded") as HTMLTextAreaElement;
         const maxDocs = el.querySelector("#af-settings-maxdocs") as HTMLInputElement;
         const hoverDelay = el.querySelector("#af-settings-hoverdelay") as HTMLInputElement;
+        const barAutoHide = el.querySelector("#af-settings-barautohide") as HTMLInputElement;
         viewSelect.value = settings.viewStyle;
         sortSelect.value = settings.sortKey;
         orderSelect.value = settings.sortOrder;
@@ -1452,6 +1460,11 @@ export function mountAbstractFolderPanel(
         rainbow.checked = settings.rainbowIndents;
         icons.checked = settings.showIcons;
         hidden.checked = settings.showHidden;
+        barAutoHide.checked = settings.barAutoHide;
+        hoverDelay.disabled = !settings.barAutoHide;
+        barAutoHide.addEventListener("change", () => {
+            hoverDelay.disabled = !barAutoHide.checked;
+        });
         conflict.value = settings.conflictStyle;
         excluded.value = settings.excludedPaths.join("\n");
         el.querySelector("#af-settings-cancel")?.addEventListener("click", () => dialogSettings.destroy());
@@ -1473,6 +1486,7 @@ export function mountAbstractFolderPanel(
                     conflictStyle: conflict.value === "path" ? "path" : "parent",
                     excludedPaths: splitText(excluded.value, []),
                     maxDocs: Math.max(100, Math.min(50000, Number(maxDocs.value) || 5000)),
+                    barAutoHide: barAutoHide.checked,
                     barHoverDelayMs: Number.isFinite(Number(hoverDelay.value))
                         ? Math.max(0, Math.min(5000, Math.floor(Number(hoverDelay.value))))
                         : 500,
