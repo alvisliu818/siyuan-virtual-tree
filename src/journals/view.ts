@@ -225,6 +225,38 @@ export function mountJournalsView(
         });
     };
 
+    // 块图标(gutter)是 position:fixed,只由 Protyle 在鼠标移入时定位一次。
+    // 日志流的滚动发生在我们的外层容器里,Protyle 收不到滚动事件,图标就会
+    // 停在旧位置、跟着内容拖影(滚动越快越明显)。按思源文档的表现处理:
+    // 滚动期间先不显示,停下 120ms 后补发一次同坐标 mousemove,让 Protyle
+    // 按当前悬停的块重新定位,再恢复显示。
+    let scrollIdleTimer: number | null = null;
+    let pointer: {x: number; y: number} | null = null;
+    const onPointerTrack = (e: PointerEvent) => {
+        pointer = {x: e.clientX, y: e.clientY};
+    };
+    const onScrollGutters = () => {
+        if (!host.classList.contains("syfe-journal--scrolling")) {
+            host.classList.add("syfe-journal--scrolling");
+        }
+        if (scrollIdleTimer) window.clearTimeout(scrollIdleTimer);
+        scrollIdleTimer = window.setTimeout(() => {
+            scrollIdleTimer = null;
+            host.classList.remove("syfe-journal--scrolling");
+            // 光标停在日志区且滚完没动过鼠标时,主动告知 Protyle 重新定位块图标
+            if (!pointer) return;
+            const under = document.elementFromPoint(pointer.x, pointer.y);
+            if (!under || !host.contains(under)) return;
+            under.dispatchEvent(new MouseEvent("mousemove", {
+                bubbles: true,
+                clientX: pointer.x,
+                clientY: pointer.y,
+            }));
+        }, 120);
+    };
+    scrollEl.addEventListener("scroll", onScrollGutters, {passive: true});
+    host.addEventListener("pointermove", onPointerTrack, {passive: true});
+
     const entryBody = (docId: string): HTMLElement | null =>
         listEl.querySelector(`[data-journal-body="${docId}"]`) as HTMLElement | null;
 
@@ -557,6 +589,13 @@ export function mountJournalsView(
             destroyAllEditors();
             window.removeEventListener(JOURNALS_CONFIG_CHANGED_EVENT, onConfigChanged);
             host.removeEventListener("click", actionHandler);
+            scrollEl.removeEventListener("scroll", onScrollGutters);
+            host.removeEventListener("pointermove", onPointerTrack);
+            if (scrollIdleTimer) {
+                window.clearTimeout(scrollIdleTimer);
+                scrollIdleTimer = null;
+            }
+            host.classList.remove("syfe-journal--scrolling");
             contentCache.clear();
             renderedDocs.clear();
         },
