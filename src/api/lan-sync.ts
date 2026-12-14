@@ -36,7 +36,7 @@ import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
 import {DirEntry} from "../types";
-import {agentRootsAll, findAgentForRoot, forwardToAgent, handleAgentUpgrade} from "./lan-sync-agent";
+import {agentRootsAll, findAgentForRoot, forwardToAgent, handleAgentUpgrade, waitAgentWritable} from "./lan-sync-agent";
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
 import {recordLanSyncEvent} from "./lan-sync-events";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
@@ -119,10 +119,22 @@ export function isTransientSyncError(e: unknown): boolean {
 // 单文件传输上限:桌面端分片后续传,不再设固定上限(实际受磁盘剩余空间与文件系统限制)。
 // 移动端仍受内核整文件 base64 通道约束,默认 20MB,可在设置里放宽到 50/100MB。
 const MAX_FILE_BYTES = Number.MAX_SAFE_INTEGER;
-// 设备隧道(agent:xxx 共享根)单请求上限:整个文件走一个 WS 消息。
-// 实测连续大包会把渲染进程内存顶到 1GB 后卡死(端口消失、CDP 无响应),
-// 这里压到 2MB:md/图片/代码/绝大多数文档都在这以内,超出的按文件跳过并记入报告。
-const AGENT_TUNNEL_MAX_FILE_BYTES = 2 * 1024 * 1024;
+// 设备隧道(agent:xxx 共享根)单文件上限。隧道写入已经改成「1MiB 分块 + 块哈希 + 断点续传」,
+// 整个文件不再塞进一条 WS 消息,所以上限可以放大;手机上仍要整文件组装后交给内核 putFile,
+// 因此保留 8MB 的保守值,超出的文件记 skipped 由 OneDrive/桌面直连处理。
+const AGENT_TUNNEL_MAX_FILE_BYTES = 8 * 1024 * 1024;
+// 隧道分块大小:照 Syncthing 的做法按文件大小自适应(128KiB / 512KiB / 1MiB)。
+// 小文件配小块,单帧(含 base64)不超过 ~700KB —— 1.4MB 的单帧会让渲染进程
+// 在处理 self-HTTP 大包时整页卡死(实测),小块则稳定。
+const TUNNEL_BLOCK_MIN = 128 * 1024;
+const TUNNEL_BLOCK_MID = 512 * 1024;
+const TUNNEL_BLOCK_BYTES = 1024 * 1024;
+/** Syncthing 式块长:≤16MiB 用 128KiB,≤128MiB 用 512KiB,再大用 1MiB */
+function tunnelBlockSize(size: number): number {
+    if (size <= 16 * 1024 * 1024) return TUNNEL_BLOCK_MIN;
+    if (size <= 128 * 1024 * 1024) return TUNNEL_BLOCK_MID;
+    return TUNNEL_BLOCK_BYTES;
+}
 const MOBILE_MAX_FILE_MB_DEFAULT = 20;
 const MOBILE_MAX_FILE_MB_CHOICES = [20, 50, 100];
 // 大文件分片大小:base64 后约 5.4MB/请求,断点续传的最小单位
@@ -702,6 +714,47 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         }
         return;
     }
+    // ===== 设备隧道的分块写入端点(块协议) =====
+    // 只在 rootId 命中 agent 共享根时可用;本地共享根走 /api/lan-sync/write 的分片分支。
+    if (req.method === "POST" && (pathname === "/api/lan-sync/write-begin"
+        || pathname === "/api/lan-sync/write-block"
+        || pathname === "/api/lan-sync/write-finish"
+        || pathname === "/api/lan-sync/write-abort")) {
+        try {
+            const body = await readJsonBody(req, res);
+            const rootId = String(body.rootId || "");
+            const agent = findAgentForRoot(rootId);
+            if (!agent) {
+                json(res, 400, {error: "只有设备隧道共享根支持分块写入"});
+                return;
+            }
+            const opMap: Record<string, string> = {
+                "/api/lan-sync/write-begin": "writeBegin",
+                "/api/lan-sync/write-block": "writeBlock",
+                "/api/lan-sync/write-finish": "writeFinish",
+                "/api/lan-sync/write-abort": "writeAbort",
+            };
+            const op = opMap[pathname];
+            const args: Record<string, unknown> = {
+                rel: String(body.path || ""),
+                mtimeMs: Number(body.mtimeMs) || 0,
+            };
+            if (op === "writeBegin" || op === "writeFinish") args.size = Number(body.size) || 0;
+            if (op === "writeBlock") {
+                args.offset = Number(body.offset) || 0;
+                args.dataBase64 = String(body.data || "");
+                args.hash = String(body.hash || "");
+            }
+            // 背压:队列里积压超过 4MB 就先等它排空,再推下一块
+            await waitAgentWritable(agent, 4 * 1024 * 1024, 15000);
+            const result = await forwardToAgent(agent, {op, rootId, ...args});
+            if (op === "writeFinish") touchRootRevision(rootId, true);
+            json(res, 200, result);
+        } catch (e) {
+            json(res, 502, {error: `设备隧道失败: ${(e as Error)?.message || e}`});
+        }
+        return;
+    }
     if (pathname === "/api/lan-sync/write" && req.method === "POST") {
         try {
             const body = await readJsonBody(req, res);
@@ -1113,6 +1166,46 @@ async function lanDelete(task: LanSyncTask, rel: string): Promise<void> {
     await remoteJson(task, "/api/lan-sync/delete", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel}));
 }
 
+// ===== 隧道分块写入的客户端 =====
+// 每一块都是一次独立请求:天然串行、天然背压(下一块必须等上一块的 ack)。
+async function lanWriteBegin(task: LanSyncTask, rel: string, size: number, mtimeMs: number): Promise<{have: number}> {
+    try {
+        const body = await remoteJson(task, "/api/lan-sync/write-begin", "POST",
+            JSON.stringify({rootId: task.remoteRootId, path: rel, size, mtimeMs}), 60000);
+        return {have: Number(body?.have) || 0};
+    } catch (e) {
+        throw new Error(`开始写入「${rel}」失败: ${(e as Error)?.message || e}`);
+    }
+}
+
+async function lanWriteBlock(task: LanSyncTask, rel: string, offset: number, dataBase64: string, hash: string): Promise<{size: number; resync?: boolean}> {
+    try {
+        const body = await remoteJson(task, "/api/lan-sync/write-block", "POST",
+            JSON.stringify({rootId: task.remoteRootId, path: rel, offset, data: dataBase64, hash}), 120000);
+        return {size: Number(body?.size) || 0, resync: body?.resync === true};
+    } catch (e) {
+        throw new Error(`写入分块「${rel}」@${offset} 失败: ${(e as Error)?.message || e}`);
+    }
+}
+
+async function lanWriteFinish(task: LanSyncTask, rel: string, size: number, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}> {
+    try {
+        const body = await remoteJson(task, "/api/lan-sync/write-finish", "POST",
+            JSON.stringify({rootId: task.remoteRootId, path: rel, size, mtimeMs}), 120000);
+        return {size: Number(body?.size) || 0, mtimeMs: Number(body?.mtimeMs) || 0, hash: body?.hash || undefined};
+    } catch (e) {
+        throw new Error(`完成写入「${rel}」失败: ${(e as Error)?.message || e}`);
+    }
+}
+
+async function lanWriteAbort(task: LanSyncTask, rel: string): Promise<void> {
+    try {
+        await remoteJson(task, "/api/lan-sync/write-abort", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel}), 15000);
+    } catch {
+        // 中止失败不影响后续(会话 10 分钟自动过期)
+    }
+}
+
 // ===== 主动发送文件/文件夹到局域网设备 =====
 //
 // 与「同步」不同:发送是一次性单向复制,不写基线、不改双方任务配置。
@@ -1393,18 +1486,42 @@ function metaOf(rel: string, e: {size: number; mtimeMs: number}): FileMeta | nul
 
 // 临时排障开关:localStorage["syfe-lan-debug"]="1" 时把每个推送步骤追加到库外日志,
 // 便于渲染进程直接崩溃时定位是哪个文件(崩溃后控制台日志会一起丢)。
+// **必须异步**:渲染进程里 Node 事件循环和 UI 主线程是同一条线程,
+// 对 E: 这类云盘过滤驱动做 appendFileSync 会把整页(连同局域网 HTTP 服务)一起冻住。
+const debugQueue: string[] = [];
+let debugFlushing = false;
 function debugLanPush(line: string): void {
     try {
         if (typeof localStorage === "undefined" || localStorage.getItem("syfe-lan-debug") !== "1") return;
+        if (debugQueue.length > 5000) debugQueue.length = 0; // 磁盘长期不可写时别无限涨
+        debugQueue.push(`${new Date().toISOString()} ${line}\n`);
+        if (debugFlushing) return;
+        debugFlushing = true;
+        void flushDebugQueue();
+    } catch { /* 排障日志失败不影响同步 */ }
+}
+
+async function flushDebugQueue(): Promise<void> {
+    try {
         const nreq = reqNode();
-        const f = nreq("fs");
+        const f = nreq("fs").promises;
         const pathMod = nreq("path");
         const dir = (window as any)?.siyuan?.config?.system?.workspaceDir || "";
-        const base = dir ? pathMod.join(dir, "external", "siyuan-virtual-tree") : "";
-        if (!base) return;
-        try { f.mkdirSync(base, {recursive: true}); } catch { /* 已存在 */ }
-        f.appendFileSync(pathMod.join(base, "lan-debug.log"), `${new Date().toISOString()} ${line}\n`);
-    } catch { /* 排障日志失败不影响同步 */ }
+        if (!dir) return;
+        const base = pathMod.join(dir, "external", "siyuan-virtual-tree");
+        const file = pathMod.join(base, "lan-debug.log");
+        await f.mkdir(base, {recursive: true});
+        while (debugQueue.length > 0) {
+            const batch = debugQueue.splice(0, 200).join("");
+            await f.appendFile(file, batch);
+        }
+    } catch { /* 忽略 */ } finally {
+        debugFlushing = false;
+        if (debugQueue.length > 0) {
+            debugFlushing = true;
+            void flushDebugQueue();
+        }
+    }
 }
 
 // 包一层超时:异步 fs 被云盘过滤驱动挂住时,至少能超时跳过,不拖死整轮同步
@@ -1832,6 +1949,27 @@ async function kernelEnsureDirs(root: string, rel: string): Promise<void> {
     if (segs.length) ensuredKernelDirs.add(root.replace(/\/+$/, "") + "/" + segs.join("/"));
 }
 
+// ===== 设备隧道分块写入(块协议) =====
+// 桌面端按 1MiB 分块发送,手机端在这里组装成完整文件后再交给内核 putFile。
+// 收益:单帧从「整个文件」降到约 1.37MB、每块校验 SHA-256、断线重连可从已有进度续传。
+interface AgentPartial {
+    size: number;
+    mtimeMs: number;
+    received: number;
+    buf: Uint8Array;
+    ts: number;
+}
+
+const agentPartials = new Map<string, AgentPartial>();
+const AGENT_PARTIAL_TTL = 10 * 60_000;
+
+function pruneAgentPartials(): void {
+    const now = Date.now();
+    for (const [k, v] of Array.from(agentPartials.entries())) {
+        if (now - v.ts > AGENT_PARTIAL_TTL) agentPartials.delete(k);
+    }
+}
+
 // agent 设备隧道执行器:把隧道请求落到本机内核 API。rootId 形如 "agent:<deviceId>:<taskId>",
 // 去前缀后按本机任务解析(本机任务通过 agent 注册为共享根)。结果形状与 server 各端点一致,
 // 对发起同步的客户端透明。
@@ -1865,6 +2003,60 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             await kernelSyncFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0);
             const st = await kernelSyncFs.stat(root, rel);
             return {ok: true, size: st?.size || 0, mtimeMs: st?.mtimeMs || 0};
+        }
+        // ----- 分块写入 -----
+        if (op === "writeBegin") {
+            pruneAgentPartials();
+            const size = Number(args?.size) || 0;
+            if (!(size > 0)) throw new Error("文件大小无效");
+            if (size > AGENT_TUNNEL_MAX_FILE_BYTES) {
+                throw new Error(`文件超过隧道上限 ${Math.round(AGENT_TUNNEL_MAX_FILE_BYTES / 1024 / 1024)}MB`);
+            }
+            const key = root + "|" + rel;
+            const mtimeMs = Number(args?.mtimeMs) || 0;
+            let st = agentPartials.get(key);
+            if (!st || st.size !== size) {
+                st = {size, mtimeMs, received: 0, buf: new Uint8Array(size), ts: Date.now()};
+                agentPartials.set(key, st);
+            } else {
+                st.ts = Date.now();
+            }
+            return {have: st.received, size};
+        }
+        if (op === "writeBlock") {
+            const st = agentPartials.get(root + "|" + rel);
+            if (!st) return {resync: true, size: 0};
+            const offset = Number(args?.offset) || 0;
+            if (offset !== st.received) {
+                // 客户端与服务端进度不一致:把已收字节数回给客户端,让它从断点继续
+                return {resync: true, size: st.received};
+            }
+            const bytes = base64ToBytes(String(args?.dataBase64 || ""));
+            const want = String(args?.hash || "");
+            if (want) {
+                const got = await sha256Hex(bytes);
+                if (got !== want) throw new Error(`块校验失败 offset=${offset}`);
+            }
+            if (offset + bytes.length > st.size) throw new Error("分块超出文件总大小");
+            st.buf.set(bytes, offset);
+            st.received = offset + bytes.length;
+            st.ts = Date.now();
+            return {size: st.received};
+        }
+        if (op === "writeFinish") {
+            const key = root + "|" + rel;
+            const st = agentPartials.get(key);
+            if (!st) throw new Error("没有分块会话(可能已超时),请重传");
+            if (st.received !== st.size) throw new Error(`分块不完整 ${st.received}/${st.size}`);
+            const hash = await sha256Hex(st.buf);
+            await kernelSyncFs.write(root, rel, bytesToBase64(st.buf), st.mtimeMs || Number(args?.mtimeMs) || 0);
+            agentPartials.delete(key);
+            const st2 = await kernelSyncFs.stat(root, rel);
+            return {ok: true, size: st2?.size || st.size, mtimeMs: st2?.mtimeMs || st.mtimeMs, hash};
+        }
+        if (op === "writeAbort") {
+            agentPartials.delete(root + "|" + rel);
+            return {ok: true};
         }
         if (op === "delete") {
             // 对端(桌面)发起的删除:本机只移入插件回收站,不做物理删除
@@ -1988,10 +2180,12 @@ const kernelSyncFs: SyncFs = {
 
         // 扫描阶段不再无差别读取每个小文件:只有“基线里有哈希、但当前
         // size/mtime 变了”的文件才需要重算哈希确认内容是否真的变了。
-        // 首轮同步(没有基线)和未变文件因此完全不读文件内容。
+        // 首轮同步(没有基线)一律不算哈希:手机端每算一个都要 readBinaryFile 走一次
+        // 内核 HTTP,1350 个文件能把列举拖到 4 分钟以上(agent 隧道直接超时);
+        // 只靠 size/mtime 足够判断是否需要推送。
         const hashJobs = Object.entries(out).filter(([rel, m]) => {
             if (m.size > HASH_MAX_BYTES) return false;
-            if (!hints) return true;
+            if (!hints) return false;
             const hint = hints[rel];
             if (!hint || !hint.hash) return false;
             return !(hint.size === m.size && hint.mtimeMs > 0 && hint.mtimeMs === m.mtimeMs);
@@ -2249,6 +2443,17 @@ export interface RemoteFs {
     readRange?(rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs: number; eof: boolean}>;
     uploadOffset?(rel: string, total: number, mtimeMs: number): Promise<number>;
     writeRange?(rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean}>;
+    /**
+     * 流式写入:按块从本机读、逐块发送,避免整文件进内存。
+     * 仅设备隧道实现(块协议);其余后端用 write/readRange。
+     */
+    writeStream?(
+        rel: string,
+        readChunk: (offset: number, length: number) => Promise<{dataBase64: string; size: number}>,
+        size: number,
+        mtimeMs: number,
+        onSent?: (sent: number) => void,
+    ): Promise<{size: number; mtimeMs: number; hash?: string}>;
     /** 绑定本轮取消信号:后端应把它传给长请求,暂停/取消/超时时尽快退出 */
     setSignal?(signal?: AbortSignal): void;
 }
@@ -2503,9 +2708,40 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
         let wr: {size: number; mtimeMs: number; hash?: string} | undefined;
         let localHash = meta.hash;
+        // 块协议:边读边发(每块 1MiB),桌面端不再把整个文件读进内存。
+        // 仅在设备隧道实现;小块文件仍走整文件,省掉 begin/finish 两个往返。
+        const streaming = !!(remote.writeStream && localFs.readRange) && meta.size > TUNNEL_BLOCK_BYTES;
         // 大文件走分片上传:服务端先写临时文件,断开后凭 upload-status 从断点继续
         const streamable = !!(remote.writeRange && remote.uploadOffset && localFs.readRange) && meta.size > HASH_MAX_BYTES;
-        if (streamable) {
+        if (streaming) {
+            let lastPct = -1;
+            try {
+                wr = await withRetry(() => remote.writeStream!(
+                    rel,
+                    async (offset, length) => {
+                        const part = await localFs.readRange!(localRoot, rel, offset, length);
+                        debugLanPush(`blk-read\t${offset}\t${part.size}\t${rel}`);
+                        return part;
+                    },
+                    meta.size,
+                    meta.mtimeMs,
+                    sent => {
+                        debugLanPush(`blk-sent\t${sent}/${meta.size}\t${rel}`);
+                        const pct = Math.min(100, Math.round(sent / meta.size * 100));
+                        if (pct >= lastPct + 25 || pct === 100) {
+                            lastPct = pct;
+                            onProgress?.(`推送 ${rel} ${pct}%`);
+                        }
+                    },
+                ), signal);
+            } catch (e) {
+                debugLanPush(`stream-err\t${(e as Error)?.message || e}\t${rel}`);
+                throw e;
+            }
+            // 块协议由接收端算整文件 SHA-256,直接当本端哈希用(内容相同)
+            if (!localHash && wr?.hash) localHash = wr.hash;
+            debugLanPush(`stream-ok\t${wr?.size || 0}\t${rel}`);
+        } else if (streamable) {
             let offset = await withRetry(() => remote.uploadOffset!(rel, meta.size, meta.mtimeMs), signal);
             if (!Number.isFinite(offset) || offset < 0 || offset >= meta.size) offset = 0;
             let last: {size: number; mtimeMs: number} | undefined;
@@ -2552,6 +2788,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         // 每个文件之间让出一次事件循环:给 GC 与渲染进程画帧留时间,
         // 连续几千次大字符串分配会把主线程顶死(实测跑到 ~1300 个文件后整页无响应)。
         await new Promise(r => setTimeout(r, 0));
+        // 每 50 个文件记一次内存:下次再出「跑到一半整页死」,能直接判断是内存还是别的
+        if (report.pushed.length % 50 === 0) {
+            const mu = (globalThis as any).process?.memoryUsage?.();
+            if (mu) {
+                debugLanPush(`mem\trss=${Math.round(mu.rss / 1048576)}MB\theap=${Math.round(mu.heapUsed / 1048576)}MB\tpushed=${report.pushed.length}`);
+            }
+        }
         commit(rel, {
             size: meta.size,
             localMtime: meta.mtimeMs,
@@ -3180,6 +3423,34 @@ function lanRemoteFs(task: LanSyncTask, chunked = false): RemoteFs {
         fs.readRange = (rel, offset, length) => lanReadRange(task, rel, offset, length);
         fs.uploadOffset = (rel, total, mtimeMs) => lanUploadOffset(task, rel, total, mtimeMs);
         fs.writeRange = (rel, dataBase64, offset, total, mtimeMs) => lanWriteRange(task, rel, dataBase64, offset, total, mtimeMs);
+    }
+    // 设备隧道:分块写入(块协议)。整文件单帧是之前把渲染进程撑到 1GB 的元凶,
+    // 这里改成 1MiB 一块、逐块 ack,并从已有进度续传。
+    if (String(task.remoteRootId || "").startsWith("agent:")) {
+        fs.writeStream = async (rel, readChunk, size, mtimeMs, onSent) => {
+            const begin = await withRetry(() => lanWriteBegin(task, rel, size, mtimeMs));
+            let offset = Math.max(0, Math.min(begin.have, size));
+            let guard = 0;
+            const blockBytes = tunnelBlockSize(size);
+            const maxSteps = Math.ceil(size / blockBytes) + 32;
+            while (offset < size) {
+                if (++guard > maxSteps) throw new Error(`分块重试次数过多:${rel}`);
+                const want = Math.min(blockBytes, size - offset);
+                const part = await readChunk(offset, want);
+                if (!part.size) throw new Error(`读取本地分片失败:${rel}`);
+                const hash = (await sha256Hex(base64ToBytes(part.dataBase64))) || "";
+                const res = await withRetry(() => lanWriteBlock(task, rel, offset, part.dataBase64, hash));
+                if (res.resync) {
+                    // 对端进度与本地不一致:回到对端真实进度继续
+                    offset = Math.max(0, Math.min(res.size, size));
+                    continue;
+                }
+                offset = res.size > 0 ? res.size : offset + part.size;
+                onSent?.(offset);
+            }
+            const fin = await withRetry(() => lanWriteFinish(task, rel, size, mtimeMs));
+            return {size: fin.size || size, mtimeMs: fin.mtimeMs || mtimeMs, hash: fin.hash};
+        };
     }
     return fs;
 }
