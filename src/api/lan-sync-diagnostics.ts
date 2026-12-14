@@ -8,6 +8,7 @@ import {lanSyncAgentStatus, parseAgentConfig} from "./lan-sync-agent";
 import {lanLocalIPv4} from "./lan-sync-discovery";
 import {formatLanSyncEvents, listLanSyncEvents} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
+import {listLanTombstones} from "./lan-sync-tombstones";
 function maskToken(value: string | undefined): string {
     return value ? "(已配置)" : "(空)";
 }
@@ -32,6 +33,12 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const liveStatus = getLanSyncLiveStatus();
     const agent = lanSyncAgentStatus();
     const agentConfig = parseAgentConfig(config.lanSyncAgent);
+    let tombstones: Awaited<ReturnType<typeof listLanTombstones>> = [];
+    try {
+        tombstones = await listLanTombstones(plugin);
+    } catch {
+        // 墓碑存储只是辅助信息,读失败不影响诊断
+    }
     const lines: string[] = [
         "# 局域网同步诊断报告",
         "",
@@ -71,6 +78,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 对端令牌:${maskToken(task.remoteToken)}`,
                 `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "双向"}`,
                 `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"}`,
+                `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留 30 天)`,
                 `- 当前:${runStateLabel(state)}`,
                 `- 实时通道:${live ? `${live.remoteWsState || "off"}${live.remoteWsError ? ` (${live.remoteWsError})` : ""}` : "未启动"}`,
                 `${live?.remoteError ? `- 对端错误:${live.remoteError}` : ""}`,
