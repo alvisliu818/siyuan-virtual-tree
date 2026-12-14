@@ -1,13 +1,14 @@
 // 局域网同步任务管理对话框(桌面端)。
 // 任务 = 本端目录 + 对端地址/共享根 + 方向 + 白/黑名单正则。
 // 两个操作:预览差异(只算不动手)、立即同步(按三方比对模型执行,见 api/lan-sync.ts)。
-import {Dialog, showMessage} from "siyuan";
+import {Dialog, showMessage, confirm} from "siyuan";
 import {
     LanSyncTask,
     LanSyncReport,
     parseLanSyncTasks,
     saveLanSyncTasks,
     lanPing,
+    clearSyncBaseline,
     formatLanSyncReport,
 } from "../api/lan-sync";
 import {
@@ -22,6 +23,7 @@ import {
     startLanSyncLiveSync,
 } from "../api/lan-sync-runtime";
 import {isMobileFrontend} from "../utils/platform";
+import {DISCOVERY_PORT, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery} from "../api/lan-sync-discovery";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 
 function esc(s: string): string {
@@ -60,6 +62,16 @@ export function openLanSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field" id="syfe-ls-name" /></div>
                             <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-ls-root" placeholder="/data/笔记 或 E:\\Notes" /></div>
                             <div class="syfe-gitrepo__field"><span>对端地址</span><input class="b3-text-field" id="syfe-ls-url" placeholder="http://192.168.1.20:39099" /></div>
+                            <div class="syfe-gitrepo__field">
+                                <span>连接串</span>
+                                <input class="b3-text-field" id="syfe-ls-conn" placeholder="粘贴 syfe-lan://192.168.1.20:39099?token=..." style="flex:1" />
+                                <button class="b3-button b3-button--text" id="syfe-ls-conn-apply">应用</button>
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>发现设备</span>
+                                <button class="b3-button b3-button--outline" id="syfe-ls-scan">扫描同网段设备</button>
+                                <span class="syfe-lansync__hint" id="syfe-ls-scan-state"></span>
+                            </div>
                             <div class="syfe-gitrepo__field"><span>对端令牌</span><input class="b3-text-field" id="syfe-ls-token" placeholder="空 = 用本机令牌" /></div>
                             <div class="syfe-gitrepo__field">
                                 <span>方向</span>
@@ -78,7 +90,7 @@ export function openLanSyncDialog(plugin: any): void {
                                 <span>实时同步</span>
                                 <label class="syfe-lansync__check">
                                     <input id="syfe-ls-live" type="checkbox" />
-                                    本地文件变化后 3.5 秒自动同步(仅桌面端)
+                                    本机或对端变化后自动同步(仅桌面端)
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
@@ -99,6 +111,7 @@ export function openLanSyncDialog(plugin: any): void {
                                 <button class="b3-button b3-button--outline" id="syfe-ls-scope-new">新建…</button>
                             </div>
                         </div>
+                        <div class="syfe-lansync__peers" id="syfe-ls-peers"></div>
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__hint">
                                 白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
@@ -108,7 +121,8 @@ export function openLanSyncDialog(plugin: any): void {
                                 配置库与 OneDrive 共用（设置 → OneDrive → 同步内容）。仅当本端根覆盖整个工作空间或 data 根时生效,
                                 笔记与附件始终同步,配置/外观/书签/插件文件/插件数据需在该配置里勾选后才同步。<br />
                                 <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头),文件经思源内核 API 读写;
-                                服务端仅桌面端可开,对端地址填桌面机 IP。
+                                服务端仅桌面端可开,对端地址填桌面端 IP。<br />
+                                <b>连接</b>:同一 Wi-Fi/热点下点「扫描同网段设备」可自动填地址和共享根;令牌用设置页「连接信息」里复制的连接串粘贴到上方,连令牌一起填好。
                             </div>
                             <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-ls-include" rows="3" style="flex:1"></textarea></div>
                             <div class="syfe-gitrepo__field"><span>黑名单</span><textarea class="b3-text-field" id="syfe-ls-exclude" rows="3" style="flex:1"></textarea></div>
@@ -116,6 +130,7 @@ export function openLanSyncDialog(plugin: any): void {
                         <div class="syfe-gitrepo__actions">
                             <button class="b3-button b3-button--text" id="syfe-ls-save">保存任务</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-ping">测试连接</button>
+                            <button class="b3-button b3-button--text" id="syfe-ls-baseline">重置基线</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-preview">预览差异</button>
                             <button class="b3-button b3-button--outline" id="syfe-ls-run">立即同步</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-pause" style="display:none">暂停</button>
@@ -135,6 +150,9 @@ export function openLanSyncDialog(plugin: any): void {
     const remoteRootSel = q("#syfe-ls-remote-root") as HTMLSelectElement;
     const statusEl = q("#syfe-ls-status") as HTMLElement;
     const reportEl = q("#syfe-ls-report") as HTMLElement;
+    const peersEl = q("#syfe-ls-peers") as HTMLElement;
+    const scanStateEl = q("#syfe-ls-scan-state") as HTMLElement;
+    let peerTimer: ReturnType<typeof setInterval> | null = null;
     const runBtn = q("#syfe-ls-run") as HTMLButtonElement;
     const pauseBtn = q("#syfe-ls-pause") as HTMLButtonElement;
     const cancelBtn = q("#syfe-ls-cancel") as HTMLButtonElement;
@@ -192,6 +210,50 @@ export function openLanSyncDialog(plugin: any): void {
 
     const setReport = (report: LanSyncReport | null, text?: string): void => {
         reportEl.textContent = text ?? (report ? formatLanSyncReport(report) : "");
+    };
+
+    const renderPeers = (): void => {
+        if (!lanDiscoverySupported()) {
+            peersEl.innerHTML = `<div class="syfe-lansync__peer-empty">移动端不支持设备发现;请直接填写桌面端的 IP:端口</div>`;
+            return;
+        }
+        const peers = listLanPeers();
+        if (!peers.length) {
+            peersEl.innerHTML = `<div class="syfe-lansync__peer-empty">同网段暂未发现设备。确认对端已开「启用同步服务端」,并在同一 Wi-Fi/热点;防火墙需放行 UDP ${DISCOVERY_PORT} 与 TCP 同步端口。</div>`;
+            return;
+        }
+        peersEl.innerHTML = peers.map(peer => {
+            const roots = peer.roots.length
+                ? `${peer.roots.length} 个共享根 · ${esc(peer.roots[0].name || peer.roots[0].id)}`
+                : "对端暂无共享任务(或未启用同步服务端)";
+            const disabled = peer.port > 0 ? "" : " disabled";
+            return `<div class="syfe-lansync__peer">
+                <div class="syfe-lansync__peer-main">
+                    <b>${esc(peer.name)}</b>
+                    <span>${esc(peer.address)}:${peer.port || "?"}</span>
+                    <span class="syfe-lansync__peer-sub">${roots}</span>
+                </div>
+                <button class="b3-button b3-button--text" data-peer-use="${esc(peer.deviceId)}"${disabled}>使用</button>
+            </div>`;
+        }).join("");
+    };
+
+    const applyConnectionString = (): void => {
+        const input = inputOf("#syfe-ls-conn");
+        const parsed = parseLanConnectionString(input.value);
+        if (!parsed) {
+            showMessage("连接串格式不对:应形如 syfe-lan://192.168.1.20:39099?token=...", 4000, "error");
+            return;
+        }
+        inputOf("#syfe-ls-url").value = parsed.url;
+        if (parsed.token) inputOf("#syfe-ls-token").value = parsed.token;
+        if (parsed.rootId) {
+            remoteRootSel.innerHTML = `<option value="${esc(parsed.rootId)}">${esc(parsed.rootId)}</option>`;
+            remoteRootSel.value = parsed.rootId;
+        }
+        statusEl.textContent = parsed.token
+            ? "连接串已应用(地址 + 令牌 + 共享根)"
+            : "连接串已应用,但里面没有令牌;请确认对端连接串是否复制完整";
     };
 
     const collectEditor = (): LanSyncTask => {
@@ -284,6 +346,57 @@ export function openLanSyncDialog(plugin: any): void {
         setReport(null, "");
         statusEl.textContent = "";
         refreshRunButtons();
+    });
+
+    q("#syfe-ls-conn-apply").addEventListener("click", applyConnectionString);
+    inputOf("#syfe-ls-conn").addEventListener("keydown", (e: KeyboardEvent) => {
+        if (e.key === "Enter") applyConnectionString();
+    });
+
+    const stopPeerTimer = (): void => {
+        if (peerTimer) {
+            clearInterval(peerTimer);
+            peerTimer = null;
+        }
+    };
+    const scanPeers = (seconds = 12): void => {
+        if (!lanDiscoverySupported()) {
+            showMessage("设备发现仅桌面端可用;移动端请直接填对端地址", 3500, "info");
+            return;
+        }
+        startLanDiscovery(plugin);
+        stopPeerTimer();
+        let left = seconds;
+        scanStateEl.textContent = `扫描中…(${DISCOVERY_PORT})`;
+        renderPeers();
+        peerTimer = setInterval(() => {
+            left -= 1;
+            renderPeers();
+            if (left <= 0) {
+                stopPeerTimer();
+                const count = listLanPeers().length;
+                scanStateEl.textContent = count ? `发现 ${count} 台设备` : "未发现设备";
+            } else {
+                scanStateEl.textContent = `扫描中…剩余 ${left}s`;
+            }
+        }, 1000);
+    };
+    q("#syfe-ls-scan").addEventListener("click", () => scanPeers());
+    peersEl.addEventListener("click", (e: MouseEvent) => {
+        const btn = (e.target as HTMLElement).closest("[data-peer-use]") as HTMLElement | null;
+        if (!btn) return;
+        const peer = listLanPeers().find(item => item.deviceId === btn.dataset.peerUse);
+        if (!peer || peer.port <= 0) return;
+        inputOf("#syfe-ls-url").value = `http://${peer.address}:${peer.port}`;
+        if (peer.roots.length) {
+            remoteRootSel.innerHTML = peer.roots
+                .map(root => `<option value="${esc(root.id)}">${esc(root.name)}(${esc(root.id)})</option>`)
+                .join("");
+            remoteRootSel.value = peer.roots[0].id;
+        }
+        statusEl.textContent = peer.roots.length
+            ? `已填入 ${peer.name} (${peer.address}:${peer.port});共享根已选,点「测试连接」前请先填对端令牌或粘贴连接串`
+            : `已填入 ${peer.name},但对端还没有共享任务:请先在对端建一个同步任务`;
     });
 
     q("#syfe-ls-new").addEventListener("click", () => {
@@ -386,6 +499,18 @@ export function openLanSyncDialog(plugin: any): void {
         }
     }));
 
+    q("#syfe-ls-baseline").addEventListener("click", () => {
+        const t = cur();
+        if (!t) return;
+        confirm("重置同步基线", `清空任务「${t.name || t.id}」的基线?下次同步会重新比对并建立新基线,不会删除任何文件。`, () => {
+            void (async () => {
+                await clearSyncBaseline(plugin, t.id);
+                statusEl.textContent = "基线已清空;下次预览/同步会重新建立基线";
+                showMessage("同步基线已重置", 2500, "info");
+            })();
+        });
+    });
+
     q("#syfe-ls-preview").addEventListener("click", withTask(async (t) => {
         statusEl.textContent = "比对中...";
         const report = await previewLanSync(plugin, t, msg => (statusEl.textContent = msg));
@@ -436,6 +561,7 @@ export function openLanSyncDialog(plugin: any): void {
         return () => {
             window.removeEventListener(LAN_SYNC_STATE_EVENT, stateHandler);
             window.removeEventListener("storage", storageHandler);
+            stopPeerTimer();
             origDestroy();
         };
     })(dialog.destroy.bind(dialog));
@@ -443,4 +569,10 @@ export function openLanSyncDialog(plugin: any): void {
     renderTasks();
     fillEditor();
     refreshRunButtons();
+    if (lanDiscoverySupported()) {
+        startLanDiscovery(plugin);
+        renderPeers();
+    } else {
+        peersEl.innerHTML = `<div class="syfe-lansync__peer-empty">移动端不支持设备发现;请直接填写桌面端的 IP:端口</div>`;
+    }
 }

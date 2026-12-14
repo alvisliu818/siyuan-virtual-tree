@@ -1,0 +1,339 @@
+// 局域网同步设备发现:UDP 广播本机服务(名称/端口/共享根),对端对话框据此
+// 一键填入「地址 + 共享根」,不用再手抄 IP。令牌不广播,只通过设置页的连接串
+// 复制(含令牌)传递,避免同一网段的任意设备直接拿到同步权限。
+import {getNativeRequire} from "../utils/native-require";
+import {isMobileFrontend} from "../utils/platform";
+
+const MAGIC = "syfe-lan-sync";
+export const DISCOVERY_PORT = 39098;
+const BROADCAST_INTERVAL_MS = 5000;
+const PEER_TTL_MS = 20000;
+const DEVICE_ID_KEY = "syfe-lan-device-id";
+
+export interface LanPeerRoot {
+    id: string;
+    name: string;
+    chunked?: boolean;
+}
+
+export interface LanPeer {
+    deviceId: string;
+    name: string;
+    address: string;
+    port: number;
+    roots: LanPeerRoot[];
+    lastSeen: number;
+}
+
+interface DiscoveryPacket {
+    magic?: string;
+    v?: number;
+    id?: string;
+    name?: string;
+    port?: number;
+    roots?: LanPeerRoot[];
+    ts?: number;
+}
+
+let socket: any = null;
+let broadcastTimer: ReturnType<typeof setInterval> | null = null;
+let pluginRef: any = null;
+let advertisePort = 0;
+let started = false;
+let starting = false;
+const peers = new Map<string, LanPeer>();
+const reportedErrors = new Set<string>();
+
+function ipv4Entries(): Array<{name: string; address: string; mac: string}> {
+    try {
+        const req = getNativeRequire();
+        if (!req) return [];
+        const os = req("os");
+        const nets = os.networkInterfaces?.() || {};
+        const out: Array<{name: string; address: string; mac: string}> = [];
+        for (const [name, list] of Object.entries(nets) as Array<[string, any[]]>) {
+            for (const item of list || []) {
+                if (!item || item.internal || item.family !== "IPv4") continue;
+                const address = String(item.address || "");
+                if (!address || address.startsWith("169.254.") || address.startsWith("127.")) continue;
+                out.push({name, address, mac: String(item.mac || "").toLowerCase()});
+            }
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
+
+// 虚拟网卡(VirtualBox/VMware/Hyper-V/WSL/Docker)地址在「扫描设备」里只会干扰选择,
+// 不参与广播,也不列进连接信息;真机 Wi-Fi/热点/网线保留。
+// Windows 的 VirtualBox 常显示成「以太网 3」,只能靠 MAC 前缀识别。
+function isVirtualInterface(name: string, mac: string): boolean {
+    if (/virtualbox|vmware|vethernet|hyper-v|wsl|docker|loopback|tailscale/i.test(String(name || ""))) return true;
+    const normalized = String(mac || "").replace(/-/g, ":").toLowerCase();
+    return /^(0a:00:27|00:50:56|00:0c:29|00:05:69|00:1c:14|00:15:5d|00:16:3e|02:42):/.test(normalized);
+}
+
+function localIPv4(): string[] {
+    return ipv4Entries()
+        .filter(item => !isVirtualInterface(item.name, item.mac))
+        .map(item => item.address)
+        .filter((address, index, all) => all.indexOf(address) === index);
+}
+
+function broadcastAddresses(): string[] {
+    const out = ["255.255.255.255"];
+    for (const item of ipv4Entries()) {
+        if (isVirtualInterface(item.name, item.mac)) continue;
+        // 同网段广播用 x.x.x.255 覆盖常见 /24 热点/路由器,limited broadcast 处理其余情况。
+        const parts = item.address.split(".");
+        if (parts.length === 4) out.push(`${parts[0]}.${parts[1]}.${parts[2]}.255`);
+    }
+    return Array.from(new Set(out));
+}
+
+function deviceId(): string {
+    try {
+        let id = localStorage.getItem(DEVICE_ID_KEY) || "";
+        if (!id) {
+            id = "dev" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+            localStorage.setItem(DEVICE_ID_KEY, id);
+        }
+        return id;
+    } catch {
+        return "dev" + Math.random().toString(36).slice(2, 10);
+    }
+}
+
+function deviceName(): string {
+    const configured = String(pluginRef?.config?.lanSyncDeviceName || "").trim();
+    if (configured) return configured;
+    try {
+        const req = getNativeRequire();
+        if (req) {
+            const os = req("os");
+            const host = String(os.hostname?.() || "").trim();
+            if (host) return `${host} · SiYuan`;
+        }
+    } catch {
+        // 忽略
+    }
+    return "SiYuan 桌面端";
+}
+
+function sharedRoots(): LanPeerRoot[] {
+    try {
+        const raw = String(pluginRef?.config?.lanSyncTasks || "");
+        const tasks = raw ? JSON.parse(raw) : [];
+        if (!Array.isArray(tasks)) return [];
+        return tasks
+            .filter((task: any) => task && task.id && task.localRoot)
+            .map((task: any) => ({id: String(task.id), name: String(task.name || task.id), chunked: true}));
+    } catch {
+        return [];
+    }
+}
+
+function packet(): Uint8Array {
+    const payload = JSON.stringify({
+        magic: MAGIC,
+        v: 1,
+        id: deviceId(),
+        name: deviceName(),
+        port: advertisePort,
+        roots: sharedRoots(),
+        ts: Date.now(),
+    });
+    return new Uint8Array(new TextEncoder().encode(payload));
+}
+
+function broadcast(): void {
+    if (!socket || advertisePort <= 0) return;
+    const data = packet();
+    for (const address of broadcastAddresses()) {
+        try {
+            socket.send(data, 0, data.length, DISCOVERY_PORT, address, (err: Error | null) => {
+                if (!err) {
+                    reportedErrors.delete(address);
+                    return;
+                }
+                // 某个网卡(如 VPN/虚拟网卡)发不出去很常见,每个地址只提示一次。
+                if (!reportedErrors.has(address)) {
+                    reportedErrors.add(address);
+                    console.warn(`[siyuan-file-editor] 局域网发现广播到 ${address} 失败:`, err.message);
+                }
+            });
+        } catch (e) {
+            if (!reportedErrors.has(address)) {
+                reportedErrors.add(address);
+                console.warn(`[siyuan-file-editor] 局域网发现广播到 ${address} 失败:`, (e as Error)?.message || e);
+            }
+        }
+    }
+}
+
+function prune(): void {
+    const now = Date.now();
+    for (const [id, peer] of peers) {
+        if (now - peer.lastSeen > PEER_TTL_MS) peers.delete(id);
+    }
+}
+
+function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
+    try {
+        const data = JSON.parse(new TextDecoder().decode(msg)) as DiscoveryPacket;
+        if (data?.magic !== MAGIC || !data.id || data.id === deviceId()) return;
+        const roots = Array.isArray(data.roots)
+            ? data.roots
+                .filter(root => root && String(root.id || "").trim())
+                .map(root => ({
+                    id: String(root.id),
+                    name: String(root.name || root.id),
+                    chunked: root.chunked !== false,
+                }))
+            : [];
+        peers.set(String(data.id), {
+            deviceId: String(data.id),
+            name: String(data.name || "SiYuan"),
+            // 以数据包来源地址为准,比广播里写死的 IP 可靠
+            address: String(rinfo?.address || ""),
+            port: Math.max(0, Number(data.port) || 0),
+            roots,
+            lastSeen: Date.now(),
+        });
+    } catch {
+        // 非本协议的 UDP 包直接忽略
+    }
+}
+
+/** 启动 UDP 监听。幂等;移动端没有 Node dgram,直接返回 false。 */
+export function startLanDiscovery(plugin: any): boolean {
+    pluginRef = plugin;
+    if (started || starting) return true;
+    if (isMobileFrontend()) return false;
+    const req = getNativeRequire();
+    if (!req) return false;
+    starting = true;
+    try {
+        const dgram = req("dgram");
+        const sock = dgram.createSocket({type: "udp4", reuseAddr: true});
+        sock.on("error", (err: Error) => {
+            if (!started) {
+                starting = false;
+                try {
+                    sock.close();
+                } catch {
+                    // 忽略
+                }
+                if (socket === sock) socket = null;
+            }
+            console.warn("[siyuan-file-editor] 局域网发现 UDP 错误:", err?.message || err);
+        });
+        sock.on("message", (msg: Uint8Array, rinfo: {address?: string}) => onMessage(msg, rinfo));
+        sock.bind(DISCOVERY_PORT, () => {
+            starting = false;
+            started = true;
+            try {
+                sock.setBroadcast(true);
+            } catch {
+                // 个别网卡不支持广播,仍保留监听
+            }
+            socket = sock;
+            broadcastTimer = setInterval(() => {
+                prune();
+                broadcast();
+            }, BROADCAST_INTERVAL_MS);
+            broadcast();
+        });
+        // 保存 socket 以便 stop 时即使 bind 尚未完成也能关闭
+        socket = sock;
+        return true;
+    } catch (e) {
+        starting = false;
+        console.warn("[siyuan-file-editor] 局域网发现启动失败:", (e as Error)?.message || e);
+        return false;
+    }
+}
+
+/** 服务端启动/停止时更新广播端口:0 表示本机未开同步服务,只监听不广播。 */
+export function setLanDiscoveryAdvertise(port: number): void {
+    advertisePort = Math.max(0, Number(port) || 0);
+    if (advertisePort > 0) broadcast();
+}
+
+export function stopLanDiscovery(): void {
+    if (broadcastTimer) {
+        clearInterval(broadcastTimer);
+        broadcastTimer = null;
+    }
+    if (socket) {
+        try {
+            socket.close();
+        } catch {
+            // 忽略
+        }
+        socket = null;
+    }
+    started = false;
+    advertisePort = 0;
+    peers.clear();
+    reportedErrors.clear();
+    pluginRef = null;
+}
+
+/** 当前在线的同网段设备(20 秒内收到过广播)。 */
+export function listLanPeers(): LanPeer[] {
+    prune();
+    return Array.from(peers.values()).sort((a, b) => b.lastSeen - a.lastSeen);
+}
+
+export function clearLanPeers(): void {
+    peers.clear();
+}
+
+export function lanDiscoverySupported(): boolean {
+    return !isMobileFrontend() && !!getNativeRequire();
+}
+
+export function lanLocalIPv4(): string[] {
+    return localIPv4();
+}
+
+/**
+ * 连接串:syfe-lan://IP:端口?token=...
+ * 只在本机设置页生成,复制到另一台设备后由对话框解析;令牌不参与 UDP 广播。
+ */
+export function buildLanConnectionString(port: number, token: string, ip?: string): string {
+    const host = String(ip || localIPv4()[0] || "").trim();
+    if (!host || !port) return "";
+    return `syfe-lan://${host}:${Number(port)}?token=${encodeURIComponent(String(token || ""))}`;
+}
+
+export interface ParsedLanConnection {
+    url: string;
+    token: string;
+    rootId?: string;
+}
+
+/** 接受 syfe-lan://、http(s):// 或裸 IP:端口;返回可直接写入任务表单的字段。 */
+export function parseLanConnectionString(text: string): ParsedLanConnection | null {
+    let value = String(text || "").trim();
+    if (!value) return null;
+    if (/^syfe-lan:\/\//i.test(value)) value = value.replace(/^syfe-lan:\/\//i, "http://");
+    if (!/^https?:\/\//i.test(value)) {
+        // 允许直接粘贴 192.168.1.5:39099
+        if (!/^[^\s/]+:\d+/.test(value)) return null;
+        value = "http://" + value;
+    }
+    try {
+        const url = new URL(value);
+        const host = url.hostname;
+        const port = url.port || "39099";
+        if (!host) return null;
+        const token = url.searchParams.get("token") || "";
+        const rootId = url.searchParams.get("root") || undefined;
+        return {url: `http://${host}:${port}`, token, rootId};
+    } catch {
+        return null;
+    }
+}

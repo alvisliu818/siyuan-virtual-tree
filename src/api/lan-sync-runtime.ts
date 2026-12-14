@@ -5,7 +5,8 @@
 //   - 主循环按文件检查 AbortSignal,暂停/取消都让当前文件先完成,基线逐文件保留;
 //   - 暂停后「继续同步」重新跑一轮三方比对,已完成的文件会自动跳过;
 //   - 自动同步只在本窗口跑;多窗口用 localStorage 租约,避免重复推送;
-//   - 实时同步只负责本机改动,对端改动仍由自动同步轮询拉取。
+//   - 实时同步:本机 fs.watch + 对端版本号轮询。任一方向有新改动都会触发,
+//     不再只依赖分钟级自动同步拉取对端。
 import type {Plugin} from "siyuan";
 import {
     LanSyncTask,
@@ -17,6 +18,7 @@ import {
     runLanSyncTask,
     hasSyncBaseline,
     pickSyncFs,
+    lanRemoteRevision,
     formatLanSyncReport,
 } from "./lan-sync";
 import {getNativeRequire} from "../utils/native-require";
@@ -493,13 +495,19 @@ interface LiveWatch {
     lastEventPath?: string;
     lastRunAt?: number;
     lastError?: string;
+    remoteTimer?: ReturnType<typeof setInterval> | null;
+    remoteLastKey?: string;
+    remoteSupported?: boolean;
+    remoteError?: string;
+    remoteLastCheckAt?: number;
+    remoteNextAt?: number;
 }
 
 const liveWatches = new Map<string, LiveWatch>();
 const liveErrors = new Map<string, string>();
 let livePlugin: PluginWithConfig | null = null;
 
-export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string}>; errors: Record<string, string>} {
+export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number}>; errors: Record<string, string>} {
     return {
         watched: Array.from(liveWatches.entries()).map(([taskId, live]) => ({
             taskId,
@@ -508,6 +516,9 @@ export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: s
             lastEventPath: live.lastEventPath,
             lastRunAt: live.lastRunAt,
             lastError: live.lastError,
+            remoteSupported: live.remoteSupported,
+            remoteError: live.remoteError,
+            remoteLastCheckAt: live.remoteLastCheckAt,
         })),
         errors: Object.fromEntries(liveErrors),
     };
@@ -540,6 +551,7 @@ function shouldIgnoreLivePath(filename: string | Buffer | null): boolean {
 export function stopLanSyncLiveSync(): void {
     for (const live of liveWatches.values()) {
         if (live.timer) clearTimeout(live.timer);
+        if (live.remoteTimer) clearInterval(live.remoteTimer);
         try {
             live.watcher?.close?.();
         } catch {
@@ -551,6 +563,56 @@ export function stopLanSyncLiveSync(): void {
     livePlugin = null;
 }
 
+// 对端版本号轮询:服务端每次被写入/删除都会递增 revision。这里只做「有没有变」,
+// 真正的差异仍由三方比对算;轮询本身很轻(6 秒超时,离线不会挂住)。
+function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
+    const tick = async (): Promise<void> => {
+        const plugin = livePlugin;
+        if (!plugin || isMobileFrontend()) return;
+        if (Date.now() < (live.remoteNextAt || 0)) return;
+        if (runningTasks.has(task.id)) return;
+        if (getLanSyncState(task.id)?.phase === "paused") return;
+        try {
+            const rev = await lanRemoteRevision(task);
+            live.remoteLastCheckAt = Date.now();
+            live.remoteSupported = true;
+            live.remoteError = undefined;
+            const key = `${rev.serverId}:${rev.revision}`;
+            if (!live.remoteLastKey) {
+                // 首轮只记基线,不立刻触发:插件启动/重载时对端没变就不该无端跑一轮
+                live.remoteLastKey = key;
+                return;
+            }
+            if (key === live.remoteLastKey) return;
+            live.remoteLastKey = key;
+            if (Date.now() < live.suppressUntil) return;
+            if (runningTasks.has(task.id)) return;
+            console.log("[siyuan-file-editor] 局域网实时同步:对端有新改动,立即拉取", task.name || task.id);
+            void runLiveSync(task.id, "remote");
+        } catch (e) {
+            live.remoteLastCheckAt = Date.now();
+            const err = e as Error & {status?: number};
+            if (err?.status === 404) {
+                // 旧版对端没有 /revision:退回自动同步轮询;每分钟探测一次,
+                // 对端升级后不用重启本插件也能自动恢复实时。
+                live.remoteSupported = false;
+                live.remoteError = "对端版本过旧,缺少实时版本接口";
+                live.remoteNextAt = Date.now() + 60000;
+                return;
+            }
+            const message = String(err?.message || err);
+            if (live.remoteError !== message) {
+                live.remoteError = message;
+                console.warn("[siyuan-file-editor] 局域网实时同步:对端版本检查失败:", task.name || task.id, message);
+            }
+            // 网络抖动/对端离线:15 秒后再试,避免每 3 秒刷请求
+            live.remoteNextAt = Date.now() + 15000;
+        }
+    };
+    live.remoteTimer = setInterval(() => void tick(), 3000);
+    void tick();
+}
+
 export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
     stopLanSyncLiveSync();
     livePlugin = plugin;
@@ -560,60 +622,57 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
         liveErrors.set("*", "当前环境没有 Node require");
         return;
     }
-    let fs: any;
+    let fs: any = null;
     try {
         fs = req("fs");
     } catch {
-        liveErrors.set("*", "无法加载 fs");
-        return;
-    }
-    if (!fs?.watch) {
-        liveErrors.set("*", "fs.watch 不可用");
-        return;
+        // 仅拉取任务不需要 fs.watch,继续尝试对端版本轮询
     }
     const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     for (const task of tasks) {
-        if (!task.liveSync || task.direction === "pull") continue;
+        if (!task.liveSync) continue;
+        const needsLocal = task.direction !== "pull";
+        const needsRemote = task.direction !== "push";
         const root = liveRootOf(task);
-        if (!root) continue;
-        try {
-            if (!fs.statSync(root).isDirectory()) {
-                liveErrors.set(task.id, `目录不存在: ${root}`);
-                continue;
-            }
-        } catch (e) {
-            liveErrors.set(task.id, `目录不可读: ${root} (${(e as Error)?.message || e})`);
-            continue;
-        }
         const live: LiveWatch = {watcher: null, timer: null, suppressUntil: 0, root};
-        const schedule = (filename: string | Buffer | null): void => {
-            live.lastEventAt = Date.now();
-            live.lastEventPath = String(filename || "");
-            if (Date.now() < live.suppressUntil || shouldIgnoreLivePath(filename)) return;
-            if (live.timer) clearTimeout(live.timer);
-            live.timer = setTimeout(() => {
-                live.timer = null;
-                void runLiveSync(task.id);
-            }, 3500);
-        };
-        try {
-            // Windows/macOS 支持 recursive;Linux 退化为根目录监听(子目录改动仍会触发)
-            const platform = (window as any).process?.platform || "";
+
+        if (needsLocal && fs?.watch) {
             try {
-                live.watcher = fs.watch(root, {recursive: platform === "win32" || platform === "darwin"}, (_event: string, filename: string | Buffer | null) => schedule(filename));
-            } catch {
-                live.watcher = fs.watch(root, {recursive: false}, (_event: string, filename: string | Buffer | null) => schedule(filename));
+                if (!fs.statSync(root).isDirectory()) {
+                    liveErrors.set(task.id, `目录不存在: ${root}`);
+                } else {
+                    const schedule = (filename: string | Buffer | null): void => {
+                        live.lastEventAt = Date.now();
+                        live.lastEventPath = String(filename || "");
+                        if (Date.now() < live.suppressUntil || shouldIgnoreLivePath(filename)) return;
+                        if (live.timer) clearTimeout(live.timer);
+                        live.timer = setTimeout(() => {
+                            live.timer = null;
+                            void runLiveSync(task.id, "local");
+                        }, 3500);
+                    };
+                    // Windows/macOS 支持 recursive;Linux 退化为根目录监听(子目录改动仍会触发)
+                    const platform = (window as any).process?.platform || "";
+                    try {
+                        live.watcher = fs.watch(root, {recursive: platform === "win32" || platform === "darwin"}, (_event: string, filename: string | Buffer | null) => schedule(filename));
+                    } catch {
+                        live.watcher = fs.watch(root, {recursive: false}, (_event: string, filename: string | Buffer | null) => schedule(filename));
+                    }
+                    console.log("[siyuan-file-editor] 局域网实时同步监听:", task.name || task.id, root);
+                }
+            } catch (e) {
+                liveErrors.set(task.id, String((e as Error)?.message || e));
+                console.warn("[siyuan-file-editor] 局域网实时同步无法监听:", task.name || task.id, e);
             }
-            liveWatches.set(task.id, live);
-            console.log("[siyuan-file-editor] 局域网实时同步监听:", task.name || task.id, root);
-        } catch (e) {
-            liveErrors.set(task.id, String((e as Error)?.message || e));
-            console.warn("[siyuan-file-editor] 局域网实时同步无法监听:", task.name || task.id, e);
         }
+
+        if (needsRemote) startRemoteRevisionPoll(task, live);
+        // 只要有任一方向的实时能力就保留条目;runLiveSync 会再按任务方向处理
+        if (live.watcher || live.remoteTimer) liveWatches.set(task.id, live);
     }
 }
 
-async function runLiveSync(taskId: string): Promise<void> {
+async function runLiveSync(taskId: string, reason: "local" | "remote" = "local"): Promise<void> {
     const plugin = livePlugin;
     if (!plugin) return;
     const task = parseLanSyncTasks(plugin.config?.lanSyncTasks).find(t => t.id === taskId);
@@ -637,6 +696,16 @@ async function runLiveSync(taskId: string): Promise<void> {
         }
         const report = await runLanSync(plugin, task, false, undefined, {trigger: "live"});
         live.suppressUntil = Date.now() + 5000;
+        // 本轮可能刚把本机改动推给对端(对端 revision 因此变化),同步后重读一次,
+        // 避免把自己的写入误判成「对端新改动」再跑一轮。
+        if (live.remoteTimer) {
+            try {
+                const rev = await lanRemoteRevision(task);
+                live.remoteLastKey = `${rev.serverId}:${rev.revision}`;
+            } catch {
+                // 离线/旧版对端:保持原值,下一轮会自愈
+            }
+        }
         if (!report.cancelled) {
             const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
             const hit = fresh.find(t => t.id === task.id);
@@ -645,7 +714,7 @@ async function runLiveSync(taskId: string): Promise<void> {
                 await saveLanSyncTasks(plugin, fresh);
             }
         }
-        console.log("[siyuan-file-editor] 局域网实时同步完成:", formatLanSyncReport(report));
+        console.log(`[siyuan-file-editor] 局域网实时同步完成(${reason === "remote" ? "对端改动" : "本机改动"}):`, formatLanSyncReport(report));
     } catch (e) {
         live.lastError = String((e as Error)?.message || e);
         console.error("[siyuan-file-editor] 局域网实时同步失败:", task.name || task.id, e);

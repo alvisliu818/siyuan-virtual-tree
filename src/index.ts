@@ -119,6 +119,7 @@ import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts}
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport} from "./api/lan-sync";
+import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus} from "./api/lan-sync-runtime";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
@@ -408,6 +409,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncEnabledInput?: HTMLInputElement;
     private daemonAutoStartInput?: HTMLInputElement;
     private lanSyncPortInput?: HTMLInputElement;
+    private lanSyncDeviceNameInput?: HTMLInputElement;
+    private lanSyncInfoEl?: HTMLElement;
     private lanSyncTokenInput?: HTMLInputElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
     private lanSyncMobileMaxInput?: HTMLSelectElement;
@@ -1976,6 +1979,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 }
             }, 300);
         }
+        // 局域网同步发现:桌面端常驻 UDP 监听,服务端开启时广播本机端口/共享根,
+        // 对端对话框可一键填入地址(令牌仍走设置页连接串,不参与广播)
+        if (!mobile && !isDetachedSiYuanWindow()) startLanDiscovery(this);
         // 局域网同步服务端:按配置启动(仅桌面端 —— 服务端需要 Node http;
         // 移动端作为客户端,不需要本地服务)。端口占用等失败只记日志
         if (!mobile && this.config.lanSyncEnabled === true) {
@@ -2218,6 +2224,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 局域网同步服务端:停监听(重载/卸载后端口才能被新一轮占用)
         try {
             stopLanSyncServer();
+        } catch {
+            // ignore
+        }
+        try {
+            stopLanDiscovery();
         } catch {
             // ignore
         }
@@ -4532,12 +4543,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncPortInput.type = "number";
         this.lanSyncPortInput.placeholder = "39099";
         addRow("lanSync", "监听端口", "同步服务端的 TCP 端口(默认 39099);两端防火墙需放行", this.lanSyncPortInput);
+        this.lanSyncPortInput.addEventListener("input", () => this.renderLanSyncInfo());
+
+        this.lanSyncDeviceNameInput = document.createElement("input");
+        this.lanSyncDeviceNameInput.className = "b3-text-field";
+        this.lanSyncDeviceNameInput.type = "text";
+        this.lanSyncDeviceNameInput.placeholder = "(空 = 用主机名)";
+        addRow("lanSync", "设备名称", "局域网「扫描设备」列表里显示的本机名称;同网段另一台设备按这个名称选中你", this.lanSyncDeviceNameInput);
 
         this.lanSyncTokenInput = document.createElement("input");
         this.lanSyncTokenInput.className = "b3-text-field";
         this.lanSyncTokenInput.type = "text";
         this.lanSyncTokenInput.placeholder = "(留空 = 首次启用时自动生成)";
         addRow("lanSync", "同步令牌", "对端连接本机时必须携带的令牌(请求头 x-lansync-token);把它填到对端任务的「对端令牌」里", this.lanSyncTokenInput);
+        this.lanSyncTokenInput.addEventListener("input", () => this.renderLanSyncInfo());
+
+        this.lanSyncInfoEl = document.createElement("div");
+        addRow("lanSync", "连接信息", "对端在「同步任务」对话框点「扫描设备」会自动填入地址与共享根;把下面的连接串复制到对端,可连同令牌一起填好,不用手抄 IP/令牌", this.lanSyncInfoEl);
 
         this.lanSyncOnStartupInput = document.createElement("input");
         this.lanSyncOnStartupInput.type = "checkbox";
@@ -4560,7 +4582,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanSyncTaskBtn.addEventListener("click", () => {
             openLanSyncDialog(this);
         });
-        addRow("lanSync", "同步任务", "配置要同步的目录(支持 /data/... 内核路径或系统绝对路径)、对端地址、方向与白/黑名单正则;支持按分钟自动同步、桌面端实时监听、暂停/取消/继续;侧边栏「局域网同步」可查看进度并执行计划", lanSyncTaskBtn);
+        addRow("lanSync", "同步任务", "配置要同步的目录(支持 /data/... 内核路径或系统绝对路径)、对端地址、方向与白/黑名单正则;支持按分钟自动同步、桌面端实时双向触发、暂停/取消/继续;侧边栏「局域网同步」可查看进度并执行计划", lanSyncTaskBtn);
 
         // 设备隧道 agent:本机(移动端也可)主动连到对端 server,本机任务成为被同步的共享根
         this.lanSyncAgentEnabledInput = document.createElement("input");
@@ -4843,7 +4865,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.startSearchWebUrlInput) this.startSearchWebUrlInput.value = this.config.startSearchWebUrl || DEFAULT_CONFIG.startSearchWebUrl;
         if (this.lanSyncEnabledInput) this.lanSyncEnabledInput.checked = this.config.lanSyncEnabled === true;
         if (this.lanSyncPortInput) this.lanSyncPortInput.value = String(this.config.lanSyncPort || 39099);
+        if (this.lanSyncDeviceNameInput) this.lanSyncDeviceNameInput.value = this.config.lanSyncDeviceName || "";
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
+        this.renderLanSyncInfo();
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
         if (this.lanSyncMobileMaxInput) this.lanSyncMobileMaxInput.value = String(this.config.lanSyncMobileMaxMb || 20);
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
@@ -5069,6 +5093,81 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
     }
 
+    // 设置页「连接信息」:列出本机局域网地址与连接串,并允许直接生成新令牌。
+    private renderLanSyncInfo(): void {
+        const el = this.lanSyncInfoEl;
+        if (!el) return;
+        if (isMobileFrontend()) {
+            el.textContent = "移动端不提供同步服务端;请在桌面端的「连接信息」里复制连接串,再粘到上方任务表单";
+            el.style.color = "var(--b3-theme-on-surface-light)";
+            el.style.fontSize = "12px";
+            return;
+        }
+        const port = Math.max(1, parseInt(this.lanSyncPortInput?.value || "39099", 10) || 39099);
+        const token = (this.lanSyncTokenInput?.value || "").trim();
+        const ips = lanLocalIPv4();
+        el.innerHTML = "";
+        el.style.display = "flex";
+        el.style.flexDirection = "column";
+        el.style.gap = "6px";
+        if (!ips.length) {
+            const empty = document.createElement("div");
+            empty.textContent = "未检测到局域网 IPv4 地址(请确认已连接 Wi-Fi/热点/网线)";
+            empty.style.color = "var(--b3-theme-on-surface-light)";
+            el.appendChild(empty);
+        }
+        for (const ip of ips) {
+            const row = document.createElement("div");
+            row.style.display = "flex";
+            row.style.alignItems = "center";
+            row.style.gap = "8px";
+            const code = document.createElement("code");
+            code.textContent = `http://${ip}:${port}`;
+            code.style.flex = "1";
+            code.style.userSelect = "all";
+            const copy = document.createElement("button");
+            copy.className = "b3-button b3-button--text";
+            copy.textContent = "复制连接串";
+            copy.addEventListener("click", () => {
+                const text = buildLanConnectionString(port, token, ip);
+                if (!text) {
+                    showMessage("连接串生成失败:缺少地址或端口", 3000, "error");
+                    return;
+                }
+                if (!token) {
+                    showMessage("当前还没有令牌:请先保存设置(启用服务端时会自动生成)或点「生成新令牌」", 3500, "error");
+                    return;
+                }
+                void navigator.clipboard.writeText(text)
+                    .then(() => showMessage(`已复制连接串(含令牌),长度 ${text.length}`, 2500, "info"))
+                    .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
+            });
+            row.appendChild(code);
+            row.appendChild(copy);
+            el.appendChild(row);
+        }
+        const bottom = document.createElement("div");
+        bottom.style.display = "flex";
+        bottom.style.gap = "8px";
+        bottom.style.alignItems = "center";
+        const status = document.createElement("span");
+        status.style.color = "var(--b3-theme-on-surface-light)";
+        status.textContent = token ? "令牌已设置" : "令牌为空:保存设置后首次启用会自动生成";
+        const regen = document.createElement("button");
+        regen.className = "b3-button b3-button--text";
+        regen.textContent = "生成新令牌";
+        regen.addEventListener("click", () => {
+            if (this.lanSyncTokenInput) {
+                this.lanSyncTokenInput.value = "lst" + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+            }
+            this.renderLanSyncInfo();
+            showMessage("新令牌已填入,点「保存」后对端需要用新连接串重连", 3500, "info");
+        });
+        bottom.appendChild(status);
+        bottom.appendChild(regen);
+        el.appendChild(bottom);
+    }
+
     // 保存设置
     private async saveSettings(): Promise<void> {
         const prevDaemonAutoStart = (() => {
@@ -5172,6 +5271,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             startSearchWebUrl: (this.startSearchWebUrlInput?.value || "").trim() || DEFAULT_CONFIG.startSearchWebUrl,
             lanSyncEnabled: this.lanSyncEnabledInput?.checked ?? false,
             lanSyncPort: Math.max(1, parseInt(this.lanSyncPortInput?.value || "39099", 10) || 39099),
+            lanSyncDeviceName: (this.lanSyncDeviceNameInput?.value || "").trim(),
             lanSyncToken: (this.lanSyncTokenInput?.value || "").trim(),
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
@@ -5346,6 +5446,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             } catch (e) {
                 showMessage(`局域网同步服务端启动失败: ${(e as Error)?.message || e}`, 4000, "error");
             }
+            // 首次启用时服务端会自动生成令牌:回填到输入框,连接串才能复制完整
+            if (this.lanSyncTokenInput && this.config.lanSyncToken) {
+                this.lanSyncTokenInput.value = this.config.lanSyncToken;
+            }
+            this.renderLanSyncInfo();
         }
         // 局域网任务变更后重启桌面端实时监听(自动定时器每轮直接读最新任务)
         try {

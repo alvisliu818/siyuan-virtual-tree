@@ -118,6 +118,7 @@ export interface EditorConfig {
     // 局域网同步(桌面端):本机作为服务端/客户端,把选定目录按白/黑名单正则与对端双向同步
     lanSyncEnabled: boolean;         // 启用局域网同步服务端(思源启动后监听端口)
     lanSyncPort: number;             // 服务端监听端口
+    lanSyncDeviceName: string;       // 局域网发现里显示的本机名称(空 = 用主机名)
     lanSyncToken: string;            // 同步令牌(空 = 首次使用自动生成)
     lanSyncTasks: string;            // 同步任务列表(JSON 数组,见 api/lan-sync.ts LanSyncTask)
     lanSyncMobileMaxMb: number;      // 移动端单文件上限(MB):20/50/100,默认 20;桌面端不限制
@@ -471,6 +472,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     startSearchWebUrl: "https://www.bing.com/search?q={q}",
     lanSyncEnabled: false,           // 局域网同步服务端默认关
     lanSyncPort: 39099,
+    lanSyncDeviceName: "",            // 空 = 用主机名
     lanSyncToken: "",
     lanSyncTasks: "",                // 空 = 无任务
     lanSyncMobileMaxMb: 20,          // 移动端整文件通道,默认保守 20MB
