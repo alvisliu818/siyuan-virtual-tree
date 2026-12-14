@@ -17403,6 +17403,18 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     box-sizing: border-box;
 }
 
+// 宽屏模式：页签里铺满可用宽度，只保留两侧呼吸边距。
+.syfe-journal--wide .syfe-journal__list {
+    max-width: none;
+    padding-left: clamp(22px, 3.5vw, 64px);
+    padding-right: clamp(22px, 3.5vw, 64px);
+}
+
+.syfe-journal--wide .syfe-journal__editor .protyle-content,
+.syfe-journal--wide .syfe-journal__editor .protyle-wysiwyg {
+    max-width: none;
+}
+
 .syfe-journal--dock .syfe-journal__top {
     padding: 6px 8px;
     gap: 6px;
