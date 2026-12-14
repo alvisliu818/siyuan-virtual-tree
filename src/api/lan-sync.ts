@@ -199,16 +199,34 @@ export function emptyLanSyncReport(): LanSyncReport {
 
 export function parseLanSyncTasks(raw: string | undefined): LanSyncTask[] {
     if (!raw) return [];
+    let data: any;
     try {
-        const data = JSON.parse(raw);
-        if (!Array.isArray(data)) return [];
-        // 配置在两端共用(官方 S3 同步),本端目录允许按平台拆开存;
-        // 只要任一字段给了字符串就认为任务有效,具体取值交给 deviceLocalRoot。
-        return data.filter((t: any) => t && typeof t.id === "string"
-            && (typeof t.localRoot === "string" || typeof t.localRootDesktop === "string" || typeof t.localRootMobile === "string")) as LanSyncTask[];
+        data = JSON.parse(raw);
     } catch {
         return [];
     }
+    // 历史/手工写入的配置可能是「单条对象」或被二次编码的 JSON 串。
+    // 旧实现只认数组，这两种形态会让整个任务列表静默变成空：
+    // 表现为面板没有任务、手机端 agent 注册的共享根为 []，排查成本极高。
+    for (let depth = 0; depth < 3; depth++) {
+        if (typeof data === "string") {
+            try {
+                data = JSON.parse(data);
+            } catch {
+                return [];
+            }
+            continue;
+        }
+        if (data && !Array.isArray(data) && typeof data === "object" && typeof data.id === "string") {
+            data = [data];
+        }
+        break;
+    }
+    if (!Array.isArray(data)) return [];
+    // 配置在两端共用(官方 S3 同步),本端目录允许按平台拆开存;
+    // 只要任一字段给了字符串就认为任务有效,具体取值交给 deviceLocalRoot。
+    return data.filter((t: any) => t && typeof t.id === "string"
+        && (typeof t.localRoot === "string" || typeof t.localRootDesktop === "string" || typeof t.localRootMobile === "string")) as LanSyncTask[];
 }
 
 export function serializeLanSyncTasks(tasks: LanSyncTask[]): string {
@@ -1691,8 +1709,11 @@ export async function verifyRemoteContentHash(bytes: Uint8Array, remoteHash?: st
     if (!raw) return true;
     const h = raw.toLowerCase();
     if (h.startsWith("sha256:")) {
+        // sha256Hex 已经自带 "sha256:" 前缀,这里要整串比较;
+        // 旧实现拿带前缀的值去比 slice 掉前缀的远端哈希,恒不相等,
+        // 结果是所有整文件拉取都被判成「内容哈希不一致」而拒绝写入。
         const actual = await sha256Hex(bytes);
-        return !!actual && actual.toLowerCase() === h.slice("sha256:".length);
+        return !!actual && actual.toLowerCase() === h;
     }
     if (h.startsWith("sha1:")) {
         const actual = await sha1Hex(bytes);
