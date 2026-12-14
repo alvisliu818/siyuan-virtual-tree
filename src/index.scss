@@ -18428,6 +18428,25 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-weight: 500;
 }
 
+/* 「虚拟树定位」小胶囊:资源管理器定位是整行点击,这是行内第二个动作 */
+.syfe-dl-tree {
+    flex: none;
+    margin-left: 4px;
+    padding: 0 6px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+    color: var(--b3-theme-primary);
+    font-size: 11px;
+    line-height: 17px;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+}
+.syfe-dl-tree:hover {
+    background: var(--b3-list-hover);
+    border-color: var(--b3-theme-primary);
+}
+
 /* === 同步目录范围树 === */
 .syfe-scopetree {
     display: flex;

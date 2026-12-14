@@ -11,6 +11,7 @@ import {getBlockAttrs, querySQL} from "../api/file";
 import {getNativeRequire} from "../utils/native-require";
 import {isMobileFrontend} from "../utils/platform";
 import {DOC_LINK_ATTR_PATHS} from "../api/doc-link-placements";
+import {locatePathInMountTree, mountScopeFor} from "../utils/mount-scope";
 
 const CACHE_MS = 3000;
 const existenceCache = new Map<string, {exists: boolean; ts: number}>();
@@ -95,6 +96,26 @@ function revealPath(path: string): void {
     }
 }
 
+/**
+ * 「虚拟树定位」入口:文件还在、且能落到虚拟文档树的某个挂载根下时才给。
+ * 两处 UI(属性面板胶囊 / 链接清单面板)共用,保证判定与文案不漂移。
+ */
+export function buildMountLocateChip(path: string, exists: boolean, extraClass = ""): HTMLElement | null {
+    if (!exists) return null;
+    const hit = mountScopeFor(path);
+    if (!hit) return null;
+    const chip = document.createElement("span");
+    chip.className = `syfe-dl-tree${extraClass ? " " + extraClass : ""}`;
+    chip.textContent = "虚拟树定位";
+    chip.title = `在虚拟文档树中定位到该文件\n挂载点:${hit.root}`;
+    chip.addEventListener("click", e => {
+        e.preventDefault();
+        e.stopPropagation();
+        locatePathInMountTree(path);
+    });
+    return chip;
+}
+
 function buildRow(path: string): HTMLElement {
     const exists = pathExists(path);
     const row = document.createElement("div");
@@ -124,6 +145,10 @@ function buildRow(path: string): HTMLElement {
         badge.textContent = "文件不存在";
         badge.style.cssText = "flex:none;color:#d04a4a;font-weight:500;";
         row.append(badge);
+    } else {
+        // 资源管理器定位是整行点击,这里在右侧补一个「虚拟树定位」
+        const chip = buildMountLocateChip(path, exists);
+        if (chip) row.append(chip);
     }
     row.style.cssText = "display:flex;align-items:center;gap:6px;font-size:12px;line-height:20px;cursor:pointer;";
     row.addEventListener("click", e => {
