@@ -5,6 +5,8 @@ import {extname, SIYUAN_ROOT} from "./utils/path";
 // 插件名(与 plugin.json 的 name 一致)。插件数据存储目录 data/storage/petal/<名>/ 由它拼出,
 // 深层模块拿不到 plugin 实例,只能按约定硬编码。
 export const PLUGIN_NAME = "siyuan-virtual-tree";
+// 局域网/OneDrive 同步任务配置变化:虚拟文档树据此刷新行末同步状态圆点
+export const SYNC_TASKS_CHANGED_EVENT = "syfe:sync-tasks-changed";
 
 export const TAB_TYPE = "siyuan-file-editor-tab";
 export const IMAGE_TAB_TYPE = "siyuan-file-editor-image";

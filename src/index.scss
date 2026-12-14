@@ -5160,6 +5160,33 @@ button.syfe-editor__arrow--exp:hover {
     }
 }
 
+// 行末同步状态圆点:局域网(绿)/ OneDrive(蓝)。点本身带 title,悬停显示
+// 「已在局域网同步」「已在 OneDrive 同步」;放在「查看引用」按钮之后,始终右对齐。
+.syfe-mtree__sync-dots {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: 2px;
+}
+
+.syfe-mtree__sync-dot {
+    flex: 0 0 auto;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px var(--b3-theme-background);
+    cursor: default;
+}
+
+.syfe-mtree__sync-dot--lan {
+    background: #2e9e6b;
+}
+
+.syfe-mtree__sync-dot--od {
+    background: #3b82f6;
+}
+
 // 展开的行不做任何背景/阴影处理:层级靠缩进和箭头表达,
 // 给展开行加背景会被误读成"阴影/变亮"(与思源原生文档树一致:无背景)
 .syfe-mtree__row--open {

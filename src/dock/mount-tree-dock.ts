@@ -3,7 +3,7 @@
 // 支持嵌套挂载(把条目挂到另一个挂载项下),可随时取消挂载。
 // 数据层 src/mount-tree.ts(virtual-tree.json);结构变化派发 syfe:mount-tree-changed 自动重绘。
 import {Menu, Dialog, confirm, showMessage} from "siyuan";
-import {MOUNT_TREE_DOCK_TYPE, IMAGE_EXTENSIONS, getMediaKind} from "../constants";
+import {MOUNT_TREE_DOCK_TYPE, IMAGE_EXTENSIONS, getMediaKind, SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {readDir, querySQL, readTextFile, createDocWithMd, lsNotebooks} from "../api/file";
 import {clearGitRepoCache} from "../api/git-repo";
 import {DirEntry} from "../types";
@@ -56,6 +56,7 @@ import {requestPermanentPreview} from "../tabs/preview-tab";
 import {mountPayload, promptMountPathDialog, pickBlockDialog, showMountTargetMenu, ensureTargetMountItem, ensureFileMountItem, ensureFileMountItemInChain, MountChainStep} from "../components/mount-menu";
 import {openMergeMountDialog} from "../components/merge-mount-dialog";
 import {isMergePath} from "../utils/merge-mount";
+import {collectSyncBadgeTargets, syncBadgeKindsForPath, syncDotsHTML, SyncBadgeTarget} from "../utils/sync-badges";
 import {
     getRoots,
     findMountItem,
@@ -411,6 +412,7 @@ export interface MountTreeDockInstance {
     _kernelWsHandler?: (e: any) => void;
     _pluginRef?: IPluginForMountTree;
     _tagsChangedHandler?: () => void;
+    _syncTasksChangedHandler?: () => void;
     _relationHandler?: () => void;
     _relationRebuildHandler?: () => void;
     // 定位事件(window 级监听,destroy 必须反注册):面板重建后旧闭包若还订阅着,
@@ -519,6 +521,13 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             self._prefetchFailed = new Set<string>();
             self._nbIcons = new Map<string, string>();
             self._blockMeta = new Map<string, {type: string; subtype: string; markdown: string; name: string}>();
+            // 行末同步状态圆点:任务配置变化时重算(见 SYNC_TASKS_CHANGED_EVENT)
+            let syncBadgeTargets: SyncBadgeTarget[] = collectSyncBadgeTargets(plugin.config);
+            const refreshSyncBadges = () => {
+                syncBadgeTargets = collectSyncBadgeTargets(plugin.config);
+            };
+            const syncDotsFor = (path: string): string =>
+                syncDotsHTML(syncBadgeKindsForPath(path, syncBadgeTargets));
 
             // 标签筛选状态(与文件面板一致:多选标签 = 或关系;"全部"= 只要打过任意标签)
             let tagSel: string[] = [];
@@ -1685,6 +1694,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 const LINK_BTN = linkBtnHTML();
                 if (!self._listEl || typeViewLoading) return;
                 typeViewLoading = true;
+                refreshSyncBadges();
                 listEl.innerHTML = `<li class="syfe-mtree__row syfe-mtree__row--loading">收集文件中…</li>`;
                 try {
                     const files = await collectTypeFiles();
@@ -1706,7 +1716,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     const fileRow = (f: {path: string; name: string}) => {
                         const i = idx++;
                         rows.push({kind: "file", path: f.path, name: f.name, isDir: false, depth: 0, expanded: false});
-                        return `<li class="syfe-mtree__row" data-idx="${i}" style="padding-left:20px" title="${escapeHTML(f.path)}"><span class="syfe-mtree__icon">${fileIconHTML(f.name)}</span><span class="syfe-mtree__text"><span class="syfe-mtree__name">${escapeHTML(f.name)}</span></span>${LINK_BTN}</li>`;
+                        return `<li class="syfe-mtree__row" data-idx="${i}" style="padding-left:20px" title="${escapeHTML(f.path)}"><span class="syfe-mtree__icon">${fileIconHTML(f.name)}</span><span class="syfe-mtree__text"><span class="syfe-mtree__name">${escapeHTML(f.name)}</span></span>${LINK_BTN}${syncDotsFor(f.path)}</li>`;
                     };
                     for (const g of visible) {
                         if (g.files.length === 0) continue;
@@ -1731,6 +1741,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             const render = () => {
                 const LINK_BTN = linkBtnHTML();
                 if (!self._listEl) return; // 已销毁
+                refreshSyncBadges();
                 const focusBar = focusBarHTML();
                 if (typeViewOn) {
                     void renderTypeView();
@@ -1834,6 +1845,9 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         } else {
                             icon = docTreeIconHTML(cachedDocIcon(it.targetId!) || "", r.hasChildren ? "folder" : "file");
                         }
+                        const dots = it.kind === "file"
+                            ? syncDotsFor(it.path || "")
+                            : (it.kind === "notebook" && it.targetId ? syncDotsFor("/data/" + it.targetId) : "");
                         return `
                         <li class="syfe-mtree__row syfe-mtree__row--mount${r.expanded ? " syfe-mtree__row--open" : ""}${mountLocateFlashUid === r.uid ? " syfe-mtree__row--flash" : ""}"
                             data-idx="${i}" data-mount-uid="${escapeHTML(r.uid)}" draggable="${dragMode ? "true" : "false"}"
@@ -1845,7 +1859,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                                 <span class="syfe-mtree__name">${escapeHTML(name)}</span>
                                 ${sub ? `<span class="syfe-mtree__sub">${escapeHTML(sub)}</span>` : ""}
                             </span>
-                            ${LINK_BTN}
+                            ${LINK_BTN}${dots}
                         </li>`;
                     }
                     if (r.kind === "file") {
@@ -1864,7 +1878,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             ${arrow}
                             <span class="syfe-mtree__icon">${icon}</span>
                             <span class="syfe-mtree__name">${escapeHTML(r.name)}</span>
-                            ${LINK_BTN}
+                            ${LINK_BTN}${syncDotsFor(r.path)}
                         </li>`;
                     }
                     if (r.kind === "doc") {
@@ -3549,6 +3563,11 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             self._tagsChangedHandler = tagsChangedHandler;
             window.addEventListener(TAGS_CHANGED_EVENT, tagsChangedHandler);
 
+            // 同步任务增删/修改 → 重算覆盖范围,刷新行末圆点
+            const syncTasksChangedHandler = () => render();
+            self._syncTasksChangedHandler = syncTasksChangedHandler;
+            window.addEventListener(SYNC_TASKS_CHANGED_EVENT, syncTasksChangedHandler);
+
             // 引用关系树:开关切换(设置保存时派发)→ 重建或清空
             const relationToggleHandler = () => {
                 ensureRelationTree();
@@ -3745,6 +3764,10 @@ export function mountTreePanelDestroy(self: MountTreeDockInstance): void {
             if (self._tagsChangedHandler) {
                 window.removeEventListener(TAGS_CHANGED_EVENT, self._tagsChangedHandler);
                 self._tagsChangedHandler = undefined;
+            }
+            if (self._syncTasksChangedHandler) {
+                window.removeEventListener(SYNC_TASKS_CHANGED_EVENT, self._syncTasksChangedHandler);
+                self._syncTasksChangedHandler = undefined;
             }
             if (self._relationHandler) {
                 window.removeEventListener(SYFE_RELATION_TREE_CHANGED_EVENT, self._relationHandler);

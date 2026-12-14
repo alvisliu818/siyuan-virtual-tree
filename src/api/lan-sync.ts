@@ -38,6 +38,7 @@ import {recordLanSyncEvent} from "./lan-sync-events";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
+import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
 type PluginWithConfig = Plugin & {config: any};
@@ -207,6 +208,8 @@ export async function saveLanSyncTasks(plugin: PluginWithConfig, tasks: LanSyncT
     plugin.config.lanSyncTasks = serializeLanSyncTasks(tasks);
     const {saveConfig} = await import("../utils/config");
     await saveConfig(plugin, plugin.config);
+    // 虚拟文档树行末圆点依赖任务范围,任务变化后立即重绘
+    window.dispatchEvent(new CustomEvent(SYNC_TASKS_CHANGED_EVENT));
     // 任务增删/换根后,服务端共享根监听也要跟着换
     if (server) watchServerRoots(plugin);
 }
