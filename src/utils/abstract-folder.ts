@@ -50,6 +50,8 @@ export interface VirtualFolderSettings {
     maxDocs: number;
     /** 工具栏收起后，指针在顶部停留多久展开（毫秒）；0 = 立即 */
     barHoverDelayMs: number;
+    /** 工具栏是否自动隐藏（默认隐藏，指针在顶部停留才展开）；false = 常显 */
+    barAutoHide: boolean;
     groups: VirtualFolderGroup[];
 }
 
@@ -116,6 +118,7 @@ export interface VirtualFolderPatch {
     excludedPaths?: string[];
     maxDocs?: number;
     barHoverDelayMs?: number;
+    barAutoHide?: boolean;
     groups?: VirtualFolderGroup[];
 }
 
@@ -382,6 +385,7 @@ export function readVirtualFolderSettings(plugin?: any): VirtualFolderSettings {
         excludedPaths: splitList(excluded, []),
         maxDocs: Number.isFinite(maxDocs) && maxDocs > 0 ? Math.min(50000, Math.floor(maxDocs)) : DEFAULT_MAX_DOCS,
         barHoverDelayMs: normalizeBarHoverDelay(configValue(plugin, "abstractFolderBarHoverDelayMs")),
+        barAutoHide: configValue(plugin, "abstractFolderBarAutoHide") !== false,
         groups: parseGroups(configValue(plugin, "abstractFolderGroups")),
     };
 }
@@ -403,6 +407,7 @@ export async function saveVirtualFolderSettings(plugin: any, patch: VirtualFolde
     if (patch.excludedPaths !== undefined) next.abstractFolderExcludedPaths = patch.excludedPaths.join("\n");
     if (patch.maxDocs !== undefined) next.abstractFolderMaxDocs = patch.maxDocs;
     if (patch.barHoverDelayMs !== undefined) next.abstractFolderBarHoverDelayMs = patch.barHoverDelayMs;
+    if (patch.barAutoHide !== undefined) next.abstractFolderBarAutoHide = patch.barAutoHide;
     if (patch.groups !== undefined) next.abstractFolderGroups = JSON.stringify(patch.groups);
     plugin.config = next;
     await saveConfig(plugin, next as any);
