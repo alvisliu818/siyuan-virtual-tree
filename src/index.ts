@@ -122,8 +122,10 @@ import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAg
 import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus} from "./api/lan-sync-runtime";
 import {listLanSyncEvents} from "./api/lan-sync-events";
+import {buildLanSyncDiagnosticsReport} from "./api/lan-sync-diagnostics";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
 import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
+import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
 import {startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
@@ -3012,6 +3014,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 打开局域网实时事件窗口 */
     openLanSyncEvents(): void {
         openLanSyncEventsDialog();
+    }
+
+    /** 调试/诊断:生成局域网同步诊断报告 */
+    async lanSyncDiagnostics(): Promise<string> {
+        return buildLanSyncDiagnosticsReport(this as any);
+    }
+
+    /** 打开局域网同步诊断窗口 */
+    openLanSyncDiagnostics(): void {
+        openLanSyncDiagnosticsDialog(this as any);
     }
 
     async runOdSyncById(id: string, preview = false): Promise<string> {
