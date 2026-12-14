@@ -35,6 +35,8 @@ import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, forwardToAgent, handleAgentUpgrade} from "./lan-sync-agent";
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
 import {recordLanSyncEvent} from "./lan-sync-events";
+import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
+import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
@@ -145,6 +147,8 @@ export interface LanSyncTask {
     scopeId?: string;
     /** 显式允许本任务同步桌面端默认忽略路径(如 data/external);仅本任务生效 */
     allowIgnoredPath?: boolean;
+    /** 链路加密(AES-256-GCM,密钥由对端令牌派生);两端都需为 0.6.20+ */
+    encrypt?: boolean;
     lastSyncTs?: number;
 }
 
@@ -378,14 +382,34 @@ function serverRoots(plugin?: PluginWithConfig): Array<{id: string; name: string
 }
 
 function json(res: any, code: number, data: any): void {
-    const body = JSON.stringify(data);
-    res.writeHead(code, {
+    const headers = {
         "Content-Type": "application/json; charset=utf-8",
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "Content-Type, x-lansync-token",
+        "Access-Control-Allow-Headers": "Content-Type, x-lansync-token, x-lansync-enc",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    });
-    res.end(body);
+    };
+    const secret = (res as any).__lansyncEncSecret;
+    if (secret) {
+        // 加密响应是异步的:调用方无需 await;错误仍以明文 JSON 返回,
+        // 避免客户端因为解密失败而看不到真正的 401/404。
+        void encryptLanPayload(data, secret).then(payload => {
+            res.writeHead(code, {...headers, [LAN_SYNC_ENC_HEADER]: "1"});
+            res.end(JSON.stringify(payload));
+        }).catch(e => {
+            res.writeHead(500, headers);
+            res.end(JSON.stringify({error: `加密响应失败: ${(e as Error)?.message || e}`}));
+        });
+        return;
+    }
+    res.writeHead(code, headers);
+    res.end(JSON.stringify(data));
+}
+
+async function readJsonBody(req: any, res: any): Promise<any> {
+    const raw = (await readBody(req)).toString("utf8") || "{}";
+    const secret = (res as any).__lansyncEncSecret;
+    if (secret) return JSON.parse(await decryptLanJsonText(raw, secret) || "{}");
+    return JSON.parse(raw);
 }
 
 function readBody(req: any): Promise<Buffer> {
@@ -456,6 +480,10 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     if (!serverToken || token !== serverToken) {
         json(res, 401, {error: "令牌不匹配"});
         return;
+    }
+    // 客户端要求加密:用同一个令牌派生 AES 密钥,响应由 json() 统一加密。
+    if (String(req.headers[LAN_SYNC_ENC_HEADER] || "") === "1") {
+        (res as any).__lansyncEncSecret = serverToken;
     }
     const roots = serverRoots();
     const findRoot = (id: string) => {
@@ -595,7 +623,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     }
     if (pathname === "/api/lan-sync/write" && req.method === "POST") {
         try {
-            const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+            const body = await readJsonBody(req, res);
             if (body.offset !== undefined && body.offset !== null && findAgentForRoot(String(body.rootId || ""))) {
                 json(res, 400, {error: "设备隧道不支持分片上传,请使用桌面端共享根"});
                 return;
@@ -706,7 +734,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     }
     if (pathname === "/api/lan-sync/delete" && req.method === "POST") {
         try {
-            const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+            const body = await readJsonBody(req, res);
             if (await tryAgentRoute("delete", String(body.rootId || ""), {rel: String(body.path || "")})) return;
             const abs = findRoot(String(body.rootId || ""));
             const rel = String(body.path || "");
@@ -848,9 +876,20 @@ export function lanRevisionWsUrl(task: LanSyncTask): string {
 // 大文件同步耗时,超时放宽到 300s;移动端 agent 扫描大目录也走这条链路
 async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | "POST", body?: string, timeoutMs = 300000): Promise<any> {
     const headers = remoteHeaders(task);
+    const secret = task.remoteToken || (window as any).syfePlugin?.config?.lanSyncToken || "";
+    const secure = task.encrypt === true && lanEncryptionSupported();
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const resp = await localHttp(remoteUrl(task, pathQuery), method, headers, body ?? null, timeoutMs);
-    const text = new TextDecoder("utf-8").decode(new Uint8Array(resp.bytes));
+    if (secure) headers[LAN_SYNC_ENC_HEADER] = "1";
+    const sendBody = secure && body ? await encryptLanJsonText(body, secret) : body;
+    const resp = await localHttp(remoteUrl(task, pathQuery), method, headers, sendBody ?? null, timeoutMs);
+    let text = new TextDecoder("utf-8").decode(new Uint8Array(resp.bytes));
+    if (secure && text) {
+        try {
+            text = await decryptLanJsonText(text, secret);
+        } catch (e) {
+            throw new Error(`解密对端响应失败(请确认两端令牌一致): ${(e as Error)?.message || e}`);
+        }
+    }
     let data: any = null;
     try {
         data = text ? JSON.parse(text) : null;
@@ -1997,11 +2036,22 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     }
     if (!rels.length) onProgress?.("没有需要同步的差异");
 
+    // 删除墓碑:同一路径被删除后 30 天内,旧 mtime 的内容不允许被推回/拉回。
+    // 用户删除后重新创建同名文件时 mtime 更新,墓碑自动失效。
+    const tombstoneBlocks = async (rel: string, mtimeMs?: number): Promise<boolean> => {
+        if (preview) return false;
+        const deletedAt = await getLanTombstone(plugin, taskId, rel);
+        return deletedAt !== undefined && (!mtimeMs || mtimeMs <= deletedAt);
+    };
+
     // 推送(本地读→远端写→按远端真实 mtime/size/hash 记基线)
     const doPush = async (rel: string, meta: FileMeta): Promise<void> => {
         if (choices?.[rel] === "skip") {
             report.skipped.push(`${rel}(用户跳过)`);
             return;
+        }
+        if (await tombstoneBlocks(rel, meta.mtimeMs)) {
+            throw new Error("路径有删除墓碑,拒绝把旧内容推送复活");
         }
         let wr: {size: number; mtimeMs: number; hash?: string} | undefined;
         let localHash = meta.hash;
@@ -2048,6 +2098,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             }
         }
         report.pushed.push(rel);
+        if (!preview) await clearLanTombstone(plugin, taskId, rel);
         commit(rel, {
             size: meta.size,
             localMtime: meta.mtimeMs,
@@ -2073,6 +2124,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (choices?.[rel] === "skip") {
             report.skipped.push(`${rel}(用户跳过)`);
             return;
+        }
+        if (await tombstoneBlocks(rel, rmeta.mtimeMs)) {
+            throw new Error("路径有删除墓碑,拒绝把旧内容拉回");
         }
         // 大文件走分片下载:先落 .lansync-part 断点文件,到齐后 rename 成正式文件。
         // 中途断网/退出时断点保留,下一次从 partSize 继续,不重下整个文件。
@@ -2137,6 +2191,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             throw new Error(`写入后校验失败(期望 ${rmeta.size} 字节,实际 ${st ? st.size : "无"})`);
         }
         report.pulled.push(rel);
+        if (!preview) await clearLanTombstone(plugin, taskId, rel);
         // 数据已在手,顺手算本地哈希(>8MB 不算,与 scan 口径一致)
         let localHash: string | undefined;
         if (rmeta.size <= HASH_MAX_BYTES) {
@@ -2294,6 +2349,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             continue;
         }
         if (l && !r) {
+            if (await tombstoneBlocks(rel, l.mtimeMs)) {
+                plan(rel, "skip", l, undefined, "删除墓碑:旧内容不复活");
+                report.skipped.push(`${rel}(删除墓碑,旧内容不复活)`);
+                commit(rel, null);
+                continue;
+            }
             if (b) {
                 const everRemote = b.remoteSize > 0 || b.remoteMtime > 0;
                 // 远端已删、本地还在:本地已改 → 推送重建远端;未改 → 只报告保留基线
@@ -2340,6 +2401,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                                     }
                                 }
                                 await localFs.remove(localRoot, rel);
+                                if (!preview) await addLanTombstone(plugin, taskId, rel, Date.now(), "local-delete");
                                 report.deletedLocal.push(rel);
                                 commit(rel, null);
                             } catch (e) {
@@ -2394,6 +2456,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             continue;
         }
         if (!l && r) {
+            if (await tombstoneBlocks(rel, r.mtimeMs)) {
+                plan(rel, "skip", undefined, r, "删除墓碑:旧内容不复活");
+                report.skipped.push(`${rel}(删除墓碑,旧内容不复活)`);
+                commit(rel, null);
+                continue;
+            }
             if (b && !forcePullPaths?.has(rel)) {
                 // 本地已删、远端还在 → 提交远端删除(基线不再保留该条目,删除定案)
                 const choice = choices?.[rel];
@@ -2408,6 +2476,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     if (!preview) {
                         try {
                             const remoteId = await remote.remove(rel);
+                            if (!preview) await addLanTombstone(plugin, taskId, rel, Date.now(), "remote-delete");
                             report.deletedRemote.push(rel);
                             commit(rel, null);
                             if (remoteId) await onRemoteDeleted?.(rel, String(remoteId));

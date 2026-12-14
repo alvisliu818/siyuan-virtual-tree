@@ -134,8 +134,11 @@ import {openDocLinkPanel} from "./components/doc-link-panel";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
+import {clearLanTombstones, listLanTombstones} from "./api/lan-sync-tombstones";
+import {lanEncryptionSupported} from "./api/lan-sync-crypto";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
+import {openLanPairingDialog} from "./components/lan-sync-pairing-dialog";
 import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
 import {openWebdavSyncDialog} from "./components/webdav-sync-dialog";
 import {startWebdavAutoSync, stopWebdavAutoSync} from "./api/webdav-sync";
@@ -3022,6 +3025,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return JSON.stringify(entries.map(({dataBase64, ...meta}: any) => meta));
     }
 
+    /** 调试/诊断:删除墓碑列表 */
+    async lanSyncTombstones(): Promise<string> {
+        return JSON.stringify(await listLanTombstones(this));
+    }
+
+    /** 调试/诊断:清空删除墓碑 */
+    async clearLanSyncTombstones(): Promise<void> {
+        await clearLanTombstones(this);
+    }
+
+    /** 当前环境是否支持 AES-GCM 链路加密 */
+    lanSyncCryptoSupported(): boolean {
+        return lanEncryptionSupported();
+    }
+
     /** 调试/诊断:按 id 删除一条同步版本记录 */
     async removeLanSyncVersion(id: string): Promise<void> {
         await removeOdVersion(this, id);
@@ -5193,6 +5211,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             });
             row.appendChild(code);
             row.appendChild(copy);
+            const qr = document.createElement("button");
+            qr.className = "b3-button b3-button--text";
+            qr.textContent = "二维码";
+            qr.addEventListener("click", () => {
+                const text = buildLanConnectionString(port, token, ip);
+                if (!text || !token) {
+                    showMessage("二维码需要完整连接串:请先保存设置或点「生成新令牌」", 3500, "error");
+                    return;
+                }
+                openLanPairingDialog(text, `局域网配对 · ${ip}`);
+            });
+            row.appendChild(qr);
             el.appendChild(row);
         }
         const bottom = document.createElement("div");

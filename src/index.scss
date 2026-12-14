@@ -302,6 +302,55 @@ span.syfe-mount__icon {
     font-size: 12px;
 }
 
+.syfe-lanpair {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    height: 100%;
+    box-sizing: border-box;
+}
+
+.syfe-lanpair__qr {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 300px;
+    height: 300px;
+    padding: 10px;
+    border-radius: 8px;
+    background: #fff;
+    box-sizing: border-box;
+}
+
+.syfe-lanpair__qr svg {
+    width: 100%;
+    height: 100%;
+}
+
+.syfe-lanpair__hint {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.6;
+    text-align: center;
+}
+
+.syfe-lanpair__text {
+    width: 100%;
+    height: 82px;
+    resize: none;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    word-break: break-all;
+}
+
+.syfe-lanpair__actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+}
+
 /* OneDrive「云端有、本地没有」选择性拉取面板 */
 .syfe-odmissing {
     display: flex;

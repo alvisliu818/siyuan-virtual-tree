@@ -25,6 +25,8 @@ import {
 import {isMobileFrontend} from "../utils/platform";
 import {DISCOVERY_PORT, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery} from "../api/lan-sync-discovery";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
+import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
+import {lanEncryptionSupported} from "../api/lan-sync-crypto";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -66,6 +68,7 @@ export function openLanSyncDialog(plugin: any): void {
                                 <span>连接串</span>
                                 <input class="b3-text-field" id="syfe-ls-conn" placeholder="粘贴 syfe-lan://192.168.1.20:39099?token=..." style="flex:1" />
                                 <button class="b3-button b3-button--text" id="syfe-ls-conn-apply">应用</button>
+                                <button class="b3-button b3-button--text" id="syfe-ls-conn-qr">二维码</button>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>发现设备</span>
@@ -98,6 +101,13 @@ export function openLanSyncDialog(plugin: any): void {
                                 <label class="syfe-lansync__check" title="只对本任务放行；不修改设置里的全局忽略路径">
                                     <input id="syfe-ls-allow-ignored" type="checkbox" />
                                     允许同步默认忽略路径（如 data/external）
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>传输加密</span>
+                                <label class="syfe-lansync__check" title="AES-256-GCM，密钥由对端令牌派生；两端都要升级到支持加密的版本">
+                                    <input id="syfe-ls-encrypt" type="checkbox" />
+                                    AES-256-GCM 链路加密（两端都需升级）
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
@@ -158,6 +168,12 @@ export function openLanSyncDialog(plugin: any): void {
     const cancelBtn = q("#syfe-ls-cancel") as HTMLButtonElement;
 
     const mobile = isMobileFrontend();
+    if (!lanEncryptionSupported()) {
+        const enc = q("#syfe-ls-encrypt") as HTMLInputElement;
+        enc.disabled = true;
+        enc.checked = false;
+        enc.parentElement?.setAttribute("title", "当前环境不支持 AES-GCM(需要 WebCrypto 或桌面端 Node);升级思源/系统后可启用");
+    }
     if (mobile) {
         const live = q("#syfe-ls-live") as HTMLInputElement;
         // 移动端没有 Node fs.watch,但可以订阅对端 WebSocket revision 并在收到通知后拉取;
@@ -200,6 +216,7 @@ export function openLanSyncDialog(plugin: any): void {
         (q("#syfe-ls-dir") as HTMLSelectElement).value = t?.direction || "both";
         inputOf("#syfe-ls-auto").value = t ? String(t.autoMinutes || 0) : "";
         inputOf("#syfe-ls-live").checked = t?.liveSync === true;
+        inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
         inputOf("#syfe-ls-allow-ignored").checked = t?.allowIgnoredPath === true;
         inputOf("#syfe-ls-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
         fillSyncProfileSelect(q("#syfe-ls-scope-profile") as HTMLSelectElement, syncProfiles.profiles, t?.scopeId || syncProfiles.defaultId);
@@ -272,6 +289,7 @@ export function openLanSyncDialog(plugin: any): void {
             excludeRules: taOf("#syfe-ls-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-ls-auto").value) || 0)),
             liveSync: inputOf("#syfe-ls-live").checked,
+            encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
             allowIgnoredPath: inputOf("#syfe-ls-allow-ignored").checked || undefined,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
             scopeId: (q("#syfe-ls-scope-profile") as HTMLSelectElement).value !== "__new__"
@@ -350,6 +368,14 @@ export function openLanSyncDialog(plugin: any): void {
     });
 
     q("#syfe-ls-conn-apply").addEventListener("click", applyConnectionString);
+    q("#syfe-ls-conn-qr").addEventListener("click", () => {
+        const text = inputOf("#syfe-ls-conn").value.trim();
+        if (!text) {
+            showMessage("先把连接串粘贴到输入框,或到设置页「连接信息」里生成二维码", 3500, "error");
+            return;
+        }
+        openLanPairingDialog(text, "局域网任务配对");
+    });
     inputOf("#syfe-ls-conn").addEventListener("keydown", (e: KeyboardEvent) => {
         if (e.key === "Enter") applyConnectionString();
     });
