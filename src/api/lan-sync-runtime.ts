@@ -28,7 +28,7 @@ import {deviceLocalRoot} from "../utils/sync-root";
 import {recordLanSyncRun} from "./lan-diagnostics";
 import type {LanSyncRunTrigger} from "./lan-diagnostics";
 import {recordLanSyncEvent} from "./lan-sync-events";
-import {recordOdVersion} from "./od-versions";
+// 局域网同步不写内容版本(见 runLanSync 内 contentHooks 注释)
 import {notifyAgentSynced} from "./lan-sync-agent";
 
 type PluginWithConfig = Plugin & {config: any};
@@ -293,16 +293,10 @@ export async function runLanSync(
         }, {
             choices: options?.choices,
             signal: controller.signal,
-            // 局域网同步也接入本机版本回收站:拉取/推送后的内容、冲突丢弃、
-            // 删除本机前的内容都会按 30 天/64MB 上限留档。
-            contentHooks: preview ? undefined : {
-                onSyncedVersion: (rel, dataBase64, size) =>
-                    recordOdVersion(plugin, task, rel, dataBase64, "base", `同步内容 ${size} B`),
-                onDiscardedLocal: (rel, dataBase64, size, note) =>
-                    recordOdVersion(plugin, task, rel, dataBase64, "discardedLocal", note),
-                onLocalDelete: (rel, dataBase64, size) =>
-                    recordOdVersion(plugin, task, rel, dataBase64, "localDeleted", `删除前 ${size} B`),
-            },
+            // 局域网同步不写「内容版本」:批量首同步会给每个文件补一条记录,
+            // 而版本库是单份 JSON、每次 flush 整份重写(实测已到 80MB+),
+            // 会把渲染进程主线程卡死。需要版本留档时用 OneDrive 同步侧。
+            contentHooks: undefined,
         });
         const paused = !!report.cancelled && active.intent === "pause";
         const cancelled = !!report.cancelled;

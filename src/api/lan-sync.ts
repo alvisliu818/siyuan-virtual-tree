@@ -119,6 +119,8 @@ export function isTransientSyncError(e: unknown): boolean {
 // 单文件传输上限:桌面端分片后续传,不再设固定上限(实际受磁盘剩余空间与文件系统限制)。
 // 移动端仍受内核整文件 base64 通道约束,默认 20MB,可在设置里放宽到 50/100MB。
 const MAX_FILE_BYTES = Number.MAX_SAFE_INTEGER;
+// 设备隧道(agent:xxx 共享根)单请求上限:整个文件走一个 WS 消息,过大直接卡死两端
+const AGENT_TUNNEL_MAX_FILE_BYTES = 48 * 1024 * 1024;
 const MOBILE_MAX_FILE_MB_DEFAULT = 20;
 const MOBILE_MAX_FILE_MB_CHOICES = [20, 50, 100];
 // 大文件分片大小:base64 后约 5.4MB/请求,断点续传的最小单位
@@ -1047,12 +1049,20 @@ export async function lanRemoteRevision(task: LanSyncTask): Promise<LanRemoteRev
 }
 
 async function lanList(task: LanSyncTask): Promise<Record<string, {size: number; mtimeMs: number}>> {
-    const data = await remoteJson(task, `/api/lan-sync/list?rootId=${encodeURIComponent(task.remoteRootId)}`, "GET");
-    return data?.files || {};
+    try {
+        const data = await remoteJson(task, `/api/lan-sync/list?rootId=${encodeURIComponent(task.remoteRootId)}`, "GET");
+        return data?.files || {};
+    } catch (e) {
+        throw new Error(`列举对端目录失败: ${(e as Error)?.message || e}`);
+    }
 }
 
 async function lanRead(task: LanSyncTask, rel: string): Promise<{data: string; mtimeMs: number; size: number}> {
-    return await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET");
+    try {
+        return await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET");
+    } catch (e) {
+        throw new Error(`读取对端「${rel}」失败: ${(e as Error)?.message || e}`);
+    }
 }
 
 // 分片读取:offset/length 以字节计,服务端返回 total/eof 供客户端校验进度
@@ -1085,7 +1095,12 @@ async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string,
 }
 
 async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number}> {
-    const body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs}));
+    let body: any;
+    try {
+        body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs}));
+    } catch (e) {
+        throw new Error(`写入对端「${rel}」失败: ${(e as Error)?.message || e}`);
+    }
     // 服务端 utimes 后回读的真实值;agent 隧道同形状
     return {size: Number(body?.size) || 0, mtimeMs: Number(body?.mtimeMs) || 0};
 }
@@ -1781,31 +1796,42 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     // 按本机平台取根:同一份配置里桌面端/移动端各有一份目录
     const root = deviceLocalRoot(task);
     if (!root) throw new Error(`任务「${taskId}」没有配置本机目录`);
+    let rel = "";
     if (op === "list") {
-        return {files: await kernelSyncFs.scan(root, rel => relPathAllowed(task, rel))};
-    }
-    const rel = String(args?.rel || "");
-    if (!rel || rel.includes("..")) throw new Error("参数无效");
-    if (op === "read") {
-        const buf = await kernelSyncFs.read(root, rel);
-        const st = await kernelSyncFs.stat(root, rel);
-        return {data: buf.dataBase64, size: buf.size, mtimeMs: st?.mtimeMs || 0};
-    }
-    if (op === "write") {
-        await kernelSyncFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0);
-        const st = await kernelSyncFs.stat(root, rel);
-        return {ok: true, size: st?.size || 0, mtimeMs: st?.mtimeMs || 0};
-    }
-    if (op === "delete") {
-        // 对端(桌面)发起的删除:本机只移入插件回收站,不做物理删除
-        const full = joinPath(root, rel);
-        let isDir = false;
         try {
-            await readDir(full);
-            isDir = true;
-        } catch { /* 文件 */ }
-        await deleteToTrash(full, isDir, {forcePluginTrash: true});
-        return {ok: true};
+            return {files: await kernelSyncFs.scan(root, r => relPathAllowed(task, r))};
+        } catch (e) {
+            throw new Error(`list ${root}: ${(e as Error)?.message || e}`);
+        }
+    }
+    rel = String(args?.rel || "");
+    if (!rel || rel.includes("..")) throw new Error("参数无效");
+    // 出错时把 op 和相对路径带回去:同步失败信息里只有内核原文("invalid file path")
+    // 时无法定位是哪个文件,排障成本极高。
+    try {
+        if (op === "read") {
+            const buf = await kernelSyncFs.read(root, rel);
+            const st = await kernelSyncFs.stat(root, rel);
+            return {data: buf.dataBase64, size: buf.size, mtimeMs: st?.mtimeMs || 0};
+        }
+        if (op === "write") {
+            await kernelSyncFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0);
+            const st = await kernelSyncFs.stat(root, rel);
+            return {ok: true, size: st?.size || 0, mtimeMs: st?.mtimeMs || 0};
+        }
+        if (op === "delete") {
+            // 对端(桌面)发起的删除:本机只移入插件回收站,不做物理删除
+            const full = joinPath(root, rel);
+            let isDir = false;
+            try {
+                await readDir(full);
+                isDir = true;
+            } catch { /* 文件 */ }
+            await deleteToTrash(full, isDir, {forcePluginTrash: true});
+            return {ok: true};
+        }
+    } catch (e) {
+        throw new Error(`${op} ${rel} → ${(e as Error)?.message || e}`);
     }
     throw new Error(`未知操作: ${op}`);
 }
@@ -3164,9 +3190,17 @@ export async function runLanSyncTask(
             pathFilter: syncScopeFilter(localRoot, resolveTaskSyncScope(plugin.config, task.scopeId)),
             preview,
             onProgress,
-            maxFileBytes: task.maxFileBytes && task.maxFileBytes > 0
-                ? Math.min(task.maxFileBytes, syncMaxFileBytes())
-                : syncMaxFileBytes(),
+            maxFileBytes: (() => {
+                const configured = task.maxFileBytes && task.maxFileBytes > 0
+                    ? Math.min(task.maxFileBytes, syncMaxFileBytes())
+                    : syncMaxFileBytes();
+                // 设备隧道把整个文件塞进一个 WS 帧(不分片),再大就会把两端内存打爆:
+                // 统一压到 48MB。超出的文件记 skipped,用户可改用桌面端直连/OneDrive。
+                if (String(task.remoteRootId || "").startsWith("agent:")) {
+                    return Math.min(configured, AGENT_TUNNEL_MAX_FILE_BYTES);
+                }
+                return configured;
+            })(),
             choices: options?.choices,
             signal: options?.signal,
             contentHooks: options?.contentHooks,
