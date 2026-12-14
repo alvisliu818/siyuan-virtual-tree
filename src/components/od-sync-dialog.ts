@@ -25,6 +25,7 @@ import {openOdRemoteOnlyDialog} from "./od-remote-only-dialog";
 import {showOpenDialog} from "../utils/open-dialog";
 import {isMobileFrontend} from "../utils/platform";
 import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot} from "../utils/sync-root";
+import {MOBILE_MIRROR_BASE} from "../utils/device-mirror";
 import {getScreenAwakeMode, isManualScreenAwake, setManualScreenAwake} from "../utils/screen-awake";
 import {saveConfig} from "../utils/config";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
@@ -144,6 +145,13 @@ export function openOdSyncDialog(plugin: any): void {
                                 <label class="syfe-lansync__check">
                                     <input id="syfe-od-live" type="checkbox" />
                                     本地文件变化后 3.5 秒自动同步(仅桌面端)
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>跟随删除</span>
+                                <label class="syfe-lansync__check" title="云端删掉某个文件后，本端没改动过的同路径文件也移入插件回收站（可恢复），不用逐条确认">
+                                    <input id="syfe-od-mirror-deletes" type="checkbox" />
+                                    云端删除后本端也删除（进插件回收站，可恢复）
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
@@ -294,11 +302,15 @@ export function openOdSyncDialog(plugin: any): void {
         inputOf("#syfe-od-name").value = t?.name || "";
         inputOf("#syfe-od-root").value = t ? deviceLocalRoot(t) : "";
         const other = otherPlatformRoot(t);
-        q("#syfe-od-root-scope").textContent = other.path ? `${other.label}用的是 ${other.path},本机修改不会改动它` : "";
+        const mirror = other.path.startsWith(`${MOBILE_MIRROR_BASE}/`);
+        q("#syfe-od-root-scope").textContent = other.path
+            ? `${other.label}用的是 ${other.path}${mirror ? "（按盘符自动映射，改本端目录会跟着更新）" : "，本机修改不会改动它"}`
+            : "";
         inputOf("#syfe-od-remote").value = t?.remotePath || "";
         (q("#syfe-od-dir") as HTMLSelectElement).value = t?.direction || "both";
         inputOf("#syfe-od-auto").value = t ? String(t.autoMinutes || 0) : "";
         inputOf("#syfe-od-live").checked = t?.liveSync === true;
+        inputOf("#syfe-od-mirror-deletes").checked = t?.mirrorDeletes === true;
         inputOf("#syfe-od-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
         fillSyncProfileSelect(q("#syfe-od-scope-profile") as HTMLSelectElement, syncProfiles.profiles, t?.scopeId || syncProfiles.defaultId);
         taOf("#syfe-od-include").value = t?.includeRules || "";
@@ -325,14 +337,15 @@ export function openOdSyncDialog(plugin: any): void {
             excludeRules: taOf("#syfe-od-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-od-auto").value) || 0)),
             liveSync: inputOf("#syfe-od-live").checked,
+            mirrorDeletes: inputOf("#syfe-od-mirror-deletes").checked || undefined,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
             scopeId: (q("#syfe-od-scope-profile") as HTMLSelectElement).value !== "__new__"
                 ? (q("#syfe-od-scope-profile") as HTMLSelectElement).value || undefined
                 : undefined,
             lastSyncTs: existing?.lastSyncTs,
         };
-        // 只写本机平台的目录字段,另一端保持原样
-        return applyDeviceRoot(base, inputOf("#syfe-od-root").value.trim());
+        // 与局域网同步同一套盘符映射：桌面端 E:\x ↔ 移动端 /external/sync/E/x
+        return applyDeviceRoot(base, inputOf("#syfe-od-root").value.trim(), {mirrorPeer: true});
     };
 
     const saveCurrent = async (silent = false): Promise<boolean> => {

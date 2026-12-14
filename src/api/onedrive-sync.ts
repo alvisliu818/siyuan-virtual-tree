@@ -88,6 +88,11 @@ export interface OdSyncTask {
     scopeId?: string;
     /** @deprecated 旧版任务级范围；仅在没有任何新配置时兜底 */
     scope?: OdSyncScope;
+    /**
+     * 跟随删除：云端删了、本端没改过的文件，本端也移入插件回收站（可恢复），
+     * 不再只报告等人确认。默认关闭；与局域网同步同一个开关语义。
+     */
+    mirrorDeletes?: boolean;
     lastSyncTs?: number;
 }
 
@@ -996,6 +1001,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
                 : odMaxFileBytes(),
             choices: options?.choices,
             signal: controller.signal,
+            mirrorDeletes: task.mirrorDeletes === true,
             pathFilter: odScopeFilter(task, resolveTaskSyncScope(plugin.config, task.scopeId, task.scope)),
             contentHooks: {
                 autoMergeText: {
