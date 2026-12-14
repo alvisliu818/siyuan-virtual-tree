@@ -10,6 +10,7 @@
 //                    {type:"revision", serverId, rootId, revision, updatedAt}
 // 心跳：30s WebSocket ping，90s 没收到 pong 就断开；客户端由浏览器自动回 pong。
 import {getNativeRequire} from "../utils/native-require";
+import {recordLanSyncEvent} from "./lan-sync-events";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const OP_TEXT = 0x1;
@@ -200,6 +201,7 @@ export function handleLanRevisionUpgrade(opts: {
     const token = query.get("token") || "";
     const rootId = query.get("rootId") || "";
     if (!opts.token || token !== opts.token) {
+        recordLanSyncEvent({source: "server", kind: "error", message: "WebSocket 鉴权失败", detail: rootId || "未提供 rootId"});
         rejectUpgrade(opts.socket, "401", "Unauthorized");
         return;
     }
@@ -232,6 +234,12 @@ export function handleLanRevisionUpgrade(opts: {
     conn.onClose = () => {
         subscriptions.delete(sub);
         if (subscriptions.size === 0) stopHeartbeat();
+        recordLanSyncEvent({
+            source: "server",
+            kind: "ws",
+            taskId: rootId,
+            message: "客户端订阅断开",
+        });
     };
     const rev = opts.revisionOf(rootId);
     const notice: LanRevisionNotice = {
@@ -242,6 +250,13 @@ export function handleLanRevisionUpgrade(opts: {
     };
     conn.sendText(JSON.stringify({type: "hello", ...notice}));
     ensureHeartbeat();
+    recordLanSyncEvent({
+        source: "server",
+        kind: "ws",
+        taskId: rootId,
+        message: "客户端已订阅版本通知",
+        detail: `revision ${notice.revision}`,
+    });
 }
 
 /** 向订阅了同一 rootId 的所有连接推送一个 revision 通知。 */

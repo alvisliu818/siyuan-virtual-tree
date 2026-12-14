@@ -34,6 +34,7 @@ import {localHttp} from "./search-service";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, forwardToAgent, handleAgentUpgrade} from "./lan-sync-agent";
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
+import {recordLanSyncEvent} from "./lan-sync-events";
 import {mergeTextThreeWay} from "../diff/text-diff";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
@@ -285,6 +286,13 @@ function touchRootRevision(rootId: string, fromApi = false): void {
     rootRevisions.set(key, {revision, updatedAt});
     // 有客户端订阅这个根时立刻推送;没有订阅者时这个调用是空操作。
     broadcastLanRevision({serverId: serverInstanceId, rootId: key, revision, updatedAt});
+    recordLanSyncEvent({
+        source: "server",
+        kind: "revision",
+        taskId: key,
+        message: "共享根版本更新",
+        detail: `revision ${revision}${fromApi ? " · API" : " · 文件监听"}`,
+    });
 }
 
 // 服务端本机目录也可能被资源管理器/其他程序直接改动,不经过 /write 接口。
@@ -780,11 +788,18 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
     rootRevisions.clear();
     setLanDiscoveryAdvertise(port);
     watchServerRoots(plugin);
+    recordLanSyncEvent({
+        source: "server",
+        kind: "server",
+        message: "局域网同步服务已启动",
+        detail: `端口 ${port} · ${serverRoots(plugin).length} 个共享根`,
+    });
 }
 
 export function stopLanSyncServer(): void {
     stopLanRevisionSockets();
     if (server) {
+        recordLanSyncEvent({source: "server", kind: "server", message: "局域网同步服务已停止"});
         try {
             server.close();
         } catch { /* 忽略 */ }
