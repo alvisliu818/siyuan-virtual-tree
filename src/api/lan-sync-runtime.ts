@@ -233,6 +233,8 @@ export interface LanSyncRunOptions {
     signal?: AbortSignal;
     /** 触发方式,用于同步记录;默认手动。 */
     trigger?: LanSyncRunTrigger;
+    /** 本轮时间上限;设备隧道默认 8 分钟,到点自动续跑 */
+    budgetMs?: number;
 }
 
 export async function runLanSync(
@@ -250,6 +252,8 @@ export async function runLanSync(
     const controller = new AbortController();
     const active: ActiveLanRun = {taskId: task.id, controller};
     activeRuns.set(task.id, active);
+    // 时间片自动续跑只允许挂一次,避免每轮都叠加一条定时器链
+    let continued = false;
     let detachExternal: (() => void) | undefined;
     if (options?.signal) {
         if (options.signal.aborted) controller.abort();
@@ -297,9 +301,12 @@ export async function runLanSync(
             // 而版本库是单份 JSON、每次 flush 整份重写(实测已到 80MB+),
             // 会把渲染进程主线程卡死。需要版本留档时用 OneDrive 同步侧。
             contentHooks: undefined,
+            budgetMs: options?.budgetMs
+                ?? (task.remoteRootId.startsWith("agent:") ? 8 * 60_000 : 0),
         });
         const paused = !!report.cancelled && active.intent === "pause";
         const cancelled = !!report.cancelled;
+        const partial = !!report.partial && !paused && !cancelled && !preview;
         state = {
             ...state,
             phase: paused ? "paused" : cancelled ? "cancelled" : "done",
@@ -307,7 +314,9 @@ export async function runLanSync(
                 ? "同步已暂停,可继续"
                 : cancelled
                     ? "同步已取消(已完成部分保留)"
-                    : (preview ? "预览完成" : "同步完成"),
+                    : partial
+                        ? `本轮完成 ${report.pushed.length + report.pulled.length} 个文件,自动续跑…`
+                        : (preview ? "预览完成" : "同步完成"),
             finishedAt: Date.now(),
             cancelled: cancelled || undefined,
             paused: paused || undefined,
@@ -347,6 +356,15 @@ export async function runLanSync(
         // 对端由 agent 隧道共享根时,把完成时间回传;手机端任务才不会一直显示「尚未同步」
         if (!preview && !cancelled && task.remoteRootId.startsWith("agent:")) {
             notifyAgentSynced(task.remoteRootId, Date.now());
+        }
+        // 时间片用完:隔 2 秒自动续跑下一轮,直到没有剩余差异(用户暂停/取消则不续)
+        if (partial && !continued) {
+            continued = true;
+            setTimeout(() => {
+                void runLanSync(plugin, task, false, onProgress, options).catch(e => {
+                    console.warn("[siyuan-file-editor] 局域网同步续跑失败:", e);
+                });
+            }, 2000);
         }
         return report;
     } catch (e) {
