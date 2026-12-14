@@ -22,6 +22,7 @@ import {
     getLanAutoLastTry,
     getLanSyncState,
     getLanSyncStates,
+    getLanSyncLiveStatus,
     isLanTaskRunning,
     pauseLanSyncTask,
     previewLanSync,
@@ -85,6 +86,15 @@ function stateSummary(st?: LanSyncRunState, hasSynced = false): string {
         ? `推送 ${s.pushed} · 拉取 ${s.pulled}${s.deletedRemote ? ` · 对端删除 ${s.deletedRemote}` : ""}${s.deletedLocal ? ` · 本机删除 ${s.deletedLocal}` : ""}${s.conflicts ? ` · 冲突 ${s.conflicts}` : ""}${s.skipped ? ` · 跳过 ${s.skipped}` : ""}`
         : "";
     return `${st.preview ? "预览完成" : "同步完成"}${counts ? ` · ${counts}` : ""}`;
+}
+
+function liveStateText(info?: ReturnType<typeof getLanSyncLiveStatus>["watched"][number]): string {
+    if (!info) return "未启动";
+    if (info.remoteWsState === "connected") return "WebSocket 已连接";
+    if (info.remoteWsState === "connecting") return "WebSocket 连接中…";
+    if (info.remoteWsState === "error" || info.remoteWsState === "disconnected") return "WebSocket 断开 · 轮询兜底";
+    if (info.remoteSupported === false) return "对端版本过旧 · 轮询兜底";
+    return "轮询兜底";
 }
 
 function nextAutoText(t: LanSyncTask): string {
@@ -291,13 +301,15 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 }
 
                 const keepTop = scrollEl.scrollTop;
+                const liveInfoById = new Map(getLanSyncLiveStatus().watched.map(w => [w.taskId, w]));
                 listEl.innerHTML = tasks.map(t => {
                     const st = states[t.id];
                     const phase = st?.phase || "idle";
                     const autoText = nextAutoText(t);
+                    const liveInfo = liveInfoById.get(t.id);
                     const badges: string[] = [];
                     if (autoText) badges.push(`<span class="syfe-odsync__badge" title="${esc(autoText)}">自动 ${Number(t.autoMinutes)}′</span>`);
-                    if (t.liveSync) badges.push(`<span class="syfe-odsync__badge">实时</span>`);
+                    if (t.liveSync) badges.push(`<span class="syfe-odsync__badge" title="${esc(liveStateText(liveInfo))}">实时</span>`);
                     badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
                     const on = self._selected === t.id;
                     const busy = phase === "running" || isLanTaskRunning(t.id);
@@ -308,6 +320,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             <div class="syfe-odsync__kv"><span>对端</span><b title="${esc(t.remoteUrl)}">${esc(t.remoteUrl)} · ${esc(t.remoteRootId)}</b></div>
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs))}</b></div>
+                            ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b title="${esc(liveInfo?.remoteWsError || liveInfo?.remoteError || "")}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt))}` : ""}</b></div>` : ""}
                             ${self._plans?.[t.id] ? renderPlan(t, self._plans[t.id]) : `
                             <div class="syfe-odsync__actions">
                                 ${busy
