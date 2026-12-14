@@ -44,6 +44,22 @@ public class SyfeHotKeyWindow : Form {
     public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr processId);
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     public event EventHandler HotKey;
     public int HotKeyId = 0;
     public bool Register(uint mods, uint vk) { return RegisterHotKey(this.Handle, 0x5359, mods, vk); }
@@ -99,7 +115,37 @@ function Send-UiCommand([string]$cmd) {
     }
 }
 
+function Show-SiYuanWindow {
+    try {
+        $proc = Get-Process -Name SiYuan -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowHandle -ne 0 } |
+            Select-Object -First 1
+        if (-not $proc) { return }
+        $h = [IntPtr]$proc.MainWindowHandle
+        if ([SyfeHotKeyWindow]::IsIconic($h)) {
+            [SyfeHotKeyWindow]::ShowWindow($h, 9) | Out-Null
+        }
+        # 托盘进程是后台进程，Windows 会拦截 SetForegroundWindow；
+        # 先模拟一次 Alt 轻敲，解除前台锁，再附加输入线程强切到前台。
+        [SyfeHotKeyWindow]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+        [SyfeHotKeyWindow]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+        $fg = [SyfeHotKeyWindow]::GetForegroundWindow()
+        $fgThread = [SyfeHotKeyWindow]::GetWindowThreadProcessId($fg, [IntPtr]::Zero)
+        $targetThread = [SyfeHotKeyWindow]::GetWindowThreadProcessId($h, [IntPtr]::Zero)
+        if ($fgThread -ne $targetThread) {
+            [SyfeHotKeyWindow]::AttachThreadInput($fgThread, $targetThread, $true) | Out-Null
+        }
+        [SyfeHotKeyWindow]::BringWindowToTop($h) | Out-Null
+        [SyfeHotKeyWindow]::SetForegroundWindow($h) | Out-Null
+        if ($fgThread -ne $targetThread) {
+            [SyfeHotKeyWindow]::AttachThreadInput($fgThread, $targetThread, $false) | Out-Null
+        }
+    } catch {
+    }
+}
+
 function Open-Journals {
+    Show-SiYuanWindow
     Send-UiCommand "openJournals"
 }
 
