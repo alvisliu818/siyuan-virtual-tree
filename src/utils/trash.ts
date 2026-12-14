@@ -279,7 +279,16 @@ export interface DeleteResult {
 // 网盘路径不走本地回收站(数据在云端,由网盘自己的回收站兜底);
 // Git 仓库路径直接提交删除(历史可追溯,不需要本地回收站)。
 // 环境不支持回收站时抛错中止 —— 文件保持原样,绝不静默永久删除。
-export async function deleteToTrash(path: string, isDir: boolean): Promise<DeleteResult> {
+export interface DeleteOptions {
+    /**
+     * 强制走插件回收站（忽略设置里的「系统回收站」）。
+     * 同步引擎用它：同步删文件是程序行为，必须留在插件自己的回收站里，
+     * 才能和同步记录对得上、也避免系统回收站里的文件被用户当垃圾清掉。
+     */
+    forcePluginTrash?: boolean;
+}
+
+export async function deleteToTrash(path: string, isDir: boolean, opts?: DeleteOptions): Promise<DeleteResult> {
     // 插件库条目根是链接:删除只摘链接,外部真实数据一个字节都不动。
     // 必须挡在回收站流程之前 —— 系统回收站 API 与跨卷 copy+rm 都可能顺着链接搬走外部数据。
     if (isLibraryEntryRoot(path)) {
@@ -308,7 +317,7 @@ export async function deleteToTrash(path: string, isDir: boolean): Promise<Delet
 
     const native = isNativeAvailable();
     const kernel = !native;
-    let mode: TrashMode = currentMode;
+    let mode: TrashMode = opts?.forcePluginTrash ? "plugin" : currentMode;
     let downgradeNote = "";
     if (mode === "system" && kernel) {
         mode = "plugin";

@@ -4,7 +4,7 @@
 // 数据层 src/mount-tree.ts(virtual-tree.json);结构变化派发 syfe:mount-tree-changed 自动重绘。
 import {Menu, Dialog, confirm, showMessage} from "siyuan";
 import {MOUNT_TREE_DOCK_TYPE, IMAGE_EXTENSIONS, getMediaKind, SYNC_TASKS_CHANGED_EVENT} from "../constants";
-import {readDir, querySQL, readTextFile, createDocWithMd, lsNotebooks} from "../api/file";
+import {readDir as readDirRaw, querySQL, readTextFile, createDocWithMd, lsNotebooks} from "../api/file";
 import {clearGitRepoCache} from "../api/git-repo";
 import {DirEntry} from "../types";
 import {sortFileEntries, compareFileName} from "../utils/file-name-sort";
@@ -50,7 +50,7 @@ import {showBacklinkDialog} from "../components/backlink-dialog";
 import {BacklinkItem, findBacklinks, findDirBacklinks, findSiyuanRefBacklinks, findOutlinks, findFileBlockRefs} from "../utils/backlink";
 import {showDocMenu, showNotebookMenu, addPinFavEntries, DocMenuItem} from "../components/doc-menu";
 import {openSiyuanTagDialog} from "../components/siyuan-tag-dialog";
-import {openFileTab, syncOpenEditors} from "../tabs/editor-tab";
+import {openFileTab as openFileTabRaw, syncOpenEditors} from "../tabs/editor-tab";
 import {isPreviewTabs, getModClickBehavior, isModClickBackground} from "../utils/open-tab-settings";
 import {requestPermanentPreview} from "../tabs/preview-tab";
 import {mountPayload, promptMountPathDialog, pickBlockDialog, showMountTargetMenu, ensureTargetMountItem, ensureFileMountItem, ensureFileMountItemInChain, MountChainStep} from "../components/mount-menu";
@@ -85,8 +85,14 @@ import {
 } from "../relation-tree/relation-tree";
 import {loadConfig, saveConfig} from "../utils/config";
 import {isMobileFrontend} from "../utils/platform";
+import {deviceMirrorPath} from "../utils/device-mirror";
 import {getAllEditor} from "siyuan";
 import type {RelationTreeConfig} from "../types";
+
+// 移动端拿到的是「桌面端库外路径」时需要换成镜像目录（/external/sync/...），
+// 否则节点一点就报目录不存在。桌面端这两个包装是恒等函数，不改变任何行为。
+const readDir = (path: string) => readDirRaw(deviceMirrorPath(path));
+const openFileTab = (plugin: any, path: string, opts?: any) => openFileTabRaw(plugin, deviceMirrorPath(path), opts);
 
 /**
  * 取当前激活文档的 rootID(多标签页下优先激活 tab 里的编辑器)。
