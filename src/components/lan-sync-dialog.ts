@@ -24,6 +24,7 @@ import {
 } from "../api/lan-sync-runtime";
 import {isMobileFrontend} from "../utils/platform";
 import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot, rootScopeTitle} from "../utils/sync-root";
+import {MOBILE_MIRROR_BASE} from "../utils/device-mirror";
 import {DISCOVERY_PORT, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery} from "../api/lan-sync-discovery";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
@@ -107,6 +108,13 @@ export function openLanSyncDialog(plugin: any): void {
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>跟随删除</span>
+                                <label class="syfe-lansync__check" title="对端删掉某个文件后，本端没改动过的同路径文件也移入插件回收站（可恢复），不用逐条确认">
+                                    <input id="syfe-ls-mirror-deletes" type="checkbox" />
+                                    对端删除后本端也删除（进插件回收站，可恢复）
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>传输加密</span>
                                 <label class="syfe-lansync__check" title="AES-256-GCM，密钥由对端令牌派生；两端都要升级到支持加密的版本">
                                     <input id="syfe-ls-encrypt" type="checkbox" />
@@ -136,6 +144,9 @@ export function openLanSyncDialog(plugin: any): void {
                                 <b>移动端</b>:本端目录须为工作空间内路径(如 <code>/data/笔记</code>、<code>/external</code>),文件经思源内核 API 读写;
                                 服务端仅桌面端可开,对端地址填桌面端 IP。<br />
                                 <b>按设备保存</b>:桌面端和移动端各存一份本端目录(配置仍随官方同步整份传递),在手机改目录不会改到电脑端。<br />
+                                <b>路径映射</b>:桌面端填盘符目录(如 <code>E:\HOME\BaiduSyncdisk\test</code>)时,移动端自动映射成
+                                <code>/external/sync/E/HOME/BaiduSyncdisk/test</code>(盘符树原样落下去),虚拟树点桌面节点在手机上也能打开;
+                                <code>/external</code> 不进官方 S3 同步,App 覆盖升级不丢。<br />
                                 <b>连接</b>:同一 Wi-Fi/热点下点「扫描同网段设备」可自动填地址和共享根;令牌用设置页「连接信息」里复制的连接串粘贴到上方,连令牌一起填好。
                             </div>
                             <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-ls-include" rows="3" style="flex:1"></textarea><button class="b3-button b3-button--outline" id="syfe-ls-include-tree">目录选择…</button></div>
@@ -234,8 +245,9 @@ export function openLanSyncDialog(plugin: any): void {
         inputOf("#syfe-ls-root").title = t ? rootScopeTitle(t) : "";
         // 只展示本机目录;另一平台的目录在提示行里说明,避免用户以为被清空了
         const other = otherPlatformRoot(t);
+        const mirror = other.path.startsWith(`${MOBILE_MIRROR_BASE}/`);
         q("#syfe-ls-root-scope").textContent = other.path
-            ? `${other.label}用的是 ${other.path},本机修改不会改动它`
+            ? `${other.label}用的是 ${other.path}${mirror ? "（按盘符自动映射，改本端目录会跟着更新）" : "，本机修改不会改动它"}`
             : "";
         inputOf("#syfe-ls-url").value = t?.remoteUrl || "";
         inputOf("#syfe-ls-token").value = t?.remoteToken || "";
@@ -243,6 +255,7 @@ export function openLanSyncDialog(plugin: any): void {
         inputOf("#syfe-ls-auto").value = t ? String(t.autoMinutes || 0) : "";
         inputOf("#syfe-ls-live").checked = t?.liveSync === true;
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
+        inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;
         inputOf("#syfe-ls-allow-ignored").checked = t?.allowIgnoredPath === true;
         inputOf("#syfe-ls-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
         fillSyncProfileSelect(q("#syfe-ls-scope-profile") as HTMLSelectElement, syncProfiles.profiles, t?.scopeId || syncProfiles.defaultId);
@@ -318,6 +331,7 @@ export function openLanSyncDialog(plugin: any): void {
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-ls-auto").value) || 0)),
             liveSync: inputOf("#syfe-ls-live").checked,
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
+            mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
             allowIgnoredPath: inputOf("#syfe-ls-allow-ignored").checked || undefined,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
             scopeId: (q("#syfe-ls-scope-profile") as HTMLSelectElement).value !== "__new__"
@@ -325,8 +339,8 @@ export function openLanSyncDialog(plugin: any): void {
                 : undefined,
             lastSyncTs: existing?.lastSyncTs,
         };
-        // 只写本机平台的目录字段,另一端保持原样
-        return applyDeviceRoot(base, inputOf("#syfe-ls-root").value.trim());
+        // 只写本机平台的目录字段;另一端若是「按盘符推出来的镜像」就一起更新
+        return applyDeviceRoot(base, inputOf("#syfe-ls-root").value.trim(), {mirrorPeer: true});
     };
 
     const saveCurrent = async (silent = false): Promise<void> => {

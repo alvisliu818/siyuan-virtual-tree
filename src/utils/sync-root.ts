@@ -10,6 +10,7 @@
 //   localRootMobile  移动端专用(内核路径,如 /data/xxx、/external)
 // 每台设备读取时按自己的平台挑一个,配置本身仍然可以整份同步。
 import {isMobileFrontend} from "./platform";
+import {desktopPathFromMirror, mirrorPathFromDesktop} from "./device-mirror";
 
 export interface PlatformScopedRoot {
     localRoot?: string;
@@ -48,12 +49,41 @@ export function deviceRootField(): "localRootDesktop" | "localRootMobile" {
 }
 
 /**
- * 把编辑框里的目录写回任务:只改本平台的专属字段,另一平台的目录保持原样。
- * 这样在手机上改目录不会连累电脑端(配置本身仍随官方同步整份传递)。
+ * 把编辑框里的目录写回任务:只改本平台的专属字段,另一平台的目录保持「手工值」不变。
+ *
+ * 但另一端如果是「按本端自动推出来」的镜像目录,就跟着一起更新:
+ *   桌面端 E:\HOME\BaiduSyncdisk\test  ↔  移动端 /external/sync/E/HOME/BaiduSyncdisk/test
+ * 判定为自动值的条件 = 空,或它正好等于旧本端目录推出来的镜像。
+ * 手工填过别的目录(比如手机另存到 /data/notes)则不动,避免覆盖用户意图。
  */
-export function applyDeviceRoot<T extends PlatformScopedRoot>(task: T, value: string): T {
+export function applyDeviceRoot<T extends PlatformScopedRoot>(task: T, value: string, opts?: {mirrorPeer?: boolean}): T {
     const next = {...task} as T;
-    (next as PlatformScopedRoot)[deviceRootField()] = String(value || "").trim();
+    const target = next as PlatformScopedRoot;
+    const onMobile = isMobileFrontend();
+    const prevThis = deviceLocalRoot(task);
+    const trimmed = String(value || "").trim();
+    target[deviceRootField()] = trimmed;
+    // 只有局域网同步(盘符 ↔ /external/sync)需要联动另一端;OneDrive 等任务保持原行为
+    if (!opts?.mirrorPeer) return next;
+
+    // 另一端(非本机)的目录
+    const prevOther = String((onMobile ? target.localRootDesktop : target.localRootMobile) || "").trim();
+    // 旧本端目录推出来的另一端值:用来判断「这一端是自动值还是手工填的」
+    const derivedFromPrev = onMobile
+        ? desktopPathFromMirror(prevThis)
+        : mirrorPathFromDesktop(prevThis);
+    const autoLike = !prevOther || (!!derivedFromPrev && prevOther === derivedFromPrev);
+
+    if (autoLike) {
+        if (onMobile) {
+            // 移动端编辑 → 能反推成盘符路径就写桌面端,推不出来就保留原值
+            const back = desktopPathFromMirror(trimmed);
+            if (back) target.localRootDesktop = back;
+        } else {
+            // 桌面端编辑 → 推移动端镜像(内核路径/UNC 推不出来时清空,免得留着旧值误导)
+            target.localRootMobile = mirrorPathFromDesktop(trimmed);
+        }
+    }
     return next;
 }
 
