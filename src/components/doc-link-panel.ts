@@ -8,7 +8,7 @@ import type {Plugin} from "siyuan";
 import {getBlockAttrs, querySQL} from "../api/file";
 import {DOC_LINK_ATTR_PATHS, DOC_LINK_ATTR_UPDATED} from "../api/doc-link-placements";
 import {getNativeRequire} from "../utils/native-require";
-import {docLinkPathExists, revealDocLinkPath, buildMountLocateChip} from "./doc-link-attr-hint";
+import {docLinkPathExists, revealDocLinkPath, buildActionDot, buildMountLocateDot} from "./doc-link-attr-hint";
 import {openSiyuanDoc} from "./entry-menu";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -164,15 +164,7 @@ export function openDocLinkPanel(plugin: Plugin): void {
             const missing = row.checkable && row.missing.includes(path);
             const line = document.createElement("div");
             line.className = `syfe-dl-path${missing ? " is-bad" : ""}`;
-            line.title = row.checkable
-                ? (missing ? `${path}\n文件不存在` : `${path}\n点击在资源管理器中定位`)
-                : path;
-            if (row.checkable) {
-                line.addEventListener("click", e => {
-                    e.stopPropagation();
-                    revealDocLinkPath(path);
-                });
-            }
+            line.title = path;
             const dot = document.createElement("span");
             dot.className = "syfe-dl-dot";
             dot.dataset.state = !row.checkable ? "unknown" : (missing ? "bad" : "ok");
@@ -188,10 +180,16 @@ export function openDocLinkPanel(plugin: Plugin): void {
                 badge.className = "syfe-dl-badge";
                 badge.textContent = "文件不存在";
                 line.appendChild(badge);
-            } else if (row.checkable) {
-                // 能在虚拟文档树里找到才给「虚拟树定位」,否则不占位
-                const chip = buildMountLocateChip(path, true);
-                if (chip) line.appendChild(chip);
+            }
+            if (row.checkable) {
+                // 行尾小圆点:资源管理器定位 + (挂载范围内才有的)虚拟树定位
+                line.appendChild(buildActionDot(
+                    missing ? "文件不存在,点击打开所在目录" : "在资源管理器中定位并选中该文件",
+                    missing ? "bad" : "explorer",
+                    () => revealDocLinkPath(path),
+                ));
+                const treeDot = buildMountLocateDot(path, !missing);
+                if (treeDot) line.appendChild(treeDot);
             }
             box.appendChild(line);
         }

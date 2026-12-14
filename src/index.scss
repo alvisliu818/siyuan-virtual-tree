@@ -18428,24 +18428,32 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-weight: 500;
 }
 
-/* 「虚拟树定位」小胶囊:资源管理器定位是整行点击,这是行内第二个动作 */
-.syfe-dl-tree {
+/* 行尾小圆点动作:资源管理器定位 / 虚拟树定位,含义靠颜色 + 悬浮提示 */
+.syfe-dl-act {
     flex: none;
-    margin-left: 4px;
-    padding: 0 6px;
-    border: 1px solid var(--b3-border-color);
-    border-radius: var(--b3-border-radius);
-    color: var(--b3-theme-primary);
-    font-size: 11px;
-    line-height: 17px;
-    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
     cursor: pointer;
-    user-select: none;
 }
-.syfe-dl-tree:hover {
+.syfe-dl-act:hover {
     background: var(--b3-list-hover);
-    border-color: var(--b3-theme-primary);
 }
+.syfe-dl-act__dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--b3-theme-on-surface-light);
+    transition: transform .12s ease;
+}
+.syfe-dl-act:hover .syfe-dl-act__dot {
+    transform: scale(1.3);
+}
+.syfe-dl-act.is-tree .syfe-dl-act__dot { background: var(--b3-theme-primary); }
+.syfe-dl-act.is-bad .syfe-dl-act__dot { background: #d04a4a; }
 
 /* === 同步目录范围树 === */
 .syfe-scopetree {
