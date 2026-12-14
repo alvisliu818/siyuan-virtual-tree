@@ -133,7 +133,7 @@ import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-lin
 import {openDocLinkPanel} from "./components/doc-link-panel";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
-import {flushOdVersions} from "./api/od-versions";
+import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
 import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
@@ -3009,6 +3009,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 调试/诊断:最近局域网实时事件(JSON) */
     lanSyncEvents(): string {
         return JSON.stringify(listLanSyncEvents(200));
+    }
+
+    /** 打开局域网同步回收站与版本(OneDrive 记录也会一并显示) */
+    openLanSyncRecovery(): void {
+        openOdRecoveryDialog(this as any);
+    }
+
+    /** 调试/诊断:本机同步版本库(OneDrive/局域网共用),不含内容 */
+    async lanSyncVersions(): Promise<string> {
+        const entries = await listOdVersions(this);
+        return JSON.stringify(entries.map(({dataBase64, ...meta}: any) => meta));
+    }
+
+    /** 调试/诊断:按 id 删除一条同步版本记录 */
+    async removeLanSyncVersion(id: string): Promise<void> {
+        await removeOdVersion(this, id);
+        await flushOdVersions();
     }
 
     /** 打开局域网实时事件窗口 */

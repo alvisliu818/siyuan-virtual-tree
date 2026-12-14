@@ -33,6 +33,7 @@ import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {openLanSyncHistoryDialog} from "../components/lan-sync-history-dialog";
 import {openLanSyncEventsDialog} from "../components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "../components/lan-sync-diagnostics-dialog";
+import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 
 export interface IPluginForLanSync extends Plugin {
     app: any;
@@ -190,6 +191,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     </span>
                     <span class="block__icon ariaLabel" data-action="diagnostics" aria-label="同步诊断" data-position="north">
                         <svg><use xlink:href="#iconInfo"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="recovery" aria-label="同步回收站与版本" data-position="north">
+                        <svg><use xlink:href="#iconTrash"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="manage" aria-label="管理同步任务" data-position="north">
                         <svg><use xlink:href="#iconSettings"></use></svg>
@@ -634,6 +638,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     else if (action === "refresh") render();
                     else if (action === "events") openLanSyncEventsDialog();
                     else if (action === "diagnostics") openLanSyncDiagnosticsDialog(plugin as any);
+                    else if (action === "recovery") openOdRecoveryDialog(plugin as any);
                     else if (action === "manage") openLanSyncDialog(plugin as any);
                     else if (action === "new") openLanSyncDialog(plugin as any);
                     return;

@@ -27,6 +27,7 @@ import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {recordLanSyncRun} from "./lan-diagnostics";
 import type {LanSyncRunTrigger} from "./lan-diagnostics";
 import {recordLanSyncEvent} from "./lan-sync-events";
+import {recordOdVersion} from "./od-versions";
 import {notifyAgentSynced} from "./lan-sync-agent";
 
 type PluginWithConfig = Plugin & {config: any};
@@ -288,7 +289,20 @@ export async function runLanSync(
             state = {...state, message: msg};
             publishLanState(state);
             onProgress?.(msg);
-        }, {choices: options?.choices, signal: controller.signal});
+        }, {
+            choices: options?.choices,
+            signal: controller.signal,
+            // 局域网同步也接入本机版本回收站:拉取/推送后的内容、冲突丢弃、
+            // 删除本机前的内容都会按 30 天/64MB 上限留档。
+            contentHooks: preview ? undefined : {
+                onSyncedVersion: (rel, dataBase64, size) =>
+                    recordOdVersion(plugin, task, rel, dataBase64, "base", `同步内容 ${size} B`),
+                onDiscardedLocal: (rel, dataBase64, size, note) =>
+                    recordOdVersion(plugin, task, rel, dataBase64, "discardedLocal", note),
+                onLocalDelete: (rel, dataBase64, size) =>
+                    recordOdVersion(plugin, task, rel, dataBase64, "localDeleted", `删除前 ${size} B`),
+            },
+        });
         const paused = !!report.cancelled && active.intent === "pause";
         const cancelled = !!report.cancelled;
         state = {
