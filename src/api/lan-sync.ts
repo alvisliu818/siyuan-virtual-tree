@@ -560,9 +560,62 @@ function walkFiles(
     }
 }
 
+// 异步版目录遍历(桌面端):E: 这类被云盘客户端挂着的盘,readdirSync/statSync
+// 会因为机会锁(oplock)争用阻塞几十秒到几分钟,而渲染进程的 Node 事件循环
+// 就是 UI 主线程 —— 一旦同步调用卡住,整个页面连同局域网 HTTP 服务一起假死。
+// 这里改走 fs.promises + 目录并发,并把单次 stat 包上超时。
+const WALK_CONCURRENCY = 8;
+async function walkFilesAsync(
+    fsp: any,
+    pathMod: any,
+    abs: string,
+    rel: string,
+    out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}>,
+    allow?: (rel: string) => boolean,
+    limiter?: {active: number; waiters: Array<() => void>},
+): Promise<void> {
+    if (Object.keys(out).length >= MAX_SCAN_FILES) return;
+    const slot = limiter || {active: 0, waiters: [] as Array<() => void>};
+    if (slot.active >= WALK_CONCURRENCY) await new Promise<void>(resolve => slot.waiters.push(resolve));
+    slot.active++;
+    let entries: any[] = [];
+    try {
+        entries = await withFsTimeout(fsp.readdir(abs, {withFileTypes: true}), 30000, abs);
+    } catch {
+        entries = [];
+    } finally {
+        slot.active--;
+        slot.waiters.shift()?.();
+    }
+    const subdirs: Array<Promise<void>> = [];
+    for (const e of entries) {
+        if (e.isSymbolicLink()) continue;
+        if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
+        const childAbs = pathMod.join(abs, e.name);
+        const childRel = rel ? rel + "/" + e.name : e.name;
+        if (allow && !allow(e.isDirectory() ? childRel + "/" : childRel)) continue;
+        if (e.isDirectory()) {
+            subdirs.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot));
+            continue;
+        }
+        if (!e.isFile()) continue;
+        try {
+            const st: any = await withFsTimeout(fsp.stat(childAbs), 20000, childRel);
+            out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs};
+        } catch { /* 单文件失败忽略 */ }
+    }
+    if (subdirs.length > 0) await Promise.all(subdirs);
+}
+
 function ensureParentDirs(f: any, pathMod: any, absFile: string): void {
     const dir = pathMod.dirname(absFile);
     f.mkdirSync(dir, {recursive: true});
+}
+
+// 异步建父目录(桌面端写路径用):与读一样,同步 mkdir 在云盘目录下可能被拖住
+async function ensureParentDirsAsync(f: any, pathMod: any, absFile: string): Promise<void> {
+    const dir = pathMod.dirname(absFile);
+    try { await f.promises.mkdir(dir, {recursive: true}); } catch { await f.mkdirSync(dir, {recursive: true}); }
 }
 
 async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> {
@@ -1545,13 +1598,13 @@ const nativeSyncFs: SyncFs = {
         const crypto = nreq("crypto");
         let rootStat: any;
         try {
-            rootStat = f.statSync(root);
+            rootStat = await withFsTimeout(f.promises.stat(root), 20000, root);
         } catch {
             throw new Error(`本地同步目录不存在或无法读取：「${root}」`);
         }
         if (!rootStat.isDirectory()) throw new Error(`本地同步目录不是文件夹：「${root}」`);
         const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
-        walkFiles(f, pathMod, root, "", files, allow);
+        await walkFilesAsync(f.promises, pathMod, root, "", files, allow);
         const out: Record<string, FileMeta> = {};
         for (const [rel, meta] of Object.entries(files)) {
             const m = metaOf(rel, meta);
@@ -1570,7 +1623,7 @@ const nativeSyncFs: SyncFs = {
                 let hash = cachedHash(key);
                 if (!hash) {
                     try {
-                        const buf = f.readFileSync(pathMod.join(root, rel));
+                        const buf: any = await withFsTimeout(f.promises.readFile(pathMod.join(root, rel)), 60000, rel);
                         if (buf.length === m.size) {
                             hash = rememberHash(key, "sha256:" + crypto.createHash("sha256").update(buf).digest("hex"));
                         }
@@ -1607,7 +1660,7 @@ const nativeSyncFs: SyncFs = {
         const f = nreq("fs");
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
-        ensureParentDirs(f, pathMod, full);
+        await ensureParentDirsAsync(f, pathMod, full);
         await withFsTimeout(f.promises.writeFile(full, Buffer.from(dataBase64, "base64")), 120000, rel);
         if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
             try {
@@ -1644,20 +1697,23 @@ const nativeSyncFs: SyncFs = {
         const f = nreq("fs");
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
-        const st = f.statSync(full);
+        // 全异步:分块读可能上千次,同步 read 一旦被云盘机会锁挡住,
+        // 整个渲染进程(含局域网服务)就会假死,而异步读最差只是超时跳过。
+        const st: any = await withFsTimeout(f.promises.stat(full), 20000, rel);
         const start = Math.max(0, Math.min(Number(offset) || 0, st.size));
         const len = Math.max(0, Math.min(Number(length) || 0, st.size - start));
+        if (len <= 0) return {dataBase64: "", size: 0, total: st.size};
         const buf = Buffer.alloc(len);
-        const fd = f.openSync(full, "r");
+        const handle: any = await withFsTimeout(f.promises.open(full, "r"), 20000, rel);
         let read = 0;
         try {
             while (read < len) {
-                const n = f.readSync(fd, buf, read, len - read, start + read);
-                if (!n || n <= 0) break;
-                read += n;
+                const got: any = await withFsTimeout(handle.read(buf, read, len - read, start + read), 60000, rel);
+                if (!got || !got.bytesRead) break;
+                read += got.bytesRead;
             }
         } finally {
-            f.closeSync(fd);
+            try { await handle.close(); } catch { /* 忽略 */ }
         }
         return {dataBase64: buf.subarray(0, read).toString("base64"), size: read, total: st.size};
     },
