@@ -19,10 +19,10 @@ import {
     hasSyncBaseline,
     pickSyncFs,
     lanRemoteRevision,
+    lanRevisionWsUrl,
     formatLanSyncReport,
 } from "./lan-sync";
 import {getNativeRequire} from "../utils/native-require";
-import {isMobileFrontend} from "../utils/platform";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {recordLanSyncRun} from "./lan-diagnostics";
 import type {LanSyncRunTrigger} from "./lan-diagnostics";
@@ -501,13 +501,21 @@ interface LiveWatch {
     remoteError?: string;
     remoteLastCheckAt?: number;
     remoteNextAt?: number;
+    /** WebSocket revision 通知通道;不可用时退回 remoteTimer 轮询 */
+    remoteWs?: WebSocket | null;
+    remoteWsState?: "off" | "connecting" | "connected" | "error" | "disconnected";
+    remoteWsError?: string;
+    remoteWsLastEventAt?: number;
+    remoteWsAttempt?: number;
+    remoteWsReconnectTimer?: ReturnType<typeof setTimeout> | null;
+    remoteWsClosed?: boolean;
 }
 
 const liveWatches = new Map<string, LiveWatch>();
 const liveErrors = new Map<string, string>();
 let livePlugin: PluginWithConfig | null = null;
 
-export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number}>; errors: Record<string, string>} {
+export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number}>; errors: Record<string, string>} {
     return {
         watched: Array.from(liveWatches.entries()).map(([taskId, live]) => ({
             taskId,
@@ -519,6 +527,9 @@ export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: s
             remoteSupported: live.remoteSupported,
             remoteError: live.remoteError,
             remoteLastCheckAt: live.remoteLastCheckAt,
+            remoteWsState: live.remoteWsState,
+            remoteWsError: live.remoteWsError,
+            remoteWsLastEventAt: live.remoteWsLastEventAt,
         })),
         errors: Object.fromEntries(liveErrors),
     };
@@ -550,8 +561,16 @@ function shouldIgnoreLivePath(filename: string | Buffer | null): boolean {
 
 export function stopLanSyncLiveSync(): void {
     for (const live of liveWatches.values()) {
+        live.remoteWsClosed = true;
         if (live.timer) clearTimeout(live.timer);
         if (live.remoteTimer) clearInterval(live.remoteTimer);
+        if (live.remoteWsReconnectTimer) clearTimeout(live.remoteWsReconnectTimer);
+        if (live.remoteWs) {
+            try {
+                live.remoteWs.close();
+            } catch { /* 忽略 */ }
+            live.remoteWs = null;
+        }
         try {
             live.watcher?.close?.();
         } catch {
@@ -563,37 +582,51 @@ export function stopLanSyncLiveSync(): void {
     livePlugin = null;
 }
 
-// 对端版本号轮询:服务端每次被写入/删除都会递增 revision。这里只做「有没有变」,
-// 真正的差异仍由三方比对算;轮询本身很轻(6 秒超时,离线不会挂住)。
+// 对端版本号通知:
+//   - 首选 WebSocket(/api/lan-sync/ws):服务端每次写入/删除/文件监听变化都会推送 revision,
+//     真正是“对端一改就触发”,不再等轮询;
+//   - WebSocket 连不上/对端旧版时,退回 15 秒 /revision 轮询。
+// 真正的内容差异仍由三方比对算,通知通道只传一个 revision 号。
 function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
+    live.remoteWsClosed = false;
+    live.remoteWsState = "off";
+
+    const acceptRevision = (serverId: string, revision: number): void => {
+        live.remoteLastCheckAt = Date.now();
+        live.remoteSupported = true;
+        live.remoteError = undefined;
+        const key = `${serverId}:${revision}`;
+        if (!live.remoteLastKey) {
+            // 首轮只记基线,不立刻触发:插件启动/重载时对端没变就不该无端跑一轮
+            live.remoteLastKey = key;
+            return;
+        }
+        if (key === live.remoteLastKey) return;
+        live.remoteLastKey = key;
+        live.remoteWsLastEventAt = Date.now();
+        if (Date.now() < live.suppressUntil) return;
+        if (runningTasks.has(task.id)) return;
+        if (getLanSyncState(task.id)?.phase === "paused") return;
+        console.log("[siyuan-file-editor] 局域网实时同步:对端有新改动,立即拉取", task.name || task.id);
+        void runLiveSync(task.id, "remote");
+    };
+
     const tick = async (): Promise<void> => {
         const plugin = livePlugin;
-        if (!plugin || isMobileFrontend()) return;
+        if (!plugin || live.remoteWsClosed) return;
+        // WS 已连上就完全依赖推送;断开后由 15 秒兜底轮询接管。
+        if (live.remoteWsState === "connected") return;
         if (Date.now() < (live.remoteNextAt || 0)) return;
         if (runningTasks.has(task.id)) return;
         if (getLanSyncState(task.id)?.phase === "paused") return;
         try {
             const rev = await lanRemoteRevision(task);
-            live.remoteLastCheckAt = Date.now();
-            live.remoteSupported = true;
-            live.remoteError = undefined;
-            const key = `${rev.serverId}:${rev.revision}`;
-            if (!live.remoteLastKey) {
-                // 首轮只记基线,不立刻触发:插件启动/重载时对端没变就不该无端跑一轮
-                live.remoteLastKey = key;
-                return;
-            }
-            if (key === live.remoteLastKey) return;
-            live.remoteLastKey = key;
-            if (Date.now() < live.suppressUntil) return;
-            if (runningTasks.has(task.id)) return;
-            console.log("[siyuan-file-editor] 局域网实时同步:对端有新改动,立即拉取", task.name || task.id);
-            void runLiveSync(task.id, "remote");
+            acceptRevision(rev.serverId, rev.revision);
         } catch (e) {
             live.remoteLastCheckAt = Date.now();
             const err = e as Error & {status?: number};
             if (err?.status === 404) {
-                // 旧版对端没有 /revision:退回自动同步轮询;每分钟探测一次,
+                // 旧版对端没有 /revision:完全退回自动同步;每分钟探测一次,
                 // 对端升级后不用重启本插件也能自动恢复实时。
                 live.remoteSupported = false;
                 live.remoteError = "对端版本过旧,缺少实时版本接口";
@@ -605,28 +638,95 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
                 live.remoteError = message;
                 console.warn("[siyuan-file-editor] 局域网实时同步:对端版本检查失败:", task.name || task.id, message);
             }
-            // 网络抖动/对端离线:15 秒后再试,避免每 3 秒刷请求
             live.remoteNextAt = Date.now() + 15000;
         }
     };
-    live.remoteTimer = setInterval(() => void tick(), 3000);
+
+    live.remoteTimer = setInterval(() => void tick(), 15000);
     void tick();
+
+    const scheduleReconnect = (): void => {
+        if (live.remoteWsClosed || live.remoteWsReconnectTimer) return;
+        const attempt = (live.remoteWsAttempt || 0) + 1;
+        live.remoteWsAttempt = attempt;
+        const delay = Math.min(30000, 1000 * Math.pow(2, Math.min(5, attempt - 1)));
+        live.remoteWsReconnectTimer = setTimeout(() => {
+            live.remoteWsReconnectTimer = null;
+            connect();
+        }, delay);
+    };
+
+    const connect = (): void => {
+        if (live.remoteWsClosed || !livePlugin) return;
+        if (typeof WebSocket === "undefined") {
+            live.remoteWsState = "error";
+            live.remoteWsError = "当前环境不支持 WebSocket,已回退版本轮询";
+            return;
+        }
+        const url = lanRevisionWsUrl(task);
+        if (!url) {
+            live.remoteWsState = "off";
+            return;
+        }
+        live.remoteWsState = "connecting";
+        let ws: WebSocket;
+        try {
+            ws = new WebSocket(url);
+        } catch (e) {
+            live.remoteWsState = "error";
+            live.remoteWsError = String((e as Error)?.message || e);
+            scheduleReconnect();
+            return;
+        }
+        live.remoteWs = ws;
+        ws.onopen = () => {
+            if (live.remoteWs !== ws || live.remoteWsClosed) return;
+            live.remoteWsState = "connected";
+            live.remoteWsError = undefined;
+            live.remoteWsAttempt = 0;
+            live.remoteLastCheckAt = Date.now();
+            live.remoteSupported = true;
+            console.log("[siyuan-file-editor] 局域网实时同步:WebSocket 已连接", task.name || task.id);
+        };
+        ws.onmessage = (ev) => {
+            if (live.remoteWs !== ws || live.remoteWsClosed) return;
+            let msg: any;
+            try {
+                msg = JSON.parse(String(ev.data));
+            } catch {
+                return;
+            }
+            if (msg?.type !== "hello" && msg?.type !== "revision") return;
+            if (String(msg.rootId || "") !== String(task.remoteRootId || "")) return;
+            acceptRevision(String(msg.serverId || ""), Number(msg.revision) || 0);
+        };
+        ws.onerror = () => {
+            if (live.remoteWs !== ws || live.remoteWsClosed) return;
+            live.remoteWsState = "error";
+            live.remoteWsError = "WebSocket 连接失败,自动重连/轮询兜底";
+        };
+        ws.onclose = () => {
+            if (live.remoteWs !== ws) return;
+            live.remoteWs = null;
+            if (live.remoteWsClosed) return;
+            live.remoteWsState = "disconnected";
+            live.remoteWsError = "WebSocket 已断开,自动重连/轮询兜底";
+            scheduleReconnect();
+        };
+    };
+
+    connect();
 }
 
 export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
     stopLanSyncLiveSync();
     livePlugin = plugin;
-    if (!plugin || isMobileFrontend()) return;
-    const req = getNativeRequire();
-    if (!req) {
-        liveErrors.set("*", "当前环境没有 Node require");
-        return;
-    }
+    if (!plugin) return;
     let fs: any = null;
     try {
-        fs = req("fs");
+        fs = getNativeRequire()?.("fs") || null;
     } catch {
-        // 仅拉取任务不需要 fs.watch,继续尝试对端版本轮询
+        // 移动端没有 Node fs;只拉取/双向任务仍可用 WebSocket 收对端改动
     }
     const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     for (const task of tasks) {

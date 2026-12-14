@@ -33,6 +33,7 @@ import {readDir, readBinaryFile, removeFile} from "./file";
 import {localHttp} from "./search-service";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, forwardToAgent, handleAgentUpgrade} from "./lan-sync-agent";
+import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
 import {mergeTextThreeWay} from "../diff/text-diff";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
@@ -279,7 +280,11 @@ function touchRootRevision(rootId: string, fromApi = false): void {
     // API 写入会同时触发 fs.watch;短暂忽略同一次写入的监听回调,避免版本号翻倍
     if (fromApi) rootWatchSuppressUntil.set(key, Date.now() + 2500);
     const prev = rootRevisions.get(key);
-    rootRevisions.set(key, {revision: (prev?.revision || 0) + 1, updatedAt: Date.now()});
+    const revision = (prev?.revision || 0) + 1;
+    const updatedAt = Date.now();
+    rootRevisions.set(key, {revision, updatedAt});
+    // 有客户端订阅这个根时立刻推送;没有订阅者时这个调用是空操作。
+    broadcastLanRevision({serverId: serverInstanceId, rootId: key, revision, updatedAt});
 }
 
 // 服务端本机目录也可能被资源管理器/其他程序直接改动,不经过 /write 接口。
@@ -741,9 +746,29 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
             } catch { /* 响应已发出 */ }
         });
     });
-    // 设备隧道:agent(移动端等跑不了服务端的端)经 WebSocket 升级接入
+    // 两个 WebSocket 入口:
+    //   /api/lan-sync/agent  移动端注册共享根(双向文件操作隧道)
+    //   /api/lan-sync/ws     同步客户端订阅根 revision(只推“有改动”通知)
     server.on("upgrade", (req: any, socket: any) => {
-        handleAgentUpgrade(req, socket, serverToken);
+        const pathname = String(req?.url || "").split("?")[0];
+        if (pathname === "/api/lan-sync/ws") {
+            handleLanRevisionUpgrade({
+                req,
+                socket,
+                token: serverToken,
+                serverId: serverInstanceId,
+                revisionOf: (rootId: string) => rootRevisions.get(rootId) || {revision: 0, updatedAt: 0},
+            });
+            return;
+        }
+        if (pathname === "/api/lan-sync/agent") {
+            handleAgentUpgrade(req, socket, serverToken);
+            return;
+        }
+        try {
+            socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            socket.destroy();
+        } catch { /* 忽略 */ }
     });
     await new Promise<void>((resolve, reject) => {
         server.once("error", (e: any) => reject(new Error(`端口 ${port} 监听失败: ${e?.message || e}`)));
@@ -758,6 +783,7 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
 }
 
 export function stopLanSyncServer(): void {
+    stopLanRevisionSockets();
     if (server) {
         try {
             server.close();
@@ -786,6 +812,20 @@ function remoteUrl(task: LanSyncTask, pathQuery: string): string {
     const base = (task.remoteUrl || "").trim().replace(/\/+$/, "");
     if (!/^https?:\/\//i.test(base)) return "http://" + base + pathQuery;
     return base + pathQuery;
+}
+
+/** 对端 revision WebSocket 地址;令牌走 query,浏览器 WebSocket 不能带自定义头。 */
+export function lanRevisionWsUrl(task: LanSyncTask): string {
+    const raw = (task.remoteUrl || "").trim().replace(/\/+$/, "");
+    if (!raw) return "";
+    let base: string;
+    if (/^https:\/\//i.test(raw)) base = "wss://" + raw.slice(8);
+    else if (/^http:\/\//i.test(raw)) base = "ws://" + raw.slice(7);
+    else if (/^wss?:\/\//i.test(raw)) base = raw;
+    else base = "ws://" + raw;
+    const token = task.remoteToken || (window as any).syfePlugin?.config?.lanSyncToken || "";
+    const rootId = task.remoteRootId || "";
+    return `${base}/api/lan-sync/ws?rootId=${encodeURIComponent(rootId)}&token=${encodeURIComponent(token)}`;
 }
 
 // 客户端请求走 localHttp:桌面端 Node http 直连;移动端/浏览器端经思源内核代理
