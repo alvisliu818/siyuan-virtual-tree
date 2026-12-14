@@ -8,7 +8,7 @@ const STORAGE_KEY = "lan-sync-runs.json";
 const MAX_RUNS = 100;
 const MAX_DETAIL = 100;
 
-export type LanSyncRunTrigger = "manual" | "plan" | "auto" | "live";
+export type LanSyncRunTrigger = "manual" | "plan" | "auto" | "live" | "unsynced";
 export type LanSyncRunPhase = "done" | "error" | "cancelled" | "paused";
 
 export interface LanSyncRunDetails {
@@ -59,7 +59,7 @@ function idOf(): string {
 }
 
 function normalizeTrigger(raw: unknown): LanSyncRunTrigger {
-    return raw === "plan" || raw === "auto" || raw === "live" ? raw : "manual";
+    return raw === "plan" || raw === "auto" || raw === "live" || raw === "unsynced" ? raw : "manual";
 }
 
 function sanitizeRuns(raw: unknown): LanSyncRunRecord[] {
@@ -189,6 +189,7 @@ export function lanTriggerLabel(trigger: LanSyncRunTrigger): string {
     if (trigger === "plan") return "计划";
     if (trigger === "auto") return "自动";
     if (trigger === "live") return "实时";
+    if (trigger === "unsynced") return "未同步中心";
     return "手动";
 }
 

@@ -30,9 +30,11 @@ import {
     runLanSync,
 } from "../api/lan-sync-runtime";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
+import {openLanSendDialog} from "../components/lan-sync-send-dialog";
 import {openLanSyncHistoryDialog} from "../components/lan-sync-history-dialog";
 import {openLanSyncEventsDialog} from "../components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "../components/lan-sync-diagnostics-dialog";
+import {openLanUnsyncedDialog} from "../components/lan-sync-unsynced-dialog";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 
 export interface IPluginForLanSync extends Plugin {
@@ -44,6 +46,8 @@ export interface IPluginForLanSync extends Plugin {
 interface LanPlanState {
     report: LanSyncReport;
     choices: Record<string, SyncPlanChoice>;
+    /** 计划中勾选要执行的路径;未勾选的路径执行时转为 skip */
+    selected: Set<string>;
     message?: string;
 }
 
@@ -54,6 +58,7 @@ interface LanSyncDockInstance {
     _reports?: Record<string, string>;
     _plans?: Record<string, LanPlanState>;
     _clickHandler?: (e: MouseEvent) => void;
+    _changeHandler?: (e: Event) => void;
     _stateHandler?: () => void;
     _storageHandler?: (e: StorageEvent) => void;
     _timer?: number;
@@ -180,6 +185,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         <span class="block__logotext">局域网同步</span>
                     </div>
                     <span class="fn__flex-1 fn__space"></span>
+                    <span class="block__icon ariaLabel" data-action="send" aria-label="发送文件/文件夹到设备" data-position="north">
+                        <svg><use xlink:href="#iconUpload"></use></svg>
+                    </span>
                     <span class="block__icon ariaLabel" data-action="sync-all" aria-label="全部同步" data-position="north">
                         <svg><use xlink:href="#iconPlay"></use></svg>
                     </span>
@@ -188,6 +196,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     </span>
                     <span class="block__icon ariaLabel" data-action="events" aria-label="实时事件日志" data-position="north">
                         <svg><use xlink:href="#iconList"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="unsynced" aria-label="未同步中心" data-position="north">
+                        <svg><use xlink:href="#iconFiles"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="diagnostics" aria-label="同步诊断" data-position="north">
                         <svg><use xlink:href="#iconInfo"></use></svg>
@@ -222,6 +233,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 const pullable = t.direction !== "push";
                 const conflicts = count("conflict");
                 const shown = items.slice(0, 200);
+                const selectable = p.report.plan.filter(i => i.kind !== "skip");
+                const selectedCount = selectable.filter(i => p.selected?.has(i.path)).length;
+                const allSelected = selectable.length > 0 && selectedCount === selectable.length;
                 const skipped = p.report.plan.filter(i => i.kind === "skip" || p.choices[i.path] === "skip").length;
                 const countParts: string[] = [];
                 if (count("push")) countParts.push(`上传 ${count("push")}`);
@@ -231,6 +245,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 if (conflicts) countParts.push(`冲突 ${conflicts}`);
                 if (skipped) countParts.push(`跳过 ${skipped}`);
                 const countsText = countParts.join(" · ") || (p.message && !items.length ? "扫描中…" : "无变更");
+                const selectedText = selectable.length ? `已选 ${selectedCount}/${selectable.length}` : "";
 
                 const choiceBtn = (path: string, choice: SyncPlanChoice, label: string): string => {
                     const on = p.choices[path] === choice;
@@ -240,6 +255,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 const rows = shown.map(item => {
                     const choice = p.choices[item.path] || "";
                     const isSkip = choice === "skip" || item.kind === "skip";
+                    const checkable = item.kind !== "skip";
+                    const checked = checkable && !!p.selected?.has(item.path);
                     const size = item.size && item.remoteSize
                         ? `本 ${formatSize(item.size)} · 对 ${formatSize(item.remoteSize)}`
                         : (formatSize(item.size) || formatSize(item.remoteSize));
@@ -257,6 +274,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             ? "默认:保留本机文件"
                             : (item.reason || "");
                     return `<div class="syfe-odsync__planitem syfe-odsync__planitem--${item.kind}${isSkip ? " syfe-odsync__planitem--skip" : ""}">
+                        ${checkable ? `<input class="syfe-odsync__plancheck" type="checkbox" data-plan-check="${esc(item.path)}"${checked ? " checked" : ""} />` : `<span class="syfe-odsync__plancheck syfe-odsync__plancheck--empty"></span>`}
                         <svg class="syfe-odsync__planicon"><use xlink:href="${planKindIcon(item.kind)}"></use></svg>
                         <div class="syfe-odsync__planbody">
                             <div class="syfe-odsync__planpath" title="${esc(item.path)}">${esc(item.path)}</div>
@@ -273,7 +291,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 return `<div class="syfe-odsync__plan">
                     <div class="syfe-odsync__planhead">
                         <b>同步计划</b>
-                        <span class="syfe-odsync__plancounts">${esc(countsText)}</span>
+                        ${selectable.length ? `<label class="syfe-odsync__selectall" title="勾选/取消全部可执行项"><input type="checkbox" data-plan-all="1"${allSelected ? " checked" : ""} /> 全选</label>` : ""}
+                        <span class="syfe-odsync__plancounts">${esc([selectedText, countsText].filter(Boolean).join(" · "))}</span>
                     </div>
                     <div class="syfe-odsync__plantools">
                         ${conflicts ? `<button class="b3-button b3-button--text" data-plan-batch="conflictLocal"${!pushable ? " disabled" : ""}>冲突保留本机</button>
@@ -281,13 +300,13 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         <button class="b3-button b3-button--text" data-plan-batch="conflictSkip">冲突跳过</button>
                         <button class="b3-button b3-button--text" data-plan-batch="reset">重置</button>` : ""}
                         <span class="fn__flex-1"></span>
-                        <button class="b3-button b3-button--text" data-plan-run="${esc(t.id)}"${running || !items.length ? " disabled" : ""}>${running ? "执行中…" : paused ? "继续执行" : "执行计划"}</button>
+                        <button class="b3-button b3-button--text" data-plan-run="${esc(t.id)}"${running || !items.length || !selectedCount ? " disabled" : ""}>${running ? "执行中…" : paused ? "继续执行" : `执行勾选 (${selectedCount})`}</button>
                         ${running ? `<button class="b3-button b3-button--text" data-plan-pause="${esc(t.id)}">暂停</button>
                         <button class="b3-button b3-button--text" data-plan-cancel="${esc(t.id)}">取消</button>` : paused ? `<button class="b3-button b3-button--text" data-plan-cancel="${esc(t.id)}">取消</button>` : ""}
                         <button class="b3-button b3-button--text" data-plan-close="${esc(t.id)}"${running ? " disabled" : ""}>关闭</button>
                     </div>
                     ${p.message ? `<div class="syfe-odsync__planmsg">${esc(p.message)}</div>` : ""}
-                    <div class="syfe-odsync__planlist">${items.length ? rows : `<div class="syfe-odsync__planempty">${p.message && !p.report.plan.length ? "正在生成计划…" : "两侧已一致,无需同步"}</div>`}${items.length > shown.length ? `<div class="syfe-odsync__planempty">仅显示前 ${shown.length} 项,其余 ${items.length - shown.length} 项将按默认策略处理</div>` : ""}</div>
+                    <div class="syfe-odsync__planlist">${items.length ? rows : `<div class="syfe-odsync__planempty">${p.message && !p.report.plan.length ? "正在生成计划…" : "两侧已一致,无需同步"}</div>`}${items.length > shown.length ? `<div class="syfe-odsync__planempty">仅显示前 ${shown.length} 项,其余 ${items.length - shown.length} 项默认全部勾选</div>` : ""}</div>
                 </div>`;
             };
 
@@ -435,7 +454,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 }
                 self._busy = true;
                 delete self._reports?.[id];
-                self._plans = {...self._plans, [id]: {report: {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], skipped: [], plan: []}, choices: {}, message: "正在扫描…"}};
+                self._plans = {...self._plans, [id]: {report: {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], skipped: [], plan: []}, choices: {}, selected: new Set(), message: "正在扫描…"}};
                 self._selected = id;
                 scheduleRender();
                 try {
@@ -444,7 +463,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         if (p) p.message = msg;
                         scheduleRender();
                     });
-                    self._plans = {...self._plans, [id]: {report, choices: {}}};
+                    self._plans = {...self._plans, [id]: {report, choices: {}, selected: new Set(report.plan.filter(i => i.kind !== "skip").map(i => i.path))}};
                     showMessage(report.cancelled ? "计划生成已取消" : `计划已生成:共 ${report.plan.length} 项(未修改任何文件)`, 3000, "info");
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
@@ -471,13 +490,17 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 }
                 self._busy = true;
                 p.message = "开始执行…";
+                const execChoices: Record<string, SyncPlanChoice> = {...p.choices};
+                for (const it of p.report.plan) {
+                    if (it.kind !== "skip" && !p.selected.has(it.path)) execChoices[it.path] = "skip";
+                }
                 scheduleRender();
                 try {
                     const report = await runLanSync(plugin, task, false, msg => {
                         const cur = self._plans?.[id];
                         if (cur) cur.message = msg;
                         scheduleRender();
-                    }, {choices: p.choices, trigger: "plan"});
+                    }, {choices: execChoices, trigger: "plan"});
                     const paused = getLanSyncState(id)?.phase === "paused";
                     if (report.cancelled) {
                         const cur = self._plans?.[id];
@@ -531,6 +554,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     if (!path) return;
                     if (plan.choices[path] === choice) delete plan.choices[path];
                     else plan.choices[path] = choice;
+                    if (choice === "skip") plan.selected.delete(path);
+                    else plan.selected.add(path);
                     render();
                     return;
                 }
@@ -539,8 +564,13 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     e.stopPropagation();
                     const path = String(toggleEl.dataset.planToggle || "");
                     if (!path) return;
-                    if (plan.choices[path] === "skip") delete plan.choices[path];
-                    else plan.choices[path] = "skip";
+                    if (plan.choices[path] === "skip") {
+                        delete plan.choices[path];
+                        plan.selected.add(path);
+                    } else {
+                        plan.choices[path] = "skip";
+                        plan.selected.delete(path);
+                    }
                     render();
                     return;
                 }
@@ -548,11 +578,16 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 if (batchEl && plan) {
                     e.stopPropagation();
                     const mode = batchEl.dataset.planBatch;
-                    if (mode === "reset") plan.choices = {};
-                    else {
+                    if (mode === "reset") {
+                        plan.choices = {};
+                        plan.selected = new Set(plan.report.plan.filter(i => i.kind !== "skip").map(i => i.path));
+                    } else {
                         const choice = mode === "conflictSkip" ? "skip" : mode === "conflictRemote" ? "keepRemote" : "keepLocal";
                         for (const it of plan.report.plan) {
-                            if (it.kind === "conflict") plan.choices[it.path] = choice;
+                            if (it.kind !== "conflict") continue;
+                            plan.choices[it.path] = choice;
+                            if (choice === "skip") plan.selected.delete(it.path);
+                            else plan.selected.add(it.path);
                         }
                     }
                     render();
@@ -635,8 +670,14 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 if (actionEl) {
                     const action = actionEl.dataset.action;
                     if (action === "sync-all") void runAll();
+                    else if (action === "send") openLanSendDialog(plugin as any);
                     else if (action === "refresh") render();
                     else if (action === "events") openLanSyncEventsDialog();
+                    else if (action === "unsynced") openLanUnsyncedDialog(plugin as any, id => {
+                        self._selected = id;
+                        if (!self._plans?.[id]) void previewOne(id);
+                        else render();
+                    });
                     else if (action === "diagnostics") openLanSyncDiagnosticsDialog(plugin as any);
                     else if (action === "recovery") openOdRecoveryDialog(plugin as any);
                     else if (action === "manage") openLanSyncDialog(plugin as any);
@@ -652,6 +693,29 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             };
             this._clickHandler = clickHandler;
             this.element.addEventListener("click", clickHandler);
+
+            const changeHandler = (e: Event): void => {
+                const input = e.target as HTMLInputElement;
+                if (!input || input.tagName !== "INPUT" || input.type !== "checkbox") return;
+                const planRow = input.closest(".syfe-odsync__row") as HTMLElement | null;
+                const planId = String(planRow?.dataset.id || self._selected || "");
+                const plan = planId ? self._plans?.[planId] : undefined;
+                if (!plan) return;
+                if (input.dataset.planAll) {
+                    plan.selected = input.checked
+                        ? new Set(plan.report.plan.filter(i => i.kind !== "skip").map(i => i.path))
+                        : new Set();
+                    render();
+                    return;
+                }
+                const path = String(input.dataset.planCheck || "");
+                if (!path) return;
+                if (input.checked) plan.selected.add(path);
+                else plan.selected.delete(path);
+                render();
+            };
+            this._changeHandler = changeHandler;
+            this.element.addEventListener("change", changeHandler);
 
             const stateHandler = (): void => scheduleRender();
             this._stateHandler = stateHandler;
@@ -680,6 +744,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
         },
         destroy(this: LanSyncDockInstance) {
             if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
+            if (this._changeHandler) this.element.removeEventListener("change", this._changeHandler);
             if (this._stateHandler) window.removeEventListener(LAN_SYNC_STATE_EVENT, this._stateHandler);
             if (this._storageHandler) window.removeEventListener("storage", this._storageHandler);
             if (this._timer) clearInterval(this._timer);

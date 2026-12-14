@@ -1,7 +1,7 @@
 // 「同步回收站与版本」对话框:统一列出
 //   - 云端删除(凭 driveItem id 从 OneDrive 回收站恢复)
 //   - 本机删除前留档 / 冲突丢弃的本机版本 / 上次同步前版本
-// 两类记录都保留 30 天;本机版本恢复总是写同目录副本,不覆盖当前文件。
+// 两类记录都按设置页的「同步历史保留」策略清理;本机版本恢复总是写同目录副本,不覆盖当前文件。
 import {Dialog, showMessage} from "siyuan";
 import {
     OdDeletionEntry,
@@ -51,7 +51,7 @@ export function openOdRecoveryDialog(plugin: any): void {
             <div class="syfe-odrecovery__hero">
                 <div>
                     <div class="syfe-odrecovery__title">最近可找回</div>
-                    <div class="syfe-odrecovery__hint">OneDrive 与局域网同步共用本面板。云端删除会退回 OneDrive 原位置;本机版本会写到任务根目录的同目录副本。两类记录均保留约 30 天,不会覆盖当前文件。</div>
+                    <div class="syfe-odrecovery__hint">OneDrive 与局域网同步共用本面板。云端删除会退回 OneDrive 原位置;本机版本会写到任务根目录的同目录副本。版本保留天数/总容量/单条上限在「设置 → OneDrive」里配置,不会覆盖当前文件。</div>
                 </div>
                 <div class="syfe-odrecovery__hero-actions">
                     <button class="b3-button b3-button--text" id="syfe-odrecovery-refresh">刷新</button>

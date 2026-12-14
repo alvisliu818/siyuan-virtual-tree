@@ -69,6 +69,8 @@ export interface IFileTreeActions {
     unmountDoc?(parentDir: string, vPath: string): void;
     // 右键「新建思源文档」:在设置指定的笔记本/子路径下创建(名字默认值由插件按配置决定)
     createSiyuanDoc?(path: string, isDir: boolean): void;
+    // 把本地文件/文件夹主动发送到局域网已配对设备
+    sendToDevice?(path: string, isDir: boolean): void;
 }
 
 // 统一构建 IFileTreeActions:全部委托给插件实例的同名方法。
@@ -95,6 +97,9 @@ export function buildFileTreeActions(plugin: any, onTagsChanged?: () => void): I
         },
         createSiyuanDoc: (p, isDir) => {
             void plugin.openNewSiyuanDocDialog(p, isDir);
+        },
+        sendToDevice: (p, isDir) => {
+            plugin.openLanSendDialog?.(p, isDir);
         },
     };
 }
@@ -1538,6 +1543,14 @@ openWith.push({
             icon: "iconHistory",
             label: "比较差异…",
             click: () => openFileDiffPicker({leftPath: path}),
+        });
+    }
+    // 主动发送只对真实本地路径有效;网盘/挂载虚拟路径没有本机绝对路径
+    if (actions.sendToDevice && !isRemotePath(path) && !isVirtualPath(path)) {
+        menu.addItem({
+            icon: "iconUpload",
+            label: "发送到局域网设备…",
+            click: () => actions.sendToDevice!(path, isDir),
         });
     }
 
