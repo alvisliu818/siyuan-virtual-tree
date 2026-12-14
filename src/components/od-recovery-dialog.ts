@@ -17,6 +17,7 @@ import {
     clearOdVersions,
 } from "../api/od-versions";
 import {parseOdSyncTasks} from "../api/onedrive-sync";
+import {parseLanSyncTasks} from "../api/lan-sync";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -50,7 +51,7 @@ export function openOdRecoveryDialog(plugin: any): void {
             <div class="syfe-odrecovery__hero">
                 <div>
                     <div class="syfe-odrecovery__title">最近可找回</div>
-                    <div class="syfe-odrecovery__hint">云端删除会退回 OneDrive 原位置;本机版本会写到同目录副本。两类记录均保留约 30 天,不会覆盖当前文件。</div>
+                    <div class="syfe-odrecovery__hint">OneDrive 与局域网同步共用本面板。云端删除会退回 OneDrive 原位置;本机版本会写到任务根目录的同目录副本。两类记录均保留约 30 天,不会覆盖当前文件。</div>
                 </div>
                 <div class="syfe-odrecovery__hero-actions">
                     <button class="b3-button b3-button--text" id="syfe-odrecovery-refresh">刷新</button>
@@ -149,7 +150,8 @@ export function openOdRecoveryDialog(plugin: any): void {
                     showMessage("已从云端恢复,下一次同步会把它带回本机", 5000, "info");
                     status("已从云端恢复,下一次同步会把它带回本机。");
                 } else {
-                    const task = parseOdSyncTasks(plugin.config?.odSyncTasks).find(t => t.id === row.entry.taskId);
+                    const task = parseOdSyncTasks(plugin.config?.odSyncTasks).find(t => t.id === row.entry.taskId)
+                        || parseLanSyncTasks(plugin.config?.lanSyncTasks).find(t => t.id === row.entry.taskId);
                     if (!task) throw new Error(`找不到任务「${row.entry.taskName || row.entry.taskId}」,请先恢复任务配置`);
                     const copy = await restoreOdVersionCopy(plugin, task, row.entry);
                     await removeOdVersion(plugin, row.entry.id);

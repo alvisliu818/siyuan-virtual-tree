@@ -2658,6 +2658,8 @@ function lanRemoteFs(task: LanSyncTask, chunked = false): RemoteFs {
 export interface LanSyncRunOptions {
     choices?: Record<string, SyncPlanChoice>;
     signal?: AbortSignal;
+    /** 同步前后留档钩子(版本回收站) */
+    contentHooks?: SyncContentHooks;
 }
 
 export async function runLanSyncTask(
@@ -2732,6 +2734,7 @@ export async function runLanSyncTask(
                 : syncMaxFileBytes(),
             choices: options?.choices,
             signal: options?.signal,
+            contentHooks: options?.contentHooks,
         });
     } finally {
         if (watchHold) releaseLanSyncRootWatch(watchHold);
