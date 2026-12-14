@@ -17,6 +17,7 @@ import {
 import {formatHotkey, hotkeyFromEvent, normalizeHotkeyText} from "../utils/hotkey";
 
 const DEFAULT_HOTKEY = "Ctrl+Alt+L";
+const DEFAULT_JOURNAL_HOTKEY = "Ctrl+Alt+J";
 
 function fmtDuration(ms: number): string {
     if (!Number.isFinite(ms) || ms < 0) return "—";
@@ -67,6 +68,14 @@ export function openDaemonDialog(): void {
             <input type="checkbox" id="syfe-daemon-hotkey-enabled" />
             <span>启用全局快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
         </label>
+        <label class="syfe-daemon__field">
+            <span>日志流快捷键（点输入框后直接按组合键）</span>
+            <input class="b3-text-field" id="syfe-daemon-journal-hotkey" type="text" placeholder="Ctrl+Alt+J" spellcheck="false" />
+        </label>
+        <label class="syfe-daemon__check">
+            <input type="checkbox" id="syfe-daemon-journal-hotkey-enabled" />
+            <span>启用日志流快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
+        </label>
         <div class="syfe-daemon__actions">
             <button class="b3-button" id="syfe-daemon-save">保存设置</button>
             <button class="b3-button b3-button--outline" id="syfe-daemon-restart">保存并重启</button>
@@ -84,28 +93,36 @@ export function openDaemonDialog(): void {
     const idleEl = root.querySelector("#syfe-daemon-idle") as HTMLInputElement;
     const hotkeyEl = root.querySelector("#syfe-daemon-hotkey") as HTMLInputElement;
     const hotkeyEnabledEl = root.querySelector("#syfe-daemon-hotkey-enabled") as HTMLInputElement;
+    const journalHotkeyEl = root.querySelector("#syfe-daemon-journal-hotkey") as HTMLInputElement;
+    const journalHotkeyEnabledEl = root.querySelector("#syfe-daemon-journal-hotkey-enabled") as HTMLInputElement;
 
     autoEl.checked = prefs.autoStart;
     trayEl.checked = prefs.tray;
     idleEl.value = String(prefs.idleMinutes);
     hotkeyEl.value = formatHotkey(prefs.docLinkHotkey) || DEFAULT_HOTKEY;
     hotkeyEnabledEl.checked = prefs.docLinkHotkeyEnabled;
+    journalHotkeyEl.value = formatHotkey(prefs.journalsHotkey) || DEFAULT_JOURNAL_HOTKEY;
+    journalHotkeyEnabledEl.checked = prefs.journalsHotkeyEnabled;
 
     // 点进输入框后按组合键直接录入；Backspace/Delete 清空
-    hotkeyEl.addEventListener("keydown", (e: KeyboardEvent) => {
-        if (e.key === "Tab") return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.key === "Backspace" || e.key === "Delete") {
-            hotkeyEl.value = "";
-            return;
-        }
-        const text = hotkeyFromEvent(e);
-        if (text) hotkeyEl.value = text;
-    });
-    hotkeyEl.addEventListener("blur", () => {
-        hotkeyEl.value = normalizeHotkeyText(hotkeyEl.value);
-    });
+    const bindHotkeyInput = (el: HTMLInputElement): void => {
+        el.addEventListener("keydown", (e: KeyboardEvent) => {
+            if (e.key === "Tab") return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.key === "Backspace" || e.key === "Delete") {
+                el.value = "";
+                return;
+            }
+            const text = hotkeyFromEvent(e);
+            if (text) el.value = text;
+        });
+        el.addEventListener("blur", () => {
+            el.value = normalizeHotkeyText(el.value);
+        });
+    };
+    bindHotkeyInput(hotkeyEl);
+    bindHotkeyInput(journalHotkeyEl);
 
     const setBusy = (busy: boolean): void => {
         for (const el of Array.from(root.querySelectorAll<HTMLButtonElement>("button"))) el.disabled = busy;
@@ -134,27 +151,37 @@ export function openDaemonDialog(): void {
     };
 
     const readPrefs = (): DaemonPrefs | null => {
-        const hotkey = normalizeHotkeyText(hotkeyEl.value);
-        const enabled = hotkeyEnabledEl.checked;
-        if (enabled) {
-            if (!hotkey) {
-                showMessage("请先录入快捷键，或取消勾选「启用全局快捷键」");
-                hotkeyEl.focus();
+        const readHotkey = (el: HTMLInputElement, enabled: boolean, label: string): string | null => {
+            const text = normalizeHotkeyText(el.value);
+            if (!enabled) {
+                el.value = text;
+                return text;
+            }
+            if (!text) {
+                showMessage(`请先录入${label}快捷键，或取消勾选「启用${label}快捷键」`);
+                el.focus();
                 return null;
             }
-            if (!hotkey.includes("+")) {
-                showMessage("全局快捷键至少需要一个修饰键（Ctrl / Alt / Shift / Win）");
-                hotkeyEl.focus();
+            if (!text.includes("+")) {
+                showMessage(`${label}快捷键至少需要一个修饰键（Ctrl / Alt / Shift / Win）`);
+                el.focus();
                 return null;
             }
-        }
-        hotkeyEl.value = hotkey;
+            el.value = text;
+            return text;
+        };
+        const hotkey = readHotkey(hotkeyEl, hotkeyEnabledEl.checked, "全局");
+        if (hotkey === null) return null;
+        const journalHotkey = readHotkey(journalHotkeyEl, journalHotkeyEnabledEl.checked, "日志流");
+        if (journalHotkey === null) return null;
         return {
             autoStart: autoEl.checked,
             tray: trayEl.checked,
             idleMinutes: Math.max(0, Number(idleEl.value) || 0),
             docLinkHotkey: hotkey,
-            docLinkHotkeyEnabled: enabled,
+            docLinkHotkeyEnabled: hotkeyEnabledEl.checked,
+            journalsHotkey: journalHotkey,
+            journalsHotkeyEnabled: journalHotkeyEnabledEl.checked,
         };
     };
 

@@ -37,6 +37,10 @@ export interface DaemonPrefs {
     docLinkHotkey: string;
     /** 是否启用上面的全局快捷键（false 时保留组合，但托盘不注册） */
     docLinkHotkeyEnabled: boolean;
+    /** 托盘「打开日志流」的全局快捷键，如 "Ctrl+Alt+J"；空串 = 关闭 */
+    journalsHotkey: string;
+    /** 是否启用日志流全局快捷键（false 时保留组合，但托盘不注册） */
+    journalsHotkeyEnabled: boolean;
 }
 
 export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {
@@ -45,6 +49,8 @@ export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {
     idleMinutes: 30,
     docLinkHotkey: "Ctrl+Alt+L",
     docLinkHotkeyEnabled: true,
+    journalsHotkey: "Ctrl+Alt+J",
+    journalsHotkeyEnabled: true,
 };
 
 function node(): {fs: any; path: any; cp: any} {
@@ -151,6 +157,8 @@ export function loadDaemonPrefs(): DaemonPrefs {
             idleMinutes: Number.isFinite(Number(raw?.idleMinutes)) ? Math.max(0, Number(raw.idleMinutes)) : 30,
             docLinkHotkey: typeof raw?.docLinkHotkey === "string" ? raw.docLinkHotkey : DEFAULT_DAEMON_PREFS.docLinkHotkey,
             docLinkHotkeyEnabled: raw?.docLinkHotkeyEnabled !== false,
+            journalsHotkey: typeof raw?.journalsHotkey === "string" ? raw.journalsHotkey : DEFAULT_DAEMON_PREFS.journalsHotkey,
+            journalsHotkeyEnabled: raw?.journalsHotkeyEnabled !== false,
         };
     } catch {
         return {...DEFAULT_DAEMON_PREFS};

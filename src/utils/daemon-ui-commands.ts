@@ -1,0 +1,89 @@
+// 后台服务（托盘/内核进程）→ 渲染进程的单向小命令通道。
+//
+// 为什么不用 IPC：托盘是独立 PowerShell 进程，daemon 也只有 HTTP；而「打开日志流」
+// 必须在思源渲染进程里调用插件页签。这里用一个小 JSONL 文件做信箱：
+//   tray 热键收到 WM_HOTKEY → 追加 {"cmd":"openJournals"}；
+//   插件每 1 秒看一次文件末尾，有新增就执行。
+//
+// 启动时把读游标移到文件末尾：思源没开时留下的旧命令不会在启动后突然弹页签。
+import {getNativeRequire} from "./native-require";
+import {daemonDataDir} from "./daemon-client";
+import {openJournals} from "../tabs/journals-tab";
+
+const POLL_MS = 1000;
+
+export function daemonUiCommandFile(): string {
+    const {path} = (() => {
+        const req = getNativeRequire();
+        if (!req) throw new Error("当前环境没有 Node 能力");
+        return {path: req("path")};
+    })();
+    return path.join(daemonDataDir(), "ui-commands.jsonl");
+}
+
+function runCommand(plugin: any, cmd: string): void {
+    switch (cmd) {
+        case "openJournals":
+            try {
+                openJournals(plugin);
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 打开日志流失败:", e);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+/** 启动命令信箱轮询；返回停止函数。非桌面端/无 Node 时什么都不做。 */
+export function startDaemonUiCommandWatcher(plugin: any): () => void {
+    let fs: any;
+    let file = "";
+    try {
+        const req = getNativeRequire();
+        if (!req) return () => undefined;
+        fs = req("fs");
+        file = daemonUiCommandFile();
+    } catch {
+        return () => undefined;
+    }
+    let offset = 0;
+    try {
+        offset = fs.existsSync(file) ? Number(fs.statSync(file).size) || 0 : 0;
+    } catch {
+        offset = 0;
+    }
+    const timer = window.setInterval(() => {
+        try {
+            if (!fs.existsSync(file)) {
+                offset = 0;
+                return;
+            }
+            const size = Number(fs.statSync(file).size) || 0;
+            // 被清空/轮转：不要把旧内容当新命令重放
+            if (size < offset) {
+                offset = size;
+                return;
+            }
+            if (size === offset) return;
+            const buf: Buffer = fs.readFileSync(file);
+            const end = buf.lastIndexOf(0x0a, size - 1);
+            if (end < offset) return; // 只写了一半，等下一轮
+            const chunk = buf.slice(offset, end + 1).toString("utf8");
+            offset = end + 1;
+            for (const line of chunk.split(/\r?\n/)) {
+                const raw = line.trim();
+                if (!raw) continue;
+                try {
+                    const msg = JSON.parse(raw);
+                    if (msg?.cmd) runCommand(plugin, String(msg.cmd));
+                } catch {
+                    // 非法行跳过，不让坏行阻塞后续命令
+                }
+            }
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 读取后台服务命令失败:", e);
+        }
+    }, POLL_MS);
+    return () => window.clearInterval(timer);
+}
