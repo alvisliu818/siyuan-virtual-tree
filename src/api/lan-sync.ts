@@ -310,9 +310,13 @@ function watchServerRoots(plugin: PluginWithConfig): void {
     for (const root of serverRoots(plugin)) {
         try {
             if (!fs.statSync(root.abs).isDirectory()) continue;
-            const attach = (recursive: boolean): any => fs.watch(root.abs, {recursive}, () => {
+            const attach = (recursive: boolean): any => fs.watch(root.abs, {recursive}, (_event: string, filename: string | Buffer | null) => {
                 if (rootWatchHolds.has(root.id)) return;
                 if (Date.now() < (rootWatchSuppressUntil.get(root.id) || 0)) return;
+                const rel = String(filename ?? "").replace(/\\/g, "/");
+                // 思源内部目录/同步临时文件的变化不广播给对端,否则会一直空转
+                if (rel && /(^|\/)(\.siyuan|\.git|node_modules|\.cache|temp)(\/|$)/i.test(rel)) return;
+                if (/(^|\/)\.(lansync-part-|syfe-lansync-)/i.test(rel)) return;
                 touchRootRevision(root.id);
             });
             let watcher: any;
