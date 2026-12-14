@@ -6,6 +6,7 @@ import {getWorkspacePath} from "./system-path";
 import {resolveTaskSyncScope, syncScopeFilter} from "./sync-scope";
 import {deviceLocalRoot, type PlatformScopedRoot} from "./sync-root";
 import {relPathAllowed} from "../api/lan-sync";
+import {deviceMirrorPath} from "./device-mirror";
 
 export type SyncBadgeKind = "lan" | "od";
 
@@ -104,7 +105,8 @@ export function collectSyncBadgeTargets(config: any): SyncBadgeTarget[] {
 /** 某条路径命中的同步类型；同一路径可同时被局域网与 OneDrive 覆盖。 */
 export function syncBadgeKindsForPath(path: string, targets: SyncBadgeTarget[]): SyncBadgeKind[] {
     if (!path || !targets.length) return [];
-    const targetPath = canonicalPath(path);
+    // 移动端节点存的是桌面路径，先映射成镜像目录，圆点才和任务的移动端根对得上
+    const targetPath = canonicalPath(deviceMirrorPath(path));
     if (!targetPath) return [];
     const kinds: SyncBadgeKind[] = [];
     for (const target of targets) {

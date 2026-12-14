@@ -30,9 +30,10 @@ import {parseLanSharedRoots, serializeLanSharedRoots, type LanSharedRoot} from "
 import {isMobileFrontend} from "../utils/platform";
 import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
+import {deleteToTrash} from "../utils/trash";
 import {setLanDiscoveryAdvertise} from "./lan-sync-discovery";
 import {holdScreenAwake} from "../utils/screen-awake";
-import {readDir, readBinaryFile, removeFile} from "./file";
+import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, forwardToAgent, handleAgentUpgrade} from "./lan-sync-agent";
@@ -815,7 +816,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const f = nreq("fs");
             const pathMod = nreq("path");
             const full = pathMod.join(abs, rel);
-            f.unlinkSync(full);
+            // 同步删除进插件回收站（不物理删除，可一键恢复）
+            let isDir = false;
+            try {
+                isDir = f.statSync(full).isDirectory();
+            } catch { /* 已不存在，交给 deleteToTrash 报错 */ }
+            await deleteToTrash(full, isDir, {forcePluginTrash: true});
             touchRootRevision(String(body.rootId || ""), true);
             json(res, 200, {ok: true});
         } catch (e) {
@@ -1446,7 +1452,14 @@ const nativeSyncFs: SyncFs = {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
-        f.unlinkSync(pathMod.join(root, rel));
+        const full = pathMod.join(root, rel);
+        // 同步删除一律进插件回收站:同步是程序行为,文件必须可找回,
+        // 也不能落进系统回收站被用户当垃圾清掉。
+        let isDir = false;
+        try {
+            isDir = f.statSync(full).isDirectory();
+        } catch { /* 已不存在,交给 deleteToTrash 报错 */ }
+        await deleteToTrash(full, isDir, {forcePluginTrash: true});
     },
     async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}> {
         const nreq = reqNode();
@@ -1779,7 +1792,14 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
         return {ok: true, size: st?.size || 0, mtimeMs: st?.mtimeMs || 0};
     }
     if (op === "delete") {
-        await removeFile(joinPath(root, rel));
+        // 对端(桌面)发起的删除:本机只移入插件回收站,不做物理删除
+        const full = joinPath(root, rel);
+        let isDir = false;
+        try {
+            await readDir(full);
+            isDir = true;
+        } catch { /* 文件 */ }
+        await deleteToTrash(full, isDir, {forcePluginTrash: true});
         return {ok: true};
     }
     throw new Error(`未知操作: ${op}`);
@@ -1798,8 +1818,31 @@ const kernelSyncFs: SyncFs = {
     async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>): Promise<Record<string, FileMeta>> {
         try {
             await readDir(root);
-        } catch {
-            throw new Error(`本地同步目录不存在或无法读取：「${root}」（移动端请确认 /data/... 路径）`);
+        } catch (e) {
+            // 首轮同步时镜像目录还不存在是正常情况（桌面端第一次推送到手机），
+            // 此时应视为空目录，由写入时逐级建父目录；只有「父目录读不到/路径本身有问题」
+            // 才是真的配置错误。父目录能列出但没有这个子目录 = 空目录。
+            // 镜像目录往往是多级新建的（/external/sync/E/HOME/...），上层可能整条都还不存在，
+            // 所以逐级向上找第一个能列出的祖先：该祖先里没有下一级目录 = 这条路径还没建。
+            let anchor = root;
+            let parentListed = false;
+            for (let i = 0; i < 12; i++) {
+                const parent = dirname(anchor);
+                if (!parent || parent === anchor) {
+                    break;
+                }
+                try {
+                    const siblings = await readDir(parent);
+                    parentListed = !siblings.some(it => (it.name || "") === basename(anchor));
+                    break;
+                } catch {
+                    anchor = parent;
+                }
+            }
+            if (!parentListed) {
+                throw new Error(`本地同步目录不存在或无法读取：「${root}」（移动端请确认 /data/... 路径）`);
+            }
+            return {};
         }
         const out: Record<string, FileMeta> = {};
         let count = 0;
@@ -1950,7 +1993,14 @@ const kernelSyncFs: SyncFs = {
         }
     },
     async remove(root: string, rel: string): Promise<void> {
-        await removeFile(joinPath(root, rel));
+        // 与桌面端同口径:同步删除进插件回收站(移动端本来也只有内核 API,天然走插件回收站)
+        const full = joinPath(root, rel);
+        let isDir = false;
+        try {
+            await readDir(full);
+            isDir = true;
+        } catch { /* 不是目录,按文件处理 */ }
+        await deleteToTrash(full, isDir, {forcePluginTrash: true});
     },
 };
 
