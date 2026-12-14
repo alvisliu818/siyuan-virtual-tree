@@ -9,10 +9,11 @@
 // ../diff/text-diff 与 ./diff-view,不再各写一套。
 
 import {Dialog, showMessage} from "siyuan";
-import {readTextFile} from "../api/file";
+import {readTextFile, readBinaryFile} from "../api/file";
 import {BINARY_EXTENSIONS, WORKSPACE_ROOT, isMediaFile, isOfficeFile} from "../constants";
 import {basename, dirname, extname} from "../utils/path";
 import {openFilePicker} from "../components/file-picker";
+import {computeBinaryDiff, binaryDiffHTML, type BinaryDiffResult} from "./binary-diff";
 import {
     computeTextDiff,
     diffMessageHTML,
@@ -24,6 +25,7 @@ import {
 import {formatDiffText, type DiffOp} from "./text-diff";
 
 const MAX_TEXT_BYTES = 16 * 1024 * 1024;
+const MAX_BINARY_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MAX_ROWS = 6000;
 
 export interface DiffSource {
@@ -191,12 +193,114 @@ export function openTextDiffDialog(opts: TextDiffDialogOptions): Dialog {
     return dialog;
 }
 
+/** 按扩展名判断是否走二进制字节比较(Office/媒体/图片都算二进制) */
+export function isBinaryDiffPath(path: string): boolean {
+    const ext = extname(path).toLowerCase();
+    return BINARY_EXTENSIONS.has(ext) || isOfficeFile(path) || isMediaFile(path);
+}
+
+function formatBytes(n: number): string {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * 二进制/Office/媒体文件比较:显示大小、SHA-256、首个差异偏移和十六进制差异块。
+ * 不解析文件格式,也不把图片/文档强行转成文本。
+ */
+export function openBinaryDiffDialog(leftPath: string, rightPath: string, opts?: {title?: string}): Dialog {
+    let result: BinaryDiffResult | null = null;
+    let summary = "";
+    const dialog = new Dialog({
+        title: opts?.title || `二进制比较 · ${basename(leftPath)} ↔ ${basename(rightPath)}`,
+        width: "min(1180px, 94vw)",
+        height: "82vh",
+        content: `<div class="b3-dialog__content syfe-bindiff">
+            <div class="syfe-bindiff__sub">${esc(leftPath)} ↔ ${esc(rightPath)}</div>
+            <div class="syfe-bindiff__head">
+                <div class="syfe-diffdlg__side syfe-diffdlg__side--left" title="${esc(leftPath)}">
+                    <b>${esc(leftPath)}</b>
+                    <span id="syfe-bindiff-left-info">二进制文件 · 读取中</span>
+                </div>
+                <div class="syfe-diffdlg__side syfe-diffdlg__side--right" title="${esc(rightPath)}">
+                    <b>${esc(rightPath)}</b>
+                    <span id="syfe-bindiff-right-info">二进制文件 · 读取中</span>
+                </div>
+            </div>
+            <div class="syfe-bindiff__bar">
+                <span class="syfe-bindiff__stats" id="syfe-bindiff-stats">读取并计算 SHA-256…</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text" id="syfe-bindiff-copy" disabled>复制摘要</button>
+            </div>
+            <div class="syfe-bindiff__body" id="syfe-bindiff-body">${diffMessageHTML("读取并比较中…")}</div>
+            <div class="syfe-bindiff__foot">
+                <button class="b3-button b3-button--cancel" id="syfe-bindiff-close">关闭</button>
+            </div>
+        </div>`,
+    });
+    const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
+    const bodyEl = q("#syfe-bindiff-body");
+    const statsEl = q("#syfe-bindiff-stats");
+    const copyBtn = q("#syfe-bindiff-copy") as HTMLButtonElement;
+
+    const load = async (): Promise<void> => {
+        bodyEl.innerHTML = diffMessageHTML("读取并比较中…");
+        copyBtn.disabled = true;
+        try {
+            const leftBuf = new Uint8Array(await readBinaryFile(leftPath));
+            if (leftBuf.byteLength > MAX_BINARY_BYTES) {
+                throw new Error(`左侧文件 ${formatBytes(leftBuf.byteLength)}，超过 ${MAX_BINARY_BYTES / 1024 / 1024}MB 字节比较上限`);
+            }
+            const rightBuf = new Uint8Array(await readBinaryFile(rightPath));
+            if (rightBuf.byteLength > MAX_BINARY_BYTES) {
+                throw new Error(`右侧文件 ${formatBytes(rightBuf.byteLength)}，超过 ${MAX_BINARY_BYTES / 1024 / 1024}MB 字节比较上限`);
+            }
+            result = await computeBinaryDiff(leftBuf, rightBuf);
+            const leftHash = result.hashLeft.slice(0, 16);
+            const rightHash = result.hashRight.slice(0, 16);
+            q("#syfe-bindiff-left-info").textContent = `${formatBytes(result.sizeLeft)} · SHA-256 ${leftHash}…`;
+            q("#syfe-bindiff-right-info").textContent = `${formatBytes(result.sizeRight)} · SHA-256 ${rightHash}…`;
+            const count = result.diffBytes || 0;
+            const first = result.firstDiff >= 0 ? ` · 首个差异 0x${result.firstDiff.toString(16)}` : "";
+            const extra = result.sizeLeft !== result.sizeRight
+                ? ` · 长度差 ${formatBytes(Math.abs(result.sizeLeft - result.sizeRight))}` : "";
+            statsEl.textContent = result.identical
+                ? `完全一致 · ${formatBytes(result.sizeLeft)}`
+                : `${count} 个差异字节${first}${extra}${result.truncated ? ` · 已扫描 ${formatBytes(result.scannedBytes)}` : ""}`;
+            summary = `${basename(leftPath)} ↔ ${basename(rightPath)}
+左侧:${formatBytes(result.sizeLeft)} SHA-256 ${result.hashLeft}
+右侧:${formatBytes(result.sizeRight)} SHA-256 ${result.hashRight}
+${statsEl.textContent}`;
+            bodyEl.innerHTML = binaryDiffHTML(result);
+            copyBtn.disabled = false;
+        } catch (e) {
+            result = null;
+            statsEl.textContent = "读取失败";
+            bodyEl.innerHTML = diffMessageHTML(`读取失败:${(e as Error)?.message || e}`);
+            copyBtn.disabled = true;
+        }
+    };
+    copyBtn.addEventListener("click", () => {
+        if (!summary) return;
+        void navigator.clipboard.writeText(summary)
+            .then(() => showMessage("已复制二进制差异摘要", 2500, "info"))
+            .catch(e => showMessage(`复制失败:${(e as Error)?.message || e}`, 3000, "error"));
+    });
+    q("#syfe-bindiff-close").addEventListener("click", () => dialog.destroy());
+    void load();
+    return dialog;
+}
+
 /** 两个文件路径直接比较;文件类型/大小不合适时在对话框里给出原因。 */
 export function openFileDiffDialog(leftPath: string, rightPath: string, opts?: {
     title?: string;
     mode?: DiffMode;
     onlyChanges?: boolean;
 }): Dialog {
+    if (isBinaryDiffPath(leftPath) || isBinaryDiffPath(rightPath)) {
+        return openBinaryDiffDialog(leftPath, rightPath, {title: opts?.title});
+    }
     const makeSource = (path: string): DiffSource => ({
         label: path,
         detail: "文件内容",
@@ -236,7 +340,7 @@ export function openFileDiffPicker(opts?: {leftPath?: string; rightPath?: string
         title: "比较两个文件",
         width: "640px",
         content: `<div class="b3-dialog__content syfe-diffpick">
-            <div class="syfe-diffpick__hint">选两个文本文件比较内容。支持工作空间内路径、系统绝对路径,以及网盘/Git 等已接入的虚拟路径。</div>
+            <div class="syfe-diffpick__hint">选两个文件比较内容。文本文件按行比较；图片、Office、媒体和其他二进制文件按字节比较。支持工作空间内路径、系统绝对路径,以及网盘/Git 等已接入的虚拟路径。</div>
             <div class="syfe-diffpick__row">
                 <span class="syfe-diffpick__lb">左侧</span>
                 <input class="b3-text-field fn__flex-1" id="syfe-diffpick-left" value="${esc(leftPath)}" placeholder="/data/... 或 E:\\..." />

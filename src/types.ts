@@ -121,6 +121,7 @@ export interface EditorConfig {
     lanSyncDeviceName: string;       // 局域网发现里显示的本机名称(空 = 用主机名)
     lanSyncToken: string;            // 同步令牌(空 = 首次使用自动生成)
     lanSyncTasks: string;            // 同步任务列表(JSON 数组,见 api/lan-sync.ts LanSyncTask)
+    lanSyncSharedRoots: string;      // 独立共享根(JSON 数组,见 api/lan-sync.ts LanSharedRoot);不绑定同步任务
     lanSyncMobileMaxMb: number;      // 移动端单文件上限(MB):20/50/100,默认 20;桌面端不限制
     lanSyncOnStartup: boolean;       // 启动后 20 秒先检查一轮自动同步任务
     lanSyncAgent: string;            // 设备隧道 agent 配置(JSON,见 api/lan-sync-agent.ts LanSyncAgentConfig)
@@ -481,6 +482,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncDeviceName: "",            // 空 = 用主机名
     lanSyncToken: "",
     lanSyncTasks: "",                // 空 = 无任务
+    lanSyncSharedRoots: "",          // 空 = 无独立共享根(任务根仍自动共享)
     lanSyncMobileMaxMb: 20,          // 移动端整文件通道,默认保守 20MB
     lanSyncOnStartup: false,
     lanSyncAgent: "",                // 空 = agent 关闭

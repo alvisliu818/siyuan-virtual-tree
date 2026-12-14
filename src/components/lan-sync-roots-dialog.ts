@@ -1,0 +1,168 @@
+// 局域网独立共享根管理:把本机目录单独暴露给已配对设备读写,不要求建同步任务。
+//
+// 任务根仍自动出现在 ping/发现里;这里只管理额外共享根。保存后会立即重挂
+// fs.watch 并让 ping/发现动态读到新根,不需要重启局域网服务。
+import {Dialog, confirm, showMessage} from "siyuan";
+import {
+    listLanSharedRoots,
+    parseLanSyncTasks,
+    refreshLanSyncRootWatchers,
+    saveLanSharedRoots,
+    type LanSharedRoot,
+} from "../api/lan-sync";
+import {newLanSharedRootId} from "../utils/lan-shared-roots";
+import {readDir} from "../api/file";
+import {showOpenDialog} from "../utils/open-dialog";
+import {basename} from "../utils/path";
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function rowHTML(root: LanSharedRoot): string {
+    return `<div class="syfe-lanroots__row" data-root-id="${esc(root.id)}">
+        <input class="b3-text-field syfe-lanroots__name" data-root-name value="${esc(root.name)}" placeholder="显示名称" />
+        <input class="b3-text-field syfe-lanroots__path" data-root-path value="${esc(root.path)}" placeholder="/data/资料 或 E:\\资料" />
+        <button class="b3-button b3-button--outline syfe-lanroots__pick" data-root-pick>选择…</button>
+        <code class="syfe-lanroots__id" title="连接时使用的共享根 ID">${esc(root.id)}</code>
+        <button class="b3-button b3-button--text syfe-lanroots__copy" data-root-copy title="复制共享根 ID">复制 ID</button>
+        <button class="b3-button b3-button--text syfe-lanroots__del" data-root-del title="删除这个共享根">删除</button>
+    </div>`;
+}
+
+export function openLanSyncRootsDialog(plugin: any): void {
+    let roots: LanSharedRoot[] = listLanSharedRoots(plugin);
+    const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
+    const taskRoots = tasks
+        .filter(t => t.id && t.localRoot)
+        .map(t => `${t.name || t.id} (${t.id})`);
+
+    const dialog = new Dialog({
+        title: "局域网共享根",
+        width: "820px",
+        height: "560px",
+        content: `<div class="b3-dialog__content syfe-lanroots">
+            <div class="syfe-lanroots__hint">
+                独立共享根不会创建同步任务,只是把目录暴露给已配对设备,供发送/读取文件。
+                任务根仍会自动共享,无需在这里重复添加。
+                ${taskRoots.length ? `<br /><b>自动共享的任务根:</b>${esc(taskRoots.join(" · "))}` : ""}
+            </div>
+            <div class="syfe-lanroots__bar">
+                <button class="b3-button b3-button--outline" id="syfe-lanroots-add">添加目录…</button>
+                <span class="fn__flex-1"></span>
+                <span class="syfe-lanroots__count" id="syfe-lanroots-count"></span>
+            </div>
+            <div class="syfe-lanroots__body" id="syfe-lanroots-list"></div>
+            <div class="syfe-lanroots__foot">
+                <button class="b3-button b3-button--cancel" id="syfe-lanroots-cancel">取消</button>
+                <button class="b3-button b3-button--text" id="syfe-lanroots-save">保存共享根</button>
+            </div>
+        </div>`,
+    });
+
+    const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
+    const listEl = q("#syfe-lanroots-list");
+    const countEl = q("#syfe-lanroots-count");
+    const saveBtn = q("#syfe-lanroots-save") as HTMLButtonElement;
+
+    const render = (): void => {
+        listEl.innerHTML = roots.length ? roots.map(rowHTML).join("") : `<div class="syfe-lanroots__empty">还没有独立共享根。任务根不受影响。</div>`;
+        countEl.textContent = `${roots.length} 个独立共享根`;
+        saveBtn.disabled = false;
+    };
+
+    const rowOf = (target: HTMLElement): HTMLElement | null => target.closest(".syfe-lanroots__row") as HTMLElement | null;
+    const syncFromInputs = (): void => {
+        listEl.querySelectorAll<HTMLElement>(".syfe-lanroots__row").forEach(row => {
+            const id = row.dataset.rootId || "";
+            const root = roots.find(r => r.id === id);
+            if (!root) return;
+            root.name = (row.querySelector("[data-root-name]") as HTMLInputElement)?.value.trim() || root.name;
+            root.path = (row.querySelector("[data-root-path]") as HTMLInputElement)?.value.trim() || "";
+        });
+    };
+
+    listEl.addEventListener("click", async (e: MouseEvent) => {
+        const target = e.target as HTMLElement;
+        const row = rowOf(target);
+        if (!row) return;
+        const id = row.dataset.rootId || "";
+        if (target.closest("[data-root-pick]")) {
+            const p = await showOpenDialog({properties: ["openDirectory"], title: "选择要共享的目录"});
+            if (p) {
+                syncFromInputs();
+                const root = roots.find(r => r.id === id);
+                if (root) root.path = p;
+                render();
+            }
+            return;
+        }
+        if (target.closest("[data-root-copy]")) {
+            void navigator.clipboard.writeText(id)
+                .then(() => showMessage(`已复制共享根 ID：${id}`, 2500, "info"))
+                .catch(err => showMessage(`复制失败：${(err as Error)?.message || err}`, 3000, "error"));
+            return;
+        }
+        if (target.closest("[data-root-del]")) {
+            syncFromInputs();
+            const root = roots.find(r => r.id === id);
+            if (!root) return;
+            const ok = await new Promise<boolean>(resolve => {
+                confirm("删除共享根", `确定删除「${root.name}」？已连接的对端将无法再访问这个目录。`, () => resolve(true), () => resolve(false));
+            });
+            if (!ok) return;
+            roots = roots.filter(r => r.id !== id);
+            render();
+        }
+    });
+
+    q("#syfe-lanroots-add").addEventListener("click", async () => {
+        syncFromInputs();
+        const path = await showOpenDialog({properties: ["openDirectory"], title: "选择要共享的目录"});
+        if (!path) return;
+        const taskIds = new Set(tasks.map(t => t.id));
+        let id = newLanSharedRootId();
+        while (taskIds.has(id)) id = newLanSharedRootId();
+        roots.push({id, name: basename(path) || "共享目录", path});
+        render();
+    });
+
+    q("#syfe-lanroots-cancel").addEventListener("click", () => dialog.destroy());
+    saveBtn.addEventListener("click", () => {
+        void (async () => {
+            syncFromInputs();
+            const valid: LanSharedRoot[] = [];
+            for (const root of roots) {
+                const path = String(root.path || "").trim();
+                if (!path) {
+                    showMessage(`共享根「${root.name}」还没有填写目录`, 3500, "error");
+                    return;
+                }
+                try {
+                    await readDir(path);
+                } catch (e) {
+                    showMessage(`目录不可读：${path}（${(e as Error)?.message || e}）`, 4500, "error");
+                    return;
+                }
+                valid.push({
+                    id: root.id || newLanSharedRootId(),
+                    name: String(root.name || "").trim() || basename(path) || root.id,
+                    path,
+                });
+            }
+            saveBtn.disabled = true;
+            try {
+                await saveLanSharedRoots(plugin, valid);
+                refreshLanSyncRootWatchers(plugin);
+                dialog.destroy();
+                showMessage(`已保存 ${valid.length} 个独立共享根`, 2500, "info");
+            } catch (e) {
+                saveBtn.disabled = false;
+                showMessage(`保存失败：${(e as Error)?.message || e}`, 4000, "error");
+            }
+        })();
+    });
+    listEl.addEventListener("input", syncFromInputs);
+
+    render();
+}

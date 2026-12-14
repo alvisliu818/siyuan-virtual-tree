@@ -1150,8 +1150,8 @@ export function pickMountTargetDialog(title: string, onPicked: (vPath: string, l
 // li:被右键的 <li> 节点(文件树传入;用于挂载条目的「取消挂载」定位父目录)
 function canCompareText(path: string, isDir: boolean): boolean {
     if (isDir || isVirtualPath(path)) return false;
-    const ext = extname(path).toLowerCase();
-    return !BINARY_EXTENSIONS.has(ext) && !isOfficeFile(path) && !isMediaFile(path);
+    // 文本走行级比较,二进制/Office/媒体由差异入口自动切换为字节级比较
+    return true;
 }
 
 export function showFileTreeMenu(

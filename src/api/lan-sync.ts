@@ -26,6 +26,7 @@ import {toSystemPath, getWorkspacePath} from "../utils/system-path";
 import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-defaults";
 import {resolveTaskSyncScope, syncScopeFilter} from "../utils/sync-scope";
 import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
+import {parseLanSharedRoots, serializeLanSharedRoots, type LanSharedRoot} from "../utils/lan-shared-roots";
 import {isMobileFrontend} from "../utils/platform";
 import {setLanDiscoveryAdvertise} from "./lan-sync-discovery";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -214,6 +215,29 @@ export async function saveLanSyncTasks(plugin: PluginWithConfig, tasks: LanSyncT
     if (server) watchServerRoots(plugin);
 }
 
+// ===== 独立共享根(不与同步任务绑定) =====
+
+export type {LanSharedRoot};
+
+export function listLanSharedRoots(plugin?: PluginWithConfig): LanSharedRoot[] {
+    const p = plugin || (window as any).syfePlugin;
+    return parseLanSharedRoots(p?.config?.lanSyncSharedRoots);
+}
+
+export async function saveLanSharedRoots(plugin: PluginWithConfig, roots: LanSharedRoot[]): Promise<void> {
+    plugin.config.lanSyncSharedRoots = serializeLanSharedRoots(roots);
+    const {saveConfig} = await import("../utils/config");
+    await saveConfig(plugin, plugin.config);
+    // 共享根增删后立即重挂 fs.watch;HTTP ping 是动态读 serverRoots,无需重启服务
+    if (server) watchServerRoots(plugin);
+    window.dispatchEvent(new CustomEvent(SYNC_TASKS_CHANGED_EVENT));
+}
+
+/** 设置页/共享根对话框保存后手动刷新监听(服务未启动时也安全) */
+export function refreshLanSyncRootWatchers(plugin: PluginWithConfig): void {
+    watchServerRoots(plugin);
+}
+
 // ===== 规则匹配(白/黑名单正则,每行一条,匹配相对路径) =====
 
 function compileRules(text: string): RegExp[] {
@@ -372,16 +396,29 @@ function resolveRootAbs(localRoot: string): string {
     return toSystemPath(localRoot, getWorkspacePath()) || localRoot;
 }
 
-// 本机共享根:全部任务的 localRoot(id → 系统绝对路径)。
+// 本机共享根:全部任务的 localRoot + 独立共享根(id → 系统绝对路径)。
 function serverRoots(plugin?: PluginWithConfig): Array<{id: string; name: string; abs: string}> {
     const p = plugin || (window as any).syfePlugin;
     if (!p) return [];
     const tasks = parseLanSyncTasks(p.config?.lanSyncTasks);
-    return tasks.map(t => ({
-        id: t.id,
-        name: t.name || t.id,
-        abs: resolveRootAbs(t.localRoot),
-    }));
+    const out: Array<{id: string; name: string; abs: string}> = [];
+    const ids = new Set<string>();
+    for (const t of tasks) {
+        if (ids.has(t.id)) continue;
+        ids.add(t.id);
+        out.push({
+            id: t.id,
+            name: t.name || t.id,
+            abs: resolveRootAbs(t.localRoot),
+        });
+    }
+    // 独立共享根只用于文件级读写;id 与任务冲突时任务优先,避免同一 id 指到两个目录
+    for (const root of parseLanSharedRoots(p.config?.lanSyncSharedRoots)) {
+        if (ids.has(root.id)) continue;
+        ids.add(root.id);
+        out.push({id: root.id, name: root.name || root.id, abs: resolveRootAbs(root.path)});
+    }
+    return out;
 }
 
 function json(res: any, code: number, data: any): void {

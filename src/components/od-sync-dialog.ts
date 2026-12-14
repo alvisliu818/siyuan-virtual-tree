@@ -27,6 +27,7 @@ import {isMobileFrontend} from "../utils/platform";
 import {getScreenAwakeMode, isManualScreenAwake, setManualScreenAwake} from "../utils/screen-awake";
 import {saveConfig} from "../utils/config";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
+import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
 import {lsNotebooks} from "../api/file";
 
 function esc(s: string): string {
@@ -185,8 +186,8 @@ export function openOdSyncDialog(plugin: any): void {
                                 <b>授权失效</b>:刷新令牌被微软拒绝(长期未用/改密/撤销)时,自动与实时同步会自动暂停,
                                 侧边栏显示「授权已失效」;到「OneDrive」设置页重新授权后立即恢复,任务与同步基线不受影响。
                             </div>
-                            <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-od-include" rows="3" style="flex:1"></textarea></div>
-                            <div class="syfe-gitrepo__field"><span>黑名单</span><textarea class="b3-text-field" id="syfe-od-exclude" rows="3" style="flex:1"></textarea></div>
+                            <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-od-include" rows="3" style="flex:1"></textarea><button class="b3-button b3-button--outline" id="syfe-od-include-tree">目录选择…</button></div>
+                            <div class="syfe-gitrepo__field"><span>黑名单</span><textarea class="b3-text-field" id="syfe-od-exclude" rows="3" style="flex:1"></textarea><button class="b3-button b3-button--outline" id="syfe-od-exclude-tree">目录选择…</button></div>
                         </div>
                         <div class="syfe-gitrepo__actions">
                             <button class="b3-button b3-button--text" id="syfe-od-save">保存任务</button>
@@ -213,6 +214,22 @@ export function openOdSyncDialog(plugin: any): void {
     const runBtn = q("#syfe-od-run") as HTMLButtonElement;
     const pauseBtn = q("#syfe-od-pause") as HTMLButtonElement;
     const cancelBtn = q("#syfe-od-cancel") as HTMLButtonElement;
+
+    const pickScopeTree = (mode: "include" | "exclude"): void => {
+        const root = inputOf("#syfe-od-root").value.trim();
+        const current = mode === "include" ? taOf("#syfe-od-include").value : taOf("#syfe-od-exclude").value;
+        openSyncScopeTreeDialog({
+            root,
+            mode,
+            existingRules: current,
+            onApply: (rules, appliedMode) => {
+                const target = appliedMode === "include" ? taOf("#syfe-od-include") : taOf("#syfe-od-exclude");
+                target.value = rules;
+            },
+        });
+    };
+    q("#syfe-od-include-tree").addEventListener("click", () => pickScopeTree("include"));
+    q("#syfe-od-exclude-tree").addEventListener("click", () => pickScopeTree("exclude"));
 
     const refreshRunButtons = (): void => {
         const st = currentId ? getOdSyncState(currentId) : undefined;
