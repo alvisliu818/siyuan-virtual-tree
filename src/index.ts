@@ -792,6 +792,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 console.warn("[siyuan-virtual-tree] 移动端初始化设置缓存失败:", e);
             }
             this.onloadMobile();
+            // 设备隧道 agent:移动端重启后要能自己重连。之前只在桌面分支启动,
+            // 手机上「作为设备接入」点开一次才连上,App 一重启隧道就断,桌面端
+            // 再拉取只会看到「设备未连接」。
+            try {
+                if (parseAgentConfig(this.config?.lanSyncAgent).enabled) startLanSyncAgent(this);
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 移动端设备隧道启动失败:", e);
+            }
             return;
         }
         // 浏览器能力（webview 多页签、扩展宿主、书签/历史/下载 Dock、网页摘录）

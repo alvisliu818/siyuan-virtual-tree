@@ -9,6 +9,7 @@
 import {getNativeRequire} from "./native-require";
 import {daemonDataDir} from "./daemon-client";
 import {openJournals} from "../tabs/journals-tab";
+import {parseLanSyncTasks} from "../api/lan-sync";
 
 const POLL_MS = 1000;
 
@@ -30,9 +31,38 @@ function runCommand(plugin: any, cmd: string): void {
                 console.warn("[siyuan-virtual-tree] 打开日志流失败:", e);
             }
             break;
+        case "lanSyncStart":
+            startLanSyncTasks(plugin, "");
+            break;
         default:
+            // 带参数形式:lanSyncStart:<任务 id> 只跑指定任务
+            if (cmd.startsWith("lanSyncStart:")) {
+                startLanSyncTasks(plugin, cmd.slice("lanSyncStart:".length).trim());
+            }
             break;
     }
+}
+
+/** 开始局域网同步:不带 id 跑全部任务,带 id 只跑一个。托盘/后台服务可用。 */
+function startLanSyncTasks(plugin: any, taskId: string): void {
+    void (async () => {
+        let ids: string[] = [];
+        try {
+            const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
+            ids = tasks.map((t: any) => String(t.id || "")).filter(Boolean);
+        } catch {
+            ids = [];
+        }
+        if (taskId) ids = ids.filter(id => id === taskId);
+        if (!ids.length) return;
+        for (const id of ids) {
+            try {
+                await plugin.runLanSyncTaskById(id, false);
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 局域网同步失败:", e);
+            }
+        }
+    })();
 }
 
 /** 启动命令信箱轮询；返回停止函数。非桌面端/无 Node 时什么都不做。 */
