@@ -8,7 +8,7 @@ import type {Plugin} from "siyuan";
 import {getBlockAttrs, querySQL} from "../api/file";
 import {DOC_LINK_ATTR_PATHS, DOC_LINK_ATTR_UPDATED} from "../api/doc-link-placements";
 import {getNativeRequire} from "../utils/native-require";
-import {docLinkPathExists, revealDocLinkPath} from "./doc-link-attr-hint";
+import {docLinkPathExists, revealDocLinkPath, buildMountLocateChip} from "./doc-link-attr-hint";
 import {openSiyuanDoc} from "./entry-menu";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -188,6 +188,10 @@ export function openDocLinkPanel(plugin: Plugin): void {
                 badge.className = "syfe-dl-badge";
                 badge.textContent = "文件不存在";
                 line.appendChild(badge);
+            } else if (row.checkable) {
+                // 能在虚拟文档树里找到才给「虚拟树定位」,否则不占位
+                const chip = buildMountLocateChip(path, true);
+                if (chip) line.appendChild(chip);
             }
             box.appendChild(line);
         }
