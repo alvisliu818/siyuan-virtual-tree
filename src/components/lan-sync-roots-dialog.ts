@@ -11,6 +11,7 @@ import {
     type LanSharedRoot,
 } from "../api/lan-sync";
 import {newLanSharedRootId} from "../utils/lan-shared-roots";
+import {deviceLocalRoot} from "../utils/sync-root";
 import {readDir} from "../api/file";
 import {showOpenDialog} from "../utils/open-dialog";
 import {basename} from "../utils/path";
@@ -34,7 +35,7 @@ export function openLanSyncRootsDialog(plugin: any): void {
     let roots: LanSharedRoot[] = listLanSharedRoots(plugin);
     const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
     const taskRoots = tasks
-        .filter(t => t.id && t.localRoot)
+        .filter(t => t.id && deviceLocalRoot(t))
         .map(t => `${t.name || t.id} (${t.id})`);
 
     const dialog = new Dialog({

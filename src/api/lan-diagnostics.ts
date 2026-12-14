@@ -3,6 +3,8 @@
 // 不写访问令牌。预览(计划生成)不写入,避免把只读扫描混进同步历史。
 import type {Plugin} from "siyuan";
 import type {LanSyncReport, LanSyncTask} from "./lan-sync";
+import {deviceLocalRoot} from "../utils/sync-root";
+import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 
 const STORAGE_KEY = "lan-sync-runs.json";
 const MAX_RUNS = 100;
@@ -111,7 +113,7 @@ async function loadRuns(plugin: Plugin): Promise<LanSyncRunRecord[]> {
     if (cache && cachePlugin === plugin) return cache;
     cachePlugin = plugin;
     try {
-        cache = sanitizeRuns(await plugin.loadData(STORAGE_KEY));
+        cache = sanitizeRuns(await loadLocalStateJsonMigrated<LanSyncRunStore>(plugin, STORAGE_KEY));
     } catch {
         cache = [];
     }
@@ -122,7 +124,7 @@ async function saveRuns(plugin: Plugin, runs: LanSyncRunRecord[]): Promise<void>
     cache = runs.slice(0, MAX_RUNS);
     cachePlugin = plugin;
     const data: LanSyncRunStore = {version: 1, runs: cache};
-    await plugin.saveData(STORAGE_KEY, data);
+    await saveLocalStateJson(STORAGE_KEY, data);
 }
 
 export async function recordLanSyncRun(
@@ -154,7 +156,7 @@ export async function recordLanSyncRun(
         message: input.message,
         error: input.error,
         direction: task.direction,
-        localRoot: task.localRoot,
+        localRoot: deviceLocalRoot(task),
         remoteUrl: task.remoteUrl,
         remoteRootId: task.remoteRootId,
         details: {
@@ -218,7 +220,7 @@ export function buildLanSyncHistoryReport(runs: LanSyncRunRecord[], task: LanSyn
         `# 局域网同步记录`,
         "",
         `- 任务:${task.name || task.id}`,
-        `- 本端:${task.localRoot}`,
+        `- 本端:${deviceLocalRoot(task)}`,
         `- 对端:${task.remoteUrl} · ${task.remoteRootId}`,
         `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "拉取推送"}`,
         `- 记录数:${runs.length}`,

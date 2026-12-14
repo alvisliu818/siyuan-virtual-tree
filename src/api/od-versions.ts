@@ -12,6 +12,7 @@
 import type {Plugin} from "siyuan";
 import {pickSyncFs, base64ToBytes, bytesToBase64} from "./lan-sync";
 import {basename, dirname, extname, joinPath} from "../utils/path";
+import {loadLocalStateTextMigrated, saveLocalStateJson} from "../utils/local-state";
 
 export const OD_VERSIONS_STORE = "od-versions.json";
 export const OD_VERSIONS_DEFAULT_KEEP_DAYS = 30;
@@ -90,7 +91,7 @@ function normalize(raw: any): StoredVersion | null {
 async function load(plugin: Plugin): Promise<OdVersionStore> {
     if (cache) return cache;
     try {
-        const raw = await plugin.loadData(OD_VERSIONS_STORE);
+        const raw = await loadLocalStateTextMigrated(plugin, OD_VERSIONS_STORE);
         const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
         if (!parsed || Number(parsed.version) !== STORE_VERSION || !Array.isArray(parsed.entries)) {
             cache = emptyStore();
@@ -136,7 +137,7 @@ export async function flushOdVersions(): Promise<void> {
     const store = cache;
     saveChain = saveChain.then(async () => {
         try {
-            await plugin.saveData(OD_VERSIONS_STORE, JSON.stringify(store));
+            await saveLocalStateJson(OD_VERSIONS_STORE, JSON.stringify(store));
         } catch (e) {
             console.warn("[siyuan-file-editor] 保存本机同步版本失败:", e);
         }
@@ -252,7 +253,7 @@ export async function clearOdVersions(plugin: Plugin): Promise<void> {
     await saveChain;
     cache = emptyStore();
     savePlugin = plugin;
-    await plugin.saveData(OD_VERSIONS_STORE, JSON.stringify(cache));
+    await saveLocalStateJson(OD_VERSIONS_STORE, JSON.stringify(cache));
 }
 
 function copyStamp(ts: number): string {
@@ -273,7 +274,7 @@ function copyName(rel: string, ts: number, index: number): string {
 /** 恢复到任务本端目录的同目录副本,不覆盖当前文件。返回写入的相对路径。 */
 export async function restoreOdVersionCopy(
     plugin: Plugin,
-    task: {id: string; name?: string; localRoot: string},
+    task: {id: string; name?: string; localRoot?: string; localRootDesktop?: string; localRootMobile?: string},
     entry: OdVersionEntry,
 ): Promise<string> {
     const bytes = await getOdVersionBytes(plugin, entry.id);

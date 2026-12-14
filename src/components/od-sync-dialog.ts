@@ -24,6 +24,7 @@ import {openOneDriveDialog} from "./onedrive-dialog";
 import {openOdRemoteOnlyDialog} from "./od-remote-only-dialog";
 import {showOpenDialog} from "../utils/open-dialog";
 import {isMobileFrontend} from "../utils/platform";
+import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot} from "../utils/sync-root";
 import {getScreenAwakeMode, isManualScreenAwake, setManualScreenAwake} from "../utils/screen-awake";
 import {saveConfig} from "../utils/config";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
@@ -124,6 +125,7 @@ export function openOdSyncDialog(plugin: any): void {
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field fn__flex-1" id="syfe-od-name" /></div>
                             <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field fn__flex-1" id="syfe-od-root" placeholder="/data/笔记 或 E:\\Notes" /><button class="b3-button b3-button--outline" id="syfe-od-pick-root">选择…</button></div>
+                            <div class="syfe-gitrepo__field"><span></span><span class="syfe-lansync__hint" id="syfe-od-root-scope"></span></div>
                             <div class="syfe-gitrepo__field"><span>远端目录</span><input class="b3-text-field fn__flex-1" id="syfe-od-remote" placeholder="onedrive://docs/backup" /><button class="b3-button b3-button--outline" id="syfe-od-pick-remote">浏览…</button></div>
                             <div class="syfe-gitrepo__field">
                                 <span>同步方式</span>
@@ -282,7 +284,7 @@ export function openOdSyncDialog(plugin: any): void {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(t.remotePath || t.localRoot)}</span>
+                <span class="syfe-lansync__task-sub">${esc(t.remotePath || deviceLocalRoot(t))}</span>
             </div>`).join("");
         refreshRunButtons();
     };
@@ -290,7 +292,9 @@ export function openOdSyncDialog(plugin: any): void {
     const fillEditor = (): void => {
         const t = cur();
         inputOf("#syfe-od-name").value = t?.name || "";
-        inputOf("#syfe-od-root").value = t?.localRoot || "";
+        inputOf("#syfe-od-root").value = t ? deviceLocalRoot(t) : "";
+        const other = otherPlatformRoot(t);
+        q("#syfe-od-root-scope").textContent = other.path ? `${other.label}用的是 ${other.path},本机修改不会改动它` : "";
         inputOf("#syfe-od-remote").value = t?.remotePath || "";
         (q("#syfe-od-dir") as HTMLSelectElement).value = t?.direction || "both";
         inputOf("#syfe-od-auto").value = t ? String(t.autoMinutes || 0) : "";
@@ -309,10 +313,12 @@ export function openOdSyncDialog(plugin: any): void {
     const collectEditor = (): OdSyncTask => {
         const existing = cur();
         const maxMb = Math.max(0, Math.floor(Number(inputOf("#syfe-od-maxmb").value) || 0));
-        return {
+        const base: OdSyncTask = {
             id: existing?.id || newTaskId(),
             name: inputOf("#syfe-od-name").value.trim() || "同步任务",
-            localRoot: inputOf("#syfe-od-root").value.trim(),
+            localRoot: existing?.localRoot,
+            localRootDesktop: existing?.localRootDesktop,
+            localRootMobile: existing?.localRootMobile,
             remotePath: inputOf("#syfe-od-remote").value.trim(),
             direction: ((q("#syfe-od-dir") as HTMLSelectElement).value || "both") as OdSyncTask["direction"],
             includeRules: taOf("#syfe-od-include").value,
@@ -325,6 +331,8 @@ export function openOdSyncDialog(plugin: any): void {
                 : undefined,
             lastSyncTs: existing?.lastSyncTs,
         };
+        // 只写本机平台的目录字段,另一端保持原样
+        return applyDeviceRoot(base, inputOf("#syfe-od-root").value.trim());
     };
 
     const saveCurrent = async (silent = false): Promise<boolean> => {
@@ -341,12 +349,14 @@ export function openOdSyncDialog(plugin: any): void {
                 }
             }
         }
-        if (!t.localRoot || !t.remotePath) {
+        if (!deviceLocalRoot(t) || !t.remotePath) {
             showMessage("请填写本端目录与 OneDrive 远端目录", 3000, "error");
             return false;
         }
-        if (isMobileFrontend() && !/^\/data(\/|$)/.test(t.localRoot)) {
-            showMessage("移动端本端目录必须以 /data/ 开头，可点「选择…」挑笔记本目录", 4000, "error");
+        // 移动端读不到盘符/共享存储,只允许工作空间内路径(如 /data/...、/external)
+        const deviceRoot = deviceLocalRoot(t);
+        if (isMobileFrontend() && !/^\//.test(deviceRoot)) {
+            showMessage("移动端本端目录须为工作空间内路径,如 /data/笔记 或 /external", 4000, "error");
             return false;
         }
         const idx = tasks.findIndex(x => x.id === t.id);

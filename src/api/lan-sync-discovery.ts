@@ -4,6 +4,7 @@
 import {getNativeRequire} from "../utils/native-require";
 import {isMobileFrontend} from "../utils/platform";
 import {parseLanSharedRoots} from "../utils/lan-shared-roots";
+import {deviceLocalRoot} from "../utils/sync-root";
 
 const MAGIC = "syfe-lan-sync";
 export const DISCOVERY_PORT = 39098;
@@ -130,7 +131,7 @@ function sharedRoots(): LanPeerRoot[] {
         const tasks = raw ? JSON.parse(raw) : [];
         if (Array.isArray(tasks)) {
             for (const task of tasks) {
-                if (!task || !task.id || !task.localRoot || ids.has(String(task.id))) continue;
+                if (!task || !task.id || !deviceLocalRoot(task) || ids.has(String(task.id))) continue;
                 ids.add(String(task.id));
                 out.push({id: String(task.id), name: String(task.name || task.id), chunked: true});
             }

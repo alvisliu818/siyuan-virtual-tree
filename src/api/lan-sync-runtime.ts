@@ -24,6 +24,7 @@ import {
 } from "./lan-sync";
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
+import {deviceLocalRoot} from "../utils/sync-root";
 import {recordLanSyncRun} from "./lan-diagnostics";
 import type {LanSyncRunTrigger} from "./lan-diagnostics";
 import {recordLanSyncEvent} from "./lan-sync-events";
@@ -551,20 +552,21 @@ export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: s
 }
 
 function liveRootOf(task: LanSyncTask): string {
+    const root = deviceLocalRoot(task);
     try {
-        return toSystemPath(task.localRoot, getWorkspacePath()) || task.localRoot;
+        return toSystemPath(root, getWorkspacePath()) || root;
     } catch {
-        return task.localRoot;
+        return root;
     }
 }
 
-// 基线 scope 存的是引擎实际使用的根:桌面端为系统绝对路径,移动端为 /data/...。
+// 基线 scope 存的是引擎实际使用的根:桌面端为系统绝对路径,移动端为 /data/...。 
 // 自动/实时做首轮检查时必须用同一个根,否则 /data/... 与 E:\... 会被判成两个目录。
 function baselineRootOf(task: LanSyncTask): string {
     try {
         return pickSyncFs(task).root;
     } catch {
-        return task.localRoot;
+        return deviceLocalRoot(task);
     }
 }
 

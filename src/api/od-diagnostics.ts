@@ -5,6 +5,8 @@ import type {OdSyncTask} from "./onedrive-sync";
 import type {LanSyncReport} from "./lan-sync";
 import {getOneDriveConfig, isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue, odRootMode} from "./onedrive";
 import {isMobileFrontend} from "../utils/platform";
+import {deviceLocalRoot} from "../utils/sync-root";
+import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 import {OD_PREFIX} from "../utils/onedrive-path";
 import pluginMeta from "../../plugin.json";
 
@@ -109,7 +111,7 @@ async function loadRuns(plugin: Plugin): Promise<OdSyncRunRecord[]> {
     if (cache && cachePlugin === plugin) return cache;
     cachePlugin = plugin;
     try {
-        cache = sanitizeRuns(await plugin.loadData(STORAGE_KEY));
+        cache = sanitizeRuns(await loadLocalStateJsonMigrated<OdSyncRunStore>(plugin, STORAGE_KEY));
     } catch {
         cache = [];
     }
@@ -120,7 +122,7 @@ async function saveRuns(plugin: Plugin, runs: OdSyncRunRecord[]): Promise<void> 
     cache = runs.slice(0, MAX_RUNS);
     cachePlugin = plugin;
     const data: OdSyncRunStore = {version: 1, runs: cache};
-    await plugin.saveData(STORAGE_KEY, data);
+    await saveLocalStateJson(STORAGE_KEY, data);
 }
 
 export async function recordOdSyncRun(
@@ -149,7 +151,7 @@ export async function recordOdSyncRun(
         message: input.message,
         error: input.error,
         direction: task.direction,
-        localRoot: task.localRoot,
+        localRoot: deviceLocalRoot(task),
         remotePath: normPath(task.remotePath),
         details: {
             pushed: cap(report?.pushed),
@@ -229,7 +231,7 @@ export async function buildOdDiagnosticReport(plugin: Plugin, task: OdSyncTask):
         "",
         `- 名称:${task.name || task.id}`,
         `- ID:${task.id}`,
-        `- 本端目录:${task.localRoot}`,
+        `- 本端目录:${deviceLocalRoot(task)}`,
         `- 远端目录:${normPath(task.remotePath)}`,
         `- 同步方式:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "拉取推送"}`,
         `- 包含规则:${task.includeRules || "—"}`,

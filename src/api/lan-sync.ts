@@ -28,6 +28,8 @@ import {resolveTaskSyncScope, syncScopeFilter} from "../utils/sync-scope";
 import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
 import {parseLanSharedRoots, serializeLanSharedRoots, type LanSharedRoot} from "../utils/lan-shared-roots";
 import {isMobileFrontend} from "../utils/platform";
+import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
+import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 import {setLanDiscoveryAdvertise} from "./lan-sync-discovery";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile} from "./file";
@@ -132,7 +134,12 @@ const MAX_SCAN_FILES = 50000;
 export interface LanSyncTask {
     id: string;             // 本机唯一;服务端把每个任务的 localRoot 作为共享根按 id 暴露
     name: string;
-    localRoot: string;      // 本端目录:桌面端可为内核路径 /data/... 或系统绝对路径;移动端**必须**是 /data/...
+    /** 共用本端目录(旧字段;平台专属字段为空时作为回退) */
+    localRoot?: string;
+    /** 桌面端本端目录:内核路径 /data/... 或系统绝对路径(如 E:\Notes) */
+    localRootDesktop?: string;
+    /** 移动端本端目录:必须是工作空间内核路径(如 /data/notes、/external) */
+    localRootMobile?: string;
     remoteUrl: string;      // 对端 http://host:port(服务端 = 对端桌面端)
     remoteRootId: string;   // 对端共享根 id(ping 返回的 roots)
     remoteToken: string;    // 对端令牌(空 = 用本端令牌)
@@ -195,7 +202,10 @@ export function parseLanSyncTasks(raw: string | undefined): LanSyncTask[] {
     try {
         const data = JSON.parse(raw);
         if (!Array.isArray(data)) return [];
-        return data.filter((t: any) => t && typeof t.id === "string" && typeof t.localRoot === "string") as LanSyncTask[];
+        // 配置在两端共用(官方 S3 同步),本端目录允许按平台拆开存;
+        // 只要任一字段给了字符串就认为任务有效,具体取值交给 deviceLocalRoot。
+        return data.filter((t: any) => t && typeof t.id === "string"
+            && (typeof t.localRoot === "string" || typeof t.localRootDesktop === "string" || typeof t.localRootMobile === "string")) as LanSyncTask[];
     } catch {
         return [];
     }
@@ -255,7 +265,7 @@ function compileRules(text: string): RegExp[] {
 }
 
 /** 相对路径是否通过任务的规则(黑名单优先;白名单空 = 全部包含)。 */
-export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string; allowIgnoredPath?: boolean}, rel: string): boolean {
+export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string; localRootDesktop?: string; localRootMobile?: string; allowIgnoredPath?: boolean}, rel: string): boolean {
     const norm = rel.replace(/\\/g, "/");
     // 内核内部目录(.siyuan:回收站/快照/索引)绝不同步 —— 远端列表若含它们,
     // 不拦会把内核内部文件当"对端新文件"拉到本地 .siyuan,污染内核数据
@@ -263,10 +273,11 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
     // 固定默认排除工作空间 data/external:移动端 OneDrive 外部资料暂存目录。
     // 路径来自设置(默认 data/external,留空关闭),与任务黑名单无关;移动端任务不受影响。
     // 任务显式勾选 allowIgnoredPath 时只为本任务放行,不改变全局设置与其他任务。
-    if (task.localRoot && task.allowIgnoredPath !== true) {
+    const localRoot = deviceLocalRoot(task);
+    if (localRoot && task.allowIgnoredPath !== true) {
         const cfg = (window as any)?.syfePlugin?.config;
         const ignorePath = typeof cfg?.syncIgnorePath === "string" ? cfg.syncIgnorePath : DEFAULT_SYNC_IGNORE_PATH;
-        if (isDesktopSyncIgnoredPath(task.localRoot, norm, getWorkspacePath(), isMobileFrontend(), ignorePath)) {
+        if (isDesktopSyncIgnoredPath(localRoot, norm, getWorkspacePath(), isMobileFrontend(), ignorePath)) {
             return false;
         }
     }
@@ -409,7 +420,7 @@ function serverRoots(plugin?: PluginWithConfig): Array<{id: string; name: string
         out.push({
             id: t.id,
             name: t.name || t.id,
-            abs: resolveRootAbs(t.localRoot),
+            abs: resolveRootAbs(deviceLocalRoot(t)),
         });
     }
     // 独立共享根只用于文件级读写;id 与任务冲突时任务优先,避免同一 id 指到两个目录
@@ -1728,23 +1739,26 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     const taskId = String(rootId).replace(/^agent:[^:]*:/, "");
     const task = parseLanSyncTasks(plugin?.config?.lanSyncTasks).find(t => t.id === taskId);
     if (!task) throw new Error(`本机没有可共享的任务「${taskId}」(agent 只暴露本机同步任务)`);
+    // 按本机平台取根:同一份配置里桌面端/移动端各有一份目录
+    const root = deviceLocalRoot(task);
+    if (!root) throw new Error(`任务「${taskId}」没有配置本机目录`);
     if (op === "list") {
-        return {files: await kernelSyncFs.scan(task.localRoot, rel => relPathAllowed(task, rel))};
+        return {files: await kernelSyncFs.scan(root, rel => relPathAllowed(task, rel))};
     }
     const rel = String(args?.rel || "");
     if (!rel || rel.includes("..")) throw new Error("参数无效");
     if (op === "read") {
-        const buf = await kernelSyncFs.read(task.localRoot, rel);
-        const st = await kernelSyncFs.stat(task.localRoot, rel);
+        const buf = await kernelSyncFs.read(root, rel);
+        const st = await kernelSyncFs.stat(root, rel);
         return {data: buf.dataBase64, size: buf.size, mtimeMs: st?.mtimeMs || 0};
     }
     if (op === "write") {
-        await kernelSyncFs.write(task.localRoot, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0);
-        const st = await kernelSyncFs.stat(task.localRoot, rel);
+        await kernelSyncFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0);
+        const st = await kernelSyncFs.stat(root, rel);
         return {ok: true, size: st?.size || 0, mtimeMs: st?.mtimeMs || 0};
     }
     if (op === "delete") {
-        await removeFile(joinPath(task.localRoot, rel));
+        await removeFile(joinPath(root, rel));
         return {ok: true};
     }
     throw new Error(`未知操作: ${op}`);
@@ -1919,16 +1933,17 @@ const kernelSyncFs: SyncFs = {
     },
 };
 
-// 选后端:桌面端优先原生(任意路径);移动端强制内核后端且要求 /data/... 内核路径
-// (OneDrive 同步等外部引擎复用)
-export function pickSyncFs(task: {localRoot: string}): {fs: SyncFs; root: string} {
+// 选后端:桌面端优先原生(任意路径);移动端强制内核后端且要求工作空间内核路径
+// (OneDrive 同步等外部引擎复用)。task 上可能按平台存了两份目录,这里统一按本机平台取。
+export function pickSyncFs(task: PlatformScopedRoot): {fs: SyncFs; root: string} {
+    const root = deviceLocalRoot(task);
     if (isNativeFsAvailable() && !isMobileFrontend()) {
-        return {fs: nativeSyncFs, root: resolveRootAbs(task.localRoot)};
+        return {fs: nativeSyncFs, root: resolveRootAbs(root)};
     }
-    if (isKernelPath(task.localRoot)) {
-        return {fs: kernelSyncFs, root: task.localRoot};
+    if (isKernelPath(root)) {
+        return {fs: kernelSyncFs, root};
     }
-    throw new Error("移动端同步目录必须是工作空间内的内核路径(以 /data/ 开头)");
+    throw new Error("移动端同步目录必须是工作空间内的内核路径(以 / 开头,如 /data/xxx 或 /external)");
 }
 
 // ===== 基线快照(跨窗口共享,存插件存储) =====
@@ -1962,7 +1977,7 @@ async function loadBaselineScopes(plugin: Plugin): Promise<Record<string, {local
     const cache = baselineScopeCache;
     if (cache) return cache;
     try {
-        const data = await plugin.loadData(BASELINE_SCOPE_KEY);
+        const data = await loadLocalStateJsonMigrated<Record<string, {localRoot: string; remoteIdentity: string}>>(plugin, BASELINE_SCOPE_KEY);
         const loaded = data && typeof data === "object" ? data : {};
         baselineScopeCache = loaded;
         return loaded;
@@ -1976,7 +1991,7 @@ async function loadBaselineScopes(plugin: Plugin): Promise<Record<string, {local
 async function saveBaselineScopes(plugin: Plugin): Promise<void> {
     if (!baselineScopeCache) return;
     try {
-        await plugin.saveData(BASELINE_SCOPE_KEY, JSON.parse(JSON.stringify(baselineScopeCache)));
+        await saveLocalStateJson(BASELINE_SCOPE_KEY, JSON.parse(JSON.stringify(baselineScopeCache)));
     } catch (e) {
         console.error("[siyuan-file-editor] 保存同步基线范围失败:", e);
     }
@@ -2001,7 +2016,7 @@ let baselineFlushTimer: ReturnType<typeof setTimeout> | null = null;
 async function loadBaseline(plugin: Plugin): Promise<BaselineStore> {
     if (baselineCache) return baselineCache;
     try {
-        const data = await plugin.loadData(BASELINE_KEY);
+        const data = await loadLocalStateJsonMigrated<BaselineStore>(plugin, BASELINE_KEY);
         baselineCache = data && typeof data === "object" ? data as BaselineStore : {};
     } catch {
         baselineCache = {};
@@ -2047,7 +2062,7 @@ async function flushBaseline(plugin: Plugin): Promise<void> {
     const snapshot = JSON.parse(JSON.stringify(baselineCache)) as BaselineStore;
     baselineWriteChain = baselineWriteChain.then(async () => {
         try {
-            await plugin.saveData(BASELINE_KEY, snapshot);
+            await saveLocalStateJson(BASELINE_KEY, snapshot);
         } catch (e) {
             console.error("[siyuan-file-editor] 保存同步基线失败:", e);
         }
