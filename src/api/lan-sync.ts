@@ -119,8 +119,10 @@ export function isTransientSyncError(e: unknown): boolean {
 // 单文件传输上限:桌面端分片后续传,不再设固定上限(实际受磁盘剩余空间与文件系统限制)。
 // 移动端仍受内核整文件 base64 通道约束,默认 20MB,可在设置里放宽到 50/100MB。
 const MAX_FILE_BYTES = Number.MAX_SAFE_INTEGER;
-// 设备隧道(agent:xxx 共享根)单请求上限:整个文件走一个 WS 消息,过大直接卡死两端
-const AGENT_TUNNEL_MAX_FILE_BYTES = 48 * 1024 * 1024;
+// 设备隧道(agent:xxx 共享根)单请求上限:整个文件走一个 WS 消息。
+// 实测连续大包会把渲染进程内存顶到 1GB 后卡死(端口消失、CDP 无响应),
+// 这里压到 2MB:md/图片/代码/绝大多数文档都在这以内,超出的按文件跳过并记入报告。
+const AGENT_TUNNEL_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MOBILE_MAX_FILE_MB_DEFAULT = 20;
 const MOBILE_MAX_FILE_MB_CHOICES = [20, 50, 100];
 // 大文件分片大小:base64 后约 5.4MB/请求,断点续传的最小单位
@@ -197,6 +199,8 @@ export interface LanSyncReport {
     cancelled?: boolean;
     /** 有文件只下载了一部分(断点仍在),本轮不能算完整同步;调用方应尽快再跑一次续传 */
     incomplete?: boolean;
+    /** 本轮时间片用完提前结束,还有剩余差异;调用方应自动续跑下一轮 */
+    partial?: boolean;
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
@@ -1387,6 +1391,35 @@ function metaOf(rel: string, e: {size: number; mtimeMs: number}): FileMeta | nul
     return e;
 }
 
+// 临时排障开关:localStorage["syfe-lan-debug"]="1" 时把每个推送步骤追加到库外日志,
+// 便于渲染进程直接崩溃时定位是哪个文件(崩溃后控制台日志会一起丢)。
+function debugLanPush(line: string): void {
+    try {
+        if (typeof localStorage === "undefined" || localStorage.getItem("syfe-lan-debug") !== "1") return;
+        const nreq = reqNode();
+        const f = nreq("fs");
+        const pathMod = nreq("path");
+        const dir = (window as any)?.siyuan?.config?.system?.workspaceDir || "";
+        const base = dir ? pathMod.join(dir, "external", "siyuan-virtual-tree") : "";
+        if (!base) return;
+        try { f.mkdirSync(base, {recursive: true}); } catch { /* 已存在 */ }
+        f.appendFileSync(pathMod.join(base, "lan-debug.log"), `${new Date().toISOString()} ${line}\n`);
+    } catch { /* 排障日志失败不影响同步 */ }
+}
+
+// 包一层超时:异步 fs 被云盘过滤驱动挂住时,至少能超时跳过,不拖死整轮同步
+async function withFsTimeout<T>(promise: Promise<T>, ms: number, rel: string): Promise<T> {
+    let timer: any;
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`文件读写超时(可能被占用): ${rel}`)), ms);
+    });
+    try {
+        return await Promise.race([promise, timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 const nativeSyncFs: SyncFs = {
     async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>): Promise<Record<string, FileMeta>> {
         const nreq = reqNode();
@@ -1440,8 +1473,16 @@ const nativeSyncFs: SyncFs = {
         const f = nreq("fs");
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
-        const st = f.statSync(full);
-        const buf = f.readFileSync(full);
+        // 用异步读 + 超时:云盘客户端(BaiduSyncdisk 等)正在上传的文件会被锁,
+        // readFileSync 会永久阻塞渲染进程主线程(界面假死、CDP 也失联)。
+        // 这里超时就把这个文件当失败跳过,下一轮再试。
+        const st: any = await withFsTimeout(f.promises.stat(full), 20000, rel);
+        // 兜底:任何超过 64MB 的单文件都不整读进内存(设备隧道上限更低),
+        // 否则 base64 字符串会把渲染进程撑爆(V8 OOM 直接杀页面)。
+        if (Number(st.size) > 64 * 1024 * 1024) {
+            throw new Error(`文件过大,跳过整文件读取: ${rel}`);
+        }
+        const buf: any = await withFsTimeout(f.promises.readFile(full), 120000, rel);
         return {dataBase64: buf.toString("base64"), size: st.size};
     },
     async write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void> {
@@ -1450,10 +1491,10 @@ const nativeSyncFs: SyncFs = {
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
         ensureParentDirs(f, pathMod, full);
-        f.writeFileSync(full, Buffer.from(dataBase64, "base64"));
+        await withFsTimeout(f.promises.writeFile(full, Buffer.from(dataBase64, "base64")), 120000, rel);
         if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
             try {
-                f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
+                await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
             } catch { /* 忽略 */ }
         }
     },
@@ -1462,7 +1503,7 @@ const nativeSyncFs: SyncFs = {
             const nreq = reqNode();
             const f = nreq("fs");
             const pathMod = nreq("path");
-            const st = f.statSync(pathMod.join(root, rel));
+            const st: any = await withFsTimeout(f.promises.stat(pathMod.join(root, rel)), 20000, rel);
             return {size: st.size, mtimeMs: st.mtimeMs};
         } catch {
             return null;
@@ -1760,10 +1801,15 @@ export async function verifyRemoteContentHash(bytes: Uint8Array, remoteHash?: st
     return true;
 }
 
+// 已确认存在的目录:同一轮同步里几千个文件往往共享父目录,
+// 逐个文件逐级 putFile(isDir) 会产生几万次内核请求,既慢又容易卡住。
+const ensuredKernelDirs = new Set<string>();
+
 // 内核路径 → 移动端安全写:逐级建父目录(putFile isDir 幂等,已存在报错也忽略)
 async function kernelEnsureDirs(root: string, rel: string): Promise<void> {
     const segs = rel.split("/").slice(0, -1).filter(Boolean);
     let cur = root.replace(/\/+$/, "");
+    if (segs.length && ensuredKernelDirs.has(cur + "/" + segs.join("/"))) return;
     for (const seg of segs) {
         cur = cur + "/" + seg;
         try {
@@ -1783,6 +1829,7 @@ async function kernelEnsureDirs(root: string, rel: string): Promise<void> {
             // 忽略,真正写入时失败会抛错
         }
     }
+    if (segs.length) ensuredKernelDirs.add(root.replace(/\/+$/, "") + "/" + segs.join("/"));
 }
 
 // agent 设备隧道执行器:把隧道请求落到本机内核 API。rootId 形如 "agent:<deviceId>:<taskId>",
@@ -1921,12 +1968,13 @@ const kernelSyncFs: SyncFs = {
                     mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : 0,
                 };
                 // 移动端 putFile 后 readDir 可能短暂返回 0 字节(目录缓存未刷新)。
-                // 这种文件如果按 0 字节参与比对,会被误判成"本机改坏了"甚至重下;
-                // 用 readBinaryFile 回读真实长度修正一次。基线明确记录它本来就是
-                // 0 字节且 mtime 未变时,不必每轮都回读。
+                // 但内核 readDir 本身不带 size,若对每个 0 字节文件都回读一次,
+                // 上千文件会把扫描拖到几分钟(agent 隧道 4 分钟就超时)。
+                // 因此只在「基线里这个文件原本非空」时才回读校正:
+                // 新文件(无基线)保持 0,推送时仍会正常写入。
                 const hint = hints?.[childRel];
                 const knownEmpty = !!hint && hint.size === 0 && hint.mtimeMs > 0 && hint.mtimeMs === meta.mtimeMs;
-                if (meta.size === 0 && !knownEmpty) {
+                if (meta.size === 0 && !knownEmpty && hint && hint.size > 0) {
                     try {
                         const probed = new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
                         meta = {...meta, size: probed.length};
@@ -1987,6 +2035,8 @@ const kernelSyncFs: SyncFs = {
             method: "POST",
             headers: token ? {Authorization: `Token ${token}`} : {}, // 不设 Content-Type,让浏览器自动加 boundary
             body: fd,
+            // 手机内核偶发卡住:60s 没写完就报错,让桌面端按文件跳过,别整轮卡死
+            signal: (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(60000) : undefined,
         });
         if (!resp.ok) throw new Error(`写入文件失败: ${rel} (HTTP ${resp.status})`);
         const json = await resp.json();
@@ -2264,6 +2314,11 @@ export interface ThreeWaySyncOptions {
      * 而不是只报告等人确认。任务上 mirrorDeletes=true 时由 LAN 同步开启。
      */
     mirrorDeletes?: boolean;
+    /**
+     * 本轮时间上限(ms)。到点后不再开始新文件,提前返回 partial=true。
+     * 设备隧道批量首同步靠它切成时间片,避免单轮跑太久把渲染进程拖死。
+     */
+    budgetMs?: number;
 }
 
 // 单文件传输上限:桌面端不设固定上限;移动端受内核整文件 base64 通道限制,按设置取 20/50/100MB
@@ -2282,6 +2337,8 @@ export function syncMaxFileBytes(): number {
 export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySyncOptions): Promise<LanSyncReport> {
     const report = emptyLanSyncReport();
     const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, mirrorDeletes = false} = opts;
+    // 时间片:到点只停「开始新文件」,正在传的文件照常收尾,基线逐文件已落盘
+    const budgetDeadline = !preview && opts.budgetMs && opts.budgetMs > 0 ? Date.now() + opts.budgetMs : 0;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
     const pushable = direction !== "pull";
     const pullable = direction !== "push";
@@ -2436,6 +2493,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
 
     // 推送(本地读→远端写→按远端真实 mtime/size/hash 记基线)
     const doPush = async (rel: string, meta: FileMeta): Promise<void> => {
+        debugLanPush(`start\t${meta.size}\t${rel}`);
         if (choices?.[rel] === "skip") {
             report.skipped.push(`${rel}(用户跳过)`);
             return;
@@ -2482,13 +2540,18 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 throw new Error(`对端不支持分片传输,「${rel}」超过 ${Math.round(LEGACY_READ_LIMIT / 1024 / 1024)}MB,无法整文件推送(请升级对端)`);
             }
             const buf = await withRetry(() => localFs.read(localRoot, rel), signal);
+            debugLanPush(`read-ok\t${buf.size}\t${rel}`);
             wr = await withRetry(() => remote.write(rel, buf.dataBase64, meta.mtimeMs), signal);
+            debugLanPush(`write-ok\t${wr?.size || 0}\t${rel}`);
             if (!localHash && meta.size <= HASH_MAX_BYTES) {
                 localHash = await sha256Hex(base64ToBytes(buf.dataBase64));
             }
         }
         report.pushed.push(rel);
         if (!preview) await clearLanTombstone(plugin, taskId, rel);
+        // 每个文件之间让出一次事件循环:给 GC 与渲染进程画帧留时间,
+        // 连续几千次大字符串分配会把主线程顶死(实测跑到 ~1300 个文件后整页无响应)。
+        await new Promise(r => setTimeout(r, 0));
         commit(rel, {
             size: meta.size,
             localMtime: meta.mtimeMs,
@@ -2730,6 +2793,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             onProgress?.(`同步中 ${index + 1}/${rels.length}：${rel}`);
         }
         if (checkAbort()) break;
+        if (budgetDeadline && Date.now() > budgetDeadline) {
+            report.partial = true;
+            onProgress?.("本轮时间片用完,稍后自动续跑");
+            break;
+        }
         const l = local[rel];
         const r = remoteMap[rel];
         const b = baseline[rel];
@@ -3121,6 +3189,8 @@ export interface LanSyncRunOptions {
     signal?: AbortSignal;
     /** 同步前后留档钩子(版本回收站) */
     contentHooks?: SyncContentHooks;
+    /** 本轮时间上限;到点提前返回 partial,调用方自动续跑 */
+    budgetMs?: number;
 }
 
 export async function runLanSyncTask(
@@ -3205,6 +3275,8 @@ export async function runLanSyncTask(
             signal: options?.signal,
             contentHooks: options?.contentHooks,
             mirrorDeletes: task.mirrorDeletes === true,
+            // 设备隧道:每次最多跑 8 分钟就开始收尾,由调用方自动续跑,避免单轮太久
+            budgetMs: options?.budgetMs,
         });
     } finally {
         if (watchHold) releaseLanSyncRootWatch(watchHold);
