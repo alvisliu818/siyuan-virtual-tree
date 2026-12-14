@@ -321,6 +321,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs))}</b></div>
                             ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b title="${esc(liveInfo?.remoteWsError || liveInfo?.remoteError || "")}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt))}` : ""}</b></div>` : ""}
+                            ${t.liveSync && (liveInfo?.lastEventAt || liveInfo?.remoteWsLastEventAt) ? `<div class="syfe-odsync__kv"><span>最近触发</span><b title="${esc(liveInfo?.lastEventPath || "")}">${esc(relativeTime(Math.max(liveInfo?.lastEventAt || 0, liveInfo?.remoteWsLastEventAt || 0)))}${liveInfo?.lastEventPath ? ` · ${esc(liveInfo.lastEventPath)}` : " · 对端通知"}</b></div>` : ""}
                             ${self._plans?.[t.id] ? renderPlan(t, self._plans[t.id]) : `
                             <div class="syfe-odsync__actions">
                                 ${busy
