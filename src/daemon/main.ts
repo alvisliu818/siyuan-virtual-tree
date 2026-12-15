@@ -676,7 +676,16 @@ function launchTray(): boolean {
         // 托盘侧也会在连续 3 次探活失败后自行退出（daemon 崩溃的兜底）。
         // 思源启动的 daemon 有时 PATH 里没有 System32，直接 spawn "powershell.exe" 会 ENOENT。
         const psExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-        trayChild = spawn(fs.existsSync(psExe) ? psExe : "powershell.exe", argv, {stdio: "ignore", windowsHide: true});
+        // 托盘及其子进程(如 Start-Process 拉起的 SiYuan.exe)不能继承 daemon 的
+        // ELECTRON_RUN_AS_NODE=1：否则 SiYuan.exe 会按纯 Node 模式秒退，托盘里
+        // 「打开思源」「文档链接失效」这类唤起窗口的操作会静默失效。
+        const trayEnv = {...process.env};
+        delete trayEnv.ELECTRON_RUN_AS_NODE;
+        trayChild = spawn(fs.existsSync(psExe) ? psExe : "powershell.exe", argv, {
+            stdio: "ignore",
+            windowsHide: true,
+            env: trayEnv,
+        });
         trayChild.on("exit", (code) => {
             log(`tray exit code=${code}`);
             trayChild = null;

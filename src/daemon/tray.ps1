@@ -9,7 +9,8 @@
     [string]$LinkScript = "",
     [string]$Hotkey = "Ctrl+Alt+L",
     [string]$PrefsFile = "",
-    [int]$TestDocLinkHealth = 0
+    [int]$TestDocLinkHealth = 0,
+    [int]$TestDocLinkOpen = 0
 )
 
 # 虚拟文档树 · 后台服务托盘
@@ -115,12 +116,44 @@ function Send-UiCommand([string]$cmd) {
     }
 }
 
+# 拉起思源 GUI。托盘由 daemon 拉起，继承了 daemon 的 ELECTRON_RUN_AS_NODE=1；
+# 不清掉的话 Start-Process 出来的 SiYuan.exe 会按纯 Node 模式跑、立刻退出，
+# 既不会冷启动，也不会触发思源单实例「把已有窗口显示出来」的逻辑。
+function Start-SiYuanGui {
+    if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { return $false }
+    $nodeMode = [Environment]::GetEnvironmentVariable("ELECTRON_RUN_AS_NODE", "Process")
+    try {
+        if ($null -ne $nodeMode) {
+            [Environment]::SetEnvironmentVariable("ELECTRON_RUN_AS_NODE", $null, "Process")
+        }
+        # 思源是单实例应用：没在跑时冷启动；已在跑（窗口收进托盘）时，
+        # 新实例会把当前工作空间的窗口 show 出来并切到前台。
+        if ($Workspace) {
+            Start-Process -FilePath $Exe -ArgumentList ('--workspace="{0}"' -f $Workspace) | Out-Null
+        } else {
+            Start-Process -FilePath $Exe | Out-Null
+        }
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $nodeMode) {
+            [Environment]::SetEnvironmentVariable("ELECTRON_RUN_AS_NODE", $nodeMode, "Process")
+        }
+    }
+}
+
 function Show-SiYuanWindow {
     try {
         $proc = Get-Process -Name SiYuan -ErrorAction SilentlyContinue |
             Where-Object { $_.MainWindowHandle -ne 0 } |
             Select-Object -First 1
-        if (-not $proc) { return }
+        if (-not $proc) {
+            # 思源关闭窗口默认收进托盘：进程还在但所有窗口隐藏（MainWindowHandle=0），
+            # 也可能进程已经退出。两种情况都拉起 GUI，由思源单实例逻辑处理。
+            Start-SiYuanGui | Out-Null
+            return
+        }
         $h = [IntPtr]$proc.MainWindowHandle
         if ([SyfeHotKeyWindow]::IsIconic($h)) {
             [SyfeHotKeyWindow]::ShowWindow($h, 9) | Out-Null
@@ -564,23 +597,21 @@ $detailItem.Text = "端口 / 版本：—"
 $detailItem.Enabled = $false
 [void]$menu.Items.Add($detailItem)
 
-# 文档链接失效提醒：有失效时变成可点的警告项，点开思源去看清单
-$script:docLinkItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$script:docLinkItem.Text = "文档链接：检测中…"
-$script:docLinkItem.Enabled = $false
-$script:docLinkItem.add_Click({
-    # 不只是把思源拉起来:还要把窗口切到前台,并让渲染进程打开「文档链接路径清单」。
+# 托盘「文档链接失效」项:把思源窗口拉到前台,并让渲染进程打开「文档链接路径清单」。
+function Open-DocLinkChecklist {
     try {
         $proc = Get-Process -Name SiYuan -ErrorAction SilentlyContinue |
             Where-Object { $_.MainWindowHandle -ne 0 } |
             Select-Object -First 1
-        if (-not $proc -and $Exe -and (Test-Path -LiteralPath $Exe)) {
-            Start-Process -FilePath $Exe | Out-Null
+        if ($proc) {
+            Show-SiYuanWindow
+        } else {
+            # 窗口收进托盘(进程在但窗口全隐藏)或思源已退出:拉起 GUI 交给单实例逻辑
+            Start-SiYuanGui | Out-Null
         }
-        if ($proc) { Show-SiYuanWindow }
         Send-UiCommand "openDocLinkPanel"
-        # 思源冷启动时窗口先出来、插件还要几十秒才就绪;就绪前写入的命令会被
-        # 命令信箱的启动游标当作旧命令跳过。用定时器在 36 秒内每 3 秒补投一次,
+        # 思源冷启动时窗口先出来、插件还要十几秒才就绪;就绪前写入的命令会被
+        # 命令信箱的启动游标当作旧命令跳过。用定时器在 60 秒内每 3 秒补投一次,
         # 插件就绪后任何一次都会生效;渲染进程侧有去重,不会开出多个清单窗口。
         $script:docLinkRetries = 0
         if ($script:docLinkTimer) { try { $script:docLinkTimer.Stop() } catch {} }
@@ -593,18 +624,58 @@ $script:docLinkItem.add_Click({
                 $p2 = Get-Process -Name SiYuan -ErrorAction SilentlyContinue |
                     Where-Object { $_.MainWindowHandle -ne 0 } |
                     Select-Object -First 1
-                if ($p2) { Show-SiYuanWindow }
+                if ($p2) {
+                    Show-SiYuanWindow
+                } elseif (-not (Get-Process -Name SiYuan -ErrorAction SilentlyContinue)) {
+                    # 一个思源进程都没有:冷启动失败或刚退出,再拉一次
+                    Start-SiYuanGui | Out-Null
+                }
             } catch {
             }
-            if ($script:docLinkRetries -ge 12 -and $script:docLinkTimer) {
+            if ($script:docLinkRetries -ge 20 -and $script:docLinkTimer) {
                 $script:docLinkTimer.Stop()
             }
         })
         $script:docLinkTimer.Start()
     } catch {
     }
-})
+}
+
+# 文档链接失效提醒：有失效时变成可点的警告项，点开思源去看清单
+$script:docLinkItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$script:docLinkItem.Text = "文档链接：检测中…"
+$script:docLinkItem.Enabled = $false
+$script:docLinkItem.add_Click({ Open-DocLinkChecklist })
 [void]$menu.Items.Add($script:docLinkItem)
+
+# 自测入口：模拟点击「文档链接失效」项（含窗口唤起与补投定时器），
+# 等可见窗口出现后再多跑 4 秒让补投定时器完成一轮（把窗口切到前台），
+# 打印结果退出，不进入托盘消息循环（部署验证用）。
+if ($TestDocLinkOpen -gt 0) {
+    Open-DocLinkChecklist
+    $found = $null
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 100
+        $found = Get-Process -Name SiYuan -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowHandle -ne 0 } |
+            Select-Object -First 1
+        if ($found) {
+            $until = (Get-Date).AddSeconds(4)
+            while ((Get-Date) -lt $until) {
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 100
+            }
+            break
+        }
+    }
+    Write-Output ("visible=" + $(if ($found) { 1 } else { 0 }))
+    if ($found) { Write-Output ("pid=" + $found.Id) }
+    try { $notify.Visible = $false; $notify.Dispose() } catch {
+    }
+    exit 0
+}
 
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
@@ -627,12 +698,7 @@ $script:journalItem.add_Click({ Open-Journals })
 
 $openItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $openItem.Text = "打开思源"
-$openItem.add_Click({
-    if ($Exe -and (Test-Path -LiteralPath $Exe)) {
-        # 思源是单实例应用：已经在跑时再启动会把窗口拉到前台
-        Start-Process -FilePath $Exe | Out-Null
-    }
-})
+$openItem.add_Click({ Start-SiYuanGui | Out-Null })
 [void]$menu.Items.Add($openItem)
 
 $stopItem = New-Object System.Windows.Forms.ToolStripMenuItem
@@ -660,11 +726,7 @@ $exitItem.add_Click({
 [void]$menu.Items.Add($exitItem)
 
 $notify.ContextMenuStrip = $menu
-$notify.add_MouseDoubleClick({
-    if ($Exe -and (Test-Path -LiteralPath $Exe)) {
-        Start-Process -FilePath $Exe | Out-Null
-    }
-})
+$notify.add_MouseDoubleClick({ Start-SiYuanGui | Out-Null })
 
 # 全局快捷键：默认 Ctrl+Alt+L，可在后台服务面板改成任意组合或关闭；
 # 被别的软件占用时静默失败，托盘菜单仍可用。
