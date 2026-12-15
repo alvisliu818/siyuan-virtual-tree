@@ -14,6 +14,9 @@ import {parseLanSyncTasks} from "../api/lan-sync";
 
 const POLL_MS = 1000;
 
+/** 当前活跃的命令信箱监听；dispose 后置空，允许布局就绪阶段重新挂上。 */
+let activeWatcherDispose: (() => void) | null = null;
+
 export function daemonUiCommandFile(): string {
     const {path} = (() => {
         const req = getNativeRequire();
@@ -38,7 +41,9 @@ function runCommand(plugin: any, cmd: string, token = ""): void {
         case "openDocLinkPanel":
             // 冷启动/窗口隐藏时托盘会在一分钟内反复补投同一条命令。
             // 同一次点击(token 相同)只执行第一次，用户关掉清单弹窗后不会被补投再弹出来。
-            if (token && token === lastDocLinkOpenToken) break;
+            // 但思源启动过程会关闭早期创建的浮层：只有清单还在 DOM 里才算“已处理”，
+            // 否则补投要继续尝试，避免启动阶段弹一次又被关掉后再也打不开。
+            if (token && token === lastDocLinkOpenToken && document.querySelector(".syfe-dl-panel")) break;
             try {
                 openDocLinkPanel(plugin);
                 if (token) lastDocLinkOpenToken = token;
@@ -80,24 +85,34 @@ function startLanSyncTasks(plugin: any, taskId: string): void {
     })();
 }
 
-/** 启动命令信箱轮询；返回停止函数。非桌面端/无 Node 时什么都不做。 */
-export function startDaemonUiCommandWatcher(plugin: any): () => void {
+/** 启动命令信箱轮询；返回停止函数。非桌面端/无 Node/工作区尚未就绪时返回 null，调用方可重试。 */
+export function startDaemonUiCommandWatcher(plugin: any): (() => void) | null {
     let fs: any;
     let file = "";
     try {
-        const req = getNativeRequire();
-        if (!req) return () => undefined;
+        // 直接优先用 window.require：插件加载器注入的 __non_webpack_require__ 在部分
+        // 冷启动时序下会返回一个不跟随磁盘更新的 fs 影子对象，轮询永远读到旧 size。
+        const winReq = (window as any).require;
+        const req = typeof winReq === "function" ? winReq : getNativeRequire();
+        if (!req) return null;
+        // onload 很早时 window.siyuan.config.system.workspaceDir 可能还没赋值；
+        // 此时 path.join 会算出一个相对路径，监听不到真正的信箱文件。交给调用方重试。
+        if (!String((window as any).siyuan?.config?.system?.workspaceDir || "").trim()) return null;
         fs = req("fs");
         file = daemonUiCommandFile();
     } catch {
-        return () => undefined;
+        return null;
     }
+    // 同一轮里重复调用（早期 + onLayoutReady）直接复用，不要叠加定时器。
+    if (activeWatcherDispose) return activeWatcherDispose;
     let offset = 0;
     try {
         offset = fs.existsSync(file) ? Number(fs.statSync(file).size) || 0 : 0;
     } catch {
         offset = 0;
     }
+    const debug: any = {file, offset, ticks: 0, size: 0, reads: 0, lastCmd: "", lastError: ""};
+    (window as any).__syfeUiCmdDebug = debug;
     // 冷启动竞态兜底:思源刚退出时点托盘「文档链接失效」项，旧托盘的补投定时器
     // 只来得及写一条命令就随旧 daemon 退出；新实例启动游标若直接跳到末尾会把它
     // 当成旧命令丢掉。这里回放最近 90 秒内带 token 的 openDocLinkPanel（取最新
@@ -128,12 +143,14 @@ export function startDaemonUiCommandWatcher(plugin: any): () => void {
         }
     }, 300);
     const timer = window.setInterval(() => {
+        debug.ticks++;
         try {
             if (!fs.existsSync(file)) {
                 offset = 0;
                 return;
             }
             const size = Number(fs.statSync(file).size) || 0;
+            debug.size = size;
             // 被清空/轮转：不要把旧内容当新命令重放
             if (size < offset) {
                 offset = size;
@@ -145,22 +162,29 @@ export function startDaemonUiCommandWatcher(plugin: any): () => void {
             if (end < offset) return; // 只写了一半，等下一轮
             const chunk = buf.slice(offset, end + 1).toString("utf8");
             offset = end + 1;
+            debug.reads++;
             for (const line of chunk.split(/\r?\n/)) {
                 const raw = line.trim();
                 if (!raw) continue;
                 try {
                     const msg = JSON.parse(raw);
+                    debug.lastCmd = String(msg?.cmd || "");
                     if (msg?.cmd) runCommand(plugin, String(msg.cmd), msg?.token ? String(msg.token) : "");
-                } catch {
+                } catch (e: any) {
+                    debug.lastError = String(e?.message || e);
                     // 非法行跳过，不让坏行阻塞后续命令
                 }
             }
-        } catch (e) {
+        } catch (e: any) {
+            debug.lastError = String(e?.message || e);
             console.warn("[siyuan-virtual-tree] 读取后台服务命令失败:", e);
         }
     }, POLL_MS);
-    return () => {
+    const dispose = () => {
         window.clearTimeout(replayTimer);
         window.clearInterval(timer);
+        if (activeWatcherDispose === dispose) activeWatcherDispose = null;
     };
+    activeWatcherDispose = dispose;
+    return dispose;
 }

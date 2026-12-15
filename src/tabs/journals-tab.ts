@@ -37,6 +37,42 @@ export function openJournals(plugin: IPluginForJournalsTab): void {
     } as any);
 }
 
+// 布局恢复时插件页签工厂可能还没注册，思源会把「日志流」页签渲染成
+// 「此页签的插件暂不可用或无法确定归属」并保留 data-initdata。
+// onLayoutReady 后自动切走再切回来，让思源用已注册的工厂重建；用户不必点「重试」。
+export function repairOrphanJournalsTabs(plugin: IPluginForJournalsTab): number {
+    const want = plugin.name + JOURNALS_TAB_TYPE;
+    let fixed = 0;
+    try {
+        const heads = Array.from(document.querySelectorAll<HTMLElement>(".layout-tab-bar .item[data-initdata]"));
+        for (const head of heads) {
+            let init: any;
+            try {
+                init = JSON.parse(head.getAttribute("data-initdata") || "{}");
+            } catch {
+                continue;
+            }
+            if (init?.instance !== "Custom" || init?.customModelType !== want) continue;
+            const bar = head.parentElement;
+            const others = bar
+                ? Array.from(bar.querySelectorAll<HTMLElement>(".item[data-id]")).filter((it) => it !== head)
+                : [];
+            if (others.length > 0) {
+                others[0].dispatchEvent(new MouseEvent("click", {bubbles: true}));
+                window.setTimeout(() => head.dispatchEvent(new MouseEvent("click", {bubbles: true})), 80);
+            } else {
+                // 这一栏只有它一个页签：关掉再开一个新的
+                head.querySelector<HTMLElement>(".item__close")?.click();
+                window.setTimeout(() => openJournals(plugin), 160);
+            }
+            fixed++;
+        }
+    } catch (e) {
+        console.warn("[syfe-journals] 修复孤立日志流页签失败:", e);
+    }
+    return fixed;
+}
+
 export function createJournalsTabConfig(plugin: IPluginForJournalsTab) {
     return {
         type: JOURNALS_TAB_TYPE,

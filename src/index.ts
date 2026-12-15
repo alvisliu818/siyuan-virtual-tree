@@ -48,7 +48,7 @@ import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
 import {createLanDetailLogTabConfig, openLanDetailLogTab, repairOrphanLanLogTabs} from "./tabs/lan-detail-log-tab";
 import {cleanupSystemShareStaging} from "./utils/system-share";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
-import {createJournalsTabConfig, openJournals} from "./tabs/journals-tab";
+import {createJournalsTabConfig, openJournals, repairOrphanJournalsTabs} from "./tabs/journals-tab";
 import {JOURNALS_CONFIG_CHANGED_EVENT} from "./journals/view";
 import {createTerminalTabConfig, openTerminalTab, applyTerminalStatusBarVisibility} from "./tabs/terminal-tab";
 import {createMountTreeTabConfig, openMountTreeTab} from "./tabs/mount-tree-tab";
@@ -318,6 +318,60 @@ function asSiyuanCustom<C extends object>(cfg: C): any {
     return cfg;
 }
 
+type DeferredTabGroup = "early" | "late";
+interface DeferredTabGate {
+    ready: boolean;
+    waiters: Set<() => void>;
+}
+
+// 页签工厂必须在 onload 的任何 await 之前注册：思源启动恢复上次布局时是同步查找
+// 页签模型工厂的，注册晚了活动页签就会显示「此页签的插件暂不可用」。
+// 但多数页签的 init 依赖 onload 后面的初始化（配置/编辑器/缓存等），所以注册时
+// 套一层闸门：真正 init 延后到对应阶段 releaseDeferredTabs 后再执行，时序不变。
+function deferredTabConfig(plugin: any, group: DeferredTabGroup, cfg: any): any {
+    const gate = (): DeferredTabGate => plugin?._tabGates?.[group] || {ready: true, waiters: new Set()};
+    const wrapped: any = {
+        ...cfg,
+        init(this: any) {
+            const inst = this;
+            const run = () => {
+                if (inst.__syfeDeferredDead || inst.__syfeDeferredRan) return;
+                inst.__syfeDeferredRan = true;
+                try {
+                    cfg.init?.call(inst);
+                } catch (e) {
+                    console.warn(`[siyuan-virtual-tree] 页签 ${cfg.type} 初始化失败:`, e);
+                }
+            };
+            inst.__syfeDeferredRun = run;
+            const g = gate();
+            if (g.ready) run();
+            else g.waiters.add(run);
+        },
+        destroy(this: any) {
+            this.__syfeDeferredDead = true;
+            const g = gate();
+            if (this.__syfeDeferredRun) g.waiters.delete(this.__syfeDeferredRun);
+            if (this.__syfeDeferredRan) {
+                try {
+                    cfg.destroy?.call(this);
+                } catch (e) {
+                    console.warn(`[siyuan-virtual-tree] 页签 ${cfg.type} 销毁失败:`, e);
+                }
+            }
+        },
+    };
+    for (const hook of ["beforeDestroy", "resize", "update"]) {
+        if (typeof cfg[hook] === "function") {
+            wrapped[hook] = function (this: any, ...args: any[]) {
+                if (!this?.__syfeDeferredRan) return;
+                return cfg[hook].apply(this, args);
+            };
+        }
+    }
+    return wrapped;
+}
+
 export default class FileEditorPlugin extends BrowserFeaturePlugin {
     public config: EditorConfig = DEFAULT_CONFIG;
     private themeObserver?: MutationObserver;
@@ -338,6 +392,76 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
      * 页签、Dock、扩展宿主与全局链接拦截;关着时插件的编辑器/文件树能力不受影响。
      */
     private browserRuntimeActive = false;
+    /** 页签工厂已注册但 init 尚未放行的闸门（见 deferredTabConfig）。 */
+    private _tabGates: Record<DeferredTabGroup, DeferredTabGate> = {
+        early: {ready: false, waiters: new Set()},
+        late: {ready: false, waiters: new Set()},
+    };
+
+    /** 在任何 await 之前注册全部页签工厂，避免启动恢复布局时提示「插件暂不可用」。 */
+    private registerDeferredTabs(): void {
+        const early = [
+            createSettingsTabConfig(),
+            createModelManagerTabConfig(),
+            createDialogHostTabConfig(),
+        ];
+        for (const cfg of early) this.addTab(asSiyuanCustom(deferredTabConfig(this, "early", cfg)));
+        const late = [
+            createMountTreeTabConfig(this as any),
+            createJournalsTabConfig(this as any),
+            createEditorTabConfig(this as any),
+            createImageTabConfig(this as any),
+            createOfficeTabConfig(this as any),
+            createDocxPreviewTabConfig(this as any),
+            createMarkdownTabConfig(this as any),
+            createMediaTabConfig(this as any),
+            createPdfTabConfig(this as any),
+            createNotebookTabConfig(this as any),
+            createExcalidrawTabConfig(this as any),
+            createStartTabConfig(this as any),
+            createSearchTabConfig(this as any),
+            createDiffTabConfig(this as any),
+            createMessagesTabConfig(this as any),
+            createLanDetailLogTabConfig(this as any),
+            createTerminalTabConfig(this as any),
+            createPlannerTabConfig(this as any),
+        ];
+        for (const cfg of late) this.addTab(asSiyuanCustom(deferredTabConfig(this, "late", cfg)));
+    }
+
+    /** 放行对应阶段延迟的页签 init（幂等）。 */
+    private releaseDeferredTabs(group: DeferredTabGroup): void {
+        const gate = this._tabGates?.[group];
+        if (!gate || gate.ready) return;
+        gate.ready = true;
+        const waiters = Array.from(gate.waiters);
+        gate.waiters.clear();
+        for (const run of waiters) {
+            try {
+                run();
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 延迟初始化页签失败:", e);
+            }
+        }
+    }
+
+    /** 原生 require / 工作区路径就绪后再挂命令信箱，避免冷启动早期静默失效。 */
+    private attachDaemonUiCommands(attempt = 0): void {
+        if (isMobileFrontend()) return;
+        let dispose: (() => void) | null = null;
+        try {
+            dispose = startDaemonUiCommandWatcher(this);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 启动后台服务命令监听失败:", e);
+        }
+        if (dispose) {
+            onDispose(dispose);
+            return;
+        }
+        if (attempt < 120) {
+            window.setTimeout(() => this.attachDaemonUiCommands(attempt + 1), 1000);
+        }
+    }
 
     /** 内核设置菜单点击时打开自绘设置面板(覆盖 Plugin.openSetting 默认实现) */
     public openSetting(): void {
@@ -766,6 +890,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     async onload(): Promise<void> {
+        // 页签工厂必须在任何 await 之前注册：思源恢复上次布局时会同步查找活动页签
+        // 的模型工厂，注册晚了启动就会显示「此页签的插件暂不可用…」（原先是放到
+        // 邮箱/网盘等初始化之后才 addTab）。真正的 init 由 deferredTabConfig 的闸门
+        // 延后到下面各阶段完成后再执行，初始化时序不变。
+        if (!isMobileFrontend()) {
+            this.registerDeferredTabs();
+        }
         // 配置必须在 onload 早期就绪:浏览器总开关决定是否装配整份浏览器运行时
         // (页签/webview/Dock/扩展宿主/全局链接拦截),而 onLayoutReady 晚于布局
         // 恢复的页签初始化,那时才知道开关就来不及了。
@@ -773,6 +904,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.config = await loadConfig(this);
         } catch {
             this.config = {...DEFAULT_CONFIG};
+        }
+        // 托盘命令信箱要尽早启动：冷启动时用户最先点的往往就是「文档链接失效」，
+        // 而 onload 后面的邮箱/网盘/编辑器初始化可能要几十秒。清单只依赖 Dialog
+        // 和内核查询，不需要等这些初始化完成；若原生 require / 工作区尚未就绪，
+        // attachDaemonUiCommands 会每秒重试，直到信箱真正挂上。
+        try {
+            this.attachDaemonUiCommands();
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 启动后台服务命令监听失败:", e);
         }
         // 换届自愈(与入口 banner 双保险):摘掉上一轮 bundle 残留的全局资源。
         disposeAllGlobal();
@@ -852,11 +992,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 console.warn("[siyuan-virtual-tree] 浏览器运行时装配失败，已降级关闭:", e);
             }
         }
-        // 设置/模型管理页签要尽早注册：分离窗口恢复布局早于 onload 尾部，
-        // 注册晚了新窗口会显示「插件暂不可用」。浏览器插件也是这个时序。
-        this.addTab(asSiyuanCustom(createSettingsTabConfig()));
-        this.addTab(asSiyuanCustom(createModelManagerTabConfig()));
-        this.addTab(asSiyuanCustom(createDialogHostTabConfig()));
+        // 设置/模型管理/浮层页签：工厂已在 onload 最开头注册，这里放行它们的 init
+        // （分离窗口仍是最早可用的一批，晚于浏览器运行时装配）。
+        this.releaseDeferredTabs("early");
         // 可在分离窗口重建的浮层：登记 id → 打开函数，跨窗口时按 id 重新构造
         registerDialogFactory("attachmentManager", (p: any) => openAttachmentManagerDialog(p));
         registerDialogFactory("shellCommands", (p: any) => openShellCommandsDialog(p));
@@ -975,11 +1113,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch (e) {
             console.error("[siyuan-file-editor] 加载邮箱/网盘/OnlyOffice/CSS/模板/复习配置失败:", e);
         }
-        // 注册 Tab 类型
-        this.addTab(asSiyuanCustom(createMountTreeTabConfig(this as any)));
-        this.addTab(asSiyuanCustom(createJournalsTabConfig(this as any)));
-        this.addTab(asSiyuanCustom(createEditorTabConfig(this as any)));
-        this.addTab(asSiyuanCustom(createImageTabConfig(this as any)));
+        // 放行业务页签的 init（工厂已在 onload 最开头注册；挂载树/日志流/编辑器/
+        // 图片/Office/Markdown/媒体/PDF/Notebook/Excalidraw/新标签/搜索/版本比较/
+        // 消息中心/局域网日志/终端/习惯与目标，全部共用这一闸门）。
+        this.releaseDeferredTabs("late");
         // 版本控制:接入独立存储(file-versions.json)并应用保留条数。
         // 必须在任何保存动作发生前完成(保存快照走 saveModel → recordVersion)
         void initFileVersions(this);
@@ -995,28 +1132,6 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // position 传不出去,设置项在链接点击路径完全失效(实测踩过)
             takeoverSplitOpen: this.config.takeoverSplitOpen === true,
         }));
-        this.addTab(asSiyuanCustom(createOfficeTabConfig(this as any)));
-        this.addTab(asSiyuanCustom(createDocxPreviewTabConfig(this as any)));
-        this.addTab(asSiyuanCustom(createMarkdownTabConfig(this as any)));
-        this.addTab(asSiyuanCustom(createMediaTabConfig(this as any)));
-        // PDF 只读查看(原生 Chromium PDF 阅读器)
-        this.addTab(asSiyuanCustom(createPdfTabConfig(this as any)));
-        // Jupyter Notebook(.ipynb)查看与编辑
-        this.addTab(asSiyuanCustom(createNotebookTabConfig(this as any)));
-        // Excalidraw(.excalidraw / .excalidraw.md)官方画布页签
-        this.addTab(asSiyuanCustom(createExcalidrawTabConfig(this as any)));
-        // 新标签页(接管顶部「+」后打开的启动台:搜索 + 固定 + 最近打开 + 收藏)
-        this.addTab(asSiyuanCustom(createStartTabConfig(this as any)));
-        this.addTab(asSiyuanCustom(createSearchTabConfig(this as any)));
-        // 版本比较页签(历史版本 ↔ 当前内容,或两个历史版本互比)
-        this.addTab(asSiyuanCustom(createDiffTabConfig(this as any)));
-        // 消息中心(snackbar 归档)
-        this.addTab(asSiyuanCustom(createMessagesTabConfig(this as any)));
-        this.addTab(asSiyuanCustom(createLanDetailLogTabConfig(this as any)));
-        this.addTab(asSiyuanCustom(createTerminalTabConfig(this as any)));
-        // 习惯与目标:全屏面板 Tab。工厂必须始终注册(布局恢复可能带着 planner 页签;
-        // 功能开关只控制数据引擎与入口可见性,不控制 Tab 工厂)
-        this.addTab(asSiyuanCustom(createPlannerTabConfig(this as any)));
 
         // 注册 Dock
         // 注:「文件」面板默认**不注册**(能力已由「虚拟文档树」面板承接);
@@ -1518,14 +1633,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             console.warn("[siyuan-virtual-tree] 安装链接路径提示失败:", e);
         }
 
-        // 后台服务（托盘全局快捷键）→ 渲染进程的小命令信箱：例如一键打开日志流
-        if (!isMobileFrontend()) {
-            try {
-                onDispose(startDaemonUiCommandWatcher(this));
-            } catch (e) {
-                console.warn("[siyuan-virtual-tree] 启动后台服务命令监听失败:", e);
-            }
-        }
+        // 后台服务命令监听已在 onload 早期启动（见配置加载之后），这里不再重复注册。
 
         // 命令:全库检查链接文件是否还在
         this.addCommand({
@@ -1857,6 +1965,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 布局恢复出来的「同步详细日志」页签可能在插件模型注册前就被初始化,
         // 会停在「此页签的插件暂不可用」。等模型都注册完再自动重建一次。
         window.setTimeout(() => repairOrphanLanLogTabs(this as any), 800);
+        // 「日志流」页签同理：冷启动/分离窗口恢复布局早于 addTab 时，
+        // 思源会留下带 data-initdata 的错误页签，切走再切回来自动重建。
+        const repairJournalTabs = () => repairOrphanJournalsTabs(this as any);
+        window.setTimeout(repairJournalTabs, 500);
+        window.setTimeout(repairJournalTabs, 1500);
+        window.setTimeout(repairJournalTabs, 4000);
+        // 冷启动时早期挂命令信箱可能因 Node/工作区尚未就绪而失败；
+        // 布局就绪后再补挂一次，保证托盘点「文档链接失效」能立刻弹清单。
+        this.attachDaemonUiCommands();
         // 移动端:清掉上次「分享到其他应用」落在 assets 里的中转副本
         void cleanupSystemShareStaging();
         // 后台服务：重活（属性索引 / OCR / 长任务）放在独立进程。桌面端且用户没关
