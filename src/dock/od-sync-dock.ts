@@ -53,7 +53,6 @@ interface OdSyncDockInstance {
     element: HTMLElement;
     _selected?: string;
     _busy?: boolean;
-    _reports?: Record<string, string>;
     _plans?: Record<string, OdPlanState>;
     _abort?: AbortController;
     _abortId?: string;
@@ -131,36 +130,12 @@ function formatSize(n?: number): string {
     return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function formatReport(report: LanSyncReport, outcome?: "paused" | "cancelled"): string {
-    const lines: string[] = [];
-    const push = (label: string, list: string[]) => {
-        if (!list.length) return;
-        lines.push(`${label}(${list.length}):`);
-        for (const it of list.slice(0, 40)) lines.push("  " + it);
-        if (list.length > 40) lines.push(`  … 共 ${list.length} 条`);
-    };
-    push("推送云端", report.pushed);
-    push("拉取本地", report.pulled);
-    push("已提交云端删除", report.deletedRemote);
-    push("云端已删除(本地保留)", report.remoteDeleted);
-    push("已删除本机(云端已删)", report.deletedLocal);
-    push("冲突已留副本", report.conflictCopies);
-    if (report.autoMerged?.length) push("自动合并", report.autoMerged);
-    push("冲突跳过", report.conflicts);
-    push("其他跳过", report.skipped);
-    if (!lines.length) lines.push("两侧已一致,无需同步");
-    if (report.incomplete) lines.unshift("有文件未下载完:断点已保留,将自动续传");
-    if (outcome === "paused") lines.unshift("已暂停:以下为暂停前完成的部分");
-    else if (outcome === "cancelled" || report.cancelled) lines.unshift("已取消:以下为取消前完成的部分");
-    return lines.join("\n");
-}
-
 export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
     return {
         type: OD_SYNC_DOCK_TYPE,
         config: {
             position: "LeftBottom" as const,
-            size: {width: 280, height: 0},
+            size: {width: 300, height: 0},
             icon: "iconCloud",
             title: "OneDrive 同步",
             hotkey: "",
@@ -206,7 +181,6 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
             const summaryEl = this.element.querySelector(".syfe-odsync__summary") as HTMLElement;
             const scrollEl = this.element.querySelector(".syfe-odsync__scroll") as HTMLElement;
             const listEl = this.element.querySelector(".syfe-odsync__list") as HTMLElement;
-            self._reports = {};
             self._plans = {};
 
             const tasksNow = (): OdSyncTask[] => parseOdSyncTasks(plugin.config?.odSyncTasks);
@@ -350,9 +324,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                                 <button class="b3-button b3-button--text" data-detail-log="${esc(t.id)}">详细日志…</button>
                                 <button class="b3-button b3-button--text" data-diag="${esc(t.id)}">诊断…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
-                            </div>
-                            ${self._reports?.[t.id] ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}`}
-                        </div>` : "";
+                            </div>`}</div>` : "";
                     return `
                     <div class="syfe-odsync__row${on ? " syfe-odsync__row--on" : ""}" data-id="${esc(t.id)}">
                         <div class="syfe-odsync__head">
@@ -414,7 +386,6 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     return;
                 }
                 self._busy = true;
-                delete self._reports?.[id];
                 delete self._plans?.[id];
                 scheduleRender();
                 try {
@@ -423,8 +394,6 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                         scheduleRender();
                     });
                     const paused = getOdSyncState(id)?.phase === "paused";
-                    const outcome = report.cancelled ? (paused ? "paused" as const : "cancelled" as const) : undefined;
-                    self._reports = {...self._reports, [id]: formatReport(report, outcome)};
                     if (!report.cancelled) await saveLastSync(id);
                     if (!silent) {
                         const s = report;
@@ -446,7 +415,6 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     }
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
-                    self._reports = {...self._reports, [id]: `失败: ${msg}`};
                     if (!silent) showMessage(`同步失败:${msg}`, 7000, "error");
                 } finally {
                     self._busy = false;
@@ -469,7 +437,6 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 self._busy = true;
                 self._abortId = id;
                 self._abort = new AbortController();
-                delete self._reports?.[id];
                 self._plans = {...self._plans, [id]: {report: {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], skipped: [], plan: []}, choices: {}, message: "正在扫描…"}};
                 self._selected = id;
                 scheduleRender();
@@ -490,7 +457,6 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
                     delete self._plans?.[id];
-                    self._reports = {...self._reports, [id]: `计划生成失败: ${msg}`};
                     showMessage(`计划生成失败:${msg}`, 7000, "error");
                 } finally {
                     self._busy = false;
@@ -528,9 +494,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     if (report.cancelled) {
                         const cur = self._plans?.[id];
                         if (cur) cur.message = paused ? "已暂停,可继续执行" : "已取消,可重新执行";
-                        self._reports = {...self._reports, [id]: formatReport(report, paused ? "paused" : "cancelled")};
                     } else {
-                        self._reports = {...self._reports, [id]: formatReport(report)};
                         delete self._plans?.[id];
                         await saveLastSync(id);
                     }
@@ -791,7 +755,6 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
             this._timer = undefined;
             this._renderTimer = undefined;
             this._selected = undefined;
-            this._reports = undefined;
             this._plans = undefined;
             this._abort = undefined;
             this._abortId = undefined;
