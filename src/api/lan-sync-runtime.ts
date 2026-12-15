@@ -292,8 +292,10 @@ async function canRunInDaemon(plugin: PluginWithConfig): Promise<{port: number; 
     try {
         const {ensureDaemon} = await import("../utils/daemon-client");
         const info = await ensureDaemon();
-        // 老 daemon 没有 /lan-sync/run:探测一次,失败就退回进程内
-        const probe = await daemonCall(info, "/lan-sync/run", {method: "POST", body: JSON.stringify({})}, 5000);
+        // 老 daemon 没有 /lan-sync/state:探测一次,失败就退回进程内。
+        // 注意只能用 GET 探活——POST /lan-sync/run 会真的驱动一次运行,
+        // 面板每 3 秒轮询一次就会把正在跑的任务状态冲掉。
+        const probe = await daemonCall(info, "/lan-sync/state?taskId=__probe__", {method: "GET"}, 5000);
         if (probe.status === 404) return null;
         return {port: info.port, token: info.token};
     } catch {
@@ -1149,6 +1151,53 @@ export async function fetchLanDetailLog(plugin: PluginWithConfig, q: LanLogQuery
     }
     const local = detailEntries(q as any);
     return {...local, host: "local"};
+}
+
+/**
+ * 读后台进程里的同步运行态。
+ * 引擎跑在 daemon 里,渲染进程自己的 runStates 只是旧缓存(刷新页面后还会留下
+ * 「失败 · 上次同步被中断」这种假状态),所以界面必须以这里为准。
+ * 返回 null 表示 daemon 没在跑(或没连上)。
+ */
+export async function fetchLanDaemonRun(
+    plugin: PluginWithConfig,
+    taskId: string,
+): Promise<{running: boolean; progress?: string; done?: boolean; error?: string; report?: any; items?: Array<{label: string; rel: string; size: number}>} | null> {
+    const info = await lanLogDaemon(plugin);
+    if (!info) return null;
+    try {
+        const resp = await daemonCall(info, `/lan-sync/state?taskId=${encodeURIComponent(taskId)}`, {method: "GET"}, 8000);
+        if (!resp.ok) return null;
+        const data = await resp.json();
+        const job = data?.job;
+        if (!job) return null;
+        return {
+            running: job.done !== true,
+            progress: job.progress,
+            done: job.done === true,
+            error: job.error,
+            report: job.report,
+            items: Array.isArray(job.items) ? job.items : undefined,
+        };
+    } catch {
+        lanLogDaemonCache = null;
+        return null;
+    }
+}
+
+/**
+ * 后台进程里已经没有这个任务的运行记录,但界面还停在「同步中」时,把它纠正成中断。
+ * 典型场景:同步途中思源/插件重启,localStorage 里留着 phase=running 的旧状态,
+ * 结果面板不给「开始同步」按钮,用户以为还在跑。
+ */
+export function markStaleLanRunning(taskId: string): boolean {
+    const st = runStates.get(taskId);
+    if (!st || st.phase !== "running") return false;
+    if (runningTasks.has(taskId) || activeRuns.has(taskId)) return false;
+    if (Date.now() - (st.startedAt || 0) < 20_000) return false;
+    const reason = "上次同步已中断（后台进程已重启）";
+    publishLanState({...st, phase: "error", message: reason, error: reason, finishedAt: Date.now()}, true);
+    return true;
 }
 
 export async function clearLanDetailLog(plugin: PluginWithConfig): Promise<void> {

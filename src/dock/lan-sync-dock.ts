@@ -12,6 +12,7 @@ import {
     SyncPlanChoice,
     SyncPlanKind,
     parseLanSyncTasks,
+    lanPeerAddresses,
     saveLanSyncTasks,
 } from "../api/lan-sync";
 import {
@@ -19,6 +20,8 @@ import {
     LAN_SYNC_STATE_KEY,
     LanSyncRunState,
     cancelLanSyncTask,
+    fetchLanDaemonRun,
+    markStaleLanRunning,
     getLanAutoLastTry,
     getLanSyncState,
     getLanSyncStates,
@@ -40,7 +43,7 @@ import {openLanUnsyncedDialog} from "../components/lan-sync-unsynced-dialog";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openLanLinksDialog} from "../components/lan-links-dialog";
 import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
-import {parseLanLinks, saveLanLinks} from "../utils/lan-links";
+import {parseLanLinks, saveLanLinks, localLanIPv4} from "../utils/lan-links";
 
 export interface IPluginForLanSync extends Plugin {
     app: any;
@@ -61,6 +64,8 @@ interface LanSyncDockInstance {
     _selected?: string;
     _busy?: boolean;
     _reports?: Record<string, string>;
+    /** 后台进程(daemon)里的真实运行态:进度、结束、错误、本轮报告 */
+    _daemon?: Record<string, {progress?: string; done?: boolean; error?: string; report?: any; items?: Array<{label: string; rel: string; size: number}>; at: number}>;
     _plans?: Record<string, LanPlanState>;
     _clickHandler?: (e: MouseEvent) => void;
     _changeHandler?: (e: Event) => void;
@@ -86,6 +91,80 @@ function relativeTime(ts?: number): string {
     if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
     if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
     return new Date(ts).toLocaleString();
+}
+
+/**
+ * 对端展示文案。
+ * 设备隧道（手机/平板）的对端地址存的是「本机局域网服务地址」——是手机主动连进来的
+ * 那台服务，所以写 127.0.0.1 并不代表写错了，但对用户来说完全看不懂。
+ * 这里统一换成「谁 · 怎么连」，原始值放 title 里备查。
+ */
+/** 本机局域网服务的监听端口(取当前生效的连接方式,拿不到再退回任务里的地址) */
+function lanServerPort(t: LanSyncTask, plugin?: any): string {
+    try {
+        const store = parseLanLinks(plugin?.config?.lanLinks);
+        const active = store.links.find(l => l.id === store.activeId && l.role === "server" && l.port)
+            || store.links.find(l => l.role === "server" && l.port);
+        if (active?.port) return String(active.port);
+    } catch { /* 忽略 */ }
+    try { return new URL(t.remoteUrl || "").port || ""; } catch { return ""; }
+}
+
+/** 本机局域网服务的可访问地址(手机实际连的那个 IP:端口) */
+function lanServerUrl(t: LanSyncTask, plugin?: any): string {
+    const port = lanServerPort(t, plugin);
+    if (port) {
+        try {
+            const ip = localLanIPv4()[0];
+            if (ip) return `http://${ip}:${port}`;
+        } catch { /* 拿不到网卡地址就退回配置值 */ }
+        return `http://(本机):${port}`;
+    }
+    return t.remoteUrl || "";
+}
+
+/**
+ * 对端展示文案。
+ * 手机/平板这类「设备隧道」的对端地址存的是本机局域网服务的地址 —— 手机是主动
+ * 连进这台电脑的局域网服务(热点/WiFi 都算局域网),不是点对点直连,别写成「直连」。
+ */
+/** 对端(手机/平板)当前连接用的 IP,未知返回空串 */
+function peerIp(t: LanSyncTask): string {
+    try {
+        return lanPeerAddresses()[String(t.remoteRootId || "")] || "";
+    } catch {
+        return "";
+    }
+}
+
+function peerLabel(t: LanSyncTask, plugin?: any): string {
+    const rootId = String(t.remoteRootId || "");
+    if (rootId.startsWith("agent:")) {
+        const deviceId = rootId.split(":")[1] || "";
+        // 设备名优先取「连接方式」里登记的 deviceName(手机自己在插件里起的名字),
+        // 拿不到才退回设备 id —— 让用户看到「我的手机」而不是 d-phone-1e26ce3f。
+        let deviceName = "";
+        try {
+            const store = parseLanLinks(plugin?.config?.lanLinks);
+            deviceName = store.links.find(l => l.deviceId && l.deviceId === deviceId)?.deviceName || "";
+        } catch { /* 配置异常就按 id 显示 */ }
+        return `${deviceName || deviceId || "设备"}`;
+    }
+    try {
+        const u = new URL(t.remoteUrl || "");
+        return `${u.host}`;
+    } catch {
+        return t.remoteUrl || "(未配置)";
+    }
+}
+
+function peerLabelTitle(t: LanSyncTask, plugin?: any): string {
+    const rootId = String(t.remoteRootId || "");
+    if (rootId.startsWith("agent:")) {
+        const port = lanServerPort(t, plugin);
+        return `手机/平板经局域网(热点或同一 WiFi)连入本机局域网服务${port ? `，本机监听 0.0.0.0:${port}` : ""}\n本机地址：${lanServerUrl(t, plugin) || "(未配置)"}\n任务里保存的地址：${t.remoteUrl || "(未配置)"}\n共享根：${rootId}`;
+    }
+    return `连接地址：${t.remoteUrl || "(未配置)"}\n共享根：${rootId || "(未配置)"}`;
 }
 
 function stateSummary(st?: LanSyncRunState, hasSynced = false): string {
@@ -136,11 +215,75 @@ function planKindIcon(kind: SyncPlanKind): string {
     return "#iconClose";
 }
 
+/** 条目路径太长时只留「末两段」，前面用 …/ 表示省略(比 CSS 右侧截断更能看出文件是谁) */
+function shortPath(p: string): string {
+    const parts = String(p || "").split("/").filter(Boolean);
+    if (parts.length <= 3) return parts.join("/");
+    return `…/${parts.slice(-2).join("/")}`;
+}
+
 function formatSize(n?: number): string {
     if (!n || n < 0) return "";
     if (n < 1024) return `${n} B`;
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
     return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** 一轮同步的条数摘要(推送 12 · 拉取 3 · 跳过 5…) */
+function reportCounts(r: any): string {
+    const n = (k: string): number => Array.isArray(r?.[k]) ? r[k].length : 0;
+    const parts: string[] = [];
+    if (n("pushed")) parts.push(`推送 ${n("pushed")}`);
+    if (n("pulled")) parts.push(`拉取 ${n("pulled")}`);
+    if (n("deletedRemote")) parts.push(`对端删除 ${n("deletedRemote")}`);
+    if (n("deletedLocal")) parts.push(`本机删除 ${n("deletedLocal")}`);
+    if (n("conflictCopies")) parts.push(`冲突 ${n("conflictCopies")}`);
+    if (n("skipped")) parts.push(`跳过 ${n("skipped")}`);
+    if (n("errors")) parts.push(`错误 ${n("errors")}`);
+    return parts.join(" · ");
+}
+
+/** 把报告里的文件清单摊平成可渲染的行(推送/拉取/删除/冲突/跳过/错误) */
+function reportRows(r: any): {icon: string; label: string; path: string; size: string; cls: string}[] {
+    const rows: {icon: string; label: string; path: string; size: string; cls: string}[] = [];
+    const sizeOf = new Map<string, number>();
+    for (const p of (r?.plan || [])) {
+        sizeOf.set(String(p.path), Number(p.size ?? p.remoteSize ?? 0) || 0);
+    }
+    const add = (list: unknown, icon: string, label: string, cls: string): void => {
+        if (!Array.isArray(list)) return;
+        for (const p of list) rows.push({icon, label, path: String(p), size: formatSize(sizeOf.get(String(p))), cls});
+    };
+    add(r?.pushed, "#iconUpload", "推送", "push");
+    add(r?.pulled, "#iconDownload", "拉取", "pull");
+    add(r?.deletedRemote, "#iconTrash", "对端删除", "del");
+    add(r?.deletedLocal, "#iconTrash", "本机删除", "del");
+    add(r?.conflictCopies, "#iconInfo", "冲突副本", "warn");
+    add(r?.skipped, "#iconClose", "跳过", "skip");
+    add(r?.errors, "#iconClose", "错误", "err");
+    return rows;
+}
+
+/** 运行中的条目:后台服务把已完成的推送/拉取/跳过/冲突压成清单随状态一起返回,
+ *  这样不用等整轮跑完就能看到「这轮到底同步了哪些文件」。 */
+function liveRows(items: Array<{label: string; rel: string; size: number}> | undefined): {icon: string; label: string; path: string; size: string; cls: string}[] {
+    const style: Record<string, {icon: string; text: string; cls: string}> = {
+        push: {icon: "#iconUpload", text: "推送", cls: "push"},
+        pull: {icon: "#iconDownload", text: "拉取", cls: "pull"},
+        skip: {icon: "#iconClose", text: "跳过", cls: "skip"},
+        conflict: {icon: "#iconInfo", text: "冲突副本", cls: "warn"},
+        error: {icon: "#iconClose", text: "错误", cls: "err"},
+    };
+    return (items || []).slice(-200).map(it => {
+        const hit = style[it.label] || style.skip;
+        return {
+            icon: hit.icon,
+            label: hit.text,
+            path: it.rel,
+            size: hit.cls === "skip" || hit.cls === "warn" ? "" : formatSize(it.size),
+            cls: hit.cls,
+        };
+    });
 }
 
 function formatReport(report: LanSyncReport, outcome?: "paused" | "cancelled"): string {
@@ -327,7 +470,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 const states = getLanSyncStates();
                 const auto = tasks.filter(t => Number(t.autoMinutes) > 0).length;
                 const live = tasks.filter(t => t.liveSync).length;
-                const running = tasks.filter(t => states[t.id]?.phase === "running" || isLanTaskRunning(t.id)).length;
+                const running = tasks.filter(t => states[t.id]?.phase === "running" || isLanTaskRunning(t.id)
+                    || (!!self._daemon?.[t.id] && self._daemon[t.id].done !== true)).length;
                 const latest = tasks.reduce((max, t) => Math.max(max, Number(t.lastSyncTs) || 0), 0);
 
                 summaryEl.innerHTML = `<span>${tasks.length} 个任务</span>
@@ -360,12 +504,29 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     if (t.liveSync) badges.push(`<span class="syfe-odsync__badge" title="${esc(liveStateText(liveInfo))}">实时</span>`);
                     badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
                     const on = self._selected === t.id;
-                    const busy = phase === "running" || isLanTaskRunning(t.id);
+                    // daemon 里的真实运行态优先:引擎跑在后台进程,渲染进程那份状态
+                    // 刷新后会停在「扫描…」或误报「上次同步被中断」。
+                    const dr = self._daemon?.[t.id];
+                    const drRunning = !!dr && dr.done !== true;
+                    const drReport = dr?.done && dr?.report ? dr.report : undefined;
+                    const phaseShown = drRunning ? "running" : (dr?.error ? "error" : phase);
+                    const busy = drRunning || phase === "running" || isLanTaskRunning(t.id);
                     const paused = phase === "paused";
+                    const stateText = drRunning
+                        ? `同步中 · ${dr?.progress || "准备中…"}（后台进程）`
+                        : dr?.error
+                            ? `失败 · ${dr.error}`
+                            : drReport
+                                ? `${drReport.cancelled ? "已取消" : "同步完成"}${reportCounts(drReport) ? ` · ${reportCounts(drReport)}` : " · 两侧已一致"}`
+                                : stateSummary(st, Number(t.lastSyncTs) > 0);
+                    const rows = drReport ? reportRows(drReport) : (drRunning ? liveRows(dr?.items) : []);
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
-                            <div class="syfe-odsync__kv"><span>对端</span><b title="${esc(t.remoteUrl)}">${esc(t.remoteUrl)} · ${esc(t.remoteRootId)}</b></div>
+                            <div class="syfe-odsync__kv"><span>对端</span><b title="${esc(peerLabelTitle(t, plugin))}">${esc(peerLabel(t, plugin))}</b></div>
+                            <div class="syfe-odsync__kv"><span>对端地址</span><b title="${esc("手机/平板在局域网里的 IP（它主动连入本机服务的源地址）")}">${esc(peerIp(t) ? `${peerIp(t)}（对方 IP）` : "对方未连接")}</b></div>
+                            <div class="syfe-odsync__kv"><span>本机地址</span><b title="${esc(`手机/平板连这个地址；本机监听 0.0.0.0:${lanServerPort(t, plugin) || "?"}`)}">${esc(lanServerUrl(t, plugin) || "(本机服务未启动)")}</b></div>
+                            <div class="syfe-odsync__kv"><span>共享根</span><b title="${esc(t.remoteRootId)}">${esc(t.remoteRootId)}</b></div>
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs))}</b></div>
                             ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b title="${esc(liveInfo?.remoteWsError || liveInfo?.remoteError || "")}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt))}` : ""}</b></div>` : ""}
@@ -382,20 +543,30 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 <button class="b3-button b3-button--text" data-detail-log="${esc(t.id)}">详细日志…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>
-                            ${self._reports?.[t.id] ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}`}
+                            ${self._reports?.[t.id] ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}
+                            ${rows.length ? `<div class="syfe-odsync__items">
+                                <div class="syfe-odsync__itemhead">本轮条目 ${rows.length} 项</div>
+                                ${rows.slice(0, 30).map(r => `<div class="syfe-odsync__item syfe-odsync__item--${r.cls}">
+                                    <svg><use xlink:href="${r.icon}"></use></svg>
+                                    <span class="syfe-odsync__itemlabel">${esc(r.label)}</span>
+                                    <span class="syfe-odsync__itempath" title="${esc(r.path)}">${esc(shortPath(r.path))}</span>
+                                    ${r.size ? `<span class="syfe-odsync__itemsize">${esc(r.size)}</span>` : ""}
+                                </div>`).join("")}
+                                ${rows.length > 30 ? `<div class="syfe-odsync__planempty">仅显示前 30 项，其余 ${rows.length - 30} 项见详细日志</div>` : ""}
+                            </div>` : ""}`}
                         </div>` : "";
                     return `
                     <div class="syfe-odsync__row${on ? " syfe-odsync__row--on" : ""}" data-id="${esc(t.id)}">
                         <div class="syfe-odsync__head">
-                            <span class="syfe-odsync__dot syfe-odsync__dot--${busy ? "running" : phase}"></span>
+                            <span class="syfe-odsync__dot syfe-odsync__dot--${busy ? "running" : phaseShown}"></span>
                             <span class="syfe-odsync__name" title="${esc(t.name || t.id)}">${esc(t.name || t.id)}</span>
                             ${badges.join("")}
                             <span class="syfe-odsync__run" data-run="${esc(t.id)}" title="${busy ? "同步中" : paused ? "继续同步" : "开始同步"}">
                                 <svg><use xlink:href="#iconPlay"></use></svg>
                             </span>
                         </div>
-                        <div class="syfe-odsync__sub" title="${esc(t.remoteUrl)}">${esc(t.remoteUrl)} · ${esc(relativeTime(t.lastSyncTs))}</div>
-                        <div class="syfe-odsync__state${phase === "error" ? " syfe-odsync__state--error" : ""}">${esc(stateSummary(st, Number(t.lastSyncTs) > 0))}</div>
+                        <div class="syfe-odsync__sub" title="${esc(peerLabelTitle(t, plugin))}">${esc(peerLabel(t, plugin))}${peerIp(t) ? ` ${esc(peerIp(t))}` : ""} ⇄ 本机 ${esc(lanServerUrl(t, plugin) || "—")} · ${esc(relativeTime(t.lastSyncTs))}</div>
+                        <div class="syfe-odsync__state${phaseShown === "error" ? " syfe-odsync__state--error" : ""}">${esc(stateText)}</div>
                         ${detail}
                     </div>`;
                 }).join("");
@@ -772,8 +943,34 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
 
             this._timer = window.setInterval(() => {
                 if (!self.element.offsetParent) return;
+                // 引擎在后台进程里跑:这里顺带把 daemon 的真实运行态拉回来,
+                // 否则界面会一直停在「扫描…」或刷新后误报「上次同步被中断」。
+                void (async () => {
+                    try {
+                        const tasks = tasksNow();
+                        const out: Record<string, {progress?: string; done?: boolean; error?: string; report?: any; at: number}> = {...(self._daemon || {})};
+                        let changed = false;
+                        for (const t of tasks) {
+                            const r = await fetchLanDaemonRun(plugin, t.id);
+                            if (!r) {
+                                // daemon 里没有这个任务的运行记录:清掉界面上的假「同步中」
+                                if (markStaleLanRunning(t.id)) changed = true;
+                                continue;
+                            }
+                            const prev = out[t.id];
+                            if (!prev || prev.progress !== r.progress || prev.done !== r.done || prev.error !== r.error) {
+                                out[t.id] = {...r, at: Date.now()};
+                                changed = true;
+                            }
+                        }
+                        if (changed) {
+                            self._daemon = out;
+                            scheduleRender();
+                        }
+                    } catch { /* 拉不到就按缓存渲染 */ }
+                })();
                 scheduleRender();
-            }, 5000);
+            }, 3000);
 
             render();
         },

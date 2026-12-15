@@ -16613,6 +16613,71 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     }
 }
 
+/* 本轮同步条目:每行「动作 + 路径 + 大小」,让面板里能直接看到同步了什么 */
+.syfe-odsync__items {
+    margin-top: 6px;
+    max-height: 220px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-odsync__itemhead {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 2px 6px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    background: var(--b3-theme-surface);
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-odsync__item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 6px;
+    font-size: 11px;
+    line-height: 18px;
+
+    > svg {
+        flex: 0 0 10px;
+        width: 10px;
+        height: 10px;
+        opacity: .7;
+    }
+
+    &--push > svg { color: var(--b3-theme-primary); }
+    &--pull > svg { color: var(--b3-theme-primary); }
+    &--del > svg { color: var(--b3-theme-error); }
+    &--warn > svg { color: var(--b3-card-warning-color); }
+    &--err > svg { color: var(--b3-theme-error); }
+    &--skip > svg { opacity: .4; }
+}
+
+.syfe-odsync__itemlabel {
+    flex: 0 0 auto;
+    color: var(--b3-theme-on-surface);
+    opacity: .8;
+}
+
+.syfe-odsync__itempath {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    direction: ltr;
+    text-align: left;
+}
+
+.syfe-odsync__itemsize {
+    flex: 0 0 auto;
+    opacity: .6;
+}
+
 .syfe-odsync__report {
     max-height: 160px;
     overflow: auto;
