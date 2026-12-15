@@ -109,7 +109,63 @@ export function detailEntries(q: DetailQuery = {}): {entries: LanDetailEntry[]; 
 export function clearDetailLog(): void {
     ring.length = 0;
     droppedEntries = 0;
+    seqCounter = 0;
+    // 内存环形缓冲清了,落盘的 JSONL 也要清;否则后台进程重启后
+    // seedDetailLogFromFile 会把用户刚清掉的日志又贴回来。
+    try {
+        const req = getNativeRequire();
+        const file = detailFilePath();
+        if (req && file) req("fs").writeFileSync(file, "");
+    } catch { /* 清盘失败只影响持久化 */ }
     notifyLater();
+}
+
+/**
+ * 后台进程启动时用落盘的 lan-detail.log 回填环形缓冲。
+ * 以前日志只在内存里,重启后台进程后「同步详细日志」就空白了,看起来像功能丢了。
+ * 这里只取最后 MAX_ENTRIES 条,并把 seq 重新编号成连续值(旧文件里可能跨进程重置过 seq)。
+ */
+export function seedDetailLogFromFile(workspaceDir: string): number {
+    try {
+        const req = getNativeRequire();
+        if (!req) return 0;
+        const pathMod = req("path");
+        const fsMod = req("fs");
+        const dir = String(workspaceDir || "").trim();
+        if (!dir) return 0;
+        const file = pathMod.join(dir, "external", "siyuan-virtual-tree", "lan-detail.log");
+        if (!fsMod.existsSync(file)) return 0;
+        const text = String(fsMod.readFileSync(file, "utf8") || "");
+        if (!text) return 0;
+        const parsed: LanDetailEntry[] = [];
+        for (const line of text.split(/\r?\n/)) {
+            const s = line.trim();
+            if (!s) continue;
+            try {
+                const e = JSON.parse(s);
+                if (!e || typeof e.at !== "number" || !e.event || !e.taskId) continue;
+                parsed.push({
+                    seq: 0,
+                    at: e.at,
+                    taskId: String(e.taskId),
+                    level: (["info", "warn", "error", "block", "net"].includes(e.level) ? e.level : "info") as LanDetailLevel,
+                    event: String(e.event),
+                    ...(e.rel ? {rel: String(e.rel)} : {}),
+                    message: String(e.message || ""),
+                    ...(e.data && typeof e.data === "object" ? {data: e.data} : {}),
+                });
+            } catch { /* 跳过坏行 */ }
+        }
+        const keep = parsed.slice(-MAX_ENTRIES);
+        ring.length = 0;
+        seqCounter = 0;
+        for (const e of keep) ring.push({...e, seq: ++seqCounter});
+        droppedEntries = Math.max(0, parsed.length - keep.length);
+        notifyLater();
+        return ring.length;
+    } catch {
+        return 0;
+    }
 }
 
 export function subscribeDetailLog(fn: () => void): () => void {
