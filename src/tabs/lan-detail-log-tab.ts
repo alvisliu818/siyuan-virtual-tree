@@ -9,6 +9,14 @@ import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {LAN_DETAIL_LOG_TAB_TYPE} from "../constants";
 import {clearLanDetailLog, fetchLanDetailLog} from "../api/lan-sync-runtime";
 import {detailAsText, subscribeDetailLog, type LanDetailEntry} from "../utils/lan-detail-log";
+import {
+    fmtLanDuration,
+    lanPhaseLabel,
+    lanTriggerLabel,
+    listLanSyncRuns,
+    type LanSyncRunRecord,
+} from "../api/lan-diagnostics";
+import {normalizeSkipDetails} from "../utils/lan-skip-reason";
 
 export interface IPluginForLanLogTab {
     app: any;
@@ -24,6 +32,7 @@ interface LanLogTabInstance {
     _unsub?: () => void;
     _destroyed?: boolean;
     _entries?: LanDetailEntry[];
+    _runs?: LanSyncRunRecord[];
     _seq?: number;
     _host?: string;
 }
@@ -172,6 +181,34 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
             let level = "info";
             let keyword = "";
             let loadSeq = 0;
+            let tickCount = 0;
+            // 折叠的同步轮次(默认全展开;点分组标题可折叠)
+            const collapsed = new Set<string>();
+
+            const dayTimeOf = (at: number): string => {
+                const d = new Date(at);
+                const p = (n: number): string => String(n).padStart(2, "0");
+                return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+            };
+
+            // 一轮同步的分组标题:时间、任务、触发方式、结果、推送/拉取/跳过/冲突、耗时
+            const groupHeader = (run: LanSyncRunRecord): string => {
+                const d = run.details;
+                const bits = [`推送 ${d.pushed.length}`, `拉取 ${d.pulled.length}`];
+                const skipped = normalizeSkipDetails(d).length;
+                if (skipped) bits.push(`跳过 ${skipped}`);
+                if (d.conflictCopies.length) bits.push(`冲突 ${d.conflictCopies.length}`);
+                if (run.phase === "error" && run.error) bits.push(`错误：${run.error.slice(0, 80)}`);
+                const phaseCls = run.phase === "error" ? "is-error" : run.phase === "cancelled" || run.phase === "paused" ? "is-warn" : "is-ok";
+                return `<div class="syfe-lanlog__grouphead" title="点击折叠/展开这一轮">
+    <span class="syfe-lanlog__caret">▾</span>
+    <span class="syfe-lanlog__gtime">${esc(dayTimeOf(run.startedAt))}</span>
+    <span class="syfe-lanlog__gtask">${esc(run.taskName || run.taskId)}</span>
+    <span class="syfe-lanlog__gtrigger">${esc(lanTriggerLabel(run.trigger))}</span>
+    <span class="syfe-lanlog__gphase ${phaseCls}">${esc(lanPhaseLabel(run))}</span>
+    <span class="syfe-lanlog__gstat">${esc(bits.join(" · "))} · ${esc(fmtLanDuration(run.durationMs))}</span>
+</div>`;
+            };
 
             const render = (): void => {
                 const all = this._entries || [];
@@ -181,29 +218,68 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
                     if (!kw) return true;
                     return `${e.rel || ""} ${e.message} ${e.event}`.toLowerCase().includes(kw);
                 });
-                // 倒序显示:最新的在最上面。用户没上翻时一直跟随顶部,
-                // 上翻看旧记录时保持原位、不被新日志强行拉回。
+                // 按「同步历史」分组:每条日志归到它发生时间所在的那一轮同步。
+                // 同一任务按开始时间倒序匹配,第一条命中的就是最近一轮;找不到归属的放最后。
+                const runs = (this._runs || [])
+                    .filter(r => !taskSel.value || r.taskId === taskSel.value)
+                    .sort((a, b) => b.startedAt - a.startedAt);
+                const buckets = new Map<string, {run?: LanSyncRunRecord; entries: LanDetailEntry[]}>();
+                for (const e of shown.slice(-MAX_ROWS)) {
+                    const hit = runs.find(r => r.taskId === e.taskId && r.startedAt - 2000 <= e.at);
+                    const key = hit ? `${hit.taskId}:${hit.startedAt}` : "unassigned";
+                    const bucket = buckets.get(key) || {run: hit, entries: []};
+                    bucket.entries.push(e);
+                    buckets.set(key, bucket);
+                }
+                const ordered = Array.from(buckets.values())
+                    .sort((a, b) => (b.run?.startedAt || 0) - (a.run?.startedAt || 0));
+                // 倒序显示:最新一轮在最上面,组内也是最新的在最上面。
+                // 用户没上翻时一直跟随顶部,上翻看旧记录时保持原位、不被新日志强行拉回。
                 const prevTop = listEl.scrollTop;
                 const stickTop = prevTop <= 8;
-                const slice = shown.slice(-MAX_ROWS).reverse();
-                statEl.textContent = `${shown.length} 条${shown.length > slice.length ? `(只显示最近 ${MAX_ROWS} 条)` : ""}`;
-                if (!slice.length) {
-                    listEl.innerHTML = `<div class="syfe-lanlog__empty">还没有日志。跑一轮局域网同步,这里会逐文件、逐块出现记录。</div>`;
+                statEl.textContent = `${shown.length} 条 · ${ordered.length} 轮同步${shown.length > MAX_ROWS ? `(只显示最近 ${MAX_ROWS} 条)` : ""}`;
+                if (!shown.length) {
+                    listEl.innerHTML = `<div class="syfe-lanlog__empty">还没有日志。跑一轮局域网同步,这里会按每轮同步分组、逐文件、逐块出现记录。</div>`;
                     return;
                 }
-                const html = slice.map(e => {
-                    const data = e.data ? Object.entries(e.data).map(([k, v]) => `${k}=${v}`).join(" ") : "";
-                    return `<div class="syfe-lanlog__item" data-seq="${e.seq}">
+                const html = ordered.map(group => {
+                    const key = group.run ? `${group.run.taskId}:${group.run.startedAt}` : "unassigned";
+                    const head = group.run
+                        ? groupHeader(group.run)
+                        : `<div class="syfe-lanlog__grouphead" title="点击折叠/展开">
+    <span class="syfe-lanlog__caret">▾</span>
+    <span class="syfe-lanlog__gtask">未归属到同步记录</span>
+    <span class="syfe-lanlog__gstat">${group.entries.length} 条（同步记录里没有对应轮次，可能是历史日志）</span>
+</div>`;
+                    const body = group.entries.slice().reverse().map(e => {
+                        const data = e.data ? Object.entries(e.data).map(([k, v]) => `${k}=${v}`).join(" ") : "";
+                        // 跳过/错误行把「路径」和「原因」各占一行完整显示。
+                        const reasonPrefix = e.level === "warn" ? "原因：" : e.level === "error" ? "错误：" : "";
+                        return `<div class="syfe-lanlog__item syfe-lanlog__item--${e.level}" data-seq="${e.seq}">
     <span class="syfe-lanlog__time">${timeOf(e.at)}</span>
     <span class="syfe-lanlog__badge is-${e.level}">${LEVEL_LABEL[e.level] || e.level}</span>
     <span class="syfe-lanlog__event">${esc(e.event)}</span>
-    <span class="syfe-lanlog__path">${esc(e.rel || "")}</span>
-    <span class="syfe-lanlog__msg">${esc(e.message)}</span>
-    <span class="syfe-lanlog__data">${esc(data)}</span>
+    <span class="syfe-lanlog__path" title="${esc(e.rel || "")}">${esc(e.rel || "")}</span>
+    <span class="syfe-lanlog__msg" title="${esc(e.message)}">${reasonPrefix}${esc(e.message)}</span>
+    <span class="syfe-lanlog__data" title="${esc(data)}">${esc(data)}</span>
 </div>`;
+                    }).join("");
+                    return `<section class="syfe-lanlog__group${collapsed.has(key) ? " is-collapsed" : ""}" data-group="${esc(key)}">
+    ${head}
+    <div class="syfe-lanlog__groupbody">${body}</div>
+</section>`;
                 }).join("");
                 listEl.innerHTML = html;
                 if (!paused) listEl.scrollTop = stickTop ? 0 : prevTop;
+            };
+
+            // 分组依据来自同步历史(每次同步的开始时间/结果/统计),随日志一起刷新
+            const loadRuns = async (): Promise<void> => {
+                try {
+                    this._runs = await listLanSyncRuns(plugin as any, taskSel.value || undefined);
+                } catch {
+                    this._runs = this._runs || [];
+                }
             };
 
             // 首屏全量(最近 limit 条),之后按 seq 增量追加
@@ -241,16 +317,35 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
             const tick = (): void => {
                 if (this._destroyed) return;
                 void load(false);
+                // 每 5 秒对一次同步历史:新一轮跑完后把它插到正确的分组,而不是落到「未归属」。
+                if (++tickCount % 5 === 0) {
+                    const before = (this._runs || []).map(r => `${r.taskId}:${r.startedAt}:${r.phase}`).join("|");
+                    void loadRuns().then(() => {
+                        if (this._destroyed) return;
+                        const after = (this._runs || []).map(r => `${r.taskId}:${r.startedAt}:${r.phase}`).join("|");
+                        if (after !== before) render();
+                    });
+                }
             };
 
             const restart = (): void => {
                 this._entries = [];
                 this._seq = 0;
                 listEl.innerHTML = `<div class="syfe-lanlog__empty">加载中…</div>`;
-                void load(true);
+                void loadRuns().then(() => load(true));
             };
 
             taskSel.addEventListener("change", restart);
+            // 点分组标题折叠/展开这一轮
+            listEl.addEventListener("click", (ev) => {
+                const head = (ev.target as HTMLElement)?.closest(".syfe-lanlog__grouphead") as HTMLElement | null;
+                const group = head?.parentElement as HTMLElement | null;
+                if (!group) return;
+                const key = String(group.dataset.group || "");
+                if (collapsed.has(key)) collapsed.delete(key);
+                else collapsed.add(key);
+                group.classList.toggle("is-collapsed", collapsed.has(key));
+            });
             searchEl.addEventListener("input", () => {
                 keyword = searchEl.value;
                 render();

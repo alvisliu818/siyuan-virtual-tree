@@ -831,6 +831,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                         job.progress = msg;
                     }, {
                         choices: body?.choices,
+                        onlyPaths: Array.isArray(body?.onlyPaths) ? body.onlyPaths : undefined,
                         budgetMs: Number(body?.budgetMs) || undefined,
                         trigger: body?.trigger,
                         signal: job.controller.signal,
@@ -854,7 +855,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             // 一次轮询就能拿到,不用页面再去翻日志。
             let items: Array<{kind: string; label: string; rel: string; size: number; reason?: string}> = [];
             if (job && !job.done) {
-                const seen = new Set<string>();
+                const seen = new Map<string, number>();
                 const entries = detailEntries({taskId, since: job.logFrom || 0, limit: 6000}).entries as any[];
                 for (const e of entries) {
                     const kind = String(e?.event || "");
@@ -867,13 +868,21 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                                             : kind === "run-error" ? "error" : "";
                     if (!label || !e?.rel) continue;
                     const key = `${label}|${e.rel}`;
-                    if (seen.has(key)) continue;
-                    seen.add(key);
                     // 跳过/校验失败要把原因带出去:面板行里直接显示「原因:…」,
                     // 不用再让用户自己翻详细日志猜为什么没同步。
                     const reason = label === "skip" || label === "verify-fail"
                         ? String(e?.message || e?.data?.原因 || "")
                         : "";
+                    const existing = seen.get(key);
+                    if (existing !== undefined) {
+                        // 计划阶段先来一条 plan:skip，执行阶段才拿到真正的失败原因；
+                        // 同一文件两阶段都记时，用后面的真实原因覆盖，不然面板会显示
+                        // 「计划跳过」这种没信息量的旧原因。
+                        const prev = items[existing];
+                        if (reason && (kind !== "plan:skip" || !prev.reason)) prev.reason = reason;
+                        continue;
+                    }
+                    seen.set(key, items.length);
                     items.push({
                         kind: label, label, rel: String(e.rel),
                         size: Number(e?.data?.字节 || e?.data?.总 || 0) || 0,

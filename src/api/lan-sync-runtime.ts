@@ -317,6 +317,7 @@ async function runLanSyncInDaemon(
         task,
         preview,
         choices: options?.choices,
+        onlyPaths: options?.onlyPaths,
         budgetMs: options?.budgetMs ?? (task.remoteRootId.startsWith("agent:") ? 8 * 60_000 : 0),
         trigger: options?.trigger,
         kernelBase: kernelApiBase(),
@@ -503,6 +504,7 @@ export async function runLanSync(
             onProgress?.(msg);
         }, {
             choices: options?.choices,
+            onlyPaths: options?.onlyPaths,
             signal: controller.signal,
             // 局域网同步不写「内容版本」:批量首同步会给每个文件补一条记录,
             // 而版本库是单份 JSON、每次 flush 整份重写(实测已到 80MB+),

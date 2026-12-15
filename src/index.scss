@@ -16474,7 +16474,8 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     &:hover {
         background: var(--b3-list-hover);
 
-        .syfe-odsync__run {
+        .syfe-odsync__run,
+        .syfe-odsync__hist {
             opacity: 1;
         }
     }
@@ -16574,6 +16575,31 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     }
 }
 
+.syfe-odsync__hist {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 3px;
+    opacity: .65;
+    color: var(--b3-theme-on-surface-light);
+    cursor: pointer;
+
+    svg {
+        width: 12px;
+        height: 12px;
+        fill: currentColor;
+    }
+
+    &:hover {
+        opacity: 1;
+        color: var(--b3-theme-primary);
+        background: var(--b3-theme-surface-lighter);
+    }
+}
+
 .syfe-odsync__sub {
     margin-top: 2px;
     font-size: 11px;
@@ -16670,12 +16696,30 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 }
 
 .syfe-odsync__item {
+    display: block;
+    padding: 4px 6px;
+    font-size: 11px;
+    line-height: 17px;
+    border-bottom: 1px solid var(--b3-border-color);
+
+    &:last-child {
+        border-bottom: 0;
+    }
+
+    &--push .syfe-odsync__itemtop > svg { color: var(--b3-theme-primary); }
+    &--pull .syfe-odsync__itemtop > svg { color: var(--b3-theme-primary); }
+    &--del .syfe-odsync__itemtop > svg { color: var(--b3-theme-error); }
+    &--warn .syfe-odsync__itemtop > svg { color: var(--b3-card-warning-color); }
+    &--err .syfe-odsync__itemtop > svg { color: var(--b3-theme-error); }
+    &--skip .syfe-odsync__itemtop > svg { opacity: .4; }
+}
+
+/* 第一行只放动作/大小/操作，完整路径和原因各占一行——面板再窄也不会被省略号截断 */
+.syfe-odsync__itemtop {
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 2px 6px;
-    font-size: 11px;
-    line-height: 18px;
+    min-width: 0;
 
     > svg {
         flex: 0 0 10px;
@@ -16683,33 +16727,32 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
         height: 10px;
         opacity: .7;
     }
-
-    &--push > svg { color: var(--b3-theme-primary); }
-    &--pull > svg { color: var(--b3-theme-primary); }
-    &--del > svg { color: var(--b3-theme-error); }
-    &--warn > svg { color: var(--b3-card-warning-color); }
-    &--err > svg { color: var(--b3-theme-error); }
-    &--skip > svg { opacity: .4; }
 }
 
-/* 带原因的条目(跳过/校验失败):原因单独占一行,面板窄也能看清为什么没同步 */
+/* 带原因的条目(跳过/校验失败):原因完整显示，不再 clamp 三行 */
 .syfe-odsync__item--reason {
-    flex-wrap: wrap;
     align-items: flex-start;
 }
 
 .syfe-odsync__itemreason {
-    flex: 0 0 100%;
     padding-left: 14px;
     color: #e6a23c;
     font-size: 10px;
     line-height: 15px;
     white-space: normal;
-    word-break: break-all;
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.syfe-odsync__itemcat {
+    flex: none;
+    padding: 0 4px;
+    border-radius: 3px;
+    font-size: 9px;
+    line-height: 14px;
+    color: var(--b3-theme-on-surface-light);
+    background: var(--b3-theme-surface-lighter);
+    white-space: nowrap;
 }
 
 .syfe-odsync__itemlabel {
@@ -16719,18 +16762,47 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 }
 
 .syfe-odsync__itempath {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    padding-left: 14px;
+    color: var(--b3-theme-on-surface);
+    font-family: var(--b3-font-family-code);
+    font-size: 10px;
+    line-height: 15px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     direction: ltr;
     text-align: left;
+    opacity: .9;
 }
 
 .syfe-odsync__itemsize {
     flex: 0 0 auto;
     opacity: .6;
+}
+
+.syfe-odsync__itemhandle {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 3px;
+    cursor: pointer;
+    opacity: .55;
+    color: var(--b3-theme-on-surface-light);
+
+    svg {
+        width: 11px;
+        height: 11px;
+        fill: currentColor;
+    }
+
+    &:hover {
+        opacity: 1;
+        color: var(--b3-theme-primary);
+        background: var(--b3-theme-surface-lighter);
+    }
 }
 
 .syfe-odsync__report {
@@ -19123,16 +19195,153 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     line-height: 1.6;
 }
 
+/* 按同步历史分组:每轮一个可折叠区块,标题吸顶,滚动时始终知道当前看的是哪一轮 */
+.syfe-lanlog__group {
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-lanlog__grouphead {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    cursor: pointer;
+    user-select: none;
+    background: var(--b3-theme-surface);
+    border-bottom: 1px solid var(--b3-border-color);
+    font-family: var(--b3-font-family);
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-lanlog__grouphead:hover {
+    background: var(--b3-list-hover);
+}
+
+.syfe-lanlog__caret {
+    flex: none;
+    width: 10px;
+    color: var(--b3-theme-on-surface-light);
+    transition: transform .12s ease;
+}
+
+.syfe-lanlog__group.is-collapsed .syfe-lanlog__caret {
+    transform: rotate(-90deg);
+}
+
+.syfe-lanlog__group.is-collapsed .syfe-lanlog__groupbody {
+    display: none;
+}
+
+.syfe-lanlog__gtime {
+    flex: none;
+    font-family: var(--b3-font-family-code, monospace);
+    color: var(--b3-theme-primary);
+}
+
+.syfe-lanlog__gtask {
+    flex: none;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+}
+
+.syfe-lanlog__gtrigger {
+    flex: none;
+    padding: 0 5px;
+    border-radius: 3px;
+    color: var(--b3-theme-on-surface-light);
+    background: var(--b3-theme-surface-lighter);
+}
+
+.syfe-lanlog__gphase {
+    flex: none;
+    font-weight: 600;
+}
+
+.syfe-lanlog__gphase.is-ok {
+    color: #4caf50;
+}
+
+.syfe-lanlog__gphase.is-warn {
+    color: #e6a23c;
+}
+
+.syfe-lanlog__gphase.is-error {
+    color: var(--b3-theme-error, #d13b3b);
+}
+
+.syfe-lanlog__gstat {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--b3-theme-on-surface-light);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .syfe-lanlog__item {
     display: flex;
-    gap: 8px;
-    padding: 1px 10px;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 1px 8px;
+    padding: 3px 10px;
     border-bottom: 1px solid var(--b3-border-color-transparent, rgba(0, 0, 0, 0.04));
-    white-space: nowrap;
+    white-space: normal;
 }
 
 .syfe-lanlog__item:hover {
     background: var(--b3-list-hover);
+}
+
+/* 跳过/错误行:路径、原因、结构化字段各占整行,长路径不再被省略号截断。
+   info 行仍然保持单行紧凑,避免正常过程日志把页签撑得很高。 */
+.syfe-lanlog__item--warn,
+.syfe-lanlog__item--error {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    white-space: normal;
+    row-gap: 1px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    background: color-mix(in srgb, var(--b3-card-warning-background, #d69a1b) 6%, transparent);
+}
+
+.syfe-lanlog__item--error {
+    background: color-mix(in srgb, var(--b3-theme-error, #d13b3b) 7%, transparent);
+}
+
+.syfe-lanlog__item--warn .syfe-lanlog__path,
+.syfe-lanlog__item--error .syfe-lanlog__path,
+.syfe-lanlog__item--warn .syfe-lanlog__msg,
+.syfe-lanlog__item--error .syfe-lanlog__msg,
+.syfe-lanlog__item--warn .syfe-lanlog__data,
+.syfe-lanlog__item--error .syfe-lanlog__data {
+    flex: 1 1 100%;
+    max-width: 100%;
+    overflow: visible;
+    text-overflow: clip;
+    word-break: break-all;
+    white-space: normal;
+}
+
+.syfe-lanlog__item--warn .syfe-lanlog__path,
+.syfe-lanlog__item--error .syfe-lanlog__path {
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-lanlog__item--warn .syfe-lanlog__msg,
+.syfe-lanlog__item--error .syfe-lanlog__msg {
+    color: var(--b3-card-warning-color, #b8791a);
+}
+
+.syfe-lanlog__item--error .syfe-lanlog__msg {
+    color: var(--b3-theme-error, #d13b3b);
 }
 
 .syfe-lanlog__time {
@@ -19176,24 +19385,32 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 }
 
 .syfe-lanlog__path {
-    flex: none;
-    max-width: 42%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    flex: 1 1 100%;
+    max-width: 100%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     color: var(--b3-theme-on-surface);
 }
 
 .syfe-lanlog__msg {
-    flex: none;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 34%;
+    flex: 1 1 100%;
+    max-width: 100%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
 
 .syfe-lanlog__data {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    flex: 1 1 100%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
     color: var(--b3-theme-on-surface-light);
 }
 
