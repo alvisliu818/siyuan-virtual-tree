@@ -20,6 +20,7 @@ import {
     odRemoveWithId,
     odCreateDir,
     odUploadFileMeta,
+    odBase64ToBytes,
     odItemId,
     odDelta,
     odHashOf,
@@ -32,7 +33,6 @@ import {
     runThreeWaySync,
     pickSyncFs,
     bytesToBase64,
-    base64ToBytes,
     formatLanSyncReport,
     LanSyncReport,
     LanSyncProgress,
@@ -267,6 +267,7 @@ function is410(e: unknown): boolean {
 // 增量列目录:首次全量枚举,之后按 deltaLink 只拉变更。目录不存在(404)按空远端。
 async function odListViaDelta(plugin: Plugin, taskId: string, root: string, signal?: AbortSignal): Promise<Record<string, FileMeta>> {
     const index = await getIndex(plugin, taskId, root);
+    console.log("[od-scan] index", taskId, Object.keys(index.files).length, "files", Object.keys(index.folders).length, "folders");
     // 每轮重取根 id:目录被删后重建会换 id,旧索引/旧 deltaLink 全部作废
     let rootId = "";
     try {
@@ -275,6 +276,7 @@ async function odListViaDelta(plugin: Plugin, taskId: string, root: string, sign
         if (is404(e)) return {};
         throw e;
     }
+    console.log("[od-scan] rootId", rootId.slice(0, 12));
     if (index.rootId !== rootId) {
         index.rootId = rootId;
         index.link = "";
@@ -297,8 +299,11 @@ async function odListViaDelta(plugin: Plugin, taskId: string, root: string, sign
     }
     applyDelta(index, resp.items);
     index.link = resp.deltaLink;
+    console.log("[od-scan] delta applied", resp.items.length, "index", Object.keys(index.files).length, "files");
     await saveIndexStore(plugin);
-    return indexToFiles(index);
+    const files = indexToFiles(index);
+    console.log("[od-scan] resolved", Object.keys(files).length, "files");
+    return files;
 }
 
 // 全量递归列目录(delta 不可用时的兜底;不建增量索引,下一轮重新走 delta)
@@ -422,7 +427,7 @@ function odRemoteFs(plugin: Plugin, task: OdSyncTask): RemoteFs {
         async write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}> {
             const vPath = vPathOf(rel);
             await odEnsureDirs(dirname(vPath), signal);
-            const bytes = base64ToBytes(dataBase64);
+            const bytes = odBase64ToBytes(dataBase64);
             try {
                 void mtimeMs; // PUT /content 不能设云端 mtime;基线记云端响应的真实时间即可
                 return await odUploadFileMeta(vPath, bytes, signal);
@@ -492,14 +497,14 @@ export async function listOdRemoteOnlyFiles(
 /** 读取任务内某个文件的云端内容(冲突差异预览) */
 export async function readOdTaskRemoteFile(plugin: Plugin, task: OdSyncTask, rel: string): Promise<Uint8Array> {
     const got = await odRemoteFs(plugin, task).read(rel);
-    return base64ToBytes(got.dataBase64);
+    return odBase64ToBytes(got.dataBase64);
 }
 
 /** 读取任务内某个文件的本端内容(冲突差异预览,桌面/移动端同一套解析) */
 export async function readOdTaskLocalFile(task: OdSyncTask, rel: string): Promise<Uint8Array> {
     const {fs, root} = pickSyncFs(task);
     const got = await fs.read(root, rel);
-    return base64ToBytes(got.dataBase64);
+    return odBase64ToBytes(got.dataBase64);
 }
 
 /** 写回任务内某个本端文本文件(仅用于用户确认后的冲突合并) */
@@ -1002,6 +1007,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             choices: options?.choices,
             signal: controller.signal,
             mirrorDeletes: task.mirrorDeletes === true,
+            baselineFlushMs: 5000,
             pathFilter: odScopeFilter(task, resolveTaskSyncScope(plugin.config, task.scopeId, task.scope)),
             contentHooks: {
                 autoMergeText: {
@@ -1052,6 +1058,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
                 report,
                 phase: paused ? "paused" : cancelled ? "cancelled" : "done",
                 message: state.message,
+                partial: onlyPaths.length > 0,
             });
         } catch {
             // 诊断记录失败不影响同步结果
@@ -1177,9 +1184,14 @@ export function startOdAutoSync(plugin: PluginWithConfig): void {
     setTimeout(() => {
         if (networkRetryPlugin !== plugin) return;
         if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+        const tasks = parseOdSyncTasks(plugin.config?.odSyncTasks);
         for (const [taskId, st] of Object.entries(getOdSyncStates())) {
             if (st.phase !== "error" || !st.networkError) continue;
             if (st.preview) continue;
+            // 只在开启了自动同步的任务上恢复;手动任务(autoMinutes=0)必须由用户点「开始」。
+            // 否则一次崩溃留下的 error 状态会在每次启动时自动重跑,形成白屏死循环。
+            const task = tasks.find(t => t.id === taskId);
+            if (!task || (Number(task.autoMinutes) || 0) <= 0) continue;
             if (runningTasks.has(taskId) || networkRetryTimers.has(taskId)) continue;
             networkRetryAttempts.delete(taskId);
             scheduleOdNetworkRetry(plugin, taskId);

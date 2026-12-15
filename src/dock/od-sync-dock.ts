@@ -33,6 +33,8 @@ import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openOdTaskHistoryDialog} from "../components/od-history-dialog";
 import {openOdTaskDiagnosticsDialog} from "../components/od-diagnostics-dialog";
 import {openOdConflictDialog} from "../components/od-conflict-dialog";
+import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
+import {openLanUnsyncedDialog} from "../components/lan-sync-unsynced-dialog";
 import {LanSyncReport, SyncPlanChoice, SyncPlanKind} from "../api/lan-sync";
 
 export interface IPluginForOdSync {
@@ -177,6 +179,12 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                         <span class="block__logotext">OneDrive 同步</span>
                     </div>
                     <span class="fn__flex-1 fn__space"></span>
+                    <span class="block__icon ariaLabel" data-action="unsynced" aria-label="未同步中心" data-position="north">
+                        <svg><use xlink:href="#iconFiles"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="detail-log" aria-label="详细日志" data-position="north">
+                        <svg><use xlink:href="#iconList"></use></svg>
+                    </span>
                     <span class="block__icon ariaLabel" data-action="recovery" aria-label="同步回收站" data-position="north">
                         <svg><use xlink:href="#iconTrash"></use></svg>
                     </span>
@@ -339,6 +347,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                                        ${paused ? `<button class="b3-button b3-button--text" data-cancel="${esc(t.id)}">取消</button>` : ""}`}
                                 <button class="b3-button b3-button--text" data-preview="${esc(t.id)}"${busy ? " disabled" : ""}>计划同步…</button>
                                 <button class="b3-button b3-button--text" data-history="${esc(t.id)}"${busy ? " disabled" : ""}>历史版本…</button>
+                                <button class="b3-button b3-button--text" data-detail-log="${esc(t.id)}">详细日志…</button>
                                 <button class="b3-button b3-button--text" data-diag="${esc(t.id)}">诊断…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>
@@ -701,6 +710,12 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     openOdSyncDialog(plugin as any);
                     return;
                 }
+                const detailLogEl = target.closest("[data-detail-log]") as HTMLElement | null;
+                if (detailLogEl) {
+                    e.stopPropagation();
+                    openLanDetailLogTab(plugin as any, String(detailLogEl.dataset.detailLog || ""));
+                    return;
+                }
                 const actionEl = target.closest("[data-action]") as HTMLElement | null;
                 if (actionEl) {
                     const action = actionEl.dataset.action;
@@ -710,6 +725,11 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     else if (action === "recovery") openOdRecoveryDialog(plugin as any);
                     else if (action === "account") openOneDriveDialog();
                     else if (action === "new") openOdSyncDialog(plugin as any);
+                    else if (action === "detail-log") openLanDetailLogTab(plugin as any, self._selected || "");
+                    else if (action === "unsynced") openLanUnsyncedDialog(plugin as any, (taskId) => {
+                        self._selected = taskId;
+                        render();
+                    });
                     return;
                 }
                 const row = target.closest(".syfe-odsync__row") as HTMLElement | null;

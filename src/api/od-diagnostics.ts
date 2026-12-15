@@ -13,6 +13,16 @@ import pluginMeta from "../../plugin.json";
 const STORAGE_KEY = "od-sync-runs.json";
 const MAX_RUNS = 60;
 const MAX_DETAIL = 100;
+// 只保留最近一次完整计划明细,用来喂「未同步中心」;旧记录里的 plan 会被清掉。
+const MAX_PLAN = 1200;
+
+export interface OdSyncRunPlanItem {
+    path: string;
+    kind: "push" | "pull" | "deleteRemote" | "remoteDeleted" | "conflict" | "skip";
+    size?: number;
+    remoteSize?: number;
+    reason?: string;
+}
 
 export interface OdSyncRunDetails {
     pushed: string[];
@@ -24,6 +34,8 @@ export interface OdSyncRunDetails {
     conflictCopies: string[];
     skipped: string[];
     planItems: number;
+    plan?: OdSyncRunPlanItem[];
+    planTruncated?: boolean;
 }
 
 export interface OdSyncRunRecord {
@@ -67,6 +79,28 @@ function idOf(): string {
     return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
 
+const PLAN_KINDS = new Set(["push", "pull", "deleteRemote", "remoteDeleted", "conflict", "skip"]);
+
+function capPlan(raw: unknown): OdSyncRunPlanItem[] | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const out: OdSyncRunPlanItem[] = [];
+    for (const item of raw.slice(0, MAX_PLAN)) {
+        if (!item || typeof item !== "object") continue;
+        const p = item as any;
+        const path = String(p.path || "");
+        if (!path) continue;
+        const kind = PLAN_KINDS.has(String(p.kind)) ? String(p.kind) as OdSyncRunPlanItem["kind"] : "skip";
+        out.push({
+            path,
+            kind,
+            ...(Number(p.size) >= 0 ? {size: Number(p.size)} : {}),
+            ...(Number(p.remoteSize) >= 0 ? {remoteSize: Number(p.remoteSize)} : {}),
+            ...(p.reason ? {reason: String(p.reason)} : {}),
+        });
+    }
+    return out;
+}
+
 function sanitizeRuns(raw: unknown): OdSyncRunRecord[] {
     const src = raw && typeof raw === "object" ? (raw as any).runs : null;
     if (!Array.isArray(src)) return [];
@@ -101,6 +135,8 @@ function sanitizeRuns(raw: unknown): OdSyncRunRecord[] {
                 conflictCopies: cap(x.details?.conflictCopies),
                 skipped: cap(x.details?.skipped),
                 planItems: Number(x.details?.planItems) || 0,
+                ...(capPlan(x.details?.plan)?.length ? {plan: capPlan(x.details?.plan)} : {}),
+                ...(x.details?.planTruncated === true ? {planTruncated: true} : {}),
             },
         });
     }
@@ -135,10 +171,14 @@ export async function recordOdSyncRun(
         phase: "done" | "error" | "cancelled" | "paused";
         message: string;
         error?: string;
+        /** 选择性同步(只跑了部分路径)时不要覆盖上一次完整计划快照 */
+        partial?: boolean;
     },
 ): Promise<void> {
     const report = input.report;
     const finishedAt = Date.now();
+    const fullRun = !input.partial && Array.isArray(report?.plan);
+    const fullPlan = fullRun ? capPlan(report!.plan) : undefined;
     const record: OdSyncRunRecord = {
         id: idOf(),
         taskId: task.id,
@@ -163,10 +203,17 @@ export async function recordOdSyncRun(
             conflictCopies: cap(report?.conflictCopies),
             skipped: cap(report?.skipped),
             planItems: report?.plan?.length || 0,
+            ...(fullPlan?.length ? {plan: fullPlan, planTruncated: (report?.plan?.length || 0) > fullPlan.length} : {}),
         },
     };
     const runs = await loadRuns(plugin);
     runs.unshift(record);
+    // 每个任务只留最新一份完整计划,避免 od-sync-runs.json 越滚越大
+    if (fullRun) {
+        for (const old of runs.slice(1)) {
+            if (old.taskId === task.id && old.details?.plan) delete old.details.plan;
+        }
+    }
     await saveRuns(plugin, runs);
 }
 
