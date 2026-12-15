@@ -514,7 +514,16 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const dr = self._daemon?.[t.id];
                     const drRunning = !!dr && dr.done !== true;
                     const drReport = dr?.done && dr?.report ? dr.report : undefined;
-                    const phaseShown = drRunning ? "running" : (dr?.error ? "error" : phase);
+                    // 后台进程已给出本轮报告时,以报告为准判定颜色:
+                    // 渲染进程里可能还留着上一轮的 error(如「上次同步被中断」),
+                    // 否则会出现「同步完成」却标红这种自相矛盾的显示。
+                    const phaseShown = drRunning
+                        ? "running"
+                        : dr?.error
+                            ? "error"
+                            : drReport
+                                ? (drReport.cancelled ? "cancelled" : "done")
+                                : phase;
                     const busy = drRunning || phase === "running" || isLanTaskRunning(t.id);
                     const paused = phase === "paused";
                     const stateText = drRunning

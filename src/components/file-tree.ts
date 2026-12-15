@@ -13,6 +13,7 @@ import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelP
 import {toPasteableUrl, toMarkdownFileLink, getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {buildWikilink} from "../utils/wikilink";
 import {openWithExternalApp, revealInSystemExplorer, openTreeFileWithExternalApp, launchOpenWith} from "../utils/external-app";
+import {isMobileFrontend} from "../utils/platform";
 import {canShareWithOtherApps, shareFileToOtherApps, openFileWithOtherApps} from "../utils/system-share";
 import {BINARY_EXTENSIONS, isImageFile, isOfficeFile, isMarkdownFile, isMediaFile, getMediaKind} from "../constants";
 import {isVirtualPath, getMountsUnder, getMountList, normDirKey} from "../utils/virtual-tree";
@@ -1420,12 +1421,17 @@ export function showFileTreeMenu(
 
     // "打开方式"子菜单:按扩展名动态生成可用项
     const openWith: IMenu[] = [];
+    // 移动端没有系统 shell / 终端,系统类入口一律不出(免得点了报错);
+    // 文件交给「分享到其他应用 / 用其他应用打开」这两个原生桥入口
+    const mobile = isMobileFrontend();
     if (isDir) {
-        openWith.push({
-            icon: "iconFolder",
-            label: "系统文件资源管理器",
-            click: () => runExternal(() => revealInSystemExplorer(path, true)),
-        });
+        if (!mobile) {
+            openWith.push({
+                icon: "iconFolder",
+                label: "系统文件资源管理器",
+                click: () => runExternal(() => revealInSystemExplorer(path, true)),
+            });
+        }
         openWith.push({
             icon: "iconTerminal",
             label: "集成终端",
@@ -1483,16 +1489,18 @@ export function showFileTreeMenu(
                 click: () => actions.openDocxPreview?.(path),
             });
         }
-        openWith.push({
-            icon: "iconOpen",
-            label: "系统默认应用",
-            click: () => runExternal(() => openWithExternalApp(path)),
-        });
-openWith.push({
-          icon: "iconFolder",
-    label: "在文件资源管理器中显示",
-     click: () => runExternal(() => revealInSystemExplorer(path, false)),
-   });
+        if (!mobile) {
+            openWith.push({
+                icon: "iconOpen",
+                label: "系统默认应用",
+                click: () => runExternal(() => openWithExternalApp(path)),
+            });
+            openWith.push({
+                icon: "iconFolder",
+                label: "在文件资源管理器中显示",
+                click: () => runExternal(() => revealInSystemExplorer(path, false)),
+            });
+        }
     }
 
     // ===== 自定义「打开方式」=====
@@ -1501,7 +1509,7 @@ openWith.push({
     //
     // 虚拟路径(sydoc:// 之类)没有系统路径,交给外部程序一定失败,
     // 所以整段跳过 —— 挂一堆点了就报错的项比不挂更糟。
-    if (!isVirtualPath(path)) {
+    if (!isVirtualPath(path) && !mobile) {
         const ext = extname(path).toLowerCase();
         for (const item of getOpenWithItems()) {
    if (!openWithMatches(item, isDir, ext)) continue;

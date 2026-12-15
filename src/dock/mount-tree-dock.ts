@@ -2246,12 +2246,14 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     const rowEl = moreBtn.closest(".syfe-mtree__row") as HTMLElement | null;
                     if (rowEl) {
                         const rect = moreBtn.getBoundingClientRect();
-                        rowEl.dispatchEvent(new MouseEvent("contextmenu", {
+                        // 等这一轮 click 冒泡结束再开菜单:否则菜单刚挂上就被
+                        // Menu 的「点空白关闭」监听当同一次点击关掉
+                        window.setTimeout(() => rowEl.dispatchEvent(new MouseEvent("contextmenu", {
                             bubbles: true,
                             cancelable: true,
                             clientX: Math.round(rect.left),
                             clientY: Math.round(rect.bottom),
-                        }));
+                        })), 0);
                     }
                     return;
                 }
