@@ -191,6 +191,8 @@ interface AgentEntry {
     device: string;
     conn: WsServerConn;
     roots: Array<{id: string; name: string}>;
+    /** 对端连进来时的源地址(手机在局域网里的 IP),用来在面板上显示「对端地址」 */
+    ip?: string;
 }
 
 const agents = new Map<number, AgentEntry>();
@@ -200,6 +202,9 @@ let heartbeatTimer: any = null;
 export interface AgentRoot {
     id: string;
     name: string;
+    /** 对端(手机/平板)在局域网里的 IP */
+    ip?: string;
+    device?: string;
 }
 
 // 所有 agent 上报的共享根(ping 时与 server 本地根聚合)
@@ -207,7 +212,7 @@ export function agentRootsAll(): AgentRoot[] {
     // 同一设备重连时旧连接可能尚未触发 onClose,按 rootId 去重且以最新连接为准
     const byId = new Map<string, AgentRoot>();
     for (const a of agents.values()) {
-        for (const r of a.roots) byId.set(r.id, r);
+        for (const r of a.roots) byId.set(r.id, {...r, ip: a.ip, device: a.device});
     }
     return Array.from(byId.values());
 }
@@ -354,7 +359,8 @@ export function handleAgentUpgrade(req: any, socket: any, serverToken: string): 
         "Connection: Upgrade\r\n" +
         `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
     const conn = new WsServerConn(socket);
-    const entry: AgentEntry = {device: "agent", conn, roots: []};
+    const rawIp = String(socket.remoteAddress || "").replace(/^::ffff:/, "");
+    const entry: AgentEntry = {device: "agent", conn, roots: [], ip: rawIp || undefined};
     const id = ++agentSeq;
     conn.onMessage = (text) => handleAgentMessage(entry, conn, text);
     conn.onClose = () => {

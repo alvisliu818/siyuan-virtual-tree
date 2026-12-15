@@ -313,6 +313,12 @@ export function localLanIPv4(): string[] {
         const virtual = /vmware|virtualbox|vethernet|hyper-v|loopback|tap|tun|docker|wsl|zerotier|tailscale|radmin|meta/i;
         const score = (r: {name: string; address: string}): number => {
             let s = virtual.test(r.name) ? 10 : 0;
+            // 已知的虚拟网卡网段:VirtualBox Host-Only 固定 192.168.56.x,
+            // docker/wsl 常见 192.168.99.x / 192.168.65.x / 172.17.x。
+            // 这些必须排到最后,否则「本机地址」会显示成 192.168.56.1 —— 手机根本连不上。
+            if (/^192\.168\.(56|99|65)\./.test(r.address) || /^172\.(1[7-9]|2\d|3[01])\./.test(r.address)) s += 8;
+            // Windows 移动热点(ICS)固定把热点网卡设成 192.168.137.1,手机通常连的就是它
+            if (/^192\.168\.137\./.test(r.address)) s -= 3;
             if (/^192\.168\./.test(r.address)) s += 0;
             else if (/^10\./.test(r.address)) s += 1;
             else if (/^172\.(1[6-9]|2\d|3[01])\./.test(r.address)) s += 2;

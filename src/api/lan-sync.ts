@@ -587,6 +587,7 @@ async function walkFilesAsync(
     out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}>,
     allow?: (rel: string) => boolean,
     limiter?: {active: number; waiters: Array<() => void>},
+    onScan?: (dir: string, files: number) => void,
 ): Promise<void> {
     if (Object.keys(out).length >= MAX_SCAN_FILES) return;
     const slot = limiter || {active: 0, waiters: [] as Array<() => void>};
@@ -602,6 +603,8 @@ async function walkFilesAsync(
         slot.waiters.shift()?.();
     }
     const subdirs: Array<Promise<void>> = [];
+    // 逐目录汇报扫描进度:目录很多时界面不再只显示「扫描本地…」,能看到具体走到哪
+    onScan?.(rel || "/", Object.keys(out).length);
     for (const e of entries) {
         if (e.isSymbolicLink()) continue;
         if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
@@ -609,7 +612,7 @@ async function walkFilesAsync(
         const childRel = rel ? rel + "/" + e.name : e.name;
         if (allow && !allow(e.isDirectory() ? childRel + "/" : childRel)) continue;
         if (e.isDirectory()) {
-            subdirs.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot));
+            subdirs.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan));
             continue;
         }
         if (!e.isFile()) continue;
@@ -679,7 +682,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             // chunked 表示该根支持分片/断点续传;设备隧道仍是整文件转发
             roots: [
                 ...roots.map(r => ({id: r.id, name: r.name, chunked: true})),
-                ...agentRootsAll().map(r => ({id: r.id, name: r.name, chunked: false})),
+                ...agentRootsAll().map(r => ({id: r.id, name: r.name, chunked: false, ip: r.ip || ""})),
             ],
         });
         return;
@@ -714,6 +717,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const files: Record<string, {size: number; mtimeMs: number}> = {};
         walkFiles(f, pathMod, abs, "", files);
         json(res, 200, {files});
+        return;
+    }
+    if (pathname === "/api/lan-sync/scan-state" && req.method === "GET") {
+        // 对端扫描进度:list 是一次长请求,对端靠轮询这里显示「正在扫哪个目录」
+        if (await tryAgentRoute("scanState", query.get("rootId") || "", {})) return;
+        json(res, 200, readAgentScanState());
         return;
     }
     if (pathname === "/api/lan-sync/stat" && req.method === "GET") {
@@ -1554,9 +1563,35 @@ interface ScanHint {
     hash?: string;
 }
 
+// 扫描进度(供对端轮询):设备隧道对端的扫描发生在手机/另一台机器上,
+// 引擎只能通过这个状态问「现在扫到哪个目录、已经多少个文件」。
+const agentScanState = {running: false, dir: "", files: 0, startedAt: 0, updatedAt: 0};
+
+function markAgentScan(patch: Partial<typeof agentScanState>): void {
+    Object.assign(agentScanState, patch, {updatedAt: Date.now()});
+}
+
+export function readAgentScanState(): typeof agentScanState {
+    return {...agentScanState};
+}
+
+/** 对端(手机/平板)现在用的是哪个 IP:共享根 id → IP。面板用来显示「对端地址」。 */
+export function lanPeerAddresses(): Record<string, string> {
+    const out: Record<string, string> = {};
+    try {
+        for (const r of agentRootsAll()) {
+            if (r.ip) out[r.id] = r.ip;
+        }
+    } catch {
+        // 拿不到就当不知道
+    }
+    return out;
+}
+
 interface SyncFs {
-    /** 递归清单;allow 用于遍历期整棵跳过被规则排除的目录(目录传 "rel/") */
-    scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>): Promise<Record<string, FileMeta>>;
+    /** 递归清单;allow 用于遍历期整棵跳过被规则排除的目录(目录传 "rel/");
+     *  onScan 逐目录汇报进度(界面显示「扫到哪个目录、已多少个文件」) */
+    scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>>;
     read(root: string, rel: string): Promise<{dataBase64: string; size: number}>;
     write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void>;
     /** 单文件状态(pull 后取真实 mtime 记基线;拿不到返回 null) */
@@ -1641,7 +1676,7 @@ async function withFsTimeout<T>(promise: Promise<T>, ms: number, rel: string): P
 }
 
 const nativeSyncFs: SyncFs = {
-    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>): Promise<Record<string, FileMeta>> {
+    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
@@ -1654,7 +1689,7 @@ const nativeSyncFs: SyncFs = {
         }
         if (!rootStat.isDirectory()) throw new Error(`本地同步目录不是文件夹：「${root}」`);
         const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
-        await walkFilesAsync(f.promises, pathMod, root, "", files, allow);
+        await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan);
         const out: Record<string, FileMeta> = {};
         for (const [rel, meta] of Object.entries(files)) {
             const m = metaOf(rel, meta);
@@ -2095,6 +2130,10 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             throw new Error(`list ${root}: ${(e as Error)?.message || e}`);
         }
     }
+    // 扫描进度:对端同步时轮询这里,显示「正在扫哪个目录、已多少个文件」
+    if (op === "scanState") {
+        return readAgentScanState();
+    }
     rel = String(args?.rel || "");
     if (!rel || rel.includes("..")) throw new Error("参数无效");
     // stat:拉取前问一次真实体积(内核 readDir 不带 size,只有这里能拿到准确值)
@@ -2205,7 +2244,7 @@ export function agentOwnRoots(deviceId: string): Array<{id: string; name: string
 }
 
 const kernelSyncFs: SyncFs = {
-    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>): Promise<Record<string, FileMeta>> {
+    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> {
         try {
             await readDir(root);
         } catch (e) {
@@ -2236,6 +2275,7 @@ const kernelSyncFs: SyncFs = {
         }
         const out: Record<string, FileMeta> = {};
         let count = 0;
+        markAgentScan({running: true, dir: "", files: 0, startedAt: Date.now()});
         // 本地目录读取限并发:移动端内核 API 每次都要走一次 HTTP,
         // 串行递归在几千个目录上会非常慢;4 路并发足以掩盖往返延迟。
         const DIR_CONCURRENCY = 4;
@@ -2255,6 +2295,9 @@ const kernelSyncFs: SyncFs = {
         };
         const walk = async (dir: string, rel: string): Promise<void> => {
             if (count >= MAX_SCAN_FILES) return;
+            onScan?.(rel || "/", count);
+            // 对端可以轮询到这个状态,从而显示「对端正在扫哪个目录、已经多少个文件」
+            markAgentScan({dir: rel || "/", files: count});
             let entries: DirEntry[];
             try {
                 entries = (await withDirSlot(() => readDir(dir))) as DirEntry[];
@@ -2297,6 +2340,7 @@ const kernelSyncFs: SyncFs = {
             if (childDirs.length > 0) await Promise.all(childDirs);
         };
         await walk(root, "");
+        markAgentScan({running: false, dir: "", files: Object.keys(out).length});
 
         // 扫描阶段不再无差别读取每个小文件:只有“基线里有哈希、但当前
         // size/mtime 变了”的文件才需要重算哈希确认内容是否真的变了。
@@ -2596,6 +2640,8 @@ export interface RemoteFs {
         mtimeMs: number,
         onSent?: (sent: number) => void,
     ): Promise<{size: number; mtimeMs: number; hash?: string}>;
+    /** 对端扫描进度(可选)。设备隧道对端在另一台机器上遍历目录,靠它报「正在扫哪个目录」 */
+    scanState?(): Promise<{running: boolean; dir: string; files: number} | null>;
     /** 绑定本轮取消信号:后端应把它传给长请求,暂停/取消/超时时尽快退出 */
     setSignal?(signal?: AbortSignal): void;
 }
@@ -2740,11 +2786,67 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(b.localHash ? {hash: b.localHash} : {}),
         };
     }
-    // 本地读目录和云端 delta 互不依赖:并行跑,移动端总耗时接近两者较大值,
-    // 而不是本地扫完再等一轮 Graph 请求。
+    // 扫描进度的节流上报:目录遍历很快,逐目录直发会把界面刷成走马灯,
+    // 这里 300ms 一条;详细日志另外按 2s 采样,避免上万条把环形缓冲挤爆。
+    const scanReporter = (side: string) => {
+        let lastUi = 0;
+        let lastLog = 0;
+        let lastText = "";
+        return (dir: string, files: number): void => {
+            const now = Date.now();
+            const shown = dir.length > 48 ? "…" + dir.slice(-48) : dir;
+            if (now - lastUi >= 300) {
+                lastUi = now;
+                const text = `扫描${side} ${files} 个文件 · ${shown}`;
+                if (text !== lastText) {
+                    lastText = text;
+                    onProgress?.(text);
+                }
+            }
+            if (now - lastLog >= 2000) {
+                lastLog = now;
+                detailLog(taskId, "info", "scan", `扫描${side} ${files} 个文件`, {rel: dir, data: {文件数: files}});
+            }
+        };
+    };
+    const scanLocal = scanReporter("本端");
+    const scanRemote = scanReporter("对端");
+    onProgress?.(`扫描本端 ${localRoot} …`);
+    //
+    // 设备隧道对端(手机)的扫描发生在手机侧,这里只能在拿到清单后报总数;
+    // 对端支持回传进度时会走 scanRemote 逐目录刷新。
     const [allLocal, allRemote] = await Promise.all([
-        localFs.scan(localRoot, allowPath, scanHints),
-        remote.list(),
+        localFs.scan(localRoot, allowPath, scanHints, scanLocal),
+        (async () => {
+            const t0 = Date.now();
+            // 设备隧道(手机)的扫描在手机侧跑:轮询对端的 /scan-state,
+            // 把「正在扫哪个目录、已经多少个文件」照实报出来,别停在「扫描…」不动。
+            let poll: ReturnType<typeof setInterval> | undefined;
+            if (remote.scanState) {
+                poll = setInterval(() => {
+                    void (async () => {
+                        const st = await remote.scanState?.();
+                        if (!st) return;
+                        if (!st.running) return;
+                        scanRemote(st.dir || "/", st.files);
+                    })();
+                }, 1500);
+            } else {
+                poll = setInterval(() => {
+                    const sec = Math.round((Date.now() - t0) / 1000);
+                    onProgress?.(sec < 3 ? "扫描对端：请求目录清单…"
+                        : `扫描对端… 已等待 ${sec}s（手机端正在遍历目录）`);
+                }, 2000);
+            }
+            try {
+                const list = await remote.list();
+                scanRemote("/", Object.keys(list).length);
+                onProgress?.(`对端清单 ${Object.keys(list).length} 个文件，开始比对…`);
+                return list;
+            } finally {
+                if (poll) clearInterval(poll);
+            }
+        })(),
     ]);
     if (checkAbort()) return report;
     // 任务规则只作用于**同步范围**(双方都按同一套规则过滤,范围不一致的一侧条目按"另一侧不存在"处理)
@@ -3231,6 +3333,39 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
         return true;
     };
+    // 首轮(无基线)判断两侧是否已经是同一份内容:
+    // ① mtime 一致(≤2s) → 肯定是我们自己写过去的,内容相同(写盘时对齐过 mtime);
+    // ② 体积一致且不太大 → 拉下来算 SHA-256 比对,一致就只补基线。
+    // 比对有预算(每轮最多 120 个 / 每个 ≤8MB),避免首轮把手机整库读一遍。
+    const sameBudget = {n: 0};
+    const firstSyncSameContent = async (rel: string, l: FileMeta, r: FileMeta): Promise<boolean> => {
+        if (l.mtimeMs > 0 && r.mtimeMs > 0 && Math.abs(l.mtimeMs - r.mtimeMs) <= 2000) return true;
+        if (sameBudget.n >= 120) return false;
+        let rs = r.size;
+        if (!sizeKnown(rs) && remote.stat) {
+            try {
+                const st = await remote.stat(rel);
+                if (st && sizeKnown(st.size)) rs = st.size;
+            } catch { /* 拿不到就放弃比对,按冲突处理 */ }
+        }
+        if (!sizeKnown(rs) || !sizeKnown(l.size) || rs !== l.size) return false;
+        if (rs > 8 * 1024 * 1024) return false;
+        sameBudget.n++;
+        try {
+            const rb = await remote.read(rel);
+            const bytes = base64ToBytes(rb.dataBase64);
+            const rh = await sha256Hex(bytes);
+            if (r.hash && r.hash !== rh) return false;
+            let lh = l.hash;
+            if (!lh) {
+                const lb = await localFs.read(localRoot, rel);
+                lh = await sha256Hex(base64ToBytes(lb.dataBase64));
+            }
+            return !!lh && lh === rh;
+        } catch {
+            return false;
+        }
+    };
     const resolveConflict = async (rel: string, l: FileMeta, r: FileMeta): Promise<void> => {
         if (l.size > cap || r.size > cap) {
             throw new Error(`超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
@@ -3519,6 +3654,20 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
         // 两侧都改(或改的一侧不允许该方向)
         const conflictChoice = choices?.[rel];
+        // 首次同步(没有基线)且两侧都有这个文件:先证一遍是不是同一份内容。
+        // 能证明一致就只补基线、不搬文件也不报冲突——真实场景里绝大多数是
+        // 「以前同步过但基线丢了」(换设备、清理过基线),不该被当成冲突。
+        if (!b) {
+            const same = await firstSyncSameContent(rel, l, r);
+            if (same) {
+                plan(rel, "skip", l, r, "首次同步:两侧内容一致,仅补基线");
+                commit(rel, {
+                    size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs,
+                    ...(l.hash ? {localHash: l.hash} : {}), ...(r.hash ? {remoteHash: r.hash} : {}),
+                });
+                continue;
+            }
+        }
         if (!b) {
             // 首次同步两侧都有且内容不同:不猜哪侧对。用户明确选择时才动文件,
             // 否则保留原样,基线记当前状态(下次不再反复报同一冲突)。
@@ -3675,6 +3824,15 @@ function lanRemoteFs(task: LanSyncTask, chunked = false): RemoteFs {
             const r = await withRetry(() => remoteJson(task, `/api/lan-sync/stat?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET", undefined, 12000));
             const size = Number(r?.size);
             return {size: sizeKnown(size) ? size : SIZE_UNKNOWN, mtimeMs: Number(r?.mtimeMs) || 0};
+        },
+        // 对端扫描进度:list 是一次长请求,靠它显示「对端正在扫哪个目录、已多少个文件」
+        scanState: async () => {
+            try {
+                const r = await remoteJson(task, `/api/lan-sync/scan-state?rootId=${encodeURIComponent(task.remoteRootId)}`, "GET", undefined, 8000);
+                return {running: !!r?.running, dir: String(r?.dir || ""), files: Number(r?.files) || 0};
+            } catch {
+                return null;
+            }
         },
     };
     // 只有对端声明支持分片(本地根,非设备隧道)时才启用,旧版对端自动回退整文件

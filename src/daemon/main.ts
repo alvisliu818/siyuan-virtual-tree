@@ -137,6 +137,8 @@ interface LanJob {
     done: boolean;
     error?: string;
     report?: any;
+    /** 本轮日志起点(seq),用来统计「这轮已经同步了哪些文件」 */
+    logFrom?: number;
 }
 const lanJobs = new Map<string, LanJob>();
 
@@ -805,6 +807,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                 progress: "",
                 startedAt: Date.now(),
                 done: false,
+                logFrom: detailEntries({taskId: task.id, limit: 1}).lastSeq,
             };
             lanJobs.set(task.id, job);
             jobs.set(`lan:${task.id}`, {
@@ -844,10 +847,30 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             const taskId = url.searchParams.get("taskId") || "";
             const job = lanJobs.get(taskId);
             const state = taskId ? getLanSyncState(taskId) : undefined;
+            // 面板要能"边跑边看":把后台详细日志里已完成的条目压成一份清单,
+            // 一次轮询就能拿到,不用页面再去翻日志。
+            let items: Array<{kind: string; label: string; rel: string; size: number}> = [];
+            if (job && !job.done) {
+                const seen = new Set<string>();
+                const entries = detailEntries({taskId, since: job.logFrom || 0, limit: 6000}).entries as any[];
+                for (const e of entries) {
+                    const kind = String(e?.event || "");
+                    const label = kind === "push:done" ? "push"
+                        : kind === "pull:done" ? "pull"
+                            : kind === "skip" ? "skip"
+                                : kind === "conflict" ? "conflict"
+                                    : kind === "run-error" ? "error" : "";
+                    if (!label || !e?.rel) continue;
+                    const key = `${label}|${e.rel}`;
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    items.push({kind: label, label, rel: String(e.rel), size: Number(e?.data?.字节 || e?.data?.总 || 0) || 0});
+                }
+            }
             return send(res, 200, {
                 ok: true,
                 job: job
-                    ? {progress: job.progress, done: job.done, error: job.error, report: job.report, startedAt: job.startedAt}
+                    ? {progress: job.progress, done: job.done, error: job.error, report: job.report, startedAt: job.startedAt, items}
                     : null,
                 state: state || null,
             });
