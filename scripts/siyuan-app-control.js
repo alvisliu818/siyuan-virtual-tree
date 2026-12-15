@@ -203,6 +203,9 @@ function restartSiYuan(state) {
     }
     const dir = path.dirname(executablePath);
     const script = `
+# 宿主(IDE/WorkBuddy 等 Electron 应用)的终端可能带 ELECTRON_RUN_AS_NODE=1;
+# 不清掉的话重启出来的 SiYuan.exe 会按纯 Node 模式秒退，窗口不会出现。
+Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 $p = Start-Process -FilePath ${psSingleQuote(executablePath)} \
     -ArgumentList ${psSingleQuote(args)} \
     -WorkingDirectory ${psSingleQuote(dir)} \
