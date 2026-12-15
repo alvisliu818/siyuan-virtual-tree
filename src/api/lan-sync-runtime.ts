@@ -323,7 +323,11 @@ async function runLanSyncInDaemon(
     const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 20000);
     const startJson = await started.json().catch(() => null);
     if (!started.ok || !startJson?.ok) {
-        throw new Error(`后台同步启动失败: ${startJson?.error || started.status}`);
+        const why = String(startJson?.error || started.status || "");
+        // 后台已经在跑同一个任务:不当作失败,直接跟着它的进度走
+        if (!/正在同步|already running/i.test(why)) {
+            throw new Error(`后台同步启动失败: ${why}`);
+        }
     }
     let lastProgress = "";
     let stopped = false;
