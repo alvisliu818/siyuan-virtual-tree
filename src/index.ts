@@ -17,6 +17,7 @@ import {
     OD_SYNC_DOCK_TYPE,
     LAN_SYNC_DOCK_TYPE,
     JOURNALS_DOCK_TYPE,
+    SHARE_INBOX_DOCK_TYPE,
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
 import {SYNC_SCOPE_ITEMS, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
@@ -231,6 +232,7 @@ import {openDocHighlightsDialog} from "./components/doc-highlights-dialog";
 import {openDocCleanDialog} from "./components/doc-clean-dialog";
 import {openImageInfoDialog} from "./components/image-info-dialog";
 import {openAttachmentImportDialog} from "./components/attachment-import-dialog";
+import {openShareInboxDialog} from "./components/share-inbox-dialog";
 import {openAttachmentManagerDialog} from "./components/attachment-manager-dialog";
 import {openPdfInfoDialog} from "./components/pdf-info-dialog";
 import {openPropertyBrowserDialog} from "./components/property-browser-dialog";
@@ -273,6 +275,7 @@ import {createBacklinkDockConfig} from "./dock/backlink-dock";
 import {createTerminalDockConfig} from "./dock/terminal-dock";
 import {createGitDockConfig} from "./dock/git-dock";
 import {createOdSyncDockConfig} from "./dock/od-sync-dock";
+import {createShareInboxDockConfig} from "./dock/share-inbox-dock";
 import {openExtensionMarket} from "./extensions/market-ui";
 import {clearAllGrammars} from "./extensions/grammar-loader";
 import {clearAllThemes, applyThemeByPreference, getLoadedThemes} from "./extensions/theme-loader";
@@ -555,7 +558,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 当前代码会注册的 dock type;文件 dock 即使默认不注册也保留(设置里可开)
         const registered = [
             DOCK_TYPE, RECENT_DOCK_TYPE, TAG_DOCK_TYPE, MOUNT_TREE_DOCK_TYPE, TERMINAL_DOCK_TYPE, PLANNER_DOCK_TYPE, BACKLINK_DOCK_TYPE, DOC_PROPERTIES_DOCK_TYPE,
-            OD_SYNC_DOCK_TYPE, LAN_SYNC_DOCK_TYPE, JOURNALS_DOCK_TYPE,
+            OD_SYNC_DOCK_TYPE, LAN_SYNC_DOCK_TYPE, JOURNALS_DOCK_TYPE, SHARE_INBOX_DOCK_TYPE,
         ];
         // OneDrive 同步面板移动端也注册(移动端同样能跑自动/手动同步)
         // 浏览器面板只在总开关打开时才注册:关着却保留 docking 记录,重启后思源
@@ -660,6 +663,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         this.addDockOnce(createRecentDockConfig(this as any));
         this.addDockOnce(createTagDockConfig(this as any));
+        // 侧边栏「分享收件箱」:其他 App 分享进思源的附件集中查看/导入
+        this.addDockOnce(createShareInboxDockConfig(this as any));
         this.addDockOnce(createMountTreeDockConfig(this as any));
         // 侧边栏「日志流」面板(思源原生文档按日期组成的连续日志流)
         this.addDockOnce(createJournalsDockConfig(this as any));
@@ -723,6 +728,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "oneDriveSyncPanel",
             hotkey: "",
             callback: () => this.openOdSyncPanel(),
+        });
+        this.addCommand({
+            langKey: "shareInbox",
+            hotkey: "",
+            callback: () => openShareInboxDialog(this),
         });
         // 屏幕常亮是移动端独立开关,放进命令面板方便随时切换,不必每次进设置
         this.addCommand({
@@ -1015,6 +1025,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createRecentDockConfig(this as any));
         // 侧边栏「标签」面板(按标签聚合文件/文件夹,文件夹可就地逐级展开)
         this.addDockOnce(createTagDockConfig(this as any));
+        // 侧边栏「分享收件箱」面板(其他 App 分享进思源的附件,导入后可打开/再次分享)
+        this.addDockOnce(createShareInboxDockConfig(this as any));
         // 侧边栏「虚拟文档树」面板(初始为空,挂载文件/文件夹/思源文档/思源块,支持嵌套)
         this.addDockOnce(createMountTreeDockConfig(this as any));
         // 侧边栏「日志流」面板(思源原生文档按日期组成的连续日志流)
@@ -1329,6 +1341,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAttachmentImport",
             hotkey: "",
             callback: () => openAttachmentImportDialog(this),
+        });
+        this.addCommand({
+            langKey: "shareInbox",
+            hotkey: "",
+            callback: () => openShareInboxDialog(this),
         });
         this.addCommand({
             langKey: "openDocHighlights",

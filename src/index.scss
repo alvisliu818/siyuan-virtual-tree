@@ -19426,3 +19426,240 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     font-size: 12px;
     flex: none;
 }
+
+// ===== 侧边栏 / 对话框「分享收件箱」 =====
+.syfe-sinbox-dock {
+    min-height: 0;
+    overflow: hidden;
+}
+
+.syfe-sinbox__dockhead {
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--b3-border-color);
+    min-height: 0;
+    padding: 0 4px;
+
+    .block__logo {
+        padding: 0 4px;
+        gap: 4px;
+        font-size: 12px;
+    }
+}
+
+.syfe-sinbox__host {
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+}
+
+.syfe-sinbox-dialog {
+    height: 100%;
+    min-height: 420px;
+    display: flex;
+}
+
+.syfe-sinbox {
+    min-height: 0;
+    overflow: hidden;
+    width: 100%;
+    font-size: 12px;
+}
+
+.syfe-sinbox__actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--b3-border-color);
+    min-width: 0;
+
+    .b3-button {
+        flex: none;
+        height: 23px;
+        padding: 0 5px;
+        font-size: 12px;
+    }
+
+    .block__icon {
+        flex: none;
+        width: 23px;
+        height: 23px;
+
+        svg {
+            width: 14px;
+            height: 14px;
+        }
+    }
+}
+
+.syfe-sinbox__notebook {
+    flex: 1 1 80px;
+    min-width: 0;
+    height: 23px;
+    padding: 0 3px;
+    font-size: 12px;
+}
+
+.syfe-sinbox__filters {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 4px 6px 2px;
+    min-width: 0;
+}
+
+.syfe-sinbox__search {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 23px;
+    font-size: 12px;
+}
+
+.syfe-sinbox__ranges {
+    flex: none;
+    display: flex;
+    gap: 0;
+
+    .b3-button {
+        height: 21px;
+        padding: 0 4px;
+        font-size: 11px;
+        opacity: .55;
+    }
+
+    .syfe-sinbox__range--on {
+        opacity: 1;
+        color: var(--b3-theme-primary);
+    }
+}
+
+.syfe-sinbox__countline {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 7px 3px;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.syfe-sinbox__hinticon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 50%;
+    font-size: 9px;
+    opacity: .55;
+    cursor: help;
+    flex: none;
+}
+
+.syfe-sinbox__list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+}
+
+.syfe-sinbox__row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 7px;
+    border-bottom: 1px solid var(--b3-border-color);
+    cursor: pointer;
+
+    &:last-child {
+        border-bottom: none;
+    }
+
+    &:hover {
+        background: var(--b3-list-hover);
+    }
+}
+
+.syfe-sinbox__icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+
+    svg {
+        width: 16px;
+        height: 16px;
+    }
+}
+
+.syfe-sinbox__main {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.syfe-sinbox__name {
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-sinbox__meta {
+    margin-top: 1px;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-sinbox__more {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    opacity: .35;
+
+    svg {
+        width: 14px;
+        height: 14px;
+    }
+
+    .syfe-sinbox__row:hover & {
+        opacity: .8;
+    }
+}
+
+.syfe-sinbox__empty {
+    padding: 22px 12px;
+    text-align: center;
+}
+
+.syfe-sinbox__emptytitle {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    margin-bottom: 6px;
+}
+
+.syfe-sinbox__emptyhint {
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--b3-theme-on-surface-light);
+    overflow-wrap: anywhere;
+}
+
+.syfe-sinbox__foot {
+    flex: none;
+    padding: 3px 7px;
+    border-top: 1px solid var(--b3-border-color);
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
