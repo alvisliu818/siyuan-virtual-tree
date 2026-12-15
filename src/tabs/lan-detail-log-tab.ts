@@ -181,7 +181,11 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
                     if (!kw) return true;
                     return `${e.rel || ""} ${e.message} ${e.event}`.toLowerCase().includes(kw);
                 });
-                const slice = shown.slice(-MAX_ROWS);
+                // 倒序显示:最新的在最上面。用户没上翻时一直跟随顶部,
+                // 上翻看旧记录时保持原位、不被新日志强行拉回。
+                const prevTop = listEl.scrollTop;
+                const stickTop = prevTop <= 8;
+                const slice = shown.slice(-MAX_ROWS).reverse();
                 statEl.textContent = `${shown.length} 条${shown.length > slice.length ? `(只显示最近 ${MAX_ROWS} 条)` : ""}`;
                 if (!slice.length) {
                     listEl.innerHTML = `<div class="syfe-lanlog__empty">还没有日志。跑一轮局域网同步,这里会逐文件、逐块出现记录。</div>`;
@@ -199,7 +203,7 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
 </div>`;
                 }).join("");
                 listEl.innerHTML = html;
-                if (!paused) listEl.scrollTop = listEl.scrollHeight;
+                if (!paused) listEl.scrollTop = stickTop ? 0 : prevTop;
             };
 
             // 首屏全量(最近 limit 条),之后按 seq 增量追加
@@ -262,7 +266,7 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
                 paused = !paused;
                 pauseBtn.textContent = paused ? "继续滚动" : "暂停滚动";
                 pauseBtn.classList.toggle("b3-button--text", paused);
-                if (!paused) listEl.scrollTop = listEl.scrollHeight;
+                if (!paused) listEl.scrollTop = 0;
             });
             this.element.querySelector('[data-action="copy"]')?.addEventListener("click", () => {
                 const text = detailAsText((this._entries || []).slice(-MAX_ROWS));
