@@ -971,9 +971,11 @@ export async function odDownloadFile(vPath: string, cacheScope?: string, signal?
 
 // ==== 上传(≤4MB 简单 PUT;更大走上传会话分片)====
 
-// 分片大小必须是 320KiB 的整数倍;5MiB=16×320KiB,单请求 60s 超时内可传完
-const SIMPLE_PUT_LIMIT = 4 * 1024 * 1024;
-const UPLOAD_CHUNK = 5 * 1024 * 1024;
+// Graph 的 PUT /content 现已支持最大 250MB:同步任务默认单文件上限 20MB,
+// 直接一次 PUT 传完,省掉 createUploadSession + 多次分片的往返(每程 2-5s)。
+const SIMPLE_PUT_LIMIT = 20 * 1024 * 1024;
+// 超过 20MB 才走分片;10MB 是 320KiB 的整数倍,单请求 60s 超时内更稳。
+const UPLOAD_CHUNK = 10 * 1024 * 1024;
 
 // 创建上传会话并逐片 PUT;返回末片响应里的 driveItem(拿服务端 size/mtime/hashes)
 async function odUploadSession(cloud: string, data: Uint8Array, signal?: AbortSignal): Promise<any> {
