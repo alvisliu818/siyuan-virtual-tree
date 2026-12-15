@@ -65,7 +65,7 @@ interface LanSyncDockInstance {
     _busy?: boolean;
     _reports?: Record<string, string>;
     /** 后台进程(daemon)里的真实运行态:进度、结束、错误、本轮报告 */
-    _daemon?: Record<string, {progress?: string; done?: boolean; error?: string; report?: any; items?: Array<{label: string; rel: string; size: number}>; at: number}>;
+    _daemon?: Record<string, {progress?: string; done?: boolean; error?: string; report?: any; items?: Array<{label: string; rel: string; size: number; reason?: string}>; at: number}>;
     _plans?: Record<string, LanPlanState>;
     _clickHandler?: (e: MouseEvent) => void;
     _changeHandler?: (e: Event) => void;
@@ -238,40 +238,77 @@ function reportCounts(r: any): string {
     if (n("deletedRemote")) parts.push(`对端删除 ${n("deletedRemote")}`);
     if (n("deletedLocal")) parts.push(`本机删除 ${n("deletedLocal")}`);
     if (n("conflictCopies")) parts.push(`冲突 ${n("conflictCopies")}`);
-    if (n("skipped")) parts.push(`跳过 ${n("skipped")}`);
+    if (n("skipped")) {
+        // 跳过里既有「超过上限」这种预期内的,也有「写入失败」这种真问题;
+        // 把失败数量标出来,避免一句「跳过 25」看起来像全都成功。
+        const details = Array.isArray(r?.skippedDetail) ? r.skippedDetail : [];
+        const failed = details.filter((d: any) => /失败|中断|错误/.test(String(d?.reason || ""))).length;
+        parts.push(`跳过 ${n("skipped")}${failed ? `(其中失败 ${failed})` : ""}`);
+    }
     if (n("errors")) parts.push(`错误 ${n("errors")}`);
+    const v = r?.verify;
+    if (v && Number.isFinite(Number(v.checked)) && Number(v.checked) > 0) {
+        const failed = Array.isArray(v.failed) ? v.failed.length : 0;
+        parts.push(`校验 ${Number(v.checked) - failed}/${Number(v.checked)}${failed ? `(${failed} 项未落地)` : ""}`);
+    }
     return parts.join(" · ");
 }
 
 /** 把报告里的文件清单摊平成可渲染的行(推送/拉取/删除/冲突/跳过/错误) */
-function reportRows(r: any): {icon: string; label: string; path: string; size: string; cls: string}[] {
-    const rows: {icon: string; label: string; path: string; size: string; cls: string}[] = [];
+function reportRows(r: any): {icon: string; label: string; path: string; size: string; cls: string; reason?: string}[] {
+    const rows: {icon: string; label: string; path: string; size: string; cls: string; reason?: string}[] = [];
     const sizeOf = new Map<string, number>();
+    const planReason = new Map<string, string>();
+    const skipReason = new Map<string, string>();
     for (const p of (r?.plan || [])) {
         sizeOf.set(String(p.path), Number(p.size ?? p.remoteSize ?? 0) || 0);
+        if (p?.reason) planReason.set(String(p.path), String(p.reason));
     }
-    const add = (list: unknown, icon: string, label: string, cls: string): void => {
+    for (const d of (Array.isArray(r?.skippedDetail) ? r.skippedDetail : [])) {
+        if (d?.rel) skipReason.set(String(d.rel), String(d.reason || ""));
+    }
+    // 结构化明细按「路径」存,而 skipped 列表是「路径(原因)」的整串;
+    // 长的先匹配,避免 a.md 抢走 a.md.bak 的明细。
+    const skipHits = [...skipReason.entries()].sort((a, b) => b[0].length - a[0].length);
+    const add = (list: unknown, icon: string, label: string, cls: string, splitReason = false): void => {
         if (!Array.isArray(list)) return;
-        for (const p of list) rows.push({icon, label, path: String(p), size: formatSize(sizeOf.get(String(p))), cls});
+        for (const raw of list) {
+            const text = String(raw);
+            // 优先用引擎给的结构化明细;老记录没有明细时再从「路径(原因)」里拆。
+            const detailHit = splitReason ? skipHits.find(([rel]) => text === rel || text.startsWith(rel + "(")) : undefined;
+            const exact = detailHit ? detailHit[1] : undefined;
+            const hit = splitReason && !detailHit ? /^(.*)\(([^()]*)\)$/.exec(text) : null;
+            const path = detailHit ? detailHit[0] : hit ? hit[1] : text;
+            const reason = exact !== undefined ? exact : (hit ? hit[2] : "") || planReason.get(path) || "";
+            rows.push({icon, label, path, size: formatSize(sizeOf.get(path)), cls, ...(reason ? {reason} : {})});
+        }
     };
     add(r?.pushed, "#iconUpload", "推送", "push");
     add(r?.pulled, "#iconDownload", "拉取", "pull");
     add(r?.deletedRemote, "#iconTrash", "对端删除", "del");
     add(r?.deletedLocal, "#iconTrash", "本机删除", "del");
     add(r?.conflictCopies, "#iconInfo", "冲突副本", "warn");
-    add(r?.skipped, "#iconClose", "跳过", "skip");
+    add(r?.skipped, "#iconClose", "跳过", "skip", true);
     add(r?.errors, "#iconClose", "错误", "err");
+    // 校验未落地的文件也列出来,并在行内写清「期望多少、实际多少」
+    for (const raw of (Array.isArray(r?.verify?.failed) ? r.verify.failed : [])) {
+        const text = String(raw);
+        const hit = /^(.*)\(([^()]*)\)$/.exec(text);
+        rows.push({icon: "#iconClose", label: "校验失败", path: hit ? hit[1] : text, size: "", cls: "err", reason: hit ? hit[2] : "体积与期望不一致"});
+    }
     return rows;
 }
 
 /** 运行中的条目:后台服务把已完成的推送/拉取/跳过/冲突压成清单随状态一起返回,
  *  这样不用等整轮跑完就能看到「这轮到底同步了哪些文件」。 */
-function liveRows(items: Array<{label: string; rel: string; size: number}> | undefined): {icon: string; label: string; path: string; size: string; cls: string}[] {
+function liveRows(items: Array<{label: string; rel: string; size: number; reason?: string}> | undefined): {icon: string; label: string; path: string; size: string; cls: string; reason?: string}[] {
     const style: Record<string, {icon: string; text: string; cls: string}> = {
         push: {icon: "#iconUpload", text: "推送", cls: "push"},
         pull: {icon: "#iconDownload", text: "拉取", cls: "pull"},
         skip: {icon: "#iconClose", text: "跳过", cls: "skip"},
         conflict: {icon: "#iconInfo", text: "冲突副本", cls: "warn"},
+        verify: {icon: "#iconCheck", text: "校验", cls: "verify"},
+        "verify-fail": {icon: "#iconClose", text: "校验失败", cls: "err"},
         error: {icon: "#iconClose", text: "错误", cls: "err"},
     };
     return (items || []).slice(-200).map(it => {
@@ -282,6 +319,7 @@ function liveRows(items: Array<{label: string; rel: string; size: number}> | und
             path: it.rel,
             size: hit.cls === "skip" || hit.cls === "warn" ? "" : formatSize(it.size),
             cls: hit.cls,
+            ...(it.reason ? {reason: String(it.reason)} : {}),
         };
     });
 }
@@ -526,6 +564,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 : phase;
                     const busy = drRunning || phase === "running" || isLanTaskRunning(t.id);
                     const paused = phase === "paused";
+                    const verifyFailed = Number(drReport?.verify?.failed?.length) || 0;
+                    // 成功就整行绿(文字与圆点同一套颜色);只有校验未落地才退成橙色提示。
+                    const stateTone = phaseShown === "error" ? "error" : phaseShown === "done" ? (verifyFailed ? "warn" : "done") : "";
                     const stateText = drRunning
                         ? `同步中 · ${dr?.progress || "准备中…"}（后台进程）`
                         : dr?.error
@@ -562,11 +603,12 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             ${self._reports?.[t.id] ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}
                             ${rows.length ? `<div class="syfe-odsync__items" data-items="${esc(t.id)}">
                                 <div class="syfe-odsync__itemhead">本轮条目 ${rows.length} 项 · 最新在前${rows.length > shownRows.length ? ` · 显示最近 ${shownRows.length} 项` : ""}</div>
-                                ${shownRows.map(r => `<div class="syfe-odsync__item syfe-odsync__item--${r.cls}">
+                                ${shownRows.map(r => `<div class="syfe-odsync__item syfe-odsync__item--${r.cls}${r.reason ? " syfe-odsync__item--reason" : ""}">
                                     <svg><use xlink:href="${r.icon}"></use></svg>
                                     <span class="syfe-odsync__itemlabel">${esc(r.label)}</span>
                                     <span class="syfe-odsync__itempath" title="${esc(r.path)}">${esc(shortPath(r.path))}</span>
                                     ${r.size ? `<span class="syfe-odsync__itemsize">${esc(r.size)}</span>` : ""}
+                                    ${r.reason ? `<span class="syfe-odsync__itemreason" title="${esc(r.reason)}">原因：${esc(r.reason.length > 180 ? r.reason.slice(0, 180) + "…" : r.reason)}</span>` : ""}
                                 </div>`).join("")}
                                 ${!drRunning && rows.length > shownRows.length ? `<div class="syfe-odsync__planempty">仅显示最近 ${shownRows.length} 项，其余 ${rows.length - shownRows.length} 项见详细日志</div>` : ""}
                             </div>` : ""}`}
@@ -582,7 +624,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             </span>
                         </div>
                         <div class="syfe-odsync__sub" title="${esc(peerLabelTitle(t, plugin))}">${esc(peerLabel(t, plugin))}${peerIp(t) ? ` ${esc(peerIp(t))}` : ""} ⇄ 本机 ${esc(lanServerUrl(t, plugin) || "—")} · ${esc(relativeTime(t.lastSyncTs))}</div>
-                        <div class="syfe-odsync__state${phaseShown === "error" ? " syfe-odsync__state--error" : ""}">${esc(stateText)}</div>
+                        <div class="syfe-odsync__state${stateTone ? ` syfe-odsync__state--${stateTone}` : ""}">${esc(stateText)}</div>
                         ${detail}
                     </div>`;
                 }).join("");
@@ -972,7 +1014,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             const r = await fetchLanDaemonRun(plugin, t.id);
                             if (!r) {
                                 // daemon 里没有这个任务的运行记录:清掉界面上的假「同步中」
-                                if (markStaleLanRunning(t.id)) changed = true;
+                                if (markStaleLanRunning(t.id, Number(t.lastSyncTs) || 0)) changed = true;
                                 continue;
                             }
                             const prev = out[t.id];

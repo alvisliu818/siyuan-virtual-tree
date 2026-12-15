@@ -16595,6 +16595,15 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     color: var(--b3-card-error-color);
 }
 
+/* 同步完成:文字也用成功绿,和圆点一致,不再沿用灰色的「进行中」色 */
+.syfe-odsync__state--done {
+    color: #4caf50;
+}
+
+.syfe-odsync__state--warn {
+    color: #e6a23c;
+}
+
 .syfe-odsync__detail {
     margin-top: 6px;
     padding: 6px;
@@ -16681,6 +16690,26 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     &--warn > svg { color: var(--b3-card-warning-color); }
     &--err > svg { color: var(--b3-theme-error); }
     &--skip > svg { opacity: .4; }
+}
+
+/* 带原因的条目(跳过/校验失败):原因单独占一行,面板窄也能看清为什么没同步 */
+.syfe-odsync__item--reason {
+    flex-wrap: wrap;
+    align-items: flex-start;
+}
+
+.syfe-odsync__itemreason {
+    flex: 0 0 100%;
+    padding-left: 14px;
+    color: #e6a23c;
+    font-size: 10px;
+    line-height: 15px;
+    white-space: normal;
+    word-break: break-all;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
 }
 
 .syfe-odsync__itemlabel {
