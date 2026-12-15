@@ -532,8 +532,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             const refreshSyncBadges = () => {
                 syncBadgeTargets = collectSyncBadgeTargets(plugin.config);
             };
-            const syncDotsFor = (path: string): string =>
-                syncDotsHTML(syncBadgeKindsForPath(path, syncBadgeTargets));
+            const syncDotsFor = (path: string, isDir = false): string =>
+                syncDotsHTML(syncBadgeKindsForPath(path, syncBadgeTargets, {isDir}));
 
             // 标签筛选状态(与文件面板一致:多选标签 = 或关系;"全部"= 只要打过任意标签)
             let tagSel: string[] = [];
@@ -1859,8 +1859,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             icon = docTreeIconHTML(cachedDocIcon(it.targetId!) || "", r.hasChildren ? "folder" : "file");
                         }
                         const dots = it.kind === "file"
-                            ? syncDotsFor(it.path || "")
-                            : (it.kind === "notebook" && it.targetId ? syncDotsFor("/data/" + it.targetId) : "");
+                            ? syncDotsFor(it.path || "", it.isDir === true)
+                            : (it.kind === "notebook" && it.targetId ? syncDotsFor("/data/" + it.targetId, true) : "");
                         return `
                         <li class="syfe-mtree__row syfe-mtree__row--mount${r.expanded ? " syfe-mtree__row--open" : ""}${mountLocateFlashUid === r.uid ? " syfe-mtree__row--flash" : ""}"
                             data-idx="${i}" data-mount-uid="${escapeHTML(r.uid)}" draggable="${dragMode ? "true" : "false"}"
@@ -1891,7 +1891,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             ${arrow}
                             <span class="syfe-mtree__icon">${icon}</span>
                             <span class="syfe-mtree__name">${escapeHTML(r.name)}</span>
-                            ${LINK_BTN}${r.isDir ? "" : MORE_BTN}${syncDotsFor(r.path)}
+                            ${LINK_BTN}${r.isDir ? "" : MORE_BTN}${syncDotsFor(r.path, r.isDir)}
                         </li>`;
                     }
                     if (r.kind === "doc") {
