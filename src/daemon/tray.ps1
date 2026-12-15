@@ -61,6 +61,14 @@ public class SyfeHotKeyWindow : Form {
     public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")]
     public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")]
+    public static extern bool SetFocus(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern bool SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     public event EventHandler HotKey;
     public int HotKeyId = 0;
     public bool Register(uint mods, uint vk) { return RegisterHotKey(this.Handle, 0x5359, mods, vk); }
@@ -162,20 +170,28 @@ function Show-SiYuanWindow {
         if ([SyfeHotKeyWindow]::IsIconic($h)) {
             [SyfeHotKeyWindow]::ShowWindow($h, 9) | Out-Null
         }
-        # 托盘进程是后台进程，Windows 会拦截 SetForegroundWindow；
-        # 先模拟一次 Alt 轻敲，解除前台锁，再附加输入线程强切到前台。
+        # 先把窗口提到 Z 序顶部（即使前台激活被系统拦下，也先让用户看见）
+        [SyfeHotKeyWindow]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 0, 0, 0x0043) | Out-Null
+        # 托盘进程是后台进程，Windows 会拦截 SetForegroundWindow：
+        # 先模拟一次 Alt 轻敲，再把「当前线程」挂到前台线程的输入队列，然后才切前台。
         [SyfeHotKeyWindow]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
         [SyfeHotKeyWindow]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
         $fg = [SyfeHotKeyWindow]::GetForegroundWindow()
         $fgThread = [SyfeHotKeyWindow]::GetWindowThreadProcessId($fg, [IntPtr]::Zero)
-        $targetThread = [SyfeHotKeyWindow]::GetWindowThreadProcessId($h, [IntPtr]::Zero)
-        if ($fgThread -ne $targetThread) {
-            [SyfeHotKeyWindow]::AttachThreadInput($fgThread, $targetThread, $true) | Out-Null
+        $curThread = [SyfeHotKeyWindow]::GetCurrentThreadId()
+        $attached = $false
+        if ($fgThread -ne 0 -and $fgThread -ne $curThread) {
+            $attached = [SyfeHotKeyWindow]::AttachThreadInput($curThread, $fgThread, $true)
         }
-        [SyfeHotKeyWindow]::BringWindowToTop($h) | Out-Null
-        [SyfeHotKeyWindow]::SetForegroundWindow($h) | Out-Null
-        if ($fgThread -ne $targetThread) {
-            [SyfeHotKeyWindow]::AttachThreadInput($fgThread, $targetThread, $false) | Out-Null
+        try {
+            [SyfeHotKeyWindow]::BringWindowToTop($h) | Out-Null
+            [SyfeHotKeyWindow]::SwitchToThisWindow($h, $true) | Out-Null
+            [SyfeHotKeyWindow]::SetForegroundWindow($h) | Out-Null
+            [SyfeHotKeyWindow]::SetFocus($h) | Out-Null
+        } finally {
+            if ($attached) {
+                [SyfeHotKeyWindow]::AttachThreadInput($curThread, $fgThread, $false) | Out-Null
+            }
         }
     } catch {
     }
