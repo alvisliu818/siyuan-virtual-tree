@@ -12,7 +12,7 @@
 import type {Plugin} from "siyuan";
 import {pickSyncFs, base64ToBytes, bytesToBase64} from "./lan-sync";
 import {basename, dirname, extname, joinPath} from "../utils/path";
-import {loadLocalStateTextMigrated, saveLocalStateJson} from "../utils/local-state";
+import {loadLocalStateTextMigrated, saveLocalStateText} from "../utils/local-state";
 
 export const OD_VERSIONS_STORE = "od-versions.json";
 export const OD_VERSIONS_DEFAULT_KEEP_DAYS = 30;
@@ -21,6 +21,14 @@ export const OD_VERSIONS_DEFAULT_ENTRY_MB = 8;
 export const OD_VERSIONS_RETENTION_MS = OD_VERSIONS_DEFAULT_KEEP_DAYS * 24 * 60 * 60 * 1000;
 const STORE_VERSION = 2;
 const MAX_ENTRIES = 3000;
+// 单文件 JSON 存储。base64 比原始字节大约 1/3,64MB 原始内容会写成 ~85MB JSON;
+// 这曾在 260817 全量同步时每 900ms 重写一次,直接把渲染进程拖到白屏。
+// 这里按「编码后体积」硬顶 16MB,配置里的更大值只对更早的版本有效。
+const MAX_ENCODED_STORE_BYTES = 16 * 1024 * 1024;
+
+function encodedBytes(store: OdVersionStore): number {
+    return store.entries.reduce((n, e) => n + e.dataBase64.length, 0);
+}
 
 function historyLimits(plugin?: Plugin): {retentionMs: number; maxEntryBytes: number; maxTotalBytes: number} {
     const cfg: any = (plugin as any)?.config || {};
@@ -33,7 +41,7 @@ function historyLimits(plugin?: Plugin): {retentionMs: number; maxEntryBytes: nu
     return {
         retentionMs: keepDays > 0 ? keepDays * 24 * 60 * 60 * 1000 : Number.MAX_SAFE_INTEGER,
         maxEntryBytes: Math.max(1, Math.round(entryMb * 1024 * 1024)),
-        maxTotalBytes: Math.max(1, Math.round(maxMb * 1024 * 1024)),
+        maxTotalBytes: Math.min(Math.round(maxMb * 1024 * 1024), MAX_ENCODED_STORE_BYTES),
     };
 }
 
@@ -64,6 +72,7 @@ let cache: OdVersionStore | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let savePlugin: Plugin | null = null;
 let saveChain: Promise<void> = Promise.resolve();
+let saveDirty = false;
 
 function emptyStore(): OdVersionStore {
     return {version: STORE_VERSION, entries: []};
@@ -114,35 +123,42 @@ function trim(store: OdVersionStore, now = Date.now(), limits = historyLimits())
     const cutoff = limits.retentionMs >= Number.MAX_SAFE_INTEGER ? 0 : now - limits.retentionMs;
     store.entries = store.entries.filter(e => e.ts >= cutoff);
     store.entries.sort((a, b) => a.ts - b.ts);
-    let total = store.entries.reduce((n, e) => n + e.size, 0);
+    // 用 base64 长度而不是原始 size:JSON 落盘体积由编码后的字符串决定。
+    let total = encodedBytes(store);
     while (store.entries.length > MAX_ENTRIES || total > limits.maxTotalBytes) {
         const dropped = store.entries.shift();
         if (!dropped) break;
-        total -= dropped.size;
+        total -= dropped.dataBase64.length;
     }
 }
 
 function scheduleSave(plugin: Plugin): void {
     savePlugin = plugin;
+    saveDirty = true;
     if (saveTimer) return;
     saveTimer = setTimeout(() => {
         saveTimer = null;
         void flushOdVersions();
-    }, 900);
+    }, 5000);
 }
 
 export async function flushOdVersions(): Promise<void> {
-    if (!savePlugin || !cache) return;
+    if (!savePlugin || !cache || !saveDirty) return;
+    saveDirty = false;
     const plugin = savePlugin;
     const store = cache;
+    // 先同步序列化再排队写盘:期间不会再有 await 插入,快照就是当前内容。
+    const text = JSON.stringify(store);
     saveChain = saveChain.then(async () => {
         try {
-            await saveLocalStateJson(OD_VERSIONS_STORE, JSON.stringify(store));
+            await saveLocalStateText(OD_VERSIONS_STORE, text);
         } catch (e) {
             console.warn("[siyuan-file-editor] 保存本机同步版本失败:", e);
         }
     });
     await saveChain;
+    // 写盘期间又记了新版本:再排一次,但不阻塞当前同步。
+    if (saveDirty) scheduleSave(plugin);
 }
 
 /**
@@ -245,15 +261,16 @@ export async function removeOdVersion(plugin: Plugin, id: string): Promise<void>
 }
 
 export async function clearOdVersions(plugin: Plugin): Promise<void> {
-    // 先取消防抖并等旧写盘结束,避免旧的 64MB 快照在清空之后又把记录写回来。
+    // 先取消防抖并等旧写盘结束,避免旧的快照在清空之后又把记录写回来。
     if (saveTimer) {
         clearTimeout(saveTimer);
         saveTimer = null;
     }
+    saveDirty = false;
     await saveChain;
     cache = emptyStore();
     savePlugin = plugin;
-    await saveLocalStateJson(OD_VERSIONS_STORE, JSON.stringify(cache));
+    await saveLocalStateText(OD_VERSIONS_STORE, JSON.stringify(cache));
 }
 
 function copyStamp(ts: number): string {

@@ -8,7 +8,7 @@
 import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {LAN_DETAIL_LOG_TAB_TYPE} from "../constants";
 import {clearLanDetailLog, fetchLanDetailLog} from "../api/lan-sync-runtime";
-import {detailAsText, subscribeDetailLog, type LanDetailEntry} from "../utils/lan-detail-log";
+import {detailAsText, detailEntries, subscribeDetailLog, type LanDetailEntry} from "../utils/lan-detail-log";
 import {
     fmtLanDuration,
     lanPhaseLabel,
@@ -16,6 +16,7 @@ import {
     listLanSyncRuns,
     type LanSyncRunRecord,
 } from "../api/lan-diagnostics";
+import {listOdSyncRuns, type OdSyncRunRecord} from "../api/od-diagnostics";
 import {normalizeSkipDetails} from "../utils/lan-skip-reason";
 
 export interface IPluginForLanLogTab {
@@ -38,6 +39,10 @@ interface LanLogTabInstance {
 }
 
 const MAX_ROWS = 4000;
+// 单次渲染上限:4000 行 × 6 个单元格 ≈ 2.4 万节点,同步时每秒重建一次
+// 会把 GPU/渲染进程拖死(实测 GPU 进程 90%+、渲染进程随后消失白屏)。
+// 缓冲区仍保留 4000 条用于搜索/复制,页面只渲染最近这些行。
+const MAX_RENDER_ROWS = 1200;
 
 const LEVEL_LABEL: Record<string, string> = {
     info: "过程",
@@ -61,14 +66,84 @@ function timeOf(at: number): string {
     return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}`;
 }
 
-function taskOptions(plugin: IPluginForLanLogTab): Array<{id: string; name: string}> {
+// daemon 和渲染进程各有一份环形缓冲,同一轮同步的日志可能两边都有。
+// seq 是各进程独立自增的,不能拿来去重;用「时间+任务+事件+路径+正文」。
+function entryKey(e: LanDetailEntry): string {
+    return `${e.taskId}\u0000${e.at}\u0000${e.event}\u0000${e.rel || ""}\u0000${e.message}`;
+}
+
+function dedupeEntries(list: LanDetailEntry[]): LanDetailEntry[] {
+    const seen = new Set<string>();
+    const out: LanDetailEntry[] = [];
+    for (const e of list) {
+        const key = entryKey(e);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(e);
+    }
+    return out.sort((a, b) => a.at - b.at);
+}
+
+interface TaskOption {
+    id: string;
+    name: string;
+    engine: "lan" | "od";
+}
+
+function parseTaskList(raw: any): any[] {
     try {
-        const raw = plugin?.config?.lanSyncTasks;
         const list = typeof raw === "string" ? JSON.parse(raw || "[]") : (raw || []);
-        return (Array.isArray(list) ? list : []).map((t: any) => ({id: String(t.id || ""), name: String(t.name || t.id || "")}));
+        return Array.isArray(list) ? list : [];
     } catch {
         return [];
     }
+}
+
+function taskOptions(plugin: IPluginForLanLogTab): TaskOption[] {
+    const lan = parseTaskList(plugin?.config?.lanSyncTasks).map((t: any) => ({
+        id: String(t.id || ""),
+        name: String(t.name || t.id || ""),
+        engine: "lan" as const,
+    }));
+    const od = parseTaskList(plugin?.config?.odSyncTasks).map((t: any) => ({
+        id: String(t.id || ""),
+        name: String(t.name || t.id || ""),
+        engine: "od" as const,
+    }));
+    return [...lan.filter(t => t.id), ...od.filter(t => t.id)];
+}
+
+// 详细日志按「同步历史」分组;OneDrive 运行记录字段与 LAN 略有差异,转成同一形状。
+function odRunAsLan(r: OdSyncRunRecord): LanSyncRunRecord {
+    return {
+        id: r.id,
+        taskId: r.taskId,
+        taskName: r.taskName,
+        startedAt: r.startedAt,
+        finishedAt: r.finishedAt,
+        durationMs: r.durationMs,
+        trigger: "manual",
+        phase: r.phase,
+        message: r.message,
+        error: r.error,
+        direction: r.direction,
+        localRoot: r.localRoot,
+        remoteUrl: r.remotePath,
+        remoteRootId: "",
+        details: {
+            pushed: r.details.pushed,
+            pulled: r.details.pulled,
+            deletedRemote: r.details.deletedRemote,
+            deletedLocal: r.details.deletedLocal,
+            remoteDeleted: r.details.remoteDeleted,
+            conflicts: r.details.conflicts,
+            conflictCopies: r.details.conflictCopies,
+            autoMerged: [],
+            skipped: r.details.skipped,
+            skippedDetail: [],
+            planItems: r.details.planItems,
+        },
+    };
 }
 
 export function openLanDetailLogTab(plugin: IPluginForLanLogTab, taskId = ""): void {
@@ -139,6 +214,37 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
             this.element.classList.add("syfe-lanlog", "fn__flex-column");
             const tasks = taskOptions(plugin);
             const currentTask = String(this.data?.taskId || "");
+            const showEngine = new Set(tasks.map(t => t.engine)).size > 1;
+            const odIds = new Set(tasks.filter(t => t.engine === "od").map(t => t.id));
+            let odSinceAt = 0;
+
+            // OneDrive 的日志只写在本渲染进程的环形缓冲里;daemon 的 /lan-sync/log
+            // 看不到它。选中 OneDrive 任务时直接读本地,「全部任务」时把本地
+            // OneDrive 条目并进 daemon 结果,否则页签永远空白。
+            const fetchPage = async (query: {taskId?: string; since?: number; limit?: number; levels?: any[]}): Promise<{entries: LanDetailEntry[]; lastSeq: number; host: string}> => {
+                const taskId = String(query.taskId || "");
+                const limit = Number(query.limit) || 3000;
+                if (taskId && odIds.has(taskId)) {
+                    // 选中 OneDrive 任务:daemon 的日志文件回填 + 本进程这一轮的新日志都要
+                    const local = detailEntries({...query, since: 0} as any);
+                    let remote: {entries: LanDetailEntry[]; lastSeq: number; host: string} = {entries: [], lastSeq: 0, host: "local"};
+                    try {
+                        remote = await fetchLanDetailLog(plugin as any, {...query, since: 0} as any);
+                    } catch { /* daemon 不可用就只用本进程 */ }
+                    return {
+                        entries: dedupeEntries([...(remote.entries || []), ...local.entries]).slice(-limit),
+                        lastSeq: local.lastSeq,
+                        host: remote.host === "daemon" ? "mixed" : "local",
+                    };
+                }
+                const page = await fetchLanDetailLog(plugin as any, query as any);
+                if (!odIds.size) return page;
+                const local = detailEntries({...query, taskId: undefined, since: 0} as any);
+                const fresh = local.entries.filter(e => odIds.has(e.taskId) && e.at > odSinceAt);
+                if (!fresh.length) return page;
+                odSinceAt = Math.max(odSinceAt, ...fresh.map(e => e.at));
+                return {...page, entries: dedupeEntries([...(page.entries || []), ...fresh]).slice(-limit)};
+            };
 
             this.element.innerHTML = `
 <div class="syfe-lanlog__head">
@@ -146,7 +252,7 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
         <span class="syfe-lanlog__title">同步详细日志</span>
         <select class="b3-select syfe-lanlog__task">
             <option value="">全部任务</option>
-            ${tasks.map(t => `<option value="${esc(t.id)}"${t.id === currentTask ? " selected" : ""}>${esc(t.name)}</option>`).join("")}
+            ${tasks.map(t => `<option value="${esc(t.id)}"${t.id === currentTask ? " selected" : ""}>${esc(showEngine ? `${t.engine === "od" ? "OneDrive" : "局域网"} · ${t.name}` : t.name)}</option>`).join("")}
         </select>
         <input class="b3-text-field syfe-lanlog__search" placeholder="过滤路径/关键词…" />
         <span class="syfe-lanlog__host"></span>
@@ -182,6 +288,8 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
             let keyword = "";
             let loadSeq = 0;
             let tickCount = 0;
+            let loading = false;
+            let lastRenderSig = "";
             // 折叠的同步轮次(默认全展开;点分组标题可折叠)
             const collapsed = new Set<string>();
 
@@ -210,7 +318,7 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
 </div>`;
             };
 
-            const render = (): void => {
+            const render = (force = false): void => {
                 const all = this._entries || [];
                 const kw = keyword.trim().toLowerCase();
                 const shown = all.filter(e => {
@@ -223,8 +331,9 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
                 const runs = (this._runs || [])
                     .filter(r => !taskSel.value || r.taskId === taskSel.value)
                     .sort((a, b) => b.startedAt - a.startedAt);
+                const visible = shown.slice(-MAX_RENDER_ROWS);
                 const buckets = new Map<string, {run?: LanSyncRunRecord; entries: LanDetailEntry[]}>();
-                for (const e of shown.slice(-MAX_ROWS)) {
+                for (const e of visible) {
                     const hit = runs.find(r => r.taskId === e.taskId && r.startedAt - 2000 <= e.at);
                     const key = hit ? `${hit.taskId}:${hit.startedAt}` : "unassigned";
                     const bucket = buckets.get(key) || {run: hit, entries: []};
@@ -237,9 +346,23 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
                 // 用户没上翻时一直跟随顶部,上翻看旧记录时保持原位、不被新日志强行拉回。
                 const prevTop = listEl.scrollTop;
                 const stickTop = prevTop <= 8;
-                statEl.textContent = `${shown.length} 条 · ${ordered.length} 轮同步${shown.length > MAX_ROWS ? `(只显示最近 ${MAX_ROWS} 条)` : ""}`;
+                const hiddenRows = Math.max(0, shown.length - visible.length);
+                statEl.textContent = `${shown.length} 条 · ${ordered.length} 轮同步${hiddenRows ? `(只渲染最近 ${MAX_RENDER_ROWS} 条,可搜索全部)` : ""}`;
+                // 内容没变就不重建 DOM:同步过程中每秒一次全量 innerHTML 是最伤的。
+                const sig = [
+                    shown.length,
+                    visible[0]?.seq || 0,
+                    visible[visible.length - 1]?.seq || 0,
+                    ordered.length,
+                    ordered.map(g => `${g.run?.taskId || ""}:${g.run?.startedAt || 0}:${g.entries.length}`).join(","),
+                    paused ? 1 : 0,
+                    level,
+                    kw,
+                ].join("|");
+                if (!force && sig === lastRenderSig) return;
+                lastRenderSig = sig;
                 if (!shown.length) {
-                    listEl.innerHTML = `<div class="syfe-lanlog__empty">还没有日志。跑一轮局域网同步,这里会按每轮同步分组、逐文件、逐块出现记录。</div>`;
+                    listEl.innerHTML = `<div class="syfe-lanlog__empty">还没有日志。跑一轮同步,这里会按每轮同步分组、逐文件、逐块出现记录。</div>`;
                     return;
                 }
                 const html = ordered.map(group => {
@@ -276,7 +399,13 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
             // 分组依据来自同步历史(每次同步的开始时间/结果/统计),随日志一起刷新
             const loadRuns = async (): Promise<void> => {
                 try {
-                    this._runs = await listLanSyncRuns(plugin as any, taskSel.value || undefined);
+                    const taskId = taskSel.value || undefined;
+                    const [lanRuns, odRuns] = await Promise.all([
+                        listLanSyncRuns(plugin as any, taskId),
+                        listOdSyncRuns(plugin as any, taskId),
+                    ]);
+                    this._runs = [...lanRuns, ...odRuns.map(odRunAsLan)]
+                        .sort((a, b) => b.startedAt - a.startedAt);
                 } catch {
                     this._runs = this._runs || [];
                 }
@@ -284,33 +413,39 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
 
             // 首屏全量(最近 limit 条),之后按 seq 增量追加
             const load = async (initial: boolean): Promise<void> => {
-                if (this._destroyed) return;
+                if (this._destroyed || loading) return;
+                loading = true;
                 const my = ++loadSeq;
                 try {
-                    const page = await fetchLanDetailLog(plugin as any, {
+                    const page = await fetchPage({
                         taskId: taskSel.value || undefined,
                         since: initial ? 0 : (this._seq || 0),
                         limit: initial ? MAX_ROWS : 3000,
                         levels: level ? [level] : undefined,
                     });
                     if (this._destroyed || my !== loadSeq) return;
-                    hostEl.textContent = page.host === "daemon" ? "来源:后台进程" : "来源:当前进程";
+                    hostEl.textContent = page.host === "daemon" ? "来源:后台进程" : page.host === "mixed" ? "来源:后台进程 + 当前进程" : "来源:当前进程";
                     if (initial) {
-                        this._entries = page.entries || [];
+                        this._entries = dedupeEntries(page.entries || []);
                         this._seq = page.lastSeq || 0;
                     } else if (page.entries?.length) {
-                        const before = listEl.scrollTop;
-                        this._entries = [...(this._entries || []), ...page.entries].slice(-MAX_ROWS * 2);
+                        const seen = new Set((this._entries || []).map(entryKey));
+                        const fresh = page.entries.filter(e => !seen.has(entryKey(e)));
+                        // 没有新行就什么都不做:之前这里会无条件 render(),每秒重建整页 DOM。
+                        if (!fresh.length) return;
+                        this._entries = [...(this._entries || []), ...fresh].slice(-MAX_ROWS * 2);
                         this._seq = page.lastSeq || this._seq;
+                        // 暂停滚动时不要重建页面,否则用户正在看的行会被抽走。
                         if (paused) {
-                            render();
-                            listEl.scrollTop = before;
+                            statEl.textContent = `${this._entries.length} 条 · 已暂停滚动`;
                             return;
                         }
                     }
                     render();
                 } catch {
                     // 读失败就别刷屏,下一秒继续
+                } finally {
+                    loading = false;
                 }
             };
 
@@ -331,6 +466,8 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
             const restart = (): void => {
                 this._entries = [];
                 this._seq = 0;
+                odSinceAt = 0;
+                lastRenderSig = "";
                 listEl.innerHTML = `<div class="syfe-lanlog__empty">加载中…</div>`;
                 void loadRuns().then(() => load(true));
             };

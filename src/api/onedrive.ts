@@ -20,9 +20,26 @@ import {httpRequest} from "./http";
 import {nodeDownloadToFile} from "./http-download";
 import {odBrowserDownloadResumable, OD_BROWSER_CACHE_UNAVAILABLE} from "./onedrive-browser-resume";
 import {getNativeRequire} from "../utils/native-require";
+import {decodeBase64} from "../utils/base64";
 import {STORAGE_OD_CONFIG} from "../constants";
 
 export const GRAPH = "https://graph.microsoft.com/v1.0";
+
+// base64 → bytes:桌面端优先用 Node Buffer(原生解码,内存走外部堆)。
+// 不使用 atob:渲染进程对它处理 10MB+ 字符串时会整个进程退出(260817 实测),
+// 移动端/无 Buffer 时走纯 JS 查表解码。
+export function odBase64ToBytes(b64: string): Uint8Array {
+    try {
+        const B = (globalThis as any).Buffer || getNativeRequire()?.("buffer")?.Buffer;
+        if (B?.from) {
+            const buf = B.from(b64, "base64");
+            return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        }
+    } catch {
+        // 回退纯 JS
+    }
+    return decodeBase64(b64);
+}
 // 设备码授权默认 scope:offline_access(拿 refresh_token)+ 文件读写 + 基本信息
 export const OD_SCOPE = "offline_access files.readwrite.all user.read";
 // 应用目录(AppFolder)模式:只能读写 OneDrive「应用/EasySync」这一棵子树,
@@ -630,14 +647,25 @@ export async function odDelta(vPath: string, deltaLink?: string, signal?: AbortS
     const items: OdDeltaItem[] = [];
     let link = "";
     let guard = 0;
+    let totalBytes = 0;
+    console.log("[od-delta] start", cloud, trusted ? "cursor" : "initial");
     while (next && guard++ < 200) {
-        const json: any = (await odGraph<any>("GET", next, undefined, undefined, signal)).json;
+        const resp = await odGraph<any>("GET", next, undefined, undefined, signal);
+        const json: any = resp.json;
+        totalBytes += resp.bytes?.byteLength || 0;
+        const count = Array.isArray(json?.value) ? json.value.length : 0;
+        console.log("[od-delta] page", guard, "items", count, "bytes", totalBytes, "next", !!json?.["@odata.nextLink"]);
+        // 防御:Graph 异常重复返回同一页/超大响应时,不能把渲染进程撑到 OOM。
+        if (items.length > 200_000 || totalBytes > 96 * 1024 * 1024) {
+            throw new Error(`OneDrive 增量清单异常(已取 ${items.length} 条/${Math.round(totalBytes / 1048576)}MB),已中止`);
+        }
         for (const it of (json?.value || []) as OdDeltaItem[]) {
             if (it && it.id) items.push(it);
         }
         link = String(json?.["@odata.deltaLink"] || link || "");
         next = json?.["@odata.nextLink"] || null;
     }
+    console.log("[od-delta] done", items.length, "pages", guard, "bytes", totalBytes);
     if (!link) throw new Error("Graph delta 未返回 deltaLink(无法建立增量游标)");
     return {items, deltaLink: link};
 }

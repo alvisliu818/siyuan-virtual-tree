@@ -21,6 +21,7 @@
 //   无基线且两侧都有 → 冲突跳过(猜哪侧对赌注太大)
 import type {Plugin} from "siyuan";
 import {getNativeRequire} from "../utils/native-require";
+import {decodeBase64} from "../utils/base64";
 import {isNativeFsAvailable} from "./native-fs";
 import {toSystemPath, getWorkspacePath} from "../utils/system-path";
 import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-defaults";
@@ -31,7 +32,7 @@ import {isMobileFrontend} from "../utils/platform";
 import {detailLog} from "../utils/lan-detail-log";
 import {lanSkipCategoryLabel, lanSkipCategorySummary, lanSkipCategory} from "../utils/lan-skip-reason";
 import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
-import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
+import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {deleteToTrash} from "../utils/trash";
 import {setLanDiscoveryAdvertise} from "./lan-sync-discovery";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -1925,12 +1926,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
-    const bin = atob(b64);
-    // 显式以 ArrayBuffer 为底(TS 5.7 的 BlobPart 类型要求,见 api/file.ts writeBinaryFile 同款处理)
-    const buf = new ArrayBuffer(bin.length);
-    const out = new Uint8Array(buf);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
+    return decodeBase64(b64);
 }
 
 // ===== 内容哈希 =====
@@ -2655,12 +2651,12 @@ export async function hasSyncBaseline(
     return true;
 }
 
-function scheduleBaselineSave(plugin: Plugin): void {
+function scheduleBaselineSave(plugin: Plugin, delayMs = 800): void {
     if (baselineFlushTimer) return;
     baselineFlushTimer = setTimeout(() => {
         baselineFlushTimer = null;
         void flushBaseline(plugin);
-    }, 800);
+    }, Math.max(200, delayMs));
 }
 
 async function flushBaseline(plugin: Plugin): Promise<void> {
@@ -2669,11 +2665,12 @@ async function flushBaseline(plugin: Plugin): Promise<void> {
         baselineFlushTimer = null;
     }
     if (!baselineCache) return;
-    // 冻结快照,避免异步写盘期间基线继续变化
-    const snapshot = JSON.parse(JSON.stringify(baselineCache)) as BaselineStore;
+    // 直接序列化成文本快照:原实现先 JSON.parse(JSON.stringify()) 再交给
+    // saveLocalStateJson 二次 stringify,4MB 基线每次多花一倍 CPU。
+    const text = JSON.stringify(baselineCache);
     baselineWriteChain = baselineWriteChain.then(async () => {
         try {
-            await saveLocalStateJson(BASELINE_KEY, snapshot);
+            await saveLocalStateText(BASELINE_KEY, text);
         } catch (e) {
             console.error("[siyuan-file-editor] 保存同步基线失败:", e);
         }
@@ -2793,6 +2790,11 @@ export interface ThreeWaySyncOptions {
      * 设备隧道批量首同步靠它切成时间片,避免单轮跑太久把渲染进程拖死。
      */
     budgetMs?: number;
+    /**
+     * 基线落盘防抖(ms)。默认 800;OneDrive 大目录传 5000,避免每 0.8s
+     * 重写几 MB 基线把渲染进程 IO 队列压满。
+     */
+    baselineFlushMs?: number;
 }
 
 // 单文件传输上限:桌面端不设固定上限;移动端受内核整文件 base64 通道限制,按设置取 20/50/100MB
@@ -2837,7 +2839,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, mirrorDeletes = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, mirrorDeletes = false, baselineFlushMs = 800} = opts;
     // 时间片:到点只停「开始新文件」,正在传的文件照常收尾,基线逐文件已落盘
     const budgetDeadline = !preview && opts.budgetMs && opts.budgetMs > 0 ? Date.now() + opts.budgetMs : 0;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
@@ -3013,7 +3015,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (entry) next[rel] = entry; else delete next[rel];
         if (!preview) {
             baselineAll[taskId] = next;
-            scheduleBaselineSave(plugin);
+            scheduleBaselineSave(plugin, baselineFlushMs);
         }
     };
     // 同侧前后比较:有哈希用哈希,任何一侧缺哈希就回退 size+mtime。
@@ -3192,9 +3194,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(localHash ? {localHash} : {}),
             ...(wr?.hash ? {remoteHash: wr.hash} : {}),
         });
-        // 每个文件完成后立即落盘基线:批量同步中途退出时,
-        // 已完成的文件必须被下一次扫描识别为"已同步",不能重新下载/上传。
-        if (!preview) await flushBaseline(plugin);
+        // 基线由 commit() 里的 800ms 防抖落盘。这里不再每个文件 await 一次:
+        // 4MB 基线 × 6600 个文件会把渲染进程的 IO 队列彻底压满(260817 白屏的主因之一)。
         if (!preview && contentHooks?.onSyncedVersion && !streamable) {
             try {
                 const buf = await localFs.read(localRoot, rel);
@@ -3298,7 +3299,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 remoteMtime: rmeta.mtimeMs,
                 ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
             });
-            if (!preview) await flushBaseline(plugin);
+            if (!preview) scheduleBaselineSave(plugin, baselineFlushMs);
             pulledSizes.set(rel, rmeta.size);
             detailLog(taskId, "info", "pull:done", `完成 ${sizeLabel(rmeta.size)} 用时 ${Date.now() - pullT0}ms(分片续传)`, {
                 rel,
@@ -3338,9 +3339,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(localHash ? {localHash} : {}),
             ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
         });
-        // 文件已经真正写回本端(stat 校验通过)才提交;提交后立刻持久化,
-        // 保证用户中途退出/刷新后,下一轮扫描不会把该文件当成"远端新增"重下。
-        if (!preview) await flushBaseline(plugin);
+        // 基线由 commit() 防抖落盘;不再每个文件同步整份基线(见 doPush 注释)。
         if (!preview && contentHooks?.onSyncedVersion) {
             try {
                 await contentHooks.onSyncedVersion(rel, buf.dataBase64, realSize);
@@ -3519,6 +3518,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const l = local[rel];
         const r = remoteMap[rel];
         const b = baseline[rel];
+        // 每 50 个文件主动让出一次事件循环:纯计划/跳过分支没有 await,
+        // 上万文件时会把渲染线程连续占住,界面看起来就是白屏。
+        if (index > 0 && index % 50 === 0) {
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+        }
         if (!l && !r) {
             // 两侧都已删除(或规则把两侧都排除了):基线退役,别让它永远挂着
             commit(rel, null);

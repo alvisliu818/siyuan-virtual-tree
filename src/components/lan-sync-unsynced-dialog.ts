@@ -12,6 +12,13 @@ import {
     saveLanSyncTasks,
 } from "../api/lan-sync";
 import {isLanTaskRunning, previewLanSync, runLanSync} from "../api/lan-sync-runtime";
+import {
+    isOdTaskRunning,
+    parseOdSyncTasks,
+    runOdSyncTask,
+    saveOdSyncTasks,
+} from "../api/onedrive-sync";
+import {listOdSyncRuns} from "../api/od-diagnostics";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -34,6 +41,7 @@ function formatSize(n?: number): string {
 }
 
 interface UnsyncedItem {
+    engine: "lan" | "od";
     taskId: string;
     taskName: string;
     path: string;
@@ -53,16 +61,22 @@ const cacheByPlugin = new WeakMap<object, CacheEntry>();
 
 export function openLanUnsyncedDialog(
     plugin: Plugin & {config: any},
-    onOpenTask?: (taskId: string) => void,
+    onOpenTask?: (taskId: string, engine?: "lan" | "od") => void,
 ): void {
-    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    const lanTasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    const odTasks = parseOdSyncTasks(plugin.config?.odSyncTasks);
+    const allTasks = (): Array<{engine: "lan" | "od"; id: string; name: string}> => [
+        ...lanTasks.map(t => ({engine: "lan" as const, id: String(t.id), name: String(t.name || t.id)})),
+        ...odTasks.map(t => ({engine: "od" as const, id: String(t.id), name: String(t.name || t.id)})),
+    ];
     let items: UnsyncedItem[] = cacheByPlugin.get(plugin)?.items || [];
     let errors: string[] = cacheByPlugin.get(plugin)?.errors || [];
     let filter: "all" | "upload" | "download" | "conflict" | "delete" | "skip" = "all";
     let keyword = "";
     let busy = false;
     const selected = new Set<string>();
-    const keyOf = (it: UnsyncedItem): string => `${it.taskId}\u0000${it.path}`;
+    const keyOf = (it: UnsyncedItem): string => `${it.engine}\u0000${it.taskId}\u0000${it.path}`;
+    const taskLabel = (it: UnsyncedItem): string => `${it.engine === "od" ? "OneDrive" : "局域网"} · ${it.taskName}`;
 
     const dialog = new Dialog({
         title: "未同步中心",
@@ -143,12 +157,12 @@ export function openLanUnsyncedDialog(
             const canSelect = it.kind !== "skip";
             return `<tr class="syfe-unsynced__row syfe-unsynced__row--${it.kind}">
                 <td class="syfe-unsynced__check">${canSelect ? `<input type="checkbox" data-unsynced-check="${esc(key)}"${selected.has(key) ? " checked" : ""} />` : ""}</td>
-                <td class="syfe-unsynced__task" title="${esc(it.taskName)}">${esc(it.taskName)}</td>
+                <td class="syfe-unsynced__task" title="${esc(taskLabel(it))}">${esc(taskLabel(it))}</td>
                 <td class="syfe-unsynced__path" title="${esc(it.path)}">${esc(it.path)}</td>
                 <td><span class="syfe-unsynced__kind syfe-unsynced__kind--${it.kind}">${esc(KIND_LABEL[it.kind])}</span></td>
                 <td class="syfe-unsynced__size">${esc(size)}</td>
                 <td class="syfe-unsynced__reason" title="${esc(it.reason || "")}">${esc(it.reason || "")}</td>
-                <td><button class="b3-button b3-button--text" data-unsynced-open="${esc(it.taskId)}">处理</button></td>
+                <td><button class="b3-button b3-button--text" data-unsynced-open="${esc(it.taskId)}" data-engine="${it.engine}">处理</button></td>
             </tr>`;
         }).join("") : `<tr><td colspan="7"><div class="syfe-unsynced__empty">${busy ? "正在扫描…" : "没有符合条件的未同步文件"}</div></td></tr>`;
         if (list.length > 1000) {
@@ -158,7 +172,7 @@ export function openLanUnsyncedDialog(
         allEl.checked = visibleSelectable.length > 0 && visibleSelectable.every(i => selected.has(keyOf(i)));
         allEl.indeterminate = visibleSelectable.some(i => selected.has(keyOf(i))) && !allEl.checked;
         selCountEl.textContent = selected.size ? `已选 ${selected.size} 项` : "";
-        runBtn.disabled = busy || selected.size === 0 || !tasks.length;
+        runBtn.disabled = busy || selected.size === 0 || !allTasks().length;
         const errList = errors.slice(0, 10);
         errorsEl.innerHTML = errList.length
             ? `<div class="syfe-unsynced__errhead">以下任务扫描失败:</div>${errList.map(e => `<div>${esc(e)}</div>`).join("")}${errors.length > 10 ? `<div>… 共 ${errors.length} 条</div>` : ""}`
@@ -169,8 +183,9 @@ export function openLanUnsyncedDialog(
 
     const scan = async (): Promise<void> => {
         if (busy) return;
-        if (!tasks.length) {
-            showMessage("还没有局域网同步任务", 2500, "info");
+        const total = lanTasks.length + odTasks.length;
+        if (!total) {
+            showMessage("还没有同步任务", 2500, "info");
             return;
         }
         busy = true;
@@ -179,19 +194,53 @@ export function openLanUnsyncedDialog(
         selected.clear();
         render();
         const collected: UnsyncedItem[] = [];
-        for (let i = 0; i < tasks.length; i++) {
-            const t = tasks[i];
-            statusEl.innerHTML = `<span>正在扫描 ${i + 1}/${tasks.length}: ${esc(t.name || t.id)}</span>`;
+        let index = 0;
+        for (const t of lanTasks) {
+            index++;
+            statusEl.innerHTML = `<span>正在扫描 ${index}/${total}: ${esc(t.name || t.id)}</span>`;
             if (isLanTaskRunning(t.id)) {
                 errors.push(`${t.name || t.id}: 任务正在运行，已跳过`);
                 continue;
             }
             try {
                 const report = await previewLanSync(plugin, t, msg => {
-                    statusEl.innerHTML = `<span>正在扫描 ${i + 1}/${tasks.length}: ${esc(t.name || t.id)} · ${esc(msg)}</span>`;
+                    statusEl.innerHTML = `<span>正在扫描 ${index}/${total}: ${esc(t.name || t.id)} · ${esc(msg)}</span>`;
                 });
                 for (const p of report.plan) {
                     collected.push({
+                        engine: "lan",
+                        taskId: t.id,
+                        taskName: t.name || t.id,
+                        path: p.path,
+                        kind: p.kind,
+                        size: p.size,
+                        remoteSize: p.remoteSize,
+                        reason: p.reason,
+                    });
+                }
+            } catch (e) {
+                errors.push(`${t.name || t.id}: ${(e as Error)?.message || e}`);
+            }
+        }
+        // OneDrive 不在未同步中心里自动跑全量预览:260817 这种上万文件的目录
+        // 预览一次要几分钟且容易把渲染进程卡死。直接读最近一次完整计划快照。
+        for (const t of odTasks) {
+            index++;
+            statusEl.innerHTML = `<span>读取 OneDrive 计划 ${index}/${total}: ${esc(t.name || t.id)}</span>`;
+            if (isOdTaskRunning(t.id)) {
+                errors.push(`${t.name || t.id}: OneDrive 任务正在运行，已跳过`);
+                continue;
+            }
+            try {
+                const runs = await listOdSyncRuns(plugin as any, t.id);
+                const run = runs.find(r => r.details?.plan?.length);
+                if (!run) {
+                    errors.push(`${t.name || t.id}: 还没有 OneDrive 计划快照，请先在任务里点「计划同步…」`);
+                    continue;
+                }
+                for (const p of run.details.plan || []) {
+                    collected.push({
+                        engine: "od",
                         taskId: t.id,
                         taskName: t.name || t.id,
                         path: p.path,
@@ -213,9 +262,9 @@ export function openLanUnsyncedDialog(
         showMessage(`扫描完成:${items.length} 项待处理`, 3500, "info");
     };
 
-    const openTask = (taskId: string): void => {
+    const openTask = (taskId: string, engine: "lan" | "od"): void => {
         if (!onOpenTask) return;
-        onOpenTask(taskId);
+        onOpenTask(taskId, engine);
         dialog.destroy();
     };
 
@@ -223,37 +272,62 @@ export function openLanUnsyncedDialog(
         if (busy || !selected.size) return;
         busy = true;
         render();
-        const groups = new Map<string, Set<string>>();
+        const groups = new Map<string, {engine: "lan" | "od"; taskId: string; paths: Set<string>}>();
         for (const key of selected) {
-            const [taskId, path] = key.split("\u0000");
-            if (!taskId || !path) continue;
-            if (!groups.has(taskId)) groups.set(taskId, new Set());
-            groups.get(taskId)!.add(path);
+            const [engine, taskId, path] = key.split("\u0000");
+            if (!taskId || !path || (engine !== "lan" && engine !== "od")) continue;
+            const groupKey = `${engine}:${taskId}`;
+            if (!groups.has(groupKey)) groups.set(groupKey, {engine, taskId, paths: new Set()});
+            groups.get(groupKey)!.paths.add(path);
         }
         const errorsDuringRun: string[] = [];
         let sentTotal = 0;
         let pulledTotal = 0;
         try {
-            for (const [taskId, paths] of groups) {
-                const task = tasks.find(t => t.id === taskId);
-                if (!task) continue;
-                const planItems = items.filter(i => i.taskId === taskId);
-                const choices: Record<string, SyncPlanChoice> = {};
-                for (const it of planItems) {
-                    if (!paths.has(it.path)) choices[it.path] = "skip";
+            for (const group of groups.values()) {
+                const {engine, taskId, paths} = group;
+                if (engine === "lan") {
+                    const task = lanTasks.find(t => t.id === taskId);
+                    if (!task) continue;
+                    const planItems = items.filter(i => i.engine === "lan" && i.taskId === taskId);
+                    const choices: Record<string, SyncPlanChoice> = {};
+                    for (const it of planItems) {
+                        if (!paths.has(it.path)) choices[it.path] = "skip";
+                    }
+                    statusEl.innerHTML = `<span>正在同步局域网: ${esc(task.name || task.id)}</span>`;
+                    try {
+                        const report = await runLanSync(plugin, task, false, msg => {
+                            statusEl.innerHTML = `<span>正在同步局域网: ${esc(task.name || task.id)} · ${esc(msg)}</span>`;
+                        }, {choices, trigger: "unsynced"});
+                        sentTotal += report.pushed.length;
+                        pulledTotal += report.pulled.length;
+                        const fresh = lanTasks;
+                        const hit = fresh.find(x => x.id === taskId);
+                        if (hit && !report.cancelled) {
+                            hit.lastSyncTs = Date.now();
+                            await saveLanSyncTasks(plugin, fresh);
+                        }
+                    } catch (e) {
+                        errorsDuringRun.push(`${task.name || task.id}: ${(e as Error)?.message || e}`);
+                    }
+                    continue;
                 }
-                statusEl.innerHTML = `<span>正在同步: ${esc(task.name || task.id)}</span>`;
+                const task = odTasks.find(t => t.id === taskId);
+                if (!task) continue;
+                statusEl.innerHTML = `<span>正在同步 OneDrive: ${esc(task.name || task.id)}</span>`;
                 try {
-                    const report = await runLanSync(plugin, task, false, msg => {
-                        statusEl.innerHTML = `<span>正在同步: ${esc(task.name || task.id)} · ${esc(msg)}</span>`;
-                    }, {choices, trigger: "unsynced"});
+                    const report = await runOdSyncTask(plugin as any, task, false, msg => {
+                        statusEl.innerHTML = `<span>正在同步 OneDrive: ${esc(task.name || task.id)} · ${esc(msg)}</span>`;
+                    }, {onlyPaths: Array.from(paths)});
                     sentTotal += report.pushed.length;
                     pulledTotal += report.pulled.length;
-                    const fresh = tasks;
-                    const hit = fresh.find(x => x.id === taskId);
-                    if (hit && !report.cancelled) {
-                        hit.lastSyncTs = Date.now();
-                        await saveLanSyncTasks(plugin, fresh);
+                    if (!report.cancelled) {
+                        const fresh = parseOdSyncTasks(plugin.config?.odSyncTasks);
+                        const hit = fresh.find(x => x.id === taskId);
+                        if (hit) {
+                            hit.lastSyncTs = Date.now();
+                            await saveOdSyncTasks(plugin as any, fresh);
+                        }
                     }
                 } catch (e) {
                     errorsDuringRun.push(`${task.name || task.id}: ${(e as Error)?.message || e}`);
@@ -311,7 +385,7 @@ export function openLanUnsyncedDialog(
     bodyEl.addEventListener("click", (e: MouseEvent) => {
         const btn = (e.target as HTMLElement).closest("[data-unsynced-open]") as HTMLElement | null;
         if (!btn) return;
-        openTask(String(btn.dataset.unsyncedOpen || ""));
+        openTask(String(btn.dataset.unsyncedOpen || ""), btn.dataset.engine === "od" ? "od" : "lan");
     });
 
     render();
