@@ -98,6 +98,35 @@ export function startDaemonUiCommandWatcher(plugin: any): () => void {
     } catch {
         offset = 0;
     }
+    // 冷启动竞态兜底:思源刚退出时点托盘「文档链接失效」项，旧托盘的补投定时器
+    // 只来得及写一条命令就随旧 daemon 退出；新实例启动游标若直接跳到末尾会把它
+    // 当成旧命令丢掉。这里回放最近 90 秒内带 token 的 openDocLinkPanel（取最新
+    // 一次点击），配合 lastDocLinkOpenToken 去重只弹一次。
+    const replayTimer = window.setTimeout(() => {
+        try {
+            if (!offset || !fs.existsSync(file)) return;
+            const buf: Buffer = fs.readFileSync(file);
+            const now = Date.now();
+            const lines = buf.toString("utf8").split(/\r?\n/);
+            for (let i = lines.length - 1; i >= 0; i--) {
+                const raw = lines[i].trim();
+                if (!raw) continue;
+                let msg: any;
+                try {
+                    msg = JSON.parse(raw);
+                } catch {
+                    continue;
+                }
+                if (msg?.cmd !== "openDocLinkPanel" || !msg?.token) continue;
+                const ts = Date.parse(String(msg.ts || ""));
+                if (!Number.isFinite(ts) || Math.abs(now - ts) > 90000) continue;
+                runCommand(plugin, "openDocLinkPanel", String(msg.token));
+                break;
+            }
+        } catch {
+            // 回放失败不影响正常轮询
+        }
+    }, 300);
     const timer = window.setInterval(() => {
         try {
             if (!fs.existsSync(file)) {
@@ -130,5 +159,8 @@ export function startDaemonUiCommandWatcher(plugin: any): () => void {
             console.warn("[siyuan-virtual-tree] 读取后台服务命令失败:", e);
         }
     }, POLL_MS);
-    return () => window.clearInterval(timer);
+    return () => {
+        window.clearTimeout(replayTimer);
+        window.clearInterval(timer);
+    };
 }
