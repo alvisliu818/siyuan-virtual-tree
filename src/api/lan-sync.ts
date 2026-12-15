@@ -3501,6 +3501,28 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         await doPush(rel, l);
     };
 
+    const pushQueue: Promise<void>[] = [];
+    let pushFailure: unknown;
+    const queuePush = (rel: string, meta: FileMeta, onError?: () => void): void => {
+        const p = doPush(rel, meta).catch(e => {
+            if (isTransientSyncError(e)) {
+                pushFailure ||= e;
+                return;
+            }
+            skipRel(rel, `推送失败: ${(e as Error)?.message || e}`);
+            onError?.();
+        });
+        pushQueue.push(p);
+        void p.finally(() => {
+            const i = pushQueue.indexOf(p);
+            if (i >= 0) pushQueue.splice(i, 1);
+        });
+    };
+    const waitPushSlot = async (): Promise<void> => {
+        if (pushQueue.length >= 3) await Promise.race(pushQueue);
+        if (pushFailure) throw pushFailure;
+    };
+
     for (let index = 0; index < rels.length; index++) {
         const rel = rels[index];
         // 选择性拉取只扫描选定路径时，基线里其他条目不参与比对，
@@ -3549,13 +3571,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     }
                     plan(rel, "push", l);
                     if (!preview) {
-                        try {
-                            await doPush(rel, l);
-                        } catch (e) {
-                            if (isTransientSyncError(e)) throw e;
-                            skipRel(rel, `推送失败: ${(e as Error)?.message || e}`);
-                            commit(rel, refresh(b, l));
-                        }
+                        queuePush(rel, l, () => commit(rel, refresh(b, l)));
+                        await waitPushSlot();
                     } else {
                         report.pushed.push(rel);
                         commit(rel, refresh(b, l));
@@ -3596,13 +3613,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
                             commit(rel, refresh(b, l));
                         } else if (!preview) {
-                            try {
-                                await doPush(rel, l);
-                            } catch (e) {
-                                if (isTransientSyncError(e)) throw e;
-                                skipRel(rel, `重新上传失败: ${(e as Error)?.message || e}`);
-                                commit(rel, refresh(b, l));
-                            }
+                            queuePush(rel, l, () => commit(rel, refresh(b, l)));
+                            await waitPushSlot();
                         } else {
                             report.pushed.push(rel);
                             commit(rel, refresh(b, l));
@@ -3621,12 +3633,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
                 plan(rel, "push", l);
                 if (!preview) {
-                    try {
-                        await doPush(rel, l);
-                    } catch (e) {
-                        if (isTransientSyncError(e)) throw e;
-                        skipRel(rel, `推送失败: ${(e as Error)?.message || e}`);
-                    }
+                    // OneDrive 单文件服务端延迟高(实测 10s 左右),串行传 166 个文件要半小时。
+                    // 本端新增文件彼此独立,最多并行 3 个,延迟重叠后整体约快 2-3 倍。
+                    queuePush(rel, l);
+                    await waitPushSlot();
                 } else {
                     report.pushed.push(rel);
                 }
@@ -3722,13 +3732,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             }
             plan(rel, "push", l, r, "本机已修改");
             if (!preview) {
-                try {
-                    await doPush(rel, l);
-                } catch (e) {
-                    if (isTransientSyncError(e)) throw e;
-                    skipRel(rel, `推送失败: ${(e as Error)?.message || e}`);
-                    commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
-                }
+                queuePush(rel, l, () => commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r)));
+                await waitPushSlot();
             } else {
                 report.pushed.push(rel);
                 commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
@@ -3882,6 +3887,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             commit(rel, refresh(b, l, r));
         }
     }
+
+    // 收尾前必须等所有并行推送落盘,否则基线/校验会漏掉还在传的文件。
+    await Promise.all(pushQueue);
+    if (pushFailure) throw pushFailure;
 
     if (!preview) {
         // 收尾阶段要看得见:传输完成不代表已经落好盘。这里逐个回查本轮传过的文件,

@@ -201,6 +201,18 @@ async function readBodyWithIdleTimeout(resp: Response, idleMs: number, signal: A
 
 
 // Node https/http 请求(桌面端):任意头、二进制 body,自动跟随 30x 跳转
+// 复用 keep-alive 连接:OneDrive 每个文件要走 1-3 个请求,每次都重新 TLS 握手
+// 会平白多出 0.5-1s/请求;共享 Agent 后连接可跨文件复用。
+const keepAliveAgents: Record<string, any> = {};
+function getKeepAliveAgent(mod: any, key: string): any {
+    let agent = keepAliveAgents[key];
+    if (!agent && typeof mod?.Agent === "function") {
+        agent = new mod.Agent({keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 16});
+        keepAliveAgents[key] = agent;
+    }
+    return agent;
+}
+
 function nodeRequest(
     url: string,
     method: string,
@@ -225,7 +237,12 @@ function nodeRequest(
             reject(new Error(`URL 无效: ${url}`));
             return;
         }
-        const r = mod.request(u, {method, headers, timeout: 60000}, (res: any) => {
+        const r = mod.request(u, {
+            method,
+            headers,
+            timeout: 60000,
+            agent: getKeepAliveAgent(mod, url.startsWith("http://") ? "http" : "https"),
+        }, (res: any) => {
             const status = res.statusCode || 0;
             const loc = res.headers?.location;
             if (status >= 300 && status < 400 && loc && redirects < 5) {
