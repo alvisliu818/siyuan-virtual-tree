@@ -112,6 +112,16 @@ function dirName(path: string): string {
 }
 
 export function openDocLinkPanel(plugin: Plugin): void {
+    // 托盘命令可能重复投递(启动期补发),只保留一个清单窗口。
+    const opened = document.querySelector(".syfe-dl-panel") as HTMLElement | null;
+    if (opened) {
+        const box = opened.closest(".b3-dialog") as HTMLElement | null;
+        if (box) {
+            box.style.zIndex = String(Date.now() % 100000);
+            box.scrollIntoView({block: "nearest"});
+        }
+        return;
+    }
     let all: DocLinkRow[] = [];
     let filter: "all" | "bad" | "ok" = "all";
     let keyword = "";

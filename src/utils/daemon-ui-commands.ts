@@ -9,6 +9,7 @@
 import {getNativeRequire} from "./native-require";
 import {daemonDataDir} from "./daemon-client";
 import {openJournals} from "../tabs/journals-tab";
+import {openDocLinkPanel} from "../components/doc-link-panel";
 import {parseLanSyncTasks} from "../api/lan-sync";
 
 const POLL_MS = 1000;
@@ -29,6 +30,13 @@ function runCommand(plugin: any, cmd: string): void {
                 openJournals(plugin);
             } catch (e) {
                 console.warn("[siyuan-virtual-tree] 打开日志流失败:", e);
+            }
+            break;
+        case "openDocLinkPanel":
+            try {
+                openDocLinkPanel(plugin);
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 打开文档链接清单失败:", e);
             }
             break;
         case "lanSyncStart":

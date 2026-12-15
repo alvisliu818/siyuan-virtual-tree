@@ -569,8 +569,31 @@ $script:docLinkItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $script:docLinkItem.Text = "文档链接：检测中…"
 $script:docLinkItem.Enabled = $false
 $script:docLinkItem.add_Click({
-    if ($Exe -and (Test-Path -LiteralPath $Exe)) {
-        Start-Process -FilePath $Exe | Out-Null
+    # 不只是把思源拉起来:还要把窗口切到前台,并让渲染进程打开「文档链接路径清单」。
+    # 以前这里只 Start-Process,思源已经在运行时等于什么都没发生。
+    try {
+        $proc = Get-Process -Name SiYuan -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowHandle -ne 0 } |
+            Select-Object -First 1
+        $started = $false
+        if (-not $proc -and $Exe -and (Test-Path -LiteralPath $Exe)) {
+            Start-Process -FilePath $Exe | Out-Null
+            $started = $true
+            for ($i = 0; $i -lt 40; $i++) {
+                Start-Sleep -Milliseconds 500
+                $proc = Get-Process -Name SiYuan -ErrorAction SilentlyContinue |
+                    Where-Object { $_.MainWindowHandle -ne 0 } |
+                    Select-Object -First 1
+                if ($proc) { break }
+            }
+        }
+        if ($proc) {
+            Show-SiYuanWindow
+            # 刚启动时插件命令轮询还没就绪,等一会儿再投递,避免命令被启动游标跳过。
+            if ($started) { Start-Sleep -Seconds 3 }
+            Send-UiCommand "openDocLinkPanel"
+        }
+    } catch {
     }
 })
 [void]$menu.Items.Add($script:docLinkItem)
