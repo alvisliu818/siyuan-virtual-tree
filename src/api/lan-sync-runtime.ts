@@ -81,15 +81,17 @@ function loadRunStates(): void {
             const startedAt = Number(st.startedAt) || 0;
             // 超过 30 分钟仍显示 running:大概率是上次插件重载/崩溃留下的状态
             const staleRunning = st.phase === "running" && startedAt > 0 && Date.now() - startedAt > 30 * 60_000;
+            // 带 summary 的 running 说明上一轮其实已经收尾(旧版本没来得及写 phase=done)
+            const looksDone = st.phase === "running" && !!st.summary;
             const rawPhase = String(st.phase || "");
             const phase: LanSyncRunPhase = rawPhase === "running"
-                ? (staleRunning ? "error" : "running")
+                ? (looksDone ? "done" : staleRunning ? "error" : "running")
                 : rawPhase === "paused" || rawPhase === "cancelled" ? rawPhase
-                    : rawPhase === "done" ? "done" : "error";
+                    : rawPhase === "done" ? "done" : (st.summary ? "done" : "error");
             runStates.set(id, {
                 taskId: id,
                 phase,
-                message: staleRunning ? "上次同步被中断" : String(st.message || ""),
+                message: looksDone ? "同步完成" : staleRunning ? "上次同步被中断" : String(st.message || ""),
                 startedAt,
                 finishedAt: Number(st.finishedAt) || Date.now(),
                 preview: st.preview === true,
@@ -373,6 +375,7 @@ export async function runLanSync(
     const daemonHost = await canRunInDaemon(plugin);
     if (daemonHost) {
         runningTasks.add(task.id);
+        const startedAt = Date.now();
         const controller = new AbortController();
         const active: ActiveLanRun = {taskId: task.id, controller};
         activeRuns.set(task.id, active);
@@ -389,15 +392,62 @@ export async function runLanSync(
             taskId: task.id,
             phase: "running",
             message: preview ? "预览差异…" : "扫描本地与对端…(后台进程)",
-            startedAt: Date.now(),
+            startedAt,
             preview,
         }, true);
         try {
             const report = await runLanSyncInDaemon(task, preview, onProgress, options, daemonHost, controller.signal);
+            // 后台跑完必须把「完成」写回本地状态:以前只镜像 daemon 的瞬时状态,
+            // 轮询恰好在 done 前结束,localStorage 就永远停在 running,下次打开思源
+            // 被 markStaleLanRunning 判成「上次同步已中断」——明明同步成功了却显示失败。
+            const cancelled = !!report.cancelled;
+            const verifyFailed = report.verify?.failed.length || 0;
+            const doneState: LanSyncRunState = {
+                taskId: task.id,
+                phase: cancelled ? "cancelled" : "done",
+                message: preview
+                    ? "预览完成"
+                    : cancelled
+                        ? "同步已取消(已完成部分保留)"
+                        : verifyFailed
+                            ? `同步完成,${verifyFailed} 个文件校验未通过`
+                            : "同步完成",
+                startedAt,
+                finishedAt: Date.now(),
+                preview,
+                cancelled: cancelled || undefined,
+                summary: {
+                    pushed: report.pushed.length,
+                    pulled: report.pulled.length,
+                    deletedRemote: report.deletedRemote.length,
+                    deletedLocal: report.deletedLocal.length,
+                    remoteDeleted: report.remoteDeleted.length,
+                    conflicts: report.conflicts.length + report.conflictCopies.length,
+                    autoMerged: report.autoMerged?.length || 0,
+                    skipped: report.skipped.length,
+                },
+            };
+            publishLanState(doneState, true);
+            try {
+                await recordLanSyncRun(plugin, task, {
+                    startedAt, preview, trigger: options?.trigger, report,
+                    phase: cancelled ? "cancelled" : "done",
+                    message: doneState.message,
+                });
+            } catch (e) {
+                console.warn("[siyuan-file-editor] 写入局域网同步记录失败:", e);
+            }
             if (!preview && !report.cancelled && task.remoteRootId.startsWith("agent:")) {
                 notifyAgentSynced(task.remoteRootId, Date.now());
             }
             return report;
+        } catch (e) {
+            const msg = String((e as Error)?.message || e);
+            publishLanState({
+                taskId: task.id, phase: "error", message: msg, error: msg,
+                startedAt, finishedAt: Date.now(), preview,
+            }, true);
+            throw e;
         } finally {
             detachDaemonSignal?.();
             runningTasks.delete(task.id);
@@ -1166,7 +1216,7 @@ export async function fetchLanDetailLog(plugin: PluginWithConfig, q: LanLogQuery
 export async function fetchLanDaemonRun(
     plugin: PluginWithConfig,
     taskId: string,
-): Promise<{running: boolean; progress?: string; done?: boolean; error?: string; report?: any; items?: Array<{label: string; rel: string; size: number}>} | null> {
+): Promise<{running: boolean; progress?: string; done?: boolean; error?: string; report?: any; items?: Array<{label: string; rel: string; size: number; reason?: string}>} | null> {
     const info = await lanLogDaemon(plugin);
     if (!info) return null;
     try {
@@ -1194,10 +1244,18 @@ export async function fetchLanDaemonRun(
  * 典型场景:同步途中思源/插件重启,localStorage 里留着 phase=running 的旧状态,
  * 结果面板不给「开始同步」按钮,用户以为还在跑。
  */
-export function markStaleLanRunning(taskId: string): boolean {
+export function markStaleLanRunning(taskId: string, lastSyncTs = 0): boolean {
     const st = runStates.get(taskId);
     if (!st || st.phase !== "running") return false;
     if (runningTasks.has(taskId) || activeRuns.has(taskId)) return false;
+    // 任务的 lastSyncTs 晚于这次运行的开始时间,说明它其实已经成功跑完,
+    // 只是 localStorage 里残留了 running(旧版本没写回完成态)。修成完成,别误报失败。
+    if (lastSyncTs > 0 && lastSyncTs >= (st.startedAt || 0)) {
+        publishLanState({
+            ...st, phase: "done", message: "同步完成", error: undefined, finishedAt: lastSyncTs,
+        }, true);
+        return true;
+    }
     if (Date.now() - (st.startedAt || 0) < 20_000) return false;
     const reason = "上次同步已中断（后台进程已重启）";
     publishLanState({...st, phase: "error", message: reason, error: reason, finishedAt: Date.now()}, true);

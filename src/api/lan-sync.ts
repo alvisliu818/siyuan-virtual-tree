@@ -221,16 +221,20 @@ export interface LanSyncReport {
     conflictCopies: string[];  // 冲突已留副本("原路径 → 副本路径")
     autoMerged?: string[];     // 非重叠文本自动合并
     skipped: string[];         // 超限/读取失败等
+    /** 跳过项的结构化明细:路径与原因分开存,文件名里带括号也不会被拆错 */
+    skippedDetail?: Array<{rel: string; reason: string}>;
     plan: SyncPlanItem[];
     cancelled?: boolean;
     /** 有文件只下载了一部分(断点仍在),本轮不能算完整同步;调用方应尽快再跑一次续传 */
     incomplete?: boolean;
     /** 本轮时间片用完提前结束,还有剩余差异;调用方应自动续跑下一轮 */
     partial?: boolean;
+    /** 收尾校验:本轮已传文件逐个回查是否真的落地(体积一致) */
+    verify?: {checked: number; failed: string[]};
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
-    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], plan: []};
+    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], skippedDetail: [], plan: []};
 }
 
 // ===== 任务存取(配置里的 lanSyncTasks JSON 串) =====
@@ -2736,6 +2740,15 @@ function netTaskId(rootId: string): string {
 //   无基线一侧独有 → 当作该侧新文件(首次同步语义)
 export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySyncOptions): Promise<LanSyncReport> {
     const report = emptyLanSyncReport();
+    // 本轮真正传过的文件及期望体积:收尾时逐个回查,确认不是「日志说完成、实际没落地」
+    const pushedSizes = new Map<string, number>();
+    const pulledSizes = new Map<string, number>();
+    // 跳过统一走这里:字符串列表保持旧格式(历史记录/日志兼容),同时留一份
+    // 结构化明细,面板就能准确显示「哪个文件、为什么跳过」。
+    const skipRel = (rel: string, reason: string): void => {
+        report.skipped.push(`${rel}(${reason})`);
+        (report.skippedDetail ||= []).push({rel, reason});
+    };
     const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, mirrorDeletes = false} = opts;
     // 时间片:到点只停「开始新文件」,正在传的文件照常收尾,基线逐文件已落盘
     const budgetDeadline = !preview && opts.budgetMs && opts.budgetMs > 0 ? Date.now() + opts.budgetMs : 0;
@@ -2980,7 +2993,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const pushT0 = Date.now();
         detailLog(taskId, "info", "push:start", sizeLabel(meta.size), {rel, data: {字节: meta.size}});
         if (choices?.[rel] === "skip") {
-            report.skipped.push(`${rel}(用户跳过)`);
+            skipRel(rel, `用户跳过`);
             return;
         }
         if (await tombstoneBlocks(rel, meta.mtimeMs)) {
@@ -3099,6 +3112,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 console.warn("[siyuan-file-editor] 记录同步版本失败:", rel, e);
             }
         }
+        pushedSizes.set(rel, meta.size);
         detailLog(taskId, "info", "push:done", `完成 ${sizeLabel(meta.size)} 用时 ${Date.now() - pushT0}ms${wr?.hash ? " 已校验" : ""}`, {
             rel,
             data: {字节: meta.size, 毫秒: Date.now() - pushT0, 方式: streaming ? "分块流" : (streamable ? "分片续传" : "整文件")},
@@ -3141,7 +3155,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             throw new Error(`超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
         }
         if (choices?.[rel] === "skip") {
-            report.skipped.push(`${rel}(用户跳过)`);
+            skipRel(rel, `用户跳过`);
             return;
         }
         if (await tombstoneBlocks(rel, rmeta.mtimeMs)) {
@@ -3194,6 +3208,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
             });
             if (!preview) await flushBaseline(plugin);
+            pulledSizes.set(rel, rmeta.size);
             detailLog(taskId, "info", "pull:done", `完成 ${sizeLabel(rmeta.size)} 用时 ${Date.now() - pullT0}ms(分片续传)`, {
                 rel,
                 data: {字节: rmeta.size, 毫秒: Date.now() - pullT0},
@@ -3242,6 +3257,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 console.warn("[siyuan-file-editor] 记录同步版本失败:", rel, e);
             }
         }
+        pulledSizes.set(rel, realSize);
         detailLog(taskId, "info", "pull:done", `完成 ${sizeLabel(realSize)} 用时 ${Date.now() - pullT0}ms`, {
             rel,
             data: {字节: realSize, 毫秒: Date.now() - pullT0},
@@ -3420,7 +3436,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (l && !r) {
             if (await tombstoneBlocks(rel, l.mtimeMs)) {
                 plan(rel, "skip", l, undefined, "删除墓碑:旧内容不复活");
-                report.skipped.push(`${rel}(删除墓碑,旧内容不复活)`);
+                skipRel(rel, `删除墓碑,旧内容不复活`);
                 commit(rel, null);
                 continue;
             }
@@ -3431,7 +3447,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 const choice = choices?.[rel];
                 if (localChanged && pushable) {
                     if (l.size > cap) {
-                        report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                        skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
                         plan(rel, "skip", l, undefined, "超过单文件上限");
                         commit(rel, refresh(b, l));
                         continue;
@@ -3442,7 +3458,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             await doPush(rel, l);
                         } catch (e) {
                             if (isTransientSyncError(e)) throw e;
-                            report.skipped.push(`${rel}(推送失败: ${(e as Error)?.message || e})`);
+                            skipRel(rel, `推送失败: ${(e as Error)?.message || e}`);
                             commit(rel, refresh(b, l));
                         }
                     } else {
@@ -3459,7 +3475,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     const autoDelete = mirrorDeletes && choice !== "keepLocal" && choice !== "skip";
                     if ((choice === "deleteLocal" || autoDelete) && !preview) {
                         if (!localFs.remove) {
-                            report.skipped.push(`${rel}(当前文件后端不支持删除本机文件)`);
+                            skipRel(rel, `当前文件后端不支持删除本机文件`);
                             commit(rel, refresh(b, l));
                         } else {
                             try {
@@ -3476,20 +3492,20 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                                 report.deletedLocal.push(rel);
                                 commit(rel, null);
                             } catch (e) {
-                                report.skipped.push(`${rel}(删除本机失败: ${(e as Error)?.message || e})`);
+                                skipRel(rel, `删除本机失败: ${(e as Error)?.message || e}`);
                                 commit(rel, refresh(b, l));
                             }
                         }
                     } else if (choice === "keepLocal" && pushable) {
                         if (l.size > cap) {
-                            report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                            skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
                             commit(rel, refresh(b, l));
                         } else if (!preview) {
                             try {
                                 await doPush(rel, l);
                             } catch (e) {
                                 if (isTransientSyncError(e)) throw e;
-                                report.skipped.push(`${rel}(重新上传失败: ${(e as Error)?.message || e})`);
+                                skipRel(rel, `重新上传失败: ${(e as Error)?.message || e}`);
                                 commit(rel, refresh(b, l));
                             }
                         } else {
@@ -3504,7 +3520,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             } else if (pushable) {
                 // 本地新文件 → 推送
                 if (l.size > cap) {
-                    report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                    skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
                     plan(rel, "skip", l, undefined, "超过单文件上限");
                     continue;
                 }
@@ -3514,7 +3530,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         await doPush(rel, l);
                     } catch (e) {
                         if (isTransientSyncError(e)) throw e;
-                        report.skipped.push(`${rel}(推送失败: ${(e as Error)?.message || e})`);
+                        skipRel(rel, `推送失败: ${(e as Error)?.message || e}`);
                     }
                 } else {
                     report.pushed.push(rel);
@@ -3529,7 +3545,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!l && r) {
             if (await tombstoneBlocks(rel, r.mtimeMs)) {
                 plan(rel, "skip", undefined, r, "删除墓碑:旧内容不复活");
-                report.skipped.push(`${rel}(删除墓碑,旧内容不复活)`);
+                skipRel(rel, `删除墓碑,旧内容不复活`);
                 commit(rel, null);
                 continue;
             }
@@ -3538,7 +3554,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 const choice = choices?.[rel];
                 if (choice === "skip" && pushable) {
                     plan(rel, "deleteRemote", undefined, r, "用户跳过");
-                    report.skipped.push(`${rel}(用户跳过)`);
+                    skipRel(rel, `用户跳过`);
                     commit(rel, refresh(b));
                     continue;
                 }
@@ -3553,7 +3569,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             if (remoteId) await onRemoteDeleted?.(rel, String(remoteId));
                         } catch (e) {
                             if (isTransientSyncError(e)) throw e;
-                            report.skipped.push(`${rel}(删除远端失败: ${(e as Error)?.message || e})`);
+                            skipRel(rel, `删除远端失败: ${(e as Error)?.message || e}`);
                             commit(rel, refresh(b));
                         }
                     } else {
@@ -3562,14 +3578,14 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     }
                 } else {
                     // pull-only 不允许传播删除:报告方向限制,保留基线
-                    report.skipped.push(`${rel}(本地已删除,但方向为仅拉取,无法提交远端删除)`);
+                    skipRel(rel, `本地已删除,但方向为仅拉取,无法提交远端删除`);
                     plan(rel, "skip", undefined, r, "仅拉取模式不传播删除");
                     commit(rel, refresh(b));
                 }
             } else if (pullable) {
                 // 远端新文件 → 拉取
                 if (r.size > cap) {
-                    report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                    skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
                     plan(rel, "skip", undefined, r, "超过单文件上限");
                     continue;
                 }
@@ -3579,12 +3595,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         await doPull(rel, r);
                     } catch (e) {
                         if (isIncompleteDownload(e)) {
-                            report.skipped.push(`${rel}(拉取未完成,断点已保留)`);
+                            skipRel(rel, `拉取未完成,断点已保留`);
                             report.incomplete = true;
                         } else if (isTransientSyncError(e)) {
                             throw e;
                         } else {
-                            report.skipped.push(`${rel}(拉取失败: ${(e as Error)?.message || e})`);
+                            skipRel(rel, `拉取失败: ${(e as Error)?.message || e}`);
                         }
                     }
                 } else {
@@ -3605,7 +3621,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
         if (localChanged && !remoteChanged && pushable) {
             if (l.size > cap) {
-                report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
                 plan(rel, "skip", l, r, "超过单文件上限");
                 continue;
             }
@@ -3615,7 +3631,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     await doPush(rel, l);
                 } catch (e) {
                     if (isTransientSyncError(e)) throw e;
-                    report.skipped.push(`${rel}(推送失败: ${(e as Error)?.message || e})`);
+                    skipRel(rel, `推送失败: ${(e as Error)?.message || e}`);
                     commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
                 }
             } else {
@@ -3626,7 +3642,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
         if (!localChanged && remoteChanged && pullable) {
             if (r.size > cap) {
-                report.skipped.push(`${rel}(超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB)`);
+                skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
                 plan(rel, "skip", l, r, "超过单文件上限");
                 continue;
             }
@@ -3638,12 +3654,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     if (isIncompleteDownload(e)) {
                         // 下载分片还在,只是本轮没下完:不推进基线,但可以先把
                         // 其余文件跑完;报告标记 incomplete,调用方马上再续传。
-                        report.skipped.push(`${rel}(拉取未完成,断点已保留)`);
+                        skipRel(rel, `拉取未完成,断点已保留`);
                         report.incomplete = true;
                         continue;
                     }
                     if (isTransientSyncError(e)) throw e;
-                    report.skipped.push(`${rel}(拉取失败: ${(e as Error)?.message || e})`);
+                    skipRel(rel, `拉取失败: ${(e as Error)?.message || e}`);
                     commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
                 }
             } else {
@@ -3678,7 +3694,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         await resolveConflict(rel, l, r);
                     } catch (e) {
                         if (isTransientSyncError(e)) throw e;
-                        report.skipped.push(`${rel}(保留本机失败: ${(e as Error)?.message || e})`);
+                        skipRel(rel, `保留本机失败: ${(e as Error)?.message || e}`);
                         commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
                     }
                 } else {
@@ -3701,7 +3717,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     } catch (e) {
                         if (isTransientSyncError(e)) throw e;
                         report.conflicts.push(rel);
-                        report.skipped.push(`${rel}(保留云端失败: ${(e as Error)?.message || e})`);
+                        skipRel(rel, `保留云端失败: ${(e as Error)?.message || e}`);
                         commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs});
                     }
                 } else {
@@ -3722,7 +3738,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 if (await tryAutoMerge(rel, l, r)) continue;
             } catch (e) {
                 if (isTransientSyncError(e)) throw e;
-                report.skipped.push(`${rel}(自动合并失败,转人工冲突: ${(e as Error)?.message || e})`);
+                skipRel(rel, `自动合并失败,转人工冲突: ${(e as Error)?.message || e}`);
             }
         }
         if (preview) {
@@ -3750,7 +3766,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             } catch (e) {
                 if (isTransientSyncError(e)) throw e;
                 report.conflicts.push(rel);
-                report.skipped.push(`${rel}(保留云端失败: ${(e as Error)?.message || e})`);
+                skipRel(rel, `保留云端失败: ${(e as Error)?.message || e}`);
                 commit(rel, refresh(b, l, r));
             }
             continue;
@@ -3758,7 +3774,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (conflictChoice === "keepLocal" && !pushable) {
             // 仅拉取模式无法上传本机版本:保留本机原样,等用户改方向
             report.conflicts.push(rel);
-            report.skipped.push(`${rel}(仅拉取模式无法保留本机版本到云端)`);
+            skipRel(rel, `仅拉取模式无法保留本机版本到云端`);
             commit(rel, refresh(b, l, r));
             continue;
         }
@@ -3767,14 +3783,29 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         } catch (e) {
             if (isTransientSyncError(e)) throw e;
             report.conflicts.push(rel);
-            report.skipped.push(`${rel}(冲突留副本失败: ${(e as Error)?.message || e})`);
+            skipRel(rel, `冲突留副本失败: ${(e as Error)?.message || e}`);
             commit(rel, refresh(b, l, r));
         }
     }
 
     if (!preview) {
+        // 收尾阶段要看得见:传输完成不代表已经落好盘。这里逐个回查本轮传过的文件,
+        // 再把基线落盘;界面/日志会显示「校验 x/y」「写入基线」,而不是突然跳到完成。
+        const verify = await verifyLandedFiles({
+            taskId, localRoot, localFs, remote, signal, onProgress,
+            pushed: [...pushedSizes.entries()],
+            pulled: [...pulledSizes.entries()],
+        });
+        if (verify.checked > 0) report.verify = verify;
+        onProgress?.(`写入同步基线(${Object.keys(next).length} 条)…`);
+        detailLog(taskId, "info", "finalize:start", `收尾:写入同步基线(${Object.keys(next).length} 条)`, {
+            data: {基线条目: Object.keys(next).length, 校验通过: verify.checked - verify.failed.length, 校验失败: verify.failed.length},
+        });
         baselineAll[taskId] = next;
         await flushBaseline(plugin);
+        detailLog(taskId, "info", "finalize:done", `收尾:基线已保存${verify.failed.length ? `,但 ${verify.failed.length} 个文件校验未通过` : ""}`, {
+            data: {基线条目: Object.keys(next).length, 校验失败: verify.failed.length},
+        });
     }
     logRunSummary(taskId, report, preview);
     return report;
@@ -3794,11 +3825,97 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     }
 }
 
+/**
+ * 收尾校验:把本轮真正传过的文件逐个回查落地体积。
+ * 只做「存在 + 体积」核对(内容哈希在传输阶段已按需校验),4 路并发,
+ * 既能挡住「日志说完成、对端其实没写进去」,也不会把一轮同步拖成两倍。
+ */
+async function verifyLandedFiles(opts: {
+    taskId: string;
+    localRoot: string;
+    localFs: SyncFs;
+    remote: RemoteFs;
+    signal?: AbortSignal;
+    onProgress?: (msg: string) => void;
+    pushed: Array<[string, number]>;
+    pulled: Array<[string, number]>;
+}): Promise<{checked: number; failed: string[]}> {
+    const {taskId, localRoot, localFs, remote, signal, onProgress} = opts;
+    const failed: string[] = [];
+    const total = opts.pushed.length + opts.pulled.length;
+    if (total <= 0) {
+        detailLog(taskId, "info", "verify:done", "校验:本轮没有新传文件,跳过回查");
+        return {checked: 0, failed};
+    }
+    detailLog(taskId, "info", "verify:start", `校验:回查本轮 ${total} 个已传文件(推送 ${opts.pushed.length} · 拉取 ${opts.pulled.length})`, {
+        data: {合计: total, 推送: opts.pushed.length, 拉取: opts.pulled.length},
+    });
+    onProgress?.(`校验落地 0/${total}…`);
+    const statRemote = remote.stat ? remote.stat.bind(remote) : null;
+    // 对端没有单文件 stat(老版本)时,退回一次性清单;清单也拿不到就只校验本端拉取。
+    let remoteIndex: Record<string, FileMeta> | null = null;
+    if (opts.pushed.length && !statRemote) {
+        try { remoteIndex = await remote.list(); } catch { remoteIndex = null; }
+    }
+    const queue: Array<{rel: string; size: number; side: "push" | "pull"}> = [
+        ...opts.pushed.map(([rel, size]) => ({rel, size, side: "push" as const})),
+        ...opts.pulled.map(([rel, size]) => ({rel, size, side: "pull" as const})),
+    ];
+    let done = 0;
+    const worker = async (): Promise<void> => {
+        for (;;) {
+            if (signal?.aborted) return;
+            const it = queue.shift();
+            if (!it) return;
+            let ok = false;
+            let actual: number | undefined;
+            let why = "";
+            try {
+                const st = it.side === "push"
+                    ? (statRemote ? await statRemote(it.rel) : (remoteIndex ? remoteIndex[it.rel] : null))
+                    : await localFs.stat(localRoot, it.rel);
+                if (!st) {
+                    why = it.side === "push" ? "对端查不到这个文件" : "本端查不到这个文件";
+                } else {
+                    actual = Number(st.size);
+                    if (!sizeKnown(actual)) ok = true;
+                    else if (sizeKnown(it.size) && actual !== it.size) why = `实际 ${actual} 字节 ≠ 期望 ${it.size} 字节`;
+                    else ok = true;
+                }
+            } catch (e) {
+                why = String((e as Error)?.message || e);
+            }
+            done++;
+            if (ok) {
+                detailLog(taskId, "info", "verify:ok", `校验通过 ${sizeLabel(actual)}`, {
+                    rel: it.rel,
+                    data: {字节: actual ?? -1, 端: it.side === "push" ? "对端" : "本端"},
+                });
+            } else {
+                failed.push(it.rel);
+                detailLog(taskId, "error", "verify:fail", `校验失败:${why}`, {
+                    rel: it.rel,
+                    data: {期望: it.size, 实际: actual ?? -1, 端: it.side === "push" ? "对端" : "本端"},
+                });
+            }
+            onProgress?.(`校验落地 ${done}/${total} · ${it.rel}`);
+        }
+    };
+    await Promise.all(Array.from({length: Math.min(4, queue.length)}, worker));
+    detailLog(taskId, failed.length ? "warn" : "info", "verify:done",
+        failed.length
+            ? `校验完成:${done - failed.length}/${done} 通过,${failed.length} 项未落地`
+            : `校验完成:${done} 项全部落地`,
+        {data: {校验: done, 通过: done - failed.length, 失败: failed.length}});
+    return {checked: done, failed};
+}
+
 /** 一轮结束的汇总:把跳过/冲突逐条列出来,页签里能看到「为什么这些没同步」 */
 function logRunSummary(taskId: string, report: LanSyncReport, preview: boolean): void {
     const total = report.pushed.length + report.pulled.length + report.skipped.length;
+    const verified = report.verify ? ` · 校验 ${report.verify.checked - report.verify.failed.length}/${report.verify.checked}${report.verify.failed.length ? `(${report.verify.failed.length} 项未落地)` : ""}` : "";
     detailLog(taskId, "info", "run-done",
-        `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
+        `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${verified}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
         {data: {合计: total, 删除本端: report.deletedLocal.length, 删除远端: report.deletedRemote.length, 冲突副本: report.conflictCopies.length}});
     if (preview) return;
     for (const line of report.skipped) {

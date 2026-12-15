@@ -852,7 +852,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             const state = taskId ? getLanSyncState(taskId) : undefined;
             // 面板要能"边跑边看":把后台详细日志里已完成的条目压成一份清单,
             // 一次轮询就能拿到,不用页面再去翻日志。
-            let items: Array<{kind: string; label: string; rel: string; size: number}> = [];
+            let items: Array<{kind: string; label: string; rel: string; size: number; reason?: string}> = [];
             if (job && !job.done) {
                 const seen = new Set<string>();
                 const entries = detailEntries({taskId, since: job.logFrom || 0, limit: 6000}).entries as any[];
@@ -860,14 +860,25 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                     const kind = String(e?.event || "");
                     const label = kind === "push:done" ? "push"
                         : kind === "pull:done" ? "pull"
-                            : kind === "skip" ? "skip"
+                            : kind === "skip" || kind === "plan:skip" ? "skip"
                                 : kind === "conflict" ? "conflict"
-                                    : kind === "run-error" ? "error" : "";
+                                    : kind === "verify:ok" ? "verify"
+                                        : kind === "verify:fail" ? "verify-fail"
+                                            : kind === "run-error" ? "error" : "";
                     if (!label || !e?.rel) continue;
                     const key = `${label}|${e.rel}`;
                     if (seen.has(key)) continue;
                     seen.add(key);
-                    items.push({kind: label, label, rel: String(e.rel), size: Number(e?.data?.字节 || e?.data?.总 || 0) || 0});
+                    // 跳过/校验失败要把原因带出去:面板行里直接显示「原因:…」,
+                    // 不用再让用户自己翻详细日志猜为什么没同步。
+                    const reason = label === "skip" || label === "verify-fail"
+                        ? String(e?.message || e?.data?.原因 || "")
+                        : "";
+                    items.push({
+                        kind: label, label, rel: String(e.rel),
+                        size: Number(e?.data?.字节 || e?.data?.总 || 0) || 0,
+                        ...(reason ? {reason} : {}),
+                    });
                 }
             }
             return send(res, 200, {
