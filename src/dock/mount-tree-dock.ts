@@ -1562,6 +1562,12 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 ? `<span class="syfe-mtree__linkbtn" data-linkbtn="1" title="查看引用"><svg><use xlink:href="#iconLink"></use></svg></span>`
                 : "";
 
+            // 移动端行末「更多」按钮:手机上没有右键/长按菜单的习惯路径,
+            // 给文件行一个显式入口,点开与右键同一套菜单(分享到其他应用等)。
+            const moreBtnHTML = () => isMobileFrontend()
+                ? `<span class="syfe-mtree__morebtn" data-morebtn="1" title="更多"><svg><use xlink:href="#iconMore"></use></svg></span>`
+                : "";
+
             // 表格块行内预览:Lute 把 markdown 渲染成块 DOM(截掉尾部 protyle-attr 标记),
             // 等比缩放由 fitBlockPreviews 统一处理。结果必须含 <table>,否则视为失败(退回文字行)。
             const tablePreviewHTML = (md: string): string => {
@@ -1746,6 +1752,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
 
             const render = () => {
                 const LINK_BTN = linkBtnHTML();
+                const MORE_BTN = moreBtnHTML();
                 if (!self._listEl) return; // 已销毁
                 refreshSyncBadges();
                 const focusBar = focusBarHTML();
@@ -1865,7 +1872,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                                 <span class="syfe-mtree__name">${escapeHTML(name)}</span>
                                 ${sub ? `<span class="syfe-mtree__sub">${escapeHTML(sub)}</span>` : ""}
                             </span>
-                            ${LINK_BTN}${dots}
+                            ${LINK_BTN}${it.kind === "file" && !it.isDir ? MORE_BTN : ""}${dots}
                         </li>`;
                     }
                     if (r.kind === "file") {
@@ -1884,7 +1891,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             ${arrow}
                             <span class="syfe-mtree__icon">${icon}</span>
                             <span class="syfe-mtree__name">${escapeHTML(r.name)}</span>
-                            ${LINK_BTN}${syncDotsFor(r.path)}
+                            ${LINK_BTN}${r.isDir ? "" : MORE_BTN}${syncDotsFor(r.path)}
                         </li>`;
                     }
                     if (r.kind === "doc") {
@@ -2231,6 +2238,21 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     if (typeSel.has(key)) typeSel.delete(key);
                     else typeSel.add(key);
                     void renderTypeView();
+                    return;
+                }
+                // 行末「更多」(移动端):用与右键完全相同的菜单,不让手机用户去长按猜
+                const moreBtn = (e.target as HTMLElement).closest("[data-morebtn]") as HTMLElement | null;
+                if (moreBtn) {
+                    const rowEl = moreBtn.closest(".syfe-mtree__row") as HTMLElement | null;
+                    if (rowEl) {
+                        const rect = moreBtn.getBoundingClientRect();
+                        rowEl.dispatchEvent(new MouseEvent("contextmenu", {
+                            bubbles: true,
+                            cancelable: true,
+                            clientX: Math.round(rect.left),
+                            clientY: Math.round(rect.bottom),
+                        }));
+                    }
                     return;
                 }
                 // 行末「查看引用」链接图标:弹反链对话框,不触发行自身的打开行为

@@ -44,7 +44,8 @@ import {createNotebookTabConfig} from "./tabs/notebook-tab";
 import {createExcalidrawTabConfig, createNewExcalidraw} from "./tabs/excalidraw-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
-import {createLanDetailLogTabConfig, openLanDetailLogTab} from "./tabs/lan-detail-log-tab";
+import {createLanDetailLogTabConfig, openLanDetailLogTab, repairOrphanLanLogTabs} from "./tabs/lan-detail-log-tab";
+import {cleanupSystemShareStaging} from "./utils/system-share";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
 import {createJournalsTabConfig, openJournals} from "./tabs/journals-tab";
 import {JOURNALS_CONFIG_CHANGED_EVENT} from "./journals/view";
@@ -1836,6 +1837,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     async onLayoutReady(): Promise<void> {
+        // 布局恢复出来的「同步详细日志」页签可能在插件模型注册前就被初始化,
+        // 会停在「此页签的插件暂不可用」。等模型都注册完再自动重建一次。
+        window.setTimeout(() => repairOrphanLanLogTabs(this as any), 800);
+        // 移动端:清掉上次「分享到其他应用」落在 assets 里的中转副本
+        void cleanupSystemShareStaging();
         // 后台服务：重活（属性索引 / OCR / 长任务）放在独立进程。桌面端且用户没关
         // 自动启动时，延迟几秒拉起，避免和思源的启动高峰抢 IO。
         if (!isMobileFrontend()) {
