@@ -29,6 +29,7 @@ import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
 import {parseLanSharedRoots, serializeLanSharedRoots, type LanSharedRoot} from "../utils/lan-shared-roots";
 import {isMobileFrontend} from "../utils/platform";
 import {detailLog} from "../utils/lan-detail-log";
+import {lanSkipCategoryLabel, lanSkipCategorySummary, lanSkipCategory} from "../utils/lan-skip-reason";
 import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 import {deleteToTrash} from "../utils/trash";
@@ -47,6 +48,36 @@ import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
 type PluginWithConfig = Plugin & {config: any};
+
+// 同一批「超限/写入失败」会在每一轮扫描、每一轮收尾里重复出现。
+// 以前每轮都逐文件写一遍,几轮之后「跳过」页签就攒到几千条,真正的新问题被淹没。
+// 这里按 任务+路径+原因 做时间窗去重:同一个原因 30 分钟内只详细记一次,
+// 每轮仍会单独写一条 skip-summary 汇总,所以不会漏掉「这一轮又跳过了多少」。
+const SKIP_LOG_TTL_MS = 30 * 60 * 1000;
+const skipLogSeen = new Map<string, number>();
+
+function logSkipOnce(
+    taskId: string,
+    rel: string,
+    reason: string,
+    event = "skip",
+    data?: Record<string, unknown>,
+): boolean {
+    const now = Date.now();
+    const key = `${taskId}\u0000${rel}\u0000${reason}`;
+    const last = skipLogSeen.get(key) || 0;
+    if (last && now - last < SKIP_LOG_TTL_MS) return false;
+    skipLogSeen.set(key, now);
+    // 顺手清理过期键,避免长时间运行后 Map 无限增长
+    if (skipLogSeen.size > 5000) {
+        for (const [k, at] of skipLogSeen) {
+            if (now - at >= SKIP_LOG_TTL_MS) skipLogSeen.delete(k);
+            if (skipLogSeen.size <= 3000) break;
+        }
+    }
+    detailLog(taskId, "warn", event, reason, {rel, ...(data ? {data} : {})});
+    return true;
+}
 
 // Node 模块取用(getNativeRequire 可能为 null,统一抛可读错误)
 function reqNode(): any {
@@ -2247,6 +2278,82 @@ export function agentOwnRoots(deviceId: string): Array<{id: string; name: string
     }));
 }
 
+// 手机内核的 putFile 会对路径做白名单校验(3.9 的 #14658):文件名里带空格、
+// &、单引号、方括号、冲突副本括号等都会被判成 invalid file path,但 Android
+// 文件系统本身完全允许这些字符。绕法:先写到一个纯 ASCII 的安全临时路径,
+// 再用 renameFile 改名到真实路径(rename 不做同款白名单校验,且会自动建父目录)。
+// 目标已存在时 rename 不覆盖,所以先把旧文件挪到 .cache 备份,成功后再删。
+async function kernelPutFileRaw(path: string, blob: Blob, mtimeMs: number, timeoutMs: number): Promise<{code: number; msg: string}> {
+    const w = window as any;
+    const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
+    const fd = new FormData();
+    fd.append("path", path);
+    fd.append("modTime", String(Math.round(Number.isFinite(mtimeMs) && mtimeMs > 0 ? mtimeMs : Date.now())));
+    fd.append("file", blob, "file");
+    const resp = await fetch("/api/file/putFile", {
+        method: "POST",
+        headers: token ? {Authorization: `Token ${token}`} : {},
+        body: fd,
+        signal: (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(timeoutMs) : undefined,
+    });
+    let json: any = null;
+    try {
+        json = await resp.json();
+    } catch { /* 非 JSON 响应 */ }
+    if (json && typeof json.code === "number") return {code: json.code, msg: String(json.msg || "")};
+    return {code: resp.ok ? 0 : resp.status, msg: String(json?.msg || (resp.ok ? "" : `HTTP ${resp.status}`))};
+}
+
+async function kernelRenamePath(from: string, to: string): Promise<{code: number; msg: string}> {
+    const w = window as any;
+    const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
+    const resp = await fetch("/api/file/renameFile", {
+        method: "POST",
+        headers: {...(token ? {Authorization: `Token ${token}`} : {}), "Content-Type": "application/json"},
+        body: JSON.stringify({path: from, newPath: to}),
+        signal: (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(30000) : undefined,
+    });
+    let json: any = null;
+    try {
+        json = await resp.json();
+    } catch { /* 非 JSON 响应 */ }
+    return {code: Number(json?.code ?? (resp.ok ? 0 : resp.status)), msg: String(json?.msg || "")};
+}
+
+async function kernelRemovePath(path: string): Promise<void> {
+    const w = window as any;
+    const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
+    try {
+        await fetch("/api/file/removeFile", {
+            method: "POST",
+            headers: {...(token ? {Authorization: `Token ${token}`} : {}), "Content-Type": "application/json"},
+            body: JSON.stringify({path}),
+        });
+    } catch { /* 清理失败不影响主流程 */ }
+}
+
+/** 写文件:正常路径直写;遇到路径校验失败时走「安全临时文件 + rename」兼容。 */
+async function kernelPutFileCompat(root: string, rel: string, blob: Blob, mtimeMs: number, timeoutMs: number): Promise<void> {
+    const target = joinPath(root, rel);
+    const first = await kernelPutFileRaw(target, blob, mtimeMs, timeoutMs);
+    if (first.code === 0) return;
+    if (!/invalid file path/i.test(first.msg)) throw new Error(first.msg || `写入文件失败: ${rel}`);
+    const tag = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const tmp = joinPath(root, `.cache/syfe-put-${tag}.tmp`);
+    const backup = joinPath(root, `.cache/syfe-bak-${tag}.tmp`);
+    const putTmp = await kernelPutFileRaw(tmp, blob, mtimeMs, timeoutMs);
+    if (putTmp.code !== 0) throw new Error(`${first.msg}(安全临时路径也写入失败: ${putTmp.msg})`);
+    const backupRes = await kernelRenamePath(target, backup);
+    const hasBackup = backupRes.code === 0;
+    const moveRes = await kernelRenamePath(tmp, target);
+    if (moveRes.code !== 0) {
+        if (hasBackup) await kernelRenamePath(backup, target);
+        await kernelRemovePath(tmp);
+        throw new Error(`${first.msg}(兼容写入失败: ${moveRes.msg})`);
+    }
+    if (hasBackup) await kernelRemovePath(backup);
+}
+
 const kernelSyncFs: SyncFs = {
     async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> {
         try {
@@ -2386,43 +2493,13 @@ const kernelSyncFs: SyncFs = {
         return {dataBase64: bytesToBase64(buf), size: buf.length};
     },
     async write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void> {
-        const w = window as any;
-        const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
         await kernelEnsureDirs(root, rel);
-        const fd = new FormData();
-        fd.append("path", joinPath(root, rel));
-        fd.append("modTime", String(Math.round(Number.isFinite(mtimeMs) && mtimeMs > 0 ? mtimeMs : Date.now())));
-        fd.append("file", new Blob([base64ToBytes(dataBase64)]), "file");
-        const resp = await fetch("/api/file/putFile", {
-            method: "POST",
-            headers: token ? {Authorization: `Token ${token}`} : {}, // 不设 Content-Type,让浏览器自动加 boundary
-            body: fd,
-            // 手机内核偶发卡住:60s 没写完就报错,让桌面端按文件跳过,别整轮卡死
-            signal: (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(60000) : undefined,
-        });
-        if (!resp.ok) throw new Error(`写入文件失败: ${rel} (HTTP ${resp.status})`);
-        const json = await resp.json();
-        if (json.code !== 0) throw new Error(json.msg || `写入文件失败: ${rel}`);
+        await kernelPutFileCompat(root, rel, new Blob([base64ToBytes(dataBase64)]), mtimeMs, 60000);
     },
     // 分块接收的收尾:直接把已组装好的字节交给内核,跳过 base64 中转
     async writeBytes(root: string, rel: string, data: Uint8Array, mtimeMs: number): Promise<void> {
-        const w = window as any;
-        const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
         await kernelEnsureDirs(root, rel);
-        const fd = new FormData();
-        fd.append("path", joinPath(root, rel));
-        fd.append("modTime", String(Math.round(Number.isFinite(mtimeMs) && mtimeMs > 0 ? mtimeMs : Date.now())));
-        fd.append("file", new Blob([data as any]), "file");
-        const resp = await fetch("/api/file/putFile", {
-            method: "POST",
-            headers: token ? {Authorization: `Token ${token}`} : {},
-            body: fd,
-            // 大文件写入时间更长:按体积放宽到 15 分钟,小文件仍 60s
-            signal: (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(data.length > 16 * 1024 * 1024 ? 900000 : 60000) : undefined,
-        });
-        if (!resp.ok) throw new Error(`写入文件失败: ${rel} (HTTP ${resp.status})`);
-        const json = await resp.json();
-        if (json.code !== 0) throw new Error(json.msg || `写入文件失败: ${rel}`);
+        await kernelPutFileCompat(root, rel, new Blob([data as any]), mtimeMs, data.length > 16 * 1024 * 1024 ? 900000 : 60000);
     },
     async stat(root: string, rel: string): Promise<FileMeta | null> {
         try {
@@ -2745,7 +2822,18 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const pulledSizes = new Map<string, number>();
     // 跳过统一走这里:字符串列表保持旧格式(历史记录/日志兼容),同时留一份
     // 结构化明细,面板就能准确显示「哪个文件、为什么跳过」。
+    // 同一路径只记一条:计划阶段和真正执行阶段可能各跳过一次,重复堆在
+    // 「跳过 25」里会让人以为有 25 个不同的文件,其实只是同一批文件被数了两遍。
+    const skipIndex = new Map<string, number>();
     const skipRel = (rel: string, reason: string): void => {
+        const existing = skipIndex.get(rel);
+        if (existing !== undefined) {
+            report.skipped[existing] = `${rel}(${reason})`;
+            const detail = report.skippedDetail?.[existing];
+            if (detail) detail.reason = reason;
+            return;
+        }
+        skipIndex.set(rel, report.skipped.length);
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
@@ -2759,15 +2847,18 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     remote.setSignal?.(signal);
     const plan = (rel: string, kind: SyncPlanKind, l?: FileMeta, r?: FileMeta, reason?: string): void => {
         report.plan.push({path: rel, kind, size: l?.size, remoteSize: r?.size, ...(reason ? {reason} : {}), ...(choices?.[rel] ? {choice: choices[rel]} : {})});
-        // 详细日志:每一条计划都留痕,页签里能直接看到「这个文件为什么不动」
-        detailLog(taskId, kind === "skip" ? "warn" : "info", `plan:${kind}`, reason || kind, {
-            rel,
-            data: {
-                ...(l?.size !== undefined ? {本地: l.size} : {}),
-                ...(r?.size !== undefined ? {远端: r.size} : {}),
-                ...(choices?.[rel] ? {选择: choices[rel]} : {}),
-            },
-        });
+        const extra = {
+            ...(l?.size !== undefined ? {本地: l.size} : {}),
+            ...(r?.size !== undefined ? {远端: r.size} : {}),
+            ...(choices?.[rel] ? {选择: choices[rel]} : {}),
+        };
+        // 详细日志:每一条计划都留痕,页签里能直接看到「这个文件为什么不动」。
+        // skip 会连续多轮重复出现,走 30 分钟去重;其他计划类型每次都记。
+        if (kind === "skip") {
+            logSkipOnce(taskId, rel, reason || "跳过", "plan:skip", extra);
+        } else {
+            detailLog(taskId, "info", `plan:${kind}`, reason || kind, {rel, data: extra});
+        }
     };
     const aborted = (): boolean => !!signal?.aborted;
     const checkAbort = (): boolean => {
@@ -2905,7 +2996,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         && scopedBaselineCount > 0
         && localCount <= scopedBaselineCount * 0.25
         && remoteMissingLocal >= scopedBaselineCount * 0.5;
-    if (pushable && scopedBaselineCount > 0 && (localCount === 0 || massRemoteDeletion)) {
+    if (pushable && !opts.onlyPaths?.length && scopedBaselineCount > 0 && (localCount === 0 || massRemoteDeletion)) {
         throw new Error(
             `本地同步目录「${localRoot}」只扫描到 ${localCount} 个文件，但同步基线里有 ${scopedBaselineCount} 项，` +
             `其中 ${remoteMissingLocal} 项远端仍存在。若继续，会把它们当成“本机已删除”并清空远端。` +
@@ -3910,7 +4001,7 @@ async function verifyLandedFiles(opts: {
     return {checked: done, failed};
 }
 
-/** 一轮结束的汇总:把跳过/冲突逐条列出来,页签里能看到「为什么这些没同步」 */
+/** 一轮结束的汇总:跳过项按「路径 + 原因」逐条落日志,并额外写一条分类汇总 */
 function logRunSummary(taskId: string, report: LanSyncReport, preview: boolean): void {
     const total = report.pushed.length + report.pulled.length + report.skipped.length;
     const verified = report.verify ? ` · 校验 ${report.verify.checked - report.verify.failed.length}/${report.verify.checked}${report.verify.failed.length ? `(${report.verify.failed.length} 项未落地)` : ""}` : "";
@@ -3918,8 +4009,53 @@ function logRunSummary(taskId: string, report: LanSyncReport, preview: boolean):
         `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${verified}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
         {data: {合计: total, 删除本端: report.deletedLocal.length, 删除远端: report.deletedRemote.length, 冲突副本: report.conflictCopies.length}});
     if (preview) return;
-    for (const line of report.skipped) {
-        detailLog(taskId, "warn", "skip", line);
+
+    // 结构化明细优先;老报告只有「路径(原因)」整串,这里按计划里的跳过路径反拆,
+    // 避免文件名本身带括号时把路径截错。
+    const planSkips = report.plan
+        .filter(p => p.kind === "skip")
+        .map(p => ({rel: String(p.path || ""), reason: String(p.reason || "")}))
+        .filter(p => p.rel)
+        .sort((a, b) => b.rel.length - a.rel.length);
+    const planReason = new Map(planSkips.map(p => [p.rel, p.reason]));
+    const pairs: Array<{rel: string; reason: string}> = [];
+    if (report.skippedDetail?.length) {
+        for (const d of report.skippedDetail) {
+            if (d?.rel) pairs.push({rel: String(d.rel), reason: String(d.reason || "")});
+        }
+    } else {
+        for (const line of report.skipped) {
+            const text = String(line || "");
+            const hit = planSkips.find(p => text === p.rel || text.startsWith(p.rel + "("));
+            if (hit) {
+                const reason = text.startsWith(hit.rel + "(") ? text.slice(hit.rel.length + 1, text.endsWith(")") ? -1 : undefined) : hit.reason;
+                pairs.push({rel: hit.rel, reason: reason || hit.reason});
+                continue;
+            }
+            const paren = /^(.*)\(([^()]*)\)$/.exec(text);
+            if (paren) pairs.push({rel: paren[1], reason: paren[2]});
+            else pairs.push({rel: text, reason: ""});
+        }
+    }
+
+    // 同一路径同一原因只留一次最终结论。运行时失败(推送失败/invalid file path)
+    // 与计划期「超过上限」会落到同一个文件上,这里按 rel+reason 去重。
+    const seen = new Set<string>();
+    const reasons: string[] = [];
+    for (const pair of pairs) {
+        const key = `${pair.rel}\u0000${pair.reason}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const reason = pair.reason || planReason.get(pair.rel) || "原因未记录";
+        reasons.push(reason);
+        logSkipOnce(taskId, pair.rel, reason, "skip", {原因类别: lanSkipCategoryLabel(lanSkipCategory(reason))});
+    }
+
+    const summary = lanSkipCategorySummary(reasons);
+    if (pairs.length) {
+        detailLog(taskId, "warn", "skip-summary",
+            `本轮跳过 ${pairs.length} 项${summary ? ` · ${summary}` : ""}(同类原因 30 分钟内只展开一次,完整清单见「同步历史」)`,
+            {data: {跳过: pairs.length}});
     }
     for (const rel of report.conflicts) {
         detailLog(taskId, "warn", "conflict", "两侧都改过,已按策略保留副本", {rel});
@@ -3996,6 +4132,8 @@ export interface LanSyncRunOptions {
     contentHooks?: SyncContentHooks;
     /** 本轮时间上限;到点提前返回 partial,调用方自动续跑 */
     budgetMs?: number;
+    /** 只处理这些相对路径(面板里「重试此文件」用);其余路径的基线原样保留 */
+    onlyPaths?: string[];
 }
 
 export async function runLanSyncTask(
@@ -4057,6 +4195,10 @@ export async function runLanSyncTask(
             }
         }
 
+        const onlySet = new Set((options?.onlyPaths || [])
+            .map(p => String(p || "").replace(/\\/g, "/"))
+            .filter(Boolean));
+        const scopeFilter = syncScopeFilter(localRoot, resolveTaskSyncScope(plugin.config, task.scopeId));
         return await runThreeWaySync(plugin, {
             taskId: task.id,
             localRoot,
@@ -4065,7 +4207,9 @@ export async function runLanSyncTask(
             remoteIdentity: `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`,
             direction: task.direction,
             rules: task,
-            pathFilter: syncScopeFilter(localRoot, resolveTaskSyncScope(plugin.config, task.scopeId)),
+            pathFilter: onlySet.size ? (rel => scopeFilter(rel) && onlySet.has(rel)) : scopeFilter,
+            // 只重试单个文件时,没被扫描到的其他路径必须保留基线,否则收尾会把它们全当「已删除」。
+            preserveFilteredBaseline: onlySet.size > 0,
             preview,
             onProgress,
             maxFileBytes: (() => {

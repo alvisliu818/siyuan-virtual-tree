@@ -13,6 +13,7 @@ import {
     lanTriggerLabel,
     listLanSyncRuns,
 } from "../api/lan-diagnostics";
+import {lanSkipCategory, lanSkipCategoryLabel, lanSkipCategorySummary, normalizeSkipDetails} from "../utils/lan-skip-reason";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -57,7 +58,17 @@ function detailText(run: LanSyncRunRecord): string {
     block("自动合并", d.autoMerged);
     block("冲突已留副本", d.conflictCopies);
     block("冲突跳过", d.conflicts);
-    block("其他跳过", d.skipped);
+    // 跳过逐条写出「路径 + 原因」，老记录没有 skippedDetail 时现场从字符串反解；
+    // 面板里不再只显示一行「路径(原因)」让人自己猜。
+    const skips = normalizeSkipDetails(d);
+    if (skips.length) {
+        const summary = lanSkipCategorySummary(skips.map(s => s.reason));
+        lines.push(`跳过(${skips.length})${summary ? ` · ${summary}` : ""}:`);
+        for (const item of skips) {
+            lines.push(`  [${lanSkipCategoryLabel(lanSkipCategory(item.reason))}] ${item.rel}`);
+            lines.push(`      原因：${item.reason || "未记录（旧版本记录）"}`);
+        }
+    }
     if (!lines.length) lines.push("本次没有文件变更。");
     return lines.join("\n");
 }
@@ -113,15 +124,19 @@ export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): void {
         const cancelled = runs.filter(r => r.phase === "cancelled" || r.phase === "paused").length;
         const ok = total - errors - cancelled;
         const last = runs[0];
+        const lastSkips = last ? normalizeSkipDetails(last.details) : [];
+        const skipSummary = lanSkipCategorySummary(lastSkips.map(s => s.reason));
         summaryEl.innerHTML = `<span>共 ${total} 次</span>
             <span class="syfe-lanhist__phase--ok">成功 ${ok}</span>
             <span class="syfe-lanhist__phase--warn">中断 ${cancelled}</span>
             <span class="syfe-lanhist__phase--error">失败 ${errors}</span>
-            ${last ? `<span>最近 ${esc(fmtLanTime(last.startedAt))}</span>` : ""}`;
+            ${last ? `<span>最近 ${esc(fmtLanTime(last.startedAt))}</span>` : ""}
+            ${skipSummary ? `<span>最近跳过原因：${esc(skipSummary)}</span>` : ""}`;
 
         emptyEl.style.display = total ? "none" : "";
         bodyEl.innerHTML = runs.map((run, index) => {
             const d = run.details;
+            const skipCount = normalizeSkipDetails(d).length;
             const id = `syfe-lanhist-detail-${index}`;
             return `<tr class="syfe-lanhist__row" data-runrow="${esc(run.id)}">
                     <td>${esc(fmtLanTime(run.startedAt))}</td>
@@ -132,7 +147,7 @@ export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): void {
                     <td class="syfe-lanhist__num">${d.pulled.length}</td>
                     <td class="syfe-lanhist__num">${d.deletedRemote.length + d.deletedLocal.length}</td>
                     <td class="syfe-lanhist__num">${d.conflicts.length + d.conflictCopies.length}</td>
-                    <td class="syfe-lanhist__num">${d.skipped.length}</td>
+                    <td class="syfe-lanhist__num">${skipCount}</td>
                 </tr>
                 <tr class="syfe-lanhist__detailrow" data-detail="${esc(run.id)}" hidden>
                     <td colspan="9"><pre class="syfe-lanhist__detail" id="${id}">${esc(detailText(run))}</pre></td>

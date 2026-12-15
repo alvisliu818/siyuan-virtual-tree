@@ -3,7 +3,7 @@
 // 任务编辑仍在「局域网同步」对话框;这里做日常查看与轻操作:
 // 状态/进度、上次成功时间、立即同步、暂停/取消/继续、计划同步、全部同步。
 // 运行状态来自 api/lan-sync-runtime.ts:同窗口自定义事件刷新,其他窗口靠 storage 事件同步。
-import {showMessage} from "siyuan";
+import {Menu, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {LAN_SYNC_DOCK_TYPE} from "../constants";
 import {
@@ -37,6 +37,7 @@ import {deviceLocalRoot, rootScopeTitle} from "../utils/sync-root";
 import {openLanSendDialog} from "../components/lan-sync-send-dialog";
 import {openLanSyncRootsDialog} from "../components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "../components/lan-sync-history-dialog";
+import {listLanSyncRuns, lanPhaseLabel, type LanSyncRunRecord} from "../api/lan-diagnostics";
 import {openLanSyncEventsDialog} from "../components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "../components/lan-sync-diagnostics-dialog";
 import {openLanUnsyncedDialog} from "../components/lan-sync-unsynced-dialog";
@@ -44,6 +45,9 @@ import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openLanLinksDialog} from "../components/lan-links-dialog";
 import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
 import {parseLanLinks, saveLanLinks, localLanIPv4} from "../utils/lan-links";
+import {normalizeSkipDetails, lanSkipCompactSummary, lanSkipCategory, lanSkipCategoryLabel} from "../utils/lan-skip-reason";
+import {openWithExternalApp} from "../utils/external-app";
+import {isMobileFrontend} from "../utils/platform";
 
 export interface IPluginForLanSync extends Plugin {
     app: any;
@@ -66,6 +70,8 @@ interface LanSyncDockInstance {
     _reports?: Record<string, string>;
     /** 后台进程(daemon)里的真实运行态:进度、结束、错误、本轮报告 */
     _daemon?: Record<string, {progress?: string; done?: boolean; error?: string; report?: any; items?: Array<{label: string; rel: string; size: number; reason?: string}>; at: number}>;
+    /** 每个任务最近一轮同步历史(重启后用来回显条目,不依赖内存里的报告) */
+    _lastRuns?: Record<string, LanSyncRunRecord>;
     _plans?: Record<string, LanPlanState>;
     _clickHandler?: (e: MouseEvent) => void;
     _changeHandler?: (e: Event) => void;
@@ -215,13 +221,6 @@ function planKindIcon(kind: SyncPlanKind): string {
     return "#iconClose";
 }
 
-/** 条目路径太长时只留「末两段」，前面用 …/ 表示省略(比 CSS 右侧截断更能看出文件是谁) */
-function shortPath(p: string): string {
-    const parts = String(p || "").split("/").filter(Boolean);
-    if (parts.length <= 3) return parts.join("/");
-    return `…/${parts.slice(-2).join("/")}`;
-}
-
 function formatSize(n?: number): string {
     if (!n || n < 0) return "";
     if (n < 1024) return `${n} B`;
@@ -240,10 +239,11 @@ function reportCounts(r: any): string {
     if (n("conflictCopies")) parts.push(`冲突 ${n("conflictCopies")}`);
     if (n("skipped")) {
         // 跳过里既有「超过上限」这种预期内的,也有「写入失败」这种真问题;
-        // 把失败数量标出来,避免一句「跳过 25」看起来像全都成功。
-        const details = Array.isArray(r?.skippedDetail) ? r.skippedDetail : [];
-        const failed = details.filter((d: any) => /失败|中断|错误/.test(String(d?.reason || ""))).length;
-        parts.push(`跳过 ${n("skipped")}${failed ? `(其中失败 ${failed})` : ""}`);
+        // 把原因分布直接标出来,避免一句「跳过 25」让人以为有 25 个不同问题。
+        const details = normalizeSkipDetails(r);
+        const reasons = details.map(d => d.reason).filter(Boolean);
+        const summary = lanSkipCompactSummary(reasons);
+        parts.push(`跳过 ${details.length || n("skipped")}${summary ? `(${summary})` : ""}`);
     }
     if (n("errors")) parts.push(`错误 ${n("errors")}`);
     const v = r?.verify;
@@ -259,27 +259,15 @@ function reportRows(r: any): {icon: string; label: string; path: string; size: s
     const rows: {icon: string; label: string; path: string; size: string; cls: string; reason?: string}[] = [];
     const sizeOf = new Map<string, number>();
     const planReason = new Map<string, string>();
-    const skipReason = new Map<string, string>();
     for (const p of (r?.plan || [])) {
         sizeOf.set(String(p.path), Number(p.size ?? p.remoteSize ?? 0) || 0);
         if (p?.reason) planReason.set(String(p.path), String(p.reason));
     }
-    for (const d of (Array.isArray(r?.skippedDetail) ? r.skippedDetail : [])) {
-        if (d?.rel) skipReason.set(String(d.rel), String(d.reason || ""));
-    }
-    // 结构化明细按「路径」存,而 skipped 列表是「路径(原因)」的整串;
-    // 长的先匹配,避免 a.md 抢走 a.md.bak 的明细。
-    const skipHits = [...skipReason.entries()].sort((a, b) => b[0].length - a[0].length);
-    const add = (list: unknown, icon: string, label: string, cls: string, splitReason = false): void => {
+    const add = (list: unknown, icon: string, label: string, cls: string): void => {
         if (!Array.isArray(list)) return;
         for (const raw of list) {
-            const text = String(raw);
-            // 优先用引擎给的结构化明细;老记录没有明细时再从「路径(原因)」里拆。
-            const detailHit = splitReason ? skipHits.find(([rel]) => text === rel || text.startsWith(rel + "(")) : undefined;
-            const exact = detailHit ? detailHit[1] : undefined;
-            const hit = splitReason && !detailHit ? /^(.*)\(([^()]*)\)$/.exec(text) : null;
-            const path = detailHit ? detailHit[0] : hit ? hit[1] : text;
-            const reason = exact !== undefined ? exact : (hit ? hit[2] : "") || planReason.get(path) || "";
+            const path = String(raw);
+            const reason = planReason.get(path) || "";
             rows.push({icon, label, path, size: formatSize(sizeOf.get(path)), cls, ...(reason ? {reason} : {})});
         }
     };
@@ -288,7 +276,16 @@ function reportRows(r: any): {icon: string; label: string; path: string; size: s
     add(r?.deletedRemote, "#iconTrash", "对端删除", "del");
     add(r?.deletedLocal, "#iconTrash", "本机删除", "del");
     add(r?.conflictCopies, "#iconInfo", "冲突副本", "warn");
-    add(r?.skipped, "#iconClose", "跳过", "skip", true);
+    // 跳过按「路径」去重后逐条显示完整原因;老记录没有 skippedDetail 时
+    // normalizeSkipDetails 会从 `路径(原因)` 里反解,路径带括号也不会拆错。
+    const skipDetails = normalizeSkipDetails(r);
+    for (const d of skipDetails) {
+        rows.push({
+            icon: "#iconClose", label: "跳过", path: d.rel,
+            size: formatSize(sizeOf.get(d.rel)), cls: "skip",
+            reason: d.reason || "未记录原因（旧版本记录，请查看详细日志）",
+        });
+    }
     add(r?.errors, "#iconClose", "错误", "err");
     // 校验未落地的文件也列出来,并在行内写清「期望多少、实际多少」
     for (const raw of (Array.isArray(r?.verify?.failed) ? r.verify.failed : [])) {
@@ -313,13 +310,16 @@ function liveRows(items: Array<{label: string; rel: string; size: number; reason
     };
     return (items || []).slice(-200).map(it => {
         const hit = style[it.label] || style.skip;
+        const reason = it.reason
+            ? String(it.reason)
+            : (hit.cls === "skip" || hit.cls === "err" || hit.cls === "warn" ? "未记录原因（见详细日志）" : "");
         return {
             icon: hit.icon,
             label: hit.text,
             path: it.rel,
             size: hit.cls === "skip" || hit.cls === "warn" ? "" : formatSize(it.size),
             cls: hit.cls,
-            ...(it.reason ? {reason: String(it.reason)} : {}),
+            ...(reason ? {reason} : {}),
         };
     });
 }
@@ -413,6 +413,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             const listEl = this.element.querySelector(".syfe-odsync__list") as HTMLElement;
             self._reports = {};
             self._plans = {};
+            self._lastRuns = {};
 
             const tasksNow = (): LanSyncTask[] => parseLanSyncTasks(plugin.config?.lanSyncTasks);
 
@@ -567,16 +568,27 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const verifyFailed = Number(drReport?.verify?.failed?.length) || 0;
                     // 成功就整行绿(文字与圆点同一套颜色);只有校验未落地才退成橙色提示。
                     const stateTone = phaseShown === "error" ? "error" : phaseShown === "done" ? (verifyFailed ? "warn" : "done") : "";
+                    // 重启后后台进程没有本轮报告时,用最近一条同步历史显示结果和跳过原因分布,
+                    // 不能只剩一句「上次同步完成」让用户以为没有跳过。
+                    const histRun = self._lastRuns?.[t.id];
+                    const histCounts = histRun ? reportCounts(histRun.details) : "";
                     const stateText = drRunning
                         ? `同步中 · ${dr?.progress || "准备中…"}（后台进程）`
                         : dr?.error
                             ? `失败 · ${dr.error}`
                             : drReport
                                 ? `${drReport.cancelled ? "已取消" : "同步完成"}${reportCounts(drReport) ? ` · ${reportCounts(drReport)}` : " · 两侧已一致"}`
-                                : stateSummary(st, Number(t.lastSyncTs) > 0);
+                                : histRun
+                                    ? `${lanPhaseLabel(histRun)}${histCounts ? ` · ${histCounts}` : " · 两侧已一致"}`
+                                    : stateSummary(st, Number(t.lastSyncTs) > 0);
                     const rows = drReport ? reportRows(drReport) : (drRunning ? liveRows(dr?.items) : []);
+                    // 重启思源后内存里的本轮报告没了,但同步历史还在:
+                    // 用最近一轮历史回显条目,跳过原因和「单独处理」菜单仍然可用。
+                    const histRows = !drReport && !drRunning && histRun ? reportRows(histRun.details) : [];
+                    const shownSource = rows.length ? rows : histRows;
+                    const fromHistory = !rows.length && histRows.length > 0;
                     // 倒序:最新的在最上面,列表自动跟到顶部(运行中一直显示刚完成的文件)
-                    const shownRows = rows.slice(-(drRunning ? 40 : 30)).reverse();
+                    const shownRows = shownSource.slice(-(drRunning ? 40 : 30)).reverse();
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
@@ -600,17 +612,25 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 <button class="b3-button b3-button--text" data-detail-log="${esc(t.id)}">详细日志…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>
-                            ${self._reports?.[t.id] ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}
-                            ${rows.length ? `<div class="syfe-odsync__items" data-items="${esc(t.id)}">
-                                <div class="syfe-odsync__itemhead">本轮条目 ${rows.length} 项 · 最新在前${rows.length > shownRows.length ? ` · 显示最近 ${shownRows.length} 项` : ""}</div>
-                                ${shownRows.map(r => `<div class="syfe-odsync__item syfe-odsync__item--${r.cls}${r.reason ? " syfe-odsync__item--reason" : ""}">
-                                    <svg><use xlink:href="${r.icon}"></use></svg>
-                                    <span class="syfe-odsync__itemlabel">${esc(r.label)}</span>
-                                    <span class="syfe-odsync__itempath" title="${esc(r.path)}">${esc(shortPath(r.path))}</span>
-                                    ${r.size ? `<span class="syfe-odsync__itemsize">${esc(r.size)}</span>` : ""}
-                                    ${r.reason ? `<span class="syfe-odsync__itemreason" title="${esc(r.reason)}">原因：${esc(r.reason.length > 180 ? r.reason.slice(0, 180) + "…" : r.reason)}</span>` : ""}
-                                </div>`).join("")}
-                                ${!drRunning && rows.length > shownRows.length ? `<div class="syfe-odsync__planempty">仅显示最近 ${shownRows.length} 项，其余 ${rows.length - shownRows.length} 项见详细日志</div>` : ""}
+                            ${self._reports?.[t.id] && !shownSource.length ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}
+                            ${shownSource.length ? `<div class="syfe-odsync__items" data-items="${esc(t.id)}">
+                                <div class="syfe-odsync__itemhead">${fromHistory ? "上轮" : "本轮"}条目 ${shownSource.length} 项 · 最新在前${fromHistory ? " · 来自同步历史" : ""}${shownSource.length > shownRows.length ? ` · 显示最近 ${shownRows.length} 项` : ""}</div>
+                                ${shownRows.map(r => {
+                                    const actionable = r.cls === "skip" || r.cls === "err" || r.cls === "warn" || r.cls === "verify";
+                                    return `<div class="syfe-odsync__item syfe-odsync__item--${r.cls}${r.reason ? " syfe-odsync__item--reason" : ""}">
+                                    <div class="syfe-odsync__itemtop">
+                                        <svg><use xlink:href="${r.icon}"></use></svg>
+                                        <span class="syfe-odsync__itemlabel">${esc(r.label)}</span>
+                                        ${r.reason ? `<span class="syfe-odsync__itemcat">${esc(lanSkipCategoryLabel(lanSkipCategory(r.reason)))}</span>` : ""}
+                                        ${r.size ? `<span class="syfe-odsync__itemsize">${esc(r.size)}</span>` : ""}
+                                        <span class="fn__flex-1"></span>
+                                        ${actionable ? `<span class="syfe-odsync__itemhandle" data-item-menu="1" data-path="${esc(r.path)}" data-label="${esc(r.label)}" data-reason="${esc(r.reason || "")}" title="单独处理这一项"><svg><use xlink:href="#iconMore"></use></svg></span>` : ""}
+                                    </div>
+                                    <div class="syfe-odsync__itempath" title="${esc(r.path)}">${esc(r.path)}</div>
+                                    ${r.reason ? `<div class="syfe-odsync__itemreason" title="${esc(r.reason)}">原因：${esc(r.reason)}</div>` : ""}
+                                </div>`;
+                                }).join("")}
+                                ${!drRunning && shownSource.length > shownRows.length ? `<div class="syfe-odsync__planempty">仅显示最近 ${shownRows.length} 项，其余 ${shownSource.length - shownRows.length} 项${fromHistory ? "可在「同步记录…」里查看" : "见详细日志"}</div>` : ""}
                             </div>` : ""}`}
                         </div>` : "";
                     return `
@@ -619,6 +639,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             <span class="syfe-odsync__dot syfe-odsync__dot--${busy ? "running" : phaseShown}"></span>
                             <span class="syfe-odsync__name" title="${esc(t.name || t.id)}">${esc(t.name || t.id)}</span>
                             ${badges.join("")}
+                            <span class="syfe-odsync__hist" data-history="${esc(t.id)}" title="同步历史记录（每次同步的时间、结果、推送/拉取/跳过与失败原因）">
+                                <svg><use xlink:href="#iconHistory"></use></svg>
+                            </span>
                             <span class="syfe-odsync__run" data-run="${esc(t.id)}" title="${busy ? "同步中" : paused ? "继续同步" : "开始同步"}">
                                 <svg><use xlink:href="#iconPlay"></use></svg>
                             </span>
@@ -790,8 +813,127 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 showMessage("全部同步完成", 3000, "info");
             };
 
+            const copyText = async (text: string, ok: string): Promise<void> => {
+                try {
+                    await navigator.clipboard.writeText(text);
+                    showMessage(ok, 2200, "info");
+                } catch {
+                    showMessage("复制失败，请手动选择文本", 3000, "error");
+                }
+            };
+
+            // 只重试一条:引擎按 onlyPaths 过滤,其他路径的基线原样保留。
+            const retryOnePath = async (id: string, path: string): Promise<void> => {
+                const task = tasksNow().find(t => t.id === id);
+                if (!task) return;
+                if (self._busy || isLanTaskRunning(id)) {
+                    showMessage(`任务「${task.name || task.id}」正在同步，请稍候`, 2500, "info");
+                    return;
+                }
+                self._busy = true;
+                self._selected = id;
+                scheduleRender();
+                try {
+                    const report = await runLanSync(plugin, task, false, msg => {
+                        const cur = self._daemon?.[id];
+                        if (cur) cur.progress = msg;
+                        scheduleRender();
+                    }, {trigger: "manual", onlyPaths: [path]});
+                    self._reports = {...self._reports, [id]: formatReport(report)};
+                    if (!report.cancelled) await saveLastSync(id);
+                    const pushed = report.pushed.includes(path);
+                    const pulled = report.pulled.includes(path);
+                    const skipped = normalizeSkipDetails(report).find(d => d.rel === path);
+                    showMessage(pushed || pulled
+                        ? `已重试完成：${path}`
+                        : skipped
+                            ? `重试后仍跳过：${skipped.reason || "原因未记录"}`
+                            : `重试完成：${path} 本轮没有变化`,
+                    6000, skipped ? "error" : "info");
+                } catch (e) {
+                    const msg = String((e as Error)?.message || e);
+                    showMessage(`重试失败：${msg}`, 7000, "error");
+                } finally {
+                    self._busy = false;
+                    scheduleRender();
+                }
+            };
+
+            // 忽略一条:写进任务黑名单(正则),下一轮不再扫描/传输。
+            const ignoreOnePath = async (id: string, path: string): Promise<void> => {
+                const tasks = tasksNow();
+                const task = tasks.find(t => t.id === id);
+                if (!task) return;
+                const pattern = `^${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+                const lines = String(task.excludeRules || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                if (!lines.includes(pattern)) lines.push(pattern);
+                task.excludeRules = lines.join("\n");
+                await saveLanSyncTasks(plugin, tasks);
+                showMessage(`已忽略：${path}\n之后可在「编辑任务 → 排除规则」里删除这一行`, 5000, "info");
+                render();
+            };
+
+            const openItemMenu = (id: string, path: string, label: string, reason: string, anchor: HTMLElement): void => {
+                const task = tasksNow().find(t => t.id === id);
+                if (!task) return;
+                const menu = new Menu();
+                menu.addItem({
+                    icon: "iconRefresh",
+                    label: "重试此文件（只同步这一项）",
+                    click: () => void retryOnePath(id, path),
+                });
+                menu.addItem({
+                    icon: "iconClose",
+                    label: "忽略此文件（加入排除规则）",
+                    click: () => void ignoreOnePath(id, path),
+                });
+                menu.addItem({
+                    icon: "iconCopy",
+                    label: "复制完整路径",
+                    click: () => void copyText(path, "路径已复制"),
+                });
+                if (reason) {
+                    menu.addItem({
+                        icon: "iconInfo",
+                        label: `复制原因（${lanSkipCategoryLabel(lanSkipCategory(reason))}）`,
+                        click: () => void copyText(reason, "原因已复制"),
+                    });
+                }
+                if (!isMobileFrontend()) {
+                    menu.addSeparator();
+                    menu.addItem({
+                        icon: "iconOpen",
+                        label: "用系统默认应用打开本端文件",
+                        click: () => {
+                            const root = deviceLocalRoot(task);
+                            const abs = `${root.replace(/[\\/]+$/, "")}/${path.replace(/^[\\/]+/, "")}`;
+                            void openWithExternalApp(abs).catch(e => showMessage(`打开失败：${(e as Error)?.message || e}`, 4000, "error"));
+                        },
+                    });
+                }
+                menu.addSeparator();
+                menu.addItem({
+                    icon: "iconList",
+                    label: "打开详细日志",
+                    click: () => openLanDetailLogTab(plugin as any, id),
+                });
+                const rect = anchor.getBoundingClientRect();
+                menu.open({x: Math.max(8, Math.min(rect.left, window.innerWidth - 230)), y: rect.bottom + 4});
+            };
+
             const clickHandler = (e: MouseEvent): void => {
                 const target = e.target as HTMLElement;
+                const itemMenuEl = target.closest("[data-item-menu]") as HTMLElement | null;
+                if (itemMenuEl) {
+                    e.stopPropagation();
+                    const taskRow = itemMenuEl.closest(".syfe-odsync__row") as HTMLElement | null;
+                    const taskId = String(taskRow?.dataset.id || "");
+                    const path = String(itemMenuEl.dataset.path || "");
+                    if (taskId && path) {
+                        openItemMenu(taskId, path, String(itemMenuEl.dataset.label || ""), String(itemMenuEl.dataset.reason || ""), itemMenuEl);
+                    }
+                    return;
+                }
                 const planRow = target.closest(".syfe-odsync__row") as HTMLElement | null;
                 const planId = String(planRow?.dataset.id || self._selected || "");
                 const plan = planId ? self._plans?.[planId] : undefined;
@@ -1031,6 +1173,19 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 })();
                 scheduleRender();
             }, 3000);
+
+            // 用同步历史回显「上轮条目」:重启后不必等下一次同步才能处理跳过项。
+            void (async () => {
+                try {
+                    const runs = await listLanSyncRuns(plugin as any);
+                    const latest: Record<string, LanSyncRunRecord> = {};
+                    for (const r of runs) {
+                        if (!latest[r.taskId] || latest[r.taskId].startedAt < r.startedAt) latest[r.taskId] = r;
+                    }
+                    self._lastRuns = latest;
+                    scheduleRender();
+                } catch { /* 读不到历史就只显示运行态 */ }
+            })();
 
             render();
         },

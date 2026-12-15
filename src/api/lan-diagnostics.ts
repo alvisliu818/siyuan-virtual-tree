@@ -5,6 +5,7 @@ import type {Plugin} from "siyuan";
 import type {LanSyncReport, LanSyncTask} from "./lan-sync";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
+import {lanSkipCategory, lanSkipCategoryLabel, normalizeSkipDetails} from "../utils/lan-skip-reason";
 
 const STORAGE_KEY = "lan-sync-runs.json";
 const MAX_RUNS = 100;
@@ -23,6 +24,10 @@ export interface LanSyncRunDetails {
     conflictCopies: string[];
     autoMerged: string[];
     skipped: string[];
+    /** 跳过项的路径与原因分开存:历史里能按原因分组,长路径也不会被截断 */
+    skippedDetail: Array<{rel: string; reason: string}>;
+    /** 收尾校验结果:本轮实际回查了多少、哪些没落地 */
+    verify?: {checked: number; failed: string[]};
     planItems: number;
 }
 
@@ -56,6 +61,27 @@ function cap(list: string[] | undefined): string[] {
     return Array.isArray(list) ? list.slice(0, MAX_DETAIL) : [];
 }
 
+function capSkipDetail(list: unknown): Array<{rel: string; reason: string}> {
+    if (!Array.isArray(list)) return [];
+    const out: Array<{rel: string; reason: string}> = [];
+    for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const rel = String((item as any).rel || "");
+        if (!rel) continue;
+        out.push({rel, reason: String((item as any).reason || "")});
+        if (out.length >= MAX_DETAIL * 3) break;
+    }
+    return out;
+}
+
+function capVerify(raw: unknown): {checked: number; failed: string[]} | undefined {
+    if (!raw || typeof raw !== "object") return undefined;
+    const checked = Number((raw as any).checked) || 0;
+    const failed = cap((raw as any).failed);
+    if (checked <= 0 && !failed.length) return undefined;
+    return {checked, failed};
+}
+
 function idOf(): string {
     return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -72,6 +98,11 @@ function sanitizeRuns(raw: unknown): LanSyncRunRecord[] {
         if (!item || typeof item !== "object") continue;
         const x = item as any;
         if (!x.taskId || !x.id) continue;
+        const rawSkipped = cap(x.details?.skipped);
+        const mergedSkip = normalizeSkipDetails({
+            skipped: rawSkipped,
+            skippedDetail: x.details?.skippedDetail,
+        });
         out.push({
             id: String(x.id),
             taskId: String(x.taskId),
@@ -98,7 +129,9 @@ function sanitizeRuns(raw: unknown): LanSyncRunRecord[] {
                 conflicts: cap(x.details?.conflicts),
                 conflictCopies: cap(x.details?.conflictCopies),
                 autoMerged: cap(x.details?.autoMerged),
-                skipped: cap(x.details?.skipped),
+                skipped: rawSkipped,
+                skippedDetail: capSkipDetail(mergedSkip),
+                verify: capVerify(x.details?.verify),
                 planItems: Number(x.details?.planItems) || 0,
             },
         });
@@ -144,6 +177,10 @@ export async function recordLanSyncRun(
     if (input.preview) return;
     const report = input.report;
     const finishedAt = Date.now();
+    const skippedDetail = normalizeSkipDetails({
+        skipped: report?.skipped,
+        skippedDetail: report?.skippedDetail,
+    });
     const record: LanSyncRunRecord = {
         id: idOf(),
         taskId: task.id,
@@ -169,6 +206,8 @@ export async function recordLanSyncRun(
             conflictCopies: cap(report?.conflictCopies),
             autoMerged: cap(report?.autoMerged),
             skipped: cap(report?.skipped),
+            skippedDetail: capSkipDetail(skippedDetail),
+            verify: capVerify(report?.verify),
             planItems: report?.plan?.length || 0,
         },
     };
@@ -215,14 +254,20 @@ export function fmtLanDuration(ms: number): string {
     return `${m}m ${s}s`;
 }
 
-export function buildLanSyncHistoryReport(runs: LanSyncRunRecord[], task: LanSyncTask): string {
+export function buildLanSyncHistoryReport(runs: LanSyncRunRecord[], task?: LanSyncTask): string {
+    const first = runs[0];
+    const title = task?.name || task?.id || first?.taskName || "全部任务";
+    const localRoot = task ? deviceLocalRoot(task) : (first?.localRoot || "");
+    const remoteUrl = task?.remoteUrl || first?.remoteUrl || "";
+    const remoteRootId = task?.remoteRootId || first?.remoteRootId || "";
+    const direction = task?.direction || first?.direction || "both";
     const lines: string[] = [
         `# 局域网同步记录`,
         "",
-        `- 任务:${task.name || task.id}`,
-        `- 本端:${deviceLocalRoot(task)}`,
-        `- 对端:${task.remoteUrl} · ${task.remoteRootId}`,
-        `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "拉取推送"}`,
+        `- 任务:${title}`,
+        `- 本端:${localRoot || "—"}`,
+        `- 对端:${remoteUrl || "—"} · ${remoteRootId || "—"}`,
+        `- 方向:${direction === "push" ? "仅推送" : direction === "pull" ? "仅拉取" : "拉取推送"}`,
         `- 记录数:${runs.length}`,
         "",
     ];
@@ -231,13 +276,37 @@ export function buildLanSyncHistoryReport(runs: LanSyncRunRecord[], task: LanSyn
         return lines.join("\n");
     }
     lines.push(
-        "| 时间 | 方式 | 结果 | 耗时 | 推送 | 拉取 | 删除 | 冲突 | 跳过 |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| 时间 | 任务 | 方式 | 结果 | 耗时 | 推送 | 拉取 | 删除 | 冲突 | 跳过 | 校验 |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     );
     for (const run of runs) {
         const d = run.details;
-        lines.push(`| ${fmtLanTime(run.startedAt)} | ${lanTriggerLabel(run.trigger)} | ${lanPhaseLabel(run)} | ${fmtLanDuration(run.durationMs)} | ${d.pushed.length} | ${d.pulled.length} | ${d.deletedRemote.length + d.deletedLocal.length} | ${d.conflicts.length + d.conflictCopies.length} | ${d.skipped.length} |`);
+        const verify = d.verify
+            ? `${d.verify.checked - d.verify.failed.length}/${d.verify.checked}${d.verify.failed.length ? `(${d.verify.failed.length} 未落地)` : ""}`
+            : "—";
+        lines.push(`| ${fmtLanTime(run.startedAt)} | ${run.taskName || run.taskId} | ${lanTriggerLabel(run.trigger)} | ${lanPhaseLabel(run)} | ${fmtLanDuration(run.durationMs)} | ${d.pushed.length} | ${d.pulled.length} | ${d.deletedRemote.length + d.deletedLocal.length} | ${d.conflicts.length + d.conflictCopies.length} | ${d.skipped.length} | ${verify} |`);
     }
+
+    const skipped = runs.filter(r => r.details.skippedDetail?.length).slice(0, 10);
+    if (skipped.length) {
+        lines.push("", "## 跳过明细", "");
+        for (const run of skipped) {
+            lines.push(`### ${fmtLanTime(run.startedAt)} · ${run.taskName || run.taskId}`, "");
+            const groups = new Map<string, string[]>();
+            for (const item of run.details.skippedDetail) {
+                const cat = lanSkipCategoryLabel(lanSkipCategory(item.reason));
+                const list = groups.get(cat) || [];
+                list.push(`${item.rel}${item.reason ? `（${item.reason}）` : ""}`);
+                groups.set(cat, list);
+            }
+            for (const [cat, list] of groups) {
+                lines.push(`${cat}（${list.length}）:`);
+                for (const item of list) lines.push("  " + item);
+            }
+            lines.push("");
+        }
+    }
+
     const errors = runs.filter(r => r.phase === "error" || r.error).slice(0, 10);
     if (errors.length) {
         lines.push("", "## 最近错误", "");
