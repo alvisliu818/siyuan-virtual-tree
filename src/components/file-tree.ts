@@ -13,6 +13,7 @@ import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelP
 import {toPasteableUrl, toMarkdownFileLink, getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {buildWikilink} from "../utils/wikilink";
 import {openWithExternalApp, revealInSystemExplorer, openTreeFileWithExternalApp, launchOpenWith} from "../utils/external-app";
+import {canShareWithOtherApps, shareFileToOtherApps, openFileWithOtherApps} from "../utils/system-share";
 import {BINARY_EXTENSIONS, isImageFile, isOfficeFile, isMarkdownFile, isMediaFile, getMediaKind} from "../constants";
 import {isVirtualPath, getMountsUnder, getMountList, normDirKey} from "../utils/virtual-tree";
 import {isBaiduPath} from "../utils/baidu-path";
@@ -1518,6 +1519,22 @@ openWith.push({
         label: "打开方式",
    submenu: openWith,
     });
+
+    // 移动端(思源 Android 客户端):文件交给系统里其他 App 处理。
+    // 虚拟文档树里的文件多在库外(/external/…),没有原生 fs,先落到 assets 中转再走原生桥。
+    // 放在一级菜单而非「打开方式」里:手机端长按菜单本来就短,少一层更顺手。
+    if (!isDir && canShareWithOtherApps()) {
+        menu.addItem({
+            icon: "iconShare",
+            label: "分享到其他应用",
+            click: () => void shareFileToOtherApps(path),
+        });
+        menu.addItem({
+            icon: "iconUpload",
+            label: "用其他应用打开",
+            click: () => void openFileWithOtherApps(path),
+        });
+    }
 
     // 导入到思源:Markdown 文件 / 文件夹(效果同思源文档树的「导入 Markdown 文件/文件夹」)
     if (isDir || isMarkdownFile(path)) {

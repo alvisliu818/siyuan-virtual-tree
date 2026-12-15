@@ -82,6 +82,45 @@ export function openLanDetailLogTab(plugin: IPluginForLanLogTab, taskId = ""): v
     } as any);
 }
 
+// 布局恢复时插件模型还没注册,思源会把「同步详细日志」页签渲染成
+// 「此页签的插件暂不可用或无法确定归属」并保留 data-initdata。
+// 插件 onload/onLayoutReady 之后调用这里自动重建,用户不必手动点「重试」。
+// 只处理仍带 data-initdata 的页签 —— 已经正常初始化的页签思源会移除该属性。
+export function repairOrphanLanLogTabs(plugin: IPluginForLanLogTab): number {
+    const want = plugin.name + LAN_DETAIL_LOG_TAB_TYPE;
+    let fixed = 0;
+    try {
+        const heads = Array.from(document.querySelectorAll<HTMLElement>(".layout-tab-bar .item[data-initdata]"));
+        for (const head of heads) {
+            let init: any;
+            try {
+                init = JSON.parse(head.getAttribute("data-initdata") || "{}");
+            } catch {
+                continue;
+            }
+            if (init?.instance !== "Custom" || init?.customModelType !== want) continue;
+            const taskId = String(init?.customModelData?.taskId || "");
+            const bar = head.parentElement;
+            const others = bar
+                ? Array.from(bar.querySelectorAll<HTMLElement>(".item[data-id]")).filter((it) => it !== head)
+                : [];
+            if (others.length > 0) {
+                // 先切到相邻页签再切回来:思源 switchTab 见到 data-initdata 会用已注册的工厂重建
+                others[0].dispatchEvent(new MouseEvent("click", {bubbles: true}));
+                window.setTimeout(() => head.dispatchEvent(new MouseEvent("click", {bubbles: true})), 60);
+            } else {
+                // 这一栏只有它一个页签:关掉再开一个新的
+                head.querySelector<HTMLElement>(".item__close")?.click();
+                window.setTimeout(() => openLanDetailLogTab(plugin, taskId), 120);
+            }
+            fixed++;
+        }
+    } catch (e) {
+        console.warn("[syfe-lanlog] 修复孤立日志页签失败:", e);
+    }
+    return fixed;
+}
+
 export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
     return {
         type: LAN_DETAIL_LOG_TAB_TYPE,

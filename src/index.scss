@@ -5161,6 +5161,32 @@ button.syfe-editor__arrow--exp:hover {
     }
 }
 
+// 移动端行末「更多」按钮:常显(手机没有 hover),点击等价于右键菜单
+.syfe-mtree__morebtn {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    margin-left: 2px;
+    border-radius: 4px;
+    opacity: 0.6;
+    cursor: pointer;
+
+    svg {
+        width: 14px;
+        height: 14px;
+        color: var(--b3-theme-on-surface);
+        fill: currentColor;
+    }
+
+    &:active {
+        opacity: 1;
+        background: var(--b3-list-hover);
+    }
+}
+
 // 行末同步状态圆点:局域网(绿)/ OneDrive(蓝)。点本身带 title,悬停显示
 // 「已在局域网同步」「已在 OneDrive 同步」;放在「查看引用」按钮之后,始终右对齐。
 .syfe-mtree__sync-dots {
