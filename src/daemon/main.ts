@@ -29,7 +29,7 @@ import {compileFilter, isPathIndexable, type IndexFilter} from "../utils/index-f
 import {parsePropertyNote, type PropertyNote} from "../utils/property-parse";
 import {cleanOcrEnv, ocrEngineRoot, ocrVenvPython, resolveUvPath, toOcrLines} from "../utils/ocr-node";
 import {OCR_ONE_SHOT_SOURCE, OCR_WORKER_SOURCE} from "../utils/ocr-scripts";
-import {getLanSyncState, markLanSyncEngineInDaemon, runLanSync} from "../api/lan-sync-runtime";
+import {getLanSyncState, isLanTaskRunning, markLanSyncEngineInDaemon, runLanSync} from "../api/lan-sync-runtime";
 import type {LanSyncTask} from "../api/lan-sync";
 import {clearDetailLog, detailEntries} from "../utils/lan-detail-log";
 
@@ -794,6 +794,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             if (!task?.id) return send(res, 400, {ok: false, error: "missing task"});
             const existed = lanJobs.get(task.id);
             if (existed && !existed.done) return send(res, 409, {ok: false, error: "任务正在同步"});
+            // 引擎内部(时间片续跑)可能还在跑同一个任务,这时不能再起一份,
+            // 否则两份会同时写基线/写文件。
+            if (isLanTaskRunning(task.id)) return send(res, 409, {ok: false, error: "任务正在同步"});
             if (body?.kernelBase || body?.token) {
                 setLanHost({
                     kernelBase: String(body.kernelBase || ""),

@@ -493,6 +493,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 }
 
                 const keepTop = scrollEl.scrollTop;
+                // 条目列表默认「跟着最新一条走」:重绘前记住是否停在底部,
+                // 用户手动往上翻看历史时就不再自动跳回底部。
+                const prevBox = listEl.querySelector(".syfe-odsync__items") as HTMLElement | null;
+                const stickTop = !prevBox || prevBox.scrollTop <= 8;
+                const prevBoxTop = prevBox?.scrollTop || 0;
                 const liveInfoById = new Map(getLanSyncLiveStatus().watched.map(w => [w.taskId, w]));
                 listEl.innerHTML = tasks.map(t => {
                     const st = states[t.id];
@@ -520,6 +525,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 ? `${drReport.cancelled ? "已取消" : "同步完成"}${reportCounts(drReport) ? ` · ${reportCounts(drReport)}` : " · 两侧已一致"}`
                                 : stateSummary(st, Number(t.lastSyncTs) > 0);
                     const rows = drReport ? reportRows(drReport) : (drRunning ? liveRows(dr?.items) : []);
+                    // 倒序:最新的在最上面,列表自动跟到顶部(运行中一直显示刚完成的文件)
+                    const shownRows = rows.slice(-(drRunning ? 40 : 30)).reverse();
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
@@ -544,15 +551,15 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>
                             ${self._reports?.[t.id] ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}
-                            ${rows.length ? `<div class="syfe-odsync__items">
-                                <div class="syfe-odsync__itemhead">本轮条目 ${rows.length} 项</div>
-                                ${rows.slice(0, 30).map(r => `<div class="syfe-odsync__item syfe-odsync__item--${r.cls}">
+                            ${rows.length ? `<div class="syfe-odsync__items" data-items="${esc(t.id)}">
+                                <div class="syfe-odsync__itemhead">本轮条目 ${rows.length} 项 · 最新在前${rows.length > shownRows.length ? ` · 显示最近 ${shownRows.length} 项` : ""}</div>
+                                ${shownRows.map(r => `<div class="syfe-odsync__item syfe-odsync__item--${r.cls}">
                                     <svg><use xlink:href="${r.icon}"></use></svg>
                                     <span class="syfe-odsync__itemlabel">${esc(r.label)}</span>
                                     <span class="syfe-odsync__itempath" title="${esc(r.path)}">${esc(shortPath(r.path))}</span>
                                     ${r.size ? `<span class="syfe-odsync__itemsize">${esc(r.size)}</span>` : ""}
                                 </div>`).join("")}
-                                ${rows.length > 30 ? `<div class="syfe-odsync__planempty">仅显示前 30 项，其余 ${rows.length - 30} 项见详细日志</div>` : ""}
+                                ${!drRunning && rows.length > shownRows.length ? `<div class="syfe-odsync__planempty">仅显示最近 ${shownRows.length} 项，其余 ${rows.length - shownRows.length} 项见详细日志</div>` : ""}
                             </div>` : ""}`}
                         </div>` : "";
                     return `
@@ -571,6 +578,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     </div>`;
                 }).join("");
                 scrollEl.scrollTop = keepTop;
+                const box = listEl.querySelector(".syfe-odsync__items") as HTMLElement | null;
+                if (box) box.scrollTop = stickTop ? 0 : prevBoxTop;
             };
 
             const scheduleRender = (): void => {
