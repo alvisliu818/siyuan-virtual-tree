@@ -18793,3 +18793,299 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     justify-content: flex-end;
     flex: none;
 }
+
+/* ===== 连接方式（多链路切换） ===== */
+.syfe-lanlinks {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 62vh;
+    overflow: auto;
+}
+
+.syfe-lanlinks__group {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.syfe-lanlinks__grouphead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    background: var(--b3-theme-surface-lighter);
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanlinks__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-top: 1px solid var(--b3-border-color);
+    cursor: pointer;
+}
+
+.syfe-lanlinks__row:hover {
+    background: var(--b3-list-hover);
+}
+
+.syfe-lanlinks__row.is-active {
+    background: var(--b3-theme-primary-lighter);
+}
+
+.syfe-lanlinks__dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--b3-border-color);
+    flex: none;
+}
+
+.syfe-lanlinks__row.is-active .syfe-lanlinks__dot {
+    background: var(--b3-theme-primary);
+}
+
+.syfe-lanlinks__name {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-lanlinks__name[data-auto="1"]::after {
+    content: "自动";
+    margin-left: 6px;
+    font-size: 10px;
+    font-weight: 400;
+    color: var(--b3-theme-on-surface-light);
+    border: 1px solid var(--b3-border-color);
+    border-radius: 3px;
+    padding: 0 3px;
+}
+
+.syfe-lanlinks__meta {
+    flex: 1;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-lanlinks__ops {
+    display: flex;
+    gap: 4px;
+    flex: none;
+    opacity: 0;
+}
+
+.syfe-lanlinks__row:hover .syfe-lanlinks__ops {
+    opacity: 1;
+}
+
+.syfe-lanlinks__form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 6px;
+}
+
+.syfe-lanlinks__formrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-lanlinks__formrow > label {
+    width: 72px;
+    flex: none;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanlinks__ips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.syfe-lanlinks__ip {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 10px;
+    border: 1px solid var(--b3-border-color);
+    cursor: pointer;
+}
+
+.syfe-lanlinks__empty {
+    padding: 14px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    line-height: 1.7;
+}
+
+.syfe-odsync__link {
+    max-width: 130px;
+    height: 20px;
+    font-size: 11px;
+    padding: 0 4px;
+}
+
+/* ===== 局域网同步详细日志页签 ===== */
+.syfe-lanlog {
+    height: 100%;
+    min-height: 0;
+    background: var(--b3-theme-background);
+}
+
+.syfe-lanlog__head {
+    flex: none;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.syfe-lanlog__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.syfe-lanlog__title {
+    font-weight: 600;
+}
+
+.syfe-lanlog__task {
+    height: 24px;
+    max-width: 200px;
+}
+
+.syfe-lanlog__search {
+    height: 24px;
+    width: 200px;
+}
+
+.syfe-lanlog__host,
+.syfe-lanlog__stat {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+
+.syfe-lanlog__chip {
+    padding: 1px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.syfe-lanlog__chip.is-on {
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
+    background: var(--b3-theme-primary-lighter);
+}
+
+.syfe-lanlog__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    font-family: var(--b3-font-family-code, monospace);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.syfe-lanlog__item {
+    display: flex;
+    gap: 8px;
+    padding: 1px 10px;
+    border-bottom: 1px solid var(--b3-border-color-transparent, rgba(0, 0, 0, 0.04));
+    white-space: nowrap;
+}
+
+.syfe-lanlog__item:hover {
+    background: var(--b3-list-hover);
+}
+
+.syfe-lanlog__time {
+    color: var(--b3-theme-on-surface-light);
+    flex: none;
+}
+
+.syfe-lanlog__badge {
+    flex: none;
+    padding: 0 5px;
+    border-radius: 3px;
+    font-size: 11px;
+    color: #fff;
+    background: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanlog__badge.is-info {
+    background: var(--b3-theme-primary);
+}
+
+.syfe-lanlog__badge.is-warn {
+    background: var(--b3-card-warning-background, #d69a1b);
+}
+
+.syfe-lanlog__badge.is-error {
+    background: var(--b3-card-error-background, #d13b3b);
+}
+
+.syfe-lanlog__badge.is-block {
+    background: var(--b3-theme-secondary, #7c5cff);
+}
+
+.syfe-lanlog__badge.is-net {
+    background: var(--b3-theme-on-surface, #6b6b6b);
+}
+
+.syfe-lanlog__event {
+    flex: none;
+    color: var(--b3-theme-on-surface-light);
+    min-width: 92px;
+}
+
+.syfe-lanlog__path {
+    flex: none;
+    max-width: 42%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-lanlog__msg {
+    flex: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 34%;
+}
+
+.syfe-lanlog__data {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanlog__empty {
+    padding: 18px;
+    color: var(--b3-theme-on-surface-light);
+    font-family: var(--b3-font-family);
+}
+
+.syfe-odsync__logbtn {
+    height: 22px;
+    padding: 0 6px;
+    font-size: 12px;
+    flex: none;
+}

@@ -14,6 +14,11 @@
 //
 // 该进程是独立产物 daemon.js，不影响「一个插件」的结构：plugin.json 仍只有一份，
 // daemon.js 只是插件目录里的一个附属脚本（同 kernel.js / pty-helper.js 的做法）。
+//
+// 【必须第一条】浏览器全局垫片：局域网同步引擎按渲染进程写，靠这层垫片才能在
+// 纯 Node 进程里原样跑（window/localStorage/fetch 相对路径）。import 顺序=求值顺序。
+import "./lan-shim";
+import {setLanHost} from "./lan-shim";
 import * as http from "http";
 import * as crypto from "crypto";
 import * as fs from "fs";
@@ -24,6 +29,9 @@ import {compileFilter, isPathIndexable, type IndexFilter} from "../utils/index-f
 import {parsePropertyNote, type PropertyNote} from "../utils/property-parse";
 import {cleanOcrEnv, ocrEngineRoot, ocrVenvPython, resolveUvPath, toOcrLines} from "../utils/ocr-node";
 import {OCR_ONE_SHOT_SOURCE, OCR_WORKER_SOURCE} from "../utils/ocr-scripts";
+import {getLanSyncState, markLanSyncEngineInDaemon, runLanSync} from "../api/lan-sync-runtime";
+import type {LanSyncTask} from "../api/lan-sync";
+import {clearDetailLog, detailEntries} from "../utils/lan-detail-log";
 
 declare const __SYFE_VERSION__: string | undefined;
 
@@ -81,6 +89,23 @@ const args = parseArgs(process.argv.slice(2));
 const discoveryFile = path.join(args.dataDir, "daemon.json");
 const logFile = path.join(args.dataDir, "daemon.log");
 
+// 局域网同步引擎要访问内核 API（读基线/写同步记录都走 /api/file/*），
+// 这里把内核地址与 token 垫进全局；内核端口由插件启动 daemon 时传 --kernel-port。
+function kernelApiToken(): string {
+    try {
+        const conf = JSON.parse(fs.readFileSync(path.join(args.workspace, "conf", "conf.json"), "utf8"));
+        return String(conf?.api?.token || "");
+    } catch {
+        return "";
+    }
+}
+setLanHost({
+    kernelBase: args.kernelPort ? `http://127.0.0.1:${args.kernelPort}` : "",
+    token: kernelApiToken(),
+    workspaceDir: args.workspace,
+});
+markLanSyncEngineInDaemon();
+
 // ===== 日志（超过 2MB 直接截断，不做多份轮转） =====
 function log(msg: string): void {
     const line = `${new Date().toISOString()} ${msg}\n`;
@@ -102,6 +127,23 @@ let lastActivity = Date.now();
 let port = 0;
 const jobs = new Map<string, JobInfo>();
 let shuttingDown = false;
+
+// ===== 局域网同步任务（引擎在 daemon 里跑，渲染层只下发任务+拉进度） =====
+interface LanJob {
+    taskId: string;
+    controller: AbortController;
+    progress: string;
+    startedAt: number;
+    done: boolean;
+    error?: string;
+    report?: any;
+}
+const lanJobs = new Map<string, LanJob>();
+
+function lanRunning(): boolean {
+    for (const job of lanJobs.values()) if (!job.done) return true;
+    return false;
+}
 
 function touch(): void {
     lastActivity = Date.now();
@@ -744,6 +786,90 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                 jobs.delete(job.id);
             }
         }
+        if (route === "/lan-sync/run" && req.method === "POST") {
+            const body = await readBody(req);
+            const task = body?.task as LanSyncTask | undefined;
+            if (!task?.id) return send(res, 400, {ok: false, error: "missing task"});
+            const existed = lanJobs.get(task.id);
+            if (existed && !existed.done) return send(res, 409, {ok: false, error: "任务正在同步"});
+            if (body?.kernelBase || body?.token) {
+                setLanHost({
+                    kernelBase: String(body.kernelBase || ""),
+                    token: String(body.token || ""),
+                    workspaceDir: args.workspace,
+                });
+            }
+            const job: LanJob = {
+                taskId: task.id,
+                controller: new AbortController(),
+                progress: "",
+                startedAt: Date.now(),
+                done: false,
+            };
+            lanJobs.set(task.id, job);
+            jobs.set(`lan:${task.id}`, {
+                id: `lan:${task.id}`,
+                kind: "lan-sync",
+                startedAt: job.startedAt,
+                detail: task.name || task.id,
+            });
+            // 假插件:引擎只用到 config(任务清单)与 loadData/saveData(旧数据迁移兜底)
+            const plugin: any = {
+                config: {lanSyncTasks: JSON.stringify([task])},
+                loadData: async () => null,
+                saveData: async () => undefined,
+            };
+            void (async () => {
+                try {
+                    const report = await runLanSync(plugin, task, body?.preview === true, (msg: string) => {
+                        job.progress = msg;
+                    }, {
+                        choices: body?.choices,
+                        budgetMs: Number(body?.budgetMs) || undefined,
+                        trigger: body?.trigger,
+                        signal: job.controller.signal,
+                    });
+                    job.report = report;
+                } catch (e) {
+                    job.error = String((e as Error)?.message || e);
+                } finally {
+                    job.done = true;
+                    jobs.delete(`lan:${task.id}`);
+                    log(`lan-sync ${task.id} ${job.error ? "error: " + job.error : "done"} in ${Date.now() - job.startedAt}ms`);
+                }
+            })();
+            return send(res, 200, {ok: true, startedAt: job.startedAt, pid: process.pid});
+        }
+        if (route === "/lan-sync/state" && req.method === "GET") {
+            const taskId = url.searchParams.get("taskId") || "";
+            const job = lanJobs.get(taskId);
+            const state = taskId ? getLanSyncState(taskId) : undefined;
+            return send(res, 200, {
+                ok: true,
+                job: job
+                    ? {progress: job.progress, done: job.done, error: job.error, report: job.report, startedAt: job.startedAt}
+                    : null,
+                state: state || null,
+            });
+        }
+        if (route === "/lan-sync/stop" && req.method === "POST") {
+            const body = await readBody(req);
+            const job = lanJobs.get(String(body?.taskId || ""));
+            try { job?.controller.abort(); } catch { /* 忽略 */ }
+            return send(res, 200, {ok: true});
+        }
+        // 详细日志:引擎跑在 daemon 里,页面拿不到它的内存,只能从这里增量拉
+        if (route === "/lan-sync/log" && req.method === "GET") {
+            const taskId = url.searchParams.get("taskId") || "";
+            const since = Number(url.searchParams.get("since")) || 0;
+            const limit = Number(url.searchParams.get("limit")) || 5000;
+            const levels = (url.searchParams.get("levels") || "").split(",").filter(Boolean) as any[];
+            return send(res, 200, {ok: true, ...detailEntries({taskId, since, limit, levels})});
+        }
+        if (route === "/lan-sync/log/clear" && req.method === "POST") {
+            clearDetailLog();
+            return send(res, 200, {ok: true});
+        }
         send(res, 404, {ok: false, error: `unknown route ${route}`});
     } catch (e) {
         log(`error ${route}: ${(e as Error)?.stack || e}`);
@@ -880,6 +1006,7 @@ server.listen(0, "127.0.0.1", () => {
 // 空闲退出：托盘常驻（idle=0）时永不退出
 if (args.idleMinutes > 0) {
     setInterval(() => {
+        if (lanRunning()) return; // 同步任务在跑时不因空闲退出
         if (Date.now() - lastActivity > args.idleMinutes * 60000) shutdown("idle");
     }, 30000).unref();
 }

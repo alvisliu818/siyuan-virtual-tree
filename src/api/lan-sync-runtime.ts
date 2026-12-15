@@ -25,11 +25,13 @@ import {
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {deviceLocalRoot} from "../utils/sync-root";
+import {isMobileFrontend} from "../utils/platform";
 import {recordLanSyncRun} from "./lan-diagnostics";
 import type {LanSyncRunTrigger} from "./lan-diagnostics";
 import {recordLanSyncEvent} from "./lan-sync-events";
 // 局域网同步不写内容版本(见 runLanSync 内 contentHooks 注释)
 import {notifyAgentSynced} from "./lan-sync-agent";
+import {clearDetailLog, detailEntries} from "../utils/lan-detail-log";
 
 type PluginWithConfig = Plugin & {config: any};
 
@@ -237,6 +239,119 @@ export interface LanSyncRunOptions {
     budgetMs?: number;
 }
 
+// ===== 进程隔离:引擎跑在 daemon 里 =====
+//
+// 为什么不放渲染进程:插件代码和 UI 共用一条主线程,一次被云盘机会锁挡住的
+// 同步读就会把整页(连同局域网 HTTP 服务)冻住。daemon 是 ELECTRON_RUN_AS_NODE
+// 起的独立进程,页面重载/卡顿都伤不到它,这也是 Syncthing「传输与界面分离」的做法。
+const daemonSleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
+// daemon 自己也会调 runLanSync(自动续跑、定时任务),那时不能再「委派给 daemon」——
+// 否则会绕回 HTTP 自己调自己,丢掉中止信号。
+let engineHostIsDaemon = false;
+
+/** 由 daemon/main.ts 在启动时调用:标记当前进程就是后台引擎宿主。 */
+export function markLanSyncEngineInDaemon(): void {
+    engineHostIsDaemon = true;
+}
+
+function kernelApiBase(): string {
+    try {
+        return `${location.protocol}//${location.host}`;
+    } catch {
+        return "";
+    }
+}
+
+interface DaemonRunState {
+    progress?: string;
+    done?: boolean;
+    error?: string;
+    report?: unknown;
+}
+
+async function daemonCall(info: {port: number; token: string}, route: string, init: RequestInit, timeoutMs = 15000): Promise<Response> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+        return await fetch(`http://127.0.0.1:${info.port}${route}`, {
+            ...init,
+            headers: {"x-syfe-token": info.token, "Content-Type": "application/json", ...(init.headers || {})},
+            signal: ctrl.signal,
+        });
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/** 引擎能否交给 daemon:桌面端 + 未显式关闭 + daemon 起得来 */
+async function canRunInDaemon(plugin: PluginWithConfig): Promise<{port: number; token: string} | null> {
+    if (engineHostIsDaemon) return null;
+    if (isMobileFrontend()) return null;
+    if (plugin?.config?.lanSyncUseDaemon === false) return null;
+    try {
+        const {ensureDaemon} = await import("../utils/daemon-client");
+        const info = await ensureDaemon();
+        // 老 daemon 没有 /lan-sync/run:探测一次,失败就退回进程内
+        const probe = await daemonCall(info, "/lan-sync/run", {method: "POST", body: JSON.stringify({})}, 5000);
+        if (probe.status === 404) return null;
+        return {port: info.port, token: info.token};
+    } catch {
+        return null;
+    }
+}
+
+async function runLanSyncInDaemon(
+    task: LanSyncTask,
+    preview: boolean,
+    onProgress: LanSyncProgress | undefined,
+    options: LanSyncRunOptions | undefined,
+    daemon: {port: number; token: string},
+    signal: AbortSignal,
+): Promise<LanSyncReport> {
+    const body = JSON.stringify({
+        task,
+        preview,
+        choices: options?.choices,
+        budgetMs: options?.budgetMs ?? (task.remoteRootId.startsWith("agent:") ? 8 * 60_000 : 0),
+        trigger: options?.trigger,
+        kernelBase: kernelApiBase(),
+        token: String((window as any)?.siyuan?.config?.api?.token || ""),
+    });
+    const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 20000);
+    const startJson = await started.json().catch(() => null);
+    if (!started.ok || !startJson?.ok) {
+        throw new Error(`后台同步启动失败: ${startJson?.error || started.status}`);
+    }
+    let lastProgress = "";
+    let stopped = false;
+    for (;;) {
+        if (signal.aborted && !stopped) {
+            stopped = true;
+            await daemonCall(daemon, "/lan-sync/stop", {method: "POST", body: JSON.stringify({taskId: task.id})}, 8000).catch(() => undefined);
+        }
+        const resp = await daemonCall(daemon, `/lan-sync/state?taskId=${encodeURIComponent(task.id)}`, {method: "GET"}, 15000);
+        const data = await resp.json().catch(() => null);
+        if (data?.state) {
+            // 把 daemon 里的状态镜像到本窗口(侧边栏/对话框都监听这一个来源)
+            publishLanState(data.state as LanSyncRunState);
+        }
+        const job = data?.job as DaemonRunState | null;
+        if (job?.progress && job.progress !== lastProgress) {
+            lastProgress = job.progress;
+            onProgress?.(lastProgress);
+        }
+        if (job?.done) {
+            if (job.error) throw new Error(job.error);
+            return (job.report || {
+                pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [],
+                conflicts: [], conflictCopies: [], skipped: [], partial: false, cancelled: false,
+            }) as LanSyncReport;
+        }
+        await daemonSleep(600);
+    }
+}
+
 export async function runLanSync(
     plugin: PluginWithConfig,
     task: LanSyncTask,
@@ -246,6 +361,42 @@ export async function runLanSync(
 ): Promise<LanSyncReport> {
     if (runningTasks.has(task.id)) {
         throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
+    }
+    // 桌面端优先把引擎交给 daemon(独立进程),渲染层只下发任务、拉进度。
+    // daemon 不可用(移动端 / 老版本 / 起不来)时自动退回进程内执行。
+    const daemonHost = await canRunInDaemon(plugin);
+    if (daemonHost) {
+        runningTasks.add(task.id);
+        const controller = new AbortController();
+        const active: ActiveLanRun = {taskId: task.id, controller};
+        activeRuns.set(task.id, active);
+        let detachDaemonSignal: (() => void) | undefined;
+        if (options?.signal) {
+            if (options.signal.aborted) controller.abort();
+            else {
+                const forward = (): void => controller.abort();
+                options.signal.addEventListener("abort", forward, {once: true});
+                detachDaemonSignal = () => options.signal?.removeEventListener("abort", forward);
+            }
+        }
+        publishLanState({
+            taskId: task.id,
+            phase: "running",
+            message: preview ? "预览差异…" : "扫描本地与对端…(后台进程)",
+            startedAt: Date.now(),
+            preview,
+        }, true);
+        try {
+            const report = await runLanSyncInDaemon(task, preview, onProgress, options, daemonHost, controller.signal);
+            if (!preview && !report.cancelled && task.remoteRootId.startsWith("agent:")) {
+                notifyAgentSynced(task.remoteRootId, Date.now());
+            }
+            return report;
+        } finally {
+            detachDaemonSignal?.();
+            runningTasks.delete(task.id);
+            activeRuns.delete(task.id);
+        }
     }
     runningTasks.add(task.id);
     const startedAt = Date.now();
@@ -942,4 +1093,70 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
     } finally {
         releaseAutoLock(task.id, lock);
     }
+}
+
+// ===== 详细日志的读取通道 =====
+// 引擎可能跑在 daemon 里,页面读不到它的内存,所以统一从这里取:
+// daemon 在就向 daemon 拉(它自己记账),否则直接读本进程的环形缓冲。
+export interface LanLogQuery {
+    taskId?: string;
+    since?: number;
+    limit?: number;
+    levels?: string[];
+}
+
+export interface LanLogPage {
+    entries: any[];
+    lastSeq: number;
+    total: number;
+    dropped: number;
+    host: "daemon" | "local";
+}
+
+let lanLogDaemonCache: {at: number; info: {port: number; token: string} | null} | null = null;
+
+async function lanLogDaemon(plugin: PluginWithConfig): Promise<{port: number; token: string} | null> {
+    // ensureDaemon 会去探端口,不能每次轮询都调一遍
+    if (lanLogDaemonCache && Date.now() - lanLogDaemonCache.at < 30000) return lanLogDaemonCache.info;
+    let info: {port: number; token: string} | null = null;
+    try {
+        info = await canRunInDaemon(plugin);
+    } catch {
+        info = null;
+    }
+    lanLogDaemonCache = {at: Date.now(), info};
+    return info;
+}
+
+export async function fetchLanDetailLog(plugin: PluginWithConfig, q: LanLogQuery = {}): Promise<LanLogPage> {
+    const info = await lanLogDaemon(plugin);
+    if (info) {
+        try {
+            const qs = new URLSearchParams();
+            if (q.taskId) qs.set("taskId", q.taskId);
+            if (q.since) qs.set("since", String(q.since));
+            if (q.limit) qs.set("limit", String(q.limit));
+            if (q.levels?.length) qs.set("levels", q.levels.join(","));
+            const resp = await daemonCall(info, `/lan-sync/log?${qs.toString()}`, {method: "GET"}, 8000);
+            if (resp.ok) {
+                const data = await resp.json();
+                if (data?.ok) return {...data, host: "daemon"};
+            }
+        } catch {
+            // daemon 挂了就退回本进程,下一次轮询会重新探测
+            lanLogDaemonCache = null;
+        }
+    }
+    const local = detailEntries(q as any);
+    return {...local, host: "local"};
+}
+
+export async function clearLanDetailLog(plugin: PluginWithConfig): Promise<void> {
+    const info = await lanLogDaemon(plugin);
+    if (info) {
+        try {
+            await daemonCall(info, "/lan-sync/log/clear", {method: "POST", body: "{}"}, 8000);
+        } catch { /* 忽略 */ }
+    }
+    clearDetailLog();
 }

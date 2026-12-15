@@ -34,6 +34,11 @@ module.exports = (env, argv) => {
         externalsPresets: {node: true},
         resolve: {
             extensions: [".ts", ".js", ".json"],
+            // `siyuan` 只对浏览器条件导出,pure Node 里解析不了;同步引擎顺带 import
+            // 到的工具模块会用它的 UI 入口,这里统一换成空转替身。
+            alias: {
+                siyuan$: path.resolve(__dirname, "src/daemon/siyuan-stub.ts"),
+            },
         },
         module: {
             rules: [

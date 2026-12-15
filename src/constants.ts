@@ -30,6 +30,8 @@ export const NOTEBOOK_TAB_TYPE = "siyuan-file-editor-notebook";
 export const EXCALIDRAW_TAB_TYPE = "siyuan-file-editor-excalidraw";
 // 消息中心 Tab(监听思源 snackbar,按日期归档;并入自 obsidian-messages)
 export const MESSAGES_TAB_TYPE = "siyuan-file-editor-messages";
+// 局域网同步「详细日志」Tab:逐文件、逐块流水账,可按任务/级别过滤
+export const LAN_DETAIL_LOG_TAB_TYPE = "siyuan-file-editor-lan-detail-log";
 export const DOCK_TYPE = "siyuan-file-editor-dock";
 // 侧边栏「最近使用」面板(展示最近打开的文件)
 export const RECENT_DOCK_TYPE = "siyuan-file-editor-recent-dock";
