@@ -23,7 +23,10 @@ export function daemonUiCommandFile(): string {
     return path.join(daemonDataDir(), "ui-commands.jsonl");
 }
 
-function runCommand(plugin: any, cmd: string): void {
+/** 上一次已执行的「打开文档链接清单」点击 token：补投同 token 不再重复弹窗。 */
+let lastDocLinkOpenToken = "";
+
+function runCommand(plugin: any, cmd: string, token = ""): void {
     switch (cmd) {
         case "openJournals":
             try {
@@ -33,8 +36,12 @@ function runCommand(plugin: any, cmd: string): void {
             }
             break;
         case "openDocLinkPanel":
+            // 冷启动/窗口隐藏时托盘会在一分钟内反复补投同一条命令。
+            // 同一次点击(token 相同)只执行第一次，用户关掉清单弹窗后不会被补投再弹出来。
+            if (token && token === lastDocLinkOpenToken) break;
             try {
                 openDocLinkPanel(plugin);
+                if (token) lastDocLinkOpenToken = token;
             } catch (e) {
                 console.warn("[siyuan-virtual-tree] 打开文档链接清单失败:", e);
             }
@@ -114,7 +121,7 @@ export function startDaemonUiCommandWatcher(plugin: any): () => void {
                 if (!raw) continue;
                 try {
                     const msg = JSON.parse(raw);
-                    if (msg?.cmd) runCommand(plugin, String(msg.cmd));
+                    if (msg?.cmd) runCommand(plugin, String(msg.cmd), msg?.token ? String(msg.token) : "");
                 } catch {
                     // 非法行跳过，不让坏行阻塞后续命令
                 }
