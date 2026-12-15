@@ -13,7 +13,7 @@ export type SyncBadgeKind = "lan" | "od";
 export interface SyncBadgeTarget {
     kind: SyncBadgeKind;
     root: string;
-    test: (rel: string) => boolean;
+    test: (rel: string, isDir?: boolean) => boolean;
 }
 
 interface RawSyncTask {
@@ -68,7 +68,7 @@ function parseTasks(raw: unknown): RawSyncTask[] {
             || typeof (task as RawSyncTask).localRootMobile === "string"));
 }
 
-function buildTaskTest(task: RawSyncTask, config: any): (rel: string) => boolean {
+function buildTaskTest(task: RawSyncTask, config: any): (rel: string, isDir?: boolean) => boolean {
     const root = taskRoot(task);
     const scopeFilter = syncScopeFilter(
         root,
@@ -80,9 +80,13 @@ function buildTaskTest(task: RawSyncTask, config: any): (rel: string) => boolean
         excludeRules: String(task.excludeRules || ""),
         allowIgnoredPath: task.allowIgnoredPath === true,
     };
-    return (rel: string): boolean => {
+    // 目录本身不参与白名单匹配：白名单是文件扩展名正则（如 \.(md|png)$），
+    // 目录名永远不带扩展名，直接套用会导致父目录/子目录全都没有圆点。
+    // 目录只看黑名单与忽略路径，代表「这个目录在同步范围内」。
+    const allowedDirTask = {...allowedTask, includeRules: ""};
+    return (rel: string, isDir?: boolean): boolean => {
         if (scopeFilter && !scopeFilter(rel)) return false;
-        return relPathAllowed(allowedTask, rel);
+        return relPathAllowed(isDir ? allowedDirTask : allowedTask, rel);
     };
 }
 
@@ -103,7 +107,7 @@ export function collectSyncBadgeTargets(config: any): SyncBadgeTarget[] {
 }
 
 /** 某条路径命中的同步类型；同一路径可同时被局域网与 OneDrive 覆盖。 */
-export function syncBadgeKindsForPath(path: string, targets: SyncBadgeTarget[]): SyncBadgeKind[] {
+export function syncBadgeKindsForPath(path: string, targets: SyncBadgeTarget[], opts?: {isDir?: boolean}): SyncBadgeKind[] {
     if (!path || !targets.length) return [];
     // 移动端节点存的是桌面路径，先映射成镜像目录，圆点才和任务的移动端根对得上
     const targetPath = canonicalPath(deviceMirrorPath(path));
@@ -115,14 +119,15 @@ export function syncBadgeKindsForPath(path: string, targets: SyncBadgeTarget[]):
         const root = target.root;
         let rel: string | null = null;
         if (targetPath === root) {
-            rel = "";
-        } else {
-            const prefix = root + "/";
-            if (targetPath.length > root.length && targetPath.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()) {
-                rel = targetPath.slice(prefix.length);
-            }
+            // 任务根本身必然在同步范围内：白名单只约束目录里的文件，不该把根判掉
+            kinds.push(target.kind);
+            continue;
         }
-        if (rel !== null && target.test(rel)) kinds.push(target.kind);
+        const prefix = root + "/";
+        if (targetPath.length > root.length && targetPath.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()) {
+            rel = targetPath.slice(prefix.length);
+        }
+        if (rel !== null && target.test(rel, opts?.isDir)) kinds.push(target.kind);
     }
     return kinds;
 }
