@@ -55,6 +55,22 @@ function fail(msg) {
 // ---- 前置校验(安全护栏,避免误删无关目录) ----
 if (!fs.existsSync(SRC)) fail(`源目录不存在: ${SRC}`);
 if (!fs.existsSync(path.join(SRC, "index.js"))) fail(`源目录中没有 index.js,不是有效的构建产物: ${SRC}`);
+// daemon.js 是后台同步进程的入口。少了它,插件仍然能加载,但「开始同步」会静默失败
+// (只在控制台报「后台服务脚本不存在」),用户看到的就是点了没反应。
+// 构建顺序/清理竞态偶尔会把它冲掉,这里缺了就补构建,绝不让残缺产物上线。
+const DAEMON_JS = path.join(SRC, "daemon.js");
+if (!fs.existsSync(DAEMON_JS)) {
+    console.warn("[deploy] dist/daemon.js 缺失(后台同步进程),先补构建…");
+    const {spawnSync} = require("child_process");
+    const root = path.resolve(__dirname, "..");
+    const built = spawnSync(process.execPath, [
+        path.join(root, "node_modules", "webpack", "bin", "webpack.js"),
+        "--config", "webpack.daemon.config.js", "--mode", "production",
+    ], {cwd: root, stdio: "inherit"});
+    if (built.status !== 0 || !fs.existsSync(DAEMON_JS)) {
+        fail("daemon.js 构建失败,部署中止(否则开始同步会没反应)");
+    }
+}
 // 护栏保留(防止误删无关目录),但校验基准改成 plugin.json 里的名字,
 // 而不是写死某个历史名字 —— 否则改名后连部署都会被拒。
 if (path.basename(DEST) !== PLUGIN_NAME) {
