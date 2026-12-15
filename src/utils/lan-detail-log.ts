@@ -110,6 +110,8 @@ export function clearDetailLog(): void {
     ring.length = 0;
     droppedEntries = 0;
     seqCounter = 0;
+    fileQueue.length = 0;
+    bytesWritten = 0;
     // 内存环形缓冲清了,落盘的 JSONL 也要清;否则后台进程重启后
     // seedDetailLogFromFile 会把用户刚清掉的日志又贴回来。
     try {
