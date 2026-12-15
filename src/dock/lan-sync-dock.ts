@@ -38,6 +38,9 @@ import {openLanSyncEventsDialog} from "../components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "../components/lan-sync-diagnostics-dialog";
 import {openLanUnsyncedDialog} from "../components/lan-sync-unsynced-dialog";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
+import {openLanLinksDialog} from "../components/lan-links-dialog";
+import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
+import {parseLanLinks, saveLanLinks} from "../utils/lan-links";
 
 export interface IPluginForLanSync extends Plugin {
     app: any;
@@ -187,6 +190,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         <span class="block__logotext">局域网同步</span>
                     </div>
                     <span class="fn__flex-1 fn__space"></span>
+                    <span class="b3-button b3-button--text syfe-odsync__logbtn" data-action="detail-log" title="打开逐文件/逐块的详细日志页签">详细日志</span>
+                    <span class="block__icon ariaLabel" data-action="links" aria-label="连接方式(切换/新增)" data-position="north">
+                        <svg><use xlink:href="#iconLink"></use></svg>
+                    </span>
                     <span class="block__icon ariaLabel" data-action="send" aria-label="发送文件/文件夹到设备" data-position="north">
                         <svg><use xlink:href="#iconUpload"></use></svg>
                     </span>
@@ -326,7 +333,12 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 summaryEl.innerHTML = `<span>${tasks.length} 个任务</span>
                        ${auto ? `<span>· 自动 ${auto}</span>` : ""}
                        ${live ? `<span>· 实时 ${live}</span>` : ""}
-                       ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest)}</span>` : "")}`;
+                       ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest)}</span>` : "")}
+                       ${(() => {
+                           const store = parseLanLinks(plugin.config?.lanLinks);
+                           if (store.links.length < 2) return "";
+                           return `<select class="b3-select syfe-odsync__link" data-link-select="1" title="连接方式(切换后立即生效)">${store.links.map(l => `<option value="${esc(l.id)}"${l.id === store.activeId ? " selected" : ""}>${esc(l.name)}</option>`).join("")}</select>`;
+                       })()}`;
 
                 if (!tasks.length) {
                     listEl.innerHTML = `<div class="syfe-odsync__empty">
@@ -367,6 +379,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                        ${paused ? `<button class="b3-button b3-button--text" data-cancel="${esc(t.id)}">取消</button>` : ""}`}
                                 <button class="b3-button b3-button--text" data-preview="${esc(t.id)}"${busy ? " disabled" : ""}>计划同步…</button>
                                 <button class="b3-button b3-button--text" data-history="${esc(t.id)}">同步记录…</button>
+                                <button class="b3-button b3-button--text" data-detail-log="${esc(t.id)}">详细日志…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>
                             ${self._reports?.[t.id] ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}`}
@@ -666,6 +679,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     if (task) openLanSyncHistoryDialog(plugin, task);
                     return;
                 }
+                const detailLogEl = target.closest("[data-detail-log]") as HTMLElement | null;
+                if (detailLogEl) {
+                    openLanDetailLogTab(plugin as any, String(detailLogEl.dataset.detailLog || ""));
+                    return;
+                }
                 const editEl = target.closest("[data-edit]") as HTMLElement | null;
                 if (editEl) {
                     openLanSyncDialog(plugin as any);
@@ -679,6 +697,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     else if (action === "roots") openLanSyncRootsDialog(plugin as any);
                     else if (action === "refresh") render();
                     else if (action === "events") openLanSyncEventsDialog();
+                    else if (action === "detail-log") openLanDetailLogTab(plugin as any);
                     else if (action === "unsynced") openLanUnsyncedDialog(plugin as any, id => {
                         self._selected = id;
                         if (!self._plans?.[id]) void previewOne(id);
@@ -687,6 +706,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     else if (action === "diagnostics") openLanSyncDiagnosticsDialog(plugin as any);
                     else if (action === "recovery") openOdRecoveryDialog(plugin as any);
                     else if (action === "manage") openLanSyncDialog(plugin as any);
+                    else if (action === "links") openLanLinksDialog(plugin as any);
                     else if (action === "new") openLanSyncDialog(plugin as any);
                     return;
                 }
@@ -702,6 +722,18 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
 
             const changeHandler = (e: Event): void => {
                 const input = e.target as HTMLInputElement;
+                // 顶部「连接方式」下拉:切换即持久化并立即重连,不需要进设置页
+                if (input && input.tagName === "SELECT" && input.dataset.linkSelect) {
+                    const store = parseLanLinks(plugin.config?.lanLinks);
+                    if (!store.links.some(l => l.id === input.value)) return;
+                    store.activeId = input.value;
+                    void saveLanLinks(plugin as any, store).then(() => {
+                        showMessage(`已切换到「${store.links.find(l => l.id === store.activeId)?.name || ""}」`, 2500, "info");
+                        void (plugin as any).applyLanLinkChange?.();
+                        scheduleRender();
+                    });
+                    return;
+                }
                 if (!input || input.tagName !== "INPUT" || input.type !== "checkbox") return;
                 const planRow = input.closest(".syfe-odsync__row") as HTMLElement | null;
                 const planId = String(planRow?.dataset.id || self._selected || "");

@@ -28,6 +28,7 @@ import {resolveTaskSyncScope, syncScopeFilter} from "../utils/sync-scope";
 import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
 import {parseLanSharedRoots, serializeLanSharedRoots, type LanSharedRoot} from "../utils/lan-shared-roots";
 import {isMobileFrontend} from "../utils/platform";
+import {detailLog} from "../utils/lan-detail-log";
 import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 import {deleteToTrash} from "../utils/trash";
@@ -119,10 +120,23 @@ export function isTransientSyncError(e: unknown): boolean {
 // 单文件传输上限:桌面端分片后续传,不再设固定上限(实际受磁盘剩余空间与文件系统限制)。
 // 移动端仍受内核整文件 base64 通道约束,默认 20MB,可在设置里放宽到 50/100MB。
 const MAX_FILE_BYTES = Number.MAX_SAFE_INTEGER;
-// 设备隧道(agent:xxx 共享根)单文件上限。隧道写入已经改成「1MiB 分块 + 块哈希 + 断点续传」,
-// 整个文件不再塞进一条 WS 消息,所以上限可以放大;手机上仍要整文件组装后交给内核 putFile,
-// 因此保留 8MB 的保守值,超出的文件记 skipped 由 OneDrive/桌面直连处理。
-const AGENT_TUNNEL_MAX_FILE_BYTES = 8 * 1024 * 1024;
+// 设备隧道(agent:xxx 共享根)单文件上限。隧道写入是「自适应分块 + 块哈希 + 断点续传」,
+// 整个文件不再塞进一条 WS 消息;真正的天花板在接收端:手机内核只提供整文件 putFile,
+// 必须在内存里组装完整文件再交给内核,所以这里留 128MB(任务级 maxFileBytes 仍是最终生效值,
+// 例如 phone-260817 配的 100MB 会真正生效,而不会再被 8MB 截断)。
+const AGENT_TUNNEL_MAX_FILE_BYTES = 128 * 1024 * 1024;
+// 体积未知哨兵:思源内核 readDir 只给 Name/IsDir/IsSymlink/Updated,**不给 size**
+// (3.8/3.9 都是这样)。移动端走内核后端扫描时,拿不到真实体积就用 -1 明确表示「未知」。
+// 不能退回 0:0 会被当成「真实 0 字节」写进基线,下一轮本端 4MB 文件 vs 基线 0 字节
+// 就被判成「本地改过」→ 推;推完基线变真实值,远端扫描又是 0 → 「远端改过」→ 拉,
+// 如此反复来回推拉。凡是要用 size 的地方必须先过 sizeKnown()。
+const SIZE_UNKNOWN = -1;
+function sizeKnown(n: unknown): n is number {
+    return typeof n === "number" && Number.isFinite(n) && n >= 0;
+}
+function sizeLabel(n: unknown): string {
+    return sizeKnown(n) ? `${(n / 1024).toFixed(1)}KB` : "体积未知";
+}
 // 隧道分块大小:照 Syncthing 的做法按文件大小自适应(128KiB / 512KiB / 1MiB)。
 // 小文件配小块,单帧(含 base64)不超过 ~700KB —— 1.4MB 的单帧会让渲染进程
 // 在处理 self-HTTP 大包时整页卡死(实测),小块则稳定。
@@ -702,6 +716,27 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         json(res, 200, {files});
         return;
     }
+    if (pathname === "/api/lan-sync/stat" && req.method === "GET") {
+        // 单文件体积:设备隧道对端的内核 readDir 不给 size,拉取大文件前用它判断上限,
+        // 避免「体积未知」直接整文件读进内存。
+        if (await tryAgentRoute("stat", query.get("rootId") || "", {rel: query.get("path") || ""})) return;
+        const abs = findRoot(query.get("rootId") || "");
+        const rel = query.get("path") || "";
+        if (!abs || !rel || rel.includes("..")) {
+            json(res, 400, {error: "参数无效"});
+            return;
+        }
+        try {
+            const nreq = reqNode();
+            const f = nreq("fs");
+            const pathMod = nreq("path");
+            const st = f.statSync(pathMod.join(abs, rel));
+            json(res, 200, {size: st.size, mtimeMs: Math.round(st.mtimeMs)});
+        } catch {
+            json(res, 200, {size: -1, mtimeMs: 0});
+        }
+        return;
+    }
     if (pathname === "/api/lan-sync/read" && req.method === "GET") {
         // 设备隧道只能整文件转发,分片请求直接拒绝,让对端回退整文件路径
         if (query.has("offset") && findAgentForRoot(query.get("rootId") || "")) {
@@ -754,6 +789,11 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 data = f.readFileSync(full);
             }
             const st2 = f.statSync(full);
+            detailLog(netTaskId(query.get("rootId") || ""), "net", "net:read",
+                `对端读取 ${ranged ? "分片" : "整文件"} ${(data.length / 1024).toFixed(0)}KB`, {
+                    rel,
+                    data: {字节: data.length, 起点: offset, 总大小: st2.size},
+                });
             json(res, 200, {
                 data: data.toString("base64"),
                 mtimeMs: st2.mtimeMs,
@@ -875,6 +915,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 }
                 const st = f.statSync(full);
                 touchRootRevision(String(body.rootId || ""), true);
+                detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
+                    `对端分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
                 json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
                 return;
             }
@@ -888,6 +930,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             }
             const st = f.statSync(full);
             touchRootRevision(String(body.rootId || ""), true);
+            detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
+                `对端整文件写入 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
             json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
         } catch (e) {
             json(res, 500, {error: String((e as Error)?.message || e)});
@@ -1519,6 +1563,12 @@ interface SyncFs {
     stat(root: string, rel: string): Promise<FileMeta | null>;
     /** 删除单个本机文件(仅在用户确认“云端已删 → 删除本机”时调用) */
     remove?(root: string, rel: string): Promise<void>;
+    /**
+     * 直接用字节写文件(内核后端:直接建 Blob,省掉 base64 那一份额外内存)。
+     * 手机接收大文件时全靠它:100MB 的文件走 base64 会多出 ~133MB 字符串,
+     * 正好把安卓 WebView 顶到 OOM。
+     */
+    writeBytes?(root: string, rel: string, data: Uint8Array, mtimeMs: number): Promise<void>;
     // ===== 分片/断点续传(仅原生 fs 后端提供;内核后端整文件收发) =====
     /** 读取本地文件的 [offset, offset+length) 片段 */
     readRange?(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}>;
@@ -2047,6 +2097,18 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     }
     rel = String(args?.rel || "");
     if (!rel || rel.includes("..")) throw new Error("参数无效");
+    // stat:拉取前问一次真实体积(内核 readDir 不带 size,只有这里能拿到准确值)
+    if (op === "stat") {
+        try {
+            const st = await kernelSyncFs.stat(root, rel);
+            return {
+                size: st && sizeKnown(st.size) ? st.size : SIZE_UNKNOWN,
+                mtimeMs: st?.mtimeMs || 0,
+            };
+        } catch {
+            return {size: SIZE_UNKNOWN, mtimeMs: 0};
+        }
+    }
     // 出错时把 op 和相对路径带回去:同步失败信息里只有内核原文("invalid file path")
     // 时无法定位是哪个文件,排障成本极高。
     try {
@@ -2105,7 +2167,9 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             if (!st) throw new Error("没有分块会话(可能已超时),请重传");
             if (st.received !== st.size) throw new Error(`分块不完整 ${st.received}/${st.size}`);
             const hash = await sha256Hex(st.buf);
-            await kernelSyncFs.write(root, rel, bytesToBase64(st.buf), st.mtimeMs || Number(args?.mtimeMs) || 0);
+            const mtimeFinal = st.mtimeMs || Number(args?.mtimeMs) || 0;
+            if (kernelSyncFs.writeBytes) await kernelSyncFs.writeBytes(root, rel, st.buf, mtimeFinal);
+            else await kernelSyncFs.write(root, rel, bytesToBase64(st.buf), mtimeFinal);
             agentPartials.delete(key);
             const st2 = await kernelSyncFs.stat(root, rel);
             return {ok: true, size: st2?.size || st.size, mtimeMs: st2?.mtimeMs || st.mtimeMs, hash};
@@ -2212,21 +2276,21 @@ const kernelSyncFs: SyncFs = {
                 count++;
                 const updated = Number((e as any).updated);
                 let meta: FileMeta = {
-                    size: Number(e.size) || 0,
+                    // 内核 readDir 不带 size → 显式记成「未知」,绝不拿 0 冒充真实体积
+                    size: sizeKnown(Number(e.size)) ? Number(e.size) : SIZE_UNKNOWN,
                     mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : 0,
                 };
                 // 移动端 putFile 后 readDir 可能短暂返回 0 字节(目录缓存未刷新)。
-                // 但内核 readDir 本身不带 size,若对每个 0 字节文件都回读一次,
+                // 但内核 readDir 本身不带 size,若对每个文件都回读一次,
                 // 上千文件会把扫描拖到几分钟(agent 隧道 4 分钟就超时)。
-                // 因此只在「基线里这个文件原本非空」时才回读校正:
-                // 新文件(无基线)保持 0,推送时仍会正常写入。
+                // 因此只在「基线里这个文件原本非空」时才回读校正体积,
+                // 其余保持 SIZE_UNKNOWN,后续比较按 mtime 走。
                 const hint = hints?.[childRel];
-                const knownEmpty = !!hint && hint.size === 0 && hint.mtimeMs > 0 && hint.mtimeMs === meta.mtimeMs;
-                if (meta.size === 0 && !knownEmpty && hint && hint.size > 0) {
+                if (meta.size === SIZE_UNKNOWN && hint && hint.size > 0) {
                     try {
                         const probed = new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
                         meta = {...meta, size: probed.length};
-                    } catch { /* 真 0 字节或读失败,保持原值 */ }
+                    } catch { /* 读失败,保持未知 */ }
                 }
                 out[childRel] = meta;
             }
@@ -2274,19 +2338,39 @@ const kernelSyncFs: SyncFs = {
         return {dataBase64: bytesToBase64(buf), size: buf.length};
     },
     async write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void> {
+        const w = window as any;
+        const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
         await kernelEnsureDirs(root, rel);
         const fd = new FormData();
         fd.append("path", joinPath(root, rel));
         fd.append("modTime", String(Math.round(Number.isFinite(mtimeMs) && mtimeMs > 0 ? mtimeMs : Date.now())));
         fd.append("file", new Blob([base64ToBytes(dataBase64)]), "file");
-        const w = window as any;
-        const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
         const resp = await fetch("/api/file/putFile", {
             method: "POST",
             headers: token ? {Authorization: `Token ${token}`} : {}, // 不设 Content-Type,让浏览器自动加 boundary
             body: fd,
             // 手机内核偶发卡住:60s 没写完就报错,让桌面端按文件跳过,别整轮卡死
             signal: (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(60000) : undefined,
+        });
+        if (!resp.ok) throw new Error(`写入文件失败: ${rel} (HTTP ${resp.status})`);
+        const json = await resp.json();
+        if (json.code !== 0) throw new Error(json.msg || `写入文件失败: ${rel}`);
+    },
+    // 分块接收的收尾:直接把已组装好的字节交给内核,跳过 base64 中转
+    async writeBytes(root: string, rel: string, data: Uint8Array, mtimeMs: number): Promise<void> {
+        const w = window as any;
+        const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
+        await kernelEnsureDirs(root, rel);
+        const fd = new FormData();
+        fd.append("path", joinPath(root, rel));
+        fd.append("modTime", String(Math.round(Number.isFinite(mtimeMs) && mtimeMs > 0 ? mtimeMs : Date.now())));
+        fd.append("file", new Blob([data as any]), "file");
+        const resp = await fetch("/api/file/putFile", {
+            method: "POST",
+            headers: token ? {Authorization: `Token ${token}`} : {},
+            body: fd,
+            // 大文件写入时间更长:按体积放宽到 15 分钟,小文件仍 60s
+            signal: (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(data.length > 16 * 1024 * 1024 ? 900000 : 60000) : undefined,
         });
         if (!resp.ok) throw new Error(`写入文件失败: ${rel} (HTTP ${resp.status})`);
         const json = await resp.json();
@@ -2497,6 +2581,8 @@ export interface RemoteFs {
     remove(rel: string): Promise<string | void>;
     // ===== 分片/断点续传(后端不支持时引擎回退整文件) =====
     readRange?(rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs: number; eof: boolean}>;
+    /** 单文件体积(可选)。设备隧道用它补上内核 readDir 缺失的 size */
+    stat?(rel: string): Promise<{size: number; mtimeMs: number} | null>;
     uploadOffset?(rel: string, total: number, mtimeMs: number): Promise<number>;
     writeRange?(rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean}>;
     /**
@@ -2590,6 +2676,13 @@ export function syncMaxFileBytes(): number {
     return mb * 1024 * 1024;
 }
 
+/** 服务端收到的对端请求:rootId 里如果是 agent:设备:任务 就还原成任务 id,便于按任务筛日志 */
+function netTaskId(rootId: string): string {
+    const raw = String(rootId || "");
+    const m = /^agent:[^:]*:(.+)$/.exec(raw);
+    return m ? m[1] : raw;
+}
+
 // 删除语义(EasySync automatic-handling-policy 对齐,刻意不对称的安全边界):
 //   本地已删、远端还在(基线证明上次两侧都有) → 提交远端删除(用户亲手删的,可传播)
 //   远端已删、本地还在 → **绝不自动删本地**;只报告保留观察;若本地相对基线已改
@@ -2607,6 +2700,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     remote.setSignal?.(signal);
     const plan = (rel: string, kind: SyncPlanKind, l?: FileMeta, r?: FileMeta, reason?: string): void => {
         report.plan.push({path: rel, kind, size: l?.size, remoteSize: r?.size, ...(reason ? {reason} : {}), ...(choices?.[rel] ? {choice: choices[rel]} : {})});
+        // 详细日志:每一条计划都留痕,页签里能直接看到「这个文件为什么不动」
+        detailLog(taskId, kind === "skip" ? "warn" : "info", `plan:${kind}`, reason || kind, {
+            rel,
+            data: {
+                ...(l?.size !== undefined ? {本地: l.size} : {}),
+                ...(r?.size !== undefined ? {远端: r.size} : {}),
+                ...(choices?.[rel] ? {选择: choices[rel]} : {}),
+            },
+        });
     };
     const aborted = (): boolean => !!signal?.aborted;
     const checkAbort = (): boolean => {
@@ -2614,6 +2716,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.cancelled = true;
         return true;
     };
+    // 桌面端 cap = Number.MAX_SAFE_INTEGER(不设上限),直接算 MB 会印出 8589934592MB,
+    // 这种天文数字只会让人误以为配置错了,统一显示成「不限」。
+    const capLabel = cap >= Number.MAX_SAFE_INTEGER / 2 ? "不限" : `${(cap / 1048576).toFixed(0)}MB`;
+    detailLog(taskId, "info", "run-start", `${preview ? "预演" : "同步"}开始:方向 ${direction},单文件上限 ${capLabel}${budgetDeadline ? ",限时轮" : ""}`, {
+        data: {localRoot, direction, preview, capMB: capLabel, mirrorDeletes, order},
+    });
 
     // 取消可能发生在扫描/远端 list 的 await 中:网络请求被 Abort 打断后
     // 会抛 ECONNRESET 等错误,不能把它当同步失败——只要 signal 已 abort,
@@ -2702,11 +2810,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             scheduleBaselineSave(plugin);
         }
     };
-    // 同侧前后比较:有哈希用哈希,任何一侧缺哈希就回退 size+mtime
+    // 同侧前后比较:有哈希用哈希,任何一侧缺哈希就回退 size+mtime。
+    // size 任意一侧未知(SIZE_UNKNOWN,内核 readDir 不给体积)时,只比 mtime —— 未知不等于 0。
+    const sizeDiffers = (a: number, b: number): boolean => sizeKnown(a) && sizeKnown(b) && a !== b;
     const localChangedOf = (l: FileMeta, b: BaselineEntry): boolean =>
-        l.hash && b.localHash ? l.hash !== b.localHash : l.size !== b.size || l.mtimeMs !== b.localMtime;
+        l.hash && b.localHash ? l.hash !== b.localHash : sizeDiffers(l.size, b.size) || l.mtimeMs !== b.localMtime;
     const remoteChangedOf = (r: FileMeta, b: BaselineEntry): boolean =>
-        r.hash && b.remoteHash ? r.hash !== b.remoteHash : r.size !== b.remoteSize || r.mtimeMs !== b.remoteMtime;
+        r.hash && b.remoteHash ? r.hash !== b.remoteHash : sizeDiffers(r.size, b.remoteSize) || r.mtimeMs !== b.remoteMtime;
     // 未改动/跳过时顺手把补算出来的哈希写进基线(旧基线升级后下一轮即可走哈希)
     const refresh = (b: BaselineEntry, l?: FileMeta, r?: FileMeta): BaselineEntry => ({
         ...b,
@@ -2754,7 +2864,19 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
 
     // 推送(本地读→远端写→按远端真实 mtime/size/hash 记基线)
     const doPush = async (rel: string, meta: FileMeta): Promise<void> => {
+        // 本端是内核后端(手机)时扫描拿不到体积,推之前补一次 stat,否则分片/块协议都不会启用
+        if (!sizeKnown(meta.size)) {
+            try {
+                const st = await localFs.stat(localRoot, rel);
+                if (st && sizeKnown(st.size)) meta = {...meta, size: st.size};
+            } catch { /* 拿不到就按整文件推 */ }
+        }
+        if (sizeKnown(meta.size) && meta.size > cap) {
+            throw new Error(`超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+        }
         debugLanPush(`start\t${meta.size}\t${rel}`);
+        const pushT0 = Date.now();
+        detailLog(taskId, "info", "push:start", sizeLabel(meta.size), {rel, data: {字节: meta.size}});
         if (choices?.[rel] === "skip") {
             report.skipped.push(`${rel}(用户跳过)`);
             return;
@@ -2783,6 +2905,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     meta.mtimeMs,
                     sent => {
                         debugLanPush(`blk-sent\t${sent}/${meta.size}\t${rel}`);
+                        // 逐块留痕:页签里点开一个文件能看到它一块块往前推进
+                        detailLog(taskId, "block", "push:block", `${sent}/${meta.size}`, {
+                            rel,
+                            data: {已发: sent, 总: meta.size, 百分比: Math.round(sent / meta.size * 100)},
+                        });
                         const pct = Math.min(100, Math.round(sent / meta.size * 100));
                         if (pct >= lastPct + 25 || pct === 100) {
                             lastPct = pct;
@@ -2870,9 +2997,47 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 console.warn("[siyuan-file-editor] 记录同步版本失败:", rel, e);
             }
         }
+        detailLog(taskId, "info", "push:done", `完成 ${sizeLabel(meta.size)} 用时 ${Date.now() - pushT0}ms${wr?.hash ? " 已校验" : ""}`, {
+            rel,
+            data: {字节: meta.size, 毫秒: Date.now() - pushT0, 方式: streaming ? "分块流" : (streamable ? "分片续传" : "整文件")},
+        });
     };
     // 拉取(远端读→本地写 modTime 对齐→**stat 回读校验落地**,size 不符视为失败不记基线)
     const doPull = async (rel: string, rmeta: FileMeta): Promise<void> => {
+        const pullT0 = Date.now();
+        detailLog(taskId, "info", "pull:start", sizeLabel(rmeta.size), {rel, data: {字节: rmeta.size}});
+        // 对端是内核后端(手机)时扫描拿不到体积 → 先探一个字节问 total,
+        // 拿到真实体积再决定走分片续传还是整文件,避免后续记基线时写成「未知」。
+        if (!sizeKnown(rmeta.size)) {
+            // ① 直接问对端 stat(设备隧道/新对端支持)
+            if (remote.stat) {
+                try {
+                    const st = await withRetry(() => remote.stat!(rel), signal);
+                    if (st && sizeKnown(st.size)) {
+                        rmeta = {...rmeta, size: st.size, mtimeMs: st.mtimeMs || rmeta.mtimeMs};
+                        detailLog(taskId, "info", "pull:size", `对端 stat 体积 ${sizeLabel(rmeta.size)}`, {
+                            rel, data: {字节: rmeta.size},
+                        });
+                    }
+                } catch { /* 旧对端没有 stat 接口 */ }
+            }
+            // ② 仍未知:用分片读取探一字节拿 total
+            if (!sizeKnown(rmeta.size) && remote.readRange) {
+                try {
+                    const head = await withRetry(() => remote.readRange!(rel, 0, 1), signal);
+                    if (sizeKnown(Number(head.total))) {
+                        rmeta = {...rmeta, size: Number(head.total)};
+                        detailLog(taskId, "info", "pull:size", `对端探针得到体积 ${sizeLabel(rmeta.size)}`, {
+                            rel, data: {字节: rmeta.size},
+                        });
+                    }
+                } catch { /* 探不到就继续按整文件拉取,写完用实际字节数补基线 */ }
+            }
+        }
+        // 探到体积后再补一次上限判定:未知体积会绕过前面按 size 的预检
+        if (sizeKnown(rmeta.size) && rmeta.size > cap) {
+            throw new Error(`超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+        }
         if (choices?.[rel] === "skip") {
             report.skipped.push(`${rel}(用户跳过)`);
             return;
@@ -2927,6 +3092,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
             });
             if (!preview) await flushBaseline(plugin);
+            detailLog(taskId, "info", "pull:done", `完成 ${sizeLabel(rmeta.size)} 用时 ${Date.now() - pullT0}ms(分片续传)`, {
+                rel,
+                data: {字节: rmeta.size, 毫秒: Date.now() - pullT0},
+            });
             return;
         }
         if (!isMobileFrontend() && rmeta.size > LEGACY_READ_LIMIT) {
@@ -2934,25 +3103,29 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
         const buf = await withRetry(() => remote.read(rel), signal);
         const downloaded = base64ToBytes(buf.dataBase64);
+        // 体积未知的远端(手机内核)以真实下载字节数为准,而不是 0 —— 基线写 0 会导致下一轮来回推拉
+        const realSize = sizeKnown(rmeta.size) ? rmeta.size : downloaded.length;
         if (rmeta.hash && !(await verifyRemoteContentHash(downloaded, rmeta.hash))) {
             throw new Error("下载内容哈希与云端记录不一致,已拒绝写入");
         }
         await localFs.write(localRoot, rel, buf.dataBase64, buf.mtimeMs || rmeta.mtimeMs);
         const st = await localFs.stat(localRoot, rel);
-        if (!st || (rmeta.size > 0 && st.size !== rmeta.size)) {
-            throw new Error(`写入后校验失败(期望 ${rmeta.size} 字节,实际 ${st ? st.size : "无"})`);
+        if (!st || (realSize > 0 && st.size !== realSize)) {
+            throw new Error(`写入后校验失败(期望 ${realSize} 字节,实际 ${st ? st.size : "无"})`);
         }
         report.pulled.push(rel);
         if (!preview) await clearLanTombstone(plugin, taskId, rel);
         // 数据已在手,顺手算本地哈希(>8MB 不算,与 scan 口径一致)
         let localHash: string | undefined;
-        if (rmeta.size <= HASH_MAX_BYTES) {
+        if (realSize <= HASH_MAX_BYTES) {
             localHash = await sha256Hex(downloaded);
         }
         commit(rel, {
-            size: rmeta.size,
+            size: realSize,
             localMtime: st.mtimeMs,
-            remoteSize: rmeta.size,
+            // 记对端「自己声称的」体积:旧手机扫描恒为 0 时,基线也记 0 才能保持稳定,
+            // 否则每轮都会把同一个文件判成「远端改过」重复拉取
+            remoteSize: sizeKnown(rmeta.size) ? rmeta.size : realSize,
             remoteMtime: rmeta.mtimeMs,
             ...(localHash ? {localHash} : {}),
             ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
@@ -2962,11 +3135,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!preview) await flushBaseline(plugin);
         if (!preview && contentHooks?.onSyncedVersion) {
             try {
-                await contentHooks.onSyncedVersion(rel, buf.dataBase64, rmeta.size);
+                await contentHooks.onSyncedVersion(rel, buf.dataBase64, realSize);
             } catch (e) {
                 console.warn("[siyuan-file-editor] 记录同步版本失败:", rel, e);
             }
         }
+        detailLog(taskId, "info", "pull:done", `完成 ${sizeLabel(realSize)} 用时 ${Date.now() - pullT0}ms`, {
+            rel,
+            data: {字节: realSize, 毫秒: Date.now() - pullT0},
+        });
     };
 
     // ===== 冲突副本 =====
@@ -3450,6 +3627,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         baselineAll[taskId] = next;
         await flushBaseline(plugin);
     }
+    logRunSummary(taskId, report, preview);
     return report;
     } catch (e) {
         // 取消/中断/异常也要把已经提交的文件基线落盘,
@@ -3457,9 +3635,28 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!preview) await flushBaseline(plugin);
         if (aborted()) {
             report.cancelled = true;
+            logRunSummary(taskId, report, preview);
             return report;
         }
+        detailLog(taskId, "error", "run-error", `同步中断:${(e as Error)?.message || e}`, {
+            data: {已推送: report.pushed.length, 已拉取: report.pulled.length, 跳过: report.skipped.length},
+        });
         throw e;
+    }
+}
+
+/** 一轮结束的汇总:把跳过/冲突逐条列出来,页签里能看到「为什么这些没同步」 */
+function logRunSummary(taskId: string, report: LanSyncReport, preview: boolean): void {
+    const total = report.pushed.length + report.pulled.length + report.skipped.length;
+    detailLog(taskId, "info", "run-done",
+        `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
+        {data: {合计: total, 删除本端: report.deletedLocal.length, 删除远端: report.deletedRemote.length, 冲突副本: report.conflictCopies.length}});
+    if (preview) return;
+    for (const line of report.skipped) {
+        detailLog(taskId, "warn", "skip", line);
+    }
+    for (const rel of report.conflicts) {
+        detailLog(taskId, "warn", "conflict", "两侧都改过,已按策略保留副本", {rel});
     }
 }
 
@@ -3473,6 +3670,12 @@ function lanRemoteFs(task: LanSyncTask, chunked = false): RemoteFs {
         },
         write: async (rel, dataBase64, mtimeMs) => await withRetry(() => lanWrite(task, rel, dataBase64, mtimeMs)),
         remove: (rel) => withRetry(() => lanDelete(task, rel)),
+        // 设备隧道:问对端要单文件真实体积(内核 readDir 不带 size)
+        stat: async (rel) => {
+            const r = await withRetry(() => remoteJson(task, `/api/lan-sync/stat?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET", undefined, 12000));
+            const size = Number(r?.size);
+            return {size: sizeKnown(size) ? size : SIZE_UNKNOWN, mtimeMs: Number(r?.mtimeMs) || 0};
+        },
     };
     // 只有对端声明支持分片(本地根,非设备隧道)时才启用,旧版对端自动回退整文件
     if (chunked) {
@@ -3532,6 +3735,9 @@ export async function runLanSyncTask(
     // 同步期间本机写盘不是「新改动」:挂起共享根监听,避免把对端内容写回后再推给对端
     const watchHold = preview ? "" : String(task.id || "");
     if (watchHold) holdLanSyncRootWatch(watchHold);
+    detailLog(task.id, "info", "lan-start",
+        `${preview ? "预演" : "同步"}启动:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "双向"} → ${task.remoteUrl || "(设备隧道)"} / ${task.remoteRootId}`,
+        {data: {本端: localRoot, 对端: task.remoteUrl, 共享根: task.remoteRootId, 上限MB: Math.round((task.maxFileBytes || 0) / 1048576)}});
 
     try {
         onProgress?.("连接对端...");
@@ -3591,8 +3797,8 @@ export async function runLanSyncTask(
                 const configured = task.maxFileBytes && task.maxFileBytes > 0
                     ? Math.min(task.maxFileBytes, syncMaxFileBytes())
                     : syncMaxFileBytes();
-                // 设备隧道把整个文件塞进一个 WS 帧(不分片),再大就会把两端内存打爆:
-                // 统一压到 48MB。超出的文件记 skipped,用户可改用桌面端直连/OneDrive。
+                // 设备隧道走块协议(自适应块长 + 断点续传),上限只受接收端整文件组装的内存约束,
+                // 这里按 AGENT_TUNNEL_MAX_FILE_BYTES(128MB)封顶,任务自身 maxFileBytes 再取小值。
                 if (String(task.remoteRootId || "").startsWith("agent:")) {
                     return Math.min(configured, AGENT_TUNNEL_MAX_FILE_BYTES);
                 }
@@ -3605,6 +3811,11 @@ export async function runLanSyncTask(
             // 设备隧道:每次最多跑 8 分钟就开始收尾,由调用方自动续跑,避免单轮太久
             budgetMs: options?.budgetMs,
         });
+    } catch (e) {
+        // 连对端就失败(手机没开、隧道没连、共享根不匹配)也要进详细日志,
+        // 否则页签里只剩一片空白,根本看不出为什么没同步。
+        detailLog(task.id, "error", "lan-error", `同步未能开始:${(e as Error)?.message || e}`);
+        throw e;
     } finally {
         if (watchHold) releaseLanSyncRootWatch(watchHold);
         releaseAwake();
@@ -3632,3 +3843,4 @@ export function formatLanSyncReport(report: LanSyncReport): string {
     if (lines.length === 0) lines.push("两侧已一致,无需同步");
     return lines.join("\n");
 }
+

@@ -125,6 +125,8 @@ export interface EditorConfig {
     lanSyncMobileMaxMb: number;      // 移动端单文件上限(MB):20/50/100,默认 20;桌面端不限制
     lanSyncOnStartup: boolean;       // 启动后 20 秒先检查一轮自动同步任务
     lanSyncAgent: string;            // 设备隧道 agent 配置(JSON,见 api/lan-sync-agent.ts LanSyncAgentConfig)
+    /** 多套连接方式(JSON,见 utils/lan-links.ts);两端同一 pairId 为一组 */
+    lanLinks: string;
     odSyncTasks: string;             // OneDrive 云同步任务列表(JSON 数组,见 api/onedrive-sync.ts OdSyncTask)
     odSyncOnStartup: boolean;        // OneDrive 启动后立即检查一轮(关闭则等任务自己的自动间隔)
     odMobileStatusEnabled: boolean;  // 移动端右下角 OneDrive 同步状态浮标(默认关闭)
@@ -486,6 +488,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncMobileMaxMb: 20,          // 移动端整文件通道,默认保守 20MB
     lanSyncOnStartup: false,
     lanSyncAgent: "",                // 空 = agent 关闭
+    lanLinks: "",                    // 空 = 由旧配置(lanSyncPort/lanSyncToken/lanSyncAgent)迁移生成
     odSyncTasks: "",                 // 空 = 无 OneDrive 同步任务
     odSyncOnStartup: false,           // 默认不在启动后立即检查,等任务自己的自动间隔
     odMobileStatusEnabled: false,     // 移动端同步状态浮标默认关闭,避免遮挡界面

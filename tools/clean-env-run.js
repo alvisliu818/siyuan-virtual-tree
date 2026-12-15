@@ -39,6 +39,19 @@ if (pathKey && env[pathKey]) {
         .filter(p => p.length > 0 && !/safe-bin|genie-trash/i.test(p))
         .join(";");
 }
+// 部署脚本要调 powershell.exe(System32 + WindowsPowerShell\v1.0)。有些宿主
+// (IDE、agent 运行时)启动的终端 PATH 里没有 System32,这里补回去,避免
+// deploy 阶段 spawnSync powershell.exe ENOENT 直接中止。
+if (process.platform === "win32") {
+    const root = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+    const need = [path.join(root, "System32"), path.join(root, "System32", "WindowsPowerShell", "v1.0")];
+    const key = pathKey || "Path";
+    const cur = (env[key] || "").split(";").filter(Boolean);
+    for (const dir of need) {
+        if (!cur.some(p => p.toLowerCase() === dir.toLowerCase())) cur.push(dir);
+    }
+    env[key] = cur.join(";");
+}
 
 // ---- 入口解析:相对项目根或直接给绝对路径 ----
 const entryFile = path.resolve(entry);

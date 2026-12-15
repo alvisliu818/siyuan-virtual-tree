@@ -44,6 +44,7 @@ import {createNotebookTabConfig} from "./tabs/notebook-tab";
 import {createExcalidrawTabConfig, createNewExcalidraw} from "./tabs/excalidraw-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
+import {createLanDetailLogTabConfig, openLanDetailLogTab} from "./tabs/lan-detail-log-tab";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
 import {createJournalsTabConfig, openJournals} from "./tabs/journals-tab";
 import {JOURNALS_CONFIG_CHANGED_EVENT} from "./journals/view";
@@ -124,6 +125,17 @@ import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanS
 import {listLanSyncEvents} from "./api/lan-sync-events";
 import {buildLanSyncDiagnosticsReport} from "./api/lan-sync-diagnostics";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
+import {openLanLinksDialog} from "./components/lan-links-dialog";
+import {
+    activeLink,
+    applyLinksToConfig,
+    autoLinkName,
+    effectiveAgentConfig,
+    migrateLanLinks,
+    parseLanLinks,
+    saveLanLinks,
+    serializeLanLinks,
+} from "./utils/lan-links";
 import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
@@ -419,6 +431,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private startSearchBlocksInput?: HTMLInputElement;
     private startSearchWebUrlInput?: HTMLInputElement;
     private lanSyncEnabledInput?: HTMLInputElement;
+    private lanLinksInfoEl?: HTMLElement;
     private daemonAutoStartInput?: HTMLInputElement;
     private lanSyncPortInput?: HTMLInputElement;
     private lanSyncDeviceNameInput?: HTMLInputElement;
@@ -752,6 +765,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 换届自愈(与入口 banner 双保险):摘掉上一轮 bundle 残留的全局资源。
         disposeAllGlobal();
+        // 连接方式:老配置(单套端口/令牌/隧道)在这里实例化成第一条链路,
+        // 之后端口/令牌都从「当前激活的链路」读,换热点/换网段只需切换条目。
+        try {
+            const links = migrateLanLinks(this.config);
+            if (links.links.length && !parseLanLinks(this.config?.lanLinks).links.length) {
+                await saveLanLinks(this, links);
+            } else if (links.links.length) {
+                this.config = {...this.config, lanLinks: serializeLanLinks(links)};
+            }
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 初始化连接方式失败:", e);
+        }
         // 全局插件引用:局域网同步的服务端共享根/客户端令牌兜底都从这里读
         (window as any).syfePlugin = this;
         // OneDrive 凭据/任务配置在移动端同样要读:移动端的 onloadMobile 分支
@@ -765,7 +790,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // (隧道请求落本机内核 API;本机任务经 agent 注册为共享根)
         initLanSyncAgentRuntime({
             execOp: executeAgentOp,
-            getRoots: () => agentOwnRoots(parseAgentConfig(this.config?.lanSyncAgent).deviceId),
+            getRoots: () => agentOwnRoots(this.agentConfigNow().deviceId),
             onRemoteSynced: (rootId: string, ts: number) => {
                 // 对端发起并完成同步后回传时间:更新本机共享任务的「上次同步」,
                 // 否则移动端侧栏会一直显示「尚未同步」。
@@ -796,7 +821,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 手机上「作为设备接入」点开一次才连上,App 一重启隧道就断,桌面端
             // 再拉取只会看到「设备未连接」。
             try {
-                if (parseAgentConfig(this.config?.lanSyncAgent).enabled) startLanSyncAgent(this);
+                if (this.agentConfigNow().enabled) startLanSyncAgent(this);
             } catch (e) {
                 console.warn("[siyuan-virtual-tree] 移动端设备隧道启动失败:", e);
             }
@@ -976,6 +1001,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addTab(asSiyuanCustom(createDiffTabConfig(this as any)));
         // 消息中心(snackbar 归档)
         this.addTab(asSiyuanCustom(createMessagesTabConfig(this as any)));
+        this.addTab(asSiyuanCustom(createLanDetailLogTabConfig(this as any)));
         this.addTab(asSiyuanCustom(createTerminalTabConfig(this as any)));
         // 习惯与目标:全屏面板 Tab。工厂必须始终注册(布局恢复可能带着 planner 页签;
         // 功能开关只控制数据引擎与入口可见性,不控制 Tab 工厂)
@@ -2018,7 +2044,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 设备隧道 agent:移动端/桌面端都可跑(主动连到对端 server,让本机任务
         // 成为被同步的共享根 —— 手机改动由此能被桌面端拉取)。断线自动重连
-        if (parseAgentConfig(this.config.lanSyncAgent).enabled) {
+        if (this.agentConfigNow().enabled) {
             startLanSyncAgent(this);
         }
         // 记录最近使用的思源文档(必须在 loadRecents 之后注册,否则会被加载结果覆盖)
@@ -4649,6 +4675,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRow("newTab", "网页搜索 URL", "HOME 页搜索框建议列表末尾的「网页搜索」入口使用的 URL 模板,{q} 为关键词。经思源浏览器插件打开(未安装时用系统浏览器)", this.startSearchWebUrlInput);
 
         // ---------- 局域网同步 ----------
+        // 连接方式放在最前:换热点/换网段时先切这里,端口与令牌都跟着链路走
+        const lanLinksWrap = document.createElement("div");
+        lanLinksWrap.style.display = "flex";
+        lanLinksWrap.style.alignItems = "center";
+        lanLinksWrap.style.gap = "8px";
+        this.lanLinksInfoEl = document.createElement("span");
+        this.lanLinksInfoEl.style.color = "var(--b3-theme-on-surface-light)";
+        this.lanLinksInfoEl.style.fontSize = "12px";
+        const lanLinksBtn = document.createElement("button");
+        lanLinksBtn.className = "b3-button b3-button--outline";
+        lanLinksBtn.textContent = "连接方式…";
+        lanLinksBtn.addEventListener("click", () => openLanLinksDialog(this as any));
+        lanLinksWrap.appendChild(lanLinksBtn);
+        lanLinksWrap.appendChild(this.lanLinksInfoEl);
+        addRow("lanSync", "连接方式", "一对设备可以存多条链路(热点/Wi-Fi/USB/办公室),点一下即切换并记住;两端靠「配对码」成组,名字默认自动生成,双击可改名", lanLinksWrap);
+        this.renderLanLinksInfo();
+
         this.lanSyncEnabledInput = document.createElement("input");
         this.lanSyncEnabledInput.type = "checkbox";
         this.lanSyncEnabledInput.className = "b3-switch";
@@ -5000,12 +5043,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         if (this.mobileKeepScreenAwakeInput) this.mobileKeepScreenAwakeInput.checked = this.config.mobileKeepScreenAwake === true;
         {
-            const agent = parseAgentConfig(this.config.lanSyncAgent);
+            const agent = this.agentConfigNow();
             if (this.lanSyncAgentEnabledInput) this.lanSyncAgentEnabledInput.checked = agent.enabled;
             if (this.lanSyncAgentUrlInput) this.lanSyncAgentUrlInput.value = agent.serverUrl;
             if (this.lanSyncAgentTokenInput) this.lanSyncAgentTokenInput.value = agent.token;
             if (this.lanSyncAgentDeviceInput) this.lanSyncAgentDeviceInput.value = agent.device;
         }
+        this.renderLanLinksInfo();
         if (this.marketTopBarIconInput) this.marketTopBarIconInput.checked = this.config.marketTopBarIcon !== false;
         if (this.newTabShowPinnedInput) this.newTabShowPinnedInput.checked = this.config.newTabShowPinned !== false;
         if (this.newTabShowRecentInput) this.newTabShowRecentInput.checked = this.config.newTabShowRecent !== false;
@@ -5299,6 +5343,76 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         el.appendChild(bottom);
     }
 
+    // ===== 连接方式 =====
+
+    /** 当前生效的 agent 配置:优先取激活的接入链路,没有链路时退回旧字段 */
+    private agentConfigNow(): {enabled: boolean; serverUrl: string; token: string; device: string; deviceId: string} {
+        return effectiveAgentConfig(this.config, parseLanLinks(this.config?.lanLinks));
+    }
+
+    /** 设置页顶部的一行摘要:当前用哪条链路 */
+    private renderLanLinksInfo(): void {
+        const el = this.lanLinksInfoEl;
+        if (!el) return;
+        const store = parseLanLinks(this.config?.lanLinks);
+        if (!store.links.length) {
+            el.textContent = "还没有连接方式(保存设置后会按当前端口/令牌自动生成一条)";
+            return;
+        }
+        const current = store.links.find(l => l.id === store.activeId) || store.links[0];
+        const groupCount = new Set(store.links.map(l => l.pairId || l.id)).size;
+        const samePair = store.links.filter(l => (l.pairId || l.id) === (current?.pairId || current?.id));
+        el.textContent = `当前:${current.name}${samePair.length > 1 ? " · 两端已同组" : ""} · 共 ${store.links.length} 条/${groupCount} 组`;
+    }
+
+    /** 设置页的端口/令牌/隧道地址回写到激活链路(改了值等于改这条链路) */
+    private syncLanLinksFromSettings(): void {
+        const store = parseLanLinks(this.config?.lanLinks);
+        if (!store.links.length) return;
+        const server = activeLink(store, "server");
+        if (server && !isMobileFrontend()) {
+            if (Number(this.config.lanSyncPort) > 0) server.port = Number(this.config.lanSyncPort);
+            server.token = String(this.config.lanSyncToken || "");
+            if (server.autoName) server.name = autoLinkName(server);
+        }
+        const agentLink = activeLink(store, "agent");
+        const uiAgent = parseAgentConfig(this.config.lanSyncAgent);
+        if (agentLink) {
+            agentLink.url = uiAgent.serverUrl;
+            agentLink.token = uiAgent.token;
+            if (uiAgent.device) agentLink.deviceName = uiAgent.device;
+            if (uiAgent.deviceId) agentLink.deviceId = uiAgent.deviceId;
+            if (agentLink.autoName) agentLink.name = autoLinkName(agentLink);
+        }
+        applyLinksToConfig(this.config, store);
+    }
+
+    /** 切换链路后立即生效:服务端按新端口重启,隧道按新地址重连 */
+    async applyLanLinkChange(): Promise<void> {
+        this.renderLanLinksInfo();
+        if (!isMobileFrontend()) {
+            try {
+                stopLanSyncServer();
+            } catch {
+                // 原本就没跑
+            }
+            if (this.config.lanSyncEnabled === true) {
+                try {
+                    await startLanSyncServer(this);
+                } catch (e) {
+                    console.error("[siyuan-virtual-tree] 切换连接方式后重启服务失败:", e);
+                    showMessage(`服务端未能按新连接方式启动:${(e as Error)?.message || e}`, 5000, "error");
+                }
+            }
+        }
+        try {
+            stopLanSyncAgent();
+        } catch {
+            // 原本就没跑
+        }
+        if (this.agentConfigNow().enabled) startLanSyncAgent(this);
+    }
+
     // 保存设置
     private async saveSettings(): Promise<void> {
         const prevDaemonAutoStart = (() => {
@@ -5436,8 +5550,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 serverUrl: (this.lanSyncAgentUrlInput?.value || "").trim(),
                 token: (this.lanSyncAgentTokenInput?.value || "").trim(),
                 device: (this.lanSyncAgentDeviceInput?.value || "").trim() || "设备",
-                deviceId: parseAgentConfig(this.config.lanSyncAgent).deviceId,
+                deviceId: this.agentConfigNow().deviceId,
             }),
+            // 连接方式列表由「连接方式」对话框维护,这里原样带回
+            lanLinks: this.config.lanLinks || "",
             newTabShowPinned: this.newTabShowPinnedInput?.checked ?? true,
             newTabShowRecent: this.newTabShowRecentInput?.checked ?? true,
             newTabShowFavorites: this.newTabShowFavoritesInput?.checked ?? true,
@@ -5503,6 +5619,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 defaultExpandLevel: parseInt(this.mountTreeRelationExpandInput?.value || "1", 10) || 0,
             },
         };
+        // 连接方式:设置页上的端口/令牌/隧道地址回写到「当前激活的链路」,
+        // 这样改端口或令牌等于改这条链路本身,切换回来还是同一套值。
+        this.syncLanLinksFromSettings();
         // 默认运行内核:写注册表全局默认并持久化;变了就废弃现有内核实例,
         // 让下一次运行直接用新环境(旧实例留着会在旧环境里继续跑,违背"默认"预期)
         try {

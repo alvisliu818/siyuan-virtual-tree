@@ -1,0 +1,243 @@
+// 「连接方式」管理对话框:一条链路 = 一组(电脑端 + 手机端),可增删、改名、切换。
+//
+// 交互刻意做轻:列表点一下即切换(记住选择),名称支持双击改名,
+// 自动命名开着时名字随地址变化,手动改名后固定在手动值。
+import {Dialog, showMessage} from "siyuan";
+import {
+    LanLink,
+    LanLinkRole,
+    LanLinksStore,
+    addLink,
+    autoLinkName,
+    buildLinkTicket,
+    localLanIPv4,
+    parseLinkTicket,
+    parseLanLinks,
+    removeLink,
+    saveLanLinks,
+} from "../utils/lan-links";
+
+export interface ILanLinksHost {
+    config: any;
+    /** 切换链路后重启服务端/隧道(由插件实现) */
+    applyLanLinkChange?: () => Promise<void> | void;
+}
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function groupLinks(store: LanLinksStore): Array<{pairId: string; links: LanLink[]}> {
+    const map = new Map<string, LanLink[]>();
+    for (const link of store.links) {
+        const key = link.pairId || link.id;
+        const list = map.get(key) || [];
+        list.push(link);
+        map.set(key, list);
+    }
+    return [...map.entries()].map(([pairId, links]) => ({pairId, links}));
+}
+
+export function openLanLinksDialog(plugin: ILanLinksHost): void {
+    const store = () => parseLanLinks(plugin.config?.lanLinks);
+    const save = async (next: LanLinksStore, restart = true): Promise<void> => {
+        await saveLanLinks(plugin, next);
+        if (restart) await plugin.applyLanLinkChange?.();
+    };
+
+    const dialog = new Dialog({
+        title: "连接方式",
+        width: "640px",
+        height: "620px",
+        content: `<div class="b3-dialog__content syfe-lanlinks">
+            <div class="syfe-lanlinks__tip">同一条链路在两端各存一份,靠「配对码」成组;点一行即切换并记住。</div>
+            <div class="syfe-lanlinks__list"></div>
+            <div class="syfe-lanlinks__add">
+                <div class="syfe-lanlinks__addtitle">新增连接方式</div>
+                <div class="syfe-lanlinks__form">
+                    <select class="b3-select" data-field="role">
+                        <option value="agent">本机接入对端(手机/另一台电脑)</option>
+                        <option value="server">本机作为服务端(桌面端)</option>
+                    </select>
+                    <input class="b3-text-field" data-field="url" placeholder="http://192.168.86.58:39199" />
+                    <input class="b3-text-field" data-field="token" placeholder="同步令牌(两端相同 = 自动同组)" />
+                    <input class="b3-text-field" data-field="port" placeholder="监听端口(服务端用,默认 39199)" />
+                    <input class="b3-text-field" data-field="device" placeholder="设备名(接入端用,如 我的手机)" />
+                    <label class="syfe-lanlinks__auto"><input type="checkbox" data-field="autoName" checked /> 自动命名</label>
+                    <button class="b3-button b3-button--outline" data-action="add">添加</button>
+                </div>
+                <div class="syfe-lanlinks__import">
+                    <input class="b3-text-field" data-field="ticket" placeholder="粘贴对端的连接串(自动补齐地址/端口/令牌并同组)" />
+                    <button class="b3-button b3-button--text" data-action="import">导入</button>
+                </div>
+            </div>
+        </div>`,
+    });
+
+    const root = dialog.element;
+    const listEl = root.querySelector(".syfe-lanlinks__list") as HTMLElement;
+    const field = (name: string): HTMLInputElement => root.querySelector(`[data-field="${name}"]`) as HTMLInputElement;
+
+    const render = (): void => {
+        const current = store();
+        const groups = groupLinks(current);
+        if (!groups.length) {
+            listEl.innerHTML = `<div class="syfe-lanlinks__empty">还没有连接方式,在下面新增一条,或从对端粘贴连接串导入</div>`;
+            return;
+        }
+        listEl.innerHTML = groups.map(g => {
+            const isPair = g.links.length > 1;
+            const rows = g.links.map(link => {
+                const active = link.id === current.activeId;
+                const roleLabel = link.role === "server" ? "电脑端" : "手机端";
+                const target = link.role === "server"
+                    ? (link.url || `端口 ${link.port || 39199}`)
+                    : (link.url || "未填地址");
+                const lastOk = link.lastOkAt ? new Date(link.lastOkAt).toLocaleString() : "从未连上";
+                return `<div class="syfe-lanlinks__row${active ? " syfe-lanlinks__row--on" : ""}" data-id="${esc(link.id)}">
+                    <span class="syfe-lanlinks__role syfe-lanlinks__role--${link.role}">${roleLabel}</span>
+                    <span class="syfe-lanlinks__name" data-rename="${esc(link.id)}" title="双击改名">${esc(link.name || autoLinkName(link))}</span>
+                    <span class="syfe-lanlinks__url" title="${esc(link.token ? "令牌已设置" : "未设置令牌")}">${esc(target)}</span>
+                    <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}</span>
+                    <span class="syfe-lanlinks__ops">
+                        <button class="b3-button b3-button--text" data-use="${esc(link.id)}"${active ? " disabled" : ""}>使用</button>
+                        <button class="b3-button b3-button--text" data-auto="${esc(link.id)}">${link.autoName ? "自动" : "手动"}</button>
+                        <button class="b3-button b3-button--text" data-copy="${esc(link.id)}">连接串</button>
+                        <button class="b3-button b3-button--text" data-del="${esc(link.id)}">删除</button>
+                    </span>
+                </div>`;
+            }).join("");
+            return `<div class="syfe-lanlinks__group">
+                <div class="syfe-lanlinks__grouphead">配对组 ${esc(g.pairId.slice(-6))}${isPair ? " · 两端已同组" : " · 仅本端"}</div>
+                ${rows}
+            </div>`;
+        }).join("");
+    };
+
+    root.addEventListener("click", async (e: MouseEvent) => {
+        const el = e.target as HTMLElement;
+        const btn = el.closest("button") as HTMLButtonElement | null;
+        const action = btn?.dataset.action;
+        const current = store();
+
+        if (action === "add") {
+            const role = (field("role").value === "server" ? "server" : "agent") as LanLinkRole;
+            const url = field("url").value.trim();
+            const token = field("token").value.trim();
+            if (!url && !token) {
+                showMessage("至少填地址或令牌", 2500, "error");
+                return;
+            }
+            const link = addLink(current, role, {
+                url, token,
+                port: Number(field("port").value) || undefined,
+                deviceName: field("device").value.trim(),
+                autoName: field("autoName").checked,
+            });
+            if (!current.activeId) current.activeId = link.id;
+            await save(current);
+            render();
+            showMessage(`已添加:${link.name}`, 2500, "info");
+            return;
+        }
+        if (action === "import") {
+            const ticket = parseLinkTicket(field("ticket").value);
+            if (!ticket) {
+                showMessage("连接串格式不对(应是对端「连接串」按钮复制的内容)", 3000, "error");
+                return;
+            }
+            const link = addLink(current, "agent", {
+                ...ticket,
+                url: ticket.url || "",
+                autoName: field("autoName").checked,
+            });
+            current.activeId = link.id;
+            await save(current);
+            render();
+            showMessage(`已导入并切换:${link.name}`, 3000, "info");
+            return;
+        }
+        const useEl = el.closest("[data-use]") as HTMLElement | null;
+        if (useEl) {
+            const id = String(useEl.dataset.use || "");
+            current.activeId = id;
+            await save(current);
+            render();
+            return;
+        }
+        const autoEl = el.closest("[data-auto]") as HTMLElement | null;
+        if (autoEl) {
+            const link = current.links.find(l => l.id === String(autoEl.dataset.auto || ""));
+            if (!link) return;
+            link.autoName = !link.autoName;
+            // 切回自动时立刻按地址重算一次名字
+            if (link.autoName) link.name = autoLinkName(link);
+            await save(current, false);
+            render();
+            return;
+        }
+        const copyEl = el.closest("[data-copy]") as HTMLElement | null;
+        if (copyEl) {
+            const link = current.links.find(l => l.id === String(copyEl.dataset.copy || ""));
+            if (!link) return;
+            const text = buildLinkTicket(link);
+            try {
+                await navigator.clipboard.writeText(text);
+                showMessage("连接串已复制,粘到对端「导入」即可同组", 3000, "info");
+            } catch (err) {
+                showMessage(`复制失败: ${(err as Error)?.message || err}`, 3000, "error");
+            }
+            return;
+        }
+        const delEl = el.closest("[data-del]") as HTMLElement | null;
+        if (delEl) {
+            const id = String(delEl.dataset.del || "");
+            const link = current.links.find(l => l.id === id);
+            if (!link) return;
+            removeLink(current, id);
+            await save(current);
+            render();
+            showMessage(`已删除:${link.name}`, 2500, "info");
+            return;
+        }
+    });
+
+    // 双击名称改名:改为手动命名,空值则回到自动命名
+    root.addEventListener("dblclick", async (e: MouseEvent) => {
+        const el = (e.target as HTMLElement).closest("[data-rename]") as HTMLElement | null;
+        if (!el) return;
+        const current = store();
+        const link = current.links.find(l => l.id === String(el.dataset.rename || ""));
+        if (!link) return;
+        const next = window.prompt("连接方式名称(留空 = 自动命名)", link.name || autoLinkName(link));
+        if (next === null) return;
+        const name = next.trim();
+        if (!name) {
+            link.autoName = true;
+            link.name = autoLinkName(link);
+        } else {
+            link.autoName = false;
+            link.name = name;
+        }
+        await save(current, false);
+        render();
+    });
+
+    // 服务端链路给个地址提示:本机网卡地址可直接点选填入
+    const urlInput = field("url");
+    const ips = localLanIPv4();
+    if (ips.length) {
+        const tip = document.createElement("div");
+        tip.className = "syfe-lanlinks__ips";
+        tip.innerHTML = `本机地址:${ips.map(ip => `<span class="syfe-lanlinks__ip" data-ip="${esc(ip)}">${esc(ip)}</span>`).join("")}`;
+        listEl.parentElement?.insertBefore(tip, listEl);
+        tip.addEventListener("click", (e) => {
+            const ip = (e.target as HTMLElement).dataset.ip;
+            if (!ip) return;
+            const port = field("port").value.trim() || String(plugin.config?.lanSyncPort || 39199);
+            urlInput.value = `http://${ip}:${port}`;
+        });
+    }
+
+    render();
+}

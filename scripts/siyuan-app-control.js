@@ -25,8 +25,13 @@ function psSingleQuote(value) {
 }
 
 function runPowerShell(script, timeout) {
+    // 有些宿主(IDE / agent 运行时)的 PATH 里没有 System32,直接 spawn “powershell.exe”
+    // 会报 ENOENT。这里显式用绝对路径,找不到再退回 PATH 查找。
+    const root = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+    const abs = path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const bin = require("fs").existsSync(abs) ? abs : "powershell.exe";
     return execFileSync(
-        "powershell.exe",
+        bin,
         ["-NoProfile", "-NonInteractive", "-Command", script],
         {encoding: "utf8", timeout, windowsHide: true},
     ).trim();
