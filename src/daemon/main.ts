@@ -31,7 +31,7 @@ import {cleanOcrEnv, ocrEngineRoot, ocrVenvPython, resolveUvPath, toOcrLines} fr
 import {OCR_ONE_SHOT_SOURCE, OCR_WORKER_SOURCE} from "../utils/ocr-scripts";
 import {getLanSyncState, isLanTaskRunning, markLanSyncEngineInDaemon, runLanSync} from "../api/lan-sync-runtime";
 import type {LanSyncTask} from "../api/lan-sync";
-import {clearDetailLog, detailEntries} from "../utils/lan-detail-log";
+import {clearDetailLog, detailEntries, seedDetailLogFromFile} from "../utils/lan-detail-log";
 
 declare const __SYFE_VERSION__: string | undefined;
 
@@ -104,6 +104,9 @@ setLanHost({
     token: kernelApiToken(),
     workspaceDir: args.workspace,
 });
+// 后台进程重启后把上一段落盘日志回填,否则「同步详细日志」页签会空白,
+// 用户会以为日志功能没了。
+seedDetailLogFromFile(args.workspace);
 markLanSyncEngineInDaemon();
 
 // ===== 日志（超过 2MB 直接截断，不做多份轮转） =====
