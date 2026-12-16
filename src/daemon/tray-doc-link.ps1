@@ -3,6 +3,7 @@
     [string]$Workspace = "",
     [string]$Exe = "",
     [string]$Icon = "",
+    [string]$ExtraArgs = "",
     [ValidateSet("existing", "new")][string]$Mode = "existing",
     [string]$TestDocId = "",
     [string]$TestNewTitle = "",
@@ -36,13 +37,23 @@ Trace "start pid=$PID mode=$Mode kernel=$KernelPort"
 # 产物缓存在 %LOCALAPPDATA%\SyfeDocLink，源码哈希变化才重编译。
 $script:launcherSource = @'
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Management;
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using Microsoft.Win32;
 
 internal static class SyfeOpen
 {
+    private static string LinkDir()
+    {
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SyfeDocLink");
+    }
+
     private static string Esc(string s)
     {
         if (s == null) return "";
@@ -58,6 +69,291 @@ internal static class SyfeOpen
             else b.Append(c);
         }
         return b.ToString();
+    }
+
+    private static void Log(string msg)
+    {
+        try
+        {
+            string dir = LinkDir();
+            Directory.CreateDirectory(dir);
+            string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + msg + "\r\n";
+            File.AppendAllText(Path.Combine(dir, "launcher.log"), line, new UTF8Encoding(false));
+        }
+        catch
+        {
+        }
+    }
+
+    private static string UnescapeJson(string s)
+    {
+        if (s == null) return "";
+        return s.Replace("\\\\", "\\").Replace("\\\"", "\"").Replace("\\/", "/");
+    }
+
+    private static string ReadConfigValue(string text, string key)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        Match m = Regex.Match(text, "\"" + Regex.Escape(key) + "\"\\s*:\\s*(?:\"((?:\\\\.|[^\"])*)\"|(\\d+))", RegexOptions.IgnoreCase);
+        if (!m.Success) return "";
+        if (m.Groups[1].Success && m.Groups[1].Value.Length > 0) return UnescapeJson(m.Groups[1].Value);
+        return m.Groups[2].Success ? m.Groups[2].Value : "";
+    }
+
+    private static string LastWorkspace()
+    {
+        try
+        {
+            string cfgDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "siyuan");
+            string p = Path.Combine(cfgDir, "workspace.json");
+            if (!File.Exists(p)) return "";
+            string text = File.ReadAllText(p, Encoding.UTF8);
+            MatchCollection ms = Regex.Matches(text, "\"((?:\\\\.|[^\"])*)\"");
+            for (int i = ms.Count - 1; i >= 0; i--)
+            {
+                string ws = UnescapeJson(ms[i].Groups[1].Value);
+                if (ws.Length > 0 && Directory.Exists(ws) && File.Exists(Path.Combine(ws, "conf", "conf.json")))
+                    return ws;
+            }
+        }
+        catch
+        {
+        }
+        return "";
+    }
+
+    private static string FindExeFromRegistry()
+    {
+        string[] keys = new string[]
+        {
+            @"HKCU\Software\Classes\siyuan\shell\open\command",
+            @"HKLM\SOFTWARE\Classes\siyuan\shell\open\command",
+            @"HKLM\SOFTWARE\WOW6432Node\Classes\siyuan\shell\open\command"
+        };
+        foreach (string k in keys)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(k.Replace(@"HKCU\", "")) ?? Registry.LocalMachine.OpenSubKey(k.Replace(@"HKLM\", "")))
+                {
+                    if (key == null) continue;
+                    string val = key.GetValue("") as string;
+                    if (string.IsNullOrEmpty(val)) continue;
+                    Match m = Regex.Match(val, "\"([^\"]+\\.exe)\"|^([^\\s]+\\.exe)", RegexOptions.IgnoreCase);
+                    if (!m.Success) continue;
+                    string exe = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                    if (File.Exists(exe)) return exe;
+                }
+            }
+            catch
+            {
+            }
+        }
+        return "";
+    }
+
+    private static bool KernelHealthy(int port)
+    {
+        if (port <= 0 || port > 65535) return false;
+        try
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port.ToString() + "/api/system/version");
+            req.Method = "GET";
+            req.Timeout = 1000;
+            req.ReadWriteTimeout = 1000;
+            req.Proxy = null;
+            req.KeepAlive = false;
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            {
+                return (int)resp.StatusCode == 200;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private sealed class ProcEntry
+    {
+        public int Pid;
+        public string Name;
+        public string Cmd;
+    }
+
+    private static List<ProcEntry> ListProcesses()
+    {
+        List<ProcEntry> list = new List<ProcEntry>();
+        try
+        {
+            using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
+                "SELECT ProcessId, Name, CommandLine FROM Win32_Process WHERE Name='SiYuan.exe' OR Name='SiYuan-Kernel.exe'"))
+            {
+                foreach (ManagementObject mo in searcher.Get())
+                {
+                    try
+                    {
+                        ProcEntry p = new ProcEntry();
+                        p.Pid = Convert.ToInt32(mo["ProcessId"]);
+                        p.Name = Convert.ToString(mo["Name"]);
+                        p.Cmd = Convert.ToString(mo["CommandLine"]);
+                        list.Add(p);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+        return list;
+    }
+
+    private static bool IsMainProcess(ProcEntry p)
+    {
+        if (!string.Equals(p.Name, "SiYuan.exe", StringComparison.OrdinalIgnoreCase)) return false;
+        string c = (p.Cmd ?? "").ToLowerInvariant();
+        if (c.Contains("--type=")) return false;
+        if (c.Contains("daemon.js")) return false;
+        if (c.Contains("tray.ps1")) return false;
+        if (c.Contains("tray-doc-link.ps1")) return false;
+        if (c.Contains("syfe-open")) return false;
+        return true;
+    }
+
+    private static bool IsKernelProcess(ProcEntry p)
+    {
+        return string.Equals(p.Name, "SiYuan-Kernel.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class Target
+    {
+        public string Workspace = "";
+        public string Exe = "";
+        public int Port = 0;
+        public string RemoteDebugArg = "";
+        public string PortArg = "";
+        public string ExtraArgs = "";
+        public List<int> Ports = new List<int>();
+    }
+
+    private static Target LoadTarget()
+    {
+        Target t = new Target();
+        try
+        {
+            string p = Path.Combine(LinkDir(), "target.json");
+            if (File.Exists(p))
+            {
+                string text = File.ReadAllText(p, Encoding.UTF8);
+                t.Workspace = ReadConfigValue(text, "workspace");
+                t.Exe = ReadConfigValue(text, "exe");
+                t.ExtraArgs = ReadConfigValue(text, "extraArgs");
+                string ps = ReadConfigValue(text, "port");
+                int port;
+                if (int.TryParse(ps, out port)) t.Port = port;
+            }
+        }
+        catch
+        {
+        }
+        if (string.IsNullOrEmpty(t.Workspace)) t.Workspace = LastWorkspace();
+        if (string.IsNullOrEmpty(t.Exe)) t.Exe = FindExeFromRegistry();
+        if (t.Port > 0) t.Ports.Add(t.Port);
+        return t;
+    }
+
+    private static void AddPort(List<int> ports, int port)
+    {
+        if (port > 0 && port <= 65535 && !ports.Contains(port)) ports.Add(port);
+    }
+
+    private static void ReadProcessHints(Target t, List<ProcEntry> procs)
+    {
+        foreach (ProcEntry p in procs)
+        {
+            string cmd = p.Cmd ?? "";
+            if (IsMainProcess(p))
+            {
+                Match mp = Regex.Match(cmd, "--port[= ]\"?(\\d+)", RegexOptions.IgnoreCase);
+                int port;
+                if (mp.Success && int.TryParse(mp.Groups[1].Value, out port)) { AddPort(t.Ports, port); t.PortArg = "--port=" + port.ToString(); }
+                Match mw = Regex.Match(cmd, "--workspace[= ]\"?([^\"]+)\"?", RegexOptions.IgnoreCase);
+                if (mw.Success && string.IsNullOrEmpty(t.Workspace))
+                {
+                    string ws = mw.Groups[1].Value.Trim().TrimEnd('"');
+                    if (Directory.Exists(ws)) t.Workspace = ws;
+                }
+                Match md = Regex.Match(cmd, "(--remote-debugging-port[= ]\"?\\d+\"?)", RegexOptions.IgnoreCase);
+                if (md.Success) t.RemoteDebugArg = md.Groups[1].Value;
+            }
+            else if (IsKernelProcess(p))
+            {
+                Match mp2 = Regex.Match(cmd, "--port[= ](\\d+)", RegexOptions.IgnoreCase);
+                int port2;
+                if (mp2.Success && int.TryParse(mp2.Groups[1].Value, out port2)) AddPort(t.Ports, port2);
+                Match mw2 = Regex.Match(cmd, "--workspace[= ]\"?([^\"]+)\"?", RegexOptions.IgnoreCase);
+                if (mw2.Success && string.IsNullOrEmpty(t.Workspace))
+                {
+                    string ws = mw2.Groups[1].Value.Trim().TrimEnd('"');
+                    if (Directory.Exists(ws)) t.Workspace = ws;
+                }
+            }
+        }
+    }
+
+    private static bool AnyHealthy(Target t)
+    {
+        foreach (int port in t.Ports)
+        {
+            if (KernelHealthy(port)) return true;
+        }
+        return false;
+    }
+
+    private static void OpenDeepLink(string docId)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("siyuan://blocks/" + docId) { UseShellExecute = true });
+        }
+        catch (Exception e)
+        {
+            Log("start-protocol-failed: " + e.Message);
+        }
+    }
+
+    private static void KillZombie(List<ProcEntry> procs, string reason)
+    {
+        foreach (ProcEntry p in procs)
+        {
+            if (!IsMainProcess(p)) continue;
+            try
+            {
+                Process.GetProcessById(p.Pid).Kill();
+                Log("killed-main pid=" + p.Pid + " reason=" + reason);
+            }
+            catch
+            {
+            }
+        }
+        Thread.Sleep(600);
+        List<ProcEntry> after = ListProcesses();
+        foreach (ProcEntry p in after)
+        {
+            if (!IsKernelProcess(p)) continue;
+            try
+            {
+                Process.GetProcessById(p.Pid).Kill();
+                Log("killed-kernel pid=" + p.Pid);
+            }
+            catch
+            {
+            }
+        }
+        Thread.Sleep(400);
     }
 
     [STAThread]
@@ -81,7 +377,7 @@ internal static class SyfeOpen
             long ts = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
             try
             {
-                string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SyfeDocLink");
+                string logDir = LinkDir();
                 Directory.CreateDirectory(logDir);
                 string line = "{\"docId\":\"" + Esc(docId) + "\",\"path\":\"" + Esc(file)
                     + "\",\"dir\":\"" + Esc(dir) + "\",\"title\":\"" + Esc(Path.GetFileNameWithoutExtension(file))
@@ -91,13 +387,112 @@ internal static class SyfeOpen
             catch
             {
             }
-            if (docId != null && Environment.GetEnvironmentVariable("SYFE_LINK_DRY") != "1")
+            if (docId == null) return;
+            if (Environment.GetEnvironmentVariable("SYFE_LINK_DRY") == "1") return;
+
+            Target t = LoadTarget();
+            AddPort(t.Ports, 6806);
+            AddPort(t.Ports, 6807);
+            AddPort(t.Ports, 6808);
+
+            if (AnyHealthy(t))
             {
-                Process.Start(new ProcessStartInfo("siyuan://blocks/" + docId) { UseShellExecute = true });
+                Log("open healthy port=" + t.Ports[0].ToString() + " doc=" + docId);
+                OpenDeepLink(docId);
+                return;
             }
+
+            List<ProcEntry> procs = ListProcesses();
+            ReadProcessHints(t, procs);
+            if (AnyHealthy(t))
+            {
+                Log("open healthy-after-hints doc=" + docId);
+                OpenDeepLink(docId);
+                return;
+            }
+
+            bool hasMain = false;
+            foreach (ProcEntry p in procs) { if (IsMainProcess(p)) { hasMain = true; break; } }
+
+            if (hasMain)
+            {
+                // 可能刚启动，给内核一点时间
+                for (int i = 0; i < 10; i++)
+                {
+                    Thread.Sleep(500);
+                    if (AnyHealthy(t))
+                    {
+                        Log("open healthy-after-wait doc=" + docId);
+                        OpenDeepLink(docId);
+                        return;
+                    }
+                }
+            }
+
+            // 内核无响应：要么思源没开，要么主进程还挂着但白屏/内核已退出
+            if (hasMain)
+            {
+                Log("kernel-unhealthy restart-zombie doc=" + docId);
+                KillZombie(procs, "kernel-unhealthy");
+                procs = ListProcesses();
+            }
+
+            if (string.IsNullOrEmpty(t.Exe) || !File.Exists(t.Exe))
+            {
+                Log("no-exe fallback-protocol doc=" + docId);
+                OpenDeepLink(docId);
+                return;
+            }
+            if (string.IsNullOrEmpty(t.Workspace) || !Directory.Exists(t.Workspace))
+            {
+                t.Workspace = LastWorkspace();
+            }
+            if (string.IsNullOrEmpty(t.Workspace) || !Directory.Exists(t.Workspace))
+            {
+                Log("no-workspace fallback-protocol doc=" + docId);
+                OpenDeepLink(docId);
+                return;
+            }
+
+            string portArg = t.PortArg;
+            string hintArgs = "";
+            if (portArg.Trim().Length > 0) hintArgs += " " + portArg.Trim();
+            if (t.RemoteDebugArg.Length > 0) hintArgs += " " + t.RemoteDebugArg;
+            string extraArgs = hintArgs.Trim().Length > 0 ? hintArgs.Trim() : t.ExtraArgs;
+            string arguments = (extraArgs + " --workspace=\"" + t.Workspace + "\" \"siyuan://blocks/" + docId + "\"").Trim();
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(t.Exe, arguments);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WorkingDirectory = Path.GetDirectoryName(t.Exe);
+                Process.Start(psi);
+                Log("launched exe=" + t.Exe + " args=" + arguments);
+            }
+            catch (Exception e)
+            {
+                Log("launch-failed: " + e.Message);
+                OpenDeepLink(docId);
+                return;
+            }
+
+            for (int i = 0; i < 40; i++)
+            {
+                Thread.Sleep(500);
+                if (AnyHealthy(t))
+                {
+                    Thread.Sleep(2000);
+                    Log("relaunch-healthy-open doc=" + docId);
+                    OpenDeepLink(docId);
+                    return;
+                }
+            }
+            Log("relaunch-timeout fallback-protocol doc=" + docId);
+            OpenDeepLink(docId);
         }
-        catch
+        catch (Exception e)
         {
+            Log("fatal: " + e.Message);
         }
     }
 }
@@ -155,9 +550,37 @@ function Get-SyfeLauncher {
     $dir = Get-SyfeLinkDir
     $exe = Join-Path $dir "syfe-open.exe"
     $stamp = Join-Path $dir "syfe-open.sha"
+    $iconSrc = Join-Path $PSScriptRoot "syfe-link.ico"
+    $iconDst = Join-Path $dir "syfe-link.ico"
+    $hasIcon = Test-Path -LiteralPath $iconSrc
+    $iconBytes = $null
+    if ($hasIcon) {
+        try {
+            $iconBytes = [System.IO.File]::ReadAllBytes($iconSrc)
+            $needCopy = $true
+            if (Test-Path -LiteralPath $iconDst) {
+                try {
+                    $old = [System.IO.File]::ReadAllBytes($iconDst)
+                    $needCopy = ($old.Length -ne $iconBytes.Length) -or
+                        ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($old)) -ne
+                         [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($iconBytes)))
+                } catch {
+                }
+            }
+            if ($needCopy) {
+                [System.IO.File]::WriteAllBytes($iconDst, $iconBytes)
+            }
+        } catch {
+            $hasIcon = $false
+        }
+    }
+    $ms = New-Object System.IO.MemoryStream
+    $srcBytes = [System.Text.Encoding]::UTF8.GetBytes($script:launcherSource)
+    $ms.Write($srcBytes, 0, $srcBytes.Length)
+    if ($hasIcon -and $iconBytes) { $ms.Write($iconBytes, 0, $iconBytes.Length) }
     $hash = [System.BitConverter]::ToString(
-        [System.Security.Cryptography.SHA256]::Create().ComputeHash(
-            [System.Text.Encoding]::UTF8.GetBytes($script:launcherSource)))
+        [System.Security.Cryptography.SHA256]::Create().ComputeHash($ms.ToArray()))
+    $ms.Dispose()
     if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $stamp)) {
         try {
             if (([System.IO.File]::ReadAllText($stamp).Trim()) -eq $hash) { return $exe }
@@ -174,7 +597,12 @@ function Get-SyfeLauncher {
     $cs = Join-Path $dir "syfe-open.cs"
     [System.IO.File]::WriteAllText($cs, $script:launcherSource, (New-Object System.Text.UTF8Encoding($false)))
     try {
-        & $csc /nologo /target:winexe "/out:$exe" $cs 2>&1 | Out-Null
+        $compileArgs = @("/nologo", "/target:winexe", "/r:System.Management.dll")
+        if ($hasIcon -and (Test-Path -LiteralPath $iconDst)) { $compileArgs += ("/win32icon:" + $iconDst) }
+        $compileArgs += ("/out:" + $exe)
+        $compileArgs += $cs
+        & $csc @compileArgs 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { return "" }
     } catch {
         return ""
     }
@@ -211,7 +639,11 @@ function Ensure-SyfeAssociation([string]$launcher) {
         $prog = Join-Path $classes "SyfeDocLink"
         $iconKey = Join-Path $prog "DefaultIcon"
         $cmdKey = Join-Path $prog "shell\open\command"
-        if ($Exe -and (Test-Path -LiteralPath $Exe)) {
+        # 启动器内嵌 .syfe 专用图标；旧版没图标时才退回思源图标
+        $launcherHasIcon = Test-Path -LiteralPath (Join-Path (Get-SyfeLinkDir) "syfe-link.ico")
+        if ($launcherHasIcon) {
+            $iconValue = '"{0}",0' -f $launcher
+        } elseif ($Exe -and (Test-Path -LiteralPath $Exe)) {
             $iconValue = '"{0}",0' -f $Exe
         } else {
             $iconValue = '"{0}",0' -f $launcher
@@ -223,6 +655,27 @@ function Ensure-SyfeAssociation([string]$launcher) {
         if ((Get-RegValue $prog "") -ne "思源文档链接") { Set-RegValue $prog "" "思源文档链接" | Out-Null; $changed = $true }
         if ((Get-RegValue $iconKey "") -ne $iconValue) { Set-RegValue $iconKey "" $iconValue | Out-Null; $changed = $true }
         if ((Get-RegValue $cmdKey "") -ne $cmdValue) { Set-RegValue $cmdKey "" $cmdValue | Out-Null; $changed = $true }
+
+        # 记录当前主库的端口/工作空间/程序路径，启动器在思源白屏或未启动时用来自动拉起
+        try {
+            $targetPath = Join-Path (Get-SyfeLinkDir) "target.json"
+            $t = $null
+            if (Test-Path -LiteralPath $targetPath) {
+                try { $t = Get-Content -LiteralPath $targetPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $t = $null }
+            }
+            if (-not $t) { $t = [pscustomobject]@{} }
+            $touched = $false
+            if ($KernelPort -gt 0) { $t | Add-Member -NotePropertyName port -NotePropertyValue $KernelPort -Force; $touched = $true }
+            if ($Workspace) { $t | Add-Member -NotePropertyName workspace -NotePropertyValue $Workspace -Force; $touched = $true }
+            if ($Exe -and (Test-Path -LiteralPath $Exe)) { $t | Add-Member -NotePropertyName exe -NotePropertyValue $Exe -Force; $touched = $true }
+            if ($ExtraArgs) { $t | Add-Member -NotePropertyName extraArgs -NotePropertyValue $ExtraArgs -Force; $touched = $true }
+            if ($touched) {
+                [System.IO.File]::WriteAllText($targetPath, ($t | ConvertTo-Json -Depth 4),
+                    (New-Object System.Text.UTF8Encoding($false)))
+            }
+        } catch {
+        }
+
         if ($changed) { Update-ShellAssociations }
         return $true
     } catch {
