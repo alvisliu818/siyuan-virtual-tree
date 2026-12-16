@@ -20,8 +20,10 @@ import {
     pickSyncFs,
     lanRemoteRevision,
     lanRevisionWsUrl,
+    lanRemoteIdentity,
     formatLanSyncReport,
 } from "./lan-sync";
+import {applyLanLinkAddressToTasks, applyLinksToConfig, parseLanLinks, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {deviceLocalRoot} from "../utils/sync-root";
@@ -374,6 +376,9 @@ export async function runLanSync(
     onProgress?: LanSyncProgress,
     options?: LanSyncRunOptions,
 ): Promise<LanSyncReport> {
+    // 每轮都按当前连接方式解析地址:切换链路/换网后即使配置里的旧任务还没刷新,
+    // 自动/手动/实时同步也不会继续请求旧地址。
+    task = resolveLanSyncTask(plugin?.config, task);
     if (runningTasks.has(task.id)) {
         throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
     }
@@ -668,6 +673,35 @@ export function getLanAutoMinutes(plugin: PluginWithConfig | any, task: LanSyncT
     return Math.max(0, Math.floor(Number(raw) || 0));
 }
 
+/** 按当前连接方式解析任务对端地址(不修改原对象) */
+export function resolveLanSyncTask(config: any, task: LanSyncTask): LanSyncTask {
+    const target = resolveLanTaskTarget(config, task);
+    const oldUrl = String(task.remoteUrl || "").trim().replace(/\/+$/, "");
+    const oldToken = String(task.remoteToken || "");
+    if (target.remoteUrl === oldUrl && target.remoteToken === oldToken) return task;
+    return {...task, remoteUrl: target.remoteUrl, remoteToken: target.remoteToken};
+}
+
+/** 把当前连接方式/本机地址回写到任务并落盘;force=true 用于用户主动切换/修改链路时 */
+export async function refreshLanSyncTaskAddresses(plugin: PluginWithConfig, force = false): Promise<boolean> {
+    const store = parseLanLinks(plugin?.config?.lanLinks);
+    const nextLinks = store.links.length ? serializeLanLinks(store) : "";
+    const linksChanged = !!nextLinks && nextLinks !== String(plugin?.config?.lanLinks || "");
+    if (linksChanged) applyLinksToConfig(plugin.config, store);
+    const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
+    const tasksChanged = tasks.length > 0 && applyLanLinkAddressToTasks(plugin.config, tasks, force);
+    if (tasksChanged) {
+        await saveLanSyncTasks(plugin, tasks);
+        return true;
+    }
+    if (linksChanged) {
+        const {saveConfig} = await import("../utils/config");
+        await saveConfig(plugin, plugin.config);
+        return true;
+    }
+    return false;
+}
+
 export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
     stopLanSyncAutoSync();
     // 与 OneDrive 一致:关闭「启动后自动同步」时,首次自动同步等到任务间隔之后;
@@ -680,7 +714,17 @@ export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
     }
     // 每 15 秒检查一次,最小自动间隔 1 分钟时也能在 60~75 秒内触发(不用等整 2 分钟)
     autoTimer = setInterval(() => void lanAutoTick(plugin), 15_000);
-    startLanSyncLiveSync(plugin);
+    // 先对齐一次任务地址(含服务端换网后的端口/回环地址),再启动实时监听,
+    // 否则实时监听的 WebSocket/轮询会拿着上一次的旧地址。
+    void refreshLanSyncTaskAddresses(plugin).catch(e => {
+        console.warn("[siyuan-file-editor] 刷新局域网任务地址失败:", e);
+    }).finally(() => {
+        if (autoTimer) {
+            try { startLanSyncLiveSync(plugin); } catch (e) {
+                console.warn("[siyuan-file-editor] 局域网实时同步启动失败:", e);
+            }
+        }
+    });
 }
 
 export function stopLanSyncAutoSync(): void {
@@ -692,7 +736,13 @@ export function stopLanSyncAutoSync(): void {
 }
 
 async function lanAutoTick(plugin: PluginWithConfig): Promise<void> {
-    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    try {
+        await refreshLanSyncTaskAddresses(plugin);
+    } catch (e) {
+        console.warn("[siyuan-file-editor] 局域网自动同步前刷新地址失败:", e);
+    }
+    const rawTasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    const tasks = rawTasks.map(t => resolveLanSyncTask(plugin.config, t));
     if (tasks.length === 0) return;
     const now = Date.now();
     for (const task of tasks) {
@@ -708,7 +758,7 @@ async function lanAutoTick(plugin: PluginWithConfig): Promise<void> {
         if (!lock) continue;
         try {
             // 首轮强制计划:没有基线时自动同步不能直接大范围写文件。
-            const remoteIdentity = `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`;
+            const remoteIdentity = lanRemoteIdentity(task);
             if (!(await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity))) {
                 publishLanState({
                     taskId: task.id,
@@ -1028,7 +1078,7 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
     } catch {
         // 移动端没有 Node fs;只拉取/双向任务仍可用 WebSocket 收对端改动
     }
-    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks).map(t => resolveLanSyncTask(plugin.config, t));
     for (const task of tasks) {
         if (!task.liveSync) continue;
         const needsLocal = task.direction !== "pull";
@@ -1093,7 +1143,8 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
 async function runLiveSync(taskId: string, reason: "local" | "remote" = "local"): Promise<void> {
     const plugin = livePlugin;
     if (!plugin) return;
-    const task = parseLanSyncTasks(plugin.config?.lanSyncTasks).find(t => t.id === taskId);
+    const found = parseLanSyncTasks(plugin.config?.lanSyncTasks).find(t => t.id === taskId);
+    const task = found ? resolveLanSyncTask(plugin.config, found) : undefined;
     const live = liveWatches.get(taskId);
     if (!task?.liveSync || !live || Date.now() < live.suppressUntil) return;
     if (runningTasks.has(task.id)) return;
@@ -1106,7 +1157,7 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
         return;
     }
     try {
-        const remoteIdentity = `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`;
+        const remoteIdentity = lanRemoteIdentity(task);
         if (!(await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity))) {
             live.lastError = "首轮需先生成计划";
             console.log("[siyuan-file-editor] 局域网实时同步跳过:首轮需先生成计划", task.name || task.id);

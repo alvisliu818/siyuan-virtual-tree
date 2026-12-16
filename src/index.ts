@@ -123,7 +123,7 @@ import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport} from "./api/lan-sync";
 import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
-import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus} from "./api/lan-sync-runtime";
+import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
 import {listLanSyncEvents} from "./api/lan-sync-events";
 import {buildLanSyncDiagnosticsReport} from "./api/lan-sync-diagnostics";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
@@ -5695,9 +5695,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         applyLinksToConfig(this.config, store);
     }
 
-    /** 切换链路后立即生效:服务端按新端口重启,隧道按新地址重连 */
+    /** 切换链路后立即生效:任务地址跟随新链路,服务端按新端口重启,隧道按新地址重连 */
     async applyLanLinkChange(): Promise<void> {
         this.renderLanLinksInfo();
+        // 自动/实时同步都从任务里取对端地址:先把任务地址切到当前激活链路,
+        // 否则切换连接方式后自动同步仍会请求旧地址。
+        try {
+            await refreshLanSyncTaskAddresses(this as any, true);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 切换连接方式后更新任务地址失败:", e);
+        }
         if (!isMobileFrontend()) {
             try {
                 stopLanSyncServer();
@@ -5719,6 +5726,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 原本就没跑
         }
         if (this.agentConfigNow().enabled) startLanSyncAgent(this);
+        try {
+            // 实时监听在启动时缓存了任务地址/WebSocket 地址,切换链路后必须重建
+            startLanSyncLiveSync(this as any);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 切换连接方式后重启实时同步失败:", e);
+        }
     }
 
     // 保存设置
@@ -5961,6 +5974,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 解析失败保留原默认
         }
         await saveConfig(this, this.config);
+        // 设置里改了端口/令牌/接入地址时,把局域网任务地址同步到新的当前链路
+        try {
+            await refreshLanSyncTaskAddresses(this as any, true);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 保存设置后更新局域网任务地址失败:", e);
+        }
         // 内核（后台服务）随思源启动：写 daemon-prefs.json；从关切到开时顺手拉起来，
         // 不必等下次启动（从开切到关只改设置，不强行停掉正在跑的服务）。
         if (this.daemonAutoStartInput) {
