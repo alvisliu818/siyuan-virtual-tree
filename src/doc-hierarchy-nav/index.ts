@@ -324,6 +324,11 @@ async function buildContainer(plugin: any, pageEl: HTMLElement, docId: string): 
     const configured = documentSections(plugin, info.ial);
     if (!configured.length) return null;
 
+    // 思源把笔记本根节点也当成一篇虚拟文档(id === 笔记本 box, path=/<box>.sy);
+    // 它的子文档实际挂在笔记本根目录 / 下,不是 /<box>.sy 路径下。
+    const isNotebookRoot = !!box && (docId === box || (docIdsFromPath(meta.path).length === 1 && docIdsFromPath(meta.path)[0] === box));
+    const childListPath = isNotebookRoot ? "/" : meta.path;
+
     const cfg = plugin?.config || {};
     const maxCount = clampInt(cfg.docHierarchyNavMaxCount, 128, 0, 2000);
     const maxNameLen = clampInt(cfg.docHierarchyNavNameLength, 20, 0, 200);
@@ -339,7 +344,7 @@ async function buildContainer(plugin: any, pageEl: HTMLElement, docId: string): 
     const hasFakeBreadcrumb = !!plugin?.config
         && plugin.config.fakeDocBreadcrumbEnabled !== false
         || !!pageEl.querySelector(".og-fake-doc-breadcrumb-container");
-    const ids = docIdsFromPath(meta.path);
+    const ids = isNotebookRoot ? [] : docIdsFromPath(meta.path);
     const parentId = parentIdOf(meta.path);
     const parentPath = parentPathOf(meta.path);
     const needSiblings = configured.includes("sibling") || configured.includes("previousAndNext");
@@ -359,7 +364,7 @@ async function buildContainer(plugin: any, pageEl: HTMLElement, docId: string): 
     ] = await Promise.all([
         configured.includes("parent") && parentId ? getDocItem(parentId, box) : Promise.resolve(null),
         needSiblings ? listChildren(box, parentPath) : Promise.resolve([] as HnDocItem[]),
-        configured.includes("child") ? listChildren(box, meta.path) : Promise.resolve([] as HnDocItem[]),
+        configured.includes("child") ? listChildren(box, childListPath) : Promise.resolve([] as HnDocItem[]),
         configured.includes("backlinks") ? getBacklinks(docId, refLimit) : Promise.resolve([] as HnDocItem[]),
         configured.includes("forwardlinks") ? getForwardlinks(docId, refLimit) : Promise.resolve([] as HnDocItem[]),
         needParentSibling
