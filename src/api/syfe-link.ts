@@ -1,7 +1,8 @@
-// .syfe 链接文件:思源文档链接的自有扩展名形态。
+// .sylink 链接文件:思源文档链接的自有扩展名形态(SiYuan Link)。
+// 兼容旧版 .syfe 扩展名:已存在的旧链接文件仍可被识别和双击打开。
 //
 // 为什么不用 .url:双击 .url 时是 rundll32 消化掉文件路径、只把 URL 交给 siyuan://
-// 处理器,拿不到「文件被粘贴到哪」。.syfe 走自己的 Shell 关联,命令里的 %1 就是
+// 处理器,拿不到「文件被粘贴到哪」。.sylink 走自己的 Shell 关联,命令里的 %1 就是
 // 文件的完整路径,启动器(syfe-open.exe)因此能同时拿到「文档 id」和「粘贴位置」,
 // 落点再交给 doc-link-placements 写进块属性。
 //
@@ -9,15 +10,16 @@
 // 这里只做「确保已注册」和「生成文件内容」,不重复实现一套。
 import {getNativeRequire} from "../utils/native-require";
 
-export const SYFE_EXT = ".syfe";
+export const SYFE_EXT = ".sylink";
 const BLOCK_URL_RE = /siyuan:\/\/blocks\/([0-9A-Za-z-]+)/i;
 const DOC_ID_RE = /^docId\s*=\s*([0-9A-Za-z-]+)/im;
 
 export function isSyfeLinkPath(path: string): boolean {
-    return /\.syfe$/i.test(String(path || "").trim());
+    // 兼容旧版 .syfe 链接文件
+    return /\.(sylink|syfe)$/i.test(String(path || "").trim());
 }
 
-/** 从 .url / .syfe 内容里取思源块 id;取不到返回空串 */
+/** 从 .url / .sylink 内容里取思源块 id;取不到返回空串 */
 export function parseSiyuanIdFromLinkText(text: string): string {
     const src = String(text || "");
     const m = BLOCK_URL_RE.exec(src);
@@ -26,7 +28,7 @@ export function parseSiyuanIdFromLinkText(text: string): string {
     return m2 ? m2[1] : "";
 }
 
-/** .syfe 内容(INI 风格,CRLF)。启动器优先认 siyuan://blocks/<id>,再退回 docId= */
+/** .sylink 内容(INI 风格,CRLF)。启动器优先认 siyuan://blocks/<id>,再退回 docId= */
 export function buildSyfeContent(docId: string, title: string, created: number = Date.now()): string {
     // 标题里的换行会把 INI 结构拆坏,统一压成空格
     const safeTitle = String(title || "").replace(/[\r\n]+/g, " ").trim();
@@ -79,7 +81,7 @@ function findLinkScript(fs: any, pathMod: any): string {
 let associationPromise: Promise<boolean> | null = null;
 
 /**
- * 确保 .syfe 已注册到本机(编译/复用 syfe-open.exe + 写 HKCU 关联)。
+ * 确保 .sylink 已注册到本机(编译/复用 syfe-open.exe + 写 HKCU 关联)。
  * 一次会话只跑一次;失败不缓存,下次生成链接时会再试。
  * 桌面端才有意义,移动端/无 node 直接返回 false。
  */
@@ -112,7 +114,7 @@ export function ensureSyfeAssociation(): Promise<boolean> {
         const exe = fs.existsSync(psExe) ? psExe : "powershell.exe";
         try {
             // -TestLauncher 只编译启动器 + 注册关联,不依赖内核,立即退出。
-            // 顺带把主库端口/工作空间/程序路径写给启动器：思源白屏或未运行时双击 .syfe 能自动拉起
+            // 顺带把主库端口/工作空间/程序路径写给启动器：思源白屏或未运行时双击 .sylink 能自动拉起
             const port = Number((window as any)?.location?.port) || 6806;
             const ws = workspaceDir();
             const siyuanExe = String((process as any)?.execPath || "").trim();

@@ -14,7 +14,7 @@
 # 思源文档链接 · 小命令窗口
 # 由 tray.ps1（托盘/全局快捷键）拉起，也可单独运行：
 #   powershell -File tray-doc-link.ps1 -KernelPort 6806 -Workspace E:\HOME\SiYuan -Mode existing
-# 选一个已有文档，或新建一个，然后生成 .syfe 链接文件放进剪贴板，
+# 选一个已有文档，或新建一个，然后生成 .sylink 链接文件放进剪贴板，
 # 到资源管理器/其他软件的文件夹里 Ctrl+V 就能粘贴出一个指向思源的链接文件。
 # 双击这个文件会打开对应文档，同时把「文件被粘贴到的位置」记进块属性。
 
@@ -29,7 +29,7 @@ function Trace([string]$m) {
 }
 Trace "start pid=$PID mode=$Mode kernel=$KernelPort"
 
-# ===== .syfe 启动器源码（双击时把文件位置写回块属性） =====
+# ===== .sylink 启动器源码（双击时把文件位置写回块属性） =====
 # 为什么不用 .url：协议处理器只收到 siyuan://blocks/<id>，Windows 不会把被双击
 # 文件的路径传给它，位置信息在 rundll32 那一跳就丢了。换成自有扩展名后，
 # 注册表命令里的 %1 就是文件的完整路径，启动器同时拿到「文档 id」和「粘贴位置」。
@@ -545,7 +545,7 @@ function Get-SyfeLinkDir {
     return $dir
 }
 
-# 编译（或复用缓存的）.syfe 打开器。返回 exe 路径；失败返回空串。
+# 编译（或复用缓存的）.sylink 打开器。返回 exe 路径；失败返回空串。
 function Get-SyfeLauncher {
     $dir = Get-SyfeLinkDir
     $exe = Join-Path $dir "syfe-open.exe"
@@ -635,11 +635,11 @@ function Ensure-SyfeAssociation([string]$launcher) {
     if (-not $launcher) { return $false }
     try {
         $classes = "HKCU:\Software\Classes"
-        $ext = Join-Path $classes ".syfe"
+        $extKeys = @((Join-Path $classes ".sylink"), (Join-Path $classes ".syfe"))
         $prog = Join-Path $classes "SyfeDocLink"
         $iconKey = Join-Path $prog "DefaultIcon"
         $cmdKey = Join-Path $prog "shell\open\command"
-        # 启动器内嵌 .syfe 专用图标；旧版没图标时才退回思源图标
+        # 启动器内嵌 .sylink 专用图标；旧版没图标时才退回思源图标
         $launcherHasIcon = Test-Path -LiteralPath (Join-Path (Get-SyfeLinkDir) "syfe-link.ico")
         if ($launcherHasIcon) {
             $iconValue = '"{0}",0' -f $launcher
@@ -651,7 +651,10 @@ function Ensure-SyfeAssociation([string]$launcher) {
         $cmdValue = '"{0}" "%1"' -f $launcher
 
         $changed = $false
-        if ((Get-RegValue $ext "") -ne "SyfeDocLink") { Set-RegValue $ext "" "SyfeDocLink" | Out-Null; $changed = $true }
+        # .sylink 为主扩展名；.syfe 为旧版遗留扩展名，继续指向同一启动器保持兼容
+        foreach ($extKey in $extKeys) {
+            if ((Get-RegValue $extKey "") -ne "SyfeDocLink") { Set-RegValue $extKey "" "SyfeDocLink" | Out-Null; $changed = $true }
+        }
         if ((Get-RegValue $prog "") -ne "思源文档链接") { Set-RegValue $prog "" "思源文档链接" | Out-Null; $changed = $true }
         if ((Get-RegValue $iconKey "") -ne $iconValue) { Set-RegValue $iconKey "" $iconValue | Out-Null; $changed = $true }
         if ((Get-RegValue $cmdKey "") -ne $cmdValue) { Set-RegValue $cmdKey "" $cmdValue | Out-Null; $changed = $true }
@@ -714,13 +717,13 @@ function New-LinkFile([string]$docId, [string]$title) {
     return $file
 }
 
-# 生成 .syfe：双击时由 syfe-open.exe 记录「文件所在目录」，再打开思源
+# 生成 .sylink：双击时由 syfe-open.exe 记录「文件所在目录」，再打开思源
 function New-SyfeLinkFile([string]$docId, [string]$title) {
     $dir = Join-Path $env:TEMP "syfe-doc-links"
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
-    $file = Join-Path $dir ((ConvertTo-SafeName $title) + ".syfe")
+    $file = Join-Path $dir ((ConvertTo-SafeName $title) + ".sylink")
     $lines = @(
         "[SyfeLink]",
         "docId=$docId",
@@ -849,7 +852,7 @@ $lblNewHint.Dock = "Top"
 $lblNewHint.AutoSize = $false
 $lblNewHint.Height = 46
 $lblNewHint.ForeColor = [System.Drawing.Color]::FromArgb(120, 120, 120)
-$lblNewHint.Text = "点「创建并复制链接」后会立刻建好文档，并把 .syfe 链接文件放进剪贴板；粘贴到任意文件夹后双击即可打开思源（同时记下这个位置）。"
+$lblNewHint.Text = "点「创建并复制链接」后会立刻建好文档，并把 .sylink 链接文件放进剪贴板；粘贴到任意文件夹后双击即可打开思源（同时记下这个位置）。"
 $tabNew.Controls.Add($lblNewHint)
 
 $panelNew = New-Object System.Windows.Forms.Panel

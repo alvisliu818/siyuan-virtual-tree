@@ -422,7 +422,7 @@ function Format-Uptime([double]$ms) {
 }
 
 # ===== 文档链接文件失效监测 =====
-# 每 60 秒查一次全库：哪些块登记了 custom-syfe-link-paths，属性里写的 .syfe 还在不在。
+# 每 60 秒查一次全库：哪些块登记了 custom-syfe-link-paths，属性里写的 .sylink 还在不在。
 # 发现失效就弹系统通知，并给托盘图标加一个红点角标；同一条失效只提醒一次
 # （已提醒集合落在 doc-link-health.json，重启不重复弹）。
 function Get-KernelToken {
@@ -602,7 +602,7 @@ function Update-DocLinkStatus {
         $first = @($missing | Select-Object -First 3 | ForEach-Object { Split-Path -Path $_.path -Leaf })
         $detail = ($first -join "、")
         if ($newKeys.Count -gt 3) { $detail += " 等" }
-        $tip = "有 $($newKeys.Count) 个 .syfe 链接文件已不存在：$detail。`n在思源命令面板运行「文档链接路径清单」可按状态筛选查看。"
+        $tip = "有 $($newKeys.Count) 个 .sylink 链接文件已不存在：$detail。`n在思源命令面板运行「文档链接路径清单」可按状态筛选查看。"
         try {
             if ($null -ne $notify) {
                 $notify.ShowBalloonTip(6000, "文档链接文件失效", $tip, [System.Windows.Forms.ToolTipIcon]::Warning)

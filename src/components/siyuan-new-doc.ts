@@ -241,9 +241,9 @@ export async function openCreateSiyuanDocDialog(
     if (defaultName) inputEl.select();
 }
 
-// ===== 新建思源文档链接(.syfe) =====
+// ===== 新建思源文档链接(.sylink) =====
 // 右键文件夹:先在设置指定的位置(父文档优先,否则笔记本 + 子路径)建一篇思源文档,
-// 再在那个文件夹里生成一个 .syfe 指向它。双击 .syfe 由托盘编译的无窗启动器接手:
+// 再在那个文件夹里生成一个 .sylink 指向它。双击 .sylink 由托盘编译的无窗启动器接手:
 // 记下文件被粘贴到的位置(回写块属性),再用 siyuan://blocks/<id> 打开文档。
 // 文件名取文档名(Windows 非法字符替换为 _),重名自动加 " (2)"。
 
@@ -264,7 +264,7 @@ export function toUrlFileName(name: string): string {
     return s;
 }
 
-// .syfe 是 INI 风格文本,换行必须是 CRLF。图标由 Shell 关联决定(指向思源 exe),
+// .sylink 是 INI 风格文本,换行必须是 CRLF。图标由 Shell 关联决定(指向思源 exe),
 // 文件里不写 IconFile —— 那会让启动器把它当成网络快捷方式处理。
 function buildSyfeLink(docId: string, title: string): string {
     return buildSyfeContent(docId, title);
@@ -318,7 +318,7 @@ export interface CreatedDocLink {
     mode: "new" | "existing";
 }
 
-/** 在 dirPath 里生成一个指向思源文档的 .syfe;取消返回 null,仅建了文档但写文件失败时 fileName 为空 */
+/** 在 dirPath 里生成一个指向思源文档的 .sylink;取消返回 null,仅建了文档但写文件失败时 fileName 为空 */
 export async function createSiyuanDocLinkFile(plugin: any, dirPath: string): Promise<CreatedDocLink | null> {
     const target = await resolveNewDocTarget(plugin?.config);
     if (!target) {
@@ -347,7 +347,7 @@ export async function createSiyuanDocLinkFile(plugin: any, dirPath: string): Pro
         id = choice.doc.id;
     }
     const filePath = joinPath(dirPath, plan.fileName);
-    // 先把 .syfe 的系统关联准备好(编译启动器 + 写 HKCU),失败也照写文件:
+    // 先把 .sylink 的系统关联准备好(编译启动器 + 写 HKCU),失败也照写文件:
     // 关联通常由托盘早已注册过,这里只是兜底,不阻塞创建流程。
     const assocOk = await ensureSyfeAssociation();
     try {
@@ -358,7 +358,7 @@ export async function createSiyuanDocLinkFile(plugin: any, dirPath: string): Pro
         return {id, title, fileName: "", filePath: "", mode: choice.kind};
     }
     if (!assocOk) {
-        showMessage(`链接文件已生成,但 .syfe 系统关联未注册,双击可能无法打开(可先用托盘创建一次链接来修复)`, 6000, "error");
+        showMessage(`链接文件已生成,但 .sylink 系统关联未注册,双击可能无法打开(可先用托盘创建一次链接来修复)`, 6000, "error");
     }
     return {id, title, fileName: plan.fileName, filePath, mode: choice.kind};
 }
@@ -375,13 +375,13 @@ async function existingFileNames(dirPath: string): Promise<Set<string> | null> {
 
 function nextFreeUrlName(base: string, used: Set<string>): string {
     let n = 2;
-    let fileName = `${base}.syfe`;
-    while (used.has(fileName.toLowerCase())) fileName = `${base} (${n++}).syfe`;
+    let fileName = `${base}.sylink`;
+    while (used.has(fileName.toLowerCase())) fileName = `${base} (${n++}).sylink`;
     return fileName;
 }
 
 /**
- * 决定 .syfe 的文件名。重名时按设置:
+ * 决定 .sylink 的文件名。重名时按设置:
  *   auto(默认) → 直接加 " (2)" 序号;ask → 弹窗让用户选 覆盖 / 加序号(取消 = 整个操作放弃)
  * 返回 null 表示用户取消。
  */
@@ -391,7 +391,7 @@ async function planUrlFileName(
     config: any,
 ): Promise<{fileName: string; overwrite: boolean} | null> {
     const used = await existingFileNames(dirPath);
-    const plain = base + ".syfe";
+    const plain = base + ".sylink";
     if (!used) return {fileName: plain, overwrite: true};
     if (!used.has(plain.toLowerCase())) return {fileName: plain, overwrite: false};
     if (String(config?.docLinkSameName || "auto") !== "ask") {
@@ -415,7 +415,7 @@ function askSameUrlName(fileName: string, autoName: string): Promise<"overwrite"
                     <div>文件夹里已有 <b>${escapeHTML(fileName)}</b>。</div>
                     <div style="margin-top:8px;font-size:12px;opacity:.7;">覆盖:用新文档的链接替换它(旧链接失效)</div>
                     <div style="font-size:12px;opacity:.7;">加序号:保存为 <b>${escapeHTML(autoName)}</b></div>
-                    <div style="margin-top:6px;font-size:12px;opacity:.55;">默认行为可在 设置 →「文件与打开」→「新建思源文档链接:同名 .syfe」里改为自动加序号。</div>
+                    <div style="margin-top:6px;font-size:12px;opacity:.55;">默认行为可在 设置 →「文件与打开」→「新建思源文档链接:同名 .sylink」里改为自动加序号。</div>
                 </div>
                 <div class="b3-dialog__action">
                     <button class="b3-button b3-button--cancel" id="syfe-sameurl-cancel">取消</button>
@@ -618,7 +618,7 @@ function pickExistingSiyuanDoc(): Promise<ExistingSiyuanDoc | null> {
     });
 }
 
-/** 文档链接对话框：新建一篇文档，或选择一篇已有文档；两种模式都只生成一个 .syfe。 */
+/** 文档链接对话框：新建一篇文档，或选择一篇已有文档；两种模式都只生成一个 .sylink。 */
 function promptDocLinkChoice(target: NewDocTarget): Promise<DocLinkChoice | null> {
     return new Promise(resolve => {
         const mobile = isMobileFrontend();
@@ -649,9 +649,9 @@ function promptDocLinkChoice(target: NewDocTarget): Promise<DocLinkChoice | null
                             <div class="syfe-doclink-picked__path" id="syfe-doclink-picked-path">点击下方按钮，搜索并选择一篇已有思源文档</div>
                         </div>
                         <button type="button" class="b3-button b3-button--outline" id="syfe-doclink-pick" style="margin-top:8px">选择已有文档…</button>
-                        <div style="margin-top:6px;font-size:12px;opacity:.55;">只生成 .syfe 链接文件，不会新建或修改这篇文档。</div>
+                        <div style="margin-top:6px;font-size:12px;opacity:.55;">只生成 .sylink 链接文件，不会新建或修改这篇文档。</div>
                     </div>
-                    <div class="syfe-doclink-file" id="syfe-doclink-file" style="margin-top:10px;font-size:12px;opacity:.55;">将生成:未命名文档.syfe</div>
+                    <div class="syfe-doclink-file" id="syfe-doclink-file" style="margin-top:10px;font-size:12px;opacity:.55;">将生成:未命名文档.sylink</div>
                 </div>
                 <div class="b3-dialog__action">
                     <button class="b3-button b3-button--cancel" id="syfe-doclink-cancel">取消</button>
@@ -677,7 +677,7 @@ function promptDocLinkChoice(target: NewDocTarget): Promise<DocLinkChoice | null
             const title = mode === "new"
                 ? (nameEl.value.trim() || "未命名文档")
                 : (chosen?.title || "未命名文档");
-            fileEl.textContent = `将生成:${toUrlFileName(title)}.syfe`;
+            fileEl.textContent = `将生成:${toUrlFileName(title)}.sylink`;
         };
 
         const renderExisting = (): void => {

@@ -1608,7 +1608,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openGdriveSyncDialog(this),
         });
 
-        // 命令:立即把 .syfe 双击记录的位置写回块属性(平时由定时器自动跑)
+        // 命令:立即把 .sylink 双击记录的位置写回块属性(平时由定时器自动跑)
         this.addCommand({
             langKey: "importDocLinkPlacements",
             hotkey: "",
@@ -1620,7 +1620,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             },
         });
 
-        // .syfe 双击后启动器只落 jsonl，这里定时合并进块属性（文档=文档属性，块=块属性）
+        // .sylink 双击后启动器只落 jsonl，这里定时合并进块属性（文档=文档属性，块=块属性）
         try {
             onDispose(startDocLinkPlacementWatcher(20000));
         } catch (e) {
@@ -4067,13 +4067,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
         newDocParentWrap.append(this.newDocParentInput, newDocParentPick);
         addRow("openFiles", "新建思源文档:父文档", "填父文档 ID 就在这篇文档下创建,优先级高于「目标笔记本 + 子路径」;留空则沿用笔记本模式。右键「新建思源文档链接」也按这个落点建文档", newDocParentWrap);
-        // 生成 .syfe 时同名文件怎么处理:直接加序号,或弹窗让用户选覆盖 / 加序号
+        // 生成 .sylink 时同名文件怎么处理:直接加序号,或弹窗让用户选覆盖 / 加序号
         this.docLinkSameNameSelect = document.createElement("select");
         this.docLinkSameNameSelect.className = "b3-select";
         this.docLinkSameNameSelect.innerHTML = `
-            <option value="auto">自动加序号(文档名 (2).syfe)</option>
+            <option value="auto">自动加序号(文档名 (2).sylink)</option>
             <option value="ask">弹窗选择(覆盖 / 加序号 / 取消)</option>`;
-        addRow("openFiles", "新建思源文档链接:同名 .syfe", "右键「新建思源文档链接」生成 .syfe 时,文件夹里已有同名文件:自动加「 (2)」序号,还是弹窗让你选覆盖、加序号或取消(取消时连思源文档也不会创建)", this.docLinkSameNameSelect);
+        addRow("openFiles", "新建思源文档链接:同名 .sylink", "右键「新建思源文档链接」生成 .sylink 时,文件夹里已有同名文件:自动加「 (2)」序号,还是弹窗让你选覆盖、加序号或取消(取消时连思源文档也不会创建)", this.docLinkSameNameSelect);
         this.newDocSameNameInput = document.createElement("input");
         this.newDocSameNameInput.type = "checkbox";
         this.newDocSameNameInput.className = "b3-switch";

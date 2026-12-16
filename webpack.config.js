@@ -331,7 +331,7 @@ module.exports = (env, argv) => {
                     // daemon:独立后台进程(重活宿主)的托盘脚本
                     {from: "src/daemon/tray.ps1", to: "./tray.ps1"},
                     {from: "src/daemon/tray-doc-link.ps1", to: "./tray-doc-link.ps1"},
-                    // .syfe 文件类型图标(编译进资源管理器启动器)
+                    // .sylink 文件类型图标(编译进资源管理器启动器)
                     {from: "src/daemon/syfe-link.ico", to: "./syfe-link.ico"},
                     // syfe-kernel:Python 内核本体(由 pty-helper 以 raw 子进程拉起)
                     {from: "tools/syfe-kernel.py", to: "./syfe-kernel.py"},
@@ -373,7 +373,7 @@ module.exports = (env, argv) => {
                     // daemon:独立后台进程(重活宿主)的托盘脚本
                     {from: "src/daemon/tray.ps1", to: "./tray.ps1"},
                     {from: "src/daemon/tray-doc-link.ps1", to: "./tray-doc-link.ps1"},
-                    // .syfe 文件类型图标(编译进资源管理器启动器)
+                    // .sylink 文件类型图标(编译进资源管理器启动器)
                     {from: "src/daemon/syfe-link.ico", to: "./syfe-link.ico"},
                     // syfe-kernel:Python 内核本体
                     {from: "tools/syfe-kernel.py", to: "./syfe-kernel.py"},

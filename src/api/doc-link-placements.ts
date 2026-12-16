@@ -1,6 +1,6 @@
-// 思源文档链接文件（.syfe）的落点登记。
+// 思源文档链接文件（.sylink）的落点登记。
 //
-// 链路：.syfe 双击 → syfe-open.exe 把「文件完整路径 + 所在目录」追加到
+// 链路：.sylink 双击 → syfe-open.exe 把「文件完整路径 + 所在目录」追加到
 //   %LOCALAPPDATA%\SyfeDocLink\placements.jsonl
 // 本模块把记录合并进对应块的自定义属性：
 //   custom-syfe-link-paths    每行一个绝对路径，最近的在前，最多 20 条
