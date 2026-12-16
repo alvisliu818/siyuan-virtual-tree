@@ -390,6 +390,21 @@ function Set-StopAllHotkey([string]$text) {
     }
 }
 
+# 托盘「关闭所有快捷键」开关：临时注销全部全局热键，不改配置；
+# 重新启用时按当前 prefs 恢复三个快捷键。定时同步在关闭期间跳过，避免被自动抢回。
+function Set-AllHotkeysDisabled([bool]$disabled) {
+    $script:allHotkeysDisabled = $disabled
+    if ($disabled) {
+        Set-DocLinkHotkey ""
+        Set-JournalHotkey ""
+        Set-StopAllHotkey ""
+    } else {
+        Set-DocLinkHotkey (Get-DesiredHotkey)
+        Set-JournalHotkey (Get-DesiredJournalHotkey)
+        Set-StopAllHotkey (Get-DesiredStopAllHotkey)
+    }
+}
+
 function Get-Health {
     try {
         return Invoke-RestMethod -Uri "$baseUrl/health" -Headers $headers -TimeoutSec 3
@@ -773,6 +788,17 @@ $script:journalItem.Text = "打开日志流…"
 $script:journalItem.add_Click({ Open-Journals })
 [void]$menu.Items.Add($script:journalItem)
 
+# 一键暂停/恢复托盘注册的全部全局快捷键（不改 prefs，仅运行时生效；
+# 勾选表示已关闭，再次点击恢复当前 prefs 里的快捷键配置）
+$script:allHotkeysItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$script:allHotkeysItem.Text = "关闭所有快捷键"
+$script:allHotkeysItem.ToolTipText = "暂停托盘注册的全部全局快捷键；取消勾选恢复"
+$script:allHotkeysItem.CheckOnClick = $true
+$script:allHotkeysItem.add_Click({
+    Set-AllHotkeysDisabled ([bool]$script:allHotkeysItem.Checked)
+})
+[void]$menu.Items.Add($script:allHotkeysItem)
+
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
 $openItem = New-Object System.Windows.Forms.ToolStripMenuItem
@@ -809,6 +835,7 @@ $script:currentJournalHotkey = ""
 $script:journalHotkeyRegistered = $false
 $script:currentStopAllHotkey = ""
 $script:stopAllHotkeyRegistered = $false
+$script:allHotkeysDisabled = $false
 try {
     $script:hotWindow = New-Object SyfeHotKeyWindow
     $script:hotWindow.ShowInTaskbar = $false
@@ -835,17 +862,19 @@ $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 5000
 $timer.add_Tick({
     # 后台服务面板保存后无需重启：每轮健康检查顺带同步快捷键设置
-    $desiredHotkey = Get-DesiredHotkey
-    if ($desiredHotkey -ne $script:currentHotkey -or (-not $script:hotkeyRegistered -and $desiredHotkey)) {
-        Set-DocLinkHotkey $desiredHotkey
-    }
-    $desiredJournalHotkey = Get-DesiredJournalHotkey
-    if ($desiredJournalHotkey -ne $script:currentJournalHotkey -or (-not $script:journalHotkeyRegistered -and $desiredJournalHotkey)) {
-        Set-JournalHotkey $desiredJournalHotkey
-    }
-    $desiredStopAllHotkey = Get-DesiredStopAllHotkey
-    if ($desiredStopAllHotkey -ne $script:currentStopAllHotkey -or (-not $script:stopAllHotkeyRegistered -and $desiredStopAllHotkey)) {
-        Set-StopAllHotkey $desiredStopAllHotkey
+    if (-not $script:allHotkeysDisabled) {
+        $desiredHotkey = Get-DesiredHotkey
+        if ($desiredHotkey -ne $script:currentHotkey -or (-not $script:hotkeyRegistered -and $desiredHotkey)) {
+            Set-DocLinkHotkey $desiredHotkey
+        }
+        $desiredJournalHotkey = Get-DesiredJournalHotkey
+        if ($desiredJournalHotkey -ne $script:currentJournalHotkey -or (-not $script:journalHotkeyRegistered -and $desiredJournalHotkey)) {
+            Set-JournalHotkey $desiredJournalHotkey
+        }
+        $desiredStopAllHotkey = Get-DesiredStopAllHotkey
+        if ($desiredStopAllHotkey -ne $script:currentStopAllHotkey -or (-not $script:stopAllHotkeyRegistered -and $desiredStopAllHotkey)) {
+            Set-StopAllHotkey $desiredStopAllHotkey
+        }
     }
     $h = Get-Health
     if ($null -eq $h) {
