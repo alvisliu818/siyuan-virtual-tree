@@ -143,7 +143,7 @@ import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-di
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
-import {startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
+import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
 import {openDocLinkPanel} from "./components/doc-link-panel";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
@@ -447,7 +447,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     /** 原生 require / 工作区路径就绪后再挂命令信箱，避免冷启动早期静默失效。 */
     private attachDaemonUiCommands(attempt = 0): void {
-        if (isMobileFrontend()) return;
+        // 分离窗口也加载插件，但托盘命令只让主窗口消费一次，避免共享游标竞争。
+        if (isMobileFrontend() || isDetachedSiYuanWindow()) return;
         let dispose: (() => void) | null = null;
         try {
             dispose = startDaemonUiCommandWatcher(this);
@@ -904,9 +905,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             this.config = {...DEFAULT_CONFIG};
         }
-        // 托盘命令信箱要尽早启动：冷启动时用户最先点的往往就是「文档链接失效」，
-        // 而 onload 后面的邮箱/网盘/编辑器初始化可能要几十秒。清单只依赖 Dialog
-        // 和内核查询，不需要等这些初始化完成；若原生 require / 工作区尚未就绪，
+        // 托盘命令信箱尽早挂上：冷启动期间点击托盘写入的命令会留在持久化队列里，
+        // 等 onLayoutReady 后按游标只消费一次；若原生 require / 工作区尚未就绪，
         // attachDaemonUiCommands 会每秒重试，直到信箱真正挂上。
         try {
             this.attachDaemonUiCommands();
@@ -1970,8 +1970,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         window.setTimeout(repairJournalTabs, 500);
         window.setTimeout(repairJournalTabs, 1500);
         window.setTimeout(repairJournalTabs, 4000);
-        // 冷启动时早期挂命令信箱可能因 Node/工作区尚未就绪而失败；
-        // 布局就绪后再补挂一次，保证托盘点「文档链接失效」能立刻弹清单。
+        // 命令信箱要等布局就绪后再消费，避免启动布局期把弹窗清掉；
+        // 先标记就绪触发已挂监听刷新积压队列，再补挂一次应对早期初始化失败。
+        markDaemonUiCommandsLayoutReady();
         this.attachDaemonUiCommands();
         // 移动端:清掉上次「分享到其他应用」落在 assets 里的中转副本
         void cleanupSystemShareStaging();

@@ -119,9 +119,17 @@ function Send-UiCommand([string]$cmd, [string]$token = "") {
     $file = Get-CommandFile
     if (-not $file) { return }
     try {
-        # token 用于「同一次点击的补投」去重：插件只处理某个 token 的第一次投递，
-        # 关掉弹窗后同 token 的补投不会再把弹窗弹出来。
-        $obj = @{ cmd = $cmd; ts = (Get-Date).ToUniversalTime().ToString("o") }
+        $dir = Split-Path -Parent $file
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+            [System.IO.Directory]::CreateDirectory($dir) | Out-Null
+        }
+        # 命令队列只追加一次，渲染进程按持久化游标消费；id 用于幂等，
+        # token 保留给同一次点击的额外去重，不再定时重投。
+        $obj = @{
+            id = [guid]::NewGuid().ToString("N")
+            cmd = $cmd
+            ts = (Get-Date).ToUniversalTime().ToString("o")
+        }
         if ($token) { $obj.token = $token }
         $line = ($obj | ConvertTo-Json -Compress)
         $enc = New-Object System.Text.UTF8Encoding($false)
@@ -695,42 +703,10 @@ function Open-DocLinkChecklist {
             # 窗口收进托盘(进程在但窗口全隐藏)或思源已退出:拉起 GUI 交给单实例逻辑
             Start-SiYuanGui | Out-Null
         }
-        # 每次点击一个 token:同一次点击的补投在插件侧只生效一次,
-        # 关掉清单弹窗后不会被后续补投重新弹出来。
-        $script:docLinkOpenToken = [DateTimeOffset]::Now.ToUnixTimeMilliseconds().ToString()
-        $script:docLinkForegrounded = [bool]$proc
+        # 只投递一次：命令写入持久化队列，渲染进程等布局就绪后按游标消费；
+        # 不再定时重投，关闭清单弹窗后不会被旧命令再次打开。
+        $script:docLinkOpenToken = [guid]::NewGuid().ToString("N")
         Send-UiCommand "openDocLinkPanel" $script:docLinkOpenToken
-        # 思源冷启动时窗口先出来、插件还要十几秒才就绪;就绪前写入的命令会被
-        # 命令信箱的启动游标当作旧命令跳过。用定时器在 60 秒内每 3 秒补投一次,
-        # 插件就绪后任何一次都会生效;渲染进程侧按 token 去重,不会多弹清单窗口。
-        $script:docLinkRetries = 0
-        if ($script:docLinkTimer) { try { $script:docLinkTimer.Stop() } catch {} }
-        $script:docLinkTimer = New-Object System.Windows.Forms.Timer
-        $script:docLinkTimer.Interval = 3000
-        $script:docLinkTimer.add_Tick({
-            try {
-                $script:docLinkRetries++
-                Send-UiCommand "openDocLinkPanel" $script:docLinkOpenToken
-                $p2 = Get-Process -Name SiYuan -ErrorAction SilentlyContinue |
-                    Where-Object { $_.MainWindowHandle -ne 0 } |
-                    Select-Object -First 1
-                if ($p2) {
-                    # 只在窗口刚出现那一下强制切前台,之后不再反复抢焦点
-                    if (-not $script:docLinkForegrounded) {
-                        $script:docLinkForegrounded = $true
-                        Show-SiYuanWindow
-                    }
-                } elseif (-not (Get-Process -Name SiYuan -ErrorAction SilentlyContinue)) {
-                    # 一个思源进程都没有:冷启动失败或刚退出,再拉一次
-                    Start-SiYuanGui | Out-Null
-                }
-            } catch {
-            }
-            if ($script:docLinkRetries -ge 20 -and $script:docLinkTimer) {
-                $script:docLinkTimer.Stop()
-            }
-        })
-        $script:docLinkTimer.Start()
     } catch {
     }
 }
@@ -742,8 +718,8 @@ $script:docLinkItem.Enabled = $false
 $script:docLinkItem.add_Click({ Open-DocLinkChecklist })
 [void]$menu.Items.Add($script:docLinkItem)
 
-# 自测入口：模拟点击「文档链接失效」项（含窗口唤起与补投定时器），
-# 等可见窗口出现后再多跑 4 秒让补投定时器完成一轮（把窗口切到前台），
+# 自测入口：模拟点击「文档链接失效」项（含窗口唤起），
+# 等可见窗口出现后再多跑 4 秒观察窗口状态，
 # 打印结果退出，不进入托盘消息循环（部署验证用）。
 if ($TestDocLinkOpen -gt 0) {
     Open-DocLinkChecklist
