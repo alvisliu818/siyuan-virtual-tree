@@ -111,11 +111,24 @@ export function ensureSyfeAssociation(): Promise<boolean> {
             "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
         const exe = fs.existsSync(psExe) ? psExe : "powershell.exe";
         try {
-            // -TestLauncher 只编译启动器 + 注册关联,不依赖内核,立即退出
-            cp.execFile(exe, [
+            // -TestLauncher 只编译启动器 + 注册关联,不依赖内核,立即退出。
+            // 顺带把主库端口/工作空间/程序路径写给启动器：思源白屏或未运行时双击 .syfe 能自动拉起
+            const port = Number((window as any)?.location?.port) || 6806;
+            const ws = workspaceDir();
+            const siyuanExe = String((process as any)?.execPath || "").trim();
+            const args = [
                 "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
-                "-File", script, "-KernelPort", "0", "-TestLauncher", "1",
-            ], {windowsHide: true, timeout: 30000}, (err: any) => resolve(!err));
+                "-File", script, "-KernelPort", String(port), "-TestLauncher", "1",
+            ];
+            if (ws) args.push("-Workspace", ws);
+            if (/\.exe$/i.test(siyuanExe) && fs.existsSync(siyuanExe)) args.push("-Exe", siyuanExe);
+            // 记住当前进程的调试端口，冷启动/白屏重启时保持和原启动方式一致
+            const extra: string[] = [`--port=${port}`];
+            for (const a of ((process as any)?.argv || [])) {
+                if (/^--remote-debugging-port=\d+$/.test(String(a))) extra.push(String(a));
+            }
+            args.push("-ExtraArgs", extra.join(" "));
+            cp.execFile(exe, args, {windowsHide: true, timeout: 30000}, (err: any) => resolve(!err));
         } catch {
             resolve(false);
         }
