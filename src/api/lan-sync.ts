@@ -2779,6 +2779,10 @@ export interface ThreeWaySyncOptions {
      * 用于「云端有、本地没有」面板恢复用户曾经删掉的本端文件。
      */
     forcePullPaths?: Set<string>;
+    /** 用户明确「强制同步」的单个/批量路径:绕过规则、上限与墓碑,只同步这些路径 */
+    forcePaths?: Set<string>;
+    /** 强制同步时允许的上限(桌面端不限,设备隧道封顶为隧道上限) */
+    forceMaxFileBytes?: number;
     contentHooks?: SyncContentHooks;
     /**
      * 跟随删除:对端删了、本端还在且本端没改过时,自动把本端也移入插件回收站(可恢复),
@@ -2839,10 +2843,17 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, mirrorDeletes = false, baselineFlushMs = 800} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, baselineFlushMs = 800} = opts;
     // 时间片:到点只停「开始新文件」,正在传的文件照常收尾,基线逐文件已落盘
     const budgetDeadline = !preview && opts.budgetMs && opts.budgetMs > 0 ? Date.now() + opts.budgetMs : 0;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
+    /** 用户从「跳过」条目里明确点了强制同步:绕过任务规则、单文件上限和删除墓碑 */
+    const forcedPath = (rel: string): boolean => !!forcePaths?.has(rel);
+    const capFor = (rel: string): number => {
+        if (!forcedPath(rel)) return cap;
+        const override = forceMaxFileBytes && forceMaxFileBytes > 0 ? forceMaxFileBytes : cap;
+        return Math.max(cap, override);
+    };
     const pushable = direction !== "pull";
     const pullable = direction !== "push";
     // 让远端后端把取消信号带到正在等待的 HTTP 请求上,而不是等当前文件跑完。
@@ -2880,7 +2891,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 就把已完成的报告标记为 cancelled 返回,由调用方展示「已取消/暂停」。
     try {
     onProgress?.("扫描本地与远端...");
-    const allowPath = (rel: string): boolean => relPathAllowed(rules, rel) && (!pathFilter || pathFilter(rel));
+    const allowPath = (rel: string): boolean => forcedPath(rel) || (relPathAllowed(rules, rel) && (!pathFilter || pathFilter(rel)));
     // 基线提前读:扫描时拿它跳过“size/mtime 未变”的重复哈希,
     // 而不是每个小文件都读一遍再算 SHA-256。
     const baselineAll = await loadBaseline(plugin);
@@ -3065,7 +3076,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 删除墓碑:同一路径被删除后 30 天内,旧 mtime 的内容不允许被推回/拉回。
     // 用户删除后重新创建同名文件时 mtime 更新,墓碑自动失效。
     const tombstoneBlocks = async (rel: string, mtimeMs?: number): Promise<boolean> => {
-        if (preview) return false;
+        if (preview || forcedPath(rel)) return false;
         const deletedAt = await getLanTombstone(plugin, taskId, rel);
         return deletedAt !== undefined && (!mtimeMs || mtimeMs <= deletedAt);
     };
@@ -3079,8 +3090,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 if (st && sizeKnown(st.size)) meta = {...meta, size: st.size};
             } catch { /* 拿不到就按整文件推 */ }
         }
-        if (sizeKnown(meta.size) && meta.size > cap) {
-            throw new Error(`超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+        if (sizeKnown(meta.size) && meta.size > capFor(rel)) {
+            throw new Error(`超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
         }
         debugLanPush(`start\t${meta.size}\t${rel}`);
         const pushT0 = Date.now();
@@ -3243,8 +3254,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             }
         }
         // 探到体积后再补一次上限判定:未知体积会绕过前面按 size 的预检
-        if (sizeKnown(rmeta.size) && rmeta.size > cap) {
-            throw new Error(`超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+        if (sizeKnown(rmeta.size) && rmeta.size > capFor(rel)) {
+            throw new Error(`超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
         }
         if (choices?.[rel] === "skip") {
             skipRel(rel, `用户跳过`);
@@ -3409,7 +3420,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const tryAutoMerge = async (rel: string, l: FileMeta, r: FileMeta): Promise<boolean> => {
         const hook = contentHooks?.autoMergeText;
         if (preview || !hook) return false;
-        const max = Math.max(64 * 1024, Math.min(hook.maxBytes || 2 * 1024 * 1024, cap, 8 * 1024 * 1024));
+        const max = Math.max(64 * 1024, Math.min(hook.maxBytes || 2 * 1024 * 1024, capFor(rel), 8 * 1024 * 1024));
         if (l.size > max || r.size > max) return false;
         const baseText = await hook.loadBase(rel).catch(() => undefined);
         if (baseText === undefined) return false;
@@ -3473,8 +3484,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
     };
     const resolveConflict = async (rel: string, l: FileMeta, r: FileMeta): Promise<void> => {
-        if (l.size > cap || r.size > cap) {
-            throw new Error(`超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+        if (l.size > capFor(rel) || r.size > capFor(rel)) {
+            throw new Error(`超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
         }
         // 冲突副本需要整读两侧内容做比较/另存;超大文件交给用户手动处理,
         // 否则 1GB 文件的 base64 会把渲染进程内存打爆。
@@ -3563,8 +3574,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 const localChanged = localChangedOf(l, b);
                 const choice = choices?.[rel];
                 if (localChanged && pushable) {
-                    if (l.size > cap) {
-                        skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+                    if (l.size > capFor(rel)) {
+                        skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
                         plan(rel, "skip", l, undefined, "超过单文件上限");
                         commit(rel, refresh(b, l));
                         continue;
@@ -3609,8 +3620,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             }
                         }
                     } else if (choice === "keepLocal" && pushable) {
-                        if (l.size > cap) {
-                            skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+                        if (l.size > capFor(rel)) {
+                            skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
                             commit(rel, refresh(b, l));
                         } else if (!preview) {
                             queuePush(rel, l, () => commit(rel, refresh(b, l)));
@@ -3626,8 +3637,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
             } else if (pushable) {
                 // 本地新文件 → 推送
-                if (l.size > cap) {
-                    skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+                if (l.size > capFor(rel)) {
+                    skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
                     plan(rel, "skip", l, undefined, "超过单文件上限");
                     continue;
                 }
@@ -3689,8 +3700,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
             } else if (pullable) {
                 // 远端新文件 → 拉取
-                if (r.size > cap) {
-                    skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+                if (r.size > capFor(rel)) {
+                    skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
                     plan(rel, "skip", undefined, r, "超过单文件上限");
                     continue;
                 }
@@ -3725,8 +3736,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             continue;
         }
         if (localChanged && !remoteChanged && pushable) {
-            if (l.size > cap) {
-                skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+            if (l.size > capFor(rel)) {
+                skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
                 plan(rel, "skip", l, r, "超过单文件上限");
                 continue;
             }
@@ -3741,8 +3752,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             continue;
         }
         if (!localChanged && remoteChanged && pullable) {
-            if (r.size > cap) {
-                skipRel(rel, `超过上限 ${(cap / 1024 / 1024).toFixed(0)}MB`);
+            if (r.size > capFor(rel)) {
+                skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
                 plan(rel, "skip", l, r, "超过单文件上限");
                 continue;
             }
@@ -4147,6 +4158,8 @@ export interface LanSyncRunOptions {
     budgetMs?: number;
     /** 只处理这些相对路径(面板里「重试此文件」用);其余路径的基线原样保留 */
     onlyPaths?: string[];
+    /** 强制同步的路径:绕过任务规则、单文件上限、删除墓碑,只同步这些路径 */
+    forcePaths?: string[];
 }
 
 export async function runLanSyncTask(
@@ -4211,7 +4224,14 @@ export async function runLanSyncTask(
         const onlySet = new Set((options?.onlyPaths || [])
             .map(p => String(p || "").replace(/\\/g, "/"))
             .filter(Boolean));
+        const forceSet = new Set((options?.forcePaths || [])
+            .map(p => String(p || "").replace(/\\/g, "/"))
+            .filter(Boolean));
+        for (const p of forceSet) onlySet.add(p);
         const scopeFilter = syncScopeFilter(localRoot, resolveTaskSyncScope(plugin.config, task.scopeId));
+        const forceCap = String(task.remoteRootId || "").startsWith("agent:")
+            ? AGENT_TUNNEL_MAX_FILE_BYTES
+            : syncMaxFileBytes();
         return await runThreeWaySync(plugin, {
             taskId: task.id,
             localRoot,
@@ -4220,9 +4240,11 @@ export async function runLanSyncTask(
             remoteIdentity: `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`,
             direction: task.direction,
             rules: task,
-            pathFilter: onlySet.size ? (rel => scopeFilter(rel) && onlySet.has(rel)) : scopeFilter,
+            pathFilter: onlySet.size ? (rel => forceSet.has(rel) || (scopeFilter(rel) && onlySet.has(rel))) : scopeFilter,
             // 只重试单个文件时,没被扫描到的其他路径必须保留基线,否则收尾会把它们全当「已删除」。
             preserveFilteredBaseline: onlySet.size > 0,
+            forcePaths: forceSet.size ? forceSet : undefined,
+            forceMaxFileBytes: forceSet.size ? forceCap : undefined,
             preview,
             onProgress,
             maxFileBytes: (() => {

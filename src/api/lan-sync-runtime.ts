@@ -239,6 +239,10 @@ export interface LanSyncRunOptions {
     trigger?: LanSyncRunTrigger;
     /** 本轮时间上限;设备隧道默认 8 分钟,到点自动续跑 */
     budgetMs?: number;
+    /** 只处理这些相对路径(其余路径基线保留) */
+    onlyPaths?: string[];
+    /** 强制同步这些路径:绕过规则、单文件上限与墓碑 */
+    forcePaths?: string[];
 }
 
 // ===== 进程隔离:引擎跑在 daemon 里 =====
@@ -318,6 +322,7 @@ async function runLanSyncInDaemon(
         preview,
         choices: options?.choices,
         onlyPaths: options?.onlyPaths,
+        forcePaths: options?.forcePaths,
         budgetMs: options?.budgetMs ?? (task.remoteRootId.startsWith("agent:") ? 8 * 60_000 : 0),
         trigger: options?.trigger,
         kernelBase: kernelApiBase(),
@@ -505,6 +510,7 @@ export async function runLanSync(
         }, {
             choices: options?.choices,
             onlyPaths: options?.onlyPaths,
+            forcePaths: options?.forcePaths,
             signal: controller.signal,
             // 局域网同步不写「内容版本」:批量首同步会给每个文件补一条记录,
             // 而版本库是单份 JSON、每次 flush 整份重写(实测已到 80MB+),
