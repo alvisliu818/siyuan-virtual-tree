@@ -546,6 +546,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // Markdown 编辑器引擎下拉(vditor 所见即所得 / cm6 源码编辑)
     private markdownEditorSelect?: HTMLSelectElement;
     private markdownReadingEngineSelect?: HTMLSelectElement;
+    private cm6ObsidianLiveInput?: HTMLInputElement;
     private cm6CodeBlockMonacoInput?: HTMLInputElement;
     private cm6FoldAnywhereInput?: HTMLInputElement;
     private cm6ChineseWordSelectInput?: HTMLInputElement;
@@ -3529,6 +3530,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             <option value="structured" disabled>结构化内核(ProseMirror 只读)（已废弃）</option>`;
         addRow("openFiles", "Markdown 阅读模式引擎", "阅读(只读)模式现仅保留 CodeMirror 6(CM6)只读富渲染。Vditor 与结构化内核(ProseMirror)阅读引擎已废弃,旧配置会自动迁移到 cm6;对新开页签或重新点「阅读」按钮生效", this.markdownReadingEngineSelect);
 
+        // CM6 使用 @conql/codemirror-live-markdown 实时预览(仅 markdownEditor=cm6 生效)
+        this.cm6ObsidianLiveInput = document.createElement("input");
+        this.cm6ObsidianLiveInput.type = "checkbox";
+        this.cm6ObsidianLiveInput.className = "b3-switch";
+        addRow("openFiles", "CM6 使用 @conql 实时预览", "开启后 CM6 实时预览/阅读改用 @conql/codemirror-live-markdown(Obsidian 风格:注释/标签/折叠 Callout/可编辑表格/公式/脚注),页面属性仍复用现有属性面板;SiYuan 专有嵌入块仅自研渲染支持;对新开页签生效", this.cm6ObsidianLiveInput);
+
         // CM6 代码块 Monaco 渲染/编辑开关(仅 markdownEditor=cm6 的实时预览生效)
         this.cm6CodeBlockMonacoInput = document.createElement("input");
         this.cm6CodeBlockMonacoInput.type = "checkbox";
@@ -5142,6 +5149,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.rememberScrollPositionInput) this.rememberScrollPositionInput.checked = this.config.rememberScrollPosition !== false;
         if (this.markdownEditorSelect) this.markdownEditorSelect.value = "cm6";
         if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = "cm6";
+        if (this.cm6ObsidianLiveInput) this.cm6ObsidianLiveInput.checked = this.config.cm6ObsidianLive === true;
         if (this.cm6CodeBlockMonacoInput) this.cm6CodeBlockMonacoInput.checked = this.config.cm6CodeBlockMonaco !== false;
         if (this.cm6FoldAnywhereInput) this.cm6FoldAnywhereInput.checked = this.config.cm6FoldAnywhere !== false;
         if (this.cm6ChineseWordSelectInput) this.cm6ChineseWordSelectInput.checked = this.config.cm6ChineseWordSelect !== false;
@@ -5610,6 +5618,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             excalidrawEmbeds: this.config?.excalidrawEmbeds !== false,
             excalidrawAutoExport: this.config?.excalidrawAutoExport || "none",
             excalidrawNewFolder: this.config?.excalidrawNewFolder || "",
+            cm6ObsidianLive: this.cm6ObsidianLiveInput?.checked ?? false,
             cm6CodeBlockMonaco: this.cm6CodeBlockMonacoInput?.checked ?? true,
             cm6FoldAnywhere: this.cm6FoldAnywhereInput?.checked ?? true,
             cm6ChineseWordSelect: this.cm6ChineseWordSelectInput?.checked ?? true,
