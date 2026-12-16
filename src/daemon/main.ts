@@ -844,6 +844,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                     }, {
                         choices: body?.choices,
                         onlyPaths: Array.isArray(body?.onlyPaths) ? body.onlyPaths : undefined,
+                        forcePaths: Array.isArray(body?.forcePaths) ? body.forcePaths : undefined,
                         budgetMs: Number(body?.budgetMs) || undefined,
                         trigger: body?.trigger,
                         signal: job.controller.signal,

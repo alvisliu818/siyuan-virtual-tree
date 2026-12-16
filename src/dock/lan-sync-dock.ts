@@ -415,6 +415,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             self._reports = {};
             self._plans = {};
             self._lastRuns = {};
+            /** 刚被「忽略」处理掉的路径(当前页面里先从跳过列表移除,不必等下一轮扫描) */
+            const recentlyIgnored = new Map<string, Set<string>>();
+            /** 当前每轮报告里的全部跳过路径(供「全部强制同步 / 全部忽略」批量处理) */
+            const bulkSkipPaths = new Map<string, string[]>();
 
             const tasksNow = (): LanSyncTask[] => parseLanSyncTasks(plugin.config?.lanSyncTasks);
 
@@ -598,10 +602,16 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     // 重启思源后内存里的本轮报告没了,但同步历史还在:
                     // 用最近一轮历史回显条目,跳过原因和「单独处理」菜单仍然可用。
                     const histRows = !drReport && !drRunning && histRun ? reportRows(histRun.details) : [];
-                    const shownSource = rows.length ? rows : histRows;
+                    const rawSource = rows.length ? rows : histRows;
                     const fromHistory = !rows.length && histRows.length > 0;
+                    const ignoredNow = recentlyIgnored.get(t.id);
+                    const shownSource = ignoredNow?.size
+                        ? rawSource.filter(r => !(r.cls === "skip" && ignoredNow.has(r.path)))
+                        : rawSource;
                     // 倒序:最新的在最上面,列表自动跟到顶部(运行中一直显示刚完成的文件)
                     const shownRows = shownSource.slice(-(drRunning ? 40 : 30)).reverse();
+                    const batchSkips = Array.from(new Set(shownSource.filter(r => r.cls === "skip").map(r => r.path)));
+                    bulkSkipPaths.set(t.id, batchSkips);
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
@@ -627,7 +637,13 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             </div>
                             ${self._reports?.[t.id] && !shownSource.length ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}
                             ${shownSource.length ? `<div class="syfe-odsync__items" data-items="${esc(t.id)}">
-                                <div class="syfe-odsync__itemhead">${fromHistory ? "上轮" : "本轮"}条目 ${shownSource.length} 项 · 最新在前${fromHistory ? " · 来自同步历史" : ""}${shownSource.length > shownRows.length ? ` · 显示最近 ${shownRows.length} 项` : ""}</div>
+                                <div class="syfe-odsync__itemhead">
+                                    <span>${fromHistory ? "上轮" : "本轮"}条目 ${shownSource.length} 项 · 最新在前${fromHistory ? " · 来自同步历史" : ""}${shownSource.length > shownRows.length ? ` · 显示最近 ${shownRows.length} 项` : ""}</span>
+                                    ${batchSkips.length && !drRunning ? `<span class="syfe-odsync__itembatch">
+                                        <button class="syfe-odsync__quickbtn" data-skip-force-all="1" data-skip-task="${esc(t.id)}" title="对当前列出的全部跳过文件强制同步（绕过上限、排除规则和删除墓碑）">全部强制同步 (${batchSkips.length})</button>
+                                        <button class="syfe-odsync__quickbtn" data-skip-ignore-all="1" data-skip-task="${esc(t.id)}" title="把当前列出的全部跳过文件加入任务排除规则">全部忽略</button>
+                                    </span>` : ""}
+                                </div>
                                 ${shownRows.map(r => {
                                     const actionable = r.cls === "skip" || r.cls === "err" || r.cls === "warn" || r.cls === "verify";
                                     return `<div class="syfe-odsync__item syfe-odsync__item--${r.cls}${r.reason ? " syfe-odsync__item--reason" : ""}">
@@ -637,6 +653,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                         ${r.reason ? `<span class="syfe-odsync__itemcat">${esc(lanSkipCategoryLabel(lanSkipCategory(r.reason)))}</span>` : ""}
                                         ${r.size ? `<span class="syfe-odsync__itemsize">${esc(r.size)}</span>` : ""}
                                         <span class="fn__flex-1"></span>
+                                        ${r.cls === "skip" && !drRunning ? `<span class="syfe-odsync__itemquick">
+                                            <button class="syfe-odsync__quickbtn" data-item-force="1" data-path="${esc(r.path)}" title="强制同步此文件（绕过上限、排除规则和删除墓碑）">强制同步</button>
+                                            <button class="syfe-odsync__quickbtn" data-item-ignore="1" data-path="${esc(r.path)}" title="把此文件加入任务排除规则，之后不再同步">忽略</button>
+                                        </span>` : ""}
                                         ${actionable ? `<span class="syfe-odsync__itemhandle" data-item-menu="1" data-path="${esc(r.path)}" data-label="${esc(r.label)}" data-reason="${esc(r.reason || "")}" title="单独处理这一项"><svg><use xlink:href="#iconMore"></use></svg></span>` : ""}
                                     </div>
                                     <div class="syfe-odsync__itempath" title="${esc(r.path)}">${esc(r.path)}</div>
@@ -835,54 +855,81 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 }
             };
 
-            // 只重试一条:引擎按 onlyPaths 过滤,其他路径的基线原样保留。
-            const retryOnePath = async (id: string, path: string): Promise<void> => {
+            // 强制同步一条或一批跳过文件:引擎按 onlyPaths 限定范围,并绕过任务规则/单文件上限/墓碑;
+            // 其他路径的基线原样保留。
+            const forcePaths = async (id: string, paths: string[]): Promise<void> => {
                 const task = tasksNow().find(t => t.id === id);
                 if (!task) return;
+                const clean = Array.from(new Set((paths || [])
+                    .map(p => String(p || "").replace(/\\/g, "/").trim())
+                    .filter(Boolean)));
+                if (!clean.length) return;
                 if (self._busy || isLanTaskRunning(id)) {
                     showMessage(`任务「${task.name || task.id}」正在同步，请稍候`, 2500, "info");
                     return;
                 }
                 self._busy = true;
                 self._selected = id;
+                recentlyIgnored.delete(id);
                 scheduleRender();
                 try {
                     const report = await runLanSync(plugin, task, false, msg => {
                         const cur = self._daemon?.[id];
                         if (cur) cur.progress = msg;
                         scheduleRender();
-                    }, {trigger: "manual", onlyPaths: [path]});
+                    }, {trigger: "manual", onlyPaths: clean, forcePaths: clean});
                     self._reports = {...self._reports, [id]: formatReport(report)};
                     if (!report.cancelled) await saveLastSync(id);
-                    const pushed = report.pushed.includes(path);
-                    const pulled = report.pulled.includes(path);
-                    const skipped = normalizeSkipDetails(report).find(d => d.rel === path);
-                    showMessage(pushed || pulled
-                        ? `已重试完成：${path}`
-                        : skipped
-                            ? `重试后仍跳过：${skipped.reason || "原因未记录"}`
-                            : `重试完成：${path} 本轮没有变化`,
-                    6000, skipped ? "error" : "info");
+                    const succeeded = clean.filter(p => report.pushed.includes(p) || report.pulled.includes(p));
+                    const still = normalizeSkipDetails(report).filter(d => clean.includes(d.rel));
+                    if (clean.length === 1) {
+                        const path = clean[0];
+                        const hit = still.find(d => d.rel === path);
+                        showMessage(succeeded.includes(path)
+                            ? `强制同步完成：${path}`
+                            : hit
+                                ? `强制同步后仍跳过：${hit.reason || "原因未记录"}`
+                                : `强制同步完成：${path} 本轮没有变化`,
+                        6000, hit ? "error" : "info");
+                    } else {
+                        showMessage(`强制同步完成：成功 ${succeeded.length}/${clean.length}${still.length ? `，仍跳过 ${still.length}` : ""}`,
+                            7000, still.length ? "error" : "info");
+                    }
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
-                    showMessage(`重试失败：${msg}`, 7000, "error");
+                    showMessage(`强制同步失败：${msg}`, 7000, "error");
                 } finally {
                     self._busy = false;
                     scheduleRender();
                 }
             };
 
-            // 忽略一条:写进任务黑名单(正则),下一轮不再扫描/传输。
-            const ignoreOnePath = async (id: string, path: string): Promise<void> => {
+            // 忽略一条或一批:写进任务黑名单(正则),下一轮不再扫描/传输。
+            const ignorePaths = async (id: string, paths: string[]): Promise<void> => {
+                const clean = Array.from(new Set((paths || [])
+                    .map(p => String(p || "").replace(/\\/g, "/").trim())
+                    .filter(Boolean)));
+                if (!clean.length) return;
                 const tasks = tasksNow();
                 const task = tasks.find(t => t.id === id);
                 if (!task) return;
-                const pattern = `^${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
                 const lines = String(task.excludeRules || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-                if (!lines.includes(pattern)) lines.push(pattern);
+                for (const path of clean) {
+                    const pattern = `^${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+                    if (!lines.includes(pattern)) lines.push(pattern);
+                }
                 task.excludeRules = lines.join("\n");
                 await saveLanSyncTasks(plugin, tasks);
-                showMessage(`已忽略：${path}\n之后可在「编辑任务 → 排除规则」里删除这一行`, 5000, "info");
+                let ignored = recentlyIgnored.get(id);
+                if (!ignored) {
+                    ignored = new Set<string>();
+                    recentlyIgnored.set(id, ignored);
+                }
+                for (const path of clean) ignored.add(path);
+                showMessage(clean.length === 1
+                    ? `已忽略：${clean[0]}\n之后可在「编辑任务 → 排除规则」里删除这一行`
+                    : `已忽略 ${clean.length} 个文件\n之后可在「编辑任务 → 排除规则」里删除对应行`,
+                5000, "info");
                 render();
             };
 
@@ -892,13 +939,13 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 const menu = new Menu();
                 menu.addItem({
                     icon: "iconRefresh",
-                    label: "重试此文件（只同步这一项）",
-                    click: () => void retryOnePath(id, path),
+                    label: "强制同步此文件（忽略上限/规则，只同步这一项）",
+                    click: () => void forcePaths(id, [path]),
                 });
                 menu.addItem({
                     icon: "iconClose",
                     label: "忽略此文件（加入排除规则）",
-                    click: () => void ignoreOnePath(id, path),
+                    click: () => void ignorePaths(id, [path]),
                 });
                 menu.addItem({
                     icon: "iconCopy",
@@ -936,6 +983,38 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
 
             const clickHandler = (e: MouseEvent): void => {
                 const target = e.target as HTMLElement;
+                const forceOneEl = target.closest("[data-item-force]") as HTMLElement | null;
+                if (forceOneEl) {
+                    e.stopPropagation();
+                    const taskId = String((forceOneEl.closest(".syfe-odsync__row") as HTMLElement | null)?.dataset.id || "");
+                    const path = String(forceOneEl.dataset.path || "");
+                    if (taskId && path) void forcePaths(taskId, [path]);
+                    return;
+                }
+                const ignoreOneEl = target.closest("[data-item-ignore]") as HTMLElement | null;
+                if (ignoreOneEl) {
+                    e.stopPropagation();
+                    const taskId = String((ignoreOneEl.closest(".syfe-odsync__row") as HTMLElement | null)?.dataset.id || "");
+                    const path = String(ignoreOneEl.dataset.path || "");
+                    if (taskId && path) void ignorePaths(taskId, [path]);
+                    return;
+                }
+                const bulkForceEl = target.closest("[data-skip-force-all]") as HTMLElement | null;
+                if (bulkForceEl) {
+                    e.stopPropagation();
+                    const taskId = String(bulkForceEl.dataset.skipTask || (bulkForceEl.closest(".syfe-odsync__row") as HTMLElement | null)?.dataset.id || "");
+                    const paths = taskId ? (bulkSkipPaths.get(taskId) || []) : [];
+                    if (taskId && paths.length) void forcePaths(taskId, paths);
+                    return;
+                }
+                const bulkIgnoreEl = target.closest("[data-skip-ignore-all]") as HTMLElement | null;
+                if (bulkIgnoreEl) {
+                    e.stopPropagation();
+                    const taskId = String(bulkIgnoreEl.dataset.skipTask || (bulkIgnoreEl.closest(".syfe-odsync__row") as HTMLElement | null)?.dataset.id || "");
+                    const paths = taskId ? (bulkSkipPaths.get(taskId) || []) : [];
+                    if (taskId && paths.length) void ignorePaths(taskId, paths);
+                    return;
+                }
                 const itemMenuEl = target.closest("[data-item-menu]") as HTMLElement | null;
                 if (itemMenuEl) {
                     e.stopPropagation();
