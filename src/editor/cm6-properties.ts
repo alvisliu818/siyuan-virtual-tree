@@ -316,6 +316,11 @@ function splitFlowList(body: string): string[] {
 function parseList(item: {value: string; cont: string[]}): ListParse | null {
     if (isComplexItem(item)) return null;
     const trimmed = item.value.trim();
+    // 单个双链 [[目标|别名]] 在 YAML 里也是文本标量,不能当成 flow list `[a, b]`,
+    // 否则会被推断成 multiselect 芯片,既不显示别名也无法点击跳转。
+    if (/^\[\[[^\[\]]+\]\]$/.test(trimmed)) {
+        return {values: [decodeScalar(trimmed)], style: "scalar"};
+    }
     if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
         return {values: splitFlowList(trimmed.slice(1, -1)), style: "inline"};
     }
