@@ -28,6 +28,8 @@ export interface SettingDef {
     enum?: string[];
     /** 枚举值的中文标签 */
     enumLabels?: Record<string, string>;
+    /** 已废弃的枚举选项:在设置面板中显示但禁用(不可选择) */
+    deprecatedEnum?: Array<{value: string; label: string}>;
     min?: number;
     max?: number;
     step?: number;
@@ -1106,14 +1108,18 @@ export const PLUGIN_DEFS: SettingDef[] = [
         kind: "enum",
         group: G_MD,
         title: "Markdown 编辑器",
-        description: "vditor = 所见即所得(实时预览/阅读均为 Vditor);cm6 = CodeMirror 6 源码编辑" +
-            "(实时预览为源码态编辑,阅读仍为静态渲染);structured = 结构化内核(ProseMirror 层级容器渲染即编辑,块级原文锚定保存,阅读态=只读实时编辑态),对新开页签生效",
-        default: "structured",
-        enum: ["vditor", "cm6", "structured"],
-        enumLabels: {vditor: "Vditor(所见即所得)", cm6: "CodeMirror 6(源码编辑)", structured: "结构化内核(ProseMirror)"},
+        description: "Markdown 编辑器现仅保留 CodeMirror 6(cm6)。Vditor 与结构化内核(ProseMirror)编辑器已废弃," +
+            "旧配置会自动迁移到 cm6;对新开页签生效",
+        default: "cm6",
+        enum: ["cm6"],
+        enumLabels: {cm6: "CodeMirror 6(CM6)"},
+        deprecatedEnum: [
+            {value: "vditor", label: "Vditor(所见即所得)（已废弃）"},
+            {value: "structured", label: "结构化内核(ProseMirror)（已废弃）"},
+        ],
         get: (c) => c.markdownEditor,
-        set: (c, v) => {
-            c.markdownEditor = v === "cm6" ? "cm6" : v === "structured" ? "structured" : "vditor";
+        set: (c, _v) => {
+            c.markdownEditor = "cm6";
         },
     },
     {
@@ -1121,13 +1127,18 @@ export const PLUGIN_DEFS: SettingDef[] = [
         kind: "enum",
         group: G_MD,
         title: "Markdown 阅读模式引擎",
-        description: "阅读(只读)模式的渲染引擎,独立于实时预览编辑器:vditor = Vditor wysiwyg 只读;cm6 = CM6 只读富渲染;structured = 结构化内核只读(=禁止点击编辑的实时编辑态)。对新开/重进阅读态的页签生效",
-        default: "structured",
-        enum: ["vditor", "cm6", "structured"],
-        enumLabels: {vditor: "Vditor(静态阅读)", cm6: "CodeMirror 6(只读富渲染)", structured: "结构化内核(ProseMirror 只读)"},
+        description: "阅读(只读)模式现仅保留 CodeMirror 6(CM6)只读富渲染。Vditor 与结构化内核(ProseMirror)阅读引擎已废弃," +
+            "旧配置会自动迁移到 cm6;对新开/重进阅读态的页签生效",
+        default: "cm6",
+        enum: ["cm6"],
+        enumLabels: {cm6: "CodeMirror 6(只读富渲染)"},
+        deprecatedEnum: [
+            {value: "vditor", label: "Vditor(静态阅读)（已废弃）"},
+            {value: "structured", label: "结构化内核(ProseMirror 只读)（已废弃）"},
+        ],
         get: (c) => c.markdownReadingEngine,
-        set: (c, v) => {
-            c.markdownReadingEngine = v === "cm6" ? "cm6" : v === "structured" ? "structured" : "vditor";
+        set: (c, _v) => {
+            c.markdownReadingEngine = "cm6";
         },
     },
     {

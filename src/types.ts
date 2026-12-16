@@ -59,11 +59,9 @@ export interface EditorConfig {
     iconTheme: string; // 图标主题:""=自动(第一个);"__none__"=思源内置图标;其他=扩展 id
     marketTopBarIcon: boolean; // 顶栏「扩展市场」图标:false=隐藏(仍可用命令 ⇧⌘E 打开)
     markdownDefaultMode: "live" | "source" | "reading"; // Markdown 默认模式:实时预览 / 源码 / 阅读(对齐 Obsidian)
-    // Markdown 编辑器引擎:vditor = 所见即所得(实时预览/阅读);cm6 = CodeMirror 6
-    // 源码编辑(实时预览)+ Vditor.preview 静态渲染(阅读)。默认 vditor
+    // Markdown 编辑器引擎:现仅保留 cm6(CodeMirror 6);vditor / structured 已废弃,仅兼容旧配置读取
     markdownEditor: "vditor" | "cm6" | "structured";
-    // 阅读模式的渲染引擎(独立于实时预览的 markdownEditor):
-    // vditor = Vditor wysiwyg 只读;cm6 = CM6 只读富渲染,禁止点击进入编辑
+    // 阅读模式的渲染引擎:现仅保留 cm6(只读富渲染);vditor / structured 已废弃,仅兼容旧配置读取
     markdownReadingEngine: "vditor" | "cm6" | "structured";
     // Excalidraw 集成：Markdown 嵌入预览、保存后自动导出、新建绘图默认子目录
     excalidrawEmbeds: boolean;
@@ -443,8 +441,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     iconTheme: "", // 自动
     marketTopBarIcon: true, // 顶栏默认显示「扩展市场」图标
     markdownDefaultMode: "live", // 实时预览(类 Obsidian Live Preview)
-    markdownEditor: "structured",    // 结构化内核为唯一 markdown 编辑引擎
-    markdownReadingEngine: "structured", // 阅读态引擎:structured(只读实时编辑态)默认;vditor/cm6 备选
+    markdownEditor: "cm6",           // 仅保留 CM6 编辑引擎(vditor / structured 已废弃)
+    markdownReadingEngine: "cm6",    // 仅保留 CM6 阅读引擎(vditor / structured 已废弃)
     excalidrawEmbeds: true,
     excalidrawAutoExport: "none",
     excalidrawNewFolder: "",
