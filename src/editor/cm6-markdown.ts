@@ -1,14 +1,12 @@
 // CodeMirror 6 版 Markdown 编辑器(md-tab 的「编辑器 = CM6」选项)
 //
-// 定位:编辑面 = CM6(源码态编辑 + Markdown 语法高亮);渲染面 = Vditor.preview
-// 静态渲染(在 markdown-tab.ts 里做)。与 Vditor 的关系:Vditor 是黑盒(内部
-// lute / DOM 标记 / 事件分发都得 patch),CM6 的一切皆扩展 —— 复制/粘贴/行号/
-// 查找全部走标准机制,没有私有结构要兼容。
+// 定位:编辑面 = CM6;渲染面 = 自研 CM6 扩展 + @conql/codemirror-live-markdown
+// 融合成的单一实时预览栈(Obsidian 风格 Markdown 渲染 + SiYuan 专有嵌入块/
+// 页面属性/行菜单/选中气泡等扩展共享同一个编辑器实例)。
 //
 // 主题:全部用思源 CSS 变量(--b3-*),明暗切换零成本跟随,无需重建实例。
 // 范围:源码编辑体验 —— 语法高亮、行号、撤销历史、查找面板、行链接/图片粘贴
-// 由宿主(md-tab)接线;块级富渲染(代码块/图片/公式/表格)在 cm6-render.ts,
-// 行内 WYSIWYM(标记隐藏/复选框/列表延续/格式化快捷键)在 cm6-inline.ts。
+// 由宿主(md-tab)接线;页面属性/专有块扩展在各自 cm6-*.ts 中。
 
 import {EditorState, Prec, Compartment} from "@codemirror/state";
 import {
@@ -26,12 +24,11 @@ import {markdown, markdownLanguage} from "@codemirror/lang-markdown";
 import {languages} from "@codemirror/language-data";
 import {tags} from "@lezer/highlight";
 import {Menu} from "siyuan";
-import {beginCodeEdit, cm6MarkdownRender, cm6PropertiesField, preloadCm6Katex} from "./cm6-render";
-import {cm6InlineWysiwyg, mdParserExtensions} from "./cm6-inline";
-import {cm6ObsidianLiveExtensions} from "./cm6-live-markdown";
+import {cm6PropertiesField, preloadCm6Katex} from "./cm6-render";
+import {mdParserExtensions} from "./cm6-inline";
+import {cm6LiveMarkdownExtensions} from "./cm6-live-markdown";
 import {cm6SelectionBubble} from "./cm6-selection-bubble";
 import {cm6LineMenu, listBackspaceCommand, listIndentCommand, moveBlockCommand} from "./cm6-line-menu";
-import {cm6TableKeymap} from "./cm6-table";
 import {cm6BlockPreview} from "./cm6-block-preview";
 import {cm6FoldAnywhere} from "./cm6-fold";
 import {cm6CenteredCursor} from "./cm6-centered-cursor";
@@ -115,9 +112,6 @@ export interface Cm6MarkdownOptions {
      *  但禁止点击进入编辑、不挂 Monaco 代码块编辑器,活动行/历史/拖拽/
      *  自动补全等编辑态 UI 一律不挂 */
     readOnly?: boolean;
-    /** 实时预览渲染器改用 @conql/codemirror-live-markdown(Obsidian 风格);
-     *  默认 false = 现有自研渲染栈(保留 SiYuan 嵌入块等专有特性) */
-    obsidianLive?: boolean;
 }
 
 export interface Cm6MarkdownHandle {
@@ -948,19 +942,6 @@ const autoCloseFenceCommand: Command = (view) => {
         // 自定义 userEvent:避开 indentOnInput 对 input/delete 事务的二次缩进
         userEvent: "syfe.autoCloseFence",
     });
-    if (getBoolSetting("markdown.cm6CodeBlockMonaco", true)) {
-        // 卡片模式下整块被块级 replace 吞掉,atomicRanges 会把块内光标挤到
-        // 边界 —— 直接声明进入该块编辑态(卡片内嵌 CM6 会自己 focus),才
-        // 等价于「光标停在中间空行」。卡片关掉时源码行本就可编辑,无需处理。
-        try {
-            if (!beginCodeEdit(view, info.from)) {
-                view.dispatch({selection: {anchor: line.to + insert.length}});
-            }
-        } catch {
-            // 进不了编辑态也不能让光标留在被吞掉的区间里
-            view.dispatch({selection: {anchor: line.to + insert.length}});
-        }
-    }
     return true;
 };
 
@@ -971,7 +952,6 @@ export function createCm6MarkdownEditor(
     // KaTeX 预热(本地资源,百毫秒级;首个公式渲染时基本已就绪)
     preloadCm6Katex();
     let readOnly = opts.readOnly === true;
-    const obsidianLive = opts.obsidianLive === true;
     let fontSize = 14;
     let wrap = true;
     const readOnlySlot = new Compartment();
@@ -1045,58 +1025,45 @@ export function createCm6MarkdownEditor(
             search({top: true}),
             highlightSelectionMatches(),
             markdown({base: markdownLanguage, codeLanguages: languages, extensions: mdParserExtensions}),
-            ...(obsidianLive ? [
-                // 可选渲染栈:@conql/codemirror-live-markdown(Obsidian 风格)
-                // 页面属性仍复用自研面板;SiYuan 专有嵌入块等自研渲染不挂载,
-                // 避免与 live-markdown 的代码块/表格渲染器互相重叠。
-                cm6PropertiesField({onOpenLink: opts.onOpenLink}),
-                ...cm6ObsidianLiveExtensions({
-                    readOnly,
-                    resolveImageSrc: opts.resolveImageSrc,
-                    onOpenLink: opts.onOpenLink,
-                }),
-                cm6SelectionBubble(),
-            ] : [
-                // sync 围栏必须先于通用代码块渲染接管，否则先被画成 Monaco 代码卡片
-                ...(opts.syncEmbeds && opts.currentPath
-                    ? [Prec.high(cm6SyncEmbeds({currentPath: opts.currentPath, onOpenEmbed: opts.onOpenEmbed}))]
-                    : []),
-                // Excalidraw 嵌入：只接管独占一行的 `![[*.excalidraw(.md)]]`
-                ...(opts.excalidrawEmbeds !== false && opts.currentPath
-                    ? [Prec.high(cm6ExcalidrawEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
-                    : []),
-                // MyST 指令和 sync 一样要先于通用代码块渲染接管
-                ...(opts.mystDirectives && opts.currentPath
-                    ? [Prec.high(cm6MystDirectives({currentPath: opts.currentPath, resolveImageSrc: opts.resolveImageSrc}))]
-                    : []),
-                // LMath 图块只认 _graph/_system/_derivate 三种语言，先于通用代码块接管
-                ...(opts.lmath ? [Prec.high(cm6LmathPlots())] : []),
-                // 媒体块只认 ```media / ```playlist，先于通用代码块接管
-                ...(opts.mediaEmbed ? [
-                    Prec.high(cm6MediaPlaylist({resolveSrc: opts.resolveImageSrc})),
-                    Prec.high(cm6MediaEmbed({resolveSrc: opts.resolveImageSrc})),
-                ] : []),
-                // Logseq 块标记/块引用：TODO 标记 + ((id)) 芯片 + {{embed ((id))}}
-                ...(opts.logseqBlocks ? [Prec.high(cm6LogseqBlocks({
-                    currentPath: opts.currentPath,
-                    onOpenExternal: opts.onOpenLogseqBlock,
-                    onOpenPage: opts.onOpenLogseqPage,
-                }))] : []),
-                cm6MarkdownRender({resolveImageSrc: opts.resolveImageSrc, onOpenLink: opts.onOpenLink}),
-                // 表格可视化编辑(cm6-table.ts):光标在表格内时 Tab/Enter/方向键按
-                // 单元格导航,粘贴 HTML 表格/TSV 自动转 markdown 表;点击渲染表格的
-                // 单元格直接落到该格源码位置。不在表格内一律返回 false,完整回落到
-                // 行内 WYSIWYM/列表缩进/默认键位。注册须在 cm6InlineWysiwyg 之前
-                // (同 Prec.high 先注册先命中,表格行 Enter 不能被列表续行截胡)
-                cm6TableKeymap(),
-                cm6InlineWysiwyg({onOpenLink: opts.onOpenLink}),
-                // 选中气泡工具条:选中文本浮出格式按钮(SB 同款;只读态插件内部早退,
-                // 两态同挂保持扩展一致)。点击按钮执行与 Mod+B/I/E 同源的 toggle 命令
-                cm6SelectionBubble(),
-                // 行级菜单:gutter 悬浮 ⋮ 手柄 + 行上下文操作(SB line_handle/line_menu
-                // 移植;只读态内部早退)。手柄是 scroller 的绝对定位子元素
-                cm6LineMenu(),
-            ]),
+            // 单一 CM6 渲染栈:@conql/codemirror-live-markdown 负责 Obsidian 风格
+            // 实时预览/阅读;自研专有块(同步/Excalidraw/MyST/LMath/媒体/Logseq)
+            // 用更高优先级接管各自语法范围,页面属性/选中气泡/行菜单同栈挂载。
+            // sync 围栏必须先于 conql 通用代码块渲染接管，否则先被画成代码卡片
+            ...(opts.syncEmbeds && opts.currentPath
+                ? [Prec.highest(cm6SyncEmbeds({currentPath: opts.currentPath, onOpenEmbed: opts.onOpenEmbed}))]
+                : []),
+            // Excalidraw 嵌入：只接管独占一行的 `![[*.excalidraw(.md)]]`
+            ...(opts.excalidrawEmbeds !== false && opts.currentPath
+                ? [Prec.highest(cm6ExcalidrawEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
+                : []),
+            // MyST 指令和 sync 一样要先于通用代码块渲染接管
+            ...(opts.mystDirectives && opts.currentPath
+                ? [Prec.highest(cm6MystDirectives({currentPath: opts.currentPath, resolveImageSrc: opts.resolveImageSrc}))]
+                : []),
+            // LMath 图块只认 _graph/_system/_derivate 三种语言，先于通用代码块接管
+            ...(opts.lmath ? [Prec.highest(cm6LmathPlots())] : []),
+            // 媒体块只认 ```media / ```playlist，先于通用代码块接管
+            ...(opts.mediaEmbed ? [
+                Prec.highest(cm6MediaPlaylist({resolveSrc: opts.resolveImageSrc})),
+                Prec.highest(cm6MediaEmbed({resolveSrc: opts.resolveImageSrc})),
+            ] : []),
+            // Logseq 块标记/块引用：TODO 标记 + ((id)) 芯片 + {{embed ((id))}}
+            ...(opts.logseqBlocks ? [Prec.highest(cm6LogseqBlocks({
+                currentPath: opts.currentPath,
+                onOpenExternal: opts.onOpenLogseqBlock,
+                onOpenPage: opts.onOpenLogseqPage,
+            }))] : []),
+            // 页面属性面板:复用自研 PropertiesWidget,与 conql frontmatter 交接
+            cm6PropertiesField({onOpenLink: opts.onOpenLink}),
+            ...cm6LiveMarkdownExtensions({
+                readOnly,
+                resolveImageSrc: opts.resolveImageSrc,
+                onOpenLink: opts.onOpenLink,
+            }),
+            // 选中气泡工具条:选中文本浮出格式按钮(只读态内部早退)
+            cm6SelectionBubble(),
+            // 行级菜单:gutter 悬浮 ⋮ 手柄 + 行上下文操作(只读态内部早退)
+            cm6LineMenu(),
             // [[ 混合补全(文件 + 思源块)+ (( 思源块引用补全(override = 本编辑器仅有的
             // 补全源;TTL 缓存索引/SQL 搜索,键入不重扫)——两态同挂,只读态无键入自然不触发
             autocompletion({override: [
@@ -1166,21 +1133,18 @@ export function createCm6MarkdownEditor(
     // @conql live-markdown 的链接插件只负责把链接渲染成 <a data-md-link>;
     // 标准链接的 Ctrl/Cmd+点击(编辑态)与阅读态点击统一转给宿主打开(相对路径/
     // 双链走插件页签,http 交给系统),避免 Electron 里整页跳转。
-    let liveLinkClickHandler: ((ev: MouseEvent) => void) | null = null;
-    if (obsidianLive) {
-        liveLinkClickHandler = (ev: MouseEvent) => {
-            if (!readOnly && !ev.ctrlKey && !ev.metaKey) return;
-            const target = ev.target as Element | null;
-            const link = target?.closest?.("a[data-md-link], a.cm-link-widget, a.cm-wikilink-widget") as HTMLElement | null;
-            if (!link || !container.contains(link)) return;
-            const raw = link.getAttribute("data-md-link") || link.getAttribute("href") || "";
-            if (!raw || (raw === "#" && !link.hasAttribute("data-md-link"))) return;
-            ev.preventDefault();
-            ev.stopPropagation();
-            opts.onOpenLink?.(raw);
-        };
-        container.addEventListener("click", liveLinkClickHandler);
-    }
+    const liveLinkClickHandler = (ev: MouseEvent) => {
+        if (!readOnly && !ev.ctrlKey && !ev.metaKey) return;
+        const target = ev.target as Element | null;
+        const link = target?.closest?.("a[data-md-link], a.cm-link-widget, a.cm-wikilink-widget") as HTMLElement | null;
+        if (!link || !container.contains(link)) return;
+        const raw = link.getAttribute("data-md-link") || link.getAttribute("href") || "";
+        if (!raw || (raw === "#" && !link.hasAttribute("data-md-link"))) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        opts.onOpenLink?.(raw);
+    };
+    container.addEventListener("click", liveLinkClickHandler);
 
     // CM6 的初始 measure 走 rAF;窗口失焦/页签在后台时可能迟迟不跑,行号槽会
     // 一直按 defaultLineHeight(=font-size 14px) 排布而不是真实行高 25px。
@@ -1259,10 +1223,7 @@ export function createCm6MarkdownEditor(
             view.focus();
         },
         destroy: () => {
-            if (liveLinkClickHandler) {
-                container.removeEventListener("click", liveLinkClickHandler);
-                liveLinkClickHandler = null;
-            }
+            container.removeEventListener("click", liveLinkClickHandler);
             view.destroy();
         },
         undo: () => { undo(view); },
