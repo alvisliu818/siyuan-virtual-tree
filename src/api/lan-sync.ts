@@ -152,11 +152,12 @@ export function isTransientSyncError(e: unknown): boolean {
 // 单文件传输上限:桌面端分片后续传,不再设固定上限(实际受磁盘剩余空间与文件系统限制)。
 // 移动端仍受内核整文件 base64 通道约束,默认 20MB,可在设置里放宽到 50/100MB。
 const MAX_FILE_BYTES = Number.MAX_SAFE_INTEGER;
-// 设备隧道(agent:xxx 共享根)单文件上限。隧道写入是「自适应分块 + 块哈希 + 断点续传」,
-// 整个文件不再塞进一条 WS 消息;真正的天花板在接收端:手机内核只提供整文件 putFile,
-// 必须在内存里组装完整文件再交给内核,所以这里留 128MB(任务级 maxFileBytes 仍是最终生效值,
-// 例如 phone-260817 配的 100MB 会真正生效,而不会再被 8MB 截断)。
-const AGENT_TUNNEL_MAX_FILE_BYTES = 128 * 1024 * 1024;
+// 设备隧道(agent:xxx 共享根)单文件上限。隧道写入是「自适应分块 + 块哈希 + 断点续传」;
+// 超过 128MB 的文件在手机端改走 OPFS 临时文件顺序落盘,收尾时以磁盘 Blob 交给内核 putFile,
+// 不再整文件驻留 JS 内存,因此上限可以放宽到 2GB(任务级 maxFileBytes 仍是普通同步的限制,
+// 只有用户点「强制同步」时才放行到这个硬上限)。
+const AGENT_TUNNEL_MEMORY_MAX_BYTES = 128 * 1024 * 1024;
+const AGENT_TUNNEL_MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 // 体积未知哨兵:思源内核 readDir 只给 Name/IsDir/IsSymlink/Updated,**不给 size**
 // (3.8/3.9 都是这样)。移动端走内核后端扫描时,拿不到真实体积就用 -1 明确表示「未知」。
 // 不能退回 0:0 会被当成「真实 0 字节」写进基线,下一轮本端 4MB 文件 vs 基线 0 字节
@@ -1640,6 +1641,8 @@ interface SyncFs {
      * 正好把安卓 WebView 顶到 OOM。
      */
     writeBytes?(root: string, rel: string, data: Uint8Array, mtimeMs: number): Promise<void>;
+    /** 大文件分段落盘收尾:以磁盘 Blob 作为 multipart body 交给内核,避免整文件进 JS 内存 */
+    writeBlob?(root: string, rel: string, blob: Blob, mtimeMs: number): Promise<void>;
     // ===== 分片/断点续传(仅原生 fs 后端提供;内核后端整文件收发) =====
     /** 读取本地文件的 [offset, offset+length) 片段 */
     readRange?(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}>;
@@ -2124,7 +2127,8 @@ async function kernelEnsureDirs(root: string, rel: string): Promise<void> {
 // ===== 设备隧道分块写入(块协议) =====
 // 桌面端按 1MiB 分块发送,手机端在这里组装成完整文件后再交给内核 putFile。
 // 收益:单帧从「整个文件」降到约 1.37MB、每块校验 SHA-256、断线重连可从已有进度续传。
-interface AgentPartial {
+interface AgentPartialMemory {
+    kind: "memory";
     size: number;
     mtimeMs: number;
     received: number;
@@ -2132,13 +2136,41 @@ interface AgentPartial {
     ts: number;
 }
 
+interface AgentPartialOpfs {
+    kind: "opfs";
+    size: number;
+    mtimeMs: number;
+    received: number;
+    ts: number;
+    dir: any;
+    name: string;
+    fileHandle: any;
+    writer: any;
+    writerClosed?: boolean;
+}
+
+type AgentPartial = AgentPartialMemory | AgentPartialOpfs;
+
 const agentPartials = new Map<string, AgentPartial>();
 const AGENT_PARTIAL_TTL = 10 * 60_000;
+
+async function dropAgentPartial(key: string): Promise<void> {
+    const st = agentPartials.get(key);
+    if (!st) return;
+    agentPartials.delete(key);
+    if (st.kind !== "opfs") return;
+    try {
+        if (!st.writerClosed) await st.writer.abort?.();
+    } catch { /* 已关闭或已中止 */ }
+    try {
+        await st.dir?.removeEntry(st.name);
+    } catch { /* 临时文件可能已被清理 */ }
+}
 
 function pruneAgentPartials(): void {
     const now = Date.now();
     for (const [k, v] of Array.from(agentPartials.entries())) {
-        if (now - v.ts > AGENT_PARTIAL_TTL) agentPartials.delete(k);
+        if (now - v.ts > AGENT_PARTIAL_TTL) void dropAgentPartial(k);
     }
 }
 
@@ -2203,8 +2235,25 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const key = root + "|" + rel;
             const mtimeMs = Number(args?.mtimeMs) || 0;
             let st = agentPartials.get(key);
-            if (!st || st.size !== size) {
-                st = {size, mtimeMs, received: 0, buf: new Uint8Array(size), ts: Date.now()};
+            if (!st || st.size !== size || st.mtimeMs !== mtimeMs) {
+                await dropAgentPartial(key);
+                if (size <= AGENT_TUNNEL_MEMORY_MAX_BYTES) {
+                    st = {kind: "memory", size, mtimeMs, received: 0, buf: new Uint8Array(size), ts: Date.now()};
+                } else {
+                    // 大文件不整块进内存:顺序写入 OPFS 临时文件,收尾时把磁盘 Blob 交给内核 putFile。
+                    try {
+                        const storage = (navigator as any)?.storage;
+                        if (!storage?.getDirectory) throw new Error("当前环境不支持 OPFS 临时落盘");
+                        const rootDir = await storage.getDirectory();
+                        const dir = await rootDir.getDirectoryHandle("syfe-lan-tunnel", {create: true});
+                        const name = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+                        const fileHandle = await dir.getFileHandle(name, {create: true});
+                        const writer = await fileHandle.createWritable({keepExistingData: false});
+                        st = {kind: "opfs", size, mtimeMs, received: 0, dir, name, fileHandle, writer, ts: Date.now()};
+                    } catch (e) {
+                        throw new Error(`文件 ${(size / 1048576).toFixed(1)}MB 超过手机内存直写上限 ${Math.round(AGENT_TUNNEL_MEMORY_MAX_BYTES / 1048576)}MB，且分段落盘失败:${(e as Error)?.message || e}`);
+                    }
+                }
                 agentPartials.set(key, st);
             } else {
                 st.ts = Date.now();
@@ -2226,7 +2275,12 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 if (got !== want) throw new Error(`块校验失败 offset=${offset}`);
             }
             if (offset + bytes.length > st.size) throw new Error("分块超出文件总大小");
-            st.buf.set(bytes, offset);
+            if (st.kind === "opfs") {
+                await st.writer.seek(offset);
+                await st.writer.write(bytes as any);
+            } else {
+                st.buf.set(bytes, offset);
+            }
             st.received = offset + bytes.length;
             st.ts = Date.now();
             return {size: st.received};
@@ -2236,16 +2290,43 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const st = agentPartials.get(key);
             if (!st) throw new Error("没有分块会话(可能已超时),请重传");
             if (st.received !== st.size) throw new Error(`分块不完整 ${st.received}/${st.size}`);
-            const hash = await sha256Hex(st.buf);
             const mtimeFinal = st.mtimeMs || Number(args?.mtimeMs) || 0;
+            if (st.kind === "opfs") {
+                if (!st.writerClosed) {
+                    try {
+                        await st.writer.close();
+                    } finally {
+                        st.writerClosed = true;
+                    }
+                }
+                const blob = await st.fileHandle.getFile();
+                if (blob.size !== st.size) throw new Error(`分段落盘体积不符 ${blob.size}/${st.size}`);
+                if (!kernelSyncFs.writeBlob) throw new Error("当前环境不支持大文件写入本地目录");
+                await kernelSyncFs.writeBlob(root, rel, blob, mtimeFinal);
+                await dropAgentPartial(key);
+                // 不能用 stat 兜底 readBinaryFile 回读体积:大文件会整份读进手机内存。
+                // 体积直接用已知的 st.size,mtime 从父目录 readDir 读(拿不到就用写入时传入的 mtime)。
+                let mtimeOut = st.mtimeMs || mtimeFinal;
+                try {
+                    const slash = rel.lastIndexOf("/");
+                    const parent = slash >= 0 ? joinPath(root, rel.slice(0, slash)) : root;
+                    const name = slash >= 0 ? rel.slice(slash + 1) : rel;
+                    const entries = (await readDir(parent)) as DirEntry[];
+                    const hit = (entries || []).find(e => e.name === name && !e.isDir);
+                    const updated = Number((hit as any)?.updated);
+                    if (Number.isFinite(updated) && updated > 0) mtimeOut = updated * 1000;
+                } catch { /* 读不到目录就沿用已知 mtime */ }
+                return {ok: true, size: st.size, mtimeMs: mtimeOut};
+            }
+            const hash = await sha256Hex(st.buf);
             if (kernelSyncFs.writeBytes) await kernelSyncFs.writeBytes(root, rel, st.buf, mtimeFinal);
             else await kernelSyncFs.write(root, rel, bytesToBase64(st.buf), mtimeFinal);
-            agentPartials.delete(key);
+            await dropAgentPartial(key);
             const st2 = await kernelSyncFs.stat(root, rel);
             return {ok: true, size: st2?.size || st.size, mtimeMs: st2?.mtimeMs || st.mtimeMs, hash};
         }
         if (op === "writeAbort") {
-            agentPartials.delete(root + "|" + rel);
+            await dropAgentPartial(root + "|" + rel);
             return {ok: true};
         }
         if (op === "delete") {
@@ -2436,7 +2517,10 @@ const kernelSyncFs: SyncFs = {
                 // 因此只在「基线里这个文件原本非空」时才回读校正体积,
                 // 其余保持 SIZE_UNKNOWN,后续比较按 mtime 走。
                 const hint = hints?.[childRel];
-                if (meta.size === SIZE_UNKNOWN && hint && hint.size > 0) {
+                // 只为中小文件回读校正体积(避免手机内核 readDir 缓存返回 0 影响比较);
+                // 超过 32MB 的文件绝不 readBinaryFile 整读探测,靠 mtime 比较即可,
+                // 否则每次扫描都会把几百 MB/GB 的文件整份读进手机内存。
+                if (meta.size === SIZE_UNKNOWN && hint && hint.size > 0 && hint.size <= 32 * 1024 * 1024) {
                     try {
                         const probed = new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
                         meta = {...meta, size: probed.length};
@@ -2496,6 +2580,13 @@ const kernelSyncFs: SyncFs = {
     async writeBytes(root: string, rel: string, data: Uint8Array, mtimeMs: number): Promise<void> {
         await kernelEnsureDirs(root, rel);
         await kernelPutFileCompat(root, rel, new Blob([data as any]), mtimeMs, data.length > 16 * 1024 * 1024 ? 900000 : 60000);
+    },
+    async writeBlob(root: string, rel: string, blob: Blob, mtimeMs: number): Promise<void> {
+        await kernelEnsureDirs(root, rel);
+        const sizeMB = Math.max(1, Math.ceil(blob.size / 1048576));
+        // 大文件交给内核 multipart 时可能是磁盘 Blob 流式上传,给足超时(约每分钟 40MB + 基础 5 分钟)
+        const timeout = Math.max(900000, 300000 + sizeMB * 1500);
+        await kernelPutFileCompat(root, rel, blob, mtimeMs, Math.min(timeout, 2 * 60 * 60_000));
     },
     async stat(root: string, rel: string): Promise<FileMeta | null> {
         try {
@@ -4240,7 +4331,7 @@ export async function runLanSyncTask(
             remoteIdentity: `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`,
             direction: task.direction,
             rules: task,
-            pathFilter: onlySet.size ? (rel => forceSet.has(rel) || (scopeFilter(rel) && onlySet.has(rel))) : scopeFilter,
+            pathFilter: onlySet.size ? (rel => forceSet.has(rel) || ((!scopeFilter || scopeFilter(rel)) && onlySet.has(rel))) : scopeFilter,
             // 只重试单个文件时,没被扫描到的其他路径必须保留基线,否则收尾会把它们全当「已删除」。
             preserveFilteredBaseline: onlySet.size > 0,
             forcePaths: forceSet.size ? forceSet : undefined,
@@ -4252,7 +4343,7 @@ export async function runLanSyncTask(
                     ? Math.min(task.maxFileBytes, syncMaxFileBytes())
                     : syncMaxFileBytes();
                 // 设备隧道走块协议(自适应块长 + 断点续传),上限只受接收端整文件组装的内存约束,
-                // 这里按 AGENT_TUNNEL_MAX_FILE_BYTES(128MB)封顶,任务自身 maxFileBytes 再取小值。
+                // 这里按 AGENT_TUNNEL_MAX_FILE_BYTES(2GB)封顶,任务自身 maxFileBytes 再取小值。
                 if (String(task.remoteRootId || "").startsWith("agent:")) {
                     return Math.min(configured, AGENT_TUNNEL_MAX_FILE_BYTES);
                 }
