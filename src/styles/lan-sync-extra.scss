@@ -1,3 +1,56 @@
+/* ===== 底部状态栏:局域网同步状态 ===== */
+.syfe-lanstatus {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 5px;
+    height: 100%;
+    padding: 0 6px;
+    margin: 0;
+    border: none;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font: inherit;
+    font-size: 12px;
+    line-height: 1;
+    white-space: nowrap;
+    flex: none;
+    cursor: pointer;
+    box-sizing: border-box;
+    border-radius: var(--b3-border-radius, 4px);
+}
+.syfe-lanstatus[hidden] {
+    display: none !important;
+}
+.syfe-lanstatus:hover {
+    background: var(--b3-list-hover, rgba(127, 127, 127, .14));
+}
+.syfe-lanstatus__dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #9aa0a6;
+    transition: background-color .15s ease;
+}
+.syfe-lanstatus__label {
+    line-height: 1;
+    opacity: .78;
+    transition: color .15s ease;
+}
+.syfe-lanstatus[data-tone="running"] .syfe-lanstatus__dot { background: #3b82f6; animation: syfe-lanstatus-pulse 1.2s ease-in-out infinite; }
+.syfe-lanstatus[data-tone="running"] .syfe-lanstatus__label { color: #3b82f6; opacity: 1; }
+.syfe-lanstatus[data-tone="done"] .syfe-lanstatus__dot { background: #4caf50; }
+.syfe-lanstatus[data-tone="done"] .syfe-lanstatus__label { color: #4caf50; opacity: 1; }
+.syfe-lanstatus[data-tone="error"] .syfe-lanstatus__dot { background: #e53935; }
+.syfe-lanstatus[data-tone="error"] .syfe-lanstatus__label { color: #e53935; opacity: 1; }
+.syfe-lanstatus[data-tone="warn"] .syfe-lanstatus__dot { background: #f59e0b; }
+.syfe-lanstatus[data-tone="warn"] .syfe-lanstatus__label { color: #f59e0b; opacity: 1; }
+.syfe-lanstatus[data-tone="idle"] .syfe-lanstatus__dot { background: #9aa0a6; }
+@keyframes syfe-lanstatus-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: .35; }
+}
+
 /* ===== 局域网同步:计划勾选 ===== */
 .syfe-odsync__plancheck {
     flex: none;

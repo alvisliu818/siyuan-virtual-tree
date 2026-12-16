@@ -14,6 +14,7 @@ import {
 import {
     LAN_SYNC_STATE_EVENT,
     getLanSyncState,
+    getLanAutoMinutes,
     isLanTaskRunning,
     pauseLanSyncTask,
     cancelLanSyncTask,
@@ -91,7 +92,7 @@ export function openLanSyncDialog(plugin: any): void {
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>自动同步</span>
-                                <input class="b3-text-field" id="syfe-ls-auto" type="number" min="0" step="1" placeholder="0 = 关闭;单位分钟" />
+                                <input class="b3-text-field" id="syfe-ls-auto" type="number" min="0" step="1" placeholder="0 = 跟随全局(默认 1 分钟);单位分钟" />
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>实时同步</span>
@@ -234,7 +235,7 @@ export function openLanSyncDialog(plugin: any): void {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${Number(t.autoMinutes) > 0 ? ` · 自动 ${Number(t.autoMinutes)}′` : ""}${t.liveSync ? " · 实时" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}</span>
             </div>`).join("");
     };
 

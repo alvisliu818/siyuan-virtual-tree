@@ -1,0 +1,232 @@
+// 桌面状态栏:局域网同步状态。
+// 显示当前是同步中 / 已同步(绿) / 失败(红) / 暂停或校验异常(橙) / 待同步,
+// 点击打开侧边栏「局域网同步」面板。判定口径与 LAN 同步面板保持一致,
+// 避免重启后本地残留「上次同步被中断」把已成功的任务标成失败。
+import {parseLanSyncTasks, type LanSyncTask} from "../api/lan-sync";
+import {
+    LAN_SYNC_STATE_EVENT,
+    fetchLanDaemonRun,
+    getLanAutoMinutes,
+    getLanSyncStates,
+    isLanTaskRunning,
+} from "../api/lan-sync-runtime";
+import {listLanSyncRuns, type LanSyncRunRecord} from "../api/lan-diagnostics";
+
+type StatusTone = "running" | "error" | "warn" | "done" | "idle";
+
+interface TaskView {
+    task: LanSyncTask;
+    tone: StatusTone;
+    text: string;
+    detail: string;
+}
+
+let item: HTMLButtonElement | null = null;
+let dot: HTMLSpanElement | null = null;
+let label: HTMLSpanElement | null = null;
+let timer: ReturnType<typeof setInterval> | null = null;
+let stateHandler: (() => void) | null = null;
+let refreshing = false;
+
+function aggregate(views: TaskView[]): {tone: StatusTone; text: string} {
+    if (!views.length) return {tone: "idle", text: "局域网待同步"};
+    if (views.some(v => v.tone === "running")) return {tone: "running", text: "局域网同步中"};
+    if (views.some(v => v.tone === "error")) return {tone: "error", text: "局域网同步失败"};
+    const warns = views.filter(v => v.tone === "warn");
+    if (warns.length) {
+        const allPaused = warns.every(v => v.text === "已暂停");
+        return {tone: "warn", text: allPaused ? "局域网已暂停" : "局域网同步异常"};
+    }
+    const doneCount = views.filter(v => v.tone === "done").length;
+    if (doneCount === views.length) return {tone: "done", text: "局域网已同步"};
+    if (doneCount > 0) return {tone: "idle", text: "局域网待同步"};
+    return {tone: "idle", text: "局域网待同步"};
+}
+
+function applyView(views: TaskView[], extraLines: string[]): void {
+    if (!item || !label) return;
+    const agg = aggregate(views);
+    label.textContent = agg.text;
+    item.dataset.tone = agg.tone;
+    if (dot) dot.dataset.tone = agg.tone;
+    const lines = views.map(v => `${v.task.name || v.task.id}：${v.text}${v.detail ? ` · ${v.detail}` : ""}`);
+    item.title = [`局域网同步状态`, ...lines, ...extraLines, "点击打开局域网同步面板"].join("\n");
+    item.setAttribute("aria-label", `局域网同步状态：${agg.text}`);
+}
+
+async function refresh(plugin: any): Promise<void> {
+    if (!item || refreshing) return;
+    refreshing = true;
+    try {
+        const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+        if (!tasks.length) {
+            item.hidden = true;
+            return;
+        }
+        item.hidden = false;
+        const states = getLanSyncStates();
+
+        // 后台进程里的真实运行态优先(与面板一致)
+        const daemon: Record<string, any> = {};
+        await Promise.all(tasks.map(async t => {
+            try {
+                const dr = await fetchLanDaemonRun(plugin, t.id);
+                if (dr) daemon[t.id] = dr;
+            } catch {
+                // 后台进程不可用时退回本地状态/历史
+            }
+        }));
+
+        // 最近一条同步历史:重启后本地状态残留错误时仍能回显成功结果
+        const latest: Record<string, LanSyncRunRecord> = {};
+        try {
+            const runs = await listLanSyncRuns(plugin);
+            for (const r of runs) {
+                if (!latest[r.taskId] || latest[r.taskId].startedAt < r.startedAt) latest[r.taskId] = r;
+            }
+        } catch {
+            // 读不到历史就只用运行态
+        }
+
+        const views: TaskView[] = tasks.map(t => {
+            const st = states[t.id];
+            const phase = st?.phase || "idle";
+            const dr = daemon[t.id];
+            const drRunning = !!dr && dr.done !== true;
+            const drReport = dr?.done && dr?.report ? dr.report : undefined;
+            const histRun = latest[t.id];
+            const localErrorText = st?.error || st?.message || "";
+            const staleInterrupted = phase === "error" && /上次同步.*中断|后台进程已重启/.test(localErrorText);
+            const useHistory = !drRunning && !dr?.error && !drReport && !!histRun
+                && phase !== "paused" && (phase !== "error" || staleInterrupted);
+
+            let tone: StatusTone = "idle";
+            let text = "待同步";
+            let detail = "";
+
+            if (drRunning || isLanTaskRunning(t.id) || phase === "running") {
+                tone = "running";
+                text = "同步中";
+                detail = dr?.progress || "";
+            } else if (dr?.error) {
+                tone = "error";
+                text = "同步失败";
+                detail = String(dr.error);
+            } else if (drReport) {
+                if (drReport.cancelled) {
+                    tone = "warn";
+                    text = "已取消";
+                } else if (Number(drReport.verify?.failed?.length) > 0) {
+                    tone = "warn";
+                    text = "校验异常";
+                } else {
+                    tone = "done";
+                    text = "已同步";
+                }
+            } else if (phase === "paused") {
+                tone = "warn";
+                text = "已暂停";
+            } else if (phase === "error" && !staleInterrupted) {
+                tone = "error";
+                text = "同步失败";
+                detail = localErrorText;
+            } else if (useHistory && histRun) {
+                if (histRun.phase === "error") {
+                    tone = "error";
+                    text = "同步失败";
+                    detail = histRun.error || "";
+                } else if (histRun.phase === "paused") {
+                    tone = "warn";
+                    text = "已暂停";
+                } else if (histRun.phase === "cancelled") {
+                    tone = "warn";
+                    text = "已取消";
+                } else if (Number(histRun.details?.verify?.failed?.length) > 0) {
+                    tone = "warn";
+                    text = "校验异常";
+                } else {
+                    tone = "done";
+                    text = "已同步";
+                }
+            } else if (phase === "done") {
+                tone = "done";
+                text = "已同步";
+            } else if (Number(t.lastSyncTs) > 0) {
+                tone = "done";
+                text = "已同步";
+            } else if (phase === "cancelled") {
+                tone = "warn";
+                text = "已取消";
+            }
+
+            const minutes = getLanAutoMinutes(plugin, t);
+            const autoDetail = minutes > 0 ? `自动每 ${minutes} 分钟` : "自动同步已关闭";
+            return {
+                task: t,
+                tone,
+                text,
+                detail: [detail, autoDetail].filter(Boolean).join(" · "),
+            };
+        });
+
+        applyView(views, []);
+    } finally {
+        refreshing = false;
+    }
+}
+
+/** 在思源底部状态栏创建局域网同步状态条目(布局就绪后调用)。 */
+export function initLanSyncStatus(plugin: any): void {
+    disposeLanSyncStatus();
+    const root = document.querySelector("#status") as HTMLElement | null
+        || document.querySelector(".status") as HTMLElement | null;
+    if (!root) return;
+
+    item = document.createElement("button");
+    item.type = "button";
+    item.className = "syfe-lanstatus";
+    item.dataset.statusbarEntry = "syfeLanSync";
+    item.setAttribute("data-statusbar-entry", "syfeLanSync");
+    item.setAttribute("aria-label", "局域网同步状态");
+    item.title = "局域网同步状态";
+
+    dot = document.createElement("span");
+    dot.className = "syfe-lanstatus__dot";
+    label = document.createElement("span");
+    label.className = "syfe-lanstatus__label";
+    label.textContent = "局域网待同步";
+    item.append(dot, label);
+
+    item.addEventListener("click", () => {
+        try {
+            (plugin as any).openLanSyncPanel?.();
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 打开局域网同步面板失败:", e);
+        }
+    });
+
+    const help = root.querySelector<HTMLElement>('[data-statusbar-entry="statusHelp"], #statusHelp');
+    if (help) root.insertBefore(item, help);
+    else root.appendChild(item);
+
+    stateHandler = () => void refresh(plugin);
+    window.addEventListener(LAN_SYNC_STATE_EVENT, stateHandler);
+    timer = setInterval(() => void refresh(plugin), 5000);
+    void refresh(plugin);
+}
+
+export function disposeLanSyncStatus(): void {
+    if (timer) {
+        clearInterval(timer);
+        timer = null;
+    }
+    if (stateHandler) {
+        window.removeEventListener(LAN_SYNC_STATE_EVENT, stateHandler);
+        stateHandler = null;
+    }
+    refreshing = false;
+    item?.remove();
+    item = null;
+    dot = null;
+    label = null;
+}
