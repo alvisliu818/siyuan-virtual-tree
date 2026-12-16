@@ -310,3 +310,63 @@ export function formatVaultLogTime(at: number): string {
     const pad = (n: number) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+
+export interface VaultLogSummary {
+    records: number;
+    added: number;
+    modified: number;
+    deleted: number;
+    renamed: number;
+    lastAt: number;
+}
+
+// 汇总历史记录里的累计变化数,供库变更日志面板与维护运营中心共用
+export function summarizeVaultLog(records: VaultLogRecord[]): VaultLogSummary {
+    const out: VaultLogSummary = {records: records.length, added: 0, modified: 0, deleted: 0, renamed: 0, lastAt: 0};
+    for (const r of records) {
+        out.added += r.added?.length || 0;
+        out.modified += r.modified?.length || 0;
+        out.deleted += r.deleted?.length || 0;
+        out.renamed += r.renamed?.length || 0;
+        if (r.at > out.lastAt) out.lastAt = r.at;
+    }
+    return out;
+}
+
+// 把库日志记录导出为可读 Markdown（便于贴到日记/报告中）
+export function formatVaultLogMarkdown(data: VaultLogData): string {
+    const lines: string[] = [];
+    lines.push("# 库变更日志");
+    lines.push("");
+    const latest = data.latest;
+    lines.push(`- 生成时间：${formatVaultLogTime(Date.now())}`);
+    lines.push(`- 快照文件数：${latest ? Object.keys(latest.files).length : 0}`);
+    lines.push(`- 历史记录数：${data.records.length}`);
+    lines.push("");
+    for (const r of data.records) {
+        lines.push(`## ${formatVaultLogTime(r.at)} · ${r.trigger === "manual" ? "手动" : r.trigger === "startup" ? "启动自动" : "每日自动"} · ${r.total} 个文件`);
+        lines.push("");
+        if (r.added.length) {
+            lines.push(`### 新增 (${r.added.length})`);
+            for (const p of r.added) lines.push(`- \`${p}\``);
+            lines.push("");
+        }
+        if (r.modified.length) {
+            lines.push(`### 修改 (${r.modified.length})`);
+            for (const p of r.modified) lines.push(`- \`${p}\``);
+            lines.push("");
+        }
+        if (r.deleted.length) {
+            lines.push(`### 删除 (${r.deleted.length})`);
+            for (const p of r.deleted) lines.push(`- \`${p}\``);
+            lines.push("");
+        }
+        if (r.renamed.length) {
+            lines.push(`### 重命名 (${r.renamed.length})`);
+            for (const x of r.renamed) lines.push(`- \`${x.from}\` → \`${x.to}\``);
+            lines.push("");
+        }
+        if (!changeCount(r)) lines.push("本次没有文件变化", "");
+    }
+    return lines.join("\n");
+}

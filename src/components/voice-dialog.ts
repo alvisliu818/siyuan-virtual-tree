@@ -1,0 +1,489 @@
+// 语音功能面板：TTS 朗读（选区/当前笔记/AI 概括后朗读）+ 语音听写（Web Speech Recognition）+ 语音笔记录制入口。
+// 参考 Obsidian 插件 obsidian-tts / obsidian-voice-notes / apkcore-tts-plugin / advanced-audio-recorder。
+import {Dialog, showMessage} from "siyuan";
+import {
+    tts, ttsSupported, loadVoiceSettings, saveVoiceSettings,
+    listVoices, normalizeVoiceSettings, type VoiceSettings, type TtsSnapshot,
+} from "../voice/tts-engine";
+import {
+    getCurrentNoteText, getSelectedText, speakText, summarizeTextForSpeech, stopVoice,
+} from "../voice/tts-actions";
+import {ensureVoiceFloatingBar} from "../voice/voice-floating";
+import {insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
+import {openMediaRecorderDialog} from "./media-recorder-dialog";
+
+let activeDialog: Dialog | null = null;
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
+}
+
+function fmtRate(n: number): string {
+    return `${Number(n).toFixed(2)}×`;
+}
+
+function clampNum(n: number, min: number, max: number): number {
+    return Math.max(min, Math.min(max, n));
+}
+
+function speechRecognitionCtor(): any {
+    return (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
+}
+
+export function openVoiceDialog(plugin: any): void {
+    if (activeDialog) {
+        try { activeDialog.destroy(); } catch { /* ignore */ }
+        activeDialog = null;
+    }
+    let settings: VoiceSettings = {...normalizeVoiceSettings({})};
+    let summaryText = "";
+    let recognition: any = null;
+    let wantListen = false;
+    let finalTranscript = "";
+    const supported = ttsSupported();
+    const SR = speechRecognitionCtor();
+
+    const dialog = new Dialog({
+        title: "语音功能 · 朗读与听写",
+        content: `<div class="b3-dialog__content syfe-voice">
+            <div class="syfe-voice__tabs">
+                <button class="syfe-voice__tab is-active" data-tab="tts">朗读（TTS）</button>
+                <button class="syfe-voice__tab" data-tab="dictate">语音听写</button>
+                <button class="syfe-voice__tab" data-tab="record">语音笔记</button>
+                <span class="fn__flex-1"></span>
+                <span class="syfe-voice__status" id="voice-global-status"></span>
+            </div>
+
+            <div class="syfe-voice__pane" data-pane="tts">
+                <div class="syfe-voice__hint">${supported ? "使用系统语音引擎（Web Speech API）朗读；按句子自动分段避免长文被截断。关闭面板后可用右下角悬浮条继续控制播放。" : "当前环境不支持 Web Speech 语音朗读，可使用「语音笔记」里的录音功能。"}</div>
+                <textarea class="b3-text-field syfe-voice__text" id="voice-text" rows="7" placeholder="输入或粘贴要朗读的文本；留空点「朗读」会自动读取当前笔记 / 选中文本"></textarea>
+                <div class="syfe-voice__actions">
+                    <button class="b3-button b3-button--outline" id="voice-read-current">读取当前笔记</button>
+                    <button class="b3-button b3-button--outline" id="voice-read-selection">读取选中文本</button>
+                    <button class="b3-button" id="voice-speak">朗读</button>
+                    <button class="b3-button b3-button--outline" id="voice-ai-speak">AI 概括并朗读</button>
+                    <button class="b3-button b3-button--outline" id="voice-stop">停止</button>
+                </div>
+                <div class="syfe-voice__playbar">
+                    <button class="b3-button b3-button--outline" id="voice-prev">上一段</button>
+                    <button class="b3-button b3-button--outline" id="voice-toggle">暂停/继续</button>
+                    <button class="b3-button b3-button--outline" id="voice-next">下一段</button>
+                    <div class="syfe-voice__bar"><div class="syfe-voice__bar-fill" id="voice-bar-fill"></div></div>
+                    <span class="syfe-voice__progress" id="voice-progress">未播放</span>
+                </div>
+                <div class="syfe-voice__chunk" id="voice-chunk"></div>
+
+                <div class="syfe-voice__settings">
+                    <label class="syfe-voice__field"><span>语速 <b id="voice-rate-val">${fmtRate(settings.rate)}</b></span>
+                        <input type="range" id="voice-rate" min="0.5" max="2" step="0.05" value="${settings.rate}"></label>
+                    <label class="syfe-voice__field"><span>音调 <b id="voice-pitch-val">${Number(settings.pitch).toFixed(1)}</b></span>
+                        <input type="range" id="voice-pitch" min="0" max="2" step="0.1" value="${settings.pitch}"></label>
+                    <label class="syfe-voice__field"><span>朗读语言</span>
+                        <select class="b3-select" id="voice-lang">
+                            <option value="auto">自动检测（中/英）</option>
+                            <option value="zh-CN">中文（zh-CN）</option>
+                            <option value="en-US">English (en-US)</option>
+                        </select></label>
+                    <label class="syfe-voice__field"><span>音色</span>
+                        <select class="b3-select" id="voice-name"><option value="">自动（按语言选择）</option></select></label>
+                    <label class="syfe-voice__check"><input type="checkbox" id="voice-speak-title"> 朗读开头念标题</label>
+                    <label class="syfe-voice__check"><input type="checkbox" id="voice-strip-syntax"> 清洗 Markdown 标记/链接/代码块</label>
+                </div>
+                <div class="syfe-voice__summary-wrap" id="voice-summary-wrap" style="display:none;">
+                    <div class="syfe-voice__summary-head"><b>AI 摘要</b>
+                        <button class="b3-button b3-button--text" id="voice-summary-copy">复制</button>
+                        <button class="b3-button b3-button--text" id="voice-summary-insert">插入当前笔记</button>
+                    </div>
+                    <div class="syfe-voice__summary" id="voice-summary"></div>
+                </div>
+            </div>
+
+            <div class="syfe-voice__pane" data-pane="dictate" style="display:none;">
+                <div class="syfe-voice__hint">${SR ? "使用浏览器语音识别（Web Speech Recognition）把说话转成文字；识别由系统/浏览器服务提供，部分 Electron 内核可能不可用。" : "当前环境不支持 Web Speech 语音识别（缺少 SpeechRecognition）。可以到「语音笔记」里录音保存；或使用系统输入法的语音输入。"}</div>
+                <div class="syfe-voice__actions">
+                    <button class="b3-button" id="voice-dict-start" ${SR ? "" : "disabled"}>开始听写</button>
+                    <button class="b3-button b3-button--outline" id="voice-dict-stop" disabled>停止听写</button>
+                    <select class="b3-select" id="voice-dict-lang" style="max-width:160px;">
+                        <option value="zh-CN">中文（zh-CN）</option>
+                        <option value="en-US">English (en-US)</option>
+                    </select>
+                    <label class="syfe-voice__check"><input type="checkbox" id="voice-dict-continuous" checked> 连续听写</label>
+                    <label class="syfe-voice__check"><input type="checkbox" id="voice-dict-interim" checked> 显示临时结果</label>
+                </div>
+                <textarea class="b3-text-field syfe-voice__text" id="voice-dict-text" rows="11" placeholder="听写结果会出现在这里，可编辑后插入当前笔记"></textarea>
+                <div class="syfe-voice__actions">
+                    <button class="b3-button" id="voice-dict-insert">插入当前笔记</button>
+                    <button class="b3-button b3-button--outline" id="voice-dict-copy">复制文本</button>
+                    <button class="b3-button b3-button--outline" id="voice-dict-clear">清空</button>
+                    <span class="syfe-voice__status" id="voice-dict-status"></span>
+                </div>
+            </div>
+
+            <div class="syfe-voice__pane" data-pane="record" style="display:none;">
+                <div class="syfe-voice__hint">语音笔记：录制麦克风/摄像头/屏幕音频，自动上传为思源资源并插入当前笔记；也可用「AI 概括并朗读」把长笔记转成口语摘要。</div>
+                <div class="syfe-voice__actions">
+                    <button class="b3-button" id="voice-record-open">打开媒体录制…</button>
+                    <button class="b3-button b3-button--outline" id="voice-record-read">朗读当前笔记</button>
+                    <button class="b3-button b3-button--outline" id="voice-record-summary">AI 概括并朗读当前笔记</button>
+                </div>
+                <div class="syfe-voice__hint">提示：录音文件默认存放在思源 assets 目录，可在媒体录制面板里选择保存目录、启用回声消除与画中画。</div>
+            </div>
+        </div>`,
+        width: "780px",
+        height: "82vh",
+        destroyCallback: () => {
+            if (unsub) { try { unsub(); } catch { /* ignore */ } unsub = null; }
+            if (recognition) { try { wantListen = false; recognition.stop(); } catch { /* ignore */ } recognition = null; }
+            if (activeDialog === dialog) activeDialog = null;
+        },
+    });
+    activeDialog = dialog;
+    const $ = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
+    const $btn = (sel: string) => dialog.element.querySelector(sel) as HTMLButtonElement;
+    const $input = (sel: string) => dialog.element.querySelector(sel) as HTMLInputElement;
+    const $select = (sel: string) => dialog.element.querySelector(sel) as HTMLSelectElement;
+    const $textarea = (sel: string) => dialog.element.querySelector(sel) as HTMLTextAreaElement;
+    const globalStatus = $(".syfe-voice__status") as HTMLElement;
+    const textEl = $textarea("#voice-text");
+    const summaryWrap = $(".syfe-voice__summary-wrap") as HTMLElement;
+    const summaryEl = $(".syfe-voice__summary") as HTMLElement;
+    const chunkEl = $(".syfe-voice__chunk") as HTMLElement;
+    const progressEl = $(".syfe-voice__progress") as HTMLElement;
+    const barFill = $(".syfe-voice__bar-fill") as HTMLElement;
+    const toggleBtn = $btn("#voice-toggle");
+
+    // ===== 标签切换 =====
+    dialog.element.querySelectorAll(".syfe-voice__tab").forEach(tab => {
+        tab.addEventListener("click", () => {
+            const name = (tab as HTMLElement).dataset.tab;
+            dialog.element.querySelectorAll(".syfe-voice__tab").forEach(t => t.classList.toggle("is-active", t === tab));
+            dialog.element.querySelectorAll(".syfe-voice__pane").forEach(p => {
+                (p as HTMLElement).style.display = (p as HTMLElement).dataset.pane === name ? "" : "none";
+            });
+        });
+    });
+
+    // ===== TTS 状态 =====
+    const paintTts = (snap: TtsSnapshot) => {
+        const active = snap.state !== "idle";
+        progressEl.textContent = active
+            ? `${snap.state === "paused" ? "已暂停" : "播放中"} · ${Math.min(snap.index + 1, snap.total)} / ${snap.total}`
+            : "未播放";
+        barFill.style.width = active && snap.total > 0 ? `${Math.round(((snap.index + (snap.state === "playing" ? 0.5 : 0)) / snap.total) * 100)}%` : "0%";
+        chunkEl.textContent = snap.error || snap.chunk || "";
+        chunkEl.classList.toggle("is-error", !!snap.error);
+        toggleBtn.textContent = snap.state === "paused" ? "继续" : "暂停";
+        toggleBtn.disabled = !active;
+    };
+    let unsub: (() => void) | null = tts.subscribe(paintTts);
+
+    // ===== 设置加载 =====
+    const persistSettings = () => {
+        settings = normalizeVoiceSettings(settings);
+        tts.configure(settings);
+        void saveVoiceSettings(plugin, settings);
+        globalStatus.textContent = "设置已保存";
+    };
+
+    const applySettingsToUi = () => {
+        $input("#voice-rate").value = String(settings.rate);
+        $input("#voice-pitch").value = String(settings.pitch);
+        const rateVal = dialog.element.querySelector("#voice-rate-val");
+        if (rateVal) rateVal.textContent = fmtRate(settings.rate);
+        const pitchVal = dialog.element.querySelector("#voice-pitch-val");
+        if (pitchVal) pitchVal.textContent = Number(settings.pitch).toFixed(1);
+        $select("#voice-lang").value = settings.lang;
+        $input("#voice-speak-title").checked = settings.speakTitle;
+        $input("#voice-strip-syntax").checked = settings.stripSyntax;
+    };
+
+    const fillVoices = async () => {
+        const voices = await listVoices();
+        const sel = $select("#voice-name");
+        const current = settings.voiceName;
+        sel.innerHTML = `<option value="">自动（按语言选择）</option>` + voices.map(v =>
+            `<option value="${esc(v.name)}">${esc(v.name)} (${esc(v.lang)})</option>`).join("");
+        if (current && !voices.some(v => v.name === current)) {
+            const opt = document.createElement("option");
+            opt.value = current;
+            opt.textContent = `${current}（当前已保存）`;
+            sel.appendChild(opt);
+        }
+        sel.value = current;
+    };
+
+    $input("#voice-rate").addEventListener("input", () => {
+        const v = clampNum(Number($input("#voice-rate").value) || 1, 0.5, 2);
+        const rateVal = dialog.element.querySelector("#voice-rate-val");
+        if (rateVal) rateVal.textContent = fmtRate(v);
+    });
+    $input("#voice-rate").addEventListener("change", () => {
+        settings.rate = clampNum(Number($input("#voice-rate").value) || 1, 0.5, 2);
+        persistSettings();
+    });
+    $input("#voice-pitch").addEventListener("input", () => {
+        const v = clampNum(Number($input("#voice-pitch").value) || 1, 0, 2);
+        const pitchVal = dialog.element.querySelector("#voice-pitch-val");
+        if (pitchVal) pitchVal.textContent = v.toFixed(1);
+    });
+    $input("#voice-pitch").addEventListener("change", () => {
+        settings.pitch = clampNum(Number($input("#voice-pitch").value) || 1, 0, 2);
+        persistSettings();
+    });
+    $select("#voice-lang").addEventListener("change", () => {
+        settings.lang = ($select("#voice-lang").value as VoiceSettings["lang"]) || "auto";
+        persistSettings();
+    });
+    $select("#voice-name").addEventListener("change", () => {
+        settings.voiceName = $select("#voice-name").value;
+        persistSettings();
+    });
+    $input("#voice-speak-title").addEventListener("change", () => {
+        settings.speakTitle = $input("#voice-speak-title").checked;
+        persistSettings();
+    });
+    $input("#voice-strip-syntax").addEventListener("change", () => {
+        settings.stripSyntax = $input("#voice-strip-syntax").checked;
+        persistSettings();
+    });
+
+    // ===== 读取文本 / 朗读 =====
+    const loadCurrentIntoTextarea = (): string => {
+        const info = getCurrentNoteText(plugin);
+        if (!info) {
+            showMessage("没有找到可读取的当前笔记或选区", 3500, "info");
+            return "";
+        }
+        textEl.value = info.text;
+        globalStatus.textContent = `已读取：${info.title}（${info.text.length} 字）`;
+        return info.text;
+    };
+
+    $btn("#voice-read-current").addEventListener("click", () => {
+        const text = loadCurrentIntoTextarea();
+        if (text) showMessage(`已读取 ${text.length} 字`, 2000, "info");
+    });
+    $btn("#voice-read-selection").addEventListener("click", () => {
+        const sel = getSelectedText();
+        if (!sel) { showMessage("当前没有选中的文本", 3000, "info"); return; }
+        textEl.value = sel;
+        globalStatus.textContent = `已读取选区（${sel.length} 字）`;
+    });
+
+    const resolveText = (): string => {
+        const typed = textEl.value.trim();
+        if (typed) return typed;
+        const info = getCurrentNoteText(plugin);
+        if (!info) return "";
+        textEl.value = info.text;
+        return info.text.trim();
+    };
+
+    $btn("#voice-speak").addEventListener("click", async () => {
+        if (!supported) {
+            showMessage("当前环境不支持系统语音朗读（Web Speech API 不可用）", 4000, "error");
+            return;
+        }
+        const text = resolveText();
+        if (!text) { showMessage("没有可朗读的文本：请先打开笔记或输入内容", 3500, "info"); return; }
+        const info = getCurrentNoteText(plugin);
+        const title = info && info.text.trim() === text ? info.title : "朗读内容";
+        ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
+        tts.configure(settings);
+        await speakText(plugin, text, title, {settings});
+    });
+
+    $btn("#voice-ai-speak").addEventListener("click", async (ev) => {
+        const btn = ev.currentTarget as HTMLButtonElement;
+        let text = resolveText();
+        if (!text) {
+            const info = getCurrentNoteText(plugin);
+            if (info) { text = info.text; textEl.value = text; }
+        }
+        if (!text) { showMessage("没有可概括的文本", 3000, "info"); return; }
+        btn.disabled = true;
+        const old = btn.textContent;
+        btn.textContent = "AI 概括中…";
+        globalStatus.textContent = "正在请求 AI 摘要…";
+        try {
+            summaryText = await summarizeTextForSpeech(plugin, text);
+            summaryEl.textContent = summaryText;
+            summaryWrap.style.display = "";
+            globalStatus.textContent = "AI 摘要生成完成，开始朗读";
+            const info = getCurrentNoteText(plugin);
+            const title = info && info.text.trim() === text ? info.title : "AI 摘要";
+            ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
+            await speakText(plugin, summaryText, `${title}（摘要）`, {settings, prepared: true});
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            globalStatus.textContent = `AI 概括失败：${msg}`;
+            showMessage(`AI 概括失败：${msg}`, 6000, "error");
+        } finally {
+            btn.disabled = false;
+            btn.textContent = old || "AI 概括并朗读";
+        }
+    });
+
+    $btn("#voice-stop").addEventListener("click", () => {
+        stopVoice();
+        globalStatus.textContent = "已停止朗读";
+    });
+    $btn("#voice-prev").addEventListener("click", () => tts.prev());
+    $btn("#voice-next").addEventListener("click", () => tts.next());
+    toggleBtn.addEventListener("click", () => tts.toggle());
+
+    $btn("#voice-summary-copy").addEventListener("click", () => {
+        if (!summaryText) return;
+        void navigator.clipboard.writeText(summaryText).then(() => showMessage("摘要已复制", 2000, "info")).catch(() => {});
+    });
+    $btn("#voice-summary-insert").addEventListener("click", () => {
+        if (!summaryText) return;
+        if (insertMarkdownIntoVisibleTab(plugin, `\n> **AI 摘要**：${summaryText}\n`)) {
+            showMessage("摘要已插入当前笔记", 2500, "info");
+        } else {
+            void navigator.clipboard.writeText(summaryText).catch(() => {});
+            showMessage("未找到可见 Markdown 页签，摘要已复制到剪贴板", 3500, "info");
+        }
+    });
+
+    // ===== 语音听写 =====
+    const dictText = $textarea("#voice-dict-text");
+    const dictStatusEl = dialog.element.querySelector("#voice-dict-status") as HTMLElement;
+    const dictStart = $btn("#voice-dict-start");
+    const dictStop = $btn("#voice-dict-stop");
+
+    const setDictStatus = (text: string) => {
+        dictStatusEl.textContent = text;
+    };
+    const stopRecognition = () => {
+        wantListen = false;
+        if (recognition) {
+            try { recognition.stop(); } catch { /* ignore */ }
+        }
+        dictStart.disabled = !SR;
+        dictStop.disabled = true;
+    };
+    const startRecognition = () => {
+        if (!SR) return;
+        try {
+            recognition = new SR();
+            recognition.lang = $select("#voice-dict-lang").value || "zh-CN";
+            recognition.continuous = $input("#voice-dict-continuous").checked;
+            recognition.interimResults = $input("#voice-dict-interim").checked;
+            recognition.onstart = () => {
+                setDictStatus("正在听写…说话内容会实时出现在下方");
+                dictStart.disabled = true;
+                dictStop.disabled = false;
+            };
+            recognition.onresult = (ev: any) => {
+                let interim = "";
+                let finalPart = "";
+                for (let i = ev.resultIndex || 0; i < ev.results.length; i++) {
+                    const res = ev.results[i];
+                    const t = res[0]?.transcript || "";
+                    if (res.isFinal) finalPart += t;
+                    else interim += t;
+                }
+                if (finalPart) finalTranscript += finalPart;
+                dictText.value = finalTranscript + interim;
+                dictText.scrollTop = dictText.scrollHeight;
+            };
+            recognition.onerror = (ev: any) => {
+                const err = String(ev?.error || "unknown");
+                if (err === "no-speech") return;
+                const label: Record<string, string> = {
+                    "not-allowed": "麦克风权限被拒绝",
+                    "service-not-allowed": "系统语音识别服务不可用",
+                    "network": "语音识别需要网络连接",
+                    "audio-capture": "没有检测到麦克风",
+                    "aborted": "听写被中断",
+                };
+                showMessage(`语音听写失败：${label[err] || err}`, 5000, "error");
+                setDictStatus(`听写错误：${label[err] || err}`);
+                if (err === "not-allowed" || err === "service-not-allowed" || err === "audio-capture") wantListen = false;
+            };
+            recognition.onend = () => {
+                if (wantListen && $input("#voice-dict-continuous").checked) {
+                    // 连续听写时浏览器会自动结束一轮，这里自动续上
+                    setTimeout(() => {
+                        if (wantListen) {
+                            try { recognition.start(); } catch { /* ignore */ }
+                        }
+                    }, 150);
+                } else {
+                    setDictStatus(finalTranscript ? "听写结束" : "听写已停止");
+                    dictStart.disabled = !SR;
+                    dictStop.disabled = true;
+                }
+            };
+            recognition.start();
+        } catch (e) {
+            setDictStatus(`无法开始听写：${e instanceof Error ? e.message : String(e)}`);
+            dictStart.disabled = !SR;
+            dictStop.disabled = true;
+        }
+    };
+
+    dictStart.addEventListener("click", () => {
+        if (!SR) return;
+        wantListen = true;
+        startRecognition();
+    });
+    dictStop.addEventListener("click", stopRecognition);
+    $btn("#voice-dict-clear").addEventListener("click", () => {
+        dictText.value = "";
+        finalTranscript = "";
+        setDictStatus("");
+    });
+    $btn("#voice-dict-copy").addEventListener("click", () => {
+        const text = dictText.value.trim();
+        if (!text) { showMessage("没有可复制的文本", 2000, "info"); return; }
+        void navigator.clipboard.writeText(text).then(() => showMessage("听写文本已复制", 2000, "info")).catch(() => {});
+    });
+    $btn("#voice-dict-insert").addEventListener("click", () => {
+        const text = dictText.value.trim();
+        if (!text) { showMessage("没有可插入的听写文本", 2000, "info"); return; }
+        if (insertMarkdownIntoVisibleTab(plugin, `${text}\n`)) {
+            showMessage("听写文本已插入当前笔记", 2500, "info");
+        } else {
+            void navigator.clipboard.writeText(text).catch(() => {});
+            showMessage("未找到可见 Markdown 页签，文本已复制到剪贴板", 3500, "info");
+        }
+    });
+
+    // ===== 语音笔记 =====
+    $btn("#voice-record-open").addEventListener("click", () => {
+        openMediaRecorderDialog(plugin);
+    });
+    $btn("#voice-record-read").addEventListener("click", async () => {
+        if (!supported) { showMessage("当前环境不支持系统语音朗读", 3500, "error"); return; }
+        ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
+        await speakText(plugin, resolveText() || getCurrentNoteText(plugin)?.text || "", "当前笔记", {settings});
+    });
+    $btn("#voice-record-summary").addEventListener("click", async () => {
+        if (!supported) { showMessage("当前环境不支持系统语音朗读", 3500, "error"); return; }
+        const info = getCurrentNoteText(plugin);
+        if (!info) { showMessage("没有找到可概括的当前笔记", 3000, "info"); return; }
+        try {
+            summaryText = await summarizeTextForSpeech(plugin, info.text);
+            summaryEl.textContent = summaryText;
+            summaryWrap.style.display = "";
+            dialog.element.querySelectorAll(".syfe-voice__tab").forEach(t => t.classList.toggle("is-active", (t as HTMLElement).dataset.tab === "tts"));
+            dialog.element.querySelectorAll(".syfe-voice__pane").forEach(p => {
+                (p as HTMLElement).style.display = (p as HTMLElement).dataset.pane === "tts" ? "" : "none";
+            });
+            await speakText(plugin, summaryText, `${info.title}（摘要）`, {settings, prepared: true});
+        } catch (e) {
+            showMessage(`AI 概括失败：${e instanceof Error ? e.message : String(e)}`, 6000, "error");
+        }
+    });
+
+    // ===== 初始化 =====
+    void (async () => {
+        settings = await loadVoiceSettings(plugin);
+        applySettingsToUi();
+        tts.configure(settings);
+        await fillVoices();
+        globalStatus.textContent = supported ? "就绪" : "当前环境不支持 TTS，可用录音";
+    })();
+}

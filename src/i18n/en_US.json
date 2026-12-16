@@ -272,5 +272,11 @@
   "openDaemonPanel": "Background service",
   "openAttachmentManager": "Attachment Manager",
   "dialogToTab": "Move current dialog to a tab",
-  "dialogToWindow": "Open current dialog in a window"
+  "dialogToWindow": "Open current dialog in a window",
+  "openMaintenanceCenter": "Maintenance Center",
+  "openVoicePanel": "Voice (TTS & Dictation)",
+  "speakCurrentNote": "Read Current Note (TTS)",
+  "speakSelectedText": "Read Selection (TTS)",
+  "speakCurrentSummary": "Summarize & Read Current Note",
+  "stopSpeaking": "Stop Speaking"
 }

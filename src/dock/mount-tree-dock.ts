@@ -453,6 +453,8 @@ export interface MountTreeDockInstance {
     _blockMeta?: Map<string, {type: string; subtype: string; markdown: string; name: string}>;
     // 面板宽度变化时重算表格预览缩放(图片缩略图由 CSS 容器查询自动跟随,不经这里)
     _previewRO?: ResizeObserver;
+    // 悬停预览清理函数(移除浮层与监听,防止面板销毁后残留)
+    _previewCleanup?: () => void;
 }
 
 // 预取子项以判断箭头显隐的并发数与数量上限(超过上限不预取,避免大目录树把面板拖慢)
@@ -643,6 +645,12 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 const c = plugin.config?.mountTreeRelation;
                 return {...DEFAULT_RELATION_OPTIONS, ...(c || {}), enabled: c?.enabled === true} as RelationTreeConfig;
             };
+            // 虚拟文档树 UI 设置(对齐 Obsidian virtual-tree):悬停预览 / 空树占位 / 单击行为
+            const treeUiCfg = () => ({
+                hoverPreview: plugin.config?.mountTreeHoverPreview !== false,
+                placeholder: String(plugin.config?.mountTreePlaceholder || "").trim(),
+                clickBehavior: plugin.config?.mountTreeClickBehavior === "toggle" ? "toggle" as const : "open" as const,
+            });
             const relationEnabled = () => relCfg().enabled;
 
             // 关系树的根 = 挂载到虚拟文档树的思源文档(对齐原插件的 rootDocIds)。
@@ -1877,7 +1885,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 const roots = getRoots();
                 if (roots.length === 0) {
                     self._rows = [];
-                    listEl.innerHTML = `<li class="syfe-mtree__empty">${mountTreeEmptyHint()}</li>`;
+                    const placeholder = treeUiCfg().placeholder;
+                    listEl.innerHTML = `<li class="syfe-mtree__empty">${placeholder ? escapeHTML(placeholder).replace(/\n/g, "<br>") : mountTreeEmptyHint()}</li>`;
                     return;
                 }
                 const rows = buildRows();
@@ -2431,11 +2440,19 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     return;
                 }
                 if (row.kind === "doc") {
+                    if (treeUiCfg().clickBehavior === "toggle" && rowHasKids(row)) {
+                        toggleRow(row);
+                        return;
+                    }
                     openSiyuanDoc(row.docId, plugin.app);
                     return;
                 }
                 // 自动挂载行:点名称打开文档(箭头由上面统一分支处理展开/收起)
                 if (row.kind === "auto") {
+                    if (treeUiCfg().clickBehavior === "toggle" && row.hasChildren) {
+                        toggleRelationNode(row.docId);
+                        return;
+                    }
                     openSiyuanDoc(row.docId, plugin.app);
                     return;
                 }
@@ -2450,6 +2467,21 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             // 返回,requestPermanentPreview 会在页签建好后立刻转常驻。
             const dblClickHandler = (e: MouseEvent) => {
                 const row = rowOf((e.target as HTMLElement).closest(".syfe-mtree__row") as HTMLElement | null);
+                // 单击行为=折叠/展开时,文档/引用关系行双击打开
+                if (row && treeUiCfg().clickBehavior === "toggle") {
+                    if (row.kind === "auto" || row.kind === "doc") {
+                        openSiyuanDoc(row.docId, plugin.app);
+                        return;
+                    }
+                    if (row.kind === "block") {
+                        openSiyuanDoc(row.blockId, plugin.app);
+                        return;
+                    }
+                    if (row.kind === "mount" && (row.item.kind === "doc" || row.item.kind === "notebook" || row.item.kind === "block")) {
+                        openMount(row.item);
+                        return;
+                    }
+                }
                 if (!row || row.kind !== "file" || row.isDir) return;
                 // .url/.sylink 已在单击时直接打开目标文档,双击不再开一个文本页签
                 if (/\.(url|sylink|syfe)$/i.test(row.path)) return;
@@ -2458,6 +2490,163 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             };
             self._dblClickHandler = dblClickHandler;
             scrollEl.addEventListener("dblclick", dblClickHandler);
+
+            // 悬停预览(对齐 Obsidian virtual-tree hoverPreview):悬停 .45s 浮出标题+正文摘要
+            const previewCard = document.createElement("div");
+            previewCard.className = "syfe-mtree-preview";
+            previewCard.style.display = "none";
+            document.body.appendChild(previewCard);
+            const previewCache = new Map<string, string>();
+            let previewTimer: number | undefined;
+            let previewRowEl: HTMLElement | null = null;
+            let previewSeq = 0;
+            const hidePreview = () => {
+                if (previewTimer) { window.clearTimeout(previewTimer); previewTimer = undefined; }
+                previewSeq++;
+                previewCard.style.display = "none";
+                previewRowEl = null;
+            };
+            const positionPreview = (rowEl: HTMLElement) => {
+                const rect = rowEl.getBoundingClientRect();
+                const cardW = 320;
+                let left = rect.right + 8;
+                if (left + cardW > window.innerWidth - 8) left = Math.max(8, rect.left - cardW - 8);
+                const estH = Math.min(230, previewCard.offsetHeight || 120);
+                const top = Math.max(8, Math.min(rect.top, window.innerHeight - estH - 8));
+                previewCard.style.left = `${Math.round(left)}px`;
+                previewCard.style.top = `${Math.round(top)}px`;
+            };
+            const renderPreview = (rowEl: HTMLElement, row: Row, title: string, body: string) => {
+                if (rowEl !== previewRowEl) return;
+                previewCard.innerHTML = `<div class="syfe-mtree-preview__title">${escapeHTML(title)}</div><div class="syfe-mtree-preview__body">${escapeHTML(body)}</div>`;
+                previewCard.style.display = "";
+                positionPreview(rowEl);
+            };
+            const fetchPreview = async (row: Row): Promise<{title: string; body: string; key: string}> => {
+                const sqlEsc = (s: string) => s.replace(/'/g, "''");
+                if (row.kind === "file") {
+                    const key = `file:${row.path}`;
+                    const title = row.name;
+                    const cached = previewCache.get(key);
+                    if (cached !== undefined) return {title, body: cached, key};
+                    let body = "";
+                    if (/\.(md|markdown|txt|json|ya?ml|toml|ini|log|csv|tsv|js|mjs|cjs|jsx|ts|tsx|vue|css|scss|html?|xml|java|kt|py|go|rs|c|cpp|h|hpp|sh|ps1|sql|bat)$/i.test(row.path)) {
+                        try {
+                            const text = await readTextFile(row.path);
+                            body = String(text || "").replace(/\r\n/g, "\n").replace(/[ \t]+\n/g, "\n").trim().slice(0, 600) || "（空文件）";
+                        } catch (e) {
+                            body = `（无法读取预览：${e instanceof Error ? e.message : String(e)}）`;
+                        }
+                    } else {
+                        body = `（${extname(row.path) || "文件"}，非文本文件不显示正文预览）`;
+                    }
+                    previewCache.set(key, body);
+                    return {title, body, key};
+                }
+                if (row.kind === "mount") {
+                    const it = row.item;
+                    if (it.kind === "file") {
+                        const path = it.path || "";
+                        const key = `file:${path}`;
+                        const cached = previewCache.get(key);
+                        if (cached !== undefined) return {title: it.name || basename(path), body: cached, key};
+                        let body = "";
+                        if (/\.(md|markdown|txt|json|ya?ml|toml|ini|log|csv|tsv|js|mjs|cjs|jsx|ts|tsx|vue|css|scss|html?|xml|java|kt|py|go|rs|c|cpp|h|hpp|sh|ps1|sql|bat)$/i.test(path)) {
+                            try { body = String(await readTextFile(path)).replace(/\r\n/g, "\n").trim().slice(0, 600) || "（空文件）"; }
+                            catch (e) { body = `（无法读取预览：${e instanceof Error ? e.message : String(e)}）`; }
+                        } else {
+                            body = `（${extname(path) || "文件"}，非文本文件不显示正文预览）`;
+                        }
+                        previewCache.set(key, body);
+                        return {title: it.name || basename(path), body, key};
+                    }
+                    if (it.kind === "block" && it.targetId) {
+                        const meta = self._blockMeta?.get(it.targetId);
+                        return {title: it.name || "思源块", body: meta?.markdown || meta?.name || "（块预览加载中）", key: `block:${it.targetId}`};
+                    }
+                    if (it.kind === "doc" || it.kind === "notebook") {
+                        const id = it.targetId || "";
+                        const key = `doc:${id}`;
+                        const cached = previewCache.get(key);
+                        if (cached !== undefined) return {title: it.name, body: cached, key};
+                        let body = "（没有正文内容）";
+                        if (id) {
+                            try {
+                                let rows = await querySQL(`SELECT content FROM blocks WHERE root_id = '${sqlEsc(id)}' AND type = 'p' ORDER BY sort LIMIT 8`);
+                                if (!rows?.length) rows = await querySQL(`SELECT content FROM blocks WHERE root_id = '${sqlEsc(id)}' AND type != 'd' ORDER BY sort LIMIT 10`);
+                                const text = (rows || []).map((r: any) => String(r.content || "").trim()).filter(Boolean).join("\n").trim();
+                                if (text) body = text.slice(0, 600);
+                            } catch { /* 预览失败保留占位 */ }
+                        }
+                        previewCache.set(key, body);
+                        return {title: it.name, body, key};
+                    }
+                    return {title: it.name || "", body: "（暂无预览）", key: `mount:${it.uid}`};
+                }
+                if (row.kind === "auto" || row.kind === "doc") {
+                    const id = row.docId;
+                    const key = `doc:${id}`;
+                    const cached = previewCache.get(key);
+                    if (cached !== undefined) return {title: row.name, body: cached, key};
+                    let body = "（没有正文内容）";
+                    try {
+                        let rows = await querySQL(`SELECT content FROM blocks WHERE root_id = '${sqlEsc(id)}' AND type = 'p' ORDER BY sort LIMIT 8`);
+                        if (!rows?.length) rows = await querySQL(`SELECT content FROM blocks WHERE root_id = '${sqlEsc(id)}' AND type != 'd' ORDER BY sort LIMIT 10`);
+                        const text = (rows || []).map((r: any) => String(r.content || "").trim()).filter(Boolean).join("\n").trim();
+                        if (text) body = text.slice(0, 600);
+                    } catch { /* 预览失败保留占位 */ }
+                    previewCache.set(key, body);
+                    return {title: row.name, body, key};
+                }
+                if (row.kind === "block") {
+                    return {title: row.name, body: row.name || "（块）", key: `block:${row.blockId}`};
+                }
+                return {title: "", body: "", key: ""};
+            };
+            const schedulePreview = (rowEl: HTMLElement, row: Row) => {
+                if (!treeUiCfg().hoverPreview) { hidePreview(); return; }
+                if (row.kind === "loading" || row.kind === "empty") return;
+                if (row.kind === "file" && row.isDir) return;
+                if (row.kind === "mount" && row.item.kind === "file" && row.item.isDir) return;
+                if (previewRowEl === rowEl && previewCard.style.display !== "none") return;
+                if (previewTimer) window.clearTimeout(previewTimer);
+                previewRowEl = rowEl;
+                previewTimer = window.setTimeout(() => {
+                    previewTimer = undefined;
+                    if (!rowEl.isConnected) return;
+                    const seq = ++previewSeq;
+                    const fallbackTitle = row.kind === "file" ? row.name
+                        : row.kind === "auto" || row.kind === "doc" ? row.name
+                            : row.kind === "mount" ? (row.item.name || "") : "";
+                    renderPreview(rowEl, row, fallbackTitle, "加载预览…");
+                    void fetchPreview(row).then(res => {
+                        if (seq !== previewSeq || previewRowEl !== rowEl || !rowEl.isConnected) return;
+                        renderPreview(rowEl, row, res.title || fallbackTitle, res.body);
+                    }).catch(() => {
+                        if (seq !== previewSeq || previewRowEl !== rowEl) return;
+                        renderPreview(rowEl, row, fallbackTitle, "（预览加载失败）");
+                    });
+                }, 450);
+            };
+            const hoverHandler = (e: MouseEvent) => {
+                if (!treeUiCfg().hoverPreview) { hidePreview(); return; }
+                const rowEl = (e.target as HTMLElement).closest(".syfe-mtree__row") as HTMLElement | null;
+                if (!rowEl) { if (previewRowEl) hidePreview(); return; }
+                const row = rowOf(rowEl);
+                if (!row) { hidePreview(); return; }
+                schedulePreview(rowEl, row);
+            };
+            const previewHideOnLeave = () => hidePreview();
+            scrollEl.addEventListener("mouseover", hoverHandler);
+            scrollEl.addEventListener("mouseleave", previewHideOnLeave);
+            scrollEl.addEventListener("scroll", previewHideOnLeave, {passive: true});
+            self._previewCleanup = () => {
+                if (previewTimer) { window.clearTimeout(previewTimer); previewTimer = undefined; }
+                scrollEl.removeEventListener("mouseover", hoverHandler);
+                scrollEl.removeEventListener("mouseleave", previewHideOnLeave);
+                scrollEl.removeEventListener("scroll", previewHideOnLeave);
+                previewCard.remove();
+            };
             // 中键:Ctrl/Cmd 的另一种“显式新开”入口。默认新页签;设置可改为右侧分栏。
             const auxClickHandler = (e: MouseEvent) => {
                 if (e.button !== 1) return;
@@ -3942,6 +4131,10 @@ export function mountTreePanelDestroy(self: MountTreeDockInstance): void {
             if (self._previewRO) {
                 self._previewRO.disconnect();
                 self._previewRO = undefined;
+            }
+            if (self._previewCleanup) {
+                try { self._previewCleanup(); } catch { /* 面板销毁时忽略清理异常 */ }
+                self._previewCleanup = undefined;
             }
             self._listEl = undefined;
             self._scrollEl = undefined;

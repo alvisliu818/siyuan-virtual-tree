@@ -45,6 +45,8 @@ import {shouldUseOnlyOffice} from "../office/onlyoffice/settings";
 import {DirEntry} from "../types";
 import {sortFileEntries} from "../utils/file-name-sort";
 import {openFileDiffPicker} from "../diff/diff-dialog";
+import {openLocalVersionHistoryPanel} from "../version-control/version-ui";
+import {speakFile, speakFileSummarized} from "../voice/tts-actions";
 
 // 文件树操作接口(由插件入口提供)
 export interface IFileTreeActions {
@@ -1570,6 +1572,32 @@ export function showFileTreeMenu(
             click: () => openFileDiffPicker({leftPath: path}),
         });
     }
+    // 本地版本历史:文件直接看全部历史/任选两版本比较;文件夹按目录聚合历史文件
+    if (!isRemotePath(path) && !isVirtualPath(path)) {
+        menu.addItem({
+            icon: "iconHistory",
+            label: isDir ? "本地版本历史 · 文件夹…" : "本地版本历史…",
+            click: () => openLocalVersionHistoryPanel(actions.plugin, path, isDir, "preview"),
+        });
+        menu.addItem({
+            icon: "iconHistory",
+            label: "比较本地版本…",
+            click: () => openLocalVersionHistoryPanel(actions.plugin, path, isDir, "diff"),
+        });
+    }
+    // 语音朗读:按文件内容直接朗读 / AI 概括后朗读（对齐 Obsidian TTS / voice-notes）
+    if (!isDir && isMarkdownFile(path) && !isRemotePath(path) && !isVirtualPath(path)) {
+        menu.addItem({
+            icon: "iconPlay",
+            label: "朗读笔记（TTS）…",
+            click: () => void speakFile(actions.plugin, path),
+        });
+        menu.addItem({
+            icon: "iconSparkles",
+            label: "AI 概括后朗读…",
+            click: () => void speakFileSummarized(actions.plugin, path),
+        });
+    }
     // 主动发送只对真实本地路径有效;网盘/挂载虚拟路径没有本机绝对路径
     if (actions.sendToDevice && !isRemotePath(path) && !isVirtualPath(path)) {
         menu.addItem({
@@ -1730,7 +1758,7 @@ export function showFileTreeMenu(
         });
         menu.addItem({
             icon: "iconHistory",
-            label: "Git:查看历史",
+            label: "Git 版本历史 / 比较…",
             click: () => withRepo(root => openGitLocalHistoryDialog(root, path)),
         });
         menu.addItem({

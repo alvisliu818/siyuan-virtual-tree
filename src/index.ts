@@ -212,6 +212,14 @@ import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/st
 import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {createModelManagerTabConfig, openModelManagerDialog} from "./components/model-manager-dialog";
 import {openVaultLogDialog} from "./components/vault-log-dialog";
+import {openMaintenanceCenterDialog} from "./components/maintenance-center-dialog";
+import {openVoiceDialog} from "./components/voice-dialog";
+import {
+    speakCurrentNote as voiceSpeakCurrentNote,
+    speakSelection as voiceSpeakSelection,
+    speakCurrentNoteSummarized as voiceSpeakCurrentNoteSummarized,
+    stopVoice as voiceStop,
+} from "./voice/tts-actions";
 import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog";
 import {setPendingRef} from "./utils/file-ref";
 import {retrieveRelevantNotes} from "./utils/ai-rag";
@@ -663,6 +671,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private mountTreeRelationDepthInput?: HTMLInputElement;
     private mountTreeRelationNodesInput?: HTMLInputElement;
     private mountTreeRelationExpandInput?: HTMLInputElement;
+    private mountTreeHoverPreviewInput?: HTMLInputElement;
+    private mountTreePlaceholderInput?: HTMLInputElement;
+    private mountTreeClickBehaviorSelect?: HTMLSelectElement;
     // 文档面包屑(并入自 fake-doc-breadcrumb)总开关
     private fakeDocBreadcrumbEnabledInput?: HTMLInputElement;
     // 文档面包屑细分设置控件(键 = 模块设置键,见 buildSettingItems 的 fdbSpec)
@@ -1440,6 +1451,36 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openVaultLog",
             hotkey: "",
             callback: () => void openVaultLogDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openMaintenanceCenter",
+            hotkey: "",
+            callback: () => openMaintenanceCenterDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openVoicePanel",
+            hotkey: "",
+            callback: () => this.openVoicePanel(),
+        });
+        this.addCommand({
+            langKey: "speakCurrentNote",
+            hotkey: "",
+            callback: () => void voiceSpeakCurrentNote(this as any),
+        });
+        this.addCommand({
+            langKey: "speakSelectedText",
+            hotkey: "",
+            callback: () => void voiceSpeakSelection(this as any),
+        });
+        this.addCommand({
+            langKey: "speakCurrentSummary",
+            hotkey: "",
+            callback: () => void voiceSpeakCurrentNoteSummarized(this as any),
+        });
+        this.addCommand({
+            langKey: "stopSpeaking",
+            hotkey: "",
+            callback: () => voiceStop(),
         });
         this.addCommand({
             langKey: "openCodeSymbols",
@@ -3161,6 +3202,33 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         void openCodeSymbolSearchDialog(this as any);
     }
 
+    // 语音功能面板(悬浮播放条/命令/维护中心共用入口)
+    openVoicePanel(): void {
+        openVoiceDialog(this as any);
+    }
+
+    // 维护运营中心(库记录/快照/巡检/诊断/语音统一入口)
+    openMaintenanceCenter(): void {
+        openMaintenanceCenterDialog(this as any);
+    }
+
+    // 命令/脚本用:语音朗读当前笔记/选区/摘要
+    speakCurrentNote(): void {
+        void voiceSpeakCurrentNote(this as any);
+    }
+
+    speakSelection(): void {
+        void voiceSpeakSelection(this as any);
+    }
+
+    speakCurrentSummary(): void {
+        void voiceSpeakCurrentNoteSummarized(this as any);
+    }
+
+    stopSpeaking(): void {
+        voiceStop();
+    }
+
     // 兼容旧入口
     openAudioRecorder(): void {
         openMediaRecorderDialog(this);
@@ -3752,6 +3820,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         recorderBtn.addEventListener("click", () => openMediaRecorderDialog(this));
         addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源资源并可复制链接或插入当前笔记；支持质量档位、画中画、保存目录、麦克风回声消除；屏幕录制走系统选择器", recorderBtn);
 
+        const voicePanelBtn = document.createElement("button");
+        voicePanelBtn.className = "b3-button b3-button--outline";
+        voicePanelBtn.textContent = "打开语音功能…";
+        voicePanelBtn.addEventListener("click", () => openVoiceDialog(this as any));
+        addRow("openFiles", "语音功能（朗读/听写）", "参考 Obsidian TTS / edge-tts / voice-notes：系统语音朗读当前笔记或选区、按句分段、悬浮播放条、语速/音调/音色/语言、清洗 Markdown、AI 概括后朗读；语音听写转文字并插入当前笔记；语音笔记录制入口", voicePanelBtn);
+
         // 外观变量并入「外观」子页；不再另开设置对话框
         const stylePanel = createStyleSettingsPanel();
         stylePanel.classList.add("syfe-set__page");
@@ -3932,6 +4006,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         sqlBtn.textContent = "打开 SQL 查询…";
         sqlBtn.addEventListener("click", () => openSqlConsoleDialog(this as any));
         addRow("tools", "SQL 查询", "从 Obsidian super-useful-sql 迁移：直接查询思源内核数据库（blocks / refs / attributes / assets / spans），内置常用查询，结果可复制为 Markdown 表格；只读", sqlBtn);
+
+        const maintBtn = document.createElement("button");
+        maintBtn.className = "b3-button b3-button--outline";
+        maintBtn.textContent = "打开维护运营中心…";
+        maintBtn.addEventListener("click", () => openMaintenanceCenterDialog(this as any));
+        addRow("tools", "维护运营中心", "统一查看库概况、库记录、库快照、本地版本统计；集中进入库巡检、断链/孤立/未使用/重复附件、空文件夹、文档清洗、诊断、后台服务、SQL、回收站及语音/媒体/AI 管理入口，并可一键记录库变更或新建快照", maintBtn);
 
         const diagBtn = document.createElement("button");
         diagBtn.className = "b3-button b3-button--outline";
@@ -4262,6 +4342,24 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.mountTreeRelationExpandInput.type = "number";
         this.mountTreeRelationExpandInput.placeholder = "1";
         addRow("virtualTree", "关系树:默认展开层级", "0 = 全部折叠,-1 = 全部展开,N = 展开前 N 层(修改后点「刷新」生效)", this.mountTreeRelationExpandInput);
+
+        this.mountTreeHoverPreviewInput = document.createElement("input");
+        this.mountTreeHoverPreviewInput.type = "checkbox";
+        this.mountTreeHoverPreviewInput.className = "b3-switch";
+        addRow("virtualTree", "悬停预览", "鼠标悬停在虚拟文档树的文件/文档行上约半秒，浮出正文/内容摘要预览（对齐 Obsidian virtual-tree）", this.mountTreeHoverPreviewInput);
+
+        this.mountTreeClickBehaviorSelect = document.createElement("select");
+        this.mountTreeClickBehaviorSelect.className = "b3-select";
+        this.mountTreeClickBehaviorSelect.innerHTML = `
+            <option value="open">直接打开文档/文件</option>
+            <option value="toggle">单击折叠/展开（双击打开）</option>`;
+        addRow("virtualTree", "单击行为", "引用关系树与文档行：① 直接打开 ② 单击折叠/展开、双击打开（对齐 Obsidian virtual-tree）", this.mountTreeClickBehaviorSelect);
+
+        this.mountTreePlaceholderInput = document.createElement("input");
+        this.mountTreePlaceholderInput.className = "b3-text-field";
+        this.mountTreePlaceholderInput.type = "text";
+        this.mountTreePlaceholderInput.placeholder = "留空使用默认引导文字";
+        addRow("virtualTree", "空树占位文字", "虚拟文档树没有任何挂载内容时显示的文字；留空使用内置引导文案（对齐 Obsidian virtual-tree 的 placeholder 设置）", this.mountTreePlaceholderInput);
 
         // ---------- 文档面包屑 ----------
         // 总开关:并入自 fake-doc-breadcrumb 模块;关闭后立即摘除已插入的面包屑并停止监听
@@ -5384,6 +5482,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.mountTreeRelationDepthInput) this.mountTreeRelationDepthInput.value = String(rel.maxDepth ?? 8);
         if (this.mountTreeRelationNodesInput) this.mountTreeRelationNodesInput.value = String(rel.maxNodes ?? 500);
         if (this.mountTreeRelationExpandInput) this.mountTreeRelationExpandInput.value = String(rel.defaultExpandLevel ?? 1);
+        if (this.mountTreeHoverPreviewInput) this.mountTreeHoverPreviewInput.checked = this.config.mountTreeHoverPreview !== false;
+        if (this.mountTreeClickBehaviorSelect) this.mountTreeClickBehaviorSelect.value = this.config.mountTreeClickBehavior === "toggle" ? "toggle" : "open";
+        if (this.mountTreePlaceholderInput) this.mountTreePlaceholderInput.value = String(this.config.mountTreePlaceholder || "");
         // 文档面包屑总开关回填
         if (this.fakeDocBreadcrumbEnabledInput) this.fakeDocBreadcrumbEnabledInput.checked = this.config.fakeDocBreadcrumbEnabled !== false;
         // 文档层级导航设置回填
@@ -5955,6 +6056,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 maxNodes: Math.max(10, parseInt(this.mountTreeRelationNodesInput?.value || "500", 10) || 500),
                 defaultExpandLevel: parseInt(this.mountTreeRelationExpandInput?.value || "1", 10) || 0,
             },
+            mountTreeHoverPreview: this.mountTreeHoverPreviewInput ? this.mountTreeHoverPreviewInput.checked : (this.config.mountTreeHoverPreview !== false),
+            mountTreeClickBehavior: this.mountTreeClickBehaviorSelect?.value === "toggle" ? "toggle" : "open",
+            mountTreePlaceholder: (this.mountTreePlaceholderInput?.value || "").trim(),
         };
         // 连接方式:设置页上的端口/令牌/隧道地址回写到「当前激活的链路」,
         // 这样改端口或令牌等于改这条链路本身,切换回来还是同一套值。

@@ -9458,6 +9458,80 @@ span.syfe-cm-properties__star {
 }
 
 /* ===== 远程仓库提交历史 ===== */
+.syfe-gitdiff__bar {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.syfe-gitdiff__bar .syfe-gitdiff__sub {
+    flex: 1;
+    min-width: 160px;
+    margin: 0;
+}
+
+.syfe-gitdiff__stats {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    flex-wrap: wrap;
+
+    .b3-button {
+        padding: 2px 8px;
+        font-size: 12px;
+        height: auto;
+        line-height: 1.6;
+    }
+}
+
+.syfe-gitdiff__stat-add {
+    color: var(--b3-card-success-color, #2e7d32);
+    font-weight: 600;
+}
+
+.syfe-gitdiff__stat-del {
+    color: var(--b3-card-error-color, #c62828);
+    font-weight: 600;
+}
+
+.syfe-githist__compare {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px;
+    margin-bottom: 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface-lighter);
+
+    select {
+        flex: 1 1 160px;
+        min-width: 120px;
+        max-width: 100%;
+        font-size: 12px;
+        height: 28px;
+    }
+
+    .b3-button {
+        flex: none;
+        padding: 3px 10px;
+        font-size: 12px;
+        height: auto;
+    }
+}
+
+.syfe-githist__cmp-label {
+    flex: none;
+    font-size: 12px;
+    font-weight: 600;
+}
+
 .syfe-githist {
     display: flex;
     flex-direction: column;
@@ -20260,4 +20334,385 @@ span.syfe-cm-properties__star {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* ===== 虚拟文档树:悬停预览浮层(对齐 Obsidian virtual-tree hoverPreview) ===== */
+.syfe-mtree-preview {
+    position: fixed;
+    z-index: 9999;
+    width: 320px;
+    max-width: calc(100vw - 16px);
+    max-height: 230px;
+    overflow: hidden;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-background);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .18);
+    pointer-events: none;
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.syfe-mtree-preview__title {
+    font-weight: 600;
+    font-size: 13px;
+    margin-bottom: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-mtree-preview__body {
+    white-space: pre-wrap;
+    word-break: break-word;
+    opacity: .82;
+    max-height: 176px;
+    overflow: hidden;
+}
+
+/* ===== 库变更日志增强:统计 chips + 工具栏 ===== */
+.syfe-vlog__summary {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-bottom: 8px;
+}
+
+.syfe-vlog__chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    border: 1px solid var(--b3-border-color);
+    opacity: .85;
+
+    &.is-add { color: var(--b3-card-success-color, #2e7d32); border-color: currentColor; }
+    &.is-del { color: var(--b3-card-error-color, #c62828); border-color: currentColor; }
+    &.is-mod { color: var(--b3-theme-primary); border-color: currentColor; }
+}
+
+.syfe-vlog__toolbar {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-bottom: 8px;
+
+    .b3-text-field { min-width: 140px; flex: 1 1 160px; }
+    .syfe-vlog__kind { flex: none; width: auto; min-width: 110px; font-size: 12px; }
+    .b3-button { flex: none; padding: 3px 8px; font-size: 12px; height: auto; }
+}
+
+/* ===== 维护运营中心 ===== */
+.syfe-maint {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+    overflow: auto;
+    box-sizing: border-box;
+}
+
+.syfe-maint__head {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.syfe-maint__title { font-size: 14px; font-weight: 600; }
+.syfe-maint__sub { font-size: 11px; opacity: .65; margin-top: 2px; }
+.syfe-maint__quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.syfe-maint__quick .b3-button { padding: 3px 10px; font-size: 12px; height: auto; }
+
+.syfe-maint__grid {
+    flex: none;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.syfe-maint__card {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: var(--b3-theme-surface);
+    min-width: 0;
+}
+
+.syfe-maint__card-label { font-size: 11px; opacity: .65; }
+.syfe-maint__card-value { font-size: 20px; font-weight: 700; line-height: 1.3; color: var(--b3-theme-primary); }
+.syfe-maint__card-sub { font-size: 11px; opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.syfe-maint__section-title {
+    flex: none;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: .8;
+    margin-top: 4px;
+}
+
+.syfe-maint__tools {
+    flex: none;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 8px;
+}
+
+.syfe-maint__tool {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    text-align: left;
+    padding: 9px 11px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-background);
+    cursor: pointer;
+    transition: border-color .15s, box-shadow .15s, background .15s;
+    min-width: 0;
+
+    &:hover {
+        border-color: var(--b3-theme-primary);
+        background: var(--b3-theme-surface-lighter);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, .08);
+    }
+}
+
+.syfe-maint__tool-title { font-size: 13px; font-weight: 600; }
+.syfe-maint__tool-desc { font-size: 11px; line-height: 1.45; opacity: .72; white-space: normal; }
+
+/* ===== 语音功能面板 ===== */
+.syfe-voice {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+    overflow: auto;
+    box-sizing: border-box;
+}
+
+.syfe-voice__tabs {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-bottom: 1px solid var(--b3-border-color);
+    padding-bottom: 6px;
+}
+
+.syfe-voice__tab {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    border-radius: 6px;
+    padding: 4px 12px;
+    font-size: 13px;
+    cursor: pointer;
+
+    &.is-active {
+        border-color: var(--b3-theme-primary);
+        color: var(--b3-theme-primary);
+        font-weight: 600;
+        background: var(--b3-theme-surface-lighter);
+    }
+}
+
+.syfe-voice__pane {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+}
+
+.syfe-voice__hint {
+    font-size: 11px;
+    line-height: 1.5;
+    opacity: .7;
+}
+
+.syfe-voice__status {
+    font-size: 11px;
+    opacity: .75;
+}
+
+.syfe-voice__text {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    font-size: 13px;
+    line-height: 1.55;
+    min-height: 110px;
+}
+
+.syfe-voice__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+
+    .b3-button { padding: 4px 10px; font-size: 12px; height: auto; }
+}
+
+.syfe-voice__playbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+
+    .b3-button { padding: 3px 9px; font-size: 12px; height: auto; }
+}
+
+.syfe-voice__bar {
+    flex: 1 1 100px;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--b3-border-color);
+    overflow: hidden;
+}
+
+.syfe-voice__bar-fill {
+    height: 100%;
+    width: 0;
+    background: var(--b3-theme-primary);
+    transition: width .2s;
+}
+
+.syfe-voice__progress { font-size: 11px; opacity: .75; white-space: nowrap; }
+
+.syfe-voice__chunk {
+    min-height: 16px;
+    max-height: 54px;
+    overflow: hidden;
+    font-size: 12px;
+    line-height: 1.45;
+    opacity: .8;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+
+    &.is-error { color: var(--b3-card-error-color, #c62828); opacity: 1; }
+}
+
+.syfe-voice__settings {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 8px 12px;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-voice__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    min-width: 0;
+
+    input[type="range"] { width: 100%; }
+    select { font-size: 12px; height: 28px; }
+}
+
+.syfe-voice__check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.syfe-voice__summary-wrap {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    padding: 8px 10px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-voice__summary-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+
+    .b3-button { padding: 0 4px; font-size: 11px; height: auto; }
+}
+
+.syfe-voice__summary {
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    max-height: 140px;
+    overflow: auto;
+}
+
+/* ===== 朗读悬浮播放条 ===== */
+.syfe-tts-bar {
+    position: fixed;
+    right: 16px;
+    bottom: 28px;
+    z-index: 9990;
+    width: 320px;
+    max-width: calc(100vw - 24px);
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-background);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, .22);
+    font-size: 12px;
+
+    &.is-paused { opacity: .88; }
+    &.is-error .syfe-tts-bar__chunk { color: var(--b3-card-error-color, #c62828); }
+}
+
+.syfe-tts-bar__head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+}
+
+.syfe-tts-bar__title {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-tts-bar__progress { font-size: 11px; opacity: .7; white-space: nowrap; }
+
+.syfe-tts-bar__chunk {
+    font-size: 11px;
+    line-height: 1.45;
+    opacity: .75;
+    max-height: 42px;
+    overflow: hidden;
+    margin-bottom: 8px;
+    word-break: break-word;
+}
+
+.syfe-tts-bar__btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+
+    .b3-button { padding: 2px 7px; font-size: 11px; height: auto; }
 }
