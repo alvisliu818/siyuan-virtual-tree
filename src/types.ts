@@ -146,6 +146,14 @@ export interface EditorConfig {
     syncIgnorePath: string;          // 桌面端所有同步任务默认忽略的工作空间路径(空 = 关闭)
     docPropertiesShowInDoc: boolean; // 是否在思源文档标题下插入属性面板(侧边 dock 常驻)
     docPropertiesSchema: string;     // 属性名 → 类型/选项 全局配置(每行 名称=类型:选项)
+    // 文档层级导航(参考 syplugin-hierarchyNavigate):文档标题下方显示父/同级/子/相邻/反链等导航
+    docHierarchyNavEnabled: boolean;
+    docHierarchyNavSections: string; // 显示分区与顺序,逗号分隔;支持文档属性 custom-og-hn-content 覆盖
+    docHierarchyNavMaxCount: number; // 每个分区最多显示多少条(0 = 不限制)
+    docHierarchyNavNameLength: number; // 名称最多显示字符数(0 = 不限制)
+    docHierarchyNavHideEmpty: boolean; // 隐藏没有内容的分区(关闭时显示「无」)
+    docHierarchyNavShowIcons: boolean; // 文档名前显示图标
+    docHierarchyNavMaxHeight: number;  // 分区内容最大高度行数(em),0 = 不限制;右键分区可临时展开
     // 虚拟文件夹（Abstract Folder 思源移植）：父子关系属性、视图、排序与分组
     abstractFolderParentProps: string;   // 父级属性名，逗号分隔；写入时自动 custom-
     abstractFolderChildProps: string;    // 子级属性名，逗号分隔
@@ -502,6 +510,13 @@ export const DEFAULT_CONFIG: EditorConfig = {
     syncIgnorePath: "data/external", // 桌面端同步默认忽略工作空间 data/external;空 = 关闭
     docPropertiesShowInDoc: false,   // 文档内面板默认隐藏(侧边 dock 常驻可用)
     docPropertiesSchema: "",         // 未配置的属性按文本处理
+    docHierarchyNavEnabled: true,    // 文档层级导航默认开启
+    docHierarchyNavSections: "breadcrumb,parent,sibling,previousAndNext,child,backlinks",
+    docHierarchyNavMaxCount: 128,
+    docHierarchyNavNameLength: 20,
+    docHierarchyNavHideEmpty: true,
+    docHierarchyNavShowIcons: true,
+    docHierarchyNavMaxHeight: 10,
     // 虚拟文件夹(Abstract Folder 移植)默认值
     abstractFolderParentProps: "parent,parents,up,父级",
     abstractFolderChildProps: "children,child,子级",

@@ -296,6 +296,7 @@ import {refreshAllExpanded} from "./components/file-tree";
 import {refreshAllTabIcons} from "./utils/tab-icon";
 import {destroyCodeRender, initCodeRender, buildCodeRenderSettingPages} from "./code-render";
 import {applyFakeDocBreadcrumb, destroyFakeDocBreadcrumb, getFakeDocBreadcrumbDefaultSettings, getFakeDocBreadcrumbSettings, saveFakeDocBreadcrumbSettings} from "./fake-doc-breadcrumb";
+import {applyDocHierarchyNav, destroyDocHierarchyNav, navigateDocHierarchy, refreshDocHierarchyNav, HN_DEFAULT_SECTIONS, HN_SECTION_ORDER_HELP} from "./doc-hierarchy-nav";
 import {initLanguage as initFdbLanguage, language as fdbLang} from "./fake-doc-breadcrumb/i18n";
 // 习惯与目标(并入自 siyuan-planner):打卡/目标/任务/番茄计时/倒数日
 import {applyPlannerEnabled, destroyPlanner, isPlannerActive} from "./planner";
@@ -665,6 +666,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private fakeDocBreadcrumbEnabledInput?: HTMLInputElement;
     // 文档面包屑细分设置控件(键 = 模块设置键,见 buildSettingItems 的 fdbSpec)
     private fdbControls: Record<string, HTMLInputElement | HTMLSelectElement> = {};
+    // 文档层级导航
+    private docHierarchyNavEnabledInput?: HTMLInputElement;
+    private docHierarchyNavSectionsInput?: HTMLInputElement;
+    private docHierarchyNavMaxCountInput?: HTMLInputElement;
+    private docHierarchyNavNameLengthInput?: HTMLInputElement;
+    private docHierarchyNavHideEmptyInput?: HTMLInputElement;
+    private docHierarchyNavShowIconsInput?: HTMLInputElement;
+    private docHierarchyNavMaxHeightInput?: HTMLInputElement;
 
     /**
      * 清掉失效的 dock 状态记录。
@@ -1227,6 +1236,28 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "globalSearch",
             hotkey: "⇧⌘F",
             callback: () => this.openSearch(WORKSPACE_ROOT),
+        });
+
+        // 命令:文档层级导航(快捷键同 hierarchyNavigate:Ctrl+Alt+方向键)
+        this.addCommand({
+            langKey: "docHierarchyNavParent",
+            hotkey: "⌥⌘←",
+            callback: () => { void navigateDocHierarchy(this, "parent"); },
+        });
+        this.addCommand({
+            langKey: "docHierarchyNavFirstChild",
+            hotkey: "⌥⌘→",
+            callback: () => { void navigateDocHierarchy(this, "firstChild"); },
+        });
+        this.addCommand({
+            langKey: "docHierarchyNavPrevSibling",
+            hotkey: "⌥⌘↑",
+            callback: () => { void navigateDocHierarchy(this, "prevSibling"); },
+        });
+        this.addCommand({
+            langKey: "docHierarchyNavNextSibling",
+            hotkey: "⌥⌘↓",
+            callback: () => { void navigateDocHierarchy(this, "nextSibling"); },
         });
 
         // 命令:通用差异比较(选两个文件;文件树右键也可直接进)
@@ -2088,6 +2119,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (!mobile) {
             // 文档面包屑(并入自 fake-doc-breadcrumb):按总开关启用;启用时会自动给已打开文档补插面包屑
             applyFakeDocBreadcrumb(this as any, this.config.fakeDocBreadcrumbEnabled !== false);
+            // 文档层级导航:按总开关启用,挂在文档标题下方
+            try {
+                applyDocHierarchyNav(this as any, this.config.docHierarchyNavEnabled !== false);
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 文档层级导航初始化失败:", e);
+            }
             // 习惯与目标(并入自 siyuan-planner):按总开关启用(读档 + 计时引擎 + 首次迁移),并补注册 Dock
             void applyPlannerEnabled(this as any, this.config.plannerEnabled !== false).then(() => {
                 this.ensurePlannerDock();
@@ -2491,6 +2528,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 文档面包屑:摘事件、去样式、移除已插入的面包屑
         try {
             destroyFakeDocBreadcrumb();
+        } catch {
+            // ignore
+        }
+        // 文档层级导航:摘监听、移除已插入的导航块
+        try {
+            destroyDocHierarchyNav();
         } catch {
             // ignore
         }
@@ -4286,6 +4329,56 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             addRow("docBreadcrumb", title, desc, ctl);
         }
 
+        // ---------- 文档层级导航(并入自 hierarchyNavigate 核心能力) ----------
+        this.docHierarchyNavEnabledInput = document.createElement("input");
+        this.docHierarchyNavEnabledInput.type = "checkbox";
+        this.docHierarchyNavEnabledInput.className = "b3-switch";
+        addRow("docHierarchyNav", "启用文档层级导航", "在文档标题下方显示层级导航:面包屑、父文档、同级文档、上一篇/下一篇、子文档、反向链接/正向链接、文档信息等,点击即可跳转;支持 Ctrl 后台新标签 / Shift 底部拆分 / Alt 右侧拆分。文档属性 custom-og-hn-ignore 可单篇忽略,custom-og-hn-content 可单篇覆盖分区", this.docHierarchyNavEnabledInput);
+
+        this.docHierarchyNavSectionsInput = document.createElement("input");
+        this.docHierarchyNavSectionsInput.type = "text";
+        this.docHierarchyNavSectionsInput.className = "b3-text-field";
+        this.docHierarchyNavSectionsInput.style.width = "100%";
+        this.docHierarchyNavSectionsInput.placeholder = HN_DEFAULT_SECTIONS;
+        addRow("docHierarchyNav", "显示分区与顺序", `逗号分隔,按填写顺序渲染。可用:${HN_SECTION_ORDER_HELP}。已启用文档面包屑时自动不重复显示 breadcrumb;默认值:${HN_DEFAULT_SECTIONS}`, this.docHierarchyNavSectionsInput);
+
+        this.docHierarchyNavMaxCountInput = document.createElement("input");
+        this.docHierarchyNavMaxCountInput.type = "number";
+        this.docHierarchyNavMaxCountInput.min = "0";
+        this.docHierarchyNavMaxCountInput.max = "2000";
+        this.docHierarchyNavMaxCountInput.step = "1";
+        this.docHierarchyNavMaxCountInput.className = "b3-text-field";
+        this.docHierarchyNavMaxCountInput.style.width = "90px";
+        addRow("docHierarchyNav", "每区最多显示条数", "同级、子文档、反链、正链等列表每个分区最多显示多少条,超出部分在分区内滚动;0 = 不限制。默认 128", this.docHierarchyNavMaxCountInput);
+
+        this.docHierarchyNavNameLengthInput = document.createElement("input");
+        this.docHierarchyNavNameLengthInput.type = "number";
+        this.docHierarchyNavNameLengthInput.min = "0";
+        this.docHierarchyNavNameLengthInput.max = "200";
+        this.docHierarchyNavNameLengthInput.step = "1";
+        this.docHierarchyNavNameLengthInput.className = "b3-text-field";
+        this.docHierarchyNavNameLengthInput.style.width = "90px";
+        addRow("docHierarchyNav", "名称最长字符数", "过长文档标题截断显示并保留悬浮完整标题;0 = 不限制。默认 20", this.docHierarchyNavNameLengthInput);
+
+        this.docHierarchyNavMaxHeightInput = document.createElement("input");
+        this.docHierarchyNavMaxHeightInput.type = "number";
+        this.docHierarchyNavMaxHeightInput.min = "0";
+        this.docHierarchyNavMaxHeightInput.max = "100";
+        this.docHierarchyNavMaxHeightInput.step = "1";
+        this.docHierarchyNavMaxHeightInput.className = "b3-text-field";
+        this.docHierarchyNavMaxHeightInput.style.width = "90px";
+        addRow("docHierarchyNav", "分区最大高度(行)", "分区内容超过该高度时在行内滚动,避免子文档很多时把正文顶下去;0 = 不限制。默认 10;右键任意分区可临时展开/收起", this.docHierarchyNavMaxHeightInput);
+
+        this.docHierarchyNavHideEmptyInput = document.createElement("input");
+        this.docHierarchyNavHideEmptyInput.type = "checkbox";
+        this.docHierarchyNavHideEmptyInput.className = "b3-switch";
+        addRow("docHierarchyNav", "隐藏空分区", "开启后没有内容的分区(例如没有子文档、没有反链)不显示;关闭则显示「无」", this.docHierarchyNavHideEmptyInput);
+
+        this.docHierarchyNavShowIconsInput = document.createElement("input");
+        this.docHierarchyNavShowIconsInput.type = "checkbox";
+        this.docHierarchyNavShowIconsInput.className = "b3-switch";
+        addRow("docHierarchyNav", "显示文档图标", "在文档名前显示文档自定义图标/Emoji,没有图标时显示默认文档图标", this.docHierarchyNavShowIconsInput);
+
         // ---------- 习惯与目标 ----------
         // 总开关:并入自 siyuan-planner 模块;关闭后停计时引擎并落盘,Dock 图标需重启思源才消失
         this.plannerEnabledInput = document.createElement("input");
@@ -5074,6 +5167,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRowsPage("media", "音视频播放器");
         addRowsPage("virtualTree", "虚拟文档树");
         addRowsPage("docBreadcrumb", "文档面包屑");
+        addRowsPage("docHierarchyNav", "文档层级导航");
         addRowsPage("planner", "习惯与目标");
         addRowsPage("tags", "标签");
         addRowsPage("fileTree", "文件树");
@@ -5278,6 +5372,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.mountTreeRelationExpandInput) this.mountTreeRelationExpandInput.value = String(rel.defaultExpandLevel ?? 1);
         // 文档面包屑总开关回填
         if (this.fakeDocBreadcrumbEnabledInput) this.fakeDocBreadcrumbEnabledInput.checked = this.config.fakeDocBreadcrumbEnabled !== false;
+        // 文档层级导航设置回填
+        if (this.docHierarchyNavEnabledInput) this.docHierarchyNavEnabledInput.checked = this.config.docHierarchyNavEnabled !== false;
+        if (this.docHierarchyNavSectionsInput) this.docHierarchyNavSectionsInput.value = this.config.docHierarchyNavSections ?? HN_DEFAULT_SECTIONS;
+        if (this.docHierarchyNavMaxCountInput) this.docHierarchyNavMaxCountInput.value = String(this.config.docHierarchyNavMaxCount ?? 128);
+        if (this.docHierarchyNavNameLengthInput) this.docHierarchyNavNameLengthInput.value = String(this.config.docHierarchyNavNameLength ?? 20);
+        if (this.docHierarchyNavMaxHeightInput) this.docHierarchyNavMaxHeightInput.value = String(this.config.docHierarchyNavMaxHeight ?? 10);
+        if (this.docHierarchyNavHideEmptyInput) this.docHierarchyNavHideEmptyInput.checked = this.config.docHierarchyNavHideEmpty !== false;
+        if (this.docHierarchyNavShowIconsInput) this.docHierarchyNavShowIconsInput.checked = this.config.docHierarchyNavShowIcons !== false;
         // 习惯与目标总开关回填
         if (this.plannerEnabledInput) this.plannerEnabledInput.checked = this.config.plannerEnabled !== false;
         // planner 细分设置回填(模块未加载时 getSettings 也有默认值兜底)
@@ -5787,6 +5889,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             takeoverSplitOpen: this.takeoverSplitOpenInput?.checked ?? false,
             treeBacklinkIcon: this.treeBacklinkIconInput?.checked ?? true,
             fakeDocBreadcrumbEnabled: this.fakeDocBreadcrumbEnabledInput?.checked ?? true,
+            docHierarchyNavEnabled: this.docHierarchyNavEnabledInput?.checked ?? true,
+            docHierarchyNavSections: this.docHierarchyNavSectionsInput
+                ? (this.docHierarchyNavSectionsInput.value.trim() || HN_DEFAULT_SECTIONS)
+                : (this.config.docHierarchyNavSections || HN_DEFAULT_SECTIONS),
+            docHierarchyNavMaxCount: this.docHierarchyNavMaxCountInput
+                ? Math.max(0, Math.min(2000, Math.round(Number(this.docHierarchyNavMaxCountInput.value) || 0)))
+                : (this.config.docHierarchyNavMaxCount ?? 128),
+            docHierarchyNavNameLength: this.docHierarchyNavNameLengthInput
+                ? Math.max(0, Math.min(200, Math.round(Number(this.docHierarchyNavNameLengthInput.value) || 0)))
+                : (this.config.docHierarchyNavNameLength ?? 20),
+            docHierarchyNavHideEmpty: this.docHierarchyNavHideEmptyInput?.checked ?? true,
+            docHierarchyNavShowIcons: this.docHierarchyNavShowIconsInput?.checked ?? true,
+            docHierarchyNavMaxHeight: this.docHierarchyNavMaxHeightInput
+                ? Math.max(0, Math.min(100, Math.round(Number(this.docHierarchyNavMaxHeightInput.value) || 0)))
+                : (this.config.docHierarchyNavMaxHeight ?? 10),
             plannerEnabled: this.plannerEnabledInput?.checked ?? true,
             // 浏览器总开关:控件不存在(移动端/未建页)时保持原值,不能被重置为 false
             browserEnabled: this.browserEnabledInput
@@ -5954,6 +6071,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         saveFakeDocBreadcrumbSettings(fdbPatch);
         // 文档面包屑总开关:关闭立即摘除已插入的面包屑,开启立即注入
         applyFakeDocBreadcrumb(this as any, this.config.fakeDocBreadcrumbEnabled !== false);
+        // 文档层级导航:开关立即生效,细分设置变化强制重绘已打开文档
+        applyDocHierarchyNav(this as any, this.config.docHierarchyNavEnabled !== false);
+        refreshDocHierarchyNav(this as any);
         // 习惯与目标总开关:关闭停引擎落盘,开启读档+启动引擎并补注册 Dock
         void applyPlannerEnabled(this as any, this.config.plannerEnabled !== false).then(() => {
             this.ensurePlannerDock();
