@@ -58,7 +58,7 @@ const ICON_MAP: Record<string, string> = {
     ".opus": "iconRecord",
 };
 
-// .syfe 思源文档链接文件的专用图标(与资源管理器 .ico 同一套设计)
+// .sylink 思源文档链接文件的专用图标(与资源管理器 .ico 同一套设计)
 const SYFE_LINK_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><defs><linearGradient id="t" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#5B9BFF"/><stop offset="1" stop-color="#2458E6"/></linearGradient><linearGradient id="l" x1="82" y1="122" x2="174" y2="170" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#3B82F6"/><stop offset="1" stop-color="#1D4ED8"/></linearGradient></defs><rect x="16" y="16" width="224" height="224" rx="56" fill="url(#t)"/><rect x="17.5" y="17.5" width="221" height="221" rx="54.5" fill="none" stroke="#fff" stroke-opacity=".18" stroke-width="3"/><path d="M86 44h62l40 40v122a18 18 0 0 1-18 18H86a18 18 0 0 1-18-18V62a18 18 0 0 1 18-18z" fill="#fff"/><path d="M148 44v32a8 8 0 0 0 8 8h32z" fill="#C9DDFF"/><path d="M118 122h-12a24 24 0 0 0 0 48h12M138 122h12a24 24 0 0 1 0 48h-12M112 146h32" fill="none" stroke="url(#l)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const SYFE_LINK_ICON_SRC = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(SYFE_LINK_ICON_SVG)}`;
 
@@ -71,8 +71,8 @@ export function getFileIcon(name: string): string {
 // 生成文件图标的 HTML
 // 如果安装了 VSCode 图标主题扩展,优先使用其 SVG 图标,否则回退到思源内置图标
 export function fileIconHTML(name: string): string {
-    // .syfe 是自有文档链接格式,始终用专用图标,不让图标主题回退成通用空白文件
-    if (/\.syfe$/i.test(String(name || ""))) {
+    // .sylink（兼容旧 .syfe）是自有文档链接格式,始终用专用图标,不让图标主题回退成通用空白文件
+    if (/\.(sylink|syfe)$/i.test(String(name || ""))) {
         return `<img class="syfe-tree__ext-icon syfe-tree__ext-icon--syfe" src="${SYFE_LINK_ICON_SRC}" alt="" />`;
     }
     const extIcon = getExtFileIcon(name);
