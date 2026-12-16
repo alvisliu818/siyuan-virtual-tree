@@ -4,13 +4,13 @@
     flex-direction: column;
     width: fit-content;
     max-width: 100%;
-    gap: 3px;
-    margin-top: 5px;
-    margin-bottom: 12px;
-    padding: 7px 10px;
-    border: 1px solid var(--b3-border-color, rgba(127, 127, 127, .18));
-    border-radius: 8px;
-    background: var(--b3-theme-surface-lighter, rgba(127, 127, 127, .045));
+    gap: 1px;
+    margin-top: 2px;
+    margin-bottom: 10px;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
     color: var(--b3-theme-on-surface);
     font-size: 12.5px;
     line-height: 1.5;
@@ -32,12 +32,12 @@
     align-items: center;
     justify-content: center;
     gap: 4px;
-    min-width: 56px;
+    min-width: auto;
     height: 22px;
-    padding: 0 6px;
+    padding: 0;
     margin-top: 0;
-    border-radius: 4px;
-    background: var(--b3-list-hover, rgba(127, 127, 127, .1));
+    border-radius: 0;
+    background: transparent;
     color: var(--b3-theme-on-surface);
     font-size: 11px;
     font-weight: 600;
@@ -104,8 +104,9 @@
 
 .syfe-hn__link:hover,
 .syfe-hn__link:focus-visible {
-    background: var(--b3-list-hover, rgba(127, 127, 127, .12));
+    background: transparent;
     color: var(--b3-theme-primary, #3575f0);
+    text-decoration: underline;
 }
 
 .syfe-hn__link--current,
@@ -113,7 +114,7 @@
 .syfe-hn__link--current:focus-visible {
     color: var(--b3-theme-primary, #3575f0);
     font-weight: 600;
-    background: var(--b3-theme-primary-lightest, rgba(53, 117, 240, .1));
+    background: transparent;
     cursor: default;
 }
 
@@ -217,10 +218,32 @@
 
 @media (max-width: 720px) {
     .syfe-hn {
-        padding: 6px 8px;
+        padding: 0;
     }
 
     .syfe-hn__label {
-        padding: 0 4px;
+        padding: 0;
     }
+}
+/* 文档层级导航设置页:分区勾选组 */
+.syfe-hn-settings {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+    padding: 2px 0;
+}
+
+.syfe-hn-settings__item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.syfe-hn-settings__item input {
+    margin: 0;
+    cursor: pointer;
 }
