@@ -1,18 +1,19 @@
-// @conql/codemirror-live-markdown 接入层(CM6 实时预览/阅读模式的可选渲染栈)
+// @conql/codemirror-live-markdown 接入层(CM6 单一实时预览/阅读渲染栈)
 //
-// 现有自研渲染(cm6-render.ts / cm6-inline.ts)继续作为默认路径,保留 SiYuan
-// 嵌入块、Excalidraw/MyST/Logseq 等专有特性;这里把 @conql 的 Obsidian 风格
-// Live Preview 作为同一 CM6 编辑器内的可选实时预览渲染器,复用:
+// 自研 CM6 编辑器统一使用 @conql 的 Obsidian 风格 Live Preview 渲染 Markdown,
+// 同时在同一编辑器内以更高优先级挂载自研专有扩展(同步嵌入/Excalidraw/MyST/
+// LMath/媒体/Logseq/页面属性/行菜单/选中气泡等),只保留这一套 CM6 栈:
 //  - 同一个 markdown({base: markdownLanguage, extensions: mdParserExtensions})
 //    解析器(obsidianMarkdown 已在 cm6-inline.ts 里并入 mdParserExtensions);
 //  - 同一份 KaTeX(vditor 自带,避免重复打包);
-//  - 同一套页面属性面板(cm6-render.ts 的 cm6PropertiesField / PropertiesWidget)。
+//  - 图表围栏通过 codePreviewPlugin 接入自研 Vditor 图表渲染器。
 import {Compartment, Extension} from "@codemirror/state";
 import {EditorView, ViewPlugin} from "@codemirror/view";
 import {
     blockMathField,
     calloutPlugin,
     codeBlockField,
+    codePreviewPlugin,
     darkEditorTheme,
     editorInteractions,
     editorTheme,
@@ -27,12 +28,21 @@ import {
     tableEditorPlugin,
 } from "@conql/codemirror-live-markdown";
 import {loadCm6Katex} from "./cm6-render";
+import {renderDiagram} from "./cm6-diagram";
 
-export interface Cm6ObsidianLiveOptions {
+export interface Cm6LiveMarkdownOptions {
     readOnly?: boolean;
     resolveImageSrc?(src: string): Promise<string | null>;
     onOpenLink?(url: string): void;
 }
+
+const DIAGRAM_LANGUAGES = [
+    "mermaid", "mmd", "flowchart", "flow", "graphviz", "dot", "gv",
+    "echarts", "chart", "markmap", "mindmap", "plantuml", "puml",
+    "abc", "abcjs", "wavedrom", "smiles",
+];
+
+type CodeRenderer = (source: string, context: {signal: AbortSignal}) => HTMLElement;
 
 function isDarkTheme(): boolean {
     try {
@@ -83,8 +93,24 @@ const liveViewTracker = ViewPlugin.fromClass(class {
     }
 });
 
-/** 返回 @conql/codemirror-live-markdown 的渲染扩展集合 */
-export function cm6ObsidianLiveExtensions(opts: Cm6ObsidianLiveOptions): Extension[] {
+/** 自研图表围栏 → conql 代码预览渲染器(返回新 DOM,由 conql 负责销毁/重建) */
+function buildDiagramRenderers(): Record<string, CodeRenderer> {
+    const renderers: Record<string, CodeRenderer> = {};
+    for (const lang of DIAGRAM_LANGUAGES) {
+        renderers[lang] = (source: string) => {
+            const host = document.createElement("div");
+            host.className = "syfe-cm-codeblock-colorize syfe-cm-diagram vditor-reset";
+            renderDiagram(host, lang, source, () => {
+                EditorView.findFromDOM(host)?.requestMeasure();
+            });
+            return host;
+        };
+    }
+    return renderers;
+}
+
+/** 返回 @conql/codemirror-live-markdown 的渲染扩展集合(单一 CM6 栈) */
+export function cm6LiveMarkdownExtensions(opts: Cm6LiveMarkdownOptions): Extension[] {
     const mode = opts.readOnly ? "reading" : "live";
     const theme = isDarkTheme() ? darkEditorTheme : editorTheme;
 
@@ -111,6 +137,7 @@ export function cm6ObsidianLiveExtensions(opts: Cm6ObsidianLiveOptions): Extensi
         mathPlugin,
         blockMathField,
         codeBlockField({interaction: opts.readOnly ? "auto" : "inline"}),
+        codePreviewPlugin(buildDiagramRenderers()),
         tableEditorPlugin(),
         imageField(imageOptions),
         linkPlugin({

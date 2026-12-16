@@ -1178,32 +1178,6 @@ export const PLUGIN_DEFS: SettingDef[] = [
         set: (c, v) => { c.excalidrawNewFolder = String(v ?? "").replace(/^[\\/]+|[\\/]+$/g, ""); },
     },
     {
-        key: "markdown.cm6CodeBlockMonaco",
-        kind: "boolean",
-        group: G_MD,
-        title: "CM6 代码块 Monaco 渲染",
-        description: "仅 Markdown 编辑器 = cm6 时生效。开启后代码块渲染为 Monaco 主题配色卡片" +
-            "(点击进 Monaco 编辑,含语义着色);关闭后代码块回落为编辑器原生源码行",
-        default: true,
-        // 不是 Monaco 编辑器选项:消费方是 cm6-render 的装饰构建,热读
-        skipMonaco: true,
-        get: (c) => c.cm6CodeBlockMonaco !== false,
-        set: (c, v) => { c.cm6CodeBlockMonaco = v !== false; },
-    },
-    {
-        key: "markdown.cm6ObsidianLive",
-        kind: "boolean",
-        group: G_MD,
-        title: "CM6 使用 @conql 实时预览",
-        description: "开启后 CM6 实时预览/阅读改用 @conql/codemirror-live-markdown" +
-            "(Obsidian 风格:注释/标签/折叠 Callout/可编辑表格/公式/脚注),页面属性仍复用现有属性面板。" +
-            "SiYuan 专有嵌入块(Excalidraw/MyST/Logseq/媒体/sync 等)仅自研渲染支持;对新开页签生效",
-        default: false,
-        skipMonaco: true,
-        get: (c) => c.cm6ObsidianLive === true,
-        set: (c, v) => { c.cm6ObsidianLive = v === true; },
-    },
-    {
         key: "markdown.cm6AutoCloseFence",
         kind: "boolean",
         group: G_MD,

@@ -7801,6 +7801,16 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
    自实现三类(mindmap tree JSON / markmap 固定尺寸 SVG / plantuml 内核代理)
    也把图放进同一层。容器居中、可横向滚动;源码占位与失败降级左对齐。
    echarts/mindmap 需要明确高度,否则 echarts.init 拿到 0 高容器。 */
+/* conql 代码预览容器包裹自研图表渲染器时,去掉默认卡片边框/内边距,只保留对齐边距 */
+.cm-code-preview:has(> .syfe-cm-diagram) {
+    margin: 0 var(--md-padding, 24px);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    overflow: visible;
+}
+
 .syfe-cm-codeblock-colorize.syfe-cm-diagram {
     padding: 10px 12px;
     overflow-x: auto;
