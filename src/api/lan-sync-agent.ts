@@ -14,7 +14,7 @@
 //   agent → server  {type:"res", reqId, ok, files?|data?|...|error?}
 // 心跳:server 30s 发 ping 帧(浏览器 WebSocket 自动回 pong),90s 无响应断开。
 import {getNativeRequire} from "../utils/native-require";
-import {effectiveAgentConfig, parseLanLinks} from "../utils/lan-links";
+import {effectiveAgentConfig, localAgentLink, parseLanLinks, serializeLanLinks} from "../utils/lan-links";
 import type {Plugin} from "siyuan";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
@@ -425,6 +425,9 @@ let agentWs: WebSocket | null = null;
 let agentReconnectTimer: any = null;
 let agentState: "off" | "connecting" | "connected" | "error" = "off";
 let agentLastError = "";
+let agentCandidates: string[] = [];
+let agentCandidateIdx = 0;
+let agentAttempted = 0;
 
 export function lanSyncAgentStatus(): {state: string; error: string} {
     return {state: agentState, error: agentLastError};
@@ -441,29 +444,166 @@ function agentConfigNow(plugin: PluginWithConfig): LanSyncAgentConfig {
     return effectiveAgentConfig(plugin.config, parseLanLinks(plugin.config?.lanLinks));
 }
 
-function agentConnect(plugin: PluginWithConfig): void {
+function normalizeBaseUrl(url: string): string {
+    return String(url || "").trim().replace(/\/+$/, "");
+}
+
+/**
+ * 接入地址候选:当前接入链路 → 同配对/同令牌的对端 server 链路 → 旧配置地址。
+ * 移动端与桌面端经云同步共用配置时,桌面端会把 server 链路刷新成最新局域网 IP;
+ * 手机端存的旧地址(例如上次热点/USB 的地址或端口)连不上时自动切到下一条候选。
+ */
+function agentCandidateUrls(plugin: PluginWithConfig): string[] {
     const cfg = agentConfigNow(plugin);
-    const url = agentServerWsUrl(cfg.serverUrl);
-    if (!url || !runtime) {
+    const store = parseLanLinks(plugin.config?.lanLinks);
+    const active = localAgentLink(store);
+    const out: string[] = [];
+    const add = (raw: any): void => {
+        const v = normalizeBaseUrl(String(raw || ""));
+        if (v && !out.includes(v)) out.push(v);
+    };
+    add(active?.url);
+    const token = String(active?.token || cfg.token || "");
+    const pairId = String(active?.pairId || "");
+    for (const l of store.links) {
+        if (l.role !== "server" || !l.url) continue;
+        const sameGroup = (!!pairId && l.pairId === pairId) || (!!token && l.token === token);
+        if (sameGroup) add(l.url);
+    }
+    add(cfg.serverUrl);
+    return out;
+}
+
+/** 自动切到可用地址后记住它,后续重连和局域网任务都直接使用该地址 */
+function rememberAgentAddress(plugin: PluginWithConfig, usedUrl: string): void {
+    try {
+        const normalized = normalizeBaseUrl(usedUrl);
+        if (!normalized) return;
+        let changed = false;
+        const store = parseLanLinks(plugin.config?.lanLinks);
+        const active = localAgentLink(store);
+        if (active && normalizeBaseUrl(active.url) !== normalized) {
+            active.url = normalized;
+            active.lastOkAt = Date.now();
+            plugin.config.lanLinks = serializeLanLinks(store);
+            changed = true;
+        }
+        const legacy = parseAgentConfig(plugin.config?.lanSyncAgent);
+        if (normalizeBaseUrl(legacy.serverUrl) !== normalized) {
+            plugin.config.lanSyncAgent = serializeAgentConfig({
+                ...legacy,
+                enabled: legacy.enabled === true || !!active,
+                serverUrl: normalized,
+                token: legacy.token || active?.token || "",
+                device: legacy.device || active?.deviceName || "",
+                deviceId: legacy.deviceId || active?.deviceId || "",
+            });
+            changed = true;
+        }
+        if (changed) {
+            void import("../utils/config").then(({saveConfig}) => saveConfig(plugin, plugin.config)).catch(() => {});
+        }
+    } catch {
+        // 记住地址失败不影响当前连接
+    }
+}
+
+function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
+    const cfg = agentConfigNow(plugin);
+    if (!runtime) {
         agentState = "error";
-        agentLastError = !url ? "未配置服务端地址" : "agent 运行时未初始化";
+        agentLastError = "agent 运行时未初始化";
         return;
     }
+    if (freshCycle || agentCandidates.length === 0) {
+        agentCandidates = agentCandidateUrls(plugin);
+        agentCandidateIdx = 0;
+        agentAttempted = 0;
+    }
+    if (agentCandidates.length === 0) {
+        agentState = "error";
+        agentLastError = "未配置服务端地址";
+        return;
+    }
+    if (agentAttempted >= agentCandidates.length) {
+        agentState = "error";
+        agentLastError = agentLastError || "连接失败(检查服务端地址/令牌/防火墙)";
+        scheduleReconnect(plugin);
+        return;
+    }
+    if (agentCandidateIdx >= agentCandidates.length) agentCandidateIdx = 0;
+    const candidate = agentCandidates[agentCandidateIdx];
+    const url = agentServerWsUrl(candidate);
+    if (!url) {
+        agentCandidateIdx = (agentCandidateIdx + 1) % agentCandidates.length;
+        agentAttempted++;
+        agentConnect(plugin);
+        return;
+    }
+    agentAttempted++;
     agentState = "connecting";
+    let ws: WebSocket | null = null;
+    let opened = false;
+    let failedBeforeOpen = false;
+    let connectTimer: any = null;
+    const cleanup = (closeSocket: boolean): void => {
+        if (connectTimer) {
+            clearTimeout(connectTimer);
+            connectTimer = null;
+        }
+        if (agentWs === ws) agentWs = null;
+        if (ws) {
+            const sock = ws;
+            ws = null;
+            try {
+                sock.onopen = null;
+                sock.onmessage = null;
+                sock.onclose = null;
+                sock.onerror = null;
+                if (closeSocket) sock.close();
+            } catch { /* 忽略 */ }
+        }
+    };
+    const failAndAdvance = (message: string): void => {
+        if (failedBeforeOpen || opened) return;
+        failedBeforeOpen = true;
+        cleanup(true);
+        agentLastError = message;
+        agentCandidateIdx = (agentCandidateIdx + 1) % agentCandidates.length;
+        if (agentAttempted < agentCandidates.length) {
+            // 当前地址不可达:立刻尝试下一条候选,不等 5 秒重连间隔
+            agentConnect(plugin);
+        } else {
+            agentState = "error";
+            agentLastError = message || "连接失败(检查服务端地址/令牌/防火墙)";
+            scheduleReconnect(plugin);
+        }
+    };
     try {
-        const ws = new WebSocket(url + `?token=${encodeURIComponent(cfg.token)}`);
-        agentWs = ws;
-        ws.onopen = () => {
+        const sock = new WebSocket(url + `?token=${encodeURIComponent(cfg.token)}`);
+        ws = sock;
+        agentWs = sock;
+        connectTimer = setTimeout(() => {
+            failAndAdvance(`连接 ${candidate} 超时,切换地址重试`);
+        }, 3500);
+        sock.onopen = () => {
+            if (failedBeforeOpen) return;
+            opened = true;
+            if (connectTimer) {
+                clearTimeout(connectTimer);
+                connectTimer = null;
+            }
             agentState = "connected";
             agentLastError = "";
+            rememberAgentAddress(plugin, candidate);
             // 注册:本机全部任务作为共享根,rootId 带 agent: 前缀保证全局唯一
             const roots = (runtime!.getRoots() || []).map(r => ({
                 id: r.id,
                 name: (cfg.device || "设备") + " · " + r.name,
             }));
-            ws.send(JSON.stringify({type: "register", device: cfg.device || "设备", roots}));
+            sock.send(JSON.stringify({type: "register", device: cfg.device || "设备", roots}));
         };
-        ws.onmessage = (ev) => {
+        sock.onmessage = (ev) => {
             let msg: any;
             try {
                 msg = JSON.parse(String(ev.data));
@@ -479,36 +619,50 @@ function agentConnect(plugin: PluginWithConfig): void {
             void (async () => {
                 try {
                     const result = await runtime!.execOp(String(msg.op || ""), String(msg.rootId || ""), msg);
-                    ws.send(JSON.stringify({type: "res", reqId, ok: true, result}));
+                    sock.send(JSON.stringify({type: "res", reqId, ok: true, result}));
                 } catch (e) {
-                    ws.send(JSON.stringify({type: "res", reqId, ok: false, error: String((e as Error)?.message || e)}));
+                    sock.send(JSON.stringify({type: "res", reqId, ok: false, error: String((e as Error)?.message || e)}));
                 }
             })();
         };
-        ws.onclose = () => {
-            if (agentWs === ws) {
-                agentWs = null;
-                scheduleReconnect(plugin);
+        sock.onclose = () => {
+            if (failedBeforeOpen) return;
+            if (!opened) {
+                failAndAdvance(`连接 ${candidate} 失败,切换地址重试`);
+                return;
             }
+            cleanup(false);
+            scheduleReconnect(plugin);
         };
-        ws.onerror = () => {
+        sock.onerror = () => {
+            if (failedBeforeOpen) return;
+            if (!opened) {
+                failAndAdvance(`连接 ${candidate} 失败(检查服务端地址/令牌/防火墙)`);
+                return;
+            }
             agentState = "error";
             agentLastError = "连接失败(检查服务端地址/令牌/防火墙)";
         };
     } catch (e) {
-        agentState = "error";
-        agentLastError = String((e as Error)?.message || e);
-        scheduleReconnect(plugin);
+        const msg = String((e as Error)?.message || e);
+        cleanup(true);
+        agentLastError = msg;
+        agentCandidateIdx = (agentCandidateIdx + 1) % agentCandidates.length;
+        if (agentAttempted < agentCandidates.length) agentConnect(plugin);
+        else {
+            agentState = "error";
+            scheduleReconnect(plugin);
+        }
     }
 }
 
 function scheduleReconnect(plugin: PluginWithConfig): void {
     if (agentReconnectTimer) return;
-    agentState = agentState === "connected" ? "connecting" : agentState;
+    if (agentState === "connected") agentState = "connecting";
     agentReconnectTimer = setTimeout(() => {
         agentReconnectTimer = null;
         const cfg = agentConfigNow(plugin);
-        if (cfg.enabled) agentConnect(plugin);
+        if (cfg.enabled) agentConnect(plugin, true);
     }, 5000);
 }
 
@@ -524,7 +678,7 @@ export function startLanSyncAgent(plugin: PluginWithConfig): void {
             await saveConfig(plugin, plugin.config);
         });
     }
-    agentConnect(plugin);
+    agentConnect(plugin, true);
 }
 
 export function stopLanSyncAgent(): void {
@@ -537,9 +691,13 @@ export function stopLanSyncAgent(): void {
         agentWs = null;
         try {
             ws.onclose = null;
+            ws.onerror = null;
             ws.close();
         } catch { /* 忽略 */ }
     }
+    agentCandidates = [];
+    agentCandidateIdx = 0;
+    agentAttempted = 0;
     agentState = "off";
     agentLastError = "";
 }
