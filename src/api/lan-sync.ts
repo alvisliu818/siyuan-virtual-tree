@@ -2671,6 +2671,30 @@ function normBaselineScope(value: string): string {
     return String(value || "").replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
+/** 局域网任务的远端身份:同一共享根换网络/换地址后仍应视为同一个远端。 */
+export function lanRemoteIdentity(task: {remoteRootId?: string}): string {
+    return normBaselineScope(String(task?.remoteRootId || ""));
+}
+
+/**
+ * 旧版基线把 remoteUrl 拼进了 identity(形如 `http://192.168.1.5:39199|lan-xxx`),
+ * 换 IP 就会触发基线重置、自动同步被“首轮需先生成计划”拦住。
+ * 这里兼容旧格式:只要 `|` 后面的共享根相同,就仍视为同一个远端,并在下次同步时迁移为新格式。
+ */
+function sameBaselineRemoteIdentity(a: string, b: string): boolean {
+    const x = normBaselineScope(a);
+    const y = normBaselineScope(b);
+    if (x === y) return true;
+    const legacyRoot = (v: string): string => {
+        if (v.includes("://") === false && !/^[^|/\s]+:\d+\|/.test(v)) return "";
+        const m = /^(?:https?:\/\/)?[^|\s]+\|(.+)$/.exec(v);
+        return m ? normBaselineScope(m[1]) : "";
+    };
+    if (!x.includes("|") && legacyRoot(y) === x) return true;
+    if (!y.includes("|") && legacyRoot(x) === y) return true;
+    return false;
+}
+
 async function loadBaselineScopes(plugin: Plugin): Promise<Record<string, {localRoot: string; remoteIdentity: string}>> {
     const cache = baselineScopeCache;
     if (cache) return cache;
@@ -2736,7 +2760,7 @@ export async function hasSyncBaseline(
         const scope = scopes[taskId];
         if (scope) {
             if (scope.localRoot !== normBaselineScope(localRoot)) return false;
-            if (remoteIdentity && scope.remoteIdentity !== normBaselineScope(remoteIdentity)) return false;
+            if (remoteIdentity && !sameBaselineRemoteIdentity(scope.remoteIdentity, remoteIdentity)) return false;
         }
     }
     return true;
@@ -3077,8 +3101,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     };
     const scopes = await loadBaselineScopes(plugin);
     const prevScope = scopes[taskId];
-    if (prevScope && (prevScope.localRoot !== scope.localRoot
-        || (remoteIdentity && prevScope.remoteIdentity !== scope.remoteIdentity))) {
+    const remoteChanged = !!remoteIdentity && !!prevScope
+        && !sameBaselineRemoteIdentity(prevScope.remoteIdentity, scope.remoteIdentity);
+    if (prevScope && (prevScope.localRoot !== scope.localRoot || remoteChanged)) {
         baselineAll[taskId] = {};
         baseline = {};
         scopes[taskId] = scope;
@@ -3087,6 +3112,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         onProgress?.("本端/远端目录已变更，已重置同步基线");
     } else if (!prevScope) {
         scopes[taskId] = scope;
+        await saveBaselineScopes(plugin);
+    } else if (remoteIdentity && prevScope.remoteIdentity !== scope.remoteIdentity) {
+        // 旧格式(地址|共享根)仅升级成规范身份,不重置基线
+        prevScope.remoteIdentity = scope.remoteIdentity;
         await saveBaselineScopes(plugin);
     }
     // 安全阀：本地扫描为空/只剩极少数文件但基线仍有一大批条目，最可能是
@@ -4328,7 +4357,7 @@ export async function runLanSyncTask(
             localRoot,
             localFs,
             remote: lanRemoteFs(task, remoteRoot.chunked === true),
-            remoteIdentity: `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`,
+            remoteIdentity: lanRemoteIdentity(task),
             direction: task.direction,
             rules: task,
             pathFilter: onlySet.size ? ((rel: string): boolean => {

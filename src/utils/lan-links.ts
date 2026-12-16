@@ -84,7 +84,9 @@ export function refreshAutoNames(store: LanLinksStore): void {
         ips = [];
     }
     for (const link of store.links) {
-        if (link.role === "server" && link.autoName && ips.length && Number(link.port) > 0) {
+        // 服务端链路的地址是本机当前对外地址:即使已手动改名(autoName=false),
+        // 换网后也必须继续跟随新 IP,否则连接串/自动同步会一直用旧地址。
+        if (link.role === "server" && ips.length && Number(link.port) > 0) {
             link.url = `http://${ips[0]}:${link.port}`;
         }
         if (link.autoName) link.name = autoLinkName(link);
@@ -312,6 +314,106 @@ export function applyLinksToConfig(config: any, store: LanLinksStore): void {
         }
     }
     config.lanLinks = serializeLanLinks(store);
+}
+
+export interface LanTaskAddressInput {
+    remoteUrl?: string;
+    remoteToken?: string;
+    remoteRootId?: string;
+}
+
+function normalizeLanBaseUrl(url: string): string {
+    return String(url || "").trim().replace(/\/+$/, "");
+}
+
+function isLoopbackHost(host: string): boolean {
+    const h = String(host || "").toLowerCase();
+    return h === "127.0.0.1" || h === "localhost" || h === "::1";
+}
+
+function parseRemoteHostPort(url: string): {host: string; port: number} | null {
+    const raw = normalizeLanBaseUrl(url);
+    if (!raw) return null;
+    try {
+        const u = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `http://${raw}`);
+        return {
+            host: u.hostname.replace(/^\[|\]$/g, "").toLowerCase(),
+            port: Number(u.port) || (u.protocol === "https:" ? 443 : 80),
+        };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 计算任务当前应使用的对端地址。
+ * - 设备隧道任务(agent:...)由桌面端经本机服务端转发,端口跟随当前 server 链路,始终走回环;
+ * - 直接同步任务在「当前激活的是接入链路」时跟随该链路地址和令牌;
+ * - 指向本机局域网服务的任务(旧 IP/旧端口)自动改回本机回环地址,换网后仍可用;
+ * - 其他手动填写的远程地址保持不变;force=true 用于切换连接方式时强制跟随。
+ */
+export function resolveLanTaskTarget(config: any, task: LanTaskAddressInput, force = false): {remoteUrl: string; remoteToken: string} {
+    const curUrl = normalizeLanBaseUrl(String(task.remoteUrl || ""));
+    const curToken = String(task.remoteToken || "");
+    const store = parseLanLinks(config?.lanLinks);
+    if (!store.links.length) return {remoteUrl: curUrl, remoteToken: curToken};
+    const rootId = String(task.remoteRootId || "");
+
+    if (rootId.startsWith("agent:")) {
+        if (isMobileFrontend()) return {remoteUrl: curUrl, remoteToken: curToken};
+        const server = activeLink(store, "server");
+        const port = Number(server?.port) || 0;
+        if (port > 0) {
+            return {remoteUrl: `http://127.0.0.1:${port}`, remoteToken: String(server?.token || curToken)};
+        }
+        return {remoteUrl: curUrl, remoteToken: curToken};
+    }
+
+    // 桌面端指向本机服务的任务:本机 IP/端口变化后统一走回环,避免继续连旧网卡地址
+    if (!isMobileFrontend()) {
+        const server = activeLink(store, "server");
+        const serverPort = Number(server?.port) || 0;
+        const parsed = parseRemoteHostPort(curUrl);
+        if (serverPort > 0 && parsed) {
+            let localIps: string[] = [];
+            try { localIps = localLanIPv4(); } catch { localIps = []; }
+            if (isLoopbackHost(parsed.host) || localIps.includes(parsed.host)) {
+                return {remoteUrl: `http://127.0.0.1:${serverPort}`, remoteToken: String(server?.token || curToken)};
+            }
+        }
+    }
+
+    const agent = localAgentLink(store);
+    const agentUrl = normalizeLanBaseUrl(agent?.url || "");
+    if (agentUrl) {
+        const agentToken = String(agent?.token || curToken);
+        if (force || !curUrl) return {remoteUrl: agentUrl, remoteToken: agentToken};
+        const knownUrls = new Set(store.links.filter(l => l.role === "agent").map(l => normalizeLanBaseUrl(l.url)).filter(Boolean));
+        const knownTokens = new Set(store.links.filter(l => l.role === "agent").map(l => String(l.token || "")).filter(Boolean));
+        const activeIsAgent = store.links.some(l => l.id === store.activeId && l.role === "agent");
+        if (knownUrls.has(curUrl) || (curToken && knownTokens.has(curToken)) || (isMobileFrontend() && activeIsAgent)) {
+            return {remoteUrl: agentUrl, remoteToken: agentToken};
+        }
+    }
+    return {remoteUrl: curUrl, remoteToken: curToken};
+}
+
+/** 把当前连接方式/网络对应的地址回写到任务（返回是否有改动） */
+export function applyLanLinkAddressToTasks(config: any, tasks: LanTaskAddressInput[], force = false): boolean {
+    let changed = false;
+    for (const task of tasks) {
+        const target = resolveLanTaskTarget(config, task, force);
+        const oldUrl = normalizeLanBaseUrl(String(task.remoteUrl || ""));
+        if (target.remoteUrl && target.remoteUrl !== oldUrl) {
+            task.remoteUrl = target.remoteUrl;
+            changed = true;
+        }
+        if (target.remoteToken && target.remoteToken !== String(task.remoteToken || "")) {
+            task.remoteToken = target.remoteToken;
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 /** 保存链路配置(同时回写旧字段并落盘) */
