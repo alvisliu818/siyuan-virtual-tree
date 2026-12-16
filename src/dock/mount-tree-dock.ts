@@ -100,19 +100,31 @@ const openFileTab = (plugin: any, path: string, opts?: any) => openFileTabRaw(pl
  * 1) 激活 tab 的编辑器 2) 激活 tab 的 protyle[data-doc-id] 3) 可见编辑器
  * 4) 唯一编辑器 5) 任意有 rootID 的编辑器。
  */
+function protyleRootId(py: HTMLElement | null): string | null {
+    if (!py) return null;
+    // 思源 3.9+: .protyle 根元素把当前文档 id 放在 data-node-id 上(不再放 data-doc-id)。
+    // 只能在 protyle 自身和标题上找,不能 querySelector("[data-doc-id]") 扫任意后代:
+    // 页面里可能有其它功能按钮/嵌入块带旧的 data-doc-id,会把上一份文档当成当前文档。
+    const own = py.getAttribute("data-doc-id") || py.getAttribute("data-node-id");
+    if (own) return own;
+    const title = py.querySelector<HTMLElement>(".protyle-title[data-node-id]");
+    return title?.getAttribute("data-node-id") || null;
+}
+
 function currentDocRootId(): string | null {
     try {
         // 3.8.7+:激活页签内容元素 → 里面的 protyle(protyle 可能是元素本身,也可能是后代)
         for (const el of activeTabEls()) {
             const py = el.classList.contains("protyle")
                 ? el
-                : el.querySelector<HTMLElement>(".protyle");
-            if (!py) continue;
-            const rootId = py.hasAttribute("data-doc-id")
-                ? py.dataset.docId
-                : (py.querySelector("[data-doc-id]") as HTMLElement | null)?.dataset?.docId;
+                : (el.querySelector<HTMLElement>(".protyle") || el);
+            const rootId = protyleRootId(py);
             if (rootId) return rootId;
         }
+        // 激活页签头 .item__text 也带当前文档 id(新版本思源最稳定的来源之一)
+        const headDocId = document.querySelector<HTMLElement>(".layout-tab-bar .item--focus .item__text[data-document-title-id]")
+            ?.getAttribute("data-document-title-id");
+        if (headDocId) return headDocId;
         const editors = (getAllEditor?.() || []) as any[];
         for (const ed of editors) {
             const el = ed?.protyle?.element;
@@ -122,10 +134,7 @@ function currentDocRootId(): string | null {
         }
         const activeProtyle = document.querySelector(".layout-tab__item--focus .protyle") as HTMLElement | null;
         if (activeProtyle) {
-            const el = activeProtyle.hasAttribute("data-doc-id")
-                ? activeProtyle
-                : activeProtyle.querySelector<HTMLElement>("[data-doc-id]");
-            const docId = el?.dataset.docId;
+            const docId = protyleRootId(activeProtyle);
             if (docId) return docId;
         }
         for (const ed of editors) {
@@ -570,6 +579,64 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             // 「定位」按钮:外部文件行(file 行)的闪烁标记
             let fileLocateFlashPath: string | null = null;
             const sleepMs = (ms: number) => new Promise(r => window.setTimeout(r, ms));
+            // 定位会话:新的定位请求取消旧的滚动/闪烁定时器,避免异步重绘后才滚到旧目标
+            let locateSeq = 0;
+            let locateFlashTimer: number | undefined;
+            let locateScrollTimers: number[] = [];
+            const cancelLocateTimers = () => {
+                if (locateFlashTimer) window.clearTimeout(locateFlashTimer);
+                locateFlashTimer = undefined;
+                for (const t of locateScrollTimers) window.clearTimeout(t);
+                locateScrollTimers = [];
+            };
+            const clearLocateFlashClasses = () => {
+                listEl.querySelectorAll(".syfe-mtree__row--flash").forEach(el => el.classList.remove("syfe-mtree__row--flash"));
+            };
+            const beginLocate = (): number => {
+                locateSeq++;
+                cancelLocateTimers();
+                clearLocateFlashClasses();
+                mountLocateFlashUid = null;
+                relationLocateFlash = null;
+                fileLocateFlashPath = null;
+                return locateSeq;
+            };
+            // 只滚 .syfe-mtree__scroll 自己,不用 scrollIntoView(会连外层布局一起滚,
+            // 且 chips/工具栏占位会让目标行产生视觉偏移)。按行中心与容器中心对齐。
+            const centerRowInTree = (el: HTMLElement) => {
+                const sc = self._scrollEl || scrollEl;
+                if (!sc || !el.isConnected) return;
+                const scRect = sc.getBoundingClientRect();
+                const elRect = el.getBoundingClientRect();
+                if (!elRect.height) return;
+                const contentTop = elRect.top - scRect.top + sc.scrollTop;
+                const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+                const want = contentTop - (sc.clientHeight - elRect.height) / 2;
+                sc.scrollTop = Math.max(0, Math.min(maxTop, want));
+            };
+            const revealLocatedRow = (seq: number, findEl: () => HTMLElement | null) => {
+                const attempt = () => {
+                    if (seq !== locateSeq) return;
+                    const el = findEl();
+                    if (el) centerRowInTree(el);
+                };
+                attempt();
+                requestAnimationFrame(() => { attempt(); requestAnimationFrame(attempt); });
+                // 图标/路径提示/预览加载完可能再次重绘或撑高上方行,短时间补滚两次
+                locateScrollTimers.push(window.setTimeout(attempt, 80));
+                locateScrollTimers.push(window.setTimeout(attempt, 260));
+            };
+            const scheduleFlashClear = () => {
+                if (locateFlashTimer) window.clearTimeout(locateFlashTimer);
+                locateFlashTimer = window.setTimeout(() => {
+                    locateFlashTimer = undefined;
+                    // 只摘闪烁类名,不整树重绘:重绘会重建 DOM 并可能改变上方行高,造成定位后视口跳动
+                    clearLocateFlashClasses();
+                    mountLocateFlashUid = null;
+                    relationLocateFlash = null;
+                    fileLocateFlashPath = null;
+                }, 2000);
+            };
             const relKey = (docId: string) => "rel:" + docId;
 
             const relCfg = (): RelationTreeConfig => {
@@ -697,7 +764,9 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
              *  最后在 file 行/挂载文件行上闪烁 + 滚动。 */
             const locateFileInMountTree = async (target: string) => {
                 const notInRange = () => showMessage("当前文件不在虚拟文档树的挂载范围内", 3000, "info");
-                for (let guard = 0; guard < 12; guard++) {
+                const seq = beginLocate();
+                for (let guard = 0; guard < 24; guard++) {
+                    if (seq !== locateSeq) return;
                     let bestDepth = -1;
                     let bestRow: FileLocateRow | null = null;
                     let exact: FileLocateRow | null = null;
@@ -720,26 +789,21 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             fileLocateFlashPath = exact.path;
                         }
                         const want = exact.kind === "mount" ? exact.uid : exact.path;
+                        const isMount = exact.kind === "mount";
                         render();
-                        window.setTimeout(() => {
-                            const el = exact!.kind === "mount"
-                                ? (listEl.querySelector(`[data-mount-uid="${CSS.escape(want)}"]`) as HTMLElement | null)
-                                : (() => {
-                                    const idx = (self._rows || []).findIndex(r => r.kind === "file" && sameFsPath((r as any).path, want));
-                                    return idx >= 0 ? (listEl.querySelector(`[data-idx="${idx}"]`) as HTMLElement | null) : null;
-                                })();
-                            if (el) el.scrollIntoView({block: "center"});
-                        }, 60);
-                        window.setTimeout(() => {
-                            mountLocateFlashUid = null;
-                            fileLocateFlashPath = null;
-                            render();
-                        }, 2000);
+                        revealLocatedRow(seq, () => {
+                            if (isMount) {
+                                return listEl.querySelector(`[data-mount-uid="${CSS.escape(String(want))}"]`) as HTMLElement | null;
+                            }
+                            const idx = (self._rows || []).findIndex(r => r.kind === "file" && sameFsPath((r as any).path, want));
+                            return idx >= 0 ? (listEl.querySelector(`[data-idx="${idx}"]`) as HTMLElement | null) : null;
+                        });
+                        scheduleFlashClear();
                         return;
                     }
                     if (!bestRow) {
                         // 面板刚创建时行可能还没加载完:等一等再试,别急着判「不在挂载范围」
-                        if ((self._rows || []).length === 0) { await sleepMs(500); continue; }
+                        if ((self._rows || []).length === 0) { await sleepMs(120); continue; }
                         notInRange(); return;
                     }
                     // 中间层:未展开 → 展开(键取 rowChildSource,与渲染同源)
@@ -747,9 +811,11 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         const src = rowChildSource(bestRow);
                         if (!src) { notInRange(); return; }
                         self._expanded!.add(src.expandKey || src.key);
-                        void load(src.key, src.loader);
                         render();
-                        await sleepMs(700);
+                        await load(src.key, src.loader);
+                        if (seq !== locateSeq) return;
+                        render();
+                        await sleepMs(30);
                         continue;
                     }
                     // 已展开但下一层没出现:目标不在挂载范围
@@ -769,7 +835,9 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 if (!dockVisible && dockItem) dockItem.click();
                 await sleepMs(300);
                 const notInRange = () => showMessage("该目录不在虚拟文档树的挂载范围内,可右键该目录选择「挂载到虚拟文档树」", 3500, "info");
-                for (let guard = 0; guard < 12; guard++) {
+                const seq = beginLocate();
+                for (let guard = 0; guard < 24; guard++) {
+                    if (seq !== locateSeq) return;
                     let bestDepth = -1;
                     let bestRow: FileLocateRow | null = null;
                     let exact: FileLocateRow | null = null;
@@ -801,35 +869,32 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         } else {
                             fileLocateFlashPath = (exact as any).path;
                         }
+                        const want = isMount ? String((exact as any).uid) : String((exact as any).path);
                         render();
-                        window.setTimeout(() => {
-                            const el = isMount
-                                ? (listEl.querySelector(`[data-mount-uid="${CSS.escape((exact as any).uid)}"]`) as HTMLElement | null)
-                                : (() => {
-                                    const idx = (self._rows || []).findIndex(r => r.kind === "file" && sameFsPath((r as any).path, (exact as any).path));
-                                    return idx >= 0 ? (listEl.querySelector(`[data-idx="${idx}"]`) as HTMLElement | null) : null;
-                                })();
-                            if (el) el.scrollIntoView({block: "center"});
-                        }, 60);
-                        window.setTimeout(() => {
-                            mountLocateFlashUid = null;
-                            fileLocateFlashPath = null;
-                            render();
-                        }, 2000);
+                        revealLocatedRow(seq, () => {
+                            if (isMount) {
+                                return listEl.querySelector(`[data-mount-uid="${CSS.escape(want)}"]`) as HTMLElement | null;
+                            }
+                            const idx = (self._rows || []).findIndex(r => r.kind === "file" && sameFsPath((r as any).path, want));
+                            return idx >= 0 ? (listEl.querySelector(`[data-idx="${idx}"]`) as HTMLElement | null) : null;
+                        });
+                        scheduleFlashClear();
                         return;
                     }
                     if (!bestRow) {
                         // 面板刚创建时行可能还没加载完:等一等再试,别急着判「不在挂载范围」
-                        if ((self._rows || []).length === 0) { await sleepMs(500); continue; }
+                        if ((self._rows || []).length === 0) { await sleepMs(120); continue; }
                         notInRange(); return;
                     }
                     if (!bestRow.expanded) {
                         const src = rowChildSource(bestRow);
                         if (!src) { notInRange(); return; }
                         self._expanded!.add(src.expandKey || src.key);
-                        void load(src.key, src.loader);
                         render();
-                        await sleepMs(700);
+                        await load(src.key, src.loader);
+                        if (seq !== locateSeq) return;
+                        render();
+                        await sleepMs(30);
                         continue;
                     }
                     notInRange();
@@ -839,7 +904,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             };
             // 外部触发:window.dispatchEvent(new CustomEvent("syfe:mount-tree-locate-folder", {detail:{path}}))
             const folderLocateHandler = (e: Event) => {
-                focusTarget = null; // 定位需要完整树
+                if (focusTarget) { focusTarget = null; render(); } // 定位需要完整树
                 const p = (e as CustomEvent).detail?.path;
                 if (typeof p === "string" && p) void locateFolderInMountTree(p);
             };
@@ -864,79 +929,121 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     // 被动定位(打开文档后顺带闪一下):面板没显示就别展开、也别白等
                     return;
                 }
+                const seq = beginLocate();
                 const rows = await querySQL(`SELECT box, path FROM blocks WHERE id = '${docId.replace(/'/g, "''")}' AND type = 'd' LIMIT 1`);
+                if (seq !== locateSeq) return;
                 const stPath = rows && rows[0] ? String(rows[0].path || "") : "";
                 if (!stPath) {
                     if (!silent) showMessage("无法获取当前文档的存储路径", 3000, "error");
                     return;
                 }
                 const norm = (x: string) => x.replace(/\.sy$/i, "").replace(/^\/+|\/+$/g, "");
-                // 目标链:存储路径逐段去 .sy → [nbId, d1, d2…],最后一段是当前文档
-                const segs = stPath.split("/").filter(Boolean).map(x => x.replace(/\.sy$/i, ""));
-                let prefix = "";
+                const box = rows && rows[0] ? String(rows[0].box || "") : "";
+                // 目标链 = [笔记本 id, 存储路径逐段文档 id...],最后一段是当前文档。
+                // 注意 blocks.path 不含笔记本 id(根文档路径甚至就是 /<docId>.sy),
+                // 必须用 SQL 返回的 box 补上;并且根文档 id 常与笔记本 id 相同,需去重。
                 const chain: string[] = [];
-                for (const seg of segs) { prefix += "/" + seg; chain.push(prefix); }
+                if (box) chain.push(norm(box));
+                for (const seg of stPath.split("/")) {
+                    const id = norm(seg);
+                    if (!id) continue;
+                    if (chain[chain.length - 1] === id) continue;
+                    chain.push(id);
+                }
+                if (chain.length === 0) chain.push(norm(docId));
+                // 挂载行 targetId / doc 行 docId 都是纯 id,不是存储路径前缀;按链里 id 匹配
+                const rowId = (x: string) => norm((x || "").split("/").pop() || "");
+                const chainIndexOf = (id: string): number => {
+                    const n = rowId(id);
+                    return n ? chain.indexOf(n) : -1;
+                };
 
                 const notInRange = () => {
                     if (!silent) showMessage("当前文档不在虚拟文档树的挂载范围内", 3000, "info");
                 };
-                for (let guard = 0; guard < 12; guard++) {
+                for (let guard = 0; guard < 24; guard++) {
+                    if (seq !== locateSeq) return;
                     // 找"最深匹配"的已渲染行:挂载行按 targetId,doc/auto 行按 docId
                     let bestK = -1;
                     let bestRow: DocLocateRow | null = null;
                     for (const r of (self._rows || [])) {
                         if (r.kind === "mount") {
-                            const t = r.item.targetId || "";
-                            for (let n = 0; n < chain.length; n++) {
-                                if (norm(t) === norm(chain[n]) && n > bestK) { bestK = n; bestRow = r; break; }
-                            }
+                            if (r.item.kind !== "notebook" && r.item.kind !== "doc") continue;
+                            const n = chainIndexOf(r.item.targetId || "");
+                            if (n > bestK) { bestK = n; bestRow = r; }
                         } else if (r.kind === "doc" || r.kind === "auto") {
-                            const d = norm(r.docId);
-                            for (let n = 0; n < chain.length; n++) {
-                                if (d === norm(chain[n]) && n > bestK) { bestK = n; bestRow = r; break; }
-                            }
+                            const n = chainIndexOf(r.docId);
+                            if (n > bestK) { bestK = n; bestRow = r; }
                         }
                     }
                     if (bestK < 0 || !bestRow) {
                         // 面板刚创建时行可能还没加载完:等一等再试
-                        if ((self._rows || []).length === 0) { await sleepMs(500); continue; }
+                        if ((self._rows || []).length === 0) { await sleepMs(120); continue; }
                         notInRange(); return;
                     }
                     if (bestK === chain.length - 1) {
                         // 目标层:闪烁 + 滚动(按行种类选各自的标记与选择器)
+                        let findEl: () => HTMLElement | null;
                         if (bestRow.kind === "mount") {
-                            mountLocateFlashUid = bestRow.uid;
-                            render();
-                            window.setTimeout(() => {
-                                const el = listEl.querySelector(`[data-mount-uid="${CSS.escape(bestRow.uid)}"]`) as HTMLElement | null;
-                                if (el) el.scrollIntoView({block: "center"});
-                            }, 60);
+                            const uid = bestRow.uid;
+                            mountLocateFlashUid = uid;
+                            findEl = () => listEl.querySelector(`[data-mount-uid="${CSS.escape(uid)}"]`) as HTMLElement | null;
                         } else {
-                            relationLocateFlash = bestRow.docId;
-                            render();
-                            window.setTimeout(() => {
-                                const sel = bestRow.kind === "auto"
-                                    ? `[data-rel-doc="${CSS.escape(bestRow.docId)}"]`
-                                    : `[data-doc-path="${CSS.escape(bestRow.docId)}"]`;
-                                const el = listEl.querySelector(sel) as HTMLElement | null;
-                                if (el) el.scrollIntoView({block: "center"});
-                            }, 60);
+                            const targetDocId = bestRow.docId;
+                            const isAuto = bestRow.kind === "auto";
+                            const parentId = bestRow.kind === "auto" ? bestRow.parentDocId : "";
+                            relationLocateFlash = targetDocId;
+                            findEl = () => {
+                                if (isAuto) {
+                                    const exactSel = parentId
+                                        ? `[data-rel-doc="${CSS.escape(targetDocId)}"][data-auto-parent="${CSS.escape(parentId)}"]`
+                                        : "";
+                                    const hit = exactSel ? listEl.querySelector(exactSel) : null;
+                                    if (hit) return hit as HTMLElement;
+                                    return listEl.querySelector(`[data-rel-doc="${CSS.escape(targetDocId)}"]`) as HTMLElement | null;
+                                }
+                                return (listEl.querySelector(`[data-doc-path="${CSS.escape(targetDocId)}"]`)
+                                    || listEl.querySelector(`[data-rel-doc="${CSS.escape(targetDocId)}"]`)) as HTMLElement | null;
+                            };
                         }
-                        window.setTimeout(() => {
-                            mountLocateFlashUid = null;
-                            relationLocateFlash = null;
-                            render();
-                        }, 2000);
+                        render();
+                        revealLocatedRow(seq, findEl);
+                        scheduleFlashClear();
                         return;
                     }
                     // 中间层:未展开 → 展开(键取 rowChildSource,与渲染同源)
                     if (!bestRow.expanded) {
+                        // 关系树开启时:doc 挂载的子项来自关系树(auto 行),不走子文档 loader
+                        if (bestRow.kind === "mount" && bestRow.item.kind === "doc" && relationEnabled()) {
+                            if (!relationLoaded || relationBuilding) {
+                                if (!relationBuilding) ensureRelationTree();
+                                const deadline = Date.now() + 5000;
+                                while ((!relationLoaded || relationBuilding) && Date.now() < deadline) {
+                                    if (seq !== locateSeq) return;
+                                    await sleepMs(40);
+                                }
+                                if (seq !== locateSeq) return;
+                            }
+                            self._expanded!.add(mountExpandKeyOf(bestRow.item));
+                            render();
+                            await sleepMs(30);
+                            continue;
+                        }
+                        if (bestRow.kind === "auto") {
+                            relExpanded.add(bestRow.docId);
+                            persistCollapsed();
+                            render();
+                            await sleepMs(30);
+                            continue;
+                        }
                         const src = rowChildSource(bestRow);
                         if (!src) { notInRange(); return; }
                         self._expanded!.add(src.expandKey || src.key);
-                        void load(src.key, src.loader);
                         render();
-                        await sleepMs(700);
+                        await load(src.key, src.loader);
+                        if (seq !== locateSeq) return;
+                        render();
+                        await sleepMs(30);
                         continue;
                     }
                     // 已展开但下一层没出现:不在挂载范围
@@ -947,7 +1054,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             };
 
             const locateActiveInMountTree = async () => {
-                focusTarget = null; // 定位需要完整树,聚焦模式先退出
+                if (focusTarget) { focusTarget = null; render(); await sleepMs(50); } // 定位需要完整树,聚焦模式先退出并重绘
                 // 面板不可见 → 先点 dock 图标展开
                 const dockItem = document.querySelector(`.dock__item[data-type="${MOUNT_TREE_DOCK_TYPE}"]`) as HTMLElement | null;
                 const dockVisible = !!document.querySelector(".syfe-mtree-dock")?.getClientRects().length;
@@ -969,7 +1076,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             // 外部触发:点击固定/最近里的思源文档时,顺带在树上闪烁定位(静默失败)。
             // detail.revealPanel=false(默认,见 entry-menu 的顺带定位)→ 面板没开就不展开
             const docLocateHandler = (e: Event) => {
-                focusTarget = null; // 定位需要完整树
+                if (focusTarget) { focusTarget = null; render(); } // 定位需要完整树
                 const detail = (e as CustomEvent).detail || {};
                 const id = detail?.docId;
                 const revealPanel = detail?.revealPanel !== false;
@@ -992,19 +1099,12 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 if (relationFocusId) relationFocusId = null; // 定位时先退出聚焦,否则目标可能被过滤掉
                 // 展开从根到目标的沿途节点,否则目标所在行根本没渲染
                 for (const id of pathToNode(relationRoots, cur)) relExpanded.add(id);
+                const seq = beginLocate();
                 relationLocateFlash = cur;
                 persistCollapsed();
                 render();
-                // 等 DOM 更新后再滚动
-                window.setTimeout(() => {
-                    const el = listEl.querySelector(`[data-rel-doc="${CSS.escape(cur)}"]`) as HTMLElement | null;
-                    if (el) el.scrollIntoView({block: "center"});
-                }, 60);
-                // 闪烁 2s 后取消
-                window.setTimeout(() => {
-                    relationLocateFlash = null;
-                    render();
-                }, 2000);
+                revealLocatedRow(seq, () => listEl.querySelector(`[data-rel-doc="${CSS.escape(cur)}"]`) as HTMLElement | null);
+                scheduleFlashClear();
             };
 
             // ===== 拖拽排序:自动挂载行(同一父文档下的引用子层级)=====
@@ -1134,23 +1234,37 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     }).join("");
             };
 
-            // 懒加载某个节点的子项(键相同则只加载一次)
-            const load = async (key: string, loader: () => Promise<DirEntry[] | BlockNode[]>): Promise<void> => {
-                if (self._cache!.has(key) || self._loading!.has(key)) return;
-                self._loading!.add(key);
-                try {
-                    const kids = await loader();
-                    self._cache!.set(key, Array.isArray(kids) ? kids : []);
-                    self._prefetchFailed!.delete(key);
-                } catch (e) {
-                    // 用户主动展开却失败:必须说明原因。静默当成空目录会让人以为
-                    // 文件夹真是空的(移动端展开未绑定 Git 的插件库条目就是这种情况)
-                    self._cache!.set(key, []);
-                    showMessage(`展开失败: ${(e as Error)?.message || e}`, 6000, "error");
-                } finally {
-                    self._loading!.delete(key);
+            // 懒加载某个节点的子项(键相同则只加载一次)。
+            // 返回可 await 的 Promise:定位流程必须等子项真正写进缓存后再找下一层,
+            // 不能再固定 sleep(以前加载慢一点就直接判「不在挂载范围」)。
+            const loadPromises = new Map<string, Promise<void>>();
+            const load = (key: string, loader: () => Promise<DirEntry[] | BlockNode[]>): Promise<void> => {
+                if (self._cache!.has(key)) return Promise.resolve();
+                const existing = loadPromises.get(key);
+                if (existing) return existing;
+                const p = (async () => {
+                    // 同键可能正被后台预取占着 _loading:等它结束,不要当成已加载直接返回
+                    while (self._loading!.has(key)) await sleepMs(20);
+                    if (self._cache!.has(key)) return;
+                    self._loading!.add(key);
+                    try {
+                        const kids = await loader();
+                        self._cache!.set(key, Array.isArray(kids) ? kids : []);
+                        self._prefetchFailed!.delete(key);
+                    } catch (e) {
+                        // 用户主动展开却失败:必须说明原因。静默当成空目录会让人以为
+                        // 文件夹真是空的(移动端展开未绑定 Git 的插件库条目就是这种情况)
+                        self._cache!.set(key, []);
+                        showMessage(`展开失败: ${(e as Error)?.message || e}`, 6000, "error");
+                    } finally {
+                        self._loading!.delete(key);
+                    }
+                })().finally(() => {
+                    loadPromises.delete(key);
                     render();
-                }
+                });
+                loadPromises.set(key, p);
+                return p;
             };
 
             // 后台预取"有没有子项":空节点(空文件夹 / 无子文档 / 无子块)就不显示折叠箭头。
