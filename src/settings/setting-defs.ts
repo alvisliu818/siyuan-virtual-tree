@@ -1191,6 +1191,19 @@ export const PLUGIN_DEFS: SettingDef[] = [
         set: (c, v) => { c.cm6CodeBlockMonaco = v !== false; },
     },
     {
+        key: "markdown.cm6ObsidianLive",
+        kind: "boolean",
+        group: G_MD,
+        title: "CM6 使用 @conql 实时预览",
+        description: "开启后 CM6 实时预览/阅读改用 @conql/codemirror-live-markdown" +
+            "(Obsidian 风格:注释/标签/折叠 Callout/可编辑表格/公式/脚注),页面属性仍复用现有属性面板。" +
+            "SiYuan 专有嵌入块(Excalidraw/MyST/Logseq/媒体/sync 等)仅自研渲染支持;对新开页签生效",
+        default: false,
+        skipMonaco: true,
+        get: (c) => c.cm6ObsidianLive === true,
+        set: (c, v) => { c.cm6ObsidianLive = v === true; },
+    },
+    {
         key: "markdown.cm6AutoCloseFence",
         kind: "boolean",
         group: G_MD,

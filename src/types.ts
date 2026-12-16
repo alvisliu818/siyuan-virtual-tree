@@ -70,6 +70,9 @@ export interface EditorConfig {
     // CM6 编辑面代码块是否用 Monaco 渲染/编辑(colorize 卡片 + 单例编辑器);
     // 关闭后代码块回落为 CM6 原生源码行(与点语言标签的围栏态一致)
     cm6CodeBlockMonaco: boolean;
+    // CM6 实时预览/阅读渲染器:true = @conql/codemirror-live-markdown(Obsidian 风格);
+    // false = 现有自研渲染栈(保留 SiYuan 嵌入块 / Excalidraw / MyST / Logseq 等)
+    cm6ObsidianLive: boolean;
     cm6FoldAnywhere: boolean;
     // CM6 双击中文按词语选择(Obsidian cm-chs-patch 最小版)
     cm6ChineseWordSelect: boolean;
@@ -447,6 +450,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     excalidrawAutoExport: "none",
     excalidrawNewFolder: "",
     cm6CodeBlockMonaco: true,     // CM6 代码块 Monaco 渲染/编辑默认开
+cm6ObsidianLive: false,       // 默认沿用自研渲染栈;开启后改用 @conql live-markdown
     cm6FoldAnywhere: true,        // CM6 任意位置折叠默认开
     cm6ChineseWordSelect: true,   // 双击中文按词选择默认开
     cm6CenteredCursor: false,     // 居中光标(打字机模式)默认关,避免抢滚动

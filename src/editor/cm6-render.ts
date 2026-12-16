@@ -106,6 +106,11 @@ function loadKatex(): Promise<any> {
     return katexPromise;
 }
 
+/** 供 @conql/codemirror-live-markdown 共用同一份 KaTeX(避免再打包一份) */
+export function loadCm6Katex(): Promise<any> {
+    return loadKatex();
+}
+
 // ===== Widgets =====
 
 /**
@@ -873,6 +878,52 @@ class PropertiesWidget extends WidgetType {
         // 否则回车/退格会同时作用于文档。只读态仍走「点击进源码」。
         return this.interactive;
     }
+}
+
+/**
+ * 独立的页面属性(文首 YAML frontmatter)渲染扩展。
+ * 供 @conql/codemirror-live-markdown 实时预览模式复用同一套 PropertiesWidget /
+ * createPropertiesElement,避免该模式只显示 frontmatter 源码。
+ */
+export function cm6PropertiesField(opts: Cm6RenderOptions): Extension {
+    const build = (state: EditorState): DecorationSet => {
+        const doc = state.doc;
+        if (doc.lines < 3) return Decoration.none;
+        if (doc.line(1).text.trim() !== "---") return Decoration.none;
+        let closeLine = 0;
+        for (let n = 2; n <= doc.lines; n++) {
+            const t = doc.line(n).text.trim();
+            if (t === "---" || t === "...") {
+                closeLine = n;
+                break;
+            }
+        }
+        if (!closeLine) return Decoration.none;
+        const from = doc.line(1).from;
+        const to = doc.line(closeLine).to;
+        const cursor = state.selection.main.head;
+        // 光标/选区进入 frontmatter 内部或点了「编辑源码」时显示源码
+        if (opts.revealPropsFrom === from || (cursor > from && cursor <= to)) {
+            return Decoration.none;
+        }
+        const propLines: string[] = [];
+        for (let n = 2; n < closeLine; n++) propLines.push(doc.line(n).text);
+        const widget = new PropertiesWidget(propLines, from, to, !state.readOnly, opts);
+        return Decoration.set([
+            Decoration.replace({widget, block: true}).range(from, to),
+        ], true);
+    };
+    const field = StateField.define<DecorationSet>({
+        create: build,
+        update(value, tr) {
+            if (tr.docChanged || tr.selection || tr.effects.some(e => e.is(forceRenderEffect))) {
+                return build(tr.state);
+            }
+            return value;
+        },
+        provide: (f) => EditorView.decorations.from(f),
+    });
+    return field;
 }
 
 /** 行内公式 HTML 缓存:大文档(数百个公式)按键重建装饰时,只有可见 widget 会取用 */
