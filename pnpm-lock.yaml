@@ -32,6 +32,9 @@ importers:
       '@codemirror/view':
         specifier: ^6.43.15
         version: 6.43.15
+      '@conql/codemirror-live-markdown':
+        specifier: ^1.0.1
+        version: 1.0.1(@codemirror/autocomplete@6.20.4)(@codemirror/commands@6.11.1)(@codemirror/lang-markdown@6.5.2)(@codemirror/language@6.13.1)(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.43.15)(@lezer/common@1.5.5)(@lezer/markdown@1.8.1)(katex@0.16.47)
       '@excalidraw/excalidraw':
         specifier: 0.18.1
         version: 0.18.1(@types/react-dom@18.3.7(@types/react@18.3.28))(@types/react@18.3.28)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -361,6 +364,26 @@ packages:
 
   '@codemirror/view@6.43.15':
     resolution: {integrity: sha512-HHsfpqFeHyXLs983pSRe38Xajs0vFWZQ2BuX0m7Ki8w3jZ5iD8cuR3lBz2/5/X53Dhf32SBHKh6rtSTB6tKeGw==}
+
+  '@conql/codemirror-live-markdown@1.0.1':
+    resolution: {integrity: sha512-se/Nyf4pqc4iirkata3iLYbAi+lHp+XMEVl8j/v/J7cQWfeHv8U5wo6JoJUwO95aWiZICmLfYLPuNo105nOMqA==}
+    peerDependencies:
+      '@codemirror/autocomplete': ^6.18.0
+      '@codemirror/commands': ^6.3.0
+      '@codemirror/lang-markdown': ^6.2.0
+      '@codemirror/language': ^6.10.0
+      '@codemirror/search': ^6.5.0
+      '@codemirror/state': ^6.4.0
+      '@codemirror/view': ^6.24.0
+      '@lezer/common': ^1.2.0
+      '@lezer/markdown': ^1.2.0
+      katex: ^0.16.0
+      lowlight: ^3.3.0
+    peerDependenciesMeta:
+      katex:
+        optional: true
+      lowlight:
+        optional: true
 
   '@discoveryjs/json-ext@1.1.0':
     resolution: {integrity: sha512-Xc3VhU02wqZ1HvHRJUwL09HkZSTvidqY5Ya0NXBSYOxAp+Ln9dcJr9fySI+CkONzP3PekQo9WdzCv0PGER/mOA==}
@@ -3238,6 +3261,20 @@ snapshots:
       crelt: 1.0.7
       style-mod: 4.1.4
       w3c-keyname: 2.2.8
+
+  '@conql/codemirror-live-markdown@1.0.1(@codemirror/autocomplete@6.20.4)(@codemirror/commands@6.11.1)(@codemirror/lang-markdown@6.5.2)(@codemirror/language@6.13.1)(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.43.15)(@lezer/common@1.5.5)(@lezer/markdown@1.8.1)(katex@0.16.47)':
+    dependencies:
+      '@codemirror/autocomplete': 6.20.4
+      '@codemirror/commands': 6.11.1
+      '@codemirror/lang-markdown': 6.5.2
+      '@codemirror/language': 6.13.1
+      '@codemirror/search': 6.7.2
+      '@codemirror/state': 6.7.6
+      '@codemirror/view': 6.43.15
+      '@lezer/common': 1.5.5
+      '@lezer/markdown': 1.8.1
+    optionalDependencies:
+      katex: 0.16.47
 
   '@discoveryjs/json-ext@1.1.0': {}
 

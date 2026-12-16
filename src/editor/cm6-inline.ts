@@ -29,6 +29,7 @@ import {
 } from "@codemirror/view";
 import {indentUnit, syntaxTree} from "@codemirror/language";
 import {markdownLanguage} from "@codemirror/lang-markdown";
+import {obsidianMarkdown} from "@conql/codemirror-live-markdown";
 import type {SyntaxNode, SyntaxNodeRef} from "@lezer/common";
 import {findLinkInLine} from "../utils/wikilink";
 
@@ -37,23 +38,10 @@ export interface Cm6InlineOptions {
     onOpenLink?(url: string): void;
 }
 
-// ===== 1. 解析器扩展(移植自 purrmd getMarkdownSyntaxTags) =====
-// lezer-markdown 原生不认 ==高亮==,这里加一对分隔符节点;转义符加 EscapeMark
-// 子节点便于隐藏。塞进 markdown({extensions: [...]}) 使用。
-
-const HighlightDelim = {resolve: "Highlight", mark: "HighlightMark"};
-
-const highlightParser = {
-    defineNodes: ["Highlight", "HighlightMark"],
-    parseInline: [{
-        name: "Highlight",
-        parse(cx: any, next: number, pos: number): number {
-            if (next != 61 /* '=' */ || cx.char(pos + 1) != 61) return -1;
-            return cx.addDelimiter(HighlightDelim, pos, pos + 2, true, true);
-        },
-        after: "Emphasis",
-    }],
-};
+// ===== 1. 解析器扩展 =====
+// Obsidian 语法的 ==高亮== / %%注释%% / #标签 / $公式$ / 双链 / 脚注等节点
+// 统一由 @conql/codemirror-live-markdown 的 obsidianMarkdown 提供;转义符加
+// EscapeMark 子节点便于隐藏(现有行内 WYSIWYG 与属性面板仍沿用这套语法树)。
 
 const escapeMarkParser = {
     defineNodes: [{name: "EscapeMark"}],
@@ -68,7 +56,7 @@ const escapeMarkParser = {
 };
 
 /** 传入 markdown() 的 extensions 参数 */
-export const mdParserExtensions = [highlightParser, escapeMarkParser];
+export const mdParserExtensions: any[] = [obsidianMarkdown, escapeMarkParser];
 
 // ===== 2. 焦点同步(移植自 purrmd state/focus) =====
 // 失焦不产生事务,但装饰需要在失焦时重新隐藏 —— 用 userEvent 自派发补一拍。
