@@ -240,6 +240,11 @@ export interface EditorConfig {
     // 关系树结构是只读派生视图(不落盘,每次现查);这里只持久化用户的显式意图:
     // 开关、排序设置、折叠状态(collapsed)。拖拽顺序在挂载配置(virtual-tree.json 的 customOrder)。
     mountTreeRelation: RelationTreeConfig;
+    // 虚拟文档树 UI(对齐 Obsidian virtual-tree 设置):
+    // 悬停预览 / 空树占位文字 / 单击行为(open=直接打开,toggle=折叠展开且双击打开)
+    mountTreeHoverPreview: boolean;
+    mountTreePlaceholder: string;
+    mountTreeClickBehavior: "open" | "toggle";
     // 文档面包屑(并入自 fake-doc-breadcrumb 模块)总开关:在思源文档顶部插入一层虚拟文档层级面包屑。
     // 模块的 20+ 项细分设置存独立文件 fake-doc-breadcrumb-settings.json(由设置面板「文档面包屑」页打开)
     fakeDocBreadcrumbEnabled: boolean;
@@ -586,6 +591,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
         defaultExpandLevel: -1,
         collapsed: [],
     },
+    mountTreeHoverPreview: true,
+    mountTreePlaceholder: "",
+    mountTreeClickBehavior: "open",
     // 文档面包屑默认开启(并入该模块即为使用它;不需要时在设置「文档面包屑」页关掉总开关)
     fakeDocBreadcrumbEnabled: true,
     // 右键「新建思源文档」:默认用第一个未关闭笔记本、建在笔记本根;文件同名预填默认开

@@ -4,7 +4,7 @@ import {Dialog, showMessage} from "siyuan";
 import {basename} from "../utils/path";
 import {openGitDiffDialog} from "./git-diff-dialog";
 import {
-    gitLocalStatus, gitLocalStage, gitLocalCommit, gitLocalLog, gitLocalShow, GitLogEntry,
+    gitLocalStatus, gitLocalStage, gitLocalCommit, gitLocalLog, gitLocalShow, gitLocalDiffRange, GitLogEntry,
 } from "../api/git-local";
 
 function esc(s: string): string {
@@ -111,14 +111,15 @@ export function openGitCommitDialog(root: string, path?: string, onDone?: () => 
     });
 }
 
-/** 本地提交历史;path 给定时只看影响该路径的提交 */
+/** 本地提交历史;path 给定时只看影响该路径的提交;支持任选两个提交查看差异 */
 export function openGitLocalHistoryDialog(root: string, path?: string): void {
     const rel = relOf(root, path);
     let commits: GitLogEntry[] = [];
     let loading = false;
+    let comparing = false;
 
     const dialog = new Dialog({
-        title: rel ? `提交历史:${basename(rel)}` : `提交历史:${basename(root)}`,
+        title: rel ? `Git 版本历史:${basename(rel)}` : `Git 版本历史:${basename(root)}`,
         content: `
             <div class="b3-dialog__content syfe-githist">
                 <div class="syfe-githist__bar">
@@ -128,12 +129,46 @@ export function openGitLocalHistoryDialog(root: string, path?: string): void {
                     </span>
                 </div>
                 ${rel ? `<div class="syfe-githist__filter">只看影响 <b>${esc(rel)}</b> 的提交</div>` : ""}
+                <div class="syfe-githist__compare" style="display:none;">
+                    <span class="syfe-githist__cmp-label">比较任意两版本</span>
+                    <select class="b3-select syfe-githist__from" title="旧版本"></select>
+                    <button class="b3-button b3-button--outline syfe-githist__swap" title="交换左右">⇄</button>
+                    <select class="b3-select syfe-githist__to" title="新版本"></select>
+                    <button class="b3-button syfe-githist__diff">查看差异</button>
+                </div>
+                <div class="syfe-githist__hint" style="display:none;"></div>
                 <div class="syfe-githist__list"></div>
             </div>`,
-        width: "620px",
-        height: "76vh",
+        width: "700px",
+        height: "78vh",
     });
     const listEl = dialog.element.querySelector(".syfe-githist__list") as HTMLElement;
+    const compareEl = dialog.element.querySelector(".syfe-githist__compare") as HTMLElement;
+    const fromSel = dialog.element.querySelector(".syfe-githist__from") as HTMLSelectElement;
+    const toSel = dialog.element.querySelector(".syfe-githist__to") as HTMLSelectElement;
+    const swapBtn = dialog.element.querySelector(".syfe-githist__swap") as HTMLButtonElement;
+    const diffBtn = dialog.element.querySelector(".syfe-githist__diff") as HTMLButtonElement;
+    const hintEl = dialog.element.querySelector(".syfe-githist__hint") as HTMLElement;
+
+    const setHint = (text: string, isError = false) => {
+        hintEl.style.display = text ? "" : "none";
+        hintEl.className = "syfe-githist__hint" + (isError ? " syfe-githist__hint--error" : "");
+        hintEl.textContent = text;
+    };
+
+    const renderCompare = () => {
+        if (commits.length < 2) {
+            compareEl.style.display = "none";
+            return;
+        }
+        compareEl.style.display = "";
+        const options = commits.map((c, i) => `<option value="${i}">${esc(c.short)} · ${esc(c.subject.slice(0, 42))} · ${esc(c.date.slice(0, 10))}</option>`).join("");
+        fromSel.innerHTML = options;
+        toSel.innerHTML = options;
+        // 默认:旧版本 index 1 → 新版本 index 0（git log 最新在前）
+        fromSel.value = "1";
+        toSel.value = "0";
+    };
 
     const render = () => {
         if (loading) { listEl.innerHTML = `<div class="syfe-githist__hint">读取中…</div>`; return; }
@@ -142,7 +177,7 @@ export function openGitLocalHistoryDialog(root: string, path?: string): void {
             return;
         }
         listEl.innerHTML = commits.map((c, i) => `
-            <div class="syfe-githist__row" data-idx="${i}" title="${esc(c.sha)}">
+            <div class="syfe-githist__row" data-idx="${i}" title="${esc(c.sha)} · 点击查看该提交改动">
                 <span class="syfe-githist__sha">${esc(c.short)}</span>
                 <span class="syfe-githist__msg">${esc(c.subject)}</span>
                 <span class="syfe-githist__meta">${esc(c.author)} · ${esc(c.date.slice(0, 10))}</span>
@@ -151,21 +186,67 @@ export function openGitLocalHistoryDialog(root: string, path?: string): void {
 
     const load = async () => {
         loading = true;
+        setHint("");
         render();
         try {
             commits = await gitLocalLog(root, {limit: 50, path: rel || undefined});
         } catch (e) {
             loading = false;
             listEl.innerHTML = `<div class="syfe-githist__hint syfe-githist__hint--error">${esc(String((e as Error)?.message || e))}</div>`;
+            compareEl.style.display = "none";
             return;
         }
         loading = false;
         render();
+        renderCompare();
     };
+
+    swapBtn.addEventListener("click", () => {
+        const a = fromSel.value;
+        fromSel.value = toSel.value;
+        toSel.value = a;
+    });
+
+    diffBtn.addEventListener("click", () => {
+        if (comparing) return;
+        const a = commits[Number(fromSel.value)];
+        const b = commits[Number(toSel.value)];
+        if (!a || !b) return;
+        if (a.sha === b.sha) {
+            setHint("请选择两个不同的版本", true);
+            return;
+        }
+        comparing = true;
+        diffBtn.disabled = true;
+        setHint(`正在比较 ${a.short} → ${b.short}…`);
+        void (async () => {
+            try {
+                const text = await gitLocalDiffRange(root, a.sha, b.sha, rel || undefined);
+                setHint("");
+                if (!text.trim()) {
+                    openGitDiffDialog(`Git 比较 ${a.short} ↔ ${b.short}（无差异）`, "(两个版本在该路径下没有差异)", `${rel || basename(root)} · ${a.short} → ${b.short}`);
+                } else {
+                    openGitDiffDialog(
+                        `Git 比较 ${a.short} ↔ ${b.short}`,
+                        text,
+                        `${rel || basename(root)} · ${a.short} ${a.subject} → ${b.short} ${b.subject}`,
+                    );
+                }
+            } catch (e) {
+                const msg = String((e as Error)?.message || e);
+                setHint(`比较失败: ${msg}`, true);
+                showMessage(`比较失败: ${msg}`, 6000, "error");
+            } finally {
+                comparing = false;
+                diffBtn.disabled = false;
+            }
+        })();
+    });
 
     dialog.element.addEventListener("click", (ev: MouseEvent) => {
         const target = ev.target as HTMLElement;
         if (target.closest(".syfe-githist__refresh")) { void load(); return; }
+        if (target.closest(".syfe-githist__compare")) return;
         const row = target.closest(".syfe-githist__row") as HTMLElement | null;
         if (!row) return;
         const c = commits[Number(row.dataset.idx)];

@@ -12,7 +12,7 @@
 import {Dialog, showMessage} from "siyuan";
 import {basename} from "../utils/path";
 import {getModel} from "../editor/model-manager";
-import {FileVersion, getVersions, clearVersions} from "./file-versions";
+import {FileVersion, getVersions, getVersionedPaths, clearVersions} from "./file-versions";
 import {
     computeDiff,
     renderDiff,
@@ -44,7 +44,7 @@ function fmtSize(n: number): string {
 // 打开历史版本对话框。
 // opts.onRestore:恢复写进 model 后的回调(markdown 页签用它重进当前渲染模式,
 // Monaco 代码页签不需要 —— model 变了编辑器自动反映)。
-export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?: () => void}): void {
+export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?: () => void; initialView?: "preview" | "diff"}): void {
     let versions: FileVersion[] = getVersions(path);
     let selected = versions.length > 0 ? 0 : -1;
     // 比较状态:左 = 列表选中的版本,右 = 当前内容
@@ -52,13 +52,13 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     let rightId: SideId = "current";
     let mode: DiffMode = "side";
     let onlyChanges = false;
-    let view: "preview" | "diff" = "preview";
+    let view: "preview" | "diff" = opts?.initialView === "diff" ? "diff" : "preview";
     let diffToken = Symbol();
 
     const dlg = new Dialog({
-        title: `历史版本 · ${basename(path)}`,
+        title: `本地版本历史 · ${basename(path)}`,
         content: `<div class="b3-dialog__content syfe-ver" style="display:flex;flex-direction:column;height:100%;gap:8px;padding:12px 16px;box-sizing:border-box;">
-    <div class="syfe-ver__hint">每次保存时自动保留修改前的内容(最新 ${versions.length} 条)。恢复会写进编辑器但<b>不自动落盘</b>,确认无误后再保存。</div>
+    <div class="syfe-ver__hint">每次保存时自动保留修改前的内容(最新 ${versions.length} 条)。恢复会写进编辑器但<b>不自动落盘</b>,确认无误后再保存；差异比较可在左/右下拉任选两个版本（或当前内容）。</div>
     <div class="syfe-ver__body" style="display:flex;flex:1;min-height:0;gap:8px;">
         <div id="syfe-ver-list" class="syfe-ver__list"></div>
         <div class="syfe-ver__right" style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;">
@@ -279,4 +279,91 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     renderList();
     renderPreview();
     renderSelects();
+    if (view === "diff") switchView("diff");
+}
+
+// 文件/文件夹右键的统一本地版本入口。
+// - 文件:直接打开版本历史（initialView="diff" 时默认停在任意两版本比较页）
+// - 文件夹:列出目录下所有有本地历史的文件，按最近版本时间排序；可逐个查看历史或进入两版本比较
+export function openLocalVersionHistoryPanel(
+    plugin: any,
+    path: string,
+    isDir: boolean,
+    initialView: "preview" | "diff" = "preview",
+): void {
+    if (!isDir) {
+        if (getVersions(path).length === 0) {
+            showMessage("该文件暂无本地历史版本；编辑并保存一次后会自动生成。", 3500, "info");
+            return;
+        }
+        showVersionHistory(plugin, path, {initialView});
+        return;
+    }
+    const paths = getVersionedPaths(path, true);
+    if (paths.length === 0) {
+        showMessage("该文件夹下暂无本地历史版本；编辑并保存文件后会自动生成。", 3500, "info");
+        return;
+    }
+    const folderName = basename(path) || path;
+    let keyword = "";
+    const dlg = new Dialog({
+        title: `本地版本历史 · ${folderName}`,
+        content: `<div class="b3-dialog__content syfe-ver" style="display:flex;flex-direction:column;gap:8px;padding:12px 16px;box-sizing:border-box;">
+            <div class="syfe-ver__hint">目录下共有 <b>${paths.length}</b> 个文件保留本地历史；点击行或「历史」查看单个文件版本，点「比较」可直接任选两个版本查看差异。</div>
+            <div style="display:flex;gap:8px;align-items:center;">
+                <input class="b3-text-field fn__flex-1" id="syfe-ver-folder-search" placeholder="按文件名/路径筛选…" />
+                <span class="syfe-ver__stats" id="syfe-ver-folder-count">${paths.length} 个文件</span>
+            </div>
+            <div class="syfe-ver__list" id="syfe-ver-folder-list" style="max-height:52vh;overflow:auto;"></div>
+        </div>`,
+        width: "720px",
+        height: "72vh",
+    });
+    const listEl = dlg.element.querySelector("#syfe-ver-folder-list") as HTMLElement;
+    const searchEl = dlg.element.querySelector("#syfe-ver-folder-search") as HTMLInputElement;
+    const countEl = dlg.element.querySelector("#syfe-ver-folder-count") as HTMLElement;
+    const render = () => {
+        const q = keyword.trim().toLowerCase();
+        const rows = paths.filter(p => !q || p.replace(/\\/g, "/").toLowerCase().includes(q));
+        countEl.textContent = `${rows.length} 个文件`;
+        if (!rows.length) {
+            listEl.innerHTML = `<div class="syfe-ver__empty">没有匹配的文件</div>`;
+            return;
+        }
+        listEl.innerHTML = rows.map(p => {
+            const vs = getVersions(p);
+            const latest = vs[0]?.time || 0;
+            const rel = p.startsWith(path) ? p.slice(path.length).replace(/^[\\/]+/, "") : p;
+            return `<div class="syfe-ver-item" data-path="${escapeHTML(p)}" style="display:flex;align-items:center;gap:8px;cursor:default;">
+                <div class="fn__flex-1" style="min-width:0;">
+                    <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHTML(p)}">${escapeHTML(rel || basename(p))}</div>
+                    <div class="syfe-ver-item__size">${vs.length} 个版本 · 最近 ${latest ? fmtTime(latest) : "—"}</div>
+                </div>
+                <button class="b3-button b3-button--outline" data-act="preview">历史</button>
+                <button class="b3-button b3-button--outline" data-act="diff">比较</button>
+            </div>`;
+        }).join("");
+    };
+    searchEl.addEventListener("input", () => {
+        keyword = searchEl.value;
+        render();
+    });
+    listEl.addEventListener("click", (ev: MouseEvent) => {
+        const row = (ev.target as HTMLElement).closest(".syfe-ver-item") as HTMLElement | null;
+        if (!row?.dataset.path) return;
+        const p = row.dataset.path;
+        const btn = (ev.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
+        const act = btn?.dataset.act || (initialView === "diff" ? "diff" : "preview");
+        dlg.destroy();
+        showVersionHistory(plugin, p, {initialView: act === "diff" ? "diff" : "preview"});
+    });
+    if (initialView === "diff") {
+        // 文件夹「比较本地版本」入口：只有一个有历史的文件时直接进比较，多个则在上方列表选择
+        if (paths.length === 1) {
+            dlg.destroy();
+            showVersionHistory(plugin, paths[0], {initialView: "diff"});
+            return;
+        }
+    }
+    render();
 }

@@ -1,0 +1,177 @@
+// 语音朗读动作：读取当前笔记/选区/文件，调用 TTS 引擎，支持 AI 概括后朗读。
+import {showMessage} from "siyuan";
+import {getVisibleMarkdownContent} from "../tabs/markdown-tab";
+import {readTextFile} from "../api/file";
+import {loadModelHub, chatModel, toAiConfig} from "../api/model-hub";
+import {chatCompletion} from "../api/ai";
+import {
+    tts, ttsSupported, loadVoiceSettings, type VoiceSettings,
+} from "./tts-engine";
+import {ensureVoiceFloatingBar} from "./voice-floating";
+import {basename} from "../utils/path";
+
+export interface CurrentNoteText {
+    title: string;
+    text: string;
+    path?: string;
+}
+
+export function getSelectedText(): string {
+    try {
+        return String(window.getSelection?.()?.toString() || "").trim();
+    } catch {
+        return "";
+    }
+}
+
+// 获取当前可朗读文本：可见 Markdown 页签 → 思源原生文档编辑区 → 当前选区。
+export function getCurrentNoteText(plugin: any): CurrentNoteText | null {
+    try {
+        const info = getVisibleMarkdownContent(plugin);
+        if (info && info.text && info.text.trim()) {
+            const title = basename(info.path || "").replace(/\.[^.]+$/, "");
+            return {title, text: info.text, path: info.path};
+        }
+    } catch {
+        // 忽略，继续尝试思源原生文档
+    }
+    const prolyles = Array.from(document.querySelectorAll(".protyle-wysiwyg")) as HTMLElement[];
+    for (const protyle of prolyles) {
+        if (!protyle.isConnected || protyle.offsetParent === null) continue;
+        const text = (protyle.innerText || protyle.textContent || "").trim();
+        if (!text) continue;
+        const root = protyle.closest(".protyle") || document;
+        const titleEl = root.querySelector(".protyle-title__input, .protyle-title") as HTMLElement | null;
+        const title = (titleEl?.textContent || titleEl?.getAttribute("data-title") || "").trim() || "当前文档";
+        return {title, text};
+    }
+    const sel = getSelectedText();
+    if (sel) return {title: "选中内容", text: sel};
+    return null;
+}
+
+export async function speakText(
+    plugin: any,
+    rawText: string,
+    title = "",
+    opts?: {settings?: VoiceSettings; prepared?: boolean},
+): Promise<boolean> {
+    if (!ttsSupported()) {
+        showMessage("当前环境不支持系统语音朗读（缺少 Web Speech API）。可改用「媒体录制」录音。", 5000, "error");
+        return false;
+    }
+    const text = String(rawText || "").trim();
+    if (!text) {
+        showMessage("没有可朗读的文本", 3000, "info");
+        return false;
+    }
+    try {
+        const settings = opts?.settings || await loadVoiceSettings(plugin);
+        ensureVoiceFloatingBar(plugin, () => {
+            if (typeof plugin?.openVoicePanel === "function") plugin.openVoicePanel();
+            else window.dispatchEvent(new CustomEvent("syfe-voice-open-panel"));
+        });
+        await tts.speak(text, {title, settings, prepared: opts?.prepared});
+        return true;
+    } catch (e) {
+        showMessage(`朗读失败：${e instanceof Error ? e.message : String(e)}`, 6000, "error");
+        return false;
+    }
+}
+
+export async function speakCurrentNote(plugin: any): Promise<void> {
+    const info = getCurrentNoteText(plugin);
+    if (!info) {
+        showMessage("没有找到可朗读的当前笔记（请先打开 Markdown 文件或思源文档）", 4000, "info");
+        return;
+    }
+    await speakText(plugin, info.text, info.title);
+}
+
+export async function speakSelection(plugin: any): Promise<void> {
+    const sel = getSelectedText();
+    if (!sel) {
+        showMessage("请先选中要朗读的文本", 3000, "info");
+        return;
+    }
+    await speakText(plugin, sel, "选中内容");
+}
+
+export async function speakFile(plugin: any, path: string): Promise<void> {
+    try {
+        const title = basename(path).replace(/\.[^.]+$/, "");
+        const info = getVisibleMarkdownContent(plugin);
+        let text = "";
+        if (info && info.path === path && info.text.trim()) text = info.text;
+        else text = await readTextFile(path);
+        await speakText(plugin, text, title);
+    } catch (e) {
+        showMessage(`读取文件失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
+    }
+}
+
+export async function summarizeTextForSpeech(plugin: any, text: string): Promise<string> {
+    const source = String(text || "").trim();
+    if (!source) throw new Error("没有可概括的文本");
+    const hub = await loadModelHub(plugin);
+    const model = chatModel(hub);
+    if (!model) throw new Error("还没有配置默认对话模型，请先在「AI 模型管理」里设置");
+    const cfg = toAiConfig(model);
+    const summary = await chatCompletion(cfg, [
+        {
+            role: "system",
+            content: "你是语音朗读助手。把用户给出的内容整理成适合直接朗读的口语化摘要：先一句话给出核心结论，再列出关键要点；去掉 Markdown 标记、链接、代码和表格格式；用自然口语，300 字以内，只输出摘要正文。",
+        },
+        {role: "user", content: source.slice(0, 12000)},
+    ], {temperature: 0.3});
+    const out = String(summary || "").trim();
+    if (!out) throw new Error("AI 没有返回摘要内容");
+    return out;
+}
+
+export async function explainAndSpeak(
+    plugin: any,
+    text: string,
+    title = "",
+    opts?: {onSummary?: (summary: string) => void; speak?: boolean},
+): Promise<string> {
+    showMessage("正在用 AI 生成朗读摘要…", 2500, "info");
+    const summary = await summarizeTextForSpeech(plugin, text);
+    opts?.onSummary?.(summary);
+    if (opts?.speak !== false) {
+        await speakText(plugin, summary, title ? `${title}（摘要）` : "AI 摘要", {prepared: true});
+    }
+    return summary;
+}
+
+export async function speakCurrentNoteSummarized(plugin: any): Promise<void> {
+    const info = getCurrentNoteText(plugin);
+    if (!info) {
+        showMessage("没有找到可概括的当前笔记", 4000, "info");
+        return;
+    }
+    try {
+        await explainAndSpeak(plugin, info.text, info.title);
+    } catch (e) {
+        showMessage(`AI 概括失败：${e instanceof Error ? e.message : String(e)}`, 6000, "error");
+    }
+}
+
+export async function speakFileSummarized(plugin: any, path: string): Promise<void> {
+    try {
+        const title = basename(path).replace(/\.[^.]+$/, "");
+        const info = getVisibleMarkdownContent(plugin);
+        const text = (info && info.path === path && info.text.trim()) ? info.text : await readTextFile(path);
+        await explainAndSpeak(plugin, text, title);
+    } catch (e) {
+        showMessage(`AI 概括失败：${e instanceof Error ? e.message : String(e)}`, 6000, "error");
+    }
+}
+
+export function stopVoice(): void {
+    tts.stop();
+}
+
+export function pauseResumeVoice(): void {
+    tts.toggle();
+}

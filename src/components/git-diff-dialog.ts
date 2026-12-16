@@ -34,15 +34,64 @@ export function openGitDiffDialog(title: string, diff: string, subtitle = ""): v
     const all = text.split("\n");
     const lines = all.slice(0, MAX_LINES);
     const truncated = all.length > MAX_LINES;
-    new Dialog({
+    let add = 0;
+    let del = 0;
+    let files = 0;
+    for (const l of all) {
+        if (l.startsWith("+++") || l.startsWith("---")) continue;
+        if (l.startsWith("+")) add++;
+        else if (l.startsWith("-")) del++;
+        else if (l.startsWith("diff --git ")) files++;
+    }
+    const dialog = new Dialog({
         title,
         content: `
             <div class="b3-dialog__content syfe-gitdiff">
-                ${subtitle ? `<div class="syfe-gitdiff__sub">${esc(subtitle)}</div>` : ""}
+                <div class="syfe-gitdiff__bar">
+                    ${subtitle ? `<div class="syfe-gitdiff__sub">${esc(subtitle)}</div>` : `<div class="syfe-gitdiff__sub"></div>`}
+                    <div class="syfe-gitdiff__stats">
+                        <span class="syfe-gitdiff__stat-add">+${add}</span>
+                        <span class="syfe-gitdiff__stat-del">-${del}</span>
+                        <span>${files > 0 ? `${files} 个文件` : ""}</span>
+                        <button class="b3-button b3-button--outline syfe-gitdiff__copy">复制差异</button>
+                        <button class="b3-button b3-button--outline syfe-gitdiff__save">导出 .patch</button>
+                    </div>
+                </div>
                 <pre class="syfe-gitdiff__pre">${lines.map(l => `<span class="${lineClass(l)}">${esc(l) || " "}</span>`).join("\n")}</pre>
-                ${truncated ? `<div class="syfe-gitdiff__empty">差异过长,只显示前 ${MAX_LINES} 行(共 ${all.length} 行)</div>` : ""}
+                ${truncated ? `<div class="syfe-gitdiff__empty">差异过长,只显示前 ${MAX_LINES} 行(共 ${all.length} 行)；可导出完整 .patch 查看</div>` : ""}
             </div>`,
         width: "860px",
         height: "80vh",
+    });
+    dialog.element.querySelector(".syfe-gitdiff__copy")?.addEventListener("click", () => {
+        void (async () => {
+            try {
+                await navigator.clipboard.writeText(text);
+            } catch {
+                const ta = document.createElement("textarea");
+                ta.value = text;
+                document.body.appendChild(ta);
+                ta.select();
+                try { document.execCommand("copy"); } catch { /* ignore */ }
+                ta.remove();
+            }
+            const btn = dialog.element.querySelector(".syfe-gitdiff__copy") as HTMLButtonElement | null;
+            if (btn) {
+                const old = btn.textContent;
+                btn.textContent = "已复制";
+                setTimeout(() => { if (btn.isConnected) btn.textContent = old || "复制差异"; }, 1500);
+            }
+        })();
+    });
+    dialog.element.querySelector(".syfe-gitdiff__save")?.addEventListener("click", () => {
+        const blob = new Blob([text], {type: "text/plain;charset=utf-8"});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `diff-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.patch`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 3000);
     });
 }

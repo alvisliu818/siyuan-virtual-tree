@@ -371,6 +371,13 @@ export async function gitLocalShow(root: string, sha: string, path?: string): Pr
     return await runGit(root, args, {readOnly: true});
 }
 
+/** 任意两个提交之间的差异(带 patch);path 给定时只看该文件/文件夹 */
+export async function gitLocalDiffRange(root: string, from: string, to: string, path?: string): Promise<string> {
+    const args = ["diff", "--no-color", "--no-ext-diff", "--find-renames", from, to];
+    if (path) args.push("--", path);
+    return await runGit(root, args, {readOnly: true});
+}
+
 export async function gitLocalRemotes(root: string): Promise<{name: string; url: string}[]> {
     const out = await runGit(root, ["remote", "-v"], {readOnly: true});
     const map = new Map<string, string>();

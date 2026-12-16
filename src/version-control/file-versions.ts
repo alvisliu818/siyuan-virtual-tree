@@ -122,6 +122,42 @@ export function getVersions(path: string): FileVersion[] {
     return (cached.files[path] || []).slice();
 }
 
+function normVersionPath(p: string): string {
+    return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+// 有本地历史版本的文件路径;isDir=true 时按目录前缀筛选,按最新版本时间倒序
+export function getVersionedPaths(prefix?: string, isDir = false): string[] {
+    const root = prefix ? normVersionPath(prefix) : "";
+    const paths = Object.keys(cached.files).filter(p => {
+        const list = cached.files[p];
+        if (!list || list.length === 0) return false;
+        if (!root) return true;
+        const key = normVersionPath(p);
+        return isDir ? key === root || key.startsWith(root + "/") : key === root;
+    });
+    return paths.sort((a, b) => (cached.files[b][0]?.time || 0) - (cached.files[a][0]?.time || 0));
+}
+
+// 库记录/维护运营中心用:本地版本文件数、总版本数、最近版本时间
+export function getVersionStats(): {files: number; versions: number; latestAt: number} {
+    let files = 0;
+    let versions = 0;
+    let latestAt = 0;
+    for (const list of Object.values(cached.files)) {
+        if (!Array.isArray(list) || list.length === 0) continue;
+        files++;
+        versions += list.length;
+        if (list[0]?.time && list[0].time > latestAt) latestAt = list[0].time;
+    }
+    return {files, versions, latestAt};
+}
+
+// 统计某目录下有历史版本的文件数(供文件夹历史入口提示)
+export function countVersionedFilesUnder(dir: string): number {
+    return getVersionedPaths(dir, true).length;
+}
+
 // 清空某文件的全部历史
 export function clearVersions(path: string): void {
     if (cached.files[path]) {

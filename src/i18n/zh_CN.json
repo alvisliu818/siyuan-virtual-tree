@@ -272,5 +272,11 @@
   "openDaemonPanel": "后台服务",
   "openAttachmentManager": "附件管理",
   "dialogToTab": "把当前浮层转为页签",
-  "dialogToWindow": "把当前浮层转为独立窗口"
+  "dialogToWindow": "把当前浮层转为独立窗口",
+  "openMaintenanceCenter": "维护运营中心",
+  "openVoicePanel": "语音功能（朗读/听写）",
+  "speakCurrentNote": "朗读当前笔记（TTS）",
+  "speakSelectedText": "朗读选中内容（TTS）",
+  "speakCurrentSummary": "AI 概括后朗读当前笔记",
+  "stopSpeaking": "停止朗读"
 }
