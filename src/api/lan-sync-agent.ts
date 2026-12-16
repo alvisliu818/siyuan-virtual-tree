@@ -14,6 +14,7 @@
 //   agent → server  {type:"res", reqId, ok, files?|data?|...|error?}
 // 心跳:server 30s 发 ping 帧(浏览器 WebSocket 自动回 pong),90s 无响应断开。
 import {getNativeRequire} from "../utils/native-require";
+import {effectiveAgentConfig, parseLanLinks} from "../utils/lan-links";
 import type {Plugin} from "siyuan";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
@@ -436,8 +437,12 @@ function agentServerWsUrl(serverUrl: string): string {
     return ws + "/api/lan-sync/agent";
 }
 
+function agentConfigNow(plugin: PluginWithConfig): LanSyncAgentConfig {
+    return effectiveAgentConfig(plugin.config, parseLanLinks(plugin.config?.lanLinks));
+}
+
 function agentConnect(plugin: PluginWithConfig): void {
-    const cfg = parseAgentConfig(plugin.config?.lanSyncAgent);
+    const cfg = agentConfigNow(plugin);
     const url = agentServerWsUrl(cfg.serverUrl);
     if (!url || !runtime) {
         agentState = "error";
@@ -502,7 +507,7 @@ function scheduleReconnect(plugin: PluginWithConfig): void {
     agentState = agentState === "connected" ? "connecting" : agentState;
     agentReconnectTimer = setTimeout(() => {
         agentReconnectTimer = null;
-        const cfg = parseAgentConfig(plugin.config?.lanSyncAgent);
+        const cfg = agentConfigNow(plugin);
         if (cfg.enabled) agentConnect(plugin);
     }, 5000);
 }
@@ -510,7 +515,7 @@ function scheduleReconnect(plugin: PluginWithConfig): void {
 // 启动 agent(幂等:已连接先断再连)
 export function startLanSyncAgent(plugin: PluginWithConfig): void {
     stopLanSyncAgent();
-    const cfg = parseAgentConfig(plugin.config?.lanSyncAgent);
+    const cfg = agentConfigNow(plugin);
     if (!cfg.enabled) return;
     if (!cfg.deviceId) {
         cfg.deviceId = "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);

@@ -11,6 +11,7 @@
 // 名字默认自动生成(`电脑端 · 192.168.86.58:39199` / `手机端 · 192.168.86.58:39199`),
 // 改成手动命名后就固定,不再跟随地址变化。
 import {getNativeRequire} from "./native-require";
+import {isMobileFrontend} from "./platform";
 
 export type LanLinkRole = "server" | "agent";
 
@@ -229,7 +230,20 @@ export function parseLinkTicket(text: string): Partial<LanLink> | null {
     }
 }
 
-/** agent 运行时配置:优先取当前激活的接入链路,没有链路时退回旧的 lanSyncAgent */
+/**
+ * 当前设备应使用的 agent 链路。
+ * 桌面端只认「真正被选中的 agent 链路」——不能因为配对记录里还留着手机端链路
+ * （例如旧的 127.0.0.1:40000）就在桌面端反向发起隧道连接，导致反复 WebSocket 失败。
+ * 移动端不能当服务端，历史迁移残留的 activeId=server 时仍回退到本机 agent 链路。
+ */
+export function localAgentLink(store: LanLinksStore): LanLink | undefined {
+    const active = store.links.find(l => l.id === store.activeId);
+    if (active?.role === "agent") return active;
+    if (isMobileFrontend()) return store.links.find(l => l.role === "agent");
+    return undefined;
+}
+
+/** agent 运行时配置:优先取当前激活/本机角色的接入链路,没有链路时退回旧的 lanSyncAgent */
 export function effectiveAgentConfig(config: any, store: LanLinksStore): {
     enabled: boolean; serverUrl: string; token: string; device: string; deviceId: string
 } {
@@ -239,22 +253,32 @@ export function effectiveAgentConfig(config: any, store: LanLinksStore): {
     } catch {
         legacy = {};
     }
-    const link = activeLink(store, "agent");
-    if (!link) {
+    if (store.links.length) {
+        const link = localAgentLink(store);
+        if (!link) {
+            // 桌面端当前激活的是 server 链路：禁用反向 agent 隧道，避免连向失效地址刷错误
+            return {
+                enabled: false,
+                serverUrl: "",
+                token: "",
+                device: String(legacy?.device || ""),
+                deviceId: String(legacy?.deviceId || ""),
+            };
+        }
         return {
-            enabled: legacy?.enabled === true,
-            serverUrl: String(legacy?.serverUrl || ""),
-            token: String(legacy?.token || ""),
-            device: String(legacy?.device || ""),
-            deviceId: String(legacy?.deviceId || ""),
+            enabled: true,
+            serverUrl: link.url,
+            token: link.token,
+            device: link.deviceName || String(legacy?.device || ""),
+            deviceId: link.deviceId || String(legacy?.deviceId || ""),
         };
     }
     return {
-        enabled: true,
-        serverUrl: link.url,
-        token: link.token,
-        device: link.deviceName || String(legacy?.device || ""),
-        deviceId: link.deviceId || String(legacy?.deviceId || ""),
+        enabled: legacy?.enabled === true,
+        serverUrl: String(legacy?.serverUrl || ""),
+        token: String(legacy?.token || ""),
+        device: String(legacy?.device || ""),
+        deviceId: String(legacy?.deviceId || ""),
     };
 }
 
@@ -269,7 +293,7 @@ export function applyLinksToConfig(config: any, store: LanLinksStore): void {
         if (Number(server.port) > 0) config.lanSyncPort = Number(server.port);
         if (server.token) config.lanSyncToken = server.token;
     }
-    const agent = activeLink(store, "agent");
+    const agent = localAgentLink(store);
     if (agent) {
         config.lanSyncAgent = JSON.stringify({
             enabled: true,
@@ -278,6 +302,14 @@ export function applyLinksToConfig(config: any, store: LanLinksStore): void {
             device: agent.deviceName || "",
             deviceId: agent.deviceId || "",
         });
+    } else if (!isMobileFrontend()) {
+        // 桌面端切回 server 链路后同步关闭遗留的 agent 字段，防止旧代码/设置页面误启动隧道
+        try {
+            const prev = config.lanSyncAgent ? JSON.parse(config.lanSyncAgent) : {};
+            config.lanSyncAgent = JSON.stringify({...prev, enabled: false});
+        } catch {
+            config.lanSyncAgent = JSON.stringify({enabled: false, serverUrl: "", token: "", device: "", deviceId: ""});
+        }
     }
     config.lanLinks = serializeLanLinks(store);
 }

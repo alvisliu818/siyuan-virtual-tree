@@ -32,6 +32,7 @@ import {recordLanSyncEvent} from "./lan-sync-events";
 // 局域网同步不写内容版本(见 runLanSync 内 contentHooks 注释)
 import {notifyAgentSynced} from "./lan-sync-agent";
 import {clearDetailLog, detailEntries} from "../utils/lan-detail-log";
+import {readDaemonInfo} from "../utils/daemon-client";
 
 type PluginWithConfig = Plugin & {config: any};
 
@@ -1191,8 +1192,18 @@ export interface LanLogPage {
 let lanLogDaemonCache: {at: number; info: {port: number; token: string} | null} | null = null;
 
 async function lanLogDaemon(plugin: PluginWithConfig): Promise<{port: number; token: string} | null> {
-    // ensureDaemon 会去探端口,不能每次轮询都调一遍
-    if (lanLogDaemonCache && Date.now() - lanLogDaemonCache.at < 30000) return lanLogDaemonCache.info;
+    // ensureDaemon 会去探端口,不能每次轮询都调一遍;但 daemon 重启后端口会变,
+    // 缓存必须用最新 daemon.json 校验,否则旧端口请求会在控制台报 ERR_CONNECTION_REFUSED。
+    if (lanLogDaemonCache && Date.now() - lanLogDaemonCache.at < 30000) {
+        if (!lanLogDaemonCache.info) return null;
+        try {
+            const cur = readDaemonInfo();
+            if (cur && cur.port === lanLogDaemonCache.info.port && cur.token === lanLogDaemonCache.info.token) {
+                return lanLogDaemonCache.info;
+            }
+        } catch {}
+        lanLogDaemonCache = null;
+    }
     let info: {port: number; token: string} | null = null;
     try {
         info = await canRunInDaemon(plugin);

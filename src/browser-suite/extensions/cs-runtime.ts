@@ -103,6 +103,7 @@ export interface ICsExtInfo {
 /** 宿主能力提供者（extensionHost 实现），避免模块循环依赖 */
 export interface ICsRuntimeHost {
     listNativeExts(): ICsExtInfo[];
+    hasEnabledExt?(name: string): boolean;
     readFile(extPath: string, rel: string): string;
     messages(extPath: string, defaultLocale: string): Record<string, any>;
     /** 唤醒单个扩展 SW（removeExtension + loadExtension），返回回传的（可能更新过的）id */
@@ -651,6 +652,8 @@ class CsRuntimeManager {
     async seedExtensionKernelSettings(): Promise<void> {
         const port = window.location.port;
         if (!port) return;
+        // 没装/已禁用 SiYuan Clip 扩展时不必空等 10 轮 3 秒重试（否则启动日志满屏「未就绪」）
+        if (this.host.hasEnabledExt && !this.host.hasEnabledExt("SiYuan")) return;
         const ip = "http://127.0.0.1:" + port;
         let token = "";
         try { token = String((window as any).siyuan?.config?.api?.token || ""); } catch {}
@@ -682,9 +685,10 @@ class CsRuntimeManager {
                         console.log("[browser-plugin] seed kernel settings ok (attempt", attempt + 1 + "):", String(r.value || ""));
                         return;
                     }
-                    console.warn("[browser-plugin] seed attempt", attempt + 1, "err:", String(r.err).slice(0, 160));
+                    if (attempt === 0) console.warn("[browser-plugin] seed attempt", attempt + 1, "err:", String(r.err).slice(0, 160));
                 } else {
-                    console.warn("[browser-plugin] seed attempt", attempt + 1, ": SiYuan 扩展未就绪");
+                    // 原生扩展重载期间短暂未就绪；只在首轮与最终失败时提示，避免刷屏
+                    if (attempt === 0) console.warn("[browser-plugin] seed attempt", attempt + 1, ": SiYuan 扩展未就绪（继续等待原生扩展加载）");
                 }
             } catch (e: any) {
                 console.warn("[browser-plugin] seed attempt", attempt + 1, "exception:", String(e?.message || e).slice(0, 160));

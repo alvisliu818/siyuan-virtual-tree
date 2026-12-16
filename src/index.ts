@@ -133,6 +133,7 @@ import {
     applyLinksToConfig,
     autoLinkName,
     effectiveAgentConfig,
+    localAgentLink,
     migrateLanLinks,
     parseLanLinks,
     saveLanLinks,
@@ -5682,7 +5683,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             server.token = String(this.config.lanSyncToken || "");
             if (server.autoName) server.name = autoLinkName(server);
         }
-        const agentLink = activeLink(store, "agent");
+        const agentLink = localAgentLink(store);
         const uiAgent = parseAgentConfig(this.config.lanSyncAgent);
         if (agentLink) {
             agentLink.url = uiAgent.serverUrl;
@@ -6039,7 +6040,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 设备隧道 agent 跟随设置即时生效(移动端/桌面端都可)
         try {
             stopLanSyncAgent();
-            if (parseAgentConfig(this.config.lanSyncAgent).enabled) {
+            if (this.agentConfigNow().enabled) {
                 startLanSyncAgent(this);
             }
         } catch (e) {
