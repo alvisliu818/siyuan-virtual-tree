@@ -32,6 +32,7 @@ const KNOWN_LABELS: Record<string, string> = {
     backgroundTask: "后台任务",
     counter: "字数统计",
     statusHelp: "帮助",
+    syfeLanSync: "局域网同步",
 };
 
 const SIDE_LABEL: Record<StatusSide, string> = {left: "左侧", right: "右侧"};

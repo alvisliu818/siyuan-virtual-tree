@@ -651,6 +651,16 @@ export function getLanAutoLastTry(taskId: string): number {
     return autoLastTry.get(taskId) || 0;
 }
 
+/** 任务实际使用的自动同步间隔(分钟):任务自己填了 >0 就用任务的,否则跟随全局默认(默认 1 分钟,0 = 关闭)。 */
+export function getLanAutoMinutes(plugin: PluginWithConfig | any, task: LanSyncTask): number {
+    const own = Math.floor(Number(task?.autoMinutes) || 0);
+    if (own > 0) return own;
+    const raw = plugin?.config?.lanSyncAutoMinutes;
+    // 旧配置里没有这个字段时按默认 1 分钟启用「自动局域网同步」;显式填 0 才关闭
+    if (raw === undefined || raw === null || raw === "") return 1;
+    return Math.max(0, Math.floor(Number(raw) || 0));
+}
+
 export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
     stopLanSyncAutoSync();
     // 与 OneDrive 一致:关闭「启动后自动同步」时,首次自动同步等到任务间隔之后;
@@ -661,7 +671,8 @@ export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
     } else {
         setTimeout(() => void lanAutoTick(plugin), 20_000);
     }
-    autoTimer = setInterval(() => void lanAutoTick(plugin), 60_000);
+    // 每 15 秒检查一次,最小自动间隔 1 分钟时也能在 60~75 秒内触发(不用等整 2 分钟)
+    autoTimer = setInterval(() => void lanAutoTick(plugin), 15_000);
     startLanSyncLiveSync(plugin);
 }
 
@@ -678,7 +689,7 @@ async function lanAutoTick(plugin: PluginWithConfig): Promise<void> {
     if (tasks.length === 0) return;
     const now = Date.now();
     for (const task of tasks) {
-        const minutes = Number(task.autoMinutes) || 0;
+        const minutes = getLanAutoMinutes(plugin, task);
         if (minutes <= 0) continue;
         if (runningTasks.has(task.id)) continue;
         // 用户手动暂停后,自动同步不再自动恢复;必须手动「继续同步」。

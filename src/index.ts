@@ -155,6 +155,7 @@ import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
 import {openLanPairingDialog} from "./components/lan-sync-pairing-dialog";
 import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
+import {initLanSyncStatus, disposeLanSyncStatus} from "./components/lan-sync-status";
 import {openWebdavSyncDialog} from "./components/webdav-sync-dialog";
 import {startWebdavAutoSync, stopWebdavAutoSync} from "./api/webdav-sync";
 import {openS3SyncDialog} from "./components/s3-sync-dialog";
@@ -566,6 +567,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncInfoEl?: HTMLElement;
     private lanSyncTokenInput?: HTMLInputElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
+    private lanSyncAutoMinutesInput?: HTMLInputElement;
     private lanSyncMobileMaxInput?: HTMLSelectElement;
     private syncIgnorePathInput?: HTMLInputElement;
     private lanSyncAgentEnabledInput?: HTMLInputElement;
@@ -1888,6 +1890,37 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
     }
 
+    // 打开侧边栏「局域网同步」面板:逻辑同 OneDrive 同步面板。
+    openLanSyncPanel(): void {
+        const type = LAN_SYNC_DOCK_TYPE;
+        try {
+            const mobileKey = `plugin:${this.name}:${type}`;
+            const mobileItem = document.querySelector(`[data-plugin-dock-key="${mobileKey}"]`) as HTMLElement | null;
+            if (mobileItem) {
+                mobileItem.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+                return;
+            }
+            const item = document.querySelector(`.dock__item[data-type="${type}"], .dock__item[data-type="${this.name}${type}"]`) as HTMLElement | null;
+            if (!item) {
+                showMessage("局域网同步面板尚未注册,请重载插件后再试", 4000, "error");
+                return;
+            }
+            const layout = (window as any).siyuan?.layout;
+            const docks = [layout?.leftDock, layout?.rightDock, layout?.topDock, layout?.bottomDock];
+            for (const dock of docks) {
+                if (!dock || typeof dock.toggleModel !== "function") continue;
+                const key = Object.keys(dock.data || {}).find(k => k === type || k === this.name + type);
+                if (key) {
+                    dock.toggleModel(key, true, false, false, false, false);
+                    return;
+                }
+            }
+            item.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+        } catch (e) {
+            showMessage(`打开局域网同步面板失败:${(e as Error)?.message || e}`, 5000, "error");
+        }
+    }
+
     // 切换移动端屏幕常亮:立即生效并写入配置,重启后由 initScreenAwake 恢复。
     private toggleMobileScreenAwake(): void {
         const next = !(this.config.mobileKeepScreenAwake === true);
@@ -2072,6 +2105,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         void initDockOrganizer(this);
         // 状态栏整理:同一套思路,按 data-statusbar-entry 隐藏/恢复
         void initStatusOrganizer(this);
+        // 底部状态栏:局域网同步状态(同步中/已同步/失败/暂停/待同步,点击打开面板)
+        try {
+            initLanSyncStatus(this as any);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 局域网同步状态栏初始化失败:", e);
+        }
         // 顶栏插件图标整理:只处理 plugin_ 开头的插件按钮
         void initTopbarOrganizer(this);
         // 配置就位后按真实设置重扫文档内属性面板(onload 时 config 还是 DEFAULT_CONFIG)
@@ -2387,6 +2426,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 移动端 OneDrive 状态浮标
         try {
             disposeOdMobileStatus();
+        } catch {
+            // ignore
+        }
+        // 底部状态栏:局域网同步状态
+        try {
+            disposeLanSyncStatus();
         } catch {
             // ignore
         }
@@ -4857,7 +4902,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncOnStartupInput = document.createElement("input");
         this.lanSyncOnStartupInput.type = "checkbox";
         this.lanSyncOnStartupInput.className = "b3-switch";
-        addRow("lanSync", "启动后自动同步", "开启后思源启动 20 秒检查一轮任务;关闭时首次自动同步等到任务自己的间隔(如 30 分钟)之后。手动同步和实时同步不受影响", this.lanSyncOnStartupInput);
+        addRow("lanSync", "启动后自动同步", "开启后思源启动 20 秒检查一轮自动同步任务;关闭时首次自动同步等到有效自动间隔之后。手动同步和实时同步不受影响", this.lanSyncOnStartupInput);
+
+        this.lanSyncAutoMinutesInput = document.createElement("input");
+        this.lanSyncAutoMinutesInput.type = "number";
+        this.lanSyncAutoMinutesInput.min = "0";
+        this.lanSyncAutoMinutesInput.step = "1";
+        this.lanSyncAutoMinutesInput.className = "b3-text-field";
+        this.lanSyncAutoMinutesInput.style.width = "90px";
+        addRow("lanSync", "自动同步间隔(分钟)", "默认每 1 分钟自动运行未暂停的局域网同步任务;0 = 关闭自动同步。任务里单独填了自动同步分钟数的优先用任务设置", this.lanSyncAutoMinutesInput);
 
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
@@ -5161,6 +5214,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
         this.renderLanSyncInfo();
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
+        if (this.lanSyncAutoMinutesInput) this.lanSyncAutoMinutesInput.value = String(this.config.lanSyncAutoMinutes ?? 1);
         if (this.lanSyncMobileMaxInput) this.lanSyncMobileMaxInput.value = String(this.config.lanSyncMobileMaxMb || 20);
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
@@ -5651,6 +5705,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncDeviceName: (this.lanSyncDeviceNameInput?.value || "").trim(),
             lanSyncToken: (this.lanSyncTokenInput?.value || "").trim(),
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
+            lanSyncAutoMinutes: (this.lanSyncAutoMinutesInput && this.lanSyncAutoMinutesInput.value.trim() !== "")
+                ? Math.max(0, Math.floor(Number(this.lanSyncAutoMinutesInput.value) || 0)) : 1,
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
             lanSyncTasks: this.config.lanSyncTasks || "",
             // 独立共享根由「共享根管理」对话框维护

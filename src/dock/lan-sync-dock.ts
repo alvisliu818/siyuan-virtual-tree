@@ -23,6 +23,7 @@ import {
     fetchLanDaemonRun,
     markStaleLanRunning,
     getLanAutoLastTry,
+    getLanAutoMinutes,
     getLanSyncState,
     getLanSyncStates,
     getLanSyncLiveStatus,
@@ -195,8 +196,8 @@ function liveStateText(info?: ReturnType<typeof getLanSyncLiveStatus>["watched"]
     return "轮询兜底";
 }
 
-function nextAutoText(t: LanSyncTask): string {
-    const minutes = Number(t.autoMinutes) || 0;
+function nextAutoText(t: LanSyncTask, plugin?: any): string {
+    const minutes = getLanAutoMinutes(plugin, t);
     if (minutes <= 0) return "";
     const last = Math.max(Number(t.lastSyncTs) || 0, getLanAutoLastTry(t.id));
     if (!last) return `每 ${minutes} 分钟`;
@@ -541,10 +542,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 listEl.innerHTML = tasks.map(t => {
                     const st = states[t.id];
                     const phase = st?.phase || "idle";
-                    const autoText = nextAutoText(t);
+                    const autoText = nextAutoText(t, plugin);
                     const liveInfo = liveInfoById.get(t.id);
                     const badges: string[] = [];
-                    if (autoText) badges.push(`<span class="syfe-odsync__badge" title="${esc(autoText)}">自动 ${Number(t.autoMinutes)}′</span>`);
+                    if (autoText) badges.push(`<span class="syfe-odsync__badge" title="${esc(autoText)}">自动 ${getLanAutoMinutes(plugin, t)}′</span>`);
                     if (t.liveSync) badges.push(`<span class="syfe-odsync__badge" title="${esc(liveStateText(liveInfo))}">实时</span>`);
                     badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
                     const on = self._selected === t.id;
@@ -553,33 +554,45 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const dr = self._daemon?.[t.id];
                     const drRunning = !!dr && dr.done !== true;
                     const drReport = dr?.done && dr?.report ? dr.report : undefined;
-                    // 后台进程已给出本轮报告时,以报告为准判定颜色:
-                    // 渲染进程里可能还留着上一轮的 error(如「上次同步被中断」),
-                    // 否则会出现「同步完成」却标红这种自相矛盾的显示。
-                    const phaseShown = drRunning
+                    // 重启后后台进程没有本轮报告时,用最近一条同步历史显示结果和跳过原因分布,
+                    // 不能只剩一句「上次同步完成」让用户以为没有跳过。
+                    const histRun = self._lastRuns?.[t.id];
+                    const histCounts = histRun ? reportCounts(histRun.details) : "";
+                    const localErrorText = st?.error || st?.message || "";
+                    // 仅「上次同步被中断」这类重启残留错误不应该压过已经成功的历史记录;
+                    // 其它真实失败仍显示失败。文字、圆点、颜色统一从同一个来源(phaseShown)取,
+                    // 避免再出现「完成 · 推送 21」却整行标红的自相矛盾。
+                    const staleInterrupted = phase === "error" && /上次同步.*中断|后台进程已重启/.test(localErrorText);
+                    const useHistory = !drRunning && !dr?.error && !drReport && !!histRun
+                        && phase !== "paused" && (phase !== "error" || staleInterrupted);
+                    const verifyFailed = drReport
+                        ? Number(drReport.verify?.failed?.length) || 0
+                        : useHistory
+                            ? Number(histRun?.details?.verify?.failed?.length) || 0
+                            : 0;
+                    const phaseShown: string = drRunning
                         ? "running"
                         : dr?.error
                             ? "error"
                             : drReport
                                 ? (drReport.cancelled ? "cancelled" : "done")
-                                : phase;
+                                : useHistory
+                                    ? (histRun!.phase || "done")
+                                    : phase;
                     const busy = drRunning || phase === "running" || isLanTaskRunning(t.id);
                     const paused = phase === "paused";
-                    const verifyFailed = Number(drReport?.verify?.failed?.length) || 0;
                     // 成功就整行绿(文字与圆点同一套颜色);只有校验未落地才退成橙色提示。
                     const stateTone = phaseShown === "error" ? "error" : phaseShown === "done" ? (verifyFailed ? "warn" : "done") : "";
-                    // 重启后后台进程没有本轮报告时,用最近一条同步历史显示结果和跳过原因分布,
-                    // 不能只剩一句「上次同步完成」让用户以为没有跳过。
-                    const histRun = self._lastRuns?.[t.id];
-                    const histCounts = histRun ? reportCounts(histRun.details) : "";
+                    // 圆点颜色和文字颜色同源:完成=绿,校验失败=橙,失败=红,避免文字/圆点再出现矛盾色
+                    const dotShown = busy ? "running" : stateTone === "done" ? "done" : stateTone === "warn" ? "paused" : stateTone === "error" ? "error" : phaseShown;
                     const stateText = drRunning
                         ? `同步中 · ${dr?.progress || "准备中…"}（后台进程）`
                         : dr?.error
                             ? `失败 · ${dr.error}`
                             : drReport
                                 ? `${drReport.cancelled ? "已取消" : "同步完成"}${reportCounts(drReport) ? ` · ${reportCounts(drReport)}` : " · 两侧已一致"}`
-                                : histRun
-                                    ? `${lanPhaseLabel(histRun)}${histCounts ? ` · ${histCounts}` : " · 两侧已一致"}`
+                                : useHistory
+                                    ? `${lanPhaseLabel(histRun!)}${histCounts ? ` · ${histCounts}` : " · 两侧已一致"}`
                                     : stateSummary(st, Number(t.lastSyncTs) > 0);
                     const rows = drReport ? reportRows(drReport) : (drRunning ? liveRows(dr?.items) : []);
                     // 重启思源后内存里的本轮报告没了,但同步历史还在:
@@ -636,7 +649,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     return `
                     <div class="syfe-odsync__row${on ? " syfe-odsync__row--on" : ""}" data-id="${esc(t.id)}">
                         <div class="syfe-odsync__head">
-                            <span class="syfe-odsync__dot syfe-odsync__dot--${busy ? "running" : phaseShown}"></span>
+                            <span class="syfe-odsync__dot syfe-odsync__dot--${dotShown}"></span>
                             <span class="syfe-odsync__name" title="${esc(t.name || t.id)}">${esc(t.name || t.id)}</span>
                             ${badges.join("")}
                             <span class="syfe-odsync__hist" data-history="${esc(t.id)}" title="同步历史记录（每次同步的时间、结果、推送/拉取/跳过与失败原因）">
