@@ -61,6 +61,17 @@ function stripScheme(url: string): string {
     return String(url || "").replace(/^[a-z]+:\/\//i, "").replace(/\/+$/, "");
 }
 
+function urlPort(url: string): number {
+    const raw = String(url || "").trim();
+    if (!raw) return 0;
+    try {
+        const u = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `http://${raw}`);
+        return Number(u.port) || (u.protocol === "https:" ? 443 : 80);
+    } catch {
+        return 0;
+    }
+}
+
 /** 自动命名:角色 · 地址(或端口) */
 export function autoLinkName(link: LanLink): string {
     const role = ROLE_LABEL[link.role] || "设备";
@@ -90,6 +101,26 @@ export function refreshAutoNames(store: LanLinksStore): void {
             link.url = `http://${ips[0]}:${link.port}`;
         }
         if (link.autoName) link.name = autoLinkName(link);
+    }
+    // 移动端与桌面端配置经云同步共用:桌面端会把 server 链路地址刷新成最新局域网 IP,
+    // 同一配对/令牌且同端口的接入链路自动跟随,换网后手机端无需手工改旧地址。
+    // (USB/ADB 端口不同,不会被这条规则误覆盖)
+    if (isMobileFrontend()) {
+        const servers = store.links.filter(l => l.role === "server" && l.url);
+        for (const link of store.links) {
+            if (link.role !== "agent" || !link.url) continue;
+            const agentPort = urlPort(link.url);
+            const matched = servers.find(s => {
+                const sameGroup = (!!s.pairId && s.pairId === link.pairId)
+                    || (!!s.token && s.token === link.token);
+                if (!sameGroup) return false;
+                const serverPort = Number(s.port) > 0 ? Number(s.port) : urlPort(s.url);
+                return serverPort > 0 && serverPort === agentPort;
+            });
+            if (!matched) continue;
+            link.url = matched.url;
+            if (link.autoName) link.name = autoLinkName(link);
+        }
     }
 }
 
