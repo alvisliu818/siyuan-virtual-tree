@@ -227,10 +227,11 @@
 }
 /* 文档层级导航设置页:分区勾选组 */
 .syfe-hn-settings {
-    display: flex;
-    flex-wrap: wrap;
+    flex: 0 0 330px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     align-items: center;
-    gap: 6px 14px;
+    gap: 7px 10px;
     padding: 2px 0;
 }
 
@@ -238,9 +239,17 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    min-width: 0;
     cursor: pointer;
     font-size: 13px;
     white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+    .syfe-hn-settings {
+        flex-basis: 100%;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
 }
 
 .syfe-hn-settings__item input {
