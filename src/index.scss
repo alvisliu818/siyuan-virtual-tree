@@ -1204,6 +1204,15 @@ button.syfe-editor__arrow--exp:hover {
 .syfe-md__content .cm-editor .cm-scroller {
     overscroll-behavior: contain;
 }
+// @conql live-markdown 的 editorTheme 默认给 .cm-content 设了
+// max-width: 700px + 48px 并 margin:auto 居中(窄列阅读宽度),
+// 会把插件页签里的正文和属性面板都挤成中间一窄条;这里覆盖成通栏,
+// 左右留白继续由 .cm-scroller 的 16px 和 .cm-line 的 24px 负责。
+.syfe-md-tab .syfe-md__content > .cm-editor .cm-content {
+    max-width: none !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+}
 // 代码块卡片内「CM6 套 CM6」:宿主 syfeCmTheme 的 .cm-scroller{padding:0 16px 45vh}
 // 与 .syfe-md__content .cm-editor{height:100%} 都是后代选择器,会串到内嵌编辑器,
 // 把一行代码撑出 45vh 空白(839px 视口实测 377px、卡片高 429px)。用更高优先级

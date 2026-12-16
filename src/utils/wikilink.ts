@@ -341,10 +341,22 @@ export async function resolveWikilink(raw: string, fromDir: string): Promise<Res
     if (/^[A-Za-z]:[\\/]/.test(core) || core.startsWith("\\\\") || core.startsWith("/")) {
         return {path: core.replace(/\\/g, "/")};
     }
-    // 含路径分隔符:相对 fromDir
+    // 含路径分隔符:优先相对当前文件;不存在时回退到根相对(如 260817/.../电商小二,
+    // 对应根目录下的 260817/.../电商小二.md),并兼容省略 .md 后缀的写法
     if (/[\\/]/.test(core)) {
-        const p = resolveRelative(fromDir, core);
-        return p ? {path: p} : null;
+        const normCore = core.replace(/\\/g, "/");
+        const relative = resolveRelative(fromDir, normCore);
+        const candidates: string[] = [];
+        if (relative) candidates.push(relative);
+        if (!normCore.startsWith("/")) {
+            const rootRel = "/" + normCore.replace(/^\/+/, "");
+            if (!candidates.includes(rootRel)) candidates.push(rootRel);
+        }
+        for (const candidate of candidates) {
+            const found = await findExistingFile(candidate);
+            if (found) return {path: found};
+        }
+        return relative ? {path: relative} : null;
     }
     // 裸名:[[名字]] —— 按索引短链解析
     const index = await getLinkIndex();
@@ -362,6 +374,22 @@ async function fileExists(path: string): Promise<boolean> {
     } catch {
         return false;
     }
+}
+
+// 单次列目录同时匹配精确文件名与省略 .md 后缀的写法,避免重复读同一个目录
+async function findExistingFile(basePath: string): Promise<string | null> {
+    const dir = dirname(basePath);
+    const name = basename(basePath);
+    try {
+        const entries = await readDir(dir);
+        if (!Array.isArray(entries)) return null;
+        const files = new Set(entries.filter(e => !e.isDir && e.name).map(e => e.name));
+        if (files.has(name)) return basePath;
+        if (!extname(name) && files.has(`${name}.md`)) return `${basePath}.md`;
+    } catch {
+        // 目录不存在/无权限:交给下一个候选
+    }
+    return null;
 }
 
 // ===== 5. 行内链接检测(Monaco / CM6 点击共用)=====
