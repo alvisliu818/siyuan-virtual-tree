@@ -4331,7 +4331,24 @@ export async function runLanSyncTask(
             remoteIdentity: `${(task.remoteUrl || "").trim().replace(/\/+$/, "")}|${task.remoteRootId}`,
             direction: task.direction,
             rules: task,
-            pathFilter: onlySet.size ? (rel => forceSet.has(rel) || ((!scopeFilter || scopeFilter(rel)) && onlySet.has(rel))) : scopeFilter,
+            pathFilter: onlySet.size ? ((rel: string): boolean => {
+                // rel 可能是文件(精确匹配),也可能是遍历中的目录(带尾部 "/")。
+                // 目录必须按“是否位于选中路径的祖先链上”放行,否则本地扫描在第一层目录就被剪掉,
+                // 只会扫到 0 个文件;forcePaths 同时绕过 scope 过滤。
+                const isDir = rel.endsWith("/");
+                const norm = isDir ? rel.slice(0, -1) : rel;
+                const matches = (set: Set<string>): boolean => {
+                    if (set.has(rel) || set.has(norm)) return true;
+                    for (const p of set) {
+                        if (p.startsWith(norm + "/")) return true;
+                        if (isDir && p === norm) return true;
+                    }
+                    return false;
+                };
+                if (matches(forceSet)) return true;
+                if (!matches(onlySet)) return false;
+                return !scopeFilter || scopeFilter(rel);
+            }) : scopeFilter,
             // 只重试单个文件时,没被扫描到的其他路径必须保留基线,否则收尾会把它们全当「已删除」。
             preserveFilteredBaseline: onlySet.size > 0,
             forcePaths: forceSet.size ? forceSet : undefined,
