@@ -244,6 +244,10 @@ export class ExtensionHost {
         } catch {
             this.extensions = [];
         }
+        // 扩展数据目录改到库外（settings.extensionsDir）后，运行态 registry 里可能还留着
+        // 旧的库内路径（petal/.../extensions/...），导致 manifest 读不到、扩展全部失效。
+        // 按目录名在当前扩展根目录/旧目录里重新定位并回写，避免注入垫片与原生加载继续报 ENOENT。
+        const healedPaths = this.healExtensionPaths();
         this.backfillManifestExtras();
         // 库外目录设置：确保逻辑路径是 junction，并修复旧版迁移改掉的 ext.path（保住扩展 ID / 暴力猴脚本）
         const legacyTarget = this.removeLegacyJunction();
@@ -257,6 +261,7 @@ export class ExtensionHost {
         await this.neutralizeNativeContentScripts();
         // Electron 的 session 扩展不跨重启持久化，启动时全部恢复（原生优先，失败回退垫片）
         await this.reconcileNative();
+        if (healedPaths) await this.persist();
         this.loaded = true;
         // 数据就绪广播：思源恢复标签时 BrowserTab 可能在 load() 完成前构造，
         // 那时画的图标区是空的 —— 监听方收到此事件后重画。
@@ -1594,7 +1599,10 @@ export class ExtensionHost {
         const SHIM_MARK = "/* sy-bg-shim:" + SHIM_VER + ":" + (shimHash >>> 0).toString(36) + " */";
         for (const ext of this.extensions) {
             try {
-                const manifest = JSON.parse(fs.readFileSync(path.join(ext.path, "manifest.json"), "utf8"));
+                const manifestPath = path.join(ext.path, "manifest.json");
+                // 已删除/迁移后找不到目录的陈旧 registry 条目不当作异常刷屏，跳过即可
+                if (!fs.existsSync(manifestPath)) continue;
+                const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
                 const swPath = manifest.background?.service_worker;
                 if (!swPath) continue;
                 const abs = path.join(ext.path, swPath);
@@ -2040,6 +2048,40 @@ export class ExtensionHost {
             p = path.join(os.homedir(), p.slice(1));
         }
         return p;
+    }
+
+    /** 修复 registry 里失效的扩展目录：按目录名在生效/历史扩展根目录里重新定位 */
+    private healExtensionPaths(): boolean {
+        const { fs, path } = nodeModules();
+        const ws = String((window as any)?.siyuan?.config?.system?.workspaceDir || "");
+        const currentRoot = this.extensionsRoot();
+        const roots = [
+            currentRoot,
+            defaultExtensionsRoot(this.plugin),
+            ws ? path.join(ws, "data", "storage", "petal", "siyuan-plugin-browser", "extensions") : "",
+            ws ? path.join(ws, "data", "storage", "petal", this.plugin?.name || "siyuan-virtual-tree", "extensions") : "",
+        ].filter(Boolean);
+        let changed = false;
+        for (const ext of this.extensions) {
+            if (!ext || !ext.path) continue;
+            const hasManifest = (dir: string): boolean => {
+                try { return fs.existsSync(path.join(dir, "manifest.json")); } catch { return false; }
+            };
+            if (hasManifest(ext.path)) continue;
+            const base = path.basename(String(ext.path).replace(/\\/g, "/"));
+            if (!base) continue;
+            for (const root of roots) {
+                const cand = path.join(root, base);
+                if (!hasManifest(cand)) continue;
+                ext.path = path.resolve(cand).replace(/\\/g, "/");
+                ext.native = false;
+                ext.electronId = undefined;
+                ext.nativeError = undefined;
+                changed = true;
+                break;
+            }
+        }
+        return changed;
     }
 
     /** 当前生效的扩展数据根目录：设置里的库外路径优先，留空则沿用库内默认目录 */
@@ -2662,6 +2704,7 @@ export class ExtensionHost {
     private initCsRuntimeOnce(): void {
         if (this.csRuntimeInited) return;
         initCsRuntime({
+            hasEnabledExt: (name: string) => this.extensions.some((e) => e.enabled && e.name === name),
             listNativeExts: () =>
                 this.extensions
                     .filter((e) => e.enabled && e.native && !!e.electronId)
