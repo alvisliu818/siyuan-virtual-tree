@@ -41,6 +41,10 @@ export interface DaemonPrefs {
     journalsHotkey: string;
     /** 是否启用日志流全局快捷键（false 时保留组合，但托盘不注册） */
     journalsHotkeyEnabled: boolean;
+    /** 托盘「关闭所有后台服务」的全局快捷键，如 "Ctrl+Alt+Shift+Q"；空串 = 关闭 */
+    stopAllHotkey: string;
+    /** 是否启用关闭所有后台服务全局快捷键（false 时保留组合，但托盘不注册） */
+    stopAllHotkeyEnabled: boolean;
 }
 
 export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {
@@ -51,6 +55,8 @@ export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {
     docLinkHotkeyEnabled: true,
     journalsHotkey: "Ctrl+Alt+J",
     journalsHotkeyEnabled: true,
+    stopAllHotkey: "Ctrl+Alt+Shift+Q",
+    stopAllHotkeyEnabled: true,
 };
 
 function node(): {fs: any; path: any; cp: any} {
@@ -159,6 +165,8 @@ export function loadDaemonPrefs(): DaemonPrefs {
             docLinkHotkeyEnabled: raw?.docLinkHotkeyEnabled !== false,
             journalsHotkey: typeof raw?.journalsHotkey === "string" ? raw.journalsHotkey : DEFAULT_DAEMON_PREFS.journalsHotkey,
             journalsHotkeyEnabled: raw?.journalsHotkeyEnabled !== false,
+            stopAllHotkey: typeof raw?.stopAllHotkey === "string" ? raw.stopAllHotkey : DEFAULT_DAEMON_PREFS.stopAllHotkey,
+            stopAllHotkeyEnabled: raw?.stopAllHotkeyEnabled !== false,
         };
     } catch {
         return {...DEFAULT_DAEMON_PREFS};

@@ -1065,7 +1065,7 @@ export function createCm6MarkdownEditor(
                 onOpenExternal: opts.onOpenLogseqBlock,
                 onOpenPage: opts.onOpenLogseqPage,
             }))] : []),
-            cm6MarkdownRender({resolveImageSrc: opts.resolveImageSrc}),
+            cm6MarkdownRender({resolveImageSrc: opts.resolveImageSrc, onOpenLink: opts.onOpenLink}),
             // 表格可视化编辑(cm6-table.ts):光标在表格内时 Tab/Enter/方向键按
             // 单元格导航,粘贴 HTML 表格/TSV 自动转 markdown 表;点击渲染表格的
             // 单元格直接落到该格源码位置。不在表格内一律返回 false,完整回落到

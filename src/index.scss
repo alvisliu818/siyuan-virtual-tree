@@ -7870,34 +7870,56 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     white-space: pre;
 }
 
-/* Obsidian 页面属性(YAML frontmatter → 只读属性面板)。
+/* Obsidian 页面属性(YAML frontmatter → 属性面板)。
    CM6 live 的 PropertiesWidget 与阅读态 Vditor.preview 的 frontmatter
-   共用同一份 DOM,样式必须放全局,不能放 EditorView.theme(作用域限 .cm-editor)。 */
+   共用同一份 DOM,样式必须放全局,不能放 EditorView.theme(作用域限 .cm-editor)。
+   能力参考 Metadata Menu / Pretty Properties / Property Panels,纯 CSS 实现无依赖。 */
 .syfe-cm-properties {
+    --syfe-prop-blue: #3b82f6;
+    --syfe-prop-purple: #8b5cf6;
+    --syfe-prop-green: #10b981;
+    --syfe-prop-orange: #f59e0b;
+    --syfe-prop-red: #ef4444;
+    --syfe-prop-cyan: #06b6d4;
+    --syfe-prop-pink: #ec4899;
+    position: relative;
     margin: 6px 0 10px;
     padding: 8px 12px;
     box-sizing: border-box;
     border: 1px solid var(--b3-border-color);
-    border-radius: 6px;
+    border-radius: 8px;
     background-color: var(--b3-theme-surface);
     font-size: 12px;
     max-width: 100%;
-    overflow-x: auto;
+    text-align: left;
 }
 
 .syfe-cm-properties__head {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     font-size: 11px;
-    opacity: 0.65;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.72;
     margin-bottom: 6px;
     letter-spacing: 0.04em;
+    user-select: none;
+}
+
+.syfe-cm-properties__title {
+    font-weight: 600;
+}
+
+.syfe-cm-properties__count {
+    font-size: 10px;
+    opacity: 0.55;
+    letter-spacing: 0;
 }
 
 .syfe-cm-properties__actions {
     margin-left: auto;
     display: inline-flex;
+    align-items: center;
     gap: 2px;
     opacity: 0;
     transition: opacity 0.12s ease;
@@ -7923,20 +7945,36 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
     background-color: var(--b3-list-hover, rgba(0, 0, 0, .06));
 }
 
+.syfe-cm-properties__list {
+    display: block;
+}
+
 .syfe-cm-properties__row {
-    display: flex;
-    align-items: baseline;
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(88px, 160px) minmax(0, 1fr);
+    align-items: center;
     gap: 10px;
-    padding: 2px 0;
-    border-radius: 4px;
+    padding: 3px 4px;
+    border-radius: 5px;
+    min-height: 22px;
+    box-sizing: border-box;
+}
+
+.syfe-cm-properties__row.is-editable {
+    cursor: text;
 }
 
 .syfe-cm-properties__row.is-editable:hover {
     background-color: var(--b3-list-hover, rgba(0, 0, 0, .04));
 }
 
-.syfe-cm-properties__row.is-editable {
-    cursor: text;
+.syfe-cm-properties__row.is-editing {
+    grid-template-columns: 120px minmax(0, 1fr) auto;
+    align-items: start;
+    background-color: var(--b3-list-hover, rgba(0, 0, 0, .04));
+    padding-top: 4px;
+    padding-bottom: 4px;
 }
 
 .syfe-cm-properties__row.is-complex {
@@ -7944,65 +7982,574 @@ details.syfe-myst-callout[open] > summary.syfe-myst-callout__title {
 }
 
 .syfe-cm-properties__key {
-    min-width: 88px;
-    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
     color: var(--b3-theme-on-surface);
-    opacity: 0.7;
+    opacity: 0.82;
+    line-height: 20px;
+}
+
+.syfe-cm-properties__dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 0;
+    padding: 0;
+    flex: none;
+    background: var(--prop-color, #94a3b8);
+    opacity: 0.9;
+    cursor: pointer;
+}
+
+button.syfe-cm-properties__dot:hover {
+    transform: scale(1.25);
+}
+
+.syfe-cm-properties__key-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .syfe-cm-properties__value {
-    font-family: var(--b3-font-family-code, monospace);
-    word-break: break-all;
-    flex: 1;
     min-width: 0;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    line-height: 20px;
+    word-break: break-word;
 }
 
-.syfe-cm-properties__del {
-    margin-left: auto;
+.syfe-cm-properties__value.is-number {
+    font-family: var(--b3-font-family-code, monospace);
+}
+
+.syfe-cm-properties__value.is-empty {
+    opacity: 0.4;
+}
+
+.syfe-cm-properties__row-actions {
+    position: absolute;
+    right: 3px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
     opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+    flex: none;
+    padding: 0 2px;
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    box-shadow: 0 0 0 2px var(--b3-theme-surface);
+}
+
+.syfe-cm-properties__row:hover .syfe-cm-properties__row-actions,
+.syfe-cm-properties__row:focus-within .syfe-cm-properties__row-actions {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.syfe-cm-properties:not(.syfe-cm-properties--editable) .syfe-cm-properties__row-actions {
+    display: none;
+}
+
+.syfe-cm-properties__type {
+    font: inherit;
+    font-size: 10px;
+    height: 18px;
+    line-height: 16px;
+    max-width: 72px;
+    padding: 0 2px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.66;
+    cursor: pointer;
+}
+
+.syfe-cm-properties__type:hover,
+.syfe-cm-properties__type:focus {
+    border-color: var(--b3-border-color);
+    background-color: var(--b3-theme-background);
+    opacity: 1;
+    outline: none;
+}
+
+.syfe-cm-properties__del,
+.syfe-cm-properties__hide {
+    opacity: 0.55;
     flex: none;
 }
 
-.syfe-cm-properties__row:hover .syfe-cm-properties__del {
-    opacity: .8;
+.syfe-cm-properties__row:hover .syfe-cm-properties__del,
+.syfe-cm-properties__row:hover .syfe-cm-properties__hide {
+    opacity: 0.85;
 }
 
-.syfe-cm-properties__input {
+.syfe-cm-properties__input,
+.syfe-cm-properties__control {
     font-family: inherit;
     font-size: 12px;
     color: var(--b3-theme-on-background);
     background-color: var(--b3-theme-background);
-    border: 1px solid var(--b3-theme-primary);
+    border: 1px solid var(--b3-border-color);
     border-radius: 4px;
-    padding: 0 4px;
+    padding: 0 5px;
     line-height: 20px;
+    height: 22px;
     outline: none;
     min-width: 0;
+    box-sizing: border-box;
+}
+
+.syfe-cm-properties__input:focus,
+.syfe-cm-properties__control:focus {
+    border-color: var(--b3-theme-primary);
+}
+
+textarea.syfe-cm-properties__input {
+    height: auto;
+    min-height: 46px;
+    line-height: 1.5;
+    padding: 3px 5px;
+    resize: vertical;
 }
 
 .syfe-cm-properties__input--key {
-    width: 88px;
+    width: 120px;
+    max-width: 32%;
     flex: none;
 }
 
 .syfe-cm-properties__input--value {
     flex: 1;
+    min-width: 0;
     font-family: var(--b3-font-family-code, monospace);
+}
+
+.syfe-cm-properties__edit-actions {
+    display: inline-flex;
+    gap: 1px;
+    align-items: center;
+}
+
+.syfe-cm-properties__multiline {
+    white-space: pre-wrap;
+    line-height: 1.55;
+    word-break: break-word;
+}
+
+.syfe-cm-properties__link {
+    color: var(--b3-theme-primary);
+    text-decoration: none;
+    border-bottom: 1px dotted var(--b3-theme-primary);
+    cursor: pointer;
+    word-break: break-all;
+}
+
+.syfe-cm-properties__link:hover {
+    border-bottom-style: solid;
+}
+
+/* Pretty Properties:复选框开关 */
+.syfe-cm-properties__switch {
+    position: relative;
+    width: 28px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, var(--b3-theme-on-surface) 22%, transparent);
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+    flex: none;
+}
+
+.syfe-cm-properties__switch[aria-checked="true"] {
+    background-color: var(--prop-color, var(--b3-theme-primary));
+}
+
+.syfe-cm-properties__switch-knob {
+    position: absolute;
+    left: 2px;
+    top: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+    transition: transform 0.15s ease;
+}
+
+.syfe-cm-properties__switch[aria-checked="true"] .syfe-cm-properties__switch-knob {
+    transform: translateX(12px);
+}
+
+.syfe-cm-properties__bool {
+    font-size: 11px;
+    opacity: 0.8;
+}
+
+.syfe-cm-properties__bool[data-checked="true"] {
+    color: var(--prop-color, var(--b3-theme-primary));
+    opacity: 1;
+}
+
+/* Metadata Menu:评分/进度/日期/单选 */
+.syfe-cm-properties__stars {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+}
+
+.syfe-cm-properties__star {
+    border: 0;
+    background: transparent;
+    padding: 0 1px;
+    font-size: 14px;
+    line-height: 1;
+    color: color-mix(in srgb, var(--b3-theme-on-surface) 25%, transparent);
+    cursor: pointer;
+}
+
+span.syfe-cm-properties__star {
+    cursor: default;
+}
+
+.syfe-cm-properties__star.is-on {
+    color: #f59e0b;
+}
+
+.syfe-cm-properties__rating-num {
+    margin-left: 4px;
+    font-size: 10px;
+    opacity: 0.55;
+}
+
+.syfe-cm-properties__progress {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    max-width: 320px;
+}
+
+.syfe-cm-properties__progress-track {
+    flex: 1;
+    min-width: 72px;
+    height: 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--b3-theme-on-surface) 15%, transparent);
+    overflow: hidden;
+}
+
+.syfe-cm-properties__progress-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--prop-color, var(--b3-theme-primary));
+    transition: width 0.08s linear;
+}
+
+.syfe-cm-properties__progress-label {
+    font-size: 11px;
+    opacity: 0.68;
+    width: 34px;
+    flex: none;
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-cm-properties__range {
+    width: 84px;
+    flex: none;
+    accent-color: var(--prop-color, var(--b3-theme-primary));
+    cursor: pointer;
+}
+
+.syfe-cm-properties__control {
+    height: 22px;
+}
+
+.syfe-cm-properties__select-control {
+    min-width: 88px;
+    max-width: 100%;
+    cursor: pointer;
+}
+
+.syfe-cm-properties__pill,
+.syfe-cm-properties__badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 18px;
+    background: color-mix(in srgb, var(--prop-color, #64748b) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--prop-color, #64748b) 28%, transparent);
+    color: inherit;
+    max-width: 100%;
+    word-break: break-word;
+}
+
+.syfe-cm-properties__pill--date {
+    font-variant-numeric: tabular-nums;
+    color: var(--b3-theme-on-surface);
+}
+
+/* Pretty Properties:标签/列表芯片 */
+.syfe-cm-properties__chips,
+.syfe-cm-properties__chip-box {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.syfe-cm-properties__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 18px;
+    background: color-mix(in srgb, var(--prop-color, #64748b) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--prop-color, #64748b) 26%, transparent);
+    color: inherit;
+    max-width: 100%;
+    word-break: break-all;
+}
+
+.syfe-cm-properties__chip-x {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    padding: 0 1px;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.55;
+}
+
+.syfe-cm-properties__chip-x:hover {
+    opacity: 1;
+}
+
+.syfe-cm-properties__chip-add {
+    border: 1px dashed var(--b3-border-color);
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.6;
+    width: 20px;
+    height: 20px;
+    line-height: 16px;
+    font-size: 12px;
+    padding: 0;
+    border-radius: 999px;
+    cursor: pointer;
+    flex: none;
+}
+
+.syfe-cm-properties__chip-add:hover {
+    opacity: 1;
+    border-color: var(--prop-color, var(--b3-theme-primary));
+    color: var(--prop-color, var(--b3-theme-primary));
+}
+
+.syfe-cm-properties__chip-editor {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.syfe-cm-properties__chip-hint {
+    opacity: 0.45;
+    font-size: 11px;
+}
+
+.syfe-cm-properties__input--chip {
+    width: 100%;
+}
+
+.syfe-cm-properties__chip-actions {
+    display: inline-flex;
+    gap: 2px;
 }
 
 .syfe-cm-properties__raw {
     font-family: var(--b3-font-family-code, monospace);
     opacity: .55;
-    padding: 2px 0;
+    padding: 2px 4px;
     white-space: pre-wrap;
 }
 
 .syfe-cm-properties__empty {
     opacity: .55;
-    padding: 2px 0;
+    padding: 2px 4px;
+    font-size: 11px;
 }
 
-/* ===== 思源原生文档 [[ 双链补全浮层 =====
+.syfe-cm-properties__footer {
+    margin-top: 4px;
+}
+
+.syfe-cm-properties__hidden-note {
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.6;
+    font-size: 11px;
+    padding: 0;
+    cursor: pointer;
+    text-decoration: underline dotted;
+}
+
+.syfe-cm-properties__hidden-note:hover {
+    opacity: 0.95;
+}
+
+/* Property Panels:紧凑 / 两列布局 */
+.syfe-cm-properties--compact .syfe-cm-properties__row {
+    padding: 1px 4px;
+    min-height: 20px;
+    gap: 8px;
+}
+
+.syfe-cm-properties--compact .syfe-cm-properties__key {
+    line-height: 18px;
+}
+
+.syfe-cm-properties[data-layout="grid"] .syfe-cm-properties__list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+    column-gap: 18px;
+}
+
+.syfe-cm-properties[data-layout="grid"] .syfe-cm-properties__row {
+    grid-template-columns: minmax(72px, 104px) minmax(0, 1fr);
+}
+
+.syfe-cm-properties[data-layout="grid"] .syfe-cm-properties__row.is-editing {
+    grid-template-columns: 120px minmax(0, 1fr) auto;
+}
+
+.syfe-cm-properties[data-layout="grid"] .syfe-cm-properties__raw,
+.syfe-cm-properties[data-layout="grid"] .syfe-cm-properties__empty {
+    grid-column: 1 / -1;
+}
+
+/* Property Panels:面板级配置弹层 */
+.syfe-cm-properties__config {
+    position: absolute;
+    top: 30px;
+    right: 8px;
+    z-index: 60;
+    width: min(320px, calc(100% - 16px));
+    max-height: 360px;
+    overflow-y: auto;
+    box-sizing: border-box;
+    padding: 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-background, var(--b3-theme-surface));
+    color: var(--b3-theme-on-background);
+    box-shadow: var(--b3-dialog-shadow, 0 8px 24px rgba(0, 0, 0, .18));
+    font-size: 12px;
+    text-align: left;
+    cursor: default;
+}
+
+.syfe-cm-properties__cfg-section {
+    margin-bottom: 8px;
+}
+
+.syfe-cm-properties__cfg-section:last-of-type {
+    margin-bottom: 4px;
+}
+
+.syfe-cm-properties__cfg-title {
+    font-size: 11px;
+    opacity: 0.55;
+    margin-bottom: 4px;
+    letter-spacing: 0.02em;
+}
+
+.syfe-cm-properties__cfg-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 4px 0;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-cm-properties__cfg-line > span:first-child {
+    flex: none;
+    min-width: 58px;
+    max-width: 46%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-cm-properties__cfg-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+    cursor: pointer;
+}
+
+.syfe-cm-properties__cfg-key {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-cm-properties__cfg-input {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+    font-family: inherit;
+}
+
+.syfe-cm-properties__cfg-color {
+    flex: none;
+    width: 54px;
+    height: 20px;
+    padding: 0 2px;
+    font-size: 11px;
+}
+
+.syfe-cm-properties__cfg-reset {
+    margin-top: 4px;
+    border: 1px solid var(--b3-border-color);
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 11px;
+    cursor: pointer;
+    opacity: 0.75;
+}
+
+.syfe-cm-properties__cfg-reset:hover {
+    opacity: 1;
+    background-color: var(--b3-list-hover, rgba(0, 0, 0, .05));
+}/* ===== 思源原生文档 [[ 双链补全浮层 =====
    自建浮层(思源 BLOCK_HINT_KEYS 的 [[ 选中值会被强制转成 block-ref,
    无法落地普通 file 链接);样式走思源 CSS 变量,明暗主题自适应。 */
 .syfe-wikihint {

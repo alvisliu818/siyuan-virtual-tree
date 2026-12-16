@@ -75,6 +75,8 @@ public class SyfeHotKeyWindow : Form {
     public void Unregister() { UnregisterHotKey(this.Handle, 0x5359); }
     public bool Register2(uint mods, uint vk) { return RegisterHotKey(this.Handle, 0x535A, mods, vk); }
     public void Unregister2() { UnregisterHotKey(this.Handle, 0x535A); }
+    public bool Register3(uint mods, uint vk) { return RegisterHotKey(this.Handle, 0x535B, mods, vk); }
+    public void Unregister3() { UnregisterHotKey(this.Handle, 0x535B); }
     protected override void WndProc(ref Message m) {
         if (m.Msg == 0x0312) {
             HotKeyId = m.WParam.ToInt32();
@@ -232,6 +234,31 @@ function Get-DesiredJournalHotkey {
     return $fallback
 }
 
+# 关闭所有后台服务快捷键：默认 Ctrl+Alt+Shift+Q；prefs 里没有旧字段时也用默认，保证升级后开箱可用。
+function Get-DesiredStopAllHotkey {
+    $fallback = "Ctrl+Alt+Shift+Q"
+    if ($PrefsFile -and (Test-Path -LiteralPath $PrefsFile)) {
+        try {
+            $p = Get-Content -LiteralPath $PrefsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($p.stopAllHotkeyEnabled -eq $false) { return "" }
+            if ($null -ne $p.stopAllHotkey) { return ([string]$p.stopAllHotkey).Trim() }
+            return $fallback
+        } catch {
+        }
+    }
+    return $fallback
+}
+
+function Stop-AllBackgroundServices {
+    try {
+        Invoke-RestMethod -Uri "$baseUrl/shutdown" -Headers $headers -Method Post -TimeoutSec 3 | Out-Null
+    } catch {
+    }
+    try { $notify.Visible = $false; $notify.Dispose() } catch {
+    }
+    [System.Windows.Forms.Application]::Exit()
+}
+
 function Convert-KeyToVk([string]$key) {
     if (-not $key) { return 0 }
     $k = $key.Trim()
@@ -335,6 +362,30 @@ function Set-JournalHotkey([string]$text) {
             $script:journalItem.Text = "打开日志流…    $text"
         } else {
             $script:journalItem.Text = "打开日志流…"
+        }
+    }
+}
+
+function Set-StopAllHotkey([string]$text) {
+    if ($null -eq $script:hotWindow) { return }
+    if ($text -eq $script:currentStopAllHotkey -and $script:stopAllHotkeyRegistered) { return }
+    try { $script:hotWindow.Unregister3() } catch {
+    }
+    $script:stopAllHotkeyRegistered = $false
+    $def = Convert-Hotkey $text
+    if ($def) {
+        try {
+            $script:stopAllHotkeyRegistered = [bool]$script:hotWindow.Register3([uint32]$def.Mods, [uint32]$def.Vk)
+        } catch {
+            $script:stopAllHotkeyRegistered = $false
+        }
+    }
+    $script:currentStopAllHotkey = $text
+    if ($null -ne $script:stopAllItem) {
+        if ($script:stopAllHotkeyRegistered) {
+            $script:stopAllItem.Text = "关闭所有后台服务    $text"
+        } else {
+            $script:stopAllItem.Text = "关闭所有后台服务"
         }
     }
 }
@@ -730,17 +781,10 @@ $openItem.add_Click({ Start-SiYuanGui | Out-Null })
 [void]$menu.Items.Add($openItem)
 
 $stopItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$stopItem.Text = "停止后台服务"
-$stopItem.add_Click({
-    try {
-        Invoke-RestMethod -Uri "$baseUrl/shutdown" -Headers $headers -Method Post -TimeoutSec 3 | Out-Null
-    } catch {
-    }
-    $notify.Visible = $false
-    $notify.Dispose()
-    [System.Windows.Forms.Application]::Exit()
-})
+$stopItem.Text = "关闭所有后台服务"
+$stopItem.add_Click({ Stop-AllBackgroundServices })
 [void]$menu.Items.Add($stopItem)
+$script:stopAllItem = $stopItem
 
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
@@ -763,6 +807,8 @@ $script:currentHotkey = ""
 $script:hotkeyRegistered = $false
 $script:currentJournalHotkey = ""
 $script:journalHotkeyRegistered = $false
+$script:currentStopAllHotkey = ""
+$script:stopAllHotkeyRegistered = $false
 try {
     $script:hotWindow = New-Object SyfeHotKeyWindow
     $script:hotWindow.ShowInTaskbar = $false
@@ -773,12 +819,15 @@ try {
     $script:hotWindow.add_HotKey({
         if ($script:hotWindow.HotKeyId -eq 0x535A) {
             Open-Journals
+        } elseif ($script:hotWindow.HotKeyId -eq 0x535B) {
+            Stop-AllBackgroundServices
         } else {
             Open-DocLink "existing"
         }
     })
     Set-DocLinkHotkey (Get-DesiredHotkey)
     Set-JournalHotkey (Get-DesiredJournalHotkey)
+    Set-StopAllHotkey (Get-DesiredStopAllHotkey)
 } catch {
 }
 
@@ -793,6 +842,10 @@ $timer.add_Tick({
     $desiredJournalHotkey = Get-DesiredJournalHotkey
     if ($desiredJournalHotkey -ne $script:currentJournalHotkey -or (-not $script:journalHotkeyRegistered -and $desiredJournalHotkey)) {
         Set-JournalHotkey $desiredJournalHotkey
+    }
+    $desiredStopAllHotkey = Get-DesiredStopAllHotkey
+    if ($desiredStopAllHotkey -ne $script:currentStopAllHotkey -or (-not $script:stopAllHotkeyRegistered -and $desiredStopAllHotkey)) {
+        Set-StopAllHotkey $desiredStopAllHotkey
     }
     $h = Get-Health
     if ($null -eq $h) {

@@ -12,6 +12,7 @@
 import {showMessage} from "siyuan";
 import {readBinaryFile, writeBinaryFile, readDir, removeFile} from "../api/file";
 import {basename} from "./path";
+import {deviceMirrorPath} from "./device-mirror";
 
 type NativeShareBridge = {
     shareAsset?: (url: string) => void;
@@ -42,7 +43,10 @@ function safeName(name: string): string {
 
 // 把任意可读文件复制到 assets 中转目录,返回 assets 相对路径
 async function stageFile(path: string): Promise<string> {
-    const bytes = await readBinaryFile(path);
+    // 移动端虚拟文档树里的行仍保留桌面端绝对路径(如 E:\HOME\...),读取前必须先
+    // 换算成 /external/sync/<盘符>/... 镜像路径;否则 readBinaryFile 会走原生 Node fs
+    // 分支并提示「当前环境不支持访问工作空间外的文件」。桌面端该换算为空操作。
+    const bytes = await readBinaryFile(deviceMirrorPath(path));
     const name = `${Date.now().toString(36)}-${safeName(basename(path))}`;
     const target = `${STAGE_DIR}/${name}`;
     await writeBinaryFile(target, bytes);
@@ -59,7 +63,11 @@ export async function shareFileToOtherApps(path: string): Promise<void> {
     try {
         showMessage("正在准备分享…", 1500, "info");
         const asset = await stageFile(path);
-        (b.shareAsset || b.openExternal)!(asset);
+        // 必须作为 b 的方法调用以保留 this 接收者:Android 注入的 Java 桥方法一旦被
+        // 取出成裸函数再调用,WebView 会报 "Java bridge method can't be invoked on a
+        // non-injected object"(3.8.x 旧桥为真实 Java 对象时尤其如此)
+        if (typeof b.shareAsset === "function") b.shareAsset(asset);
+        else if (typeof b.openExternal === "function") b.openExternal(asset);
     } catch (e) {
         showMessage(`分享失败: ${(e as Error)?.message || e}`, 5000, "error");
     }
@@ -75,7 +83,9 @@ export async function openFileWithOtherApps(path: string): Promise<void> {
     try {
         showMessage("正在准备打开…", 1500, "info");
         const asset = await stageFile(path);
-        (b.openExternal || b.shareAsset)!(asset);
+        // 同 shareFileToOtherApps:保留原生桥方法的 this 接收者
+        if (typeof b.openExternal === "function") b.openExternal(asset);
+        else if (typeof b.shareAsset === "function") b.shareAsset(asset);
     } catch (e) {
         showMessage(`打开失败: ${(e as Error)?.message || e}`, 5000, "error");
     }

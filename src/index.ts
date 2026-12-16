@@ -3515,19 +3515,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.markdownEditorSelect = document.createElement("select");
         this.markdownEditorSelect.className = "b3-select";
         this.markdownEditorSelect.innerHTML = `
-            <option value="vditor">Vditor(所见即所得)</option>
-            <option value="cm6">CodeMirror 6(源码编辑)</option>
-            <option value="structured">结构化内核(ProseMirror)</option>`;
-        addRow("openFiles", "Markdown 编辑器", "实时预览模式的编辑引擎,对新开页签生效:vditor = 所见即所得(光标行显示源码,其余实时渲染);cm6 = CodeMirror 6 源码编辑(整篇源码 + 语法高亮,大文件更流畅);structured = 结构化内核(ProseMirror 层级容器渲染即编辑,块级原文锚定保存,源码揭示+两态)。阅读模式的渲染引擎由下面的独立设置决定。已有页签按页签顶部按钮重新切换即可应用", this.markdownEditorSelect);
+            <option value="cm6">CodeMirror 6(CM6)</option>
+            <option value="vditor" disabled>Vditor(所见即所得)（已废弃）</option>
+            <option value="structured" disabled>结构化内核(ProseMirror)（已废弃）</option>`;
+        addRow("openFiles", "Markdown 编辑器", "Markdown 编辑器现仅保留 CodeMirror 6(cm6)。Vditor 与结构化内核(ProseMirror)编辑器已废弃,旧配置会自动迁移到 cm6;对新开页签生效。阅读模式的渲染引擎由下面的独立设置决定", this.markdownEditorSelect);
 
-        // 阅读模式引擎:vditor = Vditor wysiwyg 只读;cm6 = CM6 只读富渲染(禁止点击进入编辑)
+        // 阅读模式引擎:现仅保留 CM6 只读富渲染;vditor / structured 标记为已废弃
         this.markdownReadingEngineSelect = document.createElement("select");
         this.markdownReadingEngineSelect.className = "b3-select";
         this.markdownReadingEngineSelect.innerHTML = `
-            <option value="vditor">Vditor(静态阅读)</option>
             <option value="cm6">CodeMirror 6(只读富渲染)</option>
-            <option value="structured">结构化内核(ProseMirror 只读)</option>`;
-        addRow("openFiles", "Markdown 阅读模式引擎", "阅读(只读)模式用哪个引擎渲染:vditor = Vditor wysiwyg 只读(旧行为);cm6 = CodeMirror 6 只读富渲染;structured = 结构化内核只读(=禁止点击编辑的实时编辑态),代码块/公式/表格/图片/页面属性与实时预览同一套渲染,但禁止点击进入编辑(contenteditable=false)。对新开页签或重新点「阅读」按钮生效", this.markdownReadingEngineSelect);
+            <option value="vditor" disabled>Vditor(静态阅读)（已废弃）</option>
+            <option value="structured" disabled>结构化内核(ProseMirror 只读)（已废弃）</option>`;
+        addRow("openFiles", "Markdown 阅读模式引擎", "阅读(只读)模式现仅保留 CodeMirror 6(CM6)只读富渲染。Vditor 与结构化内核(ProseMirror)阅读引擎已废弃,旧配置会自动迁移到 cm6;对新开页签或重新点「阅读」按钮生效", this.markdownReadingEngineSelect);
 
         // CM6 代码块 Monaco 渲染/编辑开关(仅 markdownEditor=cm6 的实时预览生效)
         this.cm6CodeBlockMonacoInput = document.createElement("input");
@@ -4099,7 +4099,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         daemonPanelBtn.className = "b3-button b3-button--outline";
         daemonPanelBtn.textContent = "后台服务面板…";
         daemonPanelBtn.addEventListener("click", () => openDaemonDialog());
-        addRow("virtualTree", "内核:状态与设置", "查看后台服务是否在运行、预热 OCR、托盘常驻、空闲退出与文档链接快捷键", daemonPanelBtn);
+        addRow("virtualTree", "内核:状态与设置", "查看后台服务是否在运行、预热 OCR、托盘常驻、空闲退出与文档链接/日志流/关闭所有后台服务快捷键", daemonPanelBtn);
 
         // 日志流(Journals):用思源原生文档按日期承载每日日志。
         // 默认沿用「新建思源文档」的笔记本；目录固定默认 journals，避免把整个笔记本都当日志。
@@ -5140,8 +5140,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.markdownModeSelect) this.markdownModeSelect.value = this.config.markdownDefaultMode || "live";
         if (this.markdownAutoSaveSelect) this.markdownAutoSaveSelect.value = String(this.config.markdownAutoSaveSeconds || 0);
         if (this.rememberScrollPositionInput) this.rememberScrollPositionInput.checked = this.config.rememberScrollPosition !== false;
-        if (this.markdownEditorSelect) this.markdownEditorSelect.value = this.config.markdownEditor || "vditor";
-        if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = this.config.markdownReadingEngine || "vditor";
+        if (this.markdownEditorSelect) this.markdownEditorSelect.value = "cm6";
+        if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = "cm6";
         if (this.cm6CodeBlockMonacoInput) this.cm6CodeBlockMonacoInput.checked = this.config.cm6CodeBlockMonaco !== false;
         if (this.cm6FoldAnywhereInput) this.cm6FoldAnywhereInput.checked = this.config.cm6FoldAnywhere !== false;
         if (this.cm6ChineseWordSelectInput) this.cm6ChineseWordSelectInput.checked = this.config.cm6ChineseWordSelect !== false;
@@ -5605,8 +5605,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             iconTheme: this.iconThemeSelect?.value || "",
             marketTopBarIcon: this.marketTopBarIconInput?.checked ?? true,
             markdownDefaultMode: (this.markdownModeSelect?.value as "live" | "source" | "reading") || "live",
-            markdownEditor: (this.markdownEditorSelect?.value as "vditor" | "cm6" | "structured") || "vditor",
-            markdownReadingEngine: (this.markdownReadingEngineSelect?.value as "vditor" | "cm6" | "structured") || "vditor",
+            markdownEditor: "cm6",
+            markdownReadingEngine: "cm6",
             excalidrawEmbeds: this.config?.excalidrawEmbeds !== false,
             excalidrawAutoExport: this.config?.excalidrawAutoExport || "none",
             excalidrawNewFolder: this.config?.excalidrawNewFolder || "",

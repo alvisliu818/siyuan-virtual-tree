@@ -133,6 +133,10 @@ export async function loadConfig(plugin: Plugin): Promise<EditorConfig> {
             if ((merged.markdownDefaultMode as string) === "wysiwyg") {
                 merged.markdownDefaultMode = "live";
             }
+            // Markdown 编辑器/阅读引擎现仅保留 CM6;vditor / structured 已废弃,
+            // 老配置里的这两个值自动迁移到 cm6
+            if (merged.markdownEditor !== "cm6") merged.markdownEditor = "cm6";
+            if (merged.markdownReadingEngine !== "cm6") merged.markdownReadingEngine = "cm6";
             // 内嵌双链面板与侧边 dock 的入链/出链重合:老配置升级时默认隐藏一次
             if (!merged.backlinkPanelHiddenMigrated) {
                 merged.backlinkPanelHidden = true;

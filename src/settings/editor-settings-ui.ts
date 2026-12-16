@@ -250,6 +250,13 @@ function buildRow(d: SettingDef): {row: HTMLElement; sync: () => void} {
             opt.textContent = d.enumLabels?.[v] || v;
             sel.appendChild(opt);
         });
+        (d.deprecatedEnum || []).forEach(v => {
+            const opt = document.createElement("option");
+            opt.value = v.value;
+            opt.textContent = v.label;
+            opt.disabled = true;
+            sel.appendChild(opt);
+        });
         control = sel;
         read = () => setUserValue(d.key, sel.value);
         sync = () => { sel.value = toControlText(d, getResolved(d.key)); };
