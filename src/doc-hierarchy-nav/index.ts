@@ -27,8 +27,20 @@ export type HnSectionKey =
 
 export type HnNavKind = "parent" | "firstChild" | "prevSibling" | "nextSibling";
 
-export const HN_DEFAULT_SECTIONS = "breadcrumb,parent,sibling,previousAndNext,child,backlinks";
+export const HN_DEFAULT_SECTIONS = "parent,child";
 export const HN_SECTION_ORDER_HELP = "breadcrumb(面包屑),parent(父文档),parentSibling(上层文档),sibling(同级文档),previousAndNext(上一篇/下一篇),child(子文档),backlinks(反向链接),forwardlinks(正向链接),info(文档信息)";
+
+export const HN_SECTION_OPTIONS: Array<{key: HnSectionKey; label: string; desc: string}> = [
+    {key: "parent", label: "父文档", desc: "当前文档的父文档链接"},
+    {key: "child", label: "子文档", desc: "当前文档的子文档列表"},
+    {key: "sibling", label: "同级文档", desc: "同一父文档下的其他文档"},
+    {key: "previousAndNext", label: "上一篇/下一篇", desc: "同级文档中的上一篇与下一篇"},
+    {key: "parentSibling", label: "上层文档", desc: "父文档的同级文档"},
+    {key: "backlinks", label: "反向链接", desc: "引用了当前文档的其他文档"},
+    {key: "forwardlinks", label: "正向链接", desc: "当前文档引用的其他文档"},
+    {key: "info", label: "文档信息", desc: "创建时间、更新时间、子文档数等"},
+    {key: "breadcrumb", label: "面包屑", desc: "笔记本与文档路径(已启用文档面包屑时自动跳过)"},
+];
 
 const SECTION_LABELS: Record<Exclude<HnSectionKey, "breadcrumb">, string> = {
     parent: "父文档",
@@ -127,9 +139,12 @@ function configSignature(plugin: any): string {
 
 export function parseHierarchyNavSections(raw: unknown): HnSectionKey[] {
     let text = "";
+    let hasRaw = false;
     if (Array.isArray(raw)) {
+        hasRaw = true;
         text = raw.map(x => String(x)).join(",");
     } else if (typeof raw === "string") {
+        hasRaw = true;
         const trimmed = raw.trim();
         if (trimmed.startsWith("[")) {
             try {
@@ -142,7 +157,7 @@ export function parseHierarchyNavSections(raw: unknown): HnSectionKey[] {
             text = trimmed;
         }
     }
-    const source = text.trim() ? text : HN_DEFAULT_SECTIONS;
+    const source = hasRaw ? text : HN_DEFAULT_SECTIONS;
     const out: HnSectionKey[] = [];
     for (const piece of source.split(/[,\n，、;；\s]+/)) {
         const key = SECTION_ALIASES[piece.trim().toLowerCase().replace(/_/g, "")];

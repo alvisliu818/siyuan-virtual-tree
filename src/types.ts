@@ -511,7 +511,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     docPropertiesShowInDoc: false,   // 文档内面板默认隐藏(侧边 dock 常驻可用)
     docPropertiesSchema: "",         // 未配置的属性按文本处理
     docHierarchyNavEnabled: true,    // 文档层级导航默认开启
-    docHierarchyNavSections: "breadcrumb,parent,sibling,previousAndNext,child,backlinks",
+    docHierarchyNavSections: "parent,child",
     docHierarchyNavMaxCount: 128,
     docHierarchyNavNameLength: 20,
     docHierarchyNavHideEmpty: true,

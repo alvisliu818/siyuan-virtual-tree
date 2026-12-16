@@ -296,7 +296,7 @@ import {refreshAllExpanded} from "./components/file-tree";
 import {refreshAllTabIcons} from "./utils/tab-icon";
 import {destroyCodeRender, initCodeRender, buildCodeRenderSettingPages} from "./code-render";
 import {applyFakeDocBreadcrumb, destroyFakeDocBreadcrumb, getFakeDocBreadcrumbDefaultSettings, getFakeDocBreadcrumbSettings, saveFakeDocBreadcrumbSettings} from "./fake-doc-breadcrumb";
-import {applyDocHierarchyNav, destroyDocHierarchyNav, navigateDocHierarchy, refreshDocHierarchyNav, HN_DEFAULT_SECTIONS, HN_SECTION_ORDER_HELP} from "./doc-hierarchy-nav";
+import {applyDocHierarchyNav, destroyDocHierarchyNav, navigateDocHierarchy, refreshDocHierarchyNav, HN_DEFAULT_SECTIONS, HN_SECTION_OPTIONS, parseHierarchyNavSections, type HnSectionKey} from "./doc-hierarchy-nav";
 import {initLanguage as initFdbLanguage, language as fdbLang} from "./fake-doc-breadcrumb/i18n";
 // 习惯与目标(并入自 siyuan-planner):打卡/目标/任务/番茄计时/倒数日
 import {applyPlannerEnabled, destroyPlanner, isPlannerActive} from "./planner";
@@ -668,7 +668,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private fdbControls: Record<string, HTMLInputElement | HTMLSelectElement> = {};
     // 文档层级导航
     private docHierarchyNavEnabledInput?: HTMLInputElement;
-    private docHierarchyNavSectionsInput?: HTMLInputElement;
+    private docHierarchyNavSectionInputs: Array<{key: HnSectionKey; input: HTMLInputElement}> = [];
     private docHierarchyNavMaxCountInput?: HTMLInputElement;
     private docHierarchyNavNameLengthInput?: HTMLInputElement;
     private docHierarchyNavHideEmptyInput?: HTMLInputElement;
@@ -4335,12 +4335,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.docHierarchyNavEnabledInput.className = "b3-switch";
         addRow("docHierarchyNav", "启用文档层级导航", "在文档标题下方显示层级导航:面包屑、父文档、同级文档、上一篇/下一篇、子文档、反向链接/正向链接、文档信息等,点击即可跳转;支持 Ctrl 后台新标签 / Shift 底部拆分 / Alt 右侧拆分。文档属性 custom-og-hn-ignore 可单篇忽略,custom-og-hn-content 可单篇覆盖分区", this.docHierarchyNavEnabledInput);
 
-        this.docHierarchyNavSectionsInput = document.createElement("input");
-        this.docHierarchyNavSectionsInput.type = "text";
-        this.docHierarchyNavSectionsInput.className = "b3-text-field";
-        this.docHierarchyNavSectionsInput.style.width = "100%";
-        this.docHierarchyNavSectionsInput.placeholder = HN_DEFAULT_SECTIONS;
-        addRow("docHierarchyNav", "显示分区与顺序", `逗号分隔,按填写顺序渲染。可用:${HN_SECTION_ORDER_HELP}。已启用文档面包屑时自动不重复显示 breadcrumb;默认值:${HN_DEFAULT_SECTIONS}`, this.docHierarchyNavSectionsInput);
+        const hnSectionsWrap = document.createElement("div");
+        hnSectionsWrap.className = "syfe-hn-settings";
+        this.docHierarchyNavSectionInputs = [];
+        for (const opt of HN_SECTION_OPTIONS) {
+            const item = document.createElement("label");
+            item.className = "syfe-hn-settings__item";
+            item.title = opt.desc;
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.value = opt.key;
+            checkbox.dataset.hnSection = opt.key;
+            const text = document.createElement("span");
+            text.textContent = opt.label;
+            item.appendChild(checkbox);
+            item.appendChild(text);
+            hnSectionsWrap.appendChild(item);
+            this.docHierarchyNavSectionInputs.push({key: opt.key, input: checkbox});
+        }
+        addRow("docHierarchyNav", "要显示的文档", `勾选要在文档标题下方显示的分区,默认只显示父文档和子文档;已启用文档面包屑时自动不重复显示面包屑。文档属性 custom-og-hn-ignore 可单篇忽略,custom-og-hn-content 可单篇覆盖分区`, hnSectionsWrap);
 
         this.docHierarchyNavMaxCountInput = document.createElement("input");
         this.docHierarchyNavMaxCountInput.type = "number";
@@ -5374,7 +5387,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.fakeDocBreadcrumbEnabledInput) this.fakeDocBreadcrumbEnabledInput.checked = this.config.fakeDocBreadcrumbEnabled !== false;
         // 文档层级导航设置回填
         if (this.docHierarchyNavEnabledInput) this.docHierarchyNavEnabledInput.checked = this.config.docHierarchyNavEnabled !== false;
-        if (this.docHierarchyNavSectionsInput) this.docHierarchyNavSectionsInput.value = this.config.docHierarchyNavSections ?? HN_DEFAULT_SECTIONS;
+        {
+            const activeSections = new Set(parseHierarchyNavSections(this.config.docHierarchyNavSections ?? HN_DEFAULT_SECTIONS));
+            for (const {key, input} of this.docHierarchyNavSectionInputs) {
+                input.checked = activeSections.has(key);
+            }
+        }
         if (this.docHierarchyNavMaxCountInput) this.docHierarchyNavMaxCountInput.value = String(this.config.docHierarchyNavMaxCount ?? 128);
         if (this.docHierarchyNavNameLengthInput) this.docHierarchyNavNameLengthInput.value = String(this.config.docHierarchyNavNameLength ?? 20);
         if (this.docHierarchyNavMaxHeightInput) this.docHierarchyNavMaxHeightInput.value = String(this.config.docHierarchyNavMaxHeight ?? 10);
@@ -5890,9 +5908,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             treeBacklinkIcon: this.treeBacklinkIconInput?.checked ?? true,
             fakeDocBreadcrumbEnabled: this.fakeDocBreadcrumbEnabledInput?.checked ?? true,
             docHierarchyNavEnabled: this.docHierarchyNavEnabledInput?.checked ?? true,
-            docHierarchyNavSections: this.docHierarchyNavSectionsInput
-                ? (this.docHierarchyNavSectionsInput.value.trim() || HN_DEFAULT_SECTIONS)
-                : (this.config.docHierarchyNavSections || HN_DEFAULT_SECTIONS),
+            docHierarchyNavSections: this.docHierarchyNavSectionInputs.length
+                ? this.docHierarchyNavSectionInputs.filter(x => x.input.checked).map(x => x.key).join(",")
+                : (this.config.docHierarchyNavSections ?? HN_DEFAULT_SECTIONS),
             docHierarchyNavMaxCount: this.docHierarchyNavMaxCountInput
                 ? Math.max(0, Math.min(2000, Math.round(Number(this.docHierarchyNavMaxCountInput.value) || 0)))
                 : (this.config.docHierarchyNavMaxCount ?? 128),
