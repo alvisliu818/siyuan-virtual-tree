@@ -316,6 +316,7 @@
 .syfe-canvas__edge-hit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; }
 .syfe-canvas__edge-path { fill: none; stroke-width: 2; pointer-events: none; }
 .syfe-canvas__edge.is-selected .syfe-canvas__edge-path { stroke: var(--b3-theme-primary) !important; stroke-width: 3; }
+.syfe-canvas__edge.is-related .syfe-canvas__edge-path { stroke-width: 3; opacity: .95; filter: drop-shadow(0 0 2px color-mix(in srgb, var(--b3-theme-primary) 55%, transparent)); }
 .syfe-canvas__edge-label { font-size: 12px; fill: var(--b3-theme-on-background); opacity: .8; paint-order: stroke; stroke: var(--b3-theme-background); stroke-width: 3px; }
 .syfe-canvas__node { position: absolute; box-sizing: border-box; border-radius: 10px; border: 1.5px solid var(--node-color, var(--b3-border-color)); background: var(--b3-theme-background);
   box-shadow: 0 1px 4px rgba(0,0,0,.08); cursor: pointer; user-select: none; display: flex; flex-direction: column; overflow: hidden; }
