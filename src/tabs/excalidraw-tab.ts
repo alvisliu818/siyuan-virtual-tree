@@ -22,6 +22,8 @@ export interface IPluginForExcalidrawTab {
     app: any;
     name: string;
     config?: any;
+    loadData?(key: string): Promise<any>;
+    saveData?(key: string, value: any): Promise<any>;
     getOpenedTab(): { [key: string]: any[] };
     openMarkdown?(path: string, mode?: string): void;
 }
@@ -38,6 +40,18 @@ interface PendingRequest {
     resolve: (value: any) => void;
     reject: (reason?: any) => void;
     timer: number;
+}
+
+const EXCALIDRAW_LIBRARY_KEY = "excalidraw-library.json";
+
+async function readExcalidrawLibrary(plugin: IPluginForExcalidrawTab): Promise<any[]> {
+    try {
+        const raw = await plugin.loadData?.(EXCALIDRAW_LIBRARY_KEY);
+        const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+        return Array.isArray(data?.items) ? data.items : [];
+    } catch {
+        return [];
+    }
 }
 
 const EMPTY_DRAWING = {
@@ -318,6 +332,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
         <button class="b3-button b3-button--text" data-excalidraw-action="save" title="保存 (Ctrl+S)">保存</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="export-png" title="导出 PNG 到同目录">PNG</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="export-svg" title="导出 SVG 到同目录">SVG</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="library" title="打开 / 收起素材库面板">素材库</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="source" title="在 Markdown 源码模式查看这个 .excalidraw.md" hidden>源码</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="edit" title="进入编辑模式" hidden>编辑</button>
         <span class="syfe-excalidraw__dirty" data-excalidraw-dirty></span>
@@ -344,6 +359,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             const saveButton = this.element.querySelector('[data-excalidraw-action="save"]') as HTMLButtonElement;
             const pngButton = this.element.querySelector('[data-excalidraw-action="export-png"]') as HTMLButtonElement;
             const svgButton = this.element.querySelector('[data-excalidraw-action="export-svg"]') as HTMLButtonElement;
+            const libraryButton = this.element.querySelector('[data-excalidraw-action="library"]') as HTMLButtonElement;
             const sourceButton = this.element.querySelector('[data-excalidraw-action="source"]') as HTMLButtonElement;
             const setStatus = (text: string, isError = false) => {
                 dirtyLabel.textContent = text;
@@ -360,7 +376,9 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             let version = 0;
             let ready = false;
             let autoSaveTimer: number | undefined;
+            let librarySaveTimer: number | undefined;
             let readyTimer: number | undefined;
+            let cachedLibrary: any[] | null = null;
             let requestSeq = 0;
             const pending = new Map<string, PendingRequest>();
             let maybeAutoExport: (() => void) | null = null;
@@ -468,6 +486,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                         try {
                             const content = await readTextFile(path);
                             latestContent = content;
+                            if (!cachedLibrary) cachedLibrary = await readExcalidrawLibrary(plugin);
                             iframe.contentWindow?.postMessage({
                                 type: "load",
                                 content,
@@ -475,6 +494,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                                 theme: currentTheme(),
                                 langCode: langCode(),
                                 viewMode,
+                                libraryItems: cachedLibrary,
                             }, "*");
                         } catch (e) {
                             showError(`读取失败: ${(e as Error)?.message || e}`);
@@ -505,6 +525,16 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     window.clearTimeout(item.timer);
                     if (msg.type === "export-error") item.reject(new Error(String(msg.message || "导出失败")));
                     else item.resolve(msg);
+                    return;
+                }
+                if (msg.type === "library-change") {
+                    const items = Array.isArray(msg.items) ? msg.items : [];
+                    cachedLibrary = items;
+                    if (librarySaveTimer) window.clearTimeout(librarySaveTimer);
+                    librarySaveTimer = window.setTimeout(() => {
+                        librarySaveTimer = undefined;
+                        void plugin.saveData?.(EXCALIDRAW_LIBRARY_KEY, {version: 1, items}).catch(() => undefined);
+                    }, 600);
                     return;
                 }
                 if (msg.type === "error") {
@@ -543,6 +573,13 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             saveButton.addEventListener("click", () => void saveExplicit());
             pngButton.addEventListener("click", () => void exportDrawing("png"));
             svgButton.addEventListener("click", () => void exportDrawing("svg"));
+            libraryButton.addEventListener("click", () => {
+                if (!ready) {
+                    showMessage("Excalidraw 还没有加载完成", 3000, "error");
+                    return;
+                }
+                iframe.contentWindow?.postMessage({type: "toggle-library"}, "*");
+            });
             sourceButton.hidden = !/\.excalidraw\.md$/i.test(path) || typeof plugin.openMarkdown !== "function";
             sourceButton.addEventListener("click", () => {
                 void (async () => {
@@ -566,6 +603,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 saveButton.hidden = false;
                 pngButton.hidden = false;
                 svgButton.hidden = false;
+                libraryButton.hidden = false;
                 iframe.contentWindow?.postMessage({type: "set-view-mode", value: false}, "*");
                 promotePreviewTab(this);
             });
@@ -573,6 +611,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 saveButton.hidden = true;
                 pngButton.hidden = true;
                 svgButton.hidden = true;
+                libraryButton.hidden = true;
             }
 
             (this as any)._syfeExcalidrawCleanup = () => {
@@ -580,6 +619,11 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 this.element.removeEventListener("keydown", onKeyDown, true);
                 themeObserver.disconnect();
                 if (autoSaveTimer) window.clearTimeout(autoSaveTimer);
+                if (librarySaveTimer && cachedLibrary) {
+                    window.clearTimeout(librarySaveTimer);
+                    librarySaveTimer = undefined;
+                    void plugin.saveData?.(EXCALIDRAW_LIBRARY_KEY, {version: 1, items: cachedLibrary}).catch(() => undefined);
+                }
                 if (readyTimer) window.clearTimeout(readyTimer);
                 for (const item of pending.values()) {
                     window.clearTimeout(item.timer);
