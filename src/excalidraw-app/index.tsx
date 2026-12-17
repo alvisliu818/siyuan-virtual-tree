@@ -310,6 +310,223 @@ const App: React.FC = () => {
                 }
                 return;
             }
+            if (msg.type === "run-script") {
+                const requestId = msg.requestId;
+                const scriptText = String(msg.script || "");
+                void (async () => {
+                    try {
+                        const api = apiRef.current;
+                        if (!api) throw new Error("Excalidraw 还没有加载完成");
+                        const logs: string[] = [];
+                        let changed = false;
+                        const clone = (v: any): any => {
+                            if (v === undefined) return undefined;
+                            try {
+                                return JSON.parse(JSON.stringify(v));
+                            } catch {
+                                return v;
+                            }
+                        };
+                        const fmt = (v: any): string => {
+                            if (typeof v === "string") return v;
+                            if (v === undefined) return "undefined";
+                            try {
+                                return JSON.stringify(v);
+                            } catch {
+                                return String(v);
+                            }
+                        };
+                        const getElements = (): any[] => clone(api.getSceneElements?.() ?? latestRef.current?.elements ?? []) || [];
+                        const normalize = (raw: any): any => {
+                            const type = String(raw?.type || "rectangle");
+                            const x = Number(raw?.x) || 0;
+                            const y = Number(raw?.y) || 0;
+                            const width = Number(raw?.width) || (type === "text" ? 140 : 120);
+                            const height = Number(raw?.height) || (type === "text" ? 28 : 60);
+                            const textVal = String(raw?.text ?? "");
+                            const seed = Math.floor(Math.random() * 1e9);
+                            const base: any = {
+                                id: raw?.id || `script-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                                type,
+                                x, y, width, height,
+                                angle: Number(raw?.angle) || 0,
+                                strokeColor: raw?.strokeColor || "#1e1e1e",
+                                backgroundColor: raw?.backgroundColor || "transparent",
+                                fillStyle: raw?.fillStyle || "solid",
+                                strokeWidth: Number(raw?.strokeWidth) || 2,
+                                strokeStyle: raw?.strokeStyle || "solid",
+                                roughness: raw?.roughness !== undefined ? raw.roughness : 1,
+                                opacity: raw?.opacity !== undefined ? raw.opacity : 100,
+                                groupIds: Array.isArray(raw?.groupIds) ? raw.groupIds : [],
+                                frameId: raw?.frameId ?? null,
+                                roundness: raw?.roundness ?? (type === "rectangle" && raw?.rounded ? {type: 3} : null),
+                                seed,
+                                version: Number(raw?.version) || 1,
+                                versionNonce: Math.floor(Math.random() * 1e9),
+                                isDeleted: false,
+                                boundElements: null,
+                                updated: Date.now(),
+                                link: raw?.link ?? null,
+                                locked: raw?.locked === true,
+                            };
+                            if (type === "text") {
+                                return {
+                                    ...base,
+                                    text: textVal,
+                                    originalText: textVal,
+                                    fontSize: Number(raw?.fontSize) || 20,
+                                    fontFamily: Number(raw?.fontFamily) || 1,
+                                    textAlign: raw?.textAlign || "left",
+                                    verticalAlign: raw?.verticalAlign || "top",
+                                    containerId: raw?.containerId ?? null,
+                                    lineHeight: Number(raw?.lineHeight) || 1.25,
+                                    autoResize: true,
+                                };
+                            }
+                            if (type === "line" || type === "arrow") {
+                                const points = Array.isArray(raw?.points) && raw.points.length >= 2
+                                    ? raw.points.map((p: any) => [Number(p?.[0]) || 0, Number(p?.[1]) || 0])
+                                    : [[0, 0], [width, height]];
+                                return {
+                                    ...base,
+                                    points,
+                                    lastCommittedPoint: null,
+                                    startBinding: raw?.startBinding ?? null,
+                                    endBinding: raw?.endBinding ?? null,
+                                    startArrowhead: raw?.startArrowhead ?? null,
+                                    endArrowhead: raw?.endArrowhead ?? (type === "arrow" ? "arrow" : null),
+                                    elbowed: raw?.elbowed === true,
+                                };
+                            }
+                            return {...base, ...(raw || {})};
+                        };
+                        const commit = (elements: any[]) => {
+                            const next = clone(elements) || [];
+                            api.updateScene?.({elements: next});
+                            latestRef.current = {...(latestRef.current || {}), elements: next};
+                            changed = true;
+                        };
+                        const addElements = (input: any) => {
+                            const list = (Array.isArray(input) ? input : [input]).filter(Boolean).map(normalize);
+                            if (!list.length) return [];
+                            commit([...getElements(), ...list]);
+                            return list.map((el: any) => el.id);
+                        };
+                        const addText = (content: any, x: number, y: number, opts: any = {}) => {
+                            const str = String(content ?? "");
+                            const fontSize = Number(opts.fontSize) || 20;
+                            return addElements([{
+                                type: "text",
+                                x: Number(x) || 0,
+                                y: Number(y) || 0,
+                                width: Math.max(40, str.length * fontSize * 0.68),
+                                height: fontSize * 1.25,
+                                text: str,
+                                fontSize,
+                                ...opts,
+                            }])[0];
+                        };
+                        const ea: any = {
+                            getElements,
+                            getSelectedElements: () => {
+                                const selected = api.getAppState?.()?.selectedElementIds || {};
+                                return getElements().filter((el: any) => selected[el.id]);
+                            },
+                            getAppState: () => api.getAppState?.() || latestRef.current?.appState || {},
+                            getFiles: () => clone(api.getFiles?.() ?? latestRef.current?.files ?? {}) || {},
+                            setElements: (elements: any[]) => commit(Array.isArray(elements) ? elements : []),
+                            clear: () => commit([]),
+                            addElements,
+                            addText,
+                            addRect: (x: number, y: number, w: number, h: number, opts: any = {}) => addElements([{type: "rectangle", x, y, width: w, height: h, ...opts}])[0],
+                            addEllipse: (x: number, y: number, w: number, h: number, opts: any = {}) => addElements([{type: "ellipse", x, y, width: w, height: h, ...opts}])[0],
+                            addDiamond: (x: number, y: number, w: number, h: number, opts: any = {}) => addElements([{type: "diamond", x, y, width: w, height: h, roundness: {type: 2}, ...opts}])[0],
+                            addArrow: (x1: number, y1: number, x2: number, y2: number, opts: any = {}) => addElements([{
+                                type: "arrow",
+                                x: x1, y: y1,
+                                width: Math.abs(x2 - x1), height: Math.abs(y2 - y1),
+                                points: [[0, 0], [x2 - x1, y2 - y1]],
+                                ...opts,
+                            }])[0],
+                            updateElement: (id: string, patch: any) => {
+                                const list = getElements();
+                                const el = list.find((x: any) => x.id === id);
+                                if (!el) throw new Error(`找不到元素：${id}`);
+                                Object.assign(el, patch || {}, {version: (Number(el.version) || 1) + 1, versionNonce: Math.floor(Math.random() * 1e9), updated: Date.now()});
+                                commit(list);
+                                return el;
+                            },
+                            updateElements: (target: string | string[] | ((el: any) => boolean), patch: any) => {
+                                const list = getElements();
+                                const match = typeof target === "function"
+                                    ? target
+                                    : (el: any) => (Array.isArray(target) ? target.includes(el.id) : el.id === target);
+                                let count = 0;
+                                for (const el of list) {
+                                    if (!match(el)) continue;
+                                    Object.assign(el, typeof patch === "function" ? patch(el) : (patch || {}), {version: (Number(el.version) || 1) + 1, versionNonce: Math.floor(Math.random() * 1e9), updated: Date.now()});
+                                    count++;
+                                }
+                                if (count) commit(list);
+                                return count;
+                            },
+                            deleteElements: (ids: string | string[]) => {
+                                const set = new Set(Array.isArray(ids) ? ids : [ids]);
+                                const list = getElements().filter((el: any) => !set.has(el.id));
+                                commit(list);
+                                return set.size;
+                            },
+                            select: (ids: string | string[]) => {
+                                const arr = Array.isArray(ids) ? ids : [ids];
+                                const selectedElementIds: Record<string, boolean> = {};
+                                for (const id of arr) selectedElementIds[id] = true;
+                                const appState = {...(api.getAppState?.() || {}), selectedElementIds};
+                                api.updateScene?.({appState});
+                                return arr.length;
+                            },
+                            scrollToFit: () => {
+                                try {
+                                    api.scrollToContent?.(api.getSceneElements?.() || [], {fitToContent: true});
+                                } catch {
+                                    // ignore
+                                }
+                            },
+                            exportSVG: async () => {
+                                const svg = await exportToSvg({
+                                    elements: api.getSceneElements?.() || [],
+                                    appState: api.getAppState?.() || {},
+                                    files: api.getFiles?.() || {},
+                                    exportPadding: 16,
+                                });
+                                return new XMLSerializer().serializeToString(svg);
+                            },
+                        };
+                        const consoleProxy = {
+                            log: (...args: any[]) => logs.push(args.map(fmt).join(" ")),
+                            info: (...args: any[]) => logs.push(args.map(fmt).join(" ")),
+                            warn: (...args: any[]) => logs.push(`[warn] ${args.map(fmt).join(" ")}`),
+                            error: (...args: any[]) => logs.push(`[error] ${args.map(fmt).join(" ")}`),
+                        };
+                        const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+                        const fn = new AsyncFunction("ea", "console", scriptText);
+                        const result = await fn(ea, consoleProxy);
+                        if (changed) {
+                            try {
+                                const elements = api.getSceneElements?.() || latestRef.current?.elements || [];
+                                const appState = api.getAppState?.() || latestRef.current?.appState || {};
+                                const files = api.getFiles?.() || latestRef.current?.files || {};
+                                post({type: "change", content: serializeScene(api, {elements, appState, files}, pathRef.current, markdownRef.current)});
+                            } catch {
+                                // onChange 可能已经发出 change，这里只兜底
+                            }
+                        }
+                        post({type: "script-result", requestId, logs, result: fmt(result === undefined ? "" : result), changed});
+                    } catch (e) {
+                        post({type: "script-error", requestId, message: String((e as Error)?.message || e)});
+                    }
+                })();
+                return;
+            }
             if (msg.type === "save-request") {
                 try {
                     post({type: "scene", requestId: msg.requestId, content: serializeScene(apiRef.current, latestRef.current, pathRef.current, markdownRef.current)});

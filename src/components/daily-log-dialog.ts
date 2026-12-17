@@ -15,6 +15,7 @@ import {
     addDaysOf,
     type DailyLogEntry,
 } from "../utils/daily-log";
+import {barChartSVG, lineChartSVG} from "../utils/charts";
 
 const RANGE_OPTIONS = [7, 14, 30] as const;
 
@@ -64,11 +65,14 @@ function pointText(n: number, metric: ChartMetric): string {
     return metric === "weight" || metric === "sleepHours" ? String(Math.round(n * 10) / 10) : String(Math.round(n));
 }
 
+type ChartStyle = "line" | "area" | "bar";
+
 function metricTrend(
     series: SeriesCell[],
     metric: ChartMetric,
     width = 680,
     height = 150,
+    style: ChartStyle = "line",
 ): string {
     const meta = CHART_METRICS.find(m => m.key === metric) || CHART_METRICS[0];
     const points = series
@@ -78,39 +82,25 @@ function metricTrend(
     if (points.length < 2) {
         return `<div class="syfe-dlog__chart-cell"><div class="syfe-dlog__chart-head"><span>${meta.label}趋势</span></div><div class="syfe-dlog__chart-empty">再记录 1 次${meta.label}，就能看到趋势。</div></div>`;
     }
-    const padX = width < 400 ? 28 : 34;
-    const padY = height < 130 ? 18 : 24;
     const values = points.map(p => p.value);
     const min = metric === "weight" || metric === "sleepHours" ? Math.min(...values) : 0;
     const max = Math.max(...values);
-    const span = max - min || 1;
-    const x = (i: number) => padX + (i / Math.max(1, series.length - 1)) * (width - padX * 2);
-    const y = (v: number) => padY + ((max - v) / span) * (height - padY * 2);
-    const polyline = points.map(p => `${x(p.i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
-    const dots = points.map(p => `<circle cx="${x(p.i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3"><title>${p.date} · ${pointText(p.value, metric)} ${meta.unit}</title></circle>`).join("");
-    const grid = [0, 0.5, 1].map(t => {
-        const yy = padY + t * (height - padY * 2);
-        const value = metric === "weight" || metric === "sleepHours"
-            ? Math.round((max - t * span) * 10) / 10
-            : Math.round(max - t * span);
-        return `<line x1="${padX}" y1="${yy}" x2="${width - padX}" y2="${yy}"></line><text x="4" y="${yy + 4}">${value}</text>`;
-    }).join("");
-    const first = points[0];
-    const last = points[points.length - 1];
-    return `<div class="syfe-dlog__chart-cell"><div class="syfe-dlog__chart-head"><span>${meta.label}趋势</span><span>${pointText(min, metric)}–${pointText(max, metric)} ${meta.unit}</span></div>
-        <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
-            <g class="syfe-dlog__chart-grid">${grid}</g>
-            <polyline class="syfe-dlog__chart-line" points="${polyline}"></polyline>
-            <g class="syfe-dlog__chart-dots">${dots}</g>
-            <text class="syfe-dlog__chart-label" x="${padX}" y="${height - 4}">${first.date.slice(5)} · ${pointText(first.value, metric)}${meta.unit}</text>
-            <text class="syfe-dlog__chart-label syfe-dlog__chart-label--end" x="${width - padX}" y="${height - 4}">${last.date.slice(5)} · ${pointText(last.value, metric)}${meta.unit}</text>
-        </svg></div>`;
+    const chartPoints = series.map(cell => ({
+        label: cell.date.slice(5),
+        value: metricValue(cell, metric),
+    }));
+    const chartHeight = Math.max(110, Math.min(220, height));
+    const svg = style === "bar"
+        ? barChartSVG(chartPoints, {width: Math.max(260, width), height: chartHeight, color: "var(--b3-theme-primary, #4c8bff)", unit: ` ${meta.unit}`})
+        : lineChartSVG(chartPoints, {width: Math.max(260, width), height: chartHeight, color: "var(--b3-theme-primary, #4c8bff)", area: style === "area", unit: ` ${meta.unit}`});
+    return `<div class="syfe-dlog__chart-cell"><div class="syfe-dlog__chart-head"><span>${meta.label}趋势 · ${style === "bar" ? "柱状" : style === "area" ? "面积" : "折线"}</span><span>${pointText(min, metric)}–${pointText(max, metric)} ${meta.unit}</span></div>${svg}</div>`;
 }
 
 export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): void {
     let range: number = RANGE_OPTIONS[0];
     let entries: DailyLogEntry[] = [];
     let chartMetric: ChartView = "weight";
+    let chartStyle: ChartStyle = "line";
 
     const dialog = new Dialog({
         title: "每日记录（体重 / 运动 / 学习 / 支出 / 睡眠 / 饮水）",
@@ -137,6 +127,11 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
             <div class="syfe-dlog__chart-tabs">
                 ${CHART_METRICS.map(m => `<button class="b3-button b3-button--text" data-metric="${m.key}">${m.label}</button>`).join("")}
                 <button class="b3-button b3-button--text" data-metric="all">全部</button>
+                <span class="syfe-dlog__chart-modes">
+                    <button class="b3-button b3-button--text" data-chart-style="line">折线</button>
+                    <button class="b3-button b3-button--text" data-chart-style="area">面积</button>
+                    <button class="b3-button b3-button--text" data-chart-style="bar">柱状</button>
+                </span>
             </div>
             <div class="syfe-dlog__chart"></div>
             <div class="syfe-dlog__list"></div>
@@ -204,11 +199,14 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 : `<span class="syfe-dlog__delta-label">前 ${range} 天没有记录，暂无对比</span>`}</div>`;
 
         chartEl.innerHTML = chartMetric === "all"
-            ? `<div class="syfe-dlog__chart-multi">${CHART_METRICS.map(m => metricTrend(summary.series, m.key, 320, 110)).join("")}</div>`
-            : metricTrend(summary.series, chartMetric);
+            ? `<div class="syfe-dlog__chart-multi">${CHART_METRICS.map(m => metricTrend(summary.series, m.key, 320, 110, chartStyle)).join("")}</div>`
+            : metricTrend(summary.series, chartMetric, 680, 150, chartStyle);
 
         const tabs = root.querySelectorAll<HTMLElement>("[data-metric]");
         tabs.forEach(tab => tab.classList.toggle("syfe-dlog__chart-tab-active", tab.dataset.metric === chartMetric));
+        root.querySelectorAll<HTMLElement>("[data-chart-style]").forEach(btn => {
+            btn.classList.toggle("syfe-dlog__chart-tab-active", btn.dataset.chartStyle === chartStyle);
+        });
 
         // 明细倒序：最近的在上
         const rows = summary.series.slice().reverse().map(cell => {
@@ -307,6 +305,12 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
     });
 
     (root.querySelector(".syfe-dlog__chart-tabs") as HTMLElement | null)?.addEventListener("click", (e: MouseEvent) => {
+        const styleBtn = (e.target as HTMLElement)?.closest("[data-chart-style]") as HTMLElement | null;
+        if (styleBtn) {
+            chartStyle = (styleBtn.dataset.chartStyle as ChartStyle) || "line";
+            render();
+            return;
+        }
         const btn = (e.target as HTMLElement)?.closest("[data-metric]") as HTMLElement | null;
         if (!btn) return;
         chartMetric = (btn.dataset.metric as ChartView) || "weight";
