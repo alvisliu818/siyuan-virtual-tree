@@ -49,6 +49,7 @@ import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
 import {createLanDetailLogTabConfig, openLanDetailLogTab, repairOrphanLanLogTabs} from "./tabs/lan-detail-log-tab";
 import {cleanupSystemShareStaging} from "./utils/system-share";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
+import {switchDashboardIndex, switchDashboardRelative} from "./tabs/start-dashboard";
 import {createJournalsTabConfig, openJournals, repairOrphanJournalsTabs} from "./tabs/journals-tab";
 import {JOURNALS_CONFIG_CHANGED_EVENT} from "./journals/view";
 import {createTerminalTabConfig, openTerminalTab, applyTerminalStatusBarVisibility} from "./tabs/terminal-tab";
@@ -1469,6 +1470,52 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "newCanvas",
             hotkey: "",
             callback: () => void createNewCanvas(this as any),
+        });
+        // 命令:起始页 / 今日概览与仪表盘切换（可在思源设置里自定义快捷键）
+        this.addCommand({
+            langKey: "startHome",
+            hotkey: "",
+            callback: () => this.openStart(),
+        });
+        const openDashboardAt = (index: number) => {
+            this.openStart();
+            window.setTimeout(() => {
+                if (!switchDashboardIndex(index)) showMessage(`第 ${index + 1} 个仪表盘不存在`, 2200, "info");
+            }, 80);
+        };
+        const switchDashboardAt = (index: number) => {
+            if (!switchDashboardIndex(index)) {
+                if (index === 0) openDashboardAt(0);
+                else showMessage(`第 ${index + 1} 个仪表盘不存在`, 2200, "info");
+            }
+        };
+        for (let i = 0; i < 9; i++) {
+            this.addCommand({
+                langKey: `dashboardOpen${i + 1}`,
+                langText: `打开仪表盘 ${i + 1}`,
+                hotkey: "",
+                callback: () => openDashboardAt(i),
+            });
+            this.addCommand({
+                langKey: `dashboardSwitch${i + 1}`,
+                langText: `切换到仪表盘 ${i + 1}`,
+                hotkey: "",
+                callback: () => switchDashboardAt(i),
+            });
+        }
+        this.addCommand({
+            langKey: "dashboardNext",
+            hotkey: "",
+            callback: () => {
+                if (!switchDashboardRelative(1)) showMessage("没有可切换的仪表盘", 2200, "info");
+            },
+        });
+        this.addCommand({
+            langKey: "dashboardPrev",
+            hotkey: "",
+            callback: () => {
+                if (!switchDashboardRelative(-1)) showMessage("没有可切换的仪表盘", 2200, "info");
+            },
         });
         const runCanvasPaletteCommand = (action: string) => {
             const result = runActiveCanvasCommand(action);
