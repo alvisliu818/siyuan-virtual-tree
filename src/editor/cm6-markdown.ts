@@ -48,6 +48,7 @@ import {cm6ChineseWordSelect} from "./cm6-chinese-word";
 import {cm6LogseqBlocks} from "./cm6-logseq";
 import {BLOCK_FONT_FAMILY, BLOCK_FONT_SIZE, BLOCK_LINE_HEIGHT} from "./monaco-block";
 import {getLinkIndex} from "../utils/wikilink";
+import {readTextFile} from "../api/file";
 import {searchBlocksForRef} from "../utils/backlink";
 import {getBoolSetting} from "../settings/user-settings";
 import {attachHoverEditor} from "./cm6-hover-editor";
@@ -809,6 +810,7 @@ function wikilinkCompletionSource(withBlocks: boolean, format: BlockRefFormat) {
     return async (context: CompletionContext): Promise<CompletionResult | null> => {
         const before = context.matchBefore(/\[\[([^\[\]]*)$/);
         if (!before) return null;
+        if (/\.canvas#[^\[\]]*$/i.test(before.text)) return null; // 交给画布节点补全
         const queryFrom = before.from + 2; // 越过 [[:筛选只针对触发符后的输入
         const rawQuery = context.state.sliceDoc(queryFrom, before.to).trim();
         const query = rawQuery.toLowerCase();
@@ -859,6 +861,78 @@ function wikilinkCompletionSource(withBlocks: boolean, format: BlockRefFormat) {
         }
         if (options.length === 0) return null;
         // 选中后整体替换 [[query;内置过滤对含 [[ 的 pattern 必然全灭 → filter:false
+        return {from: before.from, options, filter: false};
+    };
+}
+
+// ===== [[画布.canvas# 单节点嵌入补全 =====
+// 输入 [[xxx.canvas# 时读取该画布 JSON，列出节点 ID 与文本/文件名，选中插入 [[xxx.canvas#节点ID]]。
+function canvasNodeRefCompletionSource() {
+    return async (context: CompletionContext): Promise<CompletionResult | null> => {
+        const before = context.matchBefore(/\[\[([^\[\]#|]+\.canvas)#([^\[\]]*)$/i);
+        if (!before) return null;
+        const rawTarget = before.text.slice(2, before.text.lastIndexOf("#")).trim();
+        const query = before.text.slice(before.text.lastIndexOf("#") + 1).trim().toLowerCase();
+        if (!rawTarget) return null;
+        const targetNorm = rawTarget.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+        const targetLower = targetNorm.toLowerCase();
+        const index = await getLinkIndex();
+        const candidates: string[] = [];
+        const pushPath = (p: string) => {
+            const norm = String(p || "").replace(/\\/g, "/");
+            if (!/\.canvas$/i.test(norm)) return;
+            if (!candidates.includes(norm)) candidates.push(norm);
+        };
+        for (const map of [index.byName, index.byStem]) {
+            for (const [, paths] of map) {
+                for (const p of paths) {
+                    const norm = String(p || "").replace(/\\/g, "/");
+                    if (!/\.canvas$/i.test(norm)) continue;
+                    const lower = norm.toLowerCase();
+                    const base = lower.split("/").pop() || "";
+                    if (lower === targetLower || lower.endsWith("/" + targetLower) || base === targetLower) pushPath(norm);
+                }
+            }
+        }
+        if (!candidates.length) return null;
+        let parsed: any = null;
+        let matchedPath = candidates[0];
+        for (const p of candidates.slice(0, 3)) {
+            try {
+                const txt = await readTextFile(p);
+                const obj = JSON.parse(txt || "{}");
+                if (obj && Array.isArray(obj.nodes)) {
+                    parsed = obj;
+                    matchedPath = p;
+                    break;
+                }
+            } catch {
+                // 尝试下一个同名画布
+            }
+        }
+        if (!parsed) return null;
+        const options: Completion[] = [];
+        for (const n of parsed.nodes) {
+            if (!n || !n.id) continue;
+            const id = String(n.id);
+            let label = "";
+            if (n.type === "text" && n.text) label = String(n.text);
+            else if (n.type === "file" && n.file) label = String(n.file).split("/").pop() || String(n.file);
+            else if (n.type === "link" && n.url) label = String(n.url);
+            else if (n.type === "group" && n.label) label = String(n.label);
+            else label = `${n.type || "节点"} ${id.slice(0, 6)}`;
+            label = label.replace(/\s+/g, " ").trim().slice(0, 48) || id;
+            if (query && !id.toLowerCase().includes(query) && !label.toLowerCase().includes(query)) continue;
+            options.push({
+                label,
+                detail: `${n.type || "node"} · ${id}`,
+                apply: `[[${rawTarget}#${id}]]`,
+                type: "canvas-node",
+                boost: id.toLowerCase() === query ? 99 : 0,
+            });
+            if (options.length >= 32) break;
+        }
+        if (!options.length) return null;
         return {from: before.from, options, filter: false};
     };
 }
@@ -1096,6 +1170,8 @@ export function createCm6MarkdownEditor(
             // [[ 混合补全(文件 + 思源块)+ (( 思源块引用补全(override = 本编辑器仅有的
             // 补全源;TTL 缓存索引/SQL 搜索,键入不重扫)——两态同挂,只读态无键入自然不触发
             autocompletion({override: [
+                // 单节点嵌入补全优先；普通 [[ 文件补全对 .canvas# 主动让位
+                canvasNodeRefCompletionSource(),
                 // 块检索始终可用;预览开关只管卡片渲染(关闭后仍只显示链接)
                 wikilinkCompletionSource(true, opts.blockRefFormat ?? "markdown"),
                 blockRefCompletionSource(opts.blockRefFormat ?? "markdown"),
