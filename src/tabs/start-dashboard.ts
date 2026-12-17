@@ -26,6 +26,7 @@ import {
     refreshHearthExtraCards,
 } from "../utils/hearth-extra-cards";
 import {cachedIcsEvents} from "../utils/hearth-extra-feeds";
+import {isMobileFrontend} from "../utils/platform";
 
 interface DashTaskRow {
     text: string;
@@ -1315,6 +1316,63 @@ async function loadDashboardTasks(plugin: any): Promise<void> {
 const DASH_LAYOUT_STORAGE = "syfe-dashboard-layout-v1";
 const DASH_FREE_STORAGE = "syfe-dashboard-free-v1";
 const DASH_PANELS_STORAGE = "syfe-dashboard-panels-v1";
+const DASH_GLOBAL_SEARCH_LS = "syfe-dashboard-global-search-v1";
+const DASH_MOBILE_SETTINGS_LS = "syfe-dashboard-mobile-v1";
+
+interface DashMobileSettings {
+    /** auto: 桌面完整 / 移动端均衡；也可强制 full / balanced / lite */
+    perf: "auto" | "full" | "balanced" | "lite";
+    /** 窄屏 / 移动端全宽搜索（搜索框独占一行，自定义按钮缩为图标） */
+    fullSearch: boolean;
+    /** 移动端搜索模式：只保留搜索区，隐藏下方仪表盘内容 */
+    searchOnly: boolean;
+}
+
+function normalizeDashMobileSettings(raw: any): DashMobileSettings {
+    const perf = raw?.perf === "full" || raw?.perf === "balanced" || raw?.perf === "lite" ? raw.perf : "auto";
+    return {
+        perf,
+        fullSearch: raw?.fullSearch !== false,
+        searchOnly: raw?.searchOnly === true,
+    };
+}
+
+export function loadDashMobileSettings(): DashMobileSettings {
+    try {
+        return normalizeDashMobileSettings(JSON.parse(localStorage.getItem(DASH_MOBILE_SETTINGS_LS) || "null"));
+    } catch {
+        return normalizeDashMobileSettings(null);
+    }
+}
+
+export function saveDashMobileSettings(next: Partial<DashMobileSettings>): DashMobileSettings {
+    const merged = normalizeDashMobileSettings({...loadDashMobileSettings(), ...next});
+    try {
+        localStorage.setItem(DASH_MOBILE_SETTINGS_LS, JSON.stringify(merged));
+    } catch { /* ignore */ }
+    try {
+        window.dispatchEvent(new CustomEvent(DASH_PANELS_CHANGED_EVENT));
+    } catch { /* ignore */ }
+    return merged;
+}
+
+export function loadDashGlobalSearchDefault(): "show" | "hide" {
+    try {
+        return localStorage.getItem(DASH_GLOBAL_SEARCH_LS) === "hide" ? "hide" : "show";
+    } catch {
+        return "show";
+    }
+}
+
+export function saveDashGlobalSearchDefault(value: "show" | "hide"): void {
+    try {
+        if (value === "hide") localStorage.setItem(DASH_GLOBAL_SEARCH_LS, "hide");
+        else localStorage.removeItem(DASH_GLOBAL_SEARCH_LS);
+    } catch { /* ignore */ }
+    try {
+        window.dispatchEvent(new CustomEvent(DASH_PANELS_CHANGED_EVENT));
+    } catch { /* ignore */ }
+}
 
 interface DashPanelAppearance {
     bgMode: "none" | "color" | "image" | "url" | "wallpaper" | "sky";
@@ -1775,17 +1833,18 @@ function normalizeCardStyles(raw: any): Record<string, DashCardStyle> {
 
 interface FreeLayoutState {
     enabled: boolean;
-    positions: Record<string, {x: number; y: number; w?: number}>;
+    positions: Record<string, {x: number; y: number; w?: number; h?: number}>;
 }
 
 function normalizeFreeState(raw: any): FreeLayoutState {
-    const positions: Record<string, {x: number; y: number; w?: number}> = {};
+    const positions: Record<string, {x: number; y: number; w?: number; h?: number}> = {};
     if (raw && typeof raw.positions === "object" && raw.positions) {
         for (const key of Object.keys(raw.positions)) {
             const p = raw.positions[key];
             if (p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))) {
-                const item: {x: number; y: number; w?: number} = {x: Number(p.x), y: Number(p.y)};
+                const item: {x: number; y: number; w?: number; h?: number} = {x: Number(p.x), y: Number(p.y)};
                 if (Number.isFinite(Number(p.w)) && Number(p.w) > 0) item.w = Math.max(180, Number(p.w));
+                if (Number.isFinite(Number(p.h)) && Number(p.h) > 0) item.h = Math.max(80, Number(p.h));
                 positions[key] = item;
             }
         }
@@ -1814,7 +1873,7 @@ interface SharedPinEntry {
     viewRotate?: number;
     viewSwipe?: boolean;
     style?: DashCardStyle;
-    pos?: {x: number; y: number; w?: number};
+    pos?: {x: number; y: number; w?: number; h?: number};
 }
 
 interface DashPanelsState {
@@ -1854,8 +1913,9 @@ function normalizeSharedPins(raw: any): Record<string, SharedPinEntry> {
         const normStyle = normalizeCardStyles({[key]: e.style})[key];
         if (normStyle) entry.style = normStyle;
         if (e.pos && Number.isFinite(Number(e.pos.x)) && Number.isFinite(Number(e.pos.y))) {
-            const pos: {x: number; y: number; w?: number} = {x: Math.max(0, Number(e.pos.x)), y: Math.max(0, Number(e.pos.y))};
+            const pos: {x: number; y: number; w?: number; h?: number} = {x: Math.max(0, Number(e.pos.x)), y: Math.max(0, Number(e.pos.y))};
             if (Number.isFinite(Number(e.pos.w)) && Number(e.pos.w) >= 180) pos.w = Number(e.pos.w);
+            if (Number.isFinite(Number(e.pos.h)) && Number(e.pos.h) >= 80) pos.h = Number(e.pos.h);
             entry.pos = pos;
         }
         out[key] = entry;
@@ -1912,16 +1972,18 @@ function buildSharedPinEntry(st: DashPanelsState, key: string, cardEl?: HTMLElem
     if (style) entry.style = {...style};
     if (panel.free?.enabled && cardEl) {
         entry.pos = {x: Math.max(0, cardEl.offsetLeft), y: Math.max(0, cardEl.offsetTop), w: cardEl.offsetWidth};
+        if (cardEl.classList.contains("has-free-height")) entry.pos.h = cardEl.offsetHeight;
     }
     return entry;
 }
 
-function saveSharedPinPos(key: string, pos: {x: number; y: number; w?: number}): void {
+function saveSharedPinPos(key: string, pos: {x: number; y: number; w?: number; h?: number}): void {
     const st = loadPanelsState();
     const entry = st.sharedPins?.[key];
     if (!entry) return;
-    const next: {x: number; y: number; w?: number} = {x: Math.max(0, pos.x), y: Math.max(0, pos.y)};
+    const next: {x: number; y: number; w?: number; h?: number} = {x: Math.max(0, pos.x), y: Math.max(0, pos.y)};
     if (pos.w && pos.w >= 180) next.w = pos.w;
+    if (pos.h && pos.h >= 80) next.h = pos.h;
     entry.pos = next;
     savePanelsState(st);
 }
@@ -1987,7 +2049,10 @@ export const DASH_PANELS_CHANGED_EVENT = "syfe-dash-panels-changed";
 
 /** 当前面板的搜索区是否可见（供新标签页同步顶部搜索 / 操作栏）。 */
 export function getActiveDashSearchVisible(): boolean {
-    return activeDashAppearance().searchVisible !== "hide";
+    const ap = activeDashAppearance();
+    if (ap.searchVisible === "show") return true;
+    if (ap.searchVisible === "hide") return false;
+    return loadDashGlobalSearchDefault() !== "hide";
 }
 
 function activeDashPanel(st: DashPanelsState = loadPanelsState()): DashPanel {
@@ -2002,7 +2067,7 @@ function activeDashAppearance(): DashPanelAppearance {
 export function getActiveDashSearchChrome(): {visible: boolean; placeholder: string; chips: boolean; btnLabel: string; btnUrl: string} {
     const ap = activeDashAppearance();
     return {
-        visible: ap.searchVisible !== "hide",
+        visible: getActiveDashSearchVisible(),
         placeholder: ap.searchPlaceholder || "",
         chips: ap.searchChips !== false,
         btnLabel: ap.searchCustomBtnLabel || "",
@@ -2194,8 +2259,9 @@ function applyFreeLayout(dash: HTMLElement | null, st: FreeLayoutState): void {
             card.style.left = "";
             card.style.top = "";
             card.style.width = "";
+            card.style.height = "";
             card.style.display = "";
-            card.classList.remove("is-merge-left", "is-merge-right", "is-merge-top", "is-merge-bottom");
+            card.classList.remove("is-merge-left", "is-merge-right", "is-merge-top", "is-merge-bottom", "has-free-height");
         });
         dash.style.height = "";
         dash.style.minHeight = "";
@@ -2229,6 +2295,13 @@ function applyFreeLayout(dash: HTMLElement | null, st: FreeLayoutState): void {
         pos.x = Math.max(0, Math.min(Math.max(0, width - w), pos.x));
         card.style.left = `${pos.x}px`;
         card.style.top = `${pos.y}px`;
+        if (pos.h && pos.h >= 80) {
+            card.style.height = `${Math.round(pos.h)}px`;
+            card.classList.add("has-free-height");
+        } else {
+            card.style.height = "";
+            card.classList.remove("has-free-height");
+        }
     }
     updateFreeDashHeight(dash);
     saveFreeState(st);
@@ -2371,7 +2444,14 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
         </div>
         <div class="syfe-dash-card-head">${switcher}<div class="syfe-start__dash-title">${esc(titleText)}${hint}</div><button type="button" class="syfe-dash-narrow-expand" data-dash-action="narrow-expand" title="展开 / 收起这张卡片">▸ 展开</button></div>
         ${activeDef.body(plugin)}
-        <span class="syfe-dash-card-resize" data-dash-resize title="自由画布下拖动调整宽度"></span>
+        <span class="syfe-dash-resize-handle syfe-dash-resize-handle--e" data-dash-resize="e" title="拖动调整宽度（右边缘）"></span>
+        <span class="syfe-dash-resize-handle syfe-dash-resize-handle--w" data-dash-resize="w" title="拖动调整宽度（左边缘）"></span>
+        <span class="syfe-dash-resize-handle syfe-dash-resize-handle--n" data-dash-resize="n" title="拖动调整高度（上边缘）"></span>
+        <span class="syfe-dash-resize-handle syfe-dash-resize-handle--s" data-dash-resize="s" title="拖动调整高度（下边缘）"></span>
+        <span class="syfe-dash-resize-handle syfe-dash-resize-handle--ne" data-dash-resize="ne" title="拖动调整大小（右上角）"></span>
+        <span class="syfe-dash-resize-handle syfe-dash-resize-handle--nw" data-dash-resize="nw" title="拖动调整大小（左上角）"></span>
+        <span class="syfe-dash-resize-handle syfe-dash-resize-handle--se" data-dash-resize="se" title="拖动调整大小（右下角）"></span>
+        <span class="syfe-dash-resize-handle syfe-dash-resize-handle--sw" data-dash-resize="sw" title="拖动调整大小（左下角）"></span>
         <span class="syfe-dash-narrow-resize" data-dash-narrow-resize title="拖动调整窄屏卡片高度"></span>
     </div>`;
 }
@@ -2425,7 +2505,9 @@ export function startDashboardSectionHTML(plugin?: any): string {
             ? `<img class="syfe-dash-title-icon is-image" src="${esc(resolveDashBgImage(iconRaw))}" alt="">`
             : `<span class="syfe-dash-title-icon is-text">${esc(iconRaw)}</span>`)
         : `<svg><use xlink:href="#iconCalendar"></use></svg>`;
-    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${ap.maxWidth > 0 ? " has-dash-maxw" : ""}${ap.rowHeight > 0 ? " has-row-height" : ""}${ap.chromeHover ? " chrome-hover" : ""}${dashPhonePreview ? " is-phone-preview" : ""}`;
+    const mobileCfg = loadDashMobileSettings();
+    const perf = mobileCfg.perf === "auto" ? (isMobileFrontend() ? "balanced" : "full") : mobileCfg.perf;
+    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${ap.maxWidth > 0 ? " has-dash-maxw" : ""}${ap.rowHeight > 0 ? " has-row-height" : ""}${ap.chromeHover ? " chrome-hover" : ""}${perf !== "full" ? ` perf-${perf}` : ""}${dashPhonePreview ? " is-phone-preview" : ""}`;
     return `<section class="${sectionClass}" data-section="dashboard" data-dash-design="${ap.design}"${ap.design === "terminal" ? ' tabindex="0"' : ""} style="${sectionStyle}">
         ${bgHtml}
         <div class="syfe-start__section-head">
@@ -2681,36 +2763,98 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
             e.preventDefault();
             const rst = loadFreeState();
             const rKey = rCard.dataset.dashCard || "";
+            const dir = String(resizeHandle.dataset.dashResize || "e").toLowerCase();
+            const canW = dir.includes("e") || dir.includes("w");
+            const canH = dir.includes("n") || dir.includes("s");
             const origW = rCard.offsetWidth;
+            const origH = rCard.offsetHeight;
+            const origX = rCard.offsetLeft;
+            const origY = rCard.offsetTop;
             const startX = e.clientX;
+            const startY = e.clientY;
             const maxW = rDash.clientWidth || rDash.parentElement?.clientWidth || 1200;
-            rCard.classList.add("is-free-resizing");
-            const onResizeMove = (ev: PointerEvent) => {
-                let nw = Math.max(180, Math.min(maxW, origW + ev.clientX - startX));
-                // 宽度吸附到其他卡片边缘与板边
-                let bestW = nw;
-                let bestD = 8.01;
-                const candidates: number[] = [maxW];
+            const minW = 180;
+            const minH = 80;
+            const snapTargets = (axis: "x" | "y"): number[] => {
+                const out: number[] = [0];
                 rDash.querySelectorAll<HTMLElement>("[data-dash-card]").forEach(o => {
                     if (o === rCard || o.dataset.hidden === "true" || o.style.display === "none") return;
-                    candidates.push(o.offsetLeft - rCard.offsetLeft, o.offsetLeft + o.offsetWidth - rCard.offsetLeft);
+                    if (axis === "x") {
+                        out.push(o.offsetLeft, o.offsetLeft + o.offsetWidth);
+                    } else {
+                        out.push(o.offsetTop, o.offsetTop + o.offsetHeight);
+                    }
                 });
-                for (const v of candidates) {
-                    if (v < 180 || v > maxW) continue;
-                    const d = Math.abs(v - nw);
-                    if (d < bestD) { bestD = d; bestW = v; }
+                return out;
+            };
+            const snapVal = (val: number, targets: number[], threshold = 8.01): number => {
+                let best = val;
+                let bestD = threshold;
+                for (const t of targets) {
+                    const d = Math.abs(t - val);
+                    if (d < bestD) { bestD = d; best = t; }
                 }
-                nw = Math.round(bestW);
-                rCard.style.width = `${nw}px`;
+                return best;
+            };
+            rCard.classList.add("is-free-resizing");
+            const onResizeMove = (ev: PointerEvent) => {
+                const dx = ev.clientX - startX;
+                const dy = ev.clientY - startY;
+                if (canW) {
+                    if (dir.includes("w")) {
+                        const rightEdge = origX + origW;
+                        let nw = Math.max(minW, Math.min(origW - dx, rightEdge));
+                        let left = rightEdge - nw;
+                        left = Math.round(snapVal(left, snapTargets("x")));
+                        left = Math.max(0, Math.min(rightEdge - minW, left));
+                        nw = rightEdge - left;
+                        rCard.style.left = `${left}px`;
+                        rCard.style.width = `${nw}px`;
+                    } else {
+                        let nw = Math.max(minW, Math.min(maxW - origX, origW + dx));
+                        const right = Math.round(snapVal(origX + nw, [...snapTargets("x"), maxW]));
+                        nw = Math.max(minW, Math.min(maxW - origX, right - origX));
+                        rCard.style.left = `${origX}px`;
+                        rCard.style.width = `${nw}px`;
+                    }
+                }
+                if (canH) {
+                    rCard.classList.add("has-free-height");
+                    if (dir.includes("n")) {
+                        const bottomEdge = origY + origH;
+                        let nh = Math.max(minH, Math.min(origH - dy, bottomEdge));
+                        let top = bottomEdge - nh;
+                        top = Math.round(snapVal(top, snapTargets("y")));
+                        top = Math.max(0, Math.min(bottomEdge - minH, top));
+                        nh = bottomEdge - top;
+                        rCard.style.top = `${top}px`;
+                        rCard.style.height = `${nh}px`;
+                    } else {
+                        let nh = Math.max(minH, origH + dy);
+                        const bottom = Math.round(snapVal(origY + nh, snapTargets("y")));
+                        nh = Math.max(minH, bottom - origY);
+                        rCard.style.height = `${nh}px`;
+                    }
+                } else if (canW && rCard.classList.contains("has-free-height")) {
+                    rCard.style.height = `${origH}px`;
+                }
                 updateFreeDashHeight(rDash);
             };
             const onResizeUp = () => {
                 window.removeEventListener("pointermove", onResizeMove);
                 window.removeEventListener("pointerup", onResizeUp);
                 rCard.classList.remove("is-free-resizing");
-                rst.positions[rKey] = {...(rst.positions[rKey] || {x: rCard.offsetLeft, y: rCard.offsetTop}), x: rCard.offsetLeft, y: rCard.offsetTop, w: rCard.offsetWidth};
+                const prev = rst.positions[rKey] || {x: rCard.offsetLeft, y: rCard.offsetTop};
+                const nextPos: {x: number; y: number; w?: number; h?: number} = {
+                    ...prev,
+                    x: rCard.offsetLeft,
+                    y: rCard.offsetTop,
+                    w: rCard.offsetWidth,
+                };
+                if (canH) nextPos.h = Math.max(minH, rCard.offsetHeight);
+                rst.positions[rKey] = nextPos;
                 saveFreeState(rst);
-                if (rCard.dataset.sharedPin === "true") saveSharedPinPos(rKey, {x: rCard.offsetLeft, y: rCard.offsetTop, w: rCard.offsetWidth});
+                if (rCard.dataset.sharedPin === "true") saveSharedPinPos(rKey, nextPos);
                 updateFreeDashHeight(rDash);
             };
             window.addEventListener("pointermove", onResizeMove);
@@ -2743,7 +2887,10 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
             card.classList.remove("is-free-dragging");
             st.positions[key] = {...(st.positions[key] || {}), x: card.offsetLeft, y: card.offsetTop, w: card.offsetWidth};
             saveFreeState(st);
-            if (card.dataset.sharedPin === "true") saveSharedPinPos(key, {x: card.offsetLeft, y: card.offsetTop, w: card.offsetWidth});
+            if (card.dataset.sharedPin === "true") {
+                const prevShared = loadPanelsState().sharedPins?.[key]?.pos;
+                saveSharedPinPos(key, {x: card.offsetLeft, y: card.offsetTop, w: card.offsetWidth, ...(prevShared?.h ? {h: prevShared.h} : {})});
+            }
             updateFreeDashHeight(dash);
         };
         window.addEventListener("pointermove", onMove);
@@ -3019,6 +3166,8 @@ function openClockSettingsDialog(plugin: any): void {
 
 function openDashAppearanceDialog(plugin: any): void {
     const cur = activeDashAppearance();
+    const globalSearchHide = loadDashGlobalSearchDefault() === "hide";
+    const mobileCfg = loadDashMobileSettings();
     const dlg = new Dialog({
         title: "面板外观（背景与毛玻璃）",
         width: "500px",
@@ -3081,10 +3230,20 @@ function openDashAppearanceDialog(plugin: any): void {
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-mobilestack"${cur.mobileStack ? " checked" : ""}><span>窄屏时重排为单列（卡片全宽，按桌面阅读顺序）</span></label>
             <label class="syfe-clock-setting"><span>窄屏阈值</span><input type="number" class="b3-text-field" id="syfe-dap-narrowbelow" min="320" max="1400" step="10" value="${cur.narrowBelow}" style="width:90px"><span>px</span></label>
             <label class="syfe-clock-setting"><span>本面板搜索区</span><select class="b3-select" id="syfe-dap-searchvis">
-                <option value="inherit"${cur.searchVisible === "inherit" ? " selected" : ""}>跟随默认（显示）</option>
+                <option value="inherit"${cur.searchVisible === "inherit" ? " selected" : ""}>跟随全库默认（当前：${globalSearchHide ? "隐藏" : "显示"}）</option>
                 <option value="show"${cur.searchVisible === "show" ? " selected" : ""}>显示</option>
                 <option value="hide"${cur.searchVisible === "hide" ? " selected" : ""}>隐藏（搜索、筛选与操作栏）</option>
             </select></label>
+            <div class="syfe-dap-sep">全库默认与移动端（全库共用）</div>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-globalsearchhide"${globalSearchHide ? " checked" : ""}><span>全库默认隐藏搜索区（各面板「跟随全库默认」时生效）</span></label>
+            <label class="syfe-clock-setting"><span>移动端性能档位</span><select class="b3-select" id="syfe-dap-mobileperf">
+                <option value="auto"${mobileCfg.perf === "auto" ? " selected" : ""}>自动（桌面完整 / 移动端均衡）</option>
+                <option value="full"${mobileCfg.perf === "full" ? " selected" : ""}>完整（全部动画 / 模糊 / 背景）</option>
+                <option value="balanced"${mobileCfg.perf === "balanced" ? " selected" : ""}>均衡（关闭背景动画与漂移）</option>
+                <option value="lite"${mobileCfg.perf === "lite" ? " selected" : ""}>轻量（再关闭毛玻璃模糊与动态背景）</option>
+            </select></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-mobilefullsearch"${mobileCfg.fullSearch ? " checked" : ""}><span>窄屏 / 移动端全宽搜索（搜索框独占一行，自定义按钮缩为图标）</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-mobilesearchonly"${mobileCfg.searchOnly ? " checked" : ""}><span>移动端搜索模式（只保留搜索区与操作栏，隐藏下方仪表盘）</span></label>
             <div class="syfe-dap-sep">网格布局</div>
             <label class="syfe-clock-setting"><span>网格列数</span><input type="number" class="b3-text-field" id="syfe-dap-columns" min="1" max="4" step="1" value="${cur.columns}" style="width:90px"><span>列（宽卡仍跨满整行）</span></label>
             <label class="syfe-clock-setting"><span>卡片间距</span><input type="number" class="b3-text-field" id="syfe-dap-gap" min="6" max="32" step="2" value="${cur.gap}" style="width:90px"><span>px</span></label>
@@ -3187,6 +3346,12 @@ function openDashAppearanceDialog(plugin: any): void {
         });
         const st = loadPanelsState();
         activeDashPanel(st).appearance = next;
+        saveDashGlobalSearchDefault((root.querySelector("#syfe-dap-globalsearchhide") as HTMLInputElement | null)?.checked ? "hide" : "show");
+        saveDashMobileSettings({
+            perf: ((root.querySelector("#syfe-dap-mobileperf") as HTMLSelectElement | null)?.value as DashMobileSettings["perf"]) || "auto",
+            fullSearch: (root.querySelector("#syfe-dap-mobilefullsearch") as HTMLInputElement | null)?.checked !== false,
+            searchOnly: (root.querySelector("#syfe-dap-mobilesearchonly") as HTMLInputElement | null)?.checked === true,
+        });
         savePanelsState(st);
         dlg.destroy();
         rerenderDashboardSection(plugin);
@@ -3597,8 +3762,23 @@ function normalizePortablePanel(raw: any): DashPanel | null {
     };
 }
 
-function buildPortablePackage(kind: "dashboard" | "layout"): any {
-    const st = loadPanelsState();
+/** 分享前脱敏：移除本地/网络背景路径、图片标题图标路径与自定义搜索 URL。 */
+function sanitizeDashStateForShare(st: DashPanelsState): DashPanelsState {
+    const copy: DashPanelsState = JSON.parse(JSON.stringify(st));
+    for (const panel of copy.panels || []) {
+        const ap = panel.appearance;
+        if (!ap) continue;
+        ap.bgUrl = "";
+        ap.searchCustomBtnUrl = "";
+        if (typeof ap.titleIcon === "string" && /^(https?:|data:|blob:|file:|assets\/|data\/assets\/|\/|[A-Za-z]:[\\/])/i.test(ap.titleIcon.trim())) {
+            ap.titleIcon = "";
+        }
+    }
+    return copy;
+}
+
+function buildPortablePackage(kind: "dashboard" | "layout", privacy = false): any {
+    const st = privacy ? sanitizeDashStateForShare(loadPanelsState()) : loadPanelsState();
     if (kind === "layout") {
         return {
             format: PORTABLE_PACKAGE_FORMAT,
@@ -3655,7 +3835,7 @@ function portablePanelsFromPackage(parsed: any): DashPanel[] {
 }
 
 function openDashBackupDialog(plugin: any): void {
-    const current = () => JSON.stringify(loadPanelsState(), null, 2);
+    const formatState = (privacy: boolean) => JSON.stringify(privacy ? sanitizeDashStateForShare(loadPanelsState()) : loadPanelsState(), null, 2);
     const downloadText = (text: string, filename: string) => {
         const blob = new Blob([text], {type: "application/json"});
         const a = document.createElement("a");
@@ -3671,7 +3851,8 @@ function openDashBackupDialog(plugin: any): void {
         width: "640px",
         content: `<div class="b3-dialog__content syfe-dash-backup">
             <div class="syfe-start__dash-empty">下面是全部面板的卡片顺序、固定卡片、显隐/宽度、自由画布坐标/缩放、单卡外观、背景壁纸/天空与毛玻璃外观；可下载为 JSON 或便携包（format=3，kind=dashboard/layout），也可粘贴后导入覆盖或追加为新面板。</div>
-            <textarea class="b3-text-field syfe-dash-backup__text" id="syfe-dash-backup-json" spellcheck="false">${esc(current())}</textarea>
+            <textarea class="b3-text-field syfe-dash-backup__text" id="syfe-dash-backup-json" spellcheck="false">${esc(formatState(false))}</textarea>
+            <label class="syfe-clock-check syfe-dash-backup__privacy"><input type="checkbox" id="syfe-dash-backup-privacy"><span>脱敏导出：移除背景图片路径 / URL、标题图标路径与自定义搜索链接模板（面板备份本就不含笔记路径、日历链接与位置信息）</span></label>
             <div class="syfe-dash-backup__actions">
                 <button class="b3-button b3-button--outline" id="syfe-dash-backup-download">下载 JSON</button>
                 <button class="b3-button b3-button--outline" id="syfe-dash-package-current" title="导出当前面板为 v3 便携包">导出便携包（当前）</button>
@@ -3688,6 +3869,12 @@ function openDashBackupDialog(plugin: any): void {
     const root = dlg.element;
     const ta = root.querySelector("#syfe-dash-backup-json") as HTMLTextAreaElement;
     const status = root.querySelector("#syfe-dash-backup-status") as HTMLElement;
+    const privacyEl = root.querySelector("#syfe-dash-backup-privacy") as HTMLInputElement | null;
+    const isPrivate = () => privacyEl?.checked === true;
+    privacyEl?.addEventListener("change", () => {
+        ta.value = formatState(isPrivate());
+        status.textContent = isPrivate() ? "已启用脱敏导出：文本框与后续导出均为脱敏内容" : "已关闭脱敏导出";
+    });
     root.querySelector("#syfe-dash-backup-close")?.addEventListener("click", () => dlg.destroy());
     root.querySelector("#syfe-dash-backup-download")?.addEventListener("click", () => {
         try {
@@ -3699,7 +3886,7 @@ function openDashBackupDialog(plugin: any): void {
     });
     root.querySelector("#syfe-dash-package-current")?.addEventListener("click", () => {
         try {
-            const pkg = buildPortablePackage("dashboard");
+            const pkg = buildPortablePackage("dashboard", isPrivate());
             ta.value = JSON.stringify(pkg, null, 2);
             downloadText(ta.value, `syfe-dashboard-package-${todayKey()}.json`);
             status.textContent = `已导出便携包（当前面板，${pkg.meta.cardCount} 张可见卡片）`;
@@ -3709,7 +3896,7 @@ function openDashBackupDialog(plugin: any): void {
     });
     root.querySelector("#syfe-dash-package-all")?.addEventListener("click", () => {
         try {
-            const pkg = buildPortablePackage("layout");
+            const pkg = buildPortablePackage("layout", isPrivate());
             ta.value = JSON.stringify(pkg, null, 2);
             downloadText(ta.value, `syfe-dashboard-layout-${todayKey()}.json`);
             status.textContent = `已导出布局便携包（${pkg.meta.panelCount} 个面板）`;
@@ -3722,7 +3909,10 @@ function openDashBackupDialog(plugin: any): void {
             const sec = document.querySelector('.syfe-start__section[data-section="dashboard"]') as HTMLElement | null;
             if (!sec) throw new Error("当前不在今日概览页");
             const clone = sec.cloneNode(true) as HTMLElement;
-            clone.querySelectorAll(".syfe-dash-layout-actions,.syfe-dash-panels,.syfe-dash-card-tools,.syfe-dash-card-resize").forEach(el => el.remove());
+            clone.querySelectorAll(".syfe-dash-layout-actions,.syfe-dash-panels,.syfe-dash-card-tools,.syfe-dash-card-resize,.syfe-dash-resize-handle").forEach(el => el.remove());
+            if (isPrivate()) {
+                clone.querySelectorAll(".syfe-dash-bg__layer,img,.syfe-dash-title-icon.is-image").forEach(el => el.remove());
+            }
             let css = "";
             for (const sheet of Array.from(document.styleSheets)) {
                 try {

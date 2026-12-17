@@ -31,7 +31,7 @@ import {ICON_THEME_CHANGED_EVENT} from "../extensions/icon-theme-loader";
 import {isPlannerActive} from "../planner";
 import {PLANNER_CHANGED_EVENT} from "../planner/store";
 import {startPlannerSectionHTML, handleStartPlannerClick} from "./start-planner";
-import {startDashboardSectionHTML, handleStartDashboardClick, bindStartDashboardDrag, bindStartDashboardInput, getActiveDashSearchVisible, getActiveDashSearchChrome, DASH_PANELS_CHANGED_EVENT} from "./start-dashboard";
+import {startDashboardSectionHTML, handleStartDashboardClick, bindStartDashboardDrag, bindStartDashboardInput, getActiveDashSearchVisible, getActiveDashSearchChrome, loadDashMobileSettings, DASH_PANELS_CHANGED_EVENT} from "./start-dashboard";
 import {rankCommands, listPluginCommands, runPluginCommand} from "../utils/command-registry";
 import {listAllTags, openOrCreateNativeTagPage} from "../utils/siyuan-tags";
 import {scanPropertyNotesCached} from "../utils/property-browser";
@@ -441,7 +441,10 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                             <svg><use xlink:href="#iconAdd"></use></svg>新建思源文档
                         </button>
                         <select class="b3-select syfe-start__web-engine" title="网页搜索引擎"></select>
-                        <button class="b3-button b3-button--text syfe-start__btn" data-action="web-search" title="用所选引擎搜索当前关键词">网页搜索</button>
+                        <span class="syfe-start__web-wrap">
+                            <button class="b3-button b3-button--text syfe-start__btn" data-action="web-search" title="用所选引擎搜索当前关键词">网页搜索</button>
+                            <button class="b3-button b3-button--text syfe-start__btn syfe-start__web-arrow" data-action="web-search-menu" title="为本次搜索临时指定网页搜索引擎（不修改默认）">▾</button>
+                        </span>
                         <button class="b3-button b3-button--text syfe-start__btn syfe-start__custom-btn" data-action="dash-custom-search" title="本面板自定义搜索按钮" style="display:none;"></button>
                         <button class="b3-button b3-button--text syfe-start__btn" data-action="refresh" title="刷新列表与文件索引">刷新</button>
                     </div>
@@ -637,6 +640,14 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                         return;
                     }
                     openWebSearch(webSearchUrl(kw));
+                } else if (action === "web-search-menu") {
+                    const kw = inputEl.value.trim();
+                    if (!kw) {
+                        inputEl.focus();
+                        showMessage("先输入关键词，再选择临时搜索引擎", 1800);
+                        return;
+                    }
+                    toggleWebMenu(kw);
                 } else if (action === "dash-custom-search") {
                     const chrome = getActiveDashSearchChrome();
                     const kw = inputEl.value.trim();
@@ -943,8 +954,8 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
             }
 
             // 网页搜索 URL:优先使用搜索行所选引擎，其次配置模板（默认 Bing）；经思源浏览器插件打开,未装/未就绪时回落系统浏览器
-            function webSearchUrl(keyword: string): string {
-                const chosen = loadWebEngine();
+            function webSearchUrl(keyword: string, engineOverride?: string): string {
+                const chosen = engineOverride !== undefined ? engineOverride : loadWebEngine();
                 const tpl = chosen
                     ? engineById(chosen).tpl
                     : ((plugin.config?.startSearchWebUrl || "https://www.bing.com/search?q={q}").trim() || "https://www.bing.com/search?q={q}");
@@ -956,6 +967,41 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                 const chosen = loadWebEngine();
                 if (chosen) return engineById(chosen).label;
                 return (plugin.config?.startSearchWebUrl || "").trim() || "默认 Bing";
+            }
+            // 网页搜索按钮旁的小箭头：为本次查询临时指定搜索引擎，不写入默认设置
+            function toggleWebMenu(keyword: string): void {
+                const existing = self.element.querySelector(".syfe-start__web-menu");
+                if (existing) { existing.remove(); return; }
+                const arrow = self.element.querySelector(".syfe-start__web-arrow") as HTMLElement | null;
+                const wrap = arrow?.closest(".syfe-start__web-wrap") as HTMLElement | null;
+                if (!wrap) return;
+                const menu = document.createElement("div");
+                menu.className = "syfe-start__web-menu";
+                const items = [
+                    {id: "", label: "默认模板（设置 / Bing）"},
+                    ...WEB_ENGINES.map(e => ({id: e.id, label: e.label})),
+                ];
+                menu.innerHTML = items.map(it => `<button type="button" data-web-engine="${escapeHTML(it.id)}">${escapeHTML(it.label)}</button>`).join("");
+                wrap.appendChild(menu);
+                menu.addEventListener("click", (ev) => {
+                    const btn = (ev.target as HTMLElement).closest("[data-web-engine]") as HTMLElement | null;
+                    if (!btn) return;
+                    const engineId = btn.dataset.webEngine || "";
+                    menu.remove();
+                    openWebSearch(webSearchUrl(keyword, engineId));
+                });
+                window.setTimeout(() => {
+                    const onDown = (ev: MouseEvent) => {
+                        if (!menu.isConnected) {
+                            document.removeEventListener("mousedown", onDown);
+                            return;
+                        }
+                        if (menu.contains(ev.target as Node)) return;
+                        menu.remove();
+                        document.removeEventListener("mousedown", onDown);
+                    };
+                    document.addEventListener("mousedown", onDown);
+                }, 0);
             }
             function openWebSearch(url: string): void {
                 const bp = (window as any).browserPlugin;
@@ -1200,6 +1246,9 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                     customBtn.title = chrome.btnUrl ? "用本面板自定义链接搜索当前关键词" : "请先在 面板外观 → 搜索区外观 填写按钮链接模板";
                 }
                 if (!show) hideSuggest();
+                const mobileCfg = loadDashMobileSettings();
+                self.element.classList.toggle("syfe-mobile-full-search", mobileCfg.fullSearch !== false);
+                self.element.classList.toggle("syfe-mobile-search-only", mobileCfg.searchOnly === true);
             };
             const panelsHandler = () => syncSearchVisibility();
             this._panelsHandler = panelsHandler;
