@@ -429,6 +429,16 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
         type: START_TAB_TYPE,
         init(this: StartTabInstance) {
             this.element.classList.add("syfe-start-tab");
+            const syncVisualViewport = () => {
+                if (window.visualViewport) {
+                    this.element.style.setProperty("--syfe-vvh", `${Math.round(window.visualViewport.height)}px`);
+                }
+            };
+            syncVisualViewport();
+            if (window.visualViewport) {
+                window.visualViewport.addEventListener("resize", syncVisualViewport);
+                (this as any)._vvHandler = syncVisualViewport;
+            }
             this.element.innerHTML = `
                 <div class="syfe-start">
                     <div class="syfe-start__top">
@@ -1259,6 +1269,9 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
             // 无需特殊处理
         },
         destroy(this: StartTabInstance) {
+            if ((this as any)._vvHandler && window.visualViewport) {
+                window.visualViewport.removeEventListener("resize", (this as any)._vvHandler);
+            }
             if (this._bodyEl && this._clickHandler) {
                 this._bodyEl.removeEventListener("click", this._clickHandler);
             }
