@@ -1367,6 +1367,7 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {key: "datacore", title: "Datacore 查询", hint: "查询语法 / JS 脚本 / 实时列表", wide: true, body: (p) => extraCardHTML("datacore", p)},
     {key: "operon", title: "任务工作台", hint: "任务 · 看板 · 日程 · 计时器", wide: true, body: (p) => extraCardHTML("operon", p)},
     {key: "leafview", title: "视图嵌入", hint: "文件夹 / 文档 / 大纲 / 双链 / 任务", wide: true, body: (p) => extraCardHTML("leafview", p)},
+    {key: "launchpad", title: "快捷启动台", hint: "链接 / 笔记 / 命令 / 文件夹 · 自定义网格跨度与配色", wide: true, body: (p) => extraCardHTML("launchpad", p)},
 ];
 
 function defaultDashLayout(): DashLayoutItem[] {
