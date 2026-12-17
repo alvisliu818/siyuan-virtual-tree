@@ -244,6 +244,7 @@ import {scanDuplicateAttachments as scanDuplicateAttachmentsData} from "./utils/
 import {openDuplicateAttachmentsDialog} from "./components/duplicate-attachments-dialog";
 import {openDocHighlightsDialog} from "./components/doc-highlights-dialog";
 import {openDocCleanDialog} from "./components/doc-clean-dialog";
+import {openDocAssistActionsDialog, runDocAssistAction} from "./components/doc-assist-actions";
 import {openLinterDialog} from "./components/linter-dialog";
 import {openImageInfoDialog} from "./components/image-info-dialog";
 import {openAttachmentImportDialog} from "./components/attachment-import-dialog";
@@ -1577,6 +1578,41 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openDocClean",
             hotkey: "",
             callback: () => openDocCleanDialog(this),
+        });
+        this.addCommand({
+            langKey: "docAssistActions",
+            hotkey: "",
+            callback: () => openDocAssistActionsDialog(this),
+        });
+        this.addCommand({
+            langKey: "docMergeSelectionList",
+            hotkey: "",
+            callback: () => { void runDocAssistAction(this, "mergeList"); },
+        });
+        this.addCommand({
+            langKey: "docBreaksToParagraphs",
+            hotkey: "",
+            callback: () => { void runDocAssistAction(this, "breaksToParagraphs"); },
+        });
+        this.addCommand({
+            langKey: "docParagraphsToBreaks",
+            hotkey: "",
+            callback: () => { void runDocAssistAction(this, "paragraphsToBreaks"); },
+        });
+        this.addCommand({
+            langKey: "docBilingualSplit",
+            hotkey: "",
+            callback: () => { void runDocAssistAction(this, "bilingualSplit"); },
+        });
+        this.addCommand({
+            langKey: "docDeleteTail",
+            hotkey: "",
+            callback: () => { void runDocAssistAction(this, "deleteTail"); },
+        });
+        this.addCommand({
+            langKey: "docDeleteHead",
+            hotkey: "",
+            callback: () => { void runDocAssistAction(this, "deleteHead"); },
         });
         this.addCommand({
             langKey: "openLinter",
@@ -3789,6 +3825,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         docCleanBtn.textContent = "文档清洗…";
         docCleanBtn.addEventListener("click", () => openDocCleanDialog(this));
         addRow("openFiles", "文档清洗", "从 Obsidian doc-assist 迁移的写入型清洗：压缩连续空行、去行尾空白、中英文加空格、移除不可见字符、清理 AI 引用标记；先预览，点击应用才写回并保存，只处理当前源码页签", docCleanBtn);
+
+        const docAssistActionsBtn = document.createElement("button");
+        docAssistActionsBtn.className = "b3-button b3-button--outline";
+        docAssistActionsBtn.textContent = "选区加工…";
+        docAssistActionsBtn.addEventListener("click", () => openDocAssistActionsDialog(this));
+        addRow("openFiles", "文档选区加工", "继续迁移 Obsidian doc-assist 的选区命令：合并选区为列表、单换行⇋段落、中英双子段落拆分、断尾求真、删前段；断尾/删前段会先确认，全部自动保存", docAssistActionsBtn);
 
         const linterBtn = document.createElement("button");
         linterBtn.className = "b3-button b3-button--outline";
