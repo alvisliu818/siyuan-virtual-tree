@@ -90,6 +90,10 @@ export interface CanvasEdge {
     [key: string]: any;
 }
 
+export type CanvasStyleClipboard =
+    | {kind: "node"; color?: string; shape?: CanvasNodeShape}
+    | {kind: "edge"; color?: string; lineStyle?: CanvasEdge["lineStyle"]; shape?: CanvasEdge["shape"]; fromEnd?: CanvasArrowStyle; toEnd?: CanvasArrowStyle; floating?: boolean};
+
 export interface CanvasData {
     nodes: CanvasNode[];
     edges: CanvasEdge[];
@@ -563,8 +567,29 @@ function xmlEsc(value: unknown): string {
         .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/** 把画布导出为独立 SVG（文本使用 foreignObject，浏览器可直接打开/打印）。 */
-export function buildCanvasSVG(data: CanvasData): string {
+function wrapSvgTextLines(text: string, width: number, fontSize = 14): string[] {
+    const maxUnits = Math.max(4, Math.floor((width - 28) / (fontSize * 0.58)));
+    const lines: string[] = [];
+    for (const raw of String(text || "").split("\n")) {
+        let line = "";
+        let units = 0;
+        for (const ch of Array.from(raw)) {
+            const u = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(ch) ? 2 : 1;
+            if (line && units + u > maxUnits) {
+                lines.push(line);
+                line = "";
+                units = 0;
+            }
+            line += ch;
+            units += u;
+        }
+        lines.push(line);
+    }
+    return lines.length ? lines : [""];
+}
+
+/** 把画布导出为独立 SVG（文本默认使用 foreignObject；rasterSafe 时改用原生 text 以便栅格化 PNG）。 */
+export function buildCanvasSVG(data: CanvasData, rasterSafe = false): string {
     const pad = 48;
     const hidden = hiddenCanvasNodeIds(data);
     const visibleNodes = data.nodes.filter((n) => !hidden.has(n.id));
@@ -649,6 +674,23 @@ export function buildCanvasSVG(data: CanvasData): string {
         } else {
             body = xmlEsc(n.text || "").replace(/\n/g, "<br/>");
         }
+        if (rasterSafe) {
+            let lines: {text: string; bold?: boolean; small?: boolean}[] = [];
+            if (n.type === "file") {
+                lines.push({text: basename(n.file || "未指定文件"), bold: true});
+                if (n.file) lines.push(...wrapSvgTextLines(n.file, n.width, 12).map((t) => ({text: t, small: true})));
+            } else if (n.type === "link") {
+                lines.push({text: n.url || "链接", bold: true});
+                lines.push({text: "外部链接", small: true});
+            } else {
+                lines = wrapSvgTextLines(n.text || "", n.width, 14).map((t) => ({text: t}));
+            }
+            const maxLines = Math.max(1, Math.floor((n.height - 24) / 21));
+            const shown = lines.slice(0, maxLines);
+            const tspans = shown.map((ln, i) => `<tspan x="${n.x + 14}" y="${n.y + 24 + i * 21}" font-size="${ln.small ? 12 : 14}" font-weight="${ln.bold ? 600 : 400}" fill="${ln.small ? "#6b7280" : "#1f2328"}">${xmlEsc(ln.text)}</tspan>`).join("");
+            nodes.push(`<text font-family="sans-serif">${tspans}</text>`);
+            continue;
+        }
         nodes.push(`<foreignObject x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}">
             <div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;width:100%;height:100%;padding:14px;overflow:hidden;font-family:sans-serif;font-size:14px;line-height:1.5;color:#1f2328;white-space:pre-wrap;word-break:break-word;">${body}</div>
         </foreignObject>`);
@@ -672,6 +714,43 @@ function downloadCanvasText(filename: string, content: string, mime: string): vo
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+async function exportSvgAsPng(svgText: string, filename: string, scale = 2): Promise<void> {
+    const svgBlob = new Blob([svgText], {type: "image/svg+xml;charset=utf-8"});
+    const url = URL.createObjectURL(svgBlob);
+    let img: HTMLImageElement;
+    try {
+        img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = () => reject(new Error("无法渲染 SVG 图像"));
+            image.src = url;
+        });
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+    const width = Math.max(1, Math.round(img.naturalWidth || img.width || 800));
+    const height = Math.max(1, Math.round(img.naturalHeight || img.height || 600));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("无法创建画布");
+    ctx.scale(scale, scale);
+    ctx.drawImage(img, 0, 0, width, height);
+    const pngBlob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("PNG 编码失败")), "image/png");
+    });
+    const pngUrl = URL.createObjectURL(pngBlob);
+    const a = document.createElement("a");
+    a.href = pngUrl;
+    a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(pngUrl), 5000);
 }
 
 function promptCanvasInput(title: string, placeholder: string, initial = ""): Promise<string | null> {
@@ -849,7 +928,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="zoom-in" title="放大">+</button>
         <button class="b3-button b3-button--text" data-canvas-act="fit" title="缩放并居中显示全部节点">适应窗口</button>
         <button class="b3-button b3-button--text" data-canvas-act="present" title="演示模式：有分组按分组分页，否则逐节点分页（方向键翻页，Esc 退出）">演示</button>
-        <button class="b3-button b3-button--text" data-canvas-act="export-svg" title="导出为独立 SVG 文件">导出 SVG</button>
+        <button class="b3-button b3-button--text" data-canvas-act="export-svg" title="导出当前画布为独立 SVG 文件">导出 SVG</button>
+        <button class="b3-button b3-button--text" data-canvas-act="export-png" title="导出当前画布为 2 倍清晰度 PNG 图片">导出 PNG</button>
+        <button class="b3-button b3-button--text" data-canvas-act="copy-style" title="复制选中节点或连线的样式" disabled>复制样式</button>
+        <button class="b3-button b3-button--text" data-canvas-act="paste-style" title="把复制的样式粘贴到当前选中节点或连线" disabled>粘贴样式</button>
         <button class="b3-button b3-button--text" data-canvas-act="save" title="保存 (Ctrl+S)">保存</button>
         <span class="syfe-canvas__dirty" data-canvas-dirty></span>
         <span class="syfe-canvas__badge">Canvas</span>
@@ -910,6 +992,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const nodeShapeSel = this.element.querySelector('[data-canvas-act="node-shape"]') as HTMLSelectElement;
             const snapBtn = this.element.querySelector('[data-canvas-act="snap"]') as HTMLButtonElement;
             const focusBtn = this.element.querySelector('[data-canvas-act="focus"]') as HTMLButtonElement;
+            const copyStyleBtn = this.element.querySelector('[data-canvas-act="copy-style"]') as HTMLButtonElement;
+            const pasteStyleBtn = this.element.querySelector('[data-canvas-act="paste-style"]') as HTMLButtonElement;
 
             let parsed = normalizeCanvas({});
             let data: CanvasData = parsed.data;
@@ -923,6 +1007,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             let connectFrom: string | null = null;
             let dirty = false;
             let focusMode = false;
+            let styleClipboard: CanvasStyleClipboard | null = null;
             let gridSnap = (() => {
                 try { return localStorage.getItem("syfe-canvas-snap-v1") === "1"; } catch { return false; }
             })();
@@ -1324,6 +1409,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         menu.addItem({id: "select-connected", label: "选中相连节点", click: () => expandSelection("all")});
                         menu.addItem({id: "select-upstream", label: "选中上游（连入）节点", click: () => expandSelection("incoming")});
                         menu.addItem({id: "select-downstream", label: "选中下游（连出）节点", click: () => expandSelection("outgoing")});
+                        menu.addItem({id: "copy-node-style", label: "复制节点样式", click: () => copyStyleFromSelection()});
+                        if (styleClipboard?.kind === "node") {
+                            menu.addItem({id: "paste-node-style", label: "粘贴节点样式", click: () => pasteStyleToSelection()});
+                        }
                         menu.addItem({id: "copy-wikilink", label: "复制节点双链", click: () => void copyNodeWikilink(node)});
                         menu.addItem({id: "save-template", label: "保存为节点模板…", click: () => void saveSelectionAsTemplate()});
                         menu.addItem({id: "start-slide", label: rootObj.startSlideNodeId === node.id ? "取消演示起始页" : "设为演示起始页", click: () => toggleStartSlide(node)});
@@ -1392,6 +1481,13 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     focusBtn.classList.toggle("is-active", focusMode);
                     focusBtn.textContent = focusMode ? "退出聚焦" : "聚焦";
                     focusBtn.title = focusMode ? "当前处于聚焦模式：只显示选中节点及其直接连线节点（Esc 或点击退出）" : "聚焦：只显示选中节点及其直接相连的节点（Esc 退出）";
+                }
+                if (copyStyleBtn) copyStyleBtn.disabled = !selected.size && !selectedEdge;
+                if (pasteStyleBtn) {
+                    pasteStyleBtn.disabled = !styleClipboard || (styleClipboard.kind === "node" ? !selected.size : !selectedEdge);
+                    pasteStyleBtn.title = styleClipboard
+                        ? (styleClipboard.kind === "node" ? "把已复制的节点样式（颜色/形状）粘贴到选中节点" : "把已复制的连线样式粘贴到选中连线")
+                        : "先复制一个节点或连线的样式";
                 }
                 if (nodeShapeSel) {
                     nodeShapeSel.disabled = !single || single.type === "group";
@@ -1505,6 +1601,64 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 selected = result;
                 selectedEdge = null;
                 renderAll();
+            };
+
+            const copyStyleFromSelection = () => {
+                if (selectedEdge) {
+                    const edge = data.edges.find((e) => e.id === selectedEdge);
+                    if (!edge) return;
+                    styleClipboard = {kind: "edge", color: edge.color, lineStyle: edge.lineStyle, shape: edge.shape, fromEnd: edge.fromEnd, toEnd: edge.toEnd, floating: edge.floating};
+                    showMessage("已复制连线样式", 1400, "info");
+                    renderAll();
+                    return;
+                }
+                const firstId = Array.from(selected)[0];
+                const node = firstId ? nodeById(firstId) : null;
+                if (!node) return;
+                styleClipboard = {kind: "node", color: node.color, shape: node.type === "group" ? undefined : node.shape};
+                showMessage("已复制节点样式（颜色/形状）", 1400, "info");
+                renderAll();
+            };
+            const pasteStyleToSelection = () => {
+                if (!styleClipboard) return;
+                if (styleClipboard.kind === "node") {
+                    const clip = styleClipboard;
+                    let applied = 0;
+                    for (const id of selected) {
+                        const node = nodeById(id);
+                        if (!node) continue;
+                        if (clip.color) node.color = clip.color;
+                        else delete node.color;
+                        if (node.type !== "group") {
+                            if (clip.shape) node.shape = clip.shape;
+                            else delete node.shape;
+                        }
+                        applied++;
+                    }
+                    if (!applied) return;
+                    markDirty();
+                    renderAll();
+                    showMessage(`已粘贴节点样式到 ${applied} 个节点`, 1400, "info");
+                    return;
+                }
+                const edge = selectedEdge ? data.edges.find((e) => e.id === selectedEdge) : null;
+                if (!edge) return;
+                const clip = styleClipboard;
+                if (clip.color) edge.color = clip.color;
+                else delete edge.color;
+                if (clip.lineStyle) edge.lineStyle = clip.lineStyle;
+                else delete edge.lineStyle;
+                if (clip.shape) edge.shape = clip.shape;
+                else delete edge.shape;
+                if (clip.fromEnd) edge.fromEnd = clip.fromEnd;
+                else delete edge.fromEnd;
+                if (clip.toEnd) edge.toEnd = clip.toEnd;
+                else delete edge.toEnd;
+                if (clip.floating) edge.floating = true;
+                else delete edge.floating;
+                markDirty();
+                renderAll();
+                showMessage("已粘贴连线样式", 1400, "info");
             };
 
             const collectSelectedSourceIds = (): Set<string> => {
@@ -2115,6 +2269,17 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 downloadCanvasText(`${stem}.svg`, buildCanvasSVG(data), "image/svg+xml;charset=utf-8");
                 showMessage("已导出 SVG", 1800, "info");
             });
+            bindAct("export-png", async () => {
+                const stem = basename(path).replace(/\.canvas$/i, "") || "canvas";
+                try {
+                    await exportSvgAsPng(buildCanvasSVG(data, true), `${stem}.png`, 2);
+                    showMessage("已导出 PNG（2x 清晰度）", 1800, "info");
+                } catch (err) {
+                    showMessage(`PNG 导出失败: ${(err as Error)?.message || err}`, 5000, "error");
+                }
+            });
+            bindAct("copy-style", () => copyStyleFromSelection());
+            bindAct("paste-style", () => pasteStyleToSelection());
             bindAct("save", () => void saveNow(true));
             shapeSel?.addEventListener("change", () => {
                 if (!selectedEdge) return;
