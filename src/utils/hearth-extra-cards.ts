@@ -6,8 +6,9 @@ import {exportDocMarkdown} from "../api/block-io";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {showDocMenu} from "../components/doc-menu";
 import {basename, dirname, joinPath, normalizePath} from "./path";
-import {getWorkspacePath} from "./system-path";
-import {iconFromIAL, rememberNoteIcon, noteIconHTML} from "./note-icons";
+import {getWorkspacePath, toSystemPath} from "./system-path";
+import {cachedNoteIcon, iconFromIAL, rememberNoteIcon, noteIconHTML, readFileFrontmatterIcon, readFileFrontmatterTitle} from "./note-icons";
+import {getRecentEntries, RECENTS_CHANGED_EVENT, type RecentEntry} from "../recent-files";
 import {revealInSystemExplorer} from "./external-app";
 import {buildGraphHTML, graphCardHTML, loadGraphCard} from "./graph-card";
 import {sanitizeFilename} from "./heading-tools";
@@ -193,6 +194,10 @@ const LS = {
     slideshowTransition: "syfe-extra-slideshow-transition-v1",
     recentCount: "syfe-extra-recent-count-v1",
     recentTitleProp: "syfe-extra-recent-title-prop-v1",
+    recentSource: "syfe-extra-recent-source-v1",
+    recentView: "syfe-extra-recent-view-v1",
+    recentAuto: "syfe-extra-recent-auto-v1",
+    recentTypes: "syfe-extra-recent-types-v1",
     bigcdLabel: "syfe-extra-bigcd-label-v1",
     bigcdTarget: "syfe-extra-bigcd-target-v1",
     bigcdStyle: "syfe-extra-bigcd-style-v1",
@@ -847,16 +852,177 @@ function embedHTML(): string {
     <div id="syfe-extra-embed" class="syfe-extra-result syfe-extra-embed"><div class="syfe-start__dash-empty">支持笔记 / 图片 / Canvas / Excalidraw / PDF / 音视频 / 文本</div></div>`;
 }
 
+const RECENT_TYPE_GROUPS: Array<[string, string]> = [
+    ["doc", "思源文档"], ["md", "Markdown"], ["image", "图片"], ["pdf", "PDF"], ["canvas", "画布"], ["other", "其他文件"],
+];
+
+function recentSource(): "modified" | "opened" {
+    return readLS(LS.recentSource, "modified") === "opened" ? "opened" : "modified";
+}
+
+function recentViewMode(): "list" | "tiles" {
+    return readLS(LS.recentView, "list") === "tiles" ? "tiles" : "list";
+}
+
+function recentSelectedTypes(): string[] {
+    try {
+        const raw = readLS(LS.recentTypes, "");
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        const valid = new Set(RECENT_TYPE_GROUPS.map(g => g[0]));
+        return parsed.filter((id: any) => typeof id === "string" && valid.has(id));
+    } catch {
+        return [];
+    }
+}
+
+function recentFilePathExists(path: string): boolean {
+    try {
+        if (!path) return false;
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path) && !/^[A-Za-z]:[\\/]/.test(path)) return true;
+        const full = path.startsWith("/") ? toSystemPath(path) : path;
+        const fs = (window as any)?.require?.("fs");
+        if (!fs?.existsSync) return true;
+        return !!fs.existsSync(full);
+    } catch {
+        return true;
+    }
+}
+
+function recentTypeOf(entry: RecentEntry): string {
+    if (entry.kind === "doc") return "doc";
+    const path = String(entry.path || "").split(/[?#]/)[0];
+    const ext = (path.split(".").pop() || "").toLowerCase();
+    if (ext === "md" || ext === "markdown") return "md";
+    if (["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "tif", "tiff"].includes(ext)) return "image";
+    if (ext === "pdf") return "pdf";
+    if (ext === "canvas") return "canvas";
+    return "other";
+}
+
+function recentFileFallbackIcon(path: string): string {
+    const type = recentTypeOf({kind: "file", path, ts: 0});
+    if (type === "md") return "📝";
+    if (type === "image") return "🖼️";
+    if (type === "pdf") return "📕";
+    if (type === "canvas") return "🗺️";
+    return "📄";
+}
+
+function recentChipsHTML(): string {
+    const selected = new Set(recentSelectedTypes());
+    const all = selected.size === 0;
+    return RECENT_TYPE_GROUPS.map(([id, label]) => {
+        const on = all || selected.has(id);
+        return `<button type="button" class="syfe-extra-search__chip${on ? " is-active" : ""}" data-extra-action="recent-type" data-type="${id}" aria-pressed="${on}" title="点击筛选最近打开的类型；全部取消恢复全部">${label}</button>`;
+    }).join("") + `<span class="syfe-start__dash-time" data-recent-types-hint>${all ? "全部类型" : `已选 ${selected.size} 类`}</span>`;
+}
+
 function recentHTML(): string {
     const count = Math.max(1, Math.min(50, Math.round(Number(readLS(LS.recentCount, "8")) || 8)));
     const prop = readLS(LS.recentTitleProp, "");
+    const source = recentSource();
+    const view = recentViewMode();
+    const auto = readLS(LS.recentAuto, "") === "1";
     return `<div class="syfe-extra-recent">
         <div class="syfe-extra-inline syfe-extra-recent__cfg">
-            <label class="syfe-extra-slide-interval">数量 <input type="number" class="b3-text-field" min="1" max="50" data-extra-field="recentCount" value="${count}"></label>
+            <select class="b3-select syfe-extra-recent__sel" data-extra-field="recentSource" title="列表来源">
+                <option value="modified"${source === "modified" ? " selected" : ""}>最近修改</option>
+                <option value="opened"${source === "opened" ? " selected" : ""}>最近打开</option>
+            </select>
+            <select class="b3-select syfe-extra-recent__sel" data-extra-field="recentView" title="显示方式">
+                <option value="list"${view === "list" ? " selected" : ""}>列表</option>
+                <option value="tiles"${view === "tiles" ? " selected" : ""}>平铺</option>
+            </select>
+            <label class="syfe-extra-slide-interval" data-recent-count-wrap${auto ? ' style="display:none;"' : ""}>数量 <input type="number" class="b3-text-field" min="1" max="50" data-extra-field="recentCount" value="${count}"></label>
+            <label class="syfe-extra-inline syfe-extra-recent__auto" title="按卡片高度自动显示尽可能多的条目（固定高度 / 自由画布卡片最明显）"><input type="checkbox" data-extra-field="recentAuto"${auto ? " checked" : ""}><span>适应高度</span></label>
             <input class="b3-text-field fn__flex-1" data-extra-field="recentTitleProp" placeholder="标题属性（可选，如 aliases / 自定义属性名）" value="${escAttr(prop)}">
             <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="recent-refresh">刷新</button>
         </div>
-        <div id="syfe-extra-recent-list" class="syfe-start__dash-list"><div class="syfe-start__dash-empty">读取中…</div></div>
+        <div class="syfe-extra-search__chips syfe-extra-recent__types" data-recent-types-row${source === "opened" ? "" : ' style="display:none;"'}>${recentChipsHTML()}</div>
+        <div id="syfe-extra-recent-list" class="syfe-start__dash-list${view === "tiles" ? " syfe-extra-recent__tiles" : ""}"><div class="syfe-start__dash-empty">读取中…</div></div>
+    </div>`;
+}
+
+function syncRecentCfgDom(): void {
+    const auto = readLS(LS.recentAuto, "") === "1";
+    const opened = recentSource() === "opened";
+    document.querySelectorAll<HTMLElement>(".syfe-extra-recent").forEach(wrap => {
+        wrap.querySelectorAll<HTMLElement>("[data-recent-count-wrap]").forEach(el => { el.style.display = auto ? "none" : ""; });
+        wrap.querySelectorAll<HTMLElement>("[data-recent-types-row]").forEach(el => { el.style.display = opened ? "" : "none"; });
+    });
+    paintRecentTypeChips();
+}
+
+function paintRecentTypeChips(): void {
+    const selected = new Set(recentSelectedTypes());
+    const all = selected.size === 0;
+    document.querySelectorAll<HTMLElement>('[data-extra-action="recent-type"]').forEach(btn => {
+        const id = btn.dataset.type || "";
+        const on = all || selected.has(id);
+        btn.classList.toggle("is-active", on);
+        btn.setAttribute("aria-pressed", String(on));
+    });
+    document.querySelectorAll<HTMLElement>("[data-recent-types-hint]").forEach(el => {
+        el.textContent = all ? "全部类型" : `已选 ${selected.size} 类`;
+    });
+}
+
+function fitRecentLists(): void {
+    const auto = readLS(LS.recentAuto, "") === "1";
+    document.querySelectorAll<HTMLElement>(".syfe-extra-recent").forEach(wrap => {
+        const list = wrap.querySelector<HTMLElement>("#syfe-extra-recent-list");
+        if (!list) return;
+        if (!auto) {
+            list.style.maxHeight = "";
+            list.classList.remove("syfe-extra-recent__fit");
+            return;
+        }
+        const card = wrap.closest(".syfe-start__dash-card") as HTMLElement | null;
+        if (!card || !card.isConnected) return;
+        const cardRect = card.getBoundingClientRect();
+        const listRect = list.getBoundingClientRect();
+        const avail = cardRect.bottom - listRect.top - 12;
+        // 仅在卡片高度受限（自由画布 / 显式固定高度 / 弹窗限高）时裁切；普通流式卡片保持完整列表
+        if (cardRect.height > 0 && list.scrollHeight > avail + 4) {
+            list.style.maxHeight = `${Math.max(0, Math.floor(avail))}px`;
+            list.classList.add("syfe-extra-recent__fit");
+        } else {
+            list.style.maxHeight = "";
+            list.classList.remove("syfe-extra-recent__fit");
+        }
+    });
+}
+
+let recentListenersBound = false;
+
+function bindRecentListeners(): void {
+    if (recentListenersBound) return;
+    recentListenersBound = true;
+    window.addEventListener(RECENTS_CHANGED_EVENT, () => {
+        if (recentSource() === "opened" && document.querySelector("#syfe-extra-recent-list")) void loadRecent();
+    });
+    window.addEventListener("resize", () => fitRecentLists());
+    window.addEventListener("focus", () => {
+        if (document.querySelector("#syfe-extra-recent-list")) scheduleRecentReload();
+    });
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && document.querySelector("#syfe-extra-recent-list")) scheduleRecentReload();
+    });
+}
+
+function recentItemHTML(cfg: {title: string; icon: string; fallback: string; time: string; titleAttr: string; attrs: string; tiles: boolean}): string {
+    if (cfg.tiles) {
+        return `<div class="syfe-extra-recent__tile" ${cfg.attrs} title="${escAttr(cfg.titleAttr)}">
+            <span class="syfe-extra-recent__tile-icon">${noteIconHTML(cfg.icon, cfg.fallback)}</span>
+            <span class="syfe-extra-recent__tile-title">${esc(cfg.title)}</span>
+            <span class="syfe-start__dash-time">${esc(cfg.time)}</span>
+        </div>`;
+    }
+    return `<div class="syfe-start__dash-row syfe-extra-recent__row" ${cfg.attrs} title="${escAttr(cfg.titleAttr)}">
+        <span class="syfe-start__dash-doc">${noteIconHTML(cfg.icon, cfg.fallback)} ${esc(cfg.title)}</span>
+        <span class="syfe-start__dash-time">${esc(cfg.time)}</span>
     </div>`;
 }
 
@@ -895,10 +1061,122 @@ function recentPropTitle(raw: string): string {
 }
 
 async function loadRecent(): Promise<void> {
+    bindRecentListeners();
     const host = "syfe-extra-recent-list";
+    const auto = readLS(LS.recentAuto, "") === "1";
     const count = Math.max(1, Math.min(50, Math.round(Number(readLS(LS.recentCount, "8")) || 8)));
+    const limitCount = auto ? 50 : count;
+    const tiles = recentViewMode() === "tiles";
+    document.querySelectorAll<HTMLElement>(`[id="${host}"]`).forEach(el => el.classList.toggle("syfe-extra-recent__tiles", tiles));
+    if (recentSource() === "opened") {
+        try {
+            const allEntries = (getRecentEntries() || []).filter(e => e.kind === "doc" || recentFilePathExists(String(e.path || "")));
+            const selected = new Set(recentSelectedTypes());
+            const filtered = allEntries.filter(e => selected.size === 0 || selected.has(recentTypeOf(e)));
+            const shown = filtered.slice(0, limitCount);
+            if (!shown.length) {
+                setHTML(host, `<div class="syfe-start__dash-empty">${allEntries.length ? "没有符合类型筛选的最近打开条目" : "还没有最近打开的文件或文档"}</div>`);
+                fitRecentLists();
+                return;
+            }
+            const propRaw = readLS(LS.recentTitleProp, "").trim().replace(/^custom-/i, "");
+            const titleMap = new Map<string, string>();
+            const iconMap = new Map<string, string>();
+            const docEntries = shown.filter((e): e is Extract<RecentEntry, {kind: "doc"}> => e.kind === "doc");
+            const docIds = docEntries.map(e => `'${String(e.id || "").replace(/'/g, "''")}'`).join(",");
+            if (docEntries.length && docIds) {
+                try {
+                    const attrs = await querySQL(`SELECT block_id, name, value FROM attributes WHERE lower(name) IN ('icon','iconize','emoji','custom-icon','custom-iconize') AND block_id IN (${docIds}) LIMIT 120`);
+                    for (const a of attrs || []) {
+                        const id = String(a?.block_id || "");
+                        if (!id || iconMap.has(id)) continue;
+                        const icon = rememberNoteIcon("doc", id, recentPropTitle(String(a?.value || "")));
+                        if (icon) iconMap.set(id, icon);
+                    }
+                } catch {
+                    // 属性图标读取失败时回退到 IAL / 缓存
+                }
+                try {
+                    const rows = await querySQL(`SELECT id, substr(ial, 1, 800) AS ial FROM blocks WHERE id IN (${docIds}) LIMIT 100`);
+                    for (const r of rows || []) {
+                        const id = String(r?.id || "");
+                        const ialIcon = iconFromIAL(r?.ial);
+                        if (id && ialIcon) {
+                            rememberNoteIcon("doc", id, ialIcon);
+                            if (!iconMap.has(id)) iconMap.set(id, ialIcon);
+                        }
+                    }
+                } catch {
+                    // IAL 读取失败时回退缓存
+                }
+                if (propRaw) {
+                    const prop = propRaw.replace(/'/g, "''").toLowerCase();
+                    try {
+                        const attrs = await querySQL(`SELECT block_id, value FROM attributes WHERE lower(name) IN ('${prop}', 'custom-${prop}') AND block_id IN (${docIds}) LIMIT 200`);
+                        for (const a of attrs || []) {
+                            const id = String(a?.block_id || "");
+                            const title = recentPropTitle(String(a?.value || ""));
+                            if (id && title && !titleMap.has(`doc:${id}`)) titleMap.set(`doc:${id}`, title);
+                        }
+                    } catch {
+                        // 属性读取失败时回退存储的文档标题
+                    }
+                }
+            }
+            const fileEntries = shown.filter((e): e is Extract<RecentEntry, {kind: "file"}> => e.kind === "file");
+            await Promise.all(fileEntries.map(async e => {
+                const path = String(e.path || "");
+                if (!path) return;
+                const key = `file:${path}`;
+                try {
+                    const icon = await readFileFrontmatterIcon(path);
+                    if (icon) iconMap.set(key, icon);
+                } catch {
+                    // 忽略单个文件图标读取失败
+                }
+                if (propRaw) {
+                    try {
+                        const title = await readFileFrontmatterTitle(path, propRaw);
+                        if (title) titleMap.set(key, title);
+                    } catch {
+                        // 忽略单个文件标题属性读取失败
+                    }
+                }
+            }));
+            const html = shown.map(e => {
+                const when = recentUpdatedParts(new Date(Number(e.ts) || Date.now()).toISOString());
+                if (e.kind === "doc") {
+                    const id = String(e.id || "");
+                    if (!id) return "";
+                    const fallback = String(e.title || "未命名").replace(/\s+/g, " ").trim() || "未命名";
+                    const title = titleMap.get(`doc:${id}`) || fallback;
+                    const icon = iconMap.get(id) || cachedNoteIcon("doc", id);
+                    const titleAttr = `${e.hpath || title}${when.full ? ` · ${when.full}` : ""}`;
+                    return recentItemHTML({
+                        title, icon, fallback: "📄", time: when.text, titleAttr, tiles,
+                        attrs: `data-extra-action="recent-open" data-recent-kind="doc" data-recent-id="${escAttr(id)}"`,
+                    });
+                }
+                const path = String(e.path || "");
+                if (!path) return "";
+                const base = basename(path) || path;
+                const title = titleMap.get(`file:${path}`) || base;
+                const icon = iconMap.get(`file:${path}`) || cachedNoteIcon("file", path);
+                const titleAttr = `${path}${when.full ? ` · ${when.full}` : ""}`;
+                return recentItemHTML({
+                    title, icon, fallback: recentFileFallbackIcon(path), time: when.text, titleAttr, tiles,
+                    attrs: `data-extra-action="recent-open" data-recent-kind="file" data-recent-path="${escAttr(path)}"`,
+                });
+            }).filter(Boolean);
+            setHTML(host, html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有可显示的最近打开条目</div>`);
+            fitRecentLists();
+        } catch (e) {
+            setHTML(host, `<div class="syfe-start__dash-empty">最近打开读取失败：${esc((e as Error)?.message || e)}</div>`);
+        }
+        return;
+    }
     try {
-        const rows = await querySQL(`SELECT id, content, hpath, updated, substr(ial, 1, 800) AS ial FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT ${count}`);
+        const rows = await querySQL(`SELECT id, content, hpath, updated, substr(ial, 1, 800) AS ial FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT ${limitCount}`);
         const list = rows || [];
         const titleMap = new Map<string, string>();
         const iconMap = new Map<string, string>();
@@ -947,12 +1225,16 @@ async function loadRecent(): Promise<void> {
             const title = titleMap.get(id) || fallback;
             const hpath = String(r?.hpath || "");
             const when = recentUpdatedParts(r?.updated);
-            return `<div class="syfe-start__dash-row syfe-extra-recent__row" data-dash-doc="${escAttr(id)}" title="${escAttr(hpath)}${when.full ? ` · ${escAttr(when.full)}` : ""}">
-                <span class="syfe-start__dash-doc">${noteIconHTML(iconMap.get(id) || "", "📄")} ${esc(title)}</span>
-                <span class="syfe-start__dash-time">${esc(when.text || hpath.split("/").slice(-2, -1)[0] || "")}</span>
-            </div>`;
+            return recentItemHTML({
+                title, icon: iconMap.get(id) || "", fallback: "📄",
+                time: when.text || (hpath.split("/").slice(-2, -1)[0] || ""),
+                titleAttr: `${hpath}${when.full ? ` · ${when.full}` : ""}`,
+                attrs: `data-dash-doc="${escAttr(id)}"`,
+                tiles,
+            });
         }).filter(Boolean);
         setHTML(host, html.length ? html.join("") : `<div class="syfe-start__dash-empty">还没有文档</div>`);
+        fitRecentLists();
     } catch (e) {
         setHTML(host, `<div class="syfe-start__dash-empty">最近修改读取失败：${esc((e as Error)?.message || e)}</div>`);
     }
@@ -3718,6 +4000,21 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
         writeLS(LS.recentTitleProp, field.value);
         scheduleRecentReload();
     }
+    else if (key === "recentSource") {
+        writeLS(LS.recentSource, field.value === "opened" ? "opened" : "modified");
+        syncRecentCfgDom();
+        scheduleRecentReload();
+    }
+    else if (key === "recentView") {
+        writeLS(LS.recentView, field.value === "tiles" ? "tiles" : "list");
+        document.querySelectorAll<HTMLElement>('[id="syfe-extra-recent-list"]').forEach(el => el.classList.toggle("syfe-extra-recent__tiles", field.value === "tiles"));
+        scheduleRecentReload();
+    }
+    else if (key === "recentAuto") {
+        writeLS(LS.recentAuto, field.checked ? "1" : "");
+        syncRecentCfgDom();
+        scheduleRecentReload();
+    }
     else if (key === "graphLimit") {
         try { localStorage.setItem("syfe-graph-card-limit-v1", field.value || "18"); } catch { /* ignore */ }
         void loadGraphCard();
@@ -4067,6 +4364,36 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
             } else fallback();
         } catch {
             fallback();
+        }
+        return true;
+    }
+    if (action === "recent-type") {
+        const type = el.dataset.type || "";
+        if (!type) return true;
+        const cur = recentSelectedTypes();
+        let next: string[];
+        if (cur.length === 0) next = [type];
+        else if (cur.includes(type)) next = cur.filter(x => x !== type);
+        else next = [...cur, type];
+        writeLS(LS.recentTypes, next.length ? JSON.stringify(next) : "");
+        paintRecentTypeChips();
+        void loadRecent();
+        return true;
+    }
+    if (action === "recent-open") {
+        const kind = el.dataset.recentKind || "";
+        if (kind === "doc") {
+            const id = el.dataset.recentId || "";
+            if (id) void openSiyuanDoc(id, plugin?.app);
+        } else {
+            const path = el.dataset.recentPath || "";
+            if (path) {
+                try {
+                    void plugin?.openFile?.(path);
+                } catch (err) {
+                    showMessage(`打开失败：${(err as Error)?.message || err}`, 3000, "error");
+                }
+            }
         }
         return true;
     }
