@@ -1969,6 +1969,8 @@ interface DashPanel {
     free: FreeLayoutState;
     appearance: DashPanelAppearance;
     cardStyles: Record<string, DashCardStyle>;
+    /** 单卡面板：整块看板全屏显示这一张卡片，原卡片布局保持不变（Hearth 3.4 Single-card dashboards） */
+    singleCard?: string;
 }
 
 interface SharedPinEntry {
@@ -2118,6 +2120,7 @@ function loadPanelsState(): DashPanelsState {
                     free: normalizeFreeState(p.free),
                     appearance: normalizeDashAppearance(p.appearance),
                     cardStyles: normalizeCardStyles(p.cardStyles),
+                    ...(typeof p.singleCard === "string" && p.singleCard.trim() ? {singleCard: p.singleCard.trim()} : {}),
                 });
             }
         }
@@ -2418,6 +2421,8 @@ function applyFreeLayout(dash: HTMLElement | null, st: FreeLayoutState): void {
 function saveDashLayoutFromDom(): void {
     const root = document.querySelector(".syfe-start__dash");
     if (!root) return;
+    // 单卡面板只渲染一张卡，不能把完整布局覆盖成这一张卡
+    if (root.classList.contains("is-single")) return;
     const cards = Array.from(root.querySelectorAll<HTMLElement>("[data-dash-card]"));
     const layout: DashLayoutItem[] = cards
         .map(card => {
@@ -2470,6 +2475,8 @@ function dashPanelsHTML(): string {
     const del = st.panels.length > 1
         ? `<button type="button" class="b3-button b3-button--text" data-dash-action="panel-delete" title="删除当前面板">🗑</button>`
         : "";
+    const singleDef = active.singleCard ? DASH_CARD_DEFS.find(d => d.key === active.singleCard) : null;
+    const singleBtn = `<button type="button" class="b3-button b3-button--text syfe-dash-single-btn${active.singleCard ? " is-active" : ""}" data-dash-action="panel-single" title="${active.singleCard ? `单卡面板：${esc(singleDef?.title || active.singleCard)}（点击切换 / 退出）` : "切换为单卡面板（全屏显示一张卡片）"}">◧${active.singleCard ? " 单卡" : ""}</button>`;
     const quick = st.panels.slice(0, 9).map((p, i) =>
         `<button type="button" class="syfe-dash-quick-btn${p.id === active.id ? " is-active" : ""}" data-dash-action="panel-jump" data-panel-id="${esc(p.id)}" title="切换到「${esc(p.name)}」">${i + 1}</button>`
     ).join("");
@@ -2478,6 +2485,7 @@ function dashPanelsHTML(): string {
         <select class="b3-select syfe-dash-panel-select" data-dash-panel-select title="切换仪表盘面板">${options}</select>
         <button type="button" class="b3-button b3-button--text" data-dash-action="panel-add" title="新建面板">＋</button>
         <button type="button" class="b3-button b3-button--text" data-dash-action="panel-rename" title="编辑当前面板名称与图标">✎</button>
+        ${singleBtn}
         <button type="button" class="b3-button b3-button--text" data-dash-action="panel-move-left" title="当前面板左移"${idx <= 0 ? " disabled" : ""}>◀</button>
         <button type="button" class="b3-button b3-button--text" data-dash-action="panel-move-right" title="当前面板右移"${idx >= st.panels.length - 1 ? " disabled" : ""}>▶</button>
         ${del}
@@ -2581,27 +2589,48 @@ export function startDashboardSectionHTML(plugin?: any): string {
     }, 0);
     const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
     const st = loadPanelsState();
-    const cardStyles = activeDashPanel(st).cardStyles || {};
+    const activePanel = activeDashPanel(st);
+    const singleKeyRaw = activePanel.singleCard || "";
+    const singleDef = singleKeyRaw ? byKey.get(singleKeyRaw) || null : null;
+    const singleKey = singleDef ? singleKeyRaw : "";
+    const singleMode = !!singleKey;
+    const cardStyles = activePanel.cardStyles || {};
     const sharedMap = st.sharedPins || {};
     const sharedEntries = Object.values(sharedMap);
     const sharedKeys = new Set(sharedEntries.map(e => e.key));
-    const layoutItems = activeDashPanel(st).cards
+    const layoutItems = activePanel.cards
         .filter(item => !sharedKeys.has(item.key))
         .slice()
         .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
-    const cards = [
-        ...sharedEntries.map(entry => {
-            const def = byKey.get(entry.key);
-            return def ? dashCardHTML(def, sharedPinToLayoutItem(entry), plugin, entry.style ? {[entry.key]: entry.style} : undefined, true) : "";
-        }),
-        ...layoutItems.map(item => {
-            const def = byKey.get(item.key);
-            return def ? dashCardHTML(def, item, plugin, cardStyles) : "";
-        }),
-    ].join("");
+    let cards = "";
+    if (singleMode && singleDef) {
+        const ownItem = activePanel.cards.find(item => item.key === singleKey);
+        const sharedEntry = sharedMap[singleKey];
+        let baseItem: DashLayoutItem = ownItem
+            || (sharedEntry ? sharedPinToLayoutItem(sharedEntry) : {key: singleKey, hidden: false, wide: true, pinned: false});
+        const cleanItem: DashLayoutItem = {...baseItem, hidden: false, wide: true, pinned: false};
+        delete cleanItem.narrowHidden;
+        delete cleanItem.narrowOrder;
+        delete cleanItem.narrowHeight;
+        delete cleanItem.narrowCollapsed;
+        const styles = sharedEntry ? {[singleKey]: sharedEntry.style || {}} : cardStyles;
+        cards = dashCardHTML(singleDef, cleanItem, plugin, styles, !!sharedEntry);
+    } else {
+        cards = [
+            ...sharedEntries.map(entry => {
+                const def = byKey.get(entry.key);
+                return def ? dashCardHTML(def, sharedPinToLayoutItem(entry), plugin, entry.style ? {[entry.key]: entry.style} : undefined, true) : "";
+            }),
+            ...layoutItems.map(item => {
+                const def = byKey.get(item.key);
+                return def ? dashCardHTML(def, item, plugin, cardStyles) : "";
+            }),
+        ].join("");
+    }
     window.setTimeout(() => {
         const dash = document.querySelector(".syfe-start__dash") as HTMLElement | null;
-        if (dash) applyFreeLayout(dash, loadFreeState());
+        if (dash && !singleMode) applyFreeLayout(dash, loadFreeState());
+        else dash?.classList.remove("is-free");
         void refreshHearthExtraCards(plugin);
     }, 30);
     const ap = activeDashAppearance();
@@ -2620,8 +2649,8 @@ export function startDashboardSectionHTML(plugin?: any): string {
         : `<svg><use xlink:href="#iconCalendar"></use></svg>`;
     const mobileCfg = loadDashMobileSettings();
     const perf = mobileCfg.perf === "auto" ? (isMobileFrontend() ? "balanced" : "full") : mobileCfg.perf;
-    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${ap.maxWidth > 0 ? " has-dash-maxw" : ""}${ap.rowHeight > 0 ? " has-row-height" : ""}${ap.chromeHover ? " chrome-hover" : ""}${ap.design === "terminal" && ap.terminalText ? " is-terminal-text" : ""}${perf !== "full" ? ` perf-${perf}` : ""}${dashPhonePreview ? " is-phone-preview" : ""}`;
-    return `<section class="${sectionClass}" data-section="dashboard" data-dash-design="${ap.design}"${ap.design === "terminal" ? ' tabindex="0"' : ""} style="${sectionStyle}">
+    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${ap.maxWidth > 0 ? " has-dash-maxw" : ""}${ap.rowHeight > 0 ? " has-row-height" : ""}${ap.chromeHover ? " chrome-hover" : ""}${ap.design === "terminal" && ap.terminalText ? " is-terminal-text" : ""}${perf !== "full" ? ` perf-${perf}` : ""}${dashPhonePreview ? " is-phone-preview" : ""}${singleMode ? " is-single-card" : ""}`;
+    return `<section class="${sectionClass}" data-section="dashboard" data-dash-design="${ap.design}"${singleMode ? ` data-single-card="${esc(singleKey)}"` : ""}${ap.design === "terminal" ? ' tabindex="0"' : ""} style="${sectionStyle}">
         ${bgHtml}
         <div class="syfe-start__section-head">
             ${iconHtml}
@@ -2632,13 +2661,15 @@ export function startDashboardSectionHTML(plugin?: any): string {
                 <button class="b3-button b3-button--text syfe-dash-layout-reset" data-dash-action="layout-reset" hidden>恢复默认</button>
                 <button class="b3-button b3-button--text" data-dash-action="dash-appearance" title="背景壁纸与卡片毛玻璃外观">外观</button>
                 <button class="b3-button b3-button--text" data-dash-action="dash-backup" title="导出 / 导入面板配置">备份</button>
-                <button class="b3-button b3-button--text" data-dash-action="dash-wizard" title="根据当前库内容推荐卡片布局">向导</button>
+                ${singleMode
+                    ? `<button class="b3-button b3-button--text" data-dash-action="dash-single-style" title="编辑这张单卡片的标题、样式与多视图">✎ 单卡设置</button>`
+                    : `<button class="b3-button b3-button--text" data-dash-action="dash-wizard" title="根据当前库内容推荐卡片布局">向导</button>
                 <button class="b3-button b3-button--text${dashPhonePreview ? " is-active" : ""}" data-dash-action="dash-phone-preview" title="按手机宽度预览窄屏单列布局">${dashPhonePreview ? "退出预览" : "手机预览"}</button>
                 <button class="b3-button b3-button--text syfe-dash-free-btn" data-dash-action="layout-free" title="自由画布：卡片可任意拖拽定位">自由画布</button>
-                <button class="b3-button b3-button--text syfe-dash-layout-btn" data-dash-action="layout-toggle" title="调整卡片顺序与显隐">布局</button>
+                <button class="b3-button b3-button--text syfe-dash-layout-btn" data-dash-action="layout-toggle" title="调整卡片顺序与显隐">布局</button>`}
             </span>
         </div>
-        <div class="syfe-start__dash">${cards}</div>
+        <div class="syfe-start__dash${singleMode ? " is-single" : ""}">${cards}</div>
     </section>`;
 }
 
@@ -3181,7 +3212,7 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     root.addEventListener("keydown", (e: KeyboardEvent) => {
         if (handleHearthExtraKeydown(e, plugin)) return;
         const target = e.target as HTMLElement | null;
-        // Terminal 模式键盘导航：F1–F10 切换面板，Tab 在卡片间移动，z 缩放卡片，m 打开卡片设置，Esc 退出缩放
+        // Terminal 模式键盘导航：F1–F10 / 1–9 / [ ] 切换面板，Tab 在卡片间移动，v/V 切换多视图，z 缩放卡片，m 打开卡片设置，Esc 退出缩放
         const termSec = target?.closest?.(".syfe-dash-design-terminal") as HTMLElement | null;
         if (termSec) {
             const inField = !!target?.closest?.("input,textarea,select,[contenteditable='true']");
@@ -3207,9 +3238,62 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
                 return;
             }
             if (inField) return;
+            // 数字 1–9 直达面板；[ / ] 前后循环步进面板
+            if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                const idx = Number(e.key) - 1;
+                const st = loadPanelsState();
+                if (st.panels[idx] && st.panels[idx].id !== st.activeId) {
+                    e.preventDefault();
+                    st.activeId = st.panels[idx].id;
+                    savePanelsState(st);
+                    rerenderDashboardSection(plugin);
+                    showMessage(`Terminal：面板 ${idx + 1}「${st.panels[idx].name}」`, 1500);
+                }
+                return;
+            }
+            if ((e.key === "[" || e.key === "]") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                const st = loadPanelsState();
+                if (st.panels.length > 1) {
+                    const curIdx = Math.max(0, st.panels.findIndex(p => p.id === st.activeId));
+                    const nextIdx = (curIdx + (e.key === "]" ? 1 : -1) + st.panels.length) % st.panels.length;
+                    e.preventDefault();
+                    st.activeId = st.panels[nextIdx].id;
+                    savePanelsState(st);
+                    rerenderDashboardSection(plugin);
+                    showMessage(`Terminal：面板 ${nextIdx + 1}「${st.panels[nextIdx].name}」`, 1500);
+                }
+                return;
+            }
             const cards = Array.from(termSec.querySelectorAll(".syfe-start__dash-card")).filter(c => (c as HTMLElement).offsetParent !== null) as HTMLElement[];
             if (!cards.length) return;
             const cur = cards.find(c => c.classList.contains("is-kb-focus"));
+            // v / V：切换当前聚焦卡片的多视图（下一视图 / 上一视图）
+            if ((e.key === "v" || e.key === "V") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                const card = cur || cards[0];
+                const primary = card.dataset.dashCard || "";
+                const views = (card.dataset.dashViews || "").split(",").map(s => s.trim()).filter(Boolean);
+                if (primary && views.length > 1) {
+                    e.preventDefault();
+                    const activeView = card.dataset.dashActiveView || primary;
+                    const vi = Math.max(0, views.indexOf(activeView));
+                    const viewKey = views[(vi + (e.key === "V" ? -1 : 1) + views.length) % views.length];
+                    const st = loadPanelsState();
+                    if (setDashCardActiveView(st, primary, viewKey)) savePanelsState(st);
+                    dashRotateLast.set(primary, Date.now());
+                    rerenderDashboardSection(plugin);
+                    if (viewKey === "tasks") void loadDashboardTasks(plugin);
+                    if (viewKey === "calendar") void loadMiniMonthActivity();
+                    window.setTimeout(() => {
+                        const nextCard = Array.from(document.querySelectorAll<HTMLElement>(".syfe-start__dash-card")).find(c => c.dataset.dashCard === primary);
+                        if (nextCard) {
+                            nextCard.classList.add("is-kb-focus");
+                            nextCard.scrollIntoView({block: "nearest"});
+                        }
+                    }, 30);
+                    showMessage(`视图：${viewKey}`, 1200);
+                }
+                return;
+            }
             if (e.key === "Tab") {
                 e.preventDefault();
                 const idx = cur ? cards.indexOf(cur) : -1;
@@ -3860,6 +3944,53 @@ function openDashCardNarrowDialog(plugin: any, cardKey: string): void {
     root.querySelector("#syfe-dcn-reset")?.addEventListener("click", () => apply(true));
 }
 
+function openDashSingleCardDialog(plugin: any): void {
+    const st0 = loadPanelsState();
+    const panel0 = activeDashPanel(st0);
+    const shared0 = st0.sharedPins || {};
+    const inPanel = new Set(panel0.cards.map(c => c.key));
+    const current = panel0.singleCard || "";
+    const options = DASH_CARD_DEFS.map(def => {
+        const where = inPanel.has(def.key) ? "" : shared0[def.key] ? "（共享固定）" : "（未在当前面板布局）";
+        return `<option value="${esc(def.key)}"${def.key === current ? " selected" : ""}>${esc(def.title)}${where}</option>`;
+    }).join("");
+    const dlg = new Dialog({
+        title: "单卡面板",
+        width: "460px",
+        content: `<div class="b3-dialog__content syfe-clock-settings syfe-dash-single-dialog">
+            <div class="syfe-clock-setting-hint">单卡面板会把整个看板聚焦到一张卡片上（适合专注表、大日历、终端，或投到副屏）；切换回来即可看到原来的完整卡片布局。</div>
+            <label class="syfe-clock-check"><input type="radio" name="syfe-dsc-mode" id="syfe-dsc-multi" value="multi"${current ? "" : " checked"}><span>完整看板（显示布局里的全部卡片）</span></label>
+            <label class="syfe-clock-check"><input type="radio" name="syfe-dsc-mode" id="syfe-dsc-single" value="single"${current ? " checked" : ""}><span>单卡面板（只显示下面选中的一张卡片）</span></label>
+            <label class="syfe-clock-setting"><span>聚焦卡片</span><select class="b3-select" id="syfe-dsc-card">${options}</select></label>
+            <div class="syfe-clock-setting-actions">
+                <button class="b3-button b3-button--outline" id="syfe-dsc-style">保存并编辑单卡样式…</button>
+                <button class="b3-button b3-button--text" id="syfe-dsc-save">保存</button>
+                <button class="b3-button b3-button--cancel" id="syfe-dsc-cancel">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const apply = (openStyle: boolean) => {
+        const state = loadPanelsState();
+        const panel = activeDashPanel(state);
+        const mode = (root.querySelector('input[name="syfe-dsc-mode"]:checked') as HTMLInputElement | null)?.value || "multi";
+        const key = (root.querySelector("#syfe-dsc-card") as HTMLSelectElement | null)?.value || "";
+        if (mode === "single" && key) panel.singleCard = key;
+        else delete panel.singleCard;
+        savePanelsState(state);
+        dlg.destroy();
+        rerenderDashboardSection(plugin);
+        if (openStyle && mode === "single" && key) {
+            const fresh = loadPanelsState();
+            const shared = !!fresh.sharedPins?.[key] && !activeDashPanel(fresh).cards.some(c => c.key === key);
+            window.setTimeout(() => openDashCardStyleDialog(plugin, key, shared), 30);
+        }
+    };
+    root.querySelector("#syfe-dsc-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-dsc-save")?.addEventListener("click", () => apply(false));
+    root.querySelector("#syfe-dsc-style")?.addEventListener("click", () => apply(true));
+}
+
 function openDashCardStyleDialog(plugin: any, cardKey: string, shared = false): void {
     if (!cardKey) return;
     const cur = shared ? ((loadPanelsState().sharedPins?.[cardKey]?.style) || {}) : ((activeDashPanel().cardStyles || {})[cardKey] || {});
@@ -3964,6 +4095,7 @@ function normalizePortablePanel(raw: any): DashPanel | null {
         free: normalizeFreeState(raw.free),
         appearance: normalizeDashAppearance(raw.appearance),
         cardStyles: normalizeCardStyles(raw.cardStyles),
+        ...(typeof raw.singleCard === "string" && raw.singleCard.trim() ? {singleCard: raw.singleCard.trim()} : {}),
     };
 }
 
@@ -4367,6 +4499,19 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
         }
         if (action === "dash-backup") {
             openDashBackupDialog(plugin);
+            return true;
+        }
+        if (action === "panel-single") {
+            openDashSingleCardDialog(plugin);
+            return true;
+        }
+        if (action === "dash-single-style") {
+            const p0 = activeDashPanel();
+            const key = p0.singleCard || "";
+            if (key) {
+                const shared = !!loadPanelsState().sharedPins?.[key] && !p0.cards.some(c => c.key === key);
+                openDashCardStyleDialog(plugin, key, shared);
+            }
             return true;
         }
         if (action === "dash-wizard") {
