@@ -4284,6 +4284,23 @@
 .syfe-pl__wblk-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .syfe-pl__weekhint { margin-top: 6px; opacity: 0.65; }
 
+/* 日视图与日程列表（Hearth Calendar day/list） */
+.syfe-pl__weekcols--day { grid-template-columns: minmax(240px, 1fr); min-width: 0; }
+.syfe-pl__agenda { display: flex; flex-direction: column; gap: 8px; }
+.syfe-pl__agenda-day { border: 1px solid var(--b3-border-color); border-radius: 8px; overflow: hidden; background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.03)); }
+.syfe-pl__agenda-day.is-today { border-color: var(--b3-theme-primary, #4c8bff); box-shadow: inset 0 0 0 1px var(--b3-theme-primary, #4c8bff); }
+.syfe-pl__agenda-date { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px; font-weight: 600; font-size: 13px; border-bottom: 1px solid var(--b3-border-color); }
+.syfe-pl__agenda-date .syfe-pl__small { font-weight: 400; opacity: 0.65; }
+.syfe-pl__agenda-rows { display: flex; flex-direction: column; }
+.syfe-pl__agenda-row { display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 13px; border-bottom: 1px solid color-mix(in srgb, var(--b3-border-color) 55%, transparent); }
+.syfe-pl__agenda-row:last-child { border-bottom: none; }
+.syfe-pl__agenda-row.is-cd { color: #8257c9; }
+.syfe-pl__agenda-time { flex: none; min-width: 74px; font-size: 11px; opacity: 0.7; font-variant-numeric: tabular-nums; }
+.syfe-pl__agenda-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pl__agenda-title[data-list-edit] { cursor: pointer; }
+.syfe-pl__agenda-title[data-list-edit]:hover { color: var(--b3-theme-primary, #4c8bff); text-decoration: underline; }
+.syfe-pl__agenda-title.is-done { opacity: 0.5; text-decoration: line-through; }
+
 /* ===== 财务智能记账 / AI 分析 ===== */
 .syfe-fin__smartadd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .syfe-fin__smartlabel { font-size: 12px; font-weight: 600; white-space: nowrap; }
