@@ -4884,6 +4884,31 @@ button.syfe-editor__arrow--exp:hover {
     cursor: pointer;
 }
 
+/* Hearth 未来 7 天卡 */
+.syfe-dash-task-pr {
+    display: inline-block;
+    margin-right: 4px;
+    padding: 0 4px;
+    border-radius: 3px;
+    font-size: 10px;
+    line-height: 15px;
+    background: var(--b3-theme-primary);
+    color: #fff;
+    vertical-align: 1px;
+
+    &--2 {
+        opacity: 0.8;
+    }
+
+    &--3 {
+        background: var(--b3-card-error-color, #d64545);
+    }
+}
+
+.syfe-start__dash-time.is-overdue {
+    color: var(--b3-card-error-color, #d64545);
+}
+
 /* 固定区:网格卡片 */
 .syfe-start__grid {
     display: grid;
@@ -21559,3 +21584,36 @@ span.syfe-cm-properties__star {
 .syfe-start__dash-tag { border: 1px solid var(--b3-border-color); border-radius: 12px; background: transparent; color: var(--b3-theme-primary); padding: 1px 8px; line-height: 1.5; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .syfe-start__dash-tag span { margin-left: 4px; font-size: 10px; opacity: .65; }
 .syfe-start__dash-tag:hover { background: var(--b3-theme-primary-lightest); }
+
+/* Excalidraw：链接导入素材库弹窗 */
+.syfe-ex-url-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.syfe-ex-url-hint {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-ex-url-hint code {
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: var(--b3-theme-surface-lighter);
+    font-size: 11px;
+}
+
+.syfe-ex-url-error {
+    min-height: 18px;
+    font-size: 12px;
+    color: var(--b3-card-error-color, #d64545);
+    word-break: break-word;
+}
+
+.syfe-ex-url-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
