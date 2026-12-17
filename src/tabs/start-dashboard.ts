@@ -1424,6 +1424,8 @@ interface DashPanelAppearance {
     rowHeight: number;
     /** 面板切换器与布局工具栏悬浮时才显示 */
     chromeHover: boolean;
+    /** 终端设计下的纯文本界面观感：等宽字符 / 方框边框 / 表格 / 去图像与模糊 */
+    terminalText: boolean;
 }
 const DEFAULT_DASH_APPEARANCE: DashPanelAppearance = {
     bgMode: "none", bgColor: "#1f2937", bgUrl: "", bgOpacity: 0.35, bgBlur: 0,
@@ -1432,7 +1434,7 @@ const DEFAULT_DASH_APPEARANCE: DashPanelAppearance = {
     skyStyle: "live", cardOpacity: 1, cardBlur: 0, cardRadius: 8,
     bannerFade: true, bannerFullWidth: false, skyDrift: true, fitPage: false, mobileStack: true, narrowBelow: 700,
     searchVisible: "inherit", columns: 2, gap: 10, maxWidth: 0, searchPlaceholder: "", searchCustomBtnLabel: "", searchCustomBtnUrl: "", searchChips: true,
-    rowHeight: 0, chromeHover: false,
+    rowHeight: 0, chromeHover: false, terminalText: false,
 };
 
 function normalizeDashAppearance(raw: any): DashPanelAppearance {
@@ -1480,6 +1482,7 @@ function normalizeDashAppearance(raw: any): DashPanelAppearance {
         searchChips: raw?.searchChips !== false,
         rowHeight: Math.round(num(raw?.rowHeight, DEFAULT_DASH_APPEARANCE.rowHeight, 0, 800)),
         chromeHover: raw?.chromeHover === true,
+        terminalText: raw?.terminalText === true,
     };
 }
 
@@ -1490,6 +1493,107 @@ function resolveDashBgImage(raw: string): string {
     let p = url.replace(/\\/g, "/").replace(/^\/+/, "");
     if (p.startsWith("data/")) p = p.slice(5);
     return `${window.location.origin}/${p.split("/").map(segment => encodeURIComponent(segment)).join("/")}`;
+}
+
+/** 内置 Lucide 风格线性图标（可搜索选择，titleIcon 里存 lucide:<name>）。 */
+const DASH_LUCIDE_ICONS: Record<string, string> = {
+    home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>',
+    star: '<polygon points="12 2 15 9 22 9.3 16.5 14 18.4 21 12 17 5.6 21 7.5 14 2 9.3 9 9"/>',
+    heart: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8z"/>',
+    calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+    folder: '<path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+    book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5V21h16v-4"/>',
+    bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+    check: '<path d="M20 6L9 17l-5-5"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    moon: '<path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.5 6.5 0 0 0 9.8 9.8z"/>',
+    cloud: '<path d="M18 18H6a4 4 0 0 1-.5-8A6 6 0 0 1 17 9.5 4.2 4.2 0 0 1 18 18z"/>',
+    chart: '<path d="M3 3v18h18"/><path d="M7 15l4-5 4 3 5-7"/>',
+    mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 7l10 7 10-7"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    tag: '<path d="M20 13l-7 7-9-9V4h7z"/><circle cx="8" cy="8" r="1.5"/>',
+    flag: '<path d="M4 22V4M4 4h14l-3 4 3 4H4"/>',
+    zap: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+    gift: '<rect x="3" y="8" width="18" height="4"/><path d="M5 12v9h14v-9M12 8v13M12 8C10 3 6 4 7 7c.5 1 2 1 5 1zM12 8c2-5 6-4 5-1-.5 1-2 1-5 1z"/>',
+    coffee: '<path d="M4 8h13v7a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M17 9h2a3 3 0 0 1 0 6h-2M7 2v3M11 2v3M15 2v3"/>',
+    music: '<path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/>',
+    camera: '<path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="4"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="2"/><path d="M21 16l-5-5L5 20"/>',
+    map: '<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/>',
+    compass: '<circle cx="12" cy="12" r="9"/><polygon points="15 9 13 13 9 15 11 11"/>',
+    wrench: '<path d="M14 6a4 4 0 0 0-5 5L3 17l4 4 6-6a4 4 0 0 0 5-5l-3 3-3-3z"/>',
+    code: '<path d="M8 6l-6 6 6 6M16 6l6 6-6 6M13 4l-2 16"/>',
+    terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/>',
+    trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    edit: '<path d="M12 20h9"/><path d="M16 4l4 4L8 20H4v-4z"/>',
+    eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    download: '<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>',
+    upload: '<path d="M12 15V3M7 8l5-5 5 5M4 21h16"/>',
+    refresh: '<path d="M21 12a9 9 0 0 1-15.5 6.3L3 16M3 12a9 9 0 0 1 15.5-6.3L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/>',
+    filter: '<path d="M3 4h18l-7 8v6l-4 2v-8z"/>',
+    list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+    grid: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
+    activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+    target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+    award: '<circle cx="12" cy="8" r="6"/><path d="M8 13l-2 8 6-3 6 3-2-8"/>',
+    layers: '<path d="M12 2l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5M3 17l9 5 9-5"/>',
+    database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/>',
+    message: '<path d="M21 12a8 8 0 0 1-11.7 7.1L3 21l1.9-6.3A8 8 0 1 1 21 12z"/>',
+};
+
+function lucideIconSVG(name: string): string | null {
+    const inner = DASH_LUCIDE_ICONS[String(name || "").toLowerCase()];
+    if (!inner) return null;
+    return `<svg class="syfe-dash-title-icon is-lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+}
+
+function openLucideIconPicker(onPick: (value: string) => void): void {
+    const names = Object.keys(DASH_LUCIDE_ICONS);
+    const dlg = new Dialog({
+        title: "选择图标（Lucide 风格）",
+        width: "540px",
+        content: `<div class="b3-dialog__content syfe-icon-picker">
+            <input class="b3-text-field syfe-icon-picker__search" id="syfe-icon-search" placeholder="搜索图标名，例如 home / calendar / chart" autocomplete="off">
+            <div class="syfe-icon-picker__grid" id="syfe-icon-grid"></div>
+            <div class="syfe-icon-picker__actions">
+                <button type="button" class="b3-button b3-button--outline" id="syfe-icon-clear">清空图标</button>
+                <button type="button" class="b3-button b3-button--cancel" id="syfe-icon-close">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const grid = root.querySelector("#syfe-icon-grid") as HTMLElement;
+    const search = root.querySelector("#syfe-icon-search") as HTMLInputElement;
+    const render = () => {
+        const q = search.value.trim().toLowerCase();
+        const list = q ? names.filter(n => n.includes(q)) : names;
+        grid.innerHTML = list.length
+            ? list.map(n => `<button type="button" class="syfe-icon-picker__item" data-icon-name="${n}" title="${n}">${lucideIconSVG(n) || ""}<span>${n}</span></button>`).join("")
+            : `<div class="syfe-icon-picker__empty">没有匹配的图标</div>`;
+    };
+    render();
+    search.focus();
+    search.addEventListener("input", render);
+    grid.addEventListener("click", (ev) => {
+        const btn = (ev.target as HTMLElement).closest("[data-icon-name]") as HTMLElement | null;
+        if (!btn) return;
+        onPick(`lucide:${btn.dataset.iconName || ""}`);
+        dlg.destroy();
+    });
+    root.querySelector("#syfe-icon-clear")?.addEventListener("click", () => {
+        onPick("");
+        dlg.destroy();
+    });
+    root.querySelector("#syfe-icon-close")?.addEventListener("click", () => dlg.destroy());
 }
 
 function resolveDashSkyStyle(style: DashPanelAppearance["skyStyle"]): string {
@@ -2442,7 +2546,7 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-views" title="多视图：把其他卡片并入本卡片切换显示">🗂</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-hide" title="显示 / 隐藏卡片">${hidden ? "显示" : "隐藏"}</button>`}
         </div>
-        <div class="syfe-dash-card-head">${switcher}<div class="syfe-start__dash-title">${esc(titleText)}${hint}</div><button type="button" class="syfe-dash-narrow-expand" data-dash-action="narrow-expand" title="展开 / 收起这张卡片">▸ 展开</button></div>
+        <div class="syfe-dash-card-head">${switcher}<div class="syfe-start__dash-title">${esc(titleText)}${hint}</div><span class="syfe-dash-narrow-move"><button type="button" data-dash-action="narrow-move-up" title="窄屏上移">↑</button><button type="button" data-dash-action="narrow-move-down" title="窄屏下移">↓</button></span><button type="button" class="syfe-dash-narrow-expand" data-dash-action="narrow-expand" title="展开 / 收起这张卡片">▸ 展开</button></div>
         ${activeDef.body(plugin)}
         <span class="syfe-dash-resize-handle syfe-dash-resize-handle--e" data-dash-resize="e" title="拖动调整宽度（右边缘）"></span>
         <span class="syfe-dash-resize-handle syfe-dash-resize-handle--w" data-dash-resize="w" title="拖动调整宽度（左边缘）"></span>
@@ -2500,14 +2604,18 @@ export function startDashboardSectionHTML(plugin?: any): string {
     const bgHtml = dashBgLayerHTML(ap);
     const sectionStyle = `--syfe-dash-card-alpha:${ap.cardOpacity};--syfe-dash-card-bg:color-mix(in srgb, var(--b3-theme-background, #ffffff) ${Math.round(ap.cardOpacity * 100)}%, transparent);--syfe-dash-card-blur:${ap.cardBlur}px;--syfe-dash-card-radius:${ap.cardRadius}px;--syfe-dash-banner-h:${ap.bannerHeight}px;--syfe-dash-accent:${ap.accent};--syfe-dash-narrow-below:${ap.narrowBelow}px;--syfe-dash-cols:${ap.columns};--syfe-dash-gap:${ap.gap}px;${ap.rowHeight > 0 ? `--syfe-dash-row-h:${ap.rowHeight}px;` : ""}${ap.maxWidth > 0 ? `--syfe-dash-maxw:${ap.maxWidth}px;` : ""}`;
     const iconRaw = ap.titleIcon.trim();
+    const lucideMatch = /^lucide:([a-z0-9_-]+)$/i.exec(iconRaw);
+    const lucideHtml = lucideMatch ? lucideIconSVG(lucideMatch[1]) : null;
     const iconHtml = iconRaw
-        ? (/^(https?:|data:|blob:|file:|assets\/|data\/assets\/|\/)/i.test(iconRaw)
-            ? `<img class="syfe-dash-title-icon is-image" src="${esc(resolveDashBgImage(iconRaw))}" alt="">`
-            : `<span class="syfe-dash-title-icon is-text">${esc(iconRaw)}</span>`)
+        ? (lucideHtml
+            ? lucideHtml
+            : /^(https?:|data:|blob:|file:|assets\/|data\/assets\/|\/)/i.test(iconRaw)
+                ? `<img class="syfe-dash-title-icon is-image" src="${esc(resolveDashBgImage(iconRaw))}" alt="">`
+                : `<span class="syfe-dash-title-icon is-text">${esc(iconRaw)}</span>`)
         : `<svg><use xlink:href="#iconCalendar"></use></svg>`;
     const mobileCfg = loadDashMobileSettings();
     const perf = mobileCfg.perf === "auto" ? (isMobileFrontend() ? "balanced" : "full") : mobileCfg.perf;
-    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${ap.maxWidth > 0 ? " has-dash-maxw" : ""}${ap.rowHeight > 0 ? " has-row-height" : ""}${ap.chromeHover ? " chrome-hover" : ""}${perf !== "full" ? ` perf-${perf}` : ""}${dashPhonePreview ? " is-phone-preview" : ""}`;
+    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${ap.maxWidth > 0 ? " has-dash-maxw" : ""}${ap.rowHeight > 0 ? " has-row-height" : ""}${ap.chromeHover ? " chrome-hover" : ""}${ap.design === "terminal" && ap.terminalText ? " is-terminal-text" : ""}${perf !== "full" ? ` perf-${perf}` : ""}${dashPhonePreview ? " is-phone-preview" : ""}`;
     return `<section class="${sectionClass}" data-section="dashboard" data-dash-design="${ap.design}"${ap.design === "terminal" ? ' tabindex="0"' : ""} style="${sectionStyle}">
         ${bgHtml}
         <div class="syfe-start__section-head">
@@ -2982,6 +3090,18 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
 export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     ensureDashRotationTicker(plugin);
     (window as any).syfePlugin = plugin || (window as any).syfePlugin;
+    root.addEventListener("contextmenu", (e: MouseEvent) => {
+        const target = e.target as HTMLElement | null;
+        const btn = target?.closest?.(".syfe-dash-quick-btn, .syfe-dash-panel-select") as HTMLElement | null;
+        if (!btn) return;
+        e.preventDefault();
+        if (btn.classList.contains("syfe-dash-quick-btn")) {
+            const id = btn.dataset.panelId || "";
+            if (id) switchDashboardById(id);
+        }
+        const p = plugin || (window as any).syfePlugin;
+        window.setTimeout(() => openDashAppearanceDialog(p), 0);
+    });
     root.addEventListener("input", (e: Event) => {
         const target = e.target as HTMLElement | null;
         if (target && handleHearthExtraInput(target)) return;
@@ -3186,8 +3306,9 @@ function openDashAppearanceDialog(plugin: any): void {
                 <option value="magenta"${cur.terminalScheme === "magenta" ? " selected" : ""}>洋红 magenta</option>
                 <option value="theme"${cur.terminalScheme === "theme" ? " selected" : ""}>跟随主题</option>
             </select></label>
+            <label class="syfe-clock-check" data-dap-row="terminal"><input type="checkbox" id="syfe-dap-termtext"${cur.terminalText ? " checked" : ""}><span>终端纯文本界面（等宽字符 / 方框边框 / ASCII 表格 / 去图像与模糊）</span></label>
             <label class="syfe-clock-setting"><span>面板标题</span><input class="b3-text-field fn__flex-1" id="syfe-dap-title" maxlength="40" placeholder="今日概览" value="${esc(cur.title)}"></label>
-            <label class="syfe-clock-setting"><span>标题图标</span><input class="b3-text-field fn__flex-1" id="syfe-dap-icon" maxlength="300" placeholder="Emoji / 图片路径 / URL，留空用默认图标" value="${esc(cur.titleIcon)}"></label>
+            <div class="syfe-clock-setting"><span>标题图标</span><input class="b3-text-field fn__flex-1" id="syfe-dap-icon" maxlength="300" placeholder="Emoji / 图片路径 / URL / lucide:home，留空用默认图标" value="${esc(cur.titleIcon)}"><button type="button" class="b3-button b3-button--outline" id="syfe-dap-icon-pick">选择图标</button></div>
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-compact"${cur.compact ? " checked" : ""}><span>紧凑间距</span></label>
             <div class="syfe-dap-sep">背景与毛玻璃</div>
             <label class="syfe-clock-setting"><span>背景类型</span><select class="b3-select" id="syfe-dap-bgmode">
@@ -3271,6 +3392,9 @@ function openDashAppearanceDialog(plugin: any): void {
     const termSel = root.querySelector("#syfe-dap-termscheme") as HTMLSelectElement;
     const titleEl = root.querySelector("#syfe-dap-title") as HTMLInputElement;
     const iconEl = root.querySelector("#syfe-dap-icon") as HTMLInputElement;
+    root.querySelector("#syfe-dap-icon-pick")?.addEventListener("click", () => {
+        openLucideIconPicker(v => { iconEl.value = v; });
+    });
     const compactEl = root.querySelector("#syfe-dap-compact") as HTMLInputElement;
     const modeSel = root.querySelector("#syfe-dap-bgmode") as HTMLSelectElement;
     const colorEl = root.querySelector("#syfe-dap-color") as HTMLInputElement;
@@ -3320,6 +3444,7 @@ function openDashAppearanceDialog(plugin: any): void {
             design: designSel.value,
             accent: accentEl.value,
             terminalScheme: termSel.value,
+            terminalText: (root.querySelector("#syfe-dap-termtext") as HTMLInputElement | null)?.checked === true,
             title: titleEl.value.trim(),
             titleIcon: iconEl.value.trim(),
             compact: compactEl.checked,
@@ -4208,6 +4333,38 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
         if (action === "dash-card-narrow") {
             const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
             openDashCardNarrowDialog(plugin, card?.dataset.dashCard || "");
+            return true;
+        }
+        if (action === "narrow-move-up" || action === "narrow-move-down") {
+            const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
+            const dash = card?.closest(".syfe-start__dash") as HTMLElement | null;
+            if (!card || !dash || card.dataset.sharedPin === "true") return true;
+            const visible = Array.from(dash.querySelectorAll<HTMLElement>("[data-dash-card]"))
+                .filter(c => c.dataset.sharedPin !== "true" && c.dataset.hidden !== "true" && c.dataset.narrowHidden !== "true")
+                .map((c, domIndex) => ({
+                    el: c,
+                    domIndex,
+                    ord: c.dataset.narrowOrder !== undefined && c.dataset.narrowOrder !== "" && Number.isFinite(Number(c.dataset.narrowOrder))
+                        ? Number(c.dataset.narrowOrder)
+                        : 500,
+                }))
+                .sort((a, b) => (a.ord - b.ord) || (a.domIndex - b.domIndex));
+            const idx = visible.findIndex(v => v.el === card);
+            const swapIdx = idx + (action === "narrow-move-up" ? -1 : 1);
+            if (idx < 0 || swapIdx < 0 || swapIdx >= visible.length) return true;
+            [visible[idx], visible[swapIdx]] = [visible[swapIdx], visible[idx]];
+            const st = loadPanelsState();
+            const panel = activeDashPanel(st);
+            visible.forEach((v, i) => {
+                const nextOrder = (i + 1) * 10;
+                v.el.dataset.narrowOrder = String(nextOrder);
+                v.el.style.setProperty("--syfe-narrow-order", String(nextOrder));
+                const item = panel.cards.find(c => c.key === v.el.dataset.dashCard);
+                if (item) item.narrowOrder = nextOrder;
+            });
+            savePanelsState(st);
+            rerenderDashboardSection(plugin);
+            window.setTimeout(() => syncDashNarrow(document), 0);
             return true;
         }
         if (action === "narrow-expand") {
