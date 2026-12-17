@@ -1,6 +1,13 @@
-// 文档清洗(doc-assist 写入型清洗的最小版)。
+// 文档清洗(doc-assist 写入型清洗)。
 // 所有操作都在本地完成,不依赖外部服务;默认只处理代码围栏外的正文。
-export type DocCleanOp = "blankLines" | "trailingSpace" | "cjkSpace" | "invisible" | "aiCitations" | "headingSpace" | "headingBlank" | "listMarker" | "blockquoteSpace" | "inlineSpaces" | "emptyListItems" | "finalNewline" | "orderedList" | "headingPunctuation" | "ellipsis" | "tabsToSpaces" | "linkSpaces";
+import {
+    cleanupAiOutputArtifacts,
+    removeClippedListPrefixes,
+    splitBilingualParagraphsInText,
+    togglePunctuationOutsideFences,
+} from "./doc-assist-ops";
+
+export type DocCleanOp = "blankLines" | "trailingSpace" | "cjkSpace" | "invisible" | "aiCitations" | "headingSpace" | "headingBlank" | "listMarker" | "blockquoteSpace" | "inlineSpaces" | "emptyListItems" | "finalNewline" | "orderedList" | "headingPunctuation" | "ellipsis" | "tabsToSpaces" | "linkSpaces" | "clipListPrefix" | "aiResidue" | "punctuationToggle" | "bilingualSplit";
 
 export const DOC_CLEAN_LABELS: Record<DocCleanOp, string> = {
     blankLines: "压缩连续空行",
@@ -20,6 +27,10 @@ export const DOC_CLEAN_LABELS: Record<DocCleanOp, string> = {
     ellipsis: "三个点改省略号",
     tabsToSpaces: "Tab 缩进转 4 空格",
     linkSpaces: "清理链接内多余空格",
+    clipListPrefix: "清理剪藏列表多余前缀",
+    aiResidue: "清理 AI 报告残留",
+    punctuationToggle: "中英文标点自动互转",
+    bilingualSplit: "中英混排段落拆成两段",
 };
 
 export const DOC_CLEAN_DESCRIPTIONS: Record<DocCleanOp, string> = {
@@ -40,6 +51,10 @@ export const DOC_CLEAN_DESCRIPTIONS: Record<DocCleanOp, string> = {
     ellipsis: "把正文中的三个连续点 `...` 替换成中文省略号 `…`；跳过行内代码与代码块",
     tabsToSpaces: "把行首的 Tab 缩进转换为 4 个空格；跳过代码块",
     linkSpaces: "把 `[文字](链接)` 中文字与链接首尾多余的空格去掉，保留标题写法；跳过行内代码",
+    clipListPrefix: "清理剪藏器塞进列表项的冗余符号：`- • 文本` → `- 文本`，`1. 1. 文本` → `1. 文本`；跳过代码围栏与 frontmatter",
+    aiResidue: "清理 Deep Research 类 AI 报告残留：隐藏 span、`<sup>` 脚注、`^^`、行尾来源链接、`[^1]` / `[1_2]` 引用标记、独立分隔线；表格行保护尾部 `|`，跳过 frontmatter 与代码块",
+    punctuationToggle: "按正文内容自动判向转换中英文标点（如 `,`→`，` 或 `，`→`,`）；保护 3.14 / 1,000 等数字内标点，跳过行内代码、代码块与 frontmatter",
+    bilingualSplit: "识别一段中英混排且恰好一次语言切换的段落，在切换处拆成两段；跳过标题/列表/引用/表格等结构行、代码围栏与 frontmatter",
 };
 
 export function defaultDocCleanOps(): Set<DocCleanOp> {
@@ -135,11 +150,17 @@ export function cleanMarkdown(text: string, ops: Set<DocCleanOp>): string {
                 : next;
         });
     }
+    if (ops.has("aiResidue")) {
+        out = cleanupAiOutputArtifacts(out).text;
+    }
     if (ops.has("headingSpace")) {
         out = mapOutsideFences(out, line => line.replace(/^(\s{0,3}#{1,6})(?=[^#\s])/, "$1 "));
     }
     if (ops.has("listMarker")) {
         out = mapOutsideFences(out, line => line.replace(/^(\s*)[*+](\s+)/, "$1-$2"));
+    }
+    if (ops.has("clipListPrefix")) {
+        out = removeClippedListPrefixes(out);
     }
     if (ops.has("headingBlank")) {
         const lines = out.split(/\r?\n/);
@@ -247,6 +268,12 @@ export function cleanMarkdown(text: string, ops: Set<DocCleanOp>): string {
                 return `${bang}[${cleanText}](${cleanHref}${title || ""})`;
             });
         }).join(""));
+    }
+    if (ops.has("bilingualSplit")) {
+        out = splitBilingualParagraphsInText(out).text;
+    }
+    if (ops.has("punctuationToggle")) {
+        out = togglePunctuationOutsideFences(out).text;
     }
     return out;
 }

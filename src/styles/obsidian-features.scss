@@ -543,3 +543,14 @@
 .syfe-palette__bind { border: none; background: transparent; cursor: pointer; color: var(--b3-theme-on-surface); opacity: .65; padding: 0 4px; }
 .syfe-palette__bind:hover { opacity: 1; color: var(--b3-theme-primary); }
 .syfe-palette__bindings-toggle { margin-right: 6px; }
+
+/* 0.6.93 文档选区加工（doc-assist 选区命令） */
+.syfe-docassist { display: flex; flex-direction: column; gap: 12px; }
+.syfe-docassist__hint { font-size: 12px; line-height: 1.6; opacity: .78; }
+.syfe-docassist__group { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 10px 12px; }
+.syfe-docassist__group-title { font-size: 12px; font-weight: 600; margin-bottom: 8px; opacity: .85; }
+.syfe-docassist__grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.syfe-docassist__grid .b3-button { min-width: 150px; }
+.syfe-docassist__status { min-height: 18px; font-size: 12px; opacity: .8; }
+.syfe-docassist__group-desc { font-size: 11px; opacity: .65; margin-top: 6px; }
+.syfe-docassist__confirm-text { line-height: 1.7; }
