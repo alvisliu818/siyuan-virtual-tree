@@ -56,10 +56,6 @@ export async function speakText(
     title = "",
     opts?: {settings?: VoiceSettings; prepared?: boolean},
 ): Promise<boolean> {
-    if (!ttsSupported()) {
-        showMessage("当前环境不支持系统语音朗读（缺少 Web Speech API）。可改用「媒体录制」录音。", 5000, "error");
-        return false;
-    }
     const text = String(rawText || "").trim();
     if (!text) {
         showMessage("没有可朗读的文本", 3000, "info");
@@ -67,6 +63,10 @@ export async function speakText(
     }
     try {
         const settings = opts?.settings || await loadVoiceSettings(plugin);
+        if (settings.engine !== "edge" && !ttsSupported()) {
+            showMessage("当前环境不支持系统语音朗读（缺少 Web Speech API）。可改用 Edge 在线语音或「媒体录制」录音。", 5000, "error");
+            return false;
+        }
         ensureVoiceFloatingBar(plugin, () => {
             if (typeof plugin?.openVoicePanel === "function") plugin.openVoicePanel();
             else window.dispatchEvent(new CustomEvent("syfe-voice-open-panel"));
@@ -75,6 +75,24 @@ export async function speakText(
         return true;
     } catch (e) {
         showMessage(`朗读失败：${e instanceof Error ? e.message : String(e)}`, 6000, "error");
+        return false;
+    }
+}
+
+export async function enqueueText(
+    plugin: any,
+    rawText: string,
+    title = "",
+    opts?: {settings?: VoiceSettings; prepared?: boolean},
+): Promise<boolean> {
+    const text = String(rawText || "").trim();
+    if (!text) return false;
+    try {
+        const settings = opts?.settings || await loadVoiceSettings(plugin);
+        await tts.enqueue(text, {title, settings, prepared: opts?.prepared});
+        return true;
+    } catch (e) {
+        showMessage(`加入队列失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
         return false;
     }
 }

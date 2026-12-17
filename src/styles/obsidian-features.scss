@@ -127,3 +127,170 @@
 .syfe-unified__foot { display: flex; align-items: center; gap: 8px; }
 
 .syfe-dict__foot #syfe-dict-due { color: var(--b3-theme-primary); font-size: 12px; }
+/* 相关笔记 AI 关联分析 */
+.syfe-related__ai {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+    white-space: pre-wrap;
+    line-height: 1.6;
+    max-height: 240px;
+    overflow: auto;
+    font-size: 13px;
+}
+
+/* 标签中心（思源原生标签） */
+.syfe-nativetag {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: calc(100% - 10px);
+}
+
+.syfe-nativetag__hint {
+    font-size: 12px;
+    opacity: 0.72;
+    line-height: 1.5;
+}
+
+.syfe-nativetag__bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.syfe-nativetag__status {
+    font-size: 12px;
+    opacity: 0.6;
+}
+
+.syfe-nativetag__list {
+    flex: 1;
+    min-height: 120px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+}
+
+.syfe-nativetag__empty {
+    padding: 18px;
+    text-align: center;
+    font-size: 12px;
+    opacity: 0.65;
+}
+
+.syfe-nativetag__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 13px;
+
+    &:last-child {
+        border-bottom: none;
+    }
+
+    &:hover {
+        background: var(--b3-list-hover);
+    }
+}
+
+.syfe-nativetag__dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.syfe-nativetag__name {
+    border: none;
+    background: transparent;
+    color: var(--b3-theme-primary, #4285f4);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 0;
+
+    &:hover {
+        text-decoration: underline;
+    }
+}
+
+.syfe-nativetag__count,
+.syfe-nativetag__group {
+    font-size: 11px;
+    opacity: 0.62;
+    white-space: nowrap;
+}
+
+.syfe-nativetag__group {
+    padding: 1px 6px;
+    border-radius: 8px;
+    background: var(--b3-list-hover);
+}
+
+.syfe-nativetag__act {
+    font-size: 12px;
+    opacity: 0.72;
+    cursor: pointer;
+    white-space: nowrap;
+    padding: 2px 4px;
+    border-radius: 3px;
+
+    &:hover {
+        opacity: 1;
+        background: var(--b3-list-hover);
+    }
+}
+
+.syfe-nativetag__color {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+}
+
+.syfe-nativetag__detail {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    padding: 8px 10px;
+    max-height: 180px;
+    overflow: auto;
+}
+
+.syfe-nativetag__detailhead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+
+.syfe-nativetag__doc {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: none;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font-size: 12px;
+    padding: 4px 6px;
+    border-radius: 3px;
+    cursor: pointer;
+
+    &:hover {
+        background: var(--b3-list-hover);
+        color: var(--b3-theme-primary, #4285f4);
+    }
+}
+
+.syfe-nativetag__emptylines {
+    font-size: 12px;
+    opacity: 0.65;
+}

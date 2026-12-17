@@ -273,6 +273,7 @@ import {openFilePropsDialog} from "./components/file-props-dialog";
 import {openHeadingToolsDialog} from "./components/heading-tools-dialog";
 import {openNoteInsightsDialog} from "./components/note-insights-dialog";
 import {openRelatedNotesDialog} from "./components/related-notes-dialog";
+import {openNativeTagCenterDialog} from "./components/native-tag-center-dialog";
 import {openQuickAddDialog} from "./components/quickadd-dialog";
 import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
 import {openNestedPropertiesDialog} from "./components/nested-properties-dialog";
@@ -1613,6 +1614,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openRelatedNotes",
             hotkey: "",
             callback: () => openRelatedNotesDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openNativeTagCenter",
+            hotkey: "",
+            callback: () => openNativeTagCenterDialog(this, () => this.refreshFileTrees()),
         });
         this.addCommand({
             langKey: "openQuickAdd",

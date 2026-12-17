@@ -24,6 +24,7 @@ import {openListDialog, openTaskDialog} from "../dialogs";
 import {addDays, daysLabel, todayKey} from "../dates";
 import {barHTML, emptyState, escapeHTML} from "../ui-common";
 import {Task, TaskStatus} from "../types";
+import {renderMdTasksView} from "./md-tasks";
 
 export type TasksMode = "tasks" | "todo";
 
@@ -62,7 +63,30 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
 
     const openCount = openTasks().length;
     const container2 = container;
+    const taskSource = mode === "tasks" ? ((container.dataset.taskSource as "planner" | "md") || "planner") : "planner";
     container2.innerHTML = "";
+
+    // 「任务」视图内切换：计划任务（planner 自有数据）/ Markdown 任务（全库 checkbox + 看板/日历）
+    if (mode === "tasks") {
+        const sourceBar = document.createElement("div");
+        sourceBar.className = "syfe-pl__toolbar syfe-md-sourcebar";
+        sourceBar.innerHTML = `<span class="syfe-pl__seg">
+            <span class="syfe-pl__segitem${taskSource === "planner" ? " is-active" : ""}" data-task-source="planner">计划任务</span>
+            <span class="syfe-pl__segitem${taskSource === "md" ? " is-active" : ""}" data-task-source="md">Markdown 任务</span>
+        </span>
+        <span class="syfe-md-sourcebar__hint">${taskSource === "md" ? "扫描工作区 Markdown checkbox，支持 Tasks 语法与看板/日历" : "planner 内置任务、清单、子步骤与目标关联"}</span>`;
+        container2.appendChild(sourceBar);
+        sourceBar.addEventListener("click", (ev) => {
+            const t = (ev.target as HTMLElement).closest("[data-task-source]") as HTMLElement | null;
+            if (!t) return;
+            container2.dataset.taskSource = t.dataset.taskSource || "planner";
+            renderTasks(ctx, mode);
+        });
+        if (taskSource === "md") {
+            renderMdTasksView({plugin, container: container2});
+            return;
+        }
+    }
 
     // —— 筛选栏(只有「任务」模式有) ——
     if (mode === "tasks") {

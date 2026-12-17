@@ -1819,3 +1819,138 @@
     opacity: 0.55;
     font-size: 12px;
 }
+
+/* ===== Markdown 任务（planner 任务视图内） ===== */
+.syfe-md-sourcebar {
+    gap: 10px;
+    align-items: center;
+}
+
+.syfe-md-sourcebar__hint {
+    font-size: 12px;
+    opacity: 0.65;
+}
+
+.syfe-md-tasks {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding-bottom: 16px;
+}
+
+.syfe-md-tasks__bar {
+    gap: 6px;
+    align-items: center;
+}
+
+.syfe-md-tasks__status {
+    font-size: 12px;
+    opacity: 0.65;
+    white-space: nowrap;
+}
+
+.syfe-md-tasks__error {
+    color: var(--b3-theme-error, #e74c3c);
+    font-size: 12px;
+    padding: 4px 8px;
+}
+
+.syfe-md-task__src {
+    font-size: 11px;
+    opacity: 0.5;
+    margin-top: 2px;
+    cursor: pointer;
+}
+
+.syfe-md-task__src:hover {
+    opacity: 0.85;
+    text-decoration: underline;
+}
+
+.syfe-md-board .syfe-pl__boardbody {
+    min-height: 90px;
+}
+
+.syfe-md-board .syfe-pl__boardcard {
+    cursor: grab;
+}
+
+.syfe-md-board .syfe-pl__boardcard:active {
+    cursor: grabbing;
+}
+
+.syfe-md-boardcol[data-md-status="done"] .syfe-pl__boardcard,
+.syfe-md-boardcol[data-md-status="cancelled"] .syfe-pl__boardcard {
+    opacity: 0.62;
+}
+
+.syfe-md-cal {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.syfe-md-cal__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-md-cal__grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 4px;
+}
+
+.syfe-md-cal__wday {
+    text-align: center;
+    font-size: 11px;
+    opacity: 0.6;
+    padding: 2px 0;
+}
+
+.syfe-md-cal__cell {
+    min-height: 84px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    padding: 4px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-md-cal__cell.is-empty {
+    border-color: transparent;
+    background: transparent;
+}
+
+.syfe-md-cal__cell.is-today {
+    border-color: var(--b3-theme-primary, #4285f4);
+}
+
+.syfe-md-cal__daynum {
+    font-size: 11px;
+    opacity: 0.65;
+}
+
+.syfe-md-cal__task {
+    font-size: 11px;
+    line-height: 1.35;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: var(--b3-list-hover);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+.syfe-md-cal__more {
+    font-size: 10px;
+    opacity: 0.55;
+}

@@ -282,6 +282,7 @@
   "openHeadingTools": "标题工具（拆分/合并/展开链接）",
   "openNoteInsights": "笔记速览（高亮/加粗/代码/引述/标签）",
   "openRelatedNotes": "相关笔记",
+  "openNativeTagCenter": "标签中心（原生标签页/重命名/合并/分组）",
   "openQuickAdd": "快速添加",
   "openConfigProfiles": "配置方案",
   "openNestedProperties": "嵌套属性编辑",
