@@ -23454,3 +23454,13 @@ span.syfe-cm-properties__star {
 .syfe-tpl-suggester__item { text-align: left; border: none; background: transparent; padding: 7px 8px; border-radius: 5px; cursor: pointer; color: var(--b3-theme-on-background); font-size: 13px; }
 .syfe-tpl-suggester__item:hover { background: var(--b3-list-hover); }
 .syfe-tpl-suggester__empty { padding: 12px; text-align: center; opacity: .65; font-size: 13px; }
+
+/* 笔记格式化（Linter） */
+.syfe-linter__rules { max-height: 230px; overflow: auto; padding: 4px 2px 8px; border-bottom: 1px solid var(--b3-border-color); }
+.syfe-linter__group { font-size: 12px; font-weight: 600; color: var(--b3-theme-on-surface-light); margin: 8px 0 4px; }
+.syfe-linter__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 12px; }
+.syfe-linter__grid .syfe-docclean__chk { margin: 0; }
+
+/* Markdown 任务搜索框 */
+.syfe-md-tasks__search { width: 210px; min-width: 120px; height: 28px; padding: 2px 8px; }
+.syfe-md-tasks__bar { flex-wrap: wrap; gap: 6px; }

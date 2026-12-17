@@ -12,11 +12,12 @@ import {
     mdTaskOverdue,
     mdTaskSourceLabel,
     normalizeMdTaskSettings,
+    parseMdTaskLine,
     scanMdTasks,
     setMdTaskDue,
     setMdTaskStatus,
     toggleMdTaskComplete,
-    updateMdTaskLine,
+    updateMdTaskLineEx,
     type MdTask,
     type MdTaskSettings,
     type MdTaskStatus,
@@ -44,6 +45,7 @@ interface MdState {
     settings: MdTaskSettings;
     view: MdView;
     month: string;
+    query: string;
     stale: boolean;
     busy: boolean;
 }
@@ -58,6 +60,7 @@ const state: MdState = {
     settings: {...DEFAULT_MD_TASK_SETTINGS},
     view: "today",
     month: "",
+    query: "",
     stale: true,
     busy: false,
 };
@@ -104,13 +107,18 @@ function taskMetaHTML(t: MdTask, today: string): string {
     const priorityText = t.priority ? ({
         highest: "最高", high: "高", medium: "中", low: "低", lowest: "最低",
     } as Record<string, string>)[t.priority] : "";
+    const blockedDeps = t.dependsOn.filter(id => {
+        const dep = state.tasks.find(x => x.taskId === id);
+        return !!dep && dep.status !== "done" && dep.status !== "cancelled";
+    });
     return `<div class="syfe-pl__taskmeta">
         ${dueText ? `<span class="syfe-pl__tone syfe-pl__tone--${overdue ? "overdue" : "normal"}">${escapeHTML(dueText)}</span>` : ""}
         ${t.scheduled ? `<span class="syfe-pl__metaitem">⏳ ${escapeHTML(t.scheduled)}</span>` : ""}
         ${priorityText ? `<span class="syfe-pl__pri syfe-pl__pri--${t.priority === "highest" || t.priority === "high" ? 3 : 2}">${priorityText}</span>` : ""}
         ${t.tags.map(tag => `<span class="syfe-pl__metaitem">#${escapeHTML(tag)}</span>`).join("")}
+        ${t.dependsOn.length ? `<span class="syfe-pl__metaitem" title="依赖任务${blockedDeps.length ? `（未完成：${escapeHTML(blockedDeps.join(", "))}）` : "（已全部完成）"}">⛔ ${escapeHTML(t.dependsOn.join(","))}${blockedDeps.length ? " ⏳" : " ✓"}</span>` : ""}
         ${t.heading ? `<span class="syfe-pl__metaitem">${escapeHTML(t.heading)}</span>` : ""}
-        ${t.recurrence ? `<span class="syfe-pl__metaitem" title="重复">↻ ${escapeHTML(t.recurrence)}</span>` : ""}
+        ${t.recurrence ? `<span class="syfe-pl__metaitem" title="重复（完成后自动生成下一次）">↻ ${escapeHTML(t.recurrence)}</span>` : ""}
     </div>`;
 }
 
@@ -143,8 +151,22 @@ function boardCardHTML(t: MdTask, today: string): string {
     </div>`;
 }
 
+function matchesQuery(t: MdTask): boolean {
+    const q = state.query.trim().toLowerCase();
+    if (!q) return true;
+    const hay = [
+        t.title,
+        t.path,
+        t.heading,
+        t.tags.map(x => `#${x}`).join(" "),
+        t.recurrence || "",
+        t.dependsOn.join(" "),
+    ].join(" ").toLowerCase();
+    return q.split(/\s+/).every(part => hay.includes(part));
+}
+
 function filterTasks(view: MdView, today: string): MdTask[] {
-    const tasks = state.tasks;
+    const tasks = state.tasks.filter(matchesQuery);
     if (view === "inbox") {
         return tasks.filter(t => t.path === state.settings.inboxPath);
     }
@@ -168,6 +190,7 @@ function renderCalendar(today: string): string {
     const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
     const byDay = new Map<string, MdTask[]>();
     for (const t of state.tasks) {
+        if (!matchesQuery(t)) continue;
         if (t.status === "done" || t.status === "cancelled") continue;
         const key = t.due || t.scheduled;
         if (!key || !key.startsWith(month)) continue;
@@ -209,8 +232,9 @@ function renderBoard(today: string): string {
         {key: "done", label: "已完成"},
         {key: "cancelled", label: "已取消"},
     ];
+    const visibleTasks = state.tasks.filter(matchesQuery);
     return `<div class="syfe-pl__board syfe-md-board">${cols.map(c => {
-        const list = state.tasks.filter(t => t.status === c.key);
+        const list = visibleTasks.filter(t => t.status === c.key);
         return `<div class="syfe-pl__boardcol syfe-md-boardcol" data-md-status="${c.key}">
             <div class="syfe-pl__boardhead"><span>${c.label}</span><span class="syfe-pl__bucketcount">${list.length}</span></div>
             <div class="syfe-pl__boardbody">${list.map(t => boardCardHTML(t, today)).join("") || `<div class="syfe-pl__hintline syfe-pl__hintline--tiny">拖到这里</div>`}</div>
@@ -287,10 +311,24 @@ export function renderMdTasksView(ctx: ViewCtx): void {
             `<span class="syfe-pl__segitem${state.view === v.id ? " is-active" : ""}" data-md-view="${v.id}">${v.label}</span>`).join("")}
         </span>
         <span class="fn__flex-1"></span>
+        <input class="b3-text-field syfe-md-tasks__search" id="syfe-md-search" placeholder="筛选标题 / 标签 / 路径" value="${escapeHTML(state.query)}" />
         <span class="syfe-md-tasks__status">${state.loading ? "扫描中…" : `${state.scanned} 篇 · ${state.tasks.length} 个任务${state.truncated ? "（达到上限）" : ""}`}</span>
         <button class="b3-button b3-button--outline syfe-pl__minibtn" data-md-act="refresh" title="重新扫描">刷新</button>
         <button class="b3-button b3-button--outline syfe-pl__minibtn" data-md-act="settings">设置</button>`;
     host.appendChild(bar);
+    const searchEl = bar.querySelector("#syfe-md-search") as HTMLInputElement | null;
+    if (searchEl) {
+        searchEl.addEventListener("input", () => {
+            const q = searchEl.value;
+            state.query = q;
+            renderMdTasksView(ctx);
+            const next = container.querySelector("#syfe-md-search") as HTMLInputElement | null;
+            if (next) {
+                next.focus();
+                try { next.setSelectionRange(q.length, q.length); } catch { /* ignore */ }
+            }
+        });
+    }
 
     // 快速新建
     const quick = document.createElement("div");
@@ -390,19 +428,28 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         })();
     };
 
-    const mutate = async (task: MdTask, transform: (raw: string) => string, okMsg?: string) => {
+    const mutate = async (task: MdTask, transform: (raw: string) => string, okMsg?: string, opts?: {spawnRecurring?: boolean}) => {
         if (state.busy) return;
         state.busy = true;
         try {
-            const nextRaw = await updateMdTaskLine(task.path, task.line, transform);
+            const res = await updateMdTaskLineEx(task.path, task.line, transform, {
+                spawnRecurring: opts?.spawnRecurring,
+                completedDate: todayKey(),
+            });
             // 局部更新，避免整库重扫闪烁
             const idx = state.tasks.findIndex(t => t.id === task.id);
             if (idx >= 0) {
-                const {parseMdTaskLine} = await import("../md-tasks");
-                const parsed = parseMdTaskLine(nextRaw, task.path, task.line, task.heading);
+                const parsed = parseMdTaskLine(res.raw, task.path, task.line, task.heading);
                 if (parsed) state.tasks[idx] = parsed;
             }
-            if (okMsg) showMessage(okMsg, 1600, "info");
+            if (res.spawnedLine) {
+                for (const other of state.tasks) {
+                    if (other.path === task.path && other.line > task.line) other.line += 1;
+                }
+                const spawned = parseMdTaskLine(res.spawnedLine, task.path, task.line + 1, task.heading);
+                if (spawned) state.tasks.splice(idx + 1, 0, spawned);
+            }
+            if (okMsg) showMessage(res.spawnedLine ? `${okMsg} · 已生成下一次重复任务` : okMsg, 1800, "info");
             renderMdTasksView(ctx);
         } catch (e) {
             showMessage(`更新任务失败：${e instanceof Error ? e.message : e}`, 4000, "error");
@@ -434,7 +481,7 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         const act = (t.closest("[data-md-act]") as HTMLElement | null)?.dataset.mdAct;
         if (act === "toggle") {
             const nextDone = task.status !== "done";
-            await mutate(task, raw => toggleMdTaskComplete(raw, nextDone, todayKey()), nextDone ? "已完成" : "已恢复");
+            await mutate(task, raw => toggleMdTaskComplete(raw, nextDone, todayKey()), nextDone ? "已完成" : "已恢复", {spawnRecurring: nextDone});
         } else if (act === "due-today") {
             await mutate(task, raw => setMdTaskDue(raw, todayKey()), "已设为今天");
         } else if (act === "due-tomorrow") {
@@ -467,7 +514,7 @@ export function renderMdTasksView(ctx: ViewCtx): void {
             if (!status || !id) return;
             const task = state.tasks.find(t => t.id === id);
             if (!task || task.status === status) return;
-            void mutate(task, raw => setMdTaskStatus(raw, status, todayKey()), "已移动");
+            void mutate(task, raw => setMdTaskStatus(raw, status, todayKey()), "已移动", {spawnRecurring: status === "done"});
         });
     }
 }

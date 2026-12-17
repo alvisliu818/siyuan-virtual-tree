@@ -311,17 +311,173 @@ export async function updateMdTaskLine(
     line: number,
     transform: (rawLine: string) => string,
 ): Promise<string> {
+    const res = await updateMdTaskLineEx(path, line, transform);
+    return res.raw;
+}
+
+function parseYmd(key: string): Date | null {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(key || "").trim());
+    if (!m) return null;
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const dt = new Date(y, mo - 1, d, 12, 0, 0, 0);
+    return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d ? dt : null;
+}
+
+function fmtYmd(d: Date): string {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function addDaysYmd(key: string, n: number): string {
+    const d = parseYmd(key);
+    if (!d) return key;
+    d.setDate(d.getDate() + n);
+    return fmtYmd(d);
+}
+
+function addMonthsYmd(key: string, n: number): string {
+    const d = parseYmd(key);
+    if (!d) return key;
+    const day = d.getDate();
+    const target = new Date(d.getFullYear(), d.getMonth() + n, 1, 12, 0, 0, 0);
+    const last = new Date(target.getFullYear(), target.getMonth() + 1, 0, 12, 0, 0, 0).getDate();
+    target.setDate(Math.min(day, last));
+    return fmtYmd(target);
+}
+
+const WEEKDAY_INDEX: Record<string, number> = {
+    sun: 0, sunday: 0, mon: 1, monday: 1, tue: 2, tues: 2, tuesday: 2,
+    wed: 3, wednesday: 3, thu: 4, thur: 4, thurs: 4, thursday: 4,
+    fri: 5, friday: 5, sat: 6, saturday: 6,
+};
+
+/** 解析 Obsidian Tasks 风格重复规则，返回严格晚于 baseDate 的下一次日期（无法识别返回 null）。 */
+export function nextRecurrenceDate(rule: string, baseDate: string): string | null {
+    const text = String(rule || "").replace(/\u{1F501}/gu, "").replace(/\s+/g, " ").trim().toLowerCase();
+    const base = parseYmd(baseDate);
+    if (!text || !base) return null;
+
+    if (/\bevery\s+(?:weekday|weekdays)\b/.test(text)) {
+        let k = addDaysYmd(baseDate, 1);
+        for (let i = 0; i < 7; i++) {
+            const d = parseYmd(k);
+            if (d && d.getDay() >= 1 && d.getDay() <= 5) return k;
+            k = addDaysYmd(k, 1);
+        }
+        return null;
+    }
+    const unitMatch = /\bevery\s+(?:(\d+)\s+)?(day|days|week|weeks|month|months|year|years)\b/.exec(text);
+    if (unitMatch) {
+        const n = Math.max(1, Number(unitMatch[1] || 1));
+        const unit = unitMatch[2];
+        if (unit.startsWith("day")) return addDaysYmd(baseDate, n);
+        if (unit.startsWith("week")) {
+            const onMatch = /\bon\s+([a-z,\s]+)/.exec(text);
+            if (onMatch) {
+                const days = new Set<number>();
+                for (const part of onMatch[1].split(/[,\s]+/)) {
+                    if (WEEKDAY_INDEX[part] !== undefined) days.add(WEEKDAY_INDEX[part]);
+                }
+                if (days.size) {
+                    let k = addDaysYmd(baseDate, 1);
+                    for (let i = 0; i < 7 * n * 2; i++) {
+                        const d = parseYmd(k);
+                        if (d && days.has(d.getDay())) return k;
+                        k = addDaysYmd(k, 1);
+                    }
+                }
+            }
+            return addDaysYmd(baseDate, 7 * n);
+        }
+        if (unit.startsWith("month")) {
+            const onMatch = /\bon\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\b/.exec(text);
+            if (onMatch) {
+                const day = Math.max(1, Math.min(31, Number(onMatch[1])));
+                let key = baseDate;
+                for (let i = 0; i < 13; i++) {
+                    const next = addMonthsYmd(key, i === 0 ? n : 1);
+                    const y = Number(next.slice(0, 4)), m = Number(next.slice(5, 7));
+                    const last = new Date(y, m, 0, 12, 0, 0, 0).getDate();
+                    const candidate = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(Math.min(day, last)).padStart(2, "0")}`;
+                    if (candidate > baseDate) return candidate;
+                }
+            }
+            return addMonthsYmd(baseDate, n);
+        }
+        if (unit.startsWith("year")) return addMonthsYmd(baseDate, 12 * n);
+    }
+    const weekdayMatch = /\bevery\s+([a-z]+)\b/.exec(text);
+    if (weekdayMatch && WEEKDAY_INDEX[weekdayMatch[1]] !== undefined) {
+        const targetDay = WEEKDAY_INDEX[weekdayMatch[1]];
+        let k = addDaysYmd(baseDate, 1);
+        for (let i = 0; i < 14; i++) {
+            const d = parseYmd(k);
+            if (d && d.getDay() === targetDay) return k;
+            k = addDaysYmd(k, 1);
+        }
+    }
+    return null;
+}
+
+/** 完成重复任务后生成下一次待办行；无法识别重复规则时返回 null。 */
+export function mdTaskRecurrenceFollowup(rawLine: string, completedDate: string): string | null {
+    const task = parseMdTaskLine(rawLine, "", 0);
+    if (!task || !task.recurrence) return null;
+    if (task.status === "done" || task.status === "cancelled") return null;
+    const rule = task.recurrence.replace(/^\u{1F501}\s*/u, "");
+    const whenDone = /\bwhen\s+done\b/i.test(rule);
+    const base = whenDone ? completedDate : (task.due || task.scheduled || task.start || completedDate);
+    const nextDate = nextRecurrenceDate(rule, base);
+    if (!nextDate) return null;
+    const m = RE_TASK_LINE.exec(rawLine);
+    if (!m) return null;
+    let body = m[4];
+    body = body.replace(/✅\s*\d{4}-\d{2}-\d{2}/gu, " ");
+    body = body.replace(/❌\s*\d{4}-\d{2}-\d{2}/gu, " ");
+    body = body.replace(/🆔\s*\S+/gu, " ");
+    if (task.due) {
+        body = body.replace(/(?:📅|📆|🗓️?)\s*\d{4}-\d{2}-\d{2}/u, `📅 ${nextDate}`);
+    } else if (task.scheduled) {
+        body = body.replace(/⏳\s*\d{4}-\d{2}-\d{2}/u, `⏳ ${nextDate}`);
+    } else {
+        body = `${body} 📅 ${nextDate}`;
+    }
+    body = body.replace(/[ \t]{2,}/g, " ").trim();
+    return `${m[1]}${m[2]} [ ] ${body}`;
+}
+
+export interface UpdateMdTaskResult {
+    raw: string;
+    spawnedLine?: string;
+}
+
+/** 更新指定任务行；传入 spawnRecurring 时，若任务被完成且带重复规则，则在其后插入下一次任务。 */
+export async function updateMdTaskLineEx(
+    path: string,
+    line: number,
+    transform: (rawLine: string) => string,
+    options?: {spawnRecurring?: boolean; completedDate?: string},
+): Promise<UpdateMdTaskResult> {
     const content = await readTextFile(path);
     const lines = content.replace(/\r\n/g, "\n").split("\n");
     const idx = line - 1;
     if (idx < 0 || idx >= lines.length || !RE_TASK_LINE.test(lines[idx])) {
         throw new Error("任务行已变化，请刷新后重试");
     }
-    const next = transform(lines[idx]);
-    if (next === lines[idx]) return next;
-    lines[idx] = next;
-    await writeFile(path, lines.join("\n"));
-    return next;
+    const rawLine = lines[idx];
+    const next = transform(rawLine);
+    let spawnedLine: string | undefined;
+    if (options?.spawnRecurring && next !== rawLine) {
+        const nextTask = parseMdTaskLine(next, path, line);
+        if (nextTask && nextTask.status === "done") {
+            spawnedLine = mdTaskRecurrenceFollowup(rawLine, options.completedDate || nextTask.done || "") || undefined;
+        }
+    }
+    if (next !== rawLine) {
+        lines[idx] = next;
+        if (spawnedLine) lines.splice(idx + 1, 0, spawnedLine);
+        await writeFile(path, lines.join("\n"));
+    }
+    return {raw: next, spawnedLine};
 }
 
 export async function appendMdTask(settings: MdTaskSettings, line: string): Promise<void> {

@@ -243,6 +243,7 @@ import {scanDuplicateAttachments as scanDuplicateAttachmentsData} from "./utils/
 import {openDuplicateAttachmentsDialog} from "./components/duplicate-attachments-dialog";
 import {openDocHighlightsDialog} from "./components/doc-highlights-dialog";
 import {openDocCleanDialog} from "./components/doc-clean-dialog";
+import {openLinterDialog} from "./components/linter-dialog";
 import {openImageInfoDialog} from "./components/image-info-dialog";
 import {openAttachmentImportDialog} from "./components/attachment-import-dialog";
 import {openShareInboxDialog} from "./components/share-inbox-dialog";
@@ -1573,6 +1574,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openDocClean",
             hotkey: "",
             callback: () => openDocCleanDialog(this),
+        });
+        this.addCommand({
+            langKey: "openLinter",
+            hotkey: "",
+            callback: () => openLinterDialog(this as any),
         });
         this.addCommand({
             langKey: "openPropertyBrowser",
@@ -3050,6 +3056,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openDocCleanDialog(this);
     }
 
+    // 设置/命令用:规则化笔记格式化(Linter)
+    openLinter(): void {
+        openLinterDialog(this as any);
+    }
+
     // 脚本/测试用:直接调用清洗管道
     cleanMarkdownText(text: string, ops: DocCleanOp[]): string {
         return cleanMarkdownTextData(text, new Set(ops));
@@ -3727,6 +3738,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         docCleanBtn.textContent = "文档清洗…";
         docCleanBtn.addEventListener("click", () => openDocCleanDialog(this));
         addRow("openFiles", "文档清洗", "从 Obsidian doc-assist 迁移的写入型清洗：压缩连续空行、去行尾空白、中英文加空格、移除不可见字符、清理 AI 引用标记；先预览，点击应用才写回并保存，只处理当前源码页签", docCleanBtn);
+
+        const linterBtn = document.createElement("button");
+        linterBtn.className = "b3-button b3-button--outline";
+        linterBtn.textContent = "笔记格式化…";
+        linterBtn.addEventListener("click", () => openLinterDialog(this as any));
+        addRow("openFiles", "笔记格式化（Linter）", "参考 Obsidian Linter 的规则化格式化：YAML frontmatter 空白/去重/排序、标题层级与空行、任务复选框、表格管道、数学块、脚注格式/排序、强调符号、代码围栏、换行与空行；规则可勾选并保存，先预览再写回当前笔记", linterBtn);
 
         // 按功能合并进来的 Obsidian 缺失能力：都挂在文档工具里，不再单开模块
         const headingToolsBtn = document.createElement("button");

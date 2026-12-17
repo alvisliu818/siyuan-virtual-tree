@@ -60,6 +60,7 @@ export interface CanvasEdge {
     toEnd?: "none" | "arrow";
     color?: string;
     label?: string;
+    shape?: "bezier" | "straight" | "step";
     [key: string]: any;
 }
 
@@ -162,16 +163,48 @@ export function buildCanvasSlides(data: CanvasData): CanvasSlide[] {
     return slides;
 }
 
-function edgePathD(a: CanvasNode, b: CanvasNode, edge: CanvasEdge): string {
+function edgeGeometry(a: CanvasNode, b: CanvasNode, edge: CanvasEdge): {d: string; mx: number; my: number} {
     const p1 = sidePointOf(a, edge.fromSide || "right");
     const p2 = sidePointOf(b, edge.toSide || "left");
+    const shape = edge.shape || "bezier";
+    if (shape === "straight") {
+        return {
+            d: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`,
+            mx: (p1.x + p2.x) / 2,
+            my: (p1.y + p2.y) / 2,
+        };
+    }
+    if (shape === "step") {
+        if (p1.dx !== 0) {
+            const midX = (p1.x + p2.x) / 2;
+            return {
+                d: `M ${p1.x} ${p1.y} L ${midX} ${p1.y} L ${midX} ${p2.y} L ${p2.x} ${p2.y}`,
+                mx: midX,
+                my: (p1.y + p2.y) / 2,
+            };
+        }
+        const midY = (p1.y + p2.y) / 2;
+        return {
+            d: `M ${p1.x} ${p1.y} L ${p1.x} ${midY} L ${p2.x} ${midY} L ${p2.x} ${p2.y}`,
+            mx: (p1.x + p2.x) / 2,
+            my: midY,
+        };
+    }
     const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
     const k = Math.max(40, Math.min(180, dist * 0.45));
     const c1x = p1.x + p1.dx * k;
     const c1y = p1.y + p1.dy * k;
     const c2x = p2.x + p2.dx * k;
     const c2y = p2.y + p2.dy * k;
-    return `M ${p1.x} ${p1.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`;
+    return {
+        d: `M ${p1.x} ${p1.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`,
+        mx: (p1.x + p2.x + c1x + c2x) / 4,
+        my: (p1.y + p2.y + c1y + c2y) / 4,
+    };
+}
+
+function edgePathD(a: CanvasNode, b: CanvasNode, edge: CanvasEdge): string {
+    return edgeGeometry(a, b, edge).d;
 }
 
 function xmlEsc(value: unknown): string {
@@ -200,22 +233,20 @@ export function buildCanvasSVG(data: CanvasData): string {
         const b = idMap.get(edge.toNode);
         if (!a || !b) continue;
         const stroke = nodeColor(edge.color) || "#8a8f98";
+        const geom = edgeGeometry(a, b, edge);
         let markerAttr = "";
-        if (edge.toEnd !== "none") {
+        const needStart = edge.fromEnd === "arrow";
+        const needEnd = edge.toEnd !== "none";
+        if (needStart || needEnd) {
             const mid = `syfe-canvas-export-arrow-${markerSeq++}`;
             markers.push(`<marker id="${mid}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="${xmlEsc(stroke)}"/></marker>`);
-            markerAttr = ` marker-end="url(#${mid})"`;
+            if (needStart) markerAttr += ` marker-start="url(#${mid})"`;
+            if (needEnd) markerAttr += ` marker-end="url(#${mid})"`;
         }
-        const d = edgePathD(a, b, edge);
+        const d = geom.d;
         edges.push(`<path d="${d}" fill="none" stroke="${xmlEsc(stroke)}" stroke-width="2"${markerAttr}/>`);
         if (edge.label) {
-            const p1 = sidePointOf(a, edge.fromSide || "right");
-            const p2 = sidePointOf(b, edge.toSide || "left");
-            const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-            const k = Math.max(40, Math.min(180, dist * 0.45));
-            const mx = (p1.x + p2.x + p1.x + p1.dx * k + p2.x + p2.dx * k) / 4;
-            const my = (p1.y + p2.y + p1.y + p1.dy * k + p2.y + p2.dy * k) / 4;
-            edges.push(`<text x="${mx}" y="${my - 6}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="${xmlEsc(stroke)}" stroke="#ffffff" stroke-width="3" paint-order="stroke">${xmlEsc(edge.label)}</text>`);
+            edges.push(`<text x="${geom.mx}" y="${geom.my - 6}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="${xmlEsc(stroke)}" stroke="#ffffff" stroke-width="3" paint-order="stroke">${xmlEsc(edge.label)}</text>`);
         }
     }
     const ordered = [...data.nodes].sort((a, b) => (a.type === "group" ? 0 : 1) - (b.type === "group" ? 0 : 1));
@@ -381,9 +412,15 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="connect" title="连接模式：依次点击源节点和目标节点">连接</button>
         <button class="b3-button b3-button--text" data-canvas-act="delete" title="删除选中节点或连线（Delete）">删除</button>
         <span class="syfe-canvas__sep"></span>
-        <select class="b3-select syfe-canvas__color" data-canvas-act="color" title="给选中节点上色">
+        <select class="b3-select syfe-canvas__color" data-canvas-act="color" title="给选中节点/连线上色">
             ${COLOR_PRESETS.map((c) => `<option value="${c.id}">${c.label}</option>`).join("")}
         </select>
+        <select class="b3-select syfe-canvas__shape" data-canvas-act="edge-shape" title="选中连线的路径样式（双击连线可编辑标签）" disabled>
+            <option value="bezier">曲线</option>
+            <option value="straight">直线</option>
+            <option value="step">折线</option>
+        </select>
+        <button class="b3-button b3-button--text" data-canvas-act="edge-start-arrow" title="切换选中连线的起点箭头" disabled>起点箭头</button>
         <button class="b3-button b3-button--text" data-canvas-act="zoom-out" title="缩小">−</button>
         <button class="b3-button b3-button--text" data-canvas-act="zoom-in" title="放大">+</button>
         <button class="b3-button b3-button--text" data-canvas-act="fit" title="缩放并居中显示全部节点">适应窗口</button>
@@ -419,6 +456,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const errorEl = this.element.querySelector('[data-role="error"]') as HTMLElement;
             const connectBtn = this.element.querySelector('[data-canvas-act="connect"]') as HTMLButtonElement;
             const colorSel = this.element.querySelector('[data-canvas-act="color"]') as HTMLSelectElement;
+            const shapeSel = this.element.querySelector('[data-canvas-act="edge-shape"]') as HTMLSelectElement;
+            const startArrowBtn = this.element.querySelector('[data-canvas-act="edge-start-arrow"]') as HTMLButtonElement;
 
             let parsed = normalizeCanvas({});
             let data: CanvasData = parsed.data;
@@ -509,15 +548,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const a = nodeById(edge.fromNode);
                     const b = nodeById(edge.toNode);
                     if (!a || !b) continue;
-                    const p1 = sidePoint(a, edge.fromSide || "right");
-                    const p2 = sidePoint(b, edge.toSide || "left");
-                    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-                    const k = Math.max(40, Math.min(180, dist * 0.45));
-                    const c1x = p1.x + p1.dx * k;
-                    const c1y = p1.y + p1.dy * k;
-                    const c2x = p2.x + p2.dx * k;
-                    const c2y = p2.y + p2.dy * k;
-                    const d = `M ${p1.x} ${p1.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`;
+                    const geom = edgeGeometry(a, b, edge);
+                    const d = geom.d;
                     const color = nodeColor(edge.color) || "var(--b3-border-color, #9aa0a6)";
                     const g = svgEl("g", {class: `syfe-canvas__edge${selectedEdge === edge.id ? " is-selected" : ""}`, "data-edge-id": edge.id});
                     const hit = svgEl("path", {d, class: "syfe-canvas__edge-hit"});
@@ -525,6 +557,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         d,
                         class: "syfe-canvas__edge-path",
                         stroke: color,
+                        "marker-start": edge.fromEnd === "arrow" ? "url(#syfe-canvas-arrow)" : "",
                         "marker-end": edge.toEnd === "none" ? "" : "url(#syfe-canvas-arrow)",
                     });
                     hit.addEventListener("mousedown", (ev) => {
@@ -534,16 +567,38 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         selected.clear();
                         renderAll();
                     });
+                    hit.addEventListener("dblclick", (ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        if (connectMode) return;
+                        void promptCanvasInput("编辑连线标签", "输入连线标签，留空则删除", edge.label || "").then((v) => {
+                            if (v === null) return;
+                            const val = v.trim();
+                            if (val) edge.label = val;
+                            else delete edge.label;
+                            markDirty();
+                            renderAll();
+                        });
+                    });
                     g.appendChild(hit);
                     g.appendChild(visible);
                     if (edge.label) {
-                        const mx = (p1.x + p2.x + c1x + c2x) / 4;
-                        const my = (p1.y + p2.y + c1y + c2y) / 4;
+                        const mx = geom.mx;
+                        const my = geom.my;
                         const text = svgEl("text", {x: String(mx), y: String(my - 6), class: "syfe-canvas__edge-label", "text-anchor": "middle"});
                         text.textContent = edge.label;
                         g.appendChild(text);
                     }
                     edgeLayer.appendChild(g);
+                }
+                const curEdge = selectedEdge ? data.edges.find(e => e.id === selectedEdge) : null;
+                if (shapeSel) {
+                    shapeSel.disabled = !curEdge;
+                    shapeSel.value = curEdge?.shape || "bezier";
+                }
+                if (startArrowBtn) {
+                    startArrowBtn.disabled = !curEdge;
+                    startArrowBtn.classList.toggle("is-active", curEdge?.fromEnd === "arrow");
                 }
             };
 
@@ -1039,6 +1094,26 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 showMessage("已导出 SVG", 1800, "info");
             });
             bindAct("save", () => void saveNow(true));
+            shapeSel?.addEventListener("change", () => {
+                if (!selectedEdge) return;
+                const edge = data.edges.find((e) => e.id === selectedEdge);
+                if (!edge) return;
+                const val = shapeSel.value;
+                if (val === "straight" || val === "step") edge.shape = val;
+                else delete edge.shape;
+                markDirty();
+                renderAll();
+            });
+            startArrowBtn?.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (!selectedEdge) return;
+                const edge = data.edges.find((en) => en.id === selectedEdge);
+                if (!edge) return;
+                if (edge.fromEnd === "arrow") delete edge.fromEnd;
+                else edge.fromEnd = "arrow";
+                markDirty();
+                renderAll();
+            });
             colorSel.addEventListener("change", () => {
                 const color = colorSel.value;
                 if (selectedEdge) {
