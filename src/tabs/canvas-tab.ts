@@ -954,6 +954,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="sync-file-edges" title="读取文件节点 Markdown frontmatter 的 canvas-edges 双链，自动生成/更新关系连线">同步文件边</button>
         <button class="b3-button b3-button--text" data-canvas-act="lock-zoom" title="锁定缩放：滚轮与缩放按钮暂时不改变缩放比例">锁缩放</button>
         <button class="b3-button b3-button--text" data-canvas-act="lock-pan" title="锁定平移：拖动画布空白处不移动视图">锁平移</button>
+        <button class="b3-button b3-button--text" data-canvas-act="readonly" title="只读模式：仅允许选择、平移缩放、演示与导出，禁止编辑画布内容">只读</button>
         <span class="syfe-canvas__sep"></span>
         <select class="b3-select syfe-canvas__color" data-canvas-act="color" title="给选中节点/连线上色">
             ${COLOR_PRESETS.map((c) => `<option value="${c.id}">${c.label}</option>`).join("")}
@@ -1073,6 +1074,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const nodeShapeSel = this.element.querySelector('[data-canvas-act="node-shape"]') as HTMLSelectElement;
             const snapBtn = this.element.querySelector('[data-canvas-act="snap"]') as HTMLButtonElement;
             const focusBtn = this.element.querySelector('[data-canvas-act="focus"]') as HTMLButtonElement;
+            const readonlyBtn = this.element.querySelector('[data-canvas-act="readonly"]') as HTMLButtonElement;
+            const canvasRoot = this.element.querySelector(".syfe-canvas") as HTMLElement | null;
             const lockZoomBtn = this.element.querySelector('[data-canvas-act="lock-zoom"]') as HTMLButtonElement;
             const lockPanBtn = this.element.querySelector('[data-canvas-act="lock-pan"]') as HTMLButtonElement;
             const copyStyleBtn = this.element.querySelector('[data-canvas-act="copy-style"]') as HTMLButtonElement;
@@ -1093,6 +1096,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             let styleClipboard: CanvasStyleClipboard | null = null;
             let lockZoom = false;
             let lockPan = false;
+            let readOnly = false;
             let gridSnap = (() => {
                 try { return localStorage.getItem("syfe-canvas-snap-v1") === "1"; } catch { return false; }
             })();
@@ -1240,7 +1244,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     hit.addEventListener("dblclick", (ev) => {
                         ev.preventDefault();
                         ev.stopPropagation();
-                        if (connectMode) return;
+                        if (connectMode || readOnly) return;
                         void promptCanvasInput("编辑连线标签", "输入连线标签，留空则删除", edge.label || "").then((v) => {
                             if (v === null) return;
                             const val = v.trim();
@@ -1383,6 +1387,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     selectedEdge = null;
                     renderAll();
                 }
+                if (readOnly) return;
                 // 拖动分组时连带拖动中心点落在分组内的节点（即使分组已折叠也一起移动，保持相对位置）
                 const dragIds = new Set(selected);
                 for (const id of selected) {
@@ -1431,6 +1436,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             const beginResize = (ev: PointerEvent, node: CanvasNode, nodeEl: HTMLElement) => {
+                if (readOnly) return;
                 ev.stopPropagation();
                 ev.preventDefault();
                 const start = {x: ev.clientX, y: ev.clientY, w: node.width, h: node.height};
@@ -1484,6 +1490,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     el.addEventListener("contextmenu", (ev) => {
                         ev.preventDefault();
                         ev.stopPropagation();
+                        if (readOnly) return;
                         if (!selected.has(node.id)) {
                             selected = new Set([node.id]);
                             selectedEdge = null;
@@ -1525,6 +1532,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     });
                     el.addEventListener("dblclick", (ev) => {
                         ev.stopPropagation();
+                        if (readOnly && (node.type === "text" || node.type === "group")) return;
                         if (node.type === "text") {
                             startEditText(node, el);
                         } else if (node.type === "file" && node.file) {
@@ -1547,6 +1555,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         collapseBtn.addEventListener("click", (ev) => {
                             ev.stopPropagation();
                             ev.preventDefault();
+                            if (readOnly) return;
                             toggleGroupCollapsed(node.id);
                         });
                     }
@@ -1578,6 +1587,11 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     lockPanBtn.classList.toggle("is-active", lockPan);
                     lockPanBtn.textContent = lockPan ? "已锁平移" : "锁平移";
                 }
+                if (readonlyBtn) {
+                    readonlyBtn.classList.toggle("is-active", readOnly);
+                    readonlyBtn.textContent = readOnly ? "退出只读" : "只读";
+                }
+                canvasRoot?.classList.toggle("is-readonly", readOnly);
                 if (copyStyleBtn) copyStyleBtn.disabled = !selected.size && !selectedEdge;
                 if (pasteStyleBtn) {
                     pasteStyleBtn.disabled = !styleClipboard || (styleClipboard.kind === "node" ? !selected.size : !selectedEdge);
@@ -1613,6 +1627,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             const deleteSelection = () => {
+                if (readOnly) return;
                 if (selectedEdge) {
                     data.edges = data.edges.filter((e) => e.id !== selectedEdge);
                     selectedEdge = null;
@@ -2466,13 +2481,31 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             // ===== 顶部按钮 =====
+            const READONLY_ALLOWED_ACTS = new Set(["readonly", "fit", "focus", "lock-pan", "lock-zoom", "present", "export-png", "export-svg", "save", "zoom-in", "zoom-out"]);
             const bindAct = (name: string, fn: () => void | Promise<void>) => {
                 this.element.querySelector(`[data-canvas-act="${name}"]`)?.addEventListener("click", (e) => {
                     e.stopPropagation();
                     try { promotePreviewTab(this); } catch { /* ignore */ }
+                    if (readOnly && !READONLY_ALLOWED_ACTS.has(name)) {
+                        showMessage("只读模式：退出只读后才能编辑画布", 1600, "info");
+                        return;
+                    }
                     void fn();
                 });
             };
+            bindAct("readonly", () => {
+                readOnly = !readOnly;
+                if (readOnly) {
+                    connectMode = false;
+                    connectFrom = null;
+                    selectedEdge = null;
+                    hintEl.textContent = "只读模式：可选择、平移缩放、演示与导出，编辑已禁用";
+                } else {
+                    hintEl.textContent = "已退出只读模式";
+                }
+                renderAll();
+                showMessage(readOnly ? "已进入只读模式" : "已退出只读模式", 1600, "info");
+            });
             bindAct("add-text", () => {
                 const n = addNode("text", {text: "新文本"});
                 const el = nodeEls.get(n.id);
@@ -2568,6 +2601,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             bindAct("paste-style", () => pasteStyleToSelection());
             bindAct("save", () => void saveNow(true));
             shapeSel?.addEventListener("change", () => {
+                if (readOnly) { renderAll(); return; }
                 if (!selectedEdge) return;
                 const edge = data.edges.find((e) => e.id === selectedEdge);
                 if (!edge) return;
@@ -2578,6 +2612,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 renderAll();
             });
             edgeLineSel?.addEventListener("change", () => {
+                if (readOnly) { renderAll(); return; }
                 if (!selectedEdge) return;
                 const edge = data.edges.find((e) => e.id === selectedEdge);
                 if (!edge) return;
@@ -2588,6 +2623,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 renderAll();
             });
             startArrowSel?.addEventListener("change", () => {
+                if (readOnly) { renderAll(); return; }
                 if (!selectedEdge) return;
                 const edge = data.edges.find((en) => en.id === selectedEdge);
                 if (!edge) return;
@@ -2598,6 +2634,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 renderAll();
             });
             endArrowSel?.addEventListener("change", () => {
+                if (readOnly) { renderAll(); return; }
                 if (!selectedEdge) return;
                 const edge = data.edges.find((en) => en.id === selectedEdge);
                 if (!edge) return;
@@ -2635,6 +2672,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             });
             nodeShapeSel?.addEventListener("change", (e) => {
                 e.stopPropagation();
+                if (readOnly) { renderAll(); return; }
                 if (selected.size !== 1) return;
                 const node = nodeById(Array.from(selected)[0]);
                 if (!node || node.type === "group") return;
@@ -2645,6 +2683,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 renderAll();
             });
             colorSel.addEventListener("change", () => {
+                if (readOnly) { renderAll(); return; }
                 const color = colorSel.value;
                 if (selectedEdge) {
                     const edge = data.edges.find((e) => e.id === selectedEdge);
@@ -2717,6 +2756,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "d") {
                     ev.preventDefault();
                     ev.stopPropagation();
+                    if (readOnly) return;
                     duplicateSelection();
                     return;
                 }
