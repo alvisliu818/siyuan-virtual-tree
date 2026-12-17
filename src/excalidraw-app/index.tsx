@@ -288,6 +288,28 @@ const App: React.FC = () => {
                 }
                 return;
             }
+            if (msg.type === "import-library") {
+                const requestId = msg.requestId;
+                try {
+                    const raw = Array.isArray(msg.items) ? msg.items : [];
+                    const libraryItems = restoreLibraryItems(raw, "unpublished");
+                    if (!libraryItems.length) throw new Error("素材库里没有有效条目");
+                    const api = apiRef.current;
+                    if (!api?.updateLibrary) throw new Error("当前 Excalidraw 版本不支持更新素材库");
+                    void Promise.resolve(api.updateLibrary({
+                        libraryItems,
+                        merge: true,
+                        defaultStatus: "unpublished",
+                    })).then(() => {
+                        post({type: "library-imported", requestId, count: libraryItems.length});
+                    }).catch((e: any) => {
+                        post({type: "library-imported-error", requestId, message: String(e?.message || e)});
+                    });
+                } catch (e) {
+                    post({type: "library-imported-error", requestId, message: String((e as Error)?.message || e)});
+                }
+                return;
+            }
             if (msg.type === "save-request") {
                 try {
                     post({type: "scene", requestId: msg.requestId, content: serializeScene(apiRef.current, latestRef.current, pathRef.current, markdownRef.current)});

@@ -14,6 +14,7 @@ import {listNativeTagStats, type NativeTagStat} from "../utils/siyuan-tags";
 import {getCountdowns, getHabits, openTasks, toggleCheckin} from "../planner/store";
 import {countdownInfo, habitDay, habitStreak, isHabitScheduled, todaySummary} from "../planner/stats";
 import {todayKey} from "../planner/dates";
+import {evaluateExpression, formatCalcValue} from "../utils/calc-expr";
 
 interface DashTaskRow {
     text: string;
@@ -227,6 +228,42 @@ function scratchCardHTML(): string {
 
 // —— Hearth 收藏卡 / 时钟卡 / 保存查询卡 ——
 const DASH_QUERY_STORAGE = "syfe-dashboard-query-v1";
+const DASH_CALC_STORAGE = "syfe-dashboard-calc-v1";
+
+function readCalcText(): string {
+    try {
+        return localStorage.getItem(DASH_CALC_STORAGE) || "";
+    } catch {
+        return "";
+    }
+}
+
+function writeCalcText(text: string): void {
+    try {
+        if (text) localStorage.setItem(DASH_CALC_STORAGE, text);
+        else localStorage.removeItem(DASH_CALC_STORAGE);
+    } catch {
+        // ignore
+    }
+}
+
+function calcResultText(expr: string): string {
+    if (!expr.trim()) return "";
+    const res = evaluateExpression(expr);
+    return res.ok && res.value !== undefined ? `= ${formatCalcValue(res.value)}` : "表达式有误";
+}
+
+function calculatorCardHTML(): string {
+    const expr = readCalcText();
+    return `<div class="syfe-dash-calc">
+        <div class="syfe-dash-calc-bar">
+            <input class="b3-text-field syfe-dash-calc-input" id="syfe-dash-calc-input" data-dash-calc-input placeholder="如 (1+2)*3、sqrt(16)、15%*200" value="${esc(expr)}">
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-calc-clear">清空</button>
+        </div>
+        <div class="syfe-dash-calc-result" id="syfe-dash-calc-result">${esc(calcResultText(expr))}</div>
+        <div class="syfe-dash-calc-hint">支持 + - * / ^、括号、% 百分比，sqrt / sin / cos / log / ln / min / max 等函数，pi、e 常量</div>
+    </div>`;
+}
 interface DashQueryRow {
     cells: string[];
     path: string;
@@ -696,6 +733,13 @@ const DASH_CARD_DEFS: DashCardDef[] = [
         body: () => clockCardHTML(),
     },
     {
+        key: "calculator",
+        title: "计算器",
+        hint: "Hearth Calculator",
+        wide: true,
+        body: () => calculatorCardHTML(),
+    },
+    {
         key: "favorites",
         title: "收藏",
         hint: "新标签页收藏区",
@@ -1007,6 +1051,13 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
 export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     root.addEventListener("input", (e: Event) => {
         const target = e.target as HTMLElement | null;
+        const calcInput = target?.closest?.("[data-dash-calc-input]") as HTMLInputElement | null;
+        if (calcInput) {
+            writeCalcText(calcInput.value);
+            const resultEl = document.getElementById("syfe-dash-calc-result");
+            if (resultEl) resultEl.textContent = calcResultText(calcInput.value);
+            return;
+        }
         const queryInput = target?.closest?.("[data-dash-query-input]") as HTMLInputElement | null;
         if (queryInput) {
             writeDashQueryText(queryInput.value);
@@ -1161,6 +1212,14 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
                     console.warn("[siyuan-virtual-tree] 今日习惯打卡失败:", err);
                 }
             }
+            return true;
+        }
+        if (action === "dash-calc-clear") {
+            const input = document.getElementById("syfe-dash-calc-input") as HTMLInputElement | null;
+            if (input) input.value = "";
+            writeCalcText("");
+            const resultEl = document.getElementById("syfe-dash-calc-result");
+            if (resultEl) resultEl.textContent = "";
             return true;
         }
         if (action === "favorite-open") {

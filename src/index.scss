@@ -4769,6 +4769,47 @@ button.syfe-editor__arrow--exp:hover {
     margin-top: 2px;
 }
 
+/* Hearth 计算器卡 */
+.syfe-dash-calc {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.syfe-dash-calc-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.syfe-dash-calc-input {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    font-size: 12px;
+    font-family: var(--b3-font-family-code, monospace);
+}
+
+.syfe-dash-calc-bar .b3-button {
+    height: 26px;
+    min-height: 0;
+    padding: 0 6px;
+    font-size: 11px;
+}
+
+.syfe-dash-calc-result {
+    min-height: 20px;
+    font-size: 16px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-dash-calc-hint {
+    font-size: 10px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.65;
+}
+
 /* Hearth 今日习惯卡 */
 .syfe-dash-habit {
     cursor: pointer;
