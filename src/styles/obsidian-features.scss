@@ -1,5 +1,5 @@
 // 按功能合并进来的 Obsidian 能力样式：标题工具 / 笔记速览 / 相关笔记 / 快速添加 /
-// 配置方案 / 嵌套属性 / PDF 标注与引用 / 元数据绑定 / 统一搜索。
+// 配置方案 / 嵌套属性 / PDF 标注与引用 / 元数据绑定 / 统一搜索 / CM6 生词高亮。
 @mixin syfe-row { display: flex; align-items: center; gap: 8px; }
 @mixin syfe-panel { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 @mixin syfe-scroll { overflow: auto; flex: 1; min-height: 0; border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-surface); }
@@ -78,6 +78,23 @@
 .syfe-nestedprops__error { color: var(--b3-theme-error); padding: 12px; white-space: pre-wrap; }
 
 .syfe-pdfcenter__group { border: 1px solid var(--b3-border-color); border-radius: 6px; overflow: hidden; }
+
+/* ===== CM6 生词高亮（FleurDict 合并）：按复习进度 红/黄/绿 标色 ===== */
+.cm-editor .cm-content .syfe-word-hl-red {
+  background-color: rgba(255, 107, 107, .28);
+  border-radius: 2px;
+}
+.cm-editor .cm-content .syfe-word-hl-yellow {
+  background-color: rgba(255, 217, 61, .32);
+  border-radius: 2px;
+}
+.cm-editor .cm-content .syfe-word-hl-green {
+  background-color: rgba(105, 240, 174, .28);
+  border-radius: 2px;
+}
+.theme-dark .cm-editor .cm-content .syfe-word-hl-red { background-color: rgba(255, 107, 107, .22); }
+.theme-dark .cm-editor .cm-content .syfe-word-hl-yellow { background-color: rgba(255, 217, 61, .22); }
+.theme-dark .cm-editor .cm-content .syfe-word-hl-green { background-color: rgba(105, 240, 174, .22); }
 .syfe-pdfcenter__grouphead { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--b3-theme-surface-lighter); }
 .syfe-pdfcenter__pdficon { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: #c0392b; color: #fff; }
 .syfe-pdfcenter__pdftarget { flex: 1; font-size: 13px; font-family: var(--b3-font-family-code); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

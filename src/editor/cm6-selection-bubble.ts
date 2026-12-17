@@ -29,6 +29,7 @@ import {
 } from "./cm6-inline";
 import {cleanMarkdown, type DocCleanOp} from "../utils/doc-clean";
 import {openDictDialog} from "../components/dict-dialog";
+import {addTermToWordbook, extractEnglishTerm, selectionHasEnglish} from "./cm6-dict-actions";
 
 // ===== 1. 文案(模块自包含,模式同 fake-doc-breadcrumb/i18n) =====
 
@@ -40,6 +41,7 @@ const zh_CN = {
     highlight: "高亮",
     clean: "清理选中",
     dict: "查词",
+    save: "加入生词本",
     wikilink: "双链",
     link: "链接",
 } as const;
@@ -51,6 +53,7 @@ const en_US = {
     highlight: "Highlight",
     clean: "Clean selection",
     dict: "Dictionary",
+    save: "Add to wordbook",
     wikilink: "Wiki link",
     link: "Link",
 } as const;
@@ -79,6 +82,7 @@ const ICONS: Record<BubbleLabelKey, string> = {
     highlight: featherIcon('<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'),
     clean: featherIcon('<path d="M20 20H8l-5-5a2 2 0 0 1 0-2.8l8.2-8.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L13 18"/><path d="M7 20l-4-4"/>'),
     dict: featherIcon('<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8M8 11h6"/>'),
+    save: featherIcon('<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>'),
     wikilink: featherIcon('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'),
     link: featherIcon('<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>'),
 };
@@ -97,6 +101,9 @@ interface BubbleButton {
     key: BubbleLabelKey;
     hint?: string;
     run: Command;
+    /** 划词动作:仅选区含英文时可点;只读阅读态也保留 */
+    dictAction?: boolean;
+    needsEnglish?: boolean;
 }
 
 // 只清理选中片段;显式点「清理选中」时五项都执行,代码围栏内仍原样保留。
@@ -120,10 +127,24 @@ const cleanSelectionCommand: Command = (view) => {
 const lookupSelectionCommand: Command = (view) => {
     const {from, to} = view.state.selection.main;
     if (from === to) return false;
-    const text = view.state.sliceDoc(from, to).trim();
-    if (!text) return false;
+    const raw = view.state.sliceDoc(from, to).trim();
+    if (!raw) return false;
+    const word = extractEnglishTerm(raw) || raw;
     const line = view.state.doc.lineAt(from).text.trim().slice(0, 500);
-    openDictDialog(text, line);
+    openDictDialog(word, line);
+    return true;
+};
+
+// 选中英文单词/短语 → 查词典补全释义并加入生词本(离线/短语也可先收录)。
+const addSelectionCommand: Command = (view) => {
+    const {from, to} = view.state.selection.main;
+    if (from === to) return false;
+    const raw = view.state.sliceDoc(from, to).trim();
+    if (!raw) return false;
+    const word = extractEnglishTerm(raw);
+    if (!word) return false;
+    const line = view.state.doc.lineAt(from).text.trim().slice(0, 500);
+    void addTermToWordbook(word, line);
     return true;
 };
 
@@ -136,7 +157,8 @@ function bubbleButtons(): BubbleButton[] {
         {key: "code", hint: `${mod}+E`, run: makeToggleInlineCommand("InlineCode", "`", "`")},
         {key: "highlight", hint: `${mod}+Shift+H`, run: makeToggleInlineCommand("Highlight", "==", "==")},
         {key: "clean", run: cleanSelectionCommand},
-        {key: "dict", run: lookupSelectionCommand},
+        {key: "dict", run: lookupSelectionCommand, dictAction: true, needsEnglish: true},
+        {key: "save", run: addSelectionCommand, dictAction: true, needsEnglish: true},
         {key: "wikilink", run: insertWikilinkCommand},
         {key: "link", hint: `${mod}+K`, run: insertLinkCommand},
     ];
@@ -231,11 +253,14 @@ export function cm6SelectionBubble(): Extension {
         bubble.setAttribute("aria-label", "Formatting");
         // 点击按钮不丢编辑器焦点与选区(SB 同款;click 事件照常触发)
         bubble.addEventListener("mousedown", (e) => e.preventDefault());
+        const allButtons: HTMLButtonElement[] = [];
         for (const button of bubbleButtons()) {
             const el = document.createElement("button");
             el.type = "button";
             el.title = button.hint ? `${labels[button.key]} (${button.hint})` : labels[button.key];
             el.setAttribute("aria-label", labels[button.key]);
+            el.dataset.dictAction = button.dictAction ? "1" : "0";
+            el.dataset.needsEnglish = button.needsEnglish ? "1" : "0";
             el.innerHTML = ICONS[button.key];
             el.addEventListener("click", () => {
                 // 命令不命中(如上下文检查失败)时不产生任何副作用
@@ -247,6 +272,7 @@ export function cm6SelectionBubble(): Extension {
                 }
             });
             bubble.appendChild(el);
+            allButtons.push(el);
         }
 
         let pointerDown = false;
@@ -287,13 +313,23 @@ export function cm6SelectionBubble(): Extension {
             const selection = state.selection.main;
             // 廉价门槛先行:本函数在每次编辑器更新时都会跑
             const editable = state.facet(EditorView.editable) && !state.readOnly;
+            const selected = selection.empty ? "" : state.sliceDoc(selection.from, selection.to);
+            const hasEnglish = !selection.empty && selectionHasEnglish(selected);
+            // 划词动作只在选区含英文时显示;格式化按钮只在可编辑时显示。
+            // 只读阅读态仅保留查词 / 加入生词本,成为阅读时的划词快捷条。
+            for (const el of allButtons) {
+                const isDict = el.dataset.dictAction === "1";
+                const visible = isDict ? hasEnglish : editable;
+                el.style.display = visible ? "" : "none";
+            }
+            const modeOk = editable || hasEnglish;
             if (
                 selection.empty ||
                 dismissed ||
                 pointerDown ||
                 !view.hasFocus ||
                 completionStatus(state) !== null ||
-                !editable ||
+                !modeOk ||
                 inCodeContext(state, selection.from) ||
                 inFrontmatter(state, selection.from)
             ) {
