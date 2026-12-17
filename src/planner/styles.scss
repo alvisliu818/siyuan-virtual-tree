@@ -3109,3 +3109,873 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* ==== 学习看板（Momentum Studies） ==== */
+.syfe-study {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px 28px;
+    overflow-y: auto;
+    box-sizing: border-box;
+    min-height: 0;
+}
+
+.syfe-study__header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+}
+
+.syfe-study__title {
+    font-size: 18px;
+    font-weight: 700;
+}
+
+.syfe-study__modes {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--b3-theme-surface);
+    border: 1px solid var(--b3-border-color);
+}
+
+.syfe-study__modebtn {
+    border: 0 !important;
+    background: transparent !important;
+    padding: 4px 10px !important;
+    font-size: 12px !important;
+    border-radius: 6px !important;
+}
+
+.syfe-study__modebtn.is-active {
+    background: var(--b3-theme-primary) !important;
+    color: #fff !important;
+}
+
+.syfe-study__stats {
+    display: flex;
+    gap: 12px;
+    margin-left: auto;
+    flex-wrap: wrap;
+}
+
+.syfe-study__stat {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.syfe-study__tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.syfe-study__tab {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 99px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    padding: 4px 12px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+
+.syfe-study__tab:hover {
+    border-color: var(--b3-theme-primary);
+}
+
+.syfe-study__tab.is-active {
+    background: var(--b3-theme-primary);
+    border-color: var(--b3-theme-primary);
+    color: #fff;
+}
+
+.syfe-study__tab--add {
+    border-style: dashed;
+}
+
+.syfe-study__inlineform,
+.syfe-study__formrow,
+.syfe-study__boardbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-study__boardbar {
+    padding: 2px 0;
+}
+
+.syfe-study__boardtitle {
+    font-weight: 700;
+    font-size: 14px;
+}
+
+.syfe-study__emoji {
+    width: 56px;
+}
+
+.syfe-study__flex {
+    flex: 1 1 180px;
+    min-width: 140px;
+}
+
+.syfe-study__panel {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    padding: 10px 12px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-study__panelhead {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+
+.syfe-study__draft {
+    border-color: var(--b3-theme-primary);
+}
+
+.syfe-study__board {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    overflow-x: auto;
+    padding-bottom: 6px;
+}
+
+.syfe-study__col {
+    flex: 1 1 240px;
+    min-width: 230px;
+    border: 1px solid var(--b3-border-color);
+    border-top: 3px solid var(--study-col, #7c3aed);
+    border-radius: 10px;
+    background: var(--b3-theme-surface);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 680px;
+}
+
+.syfe-study__colhead {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.syfe-study__coltitle {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-study__colcount {
+    color: #fff;
+    border-radius: 99px;
+    padding: 0 6px;
+    font-size: 11px;
+    line-height: 18px;
+    min-width: 18px;
+    text-align: center;
+}
+
+.syfe-study__coltools {
+    display: inline-flex;
+    gap: 2px;
+}
+
+.syfe-study__colbody {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-height: 36px;
+    overflow-y: auto;
+    padding: 2px;
+    border-radius: 8px;
+    transition: background 0.15s;
+}
+
+.syfe-study__colbody.is-drop {
+    background: rgba(76, 139, 255, 0.1);
+    outline: 1px dashed var(--b3-theme-primary);
+}
+
+.syfe-study__card {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    padding: 8px 9px;
+    background: var(--b3-theme-background);
+    cursor: grab;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    transition: box-shadow 0.15s, border-color 0.15s;
+}
+
+.syfe-study__card:hover {
+    border-color: var(--b3-theme-primary);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.syfe-study__card.is-dragging {
+    opacity: 0.4;
+}
+
+.syfe-study__card.is-done .syfe-study__cardtitle {
+    text-decoration: line-through;
+    opacity: 0.65;
+}
+
+.syfe-study__cardtop {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+}
+
+.syfe-study__badge {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--b3-theme-primary);
+    background: rgba(76, 139, 255, 0.1);
+    border-radius: 4px;
+    padding: 1px 6px;
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-study__cardacts {
+    display: inline-flex;
+    gap: 1px;
+}
+
+.syfe-study__iconbtn,
+.syfe-study__togglebtn {
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.55;
+    cursor: pointer;
+    font-size: 12px;
+    line-height: 1;
+    padding: 2px 3px;
+    border-radius: 4px;
+}
+
+.syfe-study__iconbtn:hover,
+.syfe-study__togglebtn:hover {
+    opacity: 1;
+    background: rgba(127, 127, 127, 0.12);
+}
+
+.syfe-study__togglebtn {
+    opacity: 0.85;
+    color: var(--b3-theme-primary);
+    font-size: 14px;
+}
+
+.syfe-study__cardtitle {
+    font-size: 13px;
+    line-height: 1.45;
+    word-break: break-word;
+}
+
+.syfe-study__cardmeta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    opacity: 0.65;
+}
+
+.syfe-study__addcard {
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    cursor: pointer;
+    font-size: 12px;
+    padding: 5px 8px;
+    opacity: 0.75;
+}
+
+.syfe-study__addcard:hover {
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
+    opacity: 1;
+}
+
+.syfe-study__more summary {
+    cursor: pointer;
+    font-size: 11px;
+    opacity: 0.7;
+    padding: 4px 2px;
+}
+
+.syfe-study__lists {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.syfe-study__listcard {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    padding: 10px 12px;
+    background: var(--b3-theme-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.syfe-study__listcardhead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-study__listitem {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+}
+
+.syfe-study__listitem:hover {
+    border-color: var(--b3-border-color);
+}
+
+.syfe-study__listitem.is-done .syfe-study__listtitle {
+    text-decoration: line-through;
+    opacity: 0.6;
+}
+
+.syfe-study__circle {
+    cursor: pointer;
+    color: var(--b3-theme-primary);
+    font-size: 16px;
+    line-height: 1;
+}
+
+.syfe-study__listmain {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-study__listtitle {
+    font-size: 13px;
+    cursor: pointer;
+}
+
+/* ==== 驾驶舱（Momentum Cockpit） ==== */
+.syfe-cockpit {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px 28px;
+    overflow-y: auto;
+    box-sizing: border-box;
+    min-height: 0;
+}
+
+.syfe-cockpit__hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.syfe-cockpit__greet {
+    font-size: 20px;
+    font-weight: 700;
+}
+
+.syfe-cockpit__heroStats {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    opacity: 0.85;
+}
+
+.syfe-cockpit__heroStats b {
+    font-size: 14px;
+}
+
+.syfe-cockpit__donuts {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.syfe-cockpit__cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.95fr);
+    gap: 12px;
+    align-items: start;
+}
+
+.syfe-cockpit__col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+
+.syfe-cockpit__panel {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 12px;
+    padding: 10px 12px;
+    background: var(--b3-theme-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.syfe-cockpit__panelhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.syfe-cockpit__empty {
+    font-size: 12px;
+    opacity: 0.65;
+    padding: 10px 4px;
+    text-align: center;
+}
+
+.syfe-cockpit__donut {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+.syfe-cockpit__capture {
+    display: flex;
+    gap: 6px;
+}
+
+.syfe-cockpit__capture input {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-cockpit__rows {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.syfe-cockpit__row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 4px;
+    border-radius: 6px;
+    font-size: 12px;
+}
+
+.syfe-cockpit__row:hover {
+    background: rgba(127, 127, 127, 0.08);
+}
+
+.syfe-cockpit__check {
+    cursor: pointer;
+    color: var(--b3-theme-primary);
+    font-size: 15px;
+    line-height: 1;
+    flex: 0 0 auto;
+}
+
+.syfe-cockpit__check.is-done {
+    color: #2f9e44;
+}
+
+.syfe-cockpit__rowtitle {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.syfe-cockpit__due {
+    font-size: 11px;
+    opacity: 0.65;
+    flex: 0 0 auto;
+}
+
+.syfe-cockpit__due.is-overdue {
+    color: #e03131;
+    opacity: 1;
+    font-weight: 600;
+}
+
+.syfe-cockpit__weekbars {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    padding: 4px 2px 0;
+}
+
+.syfe-cockpit__weekcol {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    opacity: 0.85;
+}
+
+.syfe-cockpit__weekbar {
+    width: 100%;
+    max-width: 26px;
+    height: 56px;
+    border-radius: 5px;
+    background: var(--b3-border-color);
+    display: flex;
+    align-items: flex-end;
+    overflow: hidden;
+}
+
+.syfe-cockpit__weekbar i {
+    display: block;
+    width: 100%;
+    border-radius: 5px 5px 0 0;
+    background: #2f9e44;
+    min-height: 2px;
+}
+
+.syfe-cockpit__progrow {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.syfe-cockpit__proghead {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.syfe-cockpit__progtrack {
+    height: 6px;
+    border-radius: 99px;
+    background: var(--b3-border-color);
+    overflow: hidden;
+}
+
+.syfe-cockpit__progtrack i {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: #7c3aed;
+}
+
+.syfe-cockpit__waterrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+}
+
+.syfe-cockpit__mbars {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.syfe-cockpit__mbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+}
+
+.syfe-cockpit__mbar > span:first-child {
+    flex: 0 0 44px;
+}
+
+.syfe-cockpit__mtrack {
+    flex: 1;
+    height: 7px;
+    border-radius: 99px;
+    background: var(--b3-border-color);
+    overflow: hidden;
+}
+
+.syfe-cockpit__mtrack i {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+}
+
+.syfe-cockpit__mval {
+    flex: 0 0 68px;
+    text-align: right;
+    font-weight: 600;
+}
+
+.syfe-cockpit__finrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+}
+
+.syfe-cockpit__kindbtn {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font-size: 11px;
+    padding: 3px 8px;
+    cursor: pointer;
+}
+
+.syfe-cockpit__kindbtn.is-active {
+    background: var(--b3-theme-primary);
+    border-color: var(--b3-theme-primary);
+    color: #fff;
+}
+
+.syfe-cockpit__w80 {
+    width: 80px;
+    flex: 0 0 auto;
+}
+
+.syfe-cockpit__flex {
+    flex: 1 1 100px;
+    min-width: 90px;
+}
+
+.syfe-cockpit__boardrow select {
+    width: 100%;
+}
+
+.syfe-cockpit__group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 4px;
+    border-top: 1px dashed var(--b3-border-color);
+}
+
+.syfe-cockpit__grouphead {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 700;
+    opacity: 0.75;
+    padding: 2px;
+}
+
+.syfe-cockpit__more {
+    align-self: center;
+    font-size: 12px;
+}
+
+/* ==== 习惯一致性分析（Momentum HabitTracker） ==== */
+.syfe-habits__modes {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-habits__modes .b3-button {
+    border: 0 !important;
+    background: transparent !important;
+    padding: 3px 9px !important;
+    font-size: 12px !important;
+    border-radius: 6px !important;
+}
+
+.syfe-habits__modes .b3-button.is-active {
+    background: var(--b3-theme-primary) !important;
+    color: #fff !important;
+}
+
+.syfe-pl__analysis {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.syfe-pl__analysishead {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 12px;
+    padding: 10px 12px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-pl__analysisrings {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    flex-wrap: wrap;
+}
+
+.syfe-pl__aringcard {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+}
+
+.syfe-pl__acards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+    gap: 10px;
+}
+
+.syfe-pl__acard {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 12px;
+    padding: 10px 12px;
+    background: var(--b3-theme-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.syfe-pl__acardhead {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+}
+
+.syfe-pl__adots {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+}
+
+.syfe-pl__adot {
+    width: 11px;
+    height: 11px;
+    border-radius: 3px;
+    background: var(--b3-border-color);
+    display: inline-block;
+    opacity: 0.85;
+}
+
+.syfe-pl__adot.is-future {
+    opacity: 0.3;
+}
+
+.syfe-pl__adot.is-today {
+    outline: 2px solid var(--b3-theme-primary);
+    outline-offset: 1px;
+}
+
+.syfe-pl__adot.is-clickable {
+    cursor: pointer;
+}
+
+.syfe-pl__acharts {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px;
+    align-items: end;
+}
+
+.syfe-pl__achartbox {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.syfe-pl__aweeks {
+    display: flex;
+    align-items: flex-end;
+    gap: 5px;
+    min-height: 64px;
+}
+
+.syfe-pl__aweek {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    font-size: 10px;
+    opacity: 0.8;
+}
+
+.syfe-pl__aweektrack {
+    width: 100%;
+    max-width: 20px;
+    height: 52px;
+    border-radius: 4px;
+    background: var(--b3-border-color);
+    display: flex;
+    align-items: flex-end;
+    overflow: hidden;
+}
+
+.syfe-pl__aweektrack i {
+    display: block;
+    width: 100%;
+    border-radius: 4px 4px 0 0;
+    min-height: 2px;
+}
+
+@media (max-width: 1000px) {
+    .syfe-cockpit__cols {
+        grid-template-columns: 1fr;
+    }
+    .syfe-cockpit__donuts {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 620px) {
+    .syfe-pl__acharts {
+        grid-template-columns: 1fr;
+    }
+}

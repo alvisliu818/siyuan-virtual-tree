@@ -378,6 +378,53 @@ export function createDefaultNutritionData(): NutritionData {
     };
 }
 
+// ==== 学习看板（Momentum Studies 按功能并入规划器） ====
+
+export interface StudyTopic {
+    id: string;
+    name: string;
+    emoji: string;
+}
+
+export interface StudyColumn {
+    id: string;
+    name: string;
+}
+
+export interface StudyCard {
+    id: string;
+    title: string;
+    topic: string;
+    subtopic: string;
+    status: string;
+    url: string;
+    date: DateKey;
+    modified: number;
+    order: number;
+}
+
+export interface StudiesData {
+    version: 1;
+    topics: StudyTopic[];
+    columns: StudyColumn[];
+    cards: StudyCard[];
+}
+
+export const DEFAULT_STUDY_COLUMNS: StudyColumn[] = [
+    {id: "backlog", name: "📌 BACKLOG"},
+    {id: "in-progress", name: "🔄 IN PROGRESS"},
+    {id: "done", name: "✅ DONE"},
+];
+
+export function createDefaultStudiesData(): StudiesData {
+    return {
+        version: 1,
+        topics: [],
+        columns: DEFAULT_STUDY_COLUMNS.map(c => ({...c})),
+        cards: [],
+    };
+}
+
 export interface PlannerData {
     version: number;
     habits: Habit[];
@@ -391,6 +438,7 @@ export interface PlannerData {
     finance: FinanceData;
     fitness: FitnessData;
     nutrition: NutritionData;
+    studies: StudiesData;
     timer: PersistedTimer;
     settings: PlannerSettings;
     /** 已发过的提醒:remindKey -> 触发日 YYYY-MM-DD(去重 + 重启后不重发) */
@@ -434,6 +482,7 @@ export function createDefaultData(): PlannerData {
         finance: {version: 1, entries: [], budgets: {}},
         fitness: createDefaultFitnessData(),
         nutrition: createDefaultNutritionData(),
+        studies: createDefaultStudiesData(),
         notified: {},
         timer: {
             running: false,
