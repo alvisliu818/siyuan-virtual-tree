@@ -31,7 +31,7 @@ import {ICON_THEME_CHANGED_EVENT} from "../extensions/icon-theme-loader";
 import {isPlannerActive} from "../planner";
 import {PLANNER_CHANGED_EVENT} from "../planner/store";
 import {startPlannerSectionHTML, handleStartPlannerClick} from "./start-planner";
-import {startDashboardSectionHTML, handleStartDashboardClick, bindStartDashboardDrag} from "./start-dashboard";
+import {startDashboardSectionHTML, handleStartDashboardClick, bindStartDashboardDrag, bindStartDashboardInput} from "./start-dashboard";
 
 // 新标签页所需的插件接口
 export interface IPluginForStartTab {
@@ -359,6 +359,7 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
 
             const bodyEl = this.element.querySelector(".syfe-start__body") as HTMLElement;
             bindStartDashboardDrag(bodyEl);
+            bindStartDashboardInput(bodyEl);
             const suggestEl = this.element.querySelector(".syfe-start__suggest") as HTMLElement;
             const hintEl = this.element.querySelector(".syfe-start__hint") as HTMLElement;
             const inputEl = this.element.querySelector(".syfe-start__input") as HTMLInputElement;

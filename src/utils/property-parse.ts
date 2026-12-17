@@ -182,6 +182,101 @@ export function parsePropertyFields(raw: string): {fields: Record<string, string
     return {fields, lists};
 }
 
+// ==== 内联字段（Dataview inline fields） ====
+// 支持三种写法：
+//   [key:: value] / (key:: value)   任意行内，可嵌套同种括号
+//   key:: value                     独占一行（前面可带列表符号或粗体标记）
+// 代码块与任务复选框行不解析；值如果是 [a, b] 会同时登记为数组，供 FLATTEN 使用。
+function plausibleInlineKey(key: string): string {
+    const k = String(key || "").trim();
+    if (!k || k.length > 60) return "";
+    if (/[[\]()]/.test(k) || k.includes(":") || k.includes("::")) return "";
+    if (/^[0-9]+$/.test(k)) return "";
+    if (/[，。；;！？?]/.test(k)) return "";
+    return k;
+}
+
+function findInlineClosing(line: string, start: number, open: string, close: string): {value: string; endIndex: number} | null {
+    let nesting = 0;
+    let escaped = false;
+    for (let i = start; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === "\\") {
+            escaped = !escaped;
+            continue;
+        }
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (ch === open) nesting++;
+        else if (ch === close) {
+            nesting--;
+            if (nesting < 0) return {value: line.slice(start, i).trim(), endIndex: i + 1};
+        }
+    }
+    return null;
+}
+
+export function extractInlineFieldsFromLine(line: string): Array<{key: string; value: string}> {
+    const out: Array<{key: string; value: string}> = [];
+    for (let i = 0; i < line.length; i++) {
+        const open = line[i];
+        if (open !== "[" && open !== "(") continue;
+        const close = open === "[" ? "]" : ")";
+        const sep = line.indexOf("::", i + 1);
+        if (sep < 0) continue;
+        const key = plausibleInlineKey(line.slice(i + 1, sep));
+        if (!key) continue;
+        const found = findInlineClosing(line, sep + 2, open, close);
+        if (!found) continue;
+        if (found.value) out.push({key, value: found.value});
+        i = found.endIndex - 1;
+    }
+    return out;
+}
+
+function extractFullLineField(line: string): {key: string; value: string} | null {
+    const t = line.trim();
+    if (!t || t.length > 400) return null;
+    if (/^([`~]{3,}|\||#{1,6}\s|https?:\/\/)/.test(t)) return null;
+    if (/^[-*+]\s+\[[^\]]*\](?:\s|$)/.test(t)) return null;
+    const sep = t.indexOf("::");
+    if (sep <= 0 || sep > 80) return null;
+    let key = t.slice(0, sep).trim();
+    key = key.replace(/^[-*+]\s+/, "").replace(/^[*_~`]+|[*_~`]+$/g, "").trim();
+    key = plausibleInlineKey(key);
+    if (!key) return null;
+    const value = t.slice(sep + 2).trim();
+    if (!value) return null;
+    return {key, value};
+}
+
+export function extractInlineFields(body: string): {fields: Record<string, string>; lists: Record<string, string[]>} {
+    const fields: Record<string, string> = {};
+    const lists: Record<string, string[]> = {};
+    let fenced = false;
+    for (const line of String(body || "").split(/\r?\n/)) {
+        if (/^\s*(```|~~~)/.test(line)) {
+            fenced = !fenced;
+            continue;
+        }
+        if (fenced || !line.trim()) continue;
+        const pairs = extractInlineFieldsFromLine(line);
+        if (!pairs.length) {
+            const full = extractFullLineField(line);
+            if (full) pairs.push(full);
+        }
+        for (const pair of pairs) {
+            fields[pair.key] = pair.value;
+            const arr = parseInlineList(pair.value);
+            if (arr.length) lists[pair.key] = arr;
+            else delete lists[pair.key];
+        }
+    }
+    return {fields, lists};
+}
+
 function readTags(fields: Record<string, string>, lists: Record<string, string[]>): string[] {
     const raw = lists.tags || lists.tag || [];
     if (raw.length) return raw.map(t => t.replace(/^#+/, "").trim()).filter(Boolean);
@@ -339,17 +434,18 @@ function bodyLineOffset(text: string, body: string): number {
 export function parsePropertyNote(path: string, text: string, updated = ""): PropertyNote | null {
     const fm = splitFrontmatter(text);
     if (!fm) {
-        // 没有 frontmatter 的普通笔记只有正文任务：TASK 查询需要它，
-        // 属性画廊/TABLE 由调用方按 fields 是否为空过滤掉。
+        // 没有 frontmatter 的普通笔记只有正文任务或内联字段才收录：
+        // TASK 查询需要它；TABLE/LIST/CALENDAR 由调用方按 fields 是否为空过滤。
         const source = String(text || "").replace(/^\uFEFF/, "");
+        const inline = extractInlineFields(source);
         const tasks = extractTasks(source, 0);
-        if (!tasks.length) return null;
+        if (!Object.keys(inline.fields).length && !tasks.length) return null;
         return {
             path,
-            title: basename(path).replace(/\.md$/i, "") || basename(path),
-            fields: {},
-            lists: {},
-            tags: [],
+            title: String(inline.fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path),
+            fields: inline.fields,
+            lists: inline.lists,
+            tags: readTags(inline.fields, inline.lists),
             cover: "",
             excerpt: excerptOf(source),
             tasks,
@@ -359,6 +455,13 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
     }
     const {fields, lists} = parsePropertyFields(fm.raw);
     const body = fm.body;
+    // frontmatter 之后追加内联字段（同名键以内联字段为准，和 Dataview 的覆盖直觉一致）。
+    const inline = extractInlineFields(body);
+    for (const key of Object.keys(inline.fields)) {
+        if (!inline.lists[key]) delete lists[key];
+    }
+    Object.assign(fields, inline.fields);
+    Object.assign(lists, inline.lists);
     const tasks = extractTasks(body, bodyLineOffset(text, body));
     if (!Object.keys(fields).length && !tasks.length) return null;
     const title = String(fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path);
