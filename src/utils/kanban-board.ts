@@ -86,7 +86,26 @@ export function parseKanbanBoard(input: string): KanbanBoard {
     const lanes: KanbanLane[] = [];
     let currentLane: KanbanLane | null = null;
     let currentCard: KanbanCard | null = null;
-    for (const rawLine of lines) {
+    for (let i = 0; i < lines.length; i++) {
+        const rawLine = lines[i];
+        // 代码围栏内的内容保持原文整块保留，不解析成看板标题/卡片（Hearth #400）
+        const fenceOpen = /^\s{0,3}(`{3,}|~{3,})/.exec(rawLine);
+        if (fenceOpen) {
+            const fenceChar = fenceOpen[1][0];
+            const fenceLen = fenceOpen[1].length;
+            const block: string[] = [rawLine.replace(/\s+$/, "")];
+            while (++i < lines.length) {
+                const nextLine = lines[i];
+                block.push(nextLine.replace(/\s+$/, ""));
+                const close = /^\s{0,3}(`{3,}|~{3,})[ \t]*$/.exec(nextLine);
+                if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) break;
+            }
+            const blockText = block.join("\n");
+            if (currentLane) currentLane.items.push({kind: "raw", text: blockText});
+            else preamble.push(blockText);
+            currentCard = null;
+            continue;
+        }
         const laneMatch = LANE_RE.exec(rawLine);
         if (laneMatch && !/^\s/.test(rawLine)) {
             currentLane = {title: laneMatch[1].trim(), items: []};
