@@ -359,7 +359,7 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
 
             const bodyEl = this.element.querySelector(".syfe-start__body") as HTMLElement;
             bindStartDashboardDrag(bodyEl);
-            bindStartDashboardInput(bodyEl);
+            bindStartDashboardInput(bodyEl, plugin);
             const suggestEl = this.element.querySelector(".syfe-start__suggest") as HTMLElement;
             const hintEl = this.element.querySelector(".syfe-start__hint") as HTMLElement;
             const inputEl = this.element.querySelector(".syfe-start__input") as HTMLInputElement;

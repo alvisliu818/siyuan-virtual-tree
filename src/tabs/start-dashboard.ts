@@ -6,8 +6,9 @@
 // 数据来自内核 SQL（blocks 表），不读文件、不建索引；Hearth 的布局编辑器、
 // 40 张卡与 26 个集成不迁（依赖 Obsidian 的 Dataview/Git/Jira 数据源）。
 import {querySQL} from "../api/file";
-import {openSiyuanDoc} from "../components/entry-menu";
+import {openSiyuanDoc, openEntry} from "../components/entry-menu";
 import {openDailyLogDialog} from "../components/daily-log-dialog";
+import {getFavorites} from "../start-page";
 import {dailyLogStreak, listDailyLogs, summarizeLogs, todayKeyOf, type DailyLogEntry, type DailyLogSummary} from "../utils/daily-log";
 import {listNativeTagStats, type NativeTagStat} from "../utils/siyuan-tags";
 import {getCountdowns, openTasks} from "../planner/store";
@@ -200,6 +201,179 @@ function scratchCardHTML(): string {
             <button type="button" class="b3-button b3-button--text" data-dash-action="scratch-clear">清空</button>
         </div>
     </div>`;
+}
+
+// —— Hearth 收藏卡 / 时钟卡 / 保存查询卡 ——
+const DASH_QUERY_STORAGE = "syfe-dashboard-query-v1";
+interface DashQueryRow {
+    cells: string[];
+    path: string;
+    line?: number;
+    title: string;
+}
+
+interface DashQueryState {
+    query: string;
+    headers: string[];
+    rows: DashQueryRow[];
+    matched: number;
+    error: string;
+}
+
+let dashQueryResult: DashQueryState | null = null;
+let dashQueryLoading = false;
+let clockTimer = 0;
+
+function readDashQueryText(): string {
+    try {
+        return localStorage.getItem(DASH_QUERY_STORAGE) || "";
+    } catch {
+        return "";
+    }
+}
+
+function writeDashQueryText(text: string): void {
+    try {
+        localStorage.setItem(DASH_QUERY_STORAGE, text);
+    } catch {
+        // localStorage 不可用时只在本次输入生效
+    }
+}
+
+function favoritesCardHTML(): string {
+    const items = getFavorites();
+    if (!items.length) {
+        return `<div class="syfe-start__dash-empty">还没有收藏；在文件树右键文件或文档点「收藏」</div>`;
+    }
+    return `<div class="syfe-start__dash-list">${items.slice(0, 6).map((it, index) => {
+        const label = it.title || it.path || it.id || "";
+        const sub = it.kind === "doc" ? "文档" : "文件";
+        return `<div class="syfe-start__dash-row" data-dash-action="favorite-open" data-favorite-index="${index}" title="${esc(it.hpath || it.path || label)}">
+            <span class="syfe-start__dash-doc">${it.kind === "doc" ? "📄 " : "📁 "}${esc(label)}</span>
+            <span class="syfe-start__dash-time">${sub}</span>
+        </div>`;
+    }).join("")}</div>`;
+}
+
+function clockParts(): {time: string; date: string; greeting: string} {
+    const d = new Date();
+    const time = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+    const weekday = ["日", "一", "二", "三", "四", "五", "六"][d.getDay()];
+    const date = `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${weekday}`;
+    const h = d.getHours();
+    const greeting = h < 6 ? "夜深了，注意休息" : h < 9 ? "早上好" : h < 12 ? "上午好" : h < 14 ? "中午好" : h < 18 ? "下午好" : h < 23 ? "晚上好" : "夜深了，注意休息";
+    return {time, date, greeting};
+}
+
+function clockCardHTML(): string {
+    const c = clockParts();
+    return `<div class="syfe-dash-clock">
+        <div class="syfe-dash-clock-time" id="syfe-dash-clock-time">${c.time}</div>
+        <div class="syfe-dash-clock-date" id="syfe-dash-clock-date">${esc(c.date)}</div>
+        <div class="syfe-dash-clock-greet" id="syfe-dash-clock-greet">${esc(c.greeting)}</div>
+    </div>`;
+}
+
+function ensureClockTicker(): void {
+    if (clockTimer) return;
+    clockTimer = window.setInterval(() => {
+        const timeEl = document.getElementById("syfe-dash-clock-time");
+        const dateEl = document.getElementById("syfe-dash-clock-date");
+        const greetEl = document.getElementById("syfe-dash-clock-greet");
+        if (!timeEl && !dateEl && !greetEl) {
+            window.clearInterval(clockTimer);
+            clockTimer = 0;
+            return;
+        }
+        const c = clockParts();
+        if (timeEl) timeEl.textContent = c.time;
+        if (dateEl) dateEl.textContent = c.date;
+        if (greetEl) greetEl.textContent = c.greeting;
+    }, 1000);
+}
+
+function dashQueryStatusText(): string {
+    if (dashQueryLoading) return "查询中…";
+    const res = dashQueryResult;
+    if (!res) return "输入 Dataview 查询，回车或点运行";
+    if (res.error) return `查询失败：${res.error}`;
+    const shown = Math.min(5, res.rows.length);
+    return `命中 ${res.matched} 条${res.matched > shown ? ` · 显示前 ${shown} 条` : ""}`;
+}
+
+function dashQueryRowsHTML(): string {
+    const res = dashQueryResult;
+    if (!res || res.error || !res.rows.length) return "";
+    return `<div class="syfe-start__dash-list syfe-dash-query-rows">${res.rows.slice(0, 5).map((row, index) => {
+        const title = row.cells[0] || row.title || row.path;
+        const rest = row.cells.slice(1, 3).join(" · ");
+        return `<div class="syfe-start__dash-row" data-dash-action="dash-query-open" data-query-index="${index}" title="${esc(row.cells.join(" · ") || row.path)}">
+            <span class="syfe-start__dash-doc">${esc(title)}</span>
+            <span class="syfe-start__dash-time">${esc(rest)}</span>
+        </div>`;
+    }).join("")}</div>`;
+}
+
+function dashQueryCardHTML(): string {
+    const status = esc(dashQueryStatusText());
+    return `<div class="syfe-dash-query">
+        <div class="syfe-dash-query-bar">
+            <input class="b3-text-field syfe-dash-query-input" id="syfe-dash-query-input" data-dash-query-input placeholder='如 TABLE title, updated FROM "notes" LIMIT 10' value="${esc(readDashQueryText())}">
+            <button type="button" class="b3-button b3-button--outline" data-dash-action="dash-query-run"${dashQueryLoading ? " disabled" : ""}>运行</button>
+        </div>
+        <div class="syfe-dash-query-status" id="syfe-dash-query-status">${status}</div>
+        <div id="syfe-dash-query-result">${dashQueryRowsHTML()}</div>
+    </div>`;
+}
+
+async function runDashboardQuery(plugin: any): Promise<void> {
+    const input = document.getElementById("syfe-dash-query-input") as HTMLInputElement | null;
+    const raw = input?.value ?? readDashQueryText();
+    const query = raw.trim();
+    writeDashQueryText(raw);
+    const statusEl = document.getElementById("syfe-dash-query-status") as HTMLElement | null;
+    const resultEl = document.getElementById("syfe-dash-query-result") as HTMLElement | null;
+    const runBtn = document.querySelector('[data-dash-action="dash-query-run"]') as HTMLButtonElement | null;
+    if (!query) {
+        dashQueryResult = {query: "", headers: [], rows: [], matched: 0, error: "请输入查询"};
+        if (statusEl) statusEl.textContent = dashQueryStatusText();
+        if (resultEl) resultEl.innerHTML = "";
+        return;
+    }
+    if (typeof plugin?.runPropertyQuery !== "function") {
+        dashQueryResult = {query, headers: [], rows: [], matched: 0, error: "属性查询服务不可用"};
+        if (statusEl) statusEl.textContent = dashQueryStatusText();
+        if (resultEl) resultEl.innerHTML = "";
+        return;
+    }
+    dashQueryLoading = true;
+    if (runBtn) runBtn.disabled = true;
+    if (statusEl) statusEl.textContent = "查询中…";
+    if (resultEl) resultEl.innerHTML = "";
+    try {
+        const result = await plugin.runPropertyQuery(query);
+        dashQueryResult = {
+            query,
+            headers: Array.isArray(result?.headers) ? result.headers.map(String) : [],
+            rows: (Array.isArray(result?.rows) ? result.rows : []).slice(0, 5).map((row: any) => ({
+                cells: Array.isArray(row?.cells) ? row.cells.map(String) : [],
+                path: String(row?.note?.path || ""),
+                line: Number(row?.line) > 0 ? Number(row.line) : undefined,
+                title: String(row?.note?.title || ""),
+            })),
+            matched: Number(result?.matched) || 0,
+            error: "",
+        };
+    } catch (e) {
+        dashQueryResult = {query, headers: [], rows: [], matched: 0, error: (e as Error)?.message || String(e)};
+    } finally {
+        dashQueryLoading = false;
+        if (runBtn) runBtn.disabled = false;
+        const statusEl2 = document.getElementById("syfe-dash-query-status") as HTMLElement | null;
+        if (statusEl2) statusEl2.textContent = dashQueryStatusText();
+        const resultEl2 = document.getElementById("syfe-dash-query-result") as HTMLElement | null;
+        if (resultEl2) resultEl2.innerHTML = dashQueryRowsHTML();
+    }
 }
 
 function randomCardHTML(doc: {id: string; title: string; hpath: string} | null): string {
@@ -488,6 +662,25 @@ const DASH_CARD_DEFS: DashCardDef[] = [
         body: () => scratchCardHTML(),
     },
     {
+        key: "clock",
+        title: "时钟",
+        hint: "Hearth Clock & greeting",
+        body: () => clockCardHTML(),
+    },
+    {
+        key: "favorites",
+        title: "收藏",
+        hint: "新标签页收藏区",
+        body: () => `<div id="syfe-dash-favorites">${favoritesCardHTML()}</div>`,
+    },
+    {
+        key: "query",
+        title: "保存的查询",
+        hint: "Dataview 查询卡，回车运行",
+        wide: true,
+        body: () => dashQueryCardHTML(),
+    },
+    {
         key: "tasks",
         title: "待办",
         hint: "TASK 未完成",
@@ -575,6 +768,7 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem): string {
 export function startDashboardSectionHTML(plugin?: any): string {
     void refreshDashboardStats(plugin);
     if (!randomDoc) void refreshRandomDoc();
+    ensureClockTicker();
     const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
     const cards = loadDashLayout()
         .map(item => {
@@ -682,6 +876,8 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
         if (miniEl) miniEl.innerHTML = miniCalendarHTML();
         const todayPlanEl = document.getElementById("syfe-dash-todayplan");
         if (todayPlanEl) todayPlanEl.innerHTML = todayPlanHTML();
+        const favEl = document.getElementById("syfe-dash-favorites");
+        if (favEl) favEl.innerHTML = favoritesCardHTML();
         const dlogEl = document.getElementById("syfe-dash-dlog");
         if (plugin) {
             try {
@@ -779,10 +975,15 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
     });
 }
 
-/** 今日概览内的输入事件：速记卡片自动保存到本机 localStorage。 */
-export function bindStartDashboardInput(root: HTMLElement): void {
+/** 今日概览内的输入事件：速记自动保存；查询卡输入即保存查询文本，回车运行。 */
+export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     root.addEventListener("input", (e: Event) => {
         const target = e.target as HTMLElement | null;
+        const queryInput = target?.closest?.("[data-dash-query-input]") as HTMLInputElement | null;
+        if (queryInput) {
+            writeDashQueryText(queryInput.value);
+            return;
+        }
         const ta = target?.closest?.("[data-dash-scratch]") as HTMLTextAreaElement | null;
         if (!ta) return;
         try {
@@ -793,6 +994,13 @@ export function bindStartDashboardInput(root: HTMLElement): void {
         } catch {
             // localStorage 不可用时仍可输入，仅不持久化
         }
+    });
+    root.addEventListener("keydown", (e: KeyboardEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (!target?.matches?.("[data-dash-query-input]")) return;
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        void runDashboardQuery(plugin);
     });
 }
 
@@ -910,6 +1118,35 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             }
             const status = wrap?.querySelector(".syfe-start__scratch-status") as HTMLElement | null;
             if (status) status.textContent = "已清空";
+            return true;
+        }
+        if (action === "favorite-open") {
+            const index = Number(actionEl.dataset.favoriteIndex);
+            const item = getFavorites()[index];
+            if (item) {
+                try {
+                    openEntry(plugin, item as any);
+                } catch (err) {
+                    console.warn("[siyuan-virtual-tree] 打开收藏失败:", err);
+                }
+            }
+            return true;
+        }
+        if (action === "dash-query-run") {
+            void runDashboardQuery(plugin);
+            return true;
+        }
+        if (action === "dash-query-open") {
+            const index = Number(actionEl.dataset.queryIndex);
+            const row = dashQueryResult?.rows[index];
+            if (row?.path) {
+                try {
+                    if (row.line) plugin?.openFileAtLine?.(row.path, row.line);
+                    else void plugin?.openFile?.(row.path);
+                } catch (err) {
+                    console.warn("[siyuan-virtual-tree] 打开查询结果失败:", err);
+                }
+            }
             return true;
         }
         const langKey = action === "property-query" ? "openPropertyQuery"
