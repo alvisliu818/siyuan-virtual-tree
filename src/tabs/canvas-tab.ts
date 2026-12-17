@@ -873,6 +873,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="templates" title="插入已保存的节点模板，或把选中节点保存为模板">模板</button>
         <button class="b3-button b3-button--text" data-canvas-act="snap" title="拖动 / 新建 / 缩放时吸附 24px 网格">吸附网格</button>
         <button class="b3-button b3-button--text" data-canvas-act="focus" title="聚焦：只显示选中节点及其直接相连的节点（Esc 退出）">聚焦</button>
+        <button class="b3-button b3-button--text" data-canvas-act="lock-zoom" title="锁定缩放：滚轮与缩放按钮暂时不改变缩放比例">锁缩放</button>
+        <button class="b3-button b3-button--text" data-canvas-act="lock-pan" title="锁定平移：拖动画布空白处不移动视图">锁平移</button>
         <span class="syfe-canvas__sep"></span>
         <select class="b3-select syfe-canvas__color" data-canvas-act="color" title="给选中节点/连线上色">
             ${COLOR_PRESETS.map((c) => `<option value="${c.id}">${c.label}</option>`).join("")}
@@ -992,6 +994,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const nodeShapeSel = this.element.querySelector('[data-canvas-act="node-shape"]') as HTMLSelectElement;
             const snapBtn = this.element.querySelector('[data-canvas-act="snap"]') as HTMLButtonElement;
             const focusBtn = this.element.querySelector('[data-canvas-act="focus"]') as HTMLButtonElement;
+            const lockZoomBtn = this.element.querySelector('[data-canvas-act="lock-zoom"]') as HTMLButtonElement;
+            const lockPanBtn = this.element.querySelector('[data-canvas-act="lock-pan"]') as HTMLButtonElement;
             const copyStyleBtn = this.element.querySelector('[data-canvas-act="copy-style"]') as HTMLButtonElement;
             const pasteStyleBtn = this.element.querySelector('[data-canvas-act="paste-style"]') as HTMLButtonElement;
 
@@ -1008,6 +1012,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             let dirty = false;
             let focusMode = false;
             let styleClipboard: CanvasStyleClipboard | null = null;
+            let lockZoom = false;
+            let lockPan = false;
             let gridSnap = (() => {
                 try { return localStorage.getItem("syfe-canvas-snap-v1") === "1"; } catch { return false; }
             })();
@@ -1413,6 +1419,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         if (styleClipboard?.kind === "node") {
                             menu.addItem({id: "paste-node-style", label: "粘贴节点样式", click: () => pasteStyleToSelection()});
                         }
+                        menu.addItem({id: "export-selection-svg", label: "导出选中为 SVG", click: () => void exportSelectionImage("svg")});
+                        menu.addItem({id: "export-selection-png", label: "导出选中为 PNG", click: () => void exportSelectionImage("png")});
                         menu.addItem({id: "copy-wikilink", label: "复制节点双链", click: () => void copyNodeWikilink(node)});
                         menu.addItem({id: "save-template", label: "保存为节点模板…", click: () => void saveSelectionAsTemplate()});
                         menu.addItem({id: "start-slide", label: rootObj.startSlideNodeId === node.id ? "取消演示起始页" : "设为演示起始页", click: () => toggleStartSlide(node)});
@@ -1481,6 +1489,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     focusBtn.classList.toggle("is-active", focusMode);
                     focusBtn.textContent = focusMode ? "退出聚焦" : "聚焦";
                     focusBtn.title = focusMode ? "当前处于聚焦模式：只显示选中节点及其直接连线节点（Esc 或点击退出）" : "聚焦：只显示选中节点及其直接相连的节点（Esc 退出）";
+                }
+                if (lockZoomBtn) {
+                    lockZoomBtn.classList.toggle("is-active", lockZoom);
+                    lockZoomBtn.textContent = lockZoom ? "已锁缩放" : "锁缩放";
+                }
+                if (lockPanBtn) {
+                    lockPanBtn.classList.toggle("is-active", lockPan);
+                    lockPanBtn.textContent = lockPan ? "已锁平移" : "锁平移";
                 }
                 if (copyStyleBtn) copyStyleBtn.disabled = !selected.size && !selectedEdge;
                 if (pasteStyleBtn) {
@@ -1659,6 +1675,36 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 markDirty();
                 renderAll();
                 showMessage("已粘贴连线样式", 1400, "info");
+            };
+
+            const exportSelectionImage = async (format: "svg" | "png") => {
+                if (!selected.size) {
+                    showMessage("先选中至少一个节点再导出", 1600, "info");
+                    return;
+                }
+                const ids = new Set<string>(selected);
+                for (const id of Array.from(selected)) {
+                    const n = nodeById(id);
+                    if (n?.type !== "group") continue;
+                    for (const other of data.nodes) {
+                        if (other.id !== id && canvasNodeInsideGroup(n, other)) ids.add(other.id);
+                    }
+                }
+                const nodes = data.nodes.filter((n) => ids.has(n.id));
+                const nodeSet = new Set(nodes.map((n) => n.id));
+                const edges = data.edges.filter((e) => nodeSet.has(e.fromNode) && nodeSet.has(e.toNode));
+                const stem = basename(path).replace(/\.canvas$/i, "") || "canvas";
+                try {
+                    if (format === "svg") {
+                        downloadCanvasText(`${stem}-selection.svg`, buildCanvasSVG({nodes, edges}), "image/svg+xml;charset=utf-8");
+                        showMessage("已导出选中节点为 SVG", 1800, "info");
+                    } else {
+                        await exportSvgAsPng(buildCanvasSVG({nodes, edges}, true), `${stem}-selection.png`, 2);
+                        showMessage("已导出选中节点为 PNG（2x）", 1800, "info");
+                    }
+                } catch (err) {
+                    showMessage(`导出选中节点失败: ${(err as Error)?.message || err}`, 5000, "error");
+                }
             };
 
             const collectSelectedSourceIds = (): Set<string> => {
@@ -1950,6 +1996,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             const zoomAt = (factor: number, cx?: number, cy?: number) => {
+                if (lockZoom) return;
                 const rect = stage.getBoundingClientRect();
                 const px = cx ?? rect.width / 2;
                 const py = cy ?? rect.height / 2;
@@ -2260,6 +2307,16 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 renderAll();
                 showMessage(focusMode ? "聚焦模式：只显示选中节点及其直接相连节点" : "已退出聚焦模式", 1600, "info");
             });
+            bindAct("lock-zoom", () => {
+                lockZoom = !lockZoom;
+                renderAll();
+                showMessage(lockZoom ? "已锁定缩放：滚轮与缩放按钮暂不生效" : "已解锁缩放", 1600, "info");
+            });
+            bindAct("lock-pan", () => {
+                lockPan = !lockPan;
+                renderAll();
+                showMessage(lockPan ? "已锁定平移：拖动画布空白处不移动视图" : "已解锁平移", 1600, "info");
+            });
             bindAct("zoom-in", () => zoomAt(1.2));
             bindAct("zoom-out", () => zoomAt(1 / 1.2));
             bindAct("fit", () => fitView());
@@ -2397,6 +2454,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const onMove = (e: PointerEvent) => {
                     if (!moved && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 2) return;
                     moved = true;
+                    if (lockPan) return;
                     stage.classList.add("is-panning");
                     panX = start.panX + (e.clientX - start.x);
                     panY = start.panY + (e.clientY - start.y);
