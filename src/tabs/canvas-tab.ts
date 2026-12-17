@@ -160,6 +160,16 @@ interface CanvasUiSettings {
     slideTransitionMs: number;
     slidePadding: number;
     presentMaxZoom: number;
+    minNodeSize: number;
+    maxNodeWidth: number;
+    disableFontSizeRelativeToZoom: boolean;
+    hideGridWhenReadonly: boolean;
+    defaultTextShape: CanvasNodeShape;
+    defaultTextBorder: "solid" | "dashed" | "dotted" | "invisible";
+    defaultTextAlign: "left" | "center" | "right";
+    defaultEdgeLineStyle: "solid" | "dashed" | "dotted" | "invisible";
+    defaultEdgeShape: "auto" | "straight" | "step" | "astar";
+    slideTransitionIntensity: number;
 }
 
 const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
@@ -182,6 +192,16 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     slideTransitionMs: 360,
     slidePadding: 64,
     presentMaxZoom: 2.5,
+    minNodeSize: 60,
+    maxNodeWidth: -1,
+    disableFontSizeRelativeToZoom: false,
+    hideGridWhenReadonly: true,
+    defaultTextShape: "rectangle",
+    defaultTextBorder: "solid",
+    defaultTextAlign: "left",
+    defaultEdgeLineStyle: "solid",
+    defaultEdgeShape: "auto",
+    slideTransitionIntensity: 1.25,
 };
 
 function loadCanvasUiSettings(): CanvasUiSettings {
@@ -195,6 +215,13 @@ function loadCanvasUiSettings(): CanvasUiSettings {
         const color = (v: any, fallback: string) => COLOR_PRESETS.some((c) => c.id === v) ? String(v) : fallback;
         const dir = raw.defaultEdgeDirection === "bi" || raw.defaultEdgeDirection === "none" || raw.defaultEdgeDirection === "uni" ? raw.defaultEdgeDirection : DEFAULT_CANVAS_UI_SETTINGS.defaultEdgeDirection;
         const maxH = Number(raw.autoResizeMaxHeight);
+        const nodeShapes: CanvasNodeShape[] = ["rectangle", "round", "pill", "ellipse", "circle", "diamond", "parallelogram", "hexagon", "predefined-process", "document", "database"];
+        const textShape = nodeShapes.includes(raw.defaultTextShape) ? raw.defaultTextShape as CanvasNodeShape : DEFAULT_CANVAS_UI_SETTINGS.defaultTextShape;
+        const textBorder = ["solid", "dashed", "dotted", "invisible"].includes(raw.defaultTextBorder) ? raw.defaultTextBorder : DEFAULT_CANVAS_UI_SETTINGS.defaultTextBorder;
+        const textAlign = ["left", "center", "right"].includes(raw.defaultTextAlign) ? raw.defaultTextAlign : DEFAULT_CANVAS_UI_SETTINGS.defaultTextAlign;
+        const edgeLine = ["solid", "dashed", "dotted", "invisible"].includes(raw.defaultEdgeLineStyle) ? raw.defaultEdgeLineStyle : DEFAULT_CANVAS_UI_SETTINGS.defaultEdgeLineStyle;
+        const edgeShape = ["auto", "straight", "step", "astar"].includes(raw.defaultEdgeShape) ? raw.defaultEdgeShape : DEFAULT_CANVAS_UI_SETTINGS.defaultEdgeShape;
+        const maxW = Number(raw.maxNodeWidth);
         return {
             textWidth: clampDim(raw.textWidth, DEFAULT_CANVAS_UI_SETTINGS.textWidth),
             textHeight: clampDim(raw.textHeight, DEFAULT_CANVAS_UI_SETTINGS.textHeight),
@@ -214,6 +241,16 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             slideTransitionMs: Number.isFinite(Number(raw.slideTransitionMs)) ? Math.max(0, Math.min(2000, Math.round(Number(raw.slideTransitionMs)))) : DEFAULT_CANVAS_UI_SETTINGS.slideTransitionMs,
             slidePadding: Number.isFinite(Number(raw.slidePadding)) ? Math.max(0, Math.min(240, Math.round(Number(raw.slidePadding)))) : DEFAULT_CANVAS_UI_SETTINGS.slidePadding,
             presentMaxZoom: Number.isFinite(Number(raw.presentMaxZoom)) ? Math.max(0.5, Math.min(10, Number(raw.presentMaxZoom))) : DEFAULT_CANVAS_UI_SETTINGS.presentMaxZoom,
+            minNodeSize: Number.isFinite(Number(raw.minNodeSize)) ? Math.max(40, Math.min(400, Math.round(Number(raw.minNodeSize)))) : DEFAULT_CANVAS_UI_SETTINGS.minNodeSize,
+            maxNodeWidth: Number.isFinite(maxW) && maxW > 0 ? Math.max(60, Math.min(2000, Math.round(maxW))) : -1,
+            disableFontSizeRelativeToZoom: !!raw.disableFontSizeRelativeToZoom,
+            hideGridWhenReadonly: raw.hideGridWhenReadonly === undefined ? DEFAULT_CANVAS_UI_SETTINGS.hideGridWhenReadonly : !!raw.hideGridWhenReadonly,
+            defaultTextShape: textShape,
+            defaultTextBorder: textBorder as CanvasUiSettings["defaultTextBorder"],
+            defaultTextAlign: textAlign as CanvasUiSettings["defaultTextAlign"],
+            defaultEdgeLineStyle: edgeLine as CanvasUiSettings["defaultEdgeLineStyle"],
+            defaultEdgeShape: edgeShape as CanvasUiSettings["defaultEdgeShape"],
+            slideTransitionIntensity: Number.isFinite(Number(raw.slideTransitionIntensity)) ? Math.max(0.25, Math.min(3, Math.round(Number(raw.slideTransitionIntensity) * 100) / 100)) : DEFAULT_CANVAS_UI_SETTINGS.slideTransitionIntensity,
         };
     } catch {
         return {...DEFAULT_CANVAS_UI_SETTINGS};
@@ -1111,13 +1148,64 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                     <label class="syfe-canvas__export-row"><span>演示翻页过渡时长（ms，0 关闭）</span><input class="b3-text-field" type="number" min="0" max="2000" step="40" value="${current.slideTransitionMs}" data-role="canvas-set-slide-ms" /></label>
                     <label class="syfe-canvas__export-row"><span>演示每页留白（px）</span><input class="b3-text-field" type="number" min="0" max="240" step="8" value="${current.slidePadding}" data-role="canvas-set-slide-pad" /></label>
                     <label class="syfe-canvas__export-row"><span>演示最大缩放倍率（0.5–10）</span><input class="b3-text-field" type="number" min="0.5" max="10" step="0.1" value="${current.presentMaxZoom}" data-role="canvas-set-present-zoom" /></label>
+                    <label class="syfe-canvas__export-row"><span>演示翻页过渡强度（0.25–3）</span><input class="b3-text-field" type="number" min="0.25" max="3" step="0.05" value="${current.slideTransitionIntensity}" data-role="canvas-set-slide-intensity" /></label>
+                    <label class="syfe-canvas__export-row"><span>最小节点尺寸（px，40–400）</span><input class="b3-text-field" type="number" min="40" max="400" step="2" value="${current.minNodeSize}" data-role="canvas-set-min-size" /></label>
+                    <label class="syfe-canvas__export-row"><span>最大节点宽度（px，-1 不限）</span><input class="b3-text-field" type="number" min="-1" max="2000" step="10" value="${current.maxNodeWidth}" data-role="canvas-set-max-w" /></label>
+                    <label class="syfe-canvas__export-row"><span>新建文本节点默认形状</span>
+                        <select class="b3-select" data-role="canvas-set-text-shape">
+                            <option value="rectangle"${current.defaultTextShape === "rectangle" ? " selected" : ""}>圆角矩形</option>
+                            <option value="round"${current.defaultTextShape === "round" ? " selected" : ""}>大圆角</option>
+                            <option value="pill"${current.defaultTextShape === "pill" ? " selected" : ""}>胶囊</option>
+                            <option value="ellipse"${current.defaultTextShape === "ellipse" ? " selected" : ""}>椭圆</option>
+                            <option value="circle"${current.defaultTextShape === "circle" ? " selected" : ""}>圆形</option>
+                            <option value="diamond"${current.defaultTextShape === "diamond" ? " selected" : ""}>菱形</option>
+                            <option value="parallelogram"${current.defaultTextShape === "parallelogram" ? " selected" : ""}>平行四边形</option>
+                            <option value="hexagon"${current.defaultTextShape === "hexagon" ? " selected" : ""}>六边形</option>
+                            <option value="predefined-process"${current.defaultTextShape === "predefined-process" ? " selected" : ""}>预定义流程</option>
+                            <option value="document"${current.defaultTextShape === "document" ? " selected" : ""}>文档</option>
+                            <option value="database"${current.defaultTextShape === "database" ? " selected" : ""}>数据库</option>
+                        </select>
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>新建文本节点默认边框</span>
+                        <select class="b3-select" data-role="canvas-set-text-border">
+                            <option value="solid"${current.defaultTextBorder === "solid" ? " selected" : ""}>实线</option>
+                            <option value="dashed"${current.defaultTextBorder === "dashed" ? " selected" : ""}>虚线</option>
+                            <option value="dotted"${current.defaultTextBorder === "dotted" ? " selected" : ""}>点线</option>
+                            <option value="invisible"${current.defaultTextBorder === "invisible" ? " selected" : ""}>隐藏</option>
+                        </select>
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>新建文本节点默认对齐</span>
+                        <select class="b3-select" data-role="canvas-set-text-align">
+                            <option value="left"${current.defaultTextAlign === "left" ? " selected" : ""}>左对齐</option>
+                            <option value="center"${current.defaultTextAlign === "center" ? " selected" : ""}>居中</option>
+                            <option value="right"${current.defaultTextAlign === "right" ? " selected" : ""}>右对齐</option>
+                        </select>
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>新建连线默认线型</span>
+                        <select class="b3-select" data-role="canvas-set-edge-line">
+                            <option value="solid"${current.defaultEdgeLineStyle === "solid" ? " selected" : ""}>实线</option>
+                            <option value="dashed"${current.defaultEdgeLineStyle === "dashed" ? " selected" : ""}>虚线</option>
+                            <option value="dotted"${current.defaultEdgeLineStyle === "dotted" ? " selected" : ""}>点线</option>
+                            <option value="invisible"${current.defaultEdgeLineStyle === "invisible" ? " selected" : ""}>隐藏</option>
+                        </select>
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>新建连线默认路径</span>
+                        <select class="b3-select" data-role="canvas-set-edge-shape">
+                            <option value="auto"${current.defaultEdgeShape === "auto" ? " selected" : ""}>自动（贝塞尔 / 智能）</option>
+                            <option value="straight"${current.defaultEdgeShape === "straight" ? " selected" : ""}>直线</option>
+                            <option value="step"${current.defaultEdgeShape === "step" ? " selected" : ""}>阶梯折线</option>
+                            <option value="astar"${current.defaultEdgeShape === "astar" ? " selected" : ""}>A* 避障折线</option>
+                        </select>
+                    </label>
                 </div>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-inherit"${current.inheritEdgeColor ? " checked" : ""} /><span>新连线继承起点节点颜色（优先于默认连线颜色）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-snap"${current.autoResizeSnapGrid ? " checked" : ""} /><span>自动适应文本高度时吸附 24px 网格</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-float"${current.defaultEdgeFloating ? " checked" : ""} /><span>新连线使用自动连接侧（浮动连线，拖动节点时自动选边）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-diag"${current.pathfinderDiagonal ? " checked" : ""} /><span>A* 避障折线允许对角线穿行（不跨越障碍拐角）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-autodef"${current.autoResizeByDefault ? " checked" : ""} /><span>新建文本节点默认开启自动适应高度</span></label>
-                <div class="syfe-canvas__settings-note">设置保存在本机，仅影响之后新建的节点、连线、演示与文本自动适应；已有内容保持不变。</div>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-fixed-font"${current.disableFontSizeRelativeToZoom ? " checked" : ""} /><span>缩放时固定节点字号（文字不随画布缩放变大变小，始终保持屏幕字号）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-hide-grid"${current.hideGridWhenReadonly ? " checked" : ""} /><span>只读模式下隐藏背景网格</span></label>
+                <div class="syfe-canvas__settings-note">设置保存在本机。新建默认样式与尺寸限制仅影响之后创建/调整的节点与连线；固定字号、只读隐藏网格与演示参数立即生效。</div>
             </div>
             <div class="b3-dialog__action">
                 <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
@@ -1160,6 +1248,22 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 presentMaxZoom: (() => {
                     const n = Number(q("canvas-set-present-zoom")?.value);
                     return Number.isFinite(n) ? Math.max(0.5, Math.min(10, Math.round(n * 10) / 10)) : current.presentMaxZoom;
+                })(),
+                minNodeSize: num("canvas-set-min-size", current.minNodeSize, 40, 400),
+                maxNodeWidth: (() => {
+                    const n = Number(q("canvas-set-max-w")?.value);
+                    return Number.isFinite(n) && n > 0 ? Math.max(60, Math.min(2000, Math.round(n))) : -1;
+                })(),
+                disableFontSizeRelativeToZoom: !!(q("canvas-set-fixed-font") as HTMLInputElement | null)?.checked,
+                hideGridWhenReadonly: !!(q("canvas-set-hide-grid") as HTMLInputElement | null)?.checked,
+                defaultTextShape: (q("canvas-set-text-shape")?.value || "rectangle") as CanvasNodeShape,
+                defaultTextBorder: (q("canvas-set-text-border")?.value || "solid") as CanvasUiSettings["defaultTextBorder"],
+                defaultTextAlign: (q("canvas-set-text-align")?.value || "left") as CanvasUiSettings["defaultTextAlign"],
+                defaultEdgeLineStyle: (q("canvas-set-edge-line")?.value || "solid") as CanvasUiSettings["defaultEdgeLineStyle"],
+                defaultEdgeShape: (q("canvas-set-edge-shape")?.value || "auto") as CanvasUiSettings["defaultEdgeShape"],
+                slideTransitionIntensity: (() => {
+                    const n = Number(q("canvas-set-slide-intensity")?.value);
+                    return Number.isFinite(n) ? Math.max(0.25, Math.min(3, Math.round(n * 100) / 100)) : current.slideTransitionIntensity;
                 })(),
             };
             finish(next);
@@ -1539,6 +1643,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const applyTransform = () => {
                 world.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
                 world.style.setProperty("--canvas-zoom", String(zoom));
+                world.style.setProperty("--syfe-canvas-font-scale", canvasUiSettings.disableFontSizeRelativeToZoom ? String(1 / zoom) : "1");
                 syncNodeBreakpoints();
             };
 
@@ -1809,6 +1914,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             toEnd: dir === "none" ? "none" : "arrow",
                         };
                         if (canvasUiSettings.defaultEdgeFloating) newEdge.floating = true;
+                        if (canvasUiSettings.defaultEdgeLineStyle !== "solid") newEdge.lineStyle = canvasUiSettings.defaultEdgeLineStyle;
+                        if (canvasUiSettings.defaultEdgeShape !== "auto") newEdge.shape = canvasUiSettings.defaultEdgeShape;
                         const inherited = canvasUiSettings.inheritEdgeColor ? (nodeById(from)?.color || node.color || "") : "";
                         const edgeColor = inherited || canvasUiSettings.defaultEdgeColor;
                         if (edgeColor) newEdge.color = edgeColor;
@@ -1899,9 +2006,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 ev.stopPropagation();
                 ev.preventDefault();
                 const start = {x: ev.clientX, y: ev.clientY, w: node.width, h: node.height};
+                const minSize = Math.max(40, Math.max(48, canvasUiSettings.minNodeSize));
+                const maxW = canvasUiSettings.maxNodeWidth;
                 const onMove = (e: PointerEvent) => {
-                    node.width = Math.max(80, snapVal(start.w + (e.clientX - start.x) / zoom));
-                    node.height = Math.max(48, snapVal(start.h + (e.clientY - start.y) / zoom));
+                    let width = Math.max(minSize, snapVal(start.w + (e.clientX - start.x) / zoom));
+                    if (maxW > 0) width = Math.min(maxW, width);
+                    const height = Math.max(minSize, snapVal(start.h + (e.clientY - start.y) / zoom));
+                    node.width = width;
+                    node.height = height;
                     nodeEl.style.width = `${node.width}px`;
                     nodeEl.style.height = `${node.height}px`;
                     renderEdges();
@@ -2158,6 +2270,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     readonlyBtn.textContent = readOnly ? "退出只读" : "只读";
                 }
                 canvasRoot?.classList.toggle("is-readonly", readOnly);
+                canvasRoot?.classList.toggle("is-hide-grid", readOnly && canvasUiSettings.hideGridWhenReadonly);
                 if (copyStyleBtn) copyStyleBtn.disabled = !selected.size && !selectedEdge;
                 if (pasteStyleBtn) {
                     pasteStyleBtn.disabled = !styleClipboard || (styleClipboard.kind === "node" ? !selected.size : !selectedEdge);
@@ -2176,7 +2289,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             // ===== 工具栏动作 =====
             const addNode = (type: CanvasNodeType, patch: Partial<CanvasNode> = {}) => {
                 const cfg = canvasUiSettings;
-                const w = patch.width ?? (type === "group" ? 420 : type === "file" ? cfg.fileWidth : type === "text" ? cfg.textWidth : 220);
+                let w = patch.width ?? (type === "group" ? 420 : type === "file" ? cfg.fileWidth : type === "text" ? cfg.textWidth : 220);
+                if ((type === "text" || type === "file") && cfg.maxNodeWidth > 0) w = Math.min(w, cfg.maxNodeWidth);
                 const h = patch.height ?? (type === "group" ? 280 : type === "file" ? cfg.fileHeight : type === "text" ? cfg.textHeight : 110);
                 const pos = selected.size
                     ? (() => {
@@ -2188,6 +2302,11 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     : centerWorld(w, h);
                 const node: CanvasNode = {id: newId("n"), type, x: snapVal(pos.x), y: snapVal(pos.y), width: w, height: h, ...patch};
                 if (type === "text" && node.color === undefined && cfg.defaultTextColor) node.color = cfg.defaultTextColor;
+                if (type === "text") {
+                    if (node.shape === undefined && cfg.defaultTextShape !== "rectangle") node.shape = cfg.defaultTextShape;
+                    if (node.border === undefined && cfg.defaultTextBorder !== "solid") node.border = cfg.defaultTextBorder;
+                    if (node.textAlign === undefined && cfg.defaultTextAlign !== "left") node.textAlign = cfg.defaultTextAlign;
+                }
                 if (type === "text" && cfg.autoResizeByDefault && !node.autoResize) {
                     node.autoResize = true;
                     node.height = canvasAutoResizeHeight(node);
@@ -3098,6 +3217,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 </div>
                 <div class="syfe-canvas__present-viewport"></div>`;
                 overlay.style.setProperty("--syfe-slide-duration", `${canvasUiSettings.slideTransitionMs}ms`);
+                overlay.style.setProperty("--syfe-slide-intensity", String(canvasUiSettings.slideTransitionIntensity));
                 document.body.appendChild(overlay);
                 const titleEl = overlay.querySelector("[data-present-title]") as HTMLElement;
                 const counterEl = overlay.querySelector("[data-present-counter]") as HTMLElement;
@@ -3484,6 +3604,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         const next = await openCanvasSettingsDialog(canvasUiSettings);
         if (!next) return;
         persistCanvasUiSettings(next);
+        applyTransform();
         renderAll();
         showMessage("画布设置已保存", 1800, "info");
     });
