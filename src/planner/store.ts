@@ -14,12 +14,15 @@ import {
     createDefaultData,
     createDefaultFitnessData,
     createDefaultNutritionData,
+    createDefaultSavingsBuckets,
     createDefaultStudiesData,
     DEFAULT_MEAL_PLANS,
+    EMERGENCY_FUND_ID,
     DEFAULT_NUTRITION_TARGETS,
     ExerciseKind,
     FinanceData,
     FinanceEntry,
+    FinanceKind,
     FitnessData,
     FitnessExercise,
     FitnessSplit,
@@ -34,6 +37,8 @@ import {
     NutritionTargets,
     PlannerData,
     PlannerSettings,
+    RecurringItem,
+    SavingsBucket,
     StudiesData,
     StudyCard,
     StudyColumn,
@@ -312,7 +317,7 @@ function sanitizeCheckins(raw: any): PlannerData["checkins"] {
 
 /** 把磁盘数据洗成可信结构;任何坏字段都退回默认而不是抛错(损坏文件也要能加载) */
 function sanitizeFinance(raw: any): FinanceData {
-    const out: FinanceData = {version: 1, entries: [], budgets: {}};
+    const out: FinanceData = {version: 1, entries: [], budgets: {}, startingBalance: 0, buckets: createDefaultSavingsBuckets(), recurring: []};
     if (!raw || typeof raw !== "object") return out;
     const entries: FinanceEntry[] = [];
     if (Array.isArray(raw.entries)) {
@@ -337,6 +342,62 @@ function sanitizeFinance(raw: any): FinanceData {
             if (!/^\d{4}-\d{2}$/.test(k)) continue;
             const v = num(raw.budgets[k], 0);
             if (v > 0) out.budgets[k] = Math.round(v * 100) / 100;
+        }
+    }
+    out.startingBalance = Math.round(num(raw.startingBalance, 0) * 100) / 100;
+    const buckets: SavingsBucket[] = [];
+    if (Array.isArray(raw.buckets)) {
+        for (const b of raw.buckets) {
+            if (!b || typeof b !== "object") continue;
+            const id = typeof b.id === "string" && b.id ? b.id.slice(0, 60) : newId("sb");
+            if (id === EMERGENCY_FUND_ID || buckets.some(x => x.id === id)) continue;
+            const name = String(b.name || "").trim().slice(0, 40);
+            if (!name) continue;
+            const bucket: SavingsBucket = {id, name, kind: "custom", log: {}};
+            const goal = num(b.goal, 0);
+            if (goal > 0) bucket.goal = Math.round(goal * 100) / 100;
+            if (b.log && typeof b.log === "object") {
+                for (const k of Object.keys(b.log)) {
+                    if (!isValidKey(k)) continue;
+                    const v = Math.round(num(b.log[k], 0) * 100) / 100;
+                    if (v !== 0) bucket.log[k] = v;
+                }
+            }
+            buckets.push(bucket);
+        }
+    }
+    const rawReserve = Array.isArray(raw.buckets) ? raw.buckets.find((x: any) => x && x.id === EMERGENCY_FUND_ID) : null;
+    const reserve: SavingsBucket = {id: EMERGENCY_FUND_ID, name: "应急基金", kind: "reserve", log: {}};
+    if (rawReserve && typeof rawReserve === "object") {
+        const goal = num(rawReserve.goal, 0);
+        if (goal > 0) reserve.goal = Math.round(goal * 100) / 100;
+        if (rawReserve.log && typeof rawReserve.log === "object") {
+            for (const k of Object.keys(rawReserve.log)) {
+                if (!isValidKey(k)) continue;
+                const v = Math.round(num(rawReserve.log[k], 0) * 100) / 100;
+                if (v !== 0) reserve.log[k] = v;
+            }
+        }
+    }
+    out.buckets = [reserve, ...buckets];
+    if (Array.isArray(raw.recurring)) {
+        const weekdays = new Set(["0", "1", "2", "3", "4", "5", "6"]);
+        for (const r of raw.recurring) {
+            if (!r || typeof r !== "object") continue;
+            const amount = Math.round(Math.abs(num(r.amount, 0)) * 100) / 100;
+            if (!(amount > 0)) continue;
+            const freq: RecurringItem["freq"] = r.freq === "weekly" ? "weekly" : "monthly";
+            const item: RecurringItem = {
+                id: typeof r.id === "string" && r.id ? r.id : newId("rec"),
+                kind: r.type === "income" || r.kind === "income" ? "income" : "expense",
+                category: String(r.category || "").trim().slice(0, 30) || "其他",
+                amount,
+                note: typeof r.note === "string" ? r.note.slice(0, 200) : "",
+                freq,
+            };
+            if (freq === "monthly") item.day = Math.min(28, Math.max(1, Math.round(num(r.day, 1))));
+            else item.weekday = weekdays.has(String(r.weekday)) ? Number(r.weekday) : 1;
+            out.recurring.push(item);
         }
     }
     return out;
@@ -1136,7 +1197,13 @@ export function getSessions(): FocusSession[] {
 // ==== 财务记账 ====
 
 export function getFinance(): FinanceData {
-    if (!cached.finance) cached.finance = {version: 1, entries: [], budgets: {}};
+    if (!cached.finance) cached.finance = {version: 1, entries: [], budgets: {}, startingBalance: 0, buckets: createDefaultSavingsBuckets(), recurring: []};
+    if (!Array.isArray(cached.finance.buckets)) cached.finance.buckets = createDefaultSavingsBuckets();
+    if (!cached.finance.buckets.some(b => b.id === EMERGENCY_FUND_ID)) {
+        cached.finance.buckets.unshift({id: EMERGENCY_FUND_ID, name: "应急基金", kind: "reserve", log: {}});
+    }
+    if (!Array.isArray(cached.finance.recurring)) cached.finance.recurring = [];
+    if (typeof cached.finance.startingBalance !== "number") cached.finance.startingBalance = 0;
     return cached.finance;
 }
 
@@ -1191,6 +1258,239 @@ export function setFinanceBudget(p: IPlannerPlugin, monthKey: string, amount: nu
         if (v > 0) f.budgets[monthKey] = v;
         else delete f.budgets[monthKey];
     }, {kind: "finance-budget", month: monthKey});
+}
+
+export function setFinanceStartingBalance(p: IPlannerPlugin, amount: number): void {
+    const v = Math.round((Number(amount) || 0) * 100) / 100;
+    mutate(() => {
+        getFinance().startingBalance = v;
+    }, {kind: "finance-starting-balance"});
+}
+
+// ==== 储蓄桶 ====
+
+export function savingsBalance(b: SavingsBucket): number {
+    return Math.round(Object.values(b.log).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
+}
+
+export function getSavingsBuckets(): SavingsBucket[] {
+    return getFinance().buckets;
+}
+
+export function addSavingsBucket(p: IPlannerPlugin, name: string): SavingsBucket | null {
+    const clean = String(name || "").trim().slice(0, 40);
+    if (!clean) return null;
+    const f = getFinance();
+    if (f.buckets.some(b => b.name.toLowerCase() === clean.toLowerCase())) return null;
+    const bucket: SavingsBucket = {id: newId("sb"), name: clean, kind: "custom", log: {}};
+    mutate(() => {
+        getFinance().buckets.push(bucket);
+    }, {kind: "finance-bucket", id: bucket.id});
+    return bucket;
+}
+
+export function updateSavingsBucket(p: IPlannerPlugin, id: string, patch: {name?: string; goal?: number | null}): void {
+    mutate(() => {
+        const b = getFinance().buckets.find(x => x.id === id);
+        if (!b) return;
+        if (b.kind !== "reserve" && patch.name !== undefined) {
+            const name = String(patch.name || "").trim().slice(0, 40);
+            if (name) b.name = name;
+        }
+        if (patch.goal !== undefined) {
+            const goal = Math.round((Number(patch.goal) || 0) * 100) / 100;
+            if (goal > 0) b.goal = goal;
+            else delete b.goal;
+        }
+    }, {kind: "finance-bucket-update", id});
+}
+
+export function deleteSavingsBucket(p: IPlannerPlugin, id: string): boolean {
+    if (id === EMERGENCY_FUND_ID) return false;
+    const f = getFinance();
+    if (!f.buckets.some(b => b.id === id && b.kind !== "reserve")) return false;
+    mutate(() => {
+        const finance = getFinance();
+        finance.buckets = finance.buckets.filter(b => b.id !== id || b.kind === "reserve");
+    }, {kind: "finance-bucket-delete", id});
+    return true;
+}
+
+export function addSavingsContribution(p: IPlannerPlugin, id: string, amount: number, date?: string): boolean {
+    const delta = Math.round((Number(amount) || 0) * 100) / 100;
+    if (!delta) return false;
+    const day = date && isValidKey(date) ? date : todayKey();
+    let ok = false;
+    mutate(() => {
+        const b = getFinance().buckets.find(x => x.id === id);
+        if (!b) return;
+        const next = Math.round(((b.log[day] || 0) + delta) * 100) / 100;
+        if (next === 0) delete b.log[day];
+        else b.log[day] = next;
+        ok = true;
+    }, {kind: "finance-bucket-contribute", id});
+    return ok;
+}
+
+// ==== 周期收支模板 ====
+
+const RECURRING_STARTER_MONTHLY: Array<Omit<RecurringItem, "id">> = [
+    {kind: "income", category: "工资", amount: 3000, note: "月薪", freq: "monthly", day: 5},
+    {kind: "expense", category: "居住", amount: 1200, note: "房租", freq: "monthly", day: 5},
+    {kind: "expense", category: "居住", amount: 120, note: "电费", freq: "monthly", day: 10},
+    {kind: "expense", category: "居住", amount: 60, note: "水费", freq: "monthly", day: 10},
+    {kind: "expense", category: "通讯", amount: 80, note: "网费", freq: "monthly", day: 15},
+    {kind: "expense", category: "通讯", amount: 50, note: "话费", freq: "monthly", day: 15},
+    {kind: "expense", category: "医疗", amount: 200, note: "医保/保险", freq: "monthly", day: 8},
+    {kind: "expense", category: "娱乐", amount: 40, note: "流媒体订阅", freq: "monthly", day: 20},
+];
+
+const RECURRING_STARTER_WEEKLY: Array<Omit<RecurringItem, "id">> = [
+    {kind: "expense", category: "餐饮", amount: 150, note: "周末采购", freq: "weekly", weekday: 6},
+    {kind: "expense", category: "交通", amount: 40, note: "通勤/加油", freq: "weekly", weekday: 1},
+    {kind: "expense", category: "娱乐", amount: 60, note: "周末聚餐", freq: "weekly", weekday: 5},
+];
+
+export function getRecurringItems(): RecurringItem[] {
+    return getFinance().recurring;
+}
+
+export function addRecurringItem(
+    p: IPlannerPlugin,
+    input: {kind?: FinanceKind; category?: string; amount: number; note?: string; freq?: "monthly" | "weekly"; day?: number; weekday?: number},
+): RecurringItem | null {
+    const amount = Math.round(Math.abs(Number(input.amount) || 0) * 100) / 100;
+    if (!(amount > 0)) return null;
+    const freq: RecurringItem["freq"] = input.freq === "weekly" ? "weekly" : "monthly";
+    const item: RecurringItem = {
+        id: newId("rec"),
+        kind: input.kind === "income" ? "income" : "expense",
+        category: String(input.category || "").trim().slice(0, 30) || "其他",
+        amount,
+        note: String(input.note || "").trim().slice(0, 200),
+        freq,
+    };
+    if (freq === "monthly") item.day = Math.min(28, Math.max(1, Math.round(Number(input.day) || 1)));
+    else item.weekday = Math.min(6, Math.max(0, Math.round(Number(input.weekday ?? 1))));
+    mutate(() => {
+        getFinance().recurring.push(item);
+    }, {kind: "finance-recurring", id: item.id});
+    return item;
+}
+
+export function updateRecurringItem(
+    p: IPlannerPlugin,
+    id: string,
+    patch: {kind?: FinanceKind; category?: string; amount?: number; note?: string; freq?: "monthly" | "weekly"; day?: number; weekday?: number},
+): void {
+    mutate(() => {
+        const item = getFinance().recurring.find(x => x.id === id);
+        if (!item) return;
+        if (patch.kind === "income" || patch.kind === "expense") item.kind = patch.kind;
+        if (patch.category !== undefined) item.category = String(patch.category || "").trim().slice(0, 30) || "其他";
+        if (patch.amount !== undefined) {
+            const amount = Math.round(Math.abs(Number(patch.amount) || 0) * 100) / 100;
+            if (amount > 0) item.amount = amount;
+        }
+        if (patch.note !== undefined) item.note = String(patch.note || "").trim().slice(0, 200);
+        if (patch.freq === "weekly" || patch.freq === "monthly") item.freq = patch.freq;
+        if (patch.day !== undefined) item.day = Math.min(28, Math.max(1, Math.round(Number(patch.day) || 1)));
+        if (patch.weekday !== undefined) item.weekday = Math.min(6, Math.max(0, Math.round(Number(patch.weekday) || 0)));
+        if (item.freq === "monthly") {
+            if (item.day === undefined) item.day = 1;
+            delete item.weekday;
+        } else {
+            if (item.weekday === undefined) item.weekday = 1;
+            delete item.day;
+        }
+    }, {kind: "finance-recurring-update", id});
+}
+
+export function deleteRecurringItem(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const f = getFinance();
+        f.recurring = f.recurring.filter(x => x.id !== id);
+    }, {kind: "finance-recurring-delete", id});
+}
+
+export function seedRecurringTemplate(p: IPlannerPlugin, template: "monthly" | "weekly"): number {
+    const starter = template === "weekly" ? RECURRING_STARTER_WEEKLY : RECURRING_STARTER_MONTHLY;
+    let added = 0;
+    mutate(() => {
+        const f = getFinance();
+        const key = (c: string, n: string) => `${c.toLowerCase()}|${n.toLowerCase()}`;
+        const have = new Set(f.recurring.map(x => key(x.category, x.note)));
+        for (const s of starter) {
+            if (have.has(key(s.category, s.note))) continue;
+            f.recurring.push({...s, id: newId("rec")});
+            added++;
+        }
+    }, {kind: "finance-recurring-seed", template});
+    return added;
+}
+
+export function recurringDatesInMonth(item: RecurringItem, monthKey: string): string[] {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return [];
+    const year = Number(monthKey.slice(0, 4));
+    const month = Number(monthKey.slice(5, 7));
+    const daysInMonth = new Date(year, month, 0).getDate();
+    if (item.freq === "weekly") {
+        const wd = item.weekday ?? 1;
+        const out: string[] = [];
+        for (let d = 1; d <= daysInMonth; d++) {
+            if (new Date(year, month - 1, d).getDay() === wd) out.push(`${monthKey}-${String(d).padStart(2, "0")}`);
+        }
+        return out;
+    }
+    const day = Math.min(Math.max(item.day || 1, 1), 28);
+    return [`${monthKey}-${String(day).padStart(2, "0")}`];
+}
+
+export function recurringMonthlyEquivalent(item: RecurringItem, monthKey: string): number {
+    return item.freq === "weekly" ? item.amount * recurringDatesInMonth(item, monthKey).length : item.amount;
+}
+
+export function applyRecurringToMonth(
+    p: IPlannerPlugin,
+    monthKey: string,
+    filter?: {freq?: "monthly" | "weekly"; week?: number},
+): {created: number; skipped: number} {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return {created: 0, skipped: 0};
+    let created = 0;
+    let skipped = 0;
+    mutate(() => {
+        const f = getFinance();
+        const year = Number(monthKey.slice(0, 4));
+        const month = Number(monthKey.slice(5, 7));
+        const daysInMonth = new Date(year, month, 0).getDate();
+        const week = filter?.week;
+        const lo = week !== undefined ? (week - 1) * 7 + 1 : 1;
+        const hi = week !== undefined ? (week >= 4 ? daysInMonth : week * 7) : daysInMonth;
+        for (const item of f.recurring) {
+            if (filter?.freq && item.freq !== filter.freq) continue;
+            for (const date of recurringDatesInMonth(item, monthKey)) {
+                const day = Number(date.slice(8, 10));
+                if (day < lo || day > hi) continue;
+                const dup = f.entries.some(e => e.date === date && e.kind === item.kind && e.category === item.category
+                    && (e.note || "") === (item.note || "") && Math.abs(e.amount - item.amount) < 0.005);
+                if (dup) {
+                    skipped++;
+                    continue;
+                }
+                f.entries.push({
+                    id: newId("fin"),
+                    kind: item.kind,
+                    amount: item.amount,
+                    category: item.category,
+                    note: item.note,
+                    date,
+                    createdAt: Date.now() + created,
+                });
+                created++;
+            }
+        }
+    }, {kind: "finance-recurring-apply", month: monthKey});
+    return {created, skipped};
 }
 
 // ==== 健身训练（Momentum Fitness 按功能并入） ====

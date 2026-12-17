@@ -234,11 +234,45 @@ export interface FinanceEntry {
     createdAt: number;
 }
 
+export const EMERGENCY_FUND_ID = "emergency-fund";
+
+/** 储蓄桶（应急基金固定存在；自定义桶可增删改） */
+export interface SavingsBucket {
+    id: string;
+    name: string;
+    kind: "reserve" | "custom";
+    goal?: number;
+    /** date -> 当日带符号的存入/取出净值 */
+    log: Record<DateKey, number>;
+}
+
+/** 周期收支模板（每月/每周），可一键应用到某个月份 */
+export interface RecurringItem {
+    id: string;
+    kind: FinanceKind;
+    category: string;
+    amount: number;
+    note: string;
+    freq: "monthly" | "weekly";
+    /** 每月几号（1-28） */
+    day?: number;
+    /** 每周几（0=周日 .. 6=周六） */
+    weekday?: number;
+}
+
 export interface FinanceData {
     version: 1;
     entries: FinanceEntry[];
     /** YYYY-MM -> 月预算（0/缺失表示未设置） */
     budgets: Record<string, number>;
+    /** 开始记账前的初始余额 */
+    startingBalance: number;
+    buckets: SavingsBucket[];
+    recurring: RecurringItem[];
+}
+
+export function createDefaultSavingsBuckets(): SavingsBucket[] {
+    return [{id: EMERGENCY_FUND_ID, name: "应急基金", kind: "reserve", log: {}}];
 }
 
 // ==== 健身训练（Momentum Fitness 按功能并入规划器） ====
@@ -479,7 +513,7 @@ export function createDefaultData(): PlannerData {
         lists: [{id: INBOX_LIST_ID, name: "待办", color: "#4c8bff", icon: "📥", builtin: true, order: 0}],
         countdowns: [],
         sessions: [],
-        finance: {version: 1, entries: [], budgets: {}},
+        finance: {version: 1, entries: [], budgets: {}, startingBalance: 0, buckets: createDefaultSavingsBuckets(), recurring: []},
         fitness: createDefaultFitnessData(),
         nutrition: createDefaultNutritionData(),
         studies: createDefaultStudiesData(),

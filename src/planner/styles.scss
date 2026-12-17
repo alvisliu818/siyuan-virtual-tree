@@ -3979,3 +3979,220 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* ===== 财务：净资产 / 储蓄桶 / 周期收支 ===== */
+.syfe-fin__w70 {
+    width: 70px;
+    min-width: 70px;
+}
+
+.syfe-fin__w110 {
+    width: 110px;
+    min-width: 110px;
+}
+
+.syfe-fin__flex {
+    flex: 1;
+    min-width: 120px;
+}
+
+.syfe-fin__nw {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.syfe-fin__nwrow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.syfe-fin__nwmain {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.syfe-fin__nwval {
+    font-size: 22px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-fin__nwstart {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    opacity: 0.85;
+}
+
+.syfe-fin__nwrings {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.syfe-fin__nw svg {
+    max-width: 100%;
+    height: auto;
+}
+
+.syfe-fin__savwrap {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    flex-wrap: wrap;
+}
+
+.syfe-fin__bucketlist {
+    flex: 1;
+    min-width: 240px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.syfe-fin__bucket {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    padding: 8px 10px;
+    background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.04));
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.syfe-fin__buckethead {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 13px;
+}
+
+.syfe-fin__bucketbal {
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-fin__bucketsub {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    opacity: 0.72;
+}
+
+.syfe-fin__buckettrack {
+    height: 5px;
+    border-radius: 3px;
+    background: var(--b3-border-color);
+    overflow: hidden;
+}
+
+.syfe-fin__buckettrack i {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    transition: width 0.25s ease;
+}
+
+.syfe-fin__inlineform {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-top: 4px;
+    font-size: 12px;
+}
+
+.syfe-fin__savdonut {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    min-width: 150px;
+}
+
+.syfe-fin__recform {
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 8px;
+    padding: 6px 8px;
+    margin-bottom: 8px;
+}
+
+.syfe-fin__receed {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-bottom: 8px;
+}
+
+.syfe-fin__recweek {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    margin-bottom: 6px;
+    overflow: hidden;
+    background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.03));
+}
+
+.syfe-fin__recweekhead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    cursor: pointer;
+    font-size: 12px;
+    flex-wrap: wrap;
+    user-select: none;
+}
+
+.syfe-fin__recweekhead:hover {
+    background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.08));
+}
+
+.syfe-fin__recweeksum {
+    opacity: 0.72;
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-fin__reclist {
+    border-top: 1px solid var(--b3-border-color);
+    display: flex;
+    flex-direction: column;
+}
+
+.syfe-fin__recrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 12px;
+}
+
+.syfe-fin__recrow:last-child {
+    border-bottom: none;
+}
+
+.syfe-fin__reccat {
+    font-weight: 600;
+}
+
+.syfe-fin__recamt {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+}
+
+.syfe-pl__panelhead,
+.syfe-fin__panelhead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
