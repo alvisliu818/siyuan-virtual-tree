@@ -4271,6 +4271,63 @@ button.syfe-editor__arrow--exp:hover {
     grid-column: 1 / -1;
 }
 
+/* 今日概览布局编辑（Hearth 自由布局子集）：拖动改为上移/下移 + 显隐 */
+.syfe-dash-layout-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+
+    .b3-button {
+        height: 20px;
+        min-height: 0;
+        padding: 0 6px;
+        font-size: 11px;
+    }
+}
+
+[data-dash-card][data-hidden="true"] {
+    display: none;
+}
+
+.syfe-start__dash.is-editing {
+    [data-dash-card] {
+        position: relative;
+        outline: 1px dashed var(--b3-theme-primary);
+        outline-offset: 2px;
+    }
+
+    [data-dash-card][data-hidden="true"] {
+        display: block;
+        opacity: 0.5;
+    }
+
+    .syfe-dash-card-tools {
+        display: flex;
+    }
+
+    .syfe-start__dash-title {
+        padding-right: 96px;
+    }
+}
+
+.syfe-dash-card-tools {
+    display: none;
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    z-index: 2;
+    align-items: center;
+    gap: 2px;
+
+    .b3-button {
+        height: 18px;
+        min-height: 0;
+        padding: 0 4px;
+        font-size: 11px;
+    }
+}
+
 .syfe-start__dash-title {
     margin-bottom: 8px;
     font-size: 12px;
