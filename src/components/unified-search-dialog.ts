@@ -1,11 +1,11 @@
 // 统一搜索（Obsidian unified-search 的思源融合版）。
-// 同一个输入框并行查：本地笔记（名称/路径/标签/正文 + 权重规则）、Everything 文件名、
-// AnyTXT 全文；单源失败不影响其他结果。支持 file:/path:/ext:/tag:/content: 轻量语法、
-// 搜索历史与固定查询。
+// 同一个输入框并行查：本地文件（全部类型的名称/路径 + 可读文本/标签 + 权重规则）、
+// Everything 文件名、AnyTXT 全文；单源失败不影响其他结果。支持 file:/path:/ext:/tag:/content:
+// 轻量语法、搜索历史与固定查询。
 import {Dialog, showMessage} from "siyuan";
-import {readTextFile} from "../api/file";
 import {basename, extname, normalizePath} from "../utils/path";
-import {listMarkdownFiles, type MarkdownFileInfo} from "../utils/markdown-files";
+import {listAllFiles} from "../utils/file-search";
+import {extractReadableText, isPotentialTextFile} from "../utils/file-text";
 import {parseWeightRules, weightForPath} from "../utils/weight-rules";
 import {parseStoredData} from "../utils/stored-data";
 import {searchEverything, searchAnyTxt} from "../api/search-service";
@@ -20,7 +20,7 @@ const STORAGE_KEY = "unified-search.json";
 interface UnifiedHit {
     path: string;
     name: string;
-    source: "笔记" | "Everything" | "AnyTXT";
+    source: "本地" | "Everything" | "AnyTXT";
     score: number;
     snippet: string;
 }
@@ -185,7 +185,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                 <button class="b3-button b3-button--outline" data-act="pin">固定</button>
             </div>
             <div class="syfe-unified__sources">
-                <label><input type="checkbox" data-source="local" checked> 本地笔记</label>
+                <label title="全工作区所有文件类型：名称/路径可直接搜；文本、代码、Markdown、HTML/XML、DOCX/XLSX/PPTX/EPUB/PDF 等可读文本可搜正文"><input type="checkbox" data-source="local" checked> 本地文件（全部类型）</label>
                 <label><input type="checkbox" data-source="everything"> Everything 文件名</label>
                 <label><input type="checkbox" data-source="anytxt"> AnyTXT 全文</label>
                 <span class="syfe-unified__status" data-role="status"></span>
@@ -254,7 +254,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
             const row = document.createElement("div");
             row.className = "syfe-unified__item";
             row.innerHTML = `<button class="syfe-unified__hit" title="${esc(hit.path)}">
-                    <span class="syfe-unified__source syfe-unified__source--${hit.source === "笔记" ? "local" : hit.source.toLowerCase()}">${esc(hit.source)}</span>
+                    <span class="syfe-unified__source syfe-unified__source--${hit.source === "本地" ? "local" : hit.source.toLowerCase()}">${esc(hit.source)}</span>
                     <span class="syfe-unified__main">
                         <span class="syfe-unified__name">${esc(hit.name)}</span>
                         <span class="syfe-unified__path">${esc(hit.path)}</span>
@@ -300,44 +300,63 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
         const tasks: Array<Promise<{source: string; hits: UnifiedHit[]; note: string}>> = [];
         if (useLocal) {
             tasks.push((async () => {
-                const files = await listMarkdownFiles({maxFiles: 400});
-                const needContent = !!plain || qParsed.content.length > 0 || qParsed.tag.length > 0;
+                const {files, truncated} = await listAllFiles({maxFiles: 10000});
+                // 只做 file:/path:/ext: 过滤时不需要读正文;有普通关键词 / content:/tag: 才读
+                const needContent = !!qParsed.text || qParsed.content.length > 0 || qParsed.tag.length > 0;
+                const maxBytes = Math.max(1024, Number(plugin?.config?.searchMaxFileSize) || 1024 * 1024);
+                const metaOnlyQuery: ParsedQuery = {
+                    text: "",
+                    file: qParsed.file,
+                    path: qParsed.path,
+                    ext: qParsed.ext,
+                    tag: [],
+                    content: [],
+                };
                 const hits: UnifiedHit[] = [];
-                const concurrency = 8;
+                const concurrency = 6;
                 for (let i = 0; i < files.length; i += concurrency) {
                     if (token !== cancelToken) break;
                     const chunk = files.slice(i, i + concurrency);
                     const loaded = await Promise.all(chunk.map(async file => {
+                        const name = basename(file.path);
+                        const ext = extname(file.path);
+                        // 先用 file:/path:/ext: 预过滤,不合格的文件连正文都不读
+                        if (!matchesQuery({name, path: file.path, ext, tags: [], content: ""}, metaOnlyQuery)) return null;
                         let text = "";
                         let tags: string[] = [];
-                        if (needContent) {
+                        if (needContent && isPotentialTextFile(file.path) && (!file.size || file.size <= maxBytes)) {
                             try {
-                                text = await readTextFile(file.path);
-                                tags = extractTagsFromText(text);
+                                const extracted = await extractReadableText(file.path, maxBytes);
+                                if (extracted.readable) {
+                                    text = extracted.text;
+                                    tags = extractTagsFromText(text);
+                                }
                             } catch {
                                 text = "";
                             }
                         }
-                        return {file, text, tags};
+                        return {file, name, ext, text, tags};
                     }));
-                    for (const {file, text, tags} of loaded) {
-                        const name = basename(file.path);
-                        const meta = {name, path: file.path, tags, content: text};
+                    for (const item of loaded) {
+                        if (!item) continue;
+                        const {file, name, ext, text, tags} = item;
+                        const meta = {name, path: file.path, ext, tags, content: text};
                         if (!matchesQuery(meta, qParsed)) continue;
                         const score = scoreLocalHit(qParsed, name, file.path, text) + weightForPath(file.path, rules);
                         if (score <= 0 && !qParsed.file.length && !qParsed.path.length && !qParsed.ext.length && !qParsed.tag.length && !qParsed.content.length) continue;
+                        const snippetQuery = qParsed.text || qParsed.content[0] || qParsed.tag[0] || plain;
                         hits.push({
                             path: file.path,
                             name,
-                            source: "笔记",
+                            source: "本地",
                             score,
-                            snippet: needContent && plain ? snippetOf(text, plain) : "",
+                            snippet: needContent && text && snippetQuery ? snippetOf(text, snippetQuery) : "",
                         });
                     }
-                    statusEl.textContent = `本地笔记 ${Math.min(files.length, i + concurrency)}/${files.length}…`;
+                    statusEl.textContent = `本地文件 ${Math.min(files.length, i + concurrency)}/${files.length}${truncated ? "（已达扫描上限）" : ""}…`;
                 }
                 hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-                return {source: "笔记", hits: hits.slice(0, 80), note: `笔记 ${Math.min(hits.length, 80)}`};
+                return {source: "本地", hits: hits.slice(0, 80), note: `本地文件 ${Math.min(hits.length, 80)}${truncated ? "+" : ""}`};
             })());
         }
         if (useEverything && plugin?.config?.searchEverythingUrl && plain) {
