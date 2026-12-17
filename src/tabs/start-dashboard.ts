@@ -1749,6 +1749,7 @@ export function startDashboardSectionHTML(plugin?: any): string {
                 <button class="b3-button b3-button--text syfe-dash-layout-reset" data-dash-action="layout-reset" hidden>恢复默认</button>
                 <button class="b3-button b3-button--text" data-dash-action="dash-appearance" title="背景壁纸与卡片毛玻璃外观">外观</button>
                 <button class="b3-button b3-button--text" data-dash-action="dash-backup" title="导出 / 导入面板配置">备份</button>
+                <button class="b3-button b3-button--text" data-dash-action="dash-wizard" title="根据当前库内容推荐卡片布局">向导</button>
                 <button class="b3-button b3-button--text syfe-dash-free-btn" data-dash-action="layout-free" title="自由画布：卡片可任意拖拽定位">自由画布</button>
                 <button class="b3-button b3-button--text syfe-dash-layout-btn" data-dash-action="layout-toggle" title="调整卡片顺序与显隐">布局</button>
             </span>
@@ -2279,19 +2280,110 @@ function openDashCardStyleDialog(plugin: any, cardKey: string): void {
     });
 }
 
+const PORTABLE_PACKAGE_FORMAT = 3;
+
+function normalizePortablePanel(raw: any): DashPanel | null {
+    if (!raw || typeof raw !== "object") return null;
+    const rawCards = Array.isArray(raw.cards) ? raw.cards : null;
+    const cards = normalizeLayoutItems(rawCards || []);
+    if (rawCards) {
+        const seen = new Set(rawCards.map((c: any) => String(c?.key || "")));
+        for (const c of cards) if (!seen.has(c.key)) c.hidden = true;
+    }
+    const name = String(raw.name || raw.id || "导入的面板").trim().slice(0, 30) || "导入的面板";
+    return {
+        id: String(raw.id || panelId()),
+        name,
+        cards,
+        free: normalizeFreeState(raw.free),
+        appearance: normalizeDashAppearance(raw.appearance),
+        cardStyles: normalizeCardStyles(raw.cardStyles),
+    };
+}
+
+function buildPortablePackage(kind: "dashboard" | "layout"): any {
+    const st = loadPanelsState();
+    if (kind === "layout") {
+        return {
+            format: PORTABLE_PACKAGE_FORMAT,
+            kind: "layout",
+            app: "siyuan-virtual-tree",
+            createdAt: new Date().toISOString(),
+            meta: {panelCount: st.panels.length, activeId: st.activeId},
+            payload: {panels: st.panels, activeId: st.activeId},
+        };
+    }
+    const panel = activeDashPanel(st);
+    return {
+        format: PORTABLE_PACKAGE_FORMAT,
+        kind: "dashboard",
+        app: "siyuan-virtual-tree",
+        createdAt: new Date().toISOString(),
+        meta: {id: panel.id, name: panel.name, cardCount: panel.cards.filter(c => !c.hidden).length},
+        payload: {dashboard: {id: panel.id, name: panel.name, cards: panel.cards, free: panel.free, appearance: panel.appearance, cardStyles: panel.cardStyles}},
+    };
+}
+
+function portablePanelsFromPackage(parsed: any): DashPanel[] {
+    const kind = String(parsed?.kind || "");
+    if (kind === "dashboard") {
+        const dash = parsed?.payload?.dashboard || parsed?.payload?.panel || parsed?.payload;
+        const p = normalizePortablePanel(dash);
+        if (!p) throw new Error("便携包缺少 dashboard 面板数据");
+        const metaName = String(parsed?.meta?.name || "").trim();
+        if (metaName) p.name = metaName.slice(0, 30);
+        return [p];
+    }
+    if (kind === "layout") {
+        const arr = parsed?.payload?.panels || parsed?.panels;
+        if (!Array.isArray(arr) || !arr.length) throw new Error("便携包缺少 layout.panels 数组");
+        const out: DashPanel[] = [];
+        for (const raw of arr) {
+            const p = normalizePortablePanel(raw);
+            if (p) out.push(p);
+        }
+        if (!out.length) throw new Error("便携包里没有可导入的面板");
+        return out;
+    }
+    if (Array.isArray(parsed?.payload?.panels) || Array.isArray(parsed?.panels)) {
+        const arr = parsed?.payload?.panels || parsed?.panels;
+        const out: DashPanel[] = [];
+        for (const raw of arr) {
+            const p = normalizePortablePanel(raw);
+            if (p) out.push(p);
+        }
+        if (!out.length) throw new Error("便携包里没有可导入的面板");
+        return out;
+    }
+    throw new Error(`不支持的便携包类型：${kind || "未知"}`);
+}
+
 function openDashBackupDialog(plugin: any): void {
     const current = () => JSON.stringify(loadPanelsState(), null, 2);
+    const downloadText = (text: string, filename: string) => {
+        const blob = new Blob([text], {type: "application/json"});
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
     const dlg = new Dialog({
         title: "面板与外观备份",
-        width: "600px",
+        width: "640px",
         content: `<div class="b3-dialog__content syfe-dash-backup">
-            <div class="syfe-start__dash-empty">下面是全部面板的卡片顺序、固定卡片、显隐/宽度、自由画布坐标/缩放、单卡外观、背景壁纸/天空与毛玻璃外观；可下载为 JSON，也可粘贴备份后导入覆盖。</div>
+            <div class="syfe-start__dash-empty">下面是全部面板的卡片顺序、固定卡片、显隐/宽度、自由画布坐标/缩放、单卡外观、背景壁纸/天空与毛玻璃外观；可下载为 JSON 或便携包（format=3，kind=dashboard/layout），也可粘贴后导入覆盖或追加为新面板。</div>
             <textarea class="b3-text-field syfe-dash-backup__text" id="syfe-dash-backup-json" spellcheck="false">${esc(current())}</textarea>
             <div class="syfe-dash-backup__actions">
                 <button class="b3-button b3-button--outline" id="syfe-dash-backup-download">下载 JSON</button>
+                <button class="b3-button b3-button--outline" id="syfe-dash-package-current" title="导出当前面板为 v3 便携包">导出便携包（当前）</button>
+                <button class="b3-button b3-button--outline" id="syfe-dash-package-all" title="导出全部面板为 v3 布局包">导出便携包（全部）</button>
                 <button class="b3-button b3-button--outline" id="syfe-dash-export-html">导出带壁纸 HTML</button>
                 <button class="b3-button b3-button--outline" id="syfe-dash-backup-copy">复制</button>
                 <button class="b3-button b3-button--outline" id="syfe-dash-backup-import">导入覆盖</button>
+                <button class="b3-button b3-button--outline" id="syfe-dash-backup-import-new" title="把粘贴内容里的面板追加为独立面板，不影响现有面板">追加为新面板</button>
                 <button class="b3-button b3-button--text" id="syfe-dash-backup-close">关闭</button>
                 <span id="syfe-dash-backup-status"></span>
             </div>
@@ -2303,17 +2395,30 @@ function openDashBackupDialog(plugin: any): void {
     root.querySelector("#syfe-dash-backup-close")?.addEventListener("click", () => dlg.destroy());
     root.querySelector("#syfe-dash-backup-download")?.addEventListener("click", () => {
         try {
-            const blob = new Blob([ta.value], {type: "application/json"});
-            const a = document.createElement("a");
-            a.href = URL.createObjectURL(blob);
-            a.download = `syfe-dashboard-backup-${todayKey()}.json`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            downloadText(ta.value, `syfe-dashboard-backup-${todayKey()}.json`);
             status.textContent = "已生成下载";
         } catch (e) {
             status.textContent = `下载失败：${(e as Error)?.message || e}`;
+        }
+    });
+    root.querySelector("#syfe-dash-package-current")?.addEventListener("click", () => {
+        try {
+            const pkg = buildPortablePackage("dashboard");
+            ta.value = JSON.stringify(pkg, null, 2);
+            downloadText(ta.value, `syfe-dashboard-package-${todayKey()}.json`);
+            status.textContent = `已导出便携包（当前面板，${pkg.meta.cardCount} 张可见卡片）`;
+        } catch (e) {
+            status.textContent = `导出失败：${(e as Error)?.message || e}`;
+        }
+    });
+    root.querySelector("#syfe-dash-package-all")?.addEventListener("click", () => {
+        try {
+            const pkg = buildPortablePackage("layout");
+            ta.value = JSON.stringify(pkg, null, 2);
+            downloadText(ta.value, `syfe-dashboard-layout-${todayKey()}.json`);
+            status.textContent = `已导出布局便携包（${pkg.meta.panelCount} 个面板）`;
+        } catch (e) {
+            status.textContent = `导出失败：${(e as Error)?.message || e}`;
         }
     });
     root.querySelector("#syfe-dash-export-html")?.addEventListener("click", () => {
@@ -2355,22 +2460,182 @@ function openDashBackupDialog(plugin: any): void {
             }
         })();
     });
-    root.querySelector("#syfe-dash-backup-import")?.addEventListener("click", () => {
+    const runImport = (mode: "replace" | "append") => {
         try {
             const parsed = JSON.parse(ta.value);
+            const isPortable = parsed && typeof parsed === "object" && (Number(parsed.format) >= PORTABLE_PACKAGE_FORMAT || typeof parsed.kind === "string");
+            if (isPortable) {
+                const imported = portablePanelsFromPackage(parsed);
+                const st = loadPanelsState();
+                let lastId = "";
+                if (mode === "replace") {
+                    st.panels = imported.map(p => ({...p, id: panelId()}));
+                    st.activeId = st.panels[0].id;
+                } else {
+                    for (const p of imported) {
+                        const id = panelId();
+                        st.panels.push({...p, id});
+                        lastId = id;
+                    }
+                    st.activeId = lastId;
+                }
+                savePanelsState(st);
+                dlg.destroy();
+                rerenderDashboardSection(plugin);
+                showMessage(mode === "append" ? `已追加导入 ${imported.length} 个面板` : `已导入便携包（${imported.length} 个面板）`, 2400, "info");
+                return;
+            }
             if (!Array.isArray(parsed?.panels) || !parsed.panels.length) throw new Error("缺少 panels 数组");
-            if (!parsed.panels.some((p: any) => p && typeof p.id === "string" && p.id.trim())) throw new Error("面板缺少 id");
-            const prev = localStorage.getItem(DASH_PANELS_STORAGE);
-            localStorage.setItem(DASH_PANELS_STORAGE, JSON.stringify(parsed));
-            const normalized = loadPanelsState();
-            if (!normalized.panels.length) throw new Error("没有可用面板");
-            savePanelsState(normalized);
+            if (mode === "append") {
+                const st = loadPanelsState();
+                let lastId = "";
+                for (const raw of parsed.panels) {
+                    const p = normalizePortablePanel(raw);
+                    if (!p) continue;
+                    p.id = panelId();
+                    st.panels.push(p);
+                    lastId = p.id;
+                }
+                if (!lastId) throw new Error("没有可导入的面板");
+                st.activeId = lastId;
+                savePanelsState(st);
+            } else {
+                if (!parsed.panels.some((p: any) => p && typeof p.id === "string" && p.id.trim())) throw new Error("面板缺少 id");
+                const prev = localStorage.getItem(DASH_PANELS_STORAGE);
+                localStorage.setItem(DASH_PANELS_STORAGE, JSON.stringify(parsed));
+                const normalized = loadPanelsState();
+                if (!normalized.panels.length) {
+                    if (prev == null) localStorage.removeItem(DASH_PANELS_STORAGE);
+                    else localStorage.setItem(DASH_PANELS_STORAGE, prev);
+                    throw new Error("没有可用面板");
+                }
+                savePanelsState(normalized);
+            }
             dlg.destroy();
             rerenderDashboardSection(plugin);
-            showMessage("面板配置已导入", 2400, "info");
+            showMessage(mode === "append" ? "已追加导入为独立面板" : "面板配置已导入", 2400, "info");
         } catch (e) {
             status.textContent = `导入失败：${(e as Error)?.message || e}`;
         }
+    };
+    root.querySelector("#syfe-dash-backup-import")?.addEventListener("click", () => runImport("replace"));
+    root.querySelector("#syfe-dash-backup-import-new")?.addEventListener("click", () => runImport("append"));
+}
+
+/** Hearth Onboarding 向导：分析规划器与库内容，推荐卡片并一键应用到当前面板。 */
+function openDashWizardDialog(plugin: any): void {
+    const dlg = new Dialog({
+        title: "仪表盘向导",
+        width: "600px",
+        content: `<div class="b3-dialog__content syfe-dash-wizard">
+            <div class="syfe-start__dash-empty" id="syfe-dash-wizard-status">正在分析你的库内容与规划数据…</div>
+            <div id="syfe-dash-wizard-body"></div>
+            <div class="syfe-dash-backup__actions">
+                <button class="b3-button b3-button--outline" id="syfe-dash-wizard-apply">应用到当前面板</button>
+                <button class="b3-button b3-button--text" id="syfe-dash-wizard-cancel">取消</button>
+                <span id="syfe-dash-wizard-msg"></span>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const statusEl = root.querySelector("#syfe-dash-wizard-status") as HTMLElement;
+    const bodyEl = root.querySelector("#syfe-dash-wizard-body") as HTMLElement;
+    const msgEl = root.querySelector("#syfe-dash-wizard-msg") as HTMLElement;
+    root.querySelector("#syfe-dash-wizard-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-dash-wizard-apply")?.addEventListener("click", () => {
+        const boxes = bodyEl.querySelectorAll<HTMLInputElement>('input[data-key]');
+        if (!boxes.length) {
+            msgEl.textContent = "仍在分析，请稍候…";
+            return;
+        }
+        const chosen = new Set<string>();
+        boxes.forEach(b => { if (b.checked) chosen.add(b.dataset.key || ""); });
+        if (!chosen.size) {
+            msgEl.textContent = "至少勾选一张卡片";
+            return;
+        }
+        const st = loadPanelsState();
+        const panel = activeDashPanel(st);
+        const curByKey = new Map(panel.cards.map(c => [c.key, c]));
+        panel.cards = DASH_CARD_DEFS.map(def => {
+            const old = curByKey.get(def.key);
+            return {
+                key: def.key,
+                hidden: !chosen.has(def.key),
+                wide: old ? old.wide : !!def.wide,
+                ...(old?.pinned ? {pinned: true} : {}),
+            };
+        });
+        savePanelsState(st);
+        dlg.destroy();
+        rerenderDashboardSection(plugin);
+        showMessage(`已应用向导布局（显示 ${chosen.size} 张卡片）`, 2600, "info");
+    });
+    void (async () => {
+        let data: any = {};
+        try {
+            const store: any = await import("../planner/store");
+            if (!store.isLoaded()) await store.loadPlanner(plugin);
+            data = store.getData() || {};
+        } catch {
+            data = {};
+        }
+        const recommended: string[] = [];
+        const reasons = new Map<string, string>();
+        const push = (key: string, why: string) => {
+            if (!DASH_CARD_DEFS.some(d => d.key === key) || recommended.includes(key)) return;
+            recommended.push(key);
+            reasons.set(key, why);
+        };
+        push("stats", "基础概览");
+        push("recent", "最近文档");
+        push("search", "快速搜索");
+        push("clock", "时钟");
+        push("minical", "日历");
+        push("todayplan", "今日计划");
+        const habits = Array.isArray(data.habits) ? data.habits.length : 0;
+        if (habits) push("habits", `${habits} 个习惯`);
+        const goals = Array.isArray(data.goals) ? data.goals.length : 0;
+        if (goals) push("goals", `${goals} 个目标`);
+        const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+        const pendingTasks = tasks.filter((t: any) => !t?.done && !t?.completed && !t?.doneAt && !t?.completedAt).length;
+        if (pendingTasks) {
+            push("tasks", `${pendingTasks} 个未完成任务`);
+            push("upcoming", "未来 7 天");
+            push("schedule", "日程");
+            push("operon", "任务工作台");
+        }
+        const countdowns = Array.isArray(data.countdowns) ? data.countdowns.length : 0;
+        if (countdowns) push("countdown", `${countdowns} 个倒数日`);
+        const timeLogs = (Array.isArray(data.timeLogs) ? data.timeLogs.length : 0) + (Array.isArray(data.sessions) ? data.sessions.length : 0);
+        if (timeLogs) push("focus", `${timeLogs} 条专注记录`);
+        const srsCards = Array.isArray(data.studies?.cards) ? data.studies.cards.length : 0;
+        if (srsCards) push("srs", `${srsCards} 张闪卡`);
+        if (cached && cached.total > 0) {
+            push("heat", "近一年活跃度");
+            push("tags", "标签");
+            push("random", "随机回顾");
+            push("folders", "文件夹");
+        }
+        push("dlog", "每日记录");
+        push("actions", "快捷入口");
+        statusEl.textContent = `根据当前库分析，推荐 ${recommended.length} 张卡片（已预先勾选）；可继续勾选其它卡片，应用后将替换当前面板的卡片显隐。`;
+        const current = activeDashPanel();
+        const curHidden = new Set(current.cards.filter(c => c.hidden).map(c => c.key));
+        bodyEl.innerHTML = `<div class="syfe-dash-wizard__list">${DASH_CARD_DEFS.map(def => {
+            const rec = recommended.includes(def.key);
+            const tag = rec
+                ? `<span class="syfe-dash-wizard__tag">推荐 · ${esc(reasons.get(def.key) || "")}</span>`
+                : (!curHidden.has(def.key) ? `<span class="syfe-dash-wizard__tag syfe-dash-wizard__tag--muted">当前显示</span>` : "");
+            return `<label class="syfe-dash-wizard__row">
+                <input type="checkbox" data-key="${esc(def.key)}" ${rec ? "checked" : ""}>
+                <span class="syfe-dash-wizard__name">${esc(def.title)}</span>
+                <span class="syfe-dash-wizard__hint">${esc(def.hint || "")}</span>
+                ${tag}
+            </label>`;
+        }).join("")}</div>`;
+    })().catch(e => {
+        statusEl.textContent = `分析失败：${(e as Error)?.message || e}`;
     });
 }
 
@@ -2402,6 +2667,10 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
         }
         if (action === "dash-backup") {
             openDashBackupDialog(plugin);
+            return true;
+        }
+        if (action === "dash-wizard") {
+            openDashWizardDialog(plugin);
             return true;
         }
         if (action === "dash-card-style") {
