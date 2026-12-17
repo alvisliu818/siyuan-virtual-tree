@@ -88,12 +88,14 @@ export interface CanvasEdge {
     shape?: "bezier" | "straight" | "step" | "astar";
     lineStyle?: "solid" | "dashed" | "dotted" | "long-dash" | "short-dash" | "invisible";
     floating?: boolean;
+    fromFloating?: boolean;
+    toFloating?: boolean;
     [key: string]: any;
 }
 
 export type CanvasStyleClipboard =
     | {kind: "node"; color?: string; shape?: CanvasNodeShape; styleAttributes?: Record<string, any>}
-    | {kind: "edge"; color?: string; lineStyle?: CanvasEdge["lineStyle"]; shape?: CanvasEdge["shape"]; fromEnd?: CanvasArrowStyle; toEnd?: CanvasArrowStyle; floating?: boolean; styleAttributes?: Record<string, any>};
+    | {kind: "edge"; color?: string; lineStyle?: CanvasEdge["lineStyle"]; shape?: CanvasEdge["shape"]; fromEnd?: CanvasArrowStyle; toEnd?: CanvasArrowStyle; floating?: boolean; fromFloating?: boolean; toFloating?: boolean; styleAttributes?: Record<string, any>};
 
 export interface CanvasData {
     nodes: CanvasNode[];
@@ -190,6 +192,10 @@ interface CanvasUiSettings {
     slideHeight: number;
     wrapInSlidePadding: number;
     enableSingleNodeLinks: boolean;
+    allowFloatingEdgeCreation: boolean;
+    newEdgeFromSideFloating: boolean;
+    showSetStartNodeInPopup: boolean;
+    enableSingleNodePopupReferenceCopy: boolean;
 }
 
 const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
@@ -241,6 +247,10 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     slideHeight: 675,
     wrapInSlidePadding: 20,
     enableSingleNodeLinks: true,
+    allowFloatingEdgeCreation: false,
+    newEdgeFromSideFloating: false,
+    showSetStartNodeInPopup: true,
+    enableSingleNodePopupReferenceCopy: false,
 };
 
 function loadCanvasUiSettings(): CanvasUiSettings {
@@ -309,6 +319,10 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             slideHeight: Number.isFinite(Number(raw.slideHeight)) ? Math.max(180, Math.min(4000, Math.round(Number(raw.slideHeight)))) : DEFAULT_CANVAS_UI_SETTINGS.slideHeight,
             wrapInSlidePadding: Number.isFinite(Number(raw.wrapInSlidePadding)) ? Math.max(0, Math.min(200, Math.round(Number(raw.wrapInSlidePadding)))) : DEFAULT_CANVAS_UI_SETTINGS.wrapInSlidePadding,
             enableSingleNodeLinks: raw.enableSingleNodeLinks === undefined ? DEFAULT_CANVAS_UI_SETTINGS.enableSingleNodeLinks : !!raw.enableSingleNodeLinks,
+            allowFloatingEdgeCreation: !!raw.allowFloatingEdgeCreation,
+            newEdgeFromSideFloating: !!raw.newEdgeFromSideFloating,
+            showSetStartNodeInPopup: raw.showSetStartNodeInPopup === undefined ? DEFAULT_CANVAS_UI_SETTINGS.showSetStartNodeInPopup : !!raw.showSetStartNodeInPopup,
+            enableSingleNodePopupReferenceCopy: !!raw.enableSingleNodePopupReferenceCopy,
         };
     } catch {
         return {...DEFAULT_CANVAS_UI_SETTINGS};
@@ -1024,8 +1038,27 @@ function roundPathD(d: string, radius = 14): string {
     return roundPolylinePath(pts, radius);
 }
 
+function edgeFloatingState(edge: CanvasEdge): {from: boolean; to: boolean} {
+    return {from: edge.fromFloating ?? !!edge.floating, to: edge.toFloating ?? !!edge.floating};
+}
+
+function setEdgeFloatingState(edge: CanvasEdge, from: boolean, to: boolean): void {
+    delete edge.floating;
+    delete edge.fromFloating;
+    delete edge.toFloating;
+    if (from && to) edge.floating = true;
+    else if (from) edge.fromFloating = true;
+    else if (to) edge.toFloating = true;
+}
+
 function edgeGeometry(a: CanvasNode, b: CanvasNode, edge: CanvasEdge, obstacles?: CanvasNode[]): {d: string; mx: number; my: number} {
-    const sides = edge.floating ? bestFloatingSides(a, b) : {from: edge.fromSide || "right", to: edge.toSide || "left"};
+    const best = bestFloatingSides(a, b);
+    const fromFloating = edge.fromFloating ?? !!edge.floating;
+    const toFloating = edge.toFloating ?? !!edge.floating;
+    const sides = {
+        from: fromFloating ? best.from : (edge.fromSide || "right"),
+        to: toFloating ? best.to : (edge.toSide || "left"),
+    };
     const p1 = sidePointOf(a, sides.from);
     const p2 = sidePointOf(b, sides.to);
     const shape = edge.shape || "bezier";
@@ -1569,6 +1602,10 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pdf-enable"${current.pdfAnnotationFeatureEnabled ? " checked" : ""} /><span>启用 PDF 页面固定与整份 PDF 页面导入画布（PDF 文件节点右键菜单）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-zoom-clone"${current.zoomToClonedNode ? " checked" : ""} /><span>克隆节点后自动居中定位到新节点</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-single-link"${current.enableSingleNodeLinks ? " checked" : ""} /><span>启用单节点深链（复制节点双链并用 [[画布#节点ID]] 定位节点）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-edge-from-floating"${current.newEdgeFromSideFloating ? " checked" : ""} /><span>新建连线起点自动选择连接侧（连接模式创建时起点浮动）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-edge-to-floating"${current.allowFloatingEdgeCreation ? " checked" : ""} /><span>新建连线终点自动选择连接侧（连接模式点击目标时终点浮动）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-show-start-node"${current.showSetStartNodeInPopup ? " checked" : ""} /><span>节点右键菜单显示「设为演示起始页」</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-copy-embed-ref"${current.enableSingleNodePopupReferenceCopy ? " checked" : ""} /><span>节点右键菜单显示「复制节点嵌入引用」（![[画布#节点ID]]）</span></label>
                 <div class="syfe-canvas__settings-note">PDF 文件节点带有 <code>#page=N&pinned=true</code> 子路径时，会在画布节点内渲染该页 PDF 预览；右键 PDF 文件节点可一键导入整份 PDF 的每一页为可批注页面节点（按上方向距与倍率竖向排列）。</div>
                 <div class="syfe-canvas__settings-note">自定义节点/连线样式属性通过 CSS 片段注释定义：<code>/* @advanced-canvas-node-style ... */</code> 或 <code>/* @advanced-canvas-edge-style ... */</code>（支持 YAML 或 JSON 配置，选项值会写入 styleAttributes 并映射为 data-style-* 属性）。</div>
                 <div class="syfe-canvas__settings-note">设置保存在本机。新建默认样式与尺寸限制仅影响之后创建/调整的节点与连线；固定字号、只读隐藏网格与演示参数立即生效。</div>
@@ -1654,6 +1691,10 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 slideHeight: num("canvas-set-slide-h", current.slideHeight, 180, 4000),
                 wrapInSlidePadding: num("canvas-set-slide-pad-wrap", current.wrapInSlidePadding, 0, 200),
                 enableSingleNodeLinks: !!(q("canvas-set-single-link") as HTMLInputElement | null)?.checked,
+                newEdgeFromSideFloating: !!(q("canvas-set-edge-from-floating") as HTMLInputElement | null)?.checked,
+                allowFloatingEdgeCreation: !!(q("canvas-set-edge-to-floating") as HTMLInputElement | null)?.checked,
+                showSetStartNodeInPopup: !!(q("canvas-set-show-start-node") as HTMLInputElement | null)?.checked,
+                enableSingleNodePopupReferenceCopy: !!(q("canvas-set-copy-embed-ref") as HTMLInputElement | null)?.checked,
             };
             finish(next);
         });
@@ -2199,6 +2240,25 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                                 renderAll();
                             }),
                         });
+                        const edgeFloating = edgeFloatingState(edge);
+                        menu.addItem({
+                            id: "edge-from-floating", label: "起点自动选择连接侧", checked: edgeFloating.from,
+                            click: () => {
+                                const cur = edgeFloatingState(edge);
+                                setEdgeFloatingState(edge, !cur.from, cur.to);
+                                markDirty();
+                                renderAll();
+                            },
+                        });
+                        menu.addItem({
+                            id: "edge-to-floating", label: "终点自动选择连接侧", checked: edgeFloating.to,
+                            click: () => {
+                                const cur = edgeFloatingState(edge);
+                                setEdgeFloatingState(edge, cur.from, !cur.to);
+                                markDirty();
+                                renderAll();
+                            },
+                        });
                         addCustomStyleMenuItems(menu, "edge", [edge]);
                         menu.open({x: ev.clientX, y: ev.clientY});
                     });
@@ -2233,7 +2293,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (edgeFlipBtn) edgeFlipBtn.disabled = !curEdge;
                 if (edgeFloatingBtn) {
                     edgeFloatingBtn.disabled = !curEdge;
-                    edgeFloatingBtn.classList.toggle("is-active", !!curEdge?.floating);
+                    const curEdgeFloating = curEdge ? edgeFloatingState(curEdge) : null;
+            edgeFloatingBtn.classList.toggle("is-active", !!(curEdgeFloating && curEdgeFloating.from && curEdgeFloating.to));
                 }
             };
 
@@ -2331,7 +2392,12 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             fromEnd: dir === "bi" ? "arrow" : "none",
                             toEnd: dir === "none" ? "none" : "arrow",
                         };
-                        if (canvasUiSettings.defaultEdgeFloating) newEdge.floating = true;
+                        if (canvasUiSettings.defaultEdgeFloating) {
+                            newEdge.floating = true;
+                        } else {
+                            if (canvasUiSettings.newEdgeFromSideFloating) newEdge.fromFloating = true;
+                            if (canvasUiSettings.allowFloatingEdgeCreation) newEdge.toFloating = true;
+                        }
                         if (canvasUiSettings.defaultEdgeLineStyle !== "solid") newEdge.lineStyle = canvasUiSettings.defaultEdgeLineStyle;
                         if (canvasUiSettings.defaultEdgeShape !== "auto") newEdge.shape = canvasUiSettings.defaultEdgeShape;
                         const inherited = canvasUiSettings.inheritEdgeColor ? (nodeById(from)?.color || node.color || "") : "";
@@ -2610,8 +2676,13 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         if (canvasUiSettings.enableSingleNodeLinks) {
                             menu.addItem({id: "copy-wikilink", label: "复制节点双链", click: () => void copyNodeWikilink(node)});
                         }
+                        if (canvasUiSettings.enableSingleNodePopupReferenceCopy) {
+                            menu.addItem({id: "copy-embed-ref", label: "复制节点嵌入引用", click: () => void copyNodeEmbedReference(node)});
+                        }
                         menu.addItem({id: "save-template", label: "保存为节点模板…", click: () => void saveSelectionAsTemplate()});
-                        menu.addItem({id: "start-slide", label: rootObj.startSlideNodeId === node.id ? "取消演示起始页" : "设为演示起始页", click: () => toggleStartSlide(node)});
+                        if (canvasUiSettings.showSetStartNodeInPopup) {
+                            menu.addItem({id: "start-slide", label: rootObj.startSlideNodeId === node.id ? "取消演示起始页" : "设为演示起始页", click: () => toggleStartSlide(node)});
+                        }
                         if (node.type === "file" && /\.canvas$/i.test(node.file || "")) {
                             menu.addItem({id: "portal-toggle", label: node.portal === false ? "开启门户预览" : "关闭门户预览", click: () => {
                                 node.portal = node.portal === false ? true : false;
@@ -3388,7 +3459,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const edge = data.edges.find((e) => e.id === selectedEdge);
                     if (!edge) return;
                     const edgeStyleAttrs = edge.styleAttributes && typeof edge.styleAttributes === "object" ? {...edge.styleAttributes} : undefined;
-                    styleClipboard = {kind: "edge", color: edge.color, lineStyle: edge.lineStyle, shape: edge.shape, fromEnd: edge.fromEnd, toEnd: edge.toEnd, floating: edge.floating, styleAttributes: edgeStyleAttrs};
+                    styleClipboard = {kind: "edge", color: edge.color, lineStyle: edge.lineStyle, shape: edge.shape, fromEnd: edge.fromEnd, toEnd: edge.toEnd, floating: edge.floating, fromFloating: edge.fromFloating, toFloating: edge.toFloating, styleAttributes: edgeStyleAttrs};
                     showMessage("已复制连线样式", 1400, "info");
                     renderAll();
                     return;
@@ -3440,6 +3511,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 else delete edge.toEnd;
                 if (clip.floating) edge.floating = true;
                 else delete edge.floating;
+                if (clip.fromFloating) edge.fromFloating = true;
+                else delete edge.fromFloating;
+                if (clip.toFloating) edge.toFloating = true;
+                else delete edge.toFloating;
                 if (clip.styleAttributes) edge.styleAttributes = {...clip.styleAttributes};
                 else delete edge.styleAttributes;
                 markDirty();
@@ -3788,6 +3863,13 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const wikilink = `[[${rel}#${node.id}|${basename(path)} (${typeName} node)]]`;
                 const ok = await copyTextWithFallback(wikilink);
                 showMessage(ok ? "已复制节点双链" : "复制失败：请检查剪贴板权限", 1600, ok ? "info" : "error");
+            };
+
+            const copyNodeEmbedReference = async (node: CanvasNode) => {
+                const rel = String(path).replace(/^\/data\//, "");
+                const embed = `![[${rel}#${node.id}]]`;
+                const ok = await copyTextWithFallback(embed);
+                showMessage(ok ? "已复制节点嵌入引用" : "复制失败：请检查剪贴板权限", 1600, ok ? "info" : "error");
             };
 
             const toggleStartSlide = (node: CanvasNode) => {
@@ -4448,11 +4530,12 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (!selectedEdge) return;
                 const edge = data.edges.find((en) => en.id === selectedEdge);
                 if (!edge) return;
-                if (edge.floating) delete edge.floating;
-                else edge.floating = true;
+                const state = edgeFloatingState(edge);
+                const fullyFloating = state.from && state.to;
+                setEdgeFloatingState(edge, !fullyFloating, !fullyFloating);
                 markDirty();
                 renderAll();
-                showMessage(edge.floating ? "已开启自动连接侧" : "已关闭自动连接侧", 1500, "info");
+                showMessage(fullyFloating ? "已关闭自动连接侧" : "已开启自动连接侧", 1500, "info");
             });
             nodeShapeSel?.addEventListener("change", (e) => {
                 e.stopPropagation();
