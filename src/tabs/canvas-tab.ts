@@ -873,6 +873,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="templates" title="插入已保存的节点模板，或把选中节点保存为模板">模板</button>
         <button class="b3-button b3-button--text" data-canvas-act="snap" title="拖动 / 新建 / 缩放时吸附 24px 网格">吸附网格</button>
         <button class="b3-button b3-button--text" data-canvas-act="focus" title="聚焦：只显示选中节点及其直接相连的节点（Esc 退出）">聚焦</button>
+        <button class="b3-button b3-button--text" data-canvas-act="sync-file-edges" title="读取文件节点 Markdown frontmatter 的 canvas-edges 双链，自动生成/更新关系连线">同步文件边</button>
         <button class="b3-button b3-button--text" data-canvas-act="lock-zoom" title="锁定缩放：滚轮与缩放按钮暂时不改变缩放比例">锁缩放</button>
         <button class="b3-button b3-button--text" data-canvas-act="lock-pan" title="锁定平移：拖动画布空白处不移动视图">锁平移</button>
         <span class="syfe-canvas__sep"></span>
@@ -1773,6 +1774,89 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 showMessage(`已封装为子画布 ${fileName}，双击文件节点可打开`, 2600, "info");
             };
 
+            const parseCanvasEdgeLinks = (text: string): string[] => {
+                const fmMatch = String(text || "").match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+                if (!fmMatch) return [];
+                const lines = fmMatch[1].split(/\r?\n/);
+                const collected: string[] = [];
+                let collecting = false;
+                for (const line of lines) {
+                    if (/^[^\s#][^:]*:/.test(line)) {
+                        if (collecting) break;
+                        if (/^canvas-edges\s*:/.test(line)) {
+                            collecting = true;
+                            collected.push(line.slice(line.indexOf(":") + 1));
+                        }
+                    } else if (collecting) {
+                        collected.push(line);
+                    }
+                }
+                const segment = collected.join("\n");
+                const links: string[] = [];
+                const re = /\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/g;
+                let m: RegExpExecArray | null;
+                while ((m = re.exec(segment))) {
+                    const target = m[1].trim();
+                    if (target) links.push(target);
+                }
+                return links;
+            };
+            const syncAutoFileEdges = async () => {
+                const normalizeTarget = (value: string) => String(value || "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\.md$/i, "").replace(/^\/+/, "").toLowerCase();
+                const resolveNodeFilePath = (file?: string) => {
+                    const raw = String(file || "").trim();
+                    if (!raw) return "";
+                    if (!/^[A-Za-z]:[\\/]/.test(raw) && !raw.startsWith("/")) return joinPath(dirname(path), raw);
+                    return raw;
+                };
+                const fileNodes = data.nodes
+                    .filter((n) => n.type === "file" && n.file)
+                    .map((n) => ({node: n, fsPath: resolveNodeFilePath(n.file), key: normalizeTarget(n.file || "")}));
+                const desired = new Map<string, CanvasEdge>();
+                for (const item of fileNodes) {
+                    if (!item.fsPath) continue;
+                    let text = "";
+                    try {
+                        const raw = await readTextFile(item.fsPath);
+                        if (/^\s*\{\s*"code"\s*:\s*404/.test(raw)) continue;
+                        text = raw;
+                    } catch {
+                        continue;
+                    }
+                    const links = parseCanvasEdgeLinks(text);
+                    for (const link of links) {
+                        const targetKey = normalizeTarget(link);
+                        if (!targetKey) continue;
+                        for (const other of fileNodes) {
+                            if (other.node.id === item.node.id) continue;
+                            const hit = other.key === targetKey || other.key.endsWith(`/${targetKey}`) || targetKey.endsWith(`/${other.key}`);
+                            if (!hit) continue;
+                            const id = `auto-${item.node.id}-${other.node.id}`;
+                            if (!desired.has(id)) {
+                                desired.set(id, {id, fromNode: item.node.id, toNode: other.node.id, floating: true});
+                            }
+                        }
+                    }
+                }
+                const keep = data.edges.filter((e) => !String(e.id).startsWith("auto-") || desired.has(e.id));
+                const keepIds = new Set(keep.map((e) => e.id));
+                let added = 0;
+                for (const [id, edge] of desired) {
+                    if (keepIds.has(id)) continue;
+                    keep.push({...edge});
+                    added++;
+                }
+                const removed = data.edges.filter((e) => String(e.id).startsWith("auto-") && !desired.has(e.id)).length;
+                if (!added && !removed) {
+                    showMessage(`文件关系边已是最新（${desired.size} 条自动边）`, 1800, "info");
+                    return;
+                }
+                data.edges = keep;
+                markDirty();
+                renderAll();
+                showMessage(`已同步文件关系边：新增 ${added} 条，移除 ${removed} 条`, 2200, "info");
+            };
+
             const collectSelectedSourceIds = (): Set<string> => {
                 const ids = new Set<string>();
                 for (const id of selected) {
@@ -2373,6 +2457,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 renderAll();
                 showMessage(focusMode ? "聚焦模式：只显示选中节点及其直接相连节点" : "已退出聚焦模式", 1600, "info");
             });
+            bindAct("sync-file-edges", () => void syncAutoFileEdges());
             bindAct("lock-zoom", () => {
                 lockZoom = !lockZoom;
                 renderAll();
