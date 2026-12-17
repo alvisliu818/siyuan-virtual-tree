@@ -202,6 +202,10 @@ export interface CanvasUiSettings {
     defaultEdgeStyleAttributes: Record<string, string>;
     nativeFileSearchEnabled: boolean;
     edgeStyleUpdateWhileDragging: boolean;
+    commandsFeatureEnabled: boolean;
+    edgeSelectionEnabled: boolean;
+    selectEdgeByDirection: boolean;
+    zOrderingControlShowOneLayerShiftOptions: boolean;
 }
 
 const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
@@ -263,6 +267,10 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     defaultEdgeStyleAttributes: {},
     nativeFileSearchEnabled: true,
     edgeStyleUpdateWhileDragging: true,
+    commandsFeatureEnabled: true,
+    edgeSelectionEnabled: true,
+    selectEdgeByDirection: true,
+    zOrderingControlShowOneLayerShiftOptions: true,
 };
 
 function sanitizeCanvasStyleDefaults(value: any): Record<string, string> {
@@ -352,6 +360,10 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             defaultEdgeStyleAttributes: sanitizeCanvasStyleDefaults(raw.defaultEdgeStyleAttributes),
             nativeFileSearchEnabled: raw.nativeFileSearchEnabled === undefined ? DEFAULT_CANVAS_UI_SETTINGS.nativeFileSearchEnabled : !!raw.nativeFileSearchEnabled,
             edgeStyleUpdateWhileDragging: raw.edgeStyleUpdateWhileDragging === undefined ? DEFAULT_CANVAS_UI_SETTINGS.edgeStyleUpdateWhileDragging : !!raw.edgeStyleUpdateWhileDragging,
+            commandsFeatureEnabled: raw.commandsFeatureEnabled === undefined ? DEFAULT_CANVAS_UI_SETTINGS.commandsFeatureEnabled : !!raw.commandsFeatureEnabled,
+            edgeSelectionEnabled: raw.edgeSelectionEnabled === undefined ? DEFAULT_CANVAS_UI_SETTINGS.edgeSelectionEnabled : !!raw.edgeSelectionEnabled,
+            selectEdgeByDirection: raw.selectEdgeByDirection === undefined ? DEFAULT_CANVAS_UI_SETTINGS.selectEdgeByDirection : !!raw.selectEdgeByDirection,
+            zOrderingControlShowOneLayerShiftOptions: raw.zOrderingControlShowOneLayerShiftOptions === undefined ? DEFAULT_CANVAS_UI_SETTINGS.zOrderingControlShowOneLayerShiftOptions : !!raw.zOrderingControlShowOneLayerShiftOptions,
         };
     } catch {
         return {...DEFAULT_CANVAS_UI_SETTINGS};
@@ -383,6 +395,17 @@ let canvasUiSettings: CanvasUiSettings = loadCanvasUiSettings();
 
 export function getCanvasUiSettings(): CanvasUiSettings {
     return {...canvasUiSettings};
+}
+
+/** 供命令面板调用：向当前可见的 Canvas 页签派发动作（动作名对应工具栏 data-canvas-act）。 */
+export function runActiveCanvasCommand(action: string): "ok" | "no-canvas" | "disabled" {
+    if (!canvasUiSettings.commandsFeatureEnabled) return "disabled";
+    const roots = Array.from(document.querySelectorAll<HTMLElement>(".syfe-canvas"))
+        .filter((el) => el.isConnected && el.getClientRects().length > 0);
+    const root = roots[roots.length - 1];
+    if (!root) return "no-canvas";
+    root.dispatchEvent(new CustomEvent("syfe:canvas-command", {detail: {action}}));
+    return "ok";
 }
 
 function escapeHtml(value: string): string {
@@ -1657,6 +1680,10 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-path-rounded"${current.edgeStylePathfinderPathRounded ? " checked" : ""} /><span>A* 避障折线路径使用圆角</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-native-search"${current.nativeFileSearchEnabled ? " checked" : ""} /><span>点击「+ 文件」使用内置文件搜索对话框（关闭后手动输入路径）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-edge-live"${current.edgeStyleUpdateWhileDragging ? " checked" : ""} /><span>拖动节点 / 缩放调整时实时重算连线路径</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-edge-select"${current.edgeSelectionEnabled ? " checked" : ""} /><span>允许点击选中连线（关闭后只能通过节点右键选择连线）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-edge-direction"${current.selectEdgeByDirection ? " checked" : ""} /><span>节点右键按入边 / 出边方向选择连线</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-zorder-shift"${current.zOrderingControlShowOneLayerShiftOptions ? " checked" : ""} /><span>叠放菜单显示「上移一层 / 下移一层」选项</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-commands"${current.commandsFeatureEnabled ? " checked" : ""} /><span>在命令面板显示画布操作命令（新建节点 / 只读 / 演示 / 导出等）</span></label>
                 <div class="syfe-canvas__settings-note">PDF 文件节点带有 <code>#page=N&pinned=true</code> 子路径时，会在画布节点内渲染该页 PDF 预览；右键 PDF 文件节点可一键导入整份 PDF 的每一页为可批注页面节点（按上方向距与倍率竖向排列）。</div>
                 <div class="syfe-canvas__settings-note">自定义节点/连线样式属性通过 CSS 片段注释定义：<code>/* @advanced-canvas-node-style ... */</code> 或 <code>/* @advanced-canvas-edge-style ... */</code>（支持 YAML 或 JSON 配置，选项值会写入 styleAttributes 并映射为 data-style-* 属性）。</div>
                 <div class="syfe-canvas__settings-note">设置保存在本机。新建默认样式与尺寸限制仅影响之后创建/调整的节点与连线；固定字号、只读隐藏网格与演示参数立即生效。</div>
@@ -1761,6 +1788,10 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 defaultEdgeStyleAttributes: collectDefaultStyles("canvas-set-default-edge-style"),
                 nativeFileSearchEnabled: !!(q("canvas-set-native-search") as HTMLInputElement | null)?.checked,
                 edgeStyleUpdateWhileDragging: !!(q("canvas-set-edge-live") as HTMLInputElement | null)?.checked,
+                commandsFeatureEnabled: !!(q("canvas-set-commands") as HTMLInputElement | null)?.checked,
+                edgeSelectionEnabled: !!(q("canvas-set-edge-select") as HTMLInputElement | null)?.checked,
+                selectEdgeByDirection: !!(q("canvas-set-edge-direction") as HTMLInputElement | null)?.checked,
+                zOrderingControlShowOneLayerShiftOptions: !!(q("canvas-set-zorder-shift") as HTMLInputElement | null)?.checked,
             };
             finish(next);
         });
@@ -2267,7 +2298,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     }
                     hit.addEventListener("mousedown", (ev) => {
                         ev.stopPropagation();
-                        if (connectMode) return;
+                        if (connectMode || !canvasUiSettings.edgeSelectionEnabled) return;
                         selectedEdge = edge.id;
                         selected.clear();
                         renderAll();
@@ -2288,7 +2319,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     hit.addEventListener("contextmenu", (ev) => {
                         ev.preventDefault();
                         ev.stopPropagation();
-                        if (connectMode) return;
+                        if (connectMode || !canvasUiSettings.edgeSelectionEnabled) return;
                         selectedEdge = edge.id;
                         selected.clear();
                         renderAll();
@@ -2730,6 +2761,43 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         menu.addItem({id: "select-connected", label: "选中相连节点", click: () => expandSelection("all")});
                         menu.addItem({id: "select-upstream", label: "选中上游（连入）节点", click: () => expandSelection("incoming")});
                         menu.addItem({id: "select-downstream", label: "选中下游（连出）节点", click: () => expandSelection("outgoing")});
+                        if (canvasUiSettings.edgeSelectionEnabled) {
+                            const allConnectedEdges = data.edges.filter((e) => e.fromNode === node.id || e.toNode === node.id);
+                            if (allConnectedEdges.length) {
+                                const describeEdge = (e: CanvasEdge) => {
+                                    const isOut = e.fromNode === node.id;
+                                    const otherId = isOut ? e.toNode : e.fromNode;
+                                    const other = nodeById(otherId);
+                                    const otherLabel = other ? canvasNodeLabel(other) : otherId;
+                                    return `${isOut ? "→" : "←"} ${otherLabel}${e.label ? ` · ${e.label}` : ""}`.replace(/\s+/g, " ").trim().slice(0, 64);
+                                };
+                                const edgeSubmenu = (edges: CanvasEdge[]) => edges.map((e) => ({
+                                    id: `select-edge-item-${e.id}`,
+                                    label: describeEdge(e),
+                                    click: () => {
+                                        selected.clear();
+                                        selectedEdge = e.id;
+                                        renderAll();
+                                    },
+                                }));
+                                const outgoingEdges = allConnectedEdges.filter((e) => e.fromNode === node.id);
+                                const incomingEdges = allConnectedEdges.filter((e) => e.toNode === node.id);
+                                menu.addItem({
+                                    id: "select-edges-connected",
+                                    label: `选择相连连线（${allConnectedEdges.length}）`,
+                                    type: "submenu",
+                                    submenu: edgeSubmenu(allConnectedEdges),
+                                });
+                                if (canvasUiSettings.selectEdgeByDirection) {
+                                    if (outgoingEdges.length) {
+                                        menu.addItem({id: "select-edges-outgoing", label: `选择出边（${outgoingEdges.length}）`, type: "submenu", submenu: edgeSubmenu(outgoingEdges)});
+                                    }
+                                    if (incomingEdges.length) {
+                                        menu.addItem({id: "select-edges-incoming", label: `选择入边（${incomingEdges.length}）`, type: "submenu", submenu: edgeSubmenu(incomingEdges)});
+                                    }
+                                }
+                            }
+                        }
                         menu.addItem({id: "copy-node-style", label: "复制节点样式", click: () => copyStyleFromSelection()});
                         if (styleClipboard?.kind === "node") {
                             menu.addItem({id: "paste-node-style", label: "粘贴节点样式", click: () => pasteStyleToSelection()});
@@ -2873,8 +2941,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         if (selected.has(node.id) && node.type === "group") {
                             menu.addItem({id: "ungroup-selection", label: "取消编组（Ctrl/Cmd+Shift+G）", click: () => ungroupSelection()});
                         }
-                        menu.addItem({id: "front", label: "上移一层", click: () => reorderSelection("forward")});
-                        menu.addItem({id: "back", label: "下移一层", click: () => reorderSelection("backward")});
+                        if (canvasUiSettings.zOrderingControlShowOneLayerShiftOptions) {
+                            menu.addItem({id: "front", label: "上移一层", click: () => reorderSelection("forward")});
+                            menu.addItem({id: "back", label: "下移一层", click: () => reorderSelection("backward")});
+                        }
                         menu.addItem({id: "top", label: "置顶", click: () => reorderSelection("top")});
                         menu.addItem({id: "bottom", label: "置底", click: () => reorderSelection("bottom")});
                         menu.open({x: ev.clientX, y: ev.clientY});
@@ -4544,6 +4614,33 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         showMessage("画布设置已保存", 1800, "info");
     });
     bindAct("save", () => void saveNow(true));
+            const CANVAS_COMMAND_ACTIONS: Record<string, string> = {
+                "add-text": "add-text",
+                "add-file": "add-file",
+                "add-link": "add-link",
+                "add-group": "add-group",
+                "toggle-readonly": "readonly",
+                "toggle-focus": "focus",
+                "toggle-connect": "connect",
+                "duplicate-node": "duplicate",
+                "fit-view": "fit",
+                "zoom-in": "zoom-in",
+                "zoom-out": "zoom-out",
+                "present": "present",
+                "export-svg": "export-svg",
+                "export-png": "export-png",
+                "open-settings": "canvas-settings",
+            };
+            const commandRoot = canvasRoot || this.element;
+            const onCanvasCommandEvent = (ev: Event) => {
+                if (!canvasUiSettings.commandsFeatureEnabled) return;
+                const action = String((ev as CustomEvent)?.detail?.action || "");
+                if (!action) return;
+                const act = CANVAS_COMMAND_ACTIONS[action] || action;
+                const btn = this.element.querySelector(`[data-canvas-act="${act}"]`) as HTMLElement | null;
+                if (btn) btn.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+            };
+            commandRoot.addEventListener("syfe:canvas-command", onCanvasCommandEvent);
             edgeHighlightSel?.addEventListener("change", () => {
                 const val = edgeHighlightSel.value;
                 edgeHighlightMode = val === "incoming" || val === "outgoing" || val === "none" ? val : "all";
@@ -4882,6 +4979,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 disposed = true;
                 presentCleanup?.();
                 this.element.removeEventListener("keydown", onKeyDown, true);
+                commandRoot.removeEventListener("syfe:canvas-command", onCanvasCommandEvent);
                 window.removeEventListener("syfe:canvas-focus-node", onFocusNodeEvent);
                 window.removeEventListener("beforeunload", onBeforeUnload);
                 if (saveTimer) window.clearTimeout(saveTimer);
