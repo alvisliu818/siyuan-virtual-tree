@@ -50,6 +50,8 @@ export interface EditorConfig {
     /** 逐行 `权重:正则`，例如 `10:^Important/`；快速切换与 `[[:` 双链提示按路径权重排序 */
     searchWeightRules: string;
     fileTreeRoot: string; // 文件树根目录路径
+    /** 库外存储根目录（留空 = E:/HOME/Runtime/SiYuan；实际路径 <根>/<工作空间名>/<功能文件夹>） */
+    externalStorageRoot: string;
     terminalBackend: "auto" | "builtin" | "server"; // 终端后端:auto(优先内置)|builtin(内置)|server(外部服务)
     terminalShell: string; // 终端 shell:auto|pwsh|powershell|cmd|bash(Git Bash)
     terminalServerUrl: string; // 终端服务 WebSocket 地址(仅 server 模式)
@@ -443,6 +445,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     searchMaxFileSize: 1024 * 1024, // 1MB
     searchWeightRules: "",
     fileTreeRoot: "/data", // 默认思源工作空间 data 目录
+    externalStorageRoot: "", // 留空 = E:/HOME/Runtime/SiYuan
     terminalBackend: "auto", // 自动选择(桌面端优先内置)
     terminalShell: "auto", // auto 自动检测,可选 pwsh|powershell|cmd|bash(Git Bash)
     terminalServerUrl: "ws://127.0.0.1:9800",

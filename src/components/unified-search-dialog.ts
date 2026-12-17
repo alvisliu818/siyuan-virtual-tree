@@ -5,7 +5,21 @@
 import {Dialog, showMessage} from "siyuan";
 import {basename, extname, normalizePath} from "../utils/path";
 import {listAllFiles} from "../utils/file-search";
-import {extractReadableText, isPotentialTextFile} from "../utils/file-text";
+import {isPotentialTextFile} from "../utils/file-text";
+import {extractReadableText} from "../utils/file-text-read";
+import {
+    emptyUnifiedIndex,
+    isIndexEntryFresh,
+    loadUnifiedSearchIndex,
+    MAX_CACHED_TEXT_PER_FILE,
+    saveUnifiedSearchIndex,
+    type IndexedFileEntry,
+    type UnifiedSearchIndexData,
+} from "../utils/unified-index";
+import {getResolved} from "../settings/user-settings";
+import {daemonRpc, isDaemonReachable} from "../utils/daemon-client";
+import {daemonScanRoots} from "../utils/daemon-scan-roots";
+import {getIndexFilterText} from "../utils/config";
 import {parseWeightRules, weightForPath} from "../utils/weight-rules";
 import {parseStoredData} from "../utils/stored-data";
 import {searchEverything, searchAnyTxt} from "../api/search-service";
@@ -16,6 +30,15 @@ import {openImageTab} from "../tabs/image-tab";
 import {copyText} from "./file-tree";
 
 const STORAGE_KEY = "unified-search.json";
+
+/** 外部存储根目录（settings.json 的 storage.externalRoot 优先；留空走默认 SiYuan 目录） */
+function configuredExternalRoot(plugin: any): string {
+    try {
+        const v = getResolved("storage.externalRoot");
+        if (v !== undefined) return String(v || "").trim();
+    } catch { /* settings 未初始化时回退 config */ }
+    return String(plugin?.config?.externalStorageRoot || "").trim();
+}
 
 interface UnifiedHit {
     path: string;
@@ -300,10 +323,81 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
         const tasks: Array<Promise<{source: string; hits: UnifiedHit[]; note: string}>> = [];
         if (useLocal) {
             tasks.push((async () => {
+                // 首选：桌面 daemon 里的 SQLite FTS5 索引（高性能、增量、库外存储）。
+                // daemon 没运行 / Node 不支持 node:sqlite / 旧版 daemon 时回退到原 JSON 缓存扫描。
+                const daemonResult = await (async (): Promise<{source: string; hits: UnifiedHit[]; note: string} | null> => {
+                    if (!await isDaemonReachable(600)) return null;
+                    const roots = daemonScanRoots();
+                    if (!roots?.length) return null;
+                    const configuredRoot = configuredExternalRoot(plugin);
+                    const maxBytes = Math.max(1024, Number(plugin?.config?.searchMaxFileSize) || 1024 * 1024);
+                    const filter = getIndexFilterText();
+                    const weightRules = String(plugin?.config?.searchWeightRules || "")
+                        .split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                    const snippetQuery = qParsed.text || qParsed.content[0] || qParsed.tag[0] || plain;
+                    const body = {
+                        storageRoot: configuredRoot,
+                        roots,
+                        filter,
+                        maxBytes,
+                        maxFiles: 12000,
+                        weightRules,
+                        limit: 80,
+                        snippetQuery,
+                        query: qParsed,
+                    };
+                    try {
+                        let payload: any = null;
+                        for (let attempt = 0; attempt < 160; attempt++) {
+                            if (token !== cancelToken) return {source: "本地", hits: [], note: "本地文件 已取消"};
+                            payload = await daemonRpc<any>("/unified-index/query", body, {timeoutMs: 120000});
+                            if (payload && payload.supported === false) return null;
+                            if (!payload?.ok) throw new Error(payload?.error || "SQLite 索引查询失败");
+                            if (!payload.building) break;
+                            const progress = payload.total ? ` ${payload.indexed}/${payload.total}` : "";
+                            statusEl.textContent = `正在建立 SQLite 索引${progress}（${payload.phase || "处理中"}）…`;
+                            // 已有旧索引结果时先展示，后台继续更新；空结果的首次建库继续等待
+                            if (Array.isArray(payload.hits) && payload.hits.length > 0 && attempt >= 2) break;
+                            await new Promise(r => window.setTimeout(r, 700));
+                        }
+                        if (!payload) return null;
+                        const hits: UnifiedHit[] = (Array.isArray(payload.hits) ? payload.hits : []).map((h: any) => ({
+                            path: String(h.path || ""),
+                            name: String(h.name || basename(String(h.path || ""))),
+                            source: "本地" as const,
+                            score: Number(h.score) || 0,
+                            snippet: String(h.snippet || ""),
+                        })).filter((h: UnifiedHit) => !!h.path);
+                        return {
+                            source: "本地",
+                            hits,
+                            note: `本地文件 SQLite 索引 ${hits.length}${payload.building ? " · 后台更新中" : ""}`,
+                        };
+                    } catch {
+                        // SQLite 索引不可用/出错：回退旧 JSON 索引路径
+                        return null;
+                    }
+                })();
+                if (daemonResult) return daemonResult;
                 const {files, truncated} = await listAllFiles({maxFiles: 10000});
                 // 只做 file:/path:/ext: 过滤时不需要读正文;有普通关键词 / content:/tag: 才读
                 const needContent = !!qParsed.text || qParsed.content.length > 0 || qParsed.tag.length > 0;
                 const maxBytes = Math.max(1024, Number(plugin?.config?.searchMaxFileSize) || 1024 * 1024);
+                const configuredRoot = configuredExternalRoot(plugin);
+                // 需要正文时才加载外部索引缓存；名称/扩展名过滤保持无 IO 快路径
+                let index: UnifiedSearchIndexData = emptyUnifiedIndex();
+                if (needContent) {
+                    try {
+                        index = (await loadUnifiedSearchIndex(plugin, configuredRoot)).data;
+                    } catch {
+                        index = emptyUnifiedIndex();
+                    }
+                }
+                const nextFiles: Record<string, IndexedFileEntry> = {};
+                let cacheHits = 0;
+                let indexedNow = 0;
+                let cacheDirty = false;
+                const now = Date.now();
                 const metaOnlyQuery: ParsedQuery = {
                     text: "",
                     file: qParsed.file,
@@ -320,26 +414,59 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                     const loaded = await Promise.all(chunk.map(async file => {
                         const name = basename(file.path);
                         const ext = extname(file.path);
+                        const cached = needContent ? index.files[file.path] : undefined;
+                        const freshEntry = cached && isIndexEntryFresh(cached, file) ? cached : undefined;
+                        if (needContent && !freshEntry) cacheDirty = true;
+                        let contentIndexed = freshEntry?.contentIndexed === true;
+                        let readable = freshEntry?.readable === true;
+                        let text = contentIndexed ? freshEntry!.text : "";
+                        let tags = contentIndexed ? freshEntry!.tags : [];
                         // 先用 file:/path:/ext: 预过滤,不合格的文件连正文都不读
-                        if (!matchesQuery({name, path: file.path, ext, tags: [], content: ""}, metaOnlyQuery)) return null;
-                        let text = "";
-                        let tags: string[] = [];
-                        if (needContent && isPotentialTextFile(file.path) && (!file.size || file.size <= maxBytes)) {
-                            try {
-                                const extracted = await extractReadableText(file.path, maxBytes);
-                                if (extracted.readable) {
-                                    text = extracted.text;
-                                    tags = extractTagsFromText(text);
+                        const passesMeta = matchesQuery({name, path: file.path, ext, tags: [], content: ""}, metaOnlyQuery);
+                        let hitCache = false;
+                        let extractedNow = false;
+                        if (needContent) {
+                            if (passesMeta) {
+                                if (freshEntry && freshEntry.contentIndexed) {
+                                    hitCache = true;
+                                } else if (isPotentialTextFile(file.path) && (!file.size || file.size <= maxBytes)) {
+                                    try {
+                                        const extracted = await extractReadableText(file.path, maxBytes);
+                                        contentIndexed = true;
+                                        readable = extracted.readable;
+                                        text = extracted.readable ? extracted.text.slice(0, MAX_CACHED_TEXT_PER_FILE) : "";
+                                        tags = extracted.readable ? extractTagsFromText(text) : [];
+                                        cacheDirty = true;
+                                    } catch {
+                                        // 读取失败不写负缓存,下次重试
+                                        contentIndexed = false;
+                                        readable = false;
+                                        text = "";
+                                        tags = [];
+                                    }
+                                    extractedNow = true;
                                 }
-                            } catch {
-                                text = "";
                             }
+                            nextFiles[file.path] = {
+                                path: file.path,
+                                name,
+                                size: Number(file.size || 0),
+                                updated: String(file.updated || ""),
+                                contentIndexed,
+                                readable,
+                                text: contentIndexed ? text : "",
+                                tags: contentIndexed ? tags : [],
+                                indexedAt: freshEntry ? (freshEntry.indexedAt || now) : now,
+                            };
                         }
-                        return {file, name, ext, text, tags};
+                        if (!passesMeta) return null;
+                        return {file, name, ext, text, tags, hitCache, extractedNow};
                     }));
                     for (const item of loaded) {
                         if (!item) continue;
                         const {file, name, ext, text, tags} = item;
+                        if (item.hitCache) cacheHits++;
+                        if (item.extractedNow) indexedNow++;
                         const meta = {name, path: file.path, ext, tags, content: text};
                         if (!matchesQuery(meta, qParsed)) continue;
                         const score = scoreLocalHit(qParsed, name, file.path, text) + weightForPath(file.path, rules);
@@ -355,8 +482,16 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                     }
                     statusEl.textContent = `本地文件 ${Math.min(files.length, i + concurrency)}/${files.length}${truncated ? "（已达扫描上限）" : ""}…`;
                 }
+                if (needContent && token === cancelToken && (cacheDirty || !truncated && Object.keys(index.files).length !== Object.keys(nextFiles).length)) {
+                    // 未截断时以本次扫描为全集(顺带剔除已删除文件);截断时保留未扫描到的旧缓存
+                    index.files = truncated ? {...index.files, ...nextFiles} : nextFiles;
+                    try {
+                        await saveUnifiedSearchIndex(plugin, index, configuredRoot);
+                    } catch { /* 索引写失败不影响本次搜索结果 */ }
+                }
                 hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-                return {source: "本地", hits: hits.slice(0, 80), note: `本地文件 ${Math.min(hits.length, 80)}${truncated ? "+" : ""}`};
+                const counts = needContent ? ` · 索引缓存命中 ${cacheHits}${indexedNow ? ` · 新索引 ${indexedNow}` : ""}` : "";
+                return {source: "本地", hits: hits.slice(0, 80), note: `本地文件 ${Math.min(hits.length, 80)}${truncated ? "+" : ""}${counts}`};
             })());
         }
         if (useEverything && plugin?.config?.searchEverythingUrl && plain) {
