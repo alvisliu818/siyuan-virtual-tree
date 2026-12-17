@@ -41,6 +41,7 @@ import {cm6MystDirectives} from "./cm6-myst";
 import {cm6LmathPlots} from "./cm6-lmath";
 import {cm6MediaEmbed} from "./cm6-media-embed";
 import {cm6ExcalidrawEmbed} from "./cm6-excalidraw-embed";
+import {cm6CanvasEmbed} from "./cm6-canvas-embed";
 import {cm6MediaPlaylist} from "./cm6-media-playlist";
 import {cm6ChineseWordSelect} from "./cm6-chinese-word";
 import {cm6LogseqBlocks} from "./cm6-logseq";
@@ -90,6 +91,8 @@ export interface Cm6MarkdownOptions {
     mediaEmbed?: boolean;
     /** Excalidraw 嵌入预览(`![[drawing.excalidraw]]`)；需要 currentPath */
     excalidrawEmbeds?: boolean;
+    /** Canvas 嵌入预览(`![[board.canvas]]`)；需要 currentPath | 缺省开启 */
+    canvasEmbeds?: boolean;
     /** Logseq 风格 TODO / ((块引用)) / {{embed}}（md-editor 最小版） */
     logseqBlocks?: boolean;
     /** Logseq 块引用跨文件命中后打开文件（path, 1-based line） */
@@ -1040,6 +1043,9 @@ export function createCm6MarkdownEditor(
             // Excalidraw 嵌入：只接管独占一行的 `![[*.excalidraw(.md)]]`
             ...(opts.excalidrawEmbeds !== false && opts.currentPath
                 ? [Prec.highest(cm6ExcalidrawEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
+                : []),
+            ...(opts.canvasEmbeds !== false && opts.currentPath
+                ? [Prec.highest(cm6CanvasEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
                 : []),
             // MyST 指令和 sync 一样要先于通用代码块渲染接管
             ...(opts.mystDirectives && opts.currentPath

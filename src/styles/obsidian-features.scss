@@ -402,3 +402,9 @@
 .syfe-canvas__present-world .syfe-canvas__node.is-selected { outline: none; box-shadow: var(--syfe-canvas-node-shadow, 0 2px 8px rgba(0,0,0,.08)); }
 .syfe-canvas__present-edges { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 .syfe-canvas__present-empty { display: flex; align-items: center; justify-content: center; height: 100%; opacity: .55; font-size: 14px; }
+
+/* 统一搜索：来源权重 */
+.syfe-unified__weights { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-unified__weights label { display: inline-flex; align-items: center; gap: 4px; }
+.syfe-unified__weight { width: 58px; height: 24px; padding: 2px 4px; font-size: 12px; }
+.syfe-unified__weights-hint { opacity: .65; }
