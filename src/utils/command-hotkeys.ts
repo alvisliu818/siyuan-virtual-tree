@@ -1,0 +1,187 @@
+// 命令面板的偏好（置顶 / 最近 / 隐藏 / 自定义快捷键 / 别名）与全局快捷键监听。
+// 快捷键只绑定本插件注册的命令，不改思源原生快捷键配置。
+import {
+    listPluginCommands,
+    runPluginCommand,
+    type PluginCommandInfo,
+} from "./command-registry";
+import {loadLocalStateJson, saveLocalStateJson} from "./local-state";
+import {hotkeyMatches, normalizeHotkeyText, parseHotkey, type HotkeyDef} from "./hotkey";
+
+export const PALETTE_PREFS_FILE = "command-palette.json";
+export const MAX_RECENT = 12;
+
+export interface PalettePrefs {
+    pinned: string[];
+    recent: string[];
+    hidden: string[];
+    hotkeys: Record<string, string>;
+    aliases: Record<string, string>;
+}
+
+export function uniqueStrings(value: unknown, limit = 200): string[] {
+    if (!Array.isArray(value)) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of value) {
+        if (typeof item !== "string") continue;
+        const key = item.trim();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push(key);
+        if (out.length >= limit) break;
+    }
+    return out;
+}
+
+export function sanitizeHotkeyMap(raw: unknown): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    const used = new Set<string>();
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        const langKey = String(key || "").trim();
+        const normalized = normalizeHotkeyText(String(value ?? ""));
+        if (!langKey || !normalized || used.has(normalized.toLowerCase())) continue;
+        used.add(normalized.toLowerCase());
+        out[langKey] = normalized;
+    }
+    return out;
+}
+
+export function sanitizeAliasMap(raw: unknown): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        const langKey = String(key || "").trim();
+        const alias = String(value ?? "").replace(/\s+/g, " ").trim();
+        if (langKey && alias) out[langKey] = alias;
+    }
+    return out;
+}
+
+export function emptyPalettePrefs(): PalettePrefs {
+    return {pinned: [], recent: [], hidden: [], hotkeys: {}, aliases: {}};
+}
+
+export async function loadPalettePrefs(): Promise<PalettePrefs> {
+    try {
+        const raw = await loadLocalStateJson<any>(PALETTE_PREFS_FILE);
+        return {
+            pinned: uniqueStrings(raw?.pinned),
+            recent: uniqueStrings(raw?.recent, MAX_RECENT),
+            hidden: uniqueStrings(raw?.hidden),
+            hotkeys: sanitizeHotkeyMap(raw?.hotkeys),
+            aliases: sanitizeAliasMap(raw?.aliases),
+        };
+    } catch {
+        return emptyPalettePrefs();
+    }
+}
+
+export function savePalettePrefs(prefs: PalettePrefs): Promise<void> {
+    return saveLocalStateJson(PALETTE_PREFS_FILE, {
+        pinned: prefs.pinned,
+        recent: prefs.recent.slice(0, MAX_RECENT),
+        hidden: prefs.hidden,
+        hotkeys: sanitizeHotkeyMap(prefs.hotkeys),
+        aliases: sanitizeAliasMap(prefs.aliases),
+    }).catch(() => {
+        // 偏好记录是便利功能，写失败不影响命令执行
+    });
+}
+
+interface BoundHotkey {
+    langKey: string;
+    def: HotkeyDef;
+    text: string;
+    hasPrimaryMod: boolean;
+}
+
+let pluginRef: any = null;
+let keyHandler: ((e: KeyboardEvent) => void) | null = null;
+let boundHotkeys: BoundHotkey[] = [];
+
+function isEditableTarget(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    if (!el || !el.tagName) return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select") return true;
+    if (el.isContentEditable) return true;
+    return !!el.closest?.("[contenteditable='true'], .ProseMirror, .cm-content, .vditor-reset");
+}
+
+export async function reloadCommandHotkeys(plugin: any = pluginRef): Promise<void> {
+    if (!plugin) return;
+    pluginRef = plugin;
+    const prefs = await loadPalettePrefs();
+    const known = new Set(listPluginCommands(plugin).map(cmd => cmd.langKey));
+    const next: BoundHotkey[] = [];
+    const seen = new Set<string>();
+    for (const [langKey, rawText] of Object.entries(prefs.hotkeys)) {
+        if (!known.has(langKey)) continue;
+        const text = normalizeHotkeyText(rawText);
+        const def = parseHotkey(text);
+        if (!def) continue;
+        const lower = text.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        next.push({langKey, def, text, hasPrimaryMod: def.ctrl || def.alt || def.meta});
+    }
+    boundHotkeys = next;
+}
+
+export function installCommandHotkeys(plugin: any): void {
+    uninstallCommandHotkeys();
+    pluginRef = plugin;
+    void reloadCommandHotkeys(plugin);
+    keyHandler = (e: KeyboardEvent) => {
+        if (e.defaultPrevented || e.isComposing || e.repeat) return;
+        if (!boundHotkeys.length) return;
+        const editable = isEditableTarget(e.target);
+        for (const bound of boundHotkeys) {
+            if (!hotkeyMatches(e, bound.def)) continue;
+            // 没有 Ctrl/Alt/Meta 的裸快捷键在输入框/编辑器里不抢键
+            if (editable && !bound.hasPrimaryMod) continue;
+            e.preventDefault();
+            e.stopPropagation();
+            void runPluginCommand(pluginRef, bound.langKey).catch(() => undefined);
+            return;
+        }
+    };
+    window.addEventListener("keydown", keyHandler, true);
+}
+
+export function uninstallCommandHotkeys(): void {
+    if (keyHandler) {
+        try {
+            window.removeEventListener("keydown", keyHandler, true);
+        } catch {
+            // ignore
+        }
+    }
+    keyHandler = null;
+    boundHotkeys = [];
+}
+
+/** 供测试/诊断读取当前已生效的自定义快捷键。 */
+export function getBoundCommandHotkeys(): Array<{langKey: string; hotkey: string}> {
+    return boundHotkeys.map(item => ({langKey: item.langKey, hotkey: item.text}));
+}
+
+export function commandHotkeyConflict(
+    prefs: PalettePrefs,
+    commands: PluginCommandInfo[],
+    langKey: string,
+    hotkey: string,
+): {langKey: string; name: string} | null {
+    const normalized = normalizeHotkeyText(hotkey).toLowerCase();
+    if (!normalized) return null;
+    for (const cmd of commands) {
+        if (cmd.langKey === langKey) continue;
+        const own = normalizeHotkeyText(cmd.hotkey).toLowerCase();
+        if (own && own === normalized) return {langKey: cmd.langKey, name: cmd.name};
+        const custom = normalizeHotkeyText(prefs.hotkeys[cmd.langKey] || "").toLowerCase();
+        if (custom && custom === normalized) return {langKey: cmd.langKey, name: cmd.name};
+    }
+    return null;
+}
