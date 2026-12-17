@@ -3829,14 +3829,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRow("tags", "标签", "管理预设标签(支持嵌套、颜色、图标);在文件树右键条目可打标签,工具栏标签按钮可按标签筛选", tagManageBtn);
 
         // ---------- 文件与打开 ----------
-        // 自定义打开方式(预置 VS Code / Cursor / Windsurf / 记事本 / 资源管理器,可增删改)
+        // 自定义打开方式(预置 VS Code / PyCharm / Cursor / Windsurf / 记事本 / 资源管理器,可增删改)
         const openWithBtn = document.createElement("button");
         openWithBtn.className = "b3-button b3-button--outline";
         openWithBtn.textContent = "管理打开方式…";
         openWithBtn.addEventListener("click", () => {
             openOpenWithManagerDialog(this, () => this.refreshFileTrees());
         });
-        addRow("openFiles", "自定义打开方式", "为文件与文件夹配置「用 XX 打开」的入口(预置 VS Code / Cursor / Windsurf / 记事本 / 资源管理器,可自行增删改命令与参数);配置后出现在文件树、虚拟文档树、搜索结果的右键「打开方式」里", openWithBtn);
+        addRow("openFiles", "自定义打开方式", "为文件与文件夹配置「用 XX 打开」的入口(预置 VS Code / PyCharm / Cursor / Windsurf / 记事本 / 资源管理器,可自行增删改命令与参数);配置后出现在文件树、虚拟文档树、搜索结果的右键「打开方式」里", openWithBtn);
 
         // 接管思源文档内打开文件(open-asset/open-link 事件)
         this.docOpenTakeoverSelect = document.createElement("select");

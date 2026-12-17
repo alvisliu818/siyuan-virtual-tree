@@ -3,6 +3,7 @@
 import {Dialog, showMessage} from "siyuan";
 import {basename} from "../utils/path";
 import {openGitDiffDialog} from "./git-diff-dialog";
+import {openGitCommitDiffInVSCode} from "../utils/git-vscode";
 import {
     gitLocalStatus, gitLocalStage, gitLocalCommit, gitLocalLog, gitLocalShow, gitLocalDiffRange, GitLogEntry,
 } from "../api/git-local";
@@ -139,7 +140,7 @@ export function openGitLocalHistoryDialog(root: string, path?: string): void {
                 <div class="syfe-githist__hint" style="display:none;"></div>
                 <div class="syfe-githist__list"></div>
             </div>`,
-        width: "700px",
+        width: "780px",
         height: "78vh",
     });
     const listEl = dialog.element.querySelector(".syfe-githist__list") as HTMLElement;
@@ -181,6 +182,7 @@ export function openGitLocalHistoryDialog(root: string, path?: string): void {
                 <span class="syfe-githist__sha">${esc(c.short)}</span>
                 <span class="syfe-githist__msg">${esc(c.subject)}</span>
                 <span class="syfe-githist__meta">${esc(c.author)} · ${esc(c.date.slice(0, 10))}</span>
+                <button class="b3-button b3-button--outline syfe-githist__vscode" data-vscode-idx="${i}" type="button" title="在 VS Code 中并排对比此提交前后的文件">VS Code 比较</button>
             </div>`).join("");
     };
 
@@ -246,6 +248,18 @@ export function openGitLocalHistoryDialog(root: string, path?: string): void {
     dialog.element.addEventListener("click", (ev: MouseEvent) => {
         const target = ev.target as HTMLElement;
         if (target.closest(".syfe-githist__refresh")) { void load(); return; }
+        const vsBtn = target.closest(".syfe-githist__vscode") as HTMLButtonElement | null;
+        if (vsBtn) {
+            ev.stopPropagation();
+            if (vsBtn.disabled) return;
+            const c = commits[Number(vsBtn.dataset.vscodeIdx)];
+            if (!c) return;
+            vsBtn.disabled = true;
+            void openGitCommitDiffInVSCode(root, c.sha, c.short, rel || undefined).finally(() => {
+                vsBtn.disabled = false;
+            });
+            return;
+        }
         if (target.closest(".syfe-githist__compare")) return;
         const row = target.closest(".syfe-githist__row") as HTMLElement | null;
         if (!row) return;

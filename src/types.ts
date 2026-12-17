@@ -362,6 +362,14 @@ export const DEFAULT_OPEN_WITH: OpenWithItem[] = [
         icon: "iconCode",
     },
     {
+        id: "ow-pycharm",
+        label: "用 PyCharm 打开",
+        command: "pycharm",
+        kind: "both",
+        builtin: true,
+        icon: "iconCode",
+    },
+    {
         id: "ow-cursor",
         label: "用 Cursor 打开",
         command: "cursor",

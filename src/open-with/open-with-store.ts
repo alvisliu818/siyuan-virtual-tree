@@ -63,18 +63,24 @@ function sanitizeItem(raw: any): OpenWithItem | null {
     return item;
 }
 
+function withMissingBuiltins(items: OpenWithItem[]): OpenWithItem[] {
+    const have = new Set(items.map(x => x.id));
+    const extra = DEFAULT_OPEN_WITH_DATA.items.filter(x => x.builtin && !have.has(x.id)).map(x => ({...x}));
+    return extra.length ? items.concat(extra) : items;
+}
+
 export async function loadOpenWithData(plugin: Plugin): Promise<OpenWithData> {
     try {
         const data = await plugin.loadData(STORAGE_KEY);
         if (data && Array.isArray(data.items)) {
             const items = data.items.map(sanitizeItem).filter(Boolean) as OpenWithItem[];
-            cached = {version: data.version || OPEN_WITH_VERSION, items};
+            cached = {version: data.version || OPEN_WITH_VERSION, items: withMissingBuiltins(items)};
         } else {
-            cached = {...DEFAULT_OPEN_WITH_DATA, items: DEFAULT_OPEN_WITH_DATA.items.slice()};
+            cached = {...DEFAULT_OPEN_WITH_DATA, items: DEFAULT_OPEN_WITH_DATA.items.map(x => ({...x}))};
         }
     } catch (e) {
         console.error("[siyuan-file-editor] 加载打开方式失败:", e);
-        cached = {...DEFAULT_OPEN_WITH_DATA, items: DEFAULT_OPEN_WITH_DATA.items.slice()};
+        cached = {...DEFAULT_OPEN_WITH_DATA, items: DEFAULT_OPEN_WITH_DATA.items.map(x => ({...x}))};
     }
     loaded = true;
     return cached;

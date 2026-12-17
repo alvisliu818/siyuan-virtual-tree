@@ -8,6 +8,7 @@ import {showMessage} from "siyuan";
 import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {DIFF_TAB_TYPE} from "../constants";
 import {basename} from "../utils/path";
+import {openContentDiffInVSCode} from "../utils/vscode-diff";
 import {getModel} from "../editor/model-manager";
 import {
     computeDiff,
@@ -94,6 +95,7 @@ export function createDiffTabConfig(plugin: IPluginForDiffTab) {
                     <label class="syfe-difftab__chk"><input type="checkbox" id="syfe-difftab-only" /> 只看改动</label>
                     <span class="syfe-difftab__stats" id="syfe-difftab-stats"></span>
                     <span class="fn__flex-1"></span>
+                    <button class="b3-button b3-button--outline" id="syfe-difftab-vscode" title="把左右两侧内容写入临时文件，在 VS Code 中并排对比">VS Code 比较</button>
                     <button class="b3-button b3-button--outline" id="syfe-difftab-restore-left">恢复左侧</button>
                     <button class="b3-button b3-button--outline" id="syfe-difftab-restore-right">恢复右侧</button>
                 </div>
@@ -177,6 +179,30 @@ export function createDiffTabConfig(plugin: IPluginForDiffTab) {
             onlyChk.addEventListener("change", () => {
                 onlyChanges = onlyChk.checked;
                 void runDiff();
+            });
+
+            (this.element.querySelector("#syfe-difftab-vscode") as HTMLButtonElement).addEventListener("click", () => {
+                const btn = this.element.querySelector("#syfe-difftab-vscode") as HTMLButtonElement;
+                if (btn.disabled) return;
+                const lid = left;
+                const rid = right;
+                btn.disabled = true;
+                void (async () => {
+                    try {
+                        const [lc, rc] = await Promise.all([loadSide(path, lid), loadSide(path, rid)]);
+                        await openContentDiffInVSCode({
+                            fileName: basename(path),
+                            leftContent: lc,
+                            rightContent: rc,
+                            leftLabel: sideLabel(path, lid),
+                            rightLabel: sideLabel(path, rid),
+                        });
+                    } catch (err: any) {
+                        showMessage(`用 VS Code 打开比较失败: ${err?.message || err}`, 6000, "error");
+                    } finally {
+                        btn.disabled = false;
+                    }
+                })();
             });
 
             // 恢复:与历史版本对话框一致 —— 写进编辑器 model,**不落盘**,
