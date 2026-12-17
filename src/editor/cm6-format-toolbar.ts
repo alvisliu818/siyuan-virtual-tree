@@ -3,8 +3,10 @@
 // 只在 CM6 实时预览的编辑面显示;阅读态/只读态不挂。按钮走 CM6 原生命令,
 // 不直接操作 DOM,选区/撤销栈与快捷键行为一致。工具条本身不抢焦点:
 // mousedown 先 preventDefault,点击后命令执行完再把焦点还给编辑器。
+import {showMessage} from "siyuan";
 import {showPanel, type Command, type EditorView} from "@codemirror/view";
 import type {Extension} from "@codemirror/state";
+import {undo, redo} from "@codemirror/commands";
 import {makeToggleInlineCommand, insertLinkCommand} from "./cm6-inline";
 import {openMarkdownOutlineDialog} from "../components/markdown-outline-dialog";
 
@@ -15,6 +17,10 @@ interface FormatAction {
     className?: string;
     /** 打开对话框等场景不要立刻把焦点抢回编辑器 */
     keepFocus?: boolean;
+    /** 颜色/背景色弹出调色板而非直接执行 */
+    palette?: "color" | "background";
+    /** 按钮前插入分组分隔线 */
+    dividerBefore?: boolean;
 }
 
 /** 对选中的每一行加/去前缀;已经在用该前缀的行再次点击会去掉。 */
@@ -156,6 +162,153 @@ function insertBlock(text: string, cursorOffset = text.length): Command {
     };
 }
 
+/** 用带内联样式的 span 包裹选区（文字颜色/背景色）。 */
+function applyInlineStyle(prop: "color" | "background-color", value: string): Command {
+    return (view: EditorView) => {
+        const {state} = view;
+        if (!state.selection.ranges.length) return false;
+        const changes: Array<{from: number; to: number; insert: string}> = [];
+        const singleEmpty = state.selection.ranges.length === 1 && state.selection.main.empty;
+        for (const range of state.selection.ranges) {
+            const selected = state.sliceDoc(range.from, range.to);
+            const text = selected || "文字";
+            changes.push({
+                from: range.from,
+                to: range.to,
+                insert: `<span style="${prop}: ${value}">${text}</span>`,
+            });
+        }
+        const selection = singleEmpty
+            ? {anchor: state.selection.main.from + `<span style="${prop}: ${value}">`.length, head: state.selection.main.from + `<span style="${prop}: ${value}">`.length + 2}
+            : undefined;
+        view.dispatch({changes, selection, userEvent: "input"});
+        view.focus();
+        return true;
+    };
+}
+
+/** 段落对齐：用 <div align="..."> 包裹选中行；已有包裹时改写或去掉。 */
+function setAlignment(align: "left" | "center" | "right" | "justify"): Command {
+    const alignRe = /^<div align="(?:left|center|right|justify)">\r?\n?([\s\S]*?)\r?\n?<\/div>$/;
+    return (view: EditorView) => {
+        const {state} = view;
+        const changes: Array<{from: number; to: number; insert: string}> = [];
+        const seen = new Set<string>();
+        for (const range of state.selection.ranges) {
+            const first = state.doc.lineAt(range.from);
+            const last = state.doc.lineAt(range.to);
+            const key = `${first.from}:${last.to}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const text = state.sliceDoc(first.from, last.to);
+            const m = alignRe.exec(text.trim());
+            if (m) {
+                const inner = m[1];
+                if (align === "left") {
+                    changes.push({from: first.from, to: last.to, insert: inner});
+                } else {
+                    changes.push({from: first.from, to: last.to, insert: `<div align="${align}">\n${inner}\n</div>`});
+                }
+            } else if (align !== "left") {
+                if (!text.trim()) continue;
+                changes.push({from: first.from, to: last.to, insert: `<div align="${align}">\n${text}\n</div>`});
+            }
+        }
+        if (!changes.length) return false;
+        view.dispatch({changes, userEvent: "input"});
+        view.focus();
+        return true;
+    };
+}
+
+/** 增加/减少选中行缩进（每次 2 个空格）。 */
+function changeIndent(delta: 1 | -1): Command {
+    return (view: EditorView) => {
+        const {state} = view;
+        const changes: Array<{from: number; to: number; insert: string}> = [];
+        const seen = new Set<number>();
+        for (const range of state.selection.ranges) {
+            const first = state.doc.lineAt(range.from).number;
+            const last = state.doc.lineAt(range.to).number;
+            for (let n = first; n <= last; n++) {
+                if (seen.has(n)) continue;
+                seen.add(n);
+                const line = state.doc.line(n);
+                if (!line.text.trim()) continue;
+                if (delta > 0) {
+                    changes.push({from: line.from, to: line.from, insert: "  "});
+                } else {
+                    if (line.text.startsWith("\t")) {
+                        changes.push({from: line.from, to: line.from + 1, insert: ""});
+                    } else if (line.text.startsWith("  ")) {
+                        changes.push({from: line.from, to: line.from + 2, insert: ""});
+                    } else if (line.text.startsWith(" ")) {
+                        changes.push({from: line.from, to: line.from + 1, insert: ""});
+                    }
+                }
+            }
+        }
+        if (!changes.length) return false;
+        view.dispatch({changes, userEvent: "input"});
+        view.focus();
+        return true;
+    };
+}
+
+const LINE_PREFIX_RE = /^(\s*)(?:#{1,6}\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d{1,9}[.)]\s+|>\s+)/;
+const painterStore = new WeakMap<EditorView, string>();
+
+/** 格式刷：第一次点击复制当前行/段落前缀（标题/列表/任务/引用），第二次点击应用到选中行。 */
+function formatPainter(): Command {
+    return (view: EditorView) => {
+        if (!painterStore.has(view)) {
+            const line = view.state.doc.lineAt(view.state.selection.main.head);
+            const m = LINE_PREFIX_RE.exec(line.text);
+            painterStore.set(view, m ? m[0] : "");
+            showMessage(m ? `格式刷已复制：${m[0].trim() || "纯文本"}` : "格式刷已复制：纯文本（再次点击清除目标行格式）", 2500);
+            view.focus();
+            return true;
+        }
+        const prefix = painterStore.get(view) || "";
+        painterStore.delete(view);
+        const {state} = view;
+        const changes: Array<{from: number; to: number; insert: string}> = [];
+        const seen = new Set<number>();
+        for (const range of state.selection.ranges) {
+            const first = state.doc.lineAt(range.from).number;
+            const last = state.doc.lineAt(range.to).number;
+            for (let n = first; n <= last; n++) {
+                if (seen.has(n)) continue;
+                seen.add(n);
+                const line = state.doc.line(n);
+                if (!line.text.trim()) continue;
+                const m = /^(\s*)(#{1,6}\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d{1,9}[.)]\s+|>\s+)/.exec(line.text);
+                if (m) {
+                    changes.push({from: line.from + m[1].length, to: line.from + m[0].length, insert: prefix.replace(/^\s+/, "")});
+                } else if (prefix) {
+                    changes.push({from: line.from, to: line.from, insert: prefix});
+                }
+            }
+        }
+        if (changes.length) view.dispatch({changes, userEvent: "input"});
+        view.focus();
+        return true;
+    };
+}
+
+function toggleFocusMode(): Command {
+    return (view: EditorView) => {
+        document.body.classList.toggle("syfe-editor-focus");
+        const on = document.body.classList.contains("syfe-editor-focus");
+        showMessage(on ? "已进入专注全屏模式，再点一次退出" : "已退出专注全屏模式", 2000);
+        view.focus();
+        return true;
+    };
+}
+
+const TEXT_COLORS = ["#e03131", "#f08c00", "#2f9e44", "#1971c2", "#6741d9", "#c2255c", "#495057", "#111111"];
+const BG_COLORS = ["#fff3bf", "#ffe3e3", "#d3f9d8", "#d0ebff", "#e5dbff", "#ffdeeb", "#f1f3f5", "transparent"];
+
 const ACTIONS: FormatAction[] = [
     {label: "B", title: "加粗 (Ctrl/Cmd+B)", className: "is-bold", run: makeToggleInlineCommand("StrongEmphasis", "**", "**")},
     {label: "I", title: "斜体 (Ctrl/Cmd+I)", className: "is-italic", run: makeToggleInlineCommand("Emphasis", "*", "*")},
@@ -163,14 +316,19 @@ const ACTIONS: FormatAction[] = [
     {label: "</>", title: "行内代码 (Ctrl/Cmd+E)", className: "is-code", run: makeToggleInlineCommand("InlineCode", "`", "`")},
     {label: "H", title: "高亮 (Ctrl/Cmd+Shift+H)", className: "is-highlight", run: makeToggleInlineCommand("Highlight", "==", "==")},
     {label: "🔗", title: "插入链接", run: insertLinkCommand},
-    {label: "H1", title: "标题 1", run: setHeadingLevel(1)},
+    {label: "A", title: "文字颜色", className: "is-color", palette: "color", run: () => true},
+    {label: "🖍", title: "背景色", className: "is-bgcolor", palette: "background", run: () => true},
+    {label: "H1", title: "标题 1", dividerBefore: true, run: setHeadingLevel(1)},
     {label: "H2", title: "标题 2", run: setHeadingLevel(2)},
     {label: "H3", title: "标题 3", run: setHeadingLevel(3)},
+    {label: "H4", title: "标题 4", run: setHeadingLevel(4)},
+    {label: "H5", title: "标题 5", run: setHeadingLevel(5)},
+    {label: "H6", title: "标题 6", run: setHeadingLevel(6)},
     {label: "☰", title: "文档大纲", keepFocus: true, run: (view) => {
         openMarkdownOutlineDialog(view);
         return true;
     }},
-    {label: "•", title: "无序列表", run: toggleLinePrefix("- ")},
+    {label: "•", title: "无序列表", dividerBefore: true, run: toggleLinePrefix("- ")},
     {label: "1.", title: "有序列表", run: toggleLinePrefix("1. ")},
     {label: "☑", title: "任务列表", run: toggleTaskList()},
     {label: "❝", title: "引用", run: toggleLinePrefix("> ")},
@@ -180,6 +338,16 @@ const ACTIONS: FormatAction[] = [
     {label: "🖼", title: "插入图片语法", run: insertBlock("![]()", 4)},
     {label: "▦", title: "插入表格", run: insertBlock("\n| 列 1 | 列 2 |\n| --- | --- |\n|  |  |\n", 6)},
     {label: "—", title: "分隔线", run: insertBlock("\n---\n")},
+    {label: "左", title: "左对齐（去掉段对齐包裹）", className: "is-textbtn", dividerBefore: true, run: setAlignment("left")},
+    {label: "中", title: "居中对齐", className: "is-textbtn", run: setAlignment("center")},
+    {label: "右", title: "右对齐", className: "is-textbtn", run: setAlignment("right")},
+    {label: "两", title: "两端对齐", className: "is-textbtn", run: setAlignment("justify")},
+    {label: "→", title: "增加缩进", dividerBefore: true, run: changeIndent(1)},
+    {label: "←", title: "减少缩进", run: changeIndent(-1)},
+    {label: "↶", title: "撤销 (Ctrl/Cmd+Z)", dividerBefore: true, run: (view) => undo(view)},
+    {label: "↷", title: "重做 (Ctrl/Cmd+Shift+Z)", run: (view) => redo(view)},
+    {label: "🖌", title: "格式刷：先复制当前行格式，再选目标行点击应用", run: formatPainter()},
+    {label: "⛶", title: "专注全屏模式（隐藏侧栏/停靠栏）", run: toggleFocusMode()},
 ];
 
 /**
@@ -193,7 +361,49 @@ export function cm6FormatToolbar(): Extension {
         dom.setAttribute("role", "toolbar");
         dom.setAttribute("aria-label", "Markdown 格式");
 
+        let palette: HTMLElement | null = null;
+        let outsideHandler: ((e: MouseEvent) => void) | null = null;
+        const closePalette = () => {
+            if (palette) palette.remove();
+            palette = null;
+            if (outsideHandler) document.removeEventListener("mousedown", outsideHandler, true);
+            outsideHandler = null;
+        };
+        const openPalette = (kind: "color" | "background", anchor: HTMLButtonElement) => {
+            closePalette();
+            palette = document.createElement("div");
+            palette.className = "syfe-cm-formatbar__palette";
+            palette.setAttribute("role", "menu");
+            const colors = kind === "color" ? TEXT_COLORS : BG_COLORS;
+            for (const color of colors) {
+                const swatch = document.createElement("button");
+                swatch.type = "button";
+                swatch.className = `syfe-cm-formatbar__swatch${color === "transparent" ? " is-none" : ""}`;
+                swatch.title = color === "transparent" ? "清除背景色" : color;
+                swatch.style.background = color === "transparent" ? "transparent" : color;
+                swatch.addEventListener("mousedown", (ev) => ev.preventDefault());
+                swatch.addEventListener("click", () => {
+                    applyInlineStyle(kind === "color" ? "color" : "background-color", color)(view);
+                    closePalette();
+                    view.focus();
+                });
+                palette.appendChild(swatch);
+            }
+            dom.appendChild(palette);
+            palette.style.left = `${anchor.offsetLeft}px`;
+            outsideHandler = (ev: MouseEvent) => {
+                if (palette && !palette.contains(ev.target as Node) && ev.target !== anchor) closePalette();
+            };
+            document.addEventListener("mousedown", outsideHandler, true);
+        };
+
         for (const action of ACTIONS) {
+            if (action.dividerBefore) {
+                const sep = document.createElement("span");
+                sep.className = "syfe-cm-formatbar__sep";
+                sep.setAttribute("aria-hidden", "true");
+                dom.appendChild(sep);
+            }
             const button = document.createElement("button");
             button.type = "button";
             button.className = `syfe-cm-formatbar__btn${action.className ? ` ${action.className}` : ""}`;
@@ -201,6 +411,11 @@ export function cm6FormatToolbar(): Extension {
             button.textContent = action.label;
             button.addEventListener("mousedown", (e) => e.preventDefault());
             button.addEventListener("click", () => {
+                if (action.palette) {
+                    openPalette(action.palette, button);
+                    return;
+                }
+                closePalette();
                 action.run(view);
                 if (!action.keepFocus) view.focus();
             });

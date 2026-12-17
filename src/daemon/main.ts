@@ -428,7 +428,7 @@ const indexCache = new Map<string, CacheEntry>();
 const indexCacheFile = path.join(args.dataDir, "index-cache.json");
 // 解析口径变了（例如 TASK 开始收录无 frontmatter 笔记）就换个版本号，
 // 旧缓存里的 note:null 不能继续当成“无任务”复用。
-const INDEX_CACHE_VERSION = 2;
+const INDEX_CACHE_VERSION = 3;
 const SKIP_FIELD_KEYS = new Set(["title", "tags", "tag", "cover", "image", "banner", "poster", "thumbnail", "封面", "头图"]);
 const MAX_FILES = 20000;
 const MAX_BYTES = 1024 * 1024;
