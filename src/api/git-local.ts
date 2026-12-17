@@ -267,6 +267,27 @@ export async function gitLocalDiff(root: string, opts: {staged?: boolean; path?:
     return await runGit(root, args, {readOnly: true});
 }
 
+/** 丢弃工作区改动:untracked=true 删除未跟踪文件,否则 checkout 还原已跟踪文件 */
+export async function gitLocalDiscard(root: string, paths: string[], untracked = false): Promise<void> {
+    if (paths.length === 0) return;
+    if (untracked) await runGit(root, ["clean", "-f", "--", ...paths]);
+    else await runGit(root, ["checkout", "--", ...paths]);
+}
+
+/** 同步:先尝试 pull --rebase,再推送当前分支(无上游自动建立跟踪) */
+export async function gitLocalSync(root: string): Promise<string> {
+    let pullOut = "";
+    try {
+        pullOut = await gitLocalPull(root, {rebase: true});
+    } catch (e) {
+        const msg = (e as Error)?.message || "";
+        // 没有上游/远端时跳过 pull,仍然允许 push 报出更准确的问题
+        if (!/no tracking|no upstream|does not have any commits|no such remote/i.test(msg)) throw e;
+    }
+    const pushOut = await gitLocalPushCurrent(root);
+    return [pullOut, pushOut].filter(Boolean).join("\n").trim();
+}
+
 export async function gitLocalStage(root: string, paths: string[]): Promise<void> {
     if (paths.length === 0) return;
     await runGit(root, ["add", "--", ...paths]);

@@ -5,7 +5,20 @@ import {mkdir, querySQL, readTextFile, writeFile} from "../api/file";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {basename, dirname, joinPath, normalizePath} from "./path";
 import {getWorkspacePath} from "./system-path";
-import {findRepoRoot, gitLocalStatus} from "../api/git-local";
+import {
+    findRepoRoot,
+    gitLocalCommit,
+    gitLocalDiff,
+    gitLocalDiscard,
+    gitLocalLog,
+    gitLocalPull,
+    gitLocalPushCurrent,
+    gitLocalStage,
+    gitLocalStatus,
+    gitLocalSync,
+    gitLocalUnstage,
+    type GitStatus,
+} from "../api/git-local";
 import {lookupDictionary} from "./dictionary";
 import {addDays, formatHumanDuration, todayKey} from "../planner/dates";
 import {getCountdowns, getData, getGoals, getTasks, addTask, completeTask, setTaskStatus} from "../planner/store";
@@ -16,7 +29,8 @@ import {bindTimerTarget, pauseTimer, resetTimer, startTimer, stopAndRecord, time
 import {runDatacoreQuery, runDatacoreScript, dcListHTML, type DatacoreLanguage} from "./datacore-query";
 import {listPluginCommands, rankCommands, runPluginCommand} from "./command-registry";
 import {resolveInstant, type InstantAnswer} from "./instant-answer";
-import {normalizeTag} from "./siyuan-tags";
+import {normalizeTag, getNativeTags} from "./siyuan-tags";
+import {dailyLogStreak, listDailyLogs} from "./daily-log";
 import {refreshSpacedRepetition} from "../extensions/spaced-repetition";
 import {
     fetchJiraIssues,
@@ -52,6 +66,7 @@ import {
     refreshTension,
     refreshWeather,
     rerenderMarketFromCache,
+    rerenderTensionFromCache,
     rerenderWeatherFromCache,
     rssCardInnerHTML,
     tensionCardInnerHTML,
@@ -121,6 +136,7 @@ const LS = {
     dailyFolder: "syfe-extra-daily-folder-v1",
     dict: "syfe-extra-dict-v1",
     webUrl: "syfe-extra-web-url-v1",
+    webRefresh: "syfe-extra-web-refresh-v1",
     fileviewPath: "syfe-extra-fileview-path-v1",
     folderPath: "syfe-extra-folder-path-v1",
     embedPath: "syfe-extra-embed-path-v1",
@@ -129,6 +145,10 @@ const LS = {
     embedZoom: "syfe-extra-embed-zoom-v1",
     launchpad: "syfe-extra-launchpad-v1",
     launchpadCols: "syfe-extra-launchpad-cols-v1",
+    heatMetric: "syfe-extra-heat-metric-v1",
+    heatAttr: "syfe-extra-heat-attr-v1",
+    gitRepo: "syfe-extra-git-repo-v1",
+    gitMsg: "syfe-extra-git-msg-v1",
     slideshowPath: "syfe-extra-slideshow-path-v1",
     slideshowMode: "syfe-extra-slideshow-mode-v1",
     slideshowImages: "syfe-extra-slideshow-images-v1",
@@ -187,6 +207,27 @@ async function openOrCreateFile(plugin: any, path: string, title: string): Promi
         await writeFile(clean, `# ${title}\n\n`);
     }
     plugin?.openFile?.(clean);
+}
+
+let gitRootCache = "";
+
+function gitHTML(): string {
+    const repo = readLS(LS.gitRepo, "");
+    const msg = readLS(LS.gitMsg, "");
+    return `<div class="syfe-extra-inline">
+        <input class="b3-text-field fn__flex-1" data-extra-field="gitRepo" placeholder="仓库路径（留空 = 当前工作空间）" value="${escAttr(repo)}">
+        <button class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="git-refresh">刷新</button>
+    </div>
+    <div class="syfe-extra-inline syfe-extra-git-actions">
+        <input class="b3-text-field fn__flex-1" data-extra-field="gitMsg" placeholder="提交信息…" value="${escAttr(msg)}">
+        <button class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="git-commit">提交</button>
+        <button class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="git-sync">同步</button>
+        <button class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="git-push">推送</button>
+        <button class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="git-pull">拉取</button>
+        <button class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="git-stage-all">全部暂存</button>
+    </div>
+    <div id="syfe-extra-git" class="syfe-extra-git"><div class="syfe-start__dash-empty">检测 Git 仓库…</div></div>
+    <div id="syfe-extra-git-diff" class="syfe-extra-git-diff"></div>`;
 }
 
 function foldersHTML(): string {
@@ -352,10 +393,186 @@ function dictionaryHTML(): string {
     <div id="syfe-extra-dict" class="syfe-extra-result"><div class="syfe-start__dash-empty">输入单词后点击查词</div></div>`;
 }
 
+const WEB_REFRESH_OPTIONS: Array<[number, string]> = [
+    [0, "不自动刷新"],
+    [30, "每 30 秒"],
+    [60, "每 60 秒"],
+    [300, "每 5 分钟"],
+];
+let webRefreshTimer: number | null = null;
+
+function stopWebRefreshTimer(): void {
+    if (webRefreshTimer != null) {
+        window.clearInterval(webRefreshTimer);
+        webRefreshTimer = null;
+    }
+}
+
+function syncWebRefreshTimer(): void {
+    stopWebRefreshTimer();
+    const url = readLS(LS.webUrl).trim();
+    const sec = Number(readLS(LS.webRefresh, "0")) || 0;
+    if (!url || sec <= 0) return;
+    webRefreshTimer = window.setInterval(() => {
+        document.querySelectorAll<HTMLElement>("#syfe-extra-web").forEach(host => {
+            if (!host.offsetParent) return;
+            const iframe = host.querySelector("iframe");
+            if (iframe) iframe.src = url;
+        });
+    }, Math.max(10, sec) * 1000);
+}
+
+const HEAT_METRICS: Array<[string, string, string]> = [
+    ["new", "新建文档", "篇"],
+    ["updated", "更新文档", "篇"],
+    ["chars", "内容字符", "字"],
+    ["attrdate", "自定义属性 · 日期分布", "项"],
+    ["attrnum", "自定义属性 · 求和（按更新日）", ""],
+];
+let heatAdvTimer: number | null = null;
+
+function compactDate(d: Date): string {
+    return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function heatAdvHTML(): string {
+    const metricRaw = readLS(LS.heatMetric, "new");
+    const metric = HEAT_METRICS.some(([id]) => id === metricRaw) ? metricRaw : "new";
+    const attr = readLS(LS.heatAttr, "");
+    return `<div class="syfe-extra-inline syfe-extra-heatadv-bar">
+        <select class="b3-select" data-extra-field="heatMetric" title="热力图指标">
+            ${HEAT_METRICS.map(([id, label]) => `<option value="${id}"${id === metric ? " selected" : ""}>${label}</option>`).join("")}
+        </select>
+        <input class="b3-text-field fn__flex-1" data-extra-field="heatAttr" placeholder="自定义属性名（如 custom-date / custom-score，仅自定义指标用）" value="${escAttr(attr)}">
+        <button class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="heatadv-load">应用</button>
+    </div>
+    <div id="syfe-extra-heatadv" class="syfe-extra-heatadv"><div class="syfe-start__dash-empty">加载热力图…</div></div>`;
+}
+
+function renderHeatAdv(map: Map<string, number>, metric: string, attr: string): void {
+    const def = HEAT_METRICS.find(([id]) => id === metric) || HEAT_METRICS[0];
+    const unit = def[2];
+    const today = new Date();
+    const end = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const start = new Date(end);
+    start.setDate(start.getDate() - 364);
+    const dow = (start.getDay() + 6) % 7;
+    start.setDate(start.getDate() - dow);
+    let max = 0;
+    map.forEach(v => { if (v > max) max = v; });
+    const cells: string[] = [];
+    const cursor = new Date(start);
+    while (cursor <= end) {
+        const key = compactDate(cursor);
+        const count = map.get(key) || 0;
+        const level = count <= 0 ? 0 : Math.max(1, Math.min(3, Math.ceil((count / (max || 1)) * 3)));
+        const label = `${key.slice(0, 4)}-${key.slice(4, 6)}-${key.slice(6, 8)} · ${metric === "chars" ? count.toLocaleString() : count}${unit}`;
+        cells.push(`<span class="syfe-start__heat syfe-start__heat--${level}" title="${esc(label)}"></span>`);
+        cursor.setDate(cursor.getDate() + 1);
+    }
+    const hint = metric === "attrdate" || metric === "attrnum"
+        ? (attr ? `属性：${attr}` : "请填写自定义属性名后点击应用")
+        : `指标：${def[1]}`;
+    setHTML("syfe-extra-heatadv", `<div class="syfe-start__heatmap">${cells.join("")}</div>
+        <div class="syfe-start__heat-legend"><span>少</span><i class="syfe-start__heat syfe-start__heat--0"></i><i class="syfe-start__heat syfe-start__heat--1"></i><i class="syfe-start__heat syfe-start__heat--2"></i><i class="syfe-start__heat syfe-start__heat--3"></i><span>多</span><span class="syfe-start__dash-time syfe-extra-heatadv-hint">${esc(hint)}</span></div>`);
+}
+
+async function loadHeatAdv(): Promise<void> {
+    const host = document.getElementById("syfe-extra-heatadv");
+    if (!host) return;
+    const metricRaw = readLS(LS.heatMetric, "new");
+    const metric = HEAT_METRICS.some(([id]) => id === metricRaw) ? metricRaw : "new";
+    const attr = readLS(LS.heatAttr, "").trim();
+    const map = new Map<string, number>();
+    const end = new Date();
+    const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 364);
+    const startStamp = compactDate(start);
+    try {
+        if (metric === "new" || metric === "updated") {
+            const col = metric === "updated" ? "updated" : "created";
+            const rows = await querySQL(`SELECT substr(${col}, 1, 8) AS day, COUNT(*) AS n FROM blocks WHERE type = 'd' AND ${col} >= '${startStamp}' GROUP BY day`);
+            for (const r of rows || []) {
+                const day = String(r?.day || "");
+                const n = Number(r?.n) || 0;
+                if (day && n > 0) map.set(day, n);
+            }
+        } else if (metric === "chars") {
+            const rows = await querySQL(`SELECT substr(updated, 1, 8) AS day, SUM(length(content)) AS n FROM blocks WHERE updated >= '${startStamp}' GROUP BY day`);
+            for (const r of rows || []) {
+                const day = String(r?.day || "");
+                const n = Number(r?.n) || 0;
+                if (day && n > 0) map.set(day, n);
+            }
+        } else if (metric === "attrdate") {
+            if (!attr) { setHTML("syfe-extra-heatadv", `<div class="syfe-start__dash-empty">请输入自定义属性名（如 custom-date）后点击应用</div>`); return; }
+            const safe = attr.replace(/'/g, "''");
+            const rows = await querySQL(`SELECT value FROM attributes WHERE name = '${safe}' LIMIT 8000`);
+            const startKey = compactDate(start);
+            for (const r of rows || []) {
+                const m = /(\d{4})[-/.]?(\d{2})[-/.]?(\d{2})/.exec(String(r?.value || ""));
+                if (!m) continue;
+                const day = `${m[1]}${m[2]}${m[3]}`;
+                if (day >= startKey && day <= compactDate(end)) map.set(day, (map.get(day) || 0) + 1);
+            }
+        } else if (metric === "attrnum") {
+            if (!attr) { setHTML("syfe-extra-heatadv", `<div class="syfe-start__dash-empty">请输入自定义属性名（如 custom-score）后点击应用</div>`); return; }
+            const safe = attr.replace(/'/g, "''");
+            const rows = await querySQL(`SELECT a.value AS v, b.updated AS updated FROM attributes a JOIN blocks b ON b.id = a.block_id WHERE a.name = '${safe}' LIMIT 8000`);
+            for (const r of rows || []) {
+                const day = String(r?.updated || "").slice(0, 8);
+                const n = Number(r?.v);
+                if (day >= startStamp && Number.isFinite(n)) map.set(day, (map.get(day) || 0) + n);
+            }
+        }
+        renderHeatAdv(map, metric, attr);
+    } catch (e) {
+        setHTML("syfe-extra-heatadv", `<div class="syfe-start__dash-empty">热力图读取失败：${esc((e as Error)?.message || e)}</div>`);
+    }
+}
+
+async function loadVaultStats(plugin: any): Promise<void> {
+    const host = document.getElementById("syfe-extra-vaultstats");
+    if (!host) return;
+    try {
+        const [docCountRows, assetCountRows, pathRows, tags] = await Promise.all([
+            querySQL("SELECT COUNT(*) AS n FROM blocks WHERE type = 'd'"),
+            querySQL("SELECT COUNT(*) AS n FROM assets"),
+            querySQL("SELECT hpath FROM blocks WHERE type = 'd' LIMIT 8000"),
+            getNativeTags().catch(() => []),
+        ]);
+        const notes = Number(docCountRows?.[0]?.n) || 0;
+        const attachments = Number(assetCountRows?.[0]?.n) || 0;
+        const folders = new Set<string>();
+        for (const r of pathRows || []) {
+            const segs = String(r?.hpath || "").split("/").filter(Boolean);
+            for (let i = 1; i < segs.length; i++) folders.add(segs.slice(0, i).join("/"));
+        }
+        let streak = 0;
+        try {
+            if (plugin) streak = dailyLogStreak(await listDailyLogs(plugin));
+        } catch {
+            streak = 0;
+        }
+        setHTML("syfe-extra-vaultstats", `<div class="syfe-extra-kvgrid syfe-extra-vaultstats-grid">
+            <div><b id="syfe-vs-notes">${notes}</b><span>笔记</span></div>
+            <div><b id="syfe-vs-assets">${attachments}</b><span>附件</span></div>
+            <div><b id="syfe-vs-folders">${folders.size}</b><span>文件夹</span></div>
+            <div><b id="syfe-vs-tags">${Array.isArray(tags) ? tags.length : 0}</b><span>标签</span></div>
+            <div><b id="syfe-vs-streak">${streak}</b><span>每日记录连续</span></div>
+        </div>`);
+    } catch (e) {
+        setHTML("syfe-extra-vaultstats", `<div class="syfe-start__dash-empty">库统计读取失败：${esc((e as Error)?.message || e)}</div>`);
+    }
+}
+
 function webHTML(): string {
     const url = readLS(LS.webUrl);
+    const refresh = Number(readLS(LS.webRefresh, "0")) || 0;
     return `<div class="syfe-extra-inline">
         <input class="b3-text-field fn__flex-1" data-extra-field="webUrl" placeholder="https://example.com" value="${escAttr(url)}">
+        <select class="b3-select syfe-extra-web-refresh" data-extra-field="webRefresh" title="自动刷新间隔">
+            ${WEB_REFRESH_OPTIONS.map(([sec, label]) => `<option value="${sec}"${sec === refresh ? " selected" : ""}>${label}</option>`).join("")}
+        </select>
         <button class="b3-button b3-button--outline" data-extra-action="web-load">加载</button>
         <button class="b3-button b3-button--text" data-extra-action="open-url" data-url="${escAttr(url)}">打开</button>
     </div>
@@ -1207,8 +1424,7 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "schedule": return scheduleHTML();
         case "srs": return `<div id="syfe-extra-srs" class="syfe-extra-srs"><div class="syfe-start__dash-empty">正在统计 #flashcard…</div></div>
             <div class="syfe-start__dash-empty" data-extra-action="open-srs">点击打开间隔重复复习</div>`;
-        case "git": return `<div id="syfe-extra-git" class="syfe-extra-git"><div class="syfe-start__dash-empty">检测 Git 仓库…</div></div>
-            <div class="syfe-start__dash-empty" data-extra-action="git-refresh">点击刷新 Git 状态</div>`;
+        case "git": return gitHTML();
         case "dictionary": return dictionaryHTML();
         case "weather": return weatherCardInnerHTML();
         case "weatherastro": return weatherAstroCardInnerHTML();
@@ -1220,6 +1436,8 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "web": return webHTML();
         case "fileview": return fileviewHTML();
         case "launchpad": return launchpadHTML();
+        case "vaultstats": return `<div id="syfe-extra-vaultstats" class="syfe-extra-vaultstats"><div class="syfe-start__dash-empty">统计中…</div></div>`;
+        case "heatadv": return heatAdvHTML();
         case "embed": return embedHTML();
         case "slideshow": return slideshowHTML();
         case "templates": return templatesHTML();
@@ -1319,27 +1537,159 @@ async function loadSrs(plugin: any): Promise<void> {
     }
 }
 
-async function loadGit(): Promise<void> {
+async function resolveGitRoot(): Promise<string | null> {
+    const input = document.querySelector("[data-extra-field='gitRepo']") as HTMLInputElement | null;
+    const custom = (input?.value || readLS(LS.gitRepo, "") || "").trim();
+    if (custom) {
+        try {
+            const root = await findRepoRoot(custom);
+            if (root) return root;
+        } catch {
+            return null;
+        }
+        return null;
+    }
     try {
-        const ws = getWorkspacePath();
-        const root = await findRepoRoot(ws);
+        return await findRepoRoot(getWorkspacePath());
+    } catch {
+        return null;
+    }
+}
+
+function gitEntryState(e: any): string {
+    if (e.conflicted) return "冲突";
+    if (e.untracked) return "未跟踪";
+    if (e.staged && e.unstaged) return "已暂存+改动";
+    if (e.staged) return "已暂存";
+    return "已修改";
+}
+
+function renderGitStatus(st: GitStatus, root: string, log: any[], keepDiff: boolean): void {
+    const entries = st.entries || [];
+    const rows = entries.slice(0, 20).map((e: any) => {
+        const code = `${e.index || " "}${e.worktree || " "}`;
+        const path = String(e.path || "");
+        const diffBtn = `<button type="button" class="syfe-extra-git-op" data-extra-action="git-diff" data-path="${escAttr(path)}" data-staged="${e.staged ? "1" : "0"}" data-untracked="${e.untracked ? "1" : "0"}">差异</button>`;
+        const stageBtn = e.staged
+            ? `<button type="button" class="syfe-extra-git-op" data-extra-action="git-unstage" data-path="${escAttr(path)}">取消暂存</button>`
+            : `<button type="button" class="syfe-extra-git-op" data-extra-action="git-stage" data-path="${escAttr(path)}">暂存</button>`;
+        const discardBtn = (!e.staged && (e.unstaged || e.untracked))
+            ? `<button type="button" class="syfe-extra-git-op syfe-extra-git-op--danger" data-extra-action="git-discard" data-path="${escAttr(path)}" data-untracked="${e.untracked ? "1" : "0"}">丢弃</button>`
+            : "";
+        return `<div class="syfe-extra-git-row" data-git-path="${escAttr(path)}">
+            <span class="syfe-extra-git-code">${esc(code)}</span>
+            <span class="syfe-extra-git-path" title="${escAttr(path)}">${esc(path)}</span>
+            <span class="syfe-extra-git-state">${esc(gitEntryState(e))}</span>
+            <span class="syfe-extra-git-ops">${diffBtn}${stageBtn}${discardBtn}</span>
+        </div>`;
+    }).join("");
+    const logHTML = (log || []).slice(0, 5).map((l: any) => `<div class="syfe-start__dash-row syfe-extra-git-logrow">
+        <span class="syfe-start__dash-doc"><code>${esc(l.short || "")}</code> ${esc(l.subject || "")}</span>
+        <span class="syfe-start__dash-time">${esc(String(l.date || "").slice(0, 10))}</span>
+    </div>`).join("");
+    setHTML("syfe-extra-git", `<div class="syfe-extra-kvgrid">
+            <div><b id="syfe-git-branch">${esc(st.branch || (st.detached ? "detached" : "HEAD"))}</b><span>当前分支</span></div>
+            <div><b id="syfe-git-entries">${entries.length}</b><span>待提交改动</span></div>
+            <div><b id="syfe-git-ahead">${st.ahead || 0}</b><span>领先</span></div>
+            <div><b id="syfe-git-behind">${st.behind || 0}</b><span>落后</span></div>
+        </div>
+        <div class="syfe-start__dash-time">仓库：${esc(basename(root))}${st.upstream ? ` · 上游 ${esc(st.upstream)}` : ""}</div>
+        ${entries.length ? `<div class="syfe-extra-git-list">${rows}${entries.length > 20 ? `<div class="syfe-start__dash-empty">还有 ${entries.length - 20} 个改动</div>` : ""}</div>` : `<div class="syfe-start__dash-empty">工作区干净</div>`}
+        ${logHTML ? `<div class="syfe-start__dash-time syfe-extra-git-logtitle">最近提交</div>${logHTML}` : ""}`);
+    if (!keepDiff) setHTML("syfe-extra-git-diff", "");
+}
+
+async function loadGit(keepDiff = false): Promise<void> {
+    const host = document.getElementById("syfe-extra-git");
+    if (!host) return;
+    try {
+        const root = await resolveGitRoot();
         if (!root) {
-            setHTML("syfe-extra-git", `<div class="syfe-start__dash-empty">当前工作空间不在 Git 仓库中</div>`);
+            gitRootCache = "";
+            setHTML("syfe-extra-git", `<div class="syfe-start__dash-empty">当前工作空间不在 Git 仓库中（可在上方填写仓库路径）</div>`);
+            if (!keepDiff) setHTML("syfe-extra-git-diff", "");
             return;
         }
-        const status = await gitLocalStatus(root);
-        const entries = Array.isArray(status.entries) ? status.entries.length : 0;
-        const branch = (status as any).current || (status as any).branch || "HEAD";
-        const ahead = (status as any).ahead || 0;
-        const behind = (status as any).behind || 0;
-        setHTML("syfe-extra-git", `<div class="syfe-extra-kvgrid">
-            <div><b>${esc(branch)}</b><span>当前分支</span></div>
-            <div><b>${entries}</b><span>待提交改动</span></div>
-        </div>
-        <div class="syfe-start__dash-time">仓库：${esc(basename(root))}${ahead ? ` · 领先 ${ahead}` : ""}${behind ? ` · 落后 ${behind}` : ""}</div>`);
+        gitRootCache = root;
+        const st = await gitLocalStatus(root);
+        const log = await gitLocalLog(root, {limit: 5}).catch(() => []);
+        renderGitStatus(st, root, log, keepDiff);
     } catch (e) {
         setHTML("syfe-extra-git", `<div class="syfe-start__dash-empty">Git 状态读取失败：${esc((e as Error)?.message || e)}</div>`);
     }
+}
+
+async function runGitAction(action: string, el: HTMLElement): Promise<boolean> {
+    const root = gitRootCache || await resolveGitRoot();
+    if (!root) {
+        showMessage("请先填写有效的 Git 仓库路径", 2500, "info");
+        return true;
+    }
+    try {
+        if (action === "git-stage") {
+            const path = el.dataset.path || "";
+            if (path) await gitLocalStage(root, [path]);
+            await loadGit();
+        } else if (action === "git-unstage") {
+            const path = el.dataset.path || "";
+            if (path) await gitLocalUnstage(root, [path]);
+            await loadGit();
+        } else if (action === "git-stage-all") {
+            const st = await gitLocalStatus(root);
+            const paths = st.entries.filter((e: any) => !e.staged).map((e: any) => e.path).filter(Boolean);
+            if (!paths.length) {
+                showMessage("没有可暂存的改动", 1800, "info");
+            } else {
+                await gitLocalStage(root, paths);
+                await loadGit();
+            }
+        } else if (action === "git-discard") {
+            const path = el.dataset.path || "";
+            const untracked = el.dataset.untracked === "1";
+            if (path && window.confirm(`确定丢弃「${path}」的${untracked ? "未跟踪文件" : "工作区改动"}？此操作不可撤销。`)) {
+                await gitLocalDiscard(root, [path], untracked);
+                await loadGit();
+            }
+        } else if (action === "git-diff") {
+            const path = el.dataset.path || "";
+            const staged = el.dataset.staged === "1";
+            const untracked = el.dataset.untracked === "1";
+            setHTML("syfe-extra-git-diff", `<div class="syfe-start__dash-empty">读取差异…</div>`);
+            const diff = await gitLocalDiff(root, {path, staged, untracked});
+            setHTML("syfe-extra-git-diff", `<div class="syfe-extra-git-diff-head"><b>${esc(path)}</b><span>${staged ? "暂存区" : "工作区"}</span><span class="fn__flex-1"></span><button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="git-diff-close">关闭</button></div>
+                <pre class="syfe-extra-git-diff-pre">${esc(diff || "（无差异）")}</pre>`);
+        } else if (action === "git-diff-close") {
+            setHTML("syfe-extra-git-diff", "");
+        } else if (action === "git-commit") {
+            const input = document.querySelector("[data-extra-field='gitMsg']") as HTMLInputElement | null;
+            const msg = (input?.value || readLS(LS.gitMsg, "") || "").trim();
+            if (!msg) {
+                showMessage("请填写提交信息", 2200, "info");
+                return true;
+            }
+            writeLS(LS.gitMsg, msg);
+            await gitLocalCommit(root, msg);
+            writeLS(LS.gitMsg, "");
+            if (input) input.value = "";
+            showMessage("已提交", 1800, "info");
+            await loadGit();
+        } else if (action === "git-push") {
+            await gitLocalPushCurrent(root);
+            showMessage("已推送", 1800, "info");
+            await loadGit();
+        } else if (action === "git-pull") {
+            await gitLocalPull(root);
+            showMessage("已拉取", 1800, "info");
+            await loadGit();
+        } else if (action === "git-sync") {
+            await gitLocalSync(root);
+            showMessage("同步完成", 1800, "info");
+            await loadGit();
+        }
+    } catch (e) {
+        showMessage(`Git 操作失败：${(e as Error)?.message || e}`, 4000, "error");
+    }
+    return true;
 }
 
 async function loadLinks(): Promise<void> {
@@ -1690,6 +2040,9 @@ export async function refreshHearthExtraCards(plugin: any): Promise<void> {
         }
     }
     if (document.querySelector("#syfe-extra-operon")) ensureOperonTicker();
+    if (document.querySelector("#syfe-extra-web")) syncWebRefreshTimer();
+    if (document.querySelector("#syfe-extra-vaultstats")) void loadVaultStats(plugin);
+    if (document.querySelector("#syfe-extra-heatadv")) void loadHeatAdv();
     if (plugin) {
         void loadSrs(plugin);
         void loadGit();
@@ -2167,14 +2520,27 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     else if (key === "rssUrl") writeLS(FEED_LS.rssUrl, field.value);
     else if (key === "marketSymbols") writeLS(FEED_LS.marketSymbols, field.value);
     else if (key === "marketView") { writeLS(FEED_LS.marketView, field.value); rerenderMarketFromCache(); }
+    else if (key === "marketColorMode") { writeLS(FEED_LS.marketColorMode, field.value); rerenderMarketFromCache(); }
+    else if (key === "marketQuery") { writeLS(FEED_LS.marketQuery, field.value); rerenderMarketFromCache(); }
     else if (key === "marketHoldings") { writeLS(FEED_LS.marketHoldings, field.value); rerenderMarketFromCache(); }
+    else if (key === "tensionMode") { writeLS(FEED_LS.tensionMode, field.value); rerenderTensionFromCache(); }
+    else if (key === "tensionShowExtra") { writeLS(FEED_LS.tensionShowExtra, field.checked ? "1" : "0"); rerenderTensionFromCache(); }
+    else if (key === "heatMetric") { writeLS(LS.heatMetric, field.value); void loadHeatAdv(); }
+    else if (key === "heatAttr") {
+        writeLS(LS.heatAttr, field.value);
+        if (heatAdvTimer != null) window.clearTimeout(heatAdvTimer);
+        heatAdvTimer = window.setTimeout(() => { heatAdvTimer = null; void loadHeatAdv(); }, 450);
+    }
     else if (key === "launchpadCols") {
         writeLS(LS.launchpadCols, field.value);
         const grid = document.querySelector("#syfe-extra-launchpad .syfe-extra-lp-grid") as HTMLElement | null;
         if (grid) grid.style.setProperty("--lp-cols", field.value);
     }
     else if (key === "icsUrl") writeLS(FEED_LS.icsUrl, field.value);
+    else if (key === "gitRepo") writeLS(LS.gitRepo, field.value);
+    else if (key === "gitMsg") writeLS(LS.gitMsg, field.value);
     else if (key === "webUrl") writeLS(LS.webUrl, field.value);
+    else if (key === "webRefresh") { writeLS(LS.webRefresh, field.value); syncWebRefreshTimer(); }
     else if (key === "fileviewPath") writeLS(LS.fileviewPath, field.value);
     else if (key === "embedPath") {
         writeLS(LS.embedPath, field.value);
@@ -2297,6 +2663,7 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     const el = (e.target as HTMLElement)?.closest?.("[data-extra-action]") as HTMLElement | null;
     if (!el) return false;
     const action = el.dataset.extraAction || "";
+    if (action.startsWith("git-") && action !== "git-refresh") { void runGitAction(action, el); return true; }
     if (action === "open-url") {
         const url = el.dataset.url || "";
         if (!url) return true;
@@ -2414,6 +2781,10 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         void refreshJira(true);
         return true;
     }
+    if (action === "heatadv-load") {
+        void loadHeatAdv();
+        return true;
+    }
     if (action === "web-load") {
         const input = document.querySelector("[data-extra-field='webUrl']") as HTMLInputElement | null;
         let url = (input?.value || "").trim();
@@ -2425,6 +2796,7 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         writeLS(LS.webUrl, url);
         if (input) input.value = url;
         setHTML("syfe-extra-web", `<iframe src="${escAttr(url)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerpolicy="no-referrer"></iframe>`);
+        syncWebRefreshTimer();
         return true;
     }
     if (action === "fileview-load") {

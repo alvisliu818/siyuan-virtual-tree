@@ -59,9 +59,13 @@ export const FEED_LS = {
     marketView: "syfe-extra-market-view-v1",
     marketHoldings: "syfe-extra-market-holdings-v1",
     marketCache: "syfe-extra-market-cache-v1",
+    marketColorMode: "syfe-extra-market-color-mode-v1",
+    marketQuery: "syfe-extra-market-query-v1",
     icsUrl: "syfe-extra-ics-url-v1",
     icsCache: "syfe-extra-ics-cache-v1",
     tensionCache: "syfe-extra-tension-cache-v1",
+    tensionMode: "syfe-extra-tension-mode-v1",
+    tensionShowExtra: "syfe-extra-tension-extra-v1",
 };
 
 function weatherIcon(code: number): string {
@@ -252,9 +256,14 @@ function sparklineSVG(values: number[], up: boolean): string {
 const MARKET_VIEWS: Array<[string, string]> = [
     ["list", "列表"],
     ["spotlight", "焦点图表"],
+    ["edge", "全宽图表"],
     ["tiles", "磁贴"],
     ["ticker", "行情条"],
     ["portfolio", "持仓组合"],
+];
+const MARKET_COLOR_MODES: Array<[string, string]> = [
+    ["green", "绿涨红跌"],
+    ["red", "红涨绿跌"],
 ];
 
 interface MarketHolding {qty: number; cost?: number}
@@ -280,13 +289,41 @@ function marketPctText(pct: number): string {
     return `${pct > 0 ? "+" : ""}${pct.toFixed(2)}%`;
 }
 
+function marketEdgeChartSVG(values: number[], up: boolean): string {
+    const pts = values.filter(v => Number.isFinite(v));
+    if (pts.length < 2) return `<div class="syfe-start__dash-empty">暂无走势数据</div>`;
+    const w = 320;
+    const h = 100;
+    const pad = 6;
+    const min = Math.min(...pts);
+    const max = Math.max(...pts);
+    const span = max - min || 1;
+    const coords = pts.map((v, i) => {
+        const x = (i / (pts.length - 1)) * (w - pad * 2) + pad;
+        const y = h - pad - ((v - min) / span) * (h - pad * 2);
+        return [x, y] as const;
+    });
+    const poly = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+    const area = `${coords[0][0].toFixed(1)},${h} ${poly} ${coords[coords.length - 1][0].toFixed(1)},${h}`;
+    const color = up ? "#16a34a" : "#dc2626";
+    return `<svg class="syfe-extra-market-edge__svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-label="近期走势">
+        <path d="M ${area} Z" fill="${color}" opacity="0.14"></path>
+        <polyline fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${poly}"></polyline>
+    </svg>`;
+}
+
 function marketResultHTML(items: any[], time?: number): string {
     if (!items.length) return `<div class="syfe-start__dash-empty">没有行情数据</div>`;
     const updated = time ? new Date(time).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit"}) : "";
     const updatedHTML = updated ? `<div class="syfe-start__dash-time">更新于 ${updated}</div>` : "";
     const viewRaw = readLS(FEED_LS.marketView, "list");
     const view = MARKET_VIEWS.some(([id]) => id === viewRaw) ? viewRaw : "list";
-    const rows = items.map(it => {
+    const colorMode = readLS(FEED_LS.marketColorMode, "green") === "red" ? "red" : "green";
+    const wrap = (html: string) => `<div class="syfe-extra-market-root${colorMode === "red" ? " is-red-up" : ""}" data-market-color="${colorMode}">${html}</div>`;
+    const query = readLS(FEED_LS.marketQuery, "").trim().toLowerCase();
+    const filtered = query ? items.filter(it => `${it.symbol || ""} ${it.name || ""}`.toLowerCase().includes(query)) : items;
+    if (!filtered.length) return wrap(`<div class="syfe-start__dash-empty">没有匹配「${esc(query)}」的标的</div>`);
+    const rows = filtered.map(it => {
         const pct = Number(it.changePct) || 0;
         const cls = marketPctClass(pct);
         const quoteUrl = `https://finance.yahoo.com/quote/${encodeURIComponent(String(it.symbol || ""))}`;
@@ -295,15 +332,25 @@ function marketResultHTML(items: any[], time?: number): string {
         return {it, pct, cls, quoteUrl, spark, price};
     });
     if (view === "tiles") {
-        return `<div class="syfe-extra-market-tiles">${rows.map(r => `<div class="syfe-extra-market-tile" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}" title="${escAttr(r.it.name || r.it.symbol || "")}">
+        return wrap(`<div class="syfe-extra-market-tiles">${rows.map(r => `<div class="syfe-extra-market-tile" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}" title="${escAttr(r.it.name || r.it.symbol || "")}">
             <div class="syfe-extra-market-tile__head"><b>${esc(r.it.symbol)}</b><span class="syfe-extra-market-tile__name">${esc(r.it.name || "")}</span></div>
             <div class="syfe-extra-market-tile__price">${r.price}</div>
             <div class="syfe-extra-market-tile__row"><span class="${r.cls}">${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%</span>${r.spark}</div>
-        </div>`).join("")}</div>${updatedHTML}`;
+        </div>`).join("")}</div>${updatedHTML}`);
+    }
+    if (view === "edge") {
+        const hero = rows[0];
+        const chart = marketEdgeChartSVG(Array.isArray(hero.it.spark) ? hero.it.spark.map(Number) : [], hero.pct >= 0);
+        return wrap(`<div class="syfe-extra-market-edge" data-extra-action="open-url" data-url="${escAttr(hero.quoteUrl)}">
+            <div class="syfe-extra-market-edge__head"><b>${esc(hero.it.symbol)}</b><span>${esc(hero.it.name || "")}</span><span class="fn__flex-1"></span><span class="${hero.cls}">${hero.pct > 0 ? "+" : ""}${hero.pct.toFixed(2)}%</span></div>
+            <div class="syfe-extra-market-edge__price">${hero.price}</div>
+            <div class="syfe-extra-market-edge__chart">${chart}</div>
+            ${rows.length > 1 ? `<div class="syfe-extra-market-edge__strip">${rows.slice(1).map(r => `<span class="syfe-extra-market-edge__chip" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}"><b>${esc(r.it.symbol)}</b> ${r.price} <em class="${r.cls}">${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%</em></span>`).join("")}</div>` : ""}
+        </div>${updatedHTML}`);
     }
     if (view === "spotlight") {
         const hero = rows[0];
-        return `<div class="syfe-extra-market-hero" data-extra-action="open-url" data-url="${escAttr(hero.quoteUrl)}">
+        return wrap(`<div class="syfe-extra-market-hero" data-extra-action="open-url" data-url="${escAttr(hero.quoteUrl)}">
             <div class="syfe-extra-market-hero__head"><b>${esc(hero.it.symbol)}</b> <span>${esc(hero.it.name || "")}</span></div>
             <div class="syfe-extra-market-hero__price">${hero.price}</div>
             <div class="syfe-extra-market-hero__pct ${hero.cls}">${hero.pct > 0 ? "+" : ""}${hero.pct.toFixed(2)}%</div>
@@ -312,10 +359,10 @@ function marketResultHTML(items: any[], time?: number): string {
         <div class="syfe-extra-market-rest">${rows.slice(1).map(r => `<div class="syfe-start__dash-row syfe-extra-market-row" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}">
             <span class="syfe-start__dash-doc"><b>${esc(r.it.symbol)}</b> ${esc(r.it.name || "")}</span>
             <span class="syfe-extra-market-right">${r.spark}<span class="syfe-start__dash-time ${r.cls}">${r.price} · ${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%</span></span>
-        </div>`).join("")}</div>${updatedHTML}`;
+        </div>`).join("")}</div>${updatedHTML}`);
     }
     if (view === "ticker") {
-        return `<div class="syfe-extra-market-ticker">${rows.map(r => `<span class="syfe-extra-market-tick" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}" title="${escAttr(r.it.name || r.it.symbol || "")}"><b>${esc(r.it.symbol)}</b> ${r.price} <em class="${r.cls}">${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%</em></span>`).join("")}</div>${updatedHTML}`;
+        return wrap(`<div class="syfe-extra-market-ticker">${rows.map(r => `<span class="syfe-extra-market-tick" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}" title="${escAttr(r.it.name || r.it.symbol || "")}"><b>${esc(r.it.symbol)}</b> ${r.price} <em class="${r.cls}">${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%</em></span>`).join("")}</div>${updatedHTML}`);
     }
     if (view === "portfolio") {
         const holdings = parseMarketHoldings(readLS(FEED_LS.marketHoldings, ""));
@@ -324,7 +371,7 @@ function marketResultHTML(items: any[], time?: number): string {
             return h ? {...r, h} : null;
         }).filter(Boolean) as Array<typeof rows[number] & {h: MarketHolding}>;
         if (!matched.length) {
-            return `<div class="syfe-start__dash-empty">持仓组合：在下方持仓框按「代码:数量[:成本价]」填写，如 AAPL:10:180,MSFT:5。当前行情代码中没有匹配项。</div>${updatedHTML}`;
+            return wrap(`<div class="syfe-start__dash-empty">持仓组合：在下方持仓框按「代码:数量[:成本价]」填写，如 AAPL:10:180,MSFT:5。当前行情代码中没有匹配项。</div>${updatedHTML}`);
         }
         let totalValue = 0, knownCost = 0, knownValue = 0;
         const portfolioRows = matched.map(r => {
@@ -352,12 +399,12 @@ function marketResultHTML(items: any[], time?: number): string {
             <div><span>已知成本</span><b>${knownCost ? knownCost.toFixed(2) : "—"}</b></div>
             <div><span>浮动盈亏</span><b class="${marketPctClass(knownGain)}">${knownCost ? `${knownGain >= 0 ? "+" : ""}${knownGain.toFixed(2)} (${marketPctText(knownPct)})` : "—"}</b></div>
         </div>`;
-        return `${summary}${portfolioRows}${updatedHTML}`;
+        return wrap(`${summary}${portfolioRows}${updatedHTML}`);
     }
-    return rows.map(r => `<div class="syfe-start__dash-row syfe-extra-market-row" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}" title="在 Yahoo Finance 查看 ${escAttr(r.it.symbol || "")}">
+    return wrap(rows.map(r => `<div class="syfe-start__dash-row syfe-extra-market-row" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}" title="在 Yahoo Finance 查看 ${escAttr(r.it.symbol || "")}">
             <span class="syfe-start__dash-doc"><b>${esc(r.it.symbol)}</b> ${esc(r.it.name || "")}</span>
             <span class="syfe-extra-market-right">${r.spark}<span class="syfe-start__dash-time ${r.cls}">${r.price} · ${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%</span></span>
-        </div>`).join("") + updatedHTML;
+        </div>`).join("") + updatedHTML);
 }
 
 const WEATHER_STYLES: Array<[string, string]> = [
@@ -408,13 +455,21 @@ export function marketCardInnerHTML(): string {
     const symbols = readLS(FEED_LS.marketSymbols, "AAPL,MSFT,^GSPC") || "AAPL,MSFT,^GSPC";
     const view = readLS(FEED_LS.marketView, "list") || "list";
     const holdings = readLS(FEED_LS.marketHoldings, "");
+    const colorMode = readLS(FEED_LS.marketColorMode, "green") === "red" ? "red" : "green";
+    const query = readLS(FEED_LS.marketQuery, "");
     const cache = readJSON<any>(FEED_LS.marketCache, null);
     return `<div class="syfe-extra-inline">
         <input class="b3-text-field fn__flex-1" data-extra-field="marketSymbols" placeholder="代码逗号分隔：AAPL,600519.SS,0700.HK,BTC-USD,CNY=X" value="${escAttr(symbols)}">
         <select class="b3-select syfe-extra-market-view" data-extra-field="marketView" title="行情卡片视图">
             ${MARKET_VIEWS.map(([id, label]) => `<option value="${id}"${id === view ? " selected" : ""}>${label}</option>`).join("")}
         </select>
+        <select class="b3-select syfe-extra-market-view" data-extra-field="marketColorMode" title="涨跌配色">
+            ${MARKET_COLOR_MODES.map(([id, label]) => `<option value="${id}"${id === colorMode ? " selected" : ""}>${label}</option>`).join("")}
+        </select>
         <button class="b3-button b3-button--outline" data-extra-action="market-refresh">刷新</button>
+    </div>
+    <div class="syfe-extra-inline syfe-extra-market-search">
+        <input class="b3-text-field fn__flex-1" data-extra-field="marketQuery" placeholder="筛选代码或名称（实时过滤当前行情）" value="${escAttr(query)}">
     </div>
     <div class="syfe-extra-inline syfe-extra-market-holdings">
         <input class="b3-text-field fn__flex-1" data-extra-field="marketHoldings" placeholder="持仓（持仓组合视图用）：代码:数量[:成本价]，如 AAPL:10:180,MSFT:5" value="${escAttr(holdings)}">
@@ -691,29 +746,111 @@ function tensionSparkHTML(history: TensionPoint[]): string {
     </div>`;
 }
 
+function hexToRgb(hex: string): [number, number, number] {
+    const h = hex.replace("#", "");
+    const full = h.length === 3 ? h.split("").map(c => c + c).join("") : h;
+    const n = parseInt(full, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function lerpColor(a: string, b: string, t: number): string {
+    const ca = hexToRgb(a);
+    const cb = hexToRgb(b);
+    const k = Math.max(0, Math.min(1, t));
+    const mix = ca.map((v, i) => Math.round(v + (cb[i] - v) * k));
+    return `rgb(${mix[0]},${mix[1]},${mix[2]})`;
+}
+
+function tensionDioramaHTML(score: number, band: {label: string; color: string}): string {
+    const t = Math.max(0, Math.min(1, score / 100));
+    const skyTop = lerpColor("#8ecae6", "#35121a", t);
+    const skyBot = lerpColor("#eef7ff", "#c9492b", t);
+    const ground = lerpColor("#63ad63", "#4a2b23", t);
+    const far = lerpColor("#80c784", "#5c3128", t);
+    const fireOp = (Math.max(0, t - 0.45) * 1.8).toFixed(2);
+    const smokeOp = (Math.max(0, t - 0.15) * 1.1).toFixed(2);
+    const glowOp = (t * 0.55).toFixed(2);
+    const houses = [1, 2, 3, 4, 5].map(i => `<span class="syfe-td-house syfe-td-house--${i}"><i class="syfe-td-roof"></i><i class="syfe-td-win"></i></span>`).join("");
+    const house = lerpColor("#deb85b", "#5c3a2e", t);
+    const roof = lerpColor("#a5593b", "#3a211c", t);
+    const win = lerpColor("#ffd866", "#ff7b3a", t);
+    return `<div class="syfe-extra-tension-diorama" style="--td-sky1:${skyTop};--td-sky2:${skyBot};--td-ground:${ground};--td-far:${far};--td-house:${house};--td-roof:${roof};--td-win:${win};--td-fire:${fireOp};--td-smoke:${smokeOp};--td-glow:${glowOp}" data-score="${score}">
+        <div class="syfe-td-sky"></div>
+        <div class="syfe-td-sun"></div>
+        <div class="syfe-td-cloud syfe-td-cloud--a"></div>
+        <div class="syfe-td-cloud syfe-td-cloud--b"></div>
+        <div class="syfe-td-far"></div>
+        <div class="syfe-td-ground"></div>
+        <div class="syfe-td-village">
+            ${houses}
+            <span class="syfe-td-tree syfe-td-tree--1"></span>
+            <span class="syfe-td-tree syfe-td-tree--2"></span>
+            <span class="syfe-td-smoke syfe-td-smoke--1"></span>
+            <span class="syfe-td-smoke syfe-td-smoke--2"></span>
+            <span class="syfe-td-smoke syfe-td-smoke--3"></span>
+            <span class="syfe-td-fire syfe-td-fire--1"></span>
+            <span class="syfe-td-fire syfe-td-fire--2"></span>
+        </div>
+        <div class="syfe-td-badge"><b style="color:${band.color}">${score}</b><span style="color:${band.color}">${band.label}</span></div>
+    </div>`;
+}
+
 function tensionResultHTML(data: {now: TensionReading; history?: TensionPoint[]}, time: number): string {
     const now = data.now;
     const band = tensionBand(now.score);
     const when = now.updated ? new Date(now.updated).toLocaleString("zh-CN", {hour12: false}) : "";
     const fetched = time ? new Date(time).toLocaleTimeString("zh-CN", {hour12: false}) : "";
-    return `<div class="syfe-extra-tension">
-        <div class="syfe-extra-tension__head">
+    const mode = readLS(FEED_LS.tensionMode, "minimal") === "diorama" ? "diorama" : "minimal";
+    const showExtra = readLS(FEED_LS.tensionShowExtra, "1") !== "0";
+    const history = data.history || [];
+    const prevPoint = history.length ? history[history.length - 1] : null;
+    const prevScore = prevPoint ? Number(prevPoint.score) : NaN;
+    const delta = Number.isFinite(prevScore) ? Math.round(now.score - prevScore) : NaN;
+    const deltaHTML = showExtra && Number.isFinite(delta)
+        ? `<span class="syfe-extra-tension__delta ${delta > 0 ? "is-up" : delta < 0 ? "is-down" : ""}">${delta === 0 ? "较昨日持平" : `较昨日 ${delta > 0 ? "+" : ""}${delta}`}</span>`
+        : "";
+    const head = `<div class="syfe-extra-tension__head">
             <b style="color:${band.color}">${now.score}</b>
             <span class="syfe-extra-tension__band" style="color:${band.color}">${band.label}</span>
+            ${deltaHTML}
             <span class="fn__flex-1"></span>
             <button class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="tension-open">Kagi News ↗</button>
-        </div>
+        </div>`;
+    const footer = `<div class="syfe-start__dash-time">${when ? `Kagi 更新于 ${esc(when)}` : ""}${when && fetched ? " · " : ""}${fetched ? `抓取 ${esc(fetched)}` : ""} · 模型对新闻的解读，非测量数据</div>`;
+    if (mode === "diorama") {
+        return `<div class="syfe-extra-tension syfe-extra-tension--diorama">
+            ${tensionDioramaHTML(now.score, band)}
+            ${head}
+            ${showExtra && now.summary ? `<div class="syfe-extra-tension__summary">${esc(now.summary)}</div>` : ""}
+            ${showExtra ? tensionSparkHTML(history) : ""}
+            ${footer}
+        </div>`;
+    }
+    return `<div class="syfe-extra-tension">
+        ${head}
         <div class="syfe-extra-tension__bar"><span style="width:${Math.max(0, Math.min(100, now.score))}%;background:${band.color}"></span></div>
-        ${now.summary ? `<div class="syfe-extra-tension__summary">${esc(now.summary)}</div>` : ""}
-        ${tensionSparkHTML(data.history || [])}
-        <div class="syfe-start__dash-time">${when ? `Kagi 更新于 ${esc(when)}` : ""}${when && fetched ? " · " : ""}${fetched ? `抓取 ${esc(fetched)}` : ""} · 模型对新闻的解读，非测量数据</div>
+        ${showExtra && now.summary ? `<div class="syfe-extra-tension__summary">${esc(now.summary)}</div>` : ""}
+        ${showExtra ? tensionSparkHTML(history) : ""}
+        ${footer}
     </div>`;
+}
+
+export function rerenderTensionFromCache(): void {
+    const cache = readJSON<any>(FEED_LS.tensionCache, null);
+    if (cache && cache.now) setHTML("syfe-extra-tension", tensionResultHTML(cache, cache.time));
 }
 
 export function tensionCardInnerHTML(): string {
     const cache = readJSON<any>(FEED_LS.tensionCache, null);
+    const mode = readLS(FEED_LS.tensionMode, "minimal") === "diorama" ? "diorama" : "minimal";
+    const showExtra = readLS(FEED_LS.tensionShowExtra, "1") !== "0";
     return `<div class="syfe-extra-inline">
-        <span class="syfe-start__dash-time fn__flex-1">Kagi News World Tension（0–100）</span>
+        <span class="syfe-start__dash-time">Kagi News World Tension（0–100）</span>
+        <select class="b3-select syfe-extra-tension-mode" data-extra-field="tensionMode" title="世界紧张指数样式">
+            <option value="minimal"${mode === "minimal" ? " selected" : ""}>极简读数</option>
+            <option value="diorama"${mode === "diorama" ? " selected" : ""}>村庄立体模型</option>
+        </select>
+        <label class="syfe-extra-tension-toggle"><input type="checkbox" data-extra-field="tensionShowExtra"${showExtra ? " checked" : ""}> 说明与趋势</label>
         <button class="b3-button b3-button--outline" data-extra-action="tension-refresh">刷新</button>
     </div>
     <div id="syfe-extra-tension" class="syfe-extra-result">${cache && cache.now ? tensionResultHTML(cache, cache.time) : `<div class="syfe-start__dash-empty">点击刷新获取世界紧张指数（Kagi News 免费接口，无需 Key）</div>`}</div>`;
