@@ -477,12 +477,25 @@ export function marketCardInnerHTML(): string {
     <div id="syfe-extra-market" class="syfe-extra-result">${cache && cache.items ? marketResultHTML(cache.items, cache.time) : `<div class="syfe-start__dash-empty">输入行情代码后点击刷新（Yahoo Finance，支持股票/指数/ETF/汇率/加密货币）</div>`}</div>`;
 }
 
-interface IcsEvent {
+export interface IcsEvent {
     start: number;
     end: number;
     allDay: boolean;
     summary: string;
     location: string;
+}
+
+/** 读取最近一次 ICS 刷新的缓存事件（供 Mini 日历等卡片复用）。 */
+export function cachedIcsEvents(): IcsEvent[] {
+    const cache = readJSON<any>(FEED_LS.icsCache, null);
+    if (!cache || !Array.isArray(cache.items)) return [];
+    return cache.items.filter((e: any) => e && Number.isFinite(Number(e.start))).map((e: any) => ({
+        start: Number(e.start),
+        end: Number(e.end) || Number(e.start),
+        allDay: !!e.allDay,
+        summary: String(e.summary || "日程"),
+        location: String(e.location || ""),
+    }));
 }
 
 function unescapeIcs(s: string): string {

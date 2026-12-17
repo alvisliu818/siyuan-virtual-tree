@@ -5,7 +5,7 @@
 //   2. 最近修改：按 updated 倒序的 6 篇文档，点一行直接打开
 // 数据来自内核 SQL（blocks 表），不读文件、不建索引；Hearth 的布局编辑器、
 // 40 张卡与 26 个集成不迁（依赖 Obsidian 的 Dataview/Git/Jira 数据源）。
-import {querySQL} from "../api/file";
+import {querySQL, readTextFile, writeFile} from "../api/file";
 import {confirm, Dialog, showMessage} from "siyuan";
 import {openSiyuanDoc, openEntry} from "../components/entry-menu";
 import {openDailyLogDialog} from "../components/daily-log-dialog";
@@ -25,6 +25,7 @@ import {
     handleHearthExtraKeydown,
     refreshHearthExtraCards,
 } from "../utils/hearth-extra-cards";
+import {cachedIcsEvents} from "../utils/hearth-extra-feeds";
 
 interface DashTaskRow {
     text: string;
@@ -32,6 +33,108 @@ interface DashTaskRow {
     completed: string;
     path: string;
     line: number;
+    fields?: Record<string, string>;
+}
+
+interface DashTaskFieldCfg {
+    key: string;
+    label: string;
+    style: "chip" | "dot" | "text" | "tint" | "glow";
+    map: string;
+}
+
+const TASK_FIELDS_LS = "syfe-dash-task-fields-v1";
+const TASK_FIELD_STYLES: Array<{id: DashTaskFieldCfg["style"]; label: string}> = [
+    {id: "chip", label: "彩色标签 chip"},
+    {id: "dot", label: "彩色圆点 dot"},
+    {id: "text", label: "纯文本 text"},
+    {id: "tint", label: "整行底色 tint"},
+    {id: "glow", label: "整行发光 glow"},
+];
+
+function loadTaskFieldCfg(): DashTaskFieldCfg[] {
+    try {
+        const raw = JSON.parse(localStorage.getItem(TASK_FIELDS_LS) || "[]");
+        if (!Array.isArray(raw)) return [];
+        const out: DashTaskFieldCfg[] = [];
+        for (const item of raw) {
+            const key = String(item?.key || "").trim();
+            if (!key || !/^[\w\u4e00-\u9fa5.\-]+$/.test(key)) continue;
+            const style = TASK_FIELD_STYLES.some(s => s.id === item?.style) ? item.style as DashTaskFieldCfg["style"] : "chip";
+            out.push({key, label: String(item?.label || "").trim() || key, style, map: String(item?.map || "")});
+            if (out.length >= 4) break;
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
+
+function saveTaskFieldCfg(cfg: DashTaskFieldCfg[]): void {
+    try {
+        localStorage.setItem(TASK_FIELDS_LS, JSON.stringify(cfg));
+    } catch { /* ignore quota */ }
+}
+
+function parseTaskFieldMap(map: string): Array<{value: string; label: string; color: string}> {
+    const out: Array<{value: string; label: string; color: string}> = [];
+    for (const line of String(map || "").split(/[\n;；]+/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const eq = trimmed.indexOf("=");
+        const value = (eq >= 0 ? trimmed.slice(0, eq) : trimmed).trim();
+        let right = (eq >= 0 ? trimmed.slice(eq + 1) : trimmed).trim();
+        if (!value) continue;
+        let color = "";
+        const cm = /[:：]\s*(#[0-9a-fA-F]{3,8})\s*$/.exec(right);
+        if (cm) {
+            color = cm[1];
+            right = right.slice(0, cm.index).trim();
+        }
+        out.push({value, label: right || value, color});
+    }
+    return out;
+}
+
+function taskFieldColorFor(cfg: DashTaskFieldCfg, value: string): {label: string; color: string} {
+    const vs = String(value || "").trim();
+    const found = parseTaskFieldMap(cfg.map).find(m => m.value.toLowerCase() === vs.toLowerCase());
+    return {label: found?.label || vs, color: found?.color || "#6b8afd"};
+}
+
+const BUILTIN_TASK_FIELDS = new Set(["text", "task", "completed", "done", "due", "scheduled", "start", "priority", "line", "__line"]);
+
+function frontmatterSetField(content: string, key: string, value: string): string {
+    const nl = content.includes("\r\n") ? "\r\n" : "\n";
+    const safeVal = /[:#\[\]{},&*!|>'"%@`\n\r]/.test(value) || /^\s|\s$/.test(value) ? JSON.stringify(value) : value;
+    const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
+    if (!fmMatch) {
+        return `---${nl}${key}: ${safeVal}${nl}---${nl}${content}`;
+    }
+    const body = fmMatch[1];
+    const rest = content.slice(fmMatch[0].length);
+    const lines = body.split(/\r?\n/);
+    let found = false;
+    const next: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const km = /^([^\s:#][^:]*):(.*)$/.exec(line);
+        if (km && km[1].trim() === key) {
+            found = true;
+            if (!value.trim()) {
+                // 清空值：跳过该行及其块内容
+                while (i + 1 < lines.length && /^\s+/.test(lines[i + 1])) i++;
+                continue;
+            }
+            next.push(`${key}: ${safeVal}`);
+            // 跳过旧的块内容
+            while (i + 1 < lines.length && /^\s+/.test(lines[i + 1])) i++;
+            continue;
+        }
+        next.push(line);
+    }
+    if (!found && value.trim()) next.push(`${key}: ${safeVal}`);
+    return `---${nl}${next.join(nl)}${nl}---${nl}${rest}`;
 }
 
 interface DashStats {
@@ -124,6 +227,23 @@ function miniCalendarHTML(): string {
     const lead = (first.getDay() + 6) % 7; // 周一起始
     const total = new Date(year, month, 0).getDate();
     const totalWeeks = Math.ceil((lead + total) / 7);
+    const icsEvents = cachedIcsEvents();
+    const icsByDay = new Map<string, string[]>();
+    for (const ev of icsEvents) {
+        const s = new Date(ev.start);
+        if (isNaN(s.getTime())) continue;
+        const endMs = Math.max(ev.start, ev.end - (ev.allDay ? 60000 : 0));
+        const e = new Date(endMs);
+        const cur = new Date(s.getFullYear(), s.getMonth(), s.getDate());
+        const last = new Date(e.getFullYear(), e.getMonth(), e.getDate());
+        for (let guard = 0; cur.getTime() <= last.getTime() && guard < 40; guard++) {
+            const k = localDateKey(cur);
+            const arr = icsByDay.get(k) || [];
+            if (!arr.includes(ev.summary)) arr.push(ev.summary);
+            icsByDay.set(k, arr);
+            cur.setDate(cur.getDate() + 1);
+        }
+    }
     const cells: string[] = [];
     let dayNum = 1;
     for (let w = 0; w < totalWeeks; w++) {
@@ -143,8 +263,9 @@ function miniCalendarHTML(): string {
             const hasLog = dashLogDates.has(dateKey);
             const score = count + editCount;
             const level = score === 0 ? 0 : score <= 1 ? 1 : score <= 3 ? 2 : 3;
-            const tip = `${dateKey}${hasLog ? " · 已记录每日记录" : ""} · 新建 ${count} 篇 · 更新 ${editCount} 篇 · 点击记录`;
-            cells.push(`<button type="button" class="syfe-minical__day syfe-minical__day--l${level}${dateKey === todayKey ? " is-today" : ""}${hasLog ? " has-log" : ""}" data-dash-action="minical-day" data-date="${dateKey}" title="${esc(tip)}"><span>${d}</span>${hasLog ? `<i class="syfe-minical__logdot"></i>` : ""}</button>`);
+            const icsList = icsByDay.get(dateKey) || [];
+            const tip = `${dateKey}${hasLog ? " · 已记录每日记录" : ""} · 新建 ${count} 篇 · 更新 ${editCount} 篇${icsList.length ? ` · 日程：${icsList.join("、")}` : ""} · 点击记录`;
+            cells.push(`<button type="button" class="syfe-minical__day syfe-minical__day--l${level}${dateKey === todayKey ? " is-today" : ""}${hasLog ? " has-log" : ""}${icsList.length ? " has-ics" : ""}" data-dash-action="minical-day" data-date="${dateKey}" title="${esc(tip)}"><span>${d}</span>${hasLog ? `<i class="syfe-minical__logdot"></i>` : ""}${icsList.length ? `<i class="syfe-minical__icsdot"></i>` : ""}</button>`);
         }
     }
     const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
@@ -167,6 +288,22 @@ function miniCalendarHTML(): string {
             const label = info.days === 0 ? "今天" : `${info.days} 天后`;
             agendaRows.push(`<div class="syfe-minical__agenda-row" data-dash-action="open-countdown" title="${esc(info.cd.note || info.cd.title)}">
                 <span class="syfe-minical__agenda-date">${esc(label)}</span><span class="syfe-minical__agenda-title">${esc(info.cd.icon || "📅")} ${esc(info.cd.title)}</span>
+            </div>`);
+        }
+        const icsUpcoming = icsEvents
+            .filter(ev => {
+                const dk = localDateKey(new Date(ev.start));
+                return dk >= todayK && dk <= endK && ev.end >= Date.now();
+            })
+            .sort((a, b) => a.start - b.start)
+            .slice(0, 2);
+        for (const ev of icsUpcoming) {
+            const d = new Date(ev.start);
+            const dk = localDateKey(d);
+            const label = dk === todayK ? "今天" : `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+            const tm = ev.allDay ? "全天" : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+            agendaRows.push(`<div class="syfe-minical__agenda-row syfe-minical__agenda-row--ics" title="${esc(ev.summary)}${ev.location ? ` @ ${esc(ev.location)}` : ""}">
+                <span class="syfe-minical__agenda-date">${esc(label)}</span><span class="syfe-minical__agenda-title">📆 ${esc(ev.summary)} <span class="syfe-minical__agenda-time">${esc(tm)}</span></span>
             </div>`);
         }
     } catch {
@@ -1075,16 +1212,44 @@ function dailyLogCardHTML(entries: DailyLogEntry[], summary: DailyLogSummary, st
 }
 
 function taskCardHTML(): string {
+    const cfgs = loadTaskFieldCfg();
+    const bar = `<div class="syfe-dash-taskbar">
+        <span class="syfe-dash-taskbar__label">${cfgs.length ? cfgs.map(c => esc(c.label || c.key)).join(" · ") : "自定义任务字段（未配置）"}</span>
+        <button type="button" class="b3-button b3-button--text" data-dash-action="task-fields-config" title="配置自定义任务字段：映射 frontmatter 字段并以 chip / dot / text / 整行底色 / 发光显示">⚙ 任务字段</button>
+    </div>`;
     if (!taskRows) {
-        if (taskError) return `<div class="syfe-start__dash-empty">${esc(taskError)}</div>`;
-        return `<div class="syfe-start__dash-empty">扫描中…</div>`;
+        if (taskError) return bar + `<div class="syfe-start__dash-empty">${esc(taskError)}</div>`;
+        return bar + `<div class="syfe-start__dash-empty">扫描中…</div>`;
     }
-    if (!taskRows.length) return `<div class="syfe-start__dash-empty">没有未完成任务</div>`;
-    return taskRows.slice(0, 5).map(row => `<div class="syfe-start__dash-row syfe-start__dash-task"
-        data-dash-task-path="${esc(row.path)}" data-dash-task-line="${row.line}" title="${esc(row.text)}">
-        <span class="syfe-start__dash-doc">${esc(row.text)}</span>
-        <span class="syfe-start__dash-time">${esc(row.due || "无日期")}</span>
-    </div>`).join("");
+    if (!taskRows.length) return bar + `<div class="syfe-start__dash-empty">没有未完成任务</div>`;
+    return bar + taskRows.slice(0, 5).map((row, idx) => {
+        const chips: string[] = [];
+        let rowStyle = "";
+        let rowCls = "";
+        for (const cfg of cfgs) {
+            const raw = (row.fields || {})[cfg.key] || "";
+            if (!raw.trim()) continue;
+            const {label, color} = taskFieldColorFor(cfg, raw);
+            if (cfg.style === "tint" && !rowStyle.includes("--dtf-tint")) {
+                rowStyle += `--dtf-tint:${color};`;
+                rowCls += " has-dtf-tint";
+            }
+            if (cfg.style === "glow" && !rowStyle.includes("--dtf-glow")) {
+                rowStyle += `--dtf-glow:${color};`;
+                rowCls += " has-dtf-glow";
+            }
+            const text = cfg.style === "dot" ? `${esc(label)}` : `${esc(cfg.label)}: ${esc(label)}`;
+            chips.push(`<button type="button" class="syfe-dtf syfe-dtf--${cfg.style}" style="--dtf-color:${esc(color)}"
+                data-dash-action="task-field-edit" data-task-idx="${idx}" data-field-key="${esc(cfg.key)}"
+                title="${esc(cfg.label)}（${esc(cfg.key)}）= ${esc(raw)} · 点击修改">${cfg.style === "dot" ? `<i class="syfe-dtf-dot"></i>` : ""}${text}</button>`);
+        }
+        return `<div class="syfe-start__dash-row syfe-start__dash-task${rowCls}"
+            data-dash-task-path="${esc(row.path)}" data-dash-task-line="${row.line}" title="${esc(row.text)}"${rowStyle ? ` style="${rowStyle}"` : ""}>
+            <span class="syfe-start__dash-doc">${esc(row.text)}</span>
+            <span class="syfe-start__dash-time">${esc(row.due || "无日期")}</span>
+            ${chips.length ? `<span class="syfe-dash-task-fields">${chips.join("")}</span>` : ""}
+        </div>`;
+    }).join("");
 }
 
 function countdownCardHTML(): string {
@@ -1122,14 +1287,21 @@ async function loadDashboardTasks(plugin: any): Promise<void> {
     const el = document.getElementById("syfe-dash-tasks");
     if (el) el.innerHTML = taskCardHTML();
     try {
-        const result = await plugin.runPropertyQuery("TASK WHERE !completed SORT due ASC LIMIT 5");
-        taskRows = (result?.rows || []).map((row: any) => ({
-            text: String(row.cells?.[0] || ""),
-            due: String(row.cells?.[1] || ""),
-            completed: String(row.cells?.[2] || ""),
-            path: String(row.note?.path || ""),
-            line: Number(row.line) || 0,
-        })).filter((row: DashTaskRow) => row.text && row.path);
+        const extraKeys = loadTaskFieldCfg().map(c => c.key).filter(k => k !== "text" && k !== "due" && k !== "completed");
+        const query = `TASK text, due, completed${extraKeys.length ? ", " + extraKeys.join(", ") : ""} WHERE !completed SORT due ASC LIMIT 5`;
+        const result = await plugin.runPropertyQuery(query);
+        taskRows = (result?.rows || []).map((row: any) => {
+            const fields: Record<string, string> = {};
+            for (let i = 0; i < extraKeys.length; i++) fields[extraKeys[i]] = String(row.cells?.[3 + i] || "");
+            return {
+                text: String(row.cells?.[0] || ""),
+                due: String(row.cells?.[1] || ""),
+                completed: String(row.cells?.[2] || ""),
+                path: String(row.note?.path || ""),
+                line: Number(row.line) || 0,
+                fields,
+            };
+        }).filter((row: DashTaskRow) => row.text && row.path);
         taskLoadedAt = Date.now();
     } catch (e) {
         taskError = `任务扫描失败：${(e as Error)?.message || e}`;
@@ -1263,6 +1435,10 @@ interface DashLayoutItem {
     wide?: boolean;
     /** 固定到仪表盘顶部并保持可见 */
     pinned?: boolean;
+    /** 多视图：本卡片持有的全部视图（第一项恒为主 key） */
+    views?: string[];
+    /** 当前激活的视图 key；缺省为主 key */
+    activeView?: string;
 }
 
 interface DashCardDef {
@@ -1459,9 +1635,22 @@ function normalizeLayoutItems(saved: any): DashLayoutItem[] {
         const key = String(item?.key || "");
         const def = byKey.get(key);
         if (!def || seen.has(key)) continue;
+        const views: string[] = [key];
+        const rawViews = Array.isArray(item?.views) ? item.views : [];
+        for (const v of rawViews) {
+            const vk = String(v || "");
+            if (!vk || vk === key || !byKey.has(vk) || seen.has(vk) || views.includes(vk)) continue;
+            views.push(vk);
+            seen.add(vk);
+        }
         seen.add(key);
         const wide = typeof item?.wide === "boolean" ? item.wide : !!def.wide;
-        out.push({key, hidden: item?.hidden === true, wide, pinned: item?.pinned === true});
+        const activeRaw = String(item?.activeView || "");
+        const activeView = views.includes(activeRaw) ? activeRaw : key;
+        const next: DashLayoutItem = {key, hidden: item?.hidden === true, wide, pinned: item?.pinned === true};
+        if (views.length > 1) next.views = views;
+        if (activeView !== key) next.activeView = activeView;
+        out.push(next);
     }
     for (const def of DASH_CARD_DEFS) {
         if (!seen.has(def.key)) out.push({key: def.key, hidden: false, wide: !!def.wide});
@@ -1722,12 +1911,20 @@ function saveDashLayoutFromDom(): void {
     if (!root) return;
     const cards = Array.from(root.querySelectorAll<HTMLElement>("[data-dash-card]"));
     const layout: DashLayoutItem[] = cards
-        .map(card => ({
-            key: card.dataset.dashCard || "",
-            hidden: card.dataset.hidden === "true",
-            wide: card.dataset.wide === "true",
-            pinned: card.dataset.pinned === "true",
-        }))
+        .map(card => {
+            const key = card.dataset.dashCard || "";
+            const views = (card.dataset.dashViews || "").split(",").map(s => s.trim()).filter(Boolean);
+            const activeView = card.dataset.dashActiveView || "";
+            const item: DashLayoutItem = {
+                key,
+                hidden: card.dataset.hidden === "true",
+                wide: card.dataset.wide === "true",
+                pinned: card.dataset.pinned === "true",
+            };
+            if (views.length > 1) item.views = views;
+            if (activeView && activeView !== key && views.includes(activeView)) item.activeView = activeView;
+            return item;
+        })
         .filter(item => !!item.key);
     const panels = loadPanelsState();
     activeDashPanel(panels).cards = layout;
@@ -1756,8 +1953,14 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
     const hidden = item.hidden;
     const wide = typeof item.wide === "boolean" ? item.wide : !!def.wide;
     const pinned = item.pinned === true;
-    const hint = def.hint ? ` <span class="syfe-start__dash-hint">${esc(def.hint)}</span>` : "";
-    const cs = cardStyles?.[def.key];
+    const byKey = new Map(DASH_CARD_DEFS.map(d => [d.key, d]));
+    const attached = (item.views && item.views.length ? item.views : [def.key])
+        .filter((k, i, arr) => byKey.has(k) && arr.indexOf(k) === i);
+    if (!attached.includes(def.key)) attached.unshift(def.key);
+    const activeKey = item.activeView && attached.includes(item.activeView) ? item.activeView : def.key;
+    const activeDef = byKey.get(activeKey) || def;
+    const hint = activeDef.hint ? ` <span class="syfe-start__dash-hint">${esc(activeDef.hint)}</span>` : "";
+    const cs = cardStyles?.[activeKey] || cardStyles?.[def.key];
     const styleBits: string[] = [];
     if (cs?.bgColor || cs?.opacity !== undefined) {
         const alpha = Math.round((cs.opacity !== undefined ? cs.opacity : 1) * 100);
@@ -1767,7 +1970,14 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
     if (cs?.blur !== undefined) styleBits.push(`--syfe-dash-card-blur:${cs.blur}px;`);
     if (cs?.radius !== undefined) styleBits.push(`--syfe-dash-card-radius:${cs.radius}px;`);
     const styleAttr = styleBits.length ? ` style="${styleBits.join("")}"` : "";
-    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}${styleBits.length ? " has-card-style" : ""}${pinned ? " is-pinned" : ""}" data-dash-card="${esc(def.key)}" data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" data-pinned="${pinned ? "true" : "false"}" draggable="false"${styleAttr}>
+    const viewsAttr = attached.length > 1 ? ` data-dash-views="${esc(attached.join(","))}"` : "";
+    const switcher = attached.length > 1
+        ? `<div class="syfe-dash-card-views">${attached.map(k => {
+            const vd = byKey.get(k);
+            return `<button type="button" class="syfe-dash-viewtab${k === activeKey ? " is-active" : ""}" data-dash-action="dash-card-view" data-view-key="${esc(k)}" title="切换到「${esc(vd?.title || k)}」">${esc(vd?.title || k)}</button>`;
+        }).join("")}</div>`
+        : "";
+    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}${styleBits.length ? " has-card-style" : ""}${pinned ? " is-pinned" : ""}${attached.length > 1 ? " has-card-views" : ""}" data-dash-card="${esc(def.key)}" data-dash-active-view="${esc(activeKey)}"${viewsAttr} data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" data-pinned="${pinned ? "true" : "false"}" draggable="false"${styleAttr}>
         <div class="syfe-dash-card-tools">
             <span class="syfe-dash-card-drag" title="拖动卡片调整顺序（自由画布下可拖动定位）">⠿</span>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-up" title="上移">↑</button>
@@ -1775,10 +1985,11 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-wide" title="切换单列 / 双列宽度">${wide ? "常规" : "加宽"}</button>
             <button type="button" class="b3-button b3-button--text syfe-dash-pin${pinned ? " is-active" : ""}" data-dash-action="dash-pin" title="${pinned ? "取消固定" : "固定到顶部并保持可见"}">${pinned ? "📌" : "📍"}</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-style" title="自定义这张卡的背景 / 毛玻璃 / 圆角">🎨</button>
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-views" title="多视图：把其他卡片并入本卡片切换显示">🗂</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-hide" title="显示 / 隐藏卡片">${hidden ? "显示" : "隐藏"}</button>
         </div>
-        <div class="syfe-start__dash-title">${esc(def.title)}${hint}</div>
-        ${def.body(plugin)}
+        <div class="syfe-dash-card-head">${switcher}<div class="syfe-start__dash-title">${esc(activeDef.title)}${hint}</div></div>
+        ${activeDef.body(plugin)}
         <span class="syfe-dash-card-resize" data-dash-resize title="自由画布下拖动调整宽度"></span>
     </div>`;
 }
@@ -2340,6 +2551,222 @@ function openDashAppearanceDialog(plugin: any): void {
     });
 }
 
+function openTaskFieldsDialog(plugin: any): void {
+    const cfgs = loadTaskFieldCfg();
+    const slots = 4;
+    const rows: string[] = [];
+    for (let i = 0; i < slots; i++) {
+        const c = cfgs[i];
+        rows.push(`<div class="syfe-dtf-row" data-dtf-row>
+            <div class="syfe-dtf-row-top">
+                <input class="b3-text-field" data-dtf-key placeholder="frontmatter 字段，如 project / priority" value="${esc(c?.key || "")}">
+                <input class="b3-text-field" data-dtf-label placeholder="显示名（可选）" value="${esc(c?.label || "")}">
+                <select class="b3-select" data-dtf-style>
+                    ${TASK_FIELD_STYLES.map(s => `<option value="${s.id}"${s.id === (c?.style || "chip") ? " selected" : ""}>${s.label}</option>`).join("")}
+                </select>
+            </div>
+            <textarea class="b3-text-field syfe-dtf-map" data-dtf-map rows="2" placeholder="值=标签:颜色，每行一条。如 urgent=紧急:#ef4444">${esc(c?.map || "")}</textarea>
+        </div>`);
+    }
+    const dlg = new Dialog({
+        title: "自定义任务字段",
+        width: "560px",
+        content: `<div class="b3-dialog__content syfe-clock-settings syfe-dtf-dialog">
+            <div class="syfe-clock-setting-hint">读取任务 frontmatter 字段并显示在仪表盘任务卡上；最多 4 个字段。点击卡片上的值可直接修改并写回 frontmatter。样式可选 chip / dot / text / 整行底色 tint / 整行发光 glow；映射里未列出的值使用默认颜色。</div>
+            <div class="syfe-dtf-rows">${rows.join("")}</div>
+            <div class="syfe-clock-setting-actions">
+                <button class="b3-button b3-button--text" id="syfe-dtf-save">保存</button>
+                <button class="b3-button b3-button--cancel" id="syfe-dtf-cancel">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    root.querySelector("#syfe-dtf-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-dtf-save")?.addEventListener("click", async () => {
+        const next: DashTaskFieldCfg[] = [];
+        const seen = new Set<string>();
+        let invalid = "";
+        root.querySelectorAll<HTMLElement>("[data-dtf-row]").forEach(rowEl => {
+            const key = (rowEl.querySelector("[data-dtf-key]") as HTMLInputElement | null)?.value.trim() || "";
+            if (!key) return;
+            if (!/^[\w\u4e00-\u9fa5.\-]+$/.test(key)) {
+                invalid = key;
+                return;
+            }
+            if (seen.has(key) || next.length >= 4) return;
+            seen.add(key);
+            const label = (rowEl.querySelector("[data-dtf-label]") as HTMLInputElement | null)?.value.trim() || key;
+            const style = (rowEl.querySelector("[data-dtf-style]") as HTMLSelectElement | null)?.value || "chip";
+            const map = (rowEl.querySelector("[data-dtf-map]") as HTMLTextAreaElement | null)?.value || "";
+            next.push({key, label, style: (TASK_FIELD_STYLES.some(s => s.id === style) ? style : "chip") as DashTaskFieldCfg["style"], map});
+        });
+        if (invalid) {
+            showMessage(`字段名「${invalid}」只能包含字母、数字、下划线、连字符、点和中文`, 3000, "error");
+            return;
+        }
+        saveTaskFieldCfg(next);
+        dlg.destroy();
+        taskRows = null;
+        taskLoadedAt = 0;
+        taskError = "";
+        rerenderDashboardSection(plugin);
+        await loadDashboardTasks(plugin);
+    });
+}
+
+function openTaskFieldEditDialog(plugin: any, taskIdx: number, fieldKey: string): void {
+    const row = taskRows?.[taskIdx];
+    const cfg = loadTaskFieldCfg().find(c => c.key === fieldKey);
+    if (!row || !cfg) return;
+    const cur = (row.fields || {})[fieldKey] || "";
+    const builtin = BUILTIN_TASK_FIELDS.has(fieldKey.toLowerCase());
+    const mapped = parseTaskFieldMap(cfg.map);
+    if (builtin) {
+        const info = new Dialog({
+            title: `修改 ${cfg.label}`,
+            width: "400px",
+            content: `<div class="b3-dialog__content syfe-clock-settings">
+                <div class="syfe-clock-setting-hint">「${esc(cfg.key)}」是任务内建字段，请直接在规划器或任务原文中编辑。</div>
+                <div class="syfe-clock-setting-actions"><button class="b3-button b3-button--cancel" id="syfe-dtf-edit-close">关闭</button></div>
+            </div>`,
+        });
+        info.element.querySelector("#syfe-dtf-edit-close")?.addEventListener("click", () => info.destroy());
+        return;
+    }
+    const dlg = new Dialog({
+        title: `修改 ${cfg.label}`,
+        width: "440px",
+        content: `<div class="b3-dialog__content syfe-clock-settings syfe-dtf-edit-dialog">
+            <div class="syfe-clock-setting-hint">任务：${esc(row.text)}<br>字段 <code>${esc(cfg.key)}</code> 将写入文档 frontmatter。</div>
+            <input class="b3-text-field" id="syfe-dtf-val" list="syfe-dtf-val-list" value="${esc(cur)}" placeholder="留空则清除该字段">
+            <datalist id="syfe-dtf-val-list">${mapped.map(m => `<option value="${esc(m.value)}">${esc(m.label)}</option>`).join("")}</datalist>
+            ${mapped.length ? `<div class="syfe-dtf-edit-opts">${mapped.map(m => `<button type="button" class="syfe-dtf syfe-dtf--chip" style="--dtf-color:${esc(m.color || "#6b8afd")}" data-dtf-pick="${esc(m.value)}">${esc(m.label)}</button>`).join("")}</div>` : ""}
+            <div class="syfe-clock-setting-actions">
+                <button class="b3-button b3-button--text" id="syfe-dtf-edit-save">保存</button>
+                <button class="b3-button b3-button--cancel" id="syfe-dtf-edit-cancel">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    root.querySelectorAll<HTMLElement>("[data-dtf-pick]").forEach(btn => btn.addEventListener("click", () => {
+        const inp = root.querySelector("#syfe-dtf-val") as HTMLInputElement | null;
+        if (inp) inp.value = btn.dataset.dtfPick || "";
+    }));
+    root.querySelector("#syfe-dtf-edit-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-dtf-edit-save")?.addEventListener("click", async () => {
+        const val = (root.querySelector("#syfe-dtf-val") as HTMLInputElement | null)?.value.trim() || "";
+        try {
+            const content = await readTextFile(row.path);
+            const next = frontmatterSetField(content, fieldKey, val);
+            await writeFile(row.path, next);
+            dlg.destroy();
+            taskRows = null;
+            taskLoadedAt = 0;
+            taskError = "";
+            rerenderDashboardSection(plugin);
+            await loadDashboardTasks(plugin);
+            showMessage(`已更新 ${cfg.label}`, 2000);
+        } catch (e) {
+            showMessage(`写入失败：${(e as Error)?.message || e}`, 3500, "error");
+        }
+    });
+}
+
+function openDashCardViewsDialog(plugin: any, primaryKey: string): void {
+    const st = loadPanelsState();
+    const panel = activeDashPanel(st);
+    const item = panel.cards.find(c => c.key === primaryKey);
+    const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
+    const primaryDef = byKey.get(primaryKey);
+    if (!item || !primaryDef) return;
+    const current = (item.views && item.views.length ? item.views : [primaryKey]).filter(k => byKey.has(k));
+    if (!current.includes(primaryKey)) current.unshift(primaryKey);
+    const extraElsewhere = new Set<string>();
+    for (const c of panel.cards) {
+        if (c.key === primaryKey || !c.views) continue;
+        for (const v of c.views) if (v !== c.key) extraElsewhere.add(v);
+    }
+    const available = DASH_CARD_DEFS.filter(def => def.key !== primaryKey && !current.includes(def.key) && !extraElsewhere.has(def.key));
+    const dlg = new Dialog({
+        title: `多视图卡片 · ${primaryDef.title}`,
+        width: "460px",
+        content: `<div class="b3-dialog__content syfe-clock-settings syfe-dash-views-dialog">
+            <div class="syfe-dap-sep">当前视图（取消勾选可恢复为独立卡片）</div>
+            <div class="syfe-dash-views-list">
+                ${current.map(k => {
+                    const def = byKey.get(k);
+                    const isPrimary = k === primaryKey;
+                    return `<label class="syfe-dash-views-item"><input type="checkbox" ${isPrimary ? "checked disabled" : `checked data-dcv-remove="${esc(k)}"`}><span>${esc(def?.title || k)}${isPrimary ? " <em>主视图</em>" : ""}</span></label>`;
+                }).join("")}
+            </div>
+            <div class="syfe-dap-sep">把其他卡片并入本卡片</div>
+            <select class="b3-select syfe-dash-views-add" id="syfe-dcv-add" multiple size="7">
+                ${available.map(def => `<option value="${esc(def.key)}">${esc(def.title)}${def.hint ? ` · ${esc(def.hint)}` : ""}</option>`).join("") || `<option disabled>没有可合并的独立卡片</option>`}
+            </select>
+            <div class="syfe-clock-setting-hint">按住 Ctrl / Shift 可多选。合并后卡片的全部内容会作为可切换视图显示在本卡片内；取消已有视图会把它放回独立卡片。</div>
+            <div class="syfe-clock-setting-actions">
+                <button class="b3-button b3-button--text" id="syfe-dcv-save">保存</button>
+                <button class="b3-button b3-button--cancel" id="syfe-dcv-cancel">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    root.querySelector("#syfe-dcv-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-dcv-save")?.addEventListener("click", () => {
+        const removeKeys = Array.from(root.querySelectorAll<HTMLInputElement>("[data-dcv-remove]:not(:checked)")).map(el => el.dataset.dcvRemove || "");
+        const addSel = root.querySelector("#syfe-dcv-add") as HTMLSelectElement | null;
+        const addKeys = addSel ? Array.from(addSel.selectedOptions).map(o => o.value).filter(Boolean) : [];
+        const cur = loadPanelsState();
+        const cp = activeDashPanel(cur);
+        const target = cp.cards.find(c => c.key === primaryKey);
+        if (!target) return;
+        let views = (target.views && target.views.length ? target.views : [primaryKey]).filter(k => k === primaryKey || !removeKeys.includes(k));
+        if (!views.includes(primaryKey)) views.unshift(primaryKey);
+        for (const rk of removeKeys) {
+            if (!byKey.has(rk) || rk === primaryKey) continue;
+            if (!cp.cards.some(c => c.key === rk)) {
+                const def = byKey.get(rk);
+                const at = cp.cards.indexOf(target);
+                cp.cards.splice(at >= 0 ? at + 1 : cp.cards.length, 0, {key: rk, hidden: false, wide: !!def?.wide});
+            }
+        }
+        for (const ak of addKeys) {
+            if (!byKey.has(ak) || ak === primaryKey || views.includes(ak)) continue;
+            const idx = cp.cards.findIndex(c => c.key === ak);
+            if (idx >= 0) {
+                const old = cp.cards[idx];
+                const oldExtras = (old.views || []).filter(v => v !== old.key && v !== ak && !views.includes(v));
+                cp.cards.splice(idx, 1);
+                for (const oe of oldExtras) {
+                    if (byKey.has(oe) && !cp.cards.some(c => c.key === oe)) {
+                        const def = byKey.get(oe);
+                        cp.cards.splice(Math.min(idx, cp.cards.length), 0, {key: oe, hidden: false, wide: !!def?.wide});
+                    }
+                }
+            }
+            for (const c of cp.cards) {
+                if (c.key === primaryKey || !c.views) continue;
+                c.views = c.views.filter(v => v !== ak);
+                if (c.activeView === ak) delete c.activeView;
+                if (c.views.length <= 1) {
+                    delete c.views;
+                    delete c.activeView;
+                }
+            }
+            views.push(ak);
+        }
+        if (views.length > 1) target.views = views;
+        else {
+            delete target.views;
+            delete target.activeView;
+        }
+        if (target.activeView && !views.includes(target.activeView)) delete target.activeView;
+        savePanelsState(cur);
+        dlg.destroy();
+        rerenderDashboardSection(plugin);
+    });
+}
+
 function openDashCardStyleDialog(plugin: any, cardKey: string): void {
     if (!cardKey) return;
     const cur = (activeDashPanel().cardStyles || {})[cardKey] || {};
@@ -2797,6 +3224,40 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
         if (action === "dash-card-style") {
             const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
             openDashCardStyleDialog(plugin, card?.dataset.dashCard || "");
+            return true;
+        }
+        if (action === "task-fields-config") {
+            openTaskFieldsDialog(plugin);
+            return true;
+        }
+        if (action === "task-field-edit") {
+            openTaskFieldEditDialog(plugin, Number(actionEl.dataset.taskIdx) || 0, actionEl.dataset.fieldKey || "");
+            return true;
+        }
+        if (action === "dash-card-views") {
+            const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
+            openDashCardViewsDialog(plugin, card?.dataset.dashCard || "");
+            return true;
+        }
+        if (action === "dash-card-view") {
+            const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
+            const primary = card?.dataset.dashCard || "";
+            const viewKey = actionEl.dataset.viewKey || "";
+            if (!primary || !viewKey) return true;
+            const st = loadPanelsState();
+            const panel = activeDashPanel(st);
+            const item = panel.cards.find(c => c.key === primary);
+            if (item) {
+                const views = item.views && item.views.length ? item.views : [primary];
+                if (views.includes(viewKey)) {
+                    if (viewKey === primary) delete item.activeView;
+                    else item.activeView = viewKey;
+                    savePanelsState(st);
+                }
+            }
+            rerenderDashboardSection(plugin);
+            if (viewKey === "tasks") void loadDashboardTasks(plugin);
+            if (viewKey === "calendar") void loadMiniMonthActivity();
             return true;
         }
         if (action === "panel-add") {
