@@ -22133,6 +22133,87 @@ span.syfe-cm-properties__star {
     width: 100%;
 }
 
+/* Hearth 嵌入笔记 / 图片增强 */
+.syfe-extra-embed-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 0;
+    font-size: 12px;
+}
+.syfe-extra-embed-tools label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+}
+.syfe-extra-embed-tools select {
+    font-size: 12px;
+    padding: 2px 6px;
+    height: auto;
+    min-height: 24px;
+}
+.syfe-extra-embed-zoom {
+    min-width: 44px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.8;
+}
+.syfe-extra-embed-editor {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    font-family: var(--b3-font-family-code, monospace);
+    font-size: 12px;
+    line-height: 1.5;
+}
+.syfe-extra-embed-zoom {
+    line-height: 1.55;
+}
+.syfe-extra-embed-img {
+    position: relative;
+}
+.syfe-extra-embed-img[data-fit="contain"] img,
+.syfe-extra-embed-img[data-fit="cover"] img,
+.syfe-extra-embed-img[data-fit="fill"] img {
+    width: 100%;
+    height: 220px;
+    max-height: 220px;
+}
+.syfe-extra-embed-img[data-fit="contain"] img { object-fit: contain; }
+.syfe-extra-embed-img[data-fit="cover"] img { object-fit: cover; }
+.syfe-extra-embed-img[data-fit="fill"] img { object-fit: fill; }
+.syfe-extra-embed-img[data-fit="none"] {
+    justify-content: flex-start;
+    align-items: flex-start;
+    overflow: auto;
+    max-height: 260px;
+}
+.syfe-extra-embed-img[data-fit="none"] img {
+    max-width: none;
+    max-height: none;
+    flex: none;
+}
+.syfe-extra-embed-img[data-anchor="top-left"] { justify-content: flex-start; align-items: flex-start; }
+.syfe-extra-embed-img[data-anchor="top-center"] { justify-content: center; align-items: flex-start; }
+.syfe-extra-embed-img[data-anchor="top-right"] { justify-content: flex-end; align-items: flex-start; }
+.syfe-extra-embed-img[data-anchor="center-left"] { justify-content: flex-start; align-items: center; }
+.syfe-extra-embed-img[data-anchor="center"] { justify-content: center; align-items: center; }
+.syfe-extra-embed-img[data-anchor="center-right"] { justify-content: flex-end; align-items: center; }
+.syfe-extra-embed-img[data-anchor="bottom-left"] { justify-content: flex-start; align-items: flex-end; }
+.syfe-extra-embed-img[data-anchor="bottom-center"] { justify-content: center; align-items: flex-end; }
+.syfe-extra-embed-img[data-anchor="bottom-right"] { justify-content: flex-end; align-items: flex-end; }
+.syfe-extra-embed-img[data-anchor="top-left"] img { object-position: left top; }
+.syfe-extra-embed-img[data-anchor="top-center"] img { object-position: center top; }
+.syfe-extra-embed-img[data-anchor="top-right"] img { object-position: right top; }
+.syfe-extra-embed-img[data-anchor="center-left"] img { object-position: left center; }
+.syfe-extra-embed-img[data-anchor="center"] img { object-position: center center; }
+.syfe-extra-embed-img[data-anchor="center-right"] img { object-position: right center; }
+.syfe-extra-embed-img[data-anchor="bottom-left"] img { object-position: left bottom; }
+.syfe-extra-embed-img[data-anchor="bottom-center"] img { object-position: center bottom; }
+.syfe-extra-embed-img[data-anchor="bottom-right"] img { object-position: right bottom; }
+
 .syfe-extra-embed-frame {
     width: 100%;
     height: 300px;
