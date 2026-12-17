@@ -22,6 +22,8 @@ export interface StructuredOptions {
 
 export interface StructuredHandle {
     getValue(): string;
+    /** 整篇替换文档（自动保存时链接转换等场景重建结构；不进入逐块撤销栈）。 */
+    setValue(md: string): boolean;
     dispose(): void;
     revealLine(line: number, focus?: boolean): void;
     focus(): void;
@@ -249,6 +251,17 @@ export function createStructuredEditor(contentEl: HTMLElement, opts: StructuredO
     return {
         view,
         getValue: () => serializeDoc(view.state),
+        setValue: (md: string): boolean => {
+            try {
+                const nextDoc = buildDoc(md ?? "").doc;
+                const nextState = EditorState.create({doc: nextDoc, plugins: view.state.plugins});
+                view.updateState(nextState);
+                opts.onInput?.();
+                return true;
+            } catch {
+                return false;
+            }
+        },
         focus: () => view.focus(),
         insertAtCursor: (md: string) => {
             const {state} = view;

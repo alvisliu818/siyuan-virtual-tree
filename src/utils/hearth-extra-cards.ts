@@ -1,6 +1,6 @@
 // Hearth 扩展卡片：文件夹 / 书签 / 搜索 / 今日笔记 / 周期笔记 / 双链 / 目标 / 专注 /
 // 日程 / 间隔重复 / Git / 词典 / 网页 / 文件预览 / 幻灯片 / 模板 / 宠物，以及外部数据源（天气/RSS/行情）。
-import {showMessage} from "siyuan";
+import {Dialog, showMessage} from "siyuan";
 import {mkdir, querySQL, readTextFile, writeFile} from "../api/file";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {basename, dirname, joinPath, normalizePath} from "./path";
@@ -14,6 +14,16 @@ import {listPluginCommands, rankCommands, runPluginCommand} from "./command-regi
 import {resolveInstant, type InstantAnswer} from "./instant-answer";
 import {normalizeTag} from "./siyuan-tags";
 import {refreshSpacedRepetition} from "../extensions/spaced-repetition";
+import {
+    fetchJiraIssues,
+    jiraConfigured,
+    loadJiraCache,
+    loadJiraConfig,
+    saveJiraCache,
+    saveJiraConfig,
+    type JiraConfig,
+    type JiraIssue,
+} from "./jira-card";
 import {ensureSiyuanLute} from "./lute-guard";
 import {
     FEED_LS,
@@ -397,6 +407,7 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "market": return marketCardInnerHTML();
         case "ics": return icsCardInnerHTML();
         case "tension": return tensionCardInnerHTML();
+        case "jira": return jiraCardInnerHTML();
         case "web": return webHTML();
         case "fileview": return fileviewHTML();
         case "embed": return embedHTML();
@@ -622,6 +633,7 @@ export async function refreshHearthExtraCards(plugin: any): Promise<void> {
     void loadFolders();
     void loadLinks();
     if (document.querySelector("[data-extra-field='search']")) void runSearch(plugin);
+    if (document.querySelector("#syfe-extra-jira")) void refreshJira(false);
     if (plugin) {
         void loadSrs(plugin);
         void loadGit();
@@ -1076,6 +1088,14 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         window.open("https://kite.kagi.com/?view=chaos", "_blank");
         return true;
     }
+    if (action === "jira-settings") {
+        openJiraSettingsDialog();
+        return true;
+    }
+    if (action === "jira-refresh") {
+        void refreshJira(true);
+        return true;
+    }
     if (action === "web-load") {
         const input = document.querySelector("[data-extra-field='webUrl']") as HTMLInputElement | null;
         let url = (input?.value || "").trim();
@@ -1152,4 +1172,132 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         return true;
     }
     return false;
+}
+// —— Hearth Jira 待办卡 ——
+
+let jiraBusy = false;
+
+function jiraRowHTML(issue: JiraIssue): string {
+    const cat = issue.statusCategory === "done" ? " is-done" : issue.statusCategory === "indeterminate" ? " is-doing" : "";
+    return `<div class="syfe-start__dash-row syfe-extra-jira-row" data-extra-action="open-url" data-url="${escAttr(issue.url)}" title="${escAttr(`${issue.key} · ${issue.summary}`)}">
+        <span class="syfe-extra-jira-key">${esc(issue.key)}</span>
+        <span class="syfe-start__dash-doc syfe-extra-jira-summary">${esc(issue.summary || "(无标题)")}</span>
+        ${issue.status ? `<span class="syfe-extra-jira-status${cat}">${esc(issue.status)}</span>` : ""}
+    </div>`;
+}
+
+function jiraListHTML(issues: JiraIssue[]): string {
+    if (!issues.length) return `<div class="syfe-start__dash-empty">当前 JQL 没有匹配的 Jira 事项</div>`;
+    return `<div class="syfe-extra-jira-list">${issues.slice(0, 20).map(jiraRowHTML).join("")}</div>`;
+}
+
+function jiraCardInnerHTML(): string {
+    const cfg = loadJiraConfig();
+    if (!jiraConfigured(cfg)) {
+        return `<div id="syfe-extra-jira" class="syfe-extra-jira">
+            <div class="syfe-start__dash-empty">尚未配置 Jira：填写站点地址、账号与 Token 后显示待办事项</div>
+            <button class="b3-button b3-button--outline syfe-extra-jira-btn" data-extra-action="jira-settings">配置 Jira</button>
+        </div>`;
+    }
+    const cache = loadJiraCache();
+    return `<div id="syfe-extra-jira" class="syfe-extra-jira">
+        <div class="syfe-extra-jira-head">
+            <span class="syfe-start__dash-time">JQL · ${esc(cfg.jql.length > 48 ? cfg.jql.slice(0, 48) + "…" : cfg.jql)}</span>
+            <span class="fn__flex-1"></span>
+            <button class="syfe-extra-jira-link" data-extra-action="jira-refresh" title="刷新 Jira 待办">刷新</button>
+            <button class="syfe-extra-jira-link" data-extra-action="jira-settings" title="修改 Jira 配置">设置</button>
+        </div>
+        <div id="syfe-extra-jira-list">${cache ? jiraListHTML(cache.issues) : `<div class="syfe-start__dash-empty">正在读取 Jira…</div>`}</div>
+    </div>`;
+}
+
+async function refreshJira(force: boolean): Promise<void> {
+    const cfg = loadJiraConfig();
+    if (!jiraConfigured(cfg)) {
+        const root = document.getElementById("syfe-extra-jira");
+        if (root) root.outerHTML = jiraCardInnerHTML();
+        return;
+    }
+    const cache = loadJiraCache();
+    if (!force && cache && Date.now() - cache.time < 5 * 60 * 1000) {
+        setHTML("syfe-extra-jira-list", jiraListHTML(cache.issues));
+        return;
+    }
+    if (jiraBusy) return;
+    jiraBusy = true;
+    setHTML("syfe-extra-jira-list", `<div class="syfe-start__dash-empty">正在查询 Jira…</div>`);
+    try {
+        const issues = await fetchJiraIssues(cfg);
+        saveJiraCache(issues);
+        setHTML("syfe-extra-jira-list", jiraListHTML(issues));
+    } catch (e) {
+        setHTML("syfe-extra-jira-list", `<div class="syfe-start__dash-empty">Jira 查询失败：${esc((e as Error)?.message || e)}</div>
+            <button class="b3-button b3-button--outline syfe-extra-jira-btn" data-extra-action="jira-settings">修改 Jira 配置</button>`);
+    } finally {
+        jiraBusy = false;
+    }
+}
+
+function openJiraSettingsDialog(): void {
+    const cur = loadJiraConfig();
+    const dialog = new Dialog({
+        title: "配置 Jira 待办卡",
+        width: "560px",
+        height: "520px",
+        content: `<div class="b3-dialog__content syfe-jira-dialog">
+            <div class="syfe-orphan__hint">按 JQL 查询 Jira 事项并显示在今日概览；配置与 Token 只保存在本机浏览器存储中。</div>
+            <label class="syfe-jira-row"><span>站点地址</span><input class="b3-text-field fn__flex-1" id="syfe-jira-host" placeholder="https://your-team.atlassian.net" value="${escAttr(cur.host)}" /></label>
+            <label class="syfe-jira-row"><span>认证方式</span><select class="b3-select fn__flex-1" id="syfe-jira-auth">
+                <option value="cloud"${cur.authMode === "cloud" ? " selected" : ""}>Jira Cloud（邮箱 + API Token，Basic）</option>
+                <option value="pat"${cur.authMode === "pat" ? " selected" : ""}>Jira Server / DC（Personal Access Token，Bearer）</option>
+            </select></label>
+            <label class="syfe-jira-row"><span>邮箱 / 账号</span><input class="b3-text-field fn__flex-1" id="syfe-jira-email" placeholder="Cloud 必填，如 you@example.com" value="${escAttr(cur.email)}" /></label>
+            <label class="syfe-jira-row"><span>Token</span><input type="password" class="b3-text-field fn__flex-1" id="syfe-jira-token" autocomplete="off" placeholder="API Token 或 PAT" value="${escAttr(cur.token)}" /></label>
+            <label class="syfe-jira-row syfe-jira-row--top"><span>JQL</span><textarea class="b3-text-field fn__flex-1" id="syfe-jira-jql" rows="3">${esc(cur.jql)}</textarea></label>
+            <label class="syfe-jira-row"><span>最多条数</span><input type="number" min="1" max="50" class="b3-text-field" style="width:90px" id="syfe-jira-max" value="${cur.maxResults}" /></label>
+            <div class="syfe-jira-bar"><span class="syfe-orphan__status" id="syfe-jira-status">保存后会立即按 JQL 查询</span><span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline" id="syfe-jira-save">保存并刷新</button>
+            </div>
+        </div>`,
+    });
+    const hostEl = dialog.element.querySelector("#syfe-jira-host") as HTMLInputElement;
+    const authEl = dialog.element.querySelector("#syfe-jira-auth") as HTMLSelectElement;
+    const emailEl = dialog.element.querySelector("#syfe-jira-email") as HTMLInputElement;
+    const tokenEl = dialog.element.querySelector("#syfe-jira-token") as HTMLInputElement;
+    const jqlEl = dialog.element.querySelector("#syfe-jira-jql") as HTMLTextAreaElement;
+    const maxEl = dialog.element.querySelector("#syfe-jira-max") as HTMLInputElement;
+    const statusEl = dialog.element.querySelector("#syfe-jira-status") as HTMLElement;
+    dialog.element.querySelector("#syfe-jira-save")?.addEventListener("click", () => {
+        const cfg: JiraConfig = {
+            host: hostEl.value.trim(),
+            authMode: authEl.value === "pat" ? "pat" : "cloud",
+            email: emailEl.value.trim(),
+            token: tokenEl.value.trim(),
+            jql: jqlEl.value.trim(),
+            maxResults: Number(maxEl.value) || 12,
+        };
+        if (!cfg.host) {
+            statusEl.textContent = "请填写 Jira 站点地址";
+            return;
+        }
+        if (!cfg.token) {
+            statusEl.textContent = "请填写 API Token 或 PAT";
+            return;
+        }
+        if (cfg.authMode === "cloud" && !cfg.email) {
+            statusEl.textContent = "Jira Cloud 需要填写邮箱";
+            return;
+        }
+        saveJiraConfig(cfg);
+        try {
+            localStorage.removeItem("syfe-jira-cache-v1");
+        } catch {
+            // ignore
+        }
+        const root = document.getElementById("syfe-extra-jira");
+        if (root) root.outerHTML = jiraCardInnerHTML();
+        dialog.destroy();
+        void refreshJira(true);
+        showMessage("Jira 配置已保存，正在刷新待办", 2200, "info");
+    });
 }

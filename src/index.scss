@@ -23105,3 +23105,22 @@ span.syfe-cm-properties__star {
 .syfe-links__excl { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; }
 .syfe-links__excl > span { flex: 0 0 auto; padding-top: 4px; }
 .syfe-links__excl textarea { flex: 1; min-height: 42px; resize: vertical; font-size: 12px; }
+
+/* Hearth Jira 待办卡 */
+.syfe-extra-jira { display: flex; flex-direction: column; gap: 6px; }
+.syfe-extra-jira-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.syfe-extra-jira-link { border: none; background: transparent; color: var(--b3-theme-primary); font-size: 12px; cursor: pointer; padding: 1px 4px; border-radius: 3px; }
+.syfe-extra-jira-link:hover { background: var(--b3-theme-background-hover, rgba(128,128,128,0.12)); }
+.syfe-extra-jira-btn { align-self: flex-start; }
+.syfe-extra-jira-row { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.syfe-extra-jira-key { flex: 0 0 auto; font-size: 11px; font-weight: 600; color: var(--b3-theme-primary); font-variant-numeric: tabular-nums; }
+.syfe-extra-jira-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-extra-jira-status { flex: 0 0 auto; font-size: 11px; padding: 0 5px; border-radius: 8px; background: rgba(128,128,128,0.18); white-space: nowrap; }
+.syfe-extra-jira-status.is-doing { background: rgba(52,152,219,0.18); color: #2980b9; }
+.syfe-extra-jira-status.is-done { background: rgba(46,204,113,0.18); color: #27ae60; }
+.syfe-jira-dialog { display: flex; flex-direction: column; gap: 8px; }
+.syfe-jira-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.syfe-jira-row > span:first-child { flex: 0 0 80px; }
+.syfe-jira-row--top { align-items: flex-start; }
+.syfe-jira-row--top > span:first-child { padding-top: 4px; }
+.syfe-jira-bar { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
