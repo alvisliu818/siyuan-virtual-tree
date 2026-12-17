@@ -1352,6 +1352,7 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {key: "git", title: "Git 状态", hint: "当前分支与改动", body: (p) => extraCardHTML("git", p)},
     {key: "dictionary", title: "词典", hint: "英文查词", body: (p) => extraCardHTML("dictionary", p)},
     {key: "weather", title: "天气", hint: "Open-Meteo 当前、7 日与逐小时", body: (p) => extraCardHTML("weather", p)},
+    {key: "weatherastro", title: "天文", hint: "日月轨迹 · 日出日落 · 月相", body: (p) => extraCardHTML("weatherastro", p)},
     {key: "rss", title: "RSS 订阅", hint: "RSS / Atom 阅读器", wide: true, body: (p) => extraCardHTML("rss", p)},
     {key: "market", title: "行情", hint: "股票 / 指数自选", body: (p) => extraCardHTML("market", p)},
     {key: "tension", title: "世界紧张指数", hint: "Kagi News · 0–100", body: (p) => extraCardHTML("tension", p)},

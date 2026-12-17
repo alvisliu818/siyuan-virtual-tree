@@ -51,6 +51,7 @@ import {
     refreshWeather,
     rssCardInnerHTML,
     tensionCardInnerHTML,
+    weatherAstroCardInnerHTML,
     weatherCardInnerHTML,
 } from "./hearth-extra-feeds";
 
@@ -1102,6 +1103,7 @@ export function extraCardHTML(key: string, plugin: any): string {
             <div class="syfe-start__dash-empty" data-extra-action="git-refresh">点击刷新 Git 状态</div>`;
         case "dictionary": return dictionaryHTML();
         case "weather": return weatherCardInnerHTML();
+        case "weatherastro": return weatherAstroCardInnerHTML();
         case "rss": return rssCardInnerHTML();
         case "market": return marketCardInnerHTML();
         case "ics": return icsCardInnerHTML();

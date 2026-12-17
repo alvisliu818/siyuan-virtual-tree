@@ -3,6 +3,9 @@
 import {chatCompletion, type AiConfig} from "../api/ai";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {
+    addTask,
+    completeTask,
+    deleteTask,
     getData,
     getFitness,
     getFinance,
@@ -10,6 +13,7 @@ import {
     getProjects,
     getTasks,
     getWeight,
+    updateTask,
 } from "./store";
 import {addDays, monthStart, todayKey, weekdayOf} from "./dates";
 import type {IPlannerPlugin} from "./store";
@@ -171,7 +175,7 @@ export function parseTaskQuickText(text: string, baseDate: string = todayKey()):
     }
     const clock = parseClock(rest);
     rest = clock.rest;
-    const title = rest.replace(/\s+/g, " ").replace(/^[-—:：\s]+|[-—:：\s]+$/g, "").trim();
+    const title = rest.replace(/\s+/g, " ").replace(/^[-—:：\s]+|[-—:：\s]+$/g, "").replace(/^(截止|之前|以前|前|内)\s*/, "").replace(/\s*(截止|之前|以前|前|内)$/, "").trim();
     return {
         title: title || String(text || "").trim(),
         due,
@@ -718,4 +722,298 @@ export async function generatePlannerSummary(
         // fallback below
     }
     return {text: fallbackSummary(digest), usedAi: false, digest};
+}
+// ==== AI 日程指令：用自然语言批量添加 / 完成 / 改期 / 重命名 / 删除任务 ====
+// 无模型时走本地规则解析，有模型时由模型输出结构化操作，预览确认后统一执行。
+
+export type PlannerScheduleOp =
+    | {type: "add"; title: string; due?: string; dueTime?: string; priority?: 1 | 2 | 3; estimatedMinutes?: number}
+    | {type: "complete"; taskId: string; title: string}
+    | {type: "delete"; taskId: string; title: string}
+    | {type: "reschedule"; taskId: string; title: string; due?: string; dueTime?: string}
+    | {type: "rename"; taskId: string; title: string; newTitle: string};
+
+export function describeScheduleOp(op: PlannerScheduleOp): string {
+    if (op.type === "add") {
+        const bits = [op.title];
+        if (op.due) bits.push(`截止 ${op.due}${op.dueTime ? " " + op.dueTime : ""}`);
+        if (op.priority) bits.push(`P${op.priority}`);
+        if (op.estimatedMinutes) bits.push(`预计 ${op.estimatedMinutes} 分钟`);
+        return `＋ 添加任务：${bits.join(" · ")}`;
+    }
+    if (op.type === "complete") return `✓ 标记完成：「${op.title}」`;
+    if (op.type === "delete") return `🗑 删除任务：「${op.title}」`;
+    if (op.type === "rename") return `✎ 重命名：「${op.title}」→「${op.newTitle}」`;
+    const when = [op.due, op.dueTime].filter(Boolean).join(" ");
+    return `📅 改期：「${op.title}」→ ${when || "清除日期"}`;
+}
+
+function matchTaskByKeyword(keyword: string): any | null {
+    const kw = String(keyword || "").trim().replace(/^[「『"“']+|[」』"”']+$/g, "").toLowerCase();
+    if (!kw) return null;
+    const tasks = getTasks();
+    const open = tasks.filter(t => t.status !== "done");
+    const find = (list: any[]) => list.find(t => String(t.title || "").toLowerCase() === kw)
+        || list.find(t => String(t.title || "").toLowerCase().includes(kw));
+    return find(open) || find(tasks);
+}
+
+/** 纯本地规则解析日程指令，每行一条，不依赖 AI。 */
+export function parseLocalScheduleOps(text: string, baseDate: string = todayKey()): {ops: PlannerScheduleOp[]; errors: string[]} {
+    const ops: PlannerScheduleOp[] = [];
+    const errors: string[] = [];
+    const lines = String(text || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    for (const rawLine of lines) {
+        const line = rawLine.replace(/^[-*•]\s+/, "").replace(/^\d+[.、)]\s*/, "").trim();
+        if (!line) continue;
+        let m: RegExpExecArray | null;
+        // 完成：完成 报告 / 把 报告 标记为完成 / done report
+        m = /^(?:把|将)?\s*(.+?)\s*(?:标记为完成|标记完成|完成了|完成|done)$/i.exec(line)
+            || /^(?:完成|标记完成|done)\s*[:：]?\s*(.+)$/i.exec(line);
+        if (m) {
+            const task = matchTaskByKeyword(m[1]);
+            if (task) ops.push({type: "complete", taskId: task.id, title: task.title});
+            else errors.push(`未找到任务：「${m[1]}」`);
+            continue;
+        }
+        // 删除：删除 报告 / delete report
+        m = /^(?:删除|移除|删掉|delete|remove)\s*(?:任务\s*)?[:：]?\s*(.+)$/i.exec(line);
+        if (m) {
+            const task = matchTaskByKeyword(m[1]);
+            if (task) ops.push({type: "delete", taskId: task.id, title: task.title});
+            else errors.push(`未找到任务：「${m[1]}」`);
+            continue;
+        }
+        // 重命名：重命名 报告 为 周报
+        m = /^(?:重命名|改名|rename)\s+(.+?)\s*(?:为|成|to)\s*(.+)$/i.exec(line);
+        if (m) {
+            const task = matchTaskByKeyword(m[1]);
+            if (task) ops.push({type: "rename", taskId: task.id, title: task.title, newTitle: m[2].trim()});
+            else errors.push(`未找到任务：「${m[1]}」`);
+            continue;
+        }
+        // 改期：把 报告 改到 周五 10:00 / 改期 报告 到 明天 / move report to tomorrow 3pm
+        m = /^(?:改期|推迟|延期|调整|reschedule|move)\s+(?:任务\s*)?(.+?)\s*(?:到|至|to)\s*(.+)$/i.exec(line)
+            || /^(?:把|将)\s*(.+?)\s*(?:改期到|改到|挪到|推迟到|延期到|移到)\s*(.+)$/i.exec(line);
+        if (m) {
+            const task = matchTaskByKeyword(m[1]);
+            if (!task) { errors.push(`未找到任务：「${m[1]}」`); continue; }
+            const targetText = m[2].trim();
+            if (/^(无|清除|清空|去掉|none|clear)$/i.test(targetText)) {
+                ops.push({type: "reschedule", taskId: task.id, title: task.title});
+                continue;
+            }
+            const parsed = parseTaskQuickText(targetText, baseDate);
+            const due = parsed.explicitDue ? parsed.due : task.due;
+            const dueTime = parsed.scheduledTime || (parsed.explicitDue ? "" : task.dueTime || "");
+            ops.push({type: "reschedule", taskId: task.id, title: task.title, due, dueTime});
+            continue;
+        }
+        // 其余都按「添加任务」解析（可带「添加 / 新增 / 新建 / add」前缀）
+        const body = line.replace(/^(?:添加|新增|新建|记一下|todo|add)\s*[:：]?\s*/i, "").trim();
+        if (!body) continue;
+        const p = parseTaskQuickText(body, baseDate);
+        if (!p.title) continue;
+        ops.push({
+            type: "add",
+            title: p.title,
+            due: p.explicitDue || p.scheduledTime ? p.due : undefined,
+            dueTime: p.scheduledTime,
+            priority: p.priority,
+            estimatedMinutes: p.estimatedMinutes,
+        });
+    }
+    return {ops, errors};
+}
+
+function validateAiOps(raw: any): PlannerScheduleOp[] {
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.ops) ? raw.ops : [];
+    const out: PlannerScheduleOp[] = [];
+    const tasks = getTasks();
+    const byId = new Map(tasks.map(t => [t.id, t]));
+    for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const type = String(item.type || "").toLowerCase();
+        const task = item.taskId ? byId.get(String(item.taskId)) : (item.title ? matchTaskByKeyword(String(item.title)) : null);
+        if (type === "add" || type === "create" || type === "new") {
+            const title = String(item.title || "").trim();
+            if (!title) continue;
+            const op: PlannerScheduleOp = {type: "add", title};
+            if (/^\d{4}-\d{2}-\d{2}$/.test(String(item.due || ""))) op.due = String(item.due);
+            if (/^\d{2}:\d{2}$/.test(String(item.dueTime || item.time || ""))) op.dueTime = String(item.dueTime || item.time);
+            const prio = Number(item.priority);
+            if (prio === 1 || prio === 2 || prio === 3) op.priority = prio as 1 | 2 | 3;
+            const mins = Number(item.estimatedMinutes);
+            if (Number.isFinite(mins) && mins > 0) op.estimatedMinutes = Math.round(mins);
+            out.push(op);
+        } else if (type === "complete" || type === "done") {
+            if (task) out.push({type: "complete", taskId: task.id, title: task.title});
+        } else if (type === "delete" || type === "remove") {
+            if (task) out.push({type: "delete", taskId: task.id, title: task.title});
+        } else if (type === "rename") {
+            const newTitle = String(item.newTitle || item.title2 || item.to || "").trim();
+            if (task && newTitle) out.push({type: "rename", taskId: task.id, title: task.title, newTitle});
+        } else if (type === "reschedule" || type === "move" || type === "update") {
+            if (!task) continue;
+            const patch = item.patch || item;
+            const dueRaw = patch.due;
+            const due = /^\d{4}-\d{2}-\d{2}$/.test(String(dueRaw || "")) ? String(dueRaw) : (dueRaw === null || dueRaw === "" ? "" : task.due);
+            const dueTimeRaw = patch.dueTime ?? patch.time;
+            const dueTime = /^\d{2}:\d{2}$/.test(String(dueTimeRaw || "")) ? String(dueTimeRaw) : (dueTimeRaw === null || dueTimeRaw === "" ? "" : task.dueTime || "");
+            out.push({type: "reschedule", taskId: task.id, title: task.title, due, dueTime});
+        }
+    }
+    return out;
+}
+
+export async function planScheduleOps(
+    plugin: IPlannerPlugin,
+    text: string,
+    baseDate: string = todayKey(),
+): Promise<{ops: PlannerScheduleOp[]; errors: string[]; usedAi: boolean; aiNote?: string}> {
+    const input = String(text || "").trim();
+    if (!input) return {ops: [], errors: [], usedAi: false};
+    const cfg = await getPlannerAiConfig(plugin);
+    if (cfg) {
+        try {
+            const tasks = getTasks().filter(t => t.status !== "done").slice(0, 120).map(t => ({
+                id: t.id, title: t.title, due: t.due || null, dueTime: t.dueTime || null,
+                priority: t.priority, status: t.status,
+            }));
+            const content = await chatCompletion(cfg, [
+                {
+                    role: "system",
+                    content: [
+                        "你是个人任务管理助手。根据用户自然语言指令和当前未完成任务，输出要执行的操作 JSON。",
+                        "只输出 JSON 数组，不要解释、不要 Markdown 代码块。每项格式：",
+                        '{"type":"add","title":"任务标题","due":"YYYY-MM-DD或null","dueTime":"HH:MM或null","priority":0,"estimatedMinutes":null}',
+                        '{"type":"complete","taskId":"从任务列表选最匹配的 id"}',
+                        '{"type":"delete","taskId":"..."}',
+                        '{"type":"reschedule","taskId":"...","due":"YYYY-MM-DD或null","dueTime":"HH:MM或null"}',
+                        '{"type":"rename","taskId":"...","newTitle":"新标题"}',
+                        `今天日期：${baseDate}。涉及任务修改时必须使用任务列表中完全一致的 id，不要编造。`,
+                    ].join("\n"),
+                },
+                {role: "user", content: `当前未完成任务：\n${JSON.stringify(tasks, null, 2)}\n\n用户指令：\n${input}`},
+            ], {temperature: 0.2});
+            const ops = validateAiOps(tryParseJson(content));
+            if (ops.length) return {ops, errors: [], usedAi: true};
+            const local = parseLocalScheduleOps(input, baseDate);
+            if (local.ops.length) return {...local, usedAi: false, aiNote: "AI 未返回可执行操作，已改用本地规则解析"};
+            return {ops: [], errors: ["AI 没有返回可执行的任务操作"], usedAi: true};
+        } catch (e) {
+            const local = parseLocalScheduleOps(input, baseDate);
+            if (local.ops.length) return {...local, usedAi: false, aiNote: `AI 请求失败（${(e as Error)?.message || e}），已改用本地规则解析`};
+            return {ops: [], errors: [`AI 请求失败：${(e as Error)?.message || e}`], usedAi: false};
+        }
+    }
+    return {...parseLocalScheduleOps(input, baseDate), usedAi: false};
+}
+
+export function applyScheduleOps(plugin: IPlannerPlugin, ops: PlannerScheduleOp[]): {applied: number; failed: number} {
+    let applied = 0;
+    let failed = 0;
+    for (const op of ops) {
+        try {
+            if (op.type === "add") {
+                addTask(plugin, {
+                    title: op.title,
+                    due: op.due,
+                    dueTime: op.dueTime,
+                    scheduledTime: op.dueTime,
+                    priority: (op.priority || 0) as any,
+                    estimatedMinutes: op.estimatedMinutes,
+                });
+                applied++;
+            } else if (op.type === "complete") {
+                completeTask(plugin, op.taskId, true);
+                applied++;
+            } else if (op.type === "delete") {
+                deleteTask(plugin, op.taskId);
+                applied++;
+            } else if (op.type === "rename") {
+                updateTask(plugin, op.taskId, {title: op.newTitle});
+                applied++;
+            } else if (op.type === "reschedule") {
+                const now = new Date();
+                const today = todayKey();
+                let newDue = op.due;
+                if (newDue === today && op.dueTime) {
+                    const [hh, mm] = op.dueTime.split(":").map(Number);
+                    if (Number.isFinite(hh) && Number.isFinite(mm) && (hh * 60 + mm) < (now.getHours() * 60 + now.getMinutes())) {
+                        // 今天已过的时间没写日期时顺延到明天，避免立即逾期
+                        newDue = addDays(today, 1);
+                    }
+                }
+                updateTask(plugin, op.taskId, {
+                    due: newDue || undefined,
+                    dueTime: op.dueTime || undefined,
+                    scheduledTime: op.dueTime || undefined,
+                });
+                applied++;
+            }
+        } catch {
+            failed++;
+        }
+    }
+    return {applied, failed};
+}
+
+// ==== AI 提取任务：从一段文字 / 当前笔记中拆出可添加的待办 ====
+
+export async function extractTasksFromText(
+    plugin: IPlannerPlugin,
+    text: string,
+    baseDate: string = todayKey(),
+): Promise<{tasks: ParsedQuickTask[]; usedAi: boolean; note?: string}> {
+    const source = String(text || "").trim();
+    if (!source) return {tasks: [], usedAi: false};
+    const cfg = await getPlannerAiConfig(plugin);
+    if (cfg) {
+        try {
+            const content = await chatCompletion(cfg, [
+                {
+                    role: "system",
+                    content: [
+                        "从用户给出的文字中提取可执行的待办任务，忽略闲聊和已完成事项。",
+                        "只输出 JSON 数组，不要解释：每个元素 {\"title\":\"任务标题\",\"due\":\"YYYY-MM-DD或null\",\"dueTime\":\"HH:MM或null\",\"priority\":0,\"estimatedMinutes\":null}。",
+                        `今天是 ${baseDate}，相对日期请换算成 YYYY-MM-DD。标题简洁，去掉日期时间和优先级标记。`,
+                    ].join("\n"),
+                },
+                {role: "user", content: source.slice(0, 12000)},
+            ], {temperature: 0.2});
+            const raw = tryParseJson(content);
+            const list = Array.isArray(raw) ? raw : Array.isArray(raw?.tasks) ? raw.tasks : [];
+            const tasks: ParsedQuickTask[] = [];
+            for (const item of list) {
+                const title = String(item?.title || "").trim();
+                if (!title) continue;
+                const dueRaw = String(item?.due || "");
+                const hasDue = /^\d{4}-\d{2}-\d{2}$/.test(dueRaw);
+                const timeRaw = String(item?.dueTime || item?.time || "");
+                const hasTime = /^\d{2}:\d{2}$/.test(timeRaw);
+                const prio = Number(item?.priority);
+                const mins = Number(item?.estimatedMinutes);
+                tasks.push({
+                    title,
+                    due: hasDue ? dueRaw : baseDate,
+                    explicitDue: hasDue,
+                    scheduledTime: hasTime ? timeRaw : undefined,
+                    priority: prio === 1 || prio === 2 || prio === 3 ? prio as 1 | 2 | 3 : undefined,
+                    estimatedMinutes: Number.isFinite(mins) && mins > 0 ? Math.round(mins) : undefined,
+                });
+            }
+            if (tasks.length) return {tasks, usedAi: true};
+        } catch {
+            // fallback local below
+        }
+    }
+    const tasks: ParsedQuickTask[] = [];
+    for (const rawLine of source.split(/\r?\n/)) {
+        const line = rawLine.trim().replace(/^[-*•]\s*/, "").replace(/^\d+[.、)]\s*/, "").replace(/^\[[ xX]\]\s*/, "");
+        if (!line) continue;
+        const parsed = parseTaskQuickText(line, baseDate);
+        if (parsed.title) tasks.push(parsed);
+    }
+    return {tasks, usedAi: false, note: cfg ? "AI 未返回有效结果，已改用本地逐行解析" : "未配置 AI 模型，已用本地逐行规则解析"};
 }
