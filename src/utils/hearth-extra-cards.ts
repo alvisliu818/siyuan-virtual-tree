@@ -89,6 +89,7 @@ const LS = {
     dict: "syfe-extra-dict-v1",
     webUrl: "syfe-extra-web-url-v1",
     fileviewPath: "syfe-extra-fileview-path-v1",
+    embedPath: "syfe-extra-embed-path-v1",
     slideshowPath: "syfe-extra-slideshow-path-v1",
     pet: "syfe-extra-pet-v1",
 };
@@ -316,6 +317,16 @@ function fileviewHTML(): string {
     <div id="syfe-extra-fileview" class="syfe-extra-result"><div class="syfe-start__dash-empty">输入路径后点击预览</div></div>`;
 }
 
+function embedHTML(): string {
+    const path = readLS(LS.embedPath);
+    return `<div class="syfe-extra-inline">
+        <input class="b3-text-field fn__flex-1" data-extra-field="embedPath" placeholder="任意文件：notes/a.md、assets/a.png、canvas/a.canvas、a.excalidraw、a.pdf…" value="${escAttr(path)}">
+        <button class="b3-button b3-button--outline" data-extra-action="embed-load">嵌入预览</button>
+        <button class="b3-button b3-button--text" data-extra-action="embed-open">打开</button>
+    </div>
+    <div id="syfe-extra-embed" class="syfe-extra-result syfe-extra-embed"><div class="syfe-start__dash-empty">支持笔记 / 图片 / Canvas / Excalidraw / PDF / 音视频 / 文本</div></div>`;
+}
+
 function slideshowHTML(): string {
     const path = readLS(LS.slideshowPath);
     return `<div class="syfe-extra-inline">
@@ -384,6 +395,7 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "ics": return icsCardInnerHTML();
         case "web": return webHTML();
         case "fileview": return fileviewHTML();
+        case "embed": return embedHTML();
         case "slideshow": return slideshowHTML();
         case "templates": return templatesHTML();
         case "pet": return petHTML();
@@ -495,6 +507,113 @@ async function loadFileView(): Promise<void> {
     }
 }
 
+function toKernelPath(raw: string): string {
+    const p = String(raw || "").replace(/\\/g, "/").trim();
+    if (!p) return "";
+    if (p.startsWith("/") || /^[A-Za-z]:\//.test(p) || p.startsWith("//")) return p;
+    return `/data/${p.replace(/^\.\/+/, "")}`;
+}
+
+async function loadEmbed(): Promise<void> {
+    const raw = readLS(LS.embedPath).trim();
+    if (!raw) {
+        setHTML("syfe-extra-embed", `<div class="syfe-start__dash-empty">输入文件路径后点击嵌入预览</div>`);
+        return;
+    }
+    const path = toKernelPath(raw);
+    const name = basename(path);
+    const lower = name.toLowerCase();
+    const ext = lower.includes(".") ? lower.split(".").pop() || "" : "";
+    const external = /^[A-Za-z]:\//.test(path) || path.startsWith("//");
+    if (external) {
+        setHTML("syfe-extra-embed", `<div class="syfe-start__dash-empty">外部路径无法内嵌预览：${esc(raw)}，可点击「打开」用系统/插件打开</div>`);
+        return;
+    }
+    setHTML("syfe-extra-embed", `<div class="syfe-start__dash-empty">加载 ${esc(name)}…</div>`);
+    try {
+        const imgExts = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"]);
+        const audioExts = new Set(["mp3", "wav", "ogg", "m4a", "flac", "aac"]);
+        const videoExts = new Set(["mp4", "webm", "ogv", "mov", "m4v"]);
+        if (imgExts.has(ext)) {
+            const url = encodeURI(path);
+            setHTML("syfe-extra-embed", `<div class="syfe-extra-embed-media"><img src="${escAttr(url)}" alt="${escAttr(name)}" loading="lazy"></div>`);
+            return;
+        }
+        if (audioExts.has(ext)) {
+            const url = encodeURI(path);
+            setHTML("syfe-extra-embed", `<div class="syfe-extra-embed-media"><audio controls src="${escAttr(url)}"></audio></div>`);
+            return;
+        }
+        if (videoExts.has(ext)) {
+            const url = encodeURI(path);
+            setHTML("syfe-extra-embed", `<div class="syfe-extra-embed-media"><video controls src="${escAttr(url)}"></video></div>`);
+            return;
+        }
+        if (ext === "pdf") {
+            const url = encodeURI(path);
+            setHTML("syfe-extra-embed", `<iframe class="syfe-extra-embed-frame" src="${escAttr(url)}" title="${escAttr(name)}"></iframe>`);
+            return;
+        }
+        if (ext === "canvas") {
+            const text = await readTextFile(path);
+            let data: any = null;
+            try { data = JSON.parse(text); } catch { data = null; }
+            const nodes: any[] = Array.isArray(data?.nodes) ? data.nodes : [];
+            const edges: any[] = Array.isArray(data?.edges) ? data.edges : [];
+            const labels = nodes.slice(0, 30).map((n: any) => {
+                const label = n.text || n.file || n.label || n.url || n.type || "未命名节点";
+                return `<span class="syfe-extra-embed-chip">${esc(String(label).slice(0, 40))}</span>`;
+            }).join("");
+            setHTML("syfe-extra-embed", `<div class="syfe-extra-kvgrid">
+                <div><b>${nodes.length}</b><span>Canvas 节点</span></div>
+                <div><b>${edges.length}</b><span>连线</span></div>
+            </div>
+            <div class="syfe-extra-embed-chips">${labels || `<span class="syfe-start__dash-empty">空画布</span>`}</div>
+            <div class="syfe-start__dash-empty" data-extra-action="embed-open">点击打开 Canvas 画布</div>`);
+            return;
+        }
+        if (ext === "excalidraw") {
+            const text = await readTextFile(path);
+            let elements: any[] = [];
+            try {
+                const parsed = JSON.parse(text);
+                elements = Array.isArray(parsed?.elements) ? parsed.elements : [];
+            } catch {
+                elements = [];
+            }
+            const counts = elements.reduce((acc: Record<string, number>, el: any) => {
+                const k = String(el?.type || "unknown");
+                acc[k] = (acc[k] || 0) + 1;
+                return acc;
+            }, {});
+            const chips = Object.entries(counts).slice(0, 12).map(([k, v]) => `<span class="syfe-extra-embed-chip">${esc(k)} × ${v}</span>`).join("");
+            setHTML("syfe-extra-embed", `<div class="syfe-extra-kvgrid"><div><b>${elements.length}</b><span>Excalidraw 元素</span></div></div>
+                <div class="syfe-extra-embed-chips">${chips || `<span class="syfe-start__dash-empty">空绘图</span>`}</div>
+                <div class="syfe-start__dash-empty" data-extra-action="embed-open">点击打开 Excalidraw 绘图</div>`);
+            return;
+        }
+        const text = await readTextFile(path);
+        if (ext === "md" || ext === "markdown" || lower.endsWith(".excalidraw.md")) {
+            let html = "";
+            try {
+                await ensureSiyuanLute();
+                const Lute = (window as any).Lute;
+                if (Lute && typeof Lute.Md2HTML === "function") html = String(Lute.Md2HTML(text.slice(0, 4000)) || "");
+            } catch {
+                // fallback
+            }
+            if (!html) html = `<pre class="syfe-extra-pre">${esc(text.slice(0, 2000))}</pre>`;
+            setHTML("syfe-extra-embed", `<div class="syfe-extra-md">${html}</div><div class="syfe-start__dash-empty" data-extra-action="embed-open">点击打开完整文件</div>`);
+            return;
+        }
+        // 其余文本 / JSON / CSV / 代码等：展示前 2000 字
+        setHTML("syfe-extra-embed", `<pre class="syfe-extra-pre">${esc(text.slice(0, 2000))}${text.length > 2000 ? "\n…" : ""}</pre>
+            <div class="syfe-start__dash-empty" data-extra-action="embed-open">点击打开文件：${esc(name)}</div>`);
+    } catch (e) {
+        setHTML("syfe-extra-embed", `<div class="syfe-start__dash-empty">嵌入失败：${esc((e as Error)?.message || e)}</div>`);
+    }
+}
+
 export async function refreshHearthExtraCards(plugin: any): Promise<void> {
     void loadFolders();
     void loadLinks();
@@ -503,6 +622,7 @@ export async function refreshHearthExtraCards(plugin: any): Promise<void> {
         void loadSrs(plugin);
         void loadGit();
         if (readLS(LS.fileviewPath).trim()) void loadFileView();
+        if (readLS(LS.embedPath).trim()) void loadEmbed();
     }
 }
 
@@ -775,6 +895,7 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     else if (key === "icsUrl") writeLS(FEED_LS.icsUrl, field.value);
     else if (key === "webUrl") writeLS(LS.webUrl, field.value);
     else if (key === "fileviewPath") writeLS(LS.fileviewPath, field.value);
+    else if (key === "embedPath") writeLS(LS.embedPath, field.value);
     else if (key === "slideshowPath") writeLS(LS.slideshowPath, field.value);
     return true;
 }
@@ -818,6 +939,11 @@ export function handleHearthExtraKeydown(e: KeyboardEvent, plugin?: any): boolea
     if (target?.matches?.("[data-extra-field='icsUrl']")) {
         e.preventDefault();
         void refreshIcs();
+        return true;
+    }
+    if (target?.matches?.("[data-extra-field='embedPath']")) {
+        e.preventDefault();
+        void loadEmbed();
         return true;
     }
     return false;
@@ -953,6 +1079,23 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "slideshow-start") {
         void startSlideshow();
+        return true;
+    }
+    if (action === "embed-load") {
+        void loadEmbed();
+        return true;
+    }
+    if (action === "embed-open") {
+        const input = document.querySelector("[data-extra-field='embedPath']") as HTMLInputElement | null;
+        const raw = (input?.value || readLS(LS.embedPath) || "").trim();
+        if (raw) {
+            const path = toKernelPath(raw);
+            try {
+                plugin?.openFile?.(path);
+            } catch (err) {
+                showMessage(`打开失败：${(err as Error).message}`, 3000, "error");
+            }
+        }
         return true;
     }
     if (action === "open-templates") {

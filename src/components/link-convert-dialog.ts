@@ -27,6 +27,8 @@ const MODES: Array<{value: LinkConvertMode; label: string; hint: string}> = [
     {value: "toMarkdown", label: "Wikilink → Markdown", hint: "[[note|别名]] 转成 [别名](相对路径.md)"},
     {value: "toWiki", label: "Markdown → Wikilink", hint: "[文字](note.md) 转成 [[note|文字]]"},
     {value: "toRelative", label: "Markdown 改相对路径", hint: "只把链接目标改写成相对当前文件的路径，写法不变"},
+    {value: "toAbsolute", label: "Markdown 改绝对路径", hint: "链接目标改写成内核根路径 /data/…，不受当前文件位置影响"},
+    {value: "toShortest", label: "Markdown 改最短路径", hint: "同名文件全库唯一时只写文件名；否则退回相对路径"},
     {value: "toAngleBrackets", label: "Markdown 加尖括号", hint: "把目标含空格或 %20 的链接改写为 [文字](<路径 含空格.md>)"},
     {value: "demoteEmbeds", label: "嵌入 → 普通链接", hint: "![[note]] → [[note]]，![alt](url) → [alt](url)"},
 ];

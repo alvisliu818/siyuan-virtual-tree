@@ -703,6 +703,49 @@ export async function runDataviewJs(
         },
     };
 
+    // dv.view("views/foo") / dv.view("views/foo.js", input)：执行 vault 内的 JS 视图文件
+    dv.view = async (viewPath: string, input?: any): Promise<boolean> => {
+        const raw = String(viewPath || "").replace(/\\/g, "/").trim();
+        if (!raw) return false;
+        const withView = (p: string) => /\.js$/i.test(p) ? [p] : [`${p}/view.js`, `${p}.js`];
+        const candidates: string[] = [];
+        if (raw.startsWith("/") || /^[A-Za-z]:\//.test(raw)) {
+            candidates.push(...withView(raw));
+        } else {
+            const clean = raw.replace(/^\.\/+/, "");
+            candidates.push(...withView(`/data/${clean}`));
+            if (options.currentPath) {
+                const base = String(options.currentPath).replace(/\\/g, "/").replace(/\/[^/]*$/, "");
+                candidates.push(...withView(`${base}/${clean}`));
+            }
+        }
+        let code = "";
+        let used = "";
+        for (const cand of candidates) {
+            try {
+                code = await readTextFile(cand);
+                if (code !== undefined && code !== null) {
+                    used = cand;
+                    break;
+                }
+            } catch {
+                // 尝试下一个候选路径
+            }
+        }
+        if (!used) {
+            push(`<div class="syfe-dvjs-empty">找不到视图文件：${esc(raw)}</div>`);
+            return false;
+        }
+        try {
+            const AsyncViewFn = (new Function("return (async function(){}).constructor")()) as FunctionConstructor;
+            await new AsyncViewFn("dv", "input", "console", String(code).replace(/^\s*```(?:js|javascript)?\s*\n?|\n?```\s*$/g, ""))(dv, input, consoleProxy);
+            return true;
+        } catch (e) {
+            push(`<div class="syfe-dvjs-empty">视图执行失败：${esc((e as Error)?.message || e)}</div>`);
+            return false;
+        }
+    };
+
     const consoleProxy = {
         log: (...args: any[]) => logs.push(args.map(a => typeof a === "string" ? a : renderValue(a).replace(/<[^>]+>/g, "")).join(" ")),
         info: (...args: any[]) => logs.push(args.map(a => typeof a === "string" ? a : String(a)).join(" ")),
