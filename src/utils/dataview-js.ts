@@ -1,10 +1,11 @@
 // DataviewJS 轻量运行时：把属性扫描结果包装成 dv API（pages/table/list/taskList/...），
 // 用 AsyncFunction 执行用户脚本并渲染结果。脚本仅在本机运行，不发送到网络。
 import {readTextFile} from "../api/file";
-import {basename, dirname} from "./path";
+import {basename, dirname, normalizePath} from "./path";
 import type {PropertyNote, PropertyTask} from "./property-parse";
 import type {PropertyScanResult} from "./property-browser";
 import {runPropertyQuery} from "./property-query";
+import {buildLinkResolver, type LinkResolver} from "./note-links";
 
 export interface DataviewJsOptions {
     currentPath?: string;
@@ -320,6 +321,7 @@ function makePage(note: PropertyNote, currentPath?: string) {
         mtime: new Date(note.updatedMs || 0),
         ctime: new Date(note.updatedMs || 0),
         tags: note.tags || [],
+        links: note.links || [],
         tasks: (note.tasks || []).map(t => makeTask(t, note.path)),
     };
     const tasks = file.tasks;
@@ -330,10 +332,11 @@ function makePage(note: PropertyNote, currentPath?: string) {
         title: note.title,
         tags: note.tags || [],
         path: note.path,
+        links: note.links || [],
         updated: note.updated,
         excerpt: note.excerpt,
         tasks,
-        note: {path: note.path, title: note.title, fields: note.fields, lists: note.lists, tags: note.tags, tasks: note.tasks},
+        note: {path: note.path, title: note.title, fields: note.fields, lists: note.lists, tags: note.tags, links: note.links || [], tasks: note.tasks},
         current: currentPath ? note.path === currentPath : false,
     };
     Object.defineProperty(page, "toString", {value: () => note.title || name, enumerable: false});
@@ -471,44 +474,136 @@ function resolvePage(pages: any[], target: string): any | undefined {
         || pages.find(p => p.title === t || p.file.basename === t.replace(/\.md$/i, ""));
 }
 
-function filterPages(pages: any[], source?: string): any[] {
-    const raw = String(source || "").trim();
-    if (!raw) return pages;
-    // 支持 "folder and #tag" 这类简单与逻辑，以及 -path 排除
-    const terms = raw.split(/\s+and\s+/i).map(s => s.trim()).filter(Boolean);
-    return pages.filter(p => terms.every(term => {
-        const neg = term.startsWith("-");
-        const t = (neg ? term.slice(1) : term).trim().replace(/^["']|["']$/g, "");
-        let hit: boolean;
-        if (t.startsWith("#")) {
-            const tag = t.slice(1).toLowerCase();
-            hit = (p.tags || []).some((x: string) => String(x).toLowerCase() === tag || String(x).toLowerCase().startsWith(`${tag}/`));
-        } else if (/^(path|file|name|folder):/i.test(t)) {
-            const idx = t.indexOf(":");
-            const kind = t.slice(0, idx).toLowerCase();
-            const value = t.slice(idx + 1).toLowerCase();
-            if (kind === "path") hit = String(p.file.path || "").toLowerCase().includes(value);
-            else if (kind === "folder") hit = String(p.file.folder || "").toLowerCase().includes(value);
-            else if (kind === "name") hit = String(p.file.name || p.file.basename || "").toLowerCase().includes(value);
-            else hit = String(p.file.name || p.file.path || "").toLowerCase().includes(value);
-        } else if (!t.includes(" ")) {
-            const fm = /^([^:]+):(.*)$/.exec(t);
-            if (fm) {
-                const field = fm[1];
-                const want = fm[2].replace(/^#/, "").toLowerCase();
-                const actual = getPathValue(p, field);
-                const list = Array.isArray(actual) ? actual : [actual];
-                hit = list.some(v => String(v ?? "").toLowerCase().includes(want));
+function splitSourceExpr(src: string, sep: RegExp): string[] {
+    const out: string[] = [];
+    let cur = "";
+    let quote = "";
+    let depth = 0;
+    let bracket = 0;
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (quote) {
+            cur += ch;
+            if (ch === quote) quote = "";
+            continue;
+        }
+        if (ch === "\"" || ch === "'") {
+            quote = ch;
+            cur += ch;
+            continue;
+        }
+        if (ch === "(") depth++;
+        else if (ch === ")") depth = Math.max(0, depth - 1);
+        else if (ch === "[") bracket++;
+        else if (ch === "]") bracket = Math.max(0, bracket - 1);
+        if (!depth && !bracket) {
+            const rest = src.slice(i);
+            const m = sep.exec(rest);
+            if (m && m.index === 0) {
+                if (cur.trim()) out.push(cur.trim());
+                cur = "";
+                i += m[0].length - 1;
+                continue;
+            }
+        }
+        cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+}
+
+function isWrappedParens(s: string): boolean {
+    if (!s.startsWith("(") || !s.endsWith(")")) return false;
+    let depth = 0;
+    for (let i = 0; i < s.length; i++) {
+        if (s[i] === "(") depth++;
+        else if (s[i] === ")") {
+            depth--;
+            if (depth === 0 && i < s.length - 1) return false;
+        }
+    }
+    return depth === 0;
+}
+
+function matchSourceTerm(p: any, term: string, pages: any[], resolver?: LinkResolver): boolean {
+    const neg = term.startsWith("-") && term.length > 1;
+    const body = (neg ? term.slice(1) : term).trim();
+    if (!body) return true;
+    let hit: boolean;
+    const path = normalizePath(String(p.file?.path || p.path || ""));
+    const linkFn = /^(outgoing|incoming)\s*\(\s*([\s\S]*?)\s*\)$/i.exec(body);
+    if (linkFn) {
+        if (!resolver) return false;
+        const set = linkFn[1].toLowerCase() === "outgoing" ? resolver.outgoing(linkFn[2].trim()) : resolver.incoming(linkFn[2].trim());
+        hit = set.has(path.toLowerCase()) || set.has(path.toLowerCase().replace(/^\/data\//, "")) || set.has("/" + path.toLowerCase().replace(/^\/data\//, ""));
+    } else {
+        const wiki = /^\[\[([\s\S]+)\]\]$/.exec(body);
+        if (wiki) {
+            const target = wiki[1].split("|")[0].split("#")[0].trim().toLowerCase();
+            hit = !target || String(p.title || "").toLowerCase() === target
+                || String(p.file?.name || "").toLowerCase() === target
+                || String(p.file?.basename || "").toLowerCase() === target
+                || path.toLowerCase().replace(/^\/data\//, "") === target
+                || path.toLowerCase().replace(/^\/data\//, "") === target + ".md";
+        } else {
+            const t = body.replace(/^["']|["']$/g, "");
+            if (t.startsWith("#")) {
+                const tag = t.slice(1).toLowerCase();
+                hit = (p.tags || []).some((x: string) => String(x).toLowerCase() === tag || String(x).toLowerCase().startsWith(`${tag}/`));
+            } else if (/^(path|file|name|folder):/i.test(t)) {
+                const idx = t.indexOf(":");
+                const kind = t.slice(0, idx).toLowerCase();
+                const value = t.slice(idx + 1).toLowerCase();
+                if (kind === "path") hit = String(p.file.path || "").toLowerCase().includes(value);
+                else if (kind === "folder") hit = String(p.file.folder || "").toLowerCase().includes(value);
+                else if (kind === "name") hit = String(p.file.name || p.file.basename || "").toLowerCase().includes(value);
+                else hit = String(p.file.name || p.file.path || "").toLowerCase().includes(value);
+            } else if (!t.includes(" ")) {
+                const fm = /^([^:]+):(.*)$/.exec(t);
+                if (fm) {
+                    const field = fm[1];
+                    const want = fm[2].replace(/^#/, "").toLowerCase();
+                    const actual = getPathValue(p, field);
+                    const list = Array.isArray(actual) ? actual : [actual];
+                    hit = list.some(v => String(v ?? "").toLowerCase().includes(want));
+                } else {
+                    const folder = t.replace(/\/+$/, "");
+                    hit = p.file.path.startsWith(`${folder}/`) || p.file.path.includes(`/${folder}/`) || p.file.folder === folder || p.file.folder.endsWith(`/${folder}`);
+                }
             } else {
                 const folder = t.replace(/\/+$/, "");
                 hit = p.file.path.startsWith(`${folder}/`) || p.file.path.includes(`/${folder}/`) || p.file.folder === folder || p.file.folder.endsWith(`/${folder}`);
             }
-        } else {
-            const folder = t.replace(/\/+$/, "");
-            hit = p.file.path.startsWith(`${folder}/`) || p.file.path.includes(`/${folder}/`) || p.file.folder === folder || p.file.folder.endsWith(`/${folder}`);
         }
-        return neg ? !hit : hit;
-    }));
+    }
+    return neg ? !hit : hit;
+}
+
+function matchSourceExpr(p: any, expr: string, pages: any[], resolver?: LinkResolver): boolean {
+    const f = expr.trim();
+    if (!f) return true;
+    const ors = splitSourceExpr(f, /\s+OR\s+/i);
+    if (ors.length > 1) return ors.some(part => matchSourceExpr(p, part, pages, resolver));
+    const ands = splitSourceExpr(f, /\s+AND\s+/i);
+    if (ands.length > 1) return ands.every(part => matchSourceExpr(p, part, pages, resolver));
+    const terms = splitSourceExpr(f, /\s+/);
+    if (terms.length > 1) return terms.every(part => matchSourceExpr(p, part, pages, resolver));
+    if (isWrappedParens(f)) return matchSourceExpr(p, f.slice(1, -1), pages, resolver);
+    return matchSourceTerm(p, f, pages, resolver);
+}
+
+function filterPages(pages: any[], source?: string): any[] {
+    const raw = String(source || "").trim();
+    if (!raw) return pages;
+    // 支持 AND / OR / - 排除 / 括号 / 引号目录 / [[笔记]] / outgoing([[note]]) / incoming([[note]])
+    const resolver = /\b(outgoing|incoming)\s*\(/i.test(raw)
+        ? buildLinkResolver(pages.map((p: any) => ({
+            path: String(p.file?.path || p.path || ""),
+            title: String(p.title || ""),
+            links: Array.isArray(p.links) ? p.links : (Array.isArray(p.note?.links) ? p.note.links : []),
+        })))
+        : undefined;
+    return pages.filter(p => matchSourceExpr(p, raw, pages, resolver));
 }
 
 function queryResultHTML(res: any): string {
