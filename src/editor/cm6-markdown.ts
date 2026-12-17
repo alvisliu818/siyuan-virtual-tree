@@ -141,6 +141,8 @@ export interface Cm6MarkdownHandle {
     getCaret(): {text: string; line: number; column: number; offset: number};
     /** 插入 Markdown 到光标处(媒体页签时间戳 / 图片粘贴落盘)；cursorOffset 指定插入后光标落点(模板光标) */
     insertAtCursor(md: string, cursorOffset?: number): boolean;
+    /** 整行替换（任务中心「切换当前行」等命令用）；只读或越界返回 false */
+    replaceLine(line: number, text: string): boolean;
     /** 跳到某行并置中(搜索跳转 / ?line= 链接);focus=false 不抢焦点 */
     revealLine(line: number, focus: boolean): void;
     /** 打开内置查找面板 */
@@ -1238,6 +1240,21 @@ export function createCm6MarkdownEditor(
                     scrollIntoView: true,
                 });
                 view.focus();
+                return true;
+            } catch {
+                return false;
+            }
+        },
+        replaceLine(line: number, text: string): boolean {
+            if (readOnly) return false;
+            try {
+                const n = Math.max(1, Math.min(Math.round(line), view.state.doc.lines));
+                const l = view.state.doc.line(n);
+                view.dispatch({
+                    changes: {from: l.from, to: l.to, insert: text},
+                    selection: {anchor: l.from + text.length},
+                    scrollIntoView: true,
+                });
                 return true;
             } catch {
                 return false;

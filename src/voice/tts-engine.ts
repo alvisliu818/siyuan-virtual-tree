@@ -10,11 +10,20 @@ export interface VoiceSettings {
     engine: VoiceEngine;
     rate: number;
     pitch: number;
+    volume: number;
     voiceName: string;
     edgeVoice: string;
     lang: "auto" | "zh-CN" | "en-US";
     speakTitle: boolean;
     stripSyntax: boolean;
+    loopItem: boolean;
+    autoNext: boolean;
+    maxSegmentChars: number;
+    includeCode: boolean;
+    includeTables: boolean;
+    includeLinks: boolean;
+    includeFrontmatter: boolean;
+    includeComments: boolean;
 }
 
 export const VOICE_SETTINGS_KEY = "voice.json";
@@ -23,11 +32,20 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
     engine: "system",
     rate: 1,
     pitch: 1,
+    volume: 1,
     voiceName: "",
     edgeVoice: "",
     lang: "auto",
     speakTitle: true,
     stripSyntax: true,
+    loopItem: false,
+    autoNext: true,
+    maxSegmentChars: 160,
+    includeCode: false,
+    includeTables: false,
+    includeLinks: false,
+    includeFrontmatter: false,
+    includeComments: false,
 };
 
 function clamp(n: number, min: number, max: number): number {
@@ -41,11 +59,20 @@ export function normalizeVoiceSettings(raw: any): VoiceSettings {
         engine: src.engine === "edge" ? "edge" : "system",
         rate: clamp(Number(src.rate) || 1, 0.5, 2),
         pitch: clamp(Number(src.pitch) || 1, 0, 2),
+        volume: clamp(src.volume === undefined ? 1 : Number(src.volume), 0, 1),
         voiceName: typeof src.voiceName === "string" ? src.voiceName : "",
         edgeVoice: typeof src.edgeVoice === "string" ? src.edgeVoice : "",
         lang,
         speakTitle: src.speakTitle !== false,
         stripSyntax: src.stripSyntax !== false,
+        loopItem: src.loopItem === true,
+        autoNext: src.autoNext !== false,
+        maxSegmentChars: clamp(Math.round(Number(src.maxSegmentChars) || 160), 40, 800),
+        includeCode: src.includeCode === true,
+        includeTables: src.includeTables === true,
+        includeLinks: src.includeLinks === true,
+        includeFrontmatter: src.includeFrontmatter === true,
+        includeComments: src.includeComments === true,
     };
 }
 
@@ -83,24 +110,47 @@ export function isMostlyCJK(text: string): boolean {
 // 把 Markdown 清洗成适合朗读的文本（参考 obsidian-tts/textPreparation）
 export function prepareSpeakText(raw: string, settings: VoiceSettings, title = ""): string {
     let t = String(raw || "").replace(/\r\n/g, "\n");
-    // 去掉 frontmatter
-    t = t.replace(/^---\n[\s\S]*?\n---\n?/, "");
+    // frontmatter 默认去掉；开启后保留正文（去掉 --- 分隔线）
+    t = t.replace(/^---\n([\s\S]*?)\n---\n?/, (_m, body: string) => settings.includeFrontmatter ? `${body}\n` : "");
     if (settings.stripSyntax) {
-        // 代码块 / HTML 注释 / Obsidian 注释
-        t = t.replace(/```[\s\S]*?```/g, " ");
-        t = t.replace(/~~~[\s\S]*?~~~/g, " ");
-        t = t.replace(/<!--[\s\S]*?-->/g, " ");
-        t = t.replace(/%%[\s\S]*?%%/g, " ");
-        // 图片（保留 wikilink 别名等文本）
-        t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, " ");
-        t = t.replace(/!\[\[[^\]]*\]\]/g, " ");
+        // 代码块：默认整块跳过；开启 includeCode 时保留代码正文并去掉围栏
+        t = t.replace(/```[^\n]*\n?([\s\S]*?)```/g, (_m, body: string) => settings.includeCode ? ` ${body} ` : " ");
+        t = t.replace(/~~~[^\n]*\n?([\s\S]*?)~~~/g, (_m, body: string) => settings.includeCode ? ` ${body} ` : " ");
+        // 注释：默认去掉；开启 includeComments 时保留正文
+        if (!settings.includeComments) {
+            t = t.replace(/<!--[\s\S]*?-->/g, " ");
+            t = t.replace(/%%[\s\S]*?%%/g, " ");
+        } else {
+            t = t.replace(/<!--|-->|%%/g, " ");
+        }
+        // 表格：默认跳过；开启 includeTables 时保留内容并去掉分隔行/竖线
+        const lines = t.split("\n");
+        const kept: string[] = [];
+        for (const line of lines) {
+            if (/^\s*\|.*\|\s*$/.test(line) || /^\s*\|?[\s:|-]+\|?\s*$/.test(line)) {
+                if (/^\s*\|?[\s:|-]+\|?\s*$/.test(line) && !/[A-Za-z0-9\u3400-\u9fff]/.test(line)) continue;
+                if (settings.includeTables) {
+                    const cells = line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(x => x.trim()).filter(Boolean);
+                    if (cells.length) kept.push(cells.join("，"));
+                }
+                continue;
+            }
+            kept.push(line);
+        }
+        t = kept.join("\n");
+        // 图片（开启 includeLinks 时保留 alt/别名；否则跳过）
+        t = t.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_m, alt: string) => settings.includeLinks ? alt : " ");
+        t = t.replace(/!\[\[([^\]|]+)\|([^\]]+)\]\]/g, (_m, _target: string, alias: string) => settings.includeLinks ? alias : " ");
+        t = t.replace(/!\[\[([^\]]+)\]\]/g, (_m, target: string) => settings.includeLinks ? basenameOfLink(target) : " ");
         // 脚注定义与引用
         t = t.replace(/^\[\^[^\]]+\]:.*(?:\n[ \t]+.*)*/gm, " ");
         t = t.replace(/\[\^[^\]]+\]/g, "");
-        // 双链 / Markdown 链接保留可读文字
-        t = t.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2");
-        t = t.replace(/\[\[([^\]]+)\]\]/g, "$1");
-        t = t.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+        // 双链 / Markdown 链接保留可读文字；开启 includeLinks 时连带朗读链接目标
+        t = t.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, (_m, target: string, label: string) =>
+            settings.includeLinks ? `${label}，${target}` : label);
+        t = t.replace(/\[\[([^\]]+)\]\]/g, (_m, target: string) => settings.includeLinks ? target : basenameOfLink(target));
+        t = t.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, url: string) =>
+            settings.includeLinks ? `${label}，${url}` : label);
         t = t.replace(/`([^`]+)`/g, "$1");
         // 标题/引用/列表标记
         t = t.replace(/^[ \t]{0,3}(#{1,6}|>+|[-*+]|\d+\.)[ \t]+/gm, "");
@@ -109,8 +159,8 @@ export function prepareSpeakText(raw: string, settings: VoiceSettings, title = "
         t = t.replace(/==/g, "");
         // 单独成行的水平线/分隔符
         t = t.replace(/^\s*([-*_]\s*){3,}$/gm, " ");
-        // 裸链接读出来没有意义
-        t = t.replace(/https?:\/\/\S+/g, " ");
+        // 裸链接默认跳过（读出来没有意义）；开启 includeLinks 时保留
+        if (!settings.includeLinks) t = t.replace(/https?:\/\/\S+/g, " ");
         t = t.replace(/(^|[ \t])\^[A-Za-z0-9-]+[ \t]*$/gm, "$1");
     }
     t = t.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/[ \t]{2,}/g, " ").trim();
@@ -118,6 +168,12 @@ export function prepareSpeakText(raw: string, settings: VoiceSettings, title = "
         t = `${title}。\n\n${t}`;
     }
     return t;
+}
+
+function basenameOfLink(target: string): string {
+    const clean = String(target || "").split("#")[0].replace(/\\/g, "/");
+    const parts = clean.split("/").filter(Boolean);
+    return (parts[parts.length - 1] || clean).replace(/\.(md|markdown)$/i, "");
 }
 
 // 按句子/换行切分成小段，避免 Chromium 长文本朗读中断
@@ -236,6 +292,8 @@ class TtsController {
     configure(settings: VoiceSettings): void {
         const prev = this.settings;
         this.settings = normalizeVoiceSettings(settings);
+        if (this.utterance) this.utterance.volume = clamp(this.settings.volume, 0, 1);
+        if (this.edgeAudio) this.edgeAudio.volume = clamp(this.settings.volume, 0, 1);
         const changed = prev.engine !== this.settings.engine || prev.rate !== this.settings.rate || prev.pitch !== this.settings.pitch
             || prev.voiceName !== this.settings.voiceName || prev.edgeVoice !== this.settings.edgeVoice || prev.lang !== this.settings.lang;
         if (changed && this.state === "playing" && this.chunks.length > 0) {
@@ -286,7 +344,7 @@ class TtsController {
         }
         const title = opts.title || "";
         const text = opts.prepared ? String(raw || "") : prepareSpeakText(raw, this.settings, title);
-        const chunks = splitSpeakChunks(text);
+        const chunks = splitSpeakChunks(text, this.settings.maxSegmentChars);
         if (!chunks.length) throw new Error("没有可朗读的文本");
         this.cancelInternal();
         this.chunks = chunks;
@@ -315,13 +373,19 @@ class TtsController {
             u.lang = voice?.lang || (this.settings.lang !== "auto" ? this.settings.lang : (isMostlyCJK(chunk) ? "zh-CN" : "en-US"));
             u.rate = clamp(this.settings.rate, 0.5, 2);
             u.pitch = clamp(this.settings.pitch, 0, 2);
-            u.volume = 1;
+            u.volume = clamp(this.settings.volume, 0, 1);
             u.onstart = () => {
                 if (gen !== this.gen) return;
                 if (this.error) { this.error = ""; this.emit(); }
             };
             u.onend = () => {
                 if (gen !== this.gen) return;
+                if (this.settings.loopItem) {
+                    this.index = 0;
+                    this.emit();
+                    if (this.state === "playing") this.speakChunk(gen);
+                    return;
+                }
                 this.index++;
                 if (this.index >= this.chunks.length) {
                     this.finish();
@@ -369,8 +433,15 @@ class TtsController {
             this.edgeUrl = url;
             const audio = new Audio(url);
             this.edgeAudio = audio;
+            audio.volume = clamp(this.settings.volume, 0, 1);
             audio.onended = () => {
                 if (gen !== this.gen) return;
+                if (this.settings.loopItem) {
+                    this.index = 0;
+                    this.emit();
+                    if (this.state === "playing") void this.speakEdgeChunk(gen);
+                    return;
+                }
                 this.index++;
                 if (this.index >= this.chunks.length) {
                     this.finish();
@@ -425,7 +496,7 @@ class TtsController {
         this.chunks = [];
         this.index = 0;
         this.title = "";
-        const next = this.queue.shift();
+        const next = this.settings.autoNext ? this.queue.shift() : undefined;
         this.emit();
         if (next) {
             void this.speak(next.raw, {title: next.title, prepared: next.prepared}).catch((e) => {
@@ -482,6 +553,13 @@ class TtsController {
     toggle(): void {
         if (this.state === "playing") this.pause();
         else if (this.state === "paused") this.resume();
+        else if (this.queue.length) {
+            const next = this.queue.shift()!;
+            void this.speak(next.raw, {title: next.title, prepared: next.prepared}).catch((e) => {
+                this.error = `队列朗读失败：${e instanceof Error ? e.message : String(e)}`;
+                this.emit();
+            });
+        }
     }
 
     stop(): void {

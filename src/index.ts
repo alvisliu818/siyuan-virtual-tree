@@ -327,6 +327,7 @@ import {applyPlannerEnabled, destroyPlanner, isPlannerActive} from "./planner";
 import {createPlannerDockConfig} from "./planner/dock";
 import {createPlannerTabConfig, openPlannerTab} from "./planner/tab";
 import {openPlannerSettingsDialog} from "./planner/dialogs";
+import {runMdTaskLineCommand, startMdTaskReminders, stopMdTaskReminders} from "./planner/views/md-tasks";
 import {getSettings as getPlannerSettings, updatePlannerSettings, PLANNER_CHANGED_EVENT} from "./planner/store";
 import {PLANNER_DOCK_TYPE} from "./planner/constants";
 import "./index.scss";
@@ -1722,6 +1723,28 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             },
         });
 
+        // 命令:Markdown 任务当前行操作（task-center 命令面板子集）
+        this.addCommand({
+            langKey: "taskToggleCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "toggle"),
+        });
+        this.addCommand({
+            langKey: "taskCycleCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "cycle"),
+        });
+        this.addCommand({
+            langKey: "taskDueTodayCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "due-today"),
+        });
+        this.addCommand({
+            langKey: "taskDueTomorrowCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "due-tomorrow"),
+        });
+
         // 命令:打开 OneDrive 同步快捷入口
         this.addCommand({
             langKey: "oneDriveSync",
@@ -2266,6 +2289,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 window.dispatchEvent(new CustomEvent(PLANNER_CHANGED_EVENT));
             });
         }
+        // Markdown 任务每日提醒（task-center reminders）：每分钟检查一次，每天提醒一次
+        try {
+            startMdTaskReminders(this as any);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 启动任务提醒失败:", e);
+        }
         // 设置面板控件同步当前值
         this.syncSettingUI();
         // 后台自动识图:开关默认关;开启后监听 assets + 轮询兜底，只把新图片/未索引图片排队识别
@@ -2642,6 +2671,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 习惯与目标:停计时引擎、强制落盘(planner.json 数据保留)
         try {
             destroyPlanner();
+        } catch {
+            // ignore
+        }
+        try {
+            stopMdTaskReminders();
         } catch {
             // ignore
         }

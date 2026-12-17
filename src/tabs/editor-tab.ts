@@ -169,6 +169,10 @@ export interface OpenTabOptions {
     preview?: boolean;
     /** Ctrl/Cmd/中键点击:强制新页签,忽略同路径去重 */
     forceNewTab?: boolean;
+    /** PDF 深链：打开后跳到指定页并高亮选区文本 */
+    pdfPage?: number;
+    pdfSelection?: string;
+    pdfColor?: string;
 }
 
 // 打开文件编辑 Tab(同文件去重,聚焦已有 Tab)

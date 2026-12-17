@@ -7,9 +7,11 @@ import {basename, dirname, normalizePath} from "../utils/path";
 import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab, openMarkdownTab} from "../tabs/markdown-tab";
 import {setPendingRef} from "../utils/file-ref";
 import {
+    PDF_CITATION_FORMATS,
     buildPdfAnnotationReport,
-    buildPdfLink,
+    buildPdfCitation,
     groupPdfLinks,
+    normalizePdfCitationFormat,
     parsePdfLinksFromMarkdown,
     resolvePdfPath,
     scanPdfLinks,
@@ -60,6 +62,9 @@ export function openPdfAnnotationDialog(plugin: any): void {
                     <label class="syfe-pdfcenter__field"><span>颜色</span><select class="b3-select" data-role="add-color">
                         <option value="yellow">黄</option><option value="green">绿</option><option value="blue">蓝</option><option value="pink">粉</option><option value="">无</option>
                     </select></label>
+                    <label class="syfe-pdfcenter__field"><span>引用格式</span><select class="b3-select" data-role="cite-format">
+                        ${PDF_CITATION_FORMATS.map(f => `<option value="${f.id}">${esc(f.label)}</option>`).join("")}
+                    </select></label>
                 </div>
                 <label class="syfe-pdfcenter__field"><span>引用原文 / 选区</span><input class="b3-text-field" data-role="add-selection" placeholder="PDF 中选中的句子（可从 PDF 复制粘贴）" /></label>
                 <label class="syfe-pdfcenter__field"><span>批注</span><input class="b3-text-field" data-role="add-note" placeholder="可选：你的想法" /></label>
@@ -84,6 +89,17 @@ export function openPdfAnnotationDialog(plugin: any): void {
     const statusEl = q<HTMLElement>('[data-role="status"]');
     const filterEl = q<HTMLInputElement>('[data-role="filter"]');
     const addStatusEl = q<HTMLElement>('[data-role="addstatus"]');
+    const citeFormatEl = q<HTMLSelectElement>('[data-role="cite-format"]');
+    try {
+        citeFormatEl.value = normalizePdfCitationFormat(localStorage.getItem("syfe-pdf-cite-format"));
+    } catch {
+        citeFormatEl.value = "link";
+    }
+    citeFormatEl.addEventListener("change", () => {
+        try {
+            localStorage.setItem("syfe-pdf-cite-format", normalizePdfCitationFormat(citeFormatEl.value));
+        } catch { /* ignore */ }
+    });
     const scopeBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-scope]"));
 
     const refreshScopeUi = () => {
@@ -243,19 +259,20 @@ export function openPdfAnnotationDialog(plugin: any): void {
         const target = q<HTMLInputElement>('[data-role="add-target"]').value.trim();
         const page = Number(q<HTMLInputElement>('[data-role="add-page"]').value) || 1;
         if (!target) throw new Error("先填写 PDF 路径");
-        return buildPdfLink(target, {
+        return buildPdfCitation(target, {
             page,
             selection: q<HTMLInputElement>('[data-role="add-selection"]').value,
             comment: q<HTMLInputElement>('[data-role="add-note"]').value,
             color: q<HTMLSelectElement>('[data-role="add-color"]').value,
             kind: q<HTMLInputElement>('[data-role="add-selection"]').value.trim() ? "highlight" : "link",
+            format: normalizePdfCitationFormat(citeFormatEl.value),
         });
     };
     q<HTMLButtonElement>('[data-act="copy-link"]').addEventListener("click", async () => {
         try {
             const link = buildLinkFromForm();
             await copyText(link);
-            addStatusEl.textContent = "已复制引用链接";
+            addStatusEl.textContent = "已复制引用";
         } catch (e) {
             addStatusEl.textContent = (e as Error)?.message || String(e);
         }
@@ -263,12 +280,14 @@ export function openPdfAnnotationDialog(plugin: any): void {
     q<HTMLButtonElement>('[data-act="insert-link"]').addEventListener("click", () => {
         try {
             const link = buildLinkFromForm();
-            if (insertMarkdownIntoVisibleTab(plugin, `${link}\n`)) {
+            const format = normalizePdfCitationFormat(citeFormatEl.value);
+            const block = format === "link" ? `${link}\n` : `\n${link}\n`;
+            if (insertMarkdownIntoVisibleTab(plugin, block)) {
                 addStatusEl.textContent = "已插入当前笔记";
                 dialog.destroy();
             } else {
                 void copyText(link).then(() => {
-                    addStatusEl.textContent = "没有可见 Markdown 页签，已改为复制链接";
+                    addStatusEl.textContent = "没有可见 Markdown 页签，已改为复制引用";
                 });
             }
         } catch (e) {

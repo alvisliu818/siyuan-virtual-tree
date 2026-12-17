@@ -22,7 +22,7 @@ export interface IPluginForPdfTab {
 
 interface PdfTabInstance {
     element: HTMLElement;
-    data: { path?: string; preview?: boolean };
+    data: { path?: string; preview?: boolean; pdfPage?: number; pdfSelection?: string; pdfColor?: string };
     parent?: { updateTitle?: (t: string) => void; close?: () => void; headElement?: HTMLElement };
     _path?: string;
     _backlink?: BacklinkPanel;
@@ -33,7 +33,7 @@ function escapeHTML(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {
+export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; pdfPage?: number; pdfSelection?: string; pdfColor?: string }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -43,9 +43,13 @@ export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { posi
     if (matches.length) {
         const elsewhere = wantsSplitOpen(opts) ? pickTabOutsideActiveWnd(matches) : null;
         if (!wantsSplitOpen(opts) || elsewhere) {
-            const tab = ((elsewhere || matches[0]) as any).parent;
+            const target = (elsewhere || matches[0]) as any;
+            const tab = target.parent;
             if (tab?.headElement) (tab.headElement as HTMLElement).click();
             if (!opts?.preview) promotePreviewTab(tab);
+            if (opts?.pdfPage || opts?.pdfSelection) {
+                target?._viewer?.revealSelection?.(opts.pdfPage || 1, opts.pdfSelection || "");
+            }
             return;
         }
     }
@@ -55,7 +59,13 @@ export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { posi
             id: plugin.name + PDF_TAB_TYPE,
             icon: "iconFile",
             title: basename(path),
-            data: {path, preview: opts?.preview === true},
+            data: {
+                path,
+                preview: opts?.preview === true,
+                pdfPage: opts?.pdfPage,
+                pdfSelection: opts?.pdfSelection,
+                pdfColor: opts?.pdfColor,
+            },
         },
         position: opts?.position,
         openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
@@ -127,6 +137,9 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
                 path,
                 container: bodyEl,
                 onState: syncState,
+                initialPage: this.data?.pdfPage,
+                initialSelection: this.data?.pdfSelection,
+                initialColor: this.data?.pdfColor,
             });
             this._viewer = viewer;
 

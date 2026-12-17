@@ -1,10 +1,11 @@
 // 「任务」视图里的 Markdown 任务页：把 Obsidian Tasks / task-center / kanban 的
 // 核心能力按功能并入 planner，而不是另起一个模块或新导航项。
 // 六个视图：收件箱 / 今天 / 即将 / 看板 / 日历 / 已完成。
-import {Dialog, showMessage} from "siyuan";
+import {Dialog, Menu, showMessage} from "siyuan";
 import type {ViewCtx} from "../context";
 import {addDays, dateKey, parseKey, todayKey} from "../dates";
 import {emptyState, escapeHTML} from "../ui-common";
+import {getVisibleMarkdownContent} from "../../tabs/markdown-tab";
 import {
     appendMdTask,
     cycleMdTaskPriority,
@@ -15,10 +16,12 @@ import {
     parseMdTaskLine,
     scanMdTasks,
     setMdTaskDue,
+    setMdTaskPriority,
     setMdTaskStatus,
     toggleMdTaskComplete,
     updateMdTaskLineEx,
     type MdTask,
+    type MdTaskPriority,
     type MdTaskSettings,
     type MdTaskStatus,
 } from "../md-tasks";
@@ -152,9 +155,12 @@ function boardCardHTML(t: MdTask, today: string): string {
     </div>`;
 }
 
+// 查询语法：普通词全文匹配；支持 #标签、path:、title:、due:、priority:、status:、is: 与 -排除词。
 function matchesQuery(t: MdTask): boolean {
     const q = state.query.trim().toLowerCase();
     if (!q) return true;
+    const today = todayKey();
+    const tomorrow = addDays(today, 1);
     const hay = [
         t.title,
         t.path,
@@ -162,8 +168,60 @@ function matchesQuery(t: MdTask): boolean {
         t.tags.map(x => `#${x}`).join(" "),
         t.recurrence || "",
         t.dependsOn.join(" "),
+        t.raw,
     ].join(" ").toLowerCase();
-    return q.split(/\s+/).every(part => hay.includes(part));
+    const parts = q.split(/\s+/).filter(Boolean);
+    for (let rawToken of parts) {
+        let token = rawToken;
+        let exclude = false;
+        if (token.startsWith("-") && token.length > 1) {
+            exclude = true;
+            token = token.slice(1);
+        }
+        let hit = true;
+        if (token.startsWith("#")) {
+            const tag = token.slice(1).replace(/^#/, "").toLowerCase();
+            hit = !tag || t.tags.some(x => {
+                const xt = x.toLowerCase();
+                return xt === tag || xt.startsWith(`${tag}/`);
+            });
+        } else if (token.startsWith("path:")) {
+            hit = t.path.toLowerCase().includes(token.slice(5));
+        } else if (token.startsWith("title:")) {
+            hit = t.title.toLowerCase().includes(token.slice(6));
+        } else if (token.startsWith("status:")) {
+            const v = token.slice(7);
+            hit = v === "open" ? (t.status === "todo" || t.status === "doing") : t.status === v;
+        } else if (token.startsWith("priority:")) {
+            const v = token.slice(9);
+            const map: Record<string, MdTaskPriority> = {
+                highest: "highest", high: "high", medium: "medium", low: "low", lowest: "lowest",
+                "最高": "highest", "高": "high", "中": "medium", "低": "low", "最低": "lowest",
+                none: null, "无": null,
+            };
+            hit = v in map ? t.priority === map[v] : false;
+        } else if (token.startsWith("due:")) {
+            const v = token.slice(4);
+            if (v === "none") hit = !t.due;
+            else if (v === "overdue") hit = !!t.due && t.due < today && t.status !== "done" && t.status !== "cancelled";
+            else if (v === "today") hit = t.due === today;
+            else if (v === "tomorrow") hit = t.due === tomorrow;
+            else hit = t.due === v;
+        } else if (token.startsWith("is:")) {
+            const v = token.slice(3);
+            if (v === "open") hit = t.status === "todo" || t.status === "doing";
+            else if (v === "done") hit = t.status === "done";
+            else if (v === "cancelled") hit = t.status === "cancelled";
+            else if (v === "overdue") hit = mdTaskOverdue(t, today);
+            else if (v === "today") hit = t.due === today;
+            else if (v === "recurring") hit = !!t.recurrence;
+            else hit = hay.includes(token);
+        } else {
+            hit = hay.includes(token);
+        }
+        if (exclude ? hit : !hit) return false;
+    }
+    return true;
 }
 
 function filterTasks(view: MdView, today: string): MdTask[] {
@@ -258,6 +316,13 @@ function openSettingsDialog(ctx: ViewCtx): void {
             <input class="b3-text-field fn__block" id="syfe-md-max" type="number" min="50" max="20000" value="${s.maxFiles}" />
             <div class="b3-form__label" style="display:block;margin:10px 0 4px;">全局过滤（Obsidian Tasks global filter，仅收含该文本的任务，留空=全部）</div>
             <input class="b3-text-field fn__block" id="syfe-md-filter" value="${escapeHTML(s.globalFilter || "")}" placeholder="#task" />
+            <div class="syfe-md-tasks__settings-row">
+                <label class="syfe-md-tasks__check"><input type="checkbox" id="syfe-md-reminders" ${s.reminders ? "checked" : ""}/> 开启每日任务提醒（逾期 / 今天到期）</label>
+                <label class="syfe-md-tasks__check">提醒时间（0-23 点）
+                    <input class="b3-text-field syfe-md-tasks__hour" id="syfe-md-reminder-hour" type="number" min="0" max="23" value="${s.reminderHour}" />
+                </label>
+            </div>
+            <div class="syfe-pl__hintline syfe-pl__hintline--tiny">开启后每天到点检查一次，有逾期或今天到期的未完成任务会用闪消息提醒；底部任务页也会显示今日/逾期待办条。</div>
         </div>
         <div class="b3-dialog__action">
             <button class="b3-button b3-button--cancel" data-md-act="cancel">取消</button>
@@ -273,7 +338,18 @@ function openSettingsDialog(ctx: ViewCtx): void {
         const folders = (dialog.element.querySelector("#syfe-md-folders") as HTMLTextAreaElement).value.split(/\n+/).map(x => x.trim()).filter(Boolean);
         const max = Number((dialog.element.querySelector("#syfe-md-max") as HTMLInputElement).value) || DEFAULT_MD_TASK_SETTINGS.maxFiles;
         const globalFilter = (dialog.element.querySelector("#syfe-md-filter") as HTMLInputElement).value.trim();
-        state.settings = normalizeMdTaskSettings({inboxPath: inbox, folders, maxFiles: max, globalFilter});
+        const reminders = (dialog.element.querySelector("#syfe-md-reminders") as HTMLInputElement).checked;
+        const reminderHourRaw = Number((dialog.element.querySelector("#syfe-md-reminder-hour") as HTMLInputElement).value);
+        const reminderHour = Number.isFinite(reminderHourRaw) ? Math.max(0, Math.min(23, Math.round(reminderHourRaw))) : DEFAULT_MD_TASK_SETTINGS.reminderHour;
+        state.settings = normalizeMdTaskSettings({
+            inboxPath: inbox,
+            folders,
+            maxFiles: max,
+            globalFilter,
+            reminders,
+            reminderHour,
+            lastReminderDate: state.settings.lastReminderDate || "",
+        });
         try {
             await plugin.saveData(STORAGE_KEY, state.settings);
         } catch {
@@ -284,6 +360,7 @@ function openSettingsDialog(ctx: ViewCtx): void {
         state.stale = true;
         renderMdTasksView(ctx);
         void refresh(ctx);
+        if (reminders) setTimeout(() => void checkMdTaskReminders(plugin), 1200);
     });
 }
 
@@ -315,11 +392,23 @@ export function renderMdTasksView(ctx: ViewCtx): void {
             `<span class="syfe-pl__segitem${state.view === v.id ? " is-active" : ""}" data-md-view="${v.id}">${v.label}</span>`).join("")}
         </span>
         <span class="fn__flex-1"></span>
-        <input class="b3-text-field syfe-md-tasks__search" id="syfe-md-search" placeholder="筛选标题 / 标签 / 路径" value="${escapeHTML(state.query)}" />
+        <input class="b3-text-field syfe-md-tasks__search" id="syfe-md-search" placeholder="筛选：标题 / #标签 / path: / due:today / priority:high / is:overdue / -排除" value="${escapeHTML(state.query)}" />
         <span class="syfe-md-tasks__status">${state.loading ? "扫描中…" : `${state.scanned} 篇 · ${state.tasks.length} 个任务${state.truncated ? "（达到上限）" : ""}${state.settings.globalFilter ? ` · 过滤 ${state.settings.globalFilter}` : ""}`}</span>
         <button class="b3-button b3-button--outline syfe-pl__minibtn" data-md-act="refresh" title="重新扫描">刷新</button>
         <button class="b3-button b3-button--outline syfe-pl__minibtn" data-md-act="settings">设置</button>`;
     host.appendChild(bar);
+    if (state.loaded) {
+        const openTasks = state.tasks.filter(t => t.status === "todo" || t.status === "doing");
+        const dueToday = openTasks.filter(t => t.due === today).length;
+        const overdue = openTasks.filter(t => !!t.due && t.due < today).length;
+        if (dueToday || overdue) {
+            const alert = document.createElement("button");
+            alert.className = "syfe-md-tasks__alert";
+            alert.dataset.mdAct = "goto-today";
+            alert.innerHTML = `<span>⏰ 今天到期 ${dueToday} · 已逾期 ${overdue}</span><span class="syfe-md-tasks__alert-go">查看今天 →</span>`;
+            host.appendChild(alert);
+        }
+    }
     const searchEl = bar.querySelector("#syfe-md-search") as HTMLInputElement | null;
     if (searchEl) {
         searchEl.addEventListener("input", () => {
@@ -466,6 +555,12 @@ export function renderMdTasksView(ctx: ViewCtx): void {
     };
 
     host.addEventListener("click", async (ev) => {
+        const clickTarget = ev.target as HTMLElement;
+        if (clickTarget.closest('[data-md-act="goto-today"]')) {
+            state.view = "today";
+            renderMdTasksView(ctx);
+            return;
+        }
         if (state.view === "calendar") {
             const t = ev.target as HTMLElement;
             if (t.dataset.mdAct === "prev-month" || t.dataset.mdAct === "next-month") {
@@ -500,6 +595,70 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         }
     });
 
+    // 右键菜单：状态 / 到期日 / 优先级 / 打开源文件 / 复制任务
+    host.addEventListener("contextmenu", (ev) => {
+        const task = findTask(ev.target as HTMLElement);
+        if (!task) return;
+        ev.preventDefault();
+        const today = todayKey();
+        const menu = new Menu();
+        menu.addItem({label: "打开源文件", click: () => openTaskSource(task)});
+        menu.addSeparator();
+        const nextDone = task.status !== "done";
+        menu.addItem({
+            label: nextDone ? "标记完成" : "标记未完成",
+            click: () => void mutate(task, raw => toggleMdTaskComplete(raw, nextDone, today), nextDone ? "已完成" : "已恢复", {spawnRecurring: nextDone}),
+        });
+        const statusItems: Array<[MdTaskStatus, string]> = [["todo", "待办"], ["doing", "进行中"], ["done", "已完成"], ["cancelled", "已取消"]];
+        for (const [status, label] of statusItems) {
+            menu.addItem({
+                label: `状态：${label}`,
+                click: () => void mutate(task, raw => setMdTaskStatus(raw, status, today), `已设为${label}`, {spawnRecurring: status === "done"}),
+            });
+        }
+        menu.addSeparator();
+        const dueItems: Array<[string, string]> = [
+            ["今天", today],
+            ["明天", addDays(today, 1)],
+            ["下周", addDays(today, 7)],
+        ];
+        for (const [label, date] of dueItems) {
+            menu.addItem({
+                label: `到期：${label}`,
+                click: () => void mutate(task, raw => setMdTaskDue(raw, date), `已设为${label}到期`),
+            });
+        }
+        menu.addItem({
+            label: "清除到期日",
+            click: () => void mutate(task, raw => setMdTaskDue(raw, null), "已清除到期日"),
+        });
+        menu.addSeparator();
+        const priorities: Array<[MdTaskPriority, string]> = [
+            ["highest", "最高"], ["high", "高"], ["medium", "中"], ["low", "低"], ["lowest", "最低"],
+        ];
+        for (const [priority, label] of priorities) {
+            menu.addItem({
+                label: `优先级：${label}`,
+                click: () => void mutate(task, raw => setMdTaskPriority(raw, priority), `优先级：${label}`),
+            });
+        }
+        menu.addItem({
+            label: "清除优先级",
+            click: () => void mutate(task, raw => setMdTaskPriority(raw, null), "已清除优先级"),
+        });
+        menu.addSeparator();
+        menu.addItem({
+            label: "复制任务",
+            click: () => {
+                void navigator.clipboard.writeText(task.raw).then(
+                    () => showMessage("已复制任务", 1800, "info"),
+                    () => showMessage("复制失败", 2200, "error"),
+                );
+            },
+        });
+        menu.open({x: ev.clientX, y: ev.clientY});
+    });
+
     // 看板拖拽改状态
     if (state.view === "board") {
         let dragId = "";
@@ -524,4 +683,99 @@ export function renderMdTasksView(ctx: ViewCtx): void {
             void mutate(task, raw => setMdTaskStatus(raw, status, todayKey()), "已移动", {spawnRecurring: status === "done"});
         });
     }
+}
+
+// ===== 每日任务提醒（task-center reminders 的思源实现）=====
+let taskReminderTimer = 0;
+let taskReminderBootTimer = 0;
+
+export async function checkMdTaskReminders(plugin: any, opts: {force?: boolean} = {}): Promise<boolean> {
+    try {
+        const settings = await loadSettings(plugin);
+        if (!settings.reminders) return false;
+        const now = new Date();
+        if (!opts.force && now.getHours() < settings.reminderHour) return false;
+        const today = dateKey(now);
+        if (!opts.force && settings.lastReminderDate === today) return false;
+        const result = await scanMdTasks(settings);
+        const open = result.tasks.filter(t => t.status === "todo" || t.status === "doing");
+        const overdue = open.filter(t => !!t.due && t.due < today).length;
+        const dueToday = open.filter(t => t.due === today).length;
+        settings.lastReminderDate = today;
+        try { await plugin?.saveData?.(STORAGE_KEY, settings); } catch { /* ignore */ }
+        if (overdue + dueToday > 0) {
+            showMessage(`任务提醒：${overdue + dueToday} 个任务逾期或今天到期（逾期 ${overdue}）`, 8000, "info");
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export function startMdTaskReminders(plugin: any): void {
+    stopMdTaskReminders();
+    taskReminderBootTimer = window.setTimeout(() => { void checkMdTaskReminders(plugin); }, 8000);
+    taskReminderTimer = window.setInterval(() => { void checkMdTaskReminders(plugin); }, 60000);
+}
+
+export function stopMdTaskReminders(): void {
+    if (taskReminderBootTimer) {
+        window.clearTimeout(taskReminderBootTimer);
+        taskReminderBootTimer = 0;
+    }
+    if (taskReminderTimer) {
+        window.clearInterval(taskReminderTimer);
+        taskReminderTimer = 0;
+    }
+}
+
+// ===== 命令面板：对当前 Markdown 页签光标所在任务行执行操作 =====
+export async function runMdTaskLineCommand(
+    plugin: any,
+    op: "toggle" | "cycle" | "due-today" | "due-tomorrow",
+): Promise<void> {
+    const info = getVisibleMarkdownContent(plugin as any);
+    const cm = info?.tab?._cm6;
+    if (!info?.path || !cm || typeof cm.currentLine !== "function" || typeof cm.replaceLine !== "function") {
+        showMessage("请先打开一个 Markdown 页签，并把光标放到任务行", 3200, "info");
+        return;
+    }
+    const line = cm.currentLine();
+    const raw = cm.getCaret?.()?.text ?? "";
+    const task = parseMdTaskLine(raw, info.path, line);
+    if (!task) {
+        showMessage("当前行不是 Markdown 任务（需形如 - [ ] 标题）", 2800, "info");
+        return;
+    }
+    const today = todayKey();
+    let next = raw;
+    let msg = "";
+    if (op === "toggle") {
+        const nextDone = task.status !== "done";
+        next = toggleMdTaskComplete(raw, nextDone, today);
+        msg = nextDone ? "已完成当前任务" : "已恢复当前任务";
+    } else if (op === "cycle") {
+        const order: MdTaskStatus[] = ["todo", "doing", "done", "cancelled"];
+        const idx = order.indexOf(task.status);
+        const nextStatus = order[(idx + 1) % order.length];
+        next = setMdTaskStatus(raw, nextStatus, today);
+        msg = `当前任务已设为${nextStatus === "todo" ? "待办" : nextStatus === "doing" ? "进行中" : nextStatus === "done" ? "已完成" : "已取消"}`;
+    } else if (op === "due-today") {
+        next = setMdTaskDue(raw, today);
+        msg = "当前任务已设为今天到期";
+    } else if (op === "due-tomorrow") {
+        next = setMdTaskDue(raw, addDays(today, 1));
+        msg = "当前任务已设为明天到期";
+    }
+    if (next === raw) {
+        showMessage("任务没有变化", 1600, "info");
+        return;
+    }
+    const ok = cm.replaceLine(line, next);
+    if (!ok) {
+        showMessage("当前编辑面为只读，无法修改任务行", 2600, "info");
+        return;
+    }
+    invalidateMdTasks();
+    showMessage(msg, 1800, "info");
 }

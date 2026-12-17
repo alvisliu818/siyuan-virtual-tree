@@ -11,7 +11,7 @@ import {openDictDialog} from "../components/dict-dialog";
 import {addWordbookEntry, findWordbookEntry} from "./wordbook";
 import {chatCompletion} from "../api/ai";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
-import {buildPdfLink} from "./pdf-studio";
+import {buildPdfCitation, normalizePdfCitationFormat, type PdfCitationFormat} from "./pdf-studio";
 import {insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
 
 export interface PdfViewerState {
@@ -25,6 +25,9 @@ export interface PdfViewerOptions {
     path: string;
     container: HTMLElement;
     onState?: (state: PdfViewerState) => void;
+    initialPage?: number;
+    initialSelection?: string;
+    initialColor?: string;
 }
 
 export interface PdfViewerHandle {
@@ -33,6 +36,7 @@ export interface PdfViewerHandle {
     goToPage(page: number): void;
     setZoom(zoom: number): void;
     fitWidth(): void;
+    revealSelection(page: number, selection: string): void;
     getState(): PdfViewerState;
 }
 
@@ -77,6 +81,70 @@ function hasLatinLetters(text: string): boolean {
 
 function hasCjk(text: string): boolean {
     return /[\u3400-\u9fff]/.test(text);
+}
+
+const PDF_HIGHLIGHT_NAME = "syfe-pdf-selection";
+
+/** 在 PDF.js 文本层里找到选区文本并用 CSS Custom Highlight API 标黄。 */
+function applyPdfTextHighlight(textLayer: HTMLElement, selection: string): boolean {
+    const queryNorm = String(selection || "").replace(/\s+/g, "").toLowerCase();
+    if (!queryNorm) return false;
+    const walker = document.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT);
+    const map: Array<{node: Text; offset: number}> = [];
+    let hay = "";
+    let current: Node | null;
+    while ((current = walker.nextNode())) {
+        const node = current as Text;
+        const txt = node.textContent || "";
+        for (let i = 0; i < txt.length; i++) {
+            const ch = txt[i];
+            if (/\s/.test(ch)) continue;
+            const low = ch.toLowerCase();
+            for (let k = 0; k < low.length; k++) {
+                hay += low[k];
+                map.push({node, offset: i});
+            }
+        }
+    }
+    if (!hay) return false;
+    let start = hay.indexOf(queryNorm);
+    let len = queryNorm.length;
+    if (start < 0 && queryNorm.length > 32) {
+        const short = queryNorm.slice(0, Math.min(48, queryNorm.length));
+        start = hay.indexOf(short);
+        len = short.length;
+    }
+    if (start < 0 || start + len > map.length) return false;
+    const startPos = map[start];
+    const endPos = map[start + len - 1];
+    try {
+        const range = document.createRange();
+        range.setStart(startPos.node, startPos.offset);
+        range.setEnd(endPos.node, Math.min(endPos.node.textContent?.length || endPos.offset + 1, endPos.offset + 1));
+        const AnyWindow = window as any;
+        const AnyCSS = (window as any).CSS;
+        if (AnyCSS?.highlights && AnyWindow.Highlight) {
+            AnyCSS.highlights.set(PDF_HIGHLIGHT_NAME, new AnyWindow.Highlight(range));
+            return true;
+        }
+    } catch {
+        return false;
+    }
+    return false;
+}
+
+function clearPdfTextHighlight(): void {
+    try {
+        (window as any).CSS?.highlights?.delete(PDF_HIGHLIGHT_NAME);
+    } catch { /* ignore */ }
+}
+
+function loadCitationFormat(): PdfCitationFormat {
+    try {
+        return normalizePdfCitationFormat(localStorage.getItem("syfe-pdf-cite-format"));
+    } catch {
+        return "link";
+    }
 }
 
 function openTranslateDialog(plugin: any, text: string, context: string): void {
@@ -145,6 +213,13 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     let observer: ResizeObserver | null = null;
     let viewerEl: HTMLElement | null = null;
     let pagesEl: HTMLElement | null = null;
+    let citationFormat: PdfCitationFormat = loadCitationFormat();
+    const revealTimers: number[] = [];
+    const clearRevealTimers = () => {
+        for (const id of revealTimers.splice(0)) {
+            window.clearTimeout(id);
+        }
+    };
 
     const emitState = () => {
         opts.onState?.({...state});
@@ -166,6 +241,8 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
 
     const cleanupDoc = () => {
         hideSelectionBar();
+        clearRevealTimers();
+        clearPdfTextHighlight();
         if (scrollTimer) {
             window.clearTimeout(scrollTimer);
             scrollTimer = 0;
@@ -306,6 +383,38 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         }
     };
 
+    const revealSelection = (page: number, selection: string) => {
+        const clean = String(selection || "").trim();
+        const target = clamp(Math.round(page || 1), 1, state.total || 1);
+        clearRevealTimers();
+        clearPdfTextHighlight();
+        goToPage(target);
+        if (!clean) return;
+        let attempts = 0;
+        const tryApply = () => {
+            if (destroyed) return;
+            attempts++;
+            const slot = slots[target - 1];
+            if (!slot) return;
+            const ready = slot.renderedZoom === state.zoom && !!slot.textLayer.textContent?.trim();
+            if (ready) {
+                if (applyPdfTextHighlight(slot.textLayer, clean)) {
+                    slot.shell.dataset.syfeSelection = "hit";
+                    return;
+                }
+                if (attempts >= 12) {
+                    slot.shell.dataset.syfeSelection = "miss";
+                    return;
+                }
+            } else if (attempts >= 100) {
+                slot.shell.dataset.syfeSelection = "miss";
+                return;
+            }
+            revealTimers.push(window.setTimeout(tryApply, 120));
+        };
+        revealTimers.push(window.setTimeout(tryApply, 120));
+    };
+
     const showSelectionBar = (text: string, context: string, rect: DOMRect, page = 1) => {
         hideSelectionBar();
         document.querySelectorAll(".syfe-pdfview-selbar").forEach(el => el.remove());
@@ -313,18 +422,32 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         bar.className = "syfe-pdfview-selbar";
         const word = isEnglishWord(text);
         const canWordbook = word || (hasLatinLetters(text) && text.length <= 80);
-        const pdfLink = buildPdfLink(path, {page, selection: text});
+        const makeCitation = (format = citationFormat) => buildPdfCitation(path, {page, selection: text, format});
         bar.innerHTML = `
             <div class="syfe-pdfview-selbar__row">
                 ${word ? `<button class="b3-button b3-button--text" data-sel-act="lookup">查词</button>` : ""}
                 <button class="b3-button b3-button--text" data-sel-act="translate">AI 翻译</button>
                 ${canWordbook ? `<button class="b3-button b3-button--text" data-sel-act="wordbook">${word ? "生词本" : "加入生词本"}</button>` : ""}
+                <select class="b3-select syfe-pdfview-selbar__format" data-sel-format title="引用格式">
+                    <option value="link" ${citationFormat === "link" ? "selected" : ""}>引用链接</option>
+                    <option value="quote" ${citationFormat === "quote" ? "selected" : ""}>引用块</option>
+                    <option value="callout" ${citationFormat === "callout" ? "selected" : ""}>Callout</option>
+                </select>
                 <button class="b3-button b3-button--text" data-sel-act="cite-copy" title="复制带页码与选区的 PDF 双向引用">复制引用</button>
                 <button class="b3-button b3-button--text" data-sel-act="cite-insert" title="把引用插入当前可见 Markdown 笔记光标处">插入引用</button>
                 <button class="b3-button b3-button--text" data-sel-act="copy">复制</button>
             </div>`;
-        // 阻止按钮点击时浏览器清除 PDF 文本选区
-        bar.addEventListener("mousedown", e => e.preventDefault());
+        // 阻止按钮点击时浏览器清除 PDF 文本选区；下拉框需要正常展开
+        bar.addEventListener("mousedown", e => {
+            if ((e.target as HTMLElement | null)?.closest("[data-sel-format]")) return;
+            e.preventDefault();
+        });
+        bar.addEventListener("change", (e: Event) => {
+            const sel = e.target as HTMLSelectElement | null;
+            if (!sel?.matches?.("[data-sel-format]")) return;
+            citationFormat = normalizePdfCitationFormat(sel.value);
+            try { localStorage.setItem("syfe-pdf-cite-format", citationFormat); } catch { /* ignore */ }
+        });
         bar.addEventListener("click", (e: MouseEvent) => {
             const btn = (e.target as HTMLElement | null)?.closest("[data-sel-act]") as HTMLElement | null;
             if (!btn) return;
@@ -351,18 +474,19 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 }
                 hideSelectionBar();
             } else if (act === "cite-copy") {
-                const copyText = () => navigator.clipboard.writeText(pdfLink).then(
+                const snippet = makeCitation(citationFormat);
+                void navigator.clipboard.writeText(snippet).then(
                     () => showMessage("已复制 PDF 引用", 1800, "info"),
                     () => showMessage("复制失败", 2200, "error"),
                 );
-                void copyText();
                 hideSelectionBar();
             } else if (act === "cite-insert") {
-                const inserted = insertMarkdownIntoVisibleTab(plugin, ` ${pdfLink} `);
+                const snippet = makeCitation(citationFormat);
+                const inserted = insertMarkdownIntoVisibleTab(plugin, citationFormat === "link" ? ` ${snippet} ` : `\n\n${snippet}\n\n`);
                 if (inserted) {
                     showMessage("已插入 PDF 引用", 1800, "info");
                 } else {
-                    void navigator.clipboard.writeText(pdfLink).then(
+                    void navigator.clipboard.writeText(snippet).then(
                         () => showMessage("没有可编辑的 Markdown 页签，已复制 PDF 引用", 2400, "info"),
                         () => showMessage("没有可编辑的 Markdown 页签，插入失败", 2400, "error"),
                     );
@@ -537,6 +661,11 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             observer.observe(viewerEl);
         }
         ensureVisiblePages();
+        const initPage = clamp(Math.round(opts.initialPage || 1), 1, total || 1);
+        if (initPage > 1) goToPage(initPage);
+        if (opts.initialSelection && opts.initialSelection.trim()) {
+            revealSelection(initPage, opts.initialSelection);
+        }
     };
 
     const load = async () => {
@@ -596,6 +725,9 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         },
         fitWidth() {
             fitWidth();
+        },
+        revealSelection(page: number, selection: string) {
+            revealSelection(page, selection);
         },
         getState() {
             return {...state};

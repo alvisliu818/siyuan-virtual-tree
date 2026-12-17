@@ -13,6 +13,9 @@ export interface MdTaskSettings {
     folders: string[];
     maxFiles: number;
     globalFilter: string;
+    reminders: boolean;
+    reminderHour: number;
+    lastReminderDate?: string;
 }
 
 export const DEFAULT_MD_TASK_SETTINGS: MdTaskSettings = {
@@ -20,6 +23,8 @@ export const DEFAULT_MD_TASK_SETTINGS: MdTaskSettings = {
     folders: [],
     maxFiles: 2000,
     globalFilter: "",
+    reminders: false,
+    reminderHour: 9,
 };
 
 export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
@@ -29,11 +34,18 @@ export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
         ? src.folders.map((x: any) => String(x || "").trim()).filter(Boolean)
         : [];
     const maxFiles = Math.max(50, Math.min(20000, Number(src.maxFiles) || DEFAULT_MD_TASK_SETTINGS.maxFiles));
+    const rawHour = Number(src.reminderHour);
+    const reminderHour = Number.isFinite(rawHour)
+        ? Math.max(0, Math.min(23, Math.round(rawHour)))
+        : DEFAULT_MD_TASK_SETTINGS.reminderHour;
     return {
         inboxPath: inbox.startsWith("/") ? inbox : `/${inbox}`,
         folders: folders.map((f: string) => (f.startsWith("/") ? f : `/${f}`)),
         maxFiles,
         globalFilter: String(src.globalFilter || "").trim(),
+        reminders: src.reminders === true,
+        reminderHour,
+        lastReminderDate: typeof src.lastReminderDate === "string" ? src.lastReminderDate : "",
     };
 }
 
