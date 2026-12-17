@@ -185,7 +185,7 @@ pnpm package    # 构建 + 打包(一条命令)
 - **待处理中心**:从 Obsidian triage 迁移,设置 → 文件与链接 →「打开待处理中心…」,聚合同步冲突副本(Dropbox/Syncthing/iCloud/手动)与库巡检规则级结果;支持刷新、扫描库问题、跳转处理、按条忽略 7/30 天,忽略状态存 `triage.json`
 - **冲突合并**:从 Obsidian time-machine 迁移,待处理中心里冲突条目的「合并」按行拆出差异块,可逐块保留当前/采用副本或一键全选;保存前把正本备份到 `/data/trash/time-machine/<时间>`,可选把冲突副本移到回收站
 - **库快照对比**:从 Obsidian time-machine 迁移,设置 → 工具「打开库快照…」可为全库拍文件清单快照(路径/大小/修改时间,不复制内容),支持「快照 vs 当前」和**任意两份快照 A→B** 对比,列出新增/删除/修改;删除项可尝试从回收站找回,修改项可打开版本历史;最多保留 12 份
-- **每日记录**:从 Obsidian momentum 迁移的轻量版,设置 → 打开文件或命令面板打开;一天一条体重/运动/学习/支出记录,查看近 7/14/30 天汇总、连续记录天数,并用折线图在体重/运动/学习/支出四个指标间切换;数据存 `daily-log.json`
+- **每日记录**:从 Obsidian momentum 迁移的轻量版,设置 → 打开文件或命令面板打开;一天一条体重/运动/学习/支出/睡眠/饮水记录,新增**四维快速打卡**（心情 / 精力 / 连接 / 压力）、按心情着色的月历（点击日期查看/编辑）、近 N 天状态统计与心情分布图;查看近 7/14/30 天汇总、连续记录天数,支持折线/面积/柱状图在六项指标间切换并导出 CSV;数据存 `daily-log.json`\n- **日志模板与快速打卡**:从 Obsidian momentum Journal 迁移,日志流工具栏新增「模板」按钮,内置 5 分钟日记 / 感恩日记 / 自由书写三套模板;创建日志前可选四维快速打卡,模板正文写入当天日志文档（已有日志只定位、不覆盖正文）,打卡结果同步到每日记录
 - **链接格式转换**:从 Obsidian better-markdown-links 迁移,文件树右键 Markdown →「转换链接格式…」,支持 Wikilink → Markdown、Markdown → Wikilink、Markdown 改相对路径三种模式;先预览再写回,保留代码块/行内代码/frontmatter,写回前备份到 `/data/trash/links-convert/<时间>`
 - **Draw.io**:从 Obsidian drawio 迁移,文件树右键 `.drawio` / `.dio` →「用 Draw.io 打开…」,通过 embed.diagrams.net 的 postMessage 协议加载与回写原文件;需要联网,离线时只提示加载失败,不改文件
 - **网页浏览器**:从 Obsidian browser 迁移为对话框形态,设置行「打开网页浏览器…」或命令面板「网页浏览器」,支持地址栏、刷新、外部打开与收藏(`web-browser.json`);受站点 X-Frame-Options/CSP 限制时用外部打开

@@ -9,7 +9,7 @@ import {querySQL} from "../api/file";
 import {openSiyuanDoc, openEntry} from "../components/entry-menu";
 import {openDailyLogDialog} from "../components/daily-log-dialog";
 import {getFavorites} from "../start-page";
-import {dailyLogStreak, listDailyLogs, summarizeLogs, todayKeyOf, type DailyLogEntry, type DailyLogSummary} from "../utils/daily-log";
+import {dailyLogStreak, listDailyLogs, summarizeLogs, todayKeyOf, checkinOption, type DailyLogEntry, type DailyLogSummary} from "../utils/daily-log";
 import {listNativeTagStats, type NativeTagStat} from "../utils/siyuan-tags";
 import {getCountdowns, getHabits, openTasks, toggleCheckin} from "../planner/store";
 import {countdownInfo, habitDay, habitStreak, isHabitScheduled, todaySummary} from "../planner/stats";
@@ -674,12 +674,13 @@ function dailyLogCardHTML(entries: DailyLogEntry[], summary: DailyLogSummary, st
     const today = todayKeyOf();
     const todayEntry = entries.find(e => e.date === today);
     const avgWeight = summary.avgWeight === null ? "—" : `${summary.avgWeight} kg`;
+    const todayMood = checkinOption("mood", todayEntry?.mood);
     const head = todayEntry
-        ? `今天已记录${todayEntry.weight !== undefined ? ` · ${todayEntry.weight} kg` : ""}`
+        ? `今天已记录${todayMood ? ` · ${todayMood.emoji} ${todayMood.label}` : ""}${todayEntry.weight !== undefined ? ` · ${todayEntry.weight} kg` : ""}`
         : "今天还没记录";
     return `<div class="syfe-start__dlog">
         <div class="syfe-start__dlog-head"><strong>${head}</strong><span>连续 ${streak} 天</span></div>
-        <div class="syfe-start__dlog-row">近 7 天 · 平均体重 ${avgWeight} · 平均睡眠 ${summary.avgSleepHours === null ? "—" : `${summary.avgSleepHours} h`}</div>
+        <div class="syfe-start__dlog-row">近 7 天 · 平均体重 ${avgWeight} · 平均睡眠 ${summary.avgSleepHours === null ? "—" : `${summary.avgSleepHours} h`} · 平均心情 ${summary.moodAvg === null ? "—" : `${summary.moodAvg}/5`}</div>
         <div class="syfe-start__dlog-row">运动 ${summary.totalExerciseMin} 分钟 · 学习 ${summary.totalStudyMin} 分钟 · 支出 ¥${summary.totalExpense} · 饮水 ${summary.totalWaterMl} ml</div>
     </div>`;
 }
