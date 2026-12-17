@@ -22,12 +22,15 @@ import {
     statsText,
     versionOptions,
     sideLabel,
+    loadSide,
     type SideId,
     type DiffMode,
     type DiffResult,
 } from "./diff-view";
 import {openDiffTab} from "../tabs/diff-tab";
 import {gitLocalFileAtCommit, gitLocalFileHistory, type GitFileHistory} from "../api/git-local";
+import {openGitCommitDiffInVSCode} from "../utils/git-vscode";
+import {openContentDiffInVSCode} from "../utils/vscode-diff";
 
 function escapeHTML(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -88,6 +91,7 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
                 <select class="b3-select" id="syfe-ver-right"></select>
                 <button class="b3-button b3-button--text" id="syfe-ver-mode" title="切换并排 / 内联视图"></button>
                 <label class="syfe-ver__chk"><input type="checkbox" id="syfe-ver-only" /> 只看改动</label>
+                <button class="b3-button b3-button--outline syfe-ver__vscode" id="syfe-ver-vscode" type="button" title="把左右两侧内容写入临时文件，在 VS Code 中并排对比">VS Code 比较</button>
                 <span class="syfe-ver__stats" id="syfe-ver-stats"></span>
             </div>
             <div class="syfe-ver__content" style="flex:1;min-height:0;overflow:auto;">
@@ -149,6 +153,9 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
             <div class="syfe-ver__conflict${selectedGit === e.sha ? " is-on" : ""}" data-git-sha="${escapeHTML(e.sha)}" title="${escapeHTML(e.subject)}">
                 <div class="syfe-ver__conflict-name">${escapeHTML(e.subject || e.short)}</div>
                 <div class="syfe-ver__conflict-meta">${escapeHTML(e.short)} · ${escapeHTML(e.author)} · ${escapeHTML(e.date)}</div>
+                <div class="syfe-ver__conflict-actions">
+                    <button class="b3-button b3-button--text" data-git-vscode="${escapeHTML(e.sha)}" type="button" title="在 VS Code 中并排对比此提交前后">VS Code 比较</button>
+                </div>
             </div>`).join("");
     };
 
@@ -297,6 +304,19 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     });
 
     gitEl.addEventListener("click", (e: MouseEvent) => {
+        const vsBtn = (e.target as HTMLElement).closest("[data-git-vscode]") as HTMLButtonElement | null;
+        if (vsBtn && gitHistory) {
+            e.stopPropagation();
+            if (vsBtn.disabled) return;
+            const sha = vsBtn.dataset.gitVscode || "";
+            if (!sha) return;
+            const entry = gitHistory.entries.find(x => x.sha === sha);
+            vsBtn.disabled = true;
+            void openGitCommitDiffInVSCode(gitHistory.root, sha, entry?.short || sha.slice(0, 7), gitHistory.relPath).finally(() => {
+                vsBtn.disabled = false;
+            });
+            return;
+        }
         const item = (e.target as HTMLElement).closest("[data-git-sha]") as HTMLElement | null;
         const sha = item?.dataset.gitSha;
         if (!sha || !gitHistory) return;
@@ -344,6 +364,30 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     onlyChk.addEventListener("change", () => {
         onlyChanges = onlyChk.checked;
         void runDiff();
+    });
+
+    (dlg.element.querySelector("#syfe-ver-vscode") as HTMLButtonElement).addEventListener("click", () => {
+        const btn = dlg.element.querySelector("#syfe-ver-vscode") as HTMLButtonElement;
+        if (btn.disabled) return;
+        const lid = leftId;
+        const rid = rightId;
+        btn.disabled = true;
+        void (async () => {
+            try {
+                const [lc, rc] = await Promise.all([loadSide(path, lid), loadSide(path, rid)]);
+                await openContentDiffInVSCode({
+                    fileName: basename(path),
+                    leftContent: lc,
+                    rightContent: rc,
+                    leftLabel: sideLabel(path, lid),
+                    rightLabel: sideLabel(path, rid),
+                });
+            } catch (err: any) {
+                showMessage(`用 VS Code 打开比较失败: ${err?.message || err}`, 6000, "error");
+            } finally {
+                btn.disabled = false;
+            }
+        })();
     });
 
     (dlg.element.querySelector("#syfe-ver-close") as HTMLElement).addEventListener("click", () => dlg.destroy());

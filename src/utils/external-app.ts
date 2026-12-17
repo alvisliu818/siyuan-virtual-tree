@@ -3,6 +3,7 @@ import {toSystemPath} from "./system-path";
 import {basename, isRemotePath} from "./path";
 import {readBinaryFile} from "../api/file";
 import {nativeWriteTempFile} from "../api/native-fs";
+import {findVSCodeExecutable, findPyCharmExecutable} from "./ide-find";
 import type {OpenWithItem} from "../types";
 
 // 用系统默认(关联)应用打开指定文件 / 在系统资源管理器中定位文件
@@ -24,7 +25,21 @@ function detectPlatform(req: (m: string) => any): string {
 function spawnDetached(cp: any, cmd: string, args: string[]): Promise<void> {
     return new Promise<void>((resolve, reject) => {
         let settled = false;
-        const child = cp.spawn(cmd, args, {detached: true, stdio: "ignore"});
+        const isBatch = /\.(cmd|bat)$/i.test(cmd);
+        const opts: any = {detached: true, stdio: "ignore", windowsHide: true};
+        let child: any;
+        try {
+            if (isBatch) {
+                const quote = (s: string) => `"${String(s).replace(/"/g, '""')}"`;
+                const commandLine = `${quote(cmd)} ${args.map(quote).join(" ")}`;
+                child = cp.spawn(commandLine, [], {...opts, shell: true});
+            } else {
+                child = cp.spawn(cmd, args, opts);
+            }
+        } catch (e: any) {
+            reject(new Error(`${e?.message || e}`));
+            return;
+        }
         child.on("error", (e: any) => {
             if (settled) return;
             settled = true;
@@ -190,6 +205,14 @@ function commandCandidates(cmd: string, req: (m: string) => any): Array<{cmd: st
     // 带路径分隔符 = 用户填的就是绝对/相对路径,原样用,不做候选展开
     if (/[\\/]/.test(cmd)) return [{cmd, args: []}];
 
+    // 内置预置命令优先走安装位置探测:Windows 上装完 IDE 不一定把 shim 放进 PATH
+    if (lower === "code") {
+        const exe = findVSCodeExecutable();
+        if (exe && exe.toLowerCase() !== "code") out.push({cmd: exe, args: []});
+    } else if (lower === "pycharm") {
+        const exe = findPyCharmExecutable();
+        if (exe) out.push({cmd: exe, args: []});
+    }
     out.push({cmd, args: []});
     if (process.platform !== "win32") return out;
 

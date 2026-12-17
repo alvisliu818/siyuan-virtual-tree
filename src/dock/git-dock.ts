@@ -8,6 +8,7 @@ import {getRoots, MountItem, MOUNT_TREE_CHANGED_EVENT} from "../mount-tree";
 import {getWorkspacePath} from "../utils/system-path";
 import {basename} from "../utils/path";
 import {openGitDiffDialog} from "../components/git-diff-dialog";
+import {openGitCommitDiffInVSCode} from "../utils/git-vscode";
 import {GIT_OPEN_EVENT} from "../utils/git-panel";
 import {
     GitStatus, GitStatusEntry, GitLogEntry, GitBranch,
@@ -236,6 +237,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                         <span class="syfe-git__sha">${esc(c.short)}</span>
                         <span class="syfe-git__subject">${esc(c.subject)}</span>
                         <span class="syfe-git__meta">${esc(c.author)} · ${esc(c.date.slice(0, 10))}</span>
+                        <span class="syfe-git__vscode" data-vscode-log="${i}" title="在 VS Code 中并排对比此提交前后的文件">VS Code</span>
                     </div>`).join("");
             };
 
@@ -420,6 +422,17 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                             await reload();
                         } catch (err) { fail(err); }
                     })();
+                    return;
+                }
+                const vscodeEl = target.closest("[data-vscode-log]") as HTMLElement | null;
+                if (vscodeEl && self._root) {
+                    const c = self._log?.[Number(vscodeEl.dataset.vscodeLog)];
+                    if (!c) return;
+                    if (vscodeEl.dataset.busy === "1") return;
+                    vscodeEl.dataset.busy = "1";
+                    void openGitCommitDiffInVSCode(self._root, c.sha, c.short).finally(() => {
+                        delete vscodeEl.dataset.busy;
+                    });
                     return;
                 }
                 const commitRow = target.closest("[data-log]") as HTMLElement | null;

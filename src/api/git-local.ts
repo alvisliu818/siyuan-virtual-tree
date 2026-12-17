@@ -418,9 +418,32 @@ export async function gitLocalFileHistory(filePath: string, limit = 20): Promise
     return {root, relPath, entries};
 }
 
+/** 某个 revision 下文件的完整内容;该 revision 不存在此文件(新增前/删除后/根提交父提交)时返回空串 */
+export async function gitLocalFileAt(root: string, rev: string, relPath: string): Promise<string> {
+    return await runGit(root, ["show", `${rev}:${relPath}`], {
+        readOnly: true, allowExit: [128], timeout: 30000,
+    });
+}
+
+/** 某个提交(相对父提交)实际改到的文件路径;path 给定时只看该文件/文件夹 */
+export async function gitLocalCommitFiles(root: string, sha: string, path?: string): Promise<string[]> {
+    const args = ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-M", sha];
+    if (path) args.push("--", path);
+    const out = await runGit(root, args, {readOnly: true, allowExit: [128], timeout: 30000});
+    const files: string[] = [];
+    const seen = new Set<string>();
+    for (const line of out.split(/\r?\n/)) {
+        const p = line.trim();
+        if (!p || seen.has(p)) continue;
+        seen.add(p);
+        files.push(p);
+    }
+    return files;
+}
+
 /** 读取某个提交里该文件的完整内容（不是 patch） */
 export async function gitLocalFileAtCommit(root: string, sha: string, relPath: string): Promise<string> {
-    return await runGit(root, ["show", `${sha}:${relPath}`], {readOnly: true, timeout: 30000});
+    return await gitLocalFileAt(root, sha, relPath);
 }
 
 export async function gitLocalRemotes(root: string): Promise<{name: string; url: string}[]> {

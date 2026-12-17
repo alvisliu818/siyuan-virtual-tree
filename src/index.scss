@@ -24353,3 +24353,58 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
     .syfe-start__suggest-item,
     .syfe-start__action-btn { min-height: 44px; }
 }
+
+/* ===== 0.6.136 VS Code 并排比较与 PyCharm 打开方式 ===== */
+.syfe-githist__row { position: relative; padding-right: 118px; }
+.syfe-githist__vscode {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    padding: 3px 9px;
+    font-size: 11px;
+    line-height: 1.4;
+    height: auto;
+    flex: none;
+}
+.syfe-git__commit-row { position: relative; padding-right: 64px; }
+.syfe-git__vscode {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    padding: 1px 6px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    font-size: 10px;
+    color: var(--b3-theme-primary);
+    background: transparent;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.syfe-git__vscode:hover { border-color: var(--b3-theme-primary); background: var(--b3-list-hover); }
+.syfe-ver__vscode { padding: 2px 8px; font-size: 11px; height: auto; flex: none; }
+.syfe-vscode-pick { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; box-sizing: border-box; }
+.syfe-vscode-pick__hint { flex: none; font-size: 12px; opacity: 0.75; }
+.syfe-vscode-pick__list { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--b3-border-color); border-radius: 6px; }
+.syfe-vscode-pick__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    cursor: pointer;
+}
+.syfe-vscode-pick__row:last-child { border-bottom: none; }
+.syfe-vscode-pick__row:hover { background: var(--b3-list-hover); }
+.syfe-vscode-pick__path {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-vscode-pick__btn { flex: none; padding: 3px 9px; font-size: 11px; height: auto; }
+.syfe-vscode-pick__status { flex: none; min-height: 16px; font-size: 11px; opacity: 0.7; }
