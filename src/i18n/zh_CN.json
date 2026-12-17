@@ -56,6 +56,7 @@
   "openAttachmentImport": "导入附件",
   "openDocHighlights": "提取文档要点",
   "openDocClean": "文档清洗",
+  "openLinter": "笔记格式化（Linter）",
   "openPropertyBrowser": "属性画廊",
   "openPropertyQuery": "属性查询",
   "openAbstractFolder": "虚拟文件夹",
