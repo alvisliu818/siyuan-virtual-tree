@@ -63,12 +63,52 @@ export interface CanvasEdge {
     color?: string;
     label?: string;
     shape?: "bezier" | "straight" | "step";
+    lineStyle?: "solid" | "dashed" | "dotted" | "long-dash" | "short-dash" | "invisible";
     [key: string]: any;
 }
 
 export interface CanvasData {
     nodes: CanvasNode[];
     edges: CanvasEdge[];
+}
+
+export interface CanvasNodeTemplate {
+    id: string;
+    name: string;
+    createdAt: number;
+    width: number;
+    height: number;
+    nodes: CanvasNode[];
+    edges: CanvasEdge[];
+}
+
+const CANVAS_TEMPLATES_KEY = "syfe-canvas-templates-v1";
+
+function loadCanvasTemplates(): CanvasNodeTemplate[] {
+    try {
+        const raw = JSON.parse(localStorage.getItem(CANVAS_TEMPLATES_KEY) || "[]");
+        if (!Array.isArray(raw)) return [];
+        return raw.filter((t: any) => t && typeof t === "object" && typeof t.name === "string" && Array.isArray(t.nodes))
+            .map((t: any) => ({
+                id: String(t.id || newId("tpl")),
+                name: String(t.name),
+                createdAt: Number(t.createdAt) || Date.now(),
+                width: Math.max(40, Number(t.width) || 240),
+                height: Math.max(40, Number(t.height) || 120),
+                nodes: Array.isArray(t.nodes) ? t.nodes : [],
+                edges: Array.isArray(t.edges) ? t.edges : [],
+            }));
+    } catch {
+        return [];
+    }
+}
+
+function persistCanvasTemplates(list: CanvasNodeTemplate[]): void {
+    try {
+        localStorage.setItem(CANVAS_TEMPLATES_KEY, JSON.stringify(list));
+    } catch {
+        // localStorage 不可用时模板仅当前会话生效失败也不阻塞画布
+    }
 }
 
 const COLOR_PRESETS: {id: string; label: string; color: string}[] = [
@@ -249,6 +289,16 @@ function edgePathD(a: CanvasNode, b: CanvasNode, edge: CanvasEdge): string {
     return edgeGeometry(a, b, edge).d;
 }
 
+function edgeDashArray(edge: CanvasEdge): string {
+    switch (edge.lineStyle) {
+        case "dashed": return "8 6";
+        case "dotted": return "2 6";
+        case "long-dash": return "16 8";
+        case "short-dash": return "4 4";
+        default: return "";
+    }
+}
+
 function xmlEsc(value: unknown): string {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
         .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -278,9 +328,11 @@ export function buildCanvasSVG(data: CanvasData): string {
         if (!a || !b) continue;
         const stroke = nodeColor(edge.color) || "#8a8f98";
         const geom = edgeGeometry(a, b, edge);
+        const invisible = edge.lineStyle === "invisible";
+        const dash = invisible ? "" : edgeDashArray(edge);
         let markerAttr = "";
-        const needStart = edge.fromEnd === "arrow";
-        const needEnd = edge.toEnd !== "none";
+        const needStart = !invisible && edge.fromEnd === "arrow";
+        const needEnd = !invisible && edge.toEnd !== "none";
         if (needStart || needEnd) {
             const mid = `syfe-canvas-export-arrow-${markerSeq++}`;
             markers.push(`<marker id="${mid}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="${xmlEsc(stroke)}"/></marker>`);
@@ -288,7 +340,9 @@ export function buildCanvasSVG(data: CanvasData): string {
             if (needEnd) markerAttr += ` marker-end="url(#${mid})"`;
         }
         const d = geom.d;
-        edges.push(`<path d="${d}" fill="none" stroke="${xmlEsc(stroke)}" stroke-width="2"${markerAttr}/>`);
+        const dashAttr = dash ? ` stroke-dasharray="${dash}"` : "";
+        const opacityAttr = invisible ? ` stroke-opacity="0"` : "";
+        edges.push(`<path d="${d}" fill="none" stroke="${xmlEsc(stroke)}" stroke-width="2"${dashAttr}${opacityAttr}${markerAttr}/>`);
         if (edge.label) {
             edges.push(`<text x="${geom.mx}" y="${geom.my - 6}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="${xmlEsc(stroke)}" stroke="#ffffff" stroke-width="3" paint-order="stroke">${xmlEsc(edge.label)}</text>`);
         }
@@ -466,6 +520,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="connect" title="连接模式：依次点击源节点和目标节点">连接</button>
         <button class="b3-button b3-button--text" data-canvas-act="delete" title="删除选中节点或连线（Delete）">删除</button>
         <button class="b3-button b3-button--text" data-canvas-act="duplicate" title="复制选中节点及它们之间的连线（Ctrl+D）">复制节点</button>
+        <button class="b3-button b3-button--text" data-canvas-act="templates" title="插入已保存的节点模板，或把选中节点保存为模板">模板</button>
         <button class="b3-button b3-button--text" data-canvas-act="snap" title="拖动 / 新建 / 缩放时吸附 24px 网格">吸附网格</button>
         <span class="syfe-canvas__sep"></span>
         <select class="b3-select syfe-canvas__color" data-canvas-act="color" title="给选中节点/连线上色">
@@ -475,6 +530,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             <option value="bezier">曲线</option>
             <option value="straight">直线</option>
             <option value="step">折线</option>
+        </select>
+        <select class="b3-select syfe-canvas__shape" data-canvas-act="edge-line" title="选中连线的线型" disabled>
+            <option value="solid">实线</option>
+            <option value="dashed">虚线</option>
+            <option value="dotted">点线</option>
+            <option value="long-dash">长虚线</option>
+            <option value="short-dash">短虚线</option>
+            <option value="invisible">隐藏线</option>
         </select>
         <button class="b3-button b3-button--text" data-canvas-act="edge-start-arrow" title="切换选中连线的起点箭头" disabled>起点箭头</button>
         <button class="b3-button b3-button--text" data-canvas-act="edge-end-arrow" title="切换选中连线的终点箭头" disabled>终点箭头</button>
@@ -522,6 +585,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const connectBtn = this.element.querySelector('[data-canvas-act="connect"]') as HTMLButtonElement;
             const colorSel = this.element.querySelector('[data-canvas-act="color"]') as HTMLSelectElement;
             const shapeSel = this.element.querySelector('[data-canvas-act="edge-shape"]') as HTMLSelectElement;
+            const edgeLineSel = this.element.querySelector('[data-canvas-act="edge-line"]') as HTMLSelectElement;
             const startArrowBtn = this.element.querySelector('[data-canvas-act="edge-start-arrow"]') as HTMLButtonElement;
             const endArrowBtn = this.element.querySelector('[data-canvas-act="edge-end-arrow"]') as HTMLButtonElement;
             const edgeFlipBtn = this.element.querySelector('[data-canvas-act="edge-flip"]') as HTMLButtonElement;
@@ -643,6 +707,13 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         "marker-start": edge.fromEnd === "arrow" ? "url(#syfe-canvas-arrow)" : "",
                         "marker-end": edge.toEnd === "none" ? "" : "url(#syfe-canvas-arrow)",
                     });
+                    const dash = edgeDashArray(edge);
+                    if (dash) visible.setAttribute("stroke-dasharray", dash);
+                    if (edge.lineStyle === "invisible") {
+                        visible.setAttribute("stroke-opacity", "0");
+                        visible.setAttribute("marker-start", "");
+                        visible.setAttribute("marker-end", "");
+                    }
                     hit.addEventListener("mousedown", (ev) => {
                         ev.stopPropagation();
                         if (connectMode) return;
@@ -678,6 +749,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (shapeSel) {
                     shapeSel.disabled = !curEdge;
                     shapeSel.value = curEdge?.shape || "bezier";
+                }
+                if (edgeLineSel) {
+                    edgeLineSel.disabled = !curEdge;
+                    edgeLineSel.value = curEdge?.lineStyle || "solid";
                 }
                 if (startArrowBtn) {
                     startArrowBtn.disabled = !curEdge;
@@ -896,6 +971,9 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         }
                         const menu = new Menu("syfe-canvas-node-menu");
                         menu.addItem({id: "duplicate", label: "复制节点", click: () => duplicateSelection()});
+                        menu.addItem({id: "copy-wikilink", label: "复制节点双链", click: () => void copyNodeWikilink(node)});
+                        menu.addItem({id: "save-template", label: "保存为节点模板…", click: () => void saveSelectionAsTemplate()});
+                        menu.addItem({id: "start-slide", label: rootObj.startSlideNodeId === node.id ? "取消演示起始页" : "设为演示起始页", click: () => toggleStartSlide(node)});
                         if (node.type === "group") {
                             menu.addItem({id: "collapse", label: node.collapsed ? "展开分组" : "折叠分组", click: () => toggleGroupCollapsed(node.id)});
                         }
@@ -1047,6 +1125,182 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 selectedEdge = null;
                 markDirty();
                 renderAll();
+            };
+
+            const collectSelectedSourceIds = (): Set<string> => {
+                const ids = new Set<string>();
+                for (const id of selected) {
+                    const n = nodeById(id);
+                    if (!n) continue;
+                    ids.add(id);
+                    if (n.type === "group") {
+                        if (n.collapsed && Array.isArray(n.collapsedChildren)) {
+                            for (const cid of n.collapsedChildren) ids.add(String(cid));
+                        } else {
+                            for (const other of data.nodes) {
+                                if (other.type !== "group" && canvasNodeInsideGroup(n, other)) ids.add(other.id);
+                            }
+                        }
+                    }
+                }
+                return ids;
+            };
+
+            const saveSelectionAsTemplate = async () => {
+                if (!selected.size) {
+                    showMessage("请先选中要保存为模板的节点", 1800, "info");
+                    return;
+                }
+                const templates = loadCanvasTemplates();
+                const sourceIds = collectSelectedSourceIds();
+                const picked = data.nodes.filter((n) => sourceIds.has(n.id));
+                if (!picked.length) return;
+                const minX = Math.min(...picked.map((n) => n.x));
+                const minY = Math.min(...picked.map((n) => n.y));
+                const maxX = Math.max(...picked.map((n) => n.x + n.width));
+                const maxY = Math.max(...picked.map((n) => n.y + n.height));
+                const name = await promptCanvasInput("保存为节点模板", "模板名称", `模板 ${templates.length + 1}`);
+                if (name === null) return;
+                const finalName = name.trim() || `模板 ${templates.length + 1}`;
+                const tplNodes: CanvasNode[] = picked.map((n) => {
+                    const copy: CanvasNode = JSON.parse(JSON.stringify(n));
+                    copy.x = Math.round(n.x - minX);
+                    copy.y = Math.round(n.y - minY);
+                    return copy;
+                });
+                const tplEdges: CanvasEdge[] = data.edges
+                    .filter((e) => sourceIds.has(e.fromNode) && sourceIds.has(e.toNode))
+                    .map((e) => JSON.parse(JSON.stringify(e)));
+                const tpl: CanvasNodeTemplate = {
+                    id: newId("tpl"),
+                    name: finalName,
+                    createdAt: Date.now(),
+                    width: Math.max(40, Math.round(maxX - minX)),
+                    height: Math.max(40, Math.round(maxY - minY)),
+                    nodes: tplNodes,
+                    edges: tplEdges,
+                };
+                templates.push(tpl);
+                persistCanvasTemplates(templates);
+                showMessage(`已保存模板「${finalName}」`, 1800, "info");
+            };
+
+            const insertCanvasTemplate = (tpl: CanvasNodeTemplate): void => {
+                if (!tpl.nodes.length) return;
+                const pos = centerWorld(tpl.width, tpl.height);
+                const baseX = snapVal(pos.x);
+                const baseY = snapVal(pos.y);
+                const idMap = new Map<string, string>();
+                const clones: CanvasNode[] = [];
+                for (const n of tpl.nodes) {
+                    const copy: CanvasNode = JSON.parse(JSON.stringify(n));
+                    const oldId = String(n.id);
+                    const cloneId = newId("n");
+                    idMap.set(oldId, cloneId);
+                    copy.id = cloneId;
+                    copy.x = Math.round(baseX + (Number(n.x) || 0));
+                    copy.y = Math.round(baseY + (Number(n.y) || 0));
+                    clones.push(copy);
+                }
+                for (const clone of clones) {
+                    if (clone.type === "group" && clone.collapsed && Array.isArray(clone.collapsedChildren)) {
+                        clone.collapsedChildren = clone.collapsedChildren.map((id: any) => idMap.get(String(id)) || String(id));
+                    }
+                }
+                data.nodes.push(...clones);
+                for (const edge of tpl.edges) {
+                    const from = idMap.get(String(edge.fromNode));
+                    const to = idMap.get(String(edge.toNode));
+                    if (!from || !to) continue;
+                    const copy: CanvasEdge = JSON.parse(JSON.stringify(edge));
+                    copy.id = newId("e");
+                    copy.fromNode = from;
+                    copy.toNode = to;
+                    data.edges.push(copy);
+                }
+                selected = new Set(clones.map((n) => n.id));
+                selectedEdge = null;
+                markDirty();
+                renderAll();
+                showMessage(`已插入模板「${tpl.name}」`, 1500, "info");
+            };
+
+            const openCanvasTemplatesMenu = () => {
+                const templates = loadCanvasTemplates();
+                const menu = new Menu("syfe-canvas-templates-menu");
+                for (const tpl of templates) {
+                    menu.addItem({
+                        id: `tpl-${tpl.id}`,
+                        label: `插入模板：${tpl.name}`,
+                        click: () => insertCanvasTemplate(tpl),
+                    });
+                }
+                if (templates.length) menu.addSeparator();
+                menu.addItem({
+                    id: "tpl-save",
+                    label: "保存当前选中为模板…",
+                    click: () => void saveSelectionAsTemplate(),
+                });
+                if (templates.length) {
+                    menu.addItem({
+                        id: "tpl-delete",
+                        label: "删除模板…",
+                        click: () => {
+                            void promptCanvasInput("删除节点模板", `输入要删除的模板名称（${templates.map((t) => t.name).join(" / ")}）`, "").then((name) => {
+                                if (name === null) return;
+                                const key = name.trim();
+                                if (!key) return;
+                                const next = templates.filter((t) => t.name !== key);
+                                if (next.length === templates.length) {
+                                    showMessage("没有找到同名模板", 1800, "info");
+                                    return;
+                                }
+                                persistCanvasTemplates(next);
+                                showMessage(`已删除模板「${key}」`, 1600, "info");
+                            });
+                        },
+                    });
+                }
+                const btn = this.element.querySelector('[data-canvas-act="templates"]') as HTMLElement | null;
+                const rect = btn?.getBoundingClientRect();
+                menu.open(rect ? {x: Math.round(rect.left), y: Math.round(rect.bottom + 4)} : {x: 80, y: 80});
+            };
+
+            const copyTextWithFallback = async (text: string): Promise<boolean> => {
+                try {
+                    await navigator.clipboard.writeText(text);
+                    return true;
+                } catch {
+                    const ta = document.createElement("textarea");
+                    ta.value = text;
+                    ta.style.position = "fixed";
+                    ta.style.opacity = "0";
+                    document.body.appendChild(ta);
+                    ta.select();
+                    let ok = false;
+                    try { ok = document.execCommand("copy"); } catch { /* ignore */ }
+                    ta.remove();
+                    return ok;
+                }
+            };
+
+            const copyNodeWikilink = async (node: CanvasNode) => {
+                const rel = String(path).replace(/^\/data\//, "");
+                const typeName = String(node.type || "text").charAt(0).toUpperCase() + String(node.type || "text").slice(1);
+                const wikilink = `[[${rel}#${node.id}|${basename(path)} (${typeName} node)]]`;
+                const ok = await copyTextWithFallback(wikilink);
+                showMessage(ok ? "已复制节点双链" : "复制失败：请检查剪贴板权限", 1600, ok ? "info" : "error");
+            };
+
+            const toggleStartSlide = (node: CanvasNode) => {
+                if (rootObj.startSlideNodeId === node.id) {
+                    delete rootObj.startSlideNodeId;
+                    showMessage("已取消演示起始页", 1500, "info");
+                } else {
+                    rootObj.startSlideNodeId = node.id;
+                    showMessage("已设为演示起始页", 1500, "info");
+                }
+                markDirty();
             };
 
             /** 调整选中节点叠放顺序：forward/backward 一层，top/bottom 置顶/置底。 */
@@ -1218,6 +1472,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     <button class="b3-button b3-button--text" data-present-nav="prev" title="上一页（←）">‹ 上一页</button>
                     <span class="syfe-canvas__present-counter" data-present-counter></span>
                     <button class="b3-button b3-button--text" data-present-nav="next" title="下一页（→ / 空格）">下一页 ›</button>
+                    <button class="b3-button b3-button--text" data-present-nav="fullscreen" title="切换全屏（F）">全屏</button>
                     <button class="b3-button b3-button--text" data-present-nav="exit" title="退出演示（Esc）">退出</button>
                 </div>
                 <div class="syfe-canvas__present-viewport"></div>`;
@@ -1225,7 +1480,15 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const titleEl = overlay.querySelector("[data-present-title]") as HTMLElement;
                 const counterEl = overlay.querySelector("[data-present-counter]") as HTMLElement;
                 const viewport = overlay.querySelector(".syfe-canvas__present-viewport") as HTMLElement;
+                const fsBtn = overlay.querySelector('[data-present-nav="fullscreen"]') as HTMLElement | null;
+                const preferredNode = typeof rootObj.startSlideNodeId === "string" && rootObj.startSlideNodeId
+                    ? rootObj.startSlideNodeId
+                    : (selected.size ? Array.from(selected)[0] : "");
                 let index = 0;
+                if (preferredNode) {
+                    const found = slides.findIndex((s) => s.nodeIds.includes(preferredNode));
+                    if (found >= 0) index = found;
+                }
 
                 const renderSlide = () => {
                     const slide = slides[index];
@@ -1253,20 +1516,25 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         const b = nodeById(edge.toNode);
                         if (!a || !b) continue;
                         const stroke = nodeColor(edge.color) || "#8a8f98";
+                        const invisible = edge.lineStyle === "invisible";
+                        const dash = invisible ? "" : edgeDashArray(edge);
                         let markerAttr = "";
-                        if (edge.toEnd !== "none") {
+                        if (!invisible && edge.toEnd !== "none") {
                             const mid = `syfe-pres-arrow-${index}-${seq++}`;
                             const marker = svgEl("marker", {id: mid, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse"});
                             marker.appendChild(svgEl("path", {d: "M 0 0 L 10 5 L 0 10 z", fill: stroke}));
                             defs.appendChild(marker);
                             markerAttr = `url(#${mid})`;
                         }
-                        const path = svgEl("path", {
+                        const pathAttrs: Record<string, string> = {
                             d: edgePathD(a, b, edge),
                             fill: "none",
                             stroke,
                             "stroke-width": "2",
-                        });
+                        };
+                        if (dash) pathAttrs["stroke-dasharray"] = dash;
+                        if (invisible) pathAttrs["stroke-opacity"] = "0";
+                        const path = svgEl("path", pathAttrs);
                         if (markerAttr) path.setAttribute("marker-end", markerAttr);
                         svg.appendChild(path);
                     }
@@ -1300,9 +1568,30 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     index = (index + delta + slides.length) % slides.length;
                     renderSlide();
                 };
+                const syncFsButton = () => {
+                    if (fsBtn) fsBtn.textContent = document.fullscreenElement === overlay ? "退出全屏" : "全屏";
+                };
+                const toggleFullscreen = () => {
+                    try {
+                        if (document.fullscreenElement === overlay) {
+                            const p = document.exitFullscreen?.();
+                            if (p && typeof p.catch === "function") p.catch(() => {});
+                        } else {
+                            const p = overlay.requestFullscreen?.();
+                            if (p && typeof p.catch === "function") p.catch(() => {});
+                        }
+                    } catch { /* ignore */ }
+                };
                 const close = () => {
                     document.removeEventListener("keydown", onPresentKey, true);
                     window.removeEventListener("resize", onResize);
+                    document.removeEventListener("fullscreenchange", syncFsButton);
+                    if (document.fullscreenElement === overlay) {
+                        try {
+                            const p = document.exitFullscreen?.();
+                            if (p && typeof p.catch === "function") p.catch(() => {});
+                        } catch { /* ignore */ }
+                    }
                     overlay.remove();
                     if (presentCleanup === close) presentCleanup = null;
                 };
@@ -1316,6 +1605,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         ev.preventDefault();
                         ev.stopPropagation();
                         go(-1);
+                    } else if (ev.key === "f" || ev.key === "F") {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        toggleFullscreen();
                     } else if (ev.key === "Escape") {
                         ev.preventDefault();
                         ev.stopPropagation();
@@ -1328,11 +1621,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     ev.stopPropagation();
                     if (btn.dataset.presentNav === "exit") close();
                     else if (btn.dataset.presentNav === "prev") go(-1);
+                    else if (btn.dataset.presentNav === "fullscreen") toggleFullscreen();
                     else go(1);
                 });
                 document.addEventListener("keydown", onPresentKey, true);
+                document.addEventListener("fullscreenchange", syncFsButton);
                 window.addEventListener("resize", onResize);
                 presentCleanup = close;
+                syncFsButton();
                 renderSlide();
             };
 
@@ -1390,6 +1686,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             });
             bindAct("delete", () => deleteSelection());
             bindAct("duplicate", () => duplicateSelection());
+            bindAct("templates", () => openCanvasTemplatesMenu());
             bindAct("snap", () => {
                 gridSnap = !gridSnap;
                 try { localStorage.setItem("syfe-canvas-snap-v1", gridSnap ? "1" : "0"); } catch { /* ignore */ }
@@ -1413,6 +1710,16 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const val = shapeSel.value;
                 if (val === "straight" || val === "step") edge.shape = val;
                 else delete edge.shape;
+                markDirty();
+                renderAll();
+            });
+            edgeLineSel?.addEventListener("change", () => {
+                if (!selectedEdge) return;
+                const edge = data.edges.find((e) => e.id === selectedEdge);
+                if (!edge) return;
+                const val = edgeLineSel.value;
+                if (val === "solid") delete edge.lineStyle;
+                else edge.lineStyle = val as CanvasEdge["lineStyle"];
                 markDirty();
                 renderAll();
             });
