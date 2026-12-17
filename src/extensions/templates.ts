@@ -821,3 +821,21 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
     renderRules();
     if (config.folder) void refresh();
 }
+
+export interface QuickAddTemplateItem {
+    path: string;
+    name: string;
+}
+
+/** QuickAdd 模板模式：列出模板文件夹下的 Markdown 模板。 */
+export async function listTemplatesForQuickAdd(): Promise<QuickAddTemplateItem[]> {
+    return listTemplates();
+}
+
+/** QuickAdd 模板模式：按目标路径渲染模板（支持 Templater 语法与 tp.file.title）。 */
+export async function renderTemplateForQuickAdd(templatePath: string, plugin: any, targetPath: string): Promise<string> {
+    const raw = await readTextFile(templatePath);
+    const active: ActiveTemplateFile = {path: targetPath, text: "", frontmatter: {}, tags: []};
+    const out = await expandTemplate(raw, plugin, active);
+    return out.split(CURSOR_MARKER).join("");
+}

@@ -291,5 +291,6 @@
   "openNestedProperties": "Nested Properties",
   "openPdfCenter": "PDF Annotations & Citations",
   "openMetaBind": "Metadata Bind (Inline Field Form)",
+  "openKanbanBoard": "Kanban Board (lanes / cards / archive)",
   "openUnifiedSearch": "Unified Search (Multi-source)"
 }

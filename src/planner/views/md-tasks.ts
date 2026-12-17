@@ -135,6 +135,7 @@ function taskCardHTML(t: MdTask, today: string): string {
         <div class="syfe-pl__rowacts">
             <span class="syfe-pl__cardact" data-md-act="due-today" title="设为今天">今</span>
             <span class="syfe-pl__cardact" data-md-act="due-tomorrow" title="设为明天">明</span>
+            <span class="syfe-pl__cardact" data-md-act="postpone" title="顺延 1 天（无截止日期则设为明天）">延</span>
             <span class="syfe-pl__cardact" data-md-act="priority" title="循环切换优先级">⚑</span>
             <span class="syfe-pl__cardact" data-md-act="open" title="打开源文件">↗</span>
         </div>
@@ -255,6 +256,8 @@ function openSettingsDialog(ctx: ViewCtx): void {
             <textarea class="b3-text-field fn__block" id="syfe-md-folders" rows="4" placeholder="/data">${escapeHTML(s.folders.join("\n"))}</textarea>
             <div class="b3-form__label" style="display:block;margin:10px 0 4px;">最多扫描文件数</div>
             <input class="b3-text-field fn__block" id="syfe-md-max" type="number" min="50" max="20000" value="${s.maxFiles}" />
+            <div class="b3-form__label" style="display:block;margin:10px 0 4px;">全局过滤（Obsidian Tasks global filter，仅收含该文本的任务，留空=全部）</div>
+            <input class="b3-text-field fn__block" id="syfe-md-filter" value="${escapeHTML(s.globalFilter || "")}" placeholder="#task" />
         </div>
         <div class="b3-dialog__action">
             <button class="b3-button b3-button--cancel" data-md-act="cancel">取消</button>
@@ -269,7 +272,8 @@ function openSettingsDialog(ctx: ViewCtx): void {
         const inbox = (dialog.element.querySelector("#syfe-md-inbox") as HTMLInputElement).value.trim();
         const folders = (dialog.element.querySelector("#syfe-md-folders") as HTMLTextAreaElement).value.split(/\n+/).map(x => x.trim()).filter(Boolean);
         const max = Number((dialog.element.querySelector("#syfe-md-max") as HTMLInputElement).value) || DEFAULT_MD_TASK_SETTINGS.maxFiles;
-        state.settings = normalizeMdTaskSettings({inboxPath: inbox, folders, maxFiles: max});
+        const globalFilter = (dialog.element.querySelector("#syfe-md-filter") as HTMLInputElement).value.trim();
+        state.settings = normalizeMdTaskSettings({inboxPath: inbox, folders, maxFiles: max, globalFilter});
         try {
             await plugin.saveData(STORAGE_KEY, state.settings);
         } catch {
@@ -312,7 +316,7 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         </span>
         <span class="fn__flex-1"></span>
         <input class="b3-text-field syfe-md-tasks__search" id="syfe-md-search" placeholder="筛选标题 / 标签 / 路径" value="${escapeHTML(state.query)}" />
-        <span class="syfe-md-tasks__status">${state.loading ? "扫描中…" : `${state.scanned} 篇 · ${state.tasks.length} 个任务${state.truncated ? "（达到上限）" : ""}`}</span>
+        <span class="syfe-md-tasks__status">${state.loading ? "扫描中…" : `${state.scanned} 篇 · ${state.tasks.length} 个任务${state.truncated ? "（达到上限）" : ""}${state.settings.globalFilter ? ` · 过滤 ${state.settings.globalFilter}` : ""}`}</span>
         <button class="b3-button b3-button--outline syfe-pl__minibtn" data-md-act="refresh" title="重新扫描">刷新</button>
         <button class="b3-button b3-button--outline syfe-pl__minibtn" data-md-act="settings">设置</button>`;
     host.appendChild(bar);
@@ -486,6 +490,9 @@ export function renderMdTasksView(ctx: ViewCtx): void {
             await mutate(task, raw => setMdTaskDue(raw, todayKey()), "已设为今天");
         } else if (act === "due-tomorrow") {
             await mutate(task, raw => setMdTaskDue(raw, addDays(todayKey(), 1)), "已设为明天");
+        } else if (act === "postpone") {
+            const base = task.due && task.due >= todayKey() ? task.due : todayKey();
+            await mutate(task, raw => setMdTaskDue(raw, addDays(base, 1)), "已顺延 1 天");
         } else if (act === "priority") {
             await mutate(task, raw => cycleMdTaskPriority(raw), "已切换优先级");
         } else if (act === "open") {

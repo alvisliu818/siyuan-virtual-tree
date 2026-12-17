@@ -9,8 +9,10 @@ import {splitFrontmatter} from "../utils/heading-tools";
 import {parseYamlSubset, stringifyYamlSubset, setAtPath} from "../utils/nested-yaml";
 import {
     buildMetaBindInput,
+    buildMetaBindView,
     coerceFieldValue,
     defaultValueForField,
+    parseMetaBindDisplays,
     parseMetaBindFields,
     type MetaBindField,
     type MetaBindInputType,
@@ -43,6 +45,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
             </div>
             <div class="syfe-metabind__status" data-role="status"></div>
             <div class="syfe-metabind__form" data-role="form"></div>
+            <div class="syfe-metabind__displays" data-role="displays"></div>
             <div class="syfe-metabind__builder">
                 <div class="syfe-metabind__label">新增输入字段</div>
                 <div class="syfe-metabind__grid">
@@ -52,6 +55,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
                         <option value="number">数字 number</option><option value="toggle">开关 toggle</option>
                         <option value="date">日期 date</option><option value="select">下拉 select</option>
                         <option value="slider">滑块 slider</option>
+                        <option value="view">只读展示 VIEW[...]</option>
                     </select></label>
                     <label class="syfe-metabind__field" data-role="b-options-wrap" hidden><span>选项（逗号分隔）</span><input class="b3-text-field" data-role="b-options" placeholder="todo, doing, done" /></label>
                     <label class="syfe-metabind__field" data-role="b-slider-wrap" hidden><span>范围 min,max,step</span><input class="b3-text-field" data-role="b-slider" value="0,100,1" /></label>
@@ -69,6 +73,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
     const pathEl = q<HTMLInputElement>('[data-role="path"]');
     const statusEl = q<HTMLElement>('[data-role="status"]');
     const formEl = q<HTMLElement>('[data-role="form"]');
+    const displaysEl = q<HTMLElement>('[data-role="displays"]');
     const buildStatusEl = q<HTMLElement>('[data-role="buildstatus"]');
     const typeEl = q<HTMLSelectElement>('[data-role="b-type"]');
     const optionsWrap = q<HTMLElement>('[data-role="b-options-wrap"]');
@@ -81,6 +86,22 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
     typeEl.addEventListener("change", refreshBuilder);
     refreshBuilder();
 
+    const renderDisplays = () => {
+        const displays = parseMetaBindDisplays(bodyText);
+        if (!displays.length) {
+            displaysEl.innerHTML = "";
+            return;
+        }
+        displaysEl.innerHTML = `<div class="syfe-metabind__display-title">只读展示（VIEW[...] · 共 ${displays.length} 项）</div>` +
+            displays.map(d => {
+                const val = values[d.key] !== undefined ? values[d.key] : frontmatterRoot[d.key];
+                const shown = val === undefined || val === null || val === ""
+                    ? "（未设置）"
+                    : typeof val === "object" ? JSON.stringify(val) : String(val);
+                return `<div class="syfe-metabind__display-row"><span class="syfe-metabind__display-label">${esc(d.label || d.key)}</span><span class="syfe-metabind__display-value">${esc(shown)}</span></div>`;
+            }).join("");
+    };
+
     const currentValue = (field: MetaBindField): any => {
         const existing = values[field.key];
         if (existing !== undefined) return existing;
@@ -89,6 +110,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
 
     const renderForm = () => {
         formEl.innerHTML = "";
+        renderDisplays();
         if (parseError) {
             statusEl.textContent = `解析失败：${parseError}`;
             return;
@@ -252,17 +274,19 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
 
     const buildSnippet = (): string => {
         const key = q<HTMLInputElement>('[data-role="b-key"]').value.trim();
-        const type = typeEl.value as MetaBindInputType;
+        const rawType = typeEl.value;
         const optionsRaw = q<HTMLInputElement>('[data-role="b-options"]').value;
         const sliderRaw = q<HTMLInputElement>('[data-role="b-slider"]').value;
         let snippet: string;
-        if (type === "select") {
-            snippet = buildMetaBindInput({type, key, options: optionsRaw.split(/[,，]/).map(s => s.trim())});
-        } else if (type === "slider") {
+        if (rawType === "view") {
+            snippet = buildMetaBindView(key);
+        } else if (rawType === "select") {
+            snippet = buildMetaBindInput({type: "select", key, options: optionsRaw.split(/[,，]/).map(s => s.trim())});
+        } else if (rawType === "slider") {
             const parts = sliderRaw.split(/[,，\s]+/).map(Number);
-            snippet = buildMetaBindInput({type, key, min: parts[0] ?? 0, max: parts[1] ?? 100, step: parts[2] ?? 1});
+            snippet = buildMetaBindInput({type: "slider", key, min: parts[0] ?? 0, max: parts[1] ?? 100, step: parts[2] ?? 1});
         } else {
-            snippet = buildMetaBindInput({type, key});
+            snippet = buildMetaBindInput({type: rawType as MetaBindInputType, key});
         }
         return snippet;
     };

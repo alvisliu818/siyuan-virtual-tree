@@ -7,6 +7,7 @@ import {parseStoredData} from "../utils/stored-data";
 import {getVisibleMarkdownContent, openMarkdownTab} from "../tabs/markdown-tab";
 import {sanitizeFilename} from "../utils/heading-tools";
 import {addTask, isLoaded as plannerLoaded} from "../planner/store";
+import {listTemplatesForQuickAdd, renderTemplateForQuickAdd} from "../extensions/templates";
 
 const STORAGE_KEY = "quickadd.json";
 
@@ -16,6 +17,8 @@ interface QuickAddPrefs {
     targetPath?: string;
     newFolder?: string;
     appendMode?: "append" | "prepend";
+    templateFolder?: string;
+    templatePath?: string;
 }
 
 function esc(s: string): string {
@@ -106,6 +109,7 @@ export async function openQuickAddDialog(plugin: Plugin | any): Promise<void> {
                 <button class="b3-button b3-button--outline" data-mode="daily">每日笔记</button>
                 <button class="b3-button b3-button--outline" data-mode="note">指定笔记</button>
                 <button class="b3-button b3-button--outline" data-mode="new">新建笔记</button>
+                <button class="b3-button b3-button--outline" data-mode="template">模板新建</button>
                 <button class="b3-button b3-button--outline" data-mode="task">加入待办</button>
             </div>
 
@@ -135,6 +139,19 @@ export async function openQuickAddDialog(plugin: Plugin | any): Promise<void> {
                 <label class="syfe-quickadd__row"><span>笔记标题</span>
                     <input class="b3-text-field fn__flex-1" data-role="new-title" placeholder="例如：会议记录 2026-12-17" />
                 </label>
+            </div>
+
+            <div class="syfe-quickadd__panel" data-panel="template" hidden>
+                <label class="syfe-quickadd__row"><span>模板</span>
+                    <select class="b3-select syfe-quickadd__tplselect" data-role="tpl-select"><option value="">加载中…</option></select>
+                </label>
+                <label class="syfe-quickadd__row"><span>保存目录</span>
+                    <input class="b3-text-field fn__flex-1" data-role="tpl-folder" value="${esc(prefs.templateFolder || prefs.newFolder || dirname(visiblePath) || "inbox")}" placeholder="inbox" />
+                </label>
+                <label class="syfe-quickadd__row"><span>笔记标题</span>
+                    <input class="b3-text-field fn__flex-1" data-role="tpl-title" placeholder="例如：周报 2026-12-17" />
+                </label>
+                <div class="syfe-quickadd__hint">读取设置「模板」里配置的模板文件夹，按目标路径渲染 Templater 变量/用户脚本（<code>tp.file.title</code>、<code>tp.date.now()</code> 等）。</div>
             </div>
 
             <div class="syfe-quickadd__panel" data-panel="task" hidden>
@@ -173,9 +190,30 @@ export async function openQuickAddDialog(plugin: Plugin | any): Promise<void> {
     const newFolderEl = q<HTMLInputElement>('[data-role="new-folder"]');
     const newTitleEl = q<HTMLInputElement>('[data-role="new-title"]');
     const taskTitleEl = q<HTMLInputElement>('[data-role="task-title"]');
+    const tplSelectEl = q<HTMLSelectElement>('[data-role="tpl-select"]');
+    const tplFolderEl = q<HTMLInputElement>('[data-role="tpl-folder"]');
+    const tplTitleEl = q<HTMLInputElement>('[data-role="tpl-title"]');
     const contentWrap = q<HTMLElement>('[data-role="content-wrap"]');
     const contentEl = q<HTMLTextAreaElement>('[data-role="content"]');
     const statusEl = q<HTMLElement>('[data-role="status"]');
+    const copyPreviewBtn = q<HTMLButtonElement>('[data-act="copy-preview"]');
+
+    let templateItems: {path: string; name: string}[] = [];
+    const refreshTemplates = async () => {
+        try {
+            templateItems = await listTemplatesForQuickAdd();
+        } catch {
+            templateItems = [];
+        }
+        if (!templateItems.length) {
+            tplSelectEl.innerHTML = `<option value="">（请先在「模板」设置里配置模板文件夹）</option>`;
+            return;
+        }
+        tplSelectEl.innerHTML = templateItems.map(t => `<option value="${esc(t.path)}">${esc(t.name)}</option>`).join("");
+        if (prefs.templatePath && templateItems.some(t => t.path === prefs.templatePath)) {
+            tplSelectEl.value = prefs.templatePath;
+        }
+    };
 
     const refreshDailyFile = () => {
         const folder = normalizePath(dailyFolderEl.value.trim() || "daily");
@@ -188,7 +226,8 @@ export async function openQuickAddDialog(plugin: Plugin | any): Promise<void> {
         root.querySelectorAll<HTMLElement>("[data-panel]").forEach(panel => {
             panel.hidden = panel.dataset.panel !== mode;
         });
-        contentWrap.hidden = mode === "task";
+        contentWrap.hidden = mode === "task" || mode === "template";
+        copyPreviewBtn.hidden = mode === "task" || mode === "template";
     };
     root.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach(btn => {
         btn.addEventListener("click", () => {
@@ -226,6 +265,45 @@ export async function openQuickAddDialog(plugin: Plugin | any): Promise<void> {
         statusEl.textContent = "处理中…";
         try {
             const today = todayKey();
+            if (mode === "template") {
+                const templatePath = tplSelectEl.value.trim();
+                const titleValue = tplTitleEl.value.trim();
+                if (!templatePath) {
+                    showMessage("先在「模板」设置里配置模板文件夹并添加模板", 3600, "info");
+                    statusEl.textContent = "";
+                    return;
+                }
+                if (!titleValue) {
+                    showMessage("先填写笔记标题", 3000, "info");
+                    statusEl.textContent = "";
+                    return;
+                }
+                const folder = normalizePath(tplFolderEl.value.trim() || "inbox");
+                if (/^\/data\//.test(folder)) await ensureFolder(folder);
+                const expandedTitle = expandQuickAddVars(titleValue, titleValue);
+                const path = joinPath(folder, `${sanitizeFilename(expandedTitle)}.md`);
+                let text = "";
+                try {
+                    text = await renderTemplateForQuickAdd(templatePath, plugin, path);
+                } catch (e) {
+                    // 模板缺失时内核可能返回空内容（HTTP 202），给出明确提示
+                    throw new Error(`模板读取/渲染失败：${(e as Error)?.message || e}`);
+                }
+                if (!text.trim()) text = `# ${expandedTitle}\n`;
+                if (!text.endsWith("\n")) text += "\n";
+                await writeFile(path, text);
+                await savePrefs(plugin, {
+                    ...prefs,
+                    mode,
+                    templateFolder: tplFolderEl.value.trim() || "inbox",
+                    templatePath,
+                });
+                plugin.refreshFileTrees?.();
+                openMarkdownTab(plugin, path);
+                dialog.destroy();
+                showMessage(`已按模板新建笔记：${path}`, 3500, "info");
+                return;
+            }
             if (mode === "task") {
                 const title = taskTitleEl.value.trim();
                 if (!title) {
@@ -315,4 +393,5 @@ export async function openQuickAddDialog(plugin: Plugin | any): Promise<void> {
 
     refreshDailyFile();
     refreshMode();
+    void refreshTemplates();
 }

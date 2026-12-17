@@ -1023,6 +1023,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         <button class="b3-button b3-button--small syfe-md__modebtn" data-mode="source">源码</button>
                         <button class="b3-button b3-button--small syfe-md__modebtn" data-mode="reading">阅读</button>
                         <button class="b3-button b3-button--small b3-button--outline syfe-md__verbtn" title="历史版本(每次保存自动保留修改前内容)">历史版本</button>
+                        <button class="b3-button b3-button--small b3-button--outline syfe-md__kanbanbtn" title="以 Kanban 看板打开当前笔记（自动识别/写入 kanban-plugin 头）">看板</button>
                         <button class="b3-button b3-button--small b3-button--outline syfe-md__save">保存</button>
                         <button class="b3-button b3-button--small b3-button--outline syfe-md__morebtn" title="更多操作(与文件树右键菜单一致)">
                             <svg class="syfe-md__findicon"><use xlink:href="#iconMore"></use></svg>
@@ -1981,6 +1982,18 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 const target = e.target as HTMLElement;
                 if (target.closest(".syfe-md__save")) {
                     save();
+                    return;
+                }
+                if (target.closest(".syfe-md__kanbanbtn")) {
+                    syncLiveToModel();
+                    void (async () => {
+                        try {
+                            const mod = await import("../components/kanban-board-dialog");
+                            await mod.openKanbanBoardDialog(plugin, path);
+                        } catch (e) {
+                            console.warn("[syfe-kanban] 打开看板失败:", e);
+                        }
+                    })();
                     return;
                 }
                 if (target.closest(".syfe-md__verbtn")) {

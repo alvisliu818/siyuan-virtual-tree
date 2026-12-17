@@ -12,12 +12,14 @@ export interface MdTaskSettings {
     inboxPath: string;
     folders: string[];
     maxFiles: number;
+    globalFilter: string;
 }
 
 export const DEFAULT_MD_TASK_SETTINGS: MdTaskSettings = {
     inboxPath: "/data/任务收件箱.md",
     folders: [],
     maxFiles: 2000,
+    globalFilter: "",
 };
 
 export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
@@ -31,6 +33,7 @@ export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
         inboxPath: inbox.startsWith("/") ? inbox : `/${inbox}`,
         folders: folders.map((f: string) => (f.startsWith("/") ? f : `/${f}`)),
         maxFiles,
+        globalFilter: String(src.globalFilter || "").trim(),
     };
 }
 
@@ -214,7 +217,9 @@ export async function scanMdTasks(opts: MdTaskSettings, signal?: AbortSignal): P
             const file = files[idx];
             try {
                 const text = await readTextFile(file.path);
-                tasks.push(...parseMdTasksInText(text, file.path));
+                const parsed = parseMdTasksInText(text, file.path);
+                const filter = settings.globalFilter.toLowerCase();
+                tasks.push(...(filter ? parsed.filter(t => t.raw.toLowerCase().includes(filter)) : parsed));
             } catch {
                 // 单文件读取失败不影响全库扫描
             }

@@ -23483,3 +23483,49 @@ span.syfe-cm-properties__star {
 .syfe-dash-wizard__hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--b3-theme-on-surface-variant, #807a75); font-size: 12px; }
 .syfe-dash-wizard__tag { flex: none; font-size: 11px; padding: 1px 6px; border-radius: 10px; background: color-mix(in srgb, var(--b3-theme-primary, #3575f0) 14%, transparent); color: var(--b3-theme-primary, #3575f0); }
 .syfe-dash-wizard__tag--muted { background: var(--b3-theme-surface-lighter, rgba(0, 0, 0, .05)); color: var(--b3-theme-on-surface-variant, #807a75); }
+
+/* Kanban 看板（kanban-plugin Markdown 文件） */
+.syfe-kanban { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; }
+.syfe-kanban__bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.syfe-kanban__path { flex: 1; min-width: 180px; height: 30px; padding: 2px 8px; font-size: 12px; }
+.syfe-kanban__status { font-size: 12px; color: var(--b3-theme-on-surface-variant, #807a75); min-height: 18px; }
+.syfe-kanban__lanewrap { display: flex; gap: 10px; flex: 1; min-height: 0; overflow: auto; align-items: flex-start; padding-bottom: 8px; }
+.syfe-kanban__lane { flex: none; width: 260px; max-height: 100%; display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-surface, #f6f7f9); }
+.syfe-kanban__lane.is-drag-over { border-color: var(--b3-theme-primary, #3575f0); box-shadow: 0 0 0 1px var(--b3-theme-primary, #3575f0); }
+.syfe-kanban__lanehead { display: flex; align-items: center; gap: 5px; }
+.syfe-kanban__lanetitle { flex: 1; min-width: 0; height: 26px; padding: 2px 6px; font-size: 13px; font-weight: 600; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--b3-theme-on-background); }
+.syfe-kanban__lanetitle:focus { border-color: var(--b3-border-color); background: var(--b3-theme-background, #fff); outline: none; }
+.syfe-kanban__lanecount { flex: none; font-size: 11px; color: var(--b3-theme-on-surface-variant, #807a75); }
+.syfe-kanban__cards { display: flex; flex-direction: column; gap: 6px; overflow: auto; min-height: 30px; flex: 1; }
+.syfe-kanban__card { display: flex; align-items: flex-start; gap: 6px; padding: 7px 6px; border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-background, #fff); cursor: grab; }
+.syfe-kanban__card.is-done .syfe-kanban__cardtext { text-decoration: line-through; opacity: .6; }
+.syfe-kanban__card.is-dragging { opacity: .45; }
+.syfe-kanban__card.is-drop-target { border-color: var(--b3-theme-primary, #3575f0); box-shadow: 0 2px 0 -1px var(--b3-theme-primary, #3575f0); }
+.syfe-kanban__check { margin-top: 2px; flex: none; }
+.syfe-kanban__cardbody { flex: 1; min-width: 0; }
+.syfe-kanban__cardtext { font-size: 13px; line-height: 1.4; word-break: break-word; cursor: text; }
+.syfe-kanban__sublines { margin-top: 4px; font-size: 11px; line-height: 1.4; color: var(--b3-theme-on-surface-variant, #807a75); white-space: pre-wrap; }
+.syfe-kanban__del { flex: none; padding: 0 4px !important; height: 20px; line-height: 20px; font-size: 14px; opacity: .6; }
+.syfe-kanban__del:hover { opacity: 1; }
+.syfe-kanban__raw { font-size: 11px; text-align: center; color: var(--b3-theme-on-surface-variant, #807a75); padding: 2px 0; }
+.syfe-kanban__raw.is-complete { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.syfe-kanban__raw.is-complete::before, .syfe-kanban__raw.is-complete::after { content: ""; flex: 1; height: 1px; background: var(--b3-border-color); }
+.syfe-kanban__add { display: flex; align-items: center; gap: 4px; }
+.syfe-kanban__addinput { flex: 1; min-width: 0; height: 28px; padding: 2px 6px; font-size: 12px; }
+.syfe-kanban__empty { padding: 10px 4px; text-align: center; font-size: 12px; color: var(--b3-theme-on-surface-variant, #807a75); }
+
+/* Advanced Canvas：节点形状 */
+.syfe-canvas__node[data-shape="round"] { border-radius: 24px; }
+.syfe-canvas__node[data-shape="pill"] { border-radius: 999px; }
+.syfe-canvas__node[data-shape="pill"] .syfe-canvas__node-body { padding-left: 18px; padding-right: 18px; }
+.syfe-canvas__node[data-shape="ellipse"] { border-radius: 50%; }
+.syfe-canvas__node[data-shape="ellipse"] .syfe-canvas__node-body { padding: 18px 28px; }
+.syfe-canvas__node[data-shape="diamond"] { clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%); }
+.syfe-canvas__node[data-shape="diamond"] .syfe-canvas__node-body { padding: 24px 32px; }
+
+/* Meta Bind：只读展示 VIEW[...] */
+.syfe-metabind__displays { margin: 8px 0 10px; }
+.syfe-metabind__display-title { font-size: 12px; font-weight: 600; margin-bottom: 4px; color: var(--b3-theme-on-surface-variant, #807a75); }
+.syfe-metabind__display-row { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; border-bottom: 1px dashed var(--b3-border-color); font-size: 13px; }
+.syfe-metabind__display-label { flex: none; min-width: 96px; color: var(--b3-theme-on-surface-variant, #807a75); }
+.syfe-metabind__display-value { flex: 1; min-width: 0; word-break: break-word; }
