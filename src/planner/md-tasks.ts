@@ -74,6 +74,8 @@ export interface MdTask {
     heading: string;
     taskId?: string;
     dependsOn: string[];
+    /** 任务下方缩进说明行（去掉缩进与列表符号） */
+    description?: string[];
 }
 
 export const STATUS_CHAR: Record<MdTaskStatus, string> = {
@@ -163,6 +165,7 @@ export function parseMdTaskLine(rawLine: string, path: string, line: number, hea
         heading,
         taskId,
         dependsOn,
+        description: [],
     };
 }
 
@@ -202,9 +205,56 @@ export function parseMdTasksInText(text: string, path: string): MdTask[] {
             continue;
         }
         const task = parseMdTaskLine(line, path, i + 1, heading);
-        if (task) out.push(task);
+        if (task) {
+            const desc: string[] = [];
+            for (let j = i + 1; j < lines.length; j++) {
+                const next = lines[j];
+                if (!next.trim()) break;
+                if (RE_TASK_LINE.test(next)) break;
+                if (/^[ \t]+\S/.test(next)) {
+                    const cleaned = next
+                        .replace(/^[ \t]+/, "")
+                        .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
+                        .trim();
+                    if (cleaned) desc.push(cleaned);
+                    continue;
+                }
+                break;
+            }
+            if (desc.length) task.description = desc;
+            out.push(task);
+        }
     }
     return out;
+}
+
+/** 改写任务下方的缩进说明行；传入空串则清除说明。 */
+export async function setMdTaskDescription(path: string, line: number, description: string): Promise<void> {
+    const content = await readTextFile(path);
+    const eol = content.includes("\r\n") ? "\r\n" : "\n";
+    const lines = content.replace(/\r\n/g, "\n").split("\n");
+    const idx = line - 1;
+    if (idx < 0 || idx >= lines.length || !RE_TASK_LINE.test(lines[idx])) {
+        throw new Error("任务行已变化，请刷新后重试");
+    }
+    const newDesc = String(description || "")
+        .replace(/\r\n/g, "\n")
+        .split("\n")
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map(s => `  - ${s}`);
+    let end = idx + 1;
+    while (end < lines.length) {
+        const ln = lines[end];
+        if (!ln.trim()) break;
+        if (/^[ \t]+\S/.test(ln) && !RE_TASK_LINE.test(ln)) {
+            end++;
+            continue;
+        }
+        break;
+    }
+    lines.splice(idx + 1, end - (idx + 1), ...newDesc);
+    await writeFile(path, lines.join(eol));
 }
 
 export interface MdTaskScanResult {

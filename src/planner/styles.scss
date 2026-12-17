@@ -4343,3 +4343,37 @@
 .syfe-nut__calday { font-weight: 600; line-height: 1.2; }
 .syfe-nut__calval { font-size: 10px; line-height: 1; opacity: 0.85; font-variant-numeric: tabular-nums; }
 .syfe-nut__calhint { opacity: 0.65; }
+
+/* 0.6.128 日历周号列与重叠日程分列 */
+.syfe-pl__cal-weeknum,
+.syfe-pl__cal-weeknumhead {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.55;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-pl__cal-weeknumhead { font-weight: 600; }
+.syfe-pl__cal-weeknum { border-radius: 6px; background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.05)); }
+.syfe-pl__wblock[data-block-cols="2"] { min-width: 0; }
+.syfe-pl__wblock[data-block-cols] .syfe-pl__wblk-title { white-space: nowrap; }
+
+/* 0.6.128 Markdown 任务说明与快速查看浮层 */
+.syfe-md-task__desc { font-size: 11px; opacity: 0.72; margin: 2px 0 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-md-task__more { opacity: 0.6; }
+.syfe-md-quick { position: fixed; z-index: 10020; width: 344px; max-height: 74vh; overflow: auto; background: var(--b3-theme-background, #fff); color: var(--b3-theme-on-background, #222); border: 1px solid var(--b3-border-color, #ddd); border-radius: 10px; box-shadow: 0 10px 32px rgba(0, 0, 0, 0.28); padding: 10px 12px; display: flex; flex-direction: column; gap: 7px; font-size: 12px; box-sizing: border-box; }
+.syfe-md-quick__head { display: flex; align-items: flex-start; gap: 8px; }
+.syfe-md-quick__title { flex: 1; font-size: 13px; line-height: 1.35; word-break: break-word; }
+.syfe-md-quick__x { border: none; background: transparent; color: inherit; cursor: pointer; font-size: 17px; line-height: 1; opacity: 0.65; padding: 0 2px; }
+.syfe-md-quick__meta { display: flex; flex-direction: column; gap: 2px; }
+.syfe-md-quick__row { display: flex; gap: 6px; font-size: 11px; }
+.syfe-md-quick__k { flex: none; width: 42px; opacity: 0.58; }
+.syfe-md-quick__v { min-width: 0; word-break: break-word; }
+.syfe-md-quick__raw { font-family: Consolas, monospace; font-size: 10px; padding: 4px 6px; border-radius: 5px; background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.08)); white-space: pre-wrap; word-break: break-all; opacity: 0.85; max-height: 60px; overflow: auto; }
+.syfe-md-quick__lbl { font-size: 10px; opacity: 0.62; margin-top: 2px; }
+.syfe-md-quick__inline { display: flex; align-items: center; gap: 6px; }
+.syfe-md-quick__inline input { flex: 1; min-width: 0; }
+.syfe-md-quick__desc { width: 100%; resize: vertical; box-sizing: border-box; font-size: 12px; }
+.syfe-md-quick__acts { display: flex; flex-wrap: wrap; gap: 5px; }

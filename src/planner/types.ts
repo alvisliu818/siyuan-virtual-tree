@@ -284,6 +284,16 @@ export interface PlannerSettings {
     weekStart: 0 | 1;
     /** 习惯热力图的周数 */
     heatmapWeeks: number;
+    /** 日历：显示 ISO 周号 */
+    calShowWeekNumbers: boolean;
+    /** 日历：隐藏周六周日 */
+    calHideWeekends: boolean;
+    /** 日历时间网格起始小时（0–23） */
+    calStartHour: number;
+    /** 日历时间网格结束小时（1–24） */
+    calEndHour: number;
+    /** 日历时间块每小时像素高度（28–120） */
+    calHourHeight: number;
 }
 
 export type FinanceKind = "income" | "expense";
@@ -578,6 +588,11 @@ export const DEFAULT_SETTINGS: PlannerSettings = {
     sound: true,
     weekStart: 1,
     heatmapWeeks: 15,
+    calShowWeekNumbers: true,
+    calHideWeekends: false,
+    calStartHour: 8,
+    calEndHour: 22,
+    calHourHeight: 46,
 };
 
 /** 内置 Inbox 清单 = 界面上的「待办」 */

@@ -42,6 +42,78 @@ function switchCalendarMode(value: string): void {
 
 const WEEKDAY_LABELS_SUN_FIRST = ["日", "一", "二", "三", "四", "五", "六"];
 
+function calIsoWeekNumber(d: Date): number {
+    const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+    const dayNum = t.getUTCDay() || 7;
+    t.setUTCDate(t.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+    return Math.ceil((((t.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+}
+
+function calConfig(): {HOUR_START: number; HOUR_END: number; PX_PER_HOUR: number; hours: number} {
+    const s = getData().settings;
+    const HOUR_START = Math.min(23, Math.max(0, Math.round(Number(s.calStartHour ?? 8))));
+    let HOUR_END = Math.min(24, Math.max(1, Math.round(Number(s.calEndHour ?? 22))));
+    if (HOUR_END <= HOUR_START) HOUR_END = Math.min(24, HOUR_START + 1);
+    const PX_PER_HOUR = Math.min(120, Math.max(28, Math.round(Number(s.calHourHeight ?? 46))));
+    return {HOUR_START, HOUR_END, PX_PER_HOUR, hours: HOUR_END - HOUR_START};
+}
+
+function layoutOverlapping<T extends {s: number; e: number}>(items: T[]): Array<T & {col: number; cols: number}> {
+    const sorted = items.slice().sort((a, b) => a.s - b.s || b.e - a.e);
+    const colEnds: number[] = [];
+    const placed = sorted.map(it => {
+        let col = colEnds.findIndex(end => end <= it.s);
+        if (col < 0) {
+            col = colEnds.length;
+            colEnds.push(it.e);
+        } else {
+            colEnds[col] = it.e;
+        }
+        return {...it, col, cols: 1};
+    });
+    let start = 0;
+    while (start < placed.length) {
+        let end = start + 1;
+        let maxEnd = placed[start].e;
+        while (end < placed.length && placed[end].s < maxEnd) {
+            maxEnd = Math.max(maxEnd, placed[end].e);
+            end++;
+        }
+        const cols = Math.max(...placed.slice(start, end).map(x => x.col)) + 1;
+        for (let k = start; k < end; k++) placed[k].cols = cols;
+        start = end;
+    }
+    return placed;
+}
+
+function timeBlocksHTML(dayTasks: Task[], cfg: {HOUR_START: number; HOUR_END: number; PX_PER_HOUR: number}): string {
+    const raw: Array<{t: Task; s: number; e: number; origS: number; origE: number}> = [];
+    for (const t of dayTasks) {
+        const s0 = taskSlotStart(t);
+        if (s0 === null) continue;
+        const e0 = taskSlotEnd(t) ?? s0 + 60;
+        if (s0 >= cfg.HOUR_END * 60 || e0 <= cfg.HOUR_START * 60) continue;
+        const clampS = Math.max(cfg.HOUR_START * 60, s0);
+        const clampE = Math.min(cfg.HOUR_END * 60, Math.max(e0, clampS + 15));
+        raw.push({t, s: clampS, e: clampE, origS: s0, origE: e0});
+    }
+    return layoutOverlapping(raw).map(({t, s, e, origS, origE, col, cols}) => {
+        const top = ((s - cfg.HOUR_START * 60) / 60) * cfg.PX_PER_HOUR;
+        const height = Math.max(24, ((e - s) / 60) * cfg.PX_PER_HOUR);
+        const proj = getProject(t.projectId);
+        const color = proj?.color || (t.priority >= 3 ? "#e03131" : "#4c8bff");
+        const startLabel = t.scheduledTime || formatMinuteOfDay(origS);
+        const endLabel = t.endTime || formatMinuteOfDay(origE);
+        const widthPct = 100 / cols;
+        const leftPct = col * widthPct;
+        return `<div class="syfe-pl__wblock${t.status === "done" ? " is-done" : ""}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${leftPct.toFixed(3)}% + 2px);width:calc(${widthPct.toFixed(3)}% - 4px);right:auto;--blk:${escapeHTML(color)}" data-week-task="${escapeHTML(t.id)}" data-block-cols="${cols}" data-block-col="${col}" title="${escapeHTML(t.title)} ${escapeHTML(startLabel)}–${escapeHTML(endLabel)}">
+            <span class="syfe-pl__wblk-time">${escapeHTML(startLabel)}–${escapeHTML(endLabel)}</span>
+            <span class="syfe-pl__wblk-title">${escapeHTML(t.title)}</span>
+        </div>`;
+    }).join("");
+}
+
 export function renderCalendar(ctx: ViewCtx): void {
     const {container, plugin} = ctx;
     const settings = getData().settings;
@@ -63,6 +135,16 @@ export function renderCalendar(ctx: ViewCtx): void {
     const countdowns = getData().countdowns;
 
     const weekdayHeads = Array.from({length: 7}, (_, i) => WEEKDAY_LABELS_SUN_FIRST[(i + weekStart) % 7]);
+    const showWeekNumbers = settings.calShowWeekNumbers !== false;
+    const hideWeekends = settings.calHideWeekends === true;
+    const visibleOffsets: number[] = [];
+    for (let i = 0; i < 7; i++) {
+        const wd = (weekStart + i) % 7;
+        if (hideWeekends && (wd === 0 || wd === 6)) continue;
+        visibleOffsets.push(i);
+    }
+    const visibleWeekdayHeads = visibleOffsets.map(i => weekdayHeads[i]);
+    const gridCols = `${showWeekNumbers ? "24px " : ""}repeat(${visibleOffsets.length}, minmax(0, 1fr))`;
 
     if (calMode === "week") {
         renderWeekView(ctx, weekStart);
@@ -78,39 +160,46 @@ export function renderCalendar(ctx: ViewCtx): void {
     }
 
     let cellsHTML = "";
-    for (let i = 0; i < 42; i++) {
-        const key = addDays(gridStart, i);
-        const d = parseKey(key);
-        const inMonth = d.getFullYear() === year && d.getMonth() === month;
-        const classes = ["syfe-pl__cal-cell"];
-        if (!inMonth) classes.push("is-other");
-        if (isToday(key)) classes.push("is-today");
-        if (key === selectedDay) classes.push("is-selected");
-        cellsHTML += `
-            <div class="${classes.join(" ")}" data-day="${key}">
-                <div class="syfe-pl__cal-daynum">${d.getDate()}</div>
-                ${dayMarkersHTML(key, tasksByDay, habitsByDay, focusByDay, countdowns)}
-            </div>`;
+    for (let w = 0; w < 6; w++) {
+        const rowStart = addDays(gridStart, w * 7);
+        if (showWeekNumbers) {
+            cellsHTML += `<div class="syfe-pl__cal-weeknum" title="ISO 周号">W${calIsoWeekNumber(parseKey(rowStart))}</div>`;
+        }
+        for (const off of visibleOffsets) {
+            const key = addDays(gridStart, w * 7 + off);
+            const d = parseKey(key);
+            const inMonth = d.getFullYear() === year && d.getMonth() === month;
+            const classes = ["syfe-pl__cal-cell"];
+            if (!inMonth) classes.push("is-other");
+            if (isToday(key)) classes.push("is-today");
+            if (key === selectedDay) classes.push("is-selected");
+            cellsHTML += `
+                <div class="${classes.join(" ")}" data-day="${key}">
+                    <div class="syfe-pl__cal-daynum">${d.getDate()}</div>
+                    ${dayMarkersHTML(key, tasksByDay, habitsByDay, focusByDay, countdowns)}
+                </div>`;
+        }
     }
 
     container.innerHTML = `
         <div class="syfe-pl__section" id="syfe-pl-calendar">
             <div class="syfe-pl__sechead">
                 <span class="syfe-pl__sectitle">日历</span>
+                <span class="syfe-pl__cal-month">${year} 年 ${month + 1} 月 <span class="syfe-pl__small">W${calIsoWeekNumber(parseKey(first))}</span></span>
                 <span class="fn__flex-1"></span>
                 ${calendarModeSegHTML()}
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="prev">‹</button>
-                <span class="syfe-pl__cal-month">${year} 年 ${month + 1} 月</span>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="next">›</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="today">今天</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="ics" title="导出任务与倒数日到 .ics 日历文件">导出 ICS</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="gist" title="发布到私密 GitHub Gist，生成可订阅的 ICS 链接">发布到 Gist</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="newtask">+ 新建日程</button>
             </div>
-            <div class="syfe-pl__cal-weekdays">
-                ${weekdayHeads.map(w => `<div class="syfe-pl__cal-weekday">${w}</div>`).join("")}
+            <div class="syfe-pl__cal-weekdays" style="grid-template-columns:${gridCols}">
+                ${showWeekNumbers ? `<div class="syfe-pl__cal-weeknumhead" title="ISO 周号">周</div>` : ""}
+                ${visibleWeekdayHeads.map(w => `<div class="syfe-pl__cal-weekday">${w}</div>`).join("")}
             </div>
-            <div class="syfe-pl__cal-grid">${cellsHTML}</div>
+            <div class="syfe-pl__cal-grid" style="grid-template-columns:${gridCols}">${cellsHTML}</div>
             <div class="syfe-pl__cal-detail" id="syfe-pl-cal-detail"></div>
         </div>`;
 
@@ -258,37 +347,26 @@ function dayMarkersHTML(
 
 function renderWeekView(ctx: ViewCtx, weekStart: number): void {
     const {container, plugin} = ctx;
+    const settings = getData().settings;
     const today = todayKey();
     const anchor = selectedDay || today;
     const offset = (weekdayOf(anchor) - weekStart + 7) % 7;
     const start = addDays(anchor, -offset);
-    const days = Array.from({length: 7}, (_, i) => addDays(start, i));
+    const allDays = Array.from({length: 7}, (_, i) => addDays(start, i));
+    const hideWeekends = settings.calHideWeekends === true;
+    const days = hideWeekends
+        ? allDays.filter(day => { const wd = weekdayOf(day); return wd !== 0 && wd !== 6; })
+        : allDays;
     const tasks = getTasks();
     const countdowns = getData().countdowns;
-    const HOUR_START = 8;
-    const HOUR_END = 22;
-    const PX_PER_HOUR = 46;
-    const hours = HOUR_END - HOUR_START;
+    const cfg = calConfig();
+    const {HOUR_START, HOUR_END, PX_PER_HOUR, hours} = cfg;
 
     const colsHTML = days.map(day => {
         const dayTasks = tasks.filter(t => t.due === day);
         const timed = dayTasks.filter(t => taskSlotStart(t) !== null);
         const untimed = dayTasks.filter(t => taskSlotStart(t) === null);
-        const blocks = timed.map(t => {
-            const s = taskSlotStart(t) ?? 0;
-            const e = taskSlotEnd(t) ?? s + 60;
-            if (s >= HOUR_END * 60 || e <= HOUR_START * 60) return "";
-            const clampS = Math.max(HOUR_START * 60, s);
-            const clampE = Math.min(HOUR_END * 60, e);
-            const top = ((clampS - HOUR_START * 60) / 60) * PX_PER_HOUR;
-            const height = Math.max(24, ((Math.max(clampE, clampS + 15) - clampS) / 60) * PX_PER_HOUR);
-            const proj = getProject(t.projectId);
-            const color = proj?.color || (t.priority >= 3 ? "#e03131" : "#4c8bff");
-            return `<div class="syfe-pl__wblock${t.status === "done" ? " is-done" : ""}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;--blk:${escapeHTML(color)}" data-week-task="${escapeHTML(t.id)}" title="${escapeHTML(t.title)} ${escapeHTML(t.scheduledTime || "")}${t.endTime ? "–" + escapeHTML(t.endTime) : ""}">
-                <span class="syfe-pl__wblk-time">${escapeHTML(t.scheduledTime || "")}${t.endTime ? "–" + escapeHTML(t.endTime) : ""}</span>
-                <span class="syfe-pl__wblk-title">${escapeHTML(t.title)}</span>
-            </div>`;
-        }).join("");
+        const blocks = timeBlocksHTML(timed, cfg);
         const cds = countdowns.filter(cd => cd.date === day
             || (cd.repeatYearly && parseKey(cd.date).getMonth() === parseKey(day).getMonth() && parseKey(cd.date).getDate() === parseKey(day).getDate()));
         const allDay = `${cds.map(cd => `<div class="syfe-pl__wchip is-cd" title="${escapeHTML(cd.title)}">📌 ${escapeHTML(cd.title)}</div>`).join("")}
@@ -303,12 +381,13 @@ function renderWeekView(ctx: ViewCtx, weekStart: number): void {
         </div>`;
     }).join("");
     const timeLabels = Array.from({length: hours + 1}, (_, i) => `<div class="syfe-pl__weekhour" style="height:${PX_PER_HOUR}px">${String(HOUR_START + i).padStart(2, "0")}:00</div>`).join("");
+    const weekNo = calIsoWeekNumber(parseKey(start));
 
     container.innerHTML = `
         <div class="syfe-pl__section" id="syfe-pl-calendar">
             <div class="syfe-pl__sechead">
                 <span class="syfe-pl__sectitle">周日程</span>
-                <span class="syfe-pl__cal-month">${start} ~ ${days[6]}</span>
+                <span class="syfe-pl__cal-month">${start} ~ ${allDays[6]} · W${weekNo}</span>
                 <span class="fn__flex-1"></span>
                 ${calendarModeSegHTML()}
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="prev">‹</button>
@@ -324,9 +403,9 @@ function renderWeekView(ctx: ViewCtx, weekStart: number): void {
                     <div class="syfe-pl__weektimeallday"></div>
                     ${timeLabels}
                 </div>
-                <div class="syfe-pl__weekcols">${colsHTML}</div>
+                <div class="syfe-pl__weekcols" data-week-cols="${days.length}" style="grid-template-columns:repeat(${days.length}, minmax(112px, 1fr));min-width:${days.length * 113}px">${colsHTML}</div>
             </div>
-            <div class="syfe-pl__small syfe-pl__weekhint">点击时间块编辑任务；没有计划时段的任务显示在日期下方，可在任务编辑里设置开始/结束时间。仅显示 08:00–22:00 时段。</div>
+            <div class="syfe-pl__small syfe-pl__weekhint">点击时间块编辑任务；重叠日程自动分列并排显示；没有计划时段的任务显示在日期下方；显示 ${String(HOUR_START).padStart(2, "0")}:00–${String(HOUR_END).padStart(2, "0")}:00 时段。</div>
         </div>`;
 
     const section = container.querySelector("#syfe-pl-calendar") as HTMLElement;
@@ -389,28 +468,9 @@ function renderDayView(ctx: ViewCtx): void {
     const countdowns = getData().countdowns;
     const cds = countdowns.filter(cd => cd.date === day
         || (cd.repeatYearly && parseKey(cd.date).getMonth() === parseKey(day).getMonth() && parseKey(cd.date).getDate() === parseKey(day).getDate()));
-    const HOUR_START = 8;
-    const HOUR_END = 22;
-    const PX_PER_HOUR = 46;
-    const hours = HOUR_END - HOUR_START;
-
-    const blocks = timed.map(t => {
-        const s = taskSlotStart(t) ?? 0;
-        const e = taskSlotEnd(t) ?? s + 60;
-        if (s >= HOUR_END * 60 || e <= HOUR_START * 60) return "";
-        const clampS = Math.max(HOUR_START * 60, s);
-        const clampE = Math.min(HOUR_END * 60, e);
-        const top = ((clampS - HOUR_START * 60) / 60) * PX_PER_HOUR;
-        const height = Math.max(24, ((Math.max(clampE, clampS + 15) - clampS) / 60) * PX_PER_HOUR);
-        const proj = getProject(t.projectId);
-        const color = proj?.color || (t.priority >= 3 ? "#e03131" : "#4c8bff");
-        const startLabel = t.scheduledTime || formatMinuteOfDay(s);
-        const endLabel = t.endTime || formatMinuteOfDay(e);
-        return `<div class="syfe-pl__wblock${t.status === "done" ? " is-done" : ""}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;--blk:${escapeHTML(color)}" data-week-task="${escapeHTML(t.id)}" title="${escapeHTML(t.title)} ${escapeHTML(startLabel)}–${escapeHTML(endLabel)}">
-            <span class="syfe-pl__wblk-time">${escapeHTML(startLabel)}–${escapeHTML(endLabel)}</span>
-            <span class="syfe-pl__wblk-title">${escapeHTML(t.title)}</span>
-        </div>`;
-    }).join("");
+    const cfg = calConfig();
+    const {HOUR_START, HOUR_END, PX_PER_HOUR, hours} = cfg;
+    const blocks = timeBlocksHTML(timed, cfg);
 
     const allDay = `${cds.map(cd => `<div class="syfe-pl__wchip is-cd" title="${escapeHTML(cd.title)}">📌 ${escapeHTML(cd.title)}</div>`).join("")}
         ${untimed.slice(0, 6).map(t => `<div class="syfe-pl__wchip${t.status === "done" ? " is-done" : ""}" data-week-task="${escapeHTML(t.id)}">${escapeHTML(t.title)}</div>`).join("")}
@@ -448,7 +508,7 @@ function renderDayView(ctx: ViewCtx): void {
                 </div>
             </div>
             <div class="syfe-pl__cal-detail" id="syfe-pl-cal-detail"></div>
-            <div class="syfe-pl__small syfe-pl__weekhint">点击时间块编辑任务；下方汇总当天习惯打卡与专注时长。仅显示 08:00–22:00 时段。</div>
+            <div class="syfe-pl__small syfe-pl__weekhint">点击时间块编辑任务；重叠日程自动分列并排显示；下方汇总当天习惯打卡与专注时长。显示 ${String(HOUR_START).padStart(2, "0")}:00–${String(HOUR_END).padStart(2, "0")}:00 时段。</div>
         </div>`;
 
     const section = container.querySelector("#syfe-pl-calendar") as HTMLElement;
