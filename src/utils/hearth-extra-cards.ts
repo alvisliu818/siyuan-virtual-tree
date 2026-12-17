@@ -26,6 +26,15 @@ import {
 } from "./jira-card";
 import {ensureSiyuanLute} from "./lute-guard";
 import {
+    PET_DEFAULT_NAME,
+    PET_MOOD_LABELS,
+    PET_SPECIES,
+    PET_SPECIES_LABELS,
+    petMood,
+    petSpriteHTML,
+    type PetSpecies,
+} from "./hearth-pet";
+import {
     FEED_LS,
     icsCardInnerHTML,
     marketCardInnerHTML,
@@ -105,6 +114,7 @@ const LS = {
     embedPath: "syfe-extra-embed-path-v1",
     slideshowPath: "syfe-extra-slideshow-path-v1",
     pet: "syfe-extra-pet-v1",
+    petCfg: "syfe-extra-pet-cfg-v1",
 };
 
 function defaultDailyPath(): string {
@@ -357,33 +367,133 @@ function templatesHTML(): string {
     </div>`;
 }
 
-function petState(): {name: string; exp: number; hunger: number; happy: number; feeds: number} {
+interface PetStoredState {lastPetted: number; pets: number}
+interface PetStoredCfg {name: string; species: PetSpecies}
+let petPulseCache: {today: number; sinceLastMs: number | null; streak: number; loaded: boolean} = {
+    today: 0, sinceLastMs: null, streak: 0, loaded: false,
+};
+
+function petCfg(): PetStoredCfg {
+    const raw = readJSON<any>(LS.petCfg, null);
+    const species = PET_SPECIES.includes(raw?.species) ? raw.species as PetSpecies : "cat";
+    return {name: String(raw?.name || PET_DEFAULT_NAME), species};
+}
+
+function petState(): PetStoredState {
     const raw = readJSON<any>(LS.pet, null);
     return {
-        name: String(raw?.name || "豆豆"),
-        exp: Number(raw?.exp) || 0,
-        hunger: Math.max(0, Math.min(100, raw?.hunger === undefined ? 70 : Number(raw.hunger))),
-        happy: Math.max(0, Math.min(100, raw?.happy === undefined ? 70 : Number(raw.happy))),
-        feeds: Number(raw?.feeds) || 0,
+        lastPetted: Number(raw?.lastPetted) || 0,
+        pets: Number(raw?.pets) || 0,
     };
 }
 
+function parseSiyuanTime(s: unknown): number | null {
+    const text = String(s || "").replace(/\D/g, "");
+    if (text.length < 8) return null;
+    const y = Number(text.slice(0, 4));
+    const mo = Number(text.slice(4, 6));
+    const d = Number(text.slice(6, 8));
+    const h = Number(text.slice(8, 10) || 0);
+    const mi = Number(text.slice(10, 12) || 0);
+    const se = Number(text.slice(12, 14) || 0);
+    const ms = new Date(y, mo - 1, d, h, mi, se).getTime();
+    return Number.isFinite(ms) ? ms : null;
+}
+
 function petHTML(): string {
+    const cfg = petCfg();
     const st = petState();
-    const level = Math.floor(st.exp / 100) + 1;
-    const mood = st.hunger < 25 ? "🥺" : st.happy > 80 ? "😸" : st.hunger > 70 ? "😺" : "🐱";
+    const p = petPulseCache;
+    const mood = petMood({
+        today: p.today,
+        sinceLastMs: p.loaded ? p.sinceLastMs : 0,
+        pettedMsAgo: st.lastPetted ? Date.now() - st.lastPetted : null,
+    });
+    const displayName = cfg.name.trim() || PET_SPECIES_LABELS[cfg.species];
+    const level = Math.floor(st.pets / 10) + 1;
+    const meta = p.loaded
+        ? `今日活跃 ${p.today} 篇 · 连续 ${p.streak} 天`
+        : "正在感知文档活跃度…";
     return `<div id="syfe-extra-pet" class="syfe-extra-pet">
-        <div class="syfe-extra-pet-avatar">${mood}</div>
+        <div class="syfe-extra-pet-avatar">${petSpriteHTML(cfg.species, mood)}</div>
         <div class="syfe-extra-pet-info">
-            <div class="syfe-extra-pet-head"><b>${esc(st.name)}</b><span>Lv.${level}</span></div>
-            <div class="syfe-extra-pet-bar"><span>饱食 ${Math.round(st.hunger)}%</span><i style="width:${st.hunger}%"></i></div>
-            <div class="syfe-extra-pet-bar is-happy"><span>心情 ${Math.round(st.happy)}%</span><i style="width:${st.happy}%"></i></div>
+            <div class="syfe-extra-pet-head"><b>${esc(displayName)}</b><span>Lv.${level} · ${PET_MOOD_LABELS[mood]}</span></div>
+            <div class="syfe-extra-pet-meta">${esc(meta)}</div>
             <div class="syfe-extra-pet-actions">
-                <button class="b3-button b3-button--outline" data-extra-action="pet-feed">投喂 +10 EXP</button>
-                <span class="syfe-start__dash-time">已投喂 ${st.feeds} 次</span>
+                <button class="b3-button b3-button--outline" data-extra-action="pet-pet">摸摸</button>
+                <button class="b3-button b3-button--text" data-extra-action="pet-config">换宠物</button>
+                <span class="syfe-start__dash-time">已互动 ${st.pets} 次</span>
             </div>
         </div>
     </div>`;
+}
+
+async function refreshPet(): Promise<void> {
+    try {
+        const now = new Date();
+        const day = todayKey().replace(/-/g, "");
+        const cutoffDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 120);
+        const cutoff = `${cutoffDate.getFullYear()}${String(cutoffDate.getMonth() + 1).padStart(2, "0")}${String(cutoffDate.getDate()).padStart(2, "0")}`;
+        const [todayRows, lastRows, dayRows] = await Promise.all([
+            querySQL(`SELECT COUNT(*) AS n FROM blocks WHERE type = 'd' AND (substr(created, 1, 8) = '${day}' OR substr(updated, 1, 8) = '${day}')`),
+            querySQL("SELECT MAX(updated) AS m FROM blocks WHERE type = 'd'"),
+            querySQL(`SELECT DISTINCT substr(updated, 1, 8) AS day FROM blocks WHERE type = 'd' AND substr(updated, 1, 8) >= '${cutoff}'`),
+        ]);
+        const today = Number(todayRows?.[0]?.n) || 0;
+        const lastMs = parseSiyuanTime(lastRows?.[0]?.m);
+        const activeDays = new Set<string>();
+        for (const r of dayRows || []) {
+            const key = String(r?.day || "");
+            if (/^\d{8}$/.test(key)) activeDays.add(`${key.slice(0, 4)}-${key.slice(4, 6)}-${key.slice(6, 8)}`);
+        }
+        const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const keyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        if (!activeDays.has(keyOf(cursor))) cursor.setDate(cursor.getDate() - 1);
+        let streak = 0;
+        for (let i = 0; i < 3660; i++) {
+            if (!activeDays.has(keyOf(cursor))) break;
+            streak++;
+            cursor.setDate(cursor.getDate() - 1);
+        }
+        petPulseCache = {
+            today,
+            sinceLastMs: lastMs == null ? null : Math.max(0, Date.now() - lastMs),
+            streak,
+            loaded: true,
+        };
+    } catch {
+        petPulseCache = {...petPulseCache, loaded: false};
+    }
+    const host = document.getElementById("syfe-extra-pet");
+    if (host) host.outerHTML = petHTML();
+}
+
+function openPetConfigDialog(): void {
+    const cur = petCfg();
+    const dlg = new Dialog({
+        title: "宠物设置",
+        width: "420px",
+        content: `<div class="b3-dialog__content syfe-pet-dialog">
+            <label class="syfe-jira-row"><span>名字</span><input class="b3-text-field fn__flex-1" id="syfe-pet-name" value="${escAttr(cur.name)}" placeholder="${escAttr(PET_DEFAULT_NAME)}" /></label>
+            <label class="syfe-jira-row"><span>物种</span><select class="b3-select" id="syfe-pet-species">${PET_SPECIES.map(sp => `<option value="${sp}"${sp === cur.species ? " selected" : ""}>${PET_SPECIES_LABELS[sp]}</option>`).join("")}</select></label>
+            <div class="syfe-start__dash-empty">宠物心情由今日文档活跃度与最近一次文档改动时间派生：0 篇无聊、1 篇满足、2 篇开心、3 篇以上超兴奋；超过 6 小时没有改动会犯困；「摸摸」可让宠物保持开心 30 分钟。</div>
+            <div class="syfe-jira-bar">
+                <button class="b3-button b3-button--outline" id="syfe-pet-save">保存</button>
+                <button class="b3-button b3-button--cancel" id="syfe-pet-cancel">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    root.querySelector("#syfe-pet-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-pet-save")?.addEventListener("click", () => {
+        const name = (root.querySelector("#syfe-pet-name") as HTMLInputElement).value.trim() || PET_DEFAULT_NAME;
+        const species = (root.querySelector("#syfe-pet-species") as HTMLSelectElement).value as PetSpecies;
+        writeJSON(LS.petCfg, {name, species: PET_SPECIES.includes(species) ? species : "cat"});
+        dlg.destroy();
+        const host = document.getElementById("syfe-extra-pet");
+        if (host) host.outerHTML = petHTML();
+        void refreshPet();
+    });
 }
 
 export function extraCardHTML(key: string, plugin: any): string {
@@ -634,6 +744,7 @@ export async function refreshHearthExtraCards(plugin: any): Promise<void> {
     void loadLinks();
     if (document.querySelector("[data-extra-field='search']")) void runSearch(plugin);
     if (document.querySelector("#syfe-extra-jira")) void refreshJira(false);
+    if (document.querySelector("#syfe-extra-pet")) void refreshPet();
     if (plugin) {
         void loadSrs(plugin);
         void loadGit();
@@ -1157,18 +1268,21 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         runLangKey(plugin, "openCommandPalette");
         return true;
     }
-    if (action === "pet-feed") {
+    if (action === "pet-pet") {
         const st = petState();
-        const before = Math.floor(st.exp / 100) + 1;
-        st.exp += 10;
-        st.hunger = Math.min(100, st.hunger + 12);
-        st.happy = Math.min(100, st.happy + 10);
-        st.feeds += 1;
+        const before = Math.floor(st.pets / 10) + 1;
+        st.lastPetted = Date.now();
+        st.pets += 1;
         writeJSON(LS.pet, st);
-        const after = Math.floor(st.exp / 100) + 1;
-        if (after > before) showMessage(`${st.name} 升到了 Lv.${after}！`, 2500, "info");
+        const after = Math.floor(st.pets / 10) + 1;
+        const cfg = petCfg();
+        if (after > before) showMessage(`${cfg.name || PET_SPECIES_LABELS[cfg.species]} 升到了 Lv.${after}！`, 2500, "info");
         const host = document.getElementById("syfe-extra-pet");
         if (host) host.outerHTML = petHTML();
+        return true;
+    }
+    if (action === "pet-config") {
+        openPetConfigDialog();
         return true;
     }
     return false;

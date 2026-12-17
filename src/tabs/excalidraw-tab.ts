@@ -339,6 +339,86 @@ async function openExcalidrawLink(plugin: IPluginForExcalidrawTab, rawLink: stri
     showMessage(`暂不支持打开这个链接：${link}`, 4000, "info");
 }
 
+const EX_SCRIPT_LIB_KEY = "syfe-excalidraw-scripts-v1";
+const EX_SCRIPT_STORE_URLS = [
+    "https://cdn.jsdelivr.net/gh/zsviczian/obsidian-excalidraw-plugin@master/ea-scripts/script-store.json",
+    "https://fastly.jsdelivr.net/gh/zsviczian/obsidian-excalidraw-plugin@master/ea-scripts/script-store.json",
+    "https://raw.githubusercontent.com/zsviczian/obsidian-excalidraw-plugin/master/ea-scripts/script-store.json",
+];
+
+function exScriptMirrorUrls(url: string): string[] {
+    const rawPrefix = "https://raw.githubusercontent.com/zsviczian/obsidian-excalidraw-plugin/master/";
+    if (url.startsWith(rawPrefix)) {
+        const rest = url.slice(rawPrefix.length);
+        return [
+            `https://cdn.jsdelivr.net/gh/zsviczian/obsidian-excalidraw-plugin@master/${rest}`,
+            `https://fastly.jsdelivr.net/gh/zsviczian/obsidian-excalidraw-plugin@master/${rest}`,
+            url,
+        ];
+    }
+    return [url];
+}
+
+async function fetchExText(urls: string[], timeoutMs = 12000): Promise<string> {
+    let lastErr: unknown = null;
+    for (const url of urls) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+            const resp = await httpRequest(url, {method: "GET", timeoutMs, signal: ctrl.signal});
+            if (resp.status < 200 || resp.status >= 300) throw new Error(`请求失败 HTTP ${resp.status}`);
+            return new TextDecoder().decode(resp.bytes);
+        } catch (e) {
+            lastErr = e;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "请求失败"));
+}
+
+interface SavedExScript {name: string; code: string; source?: string}
+
+function loadSavedExScripts(): SavedExScript[] {
+    try {
+        const raw = JSON.parse(localStorage.getItem(EX_SCRIPT_LIB_KEY) || "[]");
+        if (!Array.isArray(raw)) return [];
+        return raw.filter((x: any) => x && typeof x.name === "string" && typeof x.code === "string")
+            .map((x: any) => ({name: x.name, code: x.code, source: typeof x.source === "string" ? x.source : undefined}));
+    } catch {
+        return [];
+    }
+}
+
+function persistSavedExScripts(list: SavedExScript[]): void {
+    try {
+        localStorage.setItem(EX_SCRIPT_LIB_KEY, JSON.stringify(list));
+    } catch {
+        // localStorage 不可用时仅本次会话生效
+    }
+}
+
+function stripHtmlText(html: unknown): string {
+    return String(html || "")
+        .replace(/<br\s*\/?>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/g, " ")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+function extractExScriptCode(md: string): string {
+    const trimmed = md.trim();
+    // 上游 ea-scripts 的 .md 本身是可执行 JS：开头用 /* ... */ 包住说明文字
+    if (trimmed.startsWith("/*") || trimmed.startsWith("//")) return trimmed;
+    const fence = trimmed.match(/```(?:js|javascript|ts|typescript)?[ \t]*\r?\n([\s\S]*?)```/i);
+    if (fence && fence[1].trim()) return fence[1].trim();
+    return trimmed;
+}
+
 export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
     return {
         type: EXCALIDRAW_TAB_TYPE,
@@ -804,15 +884,32 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 ];
                 const dlg = new Dialog({
                     title: "Excalidraw 脚本控制台",
-                    width: "760px",
+                    width: "820px",
                     content: `<div class="b3-dialog__content syfe-ex-script">
-                        <div class="syfe-ex-script__hint">脚本在画布 iframe 内运行，可 <code>await</code>；通过 <code>ea</code> 批量读写元素：<code>getElements()</code> / <code>getElementById()</code> / <code>getElementsByType()</code> / <code>addRect()</code> / <code>addText()</code> / <code>addArrow()</code> / <code>addLine()</code> / <code>addFrame()</code> / <code>duplicateElements()</code> / <code>moveElements()</code> / <code>groupElements()</code> / <code>ungroupElements()</code> / <code>alignElements()</code> / <code>distributeElements()</code> / <code>updateElements()</code> / <code>deleteSelected()</code> / <code>selectAll()</code> / <code>clearSelection()</code> / <code>setAppState()</code> / <code>zoomToFit()</code> / <code>exportSVG()</code>。修改会自动标记为未保存并触发自动保存。</div>
+                        <div class="syfe-ex-script__hint">脚本在画布 iframe 内运行，可 <code>await</code>；通过 <code>ea</code> 批量读写元素：<code>getElements()</code> / <code>getElementsByType()</code> / <code>addRect()</code> / <code>addText()</code> / <code>addArrow()</code> / <code>addFrame()</code> / <code>duplicateElements()</code> / <code>moveElements()</code> / <code>groupElements()</code> / <code>alignElements()</code> / <code>distributeElements()</code> / <code>updateElements()</code> / <code>selectAll()</code> / <code>setAppState()</code> / <code>zoomToFit()</code> / <code>exportSVG()</code> / <code>exportPNG()</code>。修改会自动标记为未保存并触发自动保存。</div>
                         <div class="syfe-ex-script__samples">
                             <span>示例</span>
                             <select class="b3-select" data-script-sample-select>
                                 ${samples.map((s, i) => `<option value="${i}">${escapeHtml(s.name)}</option>`).join("")}
                             </select>
                             <button class="b3-button b3-button--text" data-script-sample>填入</button>
+                        </div>
+                        <div class="syfe-ex-script__lib">
+                            <span>我的脚本</span>
+                            <select class="b3-select" data-script-saved-select></select>
+                            <button class="b3-button b3-button--text" data-script-saved-load>填入</button>
+                            <button class="b3-button b3-button--text" data-script-saved-del>删除</button>
+                            <input class="b3-text-field" data-script-save-name placeholder="脚本名称">
+                            <button class="b3-button b3-button--text" data-script-save>保存当前</button>
+                            <button class="b3-button b3-button--outline" data-script-online>在线脚本库</button>
+                        </div>
+                        <div class="syfe-ex-script__online" data-script-online-panel hidden>
+                            <div class="syfe-ex-script__online-bar">
+                                <input class="b3-text-field" data-script-online-search placeholder="搜索脚本名 / 说明 / 分类">
+                                <select class="b3-select" data-script-online-cat><option value="">全部分类</option></select>
+                                <button class="b3-button b3-button--text" data-script-online-refresh>刷新目录</button>
+                            </div>
+                            <div class="syfe-ex-script__online-list" data-script-online-list></div>
                         </div>
                         <textarea class="b3-text-field syfe-ex-script__input" data-script-input spellcheck="false"></textarea>
                         <div class="syfe-ex-script__actions">
@@ -825,9 +922,25 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 const root = dlg.element;
                 const inputEl = root.querySelector("[data-script-input]") as HTMLTextAreaElement;
                 const selectEl = root.querySelector("[data-script-sample-select]") as HTMLSelectElement;
+                const savedSelect = root.querySelector("[data-script-saved-select]") as HTMLSelectElement;
+                const saveNameEl = root.querySelector("[data-script-save-name]") as HTMLInputElement;
+                const onlinePanel = root.querySelector("[data-script-online-panel]") as HTMLElement;
+                const onlineSearch = root.querySelector("[data-script-online-search]") as HTMLInputElement;
+                const onlineCat = root.querySelector("[data-script-online-cat]") as HTMLSelectElement;
+                const onlineList = root.querySelector("[data-script-online-list]") as HTMLElement;
                 const outputEl = root.querySelector("[data-script-output]") as HTMLElement;
                 const runSciptBtn = root.querySelector("[data-script-run]") as HTMLButtonElement;
                 inputEl.value = samples[0].code;
+
+                let savedScripts = loadSavedExScripts();
+                let onlineScripts: any[] = [];
+                let onlineLoaded = false;
+                const renderSaved = () => {
+                    savedSelect.innerHTML = savedScripts.length
+                        ? savedScripts.map((s, i) => `<option value="${i}">${escapeHtml(s.name)}</option>`).join("")
+                        : `<option value="">（暂无保存脚本）</option>`;
+                };
+                renderSaved();
                 selectEl.addEventListener("change", () => {
                     inputEl.value = samples[Number(selectEl.value) || 0]?.code || "";
                 });
@@ -835,6 +948,117 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     inputEl.value = samples[Number(selectEl.value) || 0]?.code || "";
                     inputEl.focus();
                 });
+                root.querySelector("[data-script-saved-load]")?.addEventListener("click", () => {
+                    const item = savedScripts[Number(savedSelect.value)];
+                    if (!item) { showMessage("还没有保存脚本", 2000, "info"); return; }
+                    inputEl.value = item.code;
+                    inputEl.focus();
+                });
+                root.querySelector("[data-script-saved-del]")?.addEventListener("click", () => {
+                    const idx = Number(savedSelect.value);
+                    if (!savedScripts[idx]) return;
+                    const name = savedScripts[idx].name;
+                    savedScripts.splice(idx, 1);
+                    persistSavedExScripts(savedScripts);
+                    renderSaved();
+                    showMessage(`已删除脚本「${name}」`, 2000, "info");
+                });
+                root.querySelector("[data-script-save]")?.addEventListener("click", () => {
+                    const code = inputEl.value.trim();
+                    if (!code) { showMessage("编辑框为空，没有可保存的脚本", 2200, "info"); return; }
+                    const name = saveNameEl.value.trim() || `我的脚本 ${savedScripts.length + 1}`;
+                    const existing = savedScripts.findIndex(s => s.name === name);
+                    const entry: SavedExScript = {name, code, source: "local"};
+                    if (existing >= 0) savedScripts[existing] = entry; else savedScripts.push(entry);
+                    persistSavedExScripts(savedScripts);
+                    renderSaved();
+                    savedSelect.value = String(savedScripts.findIndex(s => s.name === name));
+                    saveNameEl.value = "";
+                    showMessage(`已保存脚本「${name}」`, 2000, "info");
+                });
+
+                const renderOnline = () => {
+                    const q = onlineSearch.value.trim().toLowerCase();
+                    const cat = onlineCat.value;
+                    const list = onlineScripts.filter((it: any) => {
+                        if (cat && !(Array.isArray(it.categories) && it.categories.includes(cat))) return false;
+                        if (!q) return true;
+                        return `${it.name || ""} ${it.author || ""} ${stripHtmlText(it.descriptionHtml)} ${(it.categories || []).join(" ")}`.toLowerCase().includes(q);
+                    });
+                    if (!list.length) {
+                        onlineList.innerHTML = `<div class="syfe-ex-script__online-empty">${onlineScripts.length ? "没有匹配的脚本" : "在线脚本目录为空"}</div>`;
+                        return;
+                    }
+                    onlineList.innerHTML = list.map((it: any) => {
+                        const idx = onlineScripts.indexOf(it);
+                        const cats = Array.isArray(it.categories) ? it.categories.join(" · ") : "";
+                        const desc = stripHtmlText(it.descriptionHtml).slice(0, 140);
+                        return `<div class="syfe-ex-script__online-item">
+                            <div class="syfe-ex-script__online-meta">
+                                <b>${escapeHtml(it.name || "未命名脚本")}</b>
+                                <span>${escapeHtml(it.author || "")}${cats ? ` · ${escapeHtml(cats)}` : ""}</span>
+                                ${desc ? `<p>${escapeHtml(desc)}</p>` : ""}
+                            </div>
+                            <button class="b3-button b3-button--outline" data-online-install="${idx}">安装并填入</button>
+                        </div>`;
+                    }).join("");
+                };
+                const loadOnlineStore = async (force = false) => {
+                    if (onlineLoaded && !force) { renderOnline(); return; }
+                    onlineList.innerHTML = `<div class="syfe-ex-script__online-empty">正在加载在线脚本目录…</div>`;
+                    try {
+                        const text = await fetchExText(EX_SCRIPT_STORE_URLS, 12000);
+                        const data = JSON.parse(text);
+                        onlineScripts = Array.isArray(data?.scripts) ? data.scripts.filter((x: any) => x && x.name && x.installUrl) : [];
+                        const cats = Array.from(new Set(onlineScripts.flatMap((it: any) => Array.isArray(it.categories) ? it.categories : []))) as string[];
+                        const prevCat = onlineCat.value;
+                        onlineCat.innerHTML = `<option value="">全部分类</option>${cats.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("")}`;
+                        onlineCat.value = cats.includes(prevCat) ? prevCat : "";
+                        onlineLoaded = true;
+                        renderOnline();
+                    } catch (e) {
+                        onlineList.innerHTML = `<div class="syfe-ex-script__online-empty is-error">加载失败：${escapeHtml((e as Error)?.message || String(e))}</div>`;
+                    }
+                };
+                root.querySelector("[data-script-online]")?.addEventListener("click", () => {
+                    onlinePanel.hidden = !onlinePanel.hidden;
+                    if (!onlinePanel.hidden) void loadOnlineStore();
+                });
+                root.querySelector("[data-script-online-refresh]")?.addEventListener("click", () => { void loadOnlineStore(true); });
+                onlineSearch.addEventListener("input", renderOnline);
+                onlineCat.addEventListener("change", renderOnline);
+                onlineList.addEventListener("click", (ev) => {
+                    const btn = (ev.target as HTMLElement).closest("[data-online-install]") as HTMLButtonElement | null;
+                    if (!btn) return;
+                    const it = onlineScripts[Number(btn.dataset.onlineInstall)];
+                    if (!it?.installUrl) return;
+                    btn.disabled = true;
+                    btn.textContent = "安装中…";
+                    void (async () => {
+                        try {
+                            const md = await fetchExText(exScriptMirrorUrls(String(it.installUrl)), 15000);
+                            const code = extractExScriptCode(md);
+                            if (!code) throw new Error("脚本内容为空");
+                            const name = String(it.name || "在线脚本").trim();
+                            const existing = savedScripts.findIndex(s => s.name === name);
+                            const entry: SavedExScript = {name, code, source: String(it.sourceUrl || it.installUrl)};
+                            if (existing >= 0) savedScripts[existing] = entry; else savedScripts.push(entry);
+                            persistSavedExScripts(savedScripts);
+                            renderSaved();
+                            savedSelect.value = String(savedScripts.findIndex(s => s.name === name));
+                            inputEl.value = code;
+                            outputEl.classList.remove("is-error");
+                            outputEl.textContent = `已安装「${name}」到我的脚本并填入编辑框。\n提示：上游脚本可能使用 Obsidian 专属 API（如 app.vault / Notice），在本插件内仅使用 ea / console 的脚本可直接运行。`;
+                        } catch (e) {
+                            outputEl.classList.add("is-error");
+                            outputEl.textContent = `安装失败：${(e as Error)?.message || e}`;
+                        } finally {
+                            btn.disabled = false;
+                            btn.textContent = "安装并填入";
+                        }
+                    })();
+                });
+
                 root.querySelector("[data-script-close]")?.addEventListener("click", () => dlg.destroy());
                 runSciptBtn.addEventListener("click", () => {
                     runSciptBtn.disabled = true;
