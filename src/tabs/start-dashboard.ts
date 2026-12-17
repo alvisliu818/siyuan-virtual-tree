@@ -13,7 +13,7 @@ import {dailyLogStreak, listDailyLogs, summarizeLogs, todayKeyOf, type DailyLogE
 import {listNativeTagStats, type NativeTagStat} from "../utils/siyuan-tags";
 import {getCountdowns, getHabits, openTasks, toggleCheckin} from "../planner/store";
 import {countdownInfo, habitDay, habitStreak, isHabitScheduled, todaySummary} from "../planner/stats";
-import {todayKey} from "../planner/dates";
+import {addDays, todayKey} from "../planner/dates";
 import {evaluateExpression, formatCalcValue} from "../utils/calc-expr";
 import {ensureSiyuanLute} from "../utils/lute-guard";
 
@@ -263,6 +263,33 @@ function scheduleNotePreview(el: HTMLElement, text: string): void {
         notePreviewTimer = 0;
         void renderNotePreview(el, text);
     }, 120);
+}
+
+function upcomingCardHTML(): string {
+    try {
+        const today = todayKey();
+        const end = addDays(today, 6);
+        const tasks = openTasks()
+            .filter(t => !!t.due && t.due <= end)
+            .sort((a, b) => String(a.due || "").localeCompare(String(b.due || "")) || (b.priority || 0) - (a.priority || 0));
+        if (!tasks.length) {
+            return `<div class="syfe-start__dash-empty" data-dash-action="open-planner">未来 7 天没有到期的任务</div>`;
+        }
+        const rows = tasks.slice(0, 8).map(t => {
+            const due = t.due!;
+            const overdue = due < today;
+            const label = overdue ? "已逾期" : due === today ? "今天" : due.slice(5);
+            const priority = t.priority >= 3 ? "高" : t.priority === 2 ? "中" : "";
+            return `<div class="syfe-start__dash-row" data-dash-action="open-planner" title="${esc(t.title)} · 截止 ${due}">
+                <span class="syfe-start__dash-doc">${priority ? `<span class="syfe-dash-task-pr syfe-dash-task-pr--${t.priority}">${priority}</span>` : ""}${esc(t.title)}</span>
+                <span class="syfe-start__dash-time${overdue ? " is-overdue" : ""}">${label}</span>
+            </div>`;
+        }).join("");
+        const more = tasks.length > 8 ? `<div class="syfe-start__dash-empty" data-dash-action="open-planner">还有 ${tasks.length - 8} 条，点击打开规划器</div>` : "";
+        return `<div class="syfe-start__dash-list">${rows}${more}</div>`;
+    } catch {
+        return `<div class="syfe-start__dash-empty">任务数据读取失败</div>`;
+    }
 }
 
 function noteCardHTML(): string {
@@ -800,6 +827,12 @@ const DASH_CARD_DEFS: DashCardDef[] = [
         body: () => noteCardHTML(),
     },
     {
+        key: "upcoming",
+        title: "未来 7 天",
+        hint: "到期任务 · 本周安排",
+        body: () => `<div id="syfe-dash-upcoming">${upcomingCardHTML()}</div>`,
+    },
+    {
         key: "clock",
         title: "时钟",
         hint: "Hearth Clock & greeting",
@@ -1031,6 +1064,8 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
         if (todayPlanEl) todayPlanEl.innerHTML = todayPlanHTML();
         const favEl = document.getElementById("syfe-dash-favorites");
         if (favEl) favEl.innerHTML = favoritesCardHTML();
+        const upEl = document.getElementById("syfe-dash-upcoming");
+        if (upEl) upEl.innerHTML = upcomingCardHTML();
         const dlogEl = document.getElementById("syfe-dash-dlog");
         if (plugin) {
             try {
