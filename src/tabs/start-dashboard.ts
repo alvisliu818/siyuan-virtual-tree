@@ -11,8 +11,9 @@ import {openDailyLogDialog} from "../components/daily-log-dialog";
 import {getFavorites} from "../start-page";
 import {dailyLogStreak, listDailyLogs, summarizeLogs, todayKeyOf, type DailyLogEntry, type DailyLogSummary} from "../utils/daily-log";
 import {listNativeTagStats, type NativeTagStat} from "../utils/siyuan-tags";
-import {getCountdowns, openTasks} from "../planner/store";
-import {countdownInfo, todaySummary} from "../planner/stats";
+import {getCountdowns, getHabits, openTasks, toggleCheckin} from "../planner/store";
+import {countdownInfo, habitDay, habitStreak, isHabitScheduled, todaySummary} from "../planner/stats";
+import {todayKey} from "../planner/dates";
 
 interface DashTaskRow {
     text: string;
@@ -184,6 +185,27 @@ function todayPlanHTML(): string {
         return `${stats}<div class="syfe-start__dash-list syfe-start__todayplan-list">${rows || `<div class="syfe-start__dash-empty">今天没有到期或逾期的待办</div>`}</div>`;
     } catch {
         return `<div class="syfe-start__dash-empty">规划数据读取失败</div>`;
+    }
+}
+
+function todayHabitsCardHTML(): string {
+    try {
+        const today = todayKey();
+        const habits = getHabits(false).filter(h => isHabitScheduled(h, today));
+        if (!habits.length) {
+            return `<div class="syfe-start__dash-empty syfe-dash-habits-empty" data-dash-action="open-planner">今天没有排班的习惯，点此打开规划器</div>`;
+        }
+        return habits.map(h => {
+            const day = habitDay(h.id, today);
+            const streak = habitStreak(h);
+            const meta = `${day.count}/${day.target}${streak > 0 ? ` · 连续 ${streak} 天` : ""}${day.done ? " ✓" : ""}`;
+            return `<div class="syfe-start__dash-row syfe-dash-habit${day.done ? " is-done" : ""}" data-dash-action="dash-habit-toggle" data-habit-id="${esc(h.id)}" title="${esc(h.name)} · 点一下打卡">
+                <span class="syfe-start__dash-doc"><span class="syfe-dash-habit-ico" style="background:${esc(h.color)}22;color:${esc(h.color)}">${esc(h.icon)}</span>${esc(h.name)}</span>
+                <span class="syfe-start__dash-time">${esc(meta)}</span>
+            </div>`;
+        }).join("");
+    } catch {
+        return `<div class="syfe-start__dash-empty">习惯数据读取失败</div>`;
     }
 }
 
@@ -497,8 +519,8 @@ function dailyLogCardHTML(entries: DailyLogEntry[], summary: DailyLogSummary, st
         : "今天还没记录";
     return `<div class="syfe-start__dlog">
         <div class="syfe-start__dlog-head"><strong>${head}</strong><span>连续 ${streak} 天</span></div>
-        <div class="syfe-start__dlog-row">近 7 天 · 平均体重 ${avgWeight}</div>
-        <div class="syfe-start__dlog-row">运动 ${summary.totalExerciseMin} 分钟 · 学习 ${summary.totalStudyMin} 分钟 · 支出 ¥${summary.totalExpense}</div>
+        <div class="syfe-start__dlog-row">近 7 天 · 平均体重 ${avgWeight} · 平均睡眠 ${summary.avgSleepHours === null ? "—" : `${summary.avgSleepHours} h`}</div>
+        <div class="syfe-start__dlog-row">运动 ${summary.totalExerciseMin} 分钟 · 学习 ${summary.totalStudyMin} 分钟 · 支出 ¥${summary.totalExpense} · 饮水 ${summary.totalWaterMl} ml</div>
     </div>`;
 }
 
@@ -654,6 +676,12 @@ const DASH_CARD_DEFS: DashCardDef[] = [
         title: "今日计划",
         hint: "习惯 · 待办 · 专注",
         body: () => `<div id="syfe-dash-todayplan">${todayPlanHTML()}</div>`,
+    },
+    {
+        key: "habits",
+        title: "今日习惯",
+        hint: "点一下打卡",
+        body: () => `<div id="syfe-dash-habits" class="syfe-start__dash-list">${todayHabitsCardHTML()}</div>`,
     },
     {
         key: "scratch",
@@ -1118,6 +1146,21 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             }
             const status = wrap?.querySelector(".syfe-start__scratch-status") as HTMLElement | null;
             if (status) status.textContent = "已清空";
+            return true;
+        }
+        if (action === "dash-habit-toggle") {
+            const id = actionEl.dataset.habitId || "";
+            if (id) {
+                try {
+                    toggleCheckin(plugin, id, todayKey());
+                    const host = document.getElementById("syfe-dash-habits");
+                    if (host) host.innerHTML = todayHabitsCardHTML();
+                    const plan = document.getElementById("syfe-dash-todayplan");
+                    if (plan) plan.innerHTML = todayPlanHTML();
+                } catch (err) {
+                    console.warn("[siyuan-virtual-tree] 今日习惯打卡失败:", err);
+                }
+            }
             return true;
         }
         if (action === "favorite-open") {

@@ -20,6 +20,10 @@ export interface DailyLogEntry {
     studyMin?: number;
     /** 支出(元) */
     expense?: number;
+    /** 睡眠(小时) */
+    sleepHours?: number;
+    /** 饮水(毫升) */
+    waterMl?: number;
     note?: string;
 }
 
@@ -36,8 +40,11 @@ export interface DailyLogSummary {
     totalExerciseMin: number;
     totalStudyMin: number;
     totalExpense: number;
+    totalSleepHours: number;
+    avgSleepHours: number | null;
+    totalWaterMl: number;
     /** 按日期升序的每日序列(没有记录的日期补 0,便于画条) */
-    series: Array<{date: string; exerciseMin: number; studyMin: number; expense: number; weight: number | null}>;
+    series: Array<{date: string; exerciseMin: number; studyMin: number; expense: number; weight: number | null; sleepHours: number | null; waterMl: number}>;
 }
 
 function isDateKey(s: string): boolean {
@@ -81,15 +88,20 @@ export function normalizeEntry(raw: Partial<DailyLogEntry>): DailyLogEntry | nul
     const exercise = toNum(raw.exerciseMin);
     const study = toNum(raw.studyMin);
     const expense = toNum(raw.expense);
+    const sleep = toNum(raw.sleepHours);
+    const water = toNum(raw.waterMl);
     if (weight !== undefined && weight > 0) entry.weight = weight;
     if (exercise !== undefined && exercise > 0) entry.exerciseMin = Math.round(exercise);
     if (study !== undefined && study > 0) entry.studyMin = Math.round(study);
     if (expense !== undefined && expense > 0) entry.expense = expense;
+    if (sleep !== undefined && sleep > 0) entry.sleepHours = Math.min(24, Math.round(sleep * 10) / 10);
+    if (water !== undefined && water > 0) entry.waterMl = Math.round(water);
     const note = String(raw.note || "").trim();
     if (note) entry.note = note.slice(0, 200);
     // 一个数字都没填、也没备注 → 视为空记录(相当于删除)
     if (entry.weight === undefined && entry.exerciseMin === undefined
-        && entry.studyMin === undefined && entry.expense === undefined && !entry.note) {
+        && entry.studyMin === undefined && entry.expense === undefined
+        && entry.sleepHours === undefined && entry.waterMl === undefined && !entry.note) {
         return null;
     }
     return entry;
@@ -160,6 +172,9 @@ export function summarizeLogs(entries: DailyLogEntry[], days: number, today: str
     let totalExerciseMin = 0;
     let totalStudyMin = 0;
     let totalExpense = 0;
+    let totalSleepHours = 0;
+    let sleepCount = 0;
+    let totalWaterMl = 0;
     for (let i = 0; i < span; i++) {
         const date = addDaysOf(from, i);
         const entry = map.get(date);
@@ -167,6 +182,8 @@ export function summarizeLogs(entries: DailyLogEntry[], days: number, today: str
         const studyMin = entry?.studyMin || 0;
         const expense = entry?.expense || 0;
         const weight = entry?.weight ?? null;
+        const sleepHours = entry?.sleepHours ?? null;
+        const waterMl = entry?.waterMl || 0;
         totalExerciseMin += exerciseMin;
         totalStudyMin += studyMin;
         totalExpense += expense;
@@ -174,7 +191,12 @@ export function summarizeLogs(entries: DailyLogEntry[], days: number, today: str
             weightSum += weight;
             weightCount++;
         }
-        series.push({date, exerciseMin, studyMin, expense, weight});
+        if (sleepHours !== null) {
+            totalSleepHours += sleepHours;
+            sleepCount++;
+        }
+        totalWaterMl += waterMl;
+        series.push({date, exerciseMin, studyMin, expense, weight, sleepHours, waterMl});
     }
     return {
         days: span,
@@ -183,6 +205,9 @@ export function summarizeLogs(entries: DailyLogEntry[], days: number, today: str
         totalExerciseMin,
         totalStudyMin,
         totalExpense: Math.round(totalExpense * 100) / 100,
+        totalSleepHours: Math.round(totalSleepHours * 10) / 10,
+        avgSleepHours: sleepCount ? Math.round((totalSleepHours / sleepCount) * 10) / 10 : null,
+        totalWaterMl,
         series,
     };
 }
