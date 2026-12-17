@@ -109,6 +109,9 @@ export interface CanvasNodeTemplate {
     edges: CanvasEdge[];
 }
 
+/** 跨画布页签共享的节点剪贴板（纯内存，复制/剪切后可在任意 Canvas 页签粘贴）。 */
+let canvasNodeClipboard: {nodes: CanvasNode[]; edges: CanvasEdge[]} | null = null;
+
 const CANVAS_TEMPLATES_KEY = "syfe-canvas-templates-v1";
 
 function loadCanvasTemplates(): CanvasNodeTemplate[] {
@@ -1645,6 +1648,11 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         }
                         const menu = new Menu("syfe-canvas-node-menu");
                         menu.addItem({id: "duplicate", label: "复制节点", click: () => duplicateSelection()});
+                        menu.addItem({id: "copy-nodes", label: "复制选中（Ctrl/Cmd+C）", click: () => copySelectionToClipboard()});
+                        menu.addItem({id: "cut-nodes", label: "剪切选中（Ctrl/Cmd+X）", click: () => cutSelection()});
+                        if (canvasNodeClipboard?.nodes.length) {
+                            menu.addItem({id: "paste-nodes", label: "粘贴节点（Ctrl/Cmd+V）", click: () => pasteFromClipboard()});
+                        }
                         menu.addItem({id: "select-connected", label: "选中相连节点", click: () => expandSelection("all")});
                         menu.addItem({id: "select-upstream", label: "选中上游（连入）节点", click: () => expandSelection("incoming")});
                         menu.addItem({id: "select-downstream", label: "选中下游（连出）节点", click: () => expandSelection("outgoing")});
@@ -1719,6 +1727,22 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         if (selected.size > 1) {
                             menu.addItem({id: "flip-h", label: "水平翻转选区", click: () => flipSelection("h")});
                             menu.addItem({id: "flip-v", label: "垂直翻转选区", click: () => flipSelection("v")});
+                            menu.addItem({id: "align-left", label: "对齐：左边缘", click: () => alignSelection("left")});
+                            menu.addItem({id: "align-hcenter", label: "对齐：水平居中", click: () => alignSelection("hcenter")});
+                            menu.addItem({id: "align-right", label: "对齐：右边缘", click: () => alignSelection("right")});
+                            menu.addItem({id: "align-top", label: "对齐：顶边", click: () => alignSelection("top")});
+                            menu.addItem({id: "align-vcenter", label: "对齐：垂直居中", click: () => alignSelection("vcenter")});
+                            menu.addItem({id: "align-bottom", label: "对齐：底边", click: () => alignSelection("bottom")});
+                            if (selectionRootNodes().length >= 3) {
+                                menu.addItem({id: "dist-h", label: "等距分布：水平", click: () => distributeSelection("h")});
+                                menu.addItem({id: "dist-v", label: "等距分布：垂直", click: () => distributeSelection("v")});
+                            }
+                        }
+                        if (selectionRootNodes().some((n) => n.type !== "group")) {
+                            menu.addItem({id: "group-selection", label: "编组选中节点（Ctrl/Cmd+G）", click: () => groupSelection()});
+                        }
+                        if (selected.has(node.id) && node.type === "group") {
+                            menu.addItem({id: "ungroup-selection", label: "取消编组（Ctrl/Cmd+Shift+G）", click: () => ungroupSelection()});
                         }
                         menu.addItem({id: "front", label: "上移一层", click: () => reorderSelection("forward")});
                         menu.addItem({id: "back", label: "下移一层", click: () => reorderSelection("backward")});
@@ -1902,6 +1926,233 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 selectedEdge = null;
                 markDirty();
                 renderAll();
+            };
+
+            /** 选中节点 + 选中分组内的子节点 id 集合（复制/剪切复用）。 */
+            const collectSelectedIds = (): Set<string> => {
+                const ids = new Set<string>();
+                for (const id of selected) {
+                    const n = nodeById(id);
+                    if (!n) continue;
+                    ids.add(id);
+                    if (n.type === "group") {
+                        if (n.collapsed && Array.isArray(n.collapsedChildren)) {
+                            for (const cid of n.collapsedChildren) ids.add(String(cid));
+                        } else {
+                            for (const other of data.nodes) {
+                                if (other.type !== "group" && canvasNodeInsideGroup(n, other)) ids.add(other.id);
+                            }
+                        }
+                    }
+                }
+                return ids;
+            };
+
+            const copySelectionToClipboard = (silent = false): boolean => {
+                if (!selected.size) return false;
+                const ids = collectSelectedIds();
+                const nodes = data.nodes.filter((n) => ids.has(n.id));
+                if (!nodes.length) return false;
+                const edges = data.edges.filter((e) => ids.has(e.fromNode) && ids.has(e.toNode));
+                canvasNodeClipboard = JSON.parse(JSON.stringify({nodes, edges})) as {nodes: CanvasNode[]; edges: CanvasEdge[]};
+                if (!silent) showMessage(`已复制 ${nodes.length} 个节点（Ctrl/Cmd+V 粘贴）`, 1600, "info");
+                return true;
+            };
+
+            const cutSelection = () => {
+                if (readOnly) return;
+                if (!copySelectionToClipboard(true)) return;
+                const count = collectSelectedIds().size;
+                deleteSelection();
+                showMessage(`已剪切 ${count} 个节点（Ctrl/Cmd+V 粘贴）`, 1600, "info");
+            };
+
+            const pasteFromClipboard = () => {
+                if (readOnly || !canvasNodeClipboard?.nodes.length) return;
+                const clip = JSON.parse(JSON.stringify(canvasNodeClipboard)) as {nodes: CanvasNode[]; edges: CanvasEdge[]};
+                const offset = 32;
+                const idMap = new Map<string, string>();
+                const clones: CanvasNode[] = [];
+                for (const n of clip.nodes) {
+                    const cloneId = newId("n");
+                    idMap.set(String(n.id), cloneId);
+                    clones.push({...n, id: cloneId, x: Math.round(Number(n.x) + offset), y: Math.round(Number(n.y) + offset)});
+                }
+                if (!clones.length) return;
+                for (const clone of clones) {
+                    if (clone.type === "group" && clone.collapsed && Array.isArray(clone.collapsedChildren)) {
+                        clone.collapsedChildren = clone.collapsedChildren.map((id: any) => idMap.get(String(id)) || String(id));
+                    }
+                }
+                data.nodes.push(...clones);
+                for (const edge of clip.edges) {
+                    const from = idMap.get(edge.fromNode);
+                    const to = idMap.get(edge.toNode);
+                    if (from && to) data.edges.push({...edge, id: newId("e"), fromNode: from, toNode: to});
+                }
+                // 连续粘贴时每次再偏移 32px，避免完全重叠
+                for (const n of canvasNodeClipboard.nodes) {
+                    n.x = Math.round(Number(n.x) + offset);
+                    n.y = Math.round(Number(n.y) + offset);
+                }
+                selected = new Set(clones.map((n) => n.id));
+                selectedEdge = null;
+                markDirty();
+                renderAll();
+                showMessage(`已粘贴 ${clones.length} 个节点`, 1400, "info");
+            };
+
+            /** 选区里的顶层节点：选中分组内的子节点不单独参与对齐/分布，避免二次移动。 */
+            const selectionRootNodes = (): CanvasNode[] => {
+                const picked = data.nodes.filter((n) => selected.has(n.id));
+                const groups = picked.filter((n) => n.type === "group");
+                return picked.filter((n) => {
+                    if (n.type === "group") return true;
+                    return !groups.some((g) => {
+                        if (g.collapsed && Array.isArray(g.collapsedChildren) && g.collapsedChildren.map(String).includes(n.id)) return true;
+                        return canvasNodeInsideGroup(g, n);
+                    });
+                });
+            };
+
+            const moveNodeWithChildren = (n: CanvasNode, dx: number, dy: number) => {
+                if (!dx && !dy) return;
+                n.x = Math.round(n.x + dx);
+                n.y = Math.round(n.y + dy);
+                if (n.type !== "group") return;
+                const childIds = new Set<string>();
+                if (n.collapsed && Array.isArray(n.collapsedChildren)) {
+                    for (const cid of n.collapsedChildren) childIds.add(String(cid));
+                } else {
+                    for (const other of data.nodes) {
+                        if (other.type !== "group" && canvasNodeInsideGroup(n, other)) childIds.add(other.id);
+                    }
+                }
+                for (const cid of childIds) {
+                    const c = nodeById(cid);
+                    if (c && c.id !== n.id) {
+                        c.x = Math.round(c.x + dx);
+                        c.y = Math.round(c.y + dy);
+                    }
+                }
+            };
+
+            const alignSelection = (mode: "left" | "hcenter" | "right" | "top" | "vcenter" | "bottom") => {
+                const roots = selectionRootNodes();
+                if (roots.length < 2) {
+                    showMessage("先选中至少两个节点再对齐", 1500, "info");
+                    return;
+                }
+                const minX = Math.min(...roots.map((n) => n.x));
+                const maxX = Math.max(...roots.map((n) => n.x + n.width));
+                const minY = Math.min(...roots.map((n) => n.y));
+                const maxY = Math.max(...roots.map((n) => n.y + n.height));
+                for (const n of roots) {
+                    let dx = 0;
+                    let dy = 0;
+                    if (mode === "left") dx = minX - n.x;
+                    else if (mode === "hcenter") dx = (minX + maxX) / 2 - (n.x + n.width / 2);
+                    else if (mode === "right") dx = maxX - (n.x + n.width);
+                    else if (mode === "top") dy = minY - n.y;
+                    else if (mode === "vcenter") dy = (minY + maxY) / 2 - (n.y + n.height / 2);
+                    else dy = maxY - (n.y + n.height);
+                    moveNodeWithChildren(n, dx, dy);
+                }
+                markDirty();
+                renderAll();
+            };
+
+            const distributeSelection = (axis: "h" | "v") => {
+                const roots = selectionRootNodes();
+                if (roots.length < 3) {
+                    showMessage("先选中至少三个节点再等距分布", 1500, "info");
+                    return;
+                }
+                const sorted = [...roots].sort((a, b) => axis === "h" ? a.x - b.x : a.y - b.y);
+                if (axis === "h") {
+                    const totalSize = sorted.reduce((s, n) => s + n.width, 0);
+                    const first = sorted[0];
+                    const last = sorted[sorted.length - 1];
+                    const span = (last.x + last.width) - first.x;
+                    const gap = (span - totalSize) / (sorted.length - 1);
+                    let cursor = first.x + first.width + gap;
+                    for (let i = 1; i < sorted.length - 1; i++) {
+                        const n = sorted[i];
+                        const dx = Math.round(cursor) - n.x;
+                        moveNodeWithChildren(n, dx, 0);
+                        cursor += n.width + gap;
+                    }
+                } else {
+                    const totalSize = sorted.reduce((s, n) => s + n.height, 0);
+                    const first = sorted[0];
+                    const last = sorted[sorted.length - 1];
+                    const span = (last.y + last.height) - first.y;
+                    const gap = (span - totalSize) / (sorted.length - 1);
+                    let cursor = first.y + first.height + gap;
+                    for (let i = 1; i < sorted.length - 1; i++) {
+                        const n = sorted[i];
+                        const dy = Math.round(cursor) - n.y;
+                        moveNodeWithChildren(n, 0, dy);
+                        cursor += n.height + gap;
+                    }
+                }
+                markDirty();
+                renderAll();
+            };
+
+            const groupSelection = () => {
+                if (readOnly) return;
+                const nodes = data.nodes.filter((n) => selected.has(n.id) && n.type !== "group");
+                if (!nodes.length) {
+                    showMessage("先选中至少一个非分组节点再编组（Ctrl/Cmd+G）", 1600, "info");
+                    return;
+                }
+                const pad = 40;
+                const minX = Math.min(...nodes.map((n) => n.x));
+                const minY = Math.min(...nodes.map((n) => n.y));
+                const maxX = Math.max(...nodes.map((n) => n.x + n.width));
+                const maxY = Math.max(...nodes.map((n) => n.y + n.height));
+                const group: CanvasNode = {
+                    id: newId("n"),
+                    type: "group",
+                    x: snapVal(minX - pad),
+                    y: snapVal(minY - pad),
+                    width: Math.max(120, Math.round(maxX - minX + pad * 2)),
+                    height: Math.max(80, Math.round(maxY - minY + pad * 2)),
+                    label: "分组",
+                };
+                data.nodes.unshift(group);
+                selected = new Set([group.id]);
+                selectedEdge = null;
+                markDirty();
+                renderAll();
+                showMessage(`已将 ${nodes.length} 个节点编组`, 1400, "info");
+            };
+
+            const ungroupSelection = () => {
+                if (readOnly) return;
+                const groups = data.nodes.filter((n) => selected.has(n.id) && n.type === "group");
+                if (!groups.length) {
+                    showMessage("先选中一个分组再取消编组（Ctrl/Cmd+Shift+G）", 1600, "info");
+                    return;
+                }
+                const groupIds = new Set(groups.map((g) => g.id));
+                const childIds = new Set<string>();
+                for (const g of groups) {
+                    if (g.collapsed && Array.isArray(g.collapsedChildren)) {
+                        for (const cid of g.collapsedChildren) childIds.add(String(cid));
+                    } else {
+                        for (const other of data.nodes) {
+                            if (other.type !== "group" && canvasNodeInsideGroup(g, other)) childIds.add(other.id);
+                        }
+                    }
+                }
+                data.nodes = data.nodes.filter((n) => !groupIds.has(n.id));
+                selected = childIds;
+                selectedEdge = null;
+                markDirty();
+                renderAll();
+                showMessage(`已取消 ${groups.length} 个分组`, 1400, "info");
             };
 
             const expandSelection = (mode: "all" | "incoming" | "outgoing") => {
@@ -2971,6 +3222,26 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 window.addEventListener("pointerup", onUp);
             });
 
+            stage.addEventListener("dblclick", (ev) => {
+                if (readOnly || connectMode) return;
+                const target = ev.target as HTMLElement;
+                if (target.closest(".syfe-canvas__node") || target.closest(".syfe-canvas__edge")) return;
+                const rect = stage.getBoundingClientRect();
+                const worldX = (ev.clientX - rect.left - panX) / zoom;
+                const worldY = (ev.clientY - rect.top - panY) / zoom;
+                const width = 220;
+                const height = 110;
+                const node = addNode("text", {
+                    x: snapVal(worldX - width / 2),
+                    y: snapVal(worldY - height / 2),
+                    width,
+                    height,
+                    text: "",
+                });
+                const el = nodeEls.get(node.id);
+                if (el) startEditText(node, el);
+            });
+
             stage.addEventListener("wheel", (ev) => {
                 ev.preventDefault();
                 const rect = stage.getBoundingClientRect();
@@ -2993,6 +3264,28 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     if (readOnly) return;
                     duplicateSelection();
                     return;
+                }
+                if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+                    const key = ev.key.toLowerCase();
+                    if (key === "c") {
+                        if (selected.size) { ev.preventDefault(); ev.stopPropagation(); copySelectionToClipboard(); }
+                        return;
+                    }
+                    if (key === "x") {
+                        if (selected.size) { ev.preventDefault(); ev.stopPropagation(); cutSelection(); }
+                        return;
+                    }
+                    if (key === "v") {
+                        if (canvasNodeClipboard?.nodes.length) { ev.preventDefault(); ev.stopPropagation(); pasteFromClipboard(); }
+                        return;
+                    }
+                    if (key === "g") {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        if (ev.shiftKey) ungroupSelection();
+                        else groupSelection();
+                        return;
+                    }
                 }
                 if (ev.key === "Delete" || ev.key === "Backspace") {
                     if (selected.size || selectedEdge) {
