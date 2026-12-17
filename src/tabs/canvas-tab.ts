@@ -62,8 +62,9 @@ export interface CanvasEdge {
     toEnd?: "none" | "arrow";
     color?: string;
     label?: string;
-    shape?: "bezier" | "straight" | "step";
+    shape?: "bezier" | "straight" | "step" | "astar";
     lineStyle?: "solid" | "dashed" | "dotted" | "long-dash" | "short-dash" | "invisible";
+    floating?: boolean;
     [key: string]: any;
 }
 
@@ -245,9 +246,231 @@ export function buildCanvasSlides(data: CanvasData): CanvasSlide[] {
     return slides;
 }
 
-function edgeGeometry(a: CanvasNode, b: CanvasNode, edge: CanvasEdge): {d: string; mx: number; my: number} {
-    const p1 = sidePointOf(a, edge.fromSide || "right");
-    const p2 = sidePointOf(b, edge.toSide || "left");
+function bestFloatingSides(a: CanvasNode, b: CanvasNode): {from: string; to: string} {
+    const acx = a.x + a.width / 2;
+    const acy = a.y + a.height / 2;
+    const bcx = b.x + b.width / 2;
+    const bcy = b.y + b.height / 2;
+    const dx = bcx - acx;
+    const dy = bcy - acy;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+        return dx >= 0 ? {from: "right", to: "left"} : {from: "left", to: "right"};
+    }
+    return dy >= 0 ? {from: "bottom", to: "top"} : {from: "top", to: "bottom"};
+}
+
+function stepGeometry(p1: {x: number; y: number; dx: number; dy: number}, p2: {x: number; y: number; dx: number; dy: number}): {d: string; mx: number; my: number} {
+    if (p1.dx !== 0) {
+        const midX = (p1.x + p2.x) / 2;
+        return {
+            d: `M ${p1.x} ${p1.y} L ${midX} ${p1.y} L ${midX} ${p2.y} L ${p2.x} ${p2.y}`,
+            mx: midX,
+            my: (p1.y + p2.y) / 2,
+        };
+    }
+    const midY = (p1.y + p2.y) / 2;
+    return {
+        d: `M ${p1.x} ${p1.y} L ${p1.x} ${midY} L ${p2.x} ${midY} L ${p2.x} ${p2.y}`,
+        mx: (p1.x + p2.x) / 2,
+        my: midY,
+    };
+}
+
+function simplifyRoute(points: Array<{x: number; y: number}>): Array<{x: number; y: number}> {
+    const dedup: Array<{x: number; y: number}> = [];
+    for (const p of points) {
+        const prev = dedup[dedup.length - 1];
+        if (prev && Math.abs(prev.x - p.x) < 0.5 && Math.abs(prev.y - p.y) < 0.5) continue;
+        dedup.push(p);
+    }
+    const out: Array<{x: number; y: number}> = [];
+    for (const p of dedup) {
+        while (out.length >= 2) {
+            const a = out[out.length - 2];
+            const b = out[out.length - 1];
+            const colX = Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - p.x) < 0.5;
+            const colY = Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - p.y) < 0.5;
+            if (colX || colY) out.pop();
+            else break;
+        }
+        out.push(p);
+    }
+    return out;
+}
+
+function routeMidpoint(points: Array<{x: number; y: number}>): {x: number; y: number} {
+    if (points.length < 2) return points[0] || {x: 0, y: 0};
+    let total = 0;
+    for (let i = 1; i < points.length; i++) total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    let remain = total / 2;
+    for (let i = 1; i < points.length; i++) {
+        const len = Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+        if (remain <= len && len > 0) {
+            const t = remain / len;
+            return {x: points[i - 1].x + (points[i].x - points[i - 1].x) * t, y: points[i - 1].y + (points[i].y - points[i - 1].y) * t};
+        }
+        remain -= len;
+    }
+    return points[points.length - 1];
+}
+
+/** 避障折线：以 24px 栅格做四方向 A*，绕开画布上其他节点（分组不阻挡），失败时回退普通折线。 */
+function routeAStarGeometry(
+    a: CanvasNode,
+    b: CanvasNode,
+    p1: {x: number; y: number; dx: number; dy: number},
+    p2: {x: number; y: number; dx: number; dy: number},
+    allNodes: CanvasNode[],
+): {d: string; mx: number; my: number} | null {
+    const GRID = 24;
+    const others = allNodes.filter((n) => n.id !== a.id && n.id !== b.id && n.type !== "group");
+    if (!others.length) return null;
+    const stub = GRID;
+    const s = {x: p1.x + p1.dx * stub, y: p1.y + p1.dy * stub};
+    const e = {x: p2.x + p2.dx * stub, y: p2.y + p2.dy * stub};
+    const baseMinX = Math.min(a.x, b.x, s.x, e.x) - GRID * 6;
+    const baseMaxX = Math.max(a.x + a.width, b.x + b.width, s.x, e.x) + GRID * 6;
+    const baseMinY = Math.min(a.y, b.y, s.y, e.y) - GRID * 6;
+    const baseMaxY = Math.max(a.y + a.height, b.y + b.height, s.y, e.y) + GRID * 6;
+    const relevant = others.filter((n) => n.x + n.width >= baseMinX && n.x <= baseMaxX && n.y + n.height >= baseMinY && n.y <= baseMaxY);
+    if (!relevant.length) return null;
+    let minX = baseMinX;
+    let maxX = baseMaxX;
+    let minY = baseMinY;
+    let maxY = baseMaxY;
+    for (const n of relevant) {
+        minX = Math.min(minX, n.x - GRID * 2);
+        maxX = Math.max(maxX, n.x + n.width + GRID * 2);
+        minY = Math.min(minY, n.y - GRID * 2);
+        maxY = Math.max(maxY, n.y + n.height + GRID * 2);
+    }
+    const cols = Math.ceil((maxX - minX) / GRID) + 1;
+    const rows = Math.ceil((maxY - minY) / GRID) + 1;
+    if (cols < 2 || rows < 2 || cols * rows > 120000) return null;
+    const blocked = new Uint8Array(cols * rows);
+    const margin = 6;
+    for (const n of relevant) {
+        const x0 = Math.max(0, Math.floor((n.x - margin - minX) / GRID));
+        const x1 = Math.min(cols - 1, Math.ceil((n.x + n.width + margin - minX) / GRID));
+        const y0 = Math.max(0, Math.floor((n.y - margin - minY) / GRID));
+        const y1 = Math.min(rows - 1, Math.ceil((n.y + n.height + margin - minY) / GRID));
+        for (let iy = y0; iy <= y1; iy++) {
+            const wy = minY + iy * GRID;
+            if (wy <= n.y - margin || wy >= n.y + n.height + margin) continue;
+            for (let ix = x0; ix <= x1; ix++) {
+                const wx = minX + ix * GRID;
+                if (wx <= n.x - margin || wx >= n.x + n.width + margin) continue;
+                blocked[iy * cols + ix] = 1;
+            }
+        }
+    }
+    const clampX = (v: number) => Math.max(0, Math.min(cols - 1, v));
+    const clampY = (v: number) => Math.max(0, Math.min(rows - 1, v));
+    const sx = clampX(Math.round((s.x - minX) / GRID));
+    const sy = clampY(Math.round((s.y - minY) / GRID));
+    const ex = clampX(Math.round((e.x - minX) / GRID));
+    const ey = clampY(Math.round((e.y - minY) / GRID));
+    const startIdx = sy * cols + sx;
+    const endIdx = ey * cols + ex;
+    blocked[startIdx] = 0;
+    blocked[endIdx] = 0;
+    const total = cols * rows;
+    const gScore = new Float64Array(total).fill(Infinity);
+    const fScore = new Float64Array(total).fill(Infinity);
+    const came = new Int32Array(total).fill(-1);
+    const closed = new Uint8Array(total);
+    gScore[startIdx] = 0;
+    fScore[startIdx] = Math.abs(sx - ex) + Math.abs(sy - ey);
+    const heapIdx: number[] = [startIdx];
+    const heapF: number[] = [fScore[startIdx]];
+    const pushHeap = (idx: number, f: number) => {
+        heapIdx.push(idx);
+        heapF.push(f);
+        let i = heapIdx.length - 1;
+        while (i > 0) {
+            const p = (i - 1) >> 1;
+            if (heapF[p] <= heapF[i]) break;
+            [heapIdx[p], heapIdx[i]] = [heapIdx[i], heapIdx[p]];
+            [heapF[p], heapF[i]] = [heapF[i], heapF[p]];
+            i = p;
+        }
+    };
+    const popHeap = (): number => {
+        const top = heapIdx[0];
+        const lastIdx = heapIdx.pop() as number;
+        const lastF = heapF.pop() as number;
+        if (heapIdx.length) {
+            heapIdx[0] = lastIdx;
+            heapF[0] = lastF;
+            let i = 0;
+            for (;;) {
+                const l = i * 2 + 1;
+                const r = l + 1;
+                let m = i;
+                if (l < heapIdx.length && heapF[l] < heapF[m]) m = l;
+                if (r < heapIdx.length && heapF[r] < heapF[m]) m = r;
+                if (m === i) break;
+                [heapIdx[m], heapIdx[i]] = [heapIdx[i], heapIdx[m]];
+                [heapF[m], heapF[i]] = [heapF[i], heapF[m]];
+                i = m;
+            }
+        }
+        return top;
+    };
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    let found = false;
+    while (heapIdx.length) {
+        const cur = popHeap();
+        if (closed[cur]) continue;
+        closed[cur] = 1;
+        if (cur === endIdx) {
+            found = true;
+            break;
+        }
+        const cx = cur % cols;
+        const cy = Math.floor(cur / cols);
+        for (const [dx, dy] of dirs) {
+            const nx = cx + dx;
+            const ny = cy + dy;
+            if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+            const ni = ny * cols + nx;
+            if (closed[ni] || blocked[ni]) continue;
+            const tentative = gScore[cur] + 1;
+            if (tentative < gScore[ni]) {
+                gScore[ni] = tentative;
+                came[ni] = cur;
+                const f = tentative + Math.abs(nx - ex) + Math.abs(ny - ey);
+                fScore[ni] = f;
+                pushHeap(ni, f);
+            }
+        }
+    }
+    if (!found) return null;
+    const cells: number[] = [];
+    let walk = endIdx;
+    let guard = 0;
+    while (walk !== -1 && guard++ < total) {
+        cells.push(walk);
+        if (walk === startIdx) break;
+        walk = came[walk];
+    }
+    cells.reverse();
+    const rawPoints: Array<{x: number; y: number}> = [{x: p1.x, y: p1.y}, s];
+    for (const idx of cells) {
+        rawPoints.push({x: minX + (idx % cols) * GRID, y: minY + Math.floor(idx / cols) * GRID});
+    }
+    rawPoints.push(e, {x: p2.x, y: p2.y});
+    const points = simplifyRoute(rawPoints);
+    if (points.length < 2) return null;
+    const d = `M ${points.map((p) => `${p.x} ${p.y}`).join(" L ")}`;
+    const mid = routeMidpoint(points);
+    return {d, mx: mid.x, my: mid.y};
+}
+
+function edgeGeometry(a: CanvasNode, b: CanvasNode, edge: CanvasEdge, obstacles?: CanvasNode[]): {d: string; mx: number; my: number} {
+    const sides = edge.floating ? bestFloatingSides(a, b) : {from: edge.fromSide || "right", to: edge.toSide || "left"};
+    const p1 = sidePointOf(a, sides.from);
+    const p2 = sidePointOf(b, sides.to);
     const shape = edge.shape || "bezier";
     if (shape === "straight") {
         return {
@@ -256,21 +479,12 @@ function edgeGeometry(a: CanvasNode, b: CanvasNode, edge: CanvasEdge): {d: strin
             my: (p1.y + p2.y) / 2,
         };
     }
-    if (shape === "step") {
-        if (p1.dx !== 0) {
-            const midX = (p1.x + p2.x) / 2;
-            return {
-                d: `M ${p1.x} ${p1.y} L ${midX} ${p1.y} L ${midX} ${p2.y} L ${p2.x} ${p2.y}`,
-                mx: midX,
-                my: (p1.y + p2.y) / 2,
-            };
-        }
-        const midY = (p1.y + p2.y) / 2;
-        return {
-            d: `M ${p1.x} ${p1.y} L ${p1.x} ${midY} L ${p2.x} ${midY} L ${p2.x} ${p2.y}`,
-            mx: (p1.x + p2.x) / 2,
-            my: midY,
-        };
+    if (shape === "astar" && obstacles && obstacles.length) {
+        const routed = routeAStarGeometry(a, b, p1, p2, obstacles);
+        if (routed) return routed;
+    }
+    if (shape === "step" || shape === "astar") {
+        return stepGeometry(p1, p2);
     }
     const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
     const k = Math.max(40, Math.min(180, dist * 0.45));
@@ -285,8 +499,8 @@ function edgeGeometry(a: CanvasNode, b: CanvasNode, edge: CanvasEdge): {d: strin
     };
 }
 
-function edgePathD(a: CanvasNode, b: CanvasNode, edge: CanvasEdge): string {
-    return edgeGeometry(a, b, edge).d;
+function edgePathD(a: CanvasNode, b: CanvasNode, edge: CanvasEdge, obstacles?: CanvasNode[]): string {
+    return edgeGeometry(a, b, edge, obstacles).d;
 }
 
 function edgeDashArray(edge: CanvasEdge): string {
@@ -327,7 +541,7 @@ export function buildCanvasSVG(data: CanvasData): string {
         const b = idMap.get(edge.toNode);
         if (!a || !b) continue;
         const stroke = nodeColor(edge.color) || "#8a8f98";
-        const geom = edgeGeometry(a, b, edge);
+        const geom = edgeGeometry(a, b, edge, visibleNodes);
         const invisible = edge.lineStyle === "invisible";
         const dash = invisible ? "" : edgeDashArray(edge);
         let markerAttr = "";
@@ -530,6 +744,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             <option value="bezier">曲线</option>
             <option value="straight">直线</option>
             <option value="step">折线</option>
+            <option value="astar">避障折线</option>
         </select>
         <select class="b3-select syfe-canvas__shape" data-canvas-act="edge-line" title="选中连线的线型" disabled>
             <option value="solid">实线</option>
@@ -542,6 +757,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="edge-start-arrow" title="切换选中连线的起点箭头" disabled>起点箭头</button>
         <button class="b3-button b3-button--text" data-canvas-act="edge-end-arrow" title="切换选中连线的终点箭头" disabled>终点箭头</button>
         <button class="b3-button b3-button--text" data-canvas-act="edge-flip" title="反转选中连线的方向（起止节点、连接侧与箭头互换）" disabled>反转方向</button>
+        <button class="b3-button b3-button--text" data-canvas-act="edge-floating" title="浮动连线：按节点相对位置自动选择最合适的起止连接侧" disabled>自动连接侧</button>
         <select class="b3-select syfe-canvas__nodeshape" data-canvas-act="node-shape" title="选中节点的形状" disabled>
             <option value="rectangle">矩形</option>
             <option value="round">圆角</option>
@@ -589,6 +805,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const startArrowBtn = this.element.querySelector('[data-canvas-act="edge-start-arrow"]') as HTMLButtonElement;
             const endArrowBtn = this.element.querySelector('[data-canvas-act="edge-end-arrow"]') as HTMLButtonElement;
             const edgeFlipBtn = this.element.querySelector('[data-canvas-act="edge-flip"]') as HTMLButtonElement;
+            const edgeFloatingBtn = this.element.querySelector('[data-canvas-act="edge-floating"]') as HTMLButtonElement;
             const nodeShapeSel = this.element.querySelector('[data-canvas-act="node-shape"]') as HTMLSelectElement;
             const snapBtn = this.element.querySelector('[data-canvas-act="snap"]') as HTMLButtonElement;
 
@@ -694,7 +911,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const a = nodeById(edge.fromNode);
                     const b = nodeById(edge.toNode);
                     if (!a || !b || hidden.has(a.id) || hidden.has(b.id)) continue;
-                    const geom = edgeGeometry(a, b, edge);
+                    const geom = edgeGeometry(a, b, edge, data.nodes);
                     const d = geom.d;
                     const color = nodeColor(edge.color) || "var(--b3-border-color, #9aa0a6)";
                     const related = selected.has(edge.fromNode) || selected.has(edge.toNode);
@@ -763,6 +980,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     endArrowBtn.classList.toggle("is-active", !!curEdge && curEdge.toEnd !== "none");
                 }
                 if (edgeFlipBtn) edgeFlipBtn.disabled = !curEdge;
+                if (edgeFloatingBtn) {
+                    edgeFloatingBtn.disabled = !curEdge;
+                    edgeFloatingBtn.classList.toggle("is-active", !!curEdge?.floating);
+                }
             };
 
             const renderNodeBody = (node: CanvasNode): string => {
@@ -1527,7 +1748,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             markerAttr = `url(#${mid})`;
                         }
                         const pathAttrs: Record<string, string> = {
-                            d: edgePathD(a, b, edge),
+                            d: edgePathD(a, b, edge, data.nodes),
                             fill: "none",
                             stroke,
                             "stroke-width": "2",
@@ -1708,7 +1929,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const edge = data.edges.find((e) => e.id === selectedEdge);
                 if (!edge) return;
                 const val = shapeSel.value;
-                if (val === "straight" || val === "step") edge.shape = val;
+                if (val === "straight" || val === "step" || val === "astar") edge.shape = val;
                 else delete edge.shape;
                 markDirty();
                 renderAll();
@@ -1758,6 +1979,16 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 // 箭头位置（fromEnd/toEnd）保持不变：单箭头仍指向新的终点，双向箭头仍两端都有
                 markDirty();
                 renderAll();
+            });
+            bindAct("edge-floating", () => {
+                if (!selectedEdge) return;
+                const edge = data.edges.find((en) => en.id === selectedEdge);
+                if (!edge) return;
+                if (edge.floating) delete edge.floating;
+                else edge.floating = true;
+                markDirty();
+                renderAll();
+                showMessage(edge.floating ? "已开启自动连接侧" : "已关闭自动连接侧", 1500, "info");
             });
             nodeShapeSel?.addEventListener("change", (e) => {
                 e.stopPropagation();
