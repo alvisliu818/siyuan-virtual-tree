@@ -325,7 +325,26 @@ export function resolveNoteFile(currentPath: string, target: string): string {
     return normalizePath((abs ? "/" : "") + parts.join("/"));
 }
 
-function pickCover(path: string, fields: Record<string, string>): string {
+function coverHref(path: string, rawInput: string): string {
+    let raw = String(rawInput || "").trim().replace(/^!?\[\[([^\]]+)\]\]$/, "$1").trim();
+    if (!raw) return "";
+    const pipe = raw.indexOf("|");
+    if (pipe >= 0) raw = raw.slice(0, pipe).trim();
+    const hash = raw.indexOf("#");
+    if (hash > 0) raw = raw.slice(0, hash).trim();
+    if (/^https?:\/\//i.test(raw) || /^data:image\//i.test(raw)) return raw;
+    const unquoted = unquote(raw);
+    if (/^https?:\/\//i.test(unquoted) || /^data:image\//i.test(unquoted)) return unquoted;
+    const resolved = resolveNoteFile(path, unquoted);
+    if (!resolved) return "";
+    const p = resolved.replace(/\\/g, "/");
+    if (/^\/assets\//i.test(p)) return p.split("/").map((seg, i) => i ? encodeURIComponent(seg) : seg).join("/");
+    const asset = /(?:^|\/)data\/assets\/(.+)$/i.exec(p);
+    if (asset) return `/assets/${asset[1].split("/").map(encodeURIComponent).join("/")}`;
+    return "";
+}
+
+function pickCover(path: string, fields: Record<string, string>, body = ""): string {
     let raw = "";
     for (const key of COVER_KEYS) {
         if (fields[key]) {
@@ -333,17 +352,38 @@ function pickCover(path: string, fields: Record<string, string>): string {
             break;
         }
     }
-    if (!raw) return "";
-    raw = raw.trim().replace(/^!?\[\[([^\]]+)\]\]$/, "$1").trim();
-    if (!raw) return "";
-    if (/^https?:\/\//i.test(raw) || /^data:image\//i.test(raw)) return raw;
-    const resolved = resolveNoteFile(path, raw);
-    if (!resolved) return "";
-    const p = resolved.replace(/\\/g, "/");
-    if (/^\/assets\//i.test(p)) return p.split("/").map((seg, i) => i ? encodeURIComponent(seg) : seg).join("/");
-    const asset = /(?:^|\/)data\/assets\/(.+)$/i.exec(p);
-    if (asset) return `/assets/${asset[1].split("/").map(encodeURIComponent).join("/")}`;
-    return "";
+    if (!raw) {
+        // 兼容 frontmatter 的 url / link 属性或任意图片字段
+        for (const key of ["url", "link", "链接", "链接地址"]) {
+            if (fields[key]) {
+                raw = fields[key];
+                break;
+            }
+        }
+    }
+    if (!raw) {
+        for (const value of Object.values(fields)) {
+            const v = String(value || "").trim();
+            const clean = v.split("|")[0].trim().replace(/^!?\[\[([^\]]+)\]\]$/, "$1").trim();
+            if (/^https?:\/\//i.test(v) || /\.(?:png|jpe?g|gif|webp|svg|bmp|avif)(?:[?#].*)?$/i.test(clean)) {
+                raw = v;
+                break;
+            }
+        }
+    }
+    let href = raw ? coverHref(path, raw) : "";
+    if (!href) {
+        // 正文第一张嵌入图片（![[...]] / ![](...)）兜底作为封面
+        const bodyText = String(body || "");
+        const wiki = /!\[\[([^\]]+)\]\]/.exec(bodyText);
+        const md = /!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+["'][^"']*["'])?\s*\)/.exec(bodyText);
+        const candidate = (wiki && wiki[1]) || (md && (md[1] || md[2])) || "";
+        const cleanCandidate = String(candidate || "").split("|")[0].trim().replace(/^!?\[\[([^\]]+)\]\]$/, "$1").trim();
+        if (cleanCandidate && (/^https?:\/\//i.test(cleanCandidate) || /\.(?:png|jpe?g|gif|webp|svg|bmp|avif)(?:[?#].*)?$/i.test(cleanCandidate))) {
+            href = coverHref(path, cleanCandidate);
+        }
+    }
+    return href;
 }
 
 function excerptOf(body: string): string {
@@ -487,14 +527,13 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
         const inline = extractInlineFields(source);
         const tasks = extractTasks(source, 0);
         const links = extractNoteLinks(source);
-        if (!Object.keys(inline.fields).length && !tasks.length && !links.length) return null;
         return {
             path,
             title: String(inline.fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path),
             fields: inline.fields,
             lists: inline.lists,
             tags: readTags(inline.fields, inline.lists),
-            cover: "",
+            cover: pickCover(path, inline.fields, source),
             excerpt: excerptOf(source),
             tasks,
             links,
@@ -513,7 +552,6 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
     Object.assign(lists, inline.lists);
     const tasks = extractTasks(body, bodyLineOffset(text, body));
     const links = extractNoteLinks(body);
-    if (!Object.keys(fields).length && !tasks.length && !links.length) return null;
     const title = String(fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path);
     return {
         path,
@@ -521,7 +559,7 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
         fields,
         lists,
         tags: readTags(fields, lists),
-        cover: pickCover(path, fields),
+        cover: pickCover(path, fields, body),
         excerpt: excerptOf(body),
         tasks,
         links,
