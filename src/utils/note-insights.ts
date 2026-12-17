@@ -38,6 +38,55 @@ export interface InsightParseOptions {
     tagLineText?: boolean;
 }
 
+export interface NoteInsightsSettings {
+    /** 当前活动文件或正文变化时自动刷新速览 */
+    autoFollow: boolean;
+    /** 把 frontmatter 的 tags 展示为属性标签并纳入标签统计 */
+    includeFrontmatterTags: boolean;
+    /** 「当前文件夹」是否扫描子文件夹 */
+    folderRecursive: boolean;
+    /** 标签条目显示整行原文（false 时只显示 #tag） */
+    tagLineText: boolean;
+    /** 代码块预览行数（3–80） */
+    codePreviewLines: number;
+    /** 全库 / 文件夹扫描的最大文件数（20–5000） */
+    maxFiles: number;
+    /** 每种类型最多收录的条目数（20–5000） */
+    maxItemsPerKind: number;
+}
+
+export function defaultNoteInsightsSettings(): NoteInsightsSettings {
+    return {
+        autoFollow: true,
+        includeFrontmatterTags: true,
+        folderRecursive: false,
+        tagLineText: true,
+        codePreviewLines: 12,
+        maxFiles: 300,
+        maxItemsPerKind: 400,
+    };
+}
+
+function clampInt(raw: any, min: number, max: number, fallback: number): number {
+    const n = typeof raw === "number" ? raw : parseInt(String(raw ?? ""), 10);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+export function normalizeNoteInsightsSettings(raw: any): NoteInsightsSettings {
+    const def = defaultNoteInsightsSettings();
+    if (!raw || typeof raw !== "object") return def;
+    return {
+        autoFollow: typeof raw.autoFollow === "boolean" ? raw.autoFollow : def.autoFollow,
+        includeFrontmatterTags: typeof raw.includeFrontmatterTags === "boolean" ? raw.includeFrontmatterTags : def.includeFrontmatterTags,
+        folderRecursive: typeof raw.folderRecursive === "boolean" ? raw.folderRecursive : def.folderRecursive,
+        tagLineText: typeof raw.tagLineText === "boolean" ? raw.tagLineText : def.tagLineText,
+        codePreviewLines: clampInt(raw.codePreviewLines, 3, 80, def.codePreviewLines),
+        maxFiles: clampInt(raw.maxFiles, 20, 5000, def.maxFiles),
+        maxItemsPerKind: clampInt(raw.maxItemsPerKind, 20, 5000, def.maxItemsPerKind),
+    };
+}
+
 const EMPTY_COUNTS = (): Record<InsightKind, number> => ({
     highlight: 0,
     bold: 0,

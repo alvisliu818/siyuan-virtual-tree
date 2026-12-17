@@ -3,13 +3,19 @@
 // 提供标签树搜索、打开/创建真实标签页、重命名/合并、颜色与分组、给当前文档加标签入口。
 import {Dialog, showMessage} from "siyuan";
 import {
+    addDocTag,
+    listAllTags,
+    listDocTags,
     listNativeTagStats,
     listDocsForNativeTag,
     renameNativeTag,
     openOrCreateNativeTagPage,
     normalizeTag,
+    searchNativeDocs,
+    type NativeTagDoc,
     type NativeTagStat,
 } from "../utils/siyuan-tags";
+import {getVisibleMarkdownContent} from "../tabs/markdown-tab";
 
 const META_KEY = "native-tag-meta.json";
 
@@ -50,13 +56,26 @@ function openTagPage(docId: string): void {
     }
 }
 
-function promptInput(title: string, label: string, initial: string, onOk: (value: string) => void, allowEmpty = false): void {
+function promptInput(
+    title: string,
+    label: string,
+    initial: string,
+    onOk: (value: string, checked: boolean) => void,
+    allowEmpty = false,
+    options?: {checkboxLabel?: string},
+): void {
+    const checkboxHTML = options?.checkboxLabel
+        ? `<label class="syfe-tag-prompt__check" style="display:flex;align-items:center;gap:6px;margin-top:12px;font-size:13px;">
+            <input type="checkbox" id="syfe-tag-prompt-check" /> ${escapeHTML(options.checkboxLabel)}
+        </label>`
+        : "";
     const d = new Dialog({
         title,
-        width: "420px",
+        width: "440px",
         content: `<div class="b3-dialog__content">
             <div class="b3-form__label" style="display:block;margin-bottom:4px;">${escapeHTML(label)}</div>
             <input class="b3-text-field fn__block" id="syfe-tag-prompt-input" value="${escapeHTML(initial)}" />
+            ${checkboxHTML}
         </div>
         <div class="b3-dialog__action">
             <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
@@ -64,11 +83,13 @@ function promptInput(title: string, label: string, initial: string, onOk: (value
         </div>`,
     });
     const input = d.element.querySelector("#syfe-tag-prompt-input") as HTMLInputElement;
+    const check = d.element.querySelector("#syfe-tag-prompt-check") as HTMLInputElement | null;
     const submit = () => {
         const value = input.value.trim();
         if (!value && !allowEmpty) { showMessage("请输入内容", 2000, "error"); return; }
+        const checked = Boolean(check?.checked);
         d.destroy();
-        onOk(value);
+        onOk(value, checked);
     };
     d.element.addEventListener("click", (ev) => {
         const act = (ev.target as HTMLElement).dataset.act;
@@ -79,6 +100,206 @@ function promptInput(title: string, label: string, initial: string, onOk: (value
         if (ev.key === "Enter") { ev.preventDefault(); submit(); }
     });
     setTimeout(() => { input.focus(); input.select(); }, 30);
+}
+
+// 标签按层级（父/子）排列：父标签在前，同层按引用量降序
+function sortTagTree(list: NativeTagStat[]): Array<NativeTagStat & {depth: number}> {
+    const byName = new Map<string, NativeTagStat>();
+    for (const s of list) byName.set(s.name, s);
+    const children = new Map<string, NativeTagStat[]>();
+    const roots: NativeTagStat[] = [];
+    for (const s of list) {
+        const idx = s.name.lastIndexOf("/");
+        const parent = idx > 0 ? s.name.slice(0, idx) : "";
+        if (parent && byName.has(parent)) {
+            const arr = children.get(parent) || [];
+            arr.push(s);
+            children.set(parent, arr);
+        } else {
+            roots.push(s);
+        }
+    }
+    const cmp = (a: NativeTagStat, b: NativeTagStat) => b.count - a.count || a.name.localeCompare(b.name);
+    roots.sort(cmp);
+    const out: Array<NativeTagStat & {depth: number}> = [];
+    const walk = (listIn: NativeTagStat[], depth: number) => {
+        listIn.sort(cmp);
+        for (const s of listIn) {
+            out.push({...s, depth});
+            const kids = children.get(s.name);
+            if (kids?.length) walk(kids, depth + 1);
+        }
+    };
+    walk(roots, 0);
+    return out;
+}
+
+interface QuickTagTarget {
+    rootId: string;
+    title: string;
+    hpath?: string;
+}
+
+function openQuickTagDialog(plugin: any, onChanged?: () => void): void {
+    const visible = getVisibleMarkdownContent(plugin);
+    const visiblePath = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
+    const visibleName = String(visiblePath || "").split("/").pop()?.replace(/\.[^.]+$/, "") || "";
+    let selected: QuickTagTarget | null = null;
+    let docs: QuickTagTarget[] = [];
+    let currentTags: string[] = [];
+    let searchToken = 0;
+
+    const d = new Dialog({
+        title: "快速打标签 · 给思源文档加原生标签",
+        width: "580px",
+        content: `<div class="b3-dialog__content syfe-quicktag">
+            <div class="syfe-quicktag__label">目标文档（按标题 / 文档路径 / 文档 ID 搜索）</div>
+            <div class="syfe-quicktag__docsearch">
+                <input class="b3-text-field fn__flex-1" data-role="doc-kw" value="${escapeHTML(visibleName)}" placeholder="输入文档标题、路径或文档 ID…" />
+                <button class="b3-button b3-button--outline" data-act="doc-search">搜索</button>
+            </div>
+            <div class="syfe-quicktag__results" data-role="doc-results"></div>
+            <div class="syfe-quicktag__selected" data-role="selected">尚未选择文档</div>
+            <div class="syfe-quicktag__label">标签（多个用逗号或空格分隔，支持新标签与 #父/子# 层级）</div>
+            <input class="b3-text-field fn__block" data-role="tag-input" list="syfe-quicktag-datalist" placeholder="例如：阅读, 项目/思源" />
+            <datalist id="syfe-quicktag-datalist"></datalist>
+            <div class="syfe-quicktag__hint">标签会以思源原生标签块追加到文档末尾（空文档会直接追加），可在思源标签面板与反向链接中看到。</div>
+            <div class="syfe-quicktag__actions">
+                <button class="b3-button" data-act="quicktag-submit">添加标签</button>
+                <span class="syfe-quicktag__status" data-role="status"></span>
+            </div>
+        </div>`,
+    });
+    const root = d.element;
+    const kwEl = root.querySelector('[data-role="doc-kw"]') as HTMLInputElement;
+    const resultsEl = root.querySelector('[data-role="doc-results"]') as HTMLElement;
+    const selectedEl = root.querySelector('[data-role="selected"]') as HTMLElement;
+    const tagInput = root.querySelector('[data-role="tag-input"]') as HTMLInputElement;
+    const datalistEl = root.querySelector("#syfe-quicktag-datalist") as HTMLElement;
+    const statusEl = root.querySelector('[data-role="status"]') as HTMLElement;
+
+    const renderSelected = () => {
+        if (!selected) {
+            selectedEl.textContent = "尚未选择文档";
+            return;
+        }
+        selectedEl.innerHTML = `<span class="syfe-quicktag__selected-title">已选：${escapeHTML(selected.title)}</span>
+            <span class="syfe-quicktag__selected-path">${escapeHTML(selected.hpath || selected.rootId)}</span>
+            ${currentTags.length ? `<span class="syfe-quicktag__existing">已有：#${currentTags.map(escapeHTML).join(" #")}</span>` : ""}`;
+    };
+
+    const renderResults = () => {
+        if (!docs.length) {
+            resultsEl.innerHTML = `<div class="syfe-quicktag__empty">没有匹配的思源文档；可尝试更短的关键词，或直接输入文档 ID（如 20240101120000-abcdefg）。</div>`;
+            return;
+        }
+        resultsEl.innerHTML = docs.map(doc => `<button class="syfe-quicktag__doc${selected?.rootId === doc.rootId ? " syfe-quicktag__doc--active" : ""}" data-doc-id="${escapeHTML(doc.rootId)}" title="${escapeHTML(doc.hpath || doc.rootId)}">
+                <span class="syfe-quicktag__doc-title">${escapeHTML(doc.title)}</span>
+                <span class="syfe-quicktag__doc-path">${escapeHTML(doc.hpath || doc.rootId)}</span>
+            </button>`).join("");
+    };
+
+    const doSearch = async () => {
+        const token = ++searchToken;
+        const kw = kwEl.value.trim();
+        resultsEl.innerHTML = `<div class="syfe-quicktag__empty">搜索中…</div>`;
+        try {
+            const rows = await searchNativeDocs(kw, 20);
+            if (token !== searchToken) return;
+            docs = rows;
+            renderResults();
+        } catch (e) {
+            if (token !== searchToken) return;
+            docs = [];
+            resultsEl.innerHTML = `<div class="syfe-quicktag__empty">搜索失败：${escapeHTML((e as Error)?.message || String(e))}</div>`;
+        }
+    };
+
+    const selectDoc = async (doc: QuickTagTarget) => {
+        selected = doc;
+        currentTags = [];
+        renderSelected();
+        renderResults();
+        try {
+            const latest = await listDocTags(doc.rootId);
+            if (selected?.rootId === doc.rootId) {
+                currentTags = latest;
+                renderSelected();
+            }
+        } catch {
+            // 读取已有标签失败不影响添加
+        }
+    };
+
+    void (async () => {
+        try {
+            const tags = await listAllTags();
+            datalistEl.innerHTML = tags.slice(0, 300).map(t => `<option value="${escapeHTML(t)}"></option>`).join("");
+        } catch {
+            // 忽略建议加载失败
+        }
+        await doSearch();
+    })();
+    renderSelected();
+
+    root.addEventListener("click", (ev) => {
+        const t = ev.target as HTMLElement;
+        const act = t.closest("[data-act]")?.getAttribute("data-act") || "";
+        if (act === "doc-search") { void doSearch(); return; }
+        const docBtn = t.closest("[data-doc-id]") as HTMLElement | null;
+        if (docBtn) {
+            const doc = docs.find(x => x.rootId === docBtn.dataset.docId);
+            if (doc) void selectDoc(doc);
+            return;
+        }
+        if (act === "quicktag-submit") {
+            if (!selected) {
+                statusEl.textContent = "请先搜索并选中目标文档";
+                showMessage("请先搜索并选中目标文档", 2500, "info");
+                return;
+            }
+            const raw = tagInput.value || "";
+            const names = Array.from(new Set(raw.split(/[,，\s]+/).map(normalizeTag).filter(Boolean)));
+            if (!names.length) {
+                statusEl.textContent = "请输入至少一个标签";
+                return;
+            }
+            void (async () => {
+                statusEl.textContent = "正在添加标签…";
+                const target = selected!;
+                let ok = 0;
+                const failed: string[] = [];
+                for (const name of names) {
+                    try {
+                        await addDocTag(target.rootId, name);
+                        ok++;
+                    } catch (e) {
+                        failed.push(`#${name}：${(e as Error)?.message || e}`);
+                    }
+                }
+                if (failed.length) {
+                    statusEl.textContent = `已添加 ${ok} 个，失败 ${failed.length} 个：${failed.join("；")}`;
+                    showMessage(`部分标签添加失败：${failed[0]}`, 4500, "error");
+                    currentTags = await listDocTags(target.rootId).catch(() => currentTags);
+                    renderSelected();
+                    return;
+                }
+                statusEl.textContent = `已为《${target.title}》添加：${names.map(n => `#${n}`).join(" ")}`;
+                showMessage(`已添加标签：${names.map(n => `#${n}`).join(" ")}`, 3000, "info");
+                onChanged?.();
+                d.destroy();
+            })();
+        }
+    });
+    kwEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); void doSearch(); }
+    });
+    tagInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+            ev.preventDefault();
+            (root.querySelector('[data-act="quicktag-submit"]') as HTMLButtonElement | null)?.click();
+        }
+    });
 }
 
 export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): void {
@@ -93,11 +314,12 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
         width: "720px",
         height: "76vh",
         content: `<div class="b3-dialog__content syfe-nativetag">
-            <div class="syfe-nativetag__hint">标签直接读写思源原生标签（blocks.type='t'）；标签页是一篇真实思源文档。修改会同步到思源标签面板与反向链接。</div>
+            <div class="syfe-nativetag__hint">标签直接读写思源原生标签（blocks.type='t'）；标签页是一篇真实思源文档。修改会同步到思源标签面板与反向链接；层级标签（父/子）按树形缩进显示。</div>
             <div class="syfe-nativetag__bar">
                 <input class="b3-text-field fn__flex-1" data-role="query" placeholder="搜索标签名…" />
                 <select class="b3-select" data-role="group"><option value="">全部分组</option></select>
                 <button class="b3-button b3-button--outline" data-act="refresh">刷新</button>
+                <button class="b3-button b3-button--outline" data-act="quick-tag">快速打标签</button>
                 <button class="b3-button b3-button--outline" data-act="new-page">新建/打开标签页</button>
             </div>
             <div class="syfe-nativetag__status" data-role="status"></div>
@@ -138,12 +360,15 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
             listEl.innerHTML = `<div class="syfe-nativetag__empty">${stats.length ? "没有匹配的标签" : "工作区里还没有原生 #标签#；可在文档正文输入 #标签# 或在文档标签面板添加"}</div>`;
             return;
         }
-        listEl.innerHTML = filtered.map(s => {
+        const ordered = sortTagTree(filtered);
+        listEl.innerHTML = ordered.map(s => {
             const m = meta.tags[s.name] || {};
             const color = m.color || TAG_COLORS[0];
-            return `<div class="syfe-nativetag__row" data-tag="${escapeHTML(s.name)}">
+            const depth = (s.name.match(/\//g) || []).length;
+            const indent = depth > 0 ? ` style="padding-left:${depth * 18}px;"` : "";
+            return `<div class="syfe-nativetag__row" data-tag="${escapeHTML(s.name)}" data-depth="${depth}"${indent}>
                 <span class="syfe-nativetag__dot" style="background:${escapeHTML(color)}"></span>
-                <button class="syfe-nativetag__name" data-act="open-page" title="打开/创建标签页">#${escapeHTML(s.name)}</button>
+                <button class="syfe-nativetag__name" data-act="open-page" title="打开/创建标签页">${depth > 0 ? "↳ " : ""}#${escapeHTML(s.name)}</button>
                 <span class="syfe-nativetag__count" title="${s.count} 次引用 / ${s.docCount} 篇文档">${s.docCount} 篇</span>
                 ${m.group ? `<span class="syfe-nativetag__group">${escapeHTML(m.group)}</span>` : ""}
                 <span class="fn__flex-1"></span>
@@ -201,6 +426,10 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
         const t = ev.target as HTMLElement;
         const act = t.dataset.act;
         if (act === "refresh") { void load(); return; }
+        if (act === "quick-tag") {
+            openQuickTagDialog(plugin, () => { onChanged?.(); void load(); });
+            return;
+        }
         if (act === "new-page") {
             promptInput("新建/打开标签页", "标签名（可带 #，可以输入新标签）", "", (value) => {
                 const tag = normalizeTag(value);
@@ -220,37 +449,37 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
         if (act === "open-page") { void doOpenPage(tag); return; }
         if (act === "docs") { void showDocs(tag); return; }
         if (act === "rename") {
-            promptInput(`重命名 #${tag}`, "新标签名", tag, (value) => {
+            promptInput(`重命名 #${tag}`, "新标签名", tag, (value, withChildren) => {
                 const next = normalizeTag(value);
                 if (!next || next === tag) return;
                 void (async () => {
                     busy = true; renderList();
                     try {
-                        const n = await renameNativeTag(tag, next);
-                        showMessage(`已把 #${tag} 重命名为 #${next}（${n} 处）`, 3000, "info");
+                        const n = await renameNativeTag(tag, next, withChildren);
+                        showMessage(`已把 #${tag} 重命名为 #${next}（${n} 处${withChildren ? "，含子标签" : ""}）`, 3200, "info");
                         onChanged?.();
                     } catch (e) {
                         showMessage(`重命名失败：${(e as Error)?.message || e}`, 5000, "error");
                     } finally { busy = false; await load(); }
                 })();
-            });
+            }, false, {checkboxLabel: `同时处理子标签（#${tag}/…）`});
             return;
         }
         if (act === "merge") {
-            promptInput(`合并 #${tag}`, "合并到标签（目标已有则自动合并，不存在则创建）", "", (value) => {
+            promptInput(`合并 #${tag}`, "合并到标签（目标已有则自动合并，不存在则创建）", "", (value, withChildren) => {
                 const next = normalizeTag(value);
                 if (!next || next === tag) return;
                 void (async () => {
                     busy = true; renderList();
                     try {
-                        const n = await renameNativeTag(tag, next);
-                        showMessage(`已把 #${tag} 合并到 #${next}（${n} 处）`, 3000, "info");
+                        const n = await renameNativeTag(tag, next, withChildren);
+                        showMessage(`已把 #${tag} 合并到 #${next}（${n} 处${withChildren ? "，含子标签" : ""}）`, 3200, "info");
                         onChanged?.();
                     } catch (e) {
                         showMessage(`合并失败：${(e as Error)?.message || e}`, 5000, "error");
                     } finally { busy = false; await load(); }
                 })();
-            });
+            }, false, {checkboxLabel: `同时合并子标签（#${tag}/…）`});
             return;
         }
         if (act === "group") {

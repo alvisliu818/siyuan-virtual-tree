@@ -3796,7 +3796,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         noteInsightsBtn.className = "b3-button b3-button--outline";
         noteInsightsBtn.textContent = "笔记速览…";
         noteInsightsBtn.addEventListener("click", () => openNoteInsightsDialog(this as any));
-        addRow("openFiles", "笔记速览", "在当前笔记 / 当前文件夹 / 全库中扫描高亮、加粗、代码、引述、标签五类内容，可搜索、点击回跳原文行", noteInsightsBtn);
+        addRow("openFiles", "笔记速览", "在当前笔记 / 当前文件夹 / 全库中扫描高亮、加粗、代码、引述、标签五类内容；支持自动跟随当前笔记、frontmatter 属性标签、子目录递归、代码预览行数与扫描上限设置（note-insights.json）", noteInsightsBtn);
 
         const relatedNotesBtn = document.createElement("button");
         relatedNotesBtn.className = "b3-button b3-button--outline";
@@ -3832,7 +3832,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         configProfilesBtn.className = "b3-button b3-button--outline";
         configProfilesBtn.textContent = "配置方案…";
         configProfilesBtn.addEventListener("click", () => void openConfigProfilesDialog(this));
-        addRow("openFiles", "配置方案", "把当前插件配置保存为多套命名快照，支持切换、覆盖、重命名、删除、JSON 导入导出；切换前自动备份当前配置", configProfilesBtn);
+        addRow("openFiles", "配置方案", "把当前插件配置保存为多套命名快照：方案描述、复制/重命名/删除、覆盖、编辑方案 JSON、应用前差异预览与二次确认、JSON 导入导出；切换前自动备份当前配置", configProfilesBtn);
 
         // 记住阅读/编辑位置:从 Obsidian scrolling 迁移;只存行号,跨字号/窗口宽度仍有效
         this.rememberScrollPositionInput = document.createElement("input");
