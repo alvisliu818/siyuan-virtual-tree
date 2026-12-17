@@ -11,7 +11,7 @@ const REV = (() => {
     return table;
 })();
 
-export function decodeBase64(b64: string): Uint8Array {
+export function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
     const len = b64.length;
     if (!len) return new Uint8Array(0);
     let pad = 0;
