@@ -22,8 +22,10 @@ import {
     refreshIcs,
     refreshMarket,
     refreshRss,
+    refreshTension,
     refreshWeather,
     rssCardInnerHTML,
+    tensionCardInnerHTML,
     weatherCardInnerHTML,
 } from "./hearth-extra-feeds";
 
@@ -394,6 +396,7 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "rss": return rssCardInnerHTML();
         case "market": return marketCardInnerHTML();
         case "ics": return icsCardInnerHTML();
+        case "tension": return tensionCardInnerHTML();
         case "web": return webHTML();
         case "fileview": return fileviewHTML();
         case "embed": return embedHTML();
@@ -1063,6 +1066,14 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "ics-refresh") {
         void refreshIcs();
+        return true;
+    }
+    if (action === "tension-refresh") {
+        void refreshTension();
+        return true;
+    }
+    if (action === "tension-open") {
+        window.open("https://kite.kagi.com/?view=chaos", "_blank");
         return true;
     }
     if (action === "web-load") {

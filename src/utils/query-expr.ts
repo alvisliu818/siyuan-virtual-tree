@@ -71,7 +71,22 @@ export const FUNCTIONS: Record<string, Fn> = {
     ceil: (a) => Math.ceil(toNumber(a[0]) ?? 0),
     abs: (a) => Math.abs(toNumber(a[0]) ?? 0),
     number: (a) => toNumber(a[0]),
-    contains: (a) => toText(a[0]).toLowerCase().includes(toText(a[1]).toLowerCase()),
+    contains: (a) => {
+        // contains(list, item) 判断成员；contains(text, word) 判断子串（不区分大小写）
+        const want = toText(a[1]).toLowerCase();
+        if (Array.isArray(a[0])) return a[0].some(x => toText(x).toLowerCase() === want || toText(x).toLowerCase().includes(want));
+        return toText(a[0]).toLowerCase().includes(want);
+    },
+    icontains: (a) => {
+        const want = toText(a[1]).toLowerCase();
+        if (Array.isArray(a[0])) return a[0].some(x => toText(x).toLowerCase() === want);
+        return toText(a[0]).toLowerCase().includes(want);
+    },
+    econtains: (a) => {
+        const want = toText(a[1]);
+        if (Array.isArray(a[0])) return a[0].some(x => toText(x) === want);
+        return toText(a[0]) === want;
+    },
     startswith: (a) => toText(a[0]).toLowerCase().startsWith(toText(a[1]).toLowerCase()),
     endswith: (a) => toText(a[0]).toLowerCase().endsWith(toText(a[1]).toLowerCase()),
     default: (a) => (truthy(a[0]) ? a[0] : (a[1] ?? "")),
@@ -129,6 +144,99 @@ export const FUNCTIONS: Record<string, Fn> = {
         const lo = toNumber(a[1]);
         const hi = toNumber(a[2]);
         return Math.min(hi ?? Number.POSITIVE_INFINITY, Math.max(lo ?? Number.NEGATIVE_INFINITY, n));
+    },
+    list: (a) => {
+        const out: string[] = [];
+        for (const arg of a) {
+            if (Array.isArray(arg)) out.push(...arg.map(String));
+            else out.push(toText(arg));
+        }
+        return out;
+    },
+    unique: (a) => {
+        const out: string[] = [];
+        const seen = new Set<string>();
+        for (const item of toList(a[0])) {
+            const key = item.toLowerCase();
+            if (!seen.has(key)) {
+                seen.add(key);
+                out.push(item);
+            }
+        }
+        return out;
+    },
+    reverse: (a) => {
+        if (Array.isArray(a[0])) return a[0].slice().reverse();
+        const s = toText(a[0]);
+        return /^[\s\S]*$/.test(s) && toNumber(a[0]) === null ? s.split("").reverse().join("") : s;
+    },
+    sort: (a) => {
+        const items = toList(a[0]);
+        const numeric = items.every(x => toNumber(x) !== null);
+        return items.slice().sort((x, y) => {
+            if (numeric) return (toNumber(x) ?? 0) - (toNumber(y) ?? 0);
+            return x.localeCompare(y, "zh-CN");
+        });
+    },
+    padleft: (a) => toText(a[0]).padStart(Math.max(0, toNumber(a[1]) ?? 0), toText(a[2]) || " "),
+    padright: (a) => toText(a[0]).padEnd(Math.max(0, toNumber(a[1]) ?? 0), toText(a[2]) || " "),
+    pad: (a) => {
+        const side = toText(a[3]).toLowerCase() || "left";
+        return side === "right"
+            ? toText(a[0]).padEnd(Math.max(0, toNumber(a[1]) ?? 0), toText(a[2]) || " ")
+            : toText(a[0]).padStart(Math.max(0, toNumber(a[1]) ?? 0), toText(a[2]) || " ");
+    },
+    substring: (a) => {
+        const s = toText(a[0]);
+        const start = toNumber(a[1]) ?? 0;
+        const end = toNumber(a[2]);
+        return end === null ? s.slice(start) : s.slice(start, end);
+    },
+    slice: (a) => {
+        if (Array.isArray(a[0])) {
+            const start = toNumber(a[1]) ?? 0;
+            const end = toNumber(a[2]);
+            return (end === null ? a[0].slice(start) : a[0].slice(start, end)).map(String);
+        }
+        const s = toText(a[0]);
+        const start = toNumber(a[1]) ?? 0;
+        const end = toNumber(a[2]);
+        return end === null ? s.slice(start) : s.slice(start, end);
+    },
+    regextest: (a) => {
+        try {
+            return new RegExp(toText(a[0]), "i").test(toText(a[1]));
+        } catch {
+            return false;
+        }
+    },
+    replaceregex: (a) => {
+        const s = toText(a[0]);
+        try {
+            const flags = toText(a[3]) || "g";
+            return s.replace(new RegExp(toText(a[1]), flags), toText(a[2]));
+        } catch {
+            return s;
+        }
+    },
+    dateformat: (a) => {
+        const raw = a[0];
+        let d: Date;
+        if (typeof raw === "number") d = new Date(raw);
+        else d = new Date(toText(raw).trim().replace(" ", "T"));
+        if (Number.isNaN(d.getTime())) return toText(raw);
+        const p2 = (n: number) => String(n).padStart(2, "0");
+        const fmt = toText(a[1]) || "YYYY-MM-DD";
+        return fmt
+            .replace(/YYYY/g, String(d.getFullYear()))
+            .replace(/YY/g, String(d.getFullYear()).slice(-2))
+            .replace(/MM/g, p2(d.getMonth() + 1))
+            .replace(/\bM\b/g, String(d.getMonth() + 1))
+            .replace(/DD/g, p2(d.getDate()))
+            .replace(/\bD\b/g, String(d.getDate()))
+            .replace(/HH/g, p2(d.getHours()))
+            .replace(/mm/g, p2(d.getMinutes()))
+            .replace(/ss/g, p2(d.getSeconds()));
     },
 };
 

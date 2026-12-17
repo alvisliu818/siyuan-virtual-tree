@@ -11357,6 +11357,8 @@ span.syfe-cm-properties__star {
     min-height: 0;
 }
 
+.syfe-links__scope { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.syfe-links__scope .b3-select { width: auto; max-width: 260px; height: 28px; }
 .syfe-links__modes {
     display: flex;
     gap: 8px;
@@ -23027,6 +23029,14 @@ span.syfe-cm-properties__star {
 .syfe-extra-instant__label { font-size: 12px; opacity: .75; }
 .syfe-extra-instant__value { font-size: 20px; font-weight: 600; line-height: 1.35; word-break: break-word; }
 .syfe-extra-instant__detail { font-size: 12px; opacity: .65; }
+.syfe-extra-tension { display: flex; flex-direction: column; gap: 5px; }
+.syfe-extra-tension__head { display: flex; align-items: baseline; gap: 6px; }
+.syfe-extra-tension__head b { font-size: 26px; line-height: 1.1; }
+.syfe-extra-tension__band { font-size: 12px; font-weight: 600; }
+.syfe-extra-tension__bar { height: 6px; border-radius: 999px; background: var(--b3-border-color); overflow: hidden; }
+.syfe-extra-tension__bar span { display: block; height: 100%; border-radius: 999px; }
+.syfe-extra-tension__summary { font-size: 12px; line-height: 1.5; opacity: .85; max-height: 4.5em; overflow: auto; }
+.syfe-extra-tension__spark { margin-top: 2px; }
 .syfe-extra-market-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .syfe-extra-market-spark { display: block; width: 64px; height: 18px; flex-shrink: 0; }
 .syfe-extra-market-spark.is-up { color: var(--b3-card-success-color, #2e9e5b); }
