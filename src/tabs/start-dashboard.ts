@@ -1186,6 +1186,8 @@ interface DashLayoutItem {
     hidden: boolean;
     /** 未保存过时沿用卡片默认宽度（wide 卡片默认占两列） */
     wide?: boolean;
+    /** 固定到仪表盘顶部并保持可见 */
+    pinned?: boolean;
 }
 
 interface DashCardDef {
@@ -1381,7 +1383,7 @@ function normalizeLayoutItems(saved: any): DashLayoutItem[] {
         if (!def || seen.has(key)) continue;
         seen.add(key);
         const wide = typeof item?.wide === "boolean" ? item.wide : !!def.wide;
-        out.push({key, hidden: item?.hidden === true, wide});
+        out.push({key, hidden: item?.hidden === true, wide, pinned: item?.pinned === true});
     }
     for (const def of DASH_CARD_DEFS) {
         if (!seen.has(def.key)) out.push({key: def.key, hidden: false, wide: !!def.wide});
@@ -1646,6 +1648,7 @@ function saveDashLayoutFromDom(): void {
             key: card.dataset.dashCard || "",
             hidden: card.dataset.hidden === "true",
             wide: card.dataset.wide === "true",
+            pinned: card.dataset.pinned === "true",
         }))
         .filter(item => !!item.key);
     const panels = loadPanelsState();
@@ -1674,6 +1677,7 @@ function dashPanelsHTML(): string {
 function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, cardStyles?: Record<string, DashCardStyle>): string {
     const hidden = item.hidden;
     const wide = typeof item.wide === "boolean" ? item.wide : !!def.wide;
+    const pinned = item.pinned === true;
     const hint = def.hint ? ` <span class="syfe-start__dash-hint">${esc(def.hint)}</span>` : "";
     const cs = cardStyles?.[def.key];
     const styleBits: string[] = [];
@@ -1685,12 +1689,13 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
     if (cs?.blur !== undefined) styleBits.push(`--syfe-dash-card-blur:${cs.blur}px;`);
     if (cs?.radius !== undefined) styleBits.push(`--syfe-dash-card-radius:${cs.radius}px;`);
     const styleAttr = styleBits.length ? ` style="${styleBits.join("")}"` : "";
-    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}${styleBits.length ? " has-card-style" : ""}" data-dash-card="${esc(def.key)}" data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" draggable="false"${styleAttr}>
+    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}${styleBits.length ? " has-card-style" : ""}${pinned ? " is-pinned" : ""}" data-dash-card="${esc(def.key)}" data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" data-pinned="${pinned ? "true" : "false"}" draggable="false"${styleAttr}>
         <div class="syfe-dash-card-tools">
             <span class="syfe-dash-card-drag" title="拖动卡片调整顺序（自由画布下可拖动定位）">⠿</span>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-up" title="上移">↑</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-down" title="下移">↓</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-wide" title="切换单列 / 双列宽度">${wide ? "常规" : "加宽"}</button>
+            <button type="button" class="b3-button b3-button--text syfe-dash-pin${pinned ? " is-active" : ""}" data-dash-action="dash-pin" title="${pinned ? "取消固定" : "固定到顶部并保持可见"}">${pinned ? "📌" : "📍"}</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-style" title="自定义这张卡的背景 / 毛玻璃 / 圆角">🎨</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-hide" title="显示 / 隐藏卡片">${hidden ? "显示" : "隐藏"}</button>
         </div>
@@ -1717,7 +1722,8 @@ export function startDashboardSectionHTML(plugin?: any): string {
     }, 0);
     const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
     const cardStyles = activeDashPanel().cardStyles || {};
-    const cards = loadDashLayout()
+    const layoutItems = loadDashLayout().slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+    const cards = layoutItems
         .map(item => {
             const def = byKey.get(item.key);
             return def ? dashCardHTML(def, item, plugin, cardStyles) : "";
@@ -2278,7 +2284,7 @@ function openDashBackupDialog(plugin: any): void {
         title: "面板与外观备份",
         width: "600px",
         content: `<div class="b3-dialog__content syfe-dash-backup">
-            <div class="syfe-start__dash-empty">下面是全部面板的卡片顺序、显隐/宽度、自由画布坐标/缩放、单卡外观、背景壁纸/天空与毛玻璃外观；可下载为 JSON，也可粘贴备份后导入覆盖。</div>
+            <div class="syfe-start__dash-empty">下面是全部面板的卡片顺序、固定卡片、显隐/宽度、自由画布坐标/缩放、单卡外观、背景壁纸/天空与毛玻璃外观；可下载为 JSON，也可粘贴备份后导入覆盖。</div>
             <textarea class="b3-text-field syfe-dash-backup__text" id="syfe-dash-backup-json" spellcheck="false">${esc(current())}</textarea>
             <div class="syfe-dash-backup__actions">
                 <button class="b3-button b3-button--outline" id="syfe-dash-backup-download">下载 JSON</button>
@@ -2512,14 +2518,37 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             saveDashLayoutFromDom();
             return true;
         }
-        if (action === "dash-up" || action === "dash-down" || action === "dash-wide" || action === "dash-hide") {
+        if (action === "dash-up" || action === "dash-down" || action === "dash-wide" || action === "dash-hide" || action === "dash-pin") {
             const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
             const root = card?.parentElement;
             if (!card || !root) return true;
             if (action === "dash-hide") {
+                if (card.dataset.pinned === "true") {
+                    showMessage("已固定到顶部的卡片请先取消固定再隐藏", 2000, "info");
+                    return true;
+                }
                 const hidden = card.dataset.hidden === "true";
                 card.dataset.hidden = hidden ? "false" : "true";
                 actionEl.textContent = hidden ? "隐藏" : "显示";
+            } else if (action === "dash-pin") {
+                const pinned = card.dataset.pinned === "true";
+                const nextPinned = !pinned;
+                card.dataset.pinned = nextPinned ? "true" : "false";
+                card.classList.toggle("is-pinned", nextPinned);
+                actionEl.textContent = nextPinned ? "📌" : "📍";
+                actionEl.classList.toggle("is-active", nextPinned);
+                actionEl.title = nextPinned ? "取消固定" : "固定到顶部并保持可见";
+                if (nextPinned) {
+                    card.dataset.hidden = "false";
+                    const hideBtn = card.querySelector('[data-dash-action="dash-hide"]') as HTMLElement | null;
+                    if (hideBtn) hideBtn.textContent = "隐藏";
+                    const firstUnpinned = Array.from(root.querySelectorAll<HTMLElement>("[data-dash-card]")).find(el => el !== card && el.dataset.pinned !== "true");
+                    root.insertBefore(card, firstUnpinned || null);
+                } else {
+                    const cardsInDom = Array.from(root.querySelectorAll<HTMLElement>("[data-dash-card]"));
+                    const lastPinned = cardsInDom.filter(el => el !== card && el.dataset.pinned === "true").pop();
+                    if (lastPinned) root.insertBefore(card, lastPinned.nextElementSibling);
+                }
             } else if (action === "dash-wide") {
                 const wide = card.dataset.wide === "true";
                 const nextWide = !wide;
