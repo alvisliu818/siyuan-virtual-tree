@@ -1,0 +1,452 @@
+// DataviewJS 轻量运行时：把属性扫描结果包装成 dv API（pages/table/list/taskList/...），
+// 用 AsyncFunction 执行用户脚本并渲染结果。脚本仅在本机运行，不发送到网络。
+import {readTextFile} from "../api/file";
+import {basename, dirname} from "./path";
+import type {PropertyNote, PropertyTask} from "./property-parse";
+import type {PropertyScanResult} from "./property-browser";
+
+export interface DataviewJsOptions {
+    currentPath?: string;
+    timeoutMs?: number;
+}
+
+export interface DataviewJsResult {
+    html: string;
+    logs: string[];
+}
+
+function esc(s: unknown): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function escAttr(s: unknown): string {
+    return esc(s).replace(/'/g, "&#39;");
+}
+
+function compareVals(a: any, b: any): number {
+    if (a == null && b == null) return 0;
+    if (a == null) return -1;
+    if (b == null) return 1;
+    if (typeof a === "number" && typeof b === "number") return a - b;
+    const na = Number(a);
+    const nb = Number(b);
+    if (!Number.isNaN(na) && !Number.isNaN(nb) && String(a).trim() !== "" && String(b).trim() !== "") return na - nb;
+    return String(a).localeCompare(String(b), "zh-CN");
+}
+
+function getPathValue(obj: any, path: string): any {
+    if (obj == null) return undefined;
+    if (path in obj) return obj[path];
+    let cur = obj;
+    for (const part of path.split(".")) {
+        if (cur == null) return undefined;
+        cur = cur[part];
+    }
+    return cur;
+}
+
+function toList(v: any): any[] {
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === "object" && typeof v[Symbol.iterator] === "function") return Array.from(v as Iterable<any>);
+    if (v == null) return [];
+    return [v];
+}
+
+class DvArray<T = any> {
+    private items: T[];
+    [index: number]: T;
+
+    constructor(items: T[] = []) {
+        this.items = Array.isArray(items) ? items.slice() : [];
+        return new Proxy(this, {
+            get: (target, prop, receiver) => {
+                if (typeof prop === "string" && /^\d+$/.test(prop)) return target.items[Number(prop)];
+                return Reflect.get(target, prop, receiver);
+            },
+        });
+    }
+
+    static from<S>(arr: Iterable<S> | ArrayLike<S> | any): DvArray<S> {
+        if (arr == null) return new DvArray<S>([]);
+        try {
+            return new DvArray<S>(Array.from(arr as any));
+        } catch {
+            return new DvArray<S>([arr as S]);
+        }
+    }
+
+    get length(): number {
+        return this.items.length;
+    }
+
+    [Symbol.iterator](): Iterator<T> {
+        return this.items[Symbol.iterator]();
+    }
+
+    push(...items: T[]): number {
+        return this.items.push(...items);
+    }
+
+    forEach(fn: (item: T, index: number) => void): void {
+        this.items.forEach((item, i) => fn(item, i));
+    }
+
+    slice(start?: number, end?: number): DvArray<T> {
+        return new DvArray<T>(this.items.slice(start, end));
+    }
+
+    where(fn: (item: T, index: number) => any): DvArray<T> {
+        return new DvArray<T>(this.items.filter((item, i) => !!fn(item, i)));
+    }
+
+    filter(fn: (item: T, index: number) => any): DvArray<T> {
+        return new DvArray<T>(this.items.filter((item, i) => !!fn(item, i)));
+    }
+
+    map<R>(fn: (item: T, index: number) => R): DvArray<R> {
+        return new DvArray<R>(this.items.map((item, i) => fn(item, i)));
+    }
+
+    sort(cmpOrKey?: any, direction?: "asc" | "desc" | "ASC" | "DESC"): DvArray<T> {
+        const arr = this.items.slice();
+        if (typeof cmpOrKey === "function" && direction === undefined && cmpOrKey.length >= 2) {
+            arr.sort(cmpOrKey);
+        } else if (typeof cmpOrKey === "function") {
+            const desc = String(direction || "asc").toLowerCase() === "desc";
+            arr.sort((a, b) => compareVals(cmpOrKey(a), cmpOrKey(b)) * (desc ? -1 : 1));
+        } else if (cmpOrKey === undefined) {
+            arr.sort((a, b) => compareVals(a, b));
+        } else {
+            const desc = String(direction || "asc").toLowerCase() === "desc";
+            const key = String(cmpOrKey);
+            arr.sort((a, b) => compareVals(getPathValue(a, key), getPathValue(b, key)) * (desc ? -1 : 1));
+        }
+        return new DvArray<T>(arr);
+    }
+
+    sortBy(key: any, direction: "asc" | "desc" = "asc"): DvArray<T> {
+        return this.sort(key, direction);
+    }
+
+    limit(n: number): DvArray<T> {
+        return new DvArray<T>(this.items.slice(0, Math.max(0, Number(n) || 0)));
+    }
+
+    first(): T | undefined {
+        return this.items[0];
+    }
+
+    last(): T | undefined {
+        return this.items[this.items.length - 1];
+    }
+
+    array(): T[] {
+        return this.items.slice();
+    }
+
+    toArray(): T[] {
+        return this.items.slice();
+    }
+
+    groupBy(fn: any): Record<string, DvArray<T>> {
+        const out: Record<string, DvArray<T>> = {};
+        const keyFn = typeof fn === "function" ? fn : (x: any) => getPathValue(x, String(fn));
+        for (const item of this.items) {
+            const k = String(keyFn(item) ?? "");
+            if (!out[k]) out[k] = new DvArray<T>();
+            out[k].push(item);
+        }
+        return out;
+    }
+}
+
+interface DvLink {
+    __dvLink: true;
+    path: string;
+    display: string;
+    line?: number;
+}
+
+function linkHTML(path: string, display: string, line = 0): string {
+    const attrs = line > 0 ? ` data-dv-line="${line}"` : "";
+    return `<a class="syfe-dvjs-link" data-dv-open="${escAttr(path)}"${attrs}>${esc(display || basename(path))}</a>`;
+}
+
+function makeTask(task: PropertyTask, path: string) {
+    return {
+        text: task.text,
+        done: task.done,
+        completed: task.done,
+        due: task.due,
+        scheduled: task.scheduled,
+        start: task.start,
+        priority: task.priority,
+        tags: task.tags,
+        path,
+        line: task.line,
+    };
+}
+
+function makePage(note: PropertyNote, currentPath?: string) {
+    const name = basename(note.path);
+    const fileLink: DvLink = {
+        __dvLink: true,
+        path: note.path,
+        display: note.title || name,
+    };
+    const file = {
+        path: note.path,
+        name,
+        basename: name.replace(/\.[^.]+$/, ""),
+        ext: (name.match(/\.([^.]+)$/)?.[1] || "").toLowerCase(),
+        folder: dirname(note.path),
+        link: fileLink,
+        mtime: new Date(note.updatedMs || 0),
+        ctime: new Date(note.updatedMs || 0),
+        tags: note.tags || [],
+        tasks: (note.tasks || []).map(t => makeTask(t, note.path)),
+    };
+    const tasks = file.tasks;
+    const page: any = {
+        ...(note.lists || {}),
+        ...(note.fields || {}),
+        file,
+        title: note.title,
+        tags: note.tags || [],
+        path: note.path,
+        updated: note.updated,
+        excerpt: note.excerpt,
+        tasks,
+        note: {path: note.path, title: note.title, fields: note.fields, lists: note.lists, tags: note.tags, tasks: note.tasks},
+        current: currentPath ? note.path === currentPath : false,
+    };
+    Object.defineProperty(page, "toString", {value: () => note.title || name, enumerable: false});
+    return page;
+}
+
+function renderValue(val: any): string {
+    if (val === null || val === undefined) return "";
+    if (typeof val === "string") return esc(val);
+    if (typeof val === "number" || typeof val === "boolean") return esc(String(val));
+    if (val instanceof Date) {
+        if (Number.isNaN(val.getTime())) return "";
+        return esc(`${val.getFullYear()}-${String(val.getMonth() + 1).padStart(2, "0")}-${String(val.getDate()).padStart(2, "0")}`);
+    }
+    if (Array.isArray(val)) return val.map(renderValue).filter(Boolean).join(", ");
+    if (val && val.__dvLink) return linkHTML(String(val.path || ""), String(val.display || ""), Number(val.line) || 0);
+    if (val && val.file && val.file.path) return linkHTML(String(val.file.path), String(val.title || val.file.name || ""), 0);
+    if (val && typeof val === "object" && typeof val.path === "string") return linkHTML(val.path, String(val.title || basename(val.path)), Number(val.line) || 0);
+    if (typeof val === "object") {
+        try {
+            return esc(JSON.stringify(val));
+        } catch {
+            return esc(String(val));
+        }
+    }
+    return esc(String(val));
+}
+
+function makeDvDate(input?: any) {
+    let d: Date;
+    if (input instanceof Date) d = new Date(input.getTime());
+    else if (input && typeof input === "object" && input.date instanceof Date) d = new Date(input.date.getTime());
+    else if (input && typeof input === "object" && typeof input.toISODate === "function") d = new Date(String(input.toISODate()));
+    else d = input ? new Date(input) : new Date();
+    if (Number.isNaN(d.getTime())) d = new Date();
+    const wrap = (date: Date) => makeDvDate(date);
+    return {
+        date: d,
+        toISODate: () => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
+        toFormat: (fmt: string) => {
+            const p = (n: number) => String(n).padStart(2, "0");
+            return String(fmt || "yyyy-MM-dd")
+                .replace(/yyyy/g, String(d.getFullYear()))
+                .replace(/MM/g, p(d.getMonth() + 1))
+                .replace(/dd/g, p(d.getDate()))
+                .replace(/HH/g, p(d.getHours()))
+                .replace(/mm/g, p(d.getMinutes()))
+                .replace(/ss/g, p(d.getSeconds()));
+        },
+        toString: () => d.toISOString(),
+        valueOf: () => d.getTime(),
+        plus: (opts: {days?: number; weeks?: number; months?: number; years?: number} = {}) => {
+            const nd = new Date(d.getTime());
+            if (opts.years) nd.setFullYear(nd.getFullYear() + opts.years);
+            if (opts.months) nd.setMonth(nd.getMonth() + opts.months);
+            if (opts.weeks) nd.setDate(nd.getDate() + opts.weeks * 7);
+            if (opts.days) nd.setDate(nd.getDate() + opts.days);
+            return wrap(nd);
+        },
+        minus: (opts: {days?: number; weeks?: number; months?: number; years?: number} = {}) => wrap(new Date(d.getTime())).plus({
+            days: -(opts.days || 0),
+            weeks: -(opts.weeks || 0),
+            months: -(opts.months || 0),
+            years: -(opts.years || 0),
+        }),
+    };
+}
+
+function resolvePage(pages: any[], target: string): any | undefined {
+    const t = String(target || "").trim().replace(/^\[\[|\]\]$/g, "").replace(/^\[|\]$/g, "").split("|")[0].trim();
+    if (!t) return undefined;
+    const normalized = t.replace(/^\/+/, "");
+    return pages.find(p => p.file.path === normalized)
+        || pages.find(p => p.file.path.toLowerCase() === normalized.toLowerCase())
+        || pages.find(p => p.file.path.endsWith(`/${normalized}`) || p.file.name === normalized)
+        || pages.find(p => p.title === t || p.file.basename === t.replace(/\.md$/i, ""));
+}
+
+function filterPages(pages: any[], source?: string): any[] {
+    const raw = String(source || "").trim();
+    if (!raw) return pages;
+    // 支持 "folder and #tag" 这类简单与逻辑，以及 -path 排除
+    const terms = raw.split(/\s+and\s+/i).map(s => s.trim()).filter(Boolean);
+    return pages.filter(p => terms.every(term => {
+        const neg = term.startsWith("-");
+        const t = (neg ? term.slice(1) : term).trim().replace(/^["']|["']$/g, "");
+        let hit: boolean;
+        if (t.startsWith("#")) {
+            const tag = t.slice(1).toLowerCase();
+            hit = (p.tags || []).some((x: string) => String(x).toLowerCase() === tag || String(x).toLowerCase().startsWith(`${tag}/`));
+        } else {
+            const folder = t.replace(/\/+$/, "");
+            hit = p.file.path.startsWith(`${folder}/`) || p.file.path.includes(`/${folder}/`) || p.file.folder === folder || p.file.folder.endsWith(`/${folder}`);
+        }
+        return neg ? !hit : hit;
+    }));
+}
+
+/**
+ * 执行一段 DataviewJS。返回渲染好的 HTML 与 console 日志。
+ */
+export async function runDataviewJs(
+    script: string,
+    scan: PropertyScanResult,
+    options: DataviewJsOptions = {},
+): Promise<DataviewJsResult> {
+    const pages = scan.notes.map(note => makePage(note, options.currentPath));
+    const outputs: string[] = [];
+    const logs: string[] = [];
+    const push = (html: string) => {
+        if (html) outputs.push(html);
+    };
+    const dv: any = {
+        pages: (source?: string) => DvArray.from(filterPages(pages, source)),
+        page: (target: string) => resolvePage(pages, target),
+        current: () => (options.currentPath ? resolvePage(pages, options.currentPath) : undefined),
+        array: (arr: any) => DvArray.from(Array.isArray(arr) ? arr : arr == null ? [] : [arr]),
+        table: (headers: any[], rows: any[]) => {
+            const hs = toList(headers);
+            const rs = toList(rows);
+            const head = hs.map(h => `<th>${renderValue(h)}</th>`).join("");
+            const body = rs.map(row => {
+                const cells = Array.isArray(row) || (row && typeof row === "object" && typeof row[Symbol.iterator] === "function")
+                    ? toList(row)
+                    : (row && typeof row === "object" ? hs.map(h => getPathValue(row, String(h))) : [row]);
+                return `<tr>${cells.map(c => `<td>${renderValue(c)}</td>`).join("")}</tr>`;
+            }).join("");
+            push(`<table class="syfe-dvjs-table">${head ? `<thead><tr>${head}</tr></thead>` : ""}<tbody>${body}</tbody></table>`);
+        },
+        list: (items: any[]) => {
+            const rs = toList(items);
+            push(`<ul class="syfe-dvjs-list">${rs.map(item => `<li>${renderValue(item)}</li>`).join("")}</ul>`);
+        },
+        taskList: (tasks: any[]) => {
+            const list: any[] = [];
+            const flatten = (v: any) => {
+                if (v == null || typeof v === "string") {
+                    if (v != null) list.push(v);
+                    return;
+                }
+                if (Array.isArray(v) || (typeof v === "object" && typeof v[Symbol.iterator] === "function")) {
+                    toList(v).forEach(flatten);
+                } else if (typeof v === "object" && v.tasks) flatten(v.tasks);
+                else list.push(v);
+            };
+            flatten(tasks);
+            if (!list.length) {
+                push(`<div class="syfe-dvjs-empty">没有任务</div>`);
+                return;
+            }
+            push(`<ul class="syfe-dvjs-tasks">${list.map(t => {
+                const done = t.done === true || t.completed === true || t.status === "done";
+                const text = t.text ?? t.title ?? String(t);
+                const path = String(t.path || t.file?.path || "");
+                const line = Number(t.line) || 0;
+                const label = path ? linkHTML(path, String(text), line) : esc(text);
+                return `<li class="syfe-dvjs-task${done ? " is-done" : ""}"><span class="syfe-dvjs-check">${done ? "☑" : "☐"}</span>${label}</li>`;
+            }).join("")}</ul>`);
+        },
+        header: (level: number, text: any) => {
+            const lv = Math.min(6, Math.max(1, Number(level) || 2));
+            push(`<h${lv} class="syfe-dvjs-h">${renderValue(text)}</h${lv}>`);
+        },
+        paragraph: (text: any) => {
+            push(`<div class="syfe-dvjs-p">${renderValue(text).replace(/\n/g, "<br>")}</div>`);
+        },
+        span: (text: any) => {
+            push(`<span class="syfe-dvjs-span">${renderValue(text)}</span>`);
+        },
+        el: (tag: string, text?: any, opts?: any) => {
+            const safeTag = /^[a-z][a-z0-9-]*$/i.test(String(tag || "")) ? String(tag).toLowerCase() : "div";
+            const cls = opts?.cls ? ` class="${escAttr(opts.cls)}"` : "";
+            push(`<${safeTag}${cls}>${renderValue(text)}</${safeTag}>`);
+        },
+        date: (input?: any) => makeDvDate(input),
+        fileLink: (path: string, _embed?: boolean, display?: string) => ({
+            __dvLink: true,
+            path: String(path || ""),
+            display: String(display || basename(String(path || ""))),
+        }) as DvLink,
+        io: {
+            load: async (path: string) => {
+                try {
+                    return await readTextFile(String(path || "").replace(/^\/+/, ""));
+                } catch {
+                    return "";
+                }
+            },
+            exists: async (path: string) => {
+                try {
+                    await readTextFile(String(path || "").replace(/^\/+/, ""));
+                    return true;
+                } catch {
+                    return false;
+                }
+            },
+        },
+    };
+
+    const consoleProxy = {
+        log: (...args: any[]) => logs.push(args.map(a => typeof a === "string" ? a : renderValue(a).replace(/<[^>]+>/g, "")).join(" ")),
+        info: (...args: any[]) => logs.push(args.map(a => typeof a === "string" ? a : String(a)).join(" ")),
+        warn: (...args: any[]) => logs.push(`[warn] ${args.map(a => String(a)).join(" ")}`),
+        error: (...args: any[]) => logs.push(`[error] ${args.map(a => String(a)).join(" ")}`),
+    };
+
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const timeoutMs = Math.max(1000, Number(options.timeoutMs) || 8000);
+    let timer: number | undefined;
+    try {
+        const fn = new AsyncFunction("dv", "console", String(script || "").replace(/^\s*```(?:js|javascript)?\s*\n?|\n?```\s*$/g, ""));
+        const ret = await Promise.race([
+            fn(dv, consoleProxy),
+            new Promise((_, reject) => {
+                timer = window.setTimeout(() => reject(new Error(`脚本执行超时（${Math.round(timeoutMs / 1000)} 秒）`)), timeoutMs);
+            }),
+        ]);
+        if (ret !== undefined && ret !== null) {
+            if (typeof ret === "string") {
+                push(`<div class="syfe-dvjs-p">${esc(ret).replace(/\n/g, "<br>")}</div>`);
+            } else if (Array.isArray(ret)) {
+                dv.list(ret);
+            } else {
+                push(`<div class="syfe-dvjs-p">${renderValue(ret)}</div>`);
+            }
+        }
+    } finally {
+        if (timer) window.clearTimeout(timer);
+    }
+    return {html: outputs.join("\n") || `<div class="syfe-dvjs-empty">脚本执行完成，没有输出。</div>`, logs};
+}

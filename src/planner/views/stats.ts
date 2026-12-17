@@ -2,17 +2,120 @@
 // 图表不用第三方库 —— 柱状图就是一堆带高度的 div,热力图就是 grid。
 // 引 Chart.js 之类会让打包体积和 CSP 都变复杂,而这些图形的表达需求其实只到"柱子"为止。
 import {ViewCtx} from "../context";
-import {getData, getHabits, getSettings, getTasks} from "../store";
+import {getData, getGoals, getHabits, getSettings, getTasks} from "../store";
 import {
     dailyStats,
+    goalProgress,
     habitBestStreak,
     habitCompletionRate,
     habitStreak,
     habitTotalCheckins,
     weekFocusSec,
 } from "../stats";
-import {addDays, daysLabel, formatCN, formatDuration, formatHumanDuration, todayKey} from "../dates";
+import {addDays, formatCN, formatDuration, formatHumanDuration, todayKey} from "../dates";
 import {escapeHTML, ringHTML} from "../ui-common";
+import {barChartSVG, donutChartSVG, donutLegendHTML, horizontalBarsSVG, lineChartSVG, radarChartSVG} from "../../utils/charts";
+import {dailyLogStreak, listDailyLogs, summarizeLogs, type DailyLogEntry} from "../../utils/daily-log";
+
+let statsLogs: DailyLogEntry[] | null = null;
+let statsLogsLoading = false;
+
+function domainScores(logs: DailyLogEntry[]): Array<{label: string; value: number; note: string; color: string}> {
+    const today = todayKey();
+    const weekDays = dailyStats(7);
+    const habitRatio = weekDays.length
+        ? weekDays.reduce((s, d) => s + (d.habitsTotal ? d.habitsDone / d.habitsTotal : 0), 0) / weekDays.length
+        : 0;
+    const tasks = getTasks();
+    const taskRatio = tasks.length ? tasks.filter(t => t.status === "done").length / tasks.length : 0;
+    const focusRatio = Math.min(1, weekFocusSec() / (7 * 90 * 60));
+    const activeGoals = getGoals("active");
+    const goalRatio = activeGoals.length
+        ? activeGoals.reduce((s, g) => s + goalProgress(g).ratio, 0) / activeGoals.length
+        : 0;
+    const start = addDays(today, -6);
+    const loggedDays = new Set(logs.filter(e => e.date >= start && e.date <= today).map(e => e.date)).size;
+    const logRatio = Math.min(1, loggedDays / 7);
+    return [
+        {label: "习惯", value: habitRatio, note: `近 7 天完成率 ${Math.round(habitRatio * 100)}%`, color: "#2f9e44"},
+        {label: "任务", value: taskRatio, note: `已完成 ${tasks.filter(t => t.status === "done").length}/${tasks.length} 项`, color: "#1971c2"},
+        {label: "专注", value: focusRatio, note: `本周 ${formatHumanDuration(weekFocusSec())} / 目标 10.5h`, color: "#f08c00"},
+        {label: "目标", value: goalRatio, note: `${activeGoals.length} 个进行中目标`, color: "#9c36b5"},
+        {label: "记录", value: logRatio, note: `近 7 天记录 ${loggedDays}/7 天`, color: "#0c8599"},
+    ];
+}
+
+function momentumHTML(days: number, logs: DailyLogEntry[] | null): string {
+    const domains = domainScores(logs || []);
+    const axes = domains.map(d => ({label: d.label, value: d.value}));
+    return `<div class="syfe-pl__momentum">
+        <div class="syfe-pl__momentum-radar">${radarChartSVG(axes, {size: 220})}</div>
+        <div class="syfe-pl__momentum-grid">
+            ${domains.map(d => `<div class="syfe-pl__domaincard">
+                <div class="syfe-pl__domainhead"><span>${escapeHTML(d.label)}</span><b style="color:${d.color}">${Math.round(d.value * 100)}%</b></div>
+                <div class="syfe-pl__domaintrack"><span style="width:${Math.round(d.value * 100)}%;background:${d.color}"></span></div>
+                <div class="syfe-pl__small">${escapeHTML(d.note)}</div>
+            </div>`).join("")}
+        </div>
+    </div>
+    <div class="syfe-pl__small syfe-pl__momentum-note">多域仪表盘：习惯 / 任务 / 专注 / 目标 / 每日记录（${logs ? `近 ${days} 天窗口` : "每日记录读取中…"}）</div>`;
+}
+
+function taskStatusHTML(): string {
+    const tasks = getTasks();
+    const todo = tasks.filter(t => t.status === "todo").length;
+    const doing = tasks.filter(t => t.status === "doing").length;
+    const done = tasks.filter(t => t.status === "done").length;
+    const segments = [
+        {label: "待办", value: todo, color: "#868e96"},
+        {label: "进行中", value: doing, color: "#f08c00"},
+        {label: "已完成", value: done, color: "#2f9e44"},
+    ];
+    const total = tasks.length;
+    return `<div class="syfe-pl__donutrow">
+        <div class="syfe-pl__donutchart">${donutChartSVG(segments, {size: 150, thickness: 20, centerLabel: total ? `${Math.round((done / total) * 100)}%` : "—", centerSub: "完成率"})}</div>
+        <div class="syfe-pl__donutside">
+            ${donutLegendHTML(segments)}
+            <div class="syfe-pl__small">共 ${total} 项任务 · 已完成 ${done} · 进行中 ${doing} · 待办 ${todo}</div>
+        </div>
+    </div>`;
+}
+
+function dailyLogChartsHTML(logs: DailyLogEntry[] | null, days: number): string {
+    if (!logs) return `<div class="syfe-pl__hintline">正在读取每日记录…</div>`;
+    if (!logs.length) return `<div class="syfe-pl__hintline">还没有每日记录，记录体重/运动/学习/支出/睡眠/饮水后会在这里出现多域趋势图。</div>`;
+    const span = Math.max(7, Math.min(30, days));
+    const today = todayKey();
+    const filtered = logs.filter(e => e.date >= addDays(today, -(span - 1)) && e.date <= today);
+    const summary = summarizeLogs(filtered.length ? filtered : logs, span, today);
+    const series = summary.series;
+    const cell = (title: string, chart: string) => `<div class="syfe-pl__minichart"><div class="syfe-pl__minicharthead">${escapeHTML(title)}</div>${chart}</div>`;
+    return `<div class="syfe-pl__minicharts">
+        ${cell("体重 (kg)", lineChartSVG(series.map(s => ({label: s.date.slice(5), value: s.weight})), {width: 240, height: 116, color: "#1971c2", unit: " kg"}))}
+        ${cell("睡眠 (h)", lineChartSVG(series.map(s => ({label: s.date.slice(5), value: s.sleepHours})), {width: 240, height: 116, color: "#7048e8", unit: " h"}))}
+        ${cell("运动 (分钟)", barChartSVG(series.map(s => ({label: s.date.slice(8), value: s.exerciseMin})), {width: 240, height: 116, color: "#2f9e44", unit: " 分"}))}
+        ${cell("学习 (分钟)", barChartSVG(series.map(s => ({label: s.date.slice(8), value: s.studyMin})), {width: 240, height: 116, color: "#0c8599", unit: " 分"}))}
+        ${cell("饮水 (ml)", barChartSVG(series.map(s => ({label: s.date.slice(8), value: s.waterMl})), {width: 240, height: 116, color: "#1098ad", unit: " ml"}))}
+        ${cell("支出 (元)", barChartSVG(series.map(s => ({label: s.date.slice(8), value: s.expense})), {width: 240, height: 116, color: "#e8590c", unit: " 元"}))}
+    </div>
+    <div class="syfe-pl__small syfe-pl__legend">近 ${span} 天：记录 ${summary.loggedDays} 天 · 连续 ${dailyLogStreak(logs, today)} 天 · 平均睡眠 ${summary.avgSleepHours === null ? "—" : `${summary.avgSleepHours}h`} · 总运动 ${summary.totalExerciseMin} 分钟</div>`;
+}
+
+async function ensureStatsLogs(ctx: ViewCtx, days: number): Promise<void> {
+    if (statsLogs !== null || statsLogsLoading) return;
+    statsLogsLoading = true;
+    try {
+        statsLogs = await listDailyLogs(ctx.plugin as any);
+    } catch {
+        statsLogs = [];
+    } finally {
+        statsLogsLoading = false;
+        const host = ctx.container.querySelector("#syfe-pl__momentum") as HTMLElement | null;
+        if (host) host.innerHTML = momentumHTML(days, statsLogs);
+        const logHost = ctx.container.querySelector("#syfe-pl__daily-charts") as HTMLElement | null;
+        if (logHost) logHost.innerHTML = dailyLogChartsHTML(statsLogs, days);
+    }
+}
 
 export function renderStatsView(ctx: ViewCtx): void {
     const {container} = ctx;
@@ -48,6 +151,11 @@ export function renderStatsView(ctx: ViewCtx): void {
             ${kpi(`近 ${days} 天累计`, formatHumanDuration(totalFocus))}
             ${kpi("累计打卡", `${checkins} 次`)}
             ${kpi("最佳连续", `${bestStreak} 天`)}
+        </div>
+
+        <div class="syfe-pl__panel" id="syfe-pl__momentum">
+            <div class="syfe-pl__panelhead">多域仪表盘</div>
+            ${momentumHTML(days, statsLogs)}
         </div>
 
         <div class="syfe-pl__panel">
@@ -97,6 +205,16 @@ export function renderStatsView(ctx: ViewCtx): void {
         </div>
 
         <div class="syfe-pl__panel">
+            <div class="syfe-pl__panelhead">任务状态分布</div>
+            ${taskStatusHTML()}
+        </div>
+
+        <div class="syfe-pl__panel" id="syfe-pl__daily-charts">
+            <div class="syfe-pl__panelhead">每日记录多域趋势（图表库）</div>
+            ${dailyLogChartsHTML(statsLogs, days)}
+        </div>
+
+        <div class="syfe-pl__panel">
             <div class="syfe-pl__panelhead">投入时间最多的任务</div>
             ${renderTopTasks()}
         </div>
@@ -106,6 +224,7 @@ export function renderStatsView(ctx: ViewCtx): void {
             <div class="syfe-pl__weekring">${renderWeekRing()}</div>
         </div>`;
     container.appendChild(root);
+    void ensureStatsLogs(ctx, days);
 
     root.addEventListener("click", (ev) => {
         const target = ev.target as HTMLElement;
@@ -130,15 +249,11 @@ function renderTopTasks(): string {
         .sort((a, b) => b.spentSec - a.spentSec)
         .slice(0, 8);
     if (rows.length === 0) return `<div class="syfe-pl__hintline">还没有给任何任务计过时</div>`;
-    const max = rows[0].spentSec;
-    return `<div class="syfe-pl__ranks">${rows.map((t, i) => `
-        <div class="syfe-pl__rankrow">
-            <span class="syfe-pl__rankno">${i + 1}</span>
-            <span class="syfe-pl__rankname">${escapeHTML(t.title)}</span>
-            <span class="syfe-pl__rankbar"><span style="width:${Math.round((t.spentSec / max) * 100)}%"></span></span>
-            <span class="syfe-pl__ranktime">${formatDuration(t.spentSec)}</span>
-            <span class="syfe-pl__rankdue">${t.due ? escapeHTML(daysLabel(t.due)) : ""}</span>
-        </div>`).join("")}</div>`;
+    return horizontalBarsSVG(rows.map(t => ({
+        label: t.title,
+        value: t.spentSec,
+        note: formatDuration(t.spentSec),
+    })), {unit: ""});
 }
 
 function renderWeekRing(): string {

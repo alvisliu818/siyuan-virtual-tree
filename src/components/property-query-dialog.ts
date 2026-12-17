@@ -5,11 +5,18 @@ import type {Plugin} from "siyuan";
 import {basename} from "../utils/path";
 import {scanPropertyNotesCached} from "../utils/property-browser";
 import {resultToMarkdown, runPropertyQuery, type PropertyQueryResult} from "../utils/property-query";
+import {runDataviewJs, type DataviewJsResult} from "../utils/dataview-js";
 import {openFileTab} from "../tabs/editor-tab";
 import {setPendingReveal} from "../editor/model-manager";
 
 const DEFAULT_QUERY = "TABLE title, tags, updated LIMIT 50";
 const SAMPLE_QUERY = 'TABLE status, rating, rating * 2 AS "加权分" FROM "notes" WHERE status = "reading" OR rating >= 4 SORT rating DESC LIMIT 50';
+const SAMPLE_JS = `// DataviewJS：用 dv.pages() 查询、筛选并渲染
+const pages = dv.pages().where(p => Number(p.rating) >= 4).sort(p => Number(p.rating), "desc").limit(20);
+dv.header(3, "高评分笔记");
+dv.table(["笔记", "状态", "评分"], pages.map(p => [p.file.link, p.status || "—", p.rating || "—"]));`;
+const HINT_QUERY = `支持 <code>TABLE [WITHOUT ID]</code> / <code>LIST</code> / <code>TASK</code> / <code>CALENDAR</code>；可接 <code>FROM "目录"</code> 或 <code>FROM #标签</code>、<code>WHERE 字段 = "值" AND 字段2 >= 3</code>（也支持 <code>OR</code>）、<code>FLATTEN 数组字段</code>、<code>GROUP BY 字段</code>、<code>SORT 字段1 DESC, 字段2 ASC</code>、<code>LIMIT 50</code>。字段来自 YAML frontmatter 以及正文内联字段 <code>[key:: value]</code> / <code>(key:: value)</code> / 独占一行的 <code>key:: value</code>。TASK 支持 <code>WHERE !completed</code>、<code>due</code>、<code>scheduled</code>、<code>priority</code>，点任务行会跳到原文行；CALENDAR 传日期字段，如 <code>CALENDAR due FROM "日记"</code>。表达式列和函数仍可用：length / round / upper / lower / contains / default / join / sum / min / max / date。`;
+const HINT_JS = `DataviewJS：用 JavaScript 调用 <code>dv.pages()</code> / <code>dv.page()</code> / <code>dv.table()</code> / <code>dv.list()</code> / <code>dv.taskList()</code> / <code>dv.header()</code> / <code>dv.paragraph()</code> / <code>dv.date()</code> / <code>dv.io.load()</code>。查询结果支持 <code>.where().sort().limit()</code> 链式调用；支持 <code>async/await</code>，运行超时 8 秒。`;
 
 function escapeHTML(s: string): string {
     return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -17,14 +24,22 @@ function escapeHTML(s: string): string {
 
 export function openPropertyQueryDialog(plugin: Plugin): void {
     let result: PropertyQueryResult | null = null;
+    let jsResult: DataviewJsResult | null = null;
+    let mode: "query" | "js" = "query";
+    let savedQuery = DEFAULT_QUERY;
+    let savedJs = SAMPLE_JS;
     let running = false;
     const now = new Date();
     let calendarMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 
     const dialog = new Dialog({
-        title: "属性查询（Dataview 简化版）",
+        title: "属性查询（Dataview / DataviewJS）",
         content: `<div class="b3-dialog__content syfe-pquery">
-            <div class="syfe-pquery__hint">支持 <code>TABLE [WITHOUT ID]</code> / <code>LIST</code> / <code>TASK</code> / <code>CALENDAR</code>；可接 <code>FROM "目录"</code> 或 <code>FROM #标签</code>、<code>WHERE 字段 = "值" AND 字段2 >= 3</code>（也支持 <code>OR</code>）、<code>FLATTEN 数组字段</code>、<code>GROUP BY 字段</code>、<code>SORT 字段1 DESC, 字段2 ASC</code>、<code>LIMIT 50</code>。字段来自 YAML frontmatter 以及正文内联字段 <code>[key:: value]</code> / <code>(key:: value)</code> / 独占一行的 <code>key:: value</code>。TASK 支持 <code>WHERE !completed</code>、<code>due</code>、<code>scheduled</code>、<code>priority</code>，点任务行会跳到原文行；CALENDAR 传日期字段，如 <code>CALENDAR due FROM "日记"</code>。表达式列和函数仍可用：length / round / upper / lower / contains / default / join / sum / min / max / date。</div>
+            <div class="syfe-pquery__modes">
+                <button type="button" class="b3-button b3-button--text is-active" id="syfe-pquery-mode-query">查询语法</button>
+                <button type="button" class="b3-button b3-button--text" id="syfe-pquery-mode-js">DataviewJS</button>
+            </div>
+            <div class="syfe-pquery__hint" id="syfe-pquery-hint">${HINT_QUERY}</div>
             <textarea class="b3-text-field syfe-pquery__input" id="syfe-pquery-input" spellcheck="false">${escapeHTML(DEFAULT_QUERY)}</textarea>
             <div class="syfe-pquery__actions">
                 <button class="b3-button b3-button--text" id="syfe-pquery-sample">填入示例</button>
@@ -43,6 +58,9 @@ export function openPropertyQueryDialog(plugin: Plugin): void {
     const copyBtn = dialog.element.querySelector("#syfe-pquery-copy") as HTMLButtonElement;
     const statusEl = dialog.element.querySelector("#syfe-pquery-status") as HTMLElement;
     const resultEl = dialog.element.querySelector("#syfe-pquery-result") as HTMLElement;
+    const hintEl = dialog.element.querySelector("#syfe-pquery-hint") as HTMLElement;
+    const modeQueryBtn = dialog.element.querySelector("#syfe-pquery-mode-query") as HTMLButtonElement;
+    const modeJsBtn = dialog.element.querySelector("#syfe-pquery-mode-js") as HTMLButtonElement;
 
     const renderCalendar = () => {
         const days = result?.calendarDays || [];
@@ -101,6 +119,27 @@ export function openPropertyQueryDialog(plugin: Plugin): void {
     };
 
     const render = () => {
+        if (mode === "js") {
+            if (!jsResult) {
+                resultEl.innerHTML = "";
+                return;
+            }
+            const logs = jsResult.logs.length
+                ? `<pre class="syfe-pquery__jslogs">${escapeHTML(jsResult.logs.join("\n"))}</pre>`
+                : "";
+            resultEl.innerHTML = `${logs}<div class="syfe-pquery__jsout">${jsResult.html}</div>`;
+            resultEl.querySelectorAll<HTMLElement>("[data-dv-open]").forEach(el => {
+                el.addEventListener("click", () => {
+                    const path = el.dataset.dvOpen || "";
+                    const line = Number(el.dataset.dvLine) || 0;
+                    if (!path) return;
+                    if (line > 0) setPendingReveal(path, line);
+                    openFileTab(plugin as any, path);
+                    dialog.destroy();
+                });
+            });
+            return;
+        }
         if (!result) {
             resultEl.innerHTML = "";
             return;
@@ -174,6 +213,7 @@ export function openPropertyQueryDialog(plugin: Plugin): void {
         }, 1000);
         statusEl.textContent = "扫描 frontmatter…";
         resultEl.innerHTML = "";
+        jsResult = null;
         try {
             const scan = await scanPropertyNotesCached((done, total) => {
                 progressText = total > 0
@@ -182,6 +222,13 @@ export function openPropertyQueryDialog(plugin: Plugin): void {
                 statusEl.textContent = progressText;
             });
             window.clearInterval(ticker);
+            if (mode === "js") {
+                jsResult = await runDataviewJs(input.value, scan, {timeoutMs: 8000});
+                statusEl.textContent = `JS 执行完成 · 扫描 ${scan.scanned} 篇${jsResult.logs.length ? ` · ${jsResult.logs.length} 条日志` : ""}`;
+                copyBtn.disabled = true;
+                render();
+                return;
+            }
             result = runPropertyQuery(input.value, scan);
             statusEl.textContent = result.query.kind === "calendar"
                 ? `扫描 ${result.scanned} 篇，匹配 ${result.matched} 条日期，跨 ${result.calendarDays?.length || 0} 天`
@@ -192,7 +239,9 @@ export function openPropertyQueryDialog(plugin: Plugin): void {
             render();
         } catch (e) {
             result = null;
+            jsResult = null;
             statusEl.textContent = `查询失败：${(e as Error)?.message || e}`;
+            render();
             showMessage(statusEl.textContent, 5000, "error");
         } finally {
             window.clearInterval(ticker);
@@ -201,13 +250,32 @@ export function openPropertyQueryDialog(plugin: Plugin): void {
         }
     };
 
+    const setMode = (next: "query" | "js") => {
+        if (mode === next) return;
+        if (mode === "js") savedJs = input.value;
+        else savedQuery = input.value;
+        mode = next;
+        modeQueryBtn.classList.toggle("is-active", mode === "query");
+        modeJsBtn.classList.toggle("is-active", mode === "js");
+        hintEl.innerHTML = mode === "js" ? HINT_JS : HINT_QUERY;
+        input.value = mode === "js" ? savedJs : savedQuery;
+        input.placeholder = mode === "js" ? "输入 DataviewJS 脚本…" : "输入 Dataview 查询…";
+        input.classList.toggle("syfe-pquery__input--code", mode === "js");
+        copyBtn.disabled = true;
+        copyBtn.hidden = mode === "js";
+        resultEl.innerHTML = "";
+        statusEl.textContent = "";
+        input.focus();
+    };
+    modeQueryBtn.addEventListener("click", () => setMode("query"));
+    modeJsBtn.addEventListener("click", () => setMode("js"));
     runBtn.addEventListener("click", () => void run());
     sampleBtn.addEventListener("click", () => {
-        input.value = SAMPLE_QUERY;
+        input.value = mode === "js" ? SAMPLE_JS : SAMPLE_QUERY;
         input.focus();
     });
     copyBtn.addEventListener("click", async () => {
-        if (!result) return;
+        if (mode !== "query" || !result) return;
         try {
             await navigator.clipboard.writeText(resultToMarkdown(result));
             showMessage("Markdown 表格已复制", 2500, "info");

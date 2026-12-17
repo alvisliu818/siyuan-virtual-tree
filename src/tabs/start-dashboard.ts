@@ -16,6 +16,13 @@ import {countdownInfo, habitDay, habitStreak, isHabitScheduled, todaySummary} fr
 import {addDays, todayKey} from "../planner/dates";
 import {evaluateExpression, formatCalcValue} from "../utils/calc-expr";
 import {ensureSiyuanLute} from "../utils/lute-guard";
+import {
+    extraCardHTML,
+    handleHearthExtraClick,
+    handleHearthExtraInput,
+    handleHearthExtraKeydown,
+    refreshHearthExtraCards,
+} from "../utils/hearth-extra-cards";
 
 interface DashTaskRow {
     text: string;
@@ -734,7 +741,7 @@ interface DashCardDef {
     title: string;
     hint?: string;
     wide?: boolean;
-    body: () => string;
+    body: (plugin?: any) => string;
 }
 
 const DASH_CARD_DEFS: DashCardDef[] = [
@@ -877,6 +884,27 @@ const DASH_CARD_DEFS: DashCardDef[] = [
         wide: true,
         body: () => `<div id="syfe-dash-heat">${heatmapHTML(cached)}</div>`,
     },
+    // —— Hearth 扩展卡片（0.7.0：21 → 41 张） ——
+    {key: "folders", title: "文件夹", hint: "按顶层目录浏览", body: (p) => extraCardHTML("folders", p)},
+    {key: "bookmarks", title: "书签", hint: "网页书签快速打开", body: (p) => extraCardHTML("bookmarks", p)},
+    {key: "search", title: "搜索", hint: "全库文档标题 / 内容", wide: true, body: (p) => extraCardHTML("search", p)},
+    {key: "daily", title: "今日笔记", hint: "打开 / 创建今日日记", body: (p) => extraCardHTML("daily", p)},
+    {key: "periodic", title: "周期笔记", hint: "本周 / 本月笔记", body: (p) => extraCardHTML("periodic", p)},
+    {key: "links", title: "双链", hint: "引用与反链统计", body: (p) => extraCardHTML("links", p)},
+    {key: "goals", title: "目标", hint: "进行中目标进度", body: (p) => extraCardHTML("goals", p)},
+    {key: "focus", title: "专注", hint: "番茄钟与专注时长", body: (p) => extraCardHTML("focus", p)},
+    {key: "schedule", title: "今日日程", hint: "到期任务与纪念日", body: (p) => extraCardHTML("schedule", p)},
+    {key: "srs", title: "间隔重复", hint: "今日到期闪卡", body: (p) => extraCardHTML("srs", p)},
+    {key: "git", title: "Git 状态", hint: "当前分支与改动", body: (p) => extraCardHTML("git", p)},
+    {key: "dictionary", title: "词典", hint: "英文查词", body: (p) => extraCardHTML("dictionary", p)},
+    {key: "weather", title: "天气", hint: "Open-Meteo 当前与 3 日", body: (p) => extraCardHTML("weather", p)},
+    {key: "rss", title: "RSS 订阅", hint: "RSS / Atom 阅读器", wide: true, body: (p) => extraCardHTML("rss", p)},
+    {key: "market", title: "行情", hint: "股票 / 指数自选", body: (p) => extraCardHTML("market", p)},
+    {key: "web", title: "网页", hint: "内嵌网页 / iframe", wide: true, body: (p) => extraCardHTML("web", p)},
+    {key: "fileview", title: "文件预览", hint: "预览指定 Markdown", wide: true, body: (p) => extraCardHTML("fileview", p)},
+    {key: "slideshow", title: "幻灯片", hint: "Markdown 演示", wide: true, body: (p) => extraCardHTML("slideshow", p)},
+    {key: "templates", title: "模板与快捷入口", hint: "模板库 / 快速添加 / 命令面板", wide: true, body: (p) => extraCardHTML("templates", p)},
+    {key: "pet", title: "宠物", hint: "桌面小宠物，投喂涨经验", body: (p) => extraCardHTML("pet", p)},
 ];
 
 function defaultDashLayout(): DashLayoutItem[] {
@@ -907,6 +935,99 @@ function loadDashLayout(): DashLayoutItem[] {
     }
 }
 
+const DASH_FREE_STORAGE = "syfe-dashboard-free-v1";
+
+interface FreeLayoutState {
+    enabled: boolean;
+    positions: Record<string, {x: number; y: number}>;
+}
+
+function loadFreeState(): FreeLayoutState {
+    try {
+        const raw = JSON.parse(localStorage.getItem(DASH_FREE_STORAGE) || "null");
+        const positions: Record<string, {x: number; y: number}> = {};
+        if (raw && typeof raw.positions === "object" && raw.positions) {
+            for (const key of Object.keys(raw.positions)) {
+                const p = raw.positions[key];
+                if (p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))) {
+                    positions[key] = {x: Number(p.x), y: Number(p.y)};
+                }
+            }
+        }
+        return {enabled: raw?.enabled === true, positions};
+    } catch {
+        return {enabled: false, positions: {}};
+    }
+}
+
+function saveFreeState(st: FreeLayoutState): void {
+    try {
+        localStorage.setItem(DASH_FREE_STORAGE, JSON.stringify(st));
+    } catch {
+        // ignore
+    }
+}
+
+function updateFreeDashHeight(dash: HTMLElement): void {
+    let maxBottom = 0;
+    dash.querySelectorAll<HTMLElement>("[data-dash-card]").forEach(card => {
+        if (card.dataset.hidden === "true") return;
+        maxBottom = Math.max(maxBottom, card.offsetTop + card.offsetHeight);
+    });
+    dash.style.height = `${Math.max(160, maxBottom + 16)}px`;
+}
+
+function applyFreeLayout(dash: HTMLElement | null, st: FreeLayoutState): void {
+    if (!dash) return;
+    const cards = Array.from(dash.querySelectorAll<HTMLElement>("[data-dash-card]"));
+    dash.classList.toggle("is-free", !!st.enabled);
+    const btn = dash.closest(".syfe-start__section")?.querySelector('[data-dash-action="layout-free"]') as HTMLElement | null;
+    if (btn) {
+        btn.textContent = st.enabled ? "流式布局" : "自由画布";
+        btn.classList.toggle("is-active", !!st.enabled);
+    }
+    if (!st.enabled) {
+        cards.forEach(card => {
+            card.style.position = "";
+            card.style.left = "";
+            card.style.top = "";
+            card.style.width = "";
+            card.style.display = "";
+        });
+        dash.style.height = "";
+        dash.style.minHeight = "";
+        return;
+    }
+    const gap = 12;
+    const width = dash.clientWidth || dash.parentElement?.clientWidth || 900;
+    const colW = Math.max(140, Math.floor((width - gap) / 2));
+    let autoY = 0;
+    for (const card of cards) {
+        const key = card.dataset.dashCard || "";
+        const isWide = card.dataset.wide === "true";
+        const hidden = card.dataset.hidden === "true";
+        const w = isWide ? Math.min(width, colW * 2 + gap) : colW;
+        card.style.position = "absolute";
+        card.style.width = `${w}px`;
+        if (hidden) {
+            card.style.display = "none";
+            continue;
+        }
+        card.style.display = "";
+        let pos = st.positions[key];
+        if (!pos) {
+            pos = {x: 0, y: autoY};
+            st.positions[key] = pos;
+            autoY += (card.offsetHeight || 160) + gap;
+        }
+        pos.x = Math.max(0, Math.min(Math.max(0, width - w), pos.x));
+        card.style.left = `${pos.x}px`;
+        card.style.top = `${pos.y}px`;
+    }
+    updateFreeDashHeight(dash);
+    saveFreeState(st);
+}
+
 function saveDashLayoutFromDom(): void {
     const root = document.querySelector(".syfe-start__dash");
     if (!root) return;
@@ -923,22 +1044,23 @@ function saveDashLayoutFromDom(): void {
     } catch {
         // localStorage 不可用时仅在当前页面生效
     }
+    if (root.classList.contains("is-free")) applyFreeLayout(root as HTMLElement, loadFreeState());
 }
 
-function dashCardHTML(def: DashCardDef, item: DashLayoutItem): string {
+function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any): string {
     const hidden = item.hidden;
     const wide = typeof item.wide === "boolean" ? item.wide : !!def.wide;
     const hint = def.hint ? ` <span class="syfe-start__dash-hint">${esc(def.hint)}</span>` : "";
     return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}" data-dash-card="${esc(def.key)}" data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" draggable="false">
         <div class="syfe-dash-card-tools">
-            <span class="syfe-dash-card-drag" title="拖动卡片调整顺序">⠿</span>
+            <span class="syfe-dash-card-drag" title="拖动卡片调整顺序（自由画布下可拖动定位）">⠿</span>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-up" title="上移">↑</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-down" title="下移">↓</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-wide" title="切换单列 / 双列宽度">${wide ? "常规" : "加宽"}</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-hide" title="显示 / 隐藏卡片">${hidden ? "显示" : "隐藏"}</button>
         </div>
         <div class="syfe-start__dash-title">${esc(def.title)}${hint}</div>
-        ${def.body()}
+        ${def.body(plugin)}
     </div>`;
 }
 
@@ -959,9 +1081,14 @@ export function startDashboardSectionHTML(plugin?: any): string {
     const cards = loadDashLayout()
         .map(item => {
             const def = byKey.get(item.key);
-            return def ? dashCardHTML(def, item) : "";
+            return def ? dashCardHTML(def, item, plugin) : "";
         })
         .join("");
+    window.setTimeout(() => {
+        const dash = document.querySelector(".syfe-start__dash") as HTMLElement | null;
+        if (dash) applyFreeLayout(dash, loadFreeState());
+        void refreshHearthExtraCards(plugin);
+    }, 30);
     return `<section class="syfe-start__section" data-section="dashboard">
         <div class="syfe-start__section-head">
             <svg><use xlink:href="#iconCalendar"></use></svg>
@@ -969,6 +1096,7 @@ export function startDashboardSectionHTML(plugin?: any): string {
             <span class="syfe-start__count">${new Date().toLocaleDateString("zh-CN")}</span>
             <span class="syfe-dash-layout-actions">
                 <button class="b3-button b3-button--text syfe-dash-layout-reset" data-dash-action="layout-reset" hidden>恢复默认</button>
+                <button class="b3-button b3-button--text syfe-dash-free-btn" data-dash-action="layout-free" title="自由画布：卡片可任意拖拽定位">自由画布</button>
                 <button class="b3-button b3-button--text syfe-dash-layout-btn" data-dash-action="layout-toggle" title="调整卡片顺序与显隐">布局</button>
             </span>
         </div>
@@ -1104,10 +1232,49 @@ function clearDashDropMarks(root: ParentNode): void {
 
 /** 布局编辑态的卡片拖拽排序（HTML5 DnD，事件委托到新标签页 body，重绘后仍生效）。 */
 export function bindStartDashboardDrag(root: HTMLElement): void {
+    const initialDash = root.querySelector(".syfe-start__dash") as HTMLElement | null;
+    if (initialDash) applyFreeLayout(initialDash, loadFreeState());
+    root.addEventListener("pointerdown", (e: PointerEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (!target || target.closest("button,input,select,textarea,a,[contenteditable='true']")) return;
+        const handle = target.closest(".syfe-dash-card-drag") as HTMLElement | null;
+        const card = handle?.closest("[data-dash-card]") as HTMLElement | null;
+        const dash = card?.closest(".syfe-start__dash") as HTMLElement | null;
+        if (!handle || !card || !dash?.classList.contains("is-free")) return;
+        e.preventDefault();
+        const st = loadFreeState();
+        const key = card.dataset.dashCard || "";
+        const origX = card.offsetLeft;
+        const origY = card.offsetTop;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        card.classList.add("is-free-dragging");
+        const onMove = (ev: PointerEvent) => {
+            const nx = Math.max(0, origX + ev.clientX - startX);
+            const ny = Math.max(0, origY + ev.clientY - startY);
+            card.style.left = `${nx}px`;
+            card.style.top = `${ny}px`;
+            updateFreeDashHeight(dash);
+        };
+        const onUp = () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            card.classList.remove("is-free-dragging");
+            st.positions[key] = {x: card.offsetLeft, y: card.offsetTop};
+            saveFreeState(st);
+            updateFreeDashHeight(dash);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+    });
     root.addEventListener("dragstart", (e: DragEvent) => {
         const target = e.target as HTMLElement | null;
         const card = target?.closest("[data-dash-card]") as HTMLElement | null;
         const dash = card?.closest(".syfe-start__dash") as HTMLElement | null;
+        if (dash?.classList.contains("is-free")) {
+            e.preventDefault();
+            return;
+        }
         if (!card || !dash?.classList.contains("is-editing")) return;
         if (target?.closest("button,input,select,textarea,a,[contenteditable='true']")) {
             e.preventDefault();
@@ -1167,6 +1334,7 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
 export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     root.addEventListener("input", (e: Event) => {
         const target = e.target as HTMLElement | null;
+        if (target && handleHearthExtraInput(target)) return;
         const noteInput = target?.closest?.("[data-dash-note-input]") as HTMLTextAreaElement | null;
         if (noteInput) {
             writeNoteText(noteInput.value);
@@ -1198,6 +1366,7 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
         }
     });
     root.addEventListener("keydown", (e: KeyboardEvent) => {
+        if (handleHearthExtraKeydown(e)) return;
         const target = e.target as HTMLElement | null;
         if (!target?.matches?.("[data-dash-query-input]")) return;
         if (e.key !== "Enter") return;
@@ -1208,9 +1377,42 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
 
 /** 「今日概览」内的点击：最近修改一行 → 打开对应文档。 */
 export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
+    if (handleHearthExtraClick(e, plugin)) return true;
     const actionEl = (e.target as HTMLElement).closest("[data-dash-action]") as HTMLElement | null;
     if (actionEl) {
         const action = actionEl.dataset.dashAction || "";
+        if (action === "layout-free") {
+            const section = actionEl.closest(".syfe-start__section");
+            const dash = section?.querySelector(".syfe-start__dash") as HTMLElement | null;
+            if (!dash) return true;
+            const st = loadFreeState();
+            if (!st.enabled) {
+                const dashRect = dash.getBoundingClientRect();
+                const gap = 12;
+                const width = dash.clientWidth || dashRect.width || 900;
+                const colW = Math.max(140, Math.floor((width - gap) / 2));
+                st.positions = {};
+                let autoY = 0;
+                dash.querySelectorAll<HTMLElement>("[data-dash-card]").forEach(card => {
+                    const key = card.dataset.dashCard || "";
+                    const r = card.getBoundingClientRect();
+                    const isWide = card.dataset.wide === "true";
+                    const w = isWide ? Math.min(width, colW * 2 + gap) : colW;
+                    if (card.dataset.hidden === "true" || !r.width || !r.height) return;
+                    const x = Math.round(r.left - dashRect.left);
+                    let y = Math.round(r.top - dashRect.top);
+                    if (!Number.isFinite(y) || y < 0) y = autoY;
+                    st.positions[key] = {x: Math.max(0, Math.min(Math.max(0, width - w), x)), y: Math.max(0, y)};
+                    autoY = Math.max(autoY, y + Math.round(r.height) + gap);
+                });
+                st.enabled = true;
+            } else {
+                st.enabled = false;
+            }
+            saveFreeState(st);
+            applyFreeLayout(dash, st);
+            return true;
+        }
         if (action === "layout-toggle") {
             const section = actionEl.closest(".syfe-start__section");
             const dash = section?.querySelector(".syfe-start__dash") as HTMLElement | null;
@@ -1242,6 +1444,12 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
                 if (wideBtn) wideBtn.textContent = item.wide ? "常规" : "加宽";
                 root.appendChild(card);
             }
+            try {
+                localStorage.removeItem(DASH_FREE_STORAGE);
+            } catch {
+                // ignore
+            }
+            applyFreeLayout(root, loadFreeState());
             saveDashLayoutFromDom();
             return true;
         }

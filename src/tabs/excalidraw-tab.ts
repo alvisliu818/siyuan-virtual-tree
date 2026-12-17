@@ -18,6 +18,7 @@ import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {openSiyuanDocById} from "../components/siyuan-new-doc";
 import {resolveWikilink} from "../utils/wikilink";
+import {builtinExcalidrawLibraryItems} from "../utils/excalidraw-builtin-library";
 
 export interface IPluginForExcalidrawTab {
     app: any;
@@ -363,6 +364,8 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
         <button class="b3-button b3-button--text" data-excalidraw-action="import-library" title="从 .excalidrawlib / .json 文件导入素材库（合并到现有素材）">导入库</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="url-library" title="从公开链接（.excalidrawlib / .json）导入在线素材库">链接导入</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="export-library" title="导出当前素材库为 .excalidrawlib 文件">导出库</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="builtin-library" title="打开内置素材模板目录（流程图 / 基础形状 / 标注 / 布局）">模板</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="script" title="打开 Excalidraw 脚本控制台，批量操作画布元素">脚本</button>
         <input type="file" data-excalidraw-import-input accept=".excalidrawlib,.json,application/json" hidden>
         <button class="b3-button b3-button--text" data-excalidraw-action="source" title="在 Markdown 源码模式查看这个 .excalidraw.md" hidden>源码</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="edit" title="进入编辑模式" hidden>编辑</button>
@@ -394,6 +397,8 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             const importLibraryButton = this.element.querySelector('[data-excalidraw-action="import-library"]') as HTMLButtonElement;
             const urlLibraryButton = this.element.querySelector('[data-excalidraw-action="url-library"]') as HTMLButtonElement;
             const exportLibraryButton = this.element.querySelector('[data-excalidraw-action="export-library"]') as HTMLButtonElement;
+            const builtinLibraryButton = this.element.querySelector('[data-excalidraw-action="builtin-library"]') as HTMLButtonElement;
+            const scriptButton = this.element.querySelector('[data-excalidraw-action="script"]') as HTMLButtonElement;
             const importLibraryInput = this.element.querySelector("[data-excalidraw-import-input]") as HTMLInputElement;
             const sourceButton = this.element.querySelector('[data-excalidraw-action="source"]') as HTMLButtonElement;
             const setStatus = (text: string, isError = false) => {
@@ -554,13 +559,14 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     return;
                 }
                 if (msg.type === "scene" || msg.type === "export-data" || msg.type === "export-error"
-                    || msg.type === "library-imported" || msg.type === "library-imported-error") {
+                    || msg.type === "library-imported" || msg.type === "library-imported-error"
+                    || msg.type === "script-result" || msg.type === "script-error") {
                     const item = pending.get(String(msg.requestId || ""));
                     if (!item) return;
                     pending.delete(String(msg.requestId || ""));
                     window.clearTimeout(item.timer);
-                    if (msg.type === "export-error" || msg.type === "library-imported-error") {
-                        item.reject(new Error(String(msg.message || (msg.type === "export-error" ? "导出失败" : "导入素材库失败"))));
+                    if (msg.type === "export-error" || msg.type === "library-imported-error" || msg.type === "script-error") {
+                        item.reject(new Error(String(msg.message || (msg.type === "export-error" ? "导出失败" : msg.type === "script-error" ? "脚本执行失败" : "导入素材库失败"))));
                     } else {
                         item.resolve(msg);
                     }
@@ -706,6 +712,146 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     })();
                 });
             });
+            builtinLibraryButton.addEventListener("click", () => {
+                if (!ready) {
+                    showMessage("Excalidraw 还没有加载完成", 3000, "error");
+                    return;
+                }
+                const items = builtinExcalidrawLibraryItems();
+                const toItem = (it: any) => ({
+                    id: it.id,
+                    status: it.status,
+                    created: it.created,
+                    name: it.name,
+                    elements: it.elements,
+                    files: it.files,
+                });
+                const categories = Array.from(new Set(items.map(it => it.category)));
+                const dlg = new Dialog({
+                    title: "内置素材模板",
+                    width: "640px",
+                    height: "580px",
+                    content: `<div class="b3-dialog__content syfe-ex-builtin">
+                        <div class="syfe-ex-builtin__head">
+                            <span class="syfe-ex-builtin__hint">点击单个模板导入，或一次导入全部 ${items.length} 组模板到素材库。</span>
+                            <button class="b3-button b3-button--outline" data-builtin-all>导入全部</button>
+                        </div>
+                        ${categories.map(cat => `<div class="syfe-ex-builtin__cat">${escapeHtml(cat)}</div>
+                            <div class="syfe-ex-builtin__grid">${items.filter(it => it.category === cat).map(it => `
+                                <button class="syfe-ex-builtin__item" data-builtin-id="${escapeHtml(it.id)}">
+                                    <span class="syfe-ex-builtin__name">${escapeHtml(it.name)}</span>
+                                    <span class="syfe-ex-builtin__meta">${it.elements.length} 个元素</span>
+                                </button>`).join("")}</div>`).join("")}
+                    </div>`,
+                });
+                const root = dlg.element;
+                root.querySelectorAll<HTMLButtonElement>("[data-builtin-id]").forEach(btn => {
+                    btn.addEventListener("click", () => {
+                        const it = items.find(x => x.id === btn.dataset.builtinId);
+                        if (!it) return;
+                        btn.disabled = true;
+                        void runLibraryImport([toItem(it)], "模板").then(() => {
+                            showMessage(`已导入模板「${it.name}」`, 2200, "info");
+                        }).catch(e => {
+                            showMessage(`导入模板失败：${(e as Error)?.message || e}`, 5000, "error");
+                        }).finally(() => {
+                            btn.disabled = false;
+                        });
+                    });
+                });
+                root.querySelector("[data-builtin-all]")?.addEventListener("click", (ev) => {
+                    const btn = ev.currentTarget as HTMLButtonElement;
+                    btn.disabled = true;
+                    void runLibraryImport(items.map(toItem), "内置模板").then(() => {
+                        showMessage(`已导入全部 ${items.length} 组模板`, 2500, "info");
+                        dlg.destroy();
+                    }).catch(e => {
+                        showMessage(`导入模板失败：${(e as Error)?.message || e}`, 5000, "error");
+                        btn.disabled = false;
+                    });
+                });
+            });
+            scriptButton.addEventListener("click", () => {
+                if (!ready) {
+                    showMessage("Excalidraw 还没有加载完成", 3000, "error");
+                    return;
+                }
+                const samples: Array<{name: string; code: string}> = [
+                    {
+                        name: "统计当前画布",
+                        code: `const els = ea.getElements();\nconst counts = {};\nfor (const el of els) counts[el.type] = (counts[el.type] || 0) + 1;\nconsole.log("元素总数", els.length);\nconsole.log("类型分布", counts);\nea.scrollToFit();`,
+                    },
+                    {
+                        name: "添加标题卡片",
+                        code: `const els = ea.getElements();\nconst x = els.length ? Math.max(...els.map(e => (e.x || 0) + (e.width || 0))) + 60 : 0;\nconst y = 0;\nea.addRect(x, y, 280, 130, {backgroundColor: "#e7f5ff", strokeColor: "#1971c2", rounded: true});\nea.addText("脚本生成的卡片", x + 20, y + 20, {fontSize: 22});\nea.addText("由 Excalidraw 脚本控制台创建", x + 20, y + 64, {fontSize: 14, strokeColor: "#495057"});\nea.scrollToFit();\nconsole.log("已添加 1 张卡片");`,
+                    },
+                    {
+                        name: "批量修改矩形颜色",
+                        code: `const n = ea.updateElements(el => el.type === "rectangle", {strokeColor: "#1971c2", strokeWidth: 3});\nconsole.log("已更新矩形", n, "个");`,
+                    },
+                    {
+                        name: "给选中元素加编号",
+                        code: `const selected = ea.getSelectedElements();\nif (!selected.length) {\n  console.log("请先在画布上选中元素");\n} else {\n  selected.forEach((el, i) => {\n    ea.addText(String(i + 1), (el.x || 0) + 6, (el.y || 0) - 24, {fontSize: 16, strokeColor: "#e03131"});\n  });\n  console.log("已编号", selected.length, "个元素");\n}`,
+                    },
+                ];
+                const dlg = new Dialog({
+                    title: "Excalidraw 脚本控制台",
+                    width: "760px",
+                    content: `<div class="b3-dialog__content syfe-ex-script">
+                        <div class="syfe-ex-script__hint">脚本在画布 iframe 内运行，可 <code>await</code>；通过 <code>ea</code> 批量读写元素：<code>getElements()</code> / <code>addRect()</code> / <code>addText()</code> / <code>addArrow()</code> / <code>updateElements()</code> / <code>deleteElements()</code> / <code>select()</code> / <code>exportSVG()</code>。修改会自动标记为未保存并触发自动保存。</div>
+                        <div class="syfe-ex-script__samples">
+                            <span>示例</span>
+                            <select class="b3-select" data-script-sample-select>
+                                ${samples.map((s, i) => `<option value="${i}">${escapeHtml(s.name)}</option>`).join("")}
+                            </select>
+                            <button class="b3-button b3-button--text" data-script-sample>填入</button>
+                        </div>
+                        <textarea class="b3-text-field syfe-ex-script__input" data-script-input spellcheck="false"></textarea>
+                        <div class="syfe-ex-script__actions">
+                            <button class="b3-button b3-button--outline" data-script-run>运行</button>
+                            <button class="b3-button b3-button--text" data-script-close>关闭</button>
+                        </div>
+                        <pre class="syfe-ex-script__output" data-script-output>就绪。</pre>
+                    </div>`,
+                });
+                const root = dlg.element;
+                const inputEl = root.querySelector("[data-script-input]") as HTMLTextAreaElement;
+                const selectEl = root.querySelector("[data-script-sample-select]") as HTMLSelectElement;
+                const outputEl = root.querySelector("[data-script-output]") as HTMLElement;
+                const runSciptBtn = root.querySelector("[data-script-run]") as HTMLButtonElement;
+                inputEl.value = samples[0].code;
+                selectEl.addEventListener("change", () => {
+                    inputEl.value = samples[Number(selectEl.value) || 0]?.code || "";
+                });
+                root.querySelector("[data-script-sample]")?.addEventListener("click", () => {
+                    inputEl.value = samples[Number(selectEl.value) || 0]?.code || "";
+                    inputEl.focus();
+                });
+                root.querySelector("[data-script-close]")?.addEventListener("click", () => dlg.destroy());
+                runSciptBtn.addEventListener("click", () => {
+                    runSciptBtn.disabled = true;
+                    outputEl.textContent = "运行中…";
+                    outputEl.classList.remove("is-error");
+                    void (async () => {
+                        try {
+                            const response = await pendingRequest({type: "run-script", script: inputEl.value}, 30000);
+                            const logs = Array.isArray(response?.logs) ? response.logs : [];
+                            const parts: string[] = [];
+                            if (logs.length) parts.push(logs.join("\n"));
+                            if (response?.result) parts.push(`返回值：${response.result}`);
+                            parts.push(response?.changed ? "✓ 已应用到画布（自动保存已触发）" : "✓ 执行完成（未修改画布）");
+                            outputEl.textContent = parts.join("\n");
+                            showMessage(response?.changed ? "脚本已应用" : "脚本执行完成", 2200, "info");
+                        } catch (e) {
+                            outputEl.classList.add("is-error");
+                            outputEl.textContent = `执行失败：${(e as Error)?.message || e}`;
+                        } finally {
+                            runSciptBtn.disabled = false;
+                        }
+                    })();
+                });
+                window.setTimeout(() => inputEl.focus(), 30);
+            });
             exportLibraryButton.addEventListener("click", () => {
                 void (async () => {
                     try {
@@ -755,6 +901,8 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 importLibraryButton.hidden = false;
                 urlLibraryButton.hidden = false;
                 exportLibraryButton.hidden = false;
+                builtinLibraryButton.hidden = false;
+                scriptButton.hidden = false;
                 iframe.contentWindow?.postMessage({type: "set-view-mode", value: false}, "*");
                 promotePreviewTab(this);
             });
@@ -766,6 +914,8 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 importLibraryButton.hidden = true;
                 urlLibraryButton.hidden = true;
                 exportLibraryButton.hidden = true;
+                builtinLibraryButton.hidden = true;
+                scriptButton.hidden = true;
             }
 
             (this as any)._syfeExcalidrawCleanup = () => {
