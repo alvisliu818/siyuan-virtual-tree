@@ -49,7 +49,7 @@ import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
 import {createLanDetailLogTabConfig, openLanDetailLogTab, repairOrphanLanLogTabs} from "./tabs/lan-detail-log-tab";
 import {cleanupSystemShareStaging} from "./utils/system-share";
 import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
-import {switchDashboardIndex, switchDashboardRelative} from "./tabs/start-dashboard";
+import {openDashboardCardQuickDialog, switchDashboardIndex, switchDashboardRelative} from "./tabs/start-dashboard";
 import {createJournalsTabConfig, openJournals, repairOrphanJournalsTabs} from "./tabs/journals-tab";
 import {JOURNALS_CONFIG_CHANGED_EVENT} from "./journals/view";
 import {createTerminalTabConfig, openTerminalTab, applyTerminalStatusBarVisibility} from "./tabs/terminal-tab";
@@ -1476,6 +1476,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "startHome",
             hotkey: "",
             callback: () => this.openStart(),
+        });
+        this.addCommand({
+            langKey: "focusBoardSearch",
+            hotkey: "",
+            callback: () => {
+                this.openStart();
+                window.setTimeout(() => {
+                    const input = document.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
+                    if (!input) {
+                        showMessage("搜索卡片已隐藏，请先在看板布局中显示它", 2600, "info");
+                        return;
+                    }
+                    input.scrollIntoView({block: "center", behavior: "smooth"});
+                    input.focus();
+                    input.select();
+                }, 260);
+            },
+        });
+        this.addCommand({
+            langKey: "openCard",
+            hotkey: "",
+            callback: () => {
+                this.openStart();
+                window.setTimeout(() => openDashboardCardQuickDialog(this), 260);
+            },
         });
         const openDashboardAt = (index: number) => {
             this.openStart();
