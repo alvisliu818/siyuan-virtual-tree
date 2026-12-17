@@ -9,6 +9,69 @@ import type {Plugin} from "siyuan";
 
 export const DAILY_LOG_STORAGE = "daily-log.json";
 
+export type CheckinKey = "mood" | "energy" | "connection" | "stress";
+
+export interface CheckinOption {
+    value: string;
+    label: string;
+    emoji: string;
+    color: string;
+}
+
+export interface CheckinQuestion {
+    key: CheckinKey;
+    name: string;
+    options: CheckinOption[];
+}
+
+const RED = "#ef4444", ORANGE = "#f59e0b", YELLOW = "#eab308", LIME = "#84cc16", GREEN = "#16a34a";
+
+/** 日记快速打卡（Momentum Journal 的四维检查：心情 / 精力 / 连接 / 压力）。 */
+export const CHECKIN_QUESTIONS: CheckinQuestion[] = [
+    {
+        key: "mood", name: "心情",
+        options: [
+            {value: "awful", label: "很糟", emoji: "😞", color: RED},
+            {value: "low", label: "低落", emoji: "😕", color: ORANGE},
+            {value: "ok", label: "一般", emoji: "😐", color: YELLOW},
+            {value: "good", label: "不错", emoji: "🙂", color: LIME},
+            {value: "great", label: "很好", emoji: "😄", color: GREEN},
+        ],
+    },
+    {
+        key: "energy", name: "精力",
+        options: [
+            {value: "low", label: "低", emoji: "🪫", color: RED},
+            {value: "medium", label: "中", emoji: "😐", color: YELLOW},
+            {value: "high", label: "高", emoji: "⚡", color: GREEN},
+        ],
+    },
+    {
+        key: "connection", name: "连接",
+        options: [
+            {value: "distant", label: "疏离", emoji: "😔", color: RED},
+            {value: "ok", label: "一般", emoji: "😐", color: YELLOW},
+            {value: "close", label: "亲近", emoji: "🙂", color: LIME},
+            {value: "very-close", label: "很亲近", emoji: "🥰", color: GREEN},
+        ],
+    },
+    {
+        key: "stress", name: "压力",
+        options: [
+            {value: "calm", label: "平静", emoji: "😌", color: GREEN},
+            {value: "neutral", label: "一般", emoji: "😐", color: YELLOW},
+            {value: "tense", label: "紧绷", emoji: "😟", color: ORANGE},
+            {value: "stressed", label: "压力大", emoji: "😣", color: RED},
+        ],
+    },
+];
+
+export function checkinOption(key: CheckinKey | string, value: string | undefined): CheckinOption | undefined {
+    return CHECKIN_QUESTIONS.find(q => q.key === key)?.options.find(o => o.value === value);
+}
+
+const MOOD_SCORE: Record<string, number> = {awful: 1, low: 2, ok: 3, good: 4, great: 5};
+
 export interface DailyLogEntry {
     /** YYYY-MM-DD */
     date: string;
@@ -24,6 +87,13 @@ export interface DailyLogEntry {
     sleepHours?: number;
     /** 饮水(毫升) */
     waterMl?: number;
+    /** 四维快速打卡（值见 CHECKIN_QUESTIONS） */
+    mood?: string;
+    energy?: string;
+    connection?: string;
+    stress?: string;
+    /** 当天使用的日记模板 id（仅作标记） */
+    template?: string;
     note?: string;
 }
 
@@ -43,8 +113,12 @@ export interface DailyLogSummary {
     totalSleepHours: number;
     avgSleepHours: number | null;
     totalWaterMl: number;
+    /** 平均心情(1-5, 只统计填了心情的天) */
+    moodAvg: number | null;
+    /** 四维打卡各选项天数 */
+    checkinCounts: Record<CheckinKey, Record<string, number>>;
     /** 按日期升序的每日序列(没有记录的日期补 0,便于画条) */
-    series: Array<{date: string; exerciseMin: number; studyMin: number; expense: number; weight: number | null; sleepHours: number | null; waterMl: number}>;
+    series: Array<{date: string; exerciseMin: number; studyMin: number; expense: number; weight: number | null; sleepHours: number | null; waterMl: number; mood: string | null; energy: string | null; connection: string | null; stress: string | null}>;
 }
 
 function isDateKey(s: string): boolean {
@@ -96,12 +170,20 @@ export function normalizeEntry(raw: Partial<DailyLogEntry>): DailyLogEntry | nul
     if (expense !== undefined && expense > 0) entry.expense = expense;
     if (sleep !== undefined && sleep > 0) entry.sleepHours = Math.min(24, Math.round(sleep * 10) / 10);
     if (water !== undefined && water > 0) entry.waterMl = Math.round(water);
+    for (const q of CHECKIN_QUESTIONS) {
+        const value = String((raw as any)[q.key] || "").trim();
+        if (q.options.some(o => o.value === value)) (entry as any)[q.key] = value;
+    }
+    const template = String(raw.template || "").trim();
+    if (template) entry.template = template.slice(0, 40);
     const note = String(raw.note || "").trim();
     if (note) entry.note = note.slice(0, 200);
-    // 一个数字都没填、也没备注 → 视为空记录(相当于删除)
+    // 一个数字都没填、没有心情打卡、也没备注 → 视为空记录(相当于删除)
     if (entry.weight === undefined && entry.exerciseMin === undefined
         && entry.studyMin === undefined && entry.expense === undefined
-        && entry.sleepHours === undefined && entry.waterMl === undefined && !entry.note) {
+        && entry.sleepHours === undefined && entry.waterMl === undefined
+        && entry.mood === undefined && entry.energy === undefined
+        && entry.connection === undefined && entry.stress === undefined && !entry.note) {
         return null;
     }
     return entry;
@@ -175,6 +257,9 @@ export function summarizeLogs(entries: DailyLogEntry[], days: number, today: str
     let totalSleepHours = 0;
     let sleepCount = 0;
     let totalWaterMl = 0;
+    const checkinCounts: DailyLogSummary["checkinCounts"] = {mood: {}, energy: {}, connection: {}, stress: {}};
+    let moodSum = 0;
+    let moodCount = 0;
     for (let i = 0; i < span; i++) {
         const date = addDaysOf(from, i);
         const entry = map.get(date);
@@ -196,7 +281,21 @@ export function summarizeLogs(entries: DailyLogEntry[], days: number, today: str
             sleepCount++;
         }
         totalWaterMl += waterMl;
-        series.push({date, exerciseMin, studyMin, expense, weight, sleepHours, waterMl});
+        const mood = entry?.mood || null;
+        const energy = entry?.energy || null;
+        const connection = entry?.connection || null;
+        const stress = entry?.stress || null;
+        for (const q of CHECKIN_QUESTIONS) {
+            const v = (entry as any)?.[q.key];
+            if (v && q.options.some(o => o.value === v)) {
+                checkinCounts[q.key][v] = (checkinCounts[q.key][v] || 0) + 1;
+            }
+        }
+        if (mood && MOOD_SCORE[mood]) {
+            moodSum += MOOD_SCORE[mood];
+            moodCount++;
+        }
+        series.push({date, exerciseMin, studyMin, expense, weight, sleepHours, waterMl, mood, energy, connection, stress});
     }
     return {
         days: span,
@@ -208,6 +307,8 @@ export function summarizeLogs(entries: DailyLogEntry[], days: number, today: str
         totalSleepHours: Math.round(totalSleepHours * 10) / 10,
         avgSleepHours: sleepCount ? Math.round((totalSleepHours / sleepCount) * 10) / 10 : null,
         totalWaterMl,
+        moodAvg: moodCount ? Math.round((moodSum / moodCount) * 10) / 10 : null,
+        checkinCounts,
         series,
     };
 }

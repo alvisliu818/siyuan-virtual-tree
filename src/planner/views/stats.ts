@@ -15,7 +15,7 @@ import {
 import {addDays, formatCN, formatDuration, formatHumanDuration, todayKey} from "../dates";
 import {escapeHTML, ringHTML} from "../ui-common";
 import {barChartSVG, clockProgressSVG, donutChartSVG, donutLegendHTML, horizontalBarsSVG, lineChartSVG, radarChartSVG, ringProgressSVG, scatterChartSVG, treemapHTML} from "../../utils/charts";
-import {dailyLogStreak, listDailyLogs, summarizeLogs, type DailyLogEntry} from "../../utils/daily-log";
+import {CHECKIN_QUESTIONS, dailyLogStreak, listDailyLogs, summarizeLogs, type DailyLogEntry} from "../../utils/daily-log";
 
 let statsLogs: DailyLogEntry[] | null = null;
 let statsLogsLoading = false;
@@ -108,6 +108,17 @@ function dailyLogChartsHTML(logs: DailyLogEntry[] | null, days: number): string 
     const scatterCell = scatterPoints.length >= 2
         ? cell("睡眠 × 体重", scatterChartSVG(scatterPoints, {width: 240, height: 126, color: "#7048e8", xLabel: "睡眠", yLabel: "体重"}))
         : "";
+    const moodOptions = CHECKIN_QUESTIONS.find(q => q.key === "mood")?.options || [];
+    const moodCounts = summary.checkinCounts.mood || {};
+    const moodSegments = moodOptions
+        .filter(o => (moodCounts[o.value] || 0) > 0)
+        .map(o => ({label: `${o.emoji} ${o.label}`, value: moodCounts[o.value], color: o.color}));
+    const moodCell = moodSegments.length
+        ? cell("心情分布", `<div class="syfe-pl__donutrow syfe-pl__mooddonut">
+                ${donutChartSVG(moodSegments, {size: 108, thickness: 15, centerLabel: summary.moodAvg !== null ? `${summary.moodAvg}/5` : "—", centerSub: "平均心情"})}
+                <div class="syfe-pl__donutside">${donutLegendHTML(moodSegments)}</div>
+            </div>`)
+        : "";
     return `<div class="syfe-pl__minicharts">
         ${cell("体重 (kg)", lineChartSVG(series.map(s => ({label: s.date.slice(5), value: s.weight})), {width: 240, height: 116, color: "#1971c2", unit: " kg"}))}
         ${cell("睡眠 (h)", lineChartSVG(series.map(s => ({label: s.date.slice(5), value: s.sleepHours})), {width: 240, height: 116, color: "#7048e8", unit: " h"}))}
@@ -116,8 +127,9 @@ function dailyLogChartsHTML(logs: DailyLogEntry[] | null, days: number): string 
         ${cell("饮水 (ml)", barChartSVG(series.map(s => ({label: s.date.slice(8), value: s.waterMl})), {width: 240, height: 116, color: "#1098ad", unit: " ml"}))}
         ${cell("支出 (元)", barChartSVG(series.map(s => ({label: s.date.slice(8), value: s.expense})), {width: 240, height: 116, color: "#e8590c", unit: " 元"}))}
         ${scatterCell}
+        ${moodCell}
     </div>
-    <div class="syfe-pl__small syfe-pl__legend">近 ${span} 天：记录 ${summary.loggedDays} 天 · 连续 ${dailyLogStreak(logs, today)} 天 · 平均睡眠 ${summary.avgSleepHours === null ? "—" : `${summary.avgSleepHours}h`} · 总运动 ${summary.totalExerciseMin} 分钟</div>`;
+    <div class="syfe-pl__small syfe-pl__legend">近 ${span} 天：记录 ${summary.loggedDays} 天 · 连续 ${dailyLogStreak(logs, today)} 天 · 平均睡眠 ${summary.avgSleepHours === null ? "—" : `${summary.avgSleepHours}h`} · 平均心情 ${summary.moodAvg === null ? "—" : `${summary.moodAvg}/5`} · 总运动 ${summary.totalExerciseMin} 分钟</div>`;
 }
 
 async function ensureStatsLogs(ctx: ViewCtx, days: number): Promise<void> {

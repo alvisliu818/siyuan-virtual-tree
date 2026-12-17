@@ -8,9 +8,11 @@
 //   - 滚动到哪一段才加载哪一段的正文，避免一次拉几十篇文档拖慢面板。
 import {Dialog, Protyle, showMessage} from "siyuan";
 import {getDocBlockDOM, sanitizeProtyleDOM} from "../api/block-io";
+import {insertBlockAtDocTop} from "../api/file";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {
     ensureJournalDoc,
+    findJournalDoc,
     JournalDoc,
     JournalTarget,
     journalDateLabel,
@@ -21,6 +23,8 @@ import {
     localDateKey,
     resolveJournalTarget,
 } from "./core";
+import {CHECKIN_QUESTIONS, listDailyLogs, saveDailyLog, type CheckinKey} from "../utils/daily-log";
+import {BUILTIN_JOURNAL_TEMPLATES, findJournalTemplate, renderJournalTemplateBody} from "../utils/journal-template";
 
 export interface IPluginForJournals {
     app: any;
@@ -135,6 +139,115 @@ function mountBackfillDialog(plugin: IPluginForJournals, view: JournalViewHandle
     input.focus();
 }
 
+function mountJournalTemplateDialog(plugin: IPluginForJournals, view: JournalViewHandle, target: JournalTarget): void {
+    const today = localDateKey();
+    let selectedTemplateId = BUILTIN_JOURNAL_TEMPLATES[0]?.id || "five-minute";
+    const answers: Partial<Record<CheckinKey, string>> = {};
+    const dialog = new Dialog({
+        title: "用模板写日志",
+        width: "640px",
+        content: `
+            <div class="b3-dialog__content syfe-journal-tpl">
+                <div class="syfe-journal-tpl__date">
+                    <label>日期 <input class="b3-text-field" type="date" id="syfe-journal-tpl-date" value="${today}"></label>
+                    <span class="syfe-journal-tpl__path" id="syfe-journal-tpl-path"></span>
+                </div>
+                <div class="syfe-journal-tpl__section">选择模板</div>
+                <div class="syfe-journal-tpl__grid" id="syfe-journal-tpl-grid">
+                    ${BUILTIN_JOURNAL_TEMPLATES.map(t => `<button type="button" class="syfe-journal-tpl__card${t.id === selectedTemplateId ? " is-active" : ""}" data-tpl-id="${escapeHTML(t.id)}">
+                        <span class="syfe-journal-tpl__emoji">${t.emoji}</span>
+                        <span class="syfe-journal-tpl__name">${escapeHTML(t.name)}</span>
+                        <span class="syfe-journal-tpl__desc">${escapeHTML(t.description)}</span>
+                    </button>`).join("")}
+                </div>
+                <div class="syfe-journal-tpl__section">快速打卡（可选）</div>
+                <div class="syfe-journal-tpl__checkin" id="syfe-journal-tpl-checkin">
+                    ${CHECKIN_QUESTIONS.map(q => `<div class="syfe-journal-tpl__qrow">
+                        <span class="syfe-journal-tpl__qlabel">${escapeHTML(q.name)}</span>
+                        <span class="syfe-journal-tpl__qopts">${q.options.map(o => `<button type="button" class="syfe-journal-tpl__chip" data-tpl-key="${q.key}" data-tpl-val="${escapeHTML(o.value)}" style="--chip-color:${o.color}" title="${escapeHTML(q.name)}：${escapeHTML(o.label)}">${o.emoji} ${escapeHTML(o.label)}</button>`).join("")}</span>
+                    </div>`).join("")}
+                </div>
+                <div class="syfe-journal-tpl__hint">新建日志会按所选模板生成正文并保存打卡；如果该日期已有日志，只定位、不覆盖已有正文。</div>
+            </div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" id="syfe-journal-tpl-cancel">取消</button>
+                <button class="b3-button b3-button--text" id="syfe-journal-tpl-ok">创建并定位</button>
+            </div>`,
+    });
+    const root = dialog.element;
+    const dateInput = root.querySelector("#syfe-journal-tpl-date") as HTMLInputElement;
+    const pathEl = root.querySelector("#syfe-journal-tpl-path") as HTMLElement;
+    const gridEl = root.querySelector("#syfe-journal-tpl-grid") as HTMLElement;
+    const checkinEl = root.querySelector("#syfe-journal-tpl-checkin") as HTMLElement;
+    const syncPath = () => {
+        pathEl.textContent = journalDocHPath(target, String(dateInput.value || today));
+    };
+    syncPath();
+    dateInput.addEventListener("input", syncPath);
+    gridEl.addEventListener("click", (ev) => {
+        const card = (ev.target as HTMLElement).closest("[data-tpl-id]") as HTMLElement | null;
+        if (!card?.dataset.tplId) return;
+        selectedTemplateId = card.dataset.tplId;
+        gridEl.querySelectorAll("[data-tpl-id]").forEach(el => el.classList.toggle("is-active", (el as HTMLElement).dataset.tplId === selectedTemplateId));
+    });
+    checkinEl.addEventListener("click", (ev) => {
+        const chip = (ev.target as HTMLElement).closest("[data-tpl-key]") as HTMLElement | null;
+        if (!chip) return;
+        const key = chip.dataset.tplKey as CheckinKey;
+        const value = chip.dataset.tplVal || "";
+        if (!key || !value) return;
+        answers[key] = answers[key] === value ? undefined : value;
+        checkinEl.querySelectorAll(`[data-tpl-key="${key}"]`).forEach(el => {
+            el.classList.toggle("is-active", (el as HTMLElement).dataset.tplVal === (answers[key] || ""));
+        });
+    });
+    const close = () => dialog.destroy();
+    const submit = async () => {
+        const dateKey = String(dateInput.value || "").trim() || today;
+        const ok = root.querySelector("#syfe-journal-tpl-ok") as HTMLButtonElement;
+        ok.disabled = true;
+        try {
+            const existed = !!(await findJournalDoc(target, dateKey));
+            const doc = await ensureJournalDoc(target, dateKey);
+            const tpl = findJournalTemplate(selectedTemplateId) || BUILTIN_JOURNAL_TEMPLATES[0];
+            if (!existed && tpl) {
+                await insertBlockAtDocTop(doc.id, renderJournalTemplateBody(tpl, dateKey, answers));
+            }
+            const logs = await listDailyLogs(plugin as any);
+            const existing = logs.find(e => e.date === dateKey);
+            const hasAnswers = Object.values(answers).some(Boolean);
+            if (hasAnswers || existing) {
+                const picked: Partial<Record<CheckinKey, string>> = {};
+                for (const q of CHECKIN_QUESTIONS) {
+                    const value = answers[q.key] || (existing as any)?.[q.key];
+                    if (value) picked[q.key] = value;
+                }
+                await saveDailyLog(plugin as any, {
+                    ...(existing || {date: dateKey}),
+                    date: dateKey,
+                    ...picked,
+                    template: existed ? existing?.template : selectedTemplateId,
+                });
+            }
+            close();
+            await view.refresh();
+            await view.scrollToDate(dateKey);
+            showMessage(existed ? "已定位到当天已有日志（未覆盖正文）" : `已创建日志：${tpl?.name || selectedTemplateId}`, 2600, "info");
+        } catch (e) {
+            ok.disabled = false;
+            showMessage(`创建模板日志失败：${e}`, 4000, "error");
+        }
+    };
+    root.querySelector("#syfe-journal-tpl-ok")!.addEventListener("click", () => void submit());
+    root.querySelector("#syfe-journal-tpl-cancel")!.addEventListener("click", close);
+    dateInput.addEventListener("keydown", (e: KeyboardEvent) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            void submit();
+        }
+    });
+}
+
 /**
  * 把日志流挂到 host。返回句柄供页签/Dock 在 destroy 时释放监听与 Observer。
  */
@@ -183,6 +296,9 @@ export function mountJournalsView(
                 </button>
                 <button class="b3-button b3-button--text syfe-journal__btn" data-journal-action="backfill" title="补写某一天">
                     <svg><use xlink:href="#iconAdd"></use></svg>补写
+                </button>
+                <button class="b3-button b3-button--text syfe-journal__btn syfe-journal__btn--tpl" data-journal-action="template" title="用模板写日志（含快速打卡）">
+                    <svg><use xlink:href="#iconEdit"></use></svg>模板
                 </button>
                 <button class="syfe-journal__icon-btn syfe-journal__sort-btn" data-journal-action="sort" title="切换时间顺序" aria-label="切换时间顺序">
                     <span class="syfe-journal__sort-label">倒序 ${sortDot(true)}</span>
@@ -546,6 +662,8 @@ export function mountJournalsView(
             void createToday();
         } else if (action === "backfill") {
             if (state.target) mountBackfillDialog(plugin, handle, state.target);
+        } else if (action === "template") {
+            if (state.target) mountJournalTemplateDialog(plugin, handle, state.target);
         } else if (action === "sort") {
             state.newestFirst = !state.newestFirst;
             sortLabel.textContent = `${state.newestFirst ? "倒序" : "正序"} ${sortDot(state.newestFirst)}`;

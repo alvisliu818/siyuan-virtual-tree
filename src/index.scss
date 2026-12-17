@@ -22540,3 +22540,339 @@ span.syfe-cm-properties__star {
     font-size: 11px;
     opacity: 0.85;
 }
+
+/* ==== 日记快速打卡 + 心情月历（Momentum Journal 并入每日记录） ==== */
+.syfe-dlog__checkin {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 8px 0 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-surface, var(--b3-theme-background));
+}
+
+.syfe-dlog__checkin-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.syfe-dlog__checkin-label {
+    width: 42px;
+    flex: none;
+    font-size: 12px;
+    opacity: 0.72;
+}
+
+.syfe-dlog__checkin-opts {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.syfe-dlog__checkin-chip {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.syfe-dlog__checkin-chip:hover {
+    border-color: var(--chip-color);
+}
+
+.syfe-dlog__checkin-chip.is-active {
+    background: var(--chip-color);
+    border-color: var(--chip-color);
+    color: #fff;
+    font-weight: 600;
+}
+
+.syfe-dlog__checkin-summary {
+    margin: 8px 0 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-surface, var(--b3-theme-background));
+}
+
+.syfe-dlog__cs-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+
+.syfe-dlog__cs-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.syfe-dlog__cs-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+}
+
+.syfe-dlog__cs-label {
+    width: 42px;
+    opacity: 0.68;
+    flex: none;
+}
+
+.syfe-dlog__cs-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--chip-color) 18%, transparent);
+    border: 1px solid color-mix(in srgb, var(--chip-color) 45%, transparent);
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-dlog__muted {
+    font-size: 11px;
+    opacity: 0.58;
+}
+
+.syfe-dlog__calendar {
+    margin: 8px 0 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-surface, var(--b3-theme-background));
+}
+
+.syfe-dlog__calhead {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+    font-size: 13px;
+}
+
+.syfe-dlog__calhead .b3-button {
+    padding: 0 6px;
+    min-width: 24px;
+    font-size: 16px;
+    line-height: 1.2;
+}
+
+.syfe-dlog__calweek,
+.syfe-dlog__calgrid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 4px;
+}
+
+.syfe-dlog__calweek {
+    margin-bottom: 4px;
+    text-align: center;
+    font-size: 11px;
+    opacity: 0.55;
+}
+
+.syfe-dlog__calcell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 30px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    font-size: 12px;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-dlog__calcell.is-empty {
+    cursor: default;
+    visibility: hidden;
+}
+
+.syfe-dlog__calcell:not(.is-empty):hover {
+    border-color: var(--b3-theme-primary);
+}
+
+.syfe-dlog__calcell.has-entry:not([style]) {
+    background: color-mix(in srgb, var(--b3-theme-primary) 12%, transparent);
+}
+
+.syfe-dlog__calcell.is-today {
+    box-shadow: inset 0 0 0 2px var(--b3-theme-primary);
+    font-weight: 700;
+}
+
+.syfe-dlog__calcell.is-selected {
+    outline: 2px solid var(--b3-theme-primary);
+    outline-offset: 1px;
+}
+
+.syfe-dlog__moodcell {
+    min-width: 34px;
+    letter-spacing: 1px;
+}
+
+/* ==== 日志模板选择 + 快速打卡（Momentum Journal 模板并入日志流） ==== */
+.syfe-journal-tpl__date {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    margin-bottom: 10px;
+}
+
+.syfe-journal-tpl__date label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.syfe-journal-tpl__date input {
+    width: 140px;
+}
+
+.syfe-journal-tpl__path {
+    opacity: 0.62;
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 320px;
+}
+
+.syfe-journal-tpl__section {
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0.72;
+    margin: 10px 0 6px;
+}
+
+.syfe-journal-tpl__grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.syfe-journal-tpl__card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    padding: 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 9px;
+    background: var(--b3-theme-surface, var(--b3-theme-background));
+    color: var(--b3-theme-on-background);
+    text-align: left;
+    cursor: pointer;
+}
+
+.syfe-journal-tpl__card:hover {
+    border-color: var(--b3-theme-primary);
+}
+
+.syfe-journal-tpl__card.is-active {
+    border-color: var(--b3-theme-primary);
+    box-shadow: inset 0 0 0 1px var(--b3-theme-primary);
+    background: color-mix(in srgb, var(--b3-theme-primary) 10%, var(--b3-theme-surface, transparent));
+}
+
+.syfe-journal-tpl__emoji {
+    font-size: 18px;
+}
+
+.syfe-journal-tpl__name {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.syfe-journal-tpl__desc {
+    font-size: 11px;
+    opacity: 0.62;
+    line-height: 1.4;
+}
+
+.syfe-journal-tpl__checkin {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 9px;
+}
+
+.syfe-journal-tpl__qrow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.syfe-journal-tpl__qlabel {
+    width: 38px;
+    flex: none;
+    font-size: 12px;
+    opacity: 0.7;
+}
+
+.syfe-journal-tpl__qopts {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.syfe-journal-tpl__chip {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    cursor: pointer;
+}
+
+.syfe-journal-tpl__chip:hover {
+    border-color: var(--chip-color);
+}
+
+.syfe-journal-tpl__chip.is-active {
+    background: var(--chip-color);
+    border-color: var(--chip-color);
+    color: #fff;
+    font-weight: 600;
+}
+
+.syfe-journal-tpl__hint {
+    margin-top: 10px;
+    font-size: 11px;
+    opacity: 0.58;
+    line-height: 1.5;
+}
+
+.syfe-pl__mooddonut {
+    justify-content: center;
+    gap: 10px;
+}
+
+@media (max-width: 560px) {
+    .syfe-journal-tpl__grid {
+        grid-template-columns: 1fr;
+    }
+}

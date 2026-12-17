@@ -13,7 +13,10 @@ import {
     dailyLogStreak,
     todayKeyOf,
     addDaysOf,
+    CHECKIN_QUESTIONS,
+    checkinOption,
     type DailyLogEntry,
+    type CheckinKey,
 } from "../utils/daily-log";
 import {barChartSVG, lineChartSVG} from "../utils/charts";
 
@@ -101,11 +104,13 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
     let entries: DailyLogEntry[] = [];
     let chartMetric: ChartView = "weight";
     let chartStyle: ChartStyle = "line";
+    let calMonth = todayKeyOf().slice(0, 7);
+    const checkin: Record<CheckinKey, string> = {mood: "", energy: "", connection: "", stress: ""};
 
     const dialog = new Dialog({
-        title: "每日记录（体重 / 运动 / 学习 / 支出 / 睡眠 / 饮水）",
-        width: "900px",
-        height: "78vh",
+        title: "每日记录（体重 / 运动 / 学习 / 支出 / 睡眠 / 饮水 / 心情）",
+        width: "920px",
+        height: "82vh",
         content: `<div class="b3-dialog__content syfe-dlog">
             <div class="syfe-dlog__form">
                 <label class="syfe-dlog__field"><span>日期</span><input type="date" class="b3-text-field" data-role="date"></label>
@@ -116,6 +121,7 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 <label class="syfe-dlog__field"><span>睡眠 小时</span><input type="number" step="0.1" min="0" max="24" class="b3-text-field" data-role="sleep" placeholder="—"></label>
                 <label class="syfe-dlog__field"><span>饮水 ml</span><input type="number" step="50" min="0" class="b3-text-field" data-role="water" placeholder="—"></label>
             </div>
+            <div class="syfe-dlog__checkin" data-role="checkin"></div>
             <input class="b3-text-field fn__block syfe-dlog__note" data-role="note" placeholder="备注（可选，一行）">
             <div class="syfe-dlog__actions">
                 <button class="b3-button b3-button--outline" data-role="save">保存这天的记录</button>
@@ -124,6 +130,8 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 <div class="syfe-dlog__ranges"></div>
             </div>
             <div class="syfe-dlog__summary"></div>
+            <div class="syfe-dlog__checkin-summary"></div>
+            <div class="syfe-dlog__calendar"></div>
             <div class="syfe-dlog__chart-tabs">
                 ${CHART_METRICS.map(m => `<button class="b3-button b3-button--text" data-metric="${m.key}">${m.label}</button>`).join("")}
                 <button class="b3-button b3-button--text" data-metric="all">全部</button>
@@ -151,8 +159,79 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
     const chartEl = root.querySelector(".syfe-dlog__chart") as HTMLElement;
     const listEl = root.querySelector(".syfe-dlog__list") as HTMLElement;
     const rangesEl = root.querySelector(".syfe-dlog__ranges") as HTMLElement;
+    const checkinEl = root.querySelector('[data-role="checkin"]') as HTMLElement;
+    const checkinSummaryEl = root.querySelector(".syfe-dlog__checkin-summary") as HTMLElement;
+    const calendarEl = root.querySelector(".syfe-dlog__calendar") as HTMLElement;
 
     dateEl.value = todayKeyOf();
+
+    const renderCheckin = () => {
+        checkinEl.innerHTML = CHECKIN_QUESTIONS.map(q => `<div class="syfe-dlog__checkin-row">
+            <span class="syfe-dlog__checkin-label">${escapeHTML(q.name)}</span>
+            <span class="syfe-dlog__checkin-opts">${q.options.map(o => `<button type="button" class="syfe-dlog__checkin-chip${checkin[q.key] === o.value ? " is-active" : ""}" data-checkin-key="${q.key}" data-checkin-value="${escapeHTML(o.value)}" style="--chip-color:${o.color}" title="${escapeHTML(q.name)}：${escapeHTML(o.label)}">${o.emoji} ${escapeHTML(o.label)}</button>`).join("")}</span>
+        </div>`).join("");
+    };
+    renderCheckin();
+    checkinEl.addEventListener("click", (ev) => {
+        const btn = (ev.target as HTMLElement).closest("[data-checkin-key]") as HTMLElement | null;
+        if (!btn) return;
+        const key = btn.dataset.checkinKey as CheckinKey;
+        const value = btn.dataset.checkinValue || "";
+        if (!key || !value) return;
+        checkin[key] = checkin[key] === value ? "" : value;
+        renderCheckin();
+    });
+
+    const renderCalendar = () => {
+        if (!/^\d{4}-\d{2}$/.test(calMonth)) calMonth = todayKeyOf().slice(0, 7);
+        const [y, m] = calMonth.split("-").map(Number);
+        const firstDow = new Date(y, m - 1, 1).getDay(); // 0=周日
+        const lead = (firstDow + 6) % 7; // 周一为一周开始
+        const total = new Date(y, m, 0).getDate();
+        const today = todayKeyOf();
+        const byDate = new Map(entries.map(e => [e.date, e]));
+        let cells = "";
+        for (let i = 0; i < lead; i++) cells += `<span class="syfe-dlog__calcell is-empty"></span>`;
+        for (let d = 1; d <= total; d++) {
+            const key = `${calMonth}-${String(d).padStart(2, "0")}`;
+            const entry = byDate.get(key);
+            const moodOpt = checkinOption("mood", entry?.mood);
+            const style = moodOpt ? ` style="background:${moodOpt.color};color:#fff"` : "";
+            const cls = ["syfe-dlog__calcell"];
+            if (key === today) cls.push("is-today");
+            if (key === dateEl.value) cls.push("is-selected");
+            if (entry) cls.push("has-entry");
+            const tip = `${key}${moodOpt ? ` ${moodOpt.emoji}${moodOpt.label}` : entry ? " 已记录" : ""}`;
+            cells += `<button type="button" class="${cls.join(" ")}" data-cal-date="${key}"${style} title="${escapeHTML(tip)}">${d}</button>`;
+        }
+        calendarEl.innerHTML = `<div class="syfe-dlog__calhead">
+                <button type="button" class="b3-button b3-button--text" data-cal-nav="-1" title="上个月">‹</button>
+                <b>${y} 年 ${m} 月</b>
+                <button type="button" class="b3-button b3-button--text" data-cal-nav="1" title="下个月">›</button>
+                <span class="fn__flex-1"></span>
+                <span class="syfe-dlog__muted">按心情着色，点击日期查看 / 编辑</span>
+            </div>
+            <div class="syfe-dlog__calweek">${["一", "二", "三", "四", "五", "六", "日"].map(x => `<span>${x}</span>`).join("")}</div>
+            <div class="syfe-dlog__calgrid">${cells}</div>`;
+    };
+
+    const shiftCalendarMonth = (delta: number) => {
+        const [y, m] = calMonth.split("-").map(Number);
+        const d = new Date(y, m - 1 + delta, 1);
+        calMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+        renderCalendar();
+    };
+
+    calendarEl.addEventListener("click", (ev) => {
+        const target = ev.target as HTMLElement;
+        const nav = target.closest("[data-cal-nav]") as HTMLElement | null;
+        if (nav) {
+            shiftCalendarMonth(Number(nav.dataset.calNav) || 0);
+            return;
+        }
+        const day = target.closest("[data-cal-date]") as HTMLElement | null;
+        if (day?.dataset.calDate) loadDate(day.dataset.calDate);
+    });
 
     const fillForm = (entry: DailyLogEntry | undefined) => {
         weightEl.value = entry?.weight !== undefined ? String(entry.weight) : "";
@@ -162,6 +241,11 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
         sleepEl.value = entry?.sleepHours !== undefined ? String(entry.sleepHours) : "";
         waterEl.value = entry?.waterMl !== undefined ? String(entry.waterMl) : "";
         noteEl.value = entry?.note || "";
+        for (const q of CHECKIN_QUESTIONS) {
+            const value = entry ? String((entry as any)[q.key] || "") : "";
+            checkin[q.key] = q.options.some(o => o.value === value) ? value : "";
+        }
+        renderCheckin();
     };
 
     const render = () => {
@@ -198,6 +282,22 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 ? `<span class="syfe-dlog__delta-label">较前 ${range} 天</span>${deltaText("运动", summary.totalExerciseMin, prevExercise, " 分钟")}${deltaText("学习", summary.totalStudyMin, prevStudy, " 分钟")}${deltaText("支出", summary.totalExpense, prevExpense, " 元")}${deltaText("睡眠", summary.totalSleepHours, prevSleep, " 小时")}${deltaText("饮水", summary.totalWaterMl, prevWater, " ml")}`
                 : `<span class="syfe-dlog__delta-label">前 ${range} 天没有记录，暂无对比</span>`}</div>`;
 
+        const checkinStats = CHECKIN_QUESTIONS.map(q => {
+            const counts = summary.checkinCounts[q.key] || {};
+            const items = q.options
+                .filter(o => (counts[o.value] || 0) > 0)
+                .map(o => `<span class="syfe-dlog__cs-chip" style="--chip-color:${o.color}" title="${escapeHTML(q.name)}：${escapeHTML(o.label)} ${counts[o.value]} 天">${o.emoji} ${counts[o.value]}</span>`)
+                .join("");
+            if (!items) return "";
+            return `<div class="syfe-dlog__cs-row"><span class="syfe-dlog__cs-label">${escapeHTML(q.name)}</span>${items}</div>`;
+        }).filter(Boolean).join("");
+        checkinSummaryEl.innerHTML = `<div class="syfe-dlog__cs-head">
+                <span>近 ${range} 天状态打卡</span>
+                ${summary.moodAvg !== null ? `<span>平均心情 <b>${summary.moodAvg}/5</b></span>` : `<span class="syfe-dlog__muted">还没有心情打卡</span>`}
+            </div>
+            ${checkinStats ? `<div class="syfe-dlog__cs-rows">${checkinStats}</div>` : ""}`;
+        renderCalendar();
+
         chartEl.innerHTML = chartMetric === "all"
             ? `<div class="syfe-dlog__chart-multi">${CHART_METRICS.map(m => metricTrend(summary.series, m.key, 320, 110, chartStyle)).join("")}</div>`
             : metricTrend(summary.series, chartMetric, 680, 150, chartStyle);
@@ -213,6 +313,15 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
             const entry = entries.find(e => e.date === cell.date);
             const exPct = Math.round((cell.exerciseMin / maxExercise) * 100);
             const stPct = Math.round((cell.studyMin / maxStudy) * 100);
+            const moodOpt = checkinOption("mood", entry?.mood);
+            const energyOpt = checkinOption("energy", entry?.energy);
+            const statusTitle = CHECKIN_QUESTIONS
+                .map(q => {
+                    const opt = checkinOption(q.key, entry ? (entry as any)[q.key] : undefined);
+                    return opt ? `${q.name}: ${opt.label}` : "";
+                })
+                .filter(Boolean)
+                .join(" · ");
             return `<div class="syfe-dlog__row${entry ? "" : " is-empty"}" data-date="${cell.date}">
                 <span class="syfe-dlog__date">${cell.date.slice(5)}</span>
                 <span class="syfe-dlog__bars">
@@ -225,6 +334,7 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 <span class="syfe-dlog__cell">${cell.expense ? cell.expense + " 元" : ""}</span>
                 <span class="syfe-dlog__cell">${cell.sleepHours !== null ? cell.sleepHours + " h" : ""}</span>
                 <span class="syfe-dlog__cell">${cell.waterMl ? cell.waterMl + " ml" : ""}</span>
+                <span class="syfe-dlog__cell syfe-dlog__moodcell" title="${escapeHTML(statusTitle)}">${moodOpt ? moodOpt.emoji : ""}${energyOpt ? energyOpt.emoji : ""}</span>
                 <span class="syfe-dlog__note-cell" title="${escapeHTML(entry?.note || "")}">${escapeHTML(entry?.note || "")}</span>
                 <button class="b3-button b3-button--text syfe-dlog__del" data-role="del" ${entry ? "" : "disabled"}>删</button>
             </div>`;
@@ -234,6 +344,7 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 <span class="syfe-dlog__cell">运动</span><span class="syfe-dlog__cell">学习</span>
                 <span class="syfe-dlog__cell">体重</span><span class="syfe-dlog__cell">支出</span>
                 <span class="syfe-dlog__cell">睡眠</span><span class="syfe-dlog__cell">饮水</span>
+                <span class="syfe-dlog__cell">状态</span>
                 <span class="syfe-dlog__note-cell">备注</span><span></span>
             </div>${rows || '<div class="syfe-dlog__empty">这段时间还没有记录</div>'}`;
 
@@ -249,7 +360,10 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
 
     const loadDate = (date: string) => {
         dateEl.value = date;
+        const month = date.slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(month)) calMonth = month;
         fillForm(entries.find(e => e.date === date));
+        renderCalendar();
     };
 
     dateEl.addEventListener("change", () => loadDate(dateEl.value || todayKeyOf()));
@@ -261,8 +375,8 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
         }
         const cell = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
         const lines = [
-            ["date", "weight", "exerciseMin", "studyMin", "expense", "sleepHours", "waterMl", "note"].map(cell).join(","),
-            ...rows.map(e => [e.date, e.weight ?? "", e.exerciseMin ?? "", e.studyMin ?? "", e.expense ?? "", e.sleepHours ?? "", e.waterMl ?? "", e.note ?? ""].map(cell).join(",")),
+            ["date", "weight", "exerciseMin", "studyMin", "expense", "sleepHours", "waterMl", "mood", "energy", "connection", "stress", "note"].map(cell).join(","),
+            ...rows.map(e => [e.date, e.weight ?? "", e.exerciseMin ?? "", e.studyMin ?? "", e.expense ?? "", e.sleepHours ?? "", e.waterMl ?? "", e.mood ?? "", e.energy ?? "", e.connection ?? "", e.stress ?? "", e.note ?? ""].map(cell).join(",")),
         ];
         const blob = new Blob([`\ufeff${lines.join("\r\n")}`], {type: "text/csv;charset=utf-8"});
         const url = URL.createObjectURL(blob);
@@ -287,6 +401,10 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 expense: expenseEl.value ? Number(expenseEl.value) : undefined,
                 sleepHours: sleepEl.value ? Number(sleepEl.value) : undefined,
                 waterMl: waterEl.value ? Number(waterEl.value) : undefined,
+                mood: checkin.mood || undefined,
+                energy: checkin.energy || undefined,
+                connection: checkin.connection || undefined,
+                stress: checkin.stress || undefined,
                 note: noteEl.value,
             });
             await reload();
