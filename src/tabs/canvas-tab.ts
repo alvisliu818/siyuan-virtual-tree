@@ -170,6 +170,13 @@ interface CanvasUiSettings {
     defaultEdgeLineStyle: "solid" | "dashed" | "dotted" | "invisible";
     defaultEdgeShape: "auto" | "straight" | "step" | "astar";
     slideTransitionIntensity: number;
+    alignNewNodesToGrid: boolean;
+    autoFileNodeEdges: boolean;
+    autoFileNodeEdgesKey: string;
+    presentArrowKeys: boolean;
+    presentPgUpPgDown: boolean;
+    presentDirectionalNav: boolean;
+    presentFullscreenEnabled: boolean;
 }
 
 const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
@@ -202,6 +209,13 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     defaultEdgeLineStyle: "solid",
     defaultEdgeShape: "auto",
     slideTransitionIntensity: 1.25,
+    alignNewNodesToGrid: true,
+    autoFileNodeEdges: false,
+    autoFileNodeEdgesKey: "canvas-edges",
+    presentArrowKeys: true,
+    presentPgUpPgDown: true,
+    presentDirectionalNav: true,
+    presentFullscreenEnabled: true,
 };
 
 function loadCanvasUiSettings(): CanvasUiSettings {
@@ -251,6 +265,13 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             defaultEdgeLineStyle: edgeLine as CanvasUiSettings["defaultEdgeLineStyle"],
             defaultEdgeShape: edgeShape as CanvasUiSettings["defaultEdgeShape"],
             slideTransitionIntensity: Number.isFinite(Number(raw.slideTransitionIntensity)) ? Math.max(0.25, Math.min(3, Math.round(Number(raw.slideTransitionIntensity) * 100) / 100)) : DEFAULT_CANVAS_UI_SETTINGS.slideTransitionIntensity,
+            alignNewNodesToGrid: raw.alignNewNodesToGrid === undefined ? DEFAULT_CANVAS_UI_SETTINGS.alignNewNodesToGrid : !!raw.alignNewNodesToGrid,
+            autoFileNodeEdges: !!raw.autoFileNodeEdges,
+            autoFileNodeEdgesKey: typeof raw.autoFileNodeEdgesKey === "string" && raw.autoFileNodeEdgesKey.trim() ? raw.autoFileNodeEdgesKey.trim().slice(0, 64) : DEFAULT_CANVAS_UI_SETTINGS.autoFileNodeEdgesKey,
+            presentArrowKeys: raw.presentArrowKeys === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentArrowKeys : !!raw.presentArrowKeys,
+            presentPgUpPgDown: raw.presentPgUpPgDown === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentPgUpPgDown : !!raw.presentPgUpPgDown,
+            presentDirectionalNav: raw.presentDirectionalNav === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentDirectionalNav : !!raw.presentDirectionalNav,
+            presentFullscreenEnabled: raw.presentFullscreenEnabled === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentFullscreenEnabled : !!raw.presentFullscreenEnabled,
         };
     } catch {
         return {...DEFAULT_CANVAS_UI_SETTINGS};
@@ -340,6 +361,50 @@ export function normalizeCanvas(raw: any): {data: CanvasData; root: any} {
         return edge;
     }) : [];
     return {data: {nodes, edges}, root: {...root, nodes, edges}};
+}
+
+/** 从 Markdown YAML frontmatter 中指定键提取 [[双链]] 目标（支持行内数组与多行列表）。 */
+function parseFrontmatterLinkTargets(rawText: string, key: string): string[] {
+    const text = String(rawText || "").replace(/^\uFEFF/, "");
+    const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+    if (!m) return [];
+    const lines = m[1].split(/\r?\n/);
+    let collecting = false;
+    const block: string[] = [];
+    for (const line of lines) {
+        if (/^\S/.test(line)) {
+            if (collecting) break;
+            const kv = line.match(/^([^\s:#][^:]*?)\s*:\s*(.*)$/);
+            if (kv && kv[1].trim() === key) {
+                collecting = true;
+                block.push(kv[2] || "");
+            }
+        } else if (collecting) {
+            block.push(line);
+        }
+    }
+    if (!collecting) return [];
+    const targets: string[] = [];
+    const re = /\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(block.join("\n")))) {
+        const target = match[1].trim();
+        if (target) targets.push(target);
+    }
+    return Array.from(new Set(targets));
+}
+
+function canvasLinkTargetMatchesNode(target: string, file: string): boolean {
+    const norm = (s: string) => s.replace(/\\/g, "/").replace(/^\.?\//, "").replace(/\/+/g, "/").trim().toLowerCase();
+    const stripExt = (s: string) => s.replace(/\.(md|markdown|canvas)$/i, "");
+    const t = norm(target);
+    const f = norm(file);
+    if (!t || !f) return false;
+    const tNo = stripExt(t);
+    const fNo = stripExt(f);
+    if (fNo === tNo || fNo.endsWith("/" + tNo)) return true;
+    if (!t.includes("/")) return basename(fNo) === basename(tNo);
+    return false;
 }
 
 export interface CanvasSlide {
@@ -1151,6 +1216,7 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                     <label class="syfe-canvas__export-row"><span>演示翻页过渡强度（0.25–3）</span><input class="b3-text-field" type="number" min="0.25" max="3" step="0.05" value="${current.slideTransitionIntensity}" data-role="canvas-set-slide-intensity" /></label>
                     <label class="syfe-canvas__export-row"><span>最小节点尺寸（px，40–400）</span><input class="b3-text-field" type="number" min="40" max="400" step="2" value="${current.minNodeSize}" data-role="canvas-set-min-size" /></label>
                     <label class="syfe-canvas__export-row"><span>最大节点宽度（px，-1 不限）</span><input class="b3-text-field" type="number" min="-1" max="2000" step="10" value="${current.maxNodeWidth}" data-role="canvas-set-max-w" /></label>
+                    <label class="syfe-canvas__export-row"><span>文件节点自动连线 frontmatter 键名</span><input class="b3-text-field" type="text" maxlength="64" value="${escapeHtml(current.autoFileNodeEdgesKey)}" data-role="canvas-set-auto-key" /></label>
                     <label class="syfe-canvas__export-row"><span>新建文本节点默认形状</span>
                         <select class="b3-select" data-role="canvas-set-text-shape">
                             <option value="rectangle"${current.defaultTextShape === "rectangle" ? " selected" : ""}>圆角矩形</option>
@@ -1205,6 +1271,12 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-autodef"${current.autoResizeByDefault ? " checked" : ""} /><span>新建文本节点默认开启自动适应高度</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-fixed-font"${current.disableFontSizeRelativeToZoom ? " checked" : ""} /><span>缩放时固定节点字号（文字不随画布缩放变大变小，始终保持屏幕字号）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-hide-grid"${current.hideGridWhenReadonly ? " checked" : ""} /><span>只读模式下隐藏背景网格</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-align-new"${current.alignNewNodesToGrid ? " checked" : ""} /><span>新建节点位置自动对齐 24px 网格（拖动吸附关闭时也生效）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-auto-edges"${current.autoFileNodeEdges ? " checked" : ""} /><span>打开画布时根据文件节点 frontmatter 自动建立文件节点连线</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-arrows"${current.presentArrowKeys ? " checked" : ""} /><span>演示支持方向键翻页</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-pg"${current.presentPgUpPgDown ? " checked" : ""} /><span>演示支持 PageUp / PageDown 翻页</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-dir"${current.presentDirectionalNav ? " checked" : ""} /><span>演示方向键按空间方向跳转最近一页（关闭则按顺序上一页/下一页）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-fs"${current.presentFullscreenEnabled ? " checked" : ""} /><span>演示允许切换全屏（F 键与全屏按钮）</span></label>
                 <div class="syfe-canvas__settings-note">设置保存在本机。新建默认样式与尺寸限制仅影响之后创建/调整的节点与连线；固定字号、只读隐藏网格与演示参数立即生效。</div>
             </div>
             <div class="b3-dialog__action">
@@ -1265,6 +1337,13 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                     const n = Number(q("canvas-set-slide-intensity")?.value);
                     return Number.isFinite(n) ? Math.max(0.25, Math.min(3, Math.round(n * 100) / 100)) : current.slideTransitionIntensity;
                 })(),
+                alignNewNodesToGrid: !!(q("canvas-set-align-new") as HTMLInputElement | null)?.checked,
+                autoFileNodeEdges: !!(q("canvas-set-auto-edges") as HTMLInputElement | null)?.checked,
+                autoFileNodeEdgesKey: String(q("canvas-set-auto-key")?.value || "canvas-edges").trim().slice(0, 64) || "canvas-edges",
+                presentArrowKeys: !!(q("canvas-set-pres-arrows") as HTMLInputElement | null)?.checked,
+                presentPgUpPgDown: !!(q("canvas-set-pres-pg") as HTMLInputElement | null)?.checked,
+                presentDirectionalNav: !!(q("canvas-set-pres-dir") as HTMLInputElement | null)?.checked,
+                presentFullscreenEnabled: !!(q("canvas-set-pres-fs") as HTMLInputElement | null)?.checked,
             };
             finish(next);
         });
@@ -2108,6 +2187,9 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                                 renderAll();
                             }});
                         }
+                        if (node.type === "file" && canvasUiSettings.autoFileNodeEdges) {
+                            menu.addItem({id: "sync-file-edges", label: "同步文件节点自动连线（frontmatter）", click: () => void syncAutoFileNodeEdges(true)});
+                        }
                         if (node.type === "file" && /\.pdf$/i.test(node.file || "")) {
                             menu.addItem({id: "pdf-annotate", label: "添加 PDF 批注卡…", click: () => void (async () => {
                                 const pageInput = await promptCanvasInput("PDF 批注页码", "输入 PDF 页码（从 1 开始）", "1");
@@ -2300,7 +2382,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         return {x: maxX + 40, y: minY};
                     })()
                     : centerWorld(w, h);
-                const node: CanvasNode = {id: newId("n"), type, x: snapVal(pos.x), y: snapVal(pos.y), width: w, height: h, ...patch};
+                const alignPos = (v: number) => cfg.alignNewNodesToGrid ? Math.round(v / GRID) * GRID : Math.round(v);
+                const node: CanvasNode = {id: newId("n"), type, x: alignPos(pos.x), y: alignPos(pos.y), width: w, height: h, ...patch};
                 if (type === "text" && node.color === undefined && cfg.defaultTextColor) node.color = cfg.defaultTextColor;
                 if (type === "text") {
                     if (node.shape === undefined && cfg.defaultTextShape !== "rectangle") node.shape = cfg.defaultTextShape;
@@ -2317,6 +2400,60 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 markDirty();
                 renderAll();
                 return node;
+            };
+
+            /** 读取文件节点 frontmatter 中配置的双链目标，为画布中已存在的文件节点补充连线。 */
+            const syncAutoFileNodeEdges = async (announce = false): Promise<number> => {
+                if (readOnly) return 0;
+                const key = canvasUiSettings.autoFileNodeEdgesKey || "canvas-edges";
+                const fileNodes = data.nodes.filter((n) => n.type === "file" && n.file);
+                if (fileNodes.length < 2) return 0;
+                const targetsByNode = new Map<string, string[]>();
+                await Promise.all(fileNodes.map(async (n) => {
+                    const targetPath = resolveCanvasFilePath(path, n.file || "");
+                    try {
+                        const text = await readTextFile(targetPath);
+                        targetsByNode.set(n.id, parseFrontmatterLinkTargets(text, key));
+                    } catch {
+                        targetsByNode.set(n.id, []);
+                    }
+                }));
+                if (disposed) return 0;
+                let added = 0;
+                const alreadyConnected = (a: string, b: string) => data.edges.some((e) => (e.fromNode === a && e.toNode === b) || (e.fromNode === b && e.toNode === a));
+                for (const src of fileNodes) {
+                    const targets = targetsByNode.get(src.id) || [];
+                    for (const target of targets) {
+                        for (const dst of fileNodes) {
+                            if (dst.id === src.id || !canvasLinkTargetMatchesNode(target, dst.file || "")) continue;
+                            if (alreadyConnected(src.id, dst.id)) continue;
+                            const dir = canvasUiSettings.defaultEdgeDirection;
+                            const edge: CanvasEdge = {
+                                id: newId("e"),
+                                fromNode: src.id,
+                                fromSide: "right",
+                                toNode: dst.id,
+                                toSide: "left",
+                                fromEnd: dir === "bi" ? "arrow" : "none",
+                                toEnd: dir === "none" ? "none" : "arrow",
+                            };
+                            if (canvasUiSettings.defaultEdgeFloating) edge.floating = true;
+                            if (canvasUiSettings.defaultEdgeLineStyle !== "solid") edge.lineStyle = canvasUiSettings.defaultEdgeLineStyle;
+                            if (canvasUiSettings.defaultEdgeShape !== "auto") edge.shape = canvasUiSettings.defaultEdgeShape;
+                            if (canvasUiSettings.defaultEdgeColor) edge.color = canvasUiSettings.defaultEdgeColor;
+                            data.edges.push(edge);
+                            added++;
+                        }
+                    }
+                }
+                if (added) {
+                    markDirty();
+                    renderAll();
+                    if (announce) showMessage(`已根据 frontmatter 自动补充 ${added} 条文件节点连线`, 2400, "info");
+                } else if (announce) {
+                    showMessage("文件节点自动连线：没有需要补充的连线", 1800, "info");
+                }
+                return added;
             };
 
             const deleteSelection = () => {
@@ -3212,7 +3349,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     <button class="b3-button b3-button--text" data-present-nav="prev" title="上一页（←）">‹ 上一页</button>
                     <span class="syfe-canvas__present-counter" data-present-counter></span>
                     <button class="b3-button b3-button--text" data-present-nav="next" title="下一页（→ / 空格）">下一页 ›</button>
-                    <button class="b3-button b3-button--text" data-present-nav="fullscreen" title="切换全屏（F）">全屏</button>
+                    ${canvasUiSettings.presentFullscreenEnabled ? `<button class="b3-button b3-button--text" data-present-nav="fullscreen" title="切换全屏（F）">全屏</button>` : ""}
                     <button class="b3-button b3-button--text" data-present-nav="exit" title="退出演示（Esc）">退出</button>
                 </div>
                 <div class="syfe-canvas__present-viewport"></div>`;
@@ -3426,18 +3563,26 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const onResize = () => renderSlide();
                 const onPresentKey = (ev: KeyboardEvent) => {
                     if (ev.key === "ArrowRight" || ev.key === "ArrowLeft" || ev.key === "ArrowUp" || ev.key === "ArrowDown") {
+                        if (!canvasUiSettings.presentArrowKeys) return;
                         ev.preventDefault();
                         ev.stopPropagation();
-                        goDirection(ev.key === "ArrowRight" ? "right" : ev.key === "ArrowLeft" ? "left" : ev.key === "ArrowUp" ? "up" : "down");
+                        if (canvasUiSettings.presentDirectionalNav) {
+                            goDirection(ev.key === "ArrowRight" ? "right" : ev.key === "ArrowLeft" ? "left" : ev.key === "ArrowUp" ? "up" : "down");
+                        } else {
+                            go(ev.key === "ArrowRight" || ev.key === "ArrowDown" ? 1 : -1);
+                        }
                     } else if (ev.key === "PageDown" || ev.key === " ") {
+                        if (ev.key === "PageDown" && !canvasUiSettings.presentPgUpPgDown) return;
                         ev.preventDefault();
                         ev.stopPropagation();
                         go(1);
                     } else if (ev.key === "PageUp") {
+                        if (!canvasUiSettings.presentPgUpPgDown) return;
                         ev.preventDefault();
                         ev.stopPropagation();
                         go(-1);
                     } else if (ev.key === "f" || ev.key === "F") {
+                        if (!canvasUiSettings.presentFullscreenEnabled) return;
                         ev.preventDefault();
                         ev.stopPropagation();
                         toggleFullscreen();
@@ -3910,6 +4055,9 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     rootObj = parsed.root;
                     applyTransform();
                     renderAll();
+                    if (canvasUiSettings.autoFileNodeEdges) {
+                        void syncAutoFileNodeEdges(true).catch(() => undefined);
+                    }
                     if (data.nodes.length) fitView();
                     if (pendingFocusNodeId) {
                         const targetId = pendingFocusNodeId;
