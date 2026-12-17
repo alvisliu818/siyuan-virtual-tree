@@ -96,15 +96,21 @@ export function fuzzyScore(text: string, query: string): number {
 }
 
 /** 按模糊得分排序并过滤(命令面板用)。 */
-export function rankCommands(commands: PluginCommandInfo[], query: string): PluginCommandInfo[] {
+export function rankCommands(commands: PluginCommandInfo[], query: string, aliases?: Record<string, string>): PluginCommandInfo[] {
     const q = query.trim();
     if (!q) return commands.slice();
     const scored: {cmd: PluginCommandInfo; score: number}[] = [];
     for (const cmd of commands) {
         const byName = fuzzyScore(cmd.name, q);
         const byKey = fuzzyScore(cmd.langKey, q);
-        // 名称与 langKey 任一命中即可,取得分更好的那个(越小越靠前)
-        const score = Math.min(byName < 0 ? 999 : byName, byKey < 0 ? 999 : byKey + 2);
+        const alias = aliases?.[cmd.langKey] || "";
+        const byAlias = alias ? fuzzyScore(alias, q) : -1;
+        // 名称、langKey 或自定义别名任一命中即可,取得分更好的那个(越小越靠前)
+        const score = Math.min(
+            byName < 0 ? 999 : byName,
+            byKey < 0 ? 999 : byKey + 2,
+            byAlias < 0 ? 999 : byAlias + 1,
+        );
         if (score >= 999) continue;
         scored.push({cmd, score});
     }

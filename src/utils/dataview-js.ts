@@ -311,6 +311,9 @@ function makePage(note: PropertyNote, currentPath?: string) {
         path: note.path,
         display: note.title || name,
     };
+    const pageTasks = (note.tasks || []).map(t => makeTask(t, note.path));
+    const aliasesRaw = String(note.fields?.aliases ?? note.fields?.alias ?? "");
+    const aliases = aliasesRaw.split(/[,，]/).map(s => s.trim()).filter(Boolean);
     const file = {
         path: note.path,
         name,
@@ -321,8 +324,12 @@ function makePage(note: PropertyNote, currentPath?: string) {
         mtime: new Date(note.updatedMs || 0),
         ctime: new Date(note.updatedMs || 0),
         tags: note.tags || [],
+        etags: (note.tags || []).map(t => String(t).startsWith("#") ? String(t) : `#${t}`),
+        aliases,
+        frontmatter: {...(note.fields || {})},
+        outlinks: (note.links || []).map(link => ({__dvLink: true, path: link, display: basename(link)}) as DvLink),
         links: note.links || [],
-        tasks: (note.tasks || []).map(t => makeTask(t, note.path)),
+        tasks: pageTasks,
     };
     const tasks = file.tasks;
     const page: any = {
@@ -343,6 +350,84 @@ function makePage(note: PropertyNote, currentPath?: string) {
     return page;
 }
 
+function renderDvInline(text: string): string {
+    return esc(text)
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+        .replace(/\[\[([^\[\]|]+)(?:\|([^\[\]]+))?\]\]/g, (_m, target: string, display?: string) => linkHTML(String(target).trim(), String(display || target).trim()));
+}
+
+/** 把 dv.markdownTable / markdownList / markdownTaskList / markdownCode 的输出渲染为 HTML。 */
+function renderDvMarkdown(md: string): string {
+    const lines = String(md ?? "").replace(/\r\n?/g, "\n").split("\n");
+    const out: string[] = [];
+    let i = 0;
+    while (i < lines.length) {
+        const line = lines[i];
+        if (!line.trim()) {
+            i++;
+            continue;
+        }
+        const fence = /^(`{3,}|~{3,})(.*)$/.exec(line);
+        if (fence) {
+            const marker = fence[1];
+            const lang = fence[2].trim();
+            const body: string[] = [];
+            i++;
+            while (i < lines.length && !lines[i].startsWith(marker)) {
+                body.push(lines[i]);
+                i++;
+            }
+            if (i < lines.length) i++;
+            out.push(`<pre class="syfe-dvjs-code"><code${lang ? ` data-lang="${escAttr(lang)}"` : ""}>${esc(body.join("\n"))}</code></pre>`);
+            continue;
+        }
+        // Markdown 表格
+        if (line.trim().startsWith("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) {
+            const cells = (row: string) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map(c => c.replace(/\\\|/g, "|").trim());
+            const head = cells(line);
+            i += 2;
+            const bodyRows: string[][] = [];
+            while (i < lines.length && lines[i].trim().startsWith("|")) {
+                bodyRows.push(cells(lines[i]));
+                i++;
+            }
+            out.push(`<table class="syfe-dvjs-table"><thead><tr>${head.map(h => `<th>${renderDvInline(h)}</th>`).join("")}</tr></thead><tbody>${bodyRows.map(r => `<tr>${r.map(c => `<td>${renderDvInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+            continue;
+        }
+        // 任务列表
+        if (/^\s*-\s+\[[ xX]\]\s+/.test(line)) {
+            const items: string[] = [];
+            while (i < lines.length && /^\s*-\s+\[[ xX]\]\s+/.test(lines[i])) {
+                const m = /^\s*-\s+\[([ xX])\]\s+(.*)$/.exec(lines[i])!;
+                const done = m[1].toLowerCase() === "x";
+                items.push(`<li class="syfe-dvjs-task${done ? " is-done" : ""}"><span class="syfe-dvjs-check">${done ? "☑" : "☐"}</span>${renderDvInline(m[2])}</li>`);
+                i++;
+            }
+            out.push(`<ul class="syfe-dvjs-tasks">${items.join("")}</ul>`);
+            continue;
+        }
+        // 普通列表
+        if (/^\s*-\s+/.test(line)) {
+            const items: string[] = [];
+            while (i < lines.length && /^\s*-\s+/.test(lines[i]) && !/^\s*-\s+\[[ xX]\]\s+/.test(lines[i])) {
+                items.push(`<li>${renderDvInline(lines[i].replace(/^\s*-\s+/, ""))}</li>`);
+                i++;
+            }
+            out.push(`<ul class="syfe-dvjs-list">${items.join("")}</ul>`);
+            continue;
+        }
+        const para: string[] = [];
+        while (i < lines.length && lines[i].trim() && !/^\s*-\s+/.test(lines[i]) && !/^(`{3,}|~{3,})/.test(lines[i]) && !lines[i].trim().startsWith("|")) {
+            para.push(lines[i]);
+            i++;
+        }
+        out.push(`<div class="syfe-dvjs-p">${para.map(renderDvInline).join("<br>")}</div>`);
+    }
+    return out.join("\n");
+}
+
 function renderValue(val: any): string {
     if (val === null || val === undefined) return "";
     if (typeof val === "string") return esc(val);
@@ -353,6 +438,7 @@ function renderValue(val: any): string {
     }
     if (Array.isArray(val)) return val.map(renderValue).filter(Boolean).join(", ");
     if (val && val.__dvLink) return linkHTML(String(val.path || ""), String(val.display || ""), Number(val.line) || 0);
+    if (val && val.__dvMarkdown) return renderDvMarkdown(String(val.value ?? ""));
     if (val && val.file && val.file.path) return linkHTML(String(val.file.path), String(val.title || val.file.name || ""), 0);
     if (val && typeof val === "object" && typeof val.path === "string") return linkHTML(val.path, String(val.title || basename(val.path)), Number(val.line) || 0);
     if (typeof val === "object") {
@@ -637,6 +723,23 @@ export async function runDataviewJs(
     options: DataviewJsOptions = {},
 ): Promise<DataviewJsResult> {
     const pages = scan.notes.map(note => makePage(note, options.currentPath));
+    // 反链：按页面标题/文件名/路径粗匹配其他页面的 outlinks，供 file.inlinks 使用
+    for (const page of pages) {
+        const incoming: any[] = [];
+        const myName = page.file.basename;
+        const myPath = page.file.path;
+        for (const other of pages) {
+            if (other === page) continue;
+            const hit = (other.file.outlinks || []).some((link: any) => {
+                const target = String(link?.path || "").replace(/\\/g, "/");
+                if (!target) return false;
+                return target === myPath || target === myName || target.endsWith(`/${myName}`)
+                    || basename(target) === myName || target === page.title;
+            });
+            if (hit) incoming.push(other.file.link);
+        }
+        page.file.inlinks = incoming;
+    }
     const outputs: string[] = [];
     const logs: string[] = [];
     const push = (html: string) => {
@@ -706,6 +809,39 @@ export async function runDataviewJs(
         },
         date: (input?: any) => makeDvDate(input),
         duration: (input?: any) => makeDvDuration(input),
+        markdownTable: (headers: any[], rows: any[][]) => {
+            const cell = (v: any) => String(v == null ? "" : typeof v === "object" && v.__dvLink ? `[[${v.path}|${v.display || basename(v.path)}]]` : Array.isArray(v) ? v.join(", ") : v)
+                .replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+            const head = toList(headers).map(cell);
+            const lines = [
+                `| ${head.join(" | ")} |`,
+                `| ${head.map(() => "---").join(" | ")} |`,
+            ];
+            for (const row of toList(rows)) {
+                const rowList = typeof row === "string" || typeof row === "number" || typeof row === "boolean"
+                    ? [row]
+                    : toList(row);
+                lines.push(`| ${rowList.map(cell).join(" | ")} |`);
+            }
+            return {__dvMarkdown: true, value: lines.join("\n"), toString: () => lines.join("\n")};
+        },
+        markdownList: (items: any[]) => {
+            const value = toList(items).map(item => `- ${String(item == null ? "" : item).replace(/\r?\n/g, " ")}`).join("\n");
+            return {__dvMarkdown: true, value, toString: () => value};
+        },
+        markdownTaskList: (tasks: any[]) => {
+            const value = toList(tasks).map((task: any) => {
+                const done = typeof task === "string" ? /^\[[xX]\]/.test(task) : !!task?.done;
+                const text = typeof task === "string" ? task.replace(/^\[[ xX]\]\s*/, "") : String(task?.text ?? task ?? "");
+                return `- [${done ? "x" : " "}] ${text.replace(/\r?\n/g, " ")}`;
+            }).join("\n");
+            return {__dvMarkdown: true, value, toString: () => value};
+        },
+        markdownCode: (lang: string, code: any) => {
+            const fence = String(code ?? "").includes("```") ? "````" : "```";
+            const value = `${fence}${String(lang || "")}\n${String(code ?? "")}\n${fence}`;
+            return {__dvMarkdown: true, value, toString: () => value};
+        },
         query: (source: string, _origin?: string) => {
             try {
                 const res = runPropertyQuery(String(source || ""), scan as any);

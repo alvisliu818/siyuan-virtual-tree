@@ -199,6 +199,7 @@ import {openCommandPalette} from "./components/command-palette";
 import {openCustomMenuEditor} from "./components/custom-menu-dialog";
 import {openDailyLogDialog} from "./components/daily-log-dialog";
 import {setCommandHost} from "./utils/command-registry";
+import {installCommandHotkeys, uninstallCommandHotkeys} from "./utils/command-hotkeys";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openDevicePushDialog} from "./components/device-push-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
@@ -2180,6 +2181,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     async onLayoutReady(): Promise<void> {
+        try {
+            installCommandHotkeys(this);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 初始化命令面板快捷键失败:", e);
+        }
         // 布局恢复出来的「同步详细日志」页签可能在插件模型注册前就被初始化,
         // 会停在「此页签的插件暂不可用」。等模型都注册完再自动重建一次。
         window.setTimeout(() => repairOrphanLanLogTabs(this as any), 800);
@@ -2537,6 +2543,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     onunload(): void {
+        try {
+            uninstallCommandHotkeys();
+        } catch {
+            // ignore
+        }
         // Shell 命令事件/URI 监听与定时器需要显式释放，避免插件重载后重复触发
         try {
             disposeShellCommands();
@@ -4232,7 +4243,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         commandPaletteBtn.className = "b3-button b3-button--outline";
         commandPaletteBtn.textContent = "打开命令面板…";
         commandPaletteBtn.addEventListener("click", () => openCommandPalette(this));
-        addRow("tools", "命令面板", "从 Obsidian commander 迁移的核心子集：把本插件注册的上百条命令收进一个随时可调的列表，输入几个字母按模糊得分排序，↑↓ 选择、回车执行，不必先进设置翻快捷键页", commandPaletteBtn);
+        addRow("tools", "命令面板", "从 Obsidian commander 迁移的核心子集：把本插件注册的上百条命令收进一个随时可调的列表，输入几个字母或别名按模糊得分排序，↑↓ 选择、回车执行；支持置顶、最近使用、隐藏恢复，以及为插件命令自定义快捷键与搜索别名（保存在本机 command-palette.json）", commandPaletteBtn);
 
         const customMenuBtn = document.createElement("button");
         customMenuBtn.className = "b3-button b3-button--outline";
