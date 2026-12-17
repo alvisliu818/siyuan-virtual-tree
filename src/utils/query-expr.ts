@@ -238,6 +238,102 @@ export const FUNCTIONS: Record<string, Fn> = {
             .replace(/mm/g, p2(d.getMinutes()))
             .replace(/ss/g, p2(d.getSeconds()));
     },
+    all: (a) => {
+        const items = a.length >= 2 && !Array.isArray(a[0]) ? a : toList(a[0]);
+        if (a.length >= 2) {
+            const want = toText(a[1]).toLowerCase();
+            return items.length > 0 && items.every(x => toText(x).toLowerCase().includes(want));
+        }
+        return items.length > 0 && items.every(x => truthy(x));
+    },
+    any: (a) => {
+        const items = a.length >= 2 && !Array.isArray(a[0]) ? a : toList(a[0]);
+        if (a.length >= 2) {
+            const want = toText(a[1]).toLowerCase();
+            return items.some(x => toText(x).toLowerCase().includes(want));
+        }
+        return items.some(x => truthy(x));
+    },
+    none: (a) => {
+        const items = a.length >= 2 && !Array.isArray(a[0]) ? a : toList(a[0]);
+        if (a.length >= 2) {
+            const want = toText(a[1]).toLowerCase();
+            return !items.some(x => toText(x).toLowerCase().includes(want));
+        }
+        return !items.some(x => truthy(x));
+    },
+    nonnull: (a) => {
+        const items = a.length === 1 && Array.isArray(a[0]) ? a[0] : a;
+        return items.filter(x => x !== null && x !== undefined && toText(x).trim() !== "").map(x => toText(x));
+    },
+    product: (a) => {
+        const nums = (a.length === 1 ? toList(a[0]) : a).map(toNumber).filter((n): n is number => n !== null);
+        if (a.length === 1 && toList(a[0]).length === 0 && nums.length === 0) return null;
+        return nums.length ? nums.reduce((s, n) => s * n, 1) : 0;
+    },
+    string: (a) => toText(a[0]),
+    trunc: (a) => Math.trunc(toNumber(a[0]) ?? 0),
+    truncate: (a) => {
+        const s = toText(a[0]);
+        const max = Math.max(0, toNumber(a[1]) ?? 0);
+        if (max <= 0 || s.length <= max) return s;
+        const suffix = a.length >= 3 ? toText(a[2]) : "…";
+        if (suffix.length >= max) return suffix.slice(0, max);
+        return s.slice(0, max - suffix.length) + suffix;
+    },
+    containsword: (a) => {
+        const text = toText(a[0]);
+        const word = toText(a[1]).trim();
+        if (!word) return false;
+        if (/^[\x00-\x7f]+$/.test(word)) {
+            try {
+                return new RegExp(`\\b${escapeRe(word)}\\b`, "i").test(text);
+            } catch {
+                return false;
+            }
+        }
+        return text.toLowerCase().includes(word.toLowerCase());
+    },
+    extract: (a) => {
+        try {
+            const m = new RegExp(toText(a[1]), "i").exec(toText(a[0]));
+            if (!m) return "";
+            return m[1] ?? m[0];
+        } catch {
+            return "";
+        }
+    },
+    firstvalue: (a) => toList(a[0])[0] ?? "",
+    ldefault: (a) => (truthy(a[0]) ? a[0] : (a[1] ?? "")),
+    display: (a) => {
+        const text = toText(a[0]);
+        const m = /^!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(text.trim());
+        if (m) return (m[2] || m[1]).trim();
+        return text;
+    },
+    hash: (a) => {
+        const s = toText(a[0]);
+        let h1 = 0xdeadbeef;
+        let h2 = 0x41c6ce57;
+        for (let i = 0; i < s.length; i++) {
+            const ch = s.charCodeAt(i);
+            h1 = Math.imul(h1 ^ ch, 2654435761);
+            h2 = Math.imul(h2 ^ ch, 1597334677);
+        }
+        h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+        h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+        return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+    },
+    currencyformat: (a) => {
+        const n = toNumber(a[0]) ?? 0;
+        const currency = toText(a[1]).toUpperCase() || "USD";
+        const locale = toText(a[2]) || (currency === "CNY" ? "zh-CN" : "en-US");
+        try {
+            return new Intl.NumberFormat(locale, {style: "currency", currency}).format(n);
+        } catch {
+            return `${currency} ${n}`;
+        }
+    },
 };
 
 export const FUNCTION_NAMES = Object.keys(FUNCTIONS);

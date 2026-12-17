@@ -1,6 +1,6 @@
 // 文档清洗(doc-assist 写入型清洗的最小版)。
 // 所有操作都在本地完成,不依赖外部服务;默认只处理代码围栏外的正文。
-export type DocCleanOp = "blankLines" | "trailingSpace" | "cjkSpace" | "invisible" | "aiCitations" | "headingSpace" | "headingBlank" | "listMarker" | "blockquoteSpace" | "inlineSpaces" | "emptyListItems" | "finalNewline";
+export type DocCleanOp = "blankLines" | "trailingSpace" | "cjkSpace" | "invisible" | "aiCitations" | "headingSpace" | "headingBlank" | "listMarker" | "blockquoteSpace" | "inlineSpaces" | "emptyListItems" | "finalNewline" | "orderedList" | "headingPunctuation" | "ellipsis" | "tabsToSpaces" | "linkSpaces";
 
 export const DOC_CLEAN_LABELS: Record<DocCleanOp, string> = {
     blankLines: "压缩连续空行",
@@ -15,6 +15,11 @@ export const DOC_CLEAN_LABELS: Record<DocCleanOp, string> = {
     inlineSpaces: "压缩连续空格",
     emptyListItems: "删除空列表项",
     finalNewline: "文件末尾单个换行",
+    orderedList: "有序列表重新编号",
+    headingPunctuation: "去掉标题末尾标点",
+    ellipsis: "三个点改省略号",
+    tabsToSpaces: "Tab 缩进转 4 空格",
+    linkSpaces: "清理链接内多余空格",
 };
 
 export const DOC_CLEAN_DESCRIPTIONS: Record<DocCleanOp, string> = {
@@ -30,6 +35,11 @@ export const DOC_CLEAN_DESCRIPTIONS: Record<DocCleanOp, string> = {
     inlineSpaces: "把正文中连续两个及以上空格压缩成一个；保留行首缩进、行尾硬换行与行内代码",
     emptyListItems: "删除只有列表符号、没有内容的空列表项；跳过代码块",
     finalNewline: "确保非空文件末尾恰好有一个换行；去掉多余空行",
+    orderedList: "每个有序列表按缩进层级从 1 开始连续编号；跳过代码块",
+    headingPunctuation: "删除标题末尾的句号、逗号、分号、冒号、感叹号、问号等标点；跳过代码块",
+    ellipsis: "把正文中的三个连续点 `...` 替换成中文省略号 `…`；跳过行内代码与代码块",
+    tabsToSpaces: "把行首的 Tab 缩进转换为 4 个空格；跳过代码块",
+    linkSpaces: "把 `[文字](链接)` 中文字与链接首尾多余的空格去掉，保留标题写法；跳过行内代码",
 };
 
 export function defaultDocCleanOps(): Set<DocCleanOp> {
@@ -173,6 +183,70 @@ export function cleanMarkdown(text: string, ops: Set<DocCleanOp>): string {
     if (ops.has("finalNewline")) {
         out = out.replace(/\n+$/, "");
         if (out) out += "\n";
+    }
+    if (ops.has("orderedList")) {
+        const lines = out.split(/\r?\n/);
+        const stack: Array<{indent: number; n: number}> = [];
+        let fence: string | null = null;
+        out = lines.map(line => {
+            const fm = /^\s{0,3}(```+|~~~+)(.*)$/.exec(line);
+            if (fm) {
+                if (fence === null) fence = fm[1][0];
+                else if (fence === fm[1][0]) fence = null;
+                return line;
+            }
+            if (fence !== null) return line;
+            if (!line.trim()) return line;
+            const om = /^([ \t]*)(\d+)([.)])([ \t]+)(.*)$/.exec(line);
+            if (!om) {
+                // 非列表正文：弹出缩进比它深的计数器；同级普通段落也会打断当前列表
+                const indent = (/^([ \t]*)/.exec(line)?.[1] || "").replace(/\t/g, "    ").length;
+                while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+                return line;
+            }
+            const indent = om[1].replace(/\t/g, "    ").length;
+            while (stack.length && stack[stack.length - 1].indent > indent) stack.pop();
+            let top = stack[stack.length - 1];
+            if (!top || top.indent < indent) {
+                top = {indent, n: 1};
+                stack.push(top);
+            } else {
+                top.n++;
+            }
+            return `${om[1]}${top.n}${om[3]}${om[4]}${om[5]}`;
+        }).join("\n");
+    }
+    if (ops.has("headingPunctuation")) {
+        out = mapOutsideFences(out, line => {
+            const m = /^(\s{0,3}#{1,6}\s+)(.*?)([。，、；：！？.,;:!?]+)(\s*)$/.exec(line);
+            if (!m) return line;
+            // 全是标点的标题（如 `# ...`）保持不动
+            if (!m[2].trim()) return line;
+            return `${m[1]}${m[2].replace(/[ \t]+$/, "")}${m[4]}`;
+        });
+    }
+    if (ops.has("ellipsis")) {
+        out = mapOutsideFences(out, line => line.split(/(`[^`]*`)/g).map((part, i) => {
+            if (i % 2 === 1) return part;
+            return part.replace(/\.{3}(?!\.)/g, "…");
+        }).join(""));
+    }
+    if (ops.has("tabsToSpaces")) {
+        out = mapOutsideFences(out, line => line.replace(/^[\t ]+/, ws => ws.replace(/\t/g, "    ")));
+    }
+    if (ops.has("linkSpaces")) {
+        out = mapOutsideFences(out, line => line.split(/(`[^`]*`)/g).map((part, i) => {
+            if (i % 2 === 1) return part;
+            return part.replace(/(!?)\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^)\n]*?))(\s+"[^"]*")?\)/g, (whole, bang, text: string, angle?: string, href?: string, title?: string) => {
+                const cleanText = text.trim();
+                if (angle !== undefined) {
+                    const cleanHref = angle.trim();
+                    return `${bang}[${cleanText}](${cleanHref ? `<${cleanHref}>` : ""}${title || ""})`;
+                }
+                const cleanHref = (href || "").trim();
+                return `${bang}[${cleanText}](${cleanHref}${title || ""})`;
+            });
+        }).join(""));
     }
     return out;
 }

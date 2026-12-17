@@ -320,7 +320,7 @@ function replaceInline(line: string, mode: LinkConvertMode, sourcePath: string, 
     return out;
 }
 
-export function convertLinks(content: string, sourcePath: string, mode: LinkConvertMode, index: RefIndex): LinkConvertResult {
+export function convertLinks(content: string, sourcePath: string, mode: LinkConvertMode, index: RefIndex, includeFrontmatter = false): LinkConvertResult {
     const lines = content.replace(/^\uFEFF/, "").split("\n");
     let inFence = false;
     let inFrontmatter = false;
@@ -333,8 +333,12 @@ export function convertLinks(content: string, sourcePath: string, mode: LinkConv
             return;
         }
         if (inFrontmatter) {
-            out.push(line);
-            if (line.trim() === "---") inFrontmatter = false;
+            if (line.trim() === "---") {
+                inFrontmatter = false;
+                out.push(line);
+                return;
+            }
+            out.push(includeFrontmatter ? replaceInline(line, mode, sourcePath, index, () => changes++) : line);
             return;
         }
         if (/^\s*(```|~~~)/.test(line)) {
