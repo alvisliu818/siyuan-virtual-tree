@@ -482,6 +482,30 @@ async function openMediaTimestampLink(
 //   - http(s)/siyuan:// 等协议 → 系统默认方式
 //   - 纯锚点 #标题 → 定位当前文件(重新打开并跳转)
 //   - 文件路径 / [[短链]] → 解析 → 存在性校验 → 位置入队 → openFileTab 分发
+// PDF 深链：paper.pdf#page=3&selection=...（兼容 md 链接与 wikilink 的原始目标）。
+function parsePdfDeepLink(raw: string): {core: string; page: number; selection: string} | null {
+    const m = /^(.+?\.pdf)(?:#(.*))?$/i.exec(String(raw || "").trim());
+    if (!m) return null;
+    const core = m[1].trim();
+    const fragment = (m[2] || "").replace(/^#/, "");
+    const params = new Map<string, string>();
+    for (const part of fragment.split(/[&;]/)) {
+        if (!part) continue;
+        const idx = part.indexOf("=");
+        if (idx < 0) {
+            if (/^\d+$/.test(part)) params.set("page", part);
+            else if (!params.has("selection")) params.set("selection", part);
+            continue;
+        }
+        const key = part.slice(0, idx).toLowerCase();
+        const value = part.slice(idx + 1);
+        try { params.set(key, decodeURIComponent(value)); } catch { params.set(key, value); }
+    }
+    const page = Math.max(1, parseInt(params.get("page") || params.get("p") || "1", 10) || 1);
+    const selection = params.get("selection") || params.get("sel") || params.get("quote") || "";
+    return {core, page, selection};
+}
+
 export async function openLinkFromEditor(plugin: IOpenLinkPlugin, fromPath: string, rawUrl: string): Promise<void> {
     const raw = unwrapVirtualFileUrl(String(rawUrl || ""));
     if (!raw) return;
@@ -500,6 +524,26 @@ export async function openLinkFromEditor(plugin: IOpenLinkPlugin, fromPath: stri
     // 网络/协议链接:维持系统打开
     if (/^(https?:|mailto:|tel:|siyuan:|javascript:|data:|blob:)/i.test(raw)) {
         window.open(raw, "_blank");
+        return;
+    }
+    const pdfDeep = parsePdfDeepLink(raw);
+    if (pdfDeep) {
+        const resolvedPdf = await resolveWikilink(pdfDeep.core, dirname(fromPath));
+        if (!resolvedPdf || !resolvedPdf.path) {
+            showMessage(`无法解析链接:${pdfDeep.core}`, 3500, "error");
+            return;
+        }
+        if (!resolvedPdf.ambiguous && !isRemotePath(resolvedPdf.path) && !await fileExists(resolvedPdf.path)) {
+            showMessage(`链接目标不存在:${resolvedPdf.path}`, 3500, "error");
+            return;
+        }
+        openFileTab(plugin as any, resolvedPdf.path, {
+            pdfPage: pdfDeep.page,
+            pdfSelection: pdfDeep.selection,
+        });
+        if (resolvedPdf.ambiguous) {
+            showMessage(`「${pdfDeep.core}」匹配到多个文件,已打开 ${resolvedPdf.path}`, 3500, "info");
+        }
         return;
     }
     const ref: FileRef | null = parseFileRef(raw);

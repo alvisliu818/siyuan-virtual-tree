@@ -6,6 +6,17 @@ import {basename, dirname, joinPath, normalizePath} from "./path";
 import {listMarkdownFiles, listMarkdownInFolder, type MarkdownFileInfo} from "./markdown-files";
 
 export type PdfAnnotationKind = "highlight" | "underline" | "note" | "link";
+export type PdfCitationFormat = "link" | "quote" | "callout";
+
+export const PDF_CITATION_FORMATS: {id: PdfCitationFormat; label: string}[] = [
+    {id: "link", label: "引用链接"},
+    {id: "quote", label: "Markdown 引用块"},
+    {id: "callout", label: "Callout 高亮块"},
+];
+
+export function normalizePdfCitationFormat(raw: any): PdfCitationFormat {
+    return raw === "quote" || raw === "callout" ? raw : "link";
+}
 
 export interface PdfLinkRef {
     /** 引用来源 Markdown 路径 */
@@ -169,6 +180,24 @@ export function buildPdfLink(target: string, options: BuildPdfLinkOptions): stri
     const aliasSource = options.alias?.trim() || options.selection?.trim() || options.comment?.trim() || `第 ${Math.max(1, Math.floor(options.page || 1))} 页`;
     const alias = aliasSource.replace(/\|/g, "｜").replace(/\]/g, "）").replace(/\r?\n/g, " ").slice(0, 160);
     return `[[${cleanTarget}#${params.join("&")}|${alias}]]`;
+}
+
+/** 按 Obsidian PDF++ / pdf-studio 的三种选区引用格式生成 Markdown。 */
+export function buildPdfCitation(target: string, options: BuildPdfLinkOptions & {format?: PdfCitationFormat}): string {
+    const format = normalizePdfCitationFormat(options.format);
+    const link = buildPdfLink(target, options);
+    if (format === "link") return link;
+    const page = Math.max(1, Math.floor(options.page || 1));
+    const selection = String(options.selection || options.comment || options.alias || "").trim();
+    const quoted = selection
+        ? selection.split(/\r?\n/).map(line => `> ${line}`).join("\n")
+        : "";
+    if (format === "quote") {
+        return quoted ? `${quoted}\n>\n> — ${link}` : `> ${link}`;
+    }
+    const name = basename(String(target || "").trim()) || String(target || "PDF");
+    const body = quoted || "> ";
+    return `> [!quote] ${name} · 第 ${page} 页\n${body}\n> ${link}`;
 }
 
 export function groupPdfLinks(refs: PdfLinkRef[]): PdfLinkGroup[] {

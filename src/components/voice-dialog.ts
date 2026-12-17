@@ -88,6 +88,10 @@ export function openVoiceDialog(plugin: any): void {
                         <input type="range" id="voice-rate" min="0.5" max="2" step="0.05" value="${settings.rate}"></label>
                     <label class="syfe-voice__field"><span>音调 <b id="voice-pitch-val">${Number(settings.pitch).toFixed(1)}</b></span>
                         <input type="range" id="voice-pitch" min="0" max="2" step="0.1" value="${settings.pitch}"></label>
+                    <label class="syfe-voice__field"><span>音量 <b id="voice-volume-val">${Math.round(settings.volume * 100)}%</b></span>
+                        <input type="range" id="voice-volume" min="0" max="1" step="0.05" value="${settings.volume}"></label>
+                    <label class="syfe-voice__field"><span>单段最大字数</span>
+                        <input type="number" class="b3-text-field" id="voice-maxchars" min="40" max="800" step="10" value="${settings.maxSegmentChars}"></label>
                     <label class="syfe-voice__field"><span>朗读语言</span>
                         <select class="b3-select" id="voice-lang">
                             <option value="auto">自动检测（中/英）</option>
@@ -100,6 +104,13 @@ export function openVoiceDialog(plugin: any): void {
                         <select class="b3-select" id="voice-edge-voice"><option value="">自动（按语言选择）</option>${EDGE_VOICES.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join("")}</select></label>
                     <label class="syfe-voice__check"><input type="checkbox" id="voice-speak-title"> 朗读开头念标题</label>
                     <label class="syfe-voice__check"><input type="checkbox" id="voice-strip-syntax"> 清洗 Markdown 标记/链接/代码块</label>
+                    <label class="syfe-voice__check"><input type="checkbox" id="voice-loop"> 循环朗读当前内容</label>
+                    <label class="syfe-voice__check"><input type="checkbox" id="voice-autonext"> 播完自动继续队列下一项</label>
+                    <label class="syfe-voice__check"><input type="checkbox" id="voice-include-code"> 朗读代码块</label>
+                    <label class="syfe-voice__check"><input type="checkbox" id="voice-include-tables"> 朗读表格</label>
+                    <label class="syfe-voice__check"><input type="checkbox" id="voice-include-links"> 朗读链接地址</label>
+                    <label class="syfe-voice__check"><input type="checkbox" id="voice-include-fm"> 朗读 frontmatter</label>
+                    <label class="syfe-voice__check"><input type="checkbox" id="voice-include-comments"> 朗读注释</label>
                 </div>
                 <div class="syfe-voice__summary-wrap" id="voice-summary-wrap" style="display:none;">
                     <div class="syfe-voice__summary-head"><b>AI 摘要</b>
@@ -203,14 +214,25 @@ export function openVoiceDialog(plugin: any): void {
         $select("#voice-engine").value = settings.engine;
         $input("#voice-rate").value = String(settings.rate);
         $input("#voice-pitch").value = String(settings.pitch);
+        $input("#voice-volume").value = String(settings.volume);
+        $input("#voice-maxchars").value = String(settings.maxSegmentChars);
         const rateVal = dialog.element.querySelector("#voice-rate-val");
         if (rateVal) rateVal.textContent = fmtRate(settings.rate);
         const pitchVal = dialog.element.querySelector("#voice-pitch-val");
         if (pitchVal) pitchVal.textContent = Number(settings.pitch).toFixed(1);
+        const volumeVal = dialog.element.querySelector("#voice-volume-val");
+        if (volumeVal) volumeVal.textContent = `${Math.round(settings.volume * 100)}%`;
         $select("#voice-lang").value = settings.lang;
         $select("#voice-edge-voice").value = settings.edgeVoice || "";
         $input("#voice-speak-title").checked = settings.speakTitle;
         $input("#voice-strip-syntax").checked = settings.stripSyntax;
+        $input("#voice-loop").checked = settings.loopItem;
+        $input("#voice-autonext").checked = settings.autoNext;
+        $input("#voice-include-code").checked = settings.includeCode;
+        $input("#voice-include-tables").checked = settings.includeTables;
+        $input("#voice-include-links").checked = settings.includeLinks;
+        $input("#voice-include-fm").checked = settings.includeFrontmatter;
+        $input("#voice-include-comments").checked = settings.includeComments;
         const nameWrap = dialog.element.querySelector("#voice-name-wrap") as HTMLElement | null;
         const edgeWrap = dialog.element.querySelector("#voice-edge-wrap") as HTMLElement | null;
         if (nameWrap) nameWrap.style.display = settings.engine === "edge" ? "none" : "";
@@ -250,6 +272,20 @@ export function openVoiceDialog(plugin: any): void {
         settings.pitch = clampNum(Number($input("#voice-pitch").value) || 1, 0, 2);
         persistSettings();
     });
+    $input("#voice-volume").addEventListener("input", () => {
+        const v = clampNum(Number($input("#voice-volume").value) || 0, 0, 1);
+        const volumeVal = dialog.element.querySelector("#voice-volume-val");
+        if (volumeVal) volumeVal.textContent = `${Math.round(v * 100)}%`;
+    });
+    $input("#voice-volume").addEventListener("change", () => {
+        settings.volume = clampNum(Number($input("#voice-volume").value) || 0, 0, 1);
+        persistSettings();
+    });
+    $input("#voice-maxchars").addEventListener("change", () => {
+        settings.maxSegmentChars = clampNum(Math.round(Number($input("#voice-maxchars").value) || 160), 40, 800);
+        $input("#voice-maxchars").value = String(settings.maxSegmentChars);
+        persistSettings();
+    });
     $select("#voice-engine").addEventListener("change", () => {
         settings.engine = ($select("#voice-engine").value as VoiceSettings["engine"]) || "system";
         applySettingsToUi();
@@ -275,6 +311,19 @@ export function openVoiceDialog(plugin: any): void {
         settings.stripSyntax = $input("#voice-strip-syntax").checked;
         persistSettings();
     });
+    const bindVoiceCheck = (sel: string, key: "loopItem" | "autoNext" | "includeCode" | "includeTables" | "includeLinks" | "includeFrontmatter" | "includeComments") => {
+        $input(sel).addEventListener("change", () => {
+            settings[key] = $input(sel).checked;
+            persistSettings();
+        });
+    };
+    bindVoiceCheck("#voice-loop", "loopItem");
+    bindVoiceCheck("#voice-autonext", "autoNext");
+    bindVoiceCheck("#voice-include-code", "includeCode");
+    bindVoiceCheck("#voice-include-tables", "includeTables");
+    bindVoiceCheck("#voice-include-links", "includeLinks");
+    bindVoiceCheck("#voice-include-fm", "includeFrontmatter");
+    bindVoiceCheck("#voice-include-comments", "includeComments");
 
     // ===== 读取文本 / 朗读 =====
     const loadCurrentIntoTextarea = (): string => {

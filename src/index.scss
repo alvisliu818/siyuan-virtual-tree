@@ -11831,6 +11831,19 @@ span.syfe-cm-properties__star {
     line-height: 18px;
 }
 
+.syfe-pdfview-selbar__format {
+    height: 24px;
+    padding: 0 4px;
+    margin: 0 2px;
+    font-size: 12px;
+    max-width: 92px;
+}
+
+::highlight(syfe-pdf-selection) {
+    background-color: rgba(255, 208, 0, 0.55);
+    color: inherit;
+}
+
 .syfe-pdf-translate {
     display: flex;
     flex-direction: column;
@@ -23628,3 +23641,32 @@ span.syfe-cm-properties__star {
 body.syfe-editor-focus .b3-sider,
 body.syfe-editor-focus .dock,
 body.syfe-editor-focus .layout__dock { display: none !important; }
+
+/* 0.6.86 QuickAdd 宏 / 组合选择 */
+.syfe-quickadd__macrobar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.syfe-quickadd__macrobar .syfe-quickadd__row { flex: 1 1 240px; margin: 0; }
+.syfe-quickadd__macroselect { flex: 1 1 auto; min-width: 160px; }
+.syfe-quickadd__hint { font-size: 11px; opacity: .62; line-height: 1.6; margin-bottom: 8px; }
+.syfe-quickadd__macro-status { min-height: 18px; font-size: 12px; color: var(--b3-theme-primary); margin-bottom: 6px; word-break: break-word; }
+.syfe-quickadd__macro-editor { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow: auto; padding-right: 2px; }
+.syfe-quickadd__steps { display: flex; flex-direction: column; gap: 6px; }
+.syfe-quickadd__step { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 6px 8px; background: var(--b3-theme-surface); }
+.syfe-quickadd__step-head { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; }
+.syfe-quickadd__stepno { font-size: 11px; opacity: .62; white-space: nowrap; }
+.syfe-quickadd__stepaction { width: 156px; height: 26px; font-size: 12px; }
+.syfe-quickadd__step-body { display: flex; flex-direction: column; gap: 5px; }
+.syfe-quickadd__fieldblock { display: flex; flex-direction: column; gap: 2px; font-size: 11px; opacity: .9; flex: 1 1 120px; }
+.syfe-quickadd__fieldblock > span { opacity: .65; }
+.syfe-quickadd__stepgrid { display: flex; flex-wrap: wrap; gap: 6px; }
+.syfe-quickadd__stepadd { align-self: flex-start; font-size: 12px; padding: 3px 10px; }
+.syfe-quickadd__option { border: 1px dashed var(--b3-border-color); border-radius: 7px; padding: 7px; display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.syfe-quickadd__option-head { display: flex; align-items: center; gap: 4px; }
+.syfe-quickadd__empty { font-size: 12px; opacity: .55; padding: 18px 8px; text-align: center; }
+
+/* 0.6.86 Markdown 任务中心：提醒条与设置 */
+.syfe-md-tasks__alert { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; margin: 6px 0 8px; padding: 6px 10px; border: 1px solid var(--b3-theme-primary); border-radius: 6px; background: var(--b3-theme-primary-lightest, #eef4ff); color: var(--b3-theme-primary); font-size: 12px; cursor: pointer; text-align: left; }
+.syfe-md-tasks__alert:hover { filter: brightness(.98); }
+.syfe-md-tasks__alert-go { font-weight: 600; white-space: nowrap; }
+.syfe-md-tasks__settings-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px; }
+.syfe-md-tasks__check { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+.syfe-md-tasks__hour { width: 70px; margin-left: 4px; }
