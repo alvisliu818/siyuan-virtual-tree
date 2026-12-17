@@ -605,3 +605,22 @@
 @keyframes syfe-canvas-slide-in { from { opacity: 0; filter: blur(5px); } to { opacity: 1; filter: none; } }
 @media (prefers-reduced-motion: reduce) { .syfe-canvas__present-world.is-slide-enter { animation: none; } }
 .syfe-canvas.is-readonly .syfe-canvas__bar select[data-canvas-act="edge-highlight"] { opacity: 1; pointer-events: auto; }
+
+/* 0.6.106 Canvas：形状扩展（圆/预定义流程/文档/数据库）、边框样式与节点文字对齐 */
+.syfe-canvas__node[data-shape="round"] { border-radius: 24px; }
+.syfe-canvas__node[data-shape="pill"] { border-radius: 999px; }
+.syfe-canvas__node[data-shape="ellipse"],
+.syfe-canvas__node[data-shape="circle"] { border-radius: 50%; }
+.syfe-canvas__node[data-shape="diamond"] { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.syfe-canvas__node[data-shape="diamond"] .syfe-canvas__node-body { padding: 14px 22px; }
+.syfe-canvas__node[data-shape="predefined-process"] { border-radius: 4px; }
+.syfe-canvas__node[data-shape="predefined-process"]::after { content: ""; position: absolute; inset: 0 12px; border-left: 1.5px solid var(--node-color, var(--b3-border-color)); border-right: 1.5px solid var(--node-color, var(--b3-border-color)); pointer-events: none; }
+.syfe-canvas__node[data-shape="predefined-process"] .syfe-canvas__node-body { padding-left: 22px; padding-right: 22px; }
+.syfe-canvas__node[data-shape="document"] { clip-path: polygon(0 0, 100% 0, 100% 86%, 85% 96%, 70% 86%, 55% 96%, 40% 86%, 25% 96%, 10% 86%, 0 94%); }
+.syfe-canvas__node[data-shape="document"] .syfe-canvas__node-body { padding-bottom: 20px; }
+.syfe-canvas__node[data-shape="database"] { border-radius: 50% / 12px; }
+.syfe-canvas__node[data-shape="database"]::before { content: ""; position: absolute; left: 5px; right: 5px; top: 5px; height: 12px; border: 1.5px solid var(--node-color, var(--b3-border-color)); border-radius: 50%; pointer-events: none; }
+.syfe-canvas__node[data-shape="database"] .syfe-canvas__node-body { padding-top: 22px; }
+.syfe-canvas__node[data-border="dashed"] { border-style: dashed; }
+.syfe-canvas__node[data-border="dotted"] { border-style: dotted; }
+.syfe-canvas__node[data-border="invisible"] { border-color: transparent; box-shadow: none; }

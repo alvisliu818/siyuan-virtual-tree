@@ -33,7 +33,7 @@ interface CanvasTabInstance {
 }
 
 export type CanvasNodeType = "text" | "file" | "link" | "group";
-export type CanvasNodeShape = "rectangle" | "round" | "pill" | "ellipse" | "diamond" | "parallelogram" | "hexagon";
+export type CanvasNodeShape = "rectangle" | "round" | "pill" | "ellipse" | "circle" | "diamond" | "parallelogram" | "hexagon" | "predefined-process" | "document" | "database";
 export type CanvasArrowStyle = "none" | "arrow" | "triangle" | "thin" | "open" | "circle" | "circle-outline" | "diamond" | "diamond-outline" | "blunt";
 const ARROW_STYLE_VALUES: CanvasArrowStyle[] = ["none", "arrow", "triangle", "thin", "open", "circle", "circle-outline", "diamond", "diamond-outline", "blunt"];
 
@@ -653,30 +653,50 @@ export function buildCanvasSVG(data: CanvasData, rasterSafe = false, options: Ca
     const nodes: string[] = [];
     for (const n of ordered) {
         const color = nodeColor(n.color);
+        const border = (n as any).border as string | undefined;
+        const borderDash = border === "dashed" ? ' stroke-dasharray="8 5"' : border === "dotted" ? ' stroke-dasharray="2 4"' : "";
         if (n.type === "group") {
             const stroke = color || "#9aa0a6";
             const fill = color || "#9aa0a6";
-            nodes.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="12" fill="${xmlEsc(fill)}" fill-opacity="0.10" stroke="${xmlEsc(stroke)}" stroke-width="1.5" stroke-dasharray="6 4"/>`);
+            const groupStroke = border === "invisible"
+                ? ' stroke="none"'
+                : ` stroke="${xmlEsc(stroke)}" stroke-width="1.5" stroke-dasharray="${border === "dotted" ? "2 4" : border === "dashed" ? "8 5" : "6 4"}"`;
+            nodes.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="12" fill="${xmlEsc(fill)}" fill-opacity="0.10"${groupStroke}/>`);
             nodes.push(`<text x="${n.x + 14}" y="${n.y + 24}" font-family="sans-serif" font-size="14" font-weight="600" fill="${xmlEsc(stroke)}">${xmlEsc(n.label || "分组")}</text>`);
             continue;
         }
         const stroke = color || "#c9d1d9";
+        const strokeAttrs = border === "invisible" ? ' stroke="none"' : ` stroke="${xmlEsc(stroke)}" stroke-width="1.5"${borderDash}`;
         const shape = n.shape || "rectangle";
         const cx = n.x + n.width / 2;
         const cy = n.y + n.height / 2;
-        if (shape === "ellipse") {
-            nodes.push(`<ellipse cx="${cx}" cy="${cy}" rx="${n.width / 2}" ry="${n.height / 2}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+        if (shape === "ellipse" || shape === "circle") {
+            nodes.push(`<ellipse cx="${cx}" cy="${cy}" rx="${n.width / 2}" ry="${n.height / 2}" fill="#ffffff"${strokeAttrs}/>`);
         } else if (shape === "diamond") {
-            nodes.push(`<polygon points="${cx},${n.y} ${n.x + n.width},${cy} ${cx},${n.y + n.height} ${n.x},${cy}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+            nodes.push(`<polygon points="${cx},${n.y} ${n.x + n.width},${cy} ${cx},${n.y + n.height} ${n.x},${cy}" fill="#ffffff"${strokeAttrs}/>`);
         } else if (shape === "parallelogram") {
             const skew = Math.min(28, n.width * 0.14);
-            nodes.push(`<polygon points="${n.x + skew},${n.y} ${n.x + n.width},${n.y} ${n.x + n.width - skew},${n.y + n.height} ${n.x},${n.y + n.height}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+            nodes.push(`<polygon points="${n.x + skew},${n.y} ${n.x + n.width},${n.y} ${n.x + n.width - skew},${n.y + n.height} ${n.x},${n.y + n.height}" fill="#ffffff"${strokeAttrs}/>`);
         } else if (shape === "hexagon") {
             const cut = Math.min(30, n.width * 0.14);
-            nodes.push(`<polygon points="${n.x + cut},${n.y} ${n.x + n.width - cut},${n.y} ${n.x + n.width},${cy} ${n.x + n.width - cut},${n.y + n.height} ${n.x + cut},${n.y + n.height} ${n.x},${cy}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+            nodes.push(`<polygon points="${n.x + cut},${n.y} ${n.x + n.width - cut},${n.y} ${n.x + n.width},${cy} ${n.x + n.width - cut},${n.y + n.height} ${n.x + cut},${n.y + n.height} ${n.x},${cy}" fill="#ffffff"${strokeAttrs}/>`);
+        } else if (shape === "document") {
+            const x = n.x, y = n.y, w = n.width, h = n.height;
+            nodes.push(`<polygon points="${x},${y} ${x + w},${y} ${x + w},${y + h * 0.86} ${x + w * 0.85},${y + h * 0.96} ${x + w * 0.7},${y + h * 0.86} ${x + w * 0.55},${y + h * 0.96} ${x + w * 0.4},${y + h * 0.86} ${x + w * 0.25},${y + h * 0.96} ${x + w * 0.1},${y + h * 0.86} ${x},${y + h * 0.94}" fill="#ffffff"${strokeAttrs}/>`);
+        } else if (shape === "database") {
+            const x = n.x, y = n.y, w = n.width, h = n.height, ry = Math.min(16, h * 0.16);
+            nodes.push(`<path d="M ${x},${y + ry} A ${w / 2},${ry} 0 0 1 ${x + w},${y + ry} V ${y + h - ry} A ${w / 2},${ry} 0 0 1 ${x},${y + h - ry} Z" fill="#ffffff"${strokeAttrs}/>`);
+            nodes.push(`<ellipse cx="${cx}" cy="${y + ry}" rx="${w / 2}" ry="${ry}" fill="none"${strokeAttrs}/>`);
+        } else if (shape === "predefined-process") {
+            nodes.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="4" fill="#ffffff"${strokeAttrs}/>`);
+            if (border !== "invisible") {
+                const lineStroke = xmlEsc(stroke);
+                nodes.push(`<line x1="${n.x + 14}" y1="${n.y + 3}" x2="${n.x + 14}" y2="${n.y + n.height - 3}" stroke="${lineStroke}" stroke-width="1.5"/>`);
+                nodes.push(`<line x1="${n.x + n.width - 14}" y1="${n.y + 3}" x2="${n.x + n.width - 14}" y2="${n.y + n.height - 3}" stroke="${lineStroke}" stroke-width="1.5"/>`);
+            }
         } else {
             const rx = shape === "pill" ? n.height / 2 : shape === "round" ? 24 : 10;
-            nodes.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rx}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+            nodes.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rx}" fill="#ffffff"${strokeAttrs}/>`);
         }
         let body = "";
         if (n.type === "file") {
@@ -699,12 +719,15 @@ export function buildCanvasSVG(data: CanvasData, rasterSafe = false, options: Ca
             }
             const maxLines = Math.max(1, Math.floor((n.height - 24) / 21));
             const shown = lines.slice(0, maxLines);
-            const tspans = shown.map((ln, i) => `<tspan x="${n.x + 14}" y="${n.y + 24 + i * 21}" font-size="${ln.small ? 12 : 14}" font-weight="${ln.bold ? 600 : 400}" fill="${ln.small ? "#6b7280" : "#1f2328"}">${xmlEsc(ln.text)}</tspan>`).join("");
-            nodes.push(`<text font-family="sans-serif">${tspans}</text>`);
+            const align = (n as any).textAlign === "center" ? "middle" : (n as any).textAlign === "right" ? "end" : "start";
+            const textX = align === "middle" ? n.x + n.width / 2 : align === "end" ? n.x + n.width - 14 : n.x + 14;
+            const tspans = shown.map((ln, i) => `<tspan x="${textX}" y="${n.y + 24 + i * 21}" font-size="${ln.small ? 12 : 14}" font-weight="${ln.bold ? 600 : 400}" fill="${ln.small ? "#6b7280" : "#1f2328"}">${xmlEsc(ln.text)}</tspan>`).join("");
+            nodes.push(`<text text-anchor="${align}" font-family="sans-serif">${tspans}</text>`);
             continue;
         }
+        const alignStyle = (n as any).textAlign === "center" || (n as any).textAlign === "right" ? `text-align:${(n as any).textAlign};` : "";
         nodes.push(`<foreignObject x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}">
-            <div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;width:100%;height:100%;padding:14px;overflow:hidden;font-family:sans-serif;font-size:14px;line-height:1.5;color:#1f2328;white-space:pre-wrap;word-break:break-word;">${body}</div>
+            <div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;width:100%;height:100%;padding:14px;overflow:hidden;font-family:sans-serif;font-size:14px;line-height:1.5;color:#1f2328;white-space:pre-wrap;word-break:break-word;${alignStyle}">${body}</div>
         </foreignObject>`);
     }
     const backdrop = options.transparent ? "" : `<rect x="${minX}" y="${minY}" width="${width}" height="${height}" fill="${xmlEsc(options.background || "#ffffff")}"/>`;
@@ -1119,9 +1142,13 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             <option value="round">圆角</option>
             <option value="pill">胶囊</option>
             <option value="ellipse">椭圆</option>
+            <option value="circle">圆形</option>
             <option value="diamond">菱形</option>
             <option value="parallelogram">平行四边形</option>
             <option value="hexagon">六边形</option>
+            <option value="predefined-process">预定义流程</option>
+            <option value="document">文档</option>
+            <option value="database">数据库</option>
         </select>
         <button class="b3-button b3-button--text" data-canvas-act="zoom-out" title="缩小">−</button>
         <button class="b3-button b3-button--text" data-canvas-act="zoom-in" title="放大">+</button>
@@ -1628,6 +1655,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     el.className = `syfe-canvas__node syfe-canvas__node--${node.type}${selected.has(node.id) ? " is-selected" : ""}${connectFrom === node.id ? " is-connect-from" : ""}${node.type === "group" && node.collapsed ? " is-collapsed" : ""}`;
                     el.dataset.nodeId = node.id;
                     if (node.type !== "group") el.dataset.shape = node.shape || "rectangle";
+                    el.dataset.border = node.border || "solid";
+                    if (node.textAlign === "center" || node.textAlign === "right") el.style.textAlign = node.textAlign;
                     el.style.left = `${node.x}px`;
                     el.style.top = `${node.y}px`;
                     el.style.width = `${node.width}px`;
@@ -1706,6 +1735,15 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                                 menu.addItem({id: "auto-height", label: node.autoResize ? "关闭文本自动适应" : "自动适应文本高度", click: () => toggleAutoHeight(node.id)});
                             }
                             menu.addItem({id: "aspect", label: "设置宽高比…", click: () => void promptAspectRatio(node.id)});
+                            if (node.type === "text") {
+                                menu.addItem({id: "text-align-left", label: "文本对齐：左对齐", click: () => { delete node.textAlign; markDirty(); renderAll(); }});
+                                menu.addItem({id: "text-align-center", label: "文本对齐：居中", click: () => { node.textAlign = "center"; markDirty(); renderAll(); }});
+                                menu.addItem({id: "text-align-right", label: "文本对齐：右对齐", click: () => { node.textAlign = "right"; markDirty(); renderAll(); }});
+                            }
+                            menu.addItem({id: "border-solid", label: "边框：实线", click: () => { delete node.border; markDirty(); renderAll(); }});
+                            menu.addItem({id: "border-dashed", label: "边框：虚线", click: () => { node.border = "dashed"; markDirty(); renderAll(); }});
+                            menu.addItem({id: "border-dotted", label: "边框：点线", click: () => { node.border = "dotted"; markDirty(); renderAll(); }});
+                            menu.addItem({id: "border-invisible", label: "边框：隐藏", click: () => { node.border = "invisible"; markDirty(); renderAll(); }});
                             menu.addItem({id: "breakpoint", label: node.breakpoint ? "修改缩放断点…" : "设置缩放断点…", click: () => void (async () => {
                                 const input = await promptCanvasInput("设置缩放断点", "缩放低于此值时隐藏节点内容（如 0.6），留空取消断点", node.breakpoint ? String(node.breakpoint) : "");
                                 if (input === null) return;
@@ -2860,6 +2898,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         const color = nodeColor(node.color);
                         if (color) el.style.setProperty("--node-color", color);
                         if (node.type !== "group") el.dataset.shape = node.shape || "rectangle";
+                        el.dataset.border = node.border || "solid";
+                        if (node.textAlign === "center" || node.textAlign === "right") el.style.textAlign = node.textAlign;
                         el.innerHTML = `<div class="syfe-canvas__node-body">${renderNodeBody(node)}</div>`;
                         world.appendChild(el);
                     }
@@ -3162,7 +3202,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const node = nodeById(Array.from(selected)[0]);
                 if (!node || node.type === "group") return;
                 const val = nodeShapeSel.value;
-                if (val === "round" || val === "pill" || val === "ellipse" || val === "diamond" || val === "parallelogram" || val === "hexagon") node.shape = val;
+                if (val === "round" || val === "pill" || val === "ellipse" || val === "circle" || val === "diamond" || val === "parallelogram" || val === "hexagon" || val === "predefined-process" || val === "document" || val === "database") node.shape = val;
                 else delete node.shape;
                 markDirty();
                 renderAll();
@@ -3284,6 +3324,22 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         ev.stopPropagation();
                         if (ev.shiftKey) ungroupSelection();
                         else groupSelection();
+                        return;
+                    }
+                }
+                if (ev.key.startsWith("Arrow") && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+                    const roots = selectionRootNodes();
+                    if (!readOnly && roots.length) {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        const step = ev.shiftKey ? 10 : 1;
+                        const dx = ev.key === "ArrowLeft" ? -step : ev.key === "ArrowRight" ? step : 0;
+                        const dy = ev.key === "ArrowUp" ? -step : ev.key === "ArrowDown" ? step : 0;
+                        if (dx || dy) {
+                            for (const n of roots) moveNodeWithChildren(n, dx, dy);
+                            markDirty();
+                            renderAll();
+                        }
                         return;
                     }
                 }
