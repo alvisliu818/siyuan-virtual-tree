@@ -113,8 +113,8 @@ export interface MarkdownTabInstance {
     _applyFileRef?: (ref: FileRef) => void;
     // 剪贴板增强(阅读态连图复制 / 粘贴图片落盘)
     _clipboard?: MdClipboardHandle;
-    // 外部(媒体页签 Shift+K 打时间戳)把 Markdown 片段插入光标处
-    _insertMarkdown?: (md: string) => boolean;
+    // 外部(媒体页签 Shift+K 打时间戳)把 Markdown 片段插入光标处；第二个参数是模板光标落点偏移
+    _insertMarkdown?: (md: string, cursorOffset?: number) => boolean;
     // 外部(Shell 命令输出到当前笔记顶部/底部)整篇替换；结构化编辑面不支持时返回 false
     _replaceMarkdown?: (md: string) => boolean;
     // 配置加载完成后按当前配置重进当前模式(布局恢复时序补偿;引擎没挂错是 no-op)
@@ -882,12 +882,21 @@ export function insertMarkdownIntoVisibleTab(
     plugin: {getOpenedTab(): { [key: string]: any[] }},
     md: string,
 ): boolean {
+    const TPL_CURSOR_MARKER = "\uE000SYFE_CURSOR\uE000";
+    const markerIdx = md.indexOf(TPL_CURSOR_MARKER);
+    const cleanMd = md.split(TPL_CURSOR_MARKER).join("");
+    const cursorOffset = markerIdx >= 0
+        ? md.slice(0, markerIdx).split(TPL_CURSOR_MARKER).join("").length
+        : undefined;
     const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
     for (const inst of opened as MarkdownTabInstance[]) {
         const el = inst?.element;
         if (!el || !el.isConnected || el.offsetParent === null) continue;
         try {
-            if (inst._insertMarkdown?.(md)) return true;
+            const ok = cursorOffset === undefined
+                ? inst._insertMarkdown?.(cleanMd)
+                : inst._insertMarkdown?.(cleanMd, cursorOffset);
+            if (ok) return true;
         } catch {
             // 单个页签插入失败,继续尝试下一个可见页签
         }
@@ -2057,14 +2066,16 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             // 阅读 / 实时预览态:Vditor 自带的 copy 只写 Markdown、text/html 置空,
             // 图片跟不过去 —— md-clipboard 在 capture 阶段接管,补写内联了 data URI 的富文本。
             // 光标处插入 Markdown(live → vditor,source → Monaco);reading 只读返回 false
-            const insertMd = (md: string): boolean => {
+            const insertMd = (md: string, cursorOffset?: number): boolean => {
                 // 结构化内核编辑面:插到光标处
                 if (self._mode === "live" && self._structured) {
-                    return self._structured.insertAtCursor(md);
+                    return typeof cursorOffset === "number"
+                        ? (self._structured as any).insertAtCursor(md, cursorOffset)
+                        : self._structured.insertAtCursor(md);
                 }
                 // CM6 编辑面:直接插到光标处
                 if (self._mode === "live" && self._cm6) {
-                    return self._cm6.insertAtCursor(md);
+                    return self._cm6.insertAtCursor(md, cursorOffset);
                 }
                 if (self._mode === "live" && self._vditor) {
                     try {
@@ -2078,9 +2089,20 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     try {
                         const sel = self._editor.getSelection();
                         if (!sel) return false;
+                        let cursorPos: any = null;
+                        if (typeof cursorOffset === "number") {
+                            try {
+                                const startPos = sel.getStartPosition();
+                                const startOffset = self._model.getOffsetAt(startPos);
+                                cursorPos = self._model.getPositionAt(startOffset + cursorOffset);
+                            } catch {
+                                cursorPos = null;
+                            }
+                        }
                         self._editor.executeEdits("syfe-paste-image", [
                             {range: sel, text: md, forceMoveMarkers: true},
                         ]);
+                        if (cursorPos) self._editor.setPosition(cursorPos);
                         self._editor.pushUndoStop();
                         return true;
                     } catch {
@@ -2090,8 +2112,8 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 return false;
             };
             // 供外部(媒体页签 Shift+K 打时间戳)调用:插入 + 打脏标记 + 刷新面包屑
-            self._insertMarkdown = (md: string) => {
-                if (!insertMd(md)) return false;
+            self._insertMarkdown = (md: string, cursorOffset?: number) => {
+                if (!insertMd(md, cursorOffset)) return false;
                 markDirty(path, true);
                 updateDirtyUI(true);
                 self._hcrumbsHandle?.refresh();

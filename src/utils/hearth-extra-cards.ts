@@ -9,6 +9,8 @@ import {findRepoRoot, gitLocalStatus} from "../api/git-local";
 import {lookupDictionary} from "./dictionary";
 import {addDays, formatHumanDuration, todayKey} from "../planner/dates";
 import {getCountdowns, getData, getGoals, getTasks, addTask, completeTask, setTaskStatus} from "../planner/store";
+import {openTaskDialog} from "../planner/dialogs";
+import {parseTaskQuickText} from "../planner/planner-ai";
 import {goalProgress} from "../planner/stats";
 import {bindTimerTarget, pauseTimer, resetTimer, startTimer, stopAndRecord, timerSnapshot} from "../planner/timer";
 import {runDatacoreQuery, runDatacoreScript, dcListHTML, type DatacoreLanguage} from "./datacore-query";
@@ -115,6 +117,7 @@ const LS = {
     dict: "syfe-extra-dict-v1",
     webUrl: "syfe-extra-web-url-v1",
     fileviewPath: "syfe-extra-fileview-path-v1",
+    folderPath: "syfe-extra-folder-path-v1",
     embedPath: "syfe-extra-embed-path-v1",
     slideshowPath: "syfe-extra-slideshow-path-v1",
     slideshowMode: "syfe-extra-slideshow-mode-v1",
@@ -891,7 +894,7 @@ function operonTaskRowHTML(t: any, opts: {checkbox?: boolean; move?: boolean} = 
             ${idx < 2 ? `<button class="syfe-operon-mini" data-extra-action="operon-move" data-task-id="${escAttr(t.id)}" data-status="${["todo", "doing", "done"][idx + 1]}" title="移到下一列">→</button>` : ""}
         </span>`;
     }
-    return `<div class="syfe-operon-task${t.status === "done" ? " is-done" : ""}">${check}<span class="syfe-operon-task__title">${esc(t.title)}</span>${meta ? `<span class="syfe-operon-task__meta">${meta}</span>` : ""}${move}</div>`;
+    return `<div class="syfe-operon-task${t.status === "done" ? " is-done" : ""}">${check}<button class="syfe-operon-task__open" data-extra-action="operon-open" data-task-id="${escAttr(t.id)}" title="点击快速编辑任务">${esc(t.title)}</button>${meta ? `<span class="syfe-operon-task__meta">${meta}</span>` : ""}${move}</div>`;
 }
 
 function operonInnerHTML(tab: string): string {
@@ -899,7 +902,7 @@ function operonInnerHTML(tab: string): string {
     const today = todayKey();
     if (tab === "board") {
         const cols: Array<{id: string; label: string}> = [{id: "todo", label: "待办"}, {id: "doing", label: "进行中"}, {id: "done", label: "已完成"}];
-        const add = `<div class="syfe-extra-inline syfe-operon-add"><input class="b3-text-field fn__flex-1" data-operon-input data-operon-placeholder placeholder="添加任务，回车或点击 + 创建"><button class="b3-button b3-button--outline" data-extra-action="operon-add">＋ 新建</button></div>`;
+        const add = `<div class="syfe-extra-inline syfe-operon-add"><input class="b3-text-field fn__flex-1" data-operon-input placeholder="添加任务，如「明天下午3点 写报告 !high」"><button class="b3-button b3-button--outline" data-extra-action="operon-add">＋ 新建</button></div>`;
         return `${add}<div class="syfe-operon-board">${cols.map(c => {
             const list = tasks.filter(t => t.status === c.id).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
             const shown = c.id === "done" ? list.slice(0, 8) : list.slice(0, 20);
@@ -953,7 +956,7 @@ function operonInnerHTML(tab: string): string {
         if (ad !== bd) return ad < bd ? -1 : 1;
         return (Number(b.priority) || 0) - (Number(a.priority) || 0);
     }).slice(0, 18);
-    return `<div class="syfe-extra-inline syfe-operon-add"><input class="b3-text-field fn__flex-1" data-operon-input placeholder="添加任务，回车或点击 + 创建"><button class="b3-button b3-button--outline" data-extra-action="operon-add">＋ 新建</button></div>
+    return `<div class="syfe-extra-inline syfe-operon-add"><input class="b3-text-field fn__flex-1" data-operon-input placeholder="添加任务，如「明天下午3点 写报告 !high」"><button class="b3-button b3-button--outline" data-extra-action="operon-add">＋ 新建</button></div>
         <div class="syfe-operon-list">${sorted.map(t => operonTaskRowHTML(t, {checkbox: true})).join("") || `<div class="syfe-start__dash-empty">没有未完成任务，写一条开始吧</div>`}</div>
         ${open.length > sorted.length ? `<div class="syfe-start__dash-empty">还有 ${open.length - sorted.length} 条，打开规划器查看全部</div>` : ""}`;
 }
@@ -1114,23 +1117,68 @@ export function extraCardHTML(key: string, plugin: any): string {
 // —— 异步加载 ——
 
 function renderFolders(rows: any[]): void {
-    const map = new Map<string, {count: number; docId: string; title: string}>();
-    for (const r of rows || []) {
-        const hpath = String(r?.hpath || "");
-        const segs = hpath.split("/").filter(Boolean);
-        const folder = segs.length > 1 ? segs[0] : "根目录";
-        if (!map.has(folder)) map.set(folder, {count: 0, docId: String(r?.id || ""), title: String(r?.content || "")});
-        map.get(folder)!.count++;
+    const all = (rows || []).map(r => ({
+        id: String(r?.id || ""),
+        title: String(r?.content || ""),
+        segs: String(r?.hpath || "").split("/").filter(Boolean),
+    }));
+    const rawCurrent = String(readLS(LS.folderPath) || "").replace(/^\/+|\/+$/g, "");
+    const curSegs = rawCurrent ? rawCurrent.split("/").filter(Boolean) : [];
+    const prefixOk = (segs: string[]) => curSegs.every((s, i) => segs[i] === s);
+    const folderPaths = new Set<string>();
+    for (const d of all) {
+        for (let i = 1; i < d.segs.length; i++) folderPaths.add(d.segs.slice(0, i).join("/"));
     }
-    const folders = Array.from(map.entries()).sort((a, b) => b[1].count - a[1].count).slice(0, 6);
-    if (!folders.length) {
-        setHTML("syfe-extra-folders", `<div class="syfe-start__dash-empty">还没有文档</div>`);
-        return;
+    const subMap = new Map<string, {count: number}>();
+    const files: Array<{id: string; title: string}> = [];
+    for (const d of all) {
+        if (!prefixOk(d.segs)) continue;
+        const rem = d.segs.slice(curSegs.length);
+        if (!rem.length) {
+            // 当前路径本身也是一篇文档（SiYuan 父文档）：作为可打开文档列出
+            files.push({id: d.id, title: d.title});
+            continue;
+        }
+        if (rem.length === 1) {
+            const fullPath = curSegs.concat(rem[0]).join("/");
+            if (folderPaths.has(fullPath)) {
+                if (!subMap.has(rem[0])) subMap.set(rem[0], {count: 0});
+                subMap.get(rem[0])!.count++;
+            } else {
+                files.push({id: d.id, title: d.title});
+            }
+        } else {
+            const name = rem[0];
+            if (!subMap.has(name)) subMap.set(name, {count: 0});
+            subMap.get(name)!.count++;
+        }
     }
-    setHTML("syfe-extra-folders", folders.map(([name, info]) => `<div class="syfe-start__dash-row" data-extra-action="folder-open" data-doc-id="${escAttr(info.docId)}" title="${escAttr(info.title)}">
-        <span class="syfe-start__dash-doc">📁 ${esc(name)}</span>
-        <span class="syfe-start__dash-time">${info.count} 篇</span>
-    </div>`).join(""));
+    const crumbs = [`<button class="syfe-folder-crumb${curSegs.length === 0 ? " is-current" : ""}" data-extra-action="folder-enter" data-folder="">🏠 全部</button>`];
+    curSegs.forEach((seg, i) => {
+        const path = curSegs.slice(0, i + 1).join("/");
+        crumbs.push(`<span class="syfe-folder-sep">/</span><button class="syfe-folder-crumb${i === curSegs.length - 1 ? " is-current" : ""}" data-extra-action="folder-enter" data-folder="${escAttr(path)}">${esc(seg)}</button>`);
+    });
+    const up = curSegs.length
+        ? `<button class="syfe-folder-up" data-extra-action="folder-enter" data-folder="${escAttr(curSegs.slice(0, -1).join("/"))}" title="返回上一级">↑ 上一级</button>`
+        : "";
+    const nav = `<div class="syfe-folder-nav">${crumbs.join("")}<span class="fn__flex-1"></span>${up}</div>`;
+    const subs = Array.from(subMap.entries()).sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0], "zh-CN"));
+    const subRows = subs.slice(0, 12).map(([name, info]) => {
+        const path = curSegs.concat(name).join("/");
+        return `<div class="syfe-start__dash-row syfe-folder-row" data-extra-action="folder-enter" data-folder="${escAttr(path)}" title="进入 ${escAttr(name)}">
+            <span class="syfe-start__dash-doc">📁 ${esc(name)}</span>
+            <span class="syfe-start__dash-time">${info.count} 篇</span>
+        </div>`;
+    }).join("");
+    const fileRows = files.slice(0, 30).map(d => `<div class="syfe-start__dash-row syfe-folder-file" data-extra-action="folder-open" data-doc-id="${escAttr(d.id)}" title="${escAttr(d.title)}">
+        <span class="syfe-start__dash-doc">📄 ${esc(d.title || "未命名")}</span>
+    </div>`).join("");
+    const moreSubs = subs.length > 12 ? `<div class="syfe-start__dash-empty">还有 ${subs.length - 12} 个子文件夹</div>` : "";
+    const moreFiles = files.length > 30 ? `<div class="syfe-start__dash-empty">还有 ${files.length - 30} 篇文档，可在文件树或搜索中查看</div>` : "";
+    const empty = !subRows && !fileRows
+        ? `<div class="syfe-start__dash-empty">${curSegs.length ? "这个文件夹下没有文档" : "还没有文档"}</div>`
+        : "";
+    setHTML("syfe-extra-folders", `${nav}${subRows}${moreSubs}${fileRows}${moreFiles}${empty}`);
 }
 
 async function loadFolders(): Promise<void> {
@@ -1884,14 +1932,23 @@ export function handleHearthExtraKeydown(e: KeyboardEvent, plugin?: any): boolea
 
 function operonAddTask(plugin: any): void {
     const input = document.querySelector("[data-operon-input]") as HTMLInputElement | null;
-    const title = (input?.value || "").trim();
-    if (!title) return;
+    const raw = (input?.value || "").trim();
+    if (!raw) return;
     if (!plugin) {
         showMessage("规划器服务不可用", 2500, "error");
         return;
     }
     try {
-        addTask(plugin, {title});
+        const parsed = parseTaskQuickText(raw, todayKey());
+        const patch: any = {title: parsed.title};
+        if (parsed.explicitDue || parsed.scheduledTime) patch.due = parsed.due;
+        if (parsed.priority) patch.priority = parsed.priority;
+        if (parsed.scheduledTime) {
+            patch.dueTime = parsed.scheduledTime;
+            patch.scheduledTime = parsed.scheduledTime;
+        }
+        if (parsed.estimatedMinutes) patch.estimatedMinutes = parsed.estimatedMinutes;
+        addTask(plugin, patch);
         if (input) input.value = "";
         rerenderOperon();
     } catch (e) {
@@ -1917,6 +1974,11 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     if (action === "folder-open") {
         const id = el.dataset.docId || "";
         if (id) void openSiyuanDoc(id, plugin?.app);
+        return true;
+    }
+    if (action === "folder-enter") {
+        writeLS(LS.folderPath, el.dataset.folder || "");
+        void loadFolders();
         return true;
     }
     if (action === "search-run") {
@@ -2127,6 +2189,14 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "operon-add") {
         operonAddTask(plugin);
+        return true;
+    }
+    if (action === "operon-open") {
+        const id = el.dataset.taskId || "";
+        const task = getTasks().find(t => t.id === id);
+        if (task && plugin) {
+            openTaskDialog(plugin, task, () => rerenderOperon());
+        }
         return true;
     }
     if (action === "operon-toggle") {

@@ -139,8 +139,8 @@ export interface Cm6MarkdownHandle {
     getSelection(): string;
     /** 当前光标行/列/偏移(Shell 变量 {{caret_position}} / {{caret_paragraph}} 用) */
     getCaret(): {text: string; line: number; column: number; offset: number};
-    /** 插入 Markdown 到光标处(媒体页签时间戳 / 图片粘贴落盘) */
-    insertAtCursor(md: string): boolean;
+    /** 插入 Markdown 到光标处(媒体页签时间戳 / 图片粘贴落盘)；cursorOffset 指定插入后光标落点(模板光标) */
+    insertAtCursor(md: string, cursorOffset?: number): boolean;
     /** 跳到某行并置中(搜索跳转 / ?line= 链接);focus=false 不抢焦点 */
     revealLine(line: number, focus: boolean): void;
     /** 打开内置查找面板 */
@@ -1225,13 +1225,16 @@ export function createCm6MarkdownEditor(
             const line = view.state.doc.lineAt(pos);
             return {text: line.text, line: line.number, column: pos - line.from + 1, offset: pos};
         },
-        insertAtCursor(md: string): boolean {
+        insertAtCursor(md: string, cursorOffset?: number): boolean {
             if (readOnly) return false;
             try {
                 const pos = view.state.selection.main.head;
+                const caret = typeof cursorOffset === "number"
+                    ? Math.max(0, Math.min(md.length, cursorOffset))
+                    : md.length;
                 view.dispatch({
                     changes: {from: pos, insert: md},
-                    selection: {anchor: pos + md.length},
+                    selection: {anchor: pos + caret},
                     scrollIntoView: true,
                 });
                 view.focus();

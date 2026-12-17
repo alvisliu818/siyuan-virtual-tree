@@ -59,14 +59,44 @@ async function readExcalidrawLibrary(plugin: IPluginForExcalidrawTab): Promise<a
 /** 从 .excalidrawlib / .json 素材库文件文本中提取素材条目（兼容 v1 数组与 v2 libraryItems）。 */
 export function extractExcalidrawLibraryItems(rawText: string): any[] {
     const parsed = JSON.parse(String(rawText || ""));
-    const list = Array.isArray(parsed)
+    const list: any[] = Array.isArray(parsed)
         ? parsed
         : Array.isArray(parsed?.libraryItems)
             ? parsed.libraryItems
             : Array.isArray(parsed?.items)
                 ? parsed.items
-                : [];
-    return list.filter((item: any) => item !== null && typeof item === "object");
+                : Array.isArray(parsed?.library)
+                    ? parsed.library
+                    : [];
+    const out: any[] = [];
+    for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (item === null || typeof item !== "object") continue;
+        // Excalidraw 官方 v1 .excalidrawlib：library: [ [元素, ...], ... ]
+        if (Array.isArray(item)) {
+            const elements = item.filter((el: any) => el && typeof el === "object");
+            if (!elements.length) continue;
+            out.push({
+                id: String(elements[0]?.id || `v1-${i}`),
+                status: "unpublished",
+                created: Date.now(),
+                elements,
+            });
+            continue;
+        }
+        // 单个裸元素对象也包成一组，避免 restoreLibraryItems 过滤掉
+        if (!Array.isArray((item as any).elements) && typeof (item as any).type === "string") {
+            out.push({
+                id: String((item as any).id || `el-${i}`),
+                status: "unpublished",
+                created: Date.now(),
+                elements: [item],
+            });
+            continue;
+        }
+        out.push(item);
+    }
+    return out;
 }
 
 function downloadTextFile(filename: string, content: string, mime = "application/json") {
@@ -377,6 +407,54 @@ async function fetchExText(urls: string[], timeoutMs = 12000): Promise<string> {
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "请求失败"));
 }
 
+// —— Excalidraw 官方在线素材库目录（excalidraw/excalidraw-libraries，232+ 个社区素材库）——
+const EX_LIBRARY_REPO = "excalidraw/excalidraw-libraries";
+const EX_LIBRARY_REF = "master";
+const EX_LIBRARY_CACHE_KEY = "syfe-ex-remote-library-catalog-v1";
+const EX_LIBRARY_CATALOG_URLS = [
+    `https://cdn.jsdelivr.net/gh/${EX_LIBRARY_REPO}@${EX_LIBRARY_REF}/libraries.json`,
+    `https://fastly.jsdelivr.net/gh/${EX_LIBRARY_REPO}@${EX_LIBRARY_REF}/libraries.json`,
+    `https://raw.githubusercontent.com/${EX_LIBRARY_REPO}/${EX_LIBRARY_REF}/libraries.json`,
+];
+
+interface ExRemoteLibraryEntry {
+    name: string;
+    description?: string;
+    source: string;
+    preview?: string;
+    updated?: string;
+    authors?: Array<{name?: string}>;
+}
+
+function exLibraryRepoUrls(relPath: string): string[] {
+    const clean = String(relPath || "").trim().replace(/^\/+/, "");
+    if (!clean) return [];
+    if (/^https?:\/\//i.test(clean)) return [clean];
+    // 官方目录里的 source / preview 都是相对 libraries/ 目录的路径
+    const repoPath = clean.startsWith("libraries/") ? clean : `libraries/${clean}`;
+    const enc = repoPath.split("/").map(encodeURIComponent).join("/");
+    return [
+        `https://cdn.jsdelivr.net/gh/${EX_LIBRARY_REPO}@${EX_LIBRARY_REF}/${enc}`,
+        `https://fastly.jsdelivr.net/gh/${EX_LIBRARY_REPO}@${EX_LIBRARY_REF}/${enc}`,
+        `https://raw.githubusercontent.com/${EX_LIBRARY_REPO}/${EX_LIBRARY_REF}/${enc}`,
+    ];
+}
+
+function parseExLibraryCatalog(raw: string): ExRemoteLibraryEntry[] {
+    const parsed = JSON.parse(String(raw || ""));
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+        .filter((x: any) => x && typeof x.name === "string" && typeof x.source === "string")
+        .map((x: any) => ({
+            name: x.name,
+            description: typeof x.description === "string" ? x.description : "",
+            source: x.source,
+            preview: typeof x.preview === "string" ? x.preview : "",
+            updated: typeof x.updated === "string" ? x.updated : "",
+            authors: Array.isArray(x.authors) ? x.authors : [],
+        }));
+}
+
 interface SavedExScript {name: string; code: string; source?: string}
 
 function loadSavedExScripts(): SavedExScript[] {
@@ -445,6 +523,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
         <button class="b3-button b3-button--text" data-excalidraw-action="url-library" title="从公开链接（.excalidrawlib / .json）导入在线素材库">链接导入</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="export-library" title="导出当前素材库为 .excalidrawlib 文件">导出库</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="builtin-library" title="打开内置素材模板目录（流程图 / 基础形状 / 标注 / 布局）">模板</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="remote-library" title="浏览 Excalidraw 官方在线素材库目录（232+ 个社区素材库）并一键导入">在线库</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="script" title="打开 Excalidraw 脚本控制台，批量操作画布元素">脚本</button>
         <input type="file" data-excalidraw-import-input accept=".excalidrawlib,.json,application/json" hidden>
         <button class="b3-button b3-button--text" data-excalidraw-action="source" title="在 Markdown 源码模式查看这个 .excalidraw.md" hidden>源码</button>
@@ -478,6 +557,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             const urlLibraryButton = this.element.querySelector('[data-excalidraw-action="url-library"]') as HTMLButtonElement;
             const exportLibraryButton = this.element.querySelector('[data-excalidraw-action="export-library"]') as HTMLButtonElement;
             const builtinLibraryButton = this.element.querySelector('[data-excalidraw-action="builtin-library"]') as HTMLButtonElement;
+            const remoteLibraryButton = this.element.querySelector('[data-excalidraw-action="remote-library"]') as HTMLButtonElement;
             const scriptButton = this.element.querySelector('[data-excalidraw-action="script"]') as HTMLButtonElement;
             const importLibraryInput = this.element.querySelector("[data-excalidraw-import-input]") as HTMLInputElement;
             const sourceButton = this.element.querySelector('[data-excalidraw-action="source"]') as HTMLButtonElement;
@@ -850,6 +930,119 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                         btn.disabled = false;
                     });
                 });
+            });
+            remoteLibraryButton.addEventListener("click", () => {
+                if (!ready) {
+                    showMessage("Excalidraw 还没有加载完成", 3000, "error");
+                    return;
+                }
+                const dlg = new Dialog({
+                    title: "Excalidraw 在线素材库",
+                    width: "820px",
+                    height: "640px",
+                    content: `<div class="b3-dialog__content syfe-ex-remote">
+                        <div class="syfe-ex-remote__bar">
+                            <input class="b3-text-field fn__flex-1" data-remote-search placeholder="搜索素材库名称 / 描述 / 作者">
+                            <button class="b3-button b3-button--text" data-remote-refresh>刷新目录</button>
+                        </div>
+                        <div class="syfe-ex-remote__meta" data-remote-meta>正在加载官方素材库目录…</div>
+                        <div class="syfe-ex-remote__list" data-remote-list></div>
+                    </div>`,
+                });
+                const root = dlg.element;
+                const searchEl = root.querySelector("[data-remote-search]") as HTMLInputElement;
+                const metaEl = root.querySelector("[data-remote-meta]") as HTMLElement;
+                const listEl = root.querySelector("[data-remote-list]") as HTMLElement;
+                const refreshBtn = root.querySelector("[data-remote-refresh]") as HTMLButtonElement;
+                let catalog: ExRemoteLibraryEntry[] = [];
+
+                const loadCatalog = async (force: boolean) => {
+                    if (!force) {
+                        try {
+                            const cached = JSON.parse(localStorage.getItem(EX_LIBRARY_CACHE_KEY) || "null");
+                            if (cached && Array.isArray(cached.items) && cached.items.length && Date.now() - Number(cached.at || 0) < 24 * 3600 * 1000) {
+                                catalog = cached.items;
+                                return;
+                            }
+                        } catch {
+                            // ignore broken cache
+                        }
+                    }
+                    const text = await fetchExText(EX_LIBRARY_CATALOG_URLS, 20000);
+                    catalog = parseExLibraryCatalog(text);
+                    try {
+                        localStorage.setItem(EX_LIBRARY_CACHE_KEY, JSON.stringify({at: Date.now(), items: catalog}));
+                    } catch {
+                        // ignore quota
+                    }
+                };
+
+                const render = () => {
+                    const q = searchEl.value.trim().toLowerCase();
+                    const filtered = q
+                        ? catalog.filter(it => `${it.name} ${it.description || ""} ${(it.authors || []).map(a => a.name || "").join(" ")}`.toLowerCase().includes(q))
+                        : catalog;
+                    metaEl.textContent = catalog.length
+                        ? `官方素材库目录共 ${catalog.length} 个，当前匹配 ${filtered.length} 个；点击「导入」会合并到当前素材库。`
+                        : "目录为空";
+                    listEl.innerHTML = filtered.slice(0, 120).map(it => {
+                        const authors = (it.authors || []).map(a => a.name || "").filter(Boolean).join(", ");
+                        const previewUrl = it.preview ? exLibraryRepoUrls(it.preview)[0] : "";
+                        return `<div class="syfe-ex-remote__item">
+                            ${previewUrl ? `<img class="syfe-ex-remote__thumb" src="${escapeHtml(previewUrl)}" loading="lazy" alt="">` : `<span class="syfe-ex-remote__thumb syfe-ex-remote__thumb--blank">🧩</span>`}
+                            <div class="syfe-ex-remote__info">
+                                <div class="syfe-ex-remote__name">${escapeHtml(it.name)}</div>
+                                ${it.description ? `<div class="syfe-ex-remote__desc">${escapeHtml(it.description.slice(0, 180))}</div>` : ""}
+                                <div class="syfe-ex-remote__sub">${authors ? `作者：${escapeHtml(authors)}` : ""}${it.updated ? `${authors ? " · " : ""}更新：${escapeHtml(it.updated)}` : ""}</div>
+                            </div>
+                            <button class="b3-button b3-button--outline syfe-ex-remote__import" data-remote-source="${escapeHtml(it.source)}" data-remote-name="${escapeHtml(it.name)}">导入</button>
+                        </div>`;
+                    }).join("") || `<div class="syfe-ex-remote__empty">没有匹配的素材库</div>`;
+                    if (filtered.length > 120) {
+                        listEl.insertAdjacentHTML("beforeend", `<div class="syfe-ex-remote__empty">仅显示前 120 个，输入关键词缩小范围</div>`);
+                    }
+                };
+
+                const loadAndRender = async (force: boolean) => {
+                    metaEl.textContent = "正在加载官方素材库目录…";
+                    listEl.innerHTML = "";
+                    refreshBtn.disabled = true;
+                    try {
+                        await loadCatalog(force);
+                        render();
+                    } catch (e) {
+                        metaEl.textContent = `加载失败：${(e as Error)?.message || e}`;
+                    } finally {
+                        refreshBtn.disabled = false;
+                    }
+                };
+
+                searchEl.addEventListener("input", () => render());
+                refreshBtn.addEventListener("click", () => { void loadAndRender(true); });
+                listEl.addEventListener("click", (ev) => {
+                    const btn = (ev.target as HTMLElement)?.closest?.("[data-remote-source]") as HTMLButtonElement | null;
+                    if (!btn || btn.disabled) return;
+                    const source = btn.dataset.remoteSource || "";
+                    const name = btn.dataset.remoteName || "在线素材库";
+                    const urls = exLibraryRepoUrls(source);
+                    if (!urls.length) return;
+                    btn.disabled = true;
+                    btn.textContent = "导入中…";
+                    void (async () => {
+                        try {
+                            const text = await fetchExText(urls, 20000);
+                            const items = extractExcalidrawLibraryItems(text);
+                            await runLibraryImport(items, name);
+                            btn.textContent = "已导入";
+                            showMessage(`已导入在线素材库「${name}」`, 2500, "info");
+                        } catch (e) {
+                            btn.disabled = false;
+                            btn.textContent = "重试";
+                            showMessage(`导入在线素材库失败：${(e as Error)?.message || e}`, 5000, "error");
+                        }
+                    })();
+                });
+                void loadAndRender(false);
             });
             scriptButton.addEventListener("click", () => {
                 if (!ready) {

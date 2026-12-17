@@ -43,6 +43,8 @@ function tryParseJson(raw: string): any {
 export interface ParsedQuickTask {
     title: string;
     due: string;
+    /** 是否在文本中显式写明了日期（决定快速添加是否强制设置截止日） */
+    explicitDue?: boolean;
     priority?: 1 | 2 | 3;
     scheduledTime?: string;
     endTime?: string;
@@ -51,8 +53,19 @@ export interface ParsedQuickTask {
 
 function parseClock(text: string): {time?: string; rest: string} {
     let rest = text;
+    // 3pm / 3:30 pm / at 9 am
+    let m = /\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i.exec(rest);
+    if (m) {
+        let h = Number(m[1]);
+        if (h === 12) h = 0;
+        if (/pm/i.test(m[3])) h += 12;
+        const hh = String(Math.min(23, h)).padStart(2, "0");
+        const mm = m[2] || "00";
+        rest = rest.replace(m[0], " ").trim();
+        return {time: `${hh}:${mm}`, rest};
+    }
     // 14:30 / 下午3:00
-    let m = /(上午|下午|晚上|中午|早上)?\s*(\d{1,2})[:：](\d{2})/.exec(rest);
+    m = /(上午|下午|晚上|中午|早上)?\s*(\d{1,2})[:：](\d{2})/.exec(rest);
     if (m) {
         let h = Number(m[2]);
         const pm = m[1] === "下午" || m[1] === "晚上";
@@ -108,10 +121,34 @@ export function parseTaskQuickText(text: string, baseDate: string = todayKey()):
         if (m) {
             due = nextWeekdayDate(baseDate, wdMap[m[2]], !!m[1]);
             rest = rest.replace(m[0], " ");
+            dateMatched = true;
         } else if (/(\d{4}-\d{2}-\d{2})/.test(rest)) {
             const dm = /(\d{4}-\d{2}-\d{2})/.exec(rest)!;
             due = dm[1];
             rest = rest.replace(dm[0], " ");
+            dateMatched = true;
+        } else {
+            // 英文自然语言：in 3 days / today / tomorrow / next monday
+            const inDays = /\bin\s+(\d+)\s+days?\b/i.exec(rest);
+            const enWd: Record<string, number> = {sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6};
+            const enWdMatch = /\b(next\s+)?(sun|mon|tue|wed|thu|fri|sat)[a-z]*\b/i.exec(rest);
+            if (inDays) {
+                due = addDays(baseDate, Number(inDays[1]) || 0);
+                rest = rest.replace(inDays[0], " ");
+                dateMatched = true;
+            } else if (/\btomorrow\b/i.test(rest)) {
+                due = addDays(baseDate, 1);
+                rest = rest.replace(/\btomorrow\b/i, " ");
+                dateMatched = true;
+            } else if (/\btoday\b/i.test(rest)) {
+                due = baseDate;
+                rest = rest.replace(/\btoday\b/i, " ");
+                dateMatched = true;
+            } else if (enWdMatch) {
+                due = nextWeekdayDate(baseDate, enWd[enWdMatch[2].toLowerCase()], !!enWdMatch[1]);
+                rest = rest.replace(enWdMatch[0], " ");
+                dateMatched = true;
+            }
         }
     }
     let priority: ParsedQuickTask["priority"];
@@ -138,6 +175,7 @@ export function parseTaskQuickText(text: string, baseDate: string = todayKey()):
     return {
         title: title || String(text || "").trim(),
         due,
+        explicitDue: dateMatched,
         priority,
         scheduledTime: clock.time,
         estimatedMinutes,
