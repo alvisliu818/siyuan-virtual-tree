@@ -69,9 +69,13 @@ import {
     refreshIcs,
     refreshMarket,
     refreshRss,
+    refreshAllRss,
     markAllRssRead,
     openRssEntry,
     openRssReader,
+    openRssNoteTemplateDialog,
+    selectRssFeed,
+    removeRssFeed,
     refreshTension,
     refreshWeather,
     rerenderMarketFromCache,
@@ -3046,8 +3050,26 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         void refreshRss();
         return true;
     }
+    if (action === "rss-refresh-all") {
+        void refreshAllRss();
+        return true;
+    }
     if (action === "rss-open-reader") {
         openRssReader(plugin);
+        return true;
+    }
+    if (action === "rss-select-feed") {
+        const feedId = el.dataset.feedId || "";
+        if (feedId) selectRssFeed(feedId);
+        return true;
+    }
+    if (action === "rss-remove-feed") {
+        const feedId = el.dataset.feedId || "";
+        if (feedId) removeRssFeed(feedId);
+        return true;
+    }
+    if (action === "rss-note-template") {
+        openRssNoteTemplateDialog(plugin);
         return true;
     }
     if (action === "rss-open") {

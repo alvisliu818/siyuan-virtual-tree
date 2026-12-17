@@ -65,6 +65,9 @@ export const FEED_LS = {
     weatherCache: "syfe-extra-weather-cache-v1",
     rssUrl: "syfe-extra-rss-url-v1",
     rssCache: "syfe-extra-rss-cache-v1",
+    rssFeeds: "syfe-extra-rss-feeds-v1",
+    rssActiveFeed: "syfe-extra-rss-active-feed-v1",
+    rssNoteTemplate: "syfe-extra-rss-note-template-v1",
     rssOpenMode: "syfe-extra-rss-open-mode-v1",
     rssRead: "syfe-extra-rss-read-v1",
     rssUnreadOnly: "syfe-extra-rss-unread-only-v1",
@@ -283,9 +286,155 @@ export function normalizeRssItem(raw: any): RssItem {
     return {id, title, link, date, author: raw?.author ? String(raw.author) : "", categories, content, excerpt};
 }
 
-function readRssCacheItems(): RssItem[] {
+export interface RssFeed {
+    id: string;
+    url: string;
+    title?: string;
+}
+
+interface RssFeedCache {
+    time: number;
+    title: string;
+    url: string;
+    items: RssItem[];
+}
+
+interface RssCacheStore {
+    time: number;
+    activeId?: string;
+    feeds: Record<string, RssFeedCache>;
+    /** 兼容早期单订阅源读取方（只保留最近一次刷新源） */
+    title?: string;
+    url?: string;
+    items?: RssItem[];
+}
+
+function rssFeedIdForUrl(url: string): string {
+    return "f" + rssHash(url.trim());
+}
+
+function readRssFeeds(): RssFeed[] {
+    try {
+        const raw = localStorage.getItem(FEED_LS.rssFeeds);
+        if (raw !== null) {
+            const arr = JSON.parse(raw);
+            if (!Array.isArray(arr)) return [];
+            const seen = new Set<string>();
+            const out: RssFeed[] = [];
+            for (const f of arr) {
+                const url = String(f?.url || "").trim();
+                if (!url) continue;
+                const id = String(f?.id || rssFeedIdForUrl(url));
+                if (seen.has(id)) continue;
+                seen.add(id);
+                out.push({id, url, ...(f?.title ? {title: String(f.title)} : {})});
+            }
+            return out;
+        }
+    } catch {
+        // fall through to legacy migration
+    }
+    const legacyUrl = readLS(FEED_LS.rssUrl, "").trim();
+    if (!legacyUrl) return [];
     const cache = readJSON<any>(FEED_LS.rssCache, null);
-    return Array.isArray(cache?.items) ? cache.items.map(normalizeRssItem) : [];
+    const title = cache?.url === legacyUrl ? String(cache?.title || "") : "";
+    return [{id: rssFeedIdForUrl(legacyUrl), url: legacyUrl, ...(title ? {title} : {})}];
+}
+
+function writeRssFeeds(feeds: RssFeed[]): void {
+    writeJSON(FEED_LS.rssFeeds, feeds.map(f => ({id: f.id, url: f.url, ...(f.title ? {title: f.title} : {})})));
+}
+
+function upsertRssFeed(feed: RssFeed): {feeds: RssFeed[]; added: boolean} {
+    const feeds = readRssFeeds();
+    const idx = feeds.findIndex(f => f.id === feed.id || f.url === feed.url);
+    if (idx >= 0) {
+        feeds[idx] = {...feeds[idx], ...(feed.title ? {title: feed.title} : {})};
+        writeRssFeeds(feeds);
+        return {feeds, added: false};
+    }
+    feeds.push(feed);
+    writeRssFeeds(feeds);
+    return {feeds, added: true};
+}
+
+function readRssStore(): RssCacheStore {
+    const cache = readJSON<any>(FEED_LS.rssCache, null);
+    if (cache && cache.feeds && typeof cache.feeds === "object" && !Array.isArray(cache.feeds)) {
+        const feeds: Record<string, RssFeedCache> = {};
+        for (const id of Object.keys(cache.feeds)) {
+            const c = cache.feeds[id];
+            if (!c || typeof c !== "object") continue;
+            feeds[id] = {
+                time: Number(c.time) || 0,
+                title: String(c.title || ""),
+                url: String(c.url || ""),
+                items: Array.isArray(c.items) ? c.items.map(normalizeRssItem) : [],
+            };
+        }
+        return {time: Number(cache.time) || 0, activeId: String(cache.activeId || ""), feeds};
+    }
+    // 旧版单源缓存 → 多源结构
+    if (cache && Array.isArray(cache.items)) {
+        const url = String(cache.url || readLS(FEED_LS.rssUrl, "") || "").trim();
+        const id = url ? rssFeedIdForUrl(url) : "legacy";
+        return {
+            time: Number(cache.time) || 0,
+            activeId: id,
+            feeds: {[id]: {time: Number(cache.time) || 0, title: String(cache.title || ""), url, items: cache.items.map(normalizeRssItem)}},
+        };
+    }
+    return {time: 0, activeId: "", feeds: {}};
+}
+
+function writeRssStore(store: RssCacheStore): void {
+    const feeds = readRssFeeds();
+    let activeId = store.activeId && store.feeds[store.activeId] ? store.activeId : "";
+    if (!activeId) activeId = readRssActiveId(feeds);
+    const active = store.feeds[activeId] || null;
+    writeJSON(FEED_LS.rssCache, {
+        time: store.time || Date.now(),
+        activeId,
+        feeds: store.feeds,
+        ...(active ? {title: active.title, url: active.url, items: active.items} : {}),
+    });
+}
+
+function readRssActiveId(feeds: RssFeed[] = readRssFeeds()): string {
+    const saved = readLS(FEED_LS.rssActiveFeed, "");
+    if (saved && feeds.some(f => f.id === saved)) return saved;
+    const store = readRssStore();
+    if (store.activeId && feeds.some(f => f.id === store.activeId)) return store.activeId;
+    return feeds[0]?.id || "";
+}
+
+function activeRssFeedContext(): {feed: RssFeed | null; cache: RssFeedCache | null; feeds: RssFeed[]} {
+    const feeds = readRssFeeds();
+    const store = readRssStore();
+    const activeId = readRssActiveId(feeds);
+    const feed = feeds.find(f => f.id === activeId) || feeds[0] || null;
+    const cache = feed ? (store.feeds[feed.id] || null) : null;
+    return {feed, cache, feeds};
+}
+
+function rssFeedDisplayName(feed: RssFeed, cache?: RssFeedCache | null): string {
+    if (feed.title) return feed.title;
+    if (cache?.title) return cache.title;
+    try {
+        return new URL(feed.url).hostname.replace(/^www\./, "");
+    } catch {
+        return feed.url.slice(0, 32) || "订阅源";
+    }
+}
+
+function readRssCacheItems(feedId?: string): RssItem[] {
+    const feeds = readRssFeeds();
+    const store = readRssStore();
+    const id = feedId || readRssActiveId(feeds);
+    let cache = id ? store.feeds[id] : null;
+    // 兼容没有 URL 记录的历史缓存：仅在完全没有选中源时取第一个缓存
+    if (!cache && !feedId) cache = Object.values(store.feeds)[0] || null;
+    return cache && Array.isArray(cache.items) ? cache.items : [];
 }
 
 function readRssReadSet(): Set<string> {
@@ -310,11 +459,68 @@ function markRssRead(id: string, read: boolean): void {
     rerenderRssFromCache();
 }
 
+function rssFeedTabsHTML(): string {
+    const feeds = readRssFeeds();
+    if (!feeds.length) return `<span class="syfe-rss-feed-empty">还没有订阅源，填写链接后点「刷新」添加</span>`;
+    const store = readRssStore();
+    const activeId = readRssActiveId(feeds);
+    const readSet = readRssReadSet();
+    return feeds.map(f => {
+        const cache = store.feeds[f.id] || null;
+        const items = cache ? cache.items : [];
+        const unread = items.filter(it => !readSet.has(it.id)).length;
+        return `<span class="syfe-rss-feed${f.id === activeId ? " is-active" : ""}" data-extra-action="rss-select-feed" data-feed-id="${escAttr(f.id)}" title="${escAttr(f.url)}">
+            <span class="syfe-rss-feed-name">${esc(rssFeedDisplayName(f, cache))}</span>
+            ${unread ? `<em class="syfe-rss-feed-unread">${unread}</em>` : ""}
+            <button type="button" class="syfe-rss-feed-remove" data-extra-action="rss-remove-feed" data-feed-id="${escAttr(f.id)}" title="移除这个订阅源">×</button>
+        </span>`;
+    }).join("");
+}
+
+function syncRssUrlInputs(url: string): void {
+    document.querySelectorAll("[data-extra-field='rssUrl']").forEach(el => {
+        const input = el as HTMLInputElement;
+        if (input.value !== url) input.value = url;
+    });
+}
+
 export function rerenderRssFromCache(): void {
-    const cache = readJSON<any>(FEED_LS.rssCache, null);
+    setHTML("syfe-extra-rss-feeds", rssFeedTabsHTML());
+    const {feed, cache} = activeRssFeedContext();
     if (cache && Array.isArray(cache.items)) {
-        setHTML("syfe-extra-rss", rssResultHTML(cache.items, cache.title || cache.url || "订阅更新"));
+        setHTML("syfe-extra-rss", rssResultHTML(cache.items, cache.title || feed?.url || "订阅更新"));
+    } else {
+        setHTML("syfe-extra-rss", `<div class="syfe-start__dash-empty">${feed ? "点击刷新获取订阅源内容" : "输入订阅链接后点击刷新"}</div>`);
     }
+}
+
+export function selectRssFeed(feedId: string): void {
+    const feeds = readRssFeeds();
+    const feed = feeds.find(f => f.id === feedId);
+    if (!feed) return;
+    writeLS(FEED_LS.rssActiveFeed, feed.id);
+    writeLS(FEED_LS.rssUrl, feed.url);
+    const store = readRssStore();
+    store.activeId = feed.id;
+    writeRssStore(store);
+    syncRssUrlInputs(feed.url);
+    rerenderRssFromCache();
+}
+
+export function removeRssFeed(feedId: string): void {
+    if (!feedId) return;
+    const feeds = readRssFeeds();
+    const removed = feeds.find(f => f.id === feedId);
+    const rest = feeds.filter(f => f.id !== feedId);
+    writeRssFeeds(rest);
+    const store = readRssStore();
+    delete store.feeds[feedId];
+    if (store.activeId === feedId || !store.feeds[store.activeId || ""]) store.activeId = rest[0]?.id || "";
+    writeRssStore(store);
+    if (readLS(FEED_LS.rssActiveFeed, "") === feedId) writeLS(FEED_LS.rssActiveFeed, store.activeId || "");
+    if (removed && readLS(FEED_LS.rssUrl, "") === removed.url) writeLS(FEED_LS.rssUrl, rest[0]?.url || "");
+    syncRssUrlInputs(rest[0]?.url || "");
+    rerenderRssFromCache();
 }
 
 function rssResultHTML(items: any[], title?: string): string {
@@ -527,16 +733,18 @@ export function weatherCardInnerHTML(): string {
 }
 
 export function rssCardInnerHTML(): string {
-    const url = readLS(FEED_LS.rssUrl);
-    const cache = readJSON<any>(FEED_LS.rssCache, null);
+    const {feed, cache} = activeRssFeedContext();
+    const url = readLS(FEED_LS.rssUrl, feed?.url || "") || feed?.url || "";
     const openMode = readLS(FEED_LS.rssOpenMode, "browser") === "reader" ? "reader" : "browser";
     const unreadOnly = readLS(FEED_LS.rssUnreadOnly, "0") === "1";
     const imgPolicy = readLS(FEED_LS.rssImages, "ask");
     return `<div class="syfe-extra-inline">
         <input class="b3-text-field fn__flex-1" data-extra-field="rssUrl" placeholder="RSS / Atom 订阅链接…" value="${escAttr(url)}">
         <button class="b3-button b3-button--outline" data-extra-action="rss-refresh">刷新</button>
+        <button class="b3-button b3-button--outline" data-extra-action="rss-refresh-all" title="刷新全部订阅源">刷新全部</button>
         <button class="b3-button b3-button--outline" data-extra-action="rss-open-reader" title="在阅读器中打开订阅条目">阅读器</button>
     </div>
+    <div id="syfe-extra-rss-feeds" class="syfe-rss-feeds">${rssFeedTabsHTML()}</div>
     <div class="syfe-extra-inline syfe-extra-rss-tools">
         <select class="b3-select" data-extra-field="rssOpenMode" title="点击订阅条目时的打开方式">
             <option value="browser"${openMode === "browser" ? " selected" : ""}>点击：浏览器</option>
@@ -549,8 +757,9 @@ export function rssCardInnerHTML(): string {
             <option value="always"${imgPolicy === "always" ? " selected" : ""}>图片：始终加载</option>
             <option value="never"${imgPolicy === "never" ? " selected" : ""}>图片：从不加载</option>
         </select>
+        <button class="b3-button b3-button--outline" data-extra-action="rss-note-template" title="编辑保存为笔记的模板（文件名、属性、正文）">笔记模板</button>
     </div>
-    <div id="syfe-extra-rss" class="syfe-extra-result">${cache && Array.isArray(cache.items) ? rssResultHTML(cache.items, cache.title || cache.url || "订阅更新") : `<div class="syfe-start__dash-empty">输入订阅链接后点击刷新</div>`}</div>`;
+    <div id="syfe-extra-rss" class="syfe-extra-result">${cache && Array.isArray(cache.items) ? rssResultHTML(cache.items, cache.title || cache.url || "订阅更新") : `<div class="syfe-start__dash-empty">${feed ? "点击刷新获取订阅源内容" : "输入订阅链接后点击刷新"}</div>`}</div>`;
 }
 
 export function toggleRssUnreadOnly(): void {
@@ -561,10 +770,13 @@ export function toggleRssUnreadOnly(): void {
 }
 
 export function markAllRssRead(): void {
-    const items = readRssCacheItems();
-    if (!items.length) return;
+    const store = readRssStore();
     const set = readRssReadSet();
-    for (const it of items) set.add(it.id);
+    let any = false;
+    for (const cache of Object.values(store.feeds)) {
+        for (const it of cache.items || []) { set.add(it.id); any = true; }
+    }
+    if (!any) return;
     writeRssReadSet(set);
     rerenderRssFromCache();
 }
@@ -652,67 +864,545 @@ function sanitizeRssContent(rawHtml: string, allowImages: boolean): RssSanitized
     return {html: tpl.innerHTML, blockedImages};
 }
 
+interface RssNoteField {
+    name: string;
+    type: "text" | "list" | "number" | "checkbox" | "date" | "datetime";
+    value: string;
+}
+
+interface RssNoteTemplate {
+    name: string;
+    folder: string;
+    fields: RssNoteField[];
+    body: string;
+}
+
+const RSS_FIELD_TYPES: Array<[RssNoteField["type"], string]> = [
+    ["text", "文本"],
+    ["list", "列表"],
+    ["number", "数字"],
+    ["checkbox", "复选框"],
+    ["date", "日期"],
+    ["datetime", "日期时间"],
+];
+
+function defaultRssNoteTemplate(): RssNoteTemplate {
+    return {
+        name: "{{title|truncate:70}}",
+        folder: "rss",
+        fields: [
+            {name: "source", type: "text", value: "{{link}}"},
+            {name: "author", type: "text", value: "{{author}}"},
+            {name: "published", type: "date", value: "{{published|date:\"YYYY-MM-DD\"}}"},
+            {name: "tags", type: "list", value: "{{categories}}"},
+        ],
+        body: "{{content}}",
+    };
+}
+
+function normalizeRssNoteField(raw: any): RssNoteField | null {
+    if (!raw || typeof raw !== "object") return null;
+    const name = String(raw.name || "").trim().slice(0, 60);
+    if (!name) return null;
+    const types = RSS_FIELD_TYPES.map(x => x[0]);
+    const type = types.includes(raw.type) ? raw.type as RssNoteField["type"] : "text";
+    return {name, type, value: String(raw.value ?? "")};
+}
+
+function normalizeRssNoteTemplate(raw: any): RssNoteTemplate {
+    const def = defaultRssNoteTemplate();
+    if (!raw || typeof raw !== "object") return def;
+    const fields = Array.isArray(raw.fields) ? raw.fields.map(normalizeRssNoteField).filter(Boolean) as RssNoteField[] : def.fields;
+    return {
+        name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : def.name,
+        folder: typeof raw.folder === "string" ? raw.folder.trim() : def.folder,
+        fields,
+        body: typeof raw.body === "string" && raw.body.trim() ? raw.body : def.body,
+    };
+}
+
+function readRssNoteTemplate(): RssNoteTemplate {
+    return normalizeRssNoteTemplate(readJSON<any>(FEED_LS.rssNoteTemplate, null));
+}
+
+function splitRssTemplateParts(expr: string): string[] {
+    const parts: string[] = [];
+    let cur = "";
+    let quote = "";
+    for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i];
+        if (quote) {
+            cur += ch;
+            if (ch === quote) quote = "";
+        } else if (ch === "\"" || ch === "'") {
+            quote = ch;
+            cur += ch;
+        } else if (ch === "|") {
+            parts.push(cur.trim());
+            cur = "";
+        } else {
+            cur += ch;
+        }
+    }
+    parts.push(cur.trim());
+    return parts.filter(Boolean);
+}
+
+function formatRssDate(raw: string, fmt: string): string {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    const d = new Date(s.replace(/\//g, "-"));
+    if (Number.isNaN(d.getTime())) return s;
+    const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const shortMonths = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const p2 = (n: number) => String(n).padStart(2, "0");
+    const tokens: Record<string, string> = {
+        YYYY: String(d.getFullYear()),
+        YY: String(d.getFullYear()).slice(-2),
+        MMMM: months[d.getMonth()],
+        MMM: shortMonths[d.getMonth()],
+        MM: p2(d.getMonth() + 1),
+        DD: p2(d.getDate()),
+        D: String(d.getDate()),
+        HH: p2(d.getHours()),
+        mm: p2(d.getMinutes()),
+        ss: p2(d.getSeconds()),
+    };
+    return fmt.replace(/YYYY|YY|MMMM|MMM|MM|DD|D|HH|mm|ss/g, tok => tokens[tok] ?? tok);
+}
+
+function applyRssFilter(value: string | string[], rawFilter: string): string | string[] {
+    const colon = rawFilter.indexOf(":");
+    const name = (colon >= 0 ? rawFilter.slice(0, colon) : rawFilter).trim().toLowerCase();
+    let arg = colon >= 0 ? rawFilter.slice(colon + 1).trim() : "";
+    if ((arg.startsWith("\"") && arg.endsWith("\"")) || (arg.startsWith("'") && arg.endsWith("'"))) arg = arg.slice(1, -1);
+    if (Array.isArray(value)) {
+        if (name === "join") return value.join(arg || ", ");
+        return value.map(v => String(applyRssFilter(String(v), rawFilter)));
+    }
+    const v = String(value ?? "");
+    switch (name) {
+        case "lower": return v.toLowerCase();
+        case "upper": return v.toUpperCase();
+        case "trim": return v.trim();
+        case "truncate": {
+            const n = Math.max(1, Number(arg) || 40);
+            return v.length > n ? v.slice(0, n).trimEnd() + "…" : v;
+        }
+        case "date": return formatRssDate(v, arg || "YYYY-MM-DD");
+        case "wikilink": return `[[${v}]]`;
+        case "join": return v;
+        default: return v;
+    }
+}
+
+function rssTemplateVars(item: RssItem, feedTitle: string, feedUrl: string, contentMd: string): Record<string, string | string[]> {
+    return {
+        title: item.title || "",
+        link: item.link || "",
+        author: item.author || "",
+        published: item.date || "",
+        date: item.date || "",
+        categories: item.categories || [],
+        content: contentMd || item.excerpt || "",
+        excerpt: item.excerpt || "",
+        feedTitle: feedTitle || "",
+        feedUrl: feedUrl || "",
+    };
+}
+
+function renderRssTemplateString(tpl: string, vars: Record<string, string | string[]>): string {
+    return String(tpl || "").replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_m, expr: string) => {
+        const parts = splitRssTemplateParts(expr);
+        if (!parts.length) return "";
+        const key = parts[0].trim();
+        let value: string | string[] = vars[key] ?? "";
+        for (const filter of parts.slice(1)) value = applyRssFilter(value, filter);
+        return Array.isArray(value) ? value.join(", ") : String(value ?? "");
+    });
+}
+
+function yamlQuote(s: string): string {
+    return JSON.stringify(String(s ?? ""));
+}
+
+function buildRssNoteContent(tpl: RssNoteTemplate, item: RssItem, feedTitle: string, feedUrl: string, contentMd: string): {name: string; folder: string; markdown: string} {
+    const vars = rssTemplateVars(item, feedTitle, feedUrl, contentMd);
+    const nameRaw = renderRssTemplateString(tpl.name || "{{title}}", vars).trim() || item.title || "RSS 剪藏";
+    const name = sanitizeFilename(nameRaw).slice(0, 90) || "RSS 剪藏";
+    const folderRaw = renderRssTemplateString(tpl.folder || "", vars).trim();
+    const folder = folderRaw.split("/").map(seg => sanitizeFilename(seg).replace(/^\.+$/, "")).filter(Boolean).join("/");
+    const lines: string[] = [];
+    for (const field of tpl.fields) {
+        const key = String(field.name || "").trim().replace(/[^\w\u4e00-\u9fa5.-]+/g, "_");
+        if (!key) continue;
+        const rendered = renderRssTemplateString(field.value || "", vars).trim();
+        if (field.type === "checkbox") {
+            const truthy = /^(1|true|yes|on|是|y)$/i.test(rendered);
+            lines.push(`${key}: ${truthy ? "true" : "false"}`);
+            continue;
+        }
+        if (!rendered) continue;
+        if (field.type === "number") {
+            const n = Number(rendered);
+            lines.push(`${key}: ${Number.isFinite(n) ? n : yamlQuote(rendered)}`);
+        } else if (field.type === "list") {
+            const items = rendered.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean);
+            if (!items.length) continue;
+            lines.push(`${key}:`);
+            for (const it of items) lines.push(`  - ${yamlQuote(it)}`);
+        } else {
+            lines.push(`${key}: ${yamlQuote(rendered)}`);
+        }
+    }
+    let body = renderRssTemplateString(tpl.body || "{{content}}", vars).trim();
+    if (!body) body = contentMd || item.excerpt || item.title || "";
+    const fm = lines.length ? `---\n${lines.join("\n")}\n---\n\n` : "";
+    return {name, folder, markdown: `${fm}${body}`};
+}
+
+function rssHtmlNodeToMd(node: Node, inPre = false): string {
+    if (node.nodeType === Node.TEXT_NODE) {
+        const text = node.textContent || "";
+        return inPre ? text : text.replace(/[ \t\r\n]+/g, " ");
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return "";
+    const el = node as Element;
+    const tag = el.tagName.toLowerCase();
+    const inner = () => Array.from(el.childNodes).map(ch => rssHtmlNodeToMd(ch, inPre)).join("");
+    switch (tag) {
+        case "br": return "  \n";
+        case "hr": return "\n\n---\n\n";
+        case "strong": case "b": {
+            const t = inner().trim();
+            return t ? `**${t}**` : "";
+        }
+        case "em": case "i": {
+            const t = inner().trim();
+            return t ? `*${t}*` : "";
+        }
+        case "del": case "s": {
+            const t = inner().trim();
+            return t ? `~~${t}~~` : "";
+        }
+        case "code": {
+            const t = el.textContent || "";
+            if (!t) return "";
+            return t.includes("`") ? `\`\` ${t} \`\`` : `\`${t}\``;
+        }
+        case "pre": {
+            const raw = (el.textContent || "").replace(/\r\n/g, "\n").replace(/\n+$/, "");
+            const lang = el.querySelector("code")?.className?.match(/language-([\w-]+)/)?.[1] || "";
+            return `\n\n\`\`\`${lang}\n${raw}\n\`\`\`\n\n`;
+        }
+        case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": {
+            const t = inner().trim();
+            return t ? `\n\n${"#".repeat(Number(tag[1]))} ${t}\n\n` : "";
+        }
+        case "p": {
+            const t = inner().trim();
+            return t ? `${t}\n\n` : "";
+        }
+        case "a": {
+            const t = inner().trim();
+            const href = (el.getAttribute("href") || "").trim();
+            if (!href) return t;
+            return `[${t || href}](${href})`;
+        }
+        case "img": {
+            const src = (el.getAttribute("src") || "").trim();
+            const alt = (el.getAttribute("alt") || "").replace(/]/g, "\\]");
+            return src ? `![${alt}](${src})` : "";
+        }
+        case "blockquote": {
+            const t = inner().trim();
+            if (!t) return "";
+            return `\n\n${t.split("\n").map(line => `> ${line}`.trimEnd()).join("\n")}\n\n`;
+        }
+        case "ul": case "ol": {
+            const ordered = tag === "ol";
+            const start = Number(el.getAttribute("start") || 1) || 1;
+            const lines: string[] = [];
+            let idx = 0;
+            Array.from(el.children).forEach(ch => {
+                if (ch.tagName.toLowerCase() !== "li") return;
+                const body = Array.from(ch.childNodes).map(x => rssHtmlNodeToMd(x, inPre)).join("").trim();
+                if (!body) return;
+                const prefix = ordered ? `${start + idx}. ` : "- ";
+                idx++;
+                const indented = body.split("\n").map((line, i) => i === 0 ? prefix + line : " ".repeat(prefix.length) + line).join("\n");
+                lines.push(indented);
+            });
+            return lines.length ? `\n\n${lines.join("\n")}\n\n` : "";
+        }
+        case "table": {
+            const rows: string[] = [];
+            Array.from(el.querySelectorAll("tr")).forEach(tr => {
+                const cells = Array.from(tr.children).map(td => innerOf(td));
+                if (cells.some(c => c)) rows.push(`| ${cells.join(" | ")} |`);
+            });
+            return rows.length ? `\n\n${rows.join("\n")}\n\n` : "";
+        }
+        case "script": case "style": return "";
+        default: return inner();
+    }
+    function innerOf(n: Element): string {
+        return Array.from(n.childNodes).map(ch => rssHtmlNodeToMd(ch, inPre)).join("").replace(/\|/g, "\\|").replace(/\s+/g, " ").trim();
+    }
+}
+
+function rssHtmlToMarkdown(html: string): string {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html || "";
+    const md = Array.from(tpl.content.childNodes).map(ch => rssHtmlNodeToMd(ch, false)).join("");
+    return md.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+async function getRssContentMarkdown(item: RssItem): Promise<string> {
+    const clean = sanitizeRssContent(item.content || item.excerpt || "", true).html;
+    let md = "";
+    try {
+        await ensureSiyuanLute();
+        const Lute = (window as any).Lute;
+        if (Lute && typeof Lute.Html2Md === "function") md = String(Lute.Html2Md(clean) || "");
+    } catch { /* fallback below */ }
+    if (!md.trim()) md = rssHtmlToMarkdown(clean);
+    if (!md.trim()) md = (item.excerpt || item.title || "").trim();
+    return md;
+}
+
+function rssFeedContextForItem(item: RssItem): {feedTitle: string; feedUrl: string} {
+    const feeds = readRssFeeds();
+    const store = readRssStore();
+    for (const feed of feeds) {
+        const cache = store.feeds[feed.id];
+        if (cache && cache.items.some(it => it.id === item.id)) {
+            return {feedTitle: rssFeedDisplayName(feed, cache), feedUrl: cache.url || feed.url};
+        }
+    }
+    const {feed, cache} = activeRssFeedContext();
+    return {feedTitle: feed ? rssFeedDisplayName(feed, cache) : "", feedUrl: cache?.url || feed?.url || ""};
+}
+
 async function saveRssItemAsNote(plugin: any, item: RssItem): Promise<void> {
     try {
-        const clean = sanitizeRssContent(item.content || item.excerpt || "", true).html;
-        let md = "";
-        try {
-            await ensureSiyuanLute();
-            const Lute = (window as any).Lute;
-            if (Lute && typeof Lute.Html2Md === "function") md = String(Lute.Html2Md(clean) || "");
-        } catch { /* fallback below */ }
-        if (!md.trim()) {
-            md = clean
-                .replace(/<br\s*\/?>/gi, "\n")
-                .replace(/<\/p>/gi, "\n\n")
-                .replace(/<li[^>]*>/gi, "- ")
-                .replace(/<\/(?:div|li|h[1-6]|blockquote)>/gi, "\n")
-                .replace(/<[^>]+>/g, "")
-                .replace(/&nbsp;/g, " ")
-                .replace(/&amp;/g, "&")
-                .replace(/&lt;/g, "<")
-                .replace(/&gt;/g, ">")
-                .replace(/&quot;/g, "\"")
-                .trim();
-        }
-        const metaLines: string[] = [];
-        if (rssHasHttpLink(item.link)) metaLines.push(`> 来源：[${item.title || item.link}](${item.link})`);
-        if (item.author) metaLines.push(`> 作者：${item.author}`);
-        if (item.date) metaLines.push(`> 日期：${item.date}`);
-        const markdown = `${metaLines.length ? metaLines.join("\n") + "\n\n" : ""}${md || item.excerpt || item.title}`;
+        const contentMd = await getRssContentMarkdown(item);
+        const tpl = readRssNoteTemplate();
+        const ctx = rssFeedContextForItem(item);
+        const built = buildRssNoteContent(tpl, item, ctx.feedTitle, ctx.feedUrl, contentMd);
         const notebooks = await lsNotebooks();
         const open = (notebooks || []).filter(nb => !nb?.closed);
         const picked = open.find(nb => nb?.id === plugin?.config?.newDocNotebook) || open[0];
         if (!picked?.id) throw new Error("没有已打开的笔记本");
-        const safeTitle = sanitizeFilename(item.title || "RSS 剪藏").slice(0, 80) || "RSS 剪藏";
-        const docId = await createDocWithMd(picked.id, `/${safeTitle}`, markdown);
-        showMessage(`已保存到笔记「${safeTitle}」`, 2500, "info");
+        const docPath = `/${built.folder ? built.folder + "/" : ""}${built.name}`;
+        const docId = await createDocWithMd(picked.id, docPath, built.markdown);
+        showMessage(`已保存到笔记「${built.name}」`, 2500, "info");
         if (docId) void openSiyuanDoc(docId, plugin?.app);
     } catch (e) {
         showMessage(`保存笔记失败：${(e as Error)?.message || e}`, 3500, "error");
     }
 }
 
+export function openRssNoteTemplateDialog(plugin: any): void {
+    let sampleItem = readRssCacheItems()[0] || null;
+    let sampleCtx = sampleItem ? rssFeedContextForItem(sampleItem) : {feedTitle: "", feedUrl: ""};
+    if (!sampleItem) {
+        const feeds = readRssFeeds();
+        const store = readRssStore();
+        for (const f of feeds) {
+            const c = store.feeds[f.id];
+            if (c && c.items.length) {
+                sampleItem = c.items[0];
+                sampleCtx = {feedTitle: rssFeedDisplayName(f, c), feedUrl: c.url || f.url};
+                break;
+            }
+        }
+    }
+    const tpl = readRssNoteTemplate();
+    const fieldRowHTML = (f: RssNoteField) => `<div class="syfe-rt-fieldrow">
+        <input class="b3-text-field syfe-rt-fieldname" placeholder="属性名" value="${escAttr(f.name)}">
+        <select class="b3-select syfe-rt-fieldtype">${RSS_FIELD_TYPES.map(([val, label]) => `<option value="${val}"${f.type === val ? " selected" : ""}>${label}</option>`).join("")}</select>
+        <input class="b3-text-field syfe-rt-fieldvalue" placeholder="值 / 模板变量" value="${escAttr(f.value)}">
+        <button type="button" class="b3-button b3-button--text syfe-rt-remove" data-rt-remove title="移除属性">×</button>
+    </div>`;
+    const varButtons = [
+        ["title", "标题"], ["link", "链接"], ["author", "作者"], ["published", "发布日期"],
+        ["categories", "分类"], ["content", "正文"], ["excerpt", "摘要"], ["feedTitle", "订阅源名称"], ["feedUrl", "订阅源链接"],
+    ].map(([k, label]) => `<button type="button" class="syfe-rt-chip" data-rt-var="{{${k}}}" title="插入 {{${k}}}">${label}</button>`).join("");
+    const dlg = new Dialog({
+        title: "RSS 笔记模板",
+        width: "760px",
+        height: "82vh",
+        content: `<div class="syfe-rss-tpl-dialog syfe-rt">
+            <div class="syfe-rt-scroll">
+                <div class="syfe-rt-hint">保存条目时按模板生成思源笔记：笔记名称、目标文件夹、frontmatter 属性与正文都支持 <code>{{变量}}</code> 和过滤器。可用变量：</div>
+                <div class="syfe-rt-chips">${varButtons}</div>
+                <div class="syfe-rt-hint">过滤器：<code>|lower</code> <code>|upper</code> <code>|trim</code> <code>|truncate:40</code> <code>|wikilink</code> <code>|join</code> <code>|date:"YYYY-MM-DD"</code> <code>|date:"D MMMM YYYY"</code>（点击变量会插入到最近聚焦的输入框）</div>
+                <div class="syfe-rt-grid2">
+                    <label class="syfe-rt-label"><span>笔记名称</span><input class="b3-text-field" id="syfe-rt-name" value="${escAttr(tpl.name)}"></label>
+                    <label class="syfe-rt-label"><span>目标文件夹（留空 = 根目录）</span><input class="b3-text-field" id="syfe-rt-folder" value="${escAttr(tpl.folder)}"></label>
+                </div>
+                <div class="syfe-rt-sectionhead"><b>属性（frontmatter）</b><button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-rt-addfield">+ 添加属性</button></div>
+                <div id="syfe-rt-fields">${tpl.fields.map(fieldRowHTML).join("")}</div>
+                <label class="syfe-rt-label"><span>正文模板</span><textarea class="b3-text-field syfe-rt-body" id="syfe-rt-body" rows="5">${esc(tpl.body)}</textarea></label>
+                <div class="syfe-rt-sectionhead"><b>预览</b><span class="syfe-rt-previewmeta">${sampleItem ? `最新条目：${esc(sampleItem.title || "未命名")}` : "刷新 RSS 后可在下方预览"}</span><span class="fn__flex-1"></span><button type="button" class="b3-button b3-button--text syfe-pl__minibtn" id="syfe-rt-previewbtn">刷新预览</button></div>
+                <pre class="syfe-rt-preview" id="syfe-rt-preview">${sampleItem ? "正在生成预览…" : "（暂无条目，保存模板后下次刷新订阅即可使用）"}</pre>
+                <div class="syfe-rt-actions">
+                    <button type="button" class="b3-button b3-button--outline" id="syfe-rt-reset">恢复默认模板</button>
+                    <span class="fn__flex-1"></span>
+                    <button type="button" class="b3-button b3-button--cancel" id="syfe-rt-cancel">取消</button>
+                    <button type="button" class="b3-button b3-button--text" id="syfe-rt-save">保存模板</button>
+                </div>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element.querySelector(".syfe-rt") as HTMLElement | null;
+    if (!root) return;
+    const fieldsEl = root.querySelector("#syfe-rt-fields") as HTMLElement;
+    const nameEl = root.querySelector("#syfe-rt-name") as HTMLInputElement;
+    const folderEl = root.querySelector("#syfe-rt-folder") as HTMLInputElement;
+    const bodyEl = root.querySelector("#syfe-rt-body") as HTMLTextAreaElement;
+    const previewEl = root.querySelector("#syfe-rt-preview") as HTMLElement;
+    let lastFocused: HTMLInputElement | HTMLTextAreaElement = bodyEl;
+    let previewTimer = 0;
+    let previewSeq = 0;
+
+    const collect = (): RssNoteTemplate => {
+        const fields: RssNoteField[] = [];
+        root.querySelectorAll(".syfe-rt-fieldrow").forEach(row => {
+            const name = (row.querySelector(".syfe-rt-fieldname") as HTMLInputElement | null)?.value.trim() || "";
+            if (!name) return;
+            const type = ((row.querySelector(".syfe-rt-fieldtype") as HTMLSelectElement | null)?.value || "text") as RssNoteField["type"];
+            const value = (row.querySelector(".syfe-rt-fieldvalue") as HTMLInputElement | null)?.value || "";
+            fields.push({name, type, value});
+        });
+        return normalizeRssNoteTemplate({name: nameEl.value, folder: folderEl.value, fields, body: bodyEl.value});
+    };
+    const fill = (next: RssNoteTemplate) => {
+        nameEl.value = next.name;
+        folderEl.value = next.folder;
+        bodyEl.value = next.body;
+        fieldsEl.innerHTML = next.fields.map(fieldRowHTML).join("");
+        schedulePreview();
+    };
+    const refreshPreview = async () => {
+        if (!sampleItem) {
+            previewEl.textContent = "（暂无条目，保存模板后下次刷新订阅即可使用）";
+            return;
+        }
+        const seq = ++previewSeq;
+        try {
+            const md = await getRssContentMarkdown(sampleItem);
+            if (seq !== previewSeq) return;
+            const built = buildRssNoteContent(collect(), sampleItem, sampleCtx.feedTitle, sampleCtx.feedUrl, md);
+            const full = `${built.folder ? `文件夹：${built.folder}` : "文件夹：根目录"}\n笔记名称：${built.name}\n\n${built.markdown}`;
+            previewEl.textContent = full.slice(0, 2600);
+        } catch (e) {
+            previewEl.textContent = `预览失败：${(e as Error)?.message || e}`;
+        }
+    };
+    const schedulePreview = () => {
+        if (previewTimer) window.clearTimeout(previewTimer);
+        previewTimer = window.setTimeout(() => { previewTimer = 0; void refreshPreview(); }, 220);
+    };
+    root.addEventListener("focusin", (e) => {
+        const t = e.target as HTMLElement | null;
+        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA") && t !== nameEl && t !== folderEl && !(t as HTMLInputElement).classList.contains("syfe-rt-fieldname") && !(t as HTMLInputElement).classList.contains("syfe-rt-fieldvalue")) {
+            lastFocused = t as HTMLInputElement | HTMLTextAreaElement;
+        } else if (t && ((t as HTMLInputElement).classList.contains("syfe-rt-fieldname") || (t as HTMLInputElement).classList.contains("syfe-rt-fieldvalue") || t === nameEl || t === folderEl || t === bodyEl)) {
+            lastFocused = t as HTMLInputElement | HTMLTextAreaElement;
+        }
+    });
+    root.addEventListener("click", (e) => {
+        const target = e.target as HTMLElement | null;
+        const varBtn = target?.closest?.("[data-rt-var]") as HTMLElement | null;
+        if (varBtn) {
+            const token = varBtn.dataset.rtVar || "";
+            const box = lastFocused && root.contains(lastFocused) ? lastFocused : bodyEl;
+            const start = box.selectionStart ?? box.value.length;
+            const end = box.selectionEnd ?? start;
+            box.value = box.value.slice(0, start) + token + box.value.slice(end);
+            box.selectionStart = box.selectionEnd = start + token.length;
+            box.focus();
+            schedulePreview();
+            return;
+        }
+        const rm = target?.closest?.("[data-rt-remove]") as HTMLElement | null;
+        if (rm) {
+            rm.closest(".syfe-rt-fieldrow")?.remove();
+            schedulePreview();
+            return;
+        }
+        if (target?.closest?.("#syfe-rt-addfield")) {
+            fieldsEl.insertAdjacentHTML("beforeend", fieldRowHTML({name: "", type: "text", value: ""}));
+            schedulePreview();
+            return;
+        }
+        if (target?.closest?.("#syfe-rt-reset")) {
+            fill(defaultRssNoteTemplate());
+            return;
+        }
+        if (target?.closest?.("#syfe-rt-previewbtn")) {
+            void refreshPreview();
+            return;
+        }
+        if (target?.closest?.("#syfe-rt-cancel")) {
+            dlg.destroy();
+            return;
+        }
+        if (target?.closest?.("#syfe-rt-save")) {
+            const saved = collect();
+            writeJSON(FEED_LS.rssNoteTemplate, saved);
+            showMessage("RSS 笔记模板已保存", 2200, "info");
+            dlg.destroy();
+        }
+    });
+    root.addEventListener("input", (e) => {
+        const t = e.target as HTMLElement | null;
+        if (t?.closest?.("#syfe-rt-preview")) return;
+        schedulePreview();
+    });
+    root.addEventListener("change", (e) => {
+        const t = e.target as HTMLElement | null;
+        if (t?.closest?.(".syfe-rt-fieldtype")) schedulePreview();
+    });
+    void refreshPreview();
+}
+
 export function openRssReader(plugin: any, startId?: string): void {
-    const items = readRssCacheItems();
+    const initialFeeds = readRssFeeds();
+    const initialStore = readRssStore();
+    const startFeedId = startId
+        ? Object.keys(initialStore.feeds).find(fid => initialStore.feeds[fid].items.some(it => it.id === startId)) || ""
+        : "";
+    let activeFeedId = startFeedId || readRssActiveId(initialFeeds);
+    if (!initialFeeds.some(f => f.id === activeFeedId)) activeFeedId = initialFeeds[0]?.id || "";
+    let items = readRssCacheItems(activeFeedId);
+    if (!items.length) {
+        for (const f of initialFeeds) {
+            const its = readRssCacheItems(f.id);
+            if (its.length) { activeFeedId = f.id; items = its; break; }
+        }
+    }
     if (!items.length) {
         showMessage("请先刷新 RSS 订阅", 2500, "info");
         return;
     }
-    const cache = readJSON<any>(FEED_LS.rssCache, null);
+    const activeFeedCache = initialStore.feeds[activeFeedId] || null;
     let curIndex = startId ? items.findIndex(it => it.id === startId) : items.findIndex(it => !readRssReadSet().has(it.id));
     if (curIndex < 0) curIndex = 0;
     let allowedImagesFor = "";
     let imagePolicy = readLS(FEED_LS.rssImages, "ask");
     if (!["ask", "always", "never"].includes(imagePolicy)) imagePolicy = "ask";
     const dlg = new Dialog({
-        title: `RSS 阅读器 · ${cache?.title || cache?.url || "订阅"}`,
+        title: `RSS 阅读器 · ${activeFeedCache?.title || activeFeedCache?.url || "订阅"}`,
         width: "960px",
         height: "78vh",
         content: `<div class="syfe-rssreader">
+            <div class="syfe-rssreader__feeds" id="syfe-rssreader-feeds"></div>
             <div class="syfe-rssreader__bar">
-                <button class="b3-button b3-button--outline" data-rss-act="prev" title="上一篇（↑ / k / [）">↑ 上一篇</button>
-                <button class="b3-button b3-button--outline" data-rss-act="next" title="下一篇（↓ / j / ]）">↓ 下一篇</button>
+                <button class="b3-button b3-button--outline" data-rss-act="prev" title="上一篇（↑ / k）">↑ 上一篇</button>
+                <button class="b3-button b3-button--outline" data-rss-act="next" title="下一篇（↓ / j）">↓ 下一篇</button>
                 <select class="b3-select" data-rss-field="images" title="图片加载策略">
                     <option value="ask">图片：询问</option>
                     <option value="always">图片：始终加载</option>
@@ -722,6 +1412,7 @@ export function openRssReader(plugin: any, startId?: string): void {
                 <button class="b3-button b3-button--outline" data-rss-act="open" title="在浏览器打开（o）">浏览器打开</button>
                 <button class="b3-button b3-button--outline" data-rss-act="unread" title="切换已读/未读（u）">标记未读</button>
                 <button class="b3-button b3-button--outline" data-rss-act="copy" title="复制链接（l）">复制链接</button>
+                <button class="b3-button b3-button--outline" data-rss-act="template" title="编辑保存为笔记的模板">笔记模板</button>
                 <button class="b3-button b3-button--outline" data-rss-act="save" title="保存为思源笔记（s）">保存笔记</button>
             </div>
             <div class="syfe-rssreader__main">
@@ -734,10 +1425,45 @@ export function openRssReader(plugin: any, startId?: string): void {
     root.setAttribute("tabindex", "0");
     const listEl = root.querySelector("#syfe-rssreader-list") as HTMLElement;
     const viewEl = root.querySelector("#syfe-rssreader-view") as HTMLElement;
+    const feedsEl = root.querySelector("#syfe-rssreader-feeds") as HTMLElement;
     const prevBtn = root.querySelector('[data-rss-act="prev"]') as HTMLButtonElement;
     const nextBtn = root.querySelector('[data-rss-act="next"]') as HTMLButtonElement;
     const unreadBtn = root.querySelector('[data-rss-act="unread"]') as HTMLButtonElement;
 
+    const paintFeeds = () => {
+        if (!feedsEl) return;
+        const feeds = readRssFeeds();
+        const store = readRssStore();
+        const readSet = readRssReadSet();
+        feedsEl.innerHTML = feeds.map((f, i) => {
+            const c = store.feeds[f.id];
+            const list = c?.items || [];
+            const unread = list.filter(it => !readSet.has(it.id)).length;
+            return `<button type="button" class="syfe-rssreader__feedtab${f.id === activeFeedId ? " is-active" : ""}" data-rss-feed-idx="${i}" title="${escAttr(f.url)}">
+                <span>${esc(rssFeedDisplayName(f, c))}</span>${unread ? `<em>${unread}</em>` : ""}
+            </button>`;
+        }).join("");
+    };
+    const selectFeedByIndex = (feedIdx: number) => {
+        const feeds = readRssFeeds();
+        const f = feeds[feedIdx];
+        if (!f) return;
+        activeFeedId = f.id;
+        writeLS(FEED_LS.rssActiveFeed, f.id);
+        writeLS(FEED_LS.rssUrl, f.url);
+        const store = readRssStore();
+        store.activeId = f.id;
+        writeRssStore(store);
+        syncRssUrlInputs(f.url);
+        items = readRssCacheItems(f.id);
+        curIndex = items.findIndex(it => !readRssReadSet().has(it.id));
+        if (curIndex < 0) curIndex = items.length ? 0 : -1;
+        const it = items[curIndex];
+        if (it) markRssRead(it.id, true);
+        paintFeeds();
+        paintList();
+        paintView();
+    };
     const paintList = () => {
         const readSet = readRssReadSet();
         listEl.innerHTML = items.map((it, i) => `<div class="syfe-rssreader__entry${i === curIndex ? " is-active" : ""}${readSet.has(it.id) ? " is-read" : ""}" data-rss-idx="${i}">
@@ -748,7 +1474,14 @@ export function openRssReader(plugin: any, startId?: string): void {
     };
     const paintView = () => {
         const it = items[curIndex];
-        if (!it) return;
+        if (!it) {
+            if (prevBtn) prevBtn.disabled = true;
+            if (nextBtn) nextBtn.disabled = true;
+            if (unreadBtn) unreadBtn.disabled = true;
+            viewEl.innerHTML = `<div class="syfe-start__dash-empty" style="padding:24px 8px">该订阅源暂无条目，点击卡片里的「刷新」获取内容</div>`;
+            return;
+        }
+        if (unreadBtn) unreadBtn.disabled = false;
         const readSet = readRssReadSet();
         if (prevBtn) prevBtn.disabled = curIndex <= 0;
         if (nextBtn) nextBtn.disabled = curIndex >= items.length - 1;
@@ -775,14 +1508,21 @@ export function openRssReader(plugin: any, startId?: string): void {
         curIndex = idx;
         const it = items[curIndex];
         if (markRead && it) markRssRead(it.id, true);
+        paintFeeds();
         paintList();
         paintView();
     };
     const curItem = () => items[curIndex];
 
     root.addEventListener("click", (e) => {
-        const el = (e.target as HTMLElement | null)?.closest?.("[data-rss-act], [data-rss-idx]") as HTMLElement | null;
+        const el = (e.target as HTMLElement | null)?.closest?.("[data-rss-act], [data-rss-idx], [data-rss-feed-idx]") as HTMLElement | null;
         if (!el) return;
+        const feedIdxAttr = el.dataset.rssFeedIdx;
+        if (feedIdxAttr !== undefined) {
+            const fi = Number(feedIdxAttr);
+            if (Number.isFinite(fi)) selectFeedByIndex(fi);
+            return;
+        }
         const idxAttr = el.dataset.rssIdx;
         if (idxAttr !== undefined) {
             const idx = Number(idxAttr);
@@ -790,6 +1530,10 @@ export function openRssReader(plugin: any, startId?: string): void {
             return;
         }
         const act = el.dataset.rssAct || "";
+        if (act === "template") {
+            openRssNoteTemplateDialog(plugin);
+            return;
+        }
         const it = curItem();
         if (!it) return;
         if (act === "prev") selectIndex(curIndex - 1);
@@ -800,6 +1544,7 @@ export function openRssReader(plugin: any, startId?: string): void {
         } else if (act === "unread") {
             const read = readRssReadSet().has(it.id);
             markRssRead(it.id, !read);
+            paintFeeds();
             paintList();
             paintView();
         } else if (act === "copy") {
@@ -826,15 +1571,25 @@ export function openRssReader(plugin: any, startId?: string): void {
             paintView();
         }
     });
+    const switchFeedByDelta = (delta: number) => {
+        const feeds = readRssFeeds();
+        if (feeds.length < 2) return;
+        const cur = feeds.findIndex(f => f.id === activeFeedId);
+        if (cur < 0) return;
+        selectFeedByIndex((cur + delta + feeds.length) % feeds.length);
+    };
     root.addEventListener("keydown", (e: KeyboardEvent) => {
         const target = e.target as HTMLElement | null;
         if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
         const key = e.key;
-        if (key === "ArrowUp" || key === "k" || key === "[") { e.preventDefault(); selectIndex(curIndex - 1); }
-        else if (key === "ArrowDown" || key === "j" || key === "]") { e.preventDefault(); selectIndex(curIndex + 1); }
+        if (key === "[") { e.preventDefault(); switchFeedByDelta(-1); }
+        else if (key === "]") { e.preventDefault(); switchFeedByDelta(1); }
+        else if (key === "ArrowUp" || key === "k") { e.preventDefault(); selectIndex(curIndex - 1); }
+        else if (key === "ArrowDown" || key === "j") { e.preventDefault(); selectIndex(curIndex + 1); }
         else if (key === "o") { const it = curItem(); if (it && rssHasHttpLink(it.link)) openExternalRssUrl(plugin, it.link); }
-        else if (key === "u") { const it = curItem(); if (it) { markRssRead(it.id, !readRssReadSet().has(it.id)); paintList(); paintView(); } }
+        else if (key === "u") { const it = curItem(); if (it) { markRssRead(it.id, !readRssReadSet().has(it.id)); paintFeeds(); paintList(); paintView(); } }
         else if (key === "s") { const it = curItem(); if (it) void saveRssItemAsNote(plugin, it); }
+        else if (key === "t") { openRssNoteTemplateDialog(plugin); }
         else if (key === "l") {
             const it = curItem();
             if (it?.link) void copyRssText(it.link).then(ok => showMessage(ok ? "链接已复制" : "复制失败", 2000, ok ? "info" : "error"));
@@ -844,13 +1599,18 @@ export function openRssReader(plugin: any, startId?: string): void {
     if (!["ask", "always", "never"].includes(imagePolicy)) imagePolicy = "ask";
     const imgSelInit = root.querySelector('[data-rss-field="images"]') as HTMLSelectElement | null;
     if (imgSelInit) imgSelInit.value = imagePolicy;
+    paintFeeds();
     selectIndex(curIndex);
     window.setTimeout(() => root.focus(), 60);
 }
 
 export function openRssEntry(plugin: any, id: string): void {
-    const items = readRssCacheItems();
-    const item = items.find(it => it.id === id);
+    let item: RssItem | undefined;
+    const store = readRssStore();
+    for (const cache of Object.values(store.feeds)) {
+        item = cache.items.find(it => it.id === id);
+        if (item) break;
+    }
     if (!item) return;
     const mode = readLS(FEED_LS.rssOpenMode, "browser") === "reader" ? "reader" : "browser";
     if (mode === "reader" || !rssHasHttpLink(item.link)) {
@@ -865,7 +1625,11 @@ export function handleHearthRssContextMenu(e: MouseEvent, plugin: any): boolean 
     const row = (e.target as HTMLElement | null)?.closest?.(".syfe-extra-rss-row") as HTMLElement | null;
     if (!row) return false;
     const id = row.dataset.rssId || "";
-    const item = readRssCacheItems().find(it => it.id === id);
+    let item: RssItem | undefined;
+    for (const cache of Object.values(readRssStore().feeds)) {
+        item = cache.items.find(it => it.id === id);
+        if (item) break;
+    }
     if (!item) return false;
     e.preventDefault();
     e.stopPropagation();
@@ -1124,6 +1888,63 @@ export async function refreshWeather(): Promise<void> {
     }
 }
 
+async function fetchRssFeed(url: string): Promise<{title: string; url: string; items: RssItem[]}> {
+    const resp = await netRequest(url, {method: "GET", timeoutMs: 15000});
+    if (resp.status < 200 || resp.status >= 300) throw new Error(`请求失败 HTTP ${resp.status}`);
+    const xml = new TextDecoder().decode(resp.bytes);
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    if (doc.querySelector("parsererror")) throw new Error("不是有效的 RSS / Atom XML");
+    const title = doc.querySelector("channel > title, feed > title")?.textContent || "";
+    const nodes = Array.from(doc.querySelectorAll("item, feed > entry")).slice(0, 20);
+    const findChild = (node: Element, names: string[]): Element | null => {
+        for (const ch of Array.from(node.children || [])) {
+            if (names.includes(ch.nodeName.toLowerCase())) return ch;
+        }
+        return null;
+    };
+    const items = nodes.map(node => {
+        const itemTitle = (findChild(node, ["title"])?.textContent || "").trim();
+        const linkEls = Array.from(node.getElementsByTagName("link"));
+        const primaryLink = linkEls.find(l => !l.getAttribute("rel") || l.getAttribute("rel") === "alternate") || linkEls.find(l => !!l.getAttribute("href"));
+        let link = (findChild(node, ["link"])?.textContent || "").trim() || primaryLink?.getAttribute("href")?.trim() || "";
+        const guid = (findChild(node, ["guid", "id"])?.textContent || "").trim();
+        if (!link && /^https?:\/\//i.test(guid)) link = guid;
+        const rawDate = (findChild(node, ["pubdate", "updated", "published", "date"])?.textContent || "").trim();
+        let date = "";
+        if (rawDate) {
+            const d = new Date(rawDate);
+            date = Number.isNaN(d.getTime()) ? rawDate.slice(0, 10) : d.toLocaleString("zh-CN", {year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"});
+        }
+        const contentEl = findChild(node, ["content:encoded", "content", "description", "summary"]);
+        let content = "";
+        if (contentEl) {
+            const type = (contentEl.getAttribute("type") || "").toLowerCase();
+            content = (type === "xhtml" || contentEl.children.length > 0) ? contentEl.innerHTML : (contentEl.textContent || "");
+        }
+        const authorEl = findChild(node, ["author", "dc:creator", "creator"]);
+        const author = (authorEl?.textContent || "").trim().slice(0, 120);
+        const categories = Array.from(node.getElementsByTagName("category"))
+            .map(el => (el.getAttribute("term") || el.textContent || "").trim())
+            .filter(Boolean);
+        const excerpt = content.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180);
+        const id = guid ? rssHash(guid) : rssHash(`${link}|${itemTitle}|${date}`);
+        return {id, title: itemTitle, link, date, author, categories, content, excerpt} as RssItem;
+    }).filter(it => it.title);
+    return {title, url, items};
+}
+
+function storeRssFeedResult(store: RssCacheStore, feedId: string, url: string, data: {title: string; url: string; items: RssItem[]}): void {
+    const now = Date.now();
+    store.time = now;
+    store.feeds[feedId] = {time: now, title: data.title, url: data.url || url, items: data.items};
+    const feeds = readRssFeeds();
+    const target = feeds.find(f => f.id === feedId);
+    if (target && data.title && target.title !== data.title) {
+        target.title = data.title;
+        writeRssFeeds(feeds);
+    }
+}
+
 export async function refreshRss(): Promise<void> {
     const input = document.querySelector("[data-extra-field='rssUrl']") as HTMLInputElement | null;
     const url = (input?.value || readLS(FEED_LS.rssUrl) || "").trim();
@@ -1131,56 +1952,56 @@ export async function refreshRss(): Promise<void> {
         setHTML("syfe-extra-rss", `<div class="syfe-start__dash-empty">请先填写 RSS / Atom 链接</div>`);
         return;
     }
+    const feedId = rssFeedIdForUrl(url);
+    upsertRssFeed({id: feedId, url});
     writeLS(FEED_LS.rssUrl, url);
+    writeLS(FEED_LS.rssActiveFeed, feedId);
+    const store0 = readRssStore();
+    store0.activeId = feedId;
+    writeRssStore(store0);
+    setHTML("syfe-extra-rss-feeds", rssFeedTabsHTML());
     setHTML("syfe-extra-rss", `<div class="syfe-start__dash-empty">正在拉取订阅源…</div>`);
     try {
-        const resp = await netRequest(url, {method: "GET", timeoutMs: 15000});
-        if (resp.status < 200 || resp.status >= 300) throw new Error(`请求失败 HTTP ${resp.status}`);
-        const xml = new TextDecoder().decode(resp.bytes);
-        const doc = new DOMParser().parseFromString(xml, "application/xml");
-        if (doc.querySelector("parsererror")) throw new Error("不是有效的 RSS / Atom XML");
-        const title = doc.querySelector("channel > title, feed > title")?.textContent || "";
-        const nodes = Array.from(doc.querySelectorAll("item, feed > entry")).slice(0, 20);
-        const findChild = (node: Element, names: string[]): Element | null => {
-            for (const ch of Array.from(node.children || [])) {
-                if (names.includes(ch.nodeName.toLowerCase())) return ch;
-            }
-            return null;
-        };
-        const items = nodes.map(node => {
-            const itemTitle = (findChild(node, ["title"])?.textContent || "").trim();
-            const linkEls = Array.from(node.getElementsByTagName("link"));
-            const primaryLink = linkEls.find(l => !l.getAttribute("rel") || l.getAttribute("rel") === "alternate") || linkEls.find(l => !!l.getAttribute("href"));
-            let link = (findChild(node, ["link"])?.textContent || "").trim() || primaryLink?.getAttribute("href")?.trim() || "";
-            const guid = (findChild(node, ["guid", "id"])?.textContent || "").trim();
-            if (!link && /^https?:\/\//i.test(guid)) link = guid;
-            const rawDate = (findChild(node, ["pubdate", "updated", "published", "date"])?.textContent || "").trim();
-            let date = "";
-            if (rawDate) {
-                const d = new Date(rawDate);
-                date = Number.isNaN(d.getTime()) ? rawDate.slice(0, 10) : d.toLocaleString("zh-CN", {year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"});
-            }
-            const contentEl = findChild(node, ["content:encoded", "content", "description", "summary"]);
-            let content = "";
-            if (contentEl) {
-                const type = (contentEl.getAttribute("type") || "").toLowerCase();
-                content = (type === "xhtml" || contentEl.children.length > 0) ? contentEl.innerHTML : (contentEl.textContent || "");
-            }
-            const authorEl = findChild(node, ["author", "dc:creator", "creator"]);
-            const author = (authorEl?.textContent || "").trim().slice(0, 120);
-            const categories = Array.from(node.getElementsByTagName("category"))
-                .map(el => (el.getAttribute("term") || el.textContent || "").trim())
-                .filter(Boolean);
-            const excerpt = content.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180);
-            const id = guid ? rssHash(guid) : rssHash(`${link}|${itemTitle}|${date}`);
-            return {id, title: itemTitle, link, date, author, categories, content, excerpt} as RssItem;
-        }).filter(it => it.title);
-        const feedUrl = url;
-        writeJSON(FEED_LS.rssCache, {time: Date.now(), title, url: feedUrl, items});
+        const data = await fetchRssFeed(url);
+        const store = readRssStore();
+        store.activeId = feedId;
+        storeRssFeedResult(store, feedId, url, data);
+        writeRssStore(store);
         rerenderRssFromCache();
     } catch (e) {
+        setHTML("syfe-extra-rss-feeds", rssFeedTabsHTML());
         setHTML("syfe-extra-rss", `<div class="syfe-start__dash-empty">订阅获取失败：${esc((e as Error)?.message || e)}</div>`);
     }
+}
+
+export async function refreshAllRss(): Promise<void> {
+    const feeds = readRssFeeds();
+    if (!feeds.length) {
+        showMessage("还没有订阅源，先填写链接并刷新", 2500, "info");
+        return;
+    }
+    setHTML("syfe-extra-rss", `<div class="syfe-start__dash-empty">正在刷新全部 ${feeds.length} 个订阅源…</div>`);
+    let ok = 0;
+    let failed = 0;
+    let firstErr = "";
+    for (const feed of feeds) {
+        try {
+            const data = await fetchRssFeed(feed.url);
+            const store = readRssStore();
+            storeRssFeedResult(store, feed.id, feed.url, data);
+            writeRssStore(store);
+            ok++;
+        } catch (e) {
+            failed++;
+            if (!firstErr) firstErr = `${rssFeedDisplayName(feed)}：${(e as Error)?.message || e}`;
+        }
+    }
+    const store = readRssStore();
+    store.time = Date.now();
+    writeRssStore(store);
+    rerenderRssFromCache();
+    if (failed) showMessage(`已刷新 ${ok} 个订阅源，${failed} 个失败（${firstErr}）`, 3600, ok ? "info" : "error");
+    else showMessage(`已刷新全部 ${ok} 个订阅源`, 2200, "info");
 }
 
 interface TensionReading {
