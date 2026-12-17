@@ -1442,11 +1442,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => openAdvancedUriDialog(this as any),
         });
-        // 命令:Obsidian 社区插件市场(浏览目录 + 克隆源码)
+        // 命令:社区插件市场(Obsidian 社区 / 思源集市目录 + 克隆源码)
         this.addCommand({
             langKey: "obsidianCommunity",
             hotkey: "",
-            callback: () => openObsidianCommunityDialog(this as any),
+            callback: () => openObsidianCommunityDialog(this as any, "obsidian"),
+        });
+        this.addCommand({
+            langKey: "siyuanBazaar",
+            hotkey: "",
+            callback: () => openObsidianCommunityDialog(this as any, "siyuan"),
         });
                 // 命令:新建 Excalidraw 绘图（落到文件树根目录）
         this.addCommand({
@@ -4205,8 +4210,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const occBtn = document.createElement("button");
         occBtn.className = "b3-button b3-button--outline";
         occBtn.textContent = "打开社区插件市场…";
-        occBtn.addEventListener("click", () => openObsidianCommunityDialog(this as any));
-        addRow("tools", "Obsidian 社区插件市场", "从 Obsidian plugin-community 迁移：拉取官方 community-plugins.json + 下载量目录（7 天缓存，断网用旧缓存），按名称/作者/说明/仓库搜索，按下载量/更新时间/名称排序；详情显示插件说明并直接渲染仓库 README、仓库、下载量与更新时间，可给插件加标签与备注、按标签筛选；可用本机 git clone --depth 1 把插件源码克隆到指定目录，已克隆目录显示「✓ 已克隆」，可打开目录、按模板复制路径或用 git pull --ff-only 更新；已存在目录不覆盖，只读源码、不安装为思源插件；克隆需桌面端和 Git", occBtn);
+        occBtn.addEventListener("click", () => openObsidianCommunityDialog(this as any, "obsidian"));
+        addRow("tools", "社区插件市场（Obsidian / 思源集市）", "从 Obsidian plugin-community 迁移并扩展：同一对话框可切换「Obsidian 社区插件 / 思源集市」两个目录源；搜索、按下载量或 Star 数/更新时间/名称排序，详情显示说明、关键词并渲染仓库 README，可加标签/备注并按标签筛选；用本机 git clone --depth 1 克隆源码到指定目录，已克隆显示「✓ 已克隆」，可打开目录、按模板复制路径或 git pull --ff-only 更新；已存在目录不覆盖，只读源码不安装", occBtn);
+
+        const bazaarBtn = document.createElement("button");
+        bazaarBtn.className = "b3-button b3-button--outline";
+        bazaarBtn.textContent = "打开思源集市…";
+        bazaarBtn.addEventListener("click", () => openObsidianCommunityDialog(this as any, "siyuan"));
+        addRow("tools", "思源集市", "参考 Obsidian 社区插件市场功能，在插件内直接浏览思源官方集市目录（stage/plugins.json，7 天缓存，断网用旧缓存）：按名称/作者/说明/关键词/仓库搜索，按 Star 数/更新时间/名称排序，详情显示版本、Star、更新时间、安装体积、最低思源版本与关键词并渲染 README；支持标签/备注/筛选与 git clone --depth 1 克隆源码到本机", bazaarBtn);
 
         
         const newDrawingBtn = document.createElement("button");

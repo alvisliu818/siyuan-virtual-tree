@@ -24,22 +24,44 @@ import {
 import {openExternalUrl} from "../utils/link-mount";
 import {fetchObsidianReadme, renderObsidianReadme} from "../utils/obsidian-readme";
 import {isMobileFrontend} from "../utils/platform";
+import {
+    bazaarCloneTarget,
+    cloneBazaarPlugin,
+    defaultBazaarCloneDir,
+    formatSize,
+    isBazaarPluginCloned,
+    loadBazaarCatalog,
+    loadBazaarSettings,
+    renderBazaarTemplate,
+    saveBazaarSettings,
+    updateBazaarClone,
+} from "../api/siyuan-bazaar";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 type SortKey = "downloads" | "updated" | "name";
+export type MarketSource = "obsidian" | "siyuan";
+type MarketEntry = ObsidianCommunityPlugin & {
+    version?: string;
+    keywords?: string[];
+    stars?: number;
+    installSize?: number;
+    minAppVersion?: string;
+};
 
-export function openObsidianCommunityDialog(plugin: any): void {
-    let all: ObsidianCommunityPlugin[] = [];
-    let filtered: ObsidianCommunityPlugin[] = [];
-    let selected: ObsidianCommunityPlugin | null = null;
+export function openObsidianCommunityDialog(plugin: any, initialSource: MarketSource = "obsidian"): void {
+    let source: MarketSource = initialSource;
+    let all: MarketEntry[] = [];
+    let filtered: MarketEntry[] = [];
+    let selected: MarketEntry | null = null;
     let sort: SortKey = "downloads";
     let query = "";
     let cloning = false;
     let loaded = false;
     let readmeSeq = 0;
+    let loadSeq = 0;
     let saveTimer: number | undefined;
     let settings: CommunitySettings = {
         cloneDir: defaultCloneDir(),
@@ -48,7 +70,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
     };
 
     const dialog = new Dialog({
-        title: "Obsidian 社区插件市场",
+        title: "社区插件市场（Obsidian / 思源集市）",
         width: "1080px",
         height: "780px",
         content: `<div class="b3-dialog__content syfe-occ">
@@ -56,6 +78,10 @@ export function openObsidianCommunityDialog(plugin: any): void {
                 <div class="syfe-occ__search">
                     <input class="b3-text-field" id="syfe-occ-search" placeholder="搜索插件名、作者、描述或仓库…" />
                 </div>
+                <select class="b3-select" id="syfe-occ-source">
+                    <option value="obsidian">Obsidian 社区插件</option>
+                    <option value="siyuan">思源集市</option>
+                </select>
                 <select class="b3-select" id="syfe-occ-sort">
                     <option value="downloads">按下载量</option>
                     <option value="updated">按更新时间</option>
@@ -91,6 +117,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
 
     const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
     const searchEl = q("#syfe-occ-search") as HTMLInputElement;
+    const sourceEl = q("#syfe-occ-source") as HTMLSelectElement;
     const sortEl = q("#syfe-occ-sort") as HTMLSelectElement;
     const listEl = q("#syfe-occ-list");
     const detailEl = q("#syfe-occ-detail");
@@ -106,26 +133,49 @@ export function openObsidianCommunityDialog(plugin: any): void {
 
     const saveSettings = async (): Promise<void> => {
         try {
-            await saveCommunitySettings(plugin, {
+            const payload = {
                 ...settings,
                 cloneDir: settings.cloneDir.trim(),
                 template: settings.template.trim() || DEFAULT_TEMPLATE,
-            });
+            };
+            if (source === "siyuan") await saveBazaarSettings(plugin, payload);
+            else await saveCommunitySettings(plugin, payload);
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 保存社区插件设置失败", e);
         }
     };
+
+    const loadSettingsForSource = async (src: MarketSource): Promise<CommunitySettings> => {
+        try {
+            return src === "siyuan" ? await loadBazaarSettings(plugin) : await loadCommunitySettings(plugin);
+        } catch {
+            return {cloneDir: src === "siyuan" ? defaultBazaarCloneDir() : defaultCloneDir(), template: DEFAULT_TEMPLATE, reviews: {}};
+        }
+    };
+
+    const cloneTargetOf = (entry: MarketEntry): string => source === "siyuan"
+        ? bazaarCloneTarget(settings.cloneDir, entry)
+        : communityCloneTarget(settings.cloneDir, entry);
+
+    const isClonedOf = (dir: string): boolean => source === "siyuan"
+        ? isBazaarPluginCloned(dir)
+        : isCommunityPluginCloned(dir);
+
+    const renderTemplateOf = (template: string, entry: MarketEntry, dir: string): string => source === "siyuan"
+        ? renderBazaarTemplate(template, entry, dir)
+        : renderCommunityTemplate(template, entry, dir);
 
     const scheduleSave = () => {
         if (saveTimer) window.clearTimeout(saveTimer);
         saveTimer = window.setTimeout(() => void saveSettings(), 600);
     };
 
-    const sorted = (list: ObsidianCommunityPlugin[]): ObsidianCommunityPlugin[] => {
+    const sorted = (list: MarketEntry[]): MarketEntry[] => {
         const out = list.slice();
+        const hot = (p: MarketEntry) => source === "siyuan" ? (p.stars || 0) : (p.downloads || 0);
         if (sort === "name") out.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
-        else if (sort === "updated") out.sort((a, b) => (b.updated || 0) - (a.updated || 0) || (b.downloads || 0) - (a.downloads || 0));
-        else out.sort((a, b) => (b.downloads || 0) - (a.downloads || 0) || a.name.localeCompare(b.name, "zh-CN"));
+        else if (sort === "updated") out.sort((a, b) => (b.updated || 0) - (a.updated || 0) || hot(b) - hot(a));
+        else out.sort((a, b) => hot(b) - hot(a) || a.name.localeCompare(b.name, "zh-CN"));
         return out;
     };
 
@@ -166,15 +216,18 @@ export function openObsidianCommunityDialog(plugin: any): void {
         listEl.innerHTML = shown.map((p) => {
             const tags = settings.reviews[p.id]?.tags || [];
             const description = String(p.description || "").trim() || "官方目录没有提供说明";
+            const meta = source === "siyuan"
+                ? `${esc(p.author || "未知作者")} · ★ ${p.stars ?? 0} · v${esc(p.version || "—")}${tags.length ? ` · ${tags.map(esc).join(" / ")}` : ""}`
+                : `${esc(p.author || "未知作者")} · ${formatDownloads(p.downloads)} 次下载${tags.length ? ` · ${tags.map(esc).join(" / ")}` : ""}`;
             return `<button class="syfe-occ__item${selected?.id === p.id ? " is-on" : ""}" data-id="${esc(p.id)}" title="${esc(description)}">
                 <span class="syfe-occ__item-name">${esc(p.name)}</span>
-                <span class="syfe-occ__item-meta">${esc(p.author || "未知作者")} · ${formatDownloads(p.downloads)} 次下载${tags.length ? ` · ${tags.map(esc).join(" / ")}` : ""}</span>
+                <span class="syfe-occ__item-meta">${meta}</span>
                 <span class="syfe-occ__item-desc">${esc(description)}</span>
             </button>`;
         }).join("");
     };
 
-    const loadReadme = async (p: ObsidianCommunityPlugin, force = false) => {
+    const loadReadme = async (p: MarketEntry, force = false) => {
         const seq = ++readmeSeq;
         const body = detailEl.querySelector("#syfe-occ-readme") as HTMLElement | null;
         if (!body) return;
@@ -208,22 +261,24 @@ export function openObsidianCommunityDialog(plugin: any): void {
         const review = settings.reviews[p.id] || {};
         const tags = review.tags || [];
         const repoUrl = p.repo ? `https://github.com/${p.repo}` : "";
-        const target = communityCloneTarget(settings.cloneDir, p);
-        const cloned = isCommunityPluginCloned(target);
-        const copyText = renderCommunityTemplate(settings.template || DEFAULT_TEMPLATE, p, target);
+        const target = cloneTargetOf(p);
+        const cloned = isClonedOf(target);
+        const copyText = renderTemplateOf(settings.template || DEFAULT_TEMPLATE, p, target);
         const description = String(p.description || "").trim();
+        const statsHTML = source === "siyuan"
+            ? `<span>★ ${p.stars ?? 0}</span><span>更新 ${formatUpdated(p.updated)}</span><span>版本 ${esc(p.version || "—")}</span><span>ID <code>${esc(p.id)}</code></span>${p.minAppVersion ? `<span>最低思源 ${esc(p.minAppVersion)}</span>` : ""}${p.installSize ? `<span>安装体积 ${formatSize(p.installSize)}</span>` : ""}`
+            : `<span>下载 ${formatDownloads(p.downloads)}</span><span>更新 ${formatUpdated(p.updated)}</span><span>ID <code>${esc(p.id)}</code></span>`;
         detailEl.innerHTML = `<div class="syfe-occ__detailhead">
             <div class="syfe-occ__detailname">${esc(p.name)}</div>
-            <div class="syfe-occ__detailby">${esc(p.author || "未知作者")}</div>
+            <div class="syfe-occ__detailby">${esc(p.author || "未知作者")}${source === "siyuan" && p.version ? ` · v${esc(p.version)}` : ""}</div>
         </div>
         <div class="syfe-occ__stats">
-            <span>下载 ${formatDownloads(p.downloads)}</span>
-            <span>更新 ${formatUpdated(p.updated)}</span>
-            <span>ID <code>${esc(p.id)}</code></span>
+            ${statsHTML}
         </div>
         <div class="syfe-occ__desc">
             <div class="syfe-occ__deschead">插件说明</div>
             <div class="syfe-occ__desctext">${esc(description || "官方目录没有提供这个插件的说明。")}</div>
+            ${p.keywords?.length ? `<div class="syfe-occ__keywords">${p.keywords.map(k => `<span class="syfe-occ__keyword">${esc(k)}</span>`).join("")}</div>` : ""}
             ${repoUrl ? `<a class="syfe-occ__desclink" href="${esc(repoUrl)}#readme" data-occ-repo="1">在 GitHub 查看完整 README ↗</a>` : ""}
         </div>
         <div class="syfe-occ__readme">
@@ -270,7 +325,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
 
     const refreshDetailHint = () => {
         if (!selected) return;
-        const target = communityCloneTarget(settings.cloneDir, selected);
+        const target = cloneTargetOf(selected);
         const hint = detailEl.querySelector(".syfe-occ__detailhint");
         if (hint) {
             hint.innerHTML = `克隆会执行 <code>git clone --depth 1 https://github.com/${esc(selected.repo)}.git</code>，
@@ -279,7 +334,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
         }
         const copy = detailEl.querySelector("#syfe-occ-copy") as HTMLButtonElement | null;
         if (copy) {
-            copy.dataset.copy = renderCommunityTemplate(settings.template || DEFAULT_TEMPLATE, selected, target);
+            copy.dataset.copy = renderTemplateOf(settings.template || DEFAULT_TEMPLATE, selected, target);
             copy.title = `复制：${settings.template || DEFAULT_TEMPLATE}`;
         }
     };
@@ -291,15 +346,23 @@ export function openObsidianCommunityDialog(plugin: any): void {
     };
 
     const load = async (force: boolean) => {
+        const seq = ++loadSeq;
+        const src = source;
         loaded = false;
-        setStatus(force ? "正在刷新官方目录…" : "正在加载官方目录…");
+        setStatus(force ? (src === "siyuan" ? "正在刷新思源集市目录…" : "正在刷新官方目录…") : (src === "siyuan" ? "正在加载思源集市目录…" : "正在加载官方目录…"));
         renderList();
         try {
-            all = await loadCommunityCatalog(plugin, force, (msg) => setStatus(msg));
+            if (src === "siyuan") {
+                all = await loadBazaarCatalog(plugin, force, (msg) => { if (seq === loadSeq) setStatus(msg); });
+            } else {
+                all = await loadCommunityCatalog(plugin, force, (msg) => { if (seq === loadSeq) setStatus(msg); });
+            }
+            if (seq !== loadSeq || src !== source) return;
             loaded = true;
             renderList();
-            setStatus(`目录已就绪${all.length ? `（${all.length} 个插件）` : ""}`);
+            setStatus(`${src === "siyuan" ? "思源集市" : "Obsidian 社区"}目录已就绪${all.length ? `（${all.length} 个插件）` : ""}`);
         } catch (e) {
+            if (seq !== loadSeq || src !== source) return;
             loaded = true;
             all = [];
             renderList();
@@ -330,7 +393,7 @@ export function openObsidianCommunityDialog(plugin: any): void {
         setStatus(`正在克隆 ${p.repo}…`);
         try {
             await saveSettings();
-            const result = await cloneCommunityPlugin(p, settings.cloneDir);
+            const result = source === "siyuan" ? await cloneBazaarPlugin(p, settings.cloneDir) : await cloneCommunityPlugin(p, settings.cloneDir);
             renderDetail();
             const st2 = detailEl.querySelector("#syfe-occ-clonestatus") as HTMLElement | null;
             if (st2) st2.textContent = result.already ? `目录已存在（未覆盖）: ${result.dir}` : `已克隆到: ${result.dir}`;
@@ -357,8 +420,8 @@ export function openObsidianCommunityDialog(plugin: any): void {
 
     const doUpdate = async () => {
         if (!selected || cloning) return;
-        const target = communityCloneTarget(settings.cloneDir, selected);
-        if (!isCommunityPluginCloned(target)) {
+        const target = cloneTargetOf(selected);
+        if (!isClonedOf(target)) {
             showMessage("请先克隆源码", 2500, "error");
             return;
         }
@@ -372,7 +435,8 @@ export function openObsidianCommunityDialog(plugin: any): void {
         if (st) st.textContent = "正在执行 git pull --ff-only…";
         setStatus(`正在更新 ${selected.repo}…`);
         try {
-            await updateCommunityClone(target);
+            if (source === "siyuan") await updateBazaarClone(target);
+            else await updateCommunityClone(target);
             if (st) st.textContent = `已更新: ${target}`;
             setStatus(`更新完成: ${target}`);
         } catch (e) {
@@ -388,6 +452,24 @@ export function openObsidianCommunityDialog(plugin: any): void {
         }
     };
 
+    const applySourceUI = () => {
+        sourceEl.value = source;
+        const hotOption = sortEl.querySelector('option[value="downloads"]');
+        if (hotOption) hotOption.textContent = source === "siyuan" ? "按 Star 数" : "按下载量";
+        const cloneHint = dialog.element.querySelector(".syfe-occ__clonehint");
+        if (cloneHint) cloneHint.textContent = source === "siyuan"
+            ? "使用本机 git clone --depth 1（思源集市源码）；已存在的目录不覆盖"
+            : "使用本机 git clone --depth 1；已存在的目录不覆盖";
+    };
+
+    const applyLoadedSettings = () => {
+        if (settings.activeTag && !allCommunityTags(settings).includes(settings.activeTag)) {
+            settings.activeTag = undefined;
+        }
+        cloneDirEl.value = settings.cloneDir;
+        templateEl.value = settings.template || DEFAULT_TEMPLATE;
+    };
+
     searchEl.addEventListener("input", () => {
         query = searchEl.value;
         renderList();
@@ -395,6 +477,27 @@ export function openObsidianCommunityDialog(plugin: any): void {
     sortEl.addEventListener("change", () => {
         sort = (sortEl.value as SortKey) || "downloads";
         renderList();
+    });
+    sourceEl.addEventListener("change", () => {
+        const next = (sourceEl.value as MarketSource) || "obsidian";
+        if (next === source) return;
+        void (async () => {
+            await saveSettings();
+            source = next;
+            selected = null;
+            all = [];
+            filtered = [];
+            loaded = false;
+            query = "";
+            searchEl.value = "";
+            applySourceUI();
+            settings = await loadSettingsForSource(source);
+            applyLoadedSettings();
+            renderTagbar();
+            renderList();
+            renderDetail();
+            await load(false);
+        })();
     });
     q("#syfe-occ-refresh").addEventListener("click", () => void load(true));
     q("#syfe-occ-close").addEventListener("click", () => dialog.destroy());
@@ -539,17 +642,11 @@ export function openObsidianCommunityDialog(plugin: any): void {
 
     // 初始化：先读设置（克隆目录、标签、备注），再拉目录
     void (async () => {
-        try {
-            settings = await loadCommunitySettings(plugin);
-        } catch {
-            // 用默认值
-        }
-        if (settings.activeTag && !allCommunityTags(settings).includes(settings.activeTag)) {
-            settings.activeTag = undefined;
-        }
-        cloneDirEl.value = settings.cloneDir;
-        templateEl.value = settings.template || DEFAULT_TEMPLATE;
+        applySourceUI();
+        settings = await loadSettingsForSource(source);
+        applyLoadedSettings();
         renderTagbar();
+        renderDetail();
         await load(false);
     })();
 }
