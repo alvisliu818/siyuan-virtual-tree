@@ -1,6 +1,6 @@
 {
   "name": "siyuan-virtual-tree",
-  "version": "0.6.48",
+  "version": "0.6.49",
   "description": "VSCode-like file editor & Obsidian-like file manager for SiYuan, powered by Monaco Editor.",
   "main": "index.js",
   "scripts": {
@@ -64,12 +64,14 @@
     "docx-preview": "^0.4.1",
     "imapflow": "^2.11.0",
     "jszip": "^3.10.1",
+    "lowlight": "^3.3.0",
     "lz-string": "1.5.0",
     "mammoth": "^1.12.2",
     "markmap-common": "^0.18.9",
     "markmap-lib": "^0.18.13",
     "markmap-view": "^0.18.13",
     "node-pty": "^1.1.0",
+    "pdfjs-dist": "3.11.174",
     "prosemirror-commands": "^1.7.0",
     "prosemirror-dropcursor": "^1.8.0",
     "prosemirror-example-setup": "^1.2.0",

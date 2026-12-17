@@ -11192,6 +11192,196 @@ span.syfe-cm-properties__star {
     color: var(--b3-theme-on-surface);
 }
 
+/* PDF.js 自建阅读器：页码/缩放工具条 + 懒渲染页面 + 文本层划词浮条 */
+.syfe-pdf__bar {
+    flex-wrap: wrap;
+}
+
+.syfe-pdf__nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+}
+
+.syfe-pdf__nav .b3-button {
+    padding: 2px 6px;
+    line-height: 18px;
+}
+
+.syfe-pdf__page-input {
+    width: 42px;
+    height: 24px;
+    padding: 0 4px;
+    text-align: center;
+    font-size: 12px;
+}
+
+.syfe-pdf__page-total,
+.syfe-pdf__zoom {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    min-width: 38px;
+    text-align: center;
+    white-space: nowrap;
+}
+
+.syfe-pdf__sep {
+    width: 1px;
+    height: 16px;
+    background: var(--b3-border-color);
+    margin: 0 4px;
+}
+
+.syfe-pdfview {
+    height: 100%;
+    overflow: auto;
+    outline: none;
+    background: rgba(128, 128, 128, 0.28);
+}
+
+.syfe-pdfview__pages {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 16px 12px;
+    min-height: 100%;
+    box-sizing: border-box;
+}
+
+.syfe-pdfview__preparing {
+    margin-top: 24px;
+    padding: 12px 18px;
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-pdf-page {
+    position: relative;
+    flex: none;
+    background: #fff;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    overflow: hidden;
+}
+
+.syfe-pdf-page__canvas {
+    display: block;
+    background: #fff;
+}
+
+.syfe-pdf-page__text {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    line-height: 1;
+    text-align: initial;
+    text-size-adjust: none;
+    forced-color-adjust: none;
+    transform-origin: 0 0;
+    z-index: 2;
+    opacity: 1;
+}
+
+.syfe-pdf-page__text span,
+.syfe-pdf-page__text br {
+    color: transparent;
+    position: absolute;
+    white-space: pre;
+    cursor: text;
+    transform-origin: 0% 0%;
+}
+
+.syfe-pdf-page__text ::selection {
+    background: rgba(0, 102, 255, 0.32);
+}
+
+.syfe-pdf-page__text .endOfContent {
+    display: block;
+    position: absolute;
+    inset: 100% 0 0;
+    z-index: -1;
+    cursor: default;
+    user-select: none;
+}
+
+.syfe-pdf-page__text .endOfContent.active {
+    top: 0;
+}
+
+.syfe-pdfview__pageerr {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(255, 255, 255, 0.92);
+    color: #c0392b;
+    font-size: 13px;
+    text-align: center;
+}
+
+.syfe-pdfview-selbar {
+    position: fixed;
+    z-index: 9999;
+    background: var(--b3-theme-surface);
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    box-shadow: var(--b3-dialog-shadow, 0 2px 10px rgba(0, 0, 0, 0.25));
+    padding: 2px;
+}
+
+.syfe-pdfview-selbar__row {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    white-space: nowrap;
+}
+
+.syfe-pdfview-selbar__row .b3-button {
+    padding: 3px 8px;
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.syfe-pdf-translate {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    box-sizing: border-box;
+}
+
+.syfe-pdf-translate__src {
+    max-height: 32%;
+    overflow: auto;
+    padding: 8px 10px;
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    font-size: 13px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.syfe-pdf-translate__out {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    font-size: 14px;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.syfe-pdf-translate__foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
 /* --- 外观变量 --- */
 .syfe-style {
     display: flex;
