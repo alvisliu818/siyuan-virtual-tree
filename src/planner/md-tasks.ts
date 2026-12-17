@@ -130,10 +130,10 @@ export function parseMdTaskLine(rawLine: string, path: string, line: number, hea
         return re.exec(body)?.[1];
     };
     const metadata: Record<string, string> = {};
-    for (const mm of body.matchAll(/\[([A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5-]*)\s*::\s*([^\]]+)\]/gu)) {
+    for (const mm of body.matchAll(/\[([A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5-]*)\s*::\s*([^\]]*)\]/gu)) {
         const k = mm[1].trim().toLowerCase();
         const v = mm[2].trim();
-        if (k && v) metadata[k] = v;
+        if (k) metadata[k] = v;
     }
     const metaDate = (key: string): string | undefined => {
         const m = /(\d{4})-(\d{2})-(\d{2})/.exec(metadata[key] || "");
@@ -145,7 +145,7 @@ export function parseMdTaskLine(rawLine: string, path: string, line: number, hea
     const created = takeDate("➕");
     const done = takeDate("✅");
     const cancelled = takeDate("❌");
-    const recurrence = /🔁\s*(.+?)(?=\s+(?:[📅📆🗓⏳🛫➕✅❌🔺⏫🔼🔽⏬🆔⛔]|#)|$)/u.exec(body)?.[1]?.trim();
+    const recurrence = /🔁\s*(.+?)(?=\s+(?:[📅📆🗓⏳🛫➕✅❌🔺⏫🔼🔽⏬🆔⛔🏁]|#)|$)/u.exec(body)?.[1]?.trim();
     const taskId = /🆔\s*([A-Za-z0-9_-]+)/u.exec(body)?.[1];
     const dependsRaw = /⛔\s*([^\s#]+)/u.exec(body)?.[1];
     const dependsOn = dependsRaw ? dependsRaw.split(",").map(s => s.trim()).filter(Boolean) : [];
@@ -201,10 +201,12 @@ function stripTaskMetadata(body: string): string {
     }
     s = s.replace(/🗓️?\s*\d{4}-\d{2}-\d{2}/gu, " ");
     for (const p of PRIORITY_EMOJI) s = s.replaceAll(p.emoji, " ");
-    s = s.replace(/🔁\s*.+?(?=\s+(?:[📅📆🗓⏳🛫➕✅❌🔺⏫🔼🔽⏬🆔⛔]|#)|$)/gu, " ");
+    s = s.replace(/🔁\s*.+?(?=\s+(?:[📅📆🗓⏳🛫➕✅❌🔺⏫🔼🔽⏬🆔⛔🏁]|#)|$)/gu, " ");
     s = s.replace(/🆔\s*[A-Za-z0-9_-]+/gu, " ");
     s = s.replace(/⛔\s*[^\s#]+/gu, " ");
-    s = s.replace(/\[([A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5-]*)\s*::\s*([^\]]+)\]/gu, " ");
+    // 🏁 完成标记（Tasks 7.4）：完成日期不留在标题里
+    s = s.replace(/🏁\s*\d{4}-\d{2}-\d{2}/gu, " ");
+    s = s.replace(/\[([A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5-]*)\s*::\s*([^\]]*)\]/gu, " ");
     s = s.replace(/(^|\s)#[^\s#]+/gu, "$1");
     return s.replace(/\s{2,}/g, " ").trim() || "(无标题)";
 }

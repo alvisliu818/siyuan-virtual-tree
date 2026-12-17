@@ -1213,17 +1213,19 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                             }
                             const best = Math.min(
                                 byName >= 0 ? byName : 999,
-                                byPath >= 0 ? byPath + 4 : 999,
-                                byAlias >= 0 ? byAlias + 1 : 999,
+                                // 仅文件夹/路径命中降权，名字命中优先；别名可胜过名字
+                                byPath >= 0 ? byPath + 1 : 999,
+                                byAlias >= 0 ? byAlias : 999,
                             );
                             if (best >= 999) { ok = false; break; }
                             total += best;
                         }
                         if (!ok) continue;
-                        total += Math.min(8, entry.name.length * 0.05);
+                        total += Math.min(4, entry.name.length * 0.05);
                         scored.push({entry, score: total, alias: aliasForEntry});
                     }
-                    scored.sort((a, b) => a.score - b.score || a.entry.path.localeCompare(b.entry.path));
+                    // 只按得分排序，不做字母 tie-break（与核心 switcher 一致）
+                    scored.sort((a, b) => a.score - b.score);
                     const switcherOut: SuggestItem[] = scored.slice(0, SUGGEST_LIMIT - 1).map(x => {
                         const dir = dirname(x.entry.path);
                         return {

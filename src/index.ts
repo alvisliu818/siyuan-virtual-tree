@@ -18,6 +18,7 @@ import {
     LAN_SYNC_DOCK_TYPE,
     JOURNALS_DOCK_TYPE,
     SHARE_INBOX_DOCK_TYPE,
+    DASH_CARD_DOCK_TYPE,
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
 import {SYNC_SCOPE_ITEMS, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
@@ -49,7 +50,7 @@ import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
 import {createLanDetailLogTabConfig, openLanDetailLogTab, repairOrphanLanLogTabs} from "./tabs/lan-detail-log-tab";
 import {cleanupSystemShareStaging} from "./utils/system-share";
 import {createStartTabConfig, openStartTab, installNewTabHijack, updateStartTabTitles} from "./tabs/start-tab";
-import {openDashboardCardQuickDialog, switchDashboardIndex, switchDashboardRelative} from "./tabs/start-dashboard";
+import {openDashboardCardQuickDialog, openDashboardCardFloating, listDashboardCardDefs, switchDashboardIndex, switchDashboardRelative} from "./tabs/start-dashboard";
 import {createJournalsTabConfig, openJournals, repairOrphanJournalsTabs} from "./tabs/journals-tab";
 import {JOURNALS_CONFIG_CHANGED_EVENT} from "./journals/view";
 import {createTerminalTabConfig, openTerminalTab, applyTerminalStatusBarVisibility} from "./tabs/terminal-tab";
@@ -305,6 +306,7 @@ import {createTerminalDockConfig} from "./dock/terminal-dock";
 import {createGitDockConfig} from "./dock/git-dock";
 import {createOdSyncDockConfig} from "./dock/od-sync-dock";
 import {createShareInboxDockConfig} from "./dock/share-inbox-dock";
+import {createDashCardDockConfig, installDashCardDockBridge} from "./dock/dash-card-dock";
 import {openExtensionMarket} from "./extensions/market-ui";
 import {clearAllGrammars} from "./extensions/grammar-loader";
 import {clearAllThemes, applyThemeByPreference, getLoadedThemes} from "./extensions/theme-loader";
@@ -730,7 +732,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 当前代码会注册的 dock type;文件 dock 即使默认不注册也保留(设置里可开)
         const registered = [
             DOCK_TYPE, RECENT_DOCK_TYPE, TAG_DOCK_TYPE, MOUNT_TREE_DOCK_TYPE, TERMINAL_DOCK_TYPE, PLANNER_DOCK_TYPE, BACKLINK_DOCK_TYPE, DOC_PROPERTIES_DOCK_TYPE,
-            OD_SYNC_DOCK_TYPE, LAN_SYNC_DOCK_TYPE, JOURNALS_DOCK_TYPE, SHARE_INBOX_DOCK_TYPE,
+            OD_SYNC_DOCK_TYPE, LAN_SYNC_DOCK_TYPE, JOURNALS_DOCK_TYPE, SHARE_INBOX_DOCK_TYPE, DASH_CARD_DOCK_TYPE,
         ];
         // OneDrive 同步面板移动端也注册(移动端同样能跑自动/手动同步)
         // 浏览器面板只在总开关打开时才注册:关着却保留 docking 记录,重启后思源
@@ -837,6 +839,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createTagDockConfig(this as any));
         // 侧边栏「分享收件箱」:其他 App 分享进思源的附件集中查看/导入
         this.addDockOnce(createShareInboxDockConfig(this as any));
+        // 侧边栏「卡片」面板：可切换任意看板卡片
+        this.addDockOnce(createDashCardDockConfig(this as any));
+        onDispose(installDashCardDockBridge(this));
         this.addDockOnce(createMountTreeDockConfig(this as any));
         // 侧边栏「日志流」面板(思源原生文档按日期组成的连续日志流)
         this.addDockOnce(createJournalsDockConfig(this as any));
@@ -1189,6 +1194,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createTagDockConfig(this as any));
         // 侧边栏「分享收件箱」面板(其他 App 分享进思源的附件,导入后可打开/再次分享)
         this.addDockOnce(createShareInboxDockConfig(this as any));
+        // 侧边栏「卡片」面板：可切换任意看板卡片
+        this.addDockOnce(createDashCardDockConfig(this as any));
+        onDispose(installDashCardDockBridge(this));
         // 侧边栏「虚拟文档树」面板(初始为空,挂载文件/文件夹/思源文档/思源块,支持嵌套)
         this.addDockOnce(createMountTreeDockConfig(this as any));
         // 侧边栏「日志流」面板(思源原生文档按日期组成的连续日志流)
@@ -1504,6 +1512,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 window.setTimeout(() => openDashboardCardQuickDialog(this), 260);
             },
         });
+        // 任意卡片作为命令：每张看板卡片注册一条「打开卡片：xxx」，可直接搜索并浮窗运行
+        for (const card of listDashboardCardDefs()) {
+            this.addCommand({
+                langKey: `dashCard:${card.key}`,
+                langText: `打开卡片：${card.title}`,
+                hotkey: "",
+                callback: () => {
+                    openDashboardCardFloating(this, card.key);
+                },
+            });
+        }
         const openDashboardAt = (index: number) => {
             this.openStart();
             window.setTimeout(() => {

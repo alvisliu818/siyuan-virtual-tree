@@ -67,6 +67,9 @@ interface MdState {
     sort: MdSort;
     month: string;
     query: string;
+    tagFilter: string;
+    priorityFilter: string;
+    statusFilter: string;
     stale: boolean;
     busy: boolean;
 }
@@ -93,6 +96,9 @@ const state: MdState = {
     sort: loadSortPref(),
     month: "",
     query: "",
+    tagFilter: "",
+    priorityFilter: "",
+    statusFilter: "",
     stale: true,
     busy: false,
 };
@@ -266,7 +272,7 @@ function taskMetaHTML(t: MdTask, today: string): string {
         ${t.heading ? `<span class="syfe-pl__metaitem">${escapeHTML(t.heading)}</span>` : ""}
         ${t.recurrence ? `<span class="syfe-pl__metaitem" title="重复（完成后自动生成下一次）">↻ ${escapeHTML(t.recurrence)}</span>` : ""}
         ${Object.entries(t.metadata || {}).filter(([k]) => !["due", "scheduled", "start", "priority"].includes(k)).map(([k, v]) =>
-            `<span class="syfe-pl__metaitem syfe-md-task__field" title="${escapeHTML(k)}:: ${escapeHTML(v)}">${escapeHTML(k)}: ${escapeHTML(v)}</span>`).join("")}
+            `<span class="syfe-pl__metaitem syfe-md-task__field${v === "" ? " is-empty" : ""}" title="${escapeHTML(k)}:: ${escapeHTML(v)}">${escapeHTML(k)}: ${v === "" ? "（空）" : escapeHTML(v)}</span>`).join("")}
     </div>`;
 }
 
@@ -391,7 +397,8 @@ function quadColor(n: number): string {
 }
 
 function quadrantOf(t: MdTask, today: string): number {
-    const urgent = !!t.due && t.due <= addDays(today, 1);
+    // 紧急度来自截止日：截止 ≤ 3 天内算紧急，无日期不算紧急（Hearth #518）
+    const urgent = !!t.due && t.due <= addDays(today, 3);
     const high = t.priority === "high" || t.priority === "highest";
     const low = t.priority === "low" || t.priority === "lowest";
     const important = high || (!low && (!!t.due || t.status === "doing"));
@@ -399,6 +406,83 @@ function quadrantOf(t: MdTask, today: string): number {
     if (urgent) return 2;
     if (important) return 3;
     return 4;
+}
+
+function tagTabMatch(t: MdTask, filter: string): boolean {
+    if (!filter) return true;
+    const f = filter.toLowerCase();
+    return t.tags.some(tag => tag.toLowerCase() === f);
+}
+
+function priorityTabMatch(t: MdTask, filter: string): boolean {
+    if (!filter) return true;
+    if (filter === "none") return !t.priority;
+    return t.priority === filter;
+}
+
+function statusTabMatch(t: MdTask, filter: string): boolean {
+    return !filter || t.status === filter;
+}
+
+/** 搜索/快速筛选之后再叠加标签、优先级、状态过滤行（带级联计数）。 */
+function tabBaseTasks(today: string): MdTask[] {
+    return applyQuickFilter(state.tasks.filter(matchesQuery), today);
+}
+
+function filteredTabTasks(today: string): MdTask[] {
+    return tabBaseTasks(today).filter(t =>
+        tagTabMatch(t, state.tagFilter) && priorityTabMatch(t, state.priorityFilter) && statusTabMatch(t, state.statusFilter));
+}
+
+function renderTaskTabRows(today: string): string {
+    const base = tabBaseTasks(today);
+    if (!base.length) return "";
+    const tagCounts = new Map<string, number>();
+    for (const t of base) {
+        for (const raw of t.tags) {
+            const key = raw.replace(/^#/, "");
+            if (!key) continue;
+            tagCounts.set(key, (tagCounts.get(key) || 0) + 1);
+        }
+    }
+    let tagList = Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN")).slice(0, 10);
+    if (state.tagFilter && !tagList.some(([tag]) => tag.toLowerCase() === state.tagFilter.toLowerCase())) {
+        tagList = [[state.tagFilter, tagCounts.get(state.tagFilter) || 0], ...tagList];
+    }
+    const rowHTML = (label: string, active: string, attr: string, allCount: number, values: Array<{key: string; label: string; count: number}>) =>
+        `<div class="syfe-md-tabrow" data-md-tabrow="${attr}"><span class="syfe-md-tabrow__label">${label}</span>` +
+        `<button type="button" class="syfe-md-tab${active === "" ? " is-active" : ""}" data-md-${attr}-filter="">全部 <em>${allCount}</em></button>` +
+        values.map(v => `<button type="button" class="syfe-md-tab${active === v.key ? " is-active" : ""}" data-md-${attr}-filter="${escapeHTML(v.key)}">${escapeHTML(v.label)} <em>${v.count}</em></button>`).join("") +
+        `</div>`;
+    const rows: string[] = [];
+    if (tagList.length) {
+        rows.push(rowHTML("标签", state.tagFilter, "tag", base.length, tagList.map(([tag, count]) => ({key: tag, label: `#${tag}`, count}))));
+    }
+    const afterTag = base.filter(t => tagTabMatch(t, state.tagFilter));
+    const priorityDefs: Array<{key: string; label: string}> = [
+        {key: "highest", label: "最高"}, {key: "high", label: "高"}, {key: "medium", label: "中"},
+        {key: "low", label: "低"}, {key: "lowest", label: "最低"}, {key: "none", label: "无优先级"},
+    ];
+    const priCounts = new Map<string, number>();
+    for (const t of afterTag) {
+        const k = t.priority || "none";
+        priCounts.set(k, (priCounts.get(k) || 0) + 1);
+    }
+    let priValues = priorityDefs.filter(p => (priCounts.get(p.key) || 0) > 0).map(p => ({...p, count: priCounts.get(p.key) || 0}));
+    if (state.priorityFilter && !priValues.some(v => v.key === state.priorityFilter)) {
+        const def = priorityDefs.find(p => p.key === state.priorityFilter);
+        priValues = [...priValues, {key: state.priorityFilter, label: def?.label || state.priorityFilter, count: 0}];
+    }
+    rows.push(rowHTML("优先级", state.priorityFilter, "priority", afterTag.length, priValues));
+    const afterPri = afterTag.filter(t => priorityTabMatch(t, state.priorityFilter));
+    const statusDefs: Array<{key: string; label: string}> = [
+        {key: "todo", label: "待办"}, {key: "doing", label: "进行中"}, {key: "done", label: "已完成"}, {key: "cancelled", label: "已取消"},
+    ];
+    const statusCounts = new Map<string, number>();
+    for (const t of afterPri) statusCounts.set(t.status, (statusCounts.get(t.status) || 0) + 1);
+    const statusValues = statusDefs.map(s => ({...s, count: statusCounts.get(s.key) || 0}));
+    rows.push(rowHTML("状态", state.statusFilter, "status", afterPri.length, statusValues));
+    return `<div class="syfe-md-tabrows">${rows.join("")}</div>`;
 }
 
 function applyQuickFilter(tasks: MdTask[], today: string): MdTask[] {
@@ -412,7 +496,7 @@ function applyQuickFilter(tasks: MdTask[], today: string): MdTask[] {
 }
 
 function renderEisenhower(today: string): string {
-    const open = sortTasks(applyQuickFilter(state.tasks.filter(matchesQuery), today))
+    const open = sortTasks(filteredTabTasks(today))
         .filter(t => t.status === "todo" || t.status === "doing");
     const buckets: Record<number, MdTask[]> = {1: [], 2: [], 3: [], 4: []};
     for (const t of open) buckets[quadrantOf(t, today)].push(t);
@@ -432,15 +516,17 @@ function renderEisenhower(today: string): string {
 }
 
 function filterTasks(view: MdView, today: string): MdTask[] {
-    const tasks = sortTasks(applyQuickFilter(state.tasks.filter(matchesQuery), today));
+    const tasks = sortTasks(filteredTabTasks(today));
+    const wantClosed = state.statusFilter === "done" || state.statusFilter === "cancelled";
+    const isOpen = (t: MdTask) => t.status === "todo" || t.status === "doing";
     if (view === "inbox") {
         return tasks.filter(t => t.path === state.settings.inboxPath);
     }
     if (view === "today") {
-        return tasks.filter(t => (t.status === "todo" || t.status === "doing") && !!t.due && t.due <= today);
+        return tasks.filter(t => (wantClosed ? !isOpen(t) : isOpen(t)) && !!t.due && t.due <= today);
     }
     if (view === "upcoming") {
-        return tasks.filter(t => (t.status === "todo" || t.status === "doing") && (!!t.due && t.due > today || !!t.scheduled && t.scheduled >= today && !t.due));
+        return tasks.filter(t => (wantClosed ? !isOpen(t) : isOpen(t)) && (!!t.due && t.due > today || !!t.scheduled && t.scheduled >= today && !t.due));
     }
     if (view === "eisenhower") {
         return tasks.filter(t => t.status === "todo" || t.status === "doing");
@@ -458,7 +544,7 @@ function renderCalendar(today: string): string {
     const firstWeekday = first.getDay();
     const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
     const byDay = new Map<string, MdTask[]>();
-    for (const t of applyQuickFilter(state.tasks.filter(matchesQuery), today)) {
+    for (const t of filteredTabTasks(today)) {
         if (t.status === "done" || t.status === "cancelled") continue;
         const key = t.due || t.scheduled;
         if (!key || !key.startsWith(month)) continue;
@@ -501,7 +587,7 @@ function renderBoard(today: string): string {
         {key: "done", label: "已完成"},
         {key: "cancelled", label: "已取消"},
     ];
-    const visibleTasks = sortTasks(applyQuickFilter(state.tasks.filter(matchesQuery), today));
+    const visibleTasks = sortTasks(filteredTabTasks(today));
     return `<div class="syfe-pl__board syfe-md-board">${cols.map(c => {
         const list = visibleTasks.filter(t => t.status === c.key);
         return `<div class="syfe-pl__boardcol syfe-md-boardcol" data-md-status="${c.key}">
@@ -775,6 +861,10 @@ export function renderMdTasksView(ctx: ViewCtx): void {
             `<option value="${s.id}"${state.sort === s.id ? " selected" : ""}>${s.label}</option>`).join("")}</select>`;
     host.appendChild(filterRow);
     if (state.loaded) {
+        const tabRowsHTML = renderTaskTabRows(today);
+        if (tabRowsHTML) filterRow.insertAdjacentHTML("afterend", tabRowsHTML);
+    }
+    if (state.loaded) {
         const openTasks = state.tasks.filter(t => t.status === "todo" || t.status === "doing");
         const dueToday = openTasks.filter(t => t.due === today).length;
         const overdue = openTasks.filter(t => !!t.due && t.due < today).length;
@@ -939,6 +1029,24 @@ export function renderMdTasksView(ctx: ViewCtx): void {
 
     host.addEventListener("click", async (ev) => {
         const clickTarget = ev.target as HTMLElement;
+        const tagTab = clickTarget.closest("[data-md-tag-filter]") as HTMLElement | null;
+        if (tagTab) {
+            state.tagFilter = tagTab.dataset.mdTagFilter || "";
+            renderMdTasksView(ctx);
+            return;
+        }
+        const priorityTab = clickTarget.closest("[data-md-priority-filter]") as HTMLElement | null;
+        if (priorityTab) {
+            state.priorityFilter = priorityTab.dataset.mdPriorityFilter || "";
+            renderMdTasksView(ctx);
+            return;
+        }
+        const statusTab = clickTarget.closest("[data-md-status-filter]") as HTMLElement | null;
+        if (statusTab) {
+            state.statusFilter = statusTab.dataset.mdStatusFilter || "";
+            renderMdTasksView(ctx);
+            return;
+        }
         const filterBtn = clickTarget.closest("[data-md-filter]") as HTMLElement | null;
         if (filterBtn) {
             const next = filterBtn.dataset.mdFilter as MdQuickFilter;

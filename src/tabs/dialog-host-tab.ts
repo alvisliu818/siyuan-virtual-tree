@@ -16,6 +16,7 @@ import {isDetachedSiYuanWindow} from "../utils/window-role";
 export const DIALOG_HOST_TAB_TYPE = "dialogHost";
 
 type DialogFactory = (plugin: any) => any;
+type DialogRestorer = (plugin: any, restoreData: any) => any;
 
 interface PendingDialog {
     dialog: any;
@@ -26,10 +27,16 @@ interface PendingDialog {
 const pending = new Map<string, PendingDialog>();
 /** 可在新窗口重建的浮层工厂。 */
 const factories = new Map<string, DialogFactory>();
+/** 可跨重启自动恢复的页签浮层（自己保存状态并重建 Dialog）。 */
+const restorers = new Map<string, DialogRestorer>();
 let seq = 0;
 
 export function registerDialogFactory(id: string, factory: DialogFactory): void {
     factories.set(id, factory);
+}
+
+export function registerDialogRestorer(id: string, restorer: DialogRestorer): void {
+    restorers.set(id, restorer);
 }
 
 function dialogElement(dialog: any): HTMLElement | null {
@@ -147,7 +154,12 @@ function closeSourceTab(tab: any): void {
 }
 
 /** 把浮层搬进（或新建）一个页签。 */
-export async function adoptDialogToTab(plugin: any, dialog: any, title: string): Promise<any> {
+export async function adoptDialogToTab(
+    plugin: any,
+    dialog: any,
+    title: string,
+    restore?: {id: string; data?: any},
+): Promise<any> {
     const key = `dh${Date.now().toString(36)}${seq++}`;
     pending.set(key, {dialog, title});
     try {
@@ -157,7 +169,11 @@ export async function adoptDialogToTab(plugin: any, dialog: any, title: string):
                 id: plugin.name + DIALOG_HOST_TAB_TYPE,
                 icon: "iconLayoutRight",
                 title: title || "浮层",
-                data: {hostKey: key},
+                data: {
+                    hostKey: key,
+                    title: title || "浮层",
+                    ...(restore?.id ? {restoreId: restore.id, restoreData: restore.data ?? {}} : {}),
+                },
             },
             keepCursor: true,
         } as any);
@@ -167,6 +183,11 @@ export async function adoptDialogToTab(plugin: any, dialog: any, title: string):
         pending.delete(key);
         throw e;
     }
+}
+
+/** 让一个页签在重启后由 restorer 重建内容（不是所有浮层都支持）。 */
+export function registerTabRestorer(id: string, restorer: DialogRestorer): void {
+    restorers.set(id, restorer);
 }
 
 /** 在思源分离窗口里打开（需要事先 registerDialogFactory 登记同 id 的打开函数）。 */
@@ -346,6 +367,33 @@ export function createDialogHostTabConfig() {
                 if (entry && mountDialogInto(host, entry.dialog)) {
                     watchDetached(host.firstElementChild as HTMLElement, this);
                     return;
+                }
+                // 重启恢复：持久化了状态的浮层（如文件夹页签）按 restoreId 重建
+                const restoreId = String(data.restoreId || "");
+                const restorer = restoreId ? restorers.get(restoreId) : undefined;
+                if (restorer) {
+                    const mountRestored = (created: any) => {
+                        const createdEl = dialogElement(created);
+                        if (!createdEl || !mountDialogInto(host, created || {element: createdEl})) {
+                            showHint(host, "这个页签的内容恢复失败，请重新打开。");
+                            return;
+                        }
+                        watchDetached(createdEl, this);
+                    };
+                    try {
+                        const created = restorer(plugin, data.restoreData || {});
+                        if (created && typeof created.then === "function") {
+                            void created.then(mountRestored).catch((e: unknown) => {
+                                showHint(host, `恢复失败：${e instanceof Error ? e.message : String(e)}`);
+                            });
+                        } else {
+                            mountRestored(created);
+                        }
+                        return;
+                    } catch (e) {
+                        showHint(host, `恢复失败：${e instanceof Error ? e.message : String(e)}`);
+                        return;
+                    }
                 }
                 showHint(host, "这个浮层只在原窗口内有效，页签内容已失效，请重新打开。");
                 return;

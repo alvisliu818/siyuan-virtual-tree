@@ -5,8 +5,9 @@ import {querySQL} from "../api/file";
 import {getBlockKramdown} from "../api/block-io";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {showDocMenu} from "../components/doc-menu";
-import {adoptDialogToTab} from "../tabs/dialog-host-tab";
+import {adoptDialogToTab, registerDialogRestorer} from "../tabs/dialog-host-tab";
 import {isExternalCallsDisabled} from "./privacy-settings";
+import {revealInSystemExplorer} from "./external-app";
 
 export const FOLDER_BROWSER_KEYS = {
     path: "syfe-extra-folder-path-v1",
@@ -255,8 +256,53 @@ function renderTileItems(files: FbDoc[], size: FbTileSize, covers: boolean): str
     </div>`).join("")}</div>`;
 }
 
-export function openFolderBrowser(plugin: any, startPath?: string, options?: {openIn?: "dialog" | "tab"}): void {
-    const initialRaw = startPath ?? readLS(FOLDER_BROWSER_KEYS.path, "");
+export interface FolderBrowserTabState {
+    path?: string;
+    history?: string[];
+    historyIdx?: number;
+    layout?: string;
+    tileSize?: string;
+    covers?: string;
+}
+
+const FOLDER_TAB_STATE_PREFIX = "syfe-folder-browser-tab-state-v1:";
+
+function readFolderTabState(stateKey: string): FolderBrowserTabState | null {
+    if (!stateKey) return null;
+    try {
+        const raw = localStorage.getItem(FOLDER_TAB_STATE_PREFIX + stateKey);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed as FolderBrowserTabState : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeFolderTabState(stateKey: string, state: FolderBrowserTabState): void {
+    if (!stateKey) return;
+    try {
+        localStorage.setItem(FOLDER_TAB_STATE_PREFIX + stateKey, JSON.stringify(state));
+    } catch {
+        // 空间不足时放弃页签恢复状态，不影响当前浏览
+    }
+}
+
+export function openFolderBrowser(
+    plugin: any,
+    startPath?: string,
+    options?: {
+        openIn?: "dialog" | "tab";
+        skipAdopt?: boolean;
+        restoreState?: FolderBrowserTabState & {stateKey?: string};
+    },
+): Dialog | null {
+    const stateKey = String(options?.restoreState?.stateKey || `fb${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
+    const saved = options?.restoreState || readFolderTabState(stateKey);
+    if (saved?.layout === "tiles" || saved?.layout === "list") writeLS(FOLDER_BROWSER_KEYS.layout, saved.layout);
+    if (saved?.tileSize === "small" || saved?.tileSize === "medium" || saved?.tileSize === "large") writeLS(FOLDER_BROWSER_KEYS.tileSize, saved.tileSize);
+    if (saved?.covers === "1" || saved?.covers === "0") writeLS(FOLDER_BROWSER_KEYS.covers, saved.covers);
+    const initialRaw = String(saved?.path ?? startPath ?? readLS(FOLDER_BROWSER_KEYS.path, ""));
     const dlg = new Dialog({
         title: "文件夹浏览器",
         width: "880px",
@@ -264,13 +310,18 @@ export function openFolderBrowser(plugin: any, startPath?: string, options?: {op
         content: `<div class="syfe-fb"><div class="syfe-fb__scroll"><div class="syfe-start__dash-empty">扫描文件夹…</div></div></div>`,
     });
     const root = dlg.element.querySelector(".syfe-fb") as HTMLElement | null;
-    if (!root) return;
+    if (!root) return dlg;
 
     let index: FbIndex | null = null;
     let signature = "";
     let currentPath = initialRaw.replace(/^\/+|\/+$/g, "");
-    let history: string[] = [currentPath];
-    let historyIdx = 0;
+    const savedHistory = Array.isArray(saved?.history) ? saved!.history.map(p => String(p || "").replace(/^\/+|\/+$/g, "")) : [];
+    const savedIdx = Number(saved?.historyIdx);
+    let history: string[] = savedHistory.length ? savedHistory : [currentPath];
+    let historyIdx = Number.isInteger(savedIdx) && savedIdx >= 0 && savedIdx < history.length ? savedIdx : history.length - 1;
+    if (!savedHistory.length && initialRaw) {
+        currentPath = history[historyIdx] || currentPath;
+    }
     let observer: IntersectionObserver | null = null;
     let timer = 0;
     let longPressTimer = 0;
@@ -280,6 +331,18 @@ export function openFolderBrowser(plugin: any, startPath?: string, options?: {op
 
     const isTabHosted = () => !!dlg.element.closest(".syfe-dh");
 
+    const persistTabState = () => {
+        if (!isTabHosted()) return;
+        writeFolderTabState(stateKey, {
+            path: currentPath,
+            history: history.slice(),
+            historyIdx,
+            layout: readLayout(),
+            tileSize: readTileSize(),
+            covers: readCovers() ? "1" : "0",
+        });
+    };
+
     const setPath = (path: string, push = true) => {
         currentPath = path.replace(/^\/+|\/+$/g, "");
         writeLS(FOLDER_BROWSER_KEYS.path, currentPath);
@@ -288,7 +351,25 @@ export function openFolderBrowser(plugin: any, startPath?: string, options?: {op
             if (history[history.length - 1] !== currentPath) history.push(currentPath);
             historyIdx = history.length - 1;
         }
+        persistTabState();
         render(true);
+    };
+
+    const openInSystemExplorer = async () => {
+        let box = "";
+        if (index) {
+            const top = currentPath.split("/").filter(Boolean)[0] || "";
+            if (top) {
+                const doc = index.pathToDoc.get(top) || index.docs.find(d => d.segs[0] === top);
+                box = doc?.box || "";
+            }
+            if (!box) box = index.docs[0]?.box || "";
+        }
+        try {
+            await revealInSystemExplorer(box ? `/data/${box}` : "/data", true);
+        } catch (e) {
+            showMessage(`无法打开系统资源管理器：${(e as Error)?.message || e}`, 3000, "error");
+        }
     };
 
     const scrollBox = () => root.querySelector(".syfe-fb__scroll") as HTMLElement | null;
@@ -391,6 +472,7 @@ export function openFolderBrowser(plugin: any, startPath?: string, options?: {op
             <div class="syfe-fb-crumbs">${crumbs.join("")}</div>
             <span class="fn__flex-1"></span>
             <button type="button" class="b3-button b3-button--outline syfe-fb-tinybtn" data-fb-act="refresh" title="重新扫描">↻</button>
+            <button type="button" class="b3-button b3-button--outline syfe-fb-tinybtn" data-fb-act="explorer" title="在系统文件资源管理器中打开当前笔记本目录">📂 资源管理器</button>
         </div>
         <div class="syfe-fb-toolbar">
             <label class="syfe-fb-field"><span>布局</span><select class="b3-select" data-fb-field="layout">
@@ -450,11 +532,11 @@ export function openFolderBrowser(plugin: any, startPath?: string, options?: {op
         if (actEl) {
             const act = actEl.dataset.fbAct || "";
             if (act === "back") {
-                if (historyIdx > 0) { historyIdx--; currentPath = history[historyIdx]; writeLS(FOLDER_BROWSER_KEYS.path, currentPath); render(true); }
+                if (historyIdx > 0) { historyIdx--; currentPath = history[historyIdx]; writeLS(FOLDER_BROWSER_KEYS.path, currentPath); persistTabState(); render(true); }
                 return;
             }
             if (act === "forward") {
-                if (historyIdx < history.length - 1) { historyIdx++; currentPath = history[historyIdx]; writeLS(FOLDER_BROWSER_KEYS.path, currentPath); render(true); }
+                if (historyIdx < history.length - 1) { historyIdx++; currentPath = history[historyIdx]; writeLS(FOLDER_BROWSER_KEYS.path, currentPath); persistTabState(); render(true); }
                 return;
             }
             if (act === "up") {
@@ -464,6 +546,7 @@ export function openFolderBrowser(plugin: any, startPath?: string, options?: {op
                 return;
             }
             if (act === "refresh") { void reload(true); return; }
+            if (act === "explorer") { void openInSystemExplorer(); return; }
             if (act === "crumb" || act === "enter") {
                 e.stopPropagation();
                 setPath(actEl.dataset.fbPath || "");
@@ -499,12 +582,15 @@ export function openFolderBrowser(plugin: any, startPath?: string, options?: {op
         const key = field?.dataset?.fbField || "";
         if (key === "layout") {
             writeLS(FOLDER_BROWSER_KEYS.layout, field!.value === "tiles" ? "tiles" : "list");
+            persistTabState();
             render(false);
         } else if (key === "tileSize") {
             writeLS(FOLDER_BROWSER_KEYS.tileSize, field!.value);
+            persistTabState();
             render(false);
         } else if (key === "covers") {
             writeLS(FOLDER_BROWSER_KEYS.covers, field!.checked ? "1" : "0");
+            persistTabState();
             render(false);
         }
     });
@@ -578,8 +664,13 @@ export function openFolderBrowser(plugin: any, startPath?: string, options?: {op
     if (!currentPath && initialRaw) writeLS(FOLDER_BROWSER_KEYS.path, "");
     writeLS(FOLDER_BROWSER_KEYS.path, currentPath);
     void reload(true);
-    if (options?.openIn === "tab") {
-        void adoptDialogToTab(plugin, dlg, `文件夹 · ${currentPath.split("/").filter(Boolean).pop() || "全部"}`).catch((e) => {
+    if (options?.openIn === "tab" && !options?.skipAdopt) {
+        void adoptDialogToTab(plugin, dlg, `文件夹 · ${currentPath.split("/").filter(Boolean).pop() || "全部"}`, {
+            id: "folder-browser",
+            data: {stateKey},
+        }).then(() => {
+            persistTabState();
+        }).catch((e) => {
             console.warn("[syfe-fb] 打开文件夹页签失败", e);
             showMessage("无法打开文件夹页签，已保留浮窗", 2500, "error");
         });
@@ -597,4 +688,16 @@ export function openFolderBrowser(plugin: any, startPath?: string, options?: {op
         if (timer) window.clearInterval(timer);
         observer?.disconnect();
     }, {once: true});
+    return dlg;
 }
+
+// 重启后由思源恢复 dialogHost 页签时，用保存的路径/历史/布局重建文件夹浏览器
+registerDialogRestorer("folder-browser", (plugin: any, data: any) => {
+    const stateKey = String(data?.stateKey || "");
+    const saved = readFolderTabState(stateKey);
+    return openFolderBrowser(plugin, saved?.path, {
+        openIn: "tab",
+        skipAdopt: true,
+        restoreState: {...(saved || {}), stateKey},
+    });
+});
