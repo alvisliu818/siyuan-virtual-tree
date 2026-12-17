@@ -32,8 +32,11 @@ import {
     ringProgressSVG,
 } from "../../utils/charts";
 import {RecurringItem, SavingsBucket} from "../types";
+import {generateFinanceInsights, parseExpenseWithAi} from "../planner-ai";
 
 let currentMonth = yearMonthOf(todayKey());
+let financeInsights: {month: string; text: string; usedAi: boolean} | null = null;
+let financeInsightsBusy = false;
 let currentKind: FinanceKind = "expense";
 let bucketAddOpen = false;
 let bucketEditId: string | null = null;
@@ -309,6 +312,7 @@ export function renderFinance(ctx: ViewCtx): void {
             <span class="syfe-pl__small">今天 ${escapeHTML(formatCNFull(today))}</span>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export>导出 CSV</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-copy>复制月报</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-insights>✨ AI 分析</button>
         </div>
 
         <div class="syfe-fin__cards">
@@ -366,6 +370,20 @@ export function renderFinance(ctx: ViewCtx): void {
             <input class="b3-text-field syfe-fin__note" id="syfe-fin-note" type="text" placeholder="备注，回车直接记账">
             <button class="b3-button b3-button--outline" id="syfe-fin-add">+ 记一笔</button>
         </div>
+
+        <div class="syfe-fin__smartadd">
+            <span class="syfe-fin__smartlabel">✨ 智能记账</span>
+            <input class="b3-text-field fn__flex-1" id="syfe-fin-smart" placeholder="一句话或多笔记账，如：午饭 35，打车 18；工资 +3000">
+            <button class="b3-button b3-button--outline" id="syfe-fin-smart-btn">解析并记账</button>
+        </div>
+
+        ${financeInsights && financeInsights.month === currentMonth ? `<div class="syfe-fin__panel syfe-fin__ai">
+            <div class="syfe-fin__panelhead">✨ 财务分析 <span class="syfe-pl__small">${financeInsights.usedAi ? "AI 生成" : "本地规则生成（未配置 AI 模型）"}</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text syfe-pl__minibtn" data-fin-insights-close>收起</button>
+            </div>
+            <pre class="syfe-fin__aitext">${escapeHTML(financeInsights.text)}</pre>
+        </div>` : ""}
 
         <div class="syfe-fin__charts">
             <div class="syfe-fin__panel syfe-fin__panel--cat">
@@ -494,6 +512,97 @@ function bindFinanceEvents(ctx: ViewCtx): void {
     };
     amountEl?.addEventListener("keydown", onEnter);
     noteEl?.addEventListener("keydown", onEnter);
+
+    // 智能记账（AI/本地规则解析自然语言）
+    const smartInput = q("#syfe-fin-smart") as HTMLInputElement | null;
+    const smartBtn = q("#syfe-fin-smart-btn") as HTMLButtonElement | null;
+    const doSmartAdd = async () => {
+        if (!smartInput) return;
+        const text = smartInput.value.trim();
+        if (!text) {
+            showMessage("请输入要记账的内容，如：午饭 35，打车 18", 2000, "error");
+            return;
+        }
+        if (smartBtn) smartBtn.disabled = true;
+        try {
+            const res = await parseExpenseWithAi(plugin, text);
+            if (!res.items.length) {
+                showMessage("没有解析出金额，请写成「午饭 35」「工资 +3000」这类格式", 2600, "error");
+                return;
+            }
+            const baseDate = currentMonth === yearMonthOf(todayKey()) ? todayKey() : `${currentMonth}-01`;
+            let ok = 0;
+            for (const it of res.items) {
+                const entry = addFinanceEntry(plugin, {
+                    kind: it.kind,
+                    amount: it.amount,
+                    category: it.category,
+                    note: it.note,
+                    date: baseDate,
+                });
+                if (entry) ok++;
+            }
+            if (ok) {
+                showMessage(`已${res.usedAi ? " AI " : "按规则"}解析并记入 ${ok} 笔`, 2000, "info");
+                renderFinance(ctx);
+            } else {
+                showMessage("记账失败：解析结果无效", 2200, "error");
+            }
+        } catch (e) {
+            showMessage(`智能记账失败：${(e as Error)?.message || e}`, 2500, "error");
+        } finally {
+            if (smartBtn) smartBtn.disabled = false;
+        }
+    };
+    smartBtn?.addEventListener("click", () => { void doSmartAdd(); });
+    smartInput?.addEventListener("keydown", (ev) => {
+        if ((ev as KeyboardEvent).key === "Enter") {
+            ev.preventDefault();
+            void doSmartAdd();
+        }
+    });
+
+    q("[data-fin-insights-close]")?.addEventListener("click", () => {
+        financeInsights = null;
+        renderFinance(ctx);
+    });
+    q("[data-fin-insights]")?.addEventListener("click", () => {
+        if (financeInsightsBusy) return;
+        const fin = getFinance();
+        const mEntries = fin.entries.filter(e => e.date.startsWith(currentMonth));
+        const catMap = new Map<string, number>();
+        for (const e of mEntries) {
+            if (e.kind === "expense") catMap.set(e.category, (catMap.get(e.category) || 0) + e.amount);
+        }
+        const catsForAi = [...catMap.entries()].sort((a, b) => b[1] - a[1]).map(([name, amount]) => ({name, amount}));
+        const aiIncome = mEntries.filter(e => e.kind === "income").reduce((s, e) => s + e.amount, 0);
+        const aiExpense = mEntries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
+        const aiBudget = fin.budgets[currentMonth] || 0;
+        const recent = Array.from({length: 3}, (_, i) => addMonths(`${currentMonth}-01`, -i).slice(0, 7))
+            .map(m => ({
+                month: m,
+                income: fin.entries.filter(e => e.kind === "income" && e.date.startsWith(m)).reduce((s, e) => s + e.amount, 0),
+                expense: fin.entries.filter(e => e.kind === "expense" && e.date.startsWith(m)).reduce((s, e) => s + e.amount, 0),
+            }));
+        financeInsightsBusy = true;
+        showMessage("正在生成财务分析…", 1500, "info");
+        void generateFinanceInsights(plugin, {
+            month: currentMonth,
+            income: aiIncome,
+            expense: aiExpense,
+            budget: aiBudget,
+            categories: catsForAi,
+            recentMonths: recent,
+        }).then(res => {
+            financeInsights = {month: currentMonth, text: res.text, usedAi: res.usedAi};
+            renderFinance(ctx);
+            showMessage(res.usedAi ? "财务分析已生成" : "已生成基础财务分析（可在设置中配置 AI 模型）", 2200, "info");
+        }).catch((e) => {
+            showMessage(`生成失败：${(e as Error)?.message || e}`, 2600, "error");
+        }).finally(() => {
+            financeInsightsBusy = false;
+        });
+    });
 
     // 类型切换
     container.querySelector(".syfe-fin__kind")?.addEventListener("click", (ev) => {

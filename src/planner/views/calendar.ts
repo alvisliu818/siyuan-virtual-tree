@@ -3,8 +3,9 @@
 // 与其他视图的关系:纯只读聚合(store 现查,不缓存),数据变了靠外层
 // PLANNER_CHANGED_EVENT 整视图重绘。点击某天在下方展开当日明细。
 // 月份/选中日的浏览状态存模块级变量 —— 同一会话内切走再切回来不丢位置。
+import {showMessage} from "siyuan";
 import {ViewCtx} from "../context";
-import {getData, getHabits, getTasks, completeTask, getCheckin} from "../store";
+import {getData, getHabits, getTasks, completeTask, getCheckin, getProject} from "../store";
 import {Countdown, DateKey, Task} from "../types";
 import {
     addDays,
@@ -18,10 +19,13 @@ import {
     weekdayOf,
 } from "../dates";
 import {escapeHTML} from "../ui-common";
+import {buildPlannerIcs, fmtHHMM, parseHHMM, taskSlotEnd, taskSlotStart} from "../task-time";
+import {openTaskDialog} from "../dialogs";
 
 /** 浏览状态:当前月(以该月任意一天的 key 表示)与选中的日子 */
 let viewMonthAnchor = dateKey();
 let selectedDay: DateKey | null = null;
+let calMode: "month" | "week" = "month";
 
 const WEEKDAY_LABELS_SUN_FIRST = ["日", "一", "二", "三", "四", "五", "六"];
 
@@ -47,6 +51,11 @@ export function renderCalendar(ctx: ViewCtx): void {
 
     const weekdayHeads = Array.from({length: 7}, (_, i) => WEEKDAY_LABELS_SUN_FIRST[(i + weekStart) % 7]);
 
+    if (calMode === "week") {
+        renderWeekView(ctx, weekStart);
+        return;
+    }
+
     let cellsHTML = "";
     for (let i = 0; i < 42; i++) {
         const key = addDays(gridStart, i);
@@ -68,10 +77,16 @@ export function renderCalendar(ctx: ViewCtx): void {
             <div class="syfe-pl__sechead">
                 <span class="syfe-pl__sectitle">日历</span>
                 <span class="fn__flex-1"></span>
+                <span class="syfe-pl__seg">
+                    <span class="syfe-pl__segitem${calMode === "month" ? " is-active" : ""}" data-cal-mode="month">月历</span>
+                    <span class="syfe-pl__segitem${(calMode as string) === "week" ? " is-active" : ""}" data-cal-mode="week">周日程</span>
+                </span>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="prev">‹</button>
                 <span class="syfe-pl__cal-month">${year} 年 ${month + 1} 月</span>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="next">›</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="today">今天</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="ics" title="导出任务与倒数日到 .ics 日历文件">导出 ICS</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="newtask">+ 新建日程</button>
             </div>
             <div class="syfe-pl__cal-weekdays">
                 ${weekdayHeads.map(w => `<div class="syfe-pl__cal-weekday">${w}</div>`).join("")}
@@ -98,6 +113,20 @@ export function renderCalendar(ctx: ViewCtx): void {
         if (act === "today") {
             viewMonthAnchor = todayKey();
             selectedDay = todayKey();
+            renderCalendar(ctx);
+            return;
+        }
+        if (act === "ics") {
+            exportCalendarIcs();
+            return;
+        }
+        if (act === "newtask") {
+            openTaskDialog(plugin, undefined, () => renderCalendar(ctx));
+            return;
+        }
+        const modeEl = target.closest("[data-cal-mode]") as HTMLElement | null;
+        if (modeEl?.dataset.calMode) {
+            calMode = modeEl.dataset.calMode === "week" ? "week" : "month";
             renderCalendar(ctx);
             return;
         }
@@ -202,6 +231,145 @@ function dayMarkersHTML(
     return parts.length ? `<div class="syfe-pl__cal-markers">${parts.join("")}</div>` : "";
 }
 
+// ==== 周日程视图（时间块） ====
+
+function renderWeekView(ctx: ViewCtx, weekStart: number): void {
+    const {container, plugin} = ctx;
+    const today = todayKey();
+    const anchor = selectedDay || today;
+    const offset = (weekdayOf(anchor) - weekStart + 7) % 7;
+    const start = addDays(anchor, -offset);
+    const days = Array.from({length: 7}, (_, i) => addDays(start, i));
+    const tasks = getTasks();
+    const countdowns = getData().countdowns;
+    const HOUR_START = 8;
+    const HOUR_END = 22;
+    const PX_PER_HOUR = 46;
+    const hours = HOUR_END - HOUR_START;
+
+    const colsHTML = days.map(day => {
+        const dayTasks = tasks.filter(t => t.due === day);
+        const timed = dayTasks.filter(t => taskSlotStart(t) !== null);
+        const untimed = dayTasks.filter(t => taskSlotStart(t) === null);
+        const blocks = timed.map(t => {
+            const s = taskSlotStart(t) ?? 0;
+            const e = taskSlotEnd(t) ?? s + 60;
+            if (s >= HOUR_END * 60 || e <= HOUR_START * 60) return "";
+            const clampS = Math.max(HOUR_START * 60, s);
+            const clampE = Math.min(HOUR_END * 60, e);
+            const top = ((clampS - HOUR_START * 60) / 60) * PX_PER_HOUR;
+            const height = Math.max(24, ((Math.max(clampE, clampS + 15) - clampS) / 60) * PX_PER_HOUR);
+            const proj = getProject(t.projectId);
+            const color = proj?.color || (t.priority >= 3 ? "#e03131" : "#4c8bff");
+            return `<div class="syfe-pl__wblock${t.status === "done" ? " is-done" : ""}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;--blk:${escapeHTML(color)}" data-week-task="${escapeHTML(t.id)}" title="${escapeHTML(t.title)} ${escapeHTML(t.scheduledTime || "")}${t.endTime ? "–" + escapeHTML(t.endTime) : ""}">
+                <span class="syfe-pl__wblk-time">${escapeHTML(t.scheduledTime || "")}${t.endTime ? "–" + escapeHTML(t.endTime) : ""}</span>
+                <span class="syfe-pl__wblk-title">${escapeHTML(t.title)}</span>
+            </div>`;
+        }).join("");
+        const cds = countdowns.filter(cd => cd.date === day
+            || (cd.repeatYearly && parseKey(cd.date).getMonth() === parseKey(day).getMonth() && parseKey(cd.date).getDate() === parseKey(day).getDate()));
+        const allDay = `${cds.map(cd => `<div class="syfe-pl__wchip is-cd" title="${escapeHTML(cd.title)}">📌 ${escapeHTML(cd.title)}</div>`).join("")}
+            ${untimed.slice(0, 4).map(t => `<div class="syfe-pl__wchip${t.status === "done" ? " is-done" : ""}" data-week-task="${escapeHTML(t.id)}">${escapeHTML(t.title)}</div>`).join("")}
+            ${untimed.length > 4 ? `<div class="syfe-pl__small">+${untimed.length - 4} 项</div>` : ""}`;
+        return `<div class="syfe-pl__weekcol${isToday(day) ? " is-today" : ""}${day === selectedDay ? " is-selected" : ""}">
+            <div class="syfe-pl__weekhead" data-week-day="${day}">
+                <span>${WEEKDAY_LABELS_SUN_FIRST[weekdayOf(day)]}</span><b>${Number(day.slice(8, 10))}</b>
+            </div>
+            <div class="syfe-pl__weekallday">${allDay}</div>
+            <div class="syfe-pl__weeklane" style="height:${hours * PX_PER_HOUR}px">${blocks}</div>
+        </div>`;
+    }).join("");
+    const timeLabels = Array.from({length: hours + 1}, (_, i) => `<div class="syfe-pl__weekhour" style="height:${PX_PER_HOUR}px">${String(HOUR_START + i).padStart(2, "0")}:00</div>`).join("");
+
+    container.innerHTML = `
+        <div class="syfe-pl__section" id="syfe-pl-calendar">
+            <div class="syfe-pl__sechead">
+                <span class="syfe-pl__sectitle">周日程</span>
+                <span class="syfe-pl__cal-month">${start} ~ ${days[6]}</span>
+                <span class="fn__flex-1"></span>
+                <span class="syfe-pl__seg">
+                    <span class="syfe-pl__segitem${calMode === "month" ? " is-active" : ""}" data-cal-mode="month">月历</span>
+                    <span class="syfe-pl__segitem${(calMode as string) === "week" ? " is-active" : ""}" data-cal-mode="week">周日程</span>
+                </span>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="prev">‹</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="next">›</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="today">今天</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="ics">导出 ICS</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="newtask">+ 新建日程</button>
+            </div>
+            <div class="syfe-pl__weekwrap">
+                <div class="syfe-pl__weektimes">
+                    <div class="syfe-pl__weektimehead"></div>
+                    <div class="syfe-pl__weektimeallday"></div>
+                    ${timeLabels}
+                </div>
+                <div class="syfe-pl__weekcols">${colsHTML}</div>
+            </div>
+            <div class="syfe-pl__small syfe-pl__weekhint">点击时间块编辑任务；没有计划时段的任务显示在日期下方，可在任务编辑里设置开始/结束时间。仅显示 08:00–22:00 时段。</div>
+        </div>`;
+
+    const section = container.querySelector("#syfe-pl-calendar") as HTMLElement;
+    section.addEventListener("click", (ev) => {
+        const target = ev.target as HTMLElement;
+        const act = (target.closest("[data-cal-act]") as HTMLElement | null)?.dataset.calAct;
+        if (act === "prev" || act === "next") {
+            selectedDay = addDays(anchor, act === "prev" ? -7 : 7);
+            viewMonthAnchor = selectedDay;
+            renderCalendar(ctx);
+            return;
+        }
+        if (act === "today") {
+            selectedDay = todayKey();
+            viewMonthAnchor = todayKey();
+            renderCalendar(ctx);
+            return;
+        }
+        if (act === "ics") {
+            exportCalendarIcs();
+            return;
+        }
+        if (act === "newtask") {
+            openTaskDialog(plugin, undefined, () => renderCalendar(ctx));
+            return;
+        }
+        const modeEl = target.closest("[data-cal-mode]") as HTMLElement | null;
+        if (modeEl?.dataset.calMode) {
+            calMode = modeEl.dataset.calMode === "week" ? "week" : "month";
+            renderCalendar(ctx);
+            return;
+        }
+        const block = target.closest("[data-week-task]") as HTMLElement | null;
+        if (block?.dataset.weekTask) {
+            const task = getTasks().find(t => t.id === block.dataset.weekTask);
+            if (task) openTaskDialog(plugin, task, () => renderCalendar(ctx));
+            return;
+        }
+        const head = target.closest("[data-week-day]") as HTMLElement | null;
+        if (head?.dataset.weekDay) {
+            selectedDay = head.dataset.weekDay;
+            renderCalendar(ctx);
+        }
+    });
+}
+
+function exportCalendarIcs(): void {
+    const ics = buildPlannerIcs(getTasks(), getData().countdowns);
+    try {
+        const blob = new Blob([ics], {type: "text/calendar;charset=utf-8"});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `siyuan-planner-${todayKey()}.ics`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showMessage("已导出 ICS 日历文件", 1800, "info");
+    } catch (e) {
+        showMessage(`导出 ICS 失败：${(e as Error)?.message || e}`, 2200, "error");
+    }
+}
+
 // ==== 选中日的明细 ====
 
 function renderDayDetail(plugin: any, host: HTMLElement, day: DateKey): void {
@@ -218,7 +386,7 @@ function renderDayDetail(plugin: any, host: HTMLElement, day: DateKey): void {
             <div class="syfe-pl__detail-row" data-task="${task.id}">
                 <input type="checkbox" class="b3-checkbox" data-detail-task="${task.id}" ${done ? "checked" : ""}>
                 <span class="syfe-pl__detail-task${done ? " is-done" : ""}">${escapeHTML(task.title)}</span>
-                ${task.dueTime ? `<span class="syfe-pl__detail-time">${task.dueTime}</span>` : ""}
+                ${task.scheduledTime ? `<span class="syfe-pl__detail-time">🕒 ${escapeHTML(task.scheduledTime)}${task.endTime ? `–${escapeHTML(task.endTime)}` : ""}</span>` : task.dueTime ? `<span class="syfe-pl__detail-time">${task.dueTime}</span>` : ""}
             </div>`);
     }
     for (const {h, c} of habits) {

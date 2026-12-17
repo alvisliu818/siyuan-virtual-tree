@@ -1,0 +1,603 @@
+// 规划器内置 AI 助手：自然语言快速记一笔/建任务、AI 子步骤拆分、日/周/月总结。
+// 复用「AI 模型管理」中的默认对话模型；未配置模型时自动降级为本地规则解析或统计摘要。
+import {chatCompletion, type AiConfig} from "../api/ai";
+import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
+import {
+    getData,
+    getFitness,
+    getFinance,
+    getHabits,
+    getProjects,
+    getTasks,
+    getWeight,
+} from "./store";
+import {addDays, monthStart, todayKey, weekdayOf} from "./dates";
+import type {IPlannerPlugin} from "./store";
+
+export async function getPlannerAiConfig(plugin: IPlannerPlugin): Promise<AiConfig | null> {
+    try {
+        const state = await loadModelHub(plugin as any);
+        const model = chatModel(state);
+        return model ? toAiConfig(model) : null;
+    } catch {
+        return null;
+    }
+}
+
+function tryParseJson(raw: string): any {
+    const text = String(raw || "").trim();
+    const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+    const body = fenced ? fenced[1].trim() : text;
+    const start = body.search(/[\[{]/);
+    const end = Math.max(body.lastIndexOf("]"), body.lastIndexOf("}"));
+    const slice = start >= 0 && end > start ? body.slice(start, end + 1) : body;
+    try {
+        return JSON.parse(slice);
+    } catch {
+        return null;
+    }
+}
+
+// ==== 自然语言任务解析 ====
+
+export interface ParsedQuickTask {
+    title: string;
+    due: string;
+    priority?: 1 | 2 | 3;
+    scheduledTime?: string;
+    endTime?: string;
+    estimatedMinutes?: number;
+}
+
+function parseClock(text: string): {time?: string; rest: string} {
+    let rest = text;
+    // 14:30 / 下午3:00
+    let m = /(上午|下午|晚上|中午|早上)?\s*(\d{1,2})[:：](\d{2})/.exec(rest);
+    if (m) {
+        let h = Number(m[2]);
+        const pm = m[1] === "下午" || m[1] === "晚上";
+        if (pm && h < 12) h += 12;
+        const hh = String(h).padStart(2, "0");
+        rest = rest.replace(m[0], " ").trim();
+        return {time: `${hh}:${m[3]}`, rest};
+    }
+    // 下午3点 / 3点 / 3点半
+    m = /(上午|下午|晚上|中午|早上)?\s*(\d{1,2})点(半)?/.exec(rest);
+    if (m) {
+        let h = Number(m[2]);
+        const pm = m[1] === "下午" || m[1] === "晚上";
+        if (pm && h < 12) h += 12;
+        if (m[1] === "中午" && h < 11) h += 12;
+        const min = m[3] ? 30 : 0;
+        rest = rest.replace(m[0], " ").trim();
+        return {time: `${String(Math.min(23, h)).padStart(2, "0")}:${String(min).padStart(2, "0")}`, rest};
+    }
+    return {rest};
+}
+
+function nextWeekdayDate(base: string, targetDow: number, nextWeek: boolean): string {
+    const cur = weekdayOf(base);
+    let diff = (targetDow - cur + 7) % 7;
+    if (diff === 0) diff = 7;
+    if (nextWeek) diff += 7;
+    return addDays(base, diff);
+}
+
+export function parseTaskQuickText(text: string, baseDate: string = todayKey()): ParsedQuickTask {
+    let rest = String(text || "").trim();
+    let due = baseDate;
+    const dateWords: Array<[RegExp, number]> = [
+        [/大后天/g, 3],
+        [/(?<!大)后天/g, 2],
+        [/明天|明日/g, 1],
+        [/今天|今日/g, 0],
+    ];
+    let dateMatched = false;
+    for (const [re, delta] of dateWords) {
+        if (re.test(rest)) {
+            re.lastIndex = 0;
+            rest = rest.replace(re, " ");
+            due = addDays(baseDate, delta);
+            dateMatched = true;
+            break;
+        }
+    }
+    if (!dateMatched) {
+        const wdMap: Record<string, number> = {日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6};
+        const m = /(下)?(?:周|星期|礼拜)([日天一二三四五六])/.exec(rest);
+        if (m) {
+            due = nextWeekdayDate(baseDate, wdMap[m[2]], !!m[1]);
+            rest = rest.replace(m[0], " ");
+        } else if (/(\d{4}-\d{2}-\d{2})/.test(rest)) {
+            const dm = /(\d{4}-\d{2}-\d{2})/.exec(rest)!;
+            due = dm[1];
+            rest = rest.replace(dm[0], " ");
+        }
+    }
+    let priority: ParsedQuickTask["priority"];
+    if (/!high|高优先级|紧急|!1\b/i.test(rest)) {
+        priority = 3;
+        rest = rest.replace(/!high|高优先级|紧急|!1\b/gi, " ");
+    } else if (/!med|中优先级|!2\b/i.test(rest)) {
+        priority = 2;
+        rest = rest.replace(/!med|中优先级|!2\b/gi, " ");
+    } else if (/!low|低优先级|!3\b/i.test(rest)) {
+        priority = 1;
+        rest = rest.replace(/!low|低优先级|!3\b/gi, " ");
+    }
+    let estimatedMinutes: number | undefined;
+    const dm = /(\d+(?:\.\d+)?)\s*(小时|h|分钟|min|分)/i.exec(rest);
+    if (dm) {
+        const n = Number(dm[1]);
+        estimatedMinutes = /小时|h/i.test(dm[2]) ? Math.round(n * 60) : Math.round(n);
+        rest = rest.replace(dm[0], " ");
+    }
+    const clock = parseClock(rest);
+    rest = clock.rest;
+    const title = rest.replace(/\s+/g, " ").replace(/^[-—:：\s]+|[-—:：\s]+$/g, "").trim();
+    return {
+        title: title || String(text || "").trim(),
+        due,
+        priority,
+        scheduledTime: clock.time,
+        estimatedMinutes,
+        endTime: clock.time && estimatedMinutes ? undefined : undefined,
+    };
+}
+
+// ==== 自然语言记账 ====
+
+export interface ParsedExpense {
+    kind: "expense" | "income";
+    amount: number;
+    category: string;
+    note: string;
+}
+
+const EXPENSE_RULES: Array<[RegExp, string]> = [
+    [/饭|早餐|午餐|午餐|晚餐|外卖|咖啡|奶茶|零食|餐|饮|吃|面|火锅|烧烤|食堂/, "餐饮"],
+    [/地铁|公交|打车|出租|滴滴|高铁|火车|机票|加油|停车|通勤|交通/, "交通"],
+    [/淘宝|京东|购物|衣服|鞋|日用品|超市|买|花/, "购物"],
+    [/房租|电费|水费|燃气|物业|居住|租房/, "居住"],
+    [/电影|游戏|娱乐|KTV|会员|演唱会|门票/, "娱乐"],
+    [/药|医院|挂号|体检|医疗|看病/, "医疗"],
+    [/书|课程|学习|培训|考试|资料/, "学习"],
+    [/红包|礼物|人情|请客|份子/, "人情"],
+    [/话费|网费|宽带|流量|通讯/, "通讯"],
+];
+const INCOME_RULES: Array<[RegExp, string]> = [
+    [/工资|薪水|月薪|发薪/, "工资"],
+    [/奖金|年终|绩效|提成/, "奖金"],
+    [/理财|利息|基金|股票|分红|收益/, "理财"],
+    [/兼职|副业|稿费|外快/, "兼职"],
+    [/红包|礼金/, "红包"],
+];
+
+function guessExpenseCategory(text: string, kind: "expense" | "income"): string {
+    const rules = kind === "income" ? INCOME_RULES : EXPENSE_RULES;
+    for (const [re, cat] of rules) if (re.test(text)) return cat;
+    return "其他";
+}
+
+function parseAmount(raw: string): number | null {
+    const cleaned = String(raw || "").replace(/[,，\s]/g, "").replace(/[¥￥$元块]/g, "");
+    const m = /^(\d+(?:\.\d+)?)([kKwW万])?$/.exec(cleaned);
+    if (!m) return null;
+    let n = Number(m[1]);
+    if (m[2]) n *= /k/i.test(m[2]) ? 1000 : 10000;
+    n = Math.round(n * 100) / 100;
+    return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+export function parseExpenseQuickText(text: string): ParsedExpense[] {
+    const raw = String(text || "").trim();
+    if (!raw) return [];
+    const out: ParsedExpense[] = [];
+    const parts = raw.split(/[,，;；\n]+/).map(s => s.trim()).filter(Boolean);
+    for (const part of parts) {
+        // "午饭 35" / "35元午饭" / "工资+3000" / "打车 12.5"
+        let m = /^(.*?)[\s:：]*([+-]?\s*[¥￥$]?\d[\d,，\s]*(?:\.\d{1,2})?)\s*([kKwW万])?\s*(?:元|块|¥)?$/.exec(part);
+        let name = "";
+        let amountRaw = "";
+        let unit = "";
+        if (m && m[1].trim()) {
+            name = m[1].trim();
+            amountRaw = m[2].replace(/\s/g, "") + (m[3] || "");
+            unit = m[3] || "";
+        } else {
+            m = /^([+-]?[¥￥$]?\d[\d,，]*(?:\.\d{1,2})?)\s*(?:元|块)?\s*([kKwW万])?\s*(.*)$/.exec(part);
+            if (!m) continue;
+            amountRaw = m[1].replace(/\s/g, "") + (m[2] || "");
+            unit = m[2] || "";
+            name = (m[3] || "").trim();
+        }
+        void unit;
+        const explicitPlus = amountRaw.startsWith("+");
+        const amount = parseAmount(amountRaw.replace(/^[+-]/, ""));
+        if (amount === null) continue;
+        const kind: ParsedExpense["kind"] = explicitPlus || INCOME_RULES.some(([re]) => re.test(name) || re.test(part))
+            ? "income" : "expense";
+        const category = guessExpenseCategory(name + " " + part, kind);
+        const note = name.replace(/^[-—:：\s]+|[-—:：\s]+$/g, "").trim() || category;
+        out.push({kind, amount, category, note});
+    }
+    return out;
+}
+
+export async function parseExpenseWithAi(plugin: IPlannerPlugin, text: string): Promise<{items: ParsedExpense[]; usedAi: boolean}> {
+    const rule = parseExpenseQuickText(text);
+    const cfg = await getPlannerAiConfig(plugin);
+    if (!cfg) return {items: rule, usedAi: false};
+    try {
+        const raw = await chatCompletion(cfg, [
+            {
+                role: "system",
+                content: "你是记账助手。把用户的一段话拆成收支条目，只输出 JSON 数组，不要解释。"
+                    + "每项格式：{\"kind\":\"expense|income\",\"amount\":数字,\"category\":\"分类\",\"note\":\"简短备注\"}。"
+                    + "支出分类只能从：餐饮,交通,购物,居住,娱乐,医疗,学习,人情,通讯,其他 中选择；"
+                    + "收入分类只能从：工资,奖金,理财,兼职,红包,其他 中选择。支持 1.2k、1200元、35块 等写法。",
+            },
+            {role: "user", content: text.slice(0, 2000)},
+        ], {temperature: 0.1});
+        const parsed = tryParseJson(raw);
+        if (Array.isArray(parsed) && parsed.length) {
+            const items: ParsedExpense[] = [];
+            for (const it of parsed) {
+                if (!it || typeof it !== "object") continue;
+                const amount = Math.round((Number(it.amount) || 0) * 100) / 100;
+                if (!(amount > 0)) continue;
+                const kind: ParsedExpense["kind"] = it.kind === "income" ? "income" : "expense";
+                const category = String(it.category || "").trim() || guessExpenseCategory(String(it.note || ""), kind);
+                const note = String(it.note || "").trim().slice(0, 80) || category;
+                items.push({kind, amount, category, note});
+            }
+            if (items.length) return {items, usedAi: true};
+        }
+    } catch {
+        // 降级到本地规则
+    }
+    return {items: rule, usedAi: false};
+}
+
+// ==== 子步骤拆分 ====
+
+export async function suggestSubtasks(plugin: IPlannerPlugin, title: string, note = ""): Promise<{items: string[]; usedAi: boolean}> {
+    const cleanTitle = String(title || "").trim();
+    if (!cleanTitle) return {items: [], usedAi: false};
+    const cfg = await getPlannerAiConfig(plugin);
+    if (cfg) {
+        try {
+            const raw = await chatCompletion(cfg, [
+                {
+                    role: "system",
+                    content: "你是任务拆解助手。把任务拆成 3-6 个短小可执行的中文子步骤，只输出 JSON 字符串数组，例如 [\"步骤一\",\"步骤二\"]。",
+                },
+                {role: "user", content: `任务：${cleanTitle}${note ? `\n备注：${note}` : ""}`},
+            ], {temperature: 0.3});
+            const parsed = tryParseJson(raw);
+            if (Array.isArray(parsed)) {
+                const items = parsed.map(x => String(x || "").trim()).filter(Boolean).slice(0, 8);
+                if (items.length) return {items, usedAi: true};
+            }
+        } catch {
+            // fall through
+        }
+    }
+    const fallback = [`明确「${cleanTitle}」的范围与验收标准`, "拆分并完成关键步骤", "检查结果并收尾"];
+    return {items: fallback, usedAi: false};
+}
+
+// ==== 日 / 周 / 月总结 ====
+
+export type SummaryPeriod = "day" | "week" | "month";
+
+export function periodRange(period: SummaryPeriod, today: string = todayKey()): {start: string; end: string; label: string} {
+    if (period === "day") return {start: today, end: today, label: `${today} 日报`};
+    if (period === "week") {
+        const ws = getData().settings.weekStart;
+        const diff = (weekdayOf(today) - ws + 7) % 7;
+        const start = addDays(today, -diff);
+        return {start, end: today, label: `${start} ~ ${today} 周报`};
+    }
+    const start = monthStart(today);
+    return {start, end: today, label: `${today.slice(0, 7)} 月报`};
+}
+
+export interface PlannerDigest {
+    period: SummaryPeriod;
+    label: string;
+    start: string;
+    end: string;
+    habitDone: number;
+    habitTotal: number;
+    tasksDone: number;
+    tasksOpen: number;
+    tasksOverdue: number;
+    focusMinutes: number;
+    financeIncome: number;
+    financeExpense: number;
+    workouts: number;
+    workoutMinutes: number;
+    calories: number;
+    weightLatest: number | null;
+    weightChange: number | null;
+}
+
+export function buildPlannerDigest(plugin: IPlannerPlugin, period: SummaryPeriod, today: string = todayKey()): PlannerDigest {
+    void plugin;
+    const range = periodRange(period, today);
+    const data = getData();
+    const inRange = (d?: string) => !!d && d >= range.start && d <= range.end;
+
+    const activeHabits = getHabits().filter(h => !h.archived);
+    let habitDone = 0;
+    let habitTotal = 0;
+    for (const h of activeHabits) {
+        const map = data.checkins[h.id] || {};
+        for (let d = range.start; d <= range.end; d = addDays(d, 1)) {
+            const dayCheck = map[d];
+            if (!dayCheck) continue;
+            habitTotal++;
+            if ((dayCheck.count || 0) >= (h.target || 1)) habitDone++;
+        }
+    }
+
+    const tasks = getTasks();
+    const tasksDone = tasks.filter(t => t.status === "done" && inRange(t.due) && t.doneAt && inRange(new Date(t.doneAt).toISOString().slice(0, 10))).length
+        || tasks.filter(t => t.status === "done" && inRange(t.due)).length;
+    const tasksOpen = tasks.filter(t => t.status !== "done").length;
+    const tasksOverdue = tasks.filter(t => t.status !== "done" && t.due && t.due < today).length;
+    const focusMinutes = Math.round(data.sessions.filter(s => inRange(s.dateKey)).reduce((sum, s) => sum + s.seconds, 0) / 60);
+
+    const finance = getFinance();
+    const monthEntries = finance.entries.filter(e => inRange(e.date));
+    const financeIncome = Math.round(monthEntries.filter(e => e.kind === "income").reduce((s, e) => s + e.amount, 0) * 100) / 100;
+    const financeExpense = Math.round(monthEntries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0) * 100) / 100;
+
+    const workouts = getFitness().workouts.filter(w => inRange(w.date));
+    const nutrition = getData().nutrition.logs.filter(l => inRange(l.date));
+    const calories = Math.round(nutrition.reduce((s, l) => s + l.items.reduce((x, it) => x + (it.cal || 0), 0), 0));
+    const weightEntries = getWeight().entries.slice().sort((a, b) => a.date.localeCompare(b.date));
+    const latest = weightEntries[weightEntries.length - 1];
+    const firstInRange = weightEntries.find(e => inRange(e.date));
+    const weightChange = latest && firstInRange ? Math.round((latest.weight - firstInRange.weight) * 100) / 100 : null;
+
+    return {
+        period,
+        label: range.label,
+        start: range.start,
+        end: range.end,
+        habitDone,
+        habitTotal,
+        tasksDone,
+        tasksOpen,
+        tasksOverdue,
+        focusMinutes,
+        financeIncome,
+        financeExpense,
+        workouts: workouts.length,
+        workoutMinutes: workouts.reduce((s, w) => s + (w.duration || 0), 0),
+        calories,
+        weightLatest: latest ? latest.weight : null,
+        weightChange,
+    };
+}
+
+export function fallbackSummary(d: PlannerDigest): string {
+    const lines = [
+        `## ${d.label}`,
+        "",
+        `- 习惯：完成 ${d.habitDone}/${d.habitTotal} 次`,
+        `- 任务：完成 ${d.tasksDone} 项，剩余 ${d.tasksOpen} 项${d.tasksOverdue ? `（逾期 ${d.tasksOverdue} 项）` : ""}`,
+        `- 专注：${d.focusMinutes} 分钟`,
+        `- 财务：收入 ${d.financeIncome.toFixed(2)}，支出 ${d.financeExpense.toFixed(2)}，结余 ${(d.financeIncome - d.financeExpense).toFixed(2)}`,
+        `- 健身：${d.workouts} 次 / ${d.workoutMinutes} 分钟；热量摄入 ${d.calories} kcal`,
+        d.weightLatest !== null ? `- 体重：最近 ${d.weightLatest} kg${d.weightChange !== null ? `（期内变化 ${d.weightChange > 0 ? "+" : ""}${d.weightChange} kg）` : ""}` : "- 体重：暂无记录",
+    ];
+    const advice: string[] = [];
+    if (d.tasksOverdue > 0) advice.push(`优先处理 ${d.tasksOverdue} 项逾期任务`);
+    if (d.habitTotal === 0) advice.push("还没有习惯打卡，挑一个最小习惯开始");
+    if (d.financeExpense > d.financeIncome && d.financeExpense > 0) advice.push("本期支出高于收入，注意控制非必要消费");
+    if (d.focusMinutes < 25) advice.push("安排一段 25 分钟专注时间");
+    if (!advice.length) advice.push("保持当前节奏");
+    lines.push("", "### 建议", ...advice.map(a => `- ${a}`));
+    return lines.join("\n");
+}
+
+export interface FinanceInsightInput {
+    month: string;
+    income: number;
+    expense: number;
+    budget: number;
+    categories: Array<{name: string; amount: number}>;
+    recentMonths: Array<{month: string; income: number; expense: number}>;
+}
+
+export interface GeneratedPlanExercise {
+    name: string;
+    kind: "strength" | "cardio";
+    sets?: string;
+    weight?: number;
+    targetDistance?: number;
+    targetDuration?: number;
+}
+
+export interface GeneratedPlanItem {
+    id: string;
+    name: string;
+    exercises: GeneratedPlanExercise[];
+}
+
+export async function generateWorkoutPlan(
+    plugin: IPlannerPlugin,
+    goal: "general" | "fat_loss" | "muscle_gain",
+    days: number,
+): Promise<{plan: GeneratedPlanItem[]; usedAi: boolean}> {
+    const dayCount = Math.max(2, Math.min(4, Math.round(days || 3)));
+    const byGoal = goal === "fat_loss" ? "减脂" : goal === "muscle_gain" ? "增肌" : "综合体能";
+    const templates: Record<number, GeneratedPlanItem[]> = {
+        2: [
+            {id: "A", name: "全身力量", exercises: [
+                {name: "深蹲", kind: "strength", sets: "3x10"}, {name: "卧推", kind: "strength", sets: "3x10"},
+                {name: "俯身划船", kind: "strength", sets: "3x10"}, {name: "慢跑", kind: "cardio", targetDistance: 3, targetDuration: 20},
+            ]},
+            {id: "B", name: "有氧与核心", exercises: [
+                {name: "快走/慢跑", kind: "cardio", targetDistance: 5, targetDuration: 35}, {name: "俯卧撑", kind: "strength", sets: "3x12"},
+                {name: "卷腹", kind: "strength", sets: "3x15"}, {name: "平板支撑", kind: "strength", sets: "3x40s"},
+            ]},
+        ],
+        3: [
+            {id: "A", name: "推（胸肩三头）", exercises: [
+                {name: "卧推", kind: "strength", sets: "3x10"}, {name: "哑铃肩推", kind: "strength", sets: "3x10"},
+                {name: "绳索下压", kind: "strength", sets: "3x12"}, {name: "慢跑", kind: "cardio", targetDuration: 20},
+            ]},
+            {id: "B", name: "拉（背二头）", exercises: [
+                {name: "引体向上/高位下拉", kind: "strength", sets: "3x10"}, {name: "杠铃划船", kind: "strength", sets: "3x10"},
+                {name: "哑铃弯举", kind: "strength", sets: "3x12"}, {name: "划船机", kind: "cardio", targetDuration: 15},
+            ]},
+            {id: "C", name: "腿与核心", exercises: [
+                {name: "深蹲", kind: "strength", sets: "3x10"}, {name: "箭步蹲", kind: "strength", sets: "3x10"},
+                {name: "腿举", kind: "strength", sets: "3x12"}, {name: "卷腹", kind: "strength", sets: "3x15"},
+            ]},
+        ],
+        4: [
+            {id: "A", name: "上肢推", exercises: [
+                {name: "卧推", kind: "strength", sets: "4x8"}, {name: "上斜哑铃卧推", kind: "strength", sets: "3x10"},
+                {name: "哑铃肩推", kind: "strength", sets: "3x10"}, {name: "绳索下压", kind: "strength", sets: "3x12"},
+            ]},
+            {id: "B", name: "下肢", exercises: [
+                {name: "深蹲", kind: "strength", sets: "4x8"}, {name: "罗马尼亚硬拉", kind: "strength", sets: "3x10"},
+                {name: "箭步蹲", kind: "strength", sets: "3x10"}, {name: "提踵", kind: "strength", sets: "3x15"},
+            ]},
+            {id: "C", name: "上肢拉", exercises: [
+                {name: "高位下拉", kind: "strength", sets: "4x8"}, {name: "杠铃划船", kind: "strength", sets: "3x10"},
+                {name: "面拉", kind: "strength", sets: "3x12"}, {name: "哑铃弯举", kind: "strength", sets: "3x12"},
+            ]},
+            {id: "D", name: "有氧核心", exercises: [
+                {name: "慢跑", kind: "cardio", targetDistance: 5, targetDuration: 35}, {name: "开合跳", kind: "cardio", targetDuration: 10},
+                {name: "平板支撑", kind: "strength", sets: "3x45s"}, {name: "卷腹", kind: "strength", sets: "3x15"},
+            ]},
+        ],
+    };
+    let plan: GeneratedPlanItem[] = JSON.parse(JSON.stringify(templates[dayCount])) as GeneratedPlanItem[];
+    if (goal === "fat_loss") {
+        for (const item of plan) {
+            if (!item.exercises.some(ex => ex.kind === "cardio")) {
+                item.exercises.push({name: "慢跑", kind: "cardio", targetDuration: 25});
+            }
+        }
+    } else if (goal === "muscle_gain") {
+        for (const item of plan) {
+            for (const ex of item.exercises) {
+                if (ex.kind === "strength" && ex.sets === "3x10") ex.sets = "4x8";
+            }
+        }
+    }
+
+    const cfg = await getPlannerAiConfig(plugin);
+    if (!cfg) return {plan, usedAi: false};
+    try {
+        const raw = await chatCompletion(cfg, [
+            {
+                role: "system",
+                content: "你是健身教练。根据目标和每周天数生成训练计划，只输出 JSON 数组，不要解释。格式："
+                    + "[{\"id\":\"A\",\"name\":\"训练日名称\",\"exercises\":[{\"name\":\"动作名\",\"kind\":\"strength|cardio\",\"sets\":\"3x10\",\"targetDistance\":3,\"targetDuration\":20}]}]。"
+                    + "id 依次用 A/B/C/D，力量动作给 sets（组次），有氧动作给 targetDistance（km）或 targetDuration（分钟）。中文动作名。",
+            },
+            {role: "user", content: `目标：${byGoal}；每周 ${dayCount} 天。`},
+        ], {temperature: 0.4});
+        const parsed = tryParseJson(raw);
+        if (Array.isArray(parsed) && parsed.length) {
+            const out: GeneratedPlanItem[] = [];
+            parsed.slice(0, 5).forEach((p: any, idx: number) => {
+                if (!p || typeof p !== "object" || !Array.isArray(p.exercises)) return;
+                const id = String(p.id || String.fromCharCode(65 + idx)).trim().slice(0, 4) || String.fromCharCode(65 + idx);
+                const exercises: GeneratedPlanExercise[] = [];
+                for (const ex of p.exercises.slice(0, 12)) {
+                    if (!ex || typeof ex !== "object") continue;
+                    const name = String(ex.name || "").trim();
+                    if (!name) continue;
+                    const kind = ex.kind === "cardio" ? "cardio" : "strength";
+                    exercises.push({
+                        name,
+                        kind,
+                        sets: kind === "strength" ? String(ex.sets || "3x10").trim() : undefined,
+                        targetDistance: Number(ex.targetDistance) > 0 ? Number(ex.targetDistance) : undefined,
+                        targetDuration: Number(ex.targetDuration) > 0 ? Number(ex.targetDuration) : undefined,
+                    });
+                }
+                if (exercises.length) out.push({id: id.toUpperCase(), name: String(p.name || `训练日 ${id}`).trim().slice(0, 30), exercises});
+            });
+            if (out.length) return {plan: out, usedAi: true};
+        }
+    } catch {
+        // ignore
+    }
+    return {plan, usedAi: false};
+}
+
+export async function generateFinanceInsights(
+    plugin: IPlannerPlugin,
+    input: FinanceInsightInput,
+): Promise<{text: string; usedAi: boolean}> {
+    const top = input.categories[0];
+    const balance = Math.round((input.income - input.expense) * 100) / 100;
+    const rate = input.income > 0 ? Math.round((balance / input.income) * 100) : null;
+    const fallbackLines = [
+        `## ${input.month} 财务分析`,
+        "",
+        `- 收入 ${input.income.toFixed(2)}，支出 ${input.expense.toFixed(2)}，结余 ${balance.toFixed(2)}${rate !== null ? `（储蓄率 ${rate}%）` : ""}`,
+        top ? `- 最大支出分类：${top.name} ${top.amount.toFixed(2)}（占支出 ${input.expense > 0 ? Math.round((top.amount / input.expense) * 100) : 0}%）` : "- 本月暂无支出记录",
+        input.budget > 0 ? `- 预算 ${input.budget.toFixed(2)}，${input.expense > input.budget ? `已超支 ${(input.expense - input.budget).toFixed(2)}` : `剩余 ${(input.budget - input.expense).toFixed(2)}`}` : "- 尚未设置月预算",
+    ];
+    const tips: string[] = [];
+    if (top && input.expense > 0 && top.amount / input.expense > 0.4) tips.push(`「${top.name}」占比偏高，可设一个分类上限`);
+    if (balance < 0) tips.push("本月支出大于收入，建议先削减非必要消费");
+    else if (rate !== null && rate < 20 && input.income > 0) tips.push("储蓄率低于 20%，可尝试发薪后先存一部分");
+    if (!input.budget) tips.push("设置月预算后用进度环盯住支出");
+    if (tips.length) fallbackLines.push("", "### 建议", ...tips.map(t => `- ${t}`));
+    const fallback = fallbackLines.join("\n");
+
+    const cfg = await getPlannerAiConfig(plugin);
+    if (!cfg) return {text: fallback, usedAi: false};
+    try {
+        const raw = await chatCompletion(cfg, [
+            {
+                role: "system",
+                content: "你是个人财务分析助手。根据给定收支数据写中文分析，包含本月概况、支出结构、风险提示和 2-3 条可执行建议。只使用给定数字，不要编造；输出 Markdown，不要代码块。",
+            },
+            {role: "user", content: JSON.stringify(input)},
+        ], {temperature: 0.4});
+        const text = String(raw || "").trim();
+        if (text) return {text, usedAi: true};
+    } catch {
+        // ignore
+    }
+    return {text: fallback, usedAi: false};
+}
+
+export async function generatePlannerSummary(
+    plugin: IPlannerPlugin,
+    period: SummaryPeriod,
+    style: "brief" | "detailed" | "bullets" = "detailed",
+): Promise<{text: string; usedAi: boolean; digest: PlannerDigest}> {
+    const digest = buildPlannerDigest(plugin, period);
+    const cfg = await getPlannerAiConfig(plugin);
+    if (!cfg) return {text: fallbackSummary(digest), usedAi: false, digest};
+    const styleHint = style === "brief" ? "用 2-3 句话概括"
+        : style === "bullets" ? "只输出要点列表，每条一句" : "输出 Markdown，包含概况、亮点、风险、下期建议";
+    try {
+        const text = await chatCompletion(cfg, [
+            {
+                role: "system",
+                content: `你是个人效率复盘助手。根据用户规划器数据写中文总结，${styleHint}。数字必须来自给定数据，不要编造；只输出 Markdown，不要代码块包裹。`,
+            },
+            {role: "user", content: `周期：${digest.label}\n数据：\n${JSON.stringify(digest, null, 2)}`},
+        ], {temperature: 0.4});
+        const clean = String(text || "").trim();
+        if (clean) return {text: clean, usedAi: true, digest};
+    } catch {
+        // fallback below
+    }
+    return {text: fallbackSummary(digest), usedAi: false, digest};
+}

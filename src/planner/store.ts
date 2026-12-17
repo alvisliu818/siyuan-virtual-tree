@@ -9,6 +9,7 @@
 //  - 不做跨窗口实时同步(思源多窗口各自加载插件实例,最后写入者胜;这是个人面板可接受的行为)
 //  - 不做向思源文档的导出/导入(2026-10-19 决策:数据留在插件侧)
 import {
+    ActiveTaskTimer,
     Checkin,
     Countdown,
     createDefaultData,
@@ -16,6 +17,7 @@ import {
     createDefaultNutritionData,
     createDefaultSavingsBuckets,
     createDefaultStudiesData,
+    createDefaultWeightData,
     DEFAULT_MEAL_PLANS,
     EMERGENCY_FUND_ID,
     DEFAULT_NUTRITION_TARGETS,
@@ -37,6 +39,7 @@ import {
     NutritionTargets,
     PlannerData,
     PlannerSettings,
+    Project,
     RecurringItem,
     SavingsBucket,
     StudiesData,
@@ -47,6 +50,10 @@ import {
     Task,
     TaskList,
     TaskStatus,
+    TimeLog,
+    WeightData,
+    WeightEntry,
+    WeightGoal,
     WorkoutExerciseLog,
     WorkoutSession,
 } from "./types";
@@ -232,6 +239,10 @@ function sanitizeTask(t: any): Task | null {
         estimatePomodoros: Number.isFinite(Number(t.estimatePomodoros)) ? Number(t.estimatePomodoros) : undefined,
         donePomodoros: Number.isFinite(Number(t.donePomodoros)) ? Number(t.donePomodoros) : undefined,
         spentSec: Math.max(0, num(t.spentSec, 0)),
+        projectId: typeof t.projectId === "string" && t.projectId ? t.projectId : undefined,
+        scheduledTime: /^\d{2}:\d{2}$/.test(t.scheduledTime) ? t.scheduledTime : undefined,
+        endTime: /^\d{2}:\d{2}$/.test(t.endTime) ? t.endTime : undefined,
+        estimatedMinutes: Number.isFinite(Number(t.estimatedMinutes)) && Number(t.estimatedMinutes) > 0 ? Math.round(Number(t.estimatedMinutes)) : undefined,
         recur: t.recur && Number.isFinite(Number(t.recur.every)) && ["day", "week", "month"].includes(t.recur.unit)
             ? {every: Math.max(1, Math.round(Number(t.recur.every))), unit: t.recur.unit, from: t.recur.from === "done" ? "done" : "due"}
             : undefined,
@@ -240,6 +251,74 @@ function sanitizeTask(t: any): Task | null {
         createdAt: num(t.createdAt, Date.now()),
         updatedAt: num(t.updatedAt, Number(t.createdAt) || Date.now()),
     };
+}
+
+function sanitizeProject(p: any): Project | null {
+    if (!p || typeof p !== "object") return null;
+    const id = str(p.id);
+    if (!id) return null;
+    return {
+        id,
+        name: str(p.name, "未命名项目").slice(0, 60) || "未命名项目",
+        color: str(p.color, "#4c8bff"),
+        icon: str(p.icon, "📁").slice(0, 8) || "📁",
+        archived: bool(p.archived),
+        order: num(p.order, 0),
+        createdAt: num(p.createdAt, Date.now()),
+    };
+}
+
+function sanitizeTimeLog(l: any): TimeLog | null {
+    if (!l || typeof l !== "object") return null;
+    const id = str(l.id);
+    if (!id) return null;
+    const startTime = num(l.startTime, Date.now());
+    const endTime = num(l.endTime, startTime);
+    const duration = Math.max(0, Math.round(num(l.duration, Math.max(0, (endTime - startTime) / 1000))));
+    return {
+        id,
+        taskId: str(l.taskId),
+        taskTitle: str(l.taskTitle, "任务").slice(0, 200),
+        projectId: typeof l.projectId === "string" && l.projectId ? l.projectId : undefined,
+        startTime,
+        endTime,
+        duration,
+        date: isValidKey(l.date) ? l.date : todayKey(),
+    };
+}
+
+function sanitizeWeightData(raw: any): WeightData {
+    const out = createDefaultWeightData();
+    if (!raw || typeof raw !== "object") return out;
+    if (Array.isArray(raw.entries)) {
+        for (const e of raw.entries) {
+            if (!e || typeof e !== "object") continue;
+            const weight = Math.round(num(e.weight, 0) * 100) / 100;
+            if (!(weight > 0 && weight < 1000) || !isValidKey(e.date)) continue;
+            out.entries.push({
+                id: typeof e.id === "string" && e.id ? e.id : newId("wt"),
+                date: e.date,
+                weight,
+                note: str(e.note).slice(0, 200) || undefined,
+                updatedAt: num(e.updatedAt, Date.now()),
+            });
+        }
+    }
+    if (raw.goal && typeof raw.goal === "object") {
+        const sw = Number(raw.goal.startWeight);
+        const tw = Number(raw.goal.targetWeight);
+        out.goal.startWeight = Number.isFinite(sw) && sw > 0 && sw < 1000 ? Math.round(sw * 100) / 100 : null;
+        out.goal.targetWeight = Number.isFinite(tw) && tw > 0 && tw < 1000 ? Math.round(tw * 100) / 100 : null;
+    }
+    return out;
+}
+
+function sanitizeActiveTaskTimer(raw: any): ActiveTaskTimer | null {
+    if (!raw || typeof raw !== "object") return null;
+    const taskId = str(raw.taskId);
+    const startedAt = num(raw.startedAt, 0);
+    if (!taskId || !(startedAt > 0)) return null;
+    return {taskId, startedAt};
 }
 
 function sanitizeList(l: any): TaskList | null {
@@ -605,6 +684,10 @@ function sanitize(raw: any): PlannerData {
         goals: Array.isArray(raw.goals) ? raw.goals.map(sanitizeGoal).filter(Boolean) as Goal[] : [],
         tasks: Array.isArray(raw.tasks) ? raw.tasks.map(sanitizeTask).filter(Boolean) as Task[] : [],
         lists: normalizeOrder(lists),
+        projects: normalizeOrder(Array.isArray(raw.projects) ? raw.projects.map(sanitizeProject).filter(Boolean) as Project[] : []),
+        timeLogs: Array.isArray(raw.timeLogs) ? raw.timeLogs.map(sanitizeTimeLog).filter(Boolean) as TimeLog[] : [],
+        activeTaskTimer: sanitizeActiveTaskTimer(raw.activeTaskTimer),
+        weight: sanitizeWeightData(raw.weight),
         countdowns: Array.isArray(raw.countdowns) ? raw.countdowns.map(sanitizeCountdown).filter(Boolean) as Countdown[] : [],
         sessions: Array.isArray(raw.sessions) ? raw.sessions.map(sanitizeSession).filter(Boolean) as FocusSession[] : [],
         finance: sanitizeFinance(raw.finance),
@@ -680,6 +763,9 @@ export function hasAnyData(): boolean {
         || (cached.nutrition?.plans || []).some(p => p.items.length > 0)
         || (cached.studies?.cards?.length || 0) > 0
         || (cached.studies?.topics?.length || 0) > 0
+        || (cached.weight?.entries?.length || 0) > 0
+        || cached.timeLogs.length > 0
+        || cached.projects.length > 0
         || cached.sessions.length > 0
         || Object.keys(cached.checkins).length > 0;
 }
@@ -934,6 +1020,10 @@ export function addTask(p: IPlannerPlugin, input: Partial<Task>): Task {
         donePomodoros: input.donePomodoros || 0,
         spentSec: input.spentSec || 0,
         recur: input.recur,
+        projectId: input.projectId,
+        scheduledTime: /^\d{2}:\d{2}$/.test(input.scheduledTime || "") ? input.scheduledTime : undefined,
+        endTime: /^\d{2}:\d{2}$/.test(input.endTime || "") ? input.endTime : undefined,
+        estimatedMinutes: input.estimatedMinutes && input.estimatedMinutes > 0 ? Math.round(input.estimatedMinutes) : undefined,
         order: input.order !== undefined ? input.order : nextOrder(cached.tasks),
         createdAt: now,
         updatedAt: now,
@@ -1109,8 +1199,202 @@ export function deleteTaskList(p: IPlannerPlugin, id: string): void {
 
 // ==== 倒数日 ====
 
+// ==== 项目 / 时间日志 / 任务计时（Momentum worklife Task Tracker 按功能并入） ====
+
+export function getProjects(includeArchived = true): Project[] {
+    const list = includeArchived ? cached.projects : cached.projects.filter(p => !p.archived);
+    return list.slice().sort((a, b) => a.order - b.order);
+}
+
+export function getProject(id?: string): Project | undefined {
+    return id ? cached.projects.find(p => p.id === id) : undefined;
+}
+
+export function projectName(id?: string): string {
+    return getProject(id)?.name || "";
+}
+
+export function addProject(p: IPlannerPlugin, input: Partial<Project>): Project {
+    const now = Date.now();
+    const project: Project = {
+        id: newId("prj"),
+        name: (input.name || "").trim().slice(0, 60) || "未命名项目",
+        color: input.color || "#4c8bff",
+        icon: input.icon || "📁",
+        archived: !!input.archived,
+        order: input.order !== undefined ? input.order : nextOrder(cached.projects),
+        createdAt: now,
+    };
+    mutate(() => {
+        cached.projects.push(project);
+    }, {kind: "project", id: project.id});
+    return project;
+}
+
+export function updateProject(p: IPlannerPlugin, id: string, patch: Partial<Project>): void {
+    mutate(() => {
+        const prj = cached.projects.find(x => x.id === id);
+        if (!prj) return;
+        if (patch.name !== undefined) prj.name = String(patch.name || "").trim().slice(0, 60) || prj.name;
+        if (patch.color !== undefined) prj.color = String(patch.color || prj.color);
+        if (patch.icon !== undefined) prj.icon = String(patch.icon || prj.icon).slice(0, 8) || prj.icon;
+        if (patch.archived !== undefined) prj.archived = !!patch.archived;
+        if (patch.order !== undefined) prj.order = Number(patch.order) || 0;
+    }, {kind: "project-update", id});
+}
+
+export function deleteProject(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        cached.projects = cached.projects.filter(x => x.id !== id);
+        for (const t of cached.tasks) if (t.projectId === id) delete t.projectId;
+        for (const l of cached.timeLogs) if (l.projectId === id) delete l.projectId;
+    }, {kind: "project-delete", id});
+}
+
+export function getTimeLogs(): TimeLog[] {
+    return cached.timeLogs.slice();
+}
+
+export function addTimeLog(
+    p: IPlannerPlugin,
+    input: {taskId: string; taskTitle: string; projectId?: string; startTime: number; endTime: number; duration?: number; date?: string},
+): TimeLog | null {
+    if (!input.taskId) return null;
+    const endTime = Number(input.endTime) || Date.now();
+    const startTime = Number(input.startTime) || endTime;
+    const duration = Math.max(1, Math.round(Number(input.duration) || Math.max(1, (endTime - startTime) / 1000)));
+    const log: TimeLog = {
+        id: newId("tl"),
+        taskId: input.taskId,
+        taskTitle: input.taskTitle || "任务",
+        projectId: input.projectId,
+        startTime,
+        endTime,
+        duration,
+        date: input.date && isValidKey(input.date) ? input.date : todayKey(),
+    };
+    mutate(() => {
+        cached.timeLogs.push(log);
+        if (cached.timeLogs.length > 500) cached.timeLogs = cached.timeLogs.slice(-500);
+    }, {kind: "time-log", id: log.id});
+    return log;
+}
+
+export function deleteTimeLog(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        cached.timeLogs = cached.timeLogs.filter(l => l.id !== id);
+    }, {kind: "time-log-delete", id});
+}
+
+export function getActiveTaskTimer(): ActiveTaskTimer | null {
+    return cached.activeTaskTimer;
+}
+
+/** 开始任务计时；若另一个任务正在计时，会先结算它 */
+export function startTaskTimer(p: IPlannerPlugin, taskId: string): boolean {
+    const task = cached.tasks.find(t => t.id === taskId);
+    if (!task) return false;
+    if (cached.activeTaskTimer?.taskId === taskId) return true;
+    if (cached.activeTaskTimer) stopTaskTimer(p);
+    mutate(() => {
+        cached.activeTaskTimer = {taskId, startedAt: Date.now()};
+    }, {kind: "task-timer-start", taskId});
+    return true;
+}
+
+/** 停止当前任务计时并写入时间日志、累加任务 spentSec */
+export function stopTaskTimer(p: IPlannerPlugin): TimeLog | null {
+    const active = cached.activeTaskTimer;
+    if (!active) return null;
+    const task = cached.tasks.find(t => t.id === active.taskId);
+    const endTime = Date.now();
+    const duration = Math.max(1, Math.round((endTime - active.startedAt) / 1000));
+    const log: TimeLog = {
+        id: newId("tl"),
+        taskId: active.taskId,
+        taskTitle: task?.title || "任务",
+        projectId: task?.projectId,
+        startTime: active.startedAt,
+        endTime,
+        duration,
+        date: todayKey(),
+    };
+    mutate(() => {
+        cached.timeLogs.push(log);
+        if (cached.timeLogs.length > 500) cached.timeLogs = cached.timeLogs.slice(-500);
+        if (task) {
+            task.spentSec = Math.round((task.spentSec || 0) + duration);
+            task.updatedAt = endTime;
+        }
+        cached.activeTaskTimer = null;
+    }, {kind: "task-timer-stop", taskId: active.taskId});
+    return log;
+}
+
+// ==== 体重管理（Momentum worklife Weight Tracker 按功能并入） ====
+
+export function getWeight(): WeightData {
+    if (!cached.weight) cached.weight = createDefaultWeightData();
+    return cached.weight;
+}
+
+export function addWeightEntry(p: IPlannerPlugin, input: {date?: string; weight: number; note?: string}): WeightEntry | null {
+    const weight = Math.round((Number(input.weight) || 0) * 100) / 100;
+    if (!(weight > 0 && weight < 1000)) return null;
+    const date = input.date && isValidKey(input.date) ? input.date : todayKey();
+    const entry: WeightEntry = {
+        id: newId("wt"),
+        date,
+        weight,
+        note: (input.note || "").trim().slice(0, 200) || undefined,
+        updatedAt: Date.now(),
+    };
+    mutate(() => {
+        getWeight().entries.push(entry);
+    }, {kind: "weight", id: entry.id});
+    return entry;
+}
+
+export function updateWeightEntry(p: IPlannerPlugin, id: string, patch: Partial<Omit<WeightEntry, "id">>): void {
+    mutate(() => {
+        const e = getWeight().entries.find(x => x.id === id);
+        if (!e) return;
+        if (patch.date && isValidKey(patch.date)) e.date = patch.date;
+        if (patch.weight !== undefined) {
+            const w = Math.round(Number(patch.weight) * 100) / 100;
+            if (w > 0 && w < 1000) e.weight = w;
+        }
+        if (patch.note !== undefined) e.note = String(patch.note || "").trim().slice(0, 200) || undefined;
+        e.updatedAt = Date.now();
+    }, {kind: "weight-update", id});
+}
+
+export function deleteWeightEntry(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const w = getWeight();
+        w.entries = w.entries.filter(e => e.id !== id);
+    }, {kind: "weight-delete", id});
+}
+
+export function setWeightGoal(p: IPlannerPlugin, patch: Partial<WeightGoal>): void {
+    mutate(() => {
+        const goal = getWeight().goal;
+        if (patch.startWeight !== undefined) {
+            const v = Number(patch.startWeight);
+            goal.startWeight = Number.isFinite(v) && v > 0 && v < 1000 ? Math.round(v * 100) / 100 : null;
+        }
+        if (patch.targetWeight !== undefined) {
+            const v = Number(patch.targetWeight);
+            goal.targetWeight = Number.isFinite(v) && v > 0 && v < 1000 ? Math.round(v * 100) / 100 : null;
+        }
+    }, {kind: "weight-goal"});
+}
+
 export function getCountdowns(): Countdown[] {
-    return cached.countdowns.slice();
+    return cached.countdowns.slice().sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return a.order - b.order;
+    });
 }
 
 export function addCountdown(p: IPlannerPlugin, input: Partial<Countdown>): Countdown | null {
@@ -1563,6 +1847,46 @@ export function seedSampleFitnessExercises(p: IPlannerPlugin): number {
         }
     }, {kind: "fitness-seed"});
     return added;
+}
+
+export function applyFitnessPlan(
+    p: IPlannerPlugin,
+    plan: Array<{id: string; name: string; exercises: Array<{name: string; kind: ExerciseKind; sets?: string; weight?: number; targetDistance?: number; targetDuration?: number}>}>,
+): number {
+    let count = 0;
+    mutate(() => {
+        const f = getFitness();
+        for (const item of plan.slice(0, 7)) {
+            const id = String(item.id || "").toUpperCase().slice(0, 4);
+            if (!id) continue;
+            let split = f.splits.find(s => s.id === id);
+            if (!split) {
+                const created: FitnessSplit = {id, name: String(item.name || `训练日 ${id}`).trim().slice(0, 30)};
+                f.splits.push(created);
+                split = created;
+            } else if (item.name) {
+                split.name = String(item.name).trim().slice(0, 30) || split.name;
+            }
+            f.exercises = f.exercises.filter(e => e.split !== id);
+            for (const ex of (item.exercises || []).slice(0, 12)) {
+                const name = String(ex.name || "").trim().slice(0, 60);
+                if (!name) continue;
+                const kind: ExerciseKind = ex.kind === "cardio" ? "cardio" : "strength";
+                const out: FitnessExercise = {
+                    id: newId("fx"), name, split: id, kind,
+                    sets: String(ex.sets || (kind === "cardio" ? "1" : "3x10")).slice(0, 20),
+                    weight: Math.max(0, Math.round((Number(ex.weight) || 0) * 10) / 10),
+                };
+                if (kind === "cardio") {
+                    if (Number(ex.targetDistance) > 0) out.targetDistance = Math.round(Number(ex.targetDistance) * 100) / 100;
+                    if (Number(ex.targetDuration) > 0) out.targetDuration = Math.round(Number(ex.targetDuration));
+                }
+                f.exercises.push(out);
+                count++;
+            }
+        }
+    }, {kind: "fitness-plan"});
+    return count;
 }
 
 export function addWorkoutSession(

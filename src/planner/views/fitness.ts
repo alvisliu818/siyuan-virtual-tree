@@ -4,16 +4,22 @@ import {showMessage} from "siyuan";
 import {ViewCtx} from "../context";
 import {
     addFitnessExercise,
+    addWeightEntry,
     addWorkoutSession,
+    applyFitnessPlan,
     deleteFitnessExercise,
+    deleteWeightEntry,
     deleteWorkoutSession,
     getFitness,
+    getWeight,
     seedSampleFitnessExercises,
+    setWeightGoal,
 } from "../store";
 import {addMonths, todayKey, yearMonthOf} from "../dates";
 import {emptyState, escapeHTML} from "../ui-common";
-import {ExerciseKind, FitnessExercise, WorkoutSession} from "../types";
-import {lineChartSVG} from "../../utils/charts";
+import {ExerciseKind, FitnessExercise, WeightEntry, WorkoutSession} from "../types";
+import {lineChartSVG, ringProgressSVG} from "../../utils/charts";
+import {generateWorkoutPlan} from "../planner-ai";
 
 let fitSplit: string | null = null;
 let fitMonth = yearMonthOf(todayKey());
@@ -113,6 +119,68 @@ export function renderFitness(ctx: ViewCtx): void {
     const selectedExercises = fitness.exercises.filter(e => e.split === fitSplit);
     const splitWorkouts = workouts.filter(w => w.split === fitSplit);
     const last7 = workouts.slice(0, 7).reverse().map(w => ({label: fmtDate(w.date), value: w.duration}));
+
+    // —— 体重管理（Momentum worklife Weight Tracker 按功能并入） ——
+    const weight = getWeight();
+    const weightEntries = weight.entries.slice().sort((a, b) => b.date.localeCompare(a.date) || b.updatedAt - a.updatedAt);
+    // 同一天多次称重取最新一次，按日期升序用于折线与目标进度
+    const byDate = new Map<string, WeightEntry>();
+    for (const e of weight.entries.slice().sort((a, b) => a.updatedAt - b.updatedAt)) byDate.set(e.date, e);
+    const collapsed = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+    const latestWeight = collapsed.length ? collapsed[collapsed.length - 1] : null;
+    const prevWeight = collapsed.length >= 2 ? collapsed[collapsed.length - 2] : null;
+    const wDelta = latestWeight && prevWeight ? Math.round((latestWeight.weight - prevWeight.weight) * 100) / 100 : null;
+    const last7W = collapsed.slice(-7);
+    const ma7 = last7W.length ? Math.round((last7W.reduce((s, e) => s + e.weight, 0) / last7W.length) * 100) / 100 : null;
+    const wPoints = collapsed.slice(-30).map(e => ({label: e.date.slice(5), value: e.weight}));
+    const wGoalStart = weight.goal.startWeight ?? (collapsed.length ? collapsed[0].weight : null);
+    const wGoalTarget = weight.goal.targetWeight;
+    let wProgress = 0;
+    let wReached = false;
+    if (wGoalStart !== null && wGoalTarget !== null && latestWeight) {
+        const totalDiff = wGoalStart - wGoalTarget;
+        const doneDiff = wGoalStart - latestWeight.weight;
+        wProgress = totalDiff === 0 ? (latestWeight.weight === wGoalTarget ? 1 : 0) : Math.max(0, Math.min(1, doneDiff / totalDiff));
+        wReached = totalDiff > 0 ? latestWeight.weight <= wGoalTarget : latestWeight.weight >= wGoalTarget;
+    }
+    const wRemaining = latestWeight && wGoalTarget !== null ? Math.round((latestWeight.weight - wGoalTarget) * 100) / 100 : null;
+    const weightPanelHTML = `<div class="syfe-fit__panel syfe-fit__weight">
+        <div class="syfe-fit__panelhead"><span>体重管理</span><span class="syfe-pl__small">${latestWeight ? `最新 ${latestWeight.weight} kg${wDelta !== null ? ` · 较上次 ${wDelta > 0 ? "+" : ""}${wDelta} kg` : ""}${ma7 !== null ? ` · 7 次均值 ${ma7} kg` : ""}` : "还没有体重记录"}</span></div>
+        <div class="syfe-fit__wgrid">
+            <div class="syfe-fit__wchart">
+                ${wPoints.length >= 2
+        ? lineChartSVG(wPoints, {width: 460, height: 150, color: "#0c8599", unit: " kg"})
+        : emptyState("记录至少 2 次体重", "显示体重变化趋势（同一天多次称重取最新一次）")}
+            </div>
+            <div class="syfe-fit__wside">
+                <div class="syfe-fit__wgoal">
+                    ${ringProgressSVG(wProgress, {size: 72, thickness: 7, color: wReached ? "#2f9e44" : "#0c8599", label: `${Math.round(wProgress * 100)}%`, sub: wReached ? "已达成" : "目标进度"})}
+                    <div class="syfe-fit__wgoalmeta">
+                        <label>起始 <input class="b3-text-field syfe-fit__w80" type="number" step="0.1" id="fit-wg-start" placeholder="kg" value="${wGoalStart ?? ""}"></label>
+                        <label>目标 <input class="b3-text-field syfe-fit__w80" type="number" step="0.1" id="fit-wg-target" placeholder="kg" value="${wGoalTarget ?? ""}"></label>
+                        <button class="b3-button b3-button--outline syfe-pl__minibtn" id="fit-wg-save">保存目标</button>
+                        ${latestWeight && wGoalTarget !== null ? `<span class="syfe-pl__small">${wReached ? "已达成目标" : `距离目标还差 ${Math.abs(wRemaining ?? 0)} kg`}</span>` : ""}
+                    </div>
+                </div>
+                <div class="syfe-fit__wadd">
+                    <div class="syfe-fit__formrow">
+                        <input class="b3-text-field syfe-fit__w120" type="date" id="fit-w-date" value="${escapeHTML(today)}">
+                        <input class="b3-text-field syfe-fit__w90" type="number" step="0.1" min="1" id="fit-w-weight" placeholder="体重 kg">
+                        <input class="b3-text-field syfe-fit__flex" id="fit-w-note" placeholder="备注（可选）">
+                        <button class="b3-button b3-button--outline syfe-pl__minibtn" id="fit-w-add">+ 记录体重</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        ${weightEntries.length
+        ? `<div class="syfe-fit__whist">${weightEntries.slice(0, 12).map(e => `<div class="syfe-fit__wrow">
+                <span class="syfe-fit__wdate">${escapeHTML(e.date)}</span>
+                <b>${e.weight} kg</b>
+                <span class="syfe-pl__small syfe-fit__flex">${escapeHTML(e.note || "")}</span>
+                <button type="button" class="syfe-pl__cardact syfe-pl__danger" data-fit-del-wt="${escapeHTML(e.id)}" title="删除体重记录">🗑</button>
+            </div>`).join("")}</div>`
+        : `<div class="syfe-fit__empty">输入今天的体重，开始追踪变化与目标进度</div>`}
+    </div>`;
     const progressRows = selectedExercises.map(ex => {
         const logs = splitWorkouts
             .flatMap(w => w.exercises.filter(e => e.exercise === ex.name).map(e => ({date: w.date, ...e})))
@@ -133,6 +201,17 @@ export function renderFitness(ctx: ViewCtx): void {
             <button class="b3-button b3-button--text syfe-fit__navbtn" data-fit-nav="1" title="下个月">›</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fit-today>本月</button>
             <span class="fn__flex-1"></span>
+            <select class="b3-select syfe-fit__w90" id="fit-ai-goal" title="训练目标">
+                <option value="general">综合体能</option>
+                <option value="fat_loss">减脂</option>
+                <option value="muscle_gain">增肌</option>
+            </select>
+            <select class="b3-select syfe-fit__w70" id="fit-ai-days" title="每周训练天数">
+                <option value="2">每周 2 天</option>
+                <option value="3" selected>每周 3 天</option>
+                <option value="4">每周 4 天</option>
+            </select>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" id="fit-ai-plan" title="按目标生成训练计划（配置 AI 模型后由 AI 生成，否则使用本地模板）">✨ 生成训练计划</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fit-seed>载入示例动作</button>
         </div>
 
@@ -164,6 +243,8 @@ export function renderFitness(ctx: ViewCtx): void {
         : `<div class="syfe-fit__empty">这个训练日还没有动作，下面添加或载入示例动作</div>`}
             </div>
         </div>
+
+        ${weightPanelHTML}
 
         <div class="syfe-fit__panel">
             <div class="syfe-fit__panelhead"><span>训练计划</span><span class="syfe-pl__small">点训练日卡片切换记录表单</span></div>
@@ -267,6 +348,24 @@ function bindFitnessEvents(ctx: ViewCtx): void {
         showMessage(added ? `已载入 ${added} 个示例动作` : "示例动作已经存在", 2200, "info");
         refresh();
     });
+    q("#fit-ai-plan")?.addEventListener("click", () => {
+        const btn = q("#fit-ai-plan") as HTMLButtonElement | null;
+        const goal = ((q("#fit-ai-goal") as HTMLSelectElement | null)?.value || "general") as "general" | "fat_loss" | "muscle_gain";
+        const days = Number((q("#fit-ai-days") as HTMLSelectElement | null)?.value) || 3;
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = "生成中…";
+        }
+        void generateWorkoutPlan(plugin, goal, days).then(res => {
+            const count = applyFitnessPlan(plugin, res.plan);
+            fitSplit = res.plan[0]?.id || fitSplit;
+            showMessage(`${res.usedAi ? "AI 已生成" : "已按本地模板生成"}训练计划：${res.plan.length} 个训练日、${count} 个动作`, 2600, "info");
+            refresh();
+        }).catch(e => {
+            showMessage(`生成失败：${(e as Error)?.message || e}`, 2600, "error");
+            refresh();
+        });
+    });
 
     container.querySelector(".syfe-fit__calgrid")?.addEventListener("click", (ev) => {
         const cell = (ev.target as HTMLElement).closest("[data-fit-day]") as HTMLElement | null;
@@ -355,6 +454,42 @@ function bindFitnessEvents(ctx: ViewCtx): void {
         const id = del.dataset.fitDelWk || "";
         if (!id) return;
         deleteWorkoutSession(plugin, id);
+        refresh();
+    });
+
+    // 体重管理
+    q("#fit-w-add")?.addEventListener("click", () => {
+        const date = (q("#fit-w-date") as HTMLInputElement | null)?.value || todayKey();
+        const weightVal = Number((q("#fit-w-weight") as HTMLInputElement | null)?.value || 0);
+        const note = (q("#fit-w-note") as HTMLInputElement | null)?.value || "";
+        if (!(weightVal > 0)) {
+            showMessage("请输入有效的体重（kg）", 2000, "error");
+            return;
+        }
+        const entry = addWeightEntry(plugin, {date, weight: weightVal, note});
+        if (!entry) {
+            showMessage("记录体重失败", 2000, "error");
+            return;
+        }
+        showMessage(`已记录体重 ${entry.weight} kg`, 1600, "info");
+        refresh();
+    });
+    q("#fit-wg-save")?.addEventListener("click", () => {
+        const sRaw = (q("#fit-wg-start") as HTMLInputElement | null)?.value || "";
+        const tRaw = (q("#fit-wg-target") as HTMLInputElement | null)?.value || "";
+        setWeightGoal(plugin, {
+            startWeight: sRaw ? Number(sRaw) : null,
+            targetWeight: tRaw ? Number(tRaw) : null,
+        });
+        showMessage("体重目标已更新", 1600, "info");
+        refresh();
+    });
+    container.querySelector(".syfe-fit__whist")?.addEventListener("click", (ev) => {
+        const del = (ev.target as HTMLElement).closest("[data-fit-del-wt]") as HTMLElement | null;
+        if (!del) return;
+        const id = del.dataset.fitDelWt || "";
+        if (!id) return;
+        deleteWeightEntry(plugin, id);
         refresh();
     });
 }

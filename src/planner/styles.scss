@@ -4196,3 +4196,114 @@
     gap: 8px;
     flex-wrap: wrap;
 }
+
+/* ===== 体重管理 ===== */
+.syfe-fit__w80 { width: 80px; min-width: 80px; }
+.syfe-fit__w120 { width: 130px; min-width: 130px; }
+.syfe-fit__wgrid { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+.syfe-fit__wchart { flex: 1; min-width: 240px; }
+.syfe-fit__wside { flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 10px; }
+.syfe-fit__wgoal { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.syfe-fit__wgoalmeta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.syfe-fit__wgoalmeta label { display: inline-flex; align-items: center; gap: 4px; }
+.syfe-fit__whist { margin-top: 10px; border-top: 1px solid var(--b3-border-color); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.syfe-fit__wrow { display: flex; align-items: center; gap: 10px; font-size: 12px; padding: 3px 0; }
+.syfe-fit__wdate { font-variant-numeric: tabular-nums; opacity: 0.75; min-width: 86px; }
+
+/* ===== 任务项目 / 计时 / 分析 ===== */
+.syfe-pl__quickadd { display: flex; align-items: center; gap: 6px; }
+.syfe-pl__quickadd input { flex: 1; }
+.syfe-pl__projbadge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 10px;
+    font-size: 11px;
+    color: var(--proj, #4c8bff);
+    border: 1px solid var(--proj, #4c8bff);
+    background: color-mix(in srgb, var(--proj, #4c8bff) 12%, transparent);
+    white-space: nowrap;
+}
+.syfe-pl__tone--slot { background: rgba(12, 133, 153, 0.12); color: #0c8599; }
+.syfe-pl__timing { color: #e03131; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.syfe-pl__timerbtn { color: #2f9e44; }
+.syfe-pl__cardact.is-active { color: #e03131; }
+.syfe-pl__analytics { display: flex; flex-direction: column; gap: 14px; }
+.syfe-pl__anagrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.syfe-pl__anacard { border: 1px solid var(--b3-border-color); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 7px; background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.04)); }
+.syfe-pl__anahead { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.syfe-pl__anabar { width: 100%; }
+.syfe-pl__anameta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; opacity: 0.82; }
+.syfe-pl__loglist { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto; }
+.syfe-pl__logrow { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-bottom: 1px solid var(--b3-border-color); font-size: 12px; }
+.syfe-pl__logrow:last-child { border-bottom: none; }
+
+/* 项目管理对话框 */
+.syfe-proj__list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.syfe-proj__row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--b3-border-color); border-radius: 8px; font-size: 12px; }
+.syfe-proj__dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.syfe-proj__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ===== 日历周日程 ===== */
+.syfe-pl__weekwrap { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; }
+.syfe-pl__weektimes { flex: none; width: 46px; }
+.syfe-pl__weektimehead { height: 46px; }
+.syfe-pl__weektimeallday { height: 62px; }
+.syfe-pl__weekhour { font-size: 10px; opacity: 0.55; text-align: right; padding-right: 4px; box-sizing: border-box; transform: translateY(-6px); font-variant-numeric: tabular-nums; }
+.syfe-pl__weekcols { display: grid; grid-template-columns: repeat(7, minmax(112px, 1fr)); gap: 4px; flex: 1; min-width: 790px; }
+.syfe-pl__weekcol { border: 1px solid var(--b3-border-color); border-radius: 8px; overflow: hidden; background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.03)); }
+.syfe-pl__weekcol.is-today { border-color: var(--b3-theme-primary, #4c8bff); box-shadow: inset 0 0 0 1px var(--b3-theme-primary, #4c8bff); }
+.syfe-pl__weekcol.is-selected { background: color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 7%, transparent); }
+.syfe-pl__weekhead { height: 46px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; cursor: pointer; border-bottom: 1px solid var(--b3-border-color); font-size: 11px; }
+.syfe-pl__weekhead b { font-size: 15px; }
+.syfe-pl__weekallday { height: 62px; overflow-y: auto; padding: 3px; box-sizing: border-box; border-bottom: 1px solid var(--b3-border-color); display: flex; flex-direction: column; gap: 2px; }
+.syfe-pl__wchip { font-size: 10px; padding: 1px 4px; border-radius: 4px; background: rgba(76, 139, 255, 0.14); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.syfe-pl__wchip.is-cd { background: rgba(130, 87, 201, 0.16); cursor: default; }
+.syfe-pl__wchip.is-done { opacity: 0.5; text-decoration: line-through; }
+.syfe-pl__weeklane { position: relative; }
+.syfe-pl__wblock {
+    position: absolute;
+    left: 3px;
+    right: 3px;
+    box-sizing: border-box;
+    border-left: 3px solid var(--blk, #4c8bff);
+    background: color-mix(in srgb, var(--blk, #4c8bff) 16%, transparent);
+    border-radius: 4px;
+    padding: 2px 4px;
+    font-size: 10px;
+    overflow: hidden;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.25;
+}
+.syfe-pl__wblock:hover { background: color-mix(in srgb, var(--blk, #4c8bff) 26%, transparent); }
+.syfe-pl__wblock.is-done { opacity: 0.45; text-decoration: line-through; }
+.syfe-pl__wblk-time { opacity: 0.7; font-variant-numeric: tabular-nums; }
+.syfe-pl__wblk-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.syfe-pl__weekhint { margin-top: 6px; opacity: 0.65; }
+
+/* ===== 财务智能记账 / AI 分析 ===== */
+.syfe-fin__smartadd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.syfe-fin__smartlabel { font-size: 12px; font-weight: 600; white-space: nowrap; }
+.syfe-fin__ai pre,
+.syfe-fin__aitext,
+.syfe-cockpit__aitext {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.65;
+    margin: 6px 0;
+    padding: 8px 10px;
+    background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.05));
+    border-radius: 6px;
+    max-height: 360px;
+    overflow: auto;
+}
+
+/* ===== 驾驶舱 AI 复盘 ===== */
+.syfe-cockpit__ai { margin-bottom: 12px; }
+.syfe-cockpit__ai .syfe-cockpit__panelhead { flex-wrap: wrap; }
+.syfe-cockpit__ai .syfe-pl__seg { margin-left: 4px; }

@@ -24,10 +24,15 @@ import {addDays, addMonths, dateKey, formatCNFull, todayKey, weekdayCN, yearMont
 import {escapeHTML} from "../ui-common";
 import {donutChartSVG, donutLegendHTML, barChartSVG} from "../../utils/charts";
 import {TaskList} from "../types";
+import {generatePlannerSummary, type SummaryPeriod} from "../planner-ai";
 
 let cockpitBoard = "all";
 let cockpitLimit = 12;
 let cockpitFinKind: "expense" | "income" = "expense";
+let cockpitSummaryPeriod: SummaryPeriod = "day";
+let cockpitSummaryText: string | null = null;
+let cockpitSummaryUsedAi = false;
+let cockpitSummaryBusy = false;
 
 function cleanLabel(s: string): string {
     return s.replace(/^[^\p{L}\p{N}]+/u, "").trim() || s;
@@ -193,6 +198,21 @@ export function renderCockpit(ctx: ViewCtx): void {
                 <span>本月训练 <b>${fitness.workouts.filter(w => w.date.startsWith(monthKey)).length}</b></span>
                 <span>学习卡片 <b>${studies.cards.length}</b></span>
             </div>
+        </div>
+
+        <div class="syfe-cockpit__panel syfe-cockpit__ai">
+            <div class="syfe-cockpit__panelhead">
+                <span>✨ AI 复盘总结</span>
+                <span class="syfe-pl__seg">
+                    ${(["day", "week", "month"] as const).map(p => `<span class="syfe-pl__segitem${cockpitSummaryPeriod === p ? " is-active" : ""}" data-cockpit-period="${p}">${p === "day" ? "日报" : p === "week" ? "周报" : "月报"}</span>`).join("")}
+                </span>
+                <span class="fn__flex-1"></span>
+                ${cockpitSummaryText ? `<button class="b3-button b3-button--outline syfe-pl__minibtn" id="cockpit-ai-copy">复制</button>` : ""}
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" id="cockpit-ai-run">${cockpitSummaryBusy ? "生成中…" : "生成总结"}</button>
+            </div>
+            ${cockpitSummaryText
+        ? `<pre class="syfe-cockpit__aitext">${escapeHTML(cockpitSummaryText)}</pre><div class="syfe-pl__small">${cockpitSummaryUsedAi ? "由当前 AI 模型基于规划器数据生成" : "未配置 AI 模型，已使用本地统计摘要"}</div>`
+        : `<div class="syfe-pl__small">按日 / 周 / 月汇总习惯打卡、任务、专注、财务、健身、热量与体重，生成可复制的复盘总结。</div>`}
         </div>
 
         <div class="syfe-cockpit__donuts">
@@ -385,6 +405,37 @@ function bindCockpitEvents(ctx: ViewCtx, today: string): void {
         const entry = addFinanceEntry(plugin, {kind: cockpitFinKind, amount, category, note, date: today});
         if (entry) showMessage(`已记一笔：${entry.category} ${entry.kind === "income" ? "+" : "-"}${entry.amount}`, 1800, "info");
         refresh();
+    });
+
+    q("#cockpit-ai-copy")?.addEventListener("click", () => {
+        if (!cockpitSummaryText) return;
+        void navigator.clipboard.writeText(cockpitSummaryText)
+            .then(() => showMessage("已复制复盘总结", 1600, "info"))
+            .catch(() => showMessage("复制失败", 2000, "error"));
+    });
+    container.querySelectorAll("[data-cockpit-period]").forEach(el => {
+        el.addEventListener("click", () => {
+            const p = (el as HTMLElement).dataset.cockpitPeriod;
+            if (p === "day" || p === "week" || p === "month") {
+                cockpitSummaryPeriod = p;
+                refresh();
+            }
+        });
+    });
+    q("#cockpit-ai-run")?.addEventListener("click", () => {
+        if (cockpitSummaryBusy) return;
+        cockpitSummaryBusy = true;
+        refresh();
+        void generatePlannerSummary(plugin, cockpitSummaryPeriod).then(res => {
+            cockpitSummaryText = res.text;
+            cockpitSummaryUsedAi = res.usedAi;
+            showMessage(res.usedAi ? "AI 总结已生成" : "已生成本地统计摘要（配置 AI 模型后可增强）", 2000, "info");
+        }).catch((e) => {
+            showMessage(`生成失败：${(e as Error)?.message || e}`, 2400, "error");
+        }).finally(() => {
+            cockpitSummaryBusy = false;
+            refresh();
+        });
     });
 
     // 任务与习惯的点击委托
