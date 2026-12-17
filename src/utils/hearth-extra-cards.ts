@@ -11,6 +11,7 @@ import {sanitizeFilename} from "./heading-tools";
 import {listTemplatesForQuickAdd, renderTemplateForQuickAdd} from "../extensions/templates";
 import {openMarkdownTab} from "../tabs/markdown-tab";
 import {openQuickAddDialog} from "../components/quickadd-dialog";
+import {musicCardHTML, refreshMusicCard, handleMusicCardClick, handleMusicCardInput} from "./music-card";
 import {
     findRepoRoot,
     gitLocalCommit,
@@ -2055,6 +2056,7 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "slideshow": return slideshowHTML();
         case "recent": return recentHTML();
         case "bigcountdown": return bigcountdownHTML();
+        case "music": return musicCardHTML();
         case "templates": return templatesHTML();
         case "pet": return petHTML();
         case "datacore": return datacoreHTML();
@@ -2740,6 +2742,7 @@ async function loadEmbed(): Promise<void> {
 export async function refreshHearthExtraCards(plugin: any): Promise<void> {
     void loadFolders();
     void loadLinks();
+    if (document.querySelector("[data-music-card]")) void refreshMusicCard();
     if (document.querySelector("[data-extra-field='search']")) void runSearch(plugin);
     if (document.querySelector("#syfe-extra-jira")) void refreshJira(false);
     if (document.querySelector("#syfe-extra-pet")) void refreshPet();
@@ -3531,6 +3534,7 @@ function scheduleRecentReload(): void {
 }
 
 export function handleHearthExtraInput(target: HTMLElement): boolean {
+    if (handleMusicCardInput(target)) return true;
     const field = target?.closest?.("[data-extra-field]") as HTMLInputElement | null;
     if (!field) return false;
     const key = field.dataset.extraField || "";
@@ -3778,6 +3782,7 @@ export function handleHearthExtraContextMenu(e: MouseEvent, plugin: any): boolea
 }
 
 export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
+    if (handleMusicCardClick(e, plugin)) return true;
     const el = (e.target as HTMLElement)?.closest?.("[data-extra-action]") as HTMLElement | null;
     if (!el) return false;
     const action = el.dataset.extraAction || "";

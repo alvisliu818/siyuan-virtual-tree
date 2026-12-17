@@ -8,7 +8,7 @@ import {MARKDOWN_TAB_TYPE, getImageMime, getMediaMime} from "../constants";
 import {basename, dirname, sepFor, isSiyuanPath, isRemotePath, isSydocPath, docIdOfSydoc} from "../utils/path";
 import {getDocBlockDOM, sanitizeProtyleDOM} from "../api/block-io";
 import {EditorConfig} from "../types";
-import {createEditor, getCurrentMode} from "../editor/monaco";
+import {createEditor, getCurrentMode, flashEditorLine} from "../editor/monaco";
 import {getModel, saveModel, markDirty, isDirty, consumePendingReveal, onDidReloadModel} from "../editor/model-manager";
 import {readBinaryFile} from "../api/file";
 import {nativeStat} from "../api/native-fs";
@@ -731,7 +731,10 @@ function applyFileRef(tab: MarkdownTabInstance, ref: FileRef): void {
                 if (!ed) return;
                 ed.revealLineInCenter(line);
                 ed.setPosition({lineNumber: line, column: 1});
-                if (focus) ed.focus();
+                if (focus) {
+                    ed.focus();
+                    flashEditorLine(ed, line);
+                }
             };
             setTimeout(() => doReveal(true), 300);
             setTimeout(() => doReveal(false), 1100);
@@ -1577,7 +1580,10 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         if (self._editor !== editor) return;   // 已切走,别对旧编辑器操作
                         editor.revealLineInCenter(revealLine);
                         editor.setPosition({lineNumber: revealLine, column: 1});
-                        if (focus) editor.focus();
+                        if (focus) {
+                            editor.focus();
+                            flashEditorLine(editor, revealLine);
+                        }
                     };
                     setTimeout(() => doReveal(true), 300);
                     setTimeout(() => doReveal(false), 1100);

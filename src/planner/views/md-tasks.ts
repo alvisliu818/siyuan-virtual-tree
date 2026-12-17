@@ -6,6 +6,8 @@ import type {ViewCtx} from "../context";
 import {addDays, dateKey, parseKey, todayKey} from "../dates";
 import {emptyState, escapeHTML} from "../ui-common";
 import {getVisibleMarkdownContent} from "../../tabs/markdown-tab";
+import {readDir, writeFile} from "../../api/file";
+import {sanitizeFilename} from "../../utils/heading-tools";
 import {
     appendMdTask,
     cycleMdTaskPriority,
@@ -29,8 +31,19 @@ import {
 
 type MdView = "inbox" | "today" | "upcoming" | "eisenhower" | "board" | "calendar" | "done";
 type MdQuickFilter = "all" | "today" | "overdue" | "high" | "dated";
+type MdSort = "default" | "due" | "scheduled" | "start" | "priority" | "title" | "status";
 
 const STORAGE_KEY = "md-tasks.json";
+const SORT_KEY = "syfe-md-sort-v1";
+const SORTS: Array<{id: MdSort; label: string}> = [
+    {id: "default", label: "默认排序"},
+    {id: "due", label: "按到期日"},
+    {id: "scheduled", label: "按计划日"},
+    {id: "start", label: "按开始日"},
+    {id: "priority", label: "按优先级"},
+    {id: "title", label: "按标题"},
+    {id: "status", label: "按状态"},
+];
 const VIEWS: {id: MdView; label: string}[] = [
     {id: "inbox", label: "收件箱"},
     {id: "today", label: "今天"},
@@ -51,10 +64,20 @@ interface MdState {
     settings: MdTaskSettings;
     view: MdView;
     quickFilter: MdQuickFilter;
+    sort: MdSort;
     month: string;
     query: string;
     stale: boolean;
     busy: boolean;
+}
+
+function loadSortPref(): MdSort {
+    try {
+        const raw = localStorage.getItem(SORT_KEY) || "";
+        return SORTS.some(s => s.id === raw) ? raw as MdSort : "default";
+    } catch {
+        return "default";
+    }
 }
 
 const state: MdState = {
@@ -67,6 +90,7 @@ const state: MdState = {
     settings: {...DEFAULT_MD_TASK_SETTINGS},
     view: "today",
     quickFilter: "all",
+    sort: loadSortPref(),
     month: "",
     query: "",
     stale: true,
@@ -80,6 +104,118 @@ export function invalidateMdTasks(): void {
 function normalizeDateKey(key: string): string {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key || "");
     return m ? key : todayKey();
+}
+
+/** 任务日期本地化显示：今天/明天/昨天相对词，其余用「M月D日」（跨年带年份）。 */
+function formatTaskDateKey(key: string, today: string): string {
+    if (!key) return "";
+    if (key === today) return "今天";
+    if (key === addDays(today, 1)) return "明天";
+    if (key === addDays(today, -1)) return "昨天";
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+    if (!m) return key;
+    const yearPrefix = m[1] === today.slice(0, 4) ? "" : `${m[1]}年`;
+    return `${yearPrefix}${Number(m[2])}月${Number(m[3])}日`;
+}
+
+const TASK_PRIORITY_RANK: Record<string, number> = {highest: 0, high: 1, medium: 2, low: 3, lowest: 4};
+const TASK_STATUS_RANK: Record<string, number> = {doing: 0, todo: 1, done: 2, cancelled: 3};
+
+function sortTasks(tasks: MdTask[]): MdTask[] {
+    const mode = state.sort;
+    if (!mode || mode === "default") return tasks;
+    const byDate = (pick: (t: MdTask) => string | undefined) => (a: MdTask, b: MdTask): number => {
+        const av = pick(a) || "";
+        const bv = pick(b) || "";
+        if (av && bv) return av.localeCompare(bv);
+        if (av) return -1;
+        if (bv) return 1;
+        return 0;
+    };
+    const copy = tasks.slice();
+    if (mode === "due") copy.sort(byDate(t => t.due));
+    else if (mode === "scheduled") copy.sort(byDate(t => t.scheduled));
+    else if (mode === "start") copy.sort(byDate(t => t.start));
+    else if (mode === "priority") copy.sort((a, b) => {
+        const av = a.priority ? (TASK_PRIORITY_RANK[a.priority] ?? 9) : 9;
+        const bv = b.priority ? (TASK_PRIORITY_RANK[b.priority] ?? 9) : 9;
+        return av - bv;
+    });
+    else if (mode === "title") copy.sort((a, b) => a.title.localeCompare(b.title, "zh-Hans-CN", {numeric: true}));
+    else if (mode === "status") copy.sort((a, b) => (TASK_STATUS_RANK[a.status] ?? 9) - (TASK_STATUS_RANK[b.status] ?? 9));
+    return copy;
+}
+
+function pathDirname(path: string): string {
+    const norm = (path || "").replace(/\\/g, "/");
+    const i = norm.lastIndexOf("/");
+    return i > 0 ? norm.slice(0, i) : "";
+}
+
+function pathBasename(path: string): string {
+    const norm = (path || "").replace(/\\/g, "/");
+    const i = norm.lastIndexOf("/");
+    return i >= 0 ? norm.slice(i + 1) : norm;
+}
+
+/** 从任务创建一篇同目录下的 Markdown 笔记（frontmatter 带 title/due/priority/source）。 */
+async function createNoteFromTask(task: MdTask, plugin: any): Promise<void> {
+    const title = sanitizeFilename(task.title.replace(/\s+/g, " ").trim()).slice(0, 60) || "任务笔记";
+    const dir = pathDirname(task.path);
+    let existing: Set<string> | null = null;
+    try {
+        const entries = await readDir(dir || "/data");
+        existing = new Set((entries || []).map(e => String(e?.name || "").toLowerCase()));
+    } catch {
+        existing = null;
+    }
+    let target = "";
+    const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+    for (let n = 1; n <= 50; n++) {
+        const name = existing
+            ? (n === 1 ? `${title}.md` : `${title}-${n}.md`)
+            : (n === 1 ? `${title}-${stamp}.md` : `${title}-${stamp}-${n}.md`);
+        if (existing && existing.has(name.toLowerCase())) continue;
+        target = dir ? `${dir}/${name}` : name;
+        break;
+    }
+    if (!target) {
+        showMessage("无法创建笔记：同名文件过多", 2600, "error");
+        return;
+    }
+    const fmLines = ["---", `title: "${title.replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"`];
+    if (task.due) fmLines.push(`due: ${task.due}`);
+    if (task.scheduled) fmLines.push(`scheduled: ${task.scheduled}`);
+    if (task.priority) fmLines.push(`priority: ${task.priority}`);
+    if (task.tags.length) fmLines.push(`tags:\n${task.tags.map(tag => `  - ${tag}`).join("\n")}`);
+    fmLines.push(`source: "${pathBasename(task.path).replace(/"/g, "\\\"")}"`, "---");
+    const desc = (task.description || []).map(line => `  ${line}`).join("\n");
+    const body = [
+        "",
+        `# ${task.title}`,
+        "",
+        `- [${task.status === "done" ? "x" : " "}] ${task.title}${task.due ? ` 📅 ${task.due}` : ""}${task.priority ? ` [priority:: ${task.priority}]` : ""}`,
+        desc ? desc : "",
+        "",
+        `来源任务：${pathBasename(task.path)} : ${task.line}`,
+        "",
+    ].filter(x => x !== "").join("\n");
+    try {
+        await writeFile(target, `${fmLines.join("\n")}\n${body}`);
+        showMessage(`已创建笔记：${pathBasename(target)}`, 2200, "info");
+        const anyPlugin = plugin as any;
+        try {
+            if (typeof anyPlugin.openFileAtLine === "function") anyPlugin.openFileAtLine(target, 1);
+            else {
+                const {openMarkdownTab} = await import("../../tabs/markdown-tab");
+                openMarkdownTab(anyPlugin, target);
+            }
+        } catch {
+            // 创建成功但打开失败时保留提示
+        }
+    } catch (e) {
+        showMessage(`创建笔记失败：${e instanceof Error ? e.message : e}`, 4000, "error");
+    }
 }
 
 async function loadSettings(plugin: any): Promise<MdTaskSettings> {
@@ -111,7 +247,8 @@ async function refresh(ctx: ViewCtx): Promise<void> {
 
 function taskMetaHTML(t: MdTask, today: string): string {
     const overdue = mdTaskOverdue(t, today);
-    const dueText = t.due ? (t.due === today ? "今天" : t.due) : "";
+    const dueLabel = t.due ? formatTaskDateKey(t.due, today) : "";
+    const dueText = t.due ? (t.due === today ? "今天" : dueLabel) : "";
     const priorityText = t.priority ? ({
         highest: "最高", high: "高", medium: "中", low: "低", lowest: "最低",
     } as Record<string, string>)[t.priority] : "";
@@ -120,8 +257,9 @@ function taskMetaHTML(t: MdTask, today: string): string {
         return !!dep && dep.status !== "done" && dep.status !== "cancelled";
     });
     return `<div class="syfe-pl__taskmeta">
-        ${dueText ? `<span class="syfe-pl__tone syfe-pl__tone--${overdue ? "overdue" : "normal"}">${escapeHTML(dueText)}</span>` : ""}
-        ${t.scheduled ? `<span class="syfe-pl__metaitem">⏳ ${escapeHTML(t.scheduled)}</span>` : ""}
+        ${dueText ? `<span class="syfe-pl__tone syfe-pl__tone--${overdue ? "overdue" : "normal"}" title="${escapeHTML(t.due || "")}">${escapeHTML(dueText)}</span>` : ""}
+        ${t.scheduled ? `<span class="syfe-pl__metaitem" title="计划日 ${escapeHTML(t.scheduled)}">⏳ ${escapeHTML(formatTaskDateKey(t.scheduled, today))}</span>` : ""}
+        ${t.start ? `<span class="syfe-pl__metaitem" title="开始日 ${escapeHTML(t.start)}">🛫 ${escapeHTML(formatTaskDateKey(t.start, today))}</span>` : ""}
         ${priorityText ? `<span class="syfe-pl__pri syfe-pl__pri--${t.priority === "highest" || t.priority === "high" ? 3 : 2}">${priorityText}</span>` : ""}
         ${t.tags.map(tag => `<span class="syfe-pl__metaitem">#${escapeHTML(tag)}</span>`).join("")}
         ${t.dependsOn.length ? `<span class="syfe-pl__metaitem" title="依赖任务${blockedDeps.length ? `（未完成：${escapeHTML(blockedDeps.join(", "))}）` : "（已全部完成）"}">⛔ ${escapeHTML(t.dependsOn.join(","))}${blockedDeps.length ? " ⏳" : " ✓"}</span>` : ""}
@@ -274,7 +412,7 @@ function applyQuickFilter(tasks: MdTask[], today: string): MdTask[] {
 }
 
 function renderEisenhower(today: string): string {
-    const open = applyQuickFilter(state.tasks.filter(matchesQuery), today)
+    const open = sortTasks(applyQuickFilter(state.tasks.filter(matchesQuery), today))
         .filter(t => t.status === "todo" || t.status === "doing");
     const buckets: Record<number, MdTask[]> = {1: [], 2: [], 3: [], 4: []};
     for (const t of open) buckets[quadrantOf(t, today)].push(t);
@@ -294,7 +432,7 @@ function renderEisenhower(today: string): string {
 }
 
 function filterTasks(view: MdView, today: string): MdTask[] {
-    const tasks = applyQuickFilter(state.tasks.filter(matchesQuery), today);
+    const tasks = sortTasks(applyQuickFilter(state.tasks.filter(matchesQuery), today));
     if (view === "inbox") {
         return tasks.filter(t => t.path === state.settings.inboxPath);
     }
@@ -328,6 +466,7 @@ function renderCalendar(today: string): string {
         list.push(t);
         byDay.set(key, list);
     }
+    byDay.forEach((list, key) => byDay.set(key, sortTasks(list)));
     const cells: string[] = [];
     for (let i = 0; i < firstWeekday; i++) cells.push(`<div class="syfe-md-cal__cell is-empty"></div>`);
     for (let d = 1; d <= daysInMonth; d++) {
@@ -362,7 +501,7 @@ function renderBoard(today: string): string {
         {key: "done", label: "已完成"},
         {key: "cancelled", label: "已取消"},
     ];
-    const visibleTasks = applyQuickFilter(state.tasks.filter(matchesQuery), today);
+    const visibleTasks = sortTasks(applyQuickFilter(state.tasks.filter(matchesQuery), today));
     return `<div class="syfe-pl__board syfe-md-board">${cols.map(c => {
         const list = visibleTasks.filter(t => t.status === c.key);
         return `<div class="syfe-pl__boardcol syfe-md-boardcol" data-md-status="${c.key}">
@@ -471,9 +610,9 @@ function openMdQuick(
         </div>
         <div class="syfe-md-quick__meta">
             ${row("状态", task.status === "todo" ? "待办" : task.status === "doing" ? "进行中" : task.status === "done" ? "已完成" : "已取消")}
-            ${row("到期", task.due || "")}
-            ${row("计划", task.scheduled || "")}
-            ${row("开始", task.start || "")}
+            ${row("到期", task.due ? formatTaskDateKey(task.due, today) : "")}
+            ${row("计划", task.scheduled ? formatTaskDateKey(task.scheduled, today) : "")}
+            ${row("开始", task.start ? formatTaskDateKey(task.start, today) : "")}
             ${row("优先级", task.priority ? (PRIORITY_LABEL[task.priority] || task.priority) : "")}
             ${row("重复", task.recurrence || "")}
             ${row("标签", task.tags.map(t => `#${t}`).join(" "))}
@@ -488,6 +627,7 @@ function openMdQuick(
         </div>
         <label class="syfe-md-quick__lbl">说明（每行一条，写入任务下方缩进列表）</label>
         <textarea class="b3-text-field syfe-md-quick__desc" data-quick-desc rows="3" placeholder="补充说明…">${escapeHTML((task.description || []).join("\n"))}</textarea>
+        <div class="syfe-md-quick__hint">可用 Obsidian Tasks 语法：📅 到期 / ⏳ 计划 / 🛫 开始 / 🔺⏫🔼🔽⏬ 优先级 / 🔁 重复 / 🆔•⛔ 依赖；也支持行内字段 [priority:: high]、[owner:: me]，会显示为字段芯片。</div>
         <div class="syfe-md-quick__acts">
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="toggle">${task.status === "done" ? "恢复未完成" : "标记完成"}</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="due-today">今天</button>
@@ -495,6 +635,7 @@ function openMdQuick(
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="postpone">顺延</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="priority">优先级</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="open">打开原文</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="note">新建笔记</button>
             <button class="b3-button syfe-pl__minibtn" data-quick-act="save-desc">保存说明</button>
         </div>`;
     document.body.appendChild(pop);
@@ -530,6 +671,11 @@ function openMdQuick(
         if (act === "open") {
             closeMdQuick();
             openSource(task);
+            return;
+        }
+        if (act === "note") {
+            closeMdQuick();
+            void createNoteFromTask(task, ctx.plugin);
             return;
         }
         if (act === "save-desc") {
@@ -624,7 +770,9 @@ export function renderMdTasksView(ctx: ViewCtx): void {
     const filterRow = document.createElement("div");
     filterRow.className = "syfe-md-filters";
     filterRow.innerHTML = quickFilters.map(f =>
-        `<button type="button" class="syfe-md-filter${state.quickFilter === f.id ? " is-active" : ""}" data-md-filter="${f.id}">${f.label}</button>`).join("");
+        `<button type="button" class="syfe-md-filter${state.quickFilter === f.id ? " is-active" : ""}" data-md-filter="${f.id}">${f.label}</button>`).join("")
+        + `<span class="fn__flex-1"></span><select class="b3-select syfe-md-sort" data-md-sort title="任务排序方式">${SORTS.map(s =>
+            `<option value="${s.id}"${state.sort === s.id ? " selected" : ""}>${s.label}</option>`).join("")}</select>`;
     host.appendChild(filterRow);
     if (state.loaded) {
         const openTasks = state.tasks.filter(t => t.status === "todo" || t.status === "doing");
@@ -892,6 +1040,10 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         });
         menu.addSeparator();
         menu.addItem({
+            label: "从任务新建笔记",
+            click: () => void createNoteFromTask(task, plugin),
+        });
+        menu.addItem({
             label: "复制任务",
             click: () => {
                 void navigator.clipboard.writeText(task.raw).then(
@@ -905,6 +1057,14 @@ export function renderMdTasksView(ctx: ViewCtx): void {
 
     host.addEventListener("change", (ev) => {
         const input = ev.target as HTMLInputElement;
+        const sortSel = input?.closest?.("[data-md-sort]") as HTMLSelectElement | null;
+        if (sortSel) {
+            const next = sortSel.value as MdSort;
+            state.sort = SORTS.some(s => s.id === next) ? next : "default";
+            try { localStorage.setItem(SORT_KEY, state.sort); } catch { /* ignore */ }
+            renderMdTasksView(ctx);
+            return;
+        }
         const qn = Number(input?.dataset?.mdQcolor || 0);
         if (!qn || qn < 1 || qn > 4) return;
         const v = String(input.value || "");

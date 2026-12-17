@@ -6,6 +6,7 @@ import {EditorConfig, SearchResult} from "../types";
 import {readDir, readTextFile} from "../api/file";
 import {joinPath, extname, dirname, isRemotePath} from "../utils/path";
 import {openFileTab, IPluginForTab} from "../tabs/editor-tab";
+import {flashEditorLine} from "../editor/monaco";
 import {openImageTab} from "../tabs/image-tab";
 import {openOfficeTab} from "../tabs/office-tab";
 import {openDocxPreviewTab} from "../tabs/docx-preview-tab";
@@ -270,6 +271,7 @@ function revealInFile(plugin: IPluginForSearch, path: string, lineNo: number): v
             setTimeout(() => {
                 editor.revealLineInCenter(lineNo);
                 editor.setPosition({lineNumber: lineNo, column: 1});
+                flashEditorLine(editor, lineNo);
             }, 50);
         }
     }

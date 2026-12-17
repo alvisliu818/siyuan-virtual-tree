@@ -4440,3 +4440,7 @@
 @media (max-width: 760px) {
     .syfe-md-eisen { grid-template-columns: minmax(0, 1fr); }
 }
+/* 0.6.145：任务排序下拉 + 日期/格式提示 */
+.syfe-md-sort { flex: none; width: auto; min-width: 108px; font-size: 12px; padding-top: 2px; padding-bottom: 2px; }
+.syfe-md-quick__hint { font-size: 11px; line-height: 1.45; color: var(--b3-theme-on-surface-light, #888); margin: -2px 0 4px; }
+.syfe-md-filters .syfe-md-sort { margin-left: 2px; }
