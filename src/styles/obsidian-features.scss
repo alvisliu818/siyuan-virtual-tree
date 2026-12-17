@@ -593,6 +593,10 @@
 .syfe-canvas__pdf-ann-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .syfe-canvas__pdf-badge { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, #d93025 14%, transparent); color: #c5221f; }
 .syfe-canvas__pdf-ann .syfe-canvas__node-meta { margin-top: 0; }
+.syfe-canvas__node--pdfpage .syfe-canvas__node-body { padding: 0; display: flex; overflow: hidden; }
+.syfe-canvas__pdf-page { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #fff; }
+.syfe-canvas__pdf-page canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+.syfe-canvas__pdf-page-loading, .syfe-canvas__pdf-page-error { padding: 8px; font-size: 11px; text-align: center; opacity: .65; color: var(--b3-theme-on-surface); }
 .syfe-canvas__node.is-below-breakpoint .syfe-canvas__node-body { position: relative; }
 .syfe-canvas__node.is-below-breakpoint .syfe-canvas__node-body > * { visibility: hidden !important; }
 .syfe-canvas__node.is-below-breakpoint .syfe-canvas__node-body::after { content: "缩放低于断点"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--b3-theme-on-surface-variant, #9aa0a6); text-align: center; padding: 6px; }

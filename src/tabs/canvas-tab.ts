@@ -12,6 +12,7 @@ import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {CANVAS_TAB_TYPE} from "../constants";
 import {basename, dirname, joinPath} from "../utils/path";
 import {readDir, readTextFile, writeFile} from "../api/file";
+import {openPdf} from "../utils/pdf-extract";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
@@ -178,6 +179,10 @@ interface CanvasUiSettings {
     presentDirectionalNav: boolean;
     presentFullscreenEnabled: boolean;
     combineCustomStylesInDropdown: boolean;
+    pdfAnnotationFeatureEnabled: boolean;
+    pdfPagesGap: number;
+    pdfPageSizeFactor: number;
+    pdfPageResolution: number;
 }
 
 const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
@@ -218,6 +223,10 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     presentDirectionalNav: true,
     presentFullscreenEnabled: true,
     combineCustomStylesInDropdown: false,
+    pdfAnnotationFeatureEnabled: false,
+    pdfPagesGap: 60,
+    pdfPageSizeFactor: 1.5,
+    pdfPageResolution: 1.5,
 };
 
 function loadCanvasUiSettings(): CanvasUiSettings {
@@ -275,6 +284,10 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             presentDirectionalNav: raw.presentDirectionalNav === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentDirectionalNav : !!raw.presentDirectionalNav,
             presentFullscreenEnabled: raw.presentFullscreenEnabled === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentFullscreenEnabled : !!raw.presentFullscreenEnabled,
             combineCustomStylesInDropdown: !!raw.combineCustomStylesInDropdown,
+            pdfAnnotationFeatureEnabled: !!raw.pdfAnnotationFeatureEnabled,
+            pdfPagesGap: Number.isFinite(Number(raw.pdfPagesGap)) ? Math.max(0, Math.min(400, Math.round(Number(raw.pdfPagesGap)))) : DEFAULT_CANVAS_UI_SETTINGS.pdfPagesGap,
+            pdfPageSizeFactor: Number.isFinite(Number(raw.pdfPageSizeFactor)) ? Math.max(0.25, Math.min(4, Math.round(Number(raw.pdfPageSizeFactor) * 100) / 100)) : DEFAULT_CANVAS_UI_SETTINGS.pdfPageSizeFactor,
+            pdfPageResolution: Number.isFinite(Number(raw.pdfPageResolution)) ? Math.max(0.25, Math.min(4, Math.round(Number(raw.pdfPageResolution) * 100) / 100)) : DEFAULT_CANVAS_UI_SETTINGS.pdfPageResolution,
         };
     } catch {
         return {...DEFAULT_CANVAS_UI_SETTINGS};
@@ -621,6 +634,49 @@ function canvasNodeInsideGroup(group: CanvasNode, node: CanvasNode): boolean {
     const cx = node.x + node.width / 2;
     const cy = node.y + node.height / 2;
     return cx >= group.x && cx <= group.x + group.width && cy >= group.y && cy <= group.y + group.height;
+}
+
+/** 从 Canvas 文件节点的 subpath（如 #page=2&pinned=true）提取 PDF 页码。 */
+function pdfPageNumberFromSubpath(subpath?: string): number | null {
+    const m = String(subpath || "").match(/(?:^|[#&?])page=(\d+)/i);
+    if (!m) return null;
+    const n = Number(m[1]);
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : null;
+}
+
+function pdfSubpathPinned(subpath?: string): boolean {
+    return /(?:^|[#&?])pinned=true(?:$|[&#])/i.test(String(subpath || ""));
+}
+
+function isPdfPagePreviewNode(node: CanvasNode): boolean {
+    return node.type === "file" && /\.pdf$/i.test(node.file || "") && !!pdfPageNumberFromSubpath(node.subpath) && pdfSubpathPinned(node.subpath);
+}
+
+function pdfSubpathWithPinned(subpath: string | undefined, pinned: boolean): string | undefined {
+    const raw = String(subpath || "").trim();
+    if (!raw) return subpath;
+    const hashIndex = raw.indexOf("#");
+    const prefix = hashIndex >= 0 ? raw.slice(0, hashIndex) : "";
+    const body = hashIndex >= 0 ? raw.slice(hashIndex + 1) : raw.replace(/^[?&]+/, "");
+    const parts = body.split("&").filter(Boolean).filter((p) => !/^pinned=/i.test(p));
+    if (pinned) parts.push("pinned=true");
+    const joined = parts.join("&");
+    if (!joined) return prefix || undefined;
+    return hashIndex >= 0 ? `${prefix}#${joined}` : `#${joined}`;
+}
+
+const canvasPdfDocCache = new Map<string, Promise<any>>();
+
+function loadCanvasPdfDoc(target: string): Promise<any> {
+    let pending = canvasPdfDocCache.get(target);
+    if (!pending) {
+        pending = openPdf(target).then((r) => r.doc);
+        pending.catch(() => {
+            if (canvasPdfDocCache.get(target) === pending) canvasPdfDocCache.delete(target);
+        });
+        canvasPdfDocCache.set(target, pending);
+    }
+    return pending;
 }
 
 /** 折叠分组内部被隐藏的普通节点 id 集合（节点仍保留在 JSON 中，展开即恢复）。 */
@@ -1450,6 +1506,15 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                             <option value="astar"${current.defaultEdgeShape === "astar" ? " selected" : ""}>A* 避障折线</option>
                         </select>
                     </label>
+                    <label class="syfe-canvas__export-row"><span>PDF 整份页面节点间距 (px)</span>
+                        <input class="b3-text-field" type="number" min="0" max="400" step="1" data-role="canvas-set-pdf-gap" value="${current.pdfPagesGap}" />
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>PDF 页面节点显示倍率</span>
+                        <input class="b3-text-field" type="number" min="0.25" max="4" step="0.05" data-role="canvas-set-pdf-size" value="${current.pdfPageSizeFactor}" />
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>PDF 页面预览渲染倍率</span>
+                        <input class="b3-text-field" type="number" min="0.25" max="4" step="0.05" data-role="canvas-set-pdf-res" value="${current.pdfPageResolution}" />
+                    </label>
                 </div>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-inherit"${current.inheritEdgeColor ? " checked" : ""} /><span>新连线继承起点节点颜色（优先于默认连线颜色）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-snap"${current.autoResizeSnapGrid ? " checked" : ""} /><span>自动适应文本高度时吸附 24px 网格</span></label>
@@ -1465,6 +1530,8 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-dir"${current.presentDirectionalNav ? " checked" : ""} /><span>演示方向键按空间方向跳转最近一页（关闭则按顺序上一页/下一页）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-fs"${current.presentFullscreenEnabled ? " checked" : ""} /><span>演示允许切换全屏（F 键与全屏按钮）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-combine-styles"${current.combineCustomStylesInDropdown ? " checked" : ""} /><span>自定义样式合并为单一入口（关闭时右键菜单按属性逐项循环切换）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pdf-enable"${current.pdfAnnotationFeatureEnabled ? " checked" : ""} /><span>启用 PDF 页面固定与整份 PDF 页面导入画布（PDF 文件节点右键菜单）</span></label>
+                <div class="syfe-canvas__settings-note">PDF 文件节点带有 <code>#page=N&pinned=true</code> 子路径时，会在画布节点内渲染该页 PDF 预览；右键 PDF 文件节点可一键导入整份 PDF 的每一页为可批注页面节点（按上方向距与倍率竖向排列）。</div>
                 <div class="syfe-canvas__settings-note">自定义节点/连线样式属性通过 CSS 片段注释定义：<code>/* @advanced-canvas-node-style ... */</code> 或 <code>/* @advanced-canvas-edge-style ... */</code>（支持 YAML 或 JSON 配置，选项值会写入 styleAttributes 并映射为 data-style-* 属性）。</div>
                 <div class="syfe-canvas__settings-note">设置保存在本机。新建默认样式与尺寸限制仅影响之后创建/调整的节点与连线；固定字号、只读隐藏网格与演示参数立即生效。</div>
             </div>
@@ -1484,6 +1551,10 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
         const num = (role: string, fallback: number, min: number, max: number) => {
             const n = Number(q(role)?.value);
             return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+        };
+        const numFloat = (role: string, fallback: number, min: number, max: number) => {
+            const n = Number(q(role)?.value);
+            return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n * 100) / 100)) : fallback;
         };
         dialog.element.querySelector('[data-act="cancel"]')?.addEventListener("click", () => finish(null));
         dialog.element.querySelector('[data-act="ok"]')?.addEventListener("click", () => {
@@ -1534,6 +1605,10 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 presentDirectionalNav: !!(q("canvas-set-pres-dir") as HTMLInputElement | null)?.checked,
                 presentFullscreenEnabled: !!(q("canvas-set-pres-fs") as HTMLInputElement | null)?.checked,
                 combineCustomStylesInDropdown: !!(q("canvas-set-combine-styles") as HTMLInputElement | null)?.checked,
+                pdfAnnotationFeatureEnabled: !!(q("canvas-set-pdf-enable") as HTMLInputElement | null)?.checked,
+                pdfPagesGap: num("canvas-set-pdf-gap", current.pdfPagesGap, 0, 400),
+                pdfPageSizeFactor: numFloat("canvas-set-pdf-size", current.pdfPageSizeFactor, 0.25, 4),
+                pdfPageResolution: numFloat("canvas-set-pdf-res", current.pdfPageResolution, 0.25, 4),
             };
             finish(next);
         });
@@ -2125,6 +2200,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     return `<div class="syfe-canvas__group-label"><button class="syfe-canvas__collapse" data-collapse-group="${escapeHtml(node.id)}" title="${node.collapsed ? "展开分组" : "折叠分组"}">${node.collapsed ? "▸" : "▾"}</button><span class="syfe-canvas__group-title">${escapeHtml(node.label || "分组")}</span>${node.collapsed ? `<span class="syfe-canvas__group-count">${count} 项</span>` : ""}</div>`;
                 }
                 if (node.type === "file") {
+                    if (isPdfPagePreviewNode(node)) {
+                        const pageNum = pdfPageNumberFromSubpath(node.subpath)!;
+                        return `<div class="syfe-canvas__pdf-page" data-pdf-page="${pageNum}"><div class="syfe-canvas__pdf-page-loading">正在渲染 PDF 第 ${pageNum} 页…</div></div>`;
+                    }
                     const isCanvasFile = /\.canvas$/i.test(node.file || "");
                     const portal = isCanvasFile && node.portal !== false;
                     return `<div class="syfe-canvas__node-title">${escapeHtml(basename(node.file || "未指定文件"))}${portal ? `<span class="syfe-canvas__portal-badge">门户</span>` : ""}</div>
@@ -2342,6 +2421,92 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 container.innerHTML = buildCanvasSVG(targetData, false, {padding: 12});
             };
 
+            const hydratePdfPagePreview = async (node: CanvasNode, container: HTMLElement) => {
+                if (!node.file) return;
+                const target = resolveCanvasFilePath(path, node.file);
+                const pageNum = pdfPageNumberFromSubpath(node.subpath);
+                if (!target || !pageNum) return;
+                try {
+                    const doc = await loadCanvasPdfDoc(target);
+                    if (!container.isConnected) return;
+                    if (pageNum > Math.max(1, Number(doc?.numPages) || 1)) throw new Error("页码超出范围");
+                    const page = await doc.getPage(pageNum);
+                    const resolution = Math.max(0.25, Math.min(4, canvasUiSettings.pdfPageResolution));
+                    const viewport = page.getViewport({scale: resolution});
+                    const canvasEl = document.createElement("canvas");
+                    canvasEl.width = Math.max(1, Math.ceil(viewport.width));
+                    canvasEl.height = Math.max(1, Math.ceil(viewport.height));
+                    const ctx = canvasEl.getContext("2d");
+                    if (!ctx) throw new Error("无法创建画布上下文");
+                    await page.render({canvasContext: ctx, viewport}).promise;
+                    if (!container.isConnected) return;
+                    container.innerHTML = "";
+                    container.appendChild(canvasEl);
+                } catch (e) {
+                    if (container.isConnected) {
+                        container.innerHTML = `<div class="syfe-canvas__pdf-page-error">PDF 第 ${pageNum} 页预览失败${e instanceof Error && e.message ? `：${escapeHtml(e.message)}` : ""}</div>`;
+                    }
+                }
+            };
+
+            const insertPdfPagesAsNodes = async (source: CanvasNode) => {
+                if (readOnly || !/\.pdf$/i.test(source.file || "")) return;
+                const target = resolveCanvasFilePath(path, source.file || "");
+                if (!target) return;
+                showMessage("正在解析 PDF 页面…", 1600, "info");
+                try {
+                    const doc = await loadCanvasPdfDoc(target);
+                    if (disposed) return;
+                    const total = Math.max(0, Number(doc?.numPages) || 0);
+                    if (!total) {
+                        showMessage("PDF 没有可导入的页面", 2400, "error");
+                        return;
+                    }
+                    const cfg = canvasUiSettings;
+                    const gap = Math.max(0, Math.round(cfg.pdfPagesGap));
+                    const factor = Math.max(0.25, Math.min(4, cfg.pdfPageSizeFactor));
+                    const dims: {w: number; h: number}[] = [];
+                    for (let i = 1; i <= total; i++) {
+                        const page = await doc.getPage(i);
+                        if (disposed) return;
+                        const base = page.getViewport({scale: 1});
+                        let w = Math.max(60, Math.round(base.width * factor));
+                        let h = Math.max(40, Math.round(base.height * factor));
+                        if (cfg.maxNodeWidth > 0 && w > cfg.maxNodeWidth) {
+                            const ratio = cfg.maxNodeWidth / w;
+                            w = cfg.maxNodeWidth;
+                            h = Math.max(40, Math.round(h * ratio));
+                        }
+                        dims.push({w, h});
+                    }
+                    const center = centerWorld(0, 0);
+                    const totalH = dims.reduce((sum, d) => sum + d.h, 0) + gap * Math.max(0, dims.length - 1);
+                    let y = center.y - totalH / 2;
+                    const pageNodes: CanvasNode[] = dims.map((d, i) => {
+                        const node: CanvasNode = {
+                            id: newId("n"),
+                            type: "file",
+                            x: Math.round(center.x - d.w / 2),
+                            y: Math.round(y),
+                            width: d.w,
+                            height: d.h,
+                            file: source.file,
+                            subpath: `#page=${i + 1}&pinned=true`,
+                        };
+                        y += d.h + gap;
+                        return node;
+                    });
+                    data.nodes.unshift(...pageNodes);
+                    selected = new Set(pageNodes.map((n) => n.id));
+                    selectedEdge = null;
+                    markDirty();
+                    renderAll();
+                    showMessage(`已将 ${pageNodes.length} 页 PDF 导入画布`, 2400, "info");
+                } catch (e) {
+                    showMessage(`导入 PDF 页面失败：${(e as Error)?.message || e}`, 4200, "error");
+                }
+            };
+
             const renderNodes = () => {
                 nodeLayer.innerHTML = "";
                 nodeEls.clear();
@@ -2352,7 +2517,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     .sort((a, b) => (a.type === "group" ? 0 : 1) - (b.type === "group" ? 0 : 1));
                 for (const node of ordered) {
                     const el = document.createElement("div");
-                    el.className = `syfe-canvas__node syfe-canvas__node--${node.type}${selected.has(node.id) ? " is-selected" : ""}${connectFrom === node.id ? " is-connect-from" : ""}${node.type === "group" && node.collapsed ? " is-collapsed" : ""}`;
+                    el.className = `syfe-canvas__node syfe-canvas__node--${node.type}${isPdfPagePreviewNode(node) ? " syfe-canvas__node--pdfpage" : ""}${selected.has(node.id) ? " is-selected" : ""}${connectFrom === node.id ? " is-connect-from" : ""}${node.type === "group" && node.collapsed ? " is-collapsed" : ""}`;
                     el.dataset.nodeId = node.id;
                     applyStyleAttributesToElement(el, node.styleAttributes);
                     if (node.type !== "group") el.dataset.shape = node.shape || "rectangle";
@@ -2422,6 +2587,18 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                                 });
                                 showMessage(`已添加 PDF 批注卡：${basename(node.file || "PDF")} 第 ${created.pdfAnnotation.page} 页`, 1800, "info");
                             })()});
+                            if (canvasUiSettings.pdfAnnotationFeatureEnabled) {
+                                const pageNum = pdfPageNumberFromSubpath(node.subpath);
+                                if (pageNum) {
+                                    const pinned = pdfSubpathPinned(node.subpath);
+                                    menu.addItem({id: "pdf-pin-page", label: pinned ? `取消固定 PDF 第 ${pageNum} 页预览` : `固定 PDF 第 ${pageNum} 页为页面预览`, click: () => {
+                                        node.subpath = pdfSubpathWithPinned(node.subpath, !pinned);
+                                        markDirty();
+                                        renderAll();
+                                    }});
+                                }
+                                menu.addItem({id: "pdf-import-pages", label: "将整份 PDF 页面导入画布", click: () => void insertPdfPagesAsNodes(node)});
+                            }
                         }
                         if (node.pdfAnnotation) {
                             menu.addItem({id: "pdf-edit", label: "编辑 PDF 批注内容…", click: () => void (async () => {
@@ -2532,6 +2709,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     nodeEls.set(node.id, el);
                     const portalEl = el.querySelector(".syfe-canvas__portal") as HTMLElement | null;
                     if (portalEl) void hydratePortalPreview(node, portalEl);
+                    const pdfPageEl = el.querySelector(".syfe-canvas__pdf-page") as HTMLElement | null;
+                    if (pdfPageEl) void hydratePdfPagePreview(node, pdfPageEl);
                 }
             };
 
@@ -3734,7 +3913,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const ordered = [...list].sort((a, b) => (a.type === "group" ? 0 : 1) - (b.type === "group" ? 0 : 1));
                     for (const node of ordered) {
                         const el = document.createElement("div");
-                        el.className = `syfe-canvas__node syfe-canvas__node--${node.type}`;
+                        el.className = `syfe-canvas__node syfe-canvas__node--${node.type}${isPdfPagePreviewNode(node) ? " syfe-canvas__node--pdfpage" : ""}`;
                         applyStyleAttributesToElement(el, node.styleAttributes);
                         el.style.left = `${node.x}px`;
                         el.style.top = `${node.y}px`;
@@ -3745,11 +3924,17 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         if (node.type !== "group") el.dataset.shape = node.shape || "rectangle";
                         el.dataset.border = node.border || "solid";
                         if (node.textAlign === "center" || node.textAlign === "right") el.style.textAlign = node.textAlign;
+                        el.dataset.nodeId = node.id;
                         el.innerHTML = `<div class="syfe-canvas__node-body">${renderNodeBody(node)}</div>`;
                         world.appendChild(el);
                     }
                     viewport.innerHTML = "";
                     viewport.appendChild(world);
+                    world.querySelectorAll(".syfe-canvas__pdf-page").forEach((host) => {
+                        const id = host.closest(".syfe-canvas__node")?.getAttribute("data-node-id");
+                        const n = id ? nodeById(id) : null;
+                        if (n) void hydratePdfPagePreview(n, host as HTMLElement);
+                    });
                     if (animateSlide) world.classList.add("is-slide-enter");
                     const rect = viewport.getBoundingClientRect();
                     const bw = Math.max(1, maxX - minX);
