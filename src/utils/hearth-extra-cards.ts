@@ -1,8 +1,9 @@
 // Hearth 扩展卡片：文件夹 / 书签 / 搜索 / 今日笔记 / 周期笔记 / 双链 / 目标 / 专注 /
 // 日程 / 间隔重复 / Git / 词典 / 网页 / 文件预览 / 幻灯片 / 模板 / 宠物，以及外部数据源（天气/RSS/行情）。
-import {Dialog, showMessage} from "siyuan";
+import {Dialog, Menu, showMessage} from "siyuan";
 import {mkdir, querySQL, readTextFile, writeFile} from "../api/file";
 import {openSiyuanDoc} from "../components/entry-menu";
+import {showDocMenu} from "../components/doc-menu";
 import {basename, dirname, joinPath, normalizePath} from "./path";
 import {getWorkspacePath} from "./system-path";
 import {sanitizeFilename} from "./heading-tools";
@@ -67,6 +68,9 @@ import {
     refreshIcs,
     refreshMarket,
     refreshRss,
+    markAllRssRead,
+    openRssEntry,
+    openRssReader,
     refreshTension,
     refreshWeather,
     rerenderMarketFromCache,
@@ -74,6 +78,7 @@ import {
     rerenderWeatherFromCache,
     rssCardInnerHTML,
     tensionCardInnerHTML,
+    toggleRssUnreadOnly,
     weatherAstroCardInnerHTML,
     weatherCardInnerHTML,
 } from "./hearth-extra-feeds";
@@ -1667,8 +1672,13 @@ function renderFolders(rows: any[]): void {
     const all = (rows || []).map(r => ({
         id: String(r?.id || ""),
         title: String(r?.content || ""),
+        box: String(r?.box || ""),
         segs: String(r?.hpath || "").split("/").filter(Boolean),
     }));
+    const pathToDoc = new Map<string, {id: string; box: string; title: string}>();
+    for (const d of all) {
+        if (d.id) pathToDoc.set(d.segs.join("/"), {id: d.id, box: d.box, title: d.title});
+    }
     const rawCurrent = String(readLS(LS.folderPath) || "").replace(/^\/+|\/+$/g, "");
     const curSegs = rawCurrent ? rawCurrent.split("/").filter(Boolean) : [];
     const prefixOk = (segs: string[]) => curSegs.every((s, i) => segs[i] === s);
@@ -1703,7 +1713,8 @@ function renderFolders(rows: any[]): void {
     const crumbs = [`<button class="syfe-folder-crumb${curSegs.length === 0 ? " is-current" : ""}" data-extra-action="folder-enter" data-folder="">🏠 全部</button>`];
     curSegs.forEach((seg, i) => {
         const path = curSegs.slice(0, i + 1).join("/");
-        crumbs.push(`<span class="syfe-folder-sep">/</span><button class="syfe-folder-crumb${i === curSegs.length - 1 ? " is-current" : ""}" data-extra-action="folder-enter" data-folder="${escAttr(path)}">${esc(seg)}</button>`);
+        const folderDoc = pathToDoc.get(path);
+        crumbs.push(`<span class="syfe-folder-sep">/</span><button class="syfe-folder-crumb${i === curSegs.length - 1 ? " is-current" : ""}" data-extra-action="folder-enter" data-folder="${escAttr(path)}" data-folder-doc-id="${escAttr(folderDoc?.id || "")}" data-folder-name="${escAttr(seg)}">${esc(seg)}</button>`);
     });
     const up = curSegs.length
         ? `<button class="syfe-folder-up" data-extra-action="folder-enter" data-folder="${escAttr(curSegs.slice(0, -1).join("/"))}" title="返回上一级">↑ 上一级</button>`
@@ -1712,7 +1723,8 @@ function renderFolders(rows: any[]): void {
     const subs = Array.from(subMap.entries()).sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0], "zh-CN"));
     const subRows = subs.slice(0, 12).map(([name, info]) => {
         const path = curSegs.concat(name).join("/");
-        return `<div class="syfe-start__dash-row syfe-folder-row" data-extra-action="folder-enter" data-folder="${escAttr(path)}" title="进入 ${escAttr(name)}">
+        const folderDoc = pathToDoc.get(path);
+        return `<div class="syfe-start__dash-row syfe-folder-row" data-extra-action="folder-enter" data-folder="${escAttr(path)}" data-folder-doc-id="${escAttr(folderDoc?.id || "")}" data-folder-name="${escAttr(name)}" title="进入 ${escAttr(name)}">
             <span class="syfe-start__dash-doc">📁 ${esc(name)}</span>
             <span class="syfe-start__dash-time">${info.count} 篇</span>
         </div>`;
@@ -1730,7 +1742,7 @@ function renderFolders(rows: any[]): void {
 
 async function loadFolders(): Promise<void> {
     try {
-        const rows = await querySQL("SELECT id, content, hpath FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT 800");
+        const rows = await querySQL("SELECT id, content, hpath, box FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT 800");
         renderFolders(rows || []);
     } catch (e) {
         setHTML("syfe-extra-folders", `<div class="syfe-start__dash-empty">文件夹读取失败：${esc((e as Error)?.message || e)}</div>`);
@@ -2744,6 +2756,8 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     else if (key === "weatherCity") writeLS(FEED_LS.weatherCity, field.value);
     else if (key === "weatherStyle") { writeLS(FEED_LS.weatherStyle, field.value); rerenderWeatherFromCache(); }
     else if (key === "rssUrl") writeLS(FEED_LS.rssUrl, field.value);
+    else if (key === "rssOpenMode") writeLS(FEED_LS.rssOpenMode, field.value);
+    else if (key === "rssImages") writeLS(FEED_LS.rssImages, field.value);
     else if (key === "marketSymbols") writeLS(FEED_LS.marketSymbols, field.value);
     else if (key === "marketView") { writeLS(FEED_LS.marketView, field.value); rerenderMarketFromCache(); }
     else if (key === "marketColorMode") { writeLS(FEED_LS.marketColorMode, field.value); rerenderMarketFromCache(); }
@@ -2885,6 +2899,39 @@ function operonAddTask(plugin: any): void {
     }
 }
 
+// Folder 卡片文件/文件夹行与面包屑的右键菜单（对应 Hearth 3.5 explorer 菜单）：
+// 有对应思源文档的节点复用 showDocMenu（打开/新建子文档/复制/导出/导入/重命名/移动/删除/固定/收藏），
+// 文件夹节点额外提供「进入文件夹」；无底层文档的虚拟路径至少提供进入。
+export function handleHearthExtraContextMenu(e: MouseEvent, plugin: any): boolean {
+    const target = e.target as HTMLElement | null;
+    const row = target?.closest?.(".syfe-folder-file, .syfe-folder-row, .syfe-folder-crumb") as HTMLElement | null;
+    if (!row) return false;
+    const isFolder = !row.classList.contains("syfe-folder-file");
+    const docId = row.dataset.docId || row.dataset.folderDocId || "";
+    const folderPath = row.dataset.folder || "";
+    if (!docId && !folderPath) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    const name = row.dataset.folderName || row.getAttribute("title") || (row.textContent || "").replace(/^📁\s*/, "").trim();
+    const enter = () => { writeLS(LS.folderPath, folderPath); void loadFolders(); };
+    if (docId) {
+        showDocMenu({
+            x: e.clientX,
+            y: e.clientY,
+            plugin,
+            docId,
+            name,
+            extra: isFolder ? [{icon: "iconFolder", label: "进入文件夹", click: enter}] : undefined,
+            onAfter: () => { void loadFolders(); },
+        });
+    } else if (isFolder) {
+        const menu = new Menu();
+        menu.addItem({icon: "iconFolder", label: "进入文件夹", click: enter});
+        menu.open({x: e.clientX, y: e.clientY});
+    }
+    return true;
+}
+
 export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     const el = (e.target as HTMLElement)?.closest?.("[data-extra-action]") as HTMLElement | null;
     if (!el) return false;
@@ -2981,6 +3028,23 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "rss-refresh") {
         void refreshRss();
+        return true;
+    }
+    if (action === "rss-open-reader") {
+        openRssReader(plugin);
+        return true;
+    }
+    if (action === "rss-open") {
+        const id = el.dataset.rssId || "";
+        if (id) openRssEntry(plugin, id);
+        return true;
+    }
+    if (action === "rss-toggle-unread") {
+        toggleRssUnreadOnly();
+        return true;
+    }
+    if (action === "rss-mark-all") {
+        markAllRssRead();
         return true;
     }
     if (action === "market-refresh") {

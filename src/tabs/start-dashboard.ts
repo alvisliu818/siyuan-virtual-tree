@@ -21,11 +21,12 @@ import {ensureSiyuanLute} from "../utils/lute-guard";
 import {
     extraCardHTML,
     handleHearthExtraClick,
+    handleHearthExtraContextMenu,
     handleHearthExtraInput,
     handleHearthExtraKeydown,
     refreshHearthExtraCards,
 } from "../utils/hearth-extra-cards";
-import {cachedIcsEvents} from "../utils/hearth-extra-feeds";
+import {cachedIcsEvents, handleHearthRssContextMenu} from "../utils/hearth-extra-feeds";
 import {isMobileFrontend} from "../utils/platform";
 import {isExternalCallsDisabled, isRemoteHttpUrl, loadPrivacySettings, savePrivacySettings} from "../utils/privacy-settings";
 import {loadStartSearchEngine, saveStartSearchEngine, type StartSearchEngine} from "../utils/start-search-mode";
@@ -3096,6 +3097,9 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     (window as any).syfePlugin = plugin || (window as any).syfePlugin;
     root.addEventListener("contextmenu", (e: MouseEvent) => {
         const target = e.target as HTMLElement | null;
+        const activePlugin = plugin || (window as any).syfePlugin;
+        if (handleHearthRssContextMenu(e, activePlugin)) return;
+        if (handleHearthExtraContextMenu(e, activePlugin)) return;
         const btn = target?.closest?.(".syfe-dash-quick-btn, .syfe-dash-panel-select") as HTMLElement | null;
         if (!btn) return;
         e.preventDefault();
@@ -3106,6 +3110,38 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
         const p = plugin || (window as any).syfePlugin;
         window.setTimeout(() => openDashAppearanceDialog(p), 0);
     });
+    // Folder 卡片触屏长按（550ms）同样弹出文件/文件夹菜单，对应 Hearth 触屏长按。
+    let folderLpTimer = 0;
+    let folderLpRow: HTMLElement | null = null;
+    let folderLpX = 0;
+    let folderLpY = 0;
+    const cancelFolderLongPress = () => {
+        if (folderLpTimer) window.clearTimeout(folderLpTimer);
+        folderLpTimer = 0;
+        folderLpRow = null;
+    };
+    root.addEventListener("pointerdown", (e: PointerEvent) => {
+        if (e.pointerType !== "touch") return;
+        const row = (e.target as HTMLElement | null)?.closest?.(".syfe-folder-file, .syfe-folder-row, .syfe-folder-crumb") as HTMLElement | null;
+        if (!row) return;
+        cancelFolderLongPress();
+        folderLpRow = row;
+        folderLpX = e.clientX;
+        folderLpY = e.clientY;
+        folderLpTimer = window.setTimeout(() => {
+            const r = folderLpRow;
+            folderLpRow = null;
+            folderLpTimer = 0;
+            if (!r) return;
+            r.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: folderLpX, clientY: folderLpY}));
+        }, 550);
+    });
+    root.addEventListener("pointermove", (e: PointerEvent) => {
+        if (!folderLpTimer) return;
+        if (Math.abs(e.clientX - folderLpX) > 10 || Math.abs(e.clientY - folderLpY) > 10) cancelFolderLongPress();
+    });
+    root.addEventListener("pointerup", cancelFolderLongPress);
+    root.addEventListener("pointercancel", cancelFolderLongPress);
     root.addEventListener("input", (e: Event) => {
         const target = e.target as HTMLElement | null;
         if (target && handleHearthExtraInput(target)) return;

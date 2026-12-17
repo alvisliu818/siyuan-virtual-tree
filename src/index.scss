@@ -24485,3 +24485,37 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 }
 .syfe-dash-views-move:hover { opacity: 1; background: var(--b3-list-hover); }
 .syfe-dash-views-tools { display: flex; justify-content: flex-end; margin-top: 6px; }
+
+/* ===== 0.6.139 Folder 右键菜单 / Kanban 围栏保护 / RSS 阅读器 ===== */
+.syfe-extra-rss-tools { flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.syfe-extra-rss-row { display: flex; align-items: center; gap: 6px; }
+.syfe-rss-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--b3-theme-primary); flex: none; }
+.syfe-rss-dot.is-read { opacity: 0.25; }
+.syfe-extra-rss-row.is-read .syfe-start__dash-doc { opacity: 0.68; }
+.syfe-rssreader { display: flex; flex-direction: column; height: 100%; min-height: 0; outline: none; }
+.syfe-rssreader__bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 4px 0 8px; border-bottom: 1px solid var(--b3-border-color); }
+.syfe-rssreader__main { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 12px; flex: 1; min-height: 0; padding-top: 8px; }
+.syfe-rssreader__list { overflow-y: auto; border-right: 1px solid var(--b3-border-color); padding-right: 8px; min-height: 0; }
+.syfe-rssreader__entry { display: flex; align-items: baseline; gap: 6px; padding: 6px 7px; border-radius: 5px; cursor: pointer; font-size: 13px; }
+.syfe-rssreader__entry:hover { background: var(--b3-list-hover); }
+.syfe-rssreader__entry.is-active { background: var(--b3-theme-primary-lightest, rgba(53, 120, 245, 0.12)); }
+.syfe-rssreader__entry.is-read .syfe-rssreader__entrytitle { opacity: 0.66; }
+.syfe-rssreader__entrytitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-rssreader__entrydate { font-size: 10px; opacity: 0.55; white-space: nowrap; }
+.syfe-rssreader__view { overflow-y: auto; min-height: 0; padding-right: 4px; }
+.syfe-rssreader__article { max-width: 720px; margin: 0 auto; padding: 6px 8px 32px; }
+.syfe-rssreader__title { font-size: 20px; line-height: 1.35; margin: 0 0 8px; }
+.syfe-rssreader__meta { font-size: 12px; opacity: 0.65; margin-bottom: 6px; }
+.syfe-rssreader__linkline { font-size: 11px; opacity: 0.55; margin-bottom: 10px; word-break: break-all; }
+.syfe-rssreader__linkline a { color: var(--b3-theme-primary); }
+.syfe-rssreader__imgbar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; margin: 8px 0; border: 1px dashed var(--b3-border-color); border-radius: 5px; font-size: 12px; }
+.syfe-rssreader__body { font-size: 14px; line-height: 1.75; word-break: break-word; }
+.syfe-rssreader__body img { max-width: 100%; height: auto; border-radius: 4px; }
+.syfe-rssreader__body pre { overflow-x: auto; padding: 8px; background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.1)); border-radius: 4px; }
+.syfe-rssreader__body blockquote { margin: 8px 0; padding: 2px 10px; border-left: 3px solid var(--b3-border-color); opacity: 0.85; }
+.syfe-rssreader__body table { border-collapse: collapse; width: 100%; }
+.syfe-rssreader__body td, .syfe-rssreader__body th { border: 1px solid var(--b3-border-color); padding: 4px 6px; }
+@media (max-width: 700px) {
+    .syfe-rssreader__main { grid-template-columns: 1fr; grid-template-rows: 150px minmax(0, 1fr); }
+    .syfe-rssreader__list { border-right: none; border-bottom: 1px solid var(--b3-border-color); padding: 0 0 6px; }
+}
