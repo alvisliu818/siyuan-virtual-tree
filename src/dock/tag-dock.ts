@@ -25,6 +25,7 @@ import {
     TAGS_CHANGED_EVENT,
 } from "../tags/tag-store";
 import {tagIconHTML, openTagMenu, openTagManagerDialog} from "../tags/tag-ui";
+import {openNativeTagCenterDialog} from "../components/native-tag-center-dialog";
 import {openEntry} from "../components/entry-menu";
 import {showFileTreeMenu, findTreeRootEl, IFileTreeActions} from "../components/file-tree";
 import {showDocMenu} from "../components/doc-menu";
@@ -136,6 +137,9 @@ export function createTagDockConfig(plugin: IPluginForTagDock) {
                     <span class="fn__flex-1 fn__space"></span>
                     <span class="block__icon ariaLabel" data-action="refresh" aria-label="刷新" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="native" aria-label="思源原生标签中心" data-position="north">
+                        <span style="font-size:13px;font-weight:700;line-height:1;">#</span>
                     </span>
                     <span class="block__icon ariaLabel" data-action="manage" aria-label="管理标签" data-position="north">
                         <svg><use xlink:href="#iconTags"></use></svg>
@@ -572,6 +576,8 @@ export function createTagDockConfig(plugin: IPluginForTagDock) {
                     render();
                 } else if (action === "manage") {
                     openTagManagerDialog(plugin as any, () => render());
+                } else if (action === "native") {
+                    openNativeTagCenterDialog(plugin as any, () => render());
                 }
             };
             this._actionHandler = actionHandler;

@@ -6,8 +6,10 @@ import {
     listVoices, normalizeVoiceSettings, type VoiceSettings, type TtsSnapshot,
 } from "../voice/tts-engine";
 import {
-    getCurrentNoteText, getSelectedText, speakText, summarizeTextForSpeech, stopVoice,
+    getCurrentNoteText, getSelectedText, speakText, enqueueText, summarizeTextForSpeech, stopVoice,
 } from "../voice/tts-actions";
+import {EDGE_VOICES} from "../voice/edge-client";
+import {exportEdgeMp3} from "../voice/edge-export";
 import {ensureVoiceFloatingBar} from "../voice/voice-floating";
 import {insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
 import {openMediaRecorderDialog} from "./media-recorder-dialog";
@@ -55,13 +57,15 @@ export function openVoiceDialog(plugin: any): void {
             </div>
 
             <div class="syfe-voice__pane" data-pane="tts">
-                <div class="syfe-voice__hint">${supported ? "使用系统语音引擎（Web Speech API）朗读；按句子自动分段避免长文被截断。关闭面板后可用右下角悬浮条继续控制播放。" : "当前环境不支持 Web Speech 语音朗读，可使用「语音笔记」里的录音功能。"}</div>
+                <div class="syfe-voice__hint">${supported ? "支持系统语音（Web Speech）与 Edge 在线语音（更自然，可导出 MP3）；按句子自动分段避免长文被截断。关闭面板后可用右下角悬浮条继续控制播放。" : "系统 Web Speech 不可用，但可切换到 Edge 在线语音（由后台服务合成，可导出 MP3）；也可使用「语音笔记」录音。"}</div>
                 <textarea class="b3-text-field syfe-voice__text" id="voice-text" rows="7" placeholder="输入或粘贴要朗读的文本；留空点「朗读」会自动读取当前笔记 / 选中文本"></textarea>
                 <div class="syfe-voice__actions">
                     <button class="b3-button b3-button--outline" id="voice-read-current">读取当前笔记</button>
                     <button class="b3-button b3-button--outline" id="voice-read-selection">读取选中文本</button>
                     <button class="b3-button" id="voice-speak">朗读</button>
+                    <button class="b3-button b3-button--outline" id="voice-enqueue">加入队列</button>
                     <button class="b3-button b3-button--outline" id="voice-ai-speak">AI 概括并朗读</button>
+                    <button class="b3-button b3-button--outline" id="voice-export">导出 MP3</button>
                     <button class="b3-button b3-button--outline" id="voice-stop">停止</button>
                 </div>
                 <div class="syfe-voice__playbar">
@@ -70,10 +74,16 @@ export function openVoiceDialog(plugin: any): void {
                     <button class="b3-button b3-button--outline" id="voice-next">下一段</button>
                     <div class="syfe-voice__bar"><div class="syfe-voice__bar-fill" id="voice-bar-fill"></div></div>
                     <span class="syfe-voice__progress" id="voice-progress">未播放</span>
+                    <span class="syfe-voice__queue" id="voice-queue"></span>
                 </div>
                 <div class="syfe-voice__chunk" id="voice-chunk"></div>
 
                 <div class="syfe-voice__settings">
+                    <label class="syfe-voice__field"><span>语音引擎</span>
+                        <select class="b3-select" id="voice-engine">
+                            <option value="system">系统语音（Web Speech）</option>
+                            <option value="edge">Edge 在线语音（可导出 MP3）</option>
+                        </select></label>
                     <label class="syfe-voice__field"><span>语速 <b id="voice-rate-val">${fmtRate(settings.rate)}</b></span>
                         <input type="range" id="voice-rate" min="0.5" max="2" step="0.05" value="${settings.rate}"></label>
                     <label class="syfe-voice__field"><span>音调 <b id="voice-pitch-val">${Number(settings.pitch).toFixed(1)}</b></span>
@@ -84,8 +94,10 @@ export function openVoiceDialog(plugin: any): void {
                             <option value="zh-CN">中文（zh-CN）</option>
                             <option value="en-US">English (en-US)</option>
                         </select></label>
-                    <label class="syfe-voice__field"><span>音色</span>
+                    <label class="syfe-voice__field" id="voice-name-wrap"><span>系统音色</span>
                         <select class="b3-select" id="voice-name"><option value="">自动（按语言选择）</option></select></label>
+                    <label class="syfe-voice__field" id="voice-edge-wrap" style="display:none;"><span>Edge 音色</span>
+                        <select class="b3-select" id="voice-edge-voice"><option value="">自动（按语言选择）</option>${EDGE_VOICES.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join("")}</select></label>
                     <label class="syfe-voice__check"><input type="checkbox" id="voice-speak-title"> 朗读开头念标题</label>
                     <label class="syfe-voice__check"><input type="checkbox" id="voice-strip-syntax"> 清洗 Markdown 标记/链接/代码块</label>
                 </div>
@@ -149,6 +161,7 @@ export function openVoiceDialog(plugin: any): void {
     const summaryEl = $(".syfe-voice__summary") as HTMLElement;
     const chunkEl = $(".syfe-voice__chunk") as HTMLElement;
     const progressEl = $(".syfe-voice__progress") as HTMLElement;
+    const queueEl = $(".syfe-voice__queue") as HTMLElement;
     const barFill = $(".syfe-voice__bar-fill") as HTMLElement;
     const toggleBtn = $btn("#voice-toggle");
 
@@ -167,8 +180,9 @@ export function openVoiceDialog(plugin: any): void {
     const paintTts = (snap: TtsSnapshot) => {
         const active = snap.state !== "idle";
         progressEl.textContent = active
-            ? `${snap.state === "paused" ? "已暂停" : "播放中"} · ${Math.min(snap.index + 1, snap.total)} / ${snap.total}`
+            ? `${snap.engine === "edge" ? "Edge · " : ""}${snap.state === "paused" ? "已暂停" : "播放中"} · ${Math.min(snap.index + 1, snap.total)} / ${snap.total}`
             : "未播放";
+        queueEl.textContent = snap.queueCount > 0 ? `队列 ${snap.queueCount}` : "";
         barFill.style.width = active && snap.total > 0 ? `${Math.round(((snap.index + (snap.state === "playing" ? 0.5 : 0)) / snap.total) * 100)}%` : "0%";
         chunkEl.textContent = snap.error || snap.chunk || "";
         chunkEl.classList.toggle("is-error", !!snap.error);
@@ -186,6 +200,7 @@ export function openVoiceDialog(plugin: any): void {
     };
 
     const applySettingsToUi = () => {
+        $select("#voice-engine").value = settings.engine;
         $input("#voice-rate").value = String(settings.rate);
         $input("#voice-pitch").value = String(settings.pitch);
         const rateVal = dialog.element.querySelector("#voice-rate-val");
@@ -193,8 +208,13 @@ export function openVoiceDialog(plugin: any): void {
         const pitchVal = dialog.element.querySelector("#voice-pitch-val");
         if (pitchVal) pitchVal.textContent = Number(settings.pitch).toFixed(1);
         $select("#voice-lang").value = settings.lang;
+        $select("#voice-edge-voice").value = settings.edgeVoice || "";
         $input("#voice-speak-title").checked = settings.speakTitle;
         $input("#voice-strip-syntax").checked = settings.stripSyntax;
+        const nameWrap = dialog.element.querySelector("#voice-name-wrap") as HTMLElement | null;
+        const edgeWrap = dialog.element.querySelector("#voice-edge-wrap") as HTMLElement | null;
+        if (nameWrap) nameWrap.style.display = settings.engine === "edge" ? "none" : "";
+        if (edgeWrap) edgeWrap.style.display = settings.engine === "edge" ? "" : "none";
     };
 
     const fillVoices = async () => {
@@ -228,6 +248,15 @@ export function openVoiceDialog(plugin: any): void {
     });
     $input("#voice-pitch").addEventListener("change", () => {
         settings.pitch = clampNum(Number($input("#voice-pitch").value) || 1, 0, 2);
+        persistSettings();
+    });
+    $select("#voice-engine").addEventListener("change", () => {
+        settings.engine = ($select("#voice-engine").value as VoiceSettings["engine"]) || "system";
+        applySettingsToUi();
+        persistSettings();
+    });
+    $select("#voice-edge-voice").addEventListener("change", () => {
+        settings.edgeVoice = $select("#voice-edge-voice").value;
         persistSettings();
     });
     $select("#voice-lang").addEventListener("change", () => {
@@ -280,8 +309,8 @@ export function openVoiceDialog(plugin: any): void {
     };
 
     $btn("#voice-speak").addEventListener("click", async () => {
-        if (!supported) {
-            showMessage("当前环境不支持系统语音朗读（Web Speech API 不可用）", 4000, "error");
+        if (settings.engine !== "edge" && !supported) {
+            showMessage("当前环境不支持系统语音朗读（Web Speech API 不可用），请切换到 Edge 在线语音", 4000, "error");
             return;
         }
         const text = resolveText();
@@ -291,6 +320,49 @@ export function openVoiceDialog(plugin: any): void {
         ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
         tts.configure(settings);
         await speakText(plugin, text, title, {settings});
+    });
+
+    $btn("#voice-enqueue").addEventListener("click", async () => {
+        const text = resolveText();
+        if (!text) { showMessage("没有可加入队列的文本", 3500, "info"); return; }
+        const info = getCurrentNoteText(plugin);
+        const title = info && info.text.trim() === text ? info.title : "朗读内容";
+        ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
+        tts.configure(settings);
+        const ok = await enqueueText(plugin, text, title, {settings});
+        if (ok) {
+            const snap = tts.snapshot();
+            globalStatus.textContent = snap.state === "idle" ? "开始播放" : `已加入队列（待播 ${snap.queueCount}）`;
+        }
+    });
+
+    $btn("#voice-export").addEventListener("click", async (ev) => {
+        const btn = ev.currentTarget as HTMLButtonElement;
+        const text = resolveText();
+        if (!text) { showMessage("没有可导出的文本", 3000, "info"); return; }
+        const info = getCurrentNoteText(plugin);
+        const title = info && info.text.trim() === text ? info.title : "朗读内容";
+        const old = btn.textContent || "导出 MP3";
+        btn.disabled = true;
+        btn.textContent = "合成中…";
+        globalStatus.textContent = "正在用 Edge 语音合成 MP3…";
+        try {
+            await exportEdgeMp3(text, title, settings, {
+                onProgress: (done, total) => {
+                    btn.textContent = total > 1 ? `合成 ${done + 1}/${total}…` : "合成中…";
+                    globalStatus.textContent = `正在合成 MP3（${Math.min(done + 1, total)}/${total}）`;
+                },
+            });
+            globalStatus.textContent = "MP3 已导出";
+            showMessage(`已导出 ${title}.mp3`, 3000, "info");
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            globalStatus.textContent = `导出失败：${msg}`;
+            showMessage(`导出 MP3 失败：${msg}`, 6000, "error");
+        } finally {
+            btn.disabled = false;
+            btn.textContent = old;
+        }
     });
 
     $btn("#voice-ai-speak").addEventListener("click", async (ev) => {
@@ -456,12 +528,12 @@ export function openVoiceDialog(plugin: any): void {
         openMediaRecorderDialog(plugin);
     });
     $btn("#voice-record-read").addEventListener("click", async () => {
-        if (!supported) { showMessage("当前环境不支持系统语音朗读", 3500, "error"); return; }
+        if (settings.engine !== "edge" && !supported) { showMessage("当前环境不支持系统语音朗读，请切换到 Edge 在线语音", 3500, "error"); return; }
         ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
         await speakText(plugin, resolveText() || getCurrentNoteText(plugin)?.text || "", "当前笔记", {settings});
     });
     $btn("#voice-record-summary").addEventListener("click", async () => {
-        if (!supported) { showMessage("当前环境不支持系统语音朗读", 3500, "error"); return; }
+        if (settings.engine !== "edge" && !supported) { showMessage("当前环境不支持系统语音朗读，请切换到 Edge 在线语音", 3500, "error"); return; }
         const info = getCurrentNoteText(plugin);
         if (!info) { showMessage("没有找到可概括的当前笔记", 3000, "info"); return; }
         try {
@@ -484,6 +556,6 @@ export function openVoiceDialog(plugin: any): void {
         applySettingsToUi();
         tts.configure(settings);
         await fillVoices();
-        globalStatus.textContent = supported ? "就绪" : "当前环境不支持 TTS，可用录音";
+        globalStatus.textContent = supported ? "就绪（系统语音 / Edge 在线语音）" : "系统 TTS 不可用，可切换 Edge 在线语音或使用录音";
     })();
 }

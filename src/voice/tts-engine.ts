@@ -1,12 +1,17 @@
-// 语音朗读引擎（Web Speech API / speechSynthesis）。
+// 语音朗读引擎（Web Speech API / Edge TTS）。
 // 参考 Obsidian 的 obsidian-tts / apkcore-tts-plugin / obsidian-voice-notes：
 // 自动清洗 Markdown、按句子分段，避免 Chromium 长文本朗读被截断；支持暂停/继续/上一段/下一段/语速/音色。
-// 不依赖任何第三方库，桌面端与移动端浏览器内核可用时均可工作。
+// 支持系统 Web Speech 与 Edge 在线语音（daemon 合成 MP3，可导出）两个引擎，以及顺序播放队列。
+import {bytesToBlobUrl, synthesizeEdgeChunk} from "./edge-client";
+
+export type VoiceEngine = "system" | "edge";
 
 export interface VoiceSettings {
+    engine: VoiceEngine;
     rate: number;
     pitch: number;
     voiceName: string;
+    edgeVoice: string;
     lang: "auto" | "zh-CN" | "en-US";
     speakTitle: boolean;
     stripSyntax: boolean;
@@ -15,9 +20,11 @@ export interface VoiceSettings {
 export const VOICE_SETTINGS_KEY = "voice.json";
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
+    engine: "system",
     rate: 1,
     pitch: 1,
     voiceName: "",
+    edgeVoice: "",
     lang: "auto",
     speakTitle: true,
     stripSyntax: true,
@@ -31,9 +38,11 @@ export function normalizeVoiceSettings(raw: any): VoiceSettings {
     const src = typeof raw === "string" ? (() => { try { return JSON.parse(raw); } catch { return {}; } })() : (raw || {});
     const lang = src.lang === "zh-CN" || src.lang === "en-US" ? src.lang : "auto";
     return {
+        engine: src.engine === "edge" ? "edge" : "system",
         rate: clamp(Number(src.rate) || 1, 0.5, 2),
         pitch: clamp(Number(src.pitch) || 1, 0, 2),
         voiceName: typeof src.voiceName === "string" ? src.voiceName : "",
+        edgeVoice: typeof src.edgeVoice === "string" ? src.edgeVoice : "",
         lang,
         speakTitle: src.speakTitle !== false,
         stripSyntax: src.stripSyntax !== false,
@@ -204,6 +213,8 @@ export interface TtsSnapshot {
     chunk: string;
     title: string;
     error: string;
+    engine: VoiceEngine;
+    queueCount: number;
 }
 
 const listeners = new Set<(s: TtsSnapshot) => void>();
@@ -217,13 +228,16 @@ class TtsController {
     private settings: VoiceSettings = {...DEFAULT_VOICE_SETTINGS};
     private voices: SpeechSynthesisVoice[] = [];
     private utterance: SpeechSynthesisUtterance | null = null;
+    private edgeAudio: HTMLAudioElement | null = null;
+    private edgeUrl: string | null = null;
+    private queue: Array<{raw: string; title: string; prepared?: boolean}> = [];
     private gen = 0;
 
     configure(settings: VoiceSettings): void {
         const prev = this.settings;
         this.settings = normalizeVoiceSettings(settings);
-        const changed = prev.rate !== this.settings.rate || prev.pitch !== this.settings.pitch
-            || prev.voiceName !== this.settings.voiceName || prev.lang !== this.settings.lang;
+        const changed = prev.engine !== this.settings.engine || prev.rate !== this.settings.rate || prev.pitch !== this.settings.pitch
+            || prev.voiceName !== this.settings.voiceName || prev.edgeVoice !== this.settings.edgeVoice || prev.lang !== this.settings.lang;
         if (changed && this.state === "playing" && this.chunks.length > 0) {
             // 参数变化后从当前段重新朗读，立即生效
             this.restartAt(this.index);
@@ -248,6 +262,8 @@ class TtsController {
             chunk: this.chunks[this.index] || "",
             title: this.title,
             error: this.error,
+            engine: this.settings.engine,
+            queueCount: this.queue.length,
         };
     }
 
@@ -264,8 +280,10 @@ class TtsController {
     }
 
     async speak(raw: string, opts: {title?: string; settings?: VoiceSettings; prepared?: boolean} = {}): Promise<void> {
-        if (!ttsSupported()) throw new Error("当前环境不支持系统语音朗读（Web Speech API 不可用）");
         if (opts.settings) this.configure(opts.settings);
+        if (this.settings.engine !== "edge" && !ttsSupported()) {
+            throw new Error("当前环境不支持系统语音朗读（Web Speech API 不可用）");
+        }
         const title = opts.title || "";
         const text = opts.prepared ? String(raw || "") : prepareSpeakText(raw, this.settings, title);
         const chunks = splitSpeakChunks(text);
@@ -278,6 +296,10 @@ class TtsController {
         this.state = "playing";
         const myGen = ++this.gen;
         this.emit();
+        if (this.settings.engine === "edge") {
+            this.speakEdgeChunk(myGen);
+            return;
+        }
         await this.ensureVoices();
         if (myGen === this.gen && this.state === "playing") this.speakChunk(myGen);
     }
@@ -330,33 +352,124 @@ class TtsController {
         }
     }
 
+    private async speakEdgeChunk(gen: number): Promise<void> {
+        if (gen !== this.gen || this.state === "idle") return;
+        const chunk = this.chunks[this.index];
+        if (!chunk) { this.finish(); return; }
+        try {
+            const bytes = await synthesizeEdgeChunk({
+                text: chunk,
+                voice: this.settings.edgeVoice,
+                rate: this.settings.rate,
+                pitch: this.settings.pitch,
+            });
+            if (gen !== this.gen || (this.state as TtsState) === "idle") return;
+            this.clearEdgeAudio();
+            const url = bytesToBlobUrl(bytes);
+            this.edgeUrl = url;
+            const audio = new Audio(url);
+            this.edgeAudio = audio;
+            audio.onended = () => {
+                if (gen !== this.gen) return;
+                this.index++;
+                if (this.index >= this.chunks.length) {
+                    this.finish();
+                    return;
+                }
+                this.emit();
+                if (this.state === "playing") void this.speakEdgeChunk(gen);
+            };
+            audio.onerror = () => {
+                if (gen !== this.gen) return;
+                this.gen++;
+                this.state = "idle";
+                this.clearEdgeAudio();
+                this.error = "Edge 语音播放失败";
+                this.emit();
+            };
+            if (this.state === "playing") {
+                await audio.play();
+            }
+        } catch (e) {
+            if (gen !== this.gen) return;
+            this.gen++;
+            this.state = "idle";
+            this.clearEdgeAudio();
+            this.error = `Edge 朗读失败：${e instanceof Error ? e.message : String(e)}`;
+            this.emit();
+        }
+    }
+
+    private clearEdgeAudio(): void {
+        if (this.edgeAudio) {
+            try {
+                this.edgeAudio.onended = null;
+                this.edgeAudio.onerror = null;
+                this.edgeAudio.pause();
+                this.edgeAudio.removeAttribute("src");
+                this.edgeAudio.load();
+            } catch { /* ignore */ }
+            this.edgeAudio = null;
+        }
+        if (this.edgeUrl) {
+            try { URL.revokeObjectURL(this.edgeUrl); } catch { /* ignore */ }
+            this.edgeUrl = null;
+        }
+    }
+
     private finish(): void {
         this.gen++;
         this.state = "idle";
         this.utterance = null;
+        this.clearEdgeAudio();
         this.chunks = [];
         this.index = 0;
         this.title = "";
+        const next = this.queue.shift();
         this.emit();
+        if (next) {
+            void this.speak(next.raw, {title: next.title, prepared: next.prepared}).catch((e) => {
+                this.error = `队列朗读失败：${e instanceof Error ? e.message : String(e)}`;
+                this.emit();
+            });
+        }
     }
 
     private cancelInternal(): void {
         this.gen++;
         this.utterance = null;
+        this.clearEdgeAudio();
         try { if (ttsSupported()) window.speechSynthesis.cancel(); } catch { /* ignore */ }
     }
 
     pause(): void {
-        if (this.state !== "playing" || !ttsSupported()) return;
+        if (this.state !== "playing") return;
+        if (this.settings.engine === "edge") {
+            try { this.edgeAudio?.pause(); } catch { /* ignore */ }
+            this.state = "paused";
+            this.emit();
+            return;
+        }
+        if (!ttsSupported()) return;
         try { window.speechSynthesis.pause(); } catch { /* ignore */ }
         this.state = "paused";
         this.emit();
     }
 
     resume(): void {
-        if (this.state !== "paused" || !ttsSupported()) return;
+        if (this.state !== "paused") return;
         this.state = "playing";
         this.emit();
+        if (this.settings.engine === "edge") {
+            if (this.edgeAudio) {
+                void this.edgeAudio.play().catch(() => this.restartAt(this.index));
+            } else {
+                const myGen = this.gen;
+                void this.speakEdgeChunk(myGen);
+            }
+            return;
+        }
+        if (!ttsSupported()) return;
         try { window.speechSynthesis.resume(); } catch { /* ignore */ }
         // 某些 Electron/Chromium 版本 pause 后 resume 不再继续，检测未朗读时从当前段重启
         setTimeout(() => {
@@ -372,16 +485,29 @@ class TtsController {
     }
 
     stop(): void {
-        if (!ttsSupported()) {
-            this.finish();
-            return;
-        }
         this.cancelInternal();
         this.state = "idle";
         this.chunks = [];
         this.index = 0;
         this.title = "";
         this.error = "";
+        this.queue = [];
+        this.emit();
+    }
+
+    /** 加入朗读队列；当前空闲则立即开始播放。 */
+    async enqueue(raw: string, opts: {title?: string; settings?: VoiceSettings; prepared?: boolean} = {}): Promise<void> {
+        if (opts.settings) this.configure(opts.settings);
+        if (this.state === "idle" && this.chunks.length === 0) {
+            await this.speak(raw, opts);
+            return;
+        }
+        this.queue.push({raw, title: opts.title || "", prepared: opts.prepared});
+        this.emit();
+    }
+
+    clearQueue(): void {
+        this.queue = [];
         this.emit();
     }
 
@@ -393,6 +519,10 @@ class TtsController {
         this.state = "playing";
         const myGen = ++this.gen;
         this.emit();
+        if (this.settings.engine === "edge") {
+            void this.speakEdgeChunk(myGen);
+            return;
+        }
         void this.ensureVoices().then(() => {
             if (myGen === this.gen && this.state === "playing") this.speakChunk(myGen);
         });

@@ -6,6 +6,10 @@ import {setPendingRef} from "../utils/file-ref";
 import {findRelatedNotes, searchRelatedNotesByQuery, type RelatedNoteHit} from "../utils/related-notes";
 import {basename} from "../utils/path";
 import {copyText} from "./file-tree";
+import {readTextFile} from "../api/file";
+import {loadModelHub, chatModel, toAiConfig} from "../api/model-hub";
+import {chatCompletion} from "../api/ai";
+import {insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
@@ -20,6 +24,7 @@ export function openRelatedNotesDialog(plugin: any): void {
     let truncated = false;
     let busy = false;
     let lastLabel = "";
+    let aiText = "";
 
     const dialog = new Dialog({
         title: "相关笔记（本地关键词相似度）",
@@ -37,7 +42,10 @@ export function openRelatedNotesDialog(plugin: any): void {
             <div class="syfe-related__list" data-role="list"></div>
             <div class="syfe-related__actions">
                 <button class="b3-button b3-button--text" data-act="copy">复制为 Markdown 列表</button>
+                <button class="b3-button b3-button--outline" data-act="ai-analyze">AI 关联分析</button>
+                <button class="b3-button b3-button--text" data-act="insert-ai" disabled>插入当前笔记</button>
             </div>
+            <div class="syfe-related__ai" data-role="ai" style="display:none;"></div>
         </div>`,
     });
     const root = dialog.element;
@@ -147,6 +155,66 @@ export function openRelatedNotesDialog(plugin: any): void {
         const md = hits.map((hit, i) => `${i + 1}. [[${hit.path}|${hit.title}]] — 相关度 ${hit.score.toFixed(2)}`).join("\n");
         await copyText(md);
         showMessage(`已复制 ${hits.length} 条相关笔记`, 2500, "info");
+    });
+
+    const aiEl = q<HTMLElement>('[data-role="ai"]');
+    const aiBtn = q<HTMLButtonElement>('[data-act="ai-analyze"]');
+    const insertAiBtn = q<HTMLButtonElement>('[data-act="insert-ai"]');
+
+    aiBtn.addEventListener("click", async () => {
+        if (busy) return;
+        if (!hits.length) { showMessage("先找出相关笔记，再做 AI 关联分析", 2500, "info"); return; }
+        const latest = getVisibleMarkdownContent(plugin);
+        const baseText = (latest?.text || visible?.text || queryEl.value || "").trim();
+        if (!baseText) { showMessage("没有可分析的当前笔记内容或关键词", 2500, "info"); return; }
+        aiBtn.disabled = true;
+        const oldLabel = aiBtn.textContent || "AI 关联分析";
+        aiBtn.textContent = "AI 分析中…";
+        aiEl.style.display = "";
+        aiEl.textContent = "正在读取相关笔记并请求 AI…";
+        try {
+            const hub = await loadModelHub(plugin);
+            const model = chatModel(hub);
+            if (!model) throw new Error("还没有配置默认对话模型，请先在「AI 模型管理」里设置");
+            const cfg = toAiConfig(model);
+            const contextParts: string[] = [];
+            for (const hit of hits.slice(0, 5)) {
+                let content = "";
+                try { content = await readTextFile(hit.path); } catch { content = hit.snippet || ""; }
+                contextParts.push(`【相关笔记：${hit.title}（${hit.path}）】\n${content.slice(0, 2200)}`);
+            }
+            const reply = await chatCompletion(cfg, [
+                {
+                    role: "system",
+                    content: "你是知识管理助手。根据当前笔记和相关笔记，用中文输出：1) 核心关联（这些笔记与当前笔记的共同主题/互补关系）；2) 可以补充到当前笔记的要点；3) 建议建立的双链清单（Markdown 列表，用 [[路径|标题]]）。控制在 500 字内，只输出正文。",
+                },
+                {
+                    role: "user",
+                    content: `【当前笔记${latest?.path ? "：" + basename(latest.path) : ""}】\n${baseText.slice(0, 6000)}\n\n${contextParts.join("\n\n")}`,
+                },
+            ], {temperature: 0.3});
+            aiText = String(reply || "").trim();
+            if (!aiText) throw new Error("AI 没有返回内容");
+            aiEl.textContent = aiText;
+            insertAiBtn.disabled = false;
+        } catch (e) {
+            aiText = "";
+            insertAiBtn.disabled = true;
+            aiEl.textContent = `AI 关联分析失败：${(e as Error)?.message || e}`;
+            showMessage(`AI 关联分析失败：${(e as Error)?.message || e}`, 5000, "error");
+        } finally {
+            aiBtn.disabled = false;
+            aiBtn.textContent = oldLabel;
+        }
+    });
+    insertAiBtn.addEventListener("click", () => {
+        if (!aiText) return;
+        if (insertMarkdownIntoVisibleTab(plugin, `\n## 相关笔记关联\n\n${aiText}\n`)) {
+            showMessage("已插入当前笔记", 2500, "info");
+        } else {
+            void copyText(aiText);
+            showMessage("未找到可见 Markdown 页签，已复制到剪贴板", 3000, "info");
+        }
     });
 
     render();

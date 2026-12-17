@@ -33,6 +33,7 @@ import {getLanSyncState, isLanTaskRunning, markLanSyncEngineInDaemon, runLanSync
 import type {LanSyncTask} from "../api/lan-sync";
 import {clearDetailLog, detailEntries, seedDetailLogFromFile} from "../utils/lan-detail-log";
 import {UnifiedIndexService} from "./unified-index";
+import {synthesizeEdge} from "./edge-tts";
 
 declare const __SYFE_VERSION__: string | undefined;
 
@@ -806,6 +807,17 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         if (route === "/unified-index/query" && req.method === "POST") {
             const body = await readBody(req);
             return send(res, 200, await unifiedIndex.query(body));
+        }
+        if (route === "/tts/edge" && req.method === "POST") {
+            const body = await readBody(req);
+            const text = String(body?.text || "").trim();
+            if (!text) return send(res, 400, {ok: false, error: "missing text"});
+            if (text.length > 6000) return send(res, 400, {ok: false, error: "text too long (max 6000 chars per request)"});
+            const voice = String(body?.voice || "zh-CN-XiaoxiaoNeural");
+            const rate = Math.max(-50, Math.min(100, Number(body?.rate) || 0));
+            const pitch = Math.max(-50, Math.min(50, Number(body?.pitch) || 0));
+            const audio = await synthesizeEdge(text, {voice, rate, pitch});
+            return send(res, 200, {ok: true, audioBase64: audio.toString("base64"), mime: "audio/mpeg", bytes: audio.length});
         }
         if (route === "/unified-index/rebuild" && req.method === "POST") {
             const body = await readBody(req);

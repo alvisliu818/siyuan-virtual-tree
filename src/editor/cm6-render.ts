@@ -28,6 +28,7 @@
 // 全局主题切换(Monaco 扩展主题)经 onCodeThemeChanged → StateEffect 强制重建。
 import {ChangeDesc, EditorState, Extension, Range, StateEffect, StateField, Text, Transaction} from "@codemirror/state";
 import {cellSourcePos, tableAt} from "./cm6-table";
+import {evaluateTableFormulas} from "../utils/table-formulas";
 import {codeRunKey, interruptCodeRun, renderCodeRunPanel, runLangOf, runStateOf, startCodeRun, type CodeRunLang} from "./cm6-code-run";
 import {
     Decoration,
@@ -1203,17 +1204,24 @@ function renderGfmTable(lines: string[], katex: any): HTMLElement {
     thead.appendChild(hr);
     table.appendChild(thead);
     const tbody = document.createElement("tbody");
+    const bodyLines = lines.slice(2).filter(line => line.trim());
+    const rawBody = bodyLines.map(line => splitRow(line));
+    const evaluated = evaluateTableFormulas(rawBody);
     let bodyRow = 0;
-    for (const line of lines.slice(2)) {
-        if (!line.trim()) continue;
+    for (let rowIdx = 0; rowIdx < rawBody.length; rowIdx++) {
+        const rawCells = rawBody[rowIdx];
+        const cells = evaluated.rows[rowIdx] || rawCells;
         bodyRow++;
-        const cells = splitRow(line);
         const tr = document.createElement("tr");
         header.forEach((_, i) => {
             const td = document.createElement("td");
             td.style.textAlign = aligns[i] as any;
             td.setAttribute("data-cell-row", String(bodyRow));
             td.setAttribute("data-cell-col", String(i));
+            if (evaluated.formulaCells.has(`${rowIdx},${i}`)) {
+                td.classList.add("syfe-cm-formula-cell");
+                td.title = `公式：${rawCells[i] || ""}`;
+            }
             td.innerHTML = renderCellHtml(cells[i] || "", katex);
             tr.appendChild(td);
         });
