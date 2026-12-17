@@ -16,6 +16,7 @@ import {renderCountdowns} from "./views/countdowns";
 import {renderTimerView, patchTimerView} from "./views/timer";
 import {renderStatsView} from "./views/stats";
 import {renderCalendar} from "./views/calendar";
+import {renderFinance} from "./views/finance";
 import {disposeTimer} from "./timer";
 
 export interface IPluginForPlannerTab extends IPlannerPlugin {
@@ -43,6 +44,7 @@ const VIEWS: {id: ViewId; label: string; icon: string}[] = [
     {id: "countdowns", label: "倒数日", icon: "📅"},
     {id: "calendar", label: "日历", icon: "🗓️"},
     {id: "stats", label: "统计", icon: "📊"},
+    {id: "finance", label: "财务", icon: "💰"},
 ];
 
 export function createPlannerTabConfig(plugin: IPluginForPlannerTab) {
@@ -96,7 +98,7 @@ export function createPlannerTabConfig(plugin: IPluginForPlannerTab) {
                     go(this._view!);
                     return;
                 }
-                const item = target.closest("[data-view]") as HTMLElement | null;
+                const item = target.closest(".syfe-pl__navitem[data-view]") as HTMLElement | null;
                 if (item?.dataset.view) go(item.dataset.view as ViewId);
             });
 
@@ -164,6 +166,9 @@ function render(plugin: IPluginForPlannerTab, host: HTMLElement, view: ViewId): 
             break;
         case "stats":
             renderStatsView(ctx);
+            break;
+        case "finance":
+            renderFinance(ctx);
             break;
         default:
             renderToday(ctx);

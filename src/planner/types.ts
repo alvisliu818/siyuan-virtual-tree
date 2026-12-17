@@ -221,6 +221,26 @@ export interface PlannerSettings {
     heatmapWeeks: number;
 }
 
+export type FinanceKind = "income" | "expense";
+
+/** 一笔收支记录（Momentum Finances 按功能并入规划器） */
+export interface FinanceEntry {
+    id: string;
+    kind: FinanceKind;
+    amount: number;
+    category: string;
+    note: string;
+    date: DateKey;
+    createdAt: number;
+}
+
+export interface FinanceData {
+    version: 1;
+    entries: FinanceEntry[];
+    /** YYYY-MM -> 月预算（0/缺失表示未设置） */
+    budgets: Record<string, number>;
+}
+
 export interface PlannerData {
     version: number;
     habits: Habit[];
@@ -231,6 +251,7 @@ export interface PlannerData {
     lists: TaskList[];
     countdowns: Countdown[];
     sessions: FocusSession[];
+    finance: FinanceData;
     timer: PersistedTimer;
     settings: PlannerSettings;
     /** 已发过的提醒:remindKey -> 触发日 YYYY-MM-DD(去重 + 重启后不重发) */
@@ -271,6 +292,7 @@ export function createDefaultData(): PlannerData {
         lists: [{id: INBOX_LIST_ID, name: "待办", color: "#4c8bff", icon: "📥", builtin: true, order: 0}],
         countdowns: [],
         sessions: [],
+        finance: {version: 1, entries: [], budgets: {}},
         notified: {},
         timer: {
             running: false,

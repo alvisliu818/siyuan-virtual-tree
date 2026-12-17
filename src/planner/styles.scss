@@ -2193,3 +2193,383 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* ==== 财务记账（Momentum Finances） ==== */
+.syfe-fin {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 14px 16px 28px;
+    overflow-y: auto;
+    box-sizing: border-box;
+}
+
+.syfe-fin__toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-fin__navbtn {
+    min-width: 26px;
+    padding: 2px 6px;
+    font-size: 18px;
+    line-height: 1;
+}
+
+.syfe-fin__monthlabel {
+    font-size: 16px;
+    min-width: 118px;
+    text-align: center;
+}
+
+.syfe-fin__cards {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(150px, 1fr));
+    gap: 10px;
+}
+
+.syfe-fin__card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px;
+    border-radius: 10px;
+    border: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-surface, var(--b3-theme-background));
+    min-width: 0;
+}
+
+.syfe-fin__card.is-income {
+    border-top: 3px solid #2f9e44;
+}
+
+.syfe-fin__card.is-expense {
+    border-top: 3px solid #e8590c;
+}
+
+.syfe-fin__card.is-balance-pos {
+    border-top: 3px solid #1971c2;
+}
+
+.syfe-fin__card.is-balance-neg {
+    border-top: 3px solid #e03131;
+}
+
+.syfe-fin__card.is-budget {
+    border-top: 3px solid #f08c00;
+}
+
+.syfe-fin__cardlabel {
+    font-size: 12px;
+    opacity: 0.68;
+}
+
+.syfe-fin__cardval {
+    font-size: 20px;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.is-income .syfe-fin__cardval {
+    color: #2f9e44;
+}
+
+.is-expense .syfe-fin__cardval {
+    color: #e8590c;
+}
+
+.syfe-fin__cardsub {
+    font-size: 11px;
+    opacity: 0.58;
+}
+
+.syfe-fin__budgetrow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.syfe-fin__budgetinput {
+    width: 92px;
+    height: 26px;
+    padding: 2px 6px;
+    font-size: 12px;
+    text-align: right;
+}
+
+.syfe-fin__budgetmain {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.syfe-fin__budgetmeta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 1px;
+}
+
+.syfe-fin__budgetmeta b {
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-fin__budgetmeta span {
+    font-size: 11px;
+    opacity: 0.72;
+}
+
+.syfe-fin__add {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    background: var(--b3-theme-surface, var(--b3-theme-background));
+}
+
+.syfe-fin__kind {
+    flex: none;
+}
+
+.syfe-fin__amount {
+    width: 104px;
+}
+
+.syfe-fin__cat {
+    width: 108px;
+}
+
+.syfe-fin__date {
+    width: 136px;
+}
+
+.syfe-fin__note {
+    flex: 1;
+    min-width: 150px;
+}
+
+.syfe-fin__charts {
+    display: grid;
+    grid-template-columns: minmax(260px, 1.5fr) repeat(2, minmax(220px, 1fr));
+    gap: 10px;
+}
+
+.syfe-fin__panel {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    padding: 10px 12px;
+    background: var(--b3-theme-surface, var(--b3-theme-background));
+    min-width: 0;
+}
+
+.syfe-fin__panelhead {
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0.78;
+    margin-bottom: 8px;
+}
+
+.syfe-fin__catwrap {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.syfe-fin__catlist {
+    flex: 1;
+    min-width: 130px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.syfe-fin__catrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.syfe-fin__catdot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: none;
+}
+
+.syfe-fin__catname {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-fin__catval {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+}
+
+.syfe-fin__empty {
+    font-size: 12px;
+    opacity: 0.58;
+    padding: 20px 8px;
+    text-align: center;
+}
+
+.syfe-fin__listhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 600;
+    font-size: 13px;
+    padding: 0 2px;
+}
+
+.syfe-fin__entries {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--b3-theme-surface, var(--b3-theme-background));
+}
+
+.syfe-fin__entry {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-fin__entry:last-child {
+    border-bottom: none;
+}
+
+.syfe-fin__entry:hover {
+    background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.06));
+}
+
+.syfe-fin__entryicon {
+    width: 28px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.08));
+    flex: none;
+    font-size: 15px;
+}
+
+.syfe-fin__entrymain {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-fin__entrytitle {
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-fin__entrymeta {
+    font-size: 11px;
+    opacity: 0.58;
+    margin-top: 1px;
+}
+
+.syfe-fin__entryamt {
+    font-size: 14px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: #e8590c;
+    white-space: nowrap;
+}
+
+.syfe-fin__entry.is-income .syfe-fin__entryamt {
+    color: #2f9e44;
+}
+
+@media (max-width: 900px) {
+    .syfe-fin__cards {
+        grid-template-columns: repeat(2, minmax(140px, 1fr));
+    }
+
+    .syfe-fin__charts {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* ==== 任务四象限（艾森豪威尔矩阵） ==== */
+.syfe-pl__matrix {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    align-items: start;
+}
+
+.syfe-pl__quadrant {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    padding: 10px;
+    background: var(--b3-theme-surface, var(--b3-theme-background));
+    min-width: 0;
+}
+
+.syfe-pl__quadrant--q1 {
+    border-top: 3px solid #e03131;
+}
+
+.syfe-pl__quadrant--q2 {
+    border-top: 3px solid #1971c2;
+}
+
+.syfe-pl__quadrant--q3 {
+    border-top: 3px solid #f08c00;
+}
+
+.syfe-pl__quadrant--q4 {
+    border-top: 3px solid #868e96;
+}
+
+.syfe-pl__quadranthead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 13px;
+}
+
+.syfe-pl__quadrantbody {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.syfe-pl__matrixdone {
+    margin-top: 8px;
+    opacity: 0.62;
+}
+
+@media (max-width: 720px) {
+    .syfe-pl__matrix {
+        grid-template-columns: 1fr;
+    }
+}

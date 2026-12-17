@@ -33,7 +33,7 @@ interface Filters {
     status: "open" | "all" | "done";
     priority: number;
     goalId: string;
-    view: "list" | "board";
+    view: "list" | "board" | "matrix";
 }
 
 function readFilters(container: HTMLElement, mode: TasksMode): Filters {
@@ -44,7 +44,7 @@ function readFilters(container: HTMLElement, mode: TasksMode): Filters {
             : (q("syfe-pl-filter-status") as Filters["status"]) || "open"),
         priority: mode === "todo" ? 0 : Number(q("syfe-pl-filter-priority") || 0),
         goalId: mode === "todo" ? "" : (q("syfe-pl-filter-goal") ?? ""),
-        view: (mode === "todo" ? "list" : (container.dataset.view as "list" | "board") || "list"),
+        view: (mode === "todo" ? "list" : (container.dataset.view as Filters["view"]) || "list"),
     };
 }
 
@@ -115,6 +115,7 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
             <span class="syfe-pl__seg">
                 <span class="syfe-pl__segitem${filters.view === "list" ? " is-active" : ""}" data-view="list">列表</span>
                 <span class="syfe-pl__segitem${filters.view === "board" ? " is-active" : ""}" data-view="board">看板</span>
+                <span class="syfe-pl__segitem${filters.view === "matrix" ? " is-active" : ""}" data-view="matrix" title="艾森豪威尔四象限">四象限</span>
             </span>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-lists">管理清单</button>
             <button class="b3-button b3-button--text" id="syfe-pl-newtask">+ 新建任务</button>`;
@@ -155,7 +156,7 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
     quick.appendChild(input);
     container2.appendChild(quick);
 
-    if (rows.length === 0) {
+    if (rows.length === 0 && !(mode === "tasks" && filters.view === "matrix")) {
         // 同 habits:innerHTML += 会洗掉快速录入框/工具栏的监听
         container2.insertAdjacentHTML("beforeend", emptyState(
             openCount === 0 ? "清单是空的" : "当前筛选下没有任务",
@@ -168,6 +169,8 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
     body.className = "syfe-pl__taskarea";
     if (mode === "tasks" && filters.view === "board") {
         body.innerHTML = renderBoard(rows);
+    } else if (mode === "tasks" && filters.view === "matrix") {
+        body.innerHTML = renderMatrix(rows, today);
     } else {
         body.innerHTML = renderBuckets(rows, mode);
     }
@@ -290,6 +293,35 @@ function renderBoard(rows: Task[]): string {
             </div>
         </div>`;
     }).join("")}</div>`;
+}
+
+// ==== 四象限（艾森豪威尔矩阵）视图 ====
+
+function renderMatrix(rows: Task[], today: string): string {
+    const open = rows.filter(t => t.status !== "done");
+    const done = rows.filter(t => t.status === "done");
+    const tomorrow = addDays(today, 1);
+    const isUrgent = (t: Task) => (!!t.due && t.due <= tomorrow) || t.priority >= 3;
+    const isImportant = (t: Task) => t.priority >= 2 || !!t.goalId;
+    const quads: Array<{id: string; label: string; hint: string; match: (t: Task) => boolean}> = [
+        {id: "q1", label: "重要且紧急", hint: "马上做", match: t => isImportant(t) && isUrgent(t)},
+        {id: "q2", label: "重要不紧急", hint: "安排时间", match: t => isImportant(t) && !isUrgent(t)},
+        {id: "q3", label: "紧急不重要", hint: "尽快处理 / 委托", match: t => !isImportant(t) && isUrgent(t)},
+        {id: "q4", label: "不重要不紧急", hint: "有空再做", match: t => !isImportant(t) && !isUrgent(t)},
+    ];
+    return `<div class="syfe-pl__matrix">${quads.map(q => {
+        const list = open.filter(q.match);
+        return `<div class="syfe-pl__quadrant syfe-pl__quadrant--${q.id}">
+            <div class="syfe-pl__quadranthead">
+                <div><b>${escapeHTML(q.label)}</b><span class="syfe-pl__small"> ${escapeHTML(q.hint)}</span></div>
+                <span class="syfe-pl__bucketcount">${list.length}</span>
+            </div>
+            <div class="syfe-pl__quadrantbody">
+                ${list.map(t => taskCardHTML(t, "tasks")).join("") || `<div class="syfe-pl__hintline syfe-pl__hintline--tiny">这里为空</div>`}
+            </div>
+        </div>`;
+    }).join("")}</div>
+    ${done.length ? `<div class="syfe-pl__small syfe-pl__matrixdone">已完成 ${done.length} 项未显示在象限中，可切回「列表」或「看板」查看。</div>` : ""}`;
 }
 
 function boardCardHTML(t: Task, cols: {key: TaskStatus; label: string}[]): string {
