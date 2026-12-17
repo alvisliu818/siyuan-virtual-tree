@@ -327,6 +327,10 @@
 .syfe-canvas__node--text { background: color-mix(in srgb, var(--node-color, var(--b3-theme-surface)) 18%, var(--b3-theme-background)); }
 .syfe-canvas__node--file { background: color-mix(in srgb, var(--node-color, var(--b3-theme-surface)) 12%, var(--b3-theme-background)); }
 .syfe-canvas__node--link { background: color-mix(in srgb, var(--node-color, var(--b3-theme-primary)) 10%, var(--b3-theme-background)); }
+.syfe-canvas__node[data-shape="parallelogram"] { clip-path: polygon(14% 0, 100% 0, 86% 100%, 0 100%); }
+.syfe-canvas__node[data-shape="parallelogram"] .syfe-canvas__node-body { padding-left: 22px; padding-right: 22px; }
+.syfe-canvas__node[data-shape="hexagon"] { clip-path: polygon(12% 0, 88% 0, 100% 50%, 88% 100%, 12% 100%, 0 50%); }
+.syfe-canvas__node[data-shape="hexagon"] .syfe-canvas__node-body { padding-left: 26px; padding-right: 26px; }
 .syfe-canvas__node-body { flex: 1; min-height: 0; padding: 10px 12px; overflow: auto; font-size: 14px; line-height: 1.5; word-break: break-word; }
 .syfe-canvas__text { white-space: pre-wrap; }
 .syfe-canvas__placeholder { opacity: .45; }

@@ -33,7 +33,29 @@ interface CanvasTabInstance {
 }
 
 export type CanvasNodeType = "text" | "file" | "link" | "group";
-export type CanvasNodeShape = "rectangle" | "round" | "pill" | "ellipse" | "diamond";
+export type CanvasNodeShape = "rectangle" | "round" | "pill" | "ellipse" | "diamond" | "parallelogram" | "hexagon";
+export type CanvasArrowStyle = "none" | "arrow" | "triangle" | "thin" | "open" | "circle" | "circle-outline" | "diamond" | "diamond-outline" | "blunt";
+const ARROW_STYLE_VALUES: CanvasArrowStyle[] = ["none", "arrow", "triangle", "thin", "open", "circle", "circle-outline", "diamond", "diamond-outline", "blunt"];
+
+function normalizeArrowStyle(value: any, fallback: CanvasArrowStyle): CanvasArrowStyle {
+    if (value === undefined || value === null || value === "") return fallback;
+    if (value === "invisible") return "none";
+    return ARROW_STYLE_VALUES.includes(value as CanvasArrowStyle) ? value as CanvasArrowStyle : fallback;
+}
+
+/** 统一成实际绘制的箭头样式：arrow 与 triangle 等价，none/invisible 无箭头。 */
+function arrowStyleOf(value: any, fallback: "none" | "triangle"): "none" | "triangle" | "thin" | "open" | "circle" | "circle-outline" | "diamond" | "diamond-outline" | "blunt" {
+    const style = normalizeArrowStyle(value, fallback);
+    if (style === "arrow") return "triangle";
+    if (style === "none") return "none";
+    return style;
+}
+
+function arrowMarkerId(style: ReturnType<typeof arrowStyleOf>): string {
+    if (style === "none") return "";
+    if (style === "triangle") return "syfe-canvas-arrow";
+    return `syfe-canvas-arrow-${style}`;
+}
 
 export interface CanvasNode {
     id: string;
@@ -56,10 +78,10 @@ export interface CanvasEdge {
     id: string;
     fromNode: string;
     fromSide?: "top" | "right" | "bottom" | "left";
-    fromEnd?: "none" | "arrow";
+    fromEnd?: CanvasArrowStyle;
     toNode: string;
     toSide?: "top" | "right" | "bottom" | "left";
-    toEnd?: "none" | "arrow";
+    toEnd?: CanvasArrowStyle;
     color?: string;
     label?: string;
     shape?: "bezier" | "straight" | "step" | "astar";
@@ -157,7 +179,7 @@ export function normalizeCanvas(raw: any): {data: CanvasData; root: any} {
         id: String(e.id || newId("e")),
         fromNode: String(e.fromNode),
         toNode: String(e.toNode),
-        toEnd: e.toEnd === "none" ? "none" : "arrow",
+        toEnd: normalizeArrowStyle(e.toEnd, "arrow"),
     })) : [];
     return {data: {nodes, edges}, root: {...root, nodes, edges}};
 }
@@ -513,6 +535,29 @@ function edgeDashArray(edge: CanvasEdge): string {
     }
 }
 
+function arrowMarkerMarkup(id: string, style: ReturnType<typeof arrowStyleOf>, color: string): string {
+    const colorAttr = xmlEsc(color);
+    let shape = "";
+    if (style === "triangle") {
+        shape = `<path d="M 0 0 L 10 5 L 0 10 z" fill="${colorAttr}"/>`;
+    } else if (style === "thin") {
+        shape = `<path d="M 0 2 L 10 5 L 0 8 z" fill="${colorAttr}"/>`;
+    } else if (style === "open") {
+        shape = `<path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="${colorAttr}" stroke-width="1.6" stroke-linejoin="round"/>`;
+    } else if (style === "circle") {
+        shape = `<circle cx="5" cy="5" r="3.4" fill="${colorAttr}"/>`;
+    } else if (style === "circle-outline") {
+        shape = `<circle cx="5" cy="5" r="3" fill="none" stroke="${colorAttr}" stroke-width="1.4"/>`;
+    } else if (style === "diamond") {
+        shape = `<polygon points="5,0 10,5 5,10 0,5" fill="${colorAttr}"/>`;
+    } else if (style === "diamond-outline") {
+        shape = `<polygon points="5,0.6 9.4,5 5,9.4 0.6,5" fill="none" stroke="${colorAttr}" stroke-width="1.4"/>`;
+    } else if (style === "blunt") {
+        shape = `<path d="M 8 1 L 8 9" stroke="${colorAttr}" stroke-width="2" stroke-linecap="square" fill="none"/>`;
+    }
+    return `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">${shape}</marker>`;
+}
+
 function xmlEsc(value: unknown): string {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
         .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -545,14 +590,20 @@ export function buildCanvasSVG(data: CanvasData): string {
         const invisible = edge.lineStyle === "invisible";
         const dash = invisible ? "" : edgeDashArray(edge);
         let markerAttr = "";
-        const needStart = !invisible && edge.fromEnd === "arrow";
-        const needEnd = !invisible && edge.toEnd !== "none";
-        if (needStart || needEnd) {
+        const startStyle = invisible ? "none" : arrowStyleOf(edge.fromEnd, "none");
+        const endStyle = invisible ? "none" : arrowStyleOf(edge.toEnd, "triangle");
+        const needStart = startStyle !== "none";
+        const needEnd = endStyle !== "none";
+        const markerIds = new Map<string, string>();
+        const ensureMarker = (style: typeof startStyle) => {
+            if (markerIds.has(style)) return markerIds.get(style)!;
             const mid = `syfe-canvas-export-arrow-${markerSeq++}`;
-            markers.push(`<marker id="${mid}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="${xmlEsc(stroke)}"/></marker>`);
-            if (needStart) markerAttr += ` marker-start="url(#${mid})"`;
-            if (needEnd) markerAttr += ` marker-end="url(#${mid})"`;
-        }
+            markers.push(arrowMarkerMarkup(mid, style, stroke));
+            markerIds.set(style, mid);
+            return mid;
+        };
+        if (needStart) markerAttr += ` marker-start="url(#${ensureMarker(startStyle)})"`;
+        if (needEnd) markerAttr += ` marker-end="url(#${ensureMarker(endStyle)})"`;
         const d = geom.d;
         const dashAttr = dash ? ` stroke-dasharray="${dash}"` : "";
         const opacityAttr = invisible ? ` stroke-opacity="0"` : "";
@@ -580,6 +631,12 @@ export function buildCanvasSVG(data: CanvasData): string {
             nodes.push(`<ellipse cx="${cx}" cy="${cy}" rx="${n.width / 2}" ry="${n.height / 2}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
         } else if (shape === "diamond") {
             nodes.push(`<polygon points="${cx},${n.y} ${n.x + n.width},${cy} ${cx},${n.y + n.height} ${n.x},${cy}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+        } else if (shape === "parallelogram") {
+            const skew = Math.min(28, n.width * 0.14);
+            nodes.push(`<polygon points="${n.x + skew},${n.y} ${n.x + n.width},${n.y} ${n.x + n.width - skew},${n.y + n.height} ${n.x},${n.y + n.height}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+        } else if (shape === "hexagon") {
+            const cut = Math.min(30, n.width * 0.14);
+            nodes.push(`<polygon points="${n.x + cut},${n.y} ${n.x + n.width - cut},${n.y} ${n.x + n.width},${cy} ${n.x + n.width - cut},${n.y + n.height} ${n.x + cut},${n.y + n.height} ${n.x},${cy}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
         } else {
             const rx = shape === "pill" ? n.height / 2 : shape === "round" ? 24 : 10;
             nodes.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rx}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
@@ -754,8 +811,28 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             <option value="short-dash">短虚线</option>
             <option value="invisible">隐藏线</option>
         </select>
-        <button class="b3-button b3-button--text" data-canvas-act="edge-start-arrow" title="切换选中连线的起点箭头" disabled>起点箭头</button>
-        <button class="b3-button b3-button--text" data-canvas-act="edge-end-arrow" title="切换选中连线的终点箭头" disabled>终点箭头</button>
+        <select class="b3-select syfe-canvas__shape" data-canvas-act="edge-start-arrow" title="选中连线的起点箭头样式" disabled>
+            <option value="none">起点：无</option>
+            <option value="triangle">起点：三角形</option>
+            <option value="thin">起点：细三角</option>
+            <option value="open">起点：开口箭头</option>
+            <option value="circle">起点：圆点</option>
+            <option value="circle-outline">起点：空心圆</option>
+            <option value="diamond">起点：菱形</option>
+            <option value="diamond-outline">起点：空心菱形</option>
+            <option value="blunt">起点：平头</option>
+        </select>
+        <select class="b3-select syfe-canvas__shape" data-canvas-act="edge-end-arrow" title="选中连线的终点箭头样式" disabled>
+            <option value="none">终点：无</option>
+            <option value="triangle">终点：三角形</option>
+            <option value="thin">终点：细三角</option>
+            <option value="open">终点：开口箭头</option>
+            <option value="circle">终点：圆点</option>
+            <option value="circle-outline">终点：空心圆</option>
+            <option value="diamond">终点：菱形</option>
+            <option value="diamond-outline">终点：空心菱形</option>
+            <option value="blunt">终点：平头</option>
+        </select>
         <button class="b3-button b3-button--text" data-canvas-act="edge-flip" title="反转选中连线的方向（起止节点、连接侧与箭头互换）" disabled>反转方向</button>
         <button class="b3-button b3-button--text" data-canvas-act="edge-floating" title="浮动连线：按节点相对位置自动选择最合适的起止连接侧" disabled>自动连接侧</button>
         <select class="b3-select syfe-canvas__nodeshape" data-canvas-act="node-shape" title="选中节点的形状" disabled>
@@ -764,6 +841,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             <option value="pill">胶囊</option>
             <option value="ellipse">椭圆</option>
             <option value="diamond">菱形</option>
+            <option value="parallelogram">平行四边形</option>
+            <option value="hexagon">六边形</option>
         </select>
         <button class="b3-button b3-button--text" data-canvas-act="zoom-out" title="缩小">−</button>
         <button class="b3-button b3-button--text" data-canvas-act="zoom-in" title="放大">+</button>
@@ -780,6 +859,27 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 <defs>
                     <marker id="syfe-canvas-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                         <path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke"></path>
+                    </marker>
+                    <marker id="syfe-canvas-arrow-thin" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <path d="M 0 2 L 10 5 L 0 8 z" fill="context-stroke"></path>
+                    </marker>
+                    <marker id="syfe-canvas-arrow-open" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="context-stroke" stroke-width="1.6" stroke-linejoin="round"></path>
+                    </marker>
+                    <marker id="syfe-canvas-arrow-circle" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <circle cx="5" cy="5" r="3.4" fill="context-stroke"></circle>
+                    </marker>
+                    <marker id="syfe-canvas-arrow-circle-outline" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <circle cx="5" cy="5" r="3" fill="none" stroke="context-stroke" stroke-width="1.4"></circle>
+                    </marker>
+                    <marker id="syfe-canvas-arrow-diamond" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <polygon points="5,0 10,5 5,10 0,5" fill="context-stroke"></polygon>
+                    </marker>
+                    <marker id="syfe-canvas-arrow-diamond-outline" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <polygon points="5,0.6 9.4,5 5,9.4 0.6,5" fill="none" stroke="context-stroke" stroke-width="1.4"></polygon>
+                    </marker>
+                    <marker id="syfe-canvas-arrow-blunt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <path d="M 8 1 L 8 9" stroke="context-stroke" stroke-width="2" stroke-linecap="square" fill="none"></path>
                     </marker>
                 </defs>
                 <g data-role="edge-layer"></g>
@@ -802,8 +902,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const colorSel = this.element.querySelector('[data-canvas-act="color"]') as HTMLSelectElement;
             const shapeSel = this.element.querySelector('[data-canvas-act="edge-shape"]') as HTMLSelectElement;
             const edgeLineSel = this.element.querySelector('[data-canvas-act="edge-line"]') as HTMLSelectElement;
-            const startArrowBtn = this.element.querySelector('[data-canvas-act="edge-start-arrow"]') as HTMLButtonElement;
-            const endArrowBtn = this.element.querySelector('[data-canvas-act="edge-end-arrow"]') as HTMLButtonElement;
+            const startArrowSel = this.element.querySelector('[data-canvas-act="edge-start-arrow"]') as HTMLSelectElement;
+            const endArrowSel = this.element.querySelector('[data-canvas-act="edge-end-arrow"]') as HTMLSelectElement;
             const edgeFlipBtn = this.element.querySelector('[data-canvas-act="edge-flip"]') as HTMLButtonElement;
             const edgeFloatingBtn = this.element.querySelector('[data-canvas-act="edge-floating"]') as HTMLButtonElement;
             const nodeShapeSel = this.element.querySelector('[data-canvas-act="node-shape"]') as HTMLSelectElement;
@@ -917,12 +1017,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const related = selected.has(edge.fromNode) || selected.has(edge.toNode);
                     const g = svgEl("g", {class: `syfe-canvas__edge${selectedEdge === edge.id ? " is-selected" : ""}${related ? " is-related" : ""}`, "data-edge-id": edge.id});
                     const hit = svgEl("path", {d, class: "syfe-canvas__edge-hit"});
+                    const fromStyle = arrowStyleOf(edge.fromEnd, "none");
+                    const toStyle = arrowStyleOf(edge.toEnd, "triangle");
                     const visible = svgEl("path", {
                         d,
                         class: "syfe-canvas__edge-path",
                         stroke: color,
-                        "marker-start": edge.fromEnd === "arrow" ? "url(#syfe-canvas-arrow)" : "",
-                        "marker-end": edge.toEnd === "none" ? "" : "url(#syfe-canvas-arrow)",
+                        "marker-start": fromStyle === "none" ? "" : `url(#${arrowMarkerId(fromStyle)})`,
+                        "marker-end": toStyle === "none" ? "" : `url(#${arrowMarkerId(toStyle)})`,
                     });
                     const dash = edgeDashArray(edge);
                     if (dash) visible.setAttribute("stroke-dasharray", dash);
@@ -971,13 +1073,13 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     edgeLineSel.disabled = !curEdge;
                     edgeLineSel.value = curEdge?.lineStyle || "solid";
                 }
-                if (startArrowBtn) {
-                    startArrowBtn.disabled = !curEdge;
-                    startArrowBtn.classList.toggle("is-active", curEdge?.fromEnd === "arrow");
+                if (startArrowSel) {
+                    startArrowSel.disabled = !curEdge;
+                    startArrowSel.value = curEdge ? arrowStyleOf(curEdge.fromEnd, "none") : "none";
                 }
-                if (endArrowBtn) {
-                    endArrowBtn.disabled = !curEdge;
-                    endArrowBtn.classList.toggle("is-active", !!curEdge && curEdge.toEnd !== "none");
+                if (endArrowSel) {
+                    endArrowSel.disabled = !curEdge;
+                    endArrowSel.value = curEdge ? arrowStyleOf(curEdge.toEnd, "triangle") : "triangle";
                 }
                 if (edgeFlipBtn) edgeFlipBtn.disabled = !curEdge;
                 if (edgeFloatingBtn) {
@@ -1740,12 +1842,34 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         const invisible = edge.lineStyle === "invisible";
                         const dash = invisible ? "" : edgeDashArray(edge);
                         let markerAttr = "";
-                        if (!invisible && edge.toEnd !== "none") {
-                            const mid = `syfe-pres-arrow-${index}-${seq++}`;
-                            const marker = svgEl("marker", {id: mid, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse"});
-                            marker.appendChild(svgEl("path", {d: "M 0 0 L 10 5 L 0 10 z", fill: stroke}));
-                            defs.appendChild(marker);
-                            markerAttr = `url(#${mid})`;
+                        let markerStartAttr = "";
+                        if (!invisible) {
+                            const addMarker = (style: ReturnType<typeof arrowStyleOf>) => {
+                                if (style === "none") return "";
+                                const mid = `syfe-pres-arrow-${index}-${seq++}`;
+                                const marker = svgEl("marker", {id: mid, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse"});
+                                if (style === "triangle") {
+                                    marker.appendChild(svgEl("path", {d: "M 0 0 L 10 5 L 0 10 z", fill: stroke}));
+                                } else if (style === "thin") {
+                                    marker.appendChild(svgEl("path", {d: "M 0 2 L 10 5 L 0 8 z", fill: stroke}));
+                                } else if (style === "open") {
+                                    marker.appendChild(svgEl("path", {d: "M 1 1 L 9 5 L 1 9", fill: "none", stroke, "stroke-width": "1.6", "stroke-linejoin": "round"}));
+                                } else if (style === "circle") {
+                                    marker.appendChild(svgEl("circle", {cx: "5", cy: "5", r: "3.4", fill: stroke}));
+                                } else if (style === "circle-outline") {
+                                    marker.appendChild(svgEl("circle", {cx: "5", cy: "5", r: "3", fill: "none", stroke, "stroke-width": "1.4"}));
+                                } else if (style === "diamond") {
+                                    marker.appendChild(svgEl("polygon", {points: "5,0 10,5 5,10 0,5", fill: stroke}));
+                                } else if (style === "diamond-outline") {
+                                    marker.appendChild(svgEl("polygon", {points: "5,0.6 9.4,5 5,9.4 0.6,5", fill: "none", stroke, "stroke-width": "1.4"}));
+                                } else if (style === "blunt") {
+                                    marker.appendChild(svgEl("path", {d: "M 8 1 L 8 9", stroke, "stroke-width": "2", "stroke-linecap": "square", fill: "none"}));
+                                }
+                                defs.appendChild(marker);
+                                return `url(#${mid})`;
+                            };
+                            markerStartAttr = addMarker(arrowStyleOf(edge.fromEnd, "none"));
+                            markerAttr = addMarker(arrowStyleOf(edge.toEnd, "triangle"));
                         }
                         const pathAttrs: Record<string, string> = {
                             d: edgePathD(a, b, edge, data.nodes),
@@ -1756,6 +1880,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         if (dash) pathAttrs["stroke-dasharray"] = dash;
                         if (invisible) pathAttrs["stroke-opacity"] = "0";
                         const path = svgEl("path", pathAttrs);
+                        if (markerStartAttr) path.setAttribute("marker-start", markerStartAttr);
                         if (markerAttr) path.setAttribute("marker-end", markerAttr);
                         svg.appendChild(path);
                     }
@@ -1771,6 +1896,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         el.style.height = `${node.height}px`;
                         const color = nodeColor(node.color);
                         if (color) el.style.setProperty("--node-color", color);
+                        if (node.type !== "group") el.dataset.shape = node.shape || "rectangle";
                         el.innerHTML = `<div class="syfe-canvas__node-body">${renderNodeBody(node)}</div>`;
                         world.appendChild(el);
                     }
@@ -1944,23 +2070,23 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 markDirty();
                 renderAll();
             });
-            startArrowBtn?.addEventListener("click", (e) => {
-                e.stopPropagation();
+            startArrowSel?.addEventListener("change", () => {
                 if (!selectedEdge) return;
                 const edge = data.edges.find((en) => en.id === selectedEdge);
                 if (!edge) return;
-                if (edge.fromEnd === "arrow") delete edge.fromEnd;
-                else edge.fromEnd = "arrow";
+                const val = startArrowSel.value;
+                if (val === "none" || val === "triangle") delete edge.fromEnd;
+                else edge.fromEnd = normalizeArrowStyle(val, "none");
                 markDirty();
                 renderAll();
             });
-            endArrowBtn?.addEventListener("click", (e) => {
-                e.stopPropagation();
+            endArrowSel?.addEventListener("change", () => {
                 if (!selectedEdge) return;
                 const edge = data.edges.find((en) => en.id === selectedEdge);
                 if (!edge) return;
-                if (edge.toEnd === "none") delete edge.toEnd;
-                else edge.toEnd = "none";
+                const val = endArrowSel.value;
+                if (val === "triangle") delete edge.toEnd;
+                else edge.toEnd = normalizeArrowStyle(val, "triangle");
                 markDirty();
                 renderAll();
             });
@@ -1996,7 +2122,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const node = nodeById(Array.from(selected)[0]);
                 if (!node || node.type === "group") return;
                 const val = nodeShapeSel.value;
-                if (val === "round" || val === "pill" || val === "ellipse" || val === "diamond") node.shape = val;
+                if (val === "round" || val === "pill" || val === "ellipse" || val === "diamond" || val === "parallelogram" || val === "hexagon") node.shape = val;
                 else delete node.shape;
                 markDirty();
                 renderAll();
