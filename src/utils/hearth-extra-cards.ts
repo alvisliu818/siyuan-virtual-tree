@@ -48,6 +48,7 @@ import {
     type JiraIssue,
 } from "./jira-card";
 import {ensureSiyuanLute} from "./lute-guard";
+import {getFolderBrowserOpenMode, openFolderBrowser, setFolderBrowserOpenMode} from "./folder-browser";
 import {currentPreviewTheme, renderExcalidrawEmbed} from "./excalidraw-preview";
 import {buildCanvasSVG, normalizeCanvas} from "../tabs/canvas-tab";
 import {
@@ -243,7 +244,14 @@ function gitHTML(): string {
 }
 
 function foldersHTML(): string {
-    return `<div id="syfe-extra-folders" class="syfe-start__dash-list"><div class="syfe-start__dash-empty">扫描文件夹…</div></div>`;
+    const openMode = getFolderBrowserOpenMode();
+    return `<div class="syfe-folder-cardbar">
+        <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="folder-browser-open" title="在文件夹浏览器里查看：前进后退 / 列表或平铺预览 / 子文件夹折叠">🗂 文件夹浏览器</button>
+        <label class="syfe-folder-openmode"><span>打开方式</span><select class="b3-select" data-extra-field="folderOpenMode">
+            <option value="dialog"${openMode === "dialog" ? " selected" : ""}>浮窗</option>
+            <option value="tab"${openMode === "tab" ? " selected" : ""}>页签</option>
+        </select></label>
+    </div><div id="syfe-extra-folders" class="syfe-start__dash-list"><div class="syfe-start__dash-empty">扫描文件夹…</div></div>`;
 }
 
 function bookmarksHTML(plugin: any): string {
@@ -2746,6 +2754,7 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     if (!field) return false;
     const key = field.dataset.extraField || "";
     if (key === "search") writeLS(LS.search, field.value);
+    else if (key === "folderOpenMode") setFolderBrowserOpenMode(field.value);
     else if (key === "slideshowKen") writeLS(LS.slideshowKen, field.checked ? "1" : "0");
     else if (key === "slideshowHover") writeLS(LS.slideshowHover, field.checked ? "1" : "0");
     else if (key === "slideshowEveryDays") writeLS(LS.slideshowEveryDays, field.value);
@@ -2956,6 +2965,13 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     if (action === "folder-enter") {
         writeLS(LS.folderPath, el.dataset.folder || "");
         void loadFolders();
+        return true;
+    }
+    if (action === "folder-browser-open") {
+        const card = el.closest(".syfe-start__dash-card") as HTMLElement | null;
+        const sel = card?.querySelector('[data-extra-field="folderOpenMode"]') as HTMLSelectElement | null;
+        const mode = sel?.value === "tab" ? "tab" : "dialog";
+        openFolderBrowser(plugin, readLS(LS.folderPath, ""), {openIn: mode});
         return true;
     }
     if (action === "search-run") {
