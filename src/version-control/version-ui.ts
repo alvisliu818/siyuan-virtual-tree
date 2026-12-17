@@ -27,6 +27,7 @@ import {
     type DiffResult,
 } from "./diff-view";
 import {openDiffTab} from "../tabs/diff-tab";
+import {gitLocalFileAtCommit, gitLocalFileHistory, type GitFileHistory} from "../api/git-local";
 
 function escapeHTML(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -60,15 +61,19 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     let conflicts: ConflictFile[] = [];
     let selectedConflict = "";
     let conflictText = "";
+    let gitHistory: GitFileHistory | null = null;
+    let selectedGit = "";
+    let gitPreview = "";
 
     const dlg = new Dialog({
         title: `本地版本历史 · ${basename(path)}`,
         content: `<div class="b3-dialog__content syfe-ver" style="display:flex;flex-direction:column;height:100%;gap:8px;padding:12px 16px;box-sizing:border-box;">
-    <div class="syfe-ver__hint">每次保存时自动保留修改前的内容(最新 ${versions.length} 条)。恢复会写进编辑器但<b>不自动落盘</b>,确认无误后再保存；差异比较可在左/右下拉任选两个版本（或当前内容）。同目录冲突副本也会列在左侧，可预览后合并。</div>
+    <div class="syfe-ver__hint">每次保存时自动保留修改前的内容(最新 ${versions.length} 条)。恢复会写进编辑器但<b>不自动落盘</b>,确认无误后再保存；差异比较可在左/右下拉任选两个版本（或当前内容）。同目录冲突副本与 Git 历史也会列在左侧，可预览后合并 / 恢复。</div>
     <div class="syfe-ver__body" style="display:flex;flex:1;min-height:0;gap:8px;">
         <div class="syfe-ver__left">
             <div id="syfe-ver-list" class="syfe-ver__list"></div>
             <div id="syfe-ver-conflicts" class="syfe-ver__conflicts"></div>
+            <div id="syfe-ver-git" class="syfe-ver__conflicts"></div>
         </div>
         <div class="syfe-ver__right" style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;">
             <div class="syfe-ver__tabs" id="syfe-ver-tabs">
@@ -104,6 +109,7 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
 
     const listEl = dlg.element.querySelector("#syfe-ver-list") as HTMLElement;
     const conflictsEl = dlg.element.querySelector("#syfe-ver-conflicts") as HTMLElement;
+    const gitEl = dlg.element.querySelector("#syfe-ver-git") as HTMLElement;
     const previewEl = dlg.element.querySelector("#syfe-ver-preview") as HTMLElement;
     const diffEl = dlg.element.querySelector("#syfe-ver-diff") as HTMLElement;
     const diffBarEl = dlg.element.querySelector("#syfe-ver-diffbar") as HTMLElement;
@@ -132,22 +138,41 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
             </div>`).join("");
     };
 
+    const renderGitList = () => {
+        if (!gitHistory || !gitHistory.entries.length) {
+            gitEl.innerHTML = "";
+            gitEl.hidden = true;
+            return;
+        }
+        gitEl.hidden = false;
+        gitEl.innerHTML = `<div class="syfe-ver__conflicts-title">Git 历史（${gitHistory.entries.length}）</div>` + gitHistory.entries.map(e => `
+            <div class="syfe-ver__conflict${selectedGit === e.sha ? " is-on" : ""}" data-git-sha="${escapeHTML(e.sha)}" title="${escapeHTML(e.subject)}">
+                <div class="syfe-ver__conflict-name">${escapeHTML(e.subject || e.short)}</div>
+                <div class="syfe-ver__conflict-meta">${escapeHTML(e.short)} · ${escapeHTML(e.author)} · ${escapeHTML(e.date)}</div>
+            </div>`).join("");
+    };
+
     const renderList = () => {
         if (versions.length === 0) {
             listEl.innerHTML = `<div class="syfe-ver__empty">暂无历史版本。编辑并保存一次后,这里会出现修改前的内容。</div>`;
         } else {
             listEl.innerHTML = versions.map((v, i) => `
-            <div class="syfe-ver-item${i === selected && !selectedConflict ? " syfe-ver-item--on" : ""}" data-idx="${i}">
+            <div class="syfe-ver-item${i === selected && !selectedConflict && !selectedGit ? " syfe-ver-item--on" : ""}" data-idx="${i}">
                 <div>${fmtTime(v.time)}</div>
                 <div class="syfe-ver-item__size">${fmtSize(v.size)}</div>
             </div>`).join("");
         }
         renderConflictList();
+        renderGitList();
     };
 
     const renderPreview = () => {
         if (selectedConflict) {
             previewEl.textContent = conflictText;
+            return;
+        }
+        if (selectedGit) {
+            previewEl.textContent = gitPreview;
             return;
         }
         if (selected < 0 || !versions[selected]) {
@@ -218,6 +243,8 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         selected = parseInt(item.dataset.idx || "0", 10);
         selectedConflict = "";
         conflictText = "";
+        selectedGit = "";
+        gitPreview = "";
         // 差异视图下点列表 = 把该版本放到左侧与右侧(默认当前内容)比较,
         // 符合"挑一个旧版本看看改了什么"的直觉
         if (view === "diff" && versions[selected]) {
@@ -246,6 +273,8 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         }
         selected = -1;
         selectedConflict = conflict.path;
+        selectedGit = "";
+        gitPreview = "";
         conflictText = "读取冲突副本中…";
         renderList();
         renderPreview();
@@ -265,6 +294,29 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         const btn = (e.target as HTMLElement).closest("[data-view]") as HTMLElement | null;
         if (!btn) return;
         switchView(btn.dataset.view === "diff" ? "diff" : "preview");
+    });
+
+    gitEl.addEventListener("click", (e: MouseEvent) => {
+        const item = (e.target as HTMLElement).closest("[data-git-sha]") as HTMLElement | null;
+        const sha = item?.dataset.gitSha;
+        if (!sha || !gitHistory) return;
+        selected = -1;
+        selectedConflict = "";
+        conflictText = "";
+        selectedGit = sha;
+        gitPreview = "读取 Git 提交内容中…";
+        renderList();
+        renderPreview();
+        if (view === "diff") switchView("preview");
+        void gitLocalFileAtCommit(gitHistory.root, sha, gitHistory.relPath).then(content => {
+            if (selectedGit !== sha) return;
+            gitPreview = content;
+            renderPreview();
+        }).catch(err => {
+            if (selectedGit !== sha) return;
+            gitPreview = `读取失败：${(err as Error)?.message || err}`;
+            renderPreview();
+        });
     });
 
     const onSelChange = () => {
@@ -325,6 +377,25 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     });
 
     (dlg.element.querySelector("#syfe-ver-restore") as HTMLElement).addEventListener("click", () => {
+        if (selectedGit && gitHistory) {
+            const sha = selectedGit;
+            const short = gitHistory.entries.find(e => e.sha === sha)?.short || sha.slice(0, 7);
+            void (async () => {
+                try {
+                    const content = gitPreview && !gitPreview.startsWith("读取") && !gitPreview.startsWith("读取失败")
+                        ? gitPreview
+                        : await gitLocalFileAtCommit(gitHistory!.root, sha, gitHistory!.relPath);
+                    const model = await getModel(path);
+                    model.setValue(content);
+                    dlg.destroy();
+                    showMessage(`已恢复为 Git 提交 ${short}(未保存),确认无误后请保存`, 3500, "info");
+                    opts?.onRestore?.();
+                } catch (err) {
+                    showMessage(`恢复失败: ${err}`, 4000, "error");
+                }
+            })();
+            return;
+        }
         const v = versions[selected];
         if (!v) {
             showMessage("请先选择一个版本", 2500, "info");
@@ -370,10 +441,22 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         }
     };
 
+    const loadGitHistory = async () => {
+        try {
+            const hist = await gitLocalFileHistory(path, 20);
+            if (!hist || !hist.entries.length) return;
+            gitHistory = hist;
+            renderGitList();
+        } catch {
+            // 非桌面端 / 没装 git / 不在仓库里：静默跳过 Git 历史
+        }
+    };
+
     renderList();
     renderPreview();
     renderSelects();
     void loadConflicts();
+    void loadGitHistory();
     if (view === "diff") switchView("diff");
 }
 

@@ -378,6 +378,30 @@ export async function gitLocalDiffRange(root: string, from: string, to: string, 
     return await runGit(root, args, {readOnly: true});
 }
 
+export interface GitFileHistory {
+    root: string;
+    relPath: string;
+    entries: GitLogEntry[];
+}
+
+/** 文件所在的 Git 仓库根与相对路径；不在仓库里返回 null */
+export async function gitLocalFileHistory(filePath: string, limit = 20): Promise<GitFileHistory | null> {
+    const root = await findRepoRoot(filePath);
+    if (!root) return null;
+    const normRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+    const normFile = String(filePath || "").replace(/\\/g, "/");
+    if (!normFile.toLowerCase().startsWith(normRoot.toLowerCase() + "/")) return null;
+    const relPath = normFile.slice(normRoot.length + 1);
+    if (!relPath) return null;
+    const entries = await gitLocalLog(root, {limit, path: relPath});
+    return {root, relPath, entries};
+}
+
+/** 读取某个提交里该文件的完整内容（不是 patch） */
+export async function gitLocalFileAtCommit(root: string, sha: string, relPath: string): Promise<string> {
+    return await runGit(root, ["show", `${sha}:${relPath}`], {readOnly: true, timeout: 30000});
+}
+
 export async function gitLocalRemotes(root: string): Promise<{name: string; url: string}[]> {
     const out = await runGit(root, ["remote", "-v"], {readOnly: true});
     const map = new Map<string, string>();
