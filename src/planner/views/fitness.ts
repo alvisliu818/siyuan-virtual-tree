@@ -1,0 +1,360 @@
+// 「健身」视图：Momentum Fitness 按功能并入规划器。
+// 训练计划（按训练日分组动作）、训练记录（日期/时长/动作重量或有氧数据）、月历、统计与简单进度。
+import {showMessage} from "siyuan";
+import {ViewCtx} from "../context";
+import {
+    addFitnessExercise,
+    addWorkoutSession,
+    deleteFitnessExercise,
+    deleteWorkoutSession,
+    getFitness,
+    seedSampleFitnessExercises,
+} from "../store";
+import {addMonths, todayKey, yearMonthOf} from "../dates";
+import {emptyState, escapeHTML} from "../ui-common";
+import {ExerciseKind, FitnessExercise, WorkoutSession} from "../types";
+import {lineChartSVG} from "../../utils/charts";
+
+let fitSplit: string | null = null;
+let fitMonth = yearMonthOf(todayKey());
+let fitDay = todayKey();
+
+function fmtDate(d: string): string {
+    return d.length >= 10 ? d.slice(5) : d;
+}
+
+function splitName(id: string): string {
+    return getFitness().splits.find(s => s.id === id)?.name || id;
+}
+
+function computeStreak(workouts: WorkoutSession[], today: string): number {
+    const dates = new Set(workouts.map(w => w.date));
+    // 不用日期运算库，直接倒推日期
+    const toDate = (key: string) => new Date(Number(key.slice(0, 4)), Number(key.slice(5, 7)) - 1, Number(key.slice(8, 10)));
+    const d = toDate(today);
+    if (!dates.has(today)) d.setDate(d.getDate() - 1);
+    let streak = 0;
+    for (let i = 0; i < 366; i++) {
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        if (!dates.has(key)) break;
+        streak++;
+        d.setDate(d.getDate() - 1);
+    }
+    return streak;
+}
+
+function exerciseSummaryHTML(ex: FitnessExercise): string {
+    if (ex.kind === "cardio") {
+        const bits: string[] = [];
+        if (ex.targetDistance) bits.push(`${ex.targetDistance} km`);
+        if (ex.targetDuration) bits.push(`${ex.targetDuration} 分钟`);
+        return bits.join(" / ") || "有氧";
+    }
+    return `${ex.sets}${ex.weight > 0 ? ` · ${ex.weight} kg` : ""}`;
+}
+
+function workoutLineHTML(w: WorkoutSession): string {
+    const exs = w.exercises.map(e => {
+        if (e.kind === "cardio") {
+            const bits = [e.distance ? `${e.distance} km` : "", e.duration ? `${e.duration} 分钟` : ""].filter(Boolean).join(" / ");
+            return `${escapeHTML(e.exercise)}${bits ? `（${escapeHTML(bits)}）` : ""}`;
+        }
+        return `${escapeHTML(e.exercise)}${e.weight ? ` ${e.weight}kg` : ""}${e.sets ? ` × ${escapeHTML(e.sets)}` : ""}`;
+    });
+    return exs.join(" · ") || "仅记录时长";
+}
+
+export function renderFitness(ctx: ViewCtx): void {
+    const {plugin, container} = ctx;
+    const fitness = getFitness();
+    if (!fitSplit || !fitness.splits.some(s => s.id === fitSplit)) fitSplit = fitness.splits[0]?.id || "A";
+    if (!/^\d{4}-\d{2}$/.test(fitMonth)) fitMonth = yearMonthOf(todayKey());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fitDay)) fitDay = todayKey();
+    const today = todayKey();
+    const workouts = fitness.workouts.slice().sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+    const total = workouts.length;
+    const streak = computeStreak(workouts, today);
+    const durations = workouts.map(w => w.duration).filter(d => d > 0);
+    const avgDuration = durations.length ? Math.round(durations.reduce((s, d) => s + d, 0) / durations.length) : 0;
+    const lastDate = workouts[0]?.date || "—";
+
+    // 月历
+    const [calY, calM] = fitMonth.split("-").map(Number);
+    const daysInMonth = new Date(calY, calM, 0).getDate();
+    const firstDow = new Date(calY, calM - 1, 1).getDay();
+    const lead = (firstDow + 6) % 7;
+    const isCurrentMonth = fitMonth === yearMonthOf(today);
+    const elapsedDays = isCurrentMonth ? Number(today.slice(8, 10)) : daysInMonth;
+    const byDay = new Map<string, WorkoutSession[]>();
+    for (const w of workouts) {
+        if (!w.date.startsWith(fitMonth)) continue;
+        const arr = byDay.get(w.date) || [];
+        arr.push(w);
+        byDay.set(w.date, arr);
+    }
+    const workedDays = byDay.size;
+    const monthPct = elapsedDays > 0 ? workedDays / elapsedDays : 0;
+    let calCells = "";
+    for (let i = 0; i < lead; i++) calCells += `<span class="syfe-fit__calcell is-empty"></span>`;
+    for (let d = 1; d <= daysInMonth; d++) {
+        const key = `${fitMonth}-${String(d).padStart(2, "0")}`;
+        const dayWs = byDay.get(key) || [];
+        const tags = [...new Set(dayWs.map(w => w.split))].join(" ");
+        const cls = ["syfe-fit__calcell"];
+        if (key === today) cls.push("is-today");
+        if (key === fitDay) cls.push("is-selected");
+        if (dayWs.length) cls.push("has-workout");
+        calCells += `<button type="button" class="${cls.join(" ")}" data-fit-day="${key}" title="${key}${dayWs.length ? ` · ${dayWs.length} 次训练 ${tags}` : ""}">
+            <span class="syfe-fit__calday">${d}</span>${tags ? `<span class="syfe-fit__caltag">${escapeHTML(tags)}</span>` : ""}
+        </button>`;
+    }
+
+    const splits = fitness.splits;
+    const selectedExercises = fitness.exercises.filter(e => e.split === fitSplit);
+    const splitWorkouts = workouts.filter(w => w.split === fitSplit);
+    const last7 = workouts.slice(0, 7).reverse().map(w => ({label: fmtDate(w.date), value: w.duration}));
+    const progressRows = selectedExercises.map(ex => {
+        const logs = splitWorkouts
+            .flatMap(w => w.exercises.filter(e => e.exercise === ex.name).map(e => ({date: w.date, ...e})))
+            .filter(e => ex.kind === "cardio" ? (e.distance || e.duration) : (e.weight || 0) > 0)
+            .sort((a, b) => a.date.localeCompare(b.date));
+        const latest = logs[logs.length - 1];
+        const maxVal = ex.kind === "cardio"
+            ? Math.max(0, ...logs.map(e => e.distance || e.duration || 0))
+            : Math.max(0, ...logs.map(e => e.weight || 0));
+        const latestVal = ex.kind === "cardio" ? (latest?.distance || latest?.duration || 0) : (latest?.weight || 0);
+        return {ex, latestVal, maxVal, unit: ex.kind === "cardio" ? (latest?.distance ? "km" : "分钟") : "kg"};
+    });
+
+    container.innerHTML = `<div class="syfe-fit">
+        <div class="syfe-pl__toolbar syfe-fit__toolbar">
+            <button class="b3-button b3-button--text syfe-fit__navbtn" data-fit-nav="-1" title="上个月">‹</button>
+            <b class="syfe-fit__monthlabel">${calY} 年 ${calM} 月</b>
+            <button class="b3-button b3-button--text syfe-fit__navbtn" data-fit-nav="1" title="下个月">›</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fit-today>本月</button>
+            <span class="fn__flex-1"></span>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fit-seed>载入示例动作</button>
+        </div>
+
+        <div class="syfe-fit__cards">
+            <div class="syfe-fit__card"><span>总训练</span><b>${total}</b><em>次</em></div>
+            <div class="syfe-fit__card"><span>连续训练</span><b>${streak}</b><em>天</em></div>
+            <div class="syfe-fit__card"><span>平均时长</span><b>${avgDuration}</b><em>分钟</em></div>
+            <div class="syfe-fit__card"><span>最近训练</span><b class="syfe-fit__datesm">${escapeHTML(fmtDate(lastDate))}</b><em>${lastDate === "—" ? "" : escapeHTML(lastDate.slice(0, 4))}</em></div>
+        </div>
+
+        <div class="syfe-fit__grid">
+            <div class="syfe-fit__panel">
+                <div class="syfe-fit__panelhead"><span>训练月历</span><span class="syfe-pl__small">本月出勤 ${workedDays}/${elapsedDays} 天 · ${Math.round(monthPct * 100)}%</span></div>
+                <div class="syfe-fit__calweek">${["一", "二", "三", "四", "五", "六", "日"].map(x => `<span>${x}</span>`).join("")}</div>
+                <div class="syfe-fit__calgrid">${calCells}</div>
+                <div class="syfe-pl__small syfe-fit__calhint">点击日期设为下面的训练日期${fitDay === today ? "（当前：今天）" : `（当前：${fitDay}）`}</div>
+            </div>
+            <div class="syfe-fit__panel">
+                <div class="syfe-fit__panelhead">近 7 次训练时长</div>
+                ${last7.filter(p => p.value > 0).length >= 2
+        ? lineChartSVG(last7, {width: 320, height: 140, color: "#2f9e44", unit: " 分钟"})
+        : `<div class="syfe-fit__empty">再记录几次训练，就能看到时长趋势</div>`}
+                <div class="syfe-fit__panelhead syfe-fit__panelhead--second">${escapeHTML(splitName(fitSplit))} · 动作进度</div>
+                ${progressRows.length
+        ? `<div class="syfe-fit__proglist">${progressRows.map(r => `<div class="syfe-fit__progrow">
+                        <div class="syfe-fit__proghead"><span>${r.ex.kind === "cardio" ? "🏃" : "🏋️"} ${escapeHTML(r.ex.name)}</span><span>${r.latestVal ? `${r.latestVal} ${r.unit}` : "—"}${r.maxVal ? ` / 最佳 ${r.maxVal} ${r.unit}` : ""}</span></div>
+                        <div class="syfe-fit__progtrack"><i style="width:${r.maxVal > 0 ? Math.min(100, Math.round((r.latestVal / r.maxVal) * 100)) : 0}%"></i></div>
+                    </div>`).join("")}</div>`
+        : `<div class="syfe-fit__empty">这个训练日还没有动作，下面添加或载入示例动作</div>`}
+            </div>
+        </div>
+
+        <div class="syfe-fit__panel">
+            <div class="syfe-fit__panelhead"><span>训练计划</span><span class="syfe-pl__small">点训练日卡片切换记录表单</span></div>
+            <div class="syfe-fit__plan">
+                ${splits.map(s => {
+        const exs = fitness.exercises.filter(e => e.split === s.id);
+        const active = s.id === fitSplit;
+        return `<div class="syfe-fit__plancard${active ? " is-active" : ""}" data-fit-split="${escapeHTML(s.id)}">
+                        <div class="syfe-fit__planhead"><b>${escapeHTML(s.id)} · ${escapeHTML(s.name)}</b><span class="syfe-pl__small">${exs.length} 个动作</span></div>
+                        <div class="syfe-fit__planbody">${exs.length
+            ? exs.map(e => `<div class="syfe-fit__planex">
+                                <span>${e.kind === "cardio" ? "🏃" : "🏋️"} ${escapeHTML(e.name)}</span>
+                                <span class="syfe-pl__small">${escapeHTML(exerciseSummaryHTML(e))}</span>
+                                <button type="button" class="syfe-fit__delbtn" data-fit-del-ex="${escapeHTML(e.id)}" title="删除动作">×</button>
+                            </div>`).join("")
+            : `<div class="syfe-pl__small">暂无动作</div>`}</div>
+                    </div>`;
+    }).join("")}
+            </div>
+            <div class="syfe-fit__addform">
+                <div class="syfe-fit__formtitle">添加动作到「${escapeHTML(splitName(fitSplit))}」</div>
+                <div class="syfe-fit__formrow">
+                    <select class="b3-select" id="fit-ex-kind" title="动作类型">
+                        <option value="strength">力量</option>
+                        <option value="cardio">有氧</option>
+                    </select>
+                    <input class="b3-text-field" id="fit-ex-name" placeholder="动作名称，如 卧推 / 跑步">
+                    <input class="b3-text-field syfe-fit__w90" id="fit-ex-sets" value="3x10" placeholder="组次" title="组次，如 3x10">
+                    <input class="b3-text-field syfe-fit__w90" id="fit-ex-weight" type="number" step="0.5" min="0" placeholder="重量 kg">
+                    <input class="b3-text-field syfe-fit__w90" id="fit-ex-dist" type="number" step="0.1" min="0" placeholder="目标 km" title="有氧目标距离">
+                    <input class="b3-text-field syfe-fit__w90" id="fit-ex-dur" type="number" step="1" min="0" placeholder="目标分钟" title="有氧目标时长">
+                    <button class="b3-button b3-button--outline" id="fit-ex-add">+ 添加动作</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="syfe-fit__panel">
+            <div class="syfe-fit__panelhead"><span>记录本次训练 · ${escapeHTML(splitName(fitSplit))}</span><span class="syfe-pl__small">${selectedExercises.length} 个动作</span></div>
+            <div class="syfe-fit__logform">
+                <div class="syfe-fit__formrow">
+                    <label class="syfe-fit__inline">日期 <input class="b3-text-field" type="date" id="fit-log-date" value="${escapeHTML(fitDay)}"></label>
+                    <label class="syfe-fit__inline">时长 <input class="b3-text-field syfe-fit__w90" type="number" min="1" step="1" id="fit-log-dur" value="45"> 分钟</label>
+                    <input class="b3-text-field syfe-fit__flex" id="fit-log-note" placeholder="备注（可选）">
+                </div>
+                <div class="syfe-fit__logrows">
+                    ${selectedExercises.length
+        ? selectedExercises.map(e => `<div class="syfe-fit__logrow" data-log-ex="${escapeHTML(e.name)}" data-log-kind="${e.kind}">
+                            <label class="syfe-fit__logcheck"><input type="checkbox" checked> ${e.kind === "cardio" ? "🏃" : "🏋️"} ${escapeHTML(e.name)}</label>
+                            ${e.kind === "cardio"
+            ? `<span class="syfe-pl__small">距离</span><input class="b3-text-field syfe-fit__w90 fit-log-distance" type="number" step="0.1" min="0" value="${e.targetDistance ?? ""}">
+                               <span class="syfe-pl__small">分钟</span><input class="b3-text-field syfe-fit__w90 fit-log-duration" type="number" min="0" value="${e.targetDuration ?? ""}">`
+            : `<span class="syfe-pl__small">重量 kg</span><input class="b3-text-field syfe-fit__w90 fit-log-weight" type="number" step="0.5" min="0" value="${e.weight || ""}">
+                               <span class="syfe-pl__small">组次</span><input class="b3-text-field syfe-fit__w90 fit-log-sets" value="${escapeHTML(e.sets || "")}">`}
+                        </div>`).join("")
+        : `<div class="syfe-fit__empty">这个训练日还没有动作，可只记录时长，或先在上方添加动作。</div>`}
+                </div>
+                <div class="syfe-fit__formrow">
+                    <button class="b3-button b3-button--outline" id="fit-log-save">保存训练记录</button>
+                    <span class="syfe-pl__small">训练记录保存在 planner.json 的 fitness 字段</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="syfe-fit__panel">
+            <div class="syfe-fit__panelhead"><span>训练记录</span><span class="syfe-pl__small">${workouts.length} 条</span></div>
+            ${workouts.length
+        ? `<div class="syfe-fit__history">${workouts.slice(0, 60).map(w => `<div class="syfe-fit__histrow">
+                    <div class="syfe-fit__histdate">${escapeHTML(w.date)}</div>
+                    <div class="syfe-fit__histmain">
+                        <div><b>${escapeHTML(splitName(w.split))}</b><span class="syfe-pl__small"> · ${w.duration} 分钟</span></div>
+                        <div class="syfe-fit__histex">${workoutLineHTML(w)}${w.note ? ` · ${escapeHTML(w.note)}` : ""}</div>
+                    </div>
+                    <button type="button" class="syfe-pl__cardact syfe-pl__danger" data-fit-del-wk="${escapeHTML(w.id)}" title="删除训练记录">🗑</button>
+                </div>`).join("")}</div>`
+        : emptyState("还没有训练记录", "选择训练日与日期，填好时长和动作数据后保存")}
+        </div>
+    </div>`;
+
+    bindFitnessEvents(ctx);
+}
+
+function bindFitnessEvents(ctx: ViewCtx): void {
+    const {plugin, container} = ctx;
+    const q = (sel: string) => container.querySelector(sel) as HTMLElement | null;
+    const refresh = () => renderFitness(ctx);
+
+    container.querySelectorAll("[data-fit-nav]").forEach(btn => {
+        btn.addEventListener("click", () => {
+            const delta = Number((btn as HTMLElement).dataset.fitNav) || 0;
+            fitMonth = addMonths(`${fitMonth}-01`, delta).slice(0, 7);
+            refresh();
+        });
+    });
+    q("[data-fit-today]")?.addEventListener("click", () => {
+        fitMonth = yearMonthOf(todayKey());
+        fitDay = todayKey();
+        refresh();
+    });
+    q("[data-fit-seed]")?.addEventListener("click", () => {
+        const added = seedSampleFitnessExercises(plugin);
+        showMessage(added ? `已载入 ${added} 个示例动作` : "示例动作已经存在", 2200, "info");
+        refresh();
+    });
+
+    container.querySelector(".syfe-fit__calgrid")?.addEventListener("click", (ev) => {
+        const cell = (ev.target as HTMLElement).closest("[data-fit-day]") as HTMLElement | null;
+        if (!cell?.dataset.fitDay) return;
+        fitDay = cell.dataset.fitDay;
+        refresh();
+    });
+
+    container.querySelector(".syfe-fit__plan")?.addEventListener("click", (ev) => {
+        const del = (ev.target as HTMLElement).closest("[data-fit-del-ex]") as HTMLElement | null;
+        if (del) {
+            ev.stopPropagation();
+            const id = del.dataset.fitDelEx || "";
+            if (id) deleteFitnessExercise(plugin, id);
+            refresh();
+            return;
+        }
+        const card = (ev.target as HTMLElement).closest("[data-fit-split]") as HTMLElement | null;
+        if (card?.dataset.fitSplit) {
+            fitSplit = card.dataset.fitSplit;
+            refresh();
+        }
+    });
+
+    q("#fit-ex-add")?.addEventListener("click", () => {
+        const kind = (q("#fit-ex-kind") as HTMLSelectElement | null)?.value === "cardio" ? "cardio" : "strength";
+        const name = (q("#fit-ex-name") as HTMLInputElement | null)?.value.trim() || "";
+        if (!name) {
+            showMessage("请输入动作名称", 2000, "error");
+            return;
+        }
+        const sets = (q("#fit-ex-sets") as HTMLInputElement | null)?.value.trim() || "3x10";
+        const weight = Number((q("#fit-ex-weight") as HTMLInputElement | null)?.value) || 0;
+        const targetDistance = Number((q("#fit-ex-dist") as HTMLInputElement | null)?.value) || 0;
+        const targetDuration = Number((q("#fit-ex-dur") as HTMLInputElement | null)?.value) || 0;
+        const ex = addFitnessExercise(plugin, {
+            name, split: fitSplit || "A", kind: kind as ExerciseKind, sets, weight,
+            targetDistance: kind === "cardio" && targetDistance > 0 ? targetDistance : undefined,
+            targetDuration: kind === "cardio" && targetDuration > 0 ? targetDuration : undefined,
+        });
+        if (!ex) {
+            showMessage("添加动作失败", 2000, "error");
+            return;
+        }
+        refresh();
+    });
+
+    q("#fit-log-save")?.addEventListener("click", () => {
+        const date = (q("#fit-log-date") as HTMLInputElement | null)?.value || todayKey();
+        const duration = Number((q("#fit-log-dur") as HTMLInputElement | null)?.value) || 45;
+        const note = (q("#fit-log-note") as HTMLInputElement | null)?.value || "";
+        const exercises = [] as Array<{
+            exercise: string; kind: ExerciseKind; weight?: number; sets?: string; distance?: number; duration?: number;
+        }>;
+        container.querySelectorAll(".syfe-fit__logrow").forEach(row => {
+            const el = row as HTMLElement;
+            const check = el.querySelector("input[type=checkbox]") as HTMLInputElement | null;
+            if (check && !check.checked) return;
+            const name = el.dataset.logEx || "";
+            if (!name) return;
+            const kind = el.dataset.logKind === "cardio" ? "cardio" : "strength";
+            if (kind === "cardio") {
+                const distance = Number((el.querySelector(".fit-log-distance") as HTMLInputElement | null)?.value) || 0;
+                const dur = Number((el.querySelector(".fit-log-duration") as HTMLInputElement | null)?.value) || 0;
+                exercises.push({exercise: name, kind, distance: distance > 0 ? distance : undefined, duration: dur > 0 ? dur : undefined});
+            } else {
+                const w = Number((el.querySelector(".fit-log-weight") as HTMLInputElement | null)?.value) || 0;
+                const s = (el.querySelector(".fit-log-sets") as HTMLInputElement | null)?.value || "";
+                exercises.push({exercise: name, kind, weight: w > 0 ? w : undefined, sets: s.trim() || undefined});
+            }
+        });
+        const session = addWorkoutSession(plugin, {date, split: fitSplit || "A", duration, exercises, note});
+        if (!session) {
+            showMessage("保存训练记录失败", 2200, "error");
+            return;
+        }
+        fitMonth = session.date.slice(0, 7);
+        fitDay = session.date;
+        showMessage(`已记录训练：${session.duration} 分钟`, 2000, "info");
+        refresh();
+    });
+
+    container.querySelector(".syfe-fit__history")?.addEventListener("click", (ev) => {
+        const del = (ev.target as HTMLElement).closest("[data-fit-del-wk]") as HTMLElement | null;
+        if (!del) return;
+        const id = del.dataset.fitDelWk || "";
+        if (!id) return;
+        deleteWorkoutSession(plugin, id);
+        refresh();
+    });
+}

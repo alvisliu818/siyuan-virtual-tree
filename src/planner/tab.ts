@@ -17,6 +17,8 @@ import {renderTimerView, patchTimerView} from "./views/timer";
 import {renderStatsView} from "./views/stats";
 import {renderCalendar} from "./views/calendar";
 import {renderFinance} from "./views/finance";
+import {renderFitness} from "./views/fitness";
+import {renderNutrition} from "./views/nutrition";
 import {disposeTimer} from "./timer";
 
 export interface IPluginForPlannerTab extends IPlannerPlugin {
@@ -45,6 +47,8 @@ const VIEWS: {id: ViewId; label: string; icon: string}[] = [
     {id: "calendar", label: "日历", icon: "🗓️"},
     {id: "stats", label: "统计", icon: "📊"},
     {id: "finance", label: "财务", icon: "💰"},
+    {id: "fitness", label: "健身", icon: "🏋️"},
+    {id: "nutrition", label: "营养", icon: "🥗"},
 ];
 
 export function createPlannerTabConfig(plugin: IPluginForPlannerTab) {
@@ -169,6 +173,12 @@ function render(plugin: IPluginForPlannerTab, host: HTMLElement, view: ViewId): 
             break;
         case "finance":
             renderFinance(ctx);
+            break;
+        case "fitness":
+            renderFitness(ctx);
+            break;
+        case "nutrition":
+            renderNutrition(ctx);
             break;
         default:
             renderToday(ctx);
