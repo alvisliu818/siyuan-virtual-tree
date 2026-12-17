@@ -31,7 +31,7 @@ import {ICON_THEME_CHANGED_EVENT} from "../extensions/icon-theme-loader";
 import {isPlannerActive} from "../planner";
 import {PLANNER_CHANGED_EVENT} from "../planner/store";
 import {startPlannerSectionHTML, handleStartPlannerClick} from "./start-planner";
-import {startDashboardSectionHTML, handleStartDashboardClick, bindStartDashboardDrag, bindStartDashboardInput, getActiveDashSearchVisible, DASH_PANELS_CHANGED_EVENT} from "./start-dashboard";
+import {startDashboardSectionHTML, handleStartDashboardClick, bindStartDashboardDrag, bindStartDashboardInput, getActiveDashSearchVisible, getActiveDashSearchChrome, DASH_PANELS_CHANGED_EVENT} from "./start-dashboard";
 import {rankCommands, listPluginCommands, runPluginCommand} from "../utils/command-registry";
 import {listAllTags, openOrCreateNativeTagPage} from "../utils/siyuan-tags";
 import {scanPropertyNotesCached} from "../utils/property-browser";
@@ -442,6 +442,7 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                         </button>
                         <select class="b3-select syfe-start__web-engine" title="网页搜索引擎"></select>
                         <button class="b3-button b3-button--text syfe-start__btn" data-action="web-search" title="用所选引擎搜索当前关键词">网页搜索</button>
+                        <button class="b3-button b3-button--text syfe-start__btn syfe-start__custom-btn" data-action="dash-custom-search" title="本面板自定义搜索按钮" style="display:none;"></button>
                         <button class="b3-button b3-button--text syfe-start__btn" data-action="refresh" title="刷新列表与文件索引">刷新</button>
                     </div>
                     <div class="syfe-start__actionbar"></div>
@@ -636,6 +637,17 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                         return;
                     }
                     openWebSearch(webSearchUrl(kw));
+                } else if (action === "dash-custom-search") {
+                    const chrome = getActiveDashSearchChrome();
+                    const kw = inputEl.value.trim();
+                    if (!chrome.btnUrl) {
+                        showMessage("请先在 面板外观 → 搜索区外观 设置按钮链接模板", 2200);
+                        return;
+                    }
+                    const url = chrome.btnUrl.includes("{q}")
+                        ? chrome.btnUrl.split("{q}").join(encodeURIComponent(kw))
+                        : `${chrome.btnUrl}${encodeURIComponent(kw)}`;
+                    openWebSearch(url);
                 } else if (action === "refresh") {
                     render();
                     void buildIndex();
@@ -1175,10 +1187,18 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
             // 仪表盘面板切换 / 外观保存后同步本面板的搜索区可见性（Hearth Search visibility）
             const syncSearchVisibility = () => {
                 const show = getActiveDashSearchVisible();
+                const chrome = getActiveDashSearchChrome();
                 const topEl = self.element.querySelector(".syfe-start__top") as HTMLElement | null;
                 topEl?.classList.toggle("syfe-start__top--hidden", !show);
-                chipsEl.classList.toggle("syfe-start__chips--hidden", !show);
+                chipsEl.classList.toggle("syfe-start__chips--hidden", !show || !chrome.chips);
                 actionbarEl.classList.toggle("syfe-start__actionbar--hidden", !show);
+                inputEl.placeholder = chrome.placeholder || "搜索文件 / #标签 / 属性:值 / >命令（↑↓ 回车）";
+                const customBtn = self.element.querySelector(".syfe-start__custom-btn") as HTMLElement | null;
+                if (customBtn) {
+                    customBtn.textContent = chrome.btnLabel;
+                    customBtn.style.display = show && chrome.btnLabel ? "" : "none";
+                    customBtn.title = chrome.btnUrl ? "用本面板自定义链接搜索当前关键词" : "请先在 面板外观 → 搜索区外观 填写按钮链接模板";
+                }
                 if (!show) hideSuggest();
             };
             const panelsHandler = () => syncSearchVisibility();
