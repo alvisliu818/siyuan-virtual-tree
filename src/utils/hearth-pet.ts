@@ -22,15 +22,18 @@ export interface PetMoodPulse {
     today: number;
     sinceLastMs: number | null;
     pettedMsAgo: number | null;
+    /** 处于自定义夜间时段时宠物会犯困睡觉 */
+    night?: boolean;
 }
 
-/** 活动决定档位；长时间没有文档改动会睡着；刚摸过至少是开心。 */
+/** 活动决定档位；长时间没有文档改动会睡着；夜间时段犯困；刚摸过至少是开心。 */
 export function petMood(pulse: PetMoodPulse): PetMood {
     let mood: PetMood;
     if (pulse.today >= PET_EXCITED_TODAY) mood = "excited";
     else if (pulse.today >= PET_HAPPY_TODAY) mood = "happy";
     else if (pulse.today >= PET_CONTENT_TODAY) mood = "content";
     else mood = "bored";
+    if (pulse.night) mood = "sleepy";
     if (pulse.sinceLastMs == null || pulse.sinceLastMs >= PET_SLEEPY_AFTER_MS) mood = "sleepy";
     if (pulse.pettedMsAgo != null && pulse.pettedMsAgo >= 0 && pulse.pettedMsAgo < PET_PETTED_MS && mood !== "excited") {
         mood = "happy";
@@ -38,7 +41,31 @@ export function petMood(pulse: PetMoodPulse): PetMood {
     return mood;
 }
 
-const SPECIES_COLORS: Record<PetSpecies, { body: string; accent: string }> = {
+export interface PetColors {
+    body: string;
+    accent: string;
+}
+
+export interface PetColorOverride {
+    body?: string;
+    accent?: string;
+}
+
+/** 是否处于 [start,end) 夜间时段，跨午夜也支持；格式 HH:mm。 */
+export function isPetNight(cfg: {nightStart?: string; nightEnd?: string; nightEnabled?: boolean}, now = new Date()): boolean {
+    if (cfg.nightEnabled === false) return false;
+    const re = /^(\d{1,2}):(\d{2})$/;
+    const sm = re.exec(String(cfg.nightStart || "22:00"));
+    const em = re.exec(String(cfg.nightEnd || "07:00"));
+    if (!sm || !em) return false;
+    const mins = now.getHours() * 60 + now.getMinutes();
+    const start = Number(sm[1]) * 60 + Number(sm[2]);
+    const end = Number(em[1]) * 60 + Number(em[2]);
+    if (start === end) return false;
+    return start < end ? mins >= start && mins < end : mins >= start || mins < end;
+}
+
+const SPECIES_COLORS: Record<PetSpecies, PetColors> = {
     cat: { body: "#e8a33d", accent: "#f7d9b8" },
     dog: { body: "#c08552", accent: "#f2ded0" },
     bird: { body: "#4fa3d9", accent: "#f2c14e" },
@@ -46,6 +73,19 @@ const SPECIES_COLORS: Record<PetSpecies, { body: string; accent: string }> = {
     frog: { body: "#6fbf5a", accent: "#f4b8c4" },
     blob: { body: "#9b7bd4", accent: "#ffe08a" },
 };
+
+export function petDefaultColors(species: PetSpecies): PetColors {
+    return {...(SPECIES_COLORS[species] ?? SPECIES_COLORS.cat)};
+}
+
+export function petResolvedColors(species: PetSpecies, override?: PetColorOverride | null): PetColors {
+    const base = petDefaultColors(species);
+    const valid = (v: unknown): v is string => typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v);
+    return {
+        body: valid(override?.body) ? override!.body! : base.body,
+        accent: valid(override?.accent) ? override!.accent! : base.accent,
+    };
+}
 
 function parseHex(hex: string): [number, number, number] | null {
     const text = hex.trim().replace(/^#/, "");
@@ -313,8 +353,8 @@ function spriteRuns(rows: string[]): SpriteRun[] {
 }
 
 /** 3 帧像素精灵 SVG，CSS 负责按心情轮播帧。 */
-export function petSpriteHTML(species: PetSpecies, mood: PetMood): string {
-    const colors = SPECIES_COLORS[species] ?? SPECIES_COLORS.cat;
+export function petSpriteHTML(species: PetSpecies, mood: PetMood, colorsOverride?: PetColorOverride | null): string {
+    const colors = petResolvedColors(species, colorsOverride);
     const fills: Record<string, string> = {
         o: shadeHex(colors.body, -0.55),
         b: colors.body,

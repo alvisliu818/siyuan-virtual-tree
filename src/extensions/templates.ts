@@ -80,29 +80,112 @@ function activeTabTitle(): string {
     return text || "未命名";
 }
 
-function expandTemplate(raw: string): string {
+function buildTp(): any {
+    const now = new Date();
+    const shiftDate = (fmt: unknown, offset: unknown = 0): string => {
+        let days = 0;
+        if (typeof offset === "number") days = offset;
+        else if (typeof offset === "string") {
+            if (/^-?\d+$/.test(offset.trim())) days = Number(offset);
+            else if (offset === "day") days = 1;
+            else if (offset === "week") days = 7;
+            else if (offset === "month") days = 30;
+            else if (offset === "year") days = 365;
+        }
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, now.getHours(), now.getMinutes(), now.getSeconds());
+        return fmtDate(String(fmt || "YYYY-MM-DD"), d);
+    };
+    const callable = (fn: () => string) => {
+        const f: any = () => fn();
+        f.toString = () => fn();
+        f.valueOf = () => fn();
+        f[Symbol.toPrimitive] = () => fn();
+        return f;
+    };
+    return {
+        date: {
+            now: (fmt?: unknown, offset?: unknown) => shiftDate(fmt, offset),
+            today: (fmt?: unknown, offset?: unknown) => shiftDate(fmt, offset),
+            tomorrow: (fmt?: unknown) => shiftDate(fmt, 1),
+            yesterday: (fmt?: unknown) => shiftDate(fmt, -1),
+            weekday: (fmt?: unknown, offset?: unknown) => shiftDate(fmt, offset),
+        },
+        file: {
+            title: callable(() => activeTabTitle()),
+            folder: callable(() => dirname(config.folder || "")),
+            path: callable(() => config.folder),
+            cursor: () => "",
+            cursor_append: () => "",
+        },
+        system: {
+            prompt: (question: unknown, fallback?: unknown) => {
+                const answer = window.prompt(String(question || "请输入"), fallback == null ? "" : String(fallback));
+                return answer == null ? "" : answer;
+            },
+        },
+    };
+}
+
+function templateError(err: unknown): string {
+    const message = err instanceof Error ? err.message : String(err);
+    showMessage(`模板脚本错误：${message}`, 4000, "error");
+    return `[模板脚本错误: ${message}]`;
+}
+
+// 注意：TS target=es6 会把 async 函数字面量降级成普通函数，必须用字符串取原生 AsyncFunction，
+// 否则 <%* await ... %> 会报 "await is only valid in async functions"。
+const AsyncFunction = (new Function("return (async function(){}).constructor")()) as new (...args: string[]) => (...args: any[]) => Promise<any>;
+
+/** Templater 兼容：支持 {{变量}}、<% ... %> 表达式、<%= ... %> 输出与 <%* ... %> JS 语句（可 await、可写 tR）。 */
+async function expandTemplate(raw: string): Promise<string> {
     let text = raw;
     // Obsidian 核心模板变量
     text = text.replace(/\{\{\s*title\s*\}\}/gi, activeTabTitle());
     text = text.replace(/\{\{\s*date(?::([^}]+))?\s*\}\}/gi, (_m, fmt) => fmtDate(String(fmt || "YYYY-MM-DD")));
     text = text.replace(/\{\{\s*time(?::([^}]+))?\s*\}\}/gi, (_m, fmt) => fmtDate(String(fmt || "HH:mm")));
-    // Templater 常用表达式；不执行任意 JS（<%* %>），原样保留，避免模板变成脚本执行入口
-    text = text.replace(/<%\s*([\s\S]*?)\s*%>/g, (whole, exprRaw) => {
-        const expr = String(exprRaw || "").trim();
-        if (!expr || expr.startsWith("*")) return whole;
-        let m = /^tp\.date\.(?:now|today)\(\s*["']([^"']+)["']\s*\)$/.exec(expr);
-        if (m) return fmtDate(m[1]);
-        if (/^tp\.date\.(?:now|today)\(\s*\)$/.test(expr)) return fmtDate("YYYY-MM-DD");
-        if (/^tp\.file\.title(?:\s*\(\s*\))?$/.test(expr)) return activeTabTitle();
-        if (/^tp\.file\.folder(?:\s*\(\s*\))?$/.test(expr)) return dirname(config.folder || "");
-        if (/^tp\.file\.path(?:\s*\(\s*\))?$/.test(expr)) return config.folder;
-        m = /^tp\.system\.prompt\(\s*["']([^"']*)["'](?:\s*,\s*["']([^"']*)["'])?\s*\)$/.exec(expr);
-        if (m) {
-            const answer = window.prompt(m[1] || "请输入", m[2] || "");
-            return answer == null ? "" : answer;
-        }
+    const tp = buildTp();
+
+    // <%* 语句块 %>：执行 JS 并拼接 tR 输出
+    const stmtRe = /<%[*]([\s\S]*?)%>/g;
+    const stmts: Array<{whole: string; code: string}> = [];
+    text = text.replace(stmtRe, (whole, code) => {
+        stmts.push({whole, code: String(code || "")});
         return whole;
     });
+    for (const stmt of stmts) {
+        let replacement = "";
+        try {
+            const fn = new AsyncFunction("tp", `var tR = "";\n${stmt.code}\nreturn tR;`);
+            const out = await fn(tp);
+            replacement = out == null ? "" : String(out);
+        } catch (e) {
+            replacement = templateError(e);
+        }
+        text = text.replace(stmt.whole, replacement);
+    }
+
+    // <%= 表达式 %> 与 <% 表达式 %>
+    const exprRe = /<%=?\s*([\s\S]*?)\s*%>/g;
+    const exprs: Array<{whole: string; expr: string}> = [];
+    text = text.replace(exprRe, (whole, expr) => {
+        exprs.push({whole, expr: String(expr || "").trim()});
+        return whole;
+    });
+    for (const item of exprs) {
+        let replacement = item.whole;
+        try {
+            if (item.expr) {
+                const fn = new AsyncFunction("tp", `return (${item.expr});`);
+                const out = await fn(tp);
+                replacement = out == null ? "" : String(out);
+            } else {
+                replacement = "";
+            }
+        } catch (e) {
+            replacement = templateError(e);
+        }
+        text = text.replace(item.whole, replacement);
+    }
     return text;
 }
 
@@ -112,7 +195,7 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
     const dialog = new Dialog({
         title: "模板（Templater）",
         content: `<div class="b3-dialog__content syfe-tpl">
-            <div class="syfe-tpl__hint">模板是模板文件夹下的 Markdown 文件。支持 {{title}}、{{date}}、{{time}} 与 &lt;% tp.date.now("YYYY-MM-DD") %&gt;、&lt;% tp.file.title %&gt;、&lt;% tp.system.prompt("提示") %&gt;；&lt;%* %&gt; 脚本不执行，原样保留。</div>
+            <div class="syfe-tpl__hint">模板是模板文件夹下的 Markdown 文件。支持 {{title}}、{{date}}、{{time}} 与 &lt;% tp.date.now("YYYY-MM-DD") %&gt;、&lt;% tp.file.title %&gt;、&lt;% tp.system.prompt("提示") %&gt;；支持 &lt;%* %&gt; JS 语句块（可 await、tR 累积输出）与 &lt;%= %&gt; 表达式输出。</div>
             <div class="syfe-tpl__folder">
                 <span>模板文件夹</span>
                 <input class="b3-text-field fn__flex-1" id="syfe-tpl-folder" placeholder="选择一个存放 .md 模板的文件夹" />
@@ -239,19 +322,21 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
             showMessage("先选择一个模板", 3000, "error");
             return;
         }
-        const text = expandTemplate(codeEl.value);
-        if (insertMarkdownIntoVisibleTab(plugin as any, text)) {
-            statusEl.textContent = "已插入当前笔记";
-            dialog.destroy();
-            return;
-        }
-        void navigator.clipboard?.writeText(text).then(
-            () => {
-                statusEl.textContent = "当前没有可编辑的 Markdown 页签，已复制到剪贴板";
-                showMessage("当前没有可编辑的 Markdown 页签，模板已复制到剪贴板", 4000);
-            },
-            () => showMessage("当前没有可编辑的 Markdown 页签，且复制失败", 4000, "error"),
-        );
+        void (async () => {
+            const text = await expandTemplate(codeEl.value);
+            if (insertMarkdownIntoVisibleTab(plugin as any, text)) {
+                statusEl.textContent = "已插入当前笔记";
+                dialog.destroy();
+                return;
+            }
+            void navigator.clipboard?.writeText(text).then(
+                () => {
+                    statusEl.textContent = "当前没有可编辑的 Markdown 页签，已复制到剪贴板";
+                    showMessage("当前没有可编辑的 Markdown 页签，模板已复制到剪贴板", 4000);
+                },
+                () => showMessage("当前没有可编辑的 Markdown 页签，且复制失败", 4000, "error"),
+            );
+        })();
     });
     (dialog.element.querySelector("#syfe-tpl-close") as HTMLButtonElement).addEventListener("click", () => dialog.destroy());
     renderList();
