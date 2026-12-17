@@ -6,6 +6,7 @@ import type {PropertyNote, PropertyTask} from "./property-parse";
 import type {PropertyScanResult} from "./property-browser";
 import {runPropertyQuery} from "./property-query";
 import {buildLinkResolver, type LinkResolver} from "./note-links";
+import {evalExpression, type ExprValue} from "./query-expr";
 
 export interface DataviewJsOptions {
     currentPath?: string;
@@ -275,6 +276,97 @@ class DvArray<T = any> {
         }
         return out;
     }
+
+    indexOf(value: T): number {
+        return this.items.indexOf(value);
+    }
+
+    reverse(): DvArray<T> {
+        return new DvArray<T>(this.items.slice().reverse());
+    }
+
+    shuffle(): DvArray<T> {
+        const out = this.items.slice();
+        for (let i = out.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [out[i], out[j]] = [out[j], out[i]];
+        }
+        return new DvArray<T>(out);
+    }
+
+    unique(): DvArray<T> {
+        return this.distinct();
+    }
+
+    pluck<R = any>(key: any): DvArray<R> {
+        const keyFn = typeof key === "function" ? key : (x: any) => getPathValue(x, String(key));
+        return new DvArray<R>(this.items.map(item => keyFn(item)));
+    }
+
+    expand(fn?: any): DvArray<any> {
+        const out: any[] = [];
+        for (const item of this.items) {
+            const value = fn === undefined ? item : (typeof fn === "function" ? fn(item) : getPathValue(item, String(fn)));
+            if (value instanceof DvArray) out.push(...value.array());
+            else if (Array.isArray(value)) out.push(...value);
+            else out.push(value);
+        }
+        return new DvArray<any>(out);
+    }
+
+    extend(...items: T[]): DvArray<T> {
+        this.items.push(...items);
+        return this;
+    }
+
+    count(fn?: (item: T, index: number) => any): number {
+        return fn ? this.items.filter((item, i) => !!fn(item, i)).length : this.items.length;
+    }
+
+    private numericValues(): number[] {
+        return this.items.map(v => Number(v)).filter(n => Number.isFinite(n));
+    }
+
+    sum(): number {
+        return this.numericValues().reduce((a, b) => a + b, 0);
+    }
+
+    mean(): number {
+        const nums = this.numericValues();
+        return nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : NaN;
+    }
+
+    avg(): number {
+        return this.mean();
+    }
+
+    median(): number {
+        const nums = this.numericValues().sort((a, b) => a - b);
+        if (!nums.length) return NaN;
+        const mid = Math.floor(nums.length / 2);
+        return nums.length % 2 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
+    }
+
+    min(): number {
+        const nums = this.numericValues();
+        return nums.length ? Math.min(...nums) : Infinity;
+    }
+
+    max(): number {
+        const nums = this.numericValues();
+        return nums.length ? Math.max(...nums) : -Infinity;
+    }
+
+    stddev(): number {
+        const nums = this.numericValues();
+        if (!nums.length) return NaN;
+        const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
+        return Math.sqrt(nums.reduce((a, b) => a + (b - avg) * (b - avg), 0) / nums.length);
+    }
+
+    toString(): string {
+        return this.join();
+    }
 }
 
 interface DvLink {
@@ -455,45 +547,154 @@ function makeDvDate(input?: any) {
     let d: Date;
     if (input instanceof Date) d = new Date(input.getTime());
     else if (input && typeof input === "object" && input.date instanceof Date) d = new Date(input.date.getTime());
-    else if (input && typeof input === "object" && typeof input.toISODate === "function") d = new Date(String(input.toISODate()));
+    else if (input && typeof input === "object" && typeof input.toISODate === "function") d = new Date(String(input.toISO()));
     else d = input ? new Date(input) : new Date();
     if (Number.isNaN(d.getTime())) d = new Date();
     const wrap = (date: Date) => makeDvDate(date);
-    return {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const MONTHS_S = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const DAYS_S = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const startOf = (unit: string, opts?: {weekStartsOn?: number}) => {
+        const u = String(unit || "").toLowerCase().replace(/s$/, "");
+        const nd = new Date(d.getTime());
+        if (u === "year") { nd.setMonth(0, 1); nd.setHours(0, 0, 0, 0); }
+        else if (u === "quarter") { nd.setMonth(Math.floor(nd.getMonth() / 3) * 3, 1); nd.setHours(0, 0, 0, 0); }
+        else if (u === "month") { nd.setDate(1); nd.setHours(0, 0, 0, 0); }
+        else if (u === "week") {
+            const startDay = opts?.weekStartsOn ?? 1;
+            const diff = (nd.getDay() - startDay + 7) % 7;
+            nd.setDate(nd.getDate() - diff);
+            nd.setHours(0, 0, 0, 0);
+        }
+        else if (u === "day") nd.setHours(0, 0, 0, 0);
+        else if (u === "hour") nd.setMinutes(0, 0, 0);
+        else if (u === "minute") nd.setSeconds(0, 0);
+        else if (u === "second") nd.setMilliseconds(0);
+        return wrap(nd);
+    };
+    const endOf = (unit: string, opts?: {weekStartsOn?: number}) => {
+        const u = String(unit || "").toLowerCase().replace(/s$/, "");
+        const nd = startOf(u, opts).date;
+        const next = new Date(nd.getTime());
+        if (u === "year") next.setFullYear(next.getFullYear() + 1);
+        else if (u === "quarter") next.setMonth(next.getMonth() + 3);
+        else if (u === "month") next.setMonth(next.getMonth() + 1);
+        else if (u === "week") next.setDate(next.getDate() + 7);
+        else if (u === "day") next.setDate(next.getDate() + 1);
+        else if (u === "hour") next.setHours(next.getHours() + 1);
+        else if (u === "minute") next.setMinutes(next.getMinutes() + 1);
+        else if (u === "second") next.setSeconds(next.getSeconds() + 1);
+        return wrap(new Date(next.getTime() - 1));
+    };
+    const api: any = {
         date: d,
-        toISODate: () => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
-        toISOTime: () => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`,
+        get year() { return d.getFullYear(); },
+        get month() { return d.getMonth() + 1; },
+        get day() { return d.getDate(); },
+        get hour() { return d.getHours(); },
+        get minute() { return d.getMinutes(); },
+        get second() { return d.getSeconds(); },
+        get millisecond() { return d.getMilliseconds(); },
+        get weekday() { return d.getDay() === 0 ? 7 : d.getDay(); },
+        get weekNumber() {
+            const first = new Date(d.getFullYear(), 0, 1);
+            return Math.ceil((((d.getTime() - first.getTime()) / 86400000) + first.getDay() + 1) / 7);
+        },
+        isValid: true,
+        toISODate: () => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+        toISOTime: () => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}`,
         toISO: () => d.toISOString(),
         toMillis: () => d.getTime(),
         toSeconds: () => Math.floor(d.getTime() / 1000),
-        toFormat: (fmt: string) => {
-            const p = (n: number) => String(n).padStart(2, "0");
-            return String(fmt || "yyyy-MM-dd")
-                .replace(/yyyy/g, String(d.getFullYear()))
-                .replace(/MMM/g, ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()])
-                .replace(/MM/g, p(d.getMonth() + 1))
-                .replace(/dd/g, p(d.getDate()))
-                .replace(/HH/g, p(d.getHours()))
-                .replace(/mm/g, p(d.getMinutes()))
-                .replace(/ss/g, p(d.getSeconds()));
-        },
+        toFormat: (fmt: string) => String(fmt || "yyyy-MM-dd")
+            .replace(/yyyy|yy|MMMM|MMM|MM|M|dd|d|EEEE|EEE|HH|H|mm|m|ss|s|a|ZZ|Z/g, token => {
+                switch (token) {
+                    case "yyyy": return String(d.getFullYear());
+                    case "yy": return pad(d.getFullYear() % 100);
+                    case "MMMM": return MONTHS[d.getMonth()];
+                    case "MMM": return MONTHS_S[d.getMonth()];
+                    case "MM": return pad(d.getMonth() + 1);
+                    case "M": return String(d.getMonth() + 1);
+                    case "dd": return pad(d.getDate());
+                    case "d": return String(d.getDate());
+                    case "EEEE": return DAYS[d.getDay()];
+                    case "EEE": return DAYS_S[d.getDay()];
+                    case "HH": return pad(d.getHours());
+                    case "H": return String(d.getHours());
+                    case "mm": return pad(d.getMinutes());
+                    case "m": return String(d.getMinutes());
+                    case "ss": return pad(d.getSeconds());
+                    case "s": return String(d.getSeconds());
+                    case "a": return d.getHours() < 12 ? "AM" : "PM";
+                    case "ZZ": return (d.getTimezoneOffset() <= 0 ? "+" : "-") + pad(Math.floor(Math.abs(d.getTimezoneOffset()) / 60)) + ":" + pad(Math.abs(d.getTimezoneOffset()) % 60);
+                    case "Z": return (d.getTimezoneOffset() <= 0 ? "+" : "-") + pad(Math.floor(Math.abs(d.getTimezoneOffset()) / 60)) + pad(Math.abs(d.getTimezoneOffset()) % 60);
+                    default: return token;
+                }
+            }),
         toString: () => d.toISOString(),
         valueOf: () => d.getTime(),
-        plus: (opts: {days?: number; weeks?: number; months?: number; years?: number} = {}) => {
+        startOf: (unit: string, opts?: any) => startOf(unit, opts),
+        endOf: (unit: string, opts?: any) => endOf(unit, opts),
+        plus: (opts: {years?: number; quarters?: number; months?: number; weeks?: number; days?: number; hours?: number; minutes?: number; seconds?: number; milliseconds?: number} = {}) => {
             const nd = new Date(d.getTime());
             if (opts.years) nd.setFullYear(nd.getFullYear() + opts.years);
+            if (opts.quarters) nd.setMonth(nd.getMonth() + opts.quarters * 3);
             if (opts.months) nd.setMonth(nd.getMonth() + opts.months);
             if (opts.weeks) nd.setDate(nd.getDate() + opts.weeks * 7);
             if (opts.days) nd.setDate(nd.getDate() + opts.days);
+            const ms = (opts.hours || 0) * 3600000 + (opts.minutes || 0) * 60000 + (opts.seconds || 0) * 1000 + (opts.milliseconds || 0);
+            return wrap(ms ? new Date(nd.getTime() + ms) : nd);
+        },
+        minus: (opts: {years?: number; quarters?: number; months?: number; weeks?: number; days?: number; hours?: number; minutes?: number; seconds?: number; milliseconds?: number} = {}) => api.plus({
+            years: -(opts.years || 0),
+            quarters: -(opts.quarters || 0),
+            months: -(opts.months || 0),
+            weeks: -(opts.weeks || 0),
+            days: -(opts.days || 0),
+            hours: -(opts.hours || 0),
+            minutes: -(opts.minutes || 0),
+            seconds: -(opts.seconds || 0),
+            milliseconds: -(opts.milliseconds || 0),
+        }),
+        set: (values: {year?: number; month?: number; day?: number; hour?: number; minute?: number; second?: number; millisecond?: number} = {}) => {
+            const nd = new Date(d.getTime());
+            if (values.year !== undefined) nd.setFullYear(values.year);
+            if (values.month !== undefined) nd.setMonth(values.month - 1);
+            if (values.day !== undefined) nd.setDate(values.day);
+            if (values.hour !== undefined) nd.setHours(values.hour);
+            if (values.minute !== undefined) nd.setMinutes(values.minute);
+            if (values.second !== undefined) nd.setSeconds(values.second);
+            if (values.millisecond !== undefined) nd.setMilliseconds(values.millisecond);
             return wrap(nd);
         },
-        minus: (opts: {days?: number; weeks?: number; months?: number; years?: number} = {}) => wrap(new Date(d.getTime())).plus({
-            days: -(opts.days || 0),
-            weeks: -(opts.weeks || 0),
-            months: -(opts.months || 0),
-            years: -(opts.years || 0),
-        }),
+        diff: (other: any, _unit?: string) => {
+            const od = other instanceof Date ? other : other?.date instanceof Date ? other.date : new Date(other);
+            return makeDvDuration(d.getTime() - od.getTime());
+        },
+        until: (other: any, unit?: string) => {
+            const od = other instanceof Date ? other : other?.date instanceof Date ? other.date : new Date(other);
+            return wrap(od).diff(api, unit);
+        },
+        hasSame: (other: any, unit: string) => {
+            const od = other instanceof Date ? other : other?.date instanceof Date ? other.date : new Date(other);
+            const u = String(unit || "day").toLowerCase().replace(/s$/, "");
+            return startOf(u).toMillis() === makeDvDate(od).startOf(u).toMillis();
+        },
+        toLocal: () => wrap(d),
+        toUTC: () => wrap(d),
+        toRelative: () => {
+            const diffMs = d.getTime() - Date.now();
+            const abs = Math.abs(diffMs);
+            const suffix = diffMs >= 0 ? "后" : "前";
+            if (abs < 60000) return "刚刚";
+            if (abs < 3600000) return `${Math.round(abs / 60000)} 分钟${suffix}`;
+            if (abs < 86400000) return `${Math.round(abs / 3600000)} 小时${suffix}`;
+            return `${Math.round(abs / 86400000)} 天${suffix}`;
+        },
     };
+    return api;
 }
 
 function makeDvDuration(input?: any): any {
@@ -714,6 +915,126 @@ function queryResultHTML(res: any): string {
     return `<table class="syfe-dvjs-table">${head ? `<thead><tr>${head}</tr></thead>` : ""}<tbody>${body}</tbody></table>`;
 }
 
+function cloneDvValue(value: any): any {
+    if (value instanceof DvArray) return DvArray.from(value.array().map(cloneDvValue));
+    if (Array.isArray(value)) return value.map(cloneDvValue);
+    if (value instanceof Date) return new Date(value.getTime());
+    if (value && typeof value === "object") {
+        if (value.__dvLink || value.__dvDuration || value.__dvMarkdown || typeof value.toISODate === "function") return value;
+        const out: Record<string, any> = {};
+        for (const key of Object.keys(value)) out[key] = cloneDvValue(value[key]);
+        return out;
+    }
+    return value;
+}
+
+function parseDvLiteral(text: string): any {
+    const s = String(text ?? "").trim();
+    if (!s) return "";
+    if ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'"))) return s.slice(1, -1);
+    if (s === "true") return true;
+    if (s === "false") return false;
+    if (s === "null" || s === "undefined") return null;
+    if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+    if (/^\[[\s\S]*\]$|^\{[\s\S]*\}$/.test(s)) {
+        try { return JSON.parse(s); } catch { /* 继续按普通字符串处理 */ }
+    }
+    if (/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?/.test(s)) return makeDvDate(s);
+    return s;
+}
+
+function makeDvFuncs(): Record<string, (...args: any[]) => any> {
+    const arr = (value: any): any[] => value instanceof DvArray ? value.array() : Array.isArray(value) ? value.slice() : value == null ? [] : [value];
+    const num = (value: any): number => {
+        const n = Number(value);
+        return Number.isFinite(n) ? n : 0;
+    };
+    const str = (value: any): string => {
+        if (value == null) return "";
+        if (typeof value === "string") return value;
+        if (Array.isArray(value)) return value.map(str).join(", ");
+        return String(value);
+    };
+    const link = (path: any, embed?: any, display?: any): DvLink => {
+        let show = display;
+        if (show === undefined && typeof embed === "string") show = embed;
+        return {__dvLink: true, path: str(path), display: str(show) || basename(str(path))};
+    };
+    const funcs: Record<string, (...args: any[]) => any> = {
+        object: (...pairs: any[]) => {
+            const out: Record<string, any> = {};
+            for (let i = 0; i + 1 < pairs.length; i += 2) out[String(pairs[i])] = pairs[i + 1];
+            return out;
+        },
+        list: (...items: any[]) => DvArray.from(items.length === 1 && (Array.isArray(items[0]) || items[0] instanceof DvArray) ? toList(items[0]) : items),
+        array: (...items: any[]) => funcs.list(...items),
+        date: (value: any) => makeDvDate(value),
+        dur: (value: any) => makeDvDuration(value),
+        number: (value: any) => {
+            const n = Number(value);
+            return Number.isFinite(n) ? n : null;
+        },
+        string: (value: any) => str(value),
+        link,
+        embed: (path: any, display?: any) => link(path, true, display),
+        elink: (path: any, display?: any) => link(path, true, display),
+        typeof: (value: any) => {
+            if (value === null) return "null";
+            if (value === undefined) return "undefined";
+            if (value instanceof DvArray || Array.isArray(value)) return "array";
+            if (typeof value === "object" && typeof value.toISODate === "function") return "date";
+            return typeof value;
+        },
+        round: (value: any, digits: any = 0) => {
+            const mul = Math.pow(10, Math.max(0, Math.min(6, Number(digits) || 0)));
+            return Math.round(num(value) * mul) / mul;
+        },
+        trunc: (value: any) => Math.trunc(num(value)),
+        floor: (value: any) => Math.floor(num(value)),
+        ceil: (value: any) => Math.ceil(num(value)),
+        min: (...values: any[]) => Math.min(...(values.length === 1 ? arr(values[0]) : values).map(num)),
+        max: (...values: any[]) => Math.max(...(values.length === 1 ? arr(values[0]) : values).map(num)),
+        sum: (values: any) => arr(values).map(num).reduce((a, b) => a + b, 0),
+        product: (values: any) => arr(values).map(num).reduce((a, b) => a * b, 1),
+        average: (values: any) => {
+            const nums = arr(values).map(num);
+            return nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
+        },
+        mean: (values: any) => funcs.average(values),
+        length: (value: any) => {
+            if (value == null) return 0;
+            if (value instanceof DvArray || Array.isArray(value) || typeof value === "string") return value.length;
+            if (typeof value === "object") return Object.keys(value).length;
+            return 0;
+        },
+        contains: (haystack: any, needle: any) => {
+            if (haystack instanceof DvArray || Array.isArray(haystack)) return toList(haystack).some(v => String(v) === String(needle));
+            if (haystack && typeof haystack === "object") return Object.prototype.hasOwnProperty.call(haystack, String(needle));
+            return str(haystack).includes(str(needle));
+        },
+        icontains: (haystack: any, needle: any) => {
+            const want = str(needle).toLowerCase();
+            if (haystack instanceof DvArray || Array.isArray(haystack)) return toList(haystack).some(v => str(v).toLowerCase().includes(want));
+            return str(haystack).toLowerCase().includes(want);
+        },
+        startswith: (text: any, prefix: any) => str(text).startsWith(str(prefix)),
+        endswith: (text: any, suffix: any) => str(text).endsWith(str(suffix)),
+        lower: (text: any) => str(text).toLowerCase(),
+        upper: (text: any) => str(text).toUpperCase(),
+        split: (text: any, sep: any, limit?: any) => {
+            const parts = str(text).split(str(sep));
+            return limit === undefined ? parts : parts.slice(0, Math.max(0, Number(limit) || 0));
+        },
+        replace: (text: any, pattern: any, replacement: any) => str(text).split(str(pattern)).join(str(replacement)),
+        default: (value: any, fallback: any) => value === null || value === undefined || value === "" ? fallback : value,
+        choice: (condition: any, whenTrue: any, whenFalse: any) => condition ? whenTrue : whenFalse,
+        format: (value: any, fmt: any) => makeDvDate(value).toFormat(str(fmt)),
+        padleft: (text: any, width: any, pad: any = " ") => str(text).padStart(Math.max(0, Number(width) || 0), str(pad) || " "),
+        padright: (text: any, width: any, pad: any = " ") => str(text).padEnd(Math.max(0, Number(width) || 0), str(pad) || " "),
+    };
+    return funcs;
+}
+
 /**
  * 执行一段 DataviewJS。返回渲染好的 HTML 与 console 日志。
  */
@@ -749,7 +1070,50 @@ export async function runDataviewJs(
         pages: (source?: string) => DvArray.from(filterPages(pages, source)),
         page: (target: string) => resolvePage(pages, target),
         current: () => (options.currentPath ? resolvePage(pages, options.currentPath) : undefined),
-        array: (arr: any) => DvArray.from(Array.isArray(arr) ? arr : arr == null ? [] : [arr]),
+        pagePaths: (source?: string) => DvArray.from(filterPages(pages, source).map(p => String(p.file?.path || p.path || ""))),
+        array: (arr: any) => DvArray.from(Array.isArray(arr) || arr instanceof DvArray ? toList(arr) : arr == null ? [] : [arr]),
+        isArray: (raw: any) => Array.isArray(raw) || raw instanceof DvArray,
+        isDataArray: (raw: any) => raw instanceof DvArray,
+        compare: (a: any, b: any) => compareVals(a, b),
+        equal: (a: any, b: any) => {
+            if (a === b) return true;
+            if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+            if (a && b && typeof a === "object" && typeof b === "object") {
+                try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+            }
+            return compareVals(a, b) === 0;
+        },
+        clone: (value: any) => cloneDvValue(value),
+        parse: (value: string) => parseDvLiteral(value),
+        literal: (value: any) => value,
+        version: {current: "0.6.121", major: 0, minor: 6, patch: 121},
+        func: makeDvFuncs(),
+        evaluate: (expression: string, context?: any) => {
+            try {
+                const value = evalExpression(String(expression || ""), {
+                    field: (name: string): ExprValue => {
+                        const v = context ? getPathValue(context, name) : undefined;
+                        if (v === null || v === undefined) return null;
+                        if (Array.isArray(v)) return v.map(x => String(x));
+                        if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return v;
+                        if (typeof v === "object" && typeof v.toISODate === "function") return v.toISODate();
+                        if (v instanceof Date) return v.toISOString().slice(0, 10);
+                        return String(v);
+                    },
+                });
+                return {successful: true, value};
+            } catch (e) {
+                return {successful: false, error: String((e as Error)?.message || e)};
+            }
+        },
+        tryEvaluate: (expression: string, context?: any) => {
+            const res = dv.evaluate(expression, context);
+            return res.successful ? res.value : undefined;
+        },
+        evaluateInline: (expression: string, origin: string) => {
+            const page = resolvePage(pages, origin);
+            return dv.evaluate(expression, page || {});
+        },
         table: (headers: any[], rows: any[]) => {
             const hs = toList(headers);
             const rs = toList(rows);

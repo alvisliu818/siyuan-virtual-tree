@@ -27,6 +27,7 @@ interface InlineSpan {
     from: number;
     to: number;
     expr: string;
+    kind: "dql" | "js";
 }
 
 function scanDataviewBlocks(state: EditorState): DvBlock[] {
@@ -76,18 +77,21 @@ function scanInlineExpressions(state: EditorState): InlineSpan[] {
             continue;
         }
         if (fenceMarker) continue;
-        // 行内代码 `= expr`；跳过双反引号等复杂写法，只取单反引号包裹
+        // 行内代码 `= expr`（Dataview DQL）或 `$= expr`（行内 DataviewJS）
         const re = /`([^`\n]+)`/g;
         let m: RegExpExecArray | null;
         while ((m = re.exec(text)) !== null) {
             const inner = m[1];
-            if (!/^=\s*\S/.test(inner)) continue;
-            const expr = inner.replace(/^=\s*/, "").trim();
+            const jsInline = /^\$=\s*\S/.test(inner);
+            const dqlInline = !jsInline && /^=\s*\S/.test(inner);
+            if (!jsInline && !dqlInline) continue;
+            const expr = inner.replace(/^\$?=\s*/, "").trim();
             if (!expr) continue;
             out.push({
                 from: line.from + m.index,
                 to: line.from + m.index + m[0].length,
                 expr,
+                kind: jsInline ? "js" : "dql",
             });
         }
     }
@@ -143,6 +147,18 @@ async function evalInline(expr: string, currentPath: string): Promise<string> {
     }
 }
 
+async function evalInlineJs(expr: string, currentPath: string): Promise<string> {
+    try {
+        const scan = await scanPropertyNotesCached();
+        const res = await runDataviewJs(`return (${expr});`, scan, {currentPath});
+        const holder = document.createElement("div");
+        holder.innerHTML = res.html;
+        return (holder.textContent || "").trim();
+    } catch (e) {
+        return `⚠ ${String((e as Error)?.message || e)}`;
+    }
+}
+
 function esc(s: unknown): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
         .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -186,22 +202,23 @@ function renderQueryResult(res: PropertyQueryResult): string {
 }
 
 class DataviewInlineWidget extends WidgetType {
-    constructor(readonly expr: string, readonly currentPath: string) {
+    constructor(readonly expr: string, readonly currentPath: string, readonly kind: "dql" | "js" = "dql") {
         super();
     }
 
     eq(other: DataviewInlineWidget): boolean {
-        return other.expr === this.expr && other.currentPath === this.currentPath;
+        return other.expr === this.expr && other.currentPath === this.currentPath && other.kind === this.kind;
     }
 
     toDOM(): HTMLElement {
         const span = document.createElement("span");
         span.className = "syfe-dv-inline is-loading";
         span.textContent = "…";
-        span.title = `Dataview 内联：= ${this.expr}`;
-        span.setAttribute("aria-label", "Dataview 内联表达式");
+        span.title = this.kind === "js" ? `DataviewJS 内联：$= ${this.expr}` : `Dataview 内联：= ${this.expr}`;
+        span.setAttribute("aria-label", this.kind === "js" ? "DataviewJS 内联表达式" : "Dataview 内联表达式");
         span.addEventListener("mousedown", e => e.preventDefault());
-        void evalInline(this.expr, this.currentPath).then(text => {
+        const task = this.kind === "js" ? evalInlineJs(this.expr, this.currentPath) : evalInline(this.expr, this.currentPath);
+        void task.then(text => {
             span.textContent = text || "∅";
             span.classList.remove("is-loading");
             if (!text) span.classList.add("is-empty");
@@ -314,7 +331,7 @@ function buildDecorations(state: EditorState, opts: Cm6DataviewOptions): Decorat
     }
     for (const span of scanInlineExpressions(state)) {
         ranges.push(Decoration.replace({
-            widget: new DataviewInlineWidget(span.expr, opts.currentPath),
+            widget: new DataviewInlineWidget(span.expr, opts.currentPath, span.kind),
         }).range(span.from, span.to));
     }
     return Decoration.set(ranges, true);
