@@ -1347,6 +1347,8 @@ interface DashPanelAppearance {
     mobileStack: boolean;
     /** 窄屏阈值（面板实测宽度，px） */
     narrowBelow: number;
+    /** 本面板搜索区显示（inherit 跟随默认显示） */
+    searchVisible: "inherit" | "show" | "hide";
 }
 const DEFAULT_DASH_APPEARANCE: DashPanelAppearance = {
     bgMode: "none", bgColor: "#1f2937", bgUrl: "", bgOpacity: 0.35, bgBlur: 0,
@@ -1354,6 +1356,7 @@ const DEFAULT_DASH_APPEARANCE: DashPanelAppearance = {
     design: "classic", accent: "#4c8bff", terminalScheme: "green", title: "", titleIcon: "", compact: false,
     skyStyle: "live", cardOpacity: 1, cardBlur: 0, cardRadius: 8,
     bannerFade: true, bannerFullWidth: false, skyDrift: true, fitPage: false, mobileStack: true, narrowBelow: 700,
+    searchVisible: "inherit",
 };
 
 function normalizeDashAppearance(raw: any): DashPanelAppearance {
@@ -1391,6 +1394,7 @@ function normalizeDashAppearance(raw: any): DashPanelAppearance {
         fitPage: raw?.fitPage === true,
         mobileStack: raw?.mobileStack !== false,
         narrowBelow: Math.round(num(raw?.narrowBelow, DEFAULT_DASH_APPEARANCE.narrowBelow, 320, 1400)),
+        searchVisible: raw?.searchVisible === "show" || raw?.searchVisible === "hide" ? raw.searchVisible : "inherit",
     };
 }
 
@@ -1712,6 +1716,10 @@ interface DashCardStyle {
     opacity?: number;
     blur?: number;
     radius?: number;
+    /** 卡片强调色：标题 / 边框 / 链接 */
+    accent?: string;
+    /** 卡片背景着色强度（0-60%） */
+    tint?: number;
 }
 
 function normalizeCardStyles(raw: any): Record<string, DashCardStyle> {
@@ -1725,6 +1733,8 @@ function normalizeCardStyles(raw: any): Record<string, DashCardStyle> {
         if (Number.isFinite(Number(s.opacity))) item.opacity = Math.max(0, Math.min(1, Number(s.opacity)));
         if (Number.isFinite(Number(s.blur))) item.blur = Math.max(0, Math.min(24, Number(s.blur)));
         if (Number.isFinite(Number(s.radius))) item.radius = Math.max(0, Math.min(28, Number(s.radius)));
+        if (typeof s.accent === "string" && /^#[0-9a-fA-F]{3,8}$/.test(s.accent)) item.accent = s.accent;
+        if (Number.isFinite(Number(s.tint))) item.tint = Math.max(0, Math.min(60, Number(s.tint)));
         if (Object.keys(item).length) out[String(key)] = item;
     }
     return out;
@@ -1814,6 +1824,16 @@ function savePanelsState(st: DashPanelsState): void {
     } catch {
         // localStorage 不可用时仅在当前页面生效
     }
+    try {
+        window.dispatchEvent(new CustomEvent(DASH_PANELS_CHANGED_EVENT));
+    } catch { /* ignore */ }
+}
+
+export const DASH_PANELS_CHANGED_EVENT = "syfe-dash-panels-changed";
+
+/** 当前面板的搜索区是否可见（供新标签页同步顶部搜索 / 操作栏）。 */
+export function getActiveDashSearchVisible(): boolean {
+    return activeDashAppearance().searchVisible !== "hide";
 }
 
 function activeDashPanel(st: DashPanelsState = loadPanelsState()): DashPanel {
@@ -2029,6 +2049,8 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
     }
     if (cs?.blur !== undefined) styleBits.push(`--syfe-dash-card-blur:${cs.blur}px;`);
     if (cs?.radius !== undefined) styleBits.push(`--syfe-dash-card-radius:${cs.radius}px;`);
+    if (cs?.accent) styleBits.push(`--syfe-dash-card-accent:${cs.accent};`);
+    if (cs?.tint !== undefined) styleBits.push(`--syfe-dash-card-tint:${cs.tint}%;`);
     if (item.narrowOrder !== undefined) styleBits.push(`--syfe-narrow-order:${item.narrowOrder};`);
     if (item.narrowHeight !== undefined) styleBits.push(`--syfe-narrow-height:${item.narrowHeight}px;`);
     const styleAttr = styleBits.length ? ` style="${styleBits.join("")}"` : "";
@@ -2057,7 +2079,7 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
         }
     }
     const narrowCls = `${item.narrowHidden ? " is-narrow-hidden" : ""}${item.narrowCollapsed ? " is-narrow-collapsed" : ""}${item.narrowHeight !== undefined ? " has-narrow-height" : ""}`;
-    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}${styleBits.length ? " has-card-style" : ""}${pinned ? " is-pinned" : ""}${viewExtra ? " has-card-views" : ""}${narrowCls}" data-dash-card="${esc(def.key)}" data-dash-active-view="${esc(activeKey)}"${viewsAttr} data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" data-pinned="${pinned ? "true" : "false"}"${item.narrowHidden ? ` data-narrow-hidden="true"` : ""}${item.narrowOrder !== undefined ? ` data-narrow-order="${item.narrowOrder}"` : ""}${item.narrowHeight !== undefined ? ` data-narrow-height="${item.narrowHeight}"` : ""}${item.narrowCollapsed ? ` data-narrow-collapsed="true"` : ""} draggable="false"${styleAttr}>
+    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}${styleBits.length ? " has-card-style" : ""}${cs?.accent ? " has-card-accent" : ""}${cs?.tint ? " has-card-tint" : ""}${pinned ? " is-pinned" : ""}${viewExtra ? " has-card-views" : ""}${narrowCls}" data-dash-card="${esc(def.key)}" data-dash-active-view="${esc(activeKey)}"${viewsAttr} data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" data-pinned="${pinned ? "true" : "false"}"${item.narrowHidden ? ` data-narrow-hidden="true"` : ""}${item.narrowOrder !== undefined ? ` data-narrow-order="${item.narrowOrder}"` : ""}${item.narrowHeight !== undefined ? ` data-narrow-height="${item.narrowHeight}"` : ""}${item.narrowCollapsed ? ` data-narrow-collapsed="true"` : ""} draggable="false"${styleAttr}>
         <div class="syfe-dash-card-tools">
             <span class="syfe-dash-card-drag" title="拖动卡片调整顺序（自由画布下可拖动定位）">⠿</span>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-up" title="上移">↑</button>
@@ -2115,7 +2137,7 @@ export function startDashboardSectionHTML(plugin?: any): string {
             : `<span class="syfe-dash-title-icon is-text">${esc(iconRaw)}</span>`)
         : `<svg><use xlink:href="#iconCalendar"></use></svg>`;
     const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${dashPhonePreview ? " is-phone-preview" : ""}`;
-    return `<section class="${sectionClass}" data-section="dashboard" data-dash-design="${ap.design}" style="${sectionStyle}">
+    return `<section class="${sectionClass}" data-section="dashboard" data-dash-design="${ap.design}"${ap.design === "terminal" ? ' tabindex="0"' : ""} style="${sectionStyle}">
         ${bgHtml}
         <div class="syfe-start__section-head">
             ${iconHtml}
@@ -2553,6 +2575,67 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     root.addEventListener("keydown", (e: KeyboardEvent) => {
         if (handleHearthExtraKeydown(e, plugin)) return;
         const target = e.target as HTMLElement | null;
+        // Terminal 模式键盘导航：F1–F10 切换面板，Tab 在卡片间移动，z 缩放卡片，m 打开卡片设置，Esc 退出缩放
+        const termSec = target?.closest?.(".syfe-dash-design-terminal") as HTMLElement | null;
+        if (termSec) {
+            const inField = !!target?.closest?.("input,textarea,select,[contenteditable='true']");
+            const fMatch = /^F([1-9]|10)$/.exec(e.key);
+            if (fMatch) {
+                const idx = Number(fMatch[1]) - 1;
+                const st = loadPanelsState();
+                if (st.panels[idx]) {
+                    e.preventDefault();
+                    st.activeId = st.panels[idx].id;
+                    savePanelsState(st);
+                    rerenderDashboardSection(plugin);
+                    showMessage(`Terminal：已切换到面板「${st.panels[idx].name}」`, 1500);
+                }
+                return;
+            }
+            if (e.key === "Escape") {
+                const zoomed = termSec.querySelector(".syfe-start__dash-card.is-zoom");
+                if (zoomed) {
+                    zoomed.classList.remove("is-zoom");
+                    e.preventDefault();
+                }
+                return;
+            }
+            if (inField) return;
+            const cards = Array.from(termSec.querySelectorAll(".syfe-start__dash-card")).filter(c => (c as HTMLElement).offsetParent !== null) as HTMLElement[];
+            if (!cards.length) return;
+            const cur = cards.find(c => c.classList.contains("is-kb-focus"));
+            if (e.key === "Tab") {
+                e.preventDefault();
+                const idx = cur ? cards.indexOf(cur) : -1;
+                const next = cards[(idx + (e.shiftKey ? -1 : 1) + cards.length) % cards.length];
+                cards.forEach(c => c.classList.remove("is-kb-focus"));
+                next.classList.add("is-kb-focus");
+                next.scrollIntoView({block: "nearest", behavior: "smooth"});
+                return;
+            }
+            if (e.key === "z" || e.key === "Z") {
+                e.preventDefault();
+                const card = cur || cards[0];
+                cards.forEach(c => c.classList.remove("is-kb-focus"));
+                card.classList.add("is-kb-focus");
+                card.classList.toggle("is-zoom");
+                return;
+            }
+            if (e.key === "m" || e.key === "M") {
+                e.preventDefault();
+                const card = cur || cards[0];
+                openDashCardStyleDialog(plugin, card.dataset.dashCard || "");
+                return;
+            }
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                if (!cur) return;
+                e.preventDefault();
+                const delta = e.key === "ArrowDown" ? 120 : -120;
+                if (cur.scrollHeight > cur.clientHeight + 4) cur.scrollBy({top: delta, behavior: "smooth"});
+                else cur.scrollIntoView({block: e.key === "ArrowDown" ? "center" : "nearest", behavior: "smooth"});
+                return;
+            }
+        }
         if (!target?.matches?.("[data-dash-query-input]")) return;
         if (e.key !== "Enter") return;
         e.preventDefault();
@@ -2701,6 +2784,11 @@ function openDashAppearanceDialog(plugin: any): void {
             <div class="syfe-dap-sep">窄屏与移动端</div>
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-mobilestack"${cur.mobileStack ? " checked" : ""}><span>窄屏时重排为单列（卡片全宽，按桌面阅读顺序）</span></label>
             <label class="syfe-clock-setting"><span>窄屏阈值</span><input type="number" class="b3-text-field" id="syfe-dap-narrowbelow" min="320" max="1400" step="10" value="${cur.narrowBelow}" style="width:90px"><span>px</span></label>
+            <label class="syfe-clock-setting"><span>本面板搜索区</span><select class="b3-select" id="syfe-dap-searchvis">
+                <option value="inherit"${cur.searchVisible === "inherit" ? " selected" : ""}>跟随默认（显示）</option>
+                <option value="show"${cur.searchVisible === "show" ? " selected" : ""}>显示</option>
+                <option value="hide"${cur.searchVisible === "hide" ? " selected" : ""}>隐藏（搜索、筛选与操作栏）</option>
+            </select></label>
             <div class="syfe-dap-sep">卡片毛玻璃</div>
             <label class="syfe-clock-setting"><span>卡片不透明度</span><input type="range" id="syfe-dap-cardopacity" min="30" max="100" value="${Math.round(cur.cardOpacity * 100)}"><span id="syfe-dap-cardopacity-val">${Math.round(cur.cardOpacity * 100)}%</span></label>
             <label class="syfe-clock-setting"><span>卡片模糊</span><input type="range" id="syfe-dap-cardblur" min="0" max="24" value="${cur.cardBlur}"><span id="syfe-dap-cardblur-val">${cur.cardBlur}px</span></label>
@@ -2779,6 +2867,7 @@ function openDashAppearanceDialog(plugin: any): void {
             fitPage: (root.querySelector("#syfe-dap-fitpage") as HTMLInputElement).checked,
             mobileStack: (root.querySelector("#syfe-dap-mobilestack") as HTMLInputElement).checked,
             narrowBelow: Number((root.querySelector("#syfe-dap-narrowbelow") as HTMLInputElement).value),
+            searchVisible: (root.querySelector("#syfe-dap-searchvis") as HTMLSelectElement | null)?.value || "inherit",
         });
         const st = loadPanelsState();
         activeDashPanel(st).appearance = next;
@@ -3100,6 +3189,10 @@ function openDashCardStyleDialog(plugin: any, cardKey: string): void {
                 <input type="range" id="syfe-dcs-blur" min="0" max="24" value="${cur.blur !== undefined ? cur.blur : 0}"><span id="syfe-dcs-blur-val">${cur.blur !== undefined ? cur.blur : 0}px</span></label>
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcs-useradius"${cur.radius !== undefined ? " checked" : ""}><span>覆盖圆角</span>
                 <input type="range" id="syfe-dcs-radius" min="0" max="28" value="${cur.radius !== undefined ? cur.radius : 8}"><span id="syfe-dcs-radius-val">${cur.radius !== undefined ? cur.radius : 8}px</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcs-useaccent"${cur.accent ? " checked" : ""}><span>卡片强调色（标题 / 边框 / 链接）</span>
+                <input type="color" id="syfe-dcs-accent" value="${esc(cur.accent || "#4c8bff")}"></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcs-usetint"${cur.tint !== undefined ? " checked" : ""}><span>背景着色强度</span>
+                <input type="range" id="syfe-dcs-tint" min="0" max="60" value="${cur.tint !== undefined ? cur.tint : 12}"><span id="syfe-dcs-tint-val">${cur.tint !== undefined ? cur.tint : 12}%</span></label>
             <div class="syfe-clock-setting-actions">
                 <button class="b3-button b3-button--outline" id="syfe-dcs-reset">恢复继承</button>
                 <button class="b3-button b3-button--text" id="syfe-dcs-save">保存</button>
@@ -3116,6 +3209,7 @@ function openDashCardStyleDialog(plugin: any, cardKey: string): void {
     bindRange("syfe-dcs-opac", "%");
     bindRange("syfe-dcs-blur", "px");
     bindRange("syfe-dcs-radius", "px");
+    bindRange("syfe-dcs-tint", "%");
     const saveStyle = (next: DashCardStyle | null) => {
         const st = loadPanelsState();
         const panel = activeDashPanel(st);
@@ -3141,6 +3235,12 @@ function openDashCardStyleDialog(plugin: any, cardKey: string): void {
         }
         if ((root.querySelector("#syfe-dcs-useradius") as HTMLInputElement).checked) {
             next.radius = Number((root.querySelector("#syfe-dcs-radius") as HTMLInputElement).value);
+        }
+        if ((root.querySelector("#syfe-dcs-useaccent") as HTMLInputElement).checked) {
+            next.accent = (root.querySelector("#syfe-dcs-accent") as HTMLInputElement).value;
+        }
+        if ((root.querySelector("#syfe-dcs-usetint") as HTMLInputElement).checked) {
+            next.tint = Number((root.querySelector("#syfe-dcs-tint") as HTMLInputElement).value);
         }
         saveStyle(Object.keys(next).length ? next : null);
     });
