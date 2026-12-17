@@ -588,13 +588,22 @@ function wrapSvgTextLines(text: string, width: number, fontSize = 14): string[] 
     return lines.length ? lines : [""];
 }
 
+export interface CanvasExportOptions {
+    padding?: number;
+    transparent?: boolean;
+    background?: string;
+    watermark?: string;
+}
+
 /** 把画布导出为独立 SVG（文本默认使用 foreignObject；rasterSafe 时改用原生 text 以便栅格化 PNG）。 */
-export function buildCanvasSVG(data: CanvasData, rasterSafe = false): string {
-    const pad = 48;
+export function buildCanvasSVG(data: CanvasData, rasterSafe = false, options: CanvasExportOptions = {}): string {
+    const rawPad = Number(options.padding ?? 48);
+    const pad = Number.isFinite(rawPad) ? Math.max(0, Math.min(400, rawPad)) : 48;
     const hidden = hiddenCanvasNodeIds(data);
     const visibleNodes = data.nodes.filter((n) => !hidden.has(n.id));
+    const watermarkText = String(options.watermark || "").trim();
     if (!visibleNodes.length) {
-        return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#ffffff"/><text x="320" y="180" text-anchor="middle" fill="#8a8f98" font-family="sans-serif" font-size="16">空画布</text></svg>`;
+        return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">${options.transparent ? "" : `<rect width="640" height="360" fill="${xmlEsc(options.background || "#ffffff")}"/>`}<text x="320" y="180" text-anchor="middle" fill="#8a8f98" font-family="sans-serif" font-size="16">空画布</text></svg>`;
     }
     const minX = Math.min(...visibleNodes.map((n) => n.x)) - pad;
     const minY = Math.min(...visibleNodes.map((n) => n.y)) - pad;
@@ -695,11 +704,16 @@ export function buildCanvasSVG(data: CanvasData, rasterSafe = false): string {
             <div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;width:100%;height:100%;padding:14px;overflow:hidden;font-family:sans-serif;font-size:14px;line-height:1.5;color:#1f2328;white-space:pre-wrap;word-break:break-word;">${body}</div>
         </foreignObject>`);
     }
+    const backdrop = options.transparent ? "" : `<rect x="${minX}" y="${minY}" width="${width}" height="${height}" fill="${xmlEsc(options.background || "#ffffff")}"/>`;
+    const watermark = watermarkText
+        ? `<text x="${maxX - 12}" y="${maxY - 12}" text-anchor="end" font-family="sans-serif" font-size="14" fill="#8a8f98" fill-opacity="0.7">${xmlEsc(watermarkText)}</text>`
+        : "";
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${minX} ${minY} ${width} ${height}">
     <defs>${markers.join("")}</defs>
-    <rect x="${minX}" y="${minY}" width="${width}" height="${height}" fill="#ffffff"/>
+    ${backdrop}
     <g>${edges.join("")}</g>
     <g>${nodes.join("")}</g>
+    ${watermark}
 </svg>`;
 }
 
@@ -829,6 +843,100 @@ async function exportSvgAsPng(svgText: string, filename: string, scale = 2): Pro
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(pngUrl), 5000);
+}
+
+export function resolveCanvasFilePath(canvasPath: string, file: string): string {
+    const raw = String(file || "").trim();
+    if (!raw) return "";
+    let target = raw;
+    if (!/^[A-Za-z]:[\\/]/.test(raw) && !raw.startsWith("/")) {
+        target = joinPath(dirname(canvasPath), raw);
+    }
+    return target.replace(/\\/g, "/").replace(/\/\.\//g, "/").replace(/\/+/g, "/");
+}
+
+const canvasPortalCache = new Map<string, {at: number; data: CanvasData | null}>();
+
+export function invalidateCanvasPortalCache(target?: string): void {
+    if (target) canvasPortalCache.delete(resolveCanvasFilePath("", target));
+    else canvasPortalCache.clear();
+}
+
+async function loadCanvasPortalData(target: string): Promise<CanvasData | null> {
+    const cached = canvasPortalCache.get(target);
+    if (cached && Date.now() - cached.at < 4000) return cached.data;
+    let data: CanvasData | null = null;
+    try {
+        const raw = await readTextFile(target);
+        if (!/^\s*\{\s*"code"\s*:\s*404/.test(raw)) {
+            const parsed = JSON.parse(raw);
+            data = normalizeCanvas(parsed).data;
+        }
+    } catch {
+        data = null;
+    }
+    canvasPortalCache.set(target, {at: Date.now(), data});
+    return data;
+}
+
+export interface CanvasExportConfig {
+    format: "png" | "svg";
+    scale: number;
+    padding: number;
+    transparent: boolean;
+    watermark: string;
+}
+
+function openCanvasExportDialog(): Promise<CanvasExportConfig | null> {
+    return new Promise((resolve) => {
+        const dialog = new Dialog({
+            title: "导出画布",
+            content: `<div class="b3-dialog__content syfe-canvas__export-form">
+                <label class="syfe-canvas__export-row"><span>导出格式</span>
+                    <select class="b3-select" data-role="export-format">
+                        <option value="png">PNG 图片</option>
+                        <option value="svg">SVG 矢量图</option>
+                    </select>
+                </label>
+                <label class="syfe-canvas__export-row"><span>PNG 倍率</span>
+                    <select class="b3-select" data-role="export-scale">
+                        <option value="1">1x 标准</option>
+                        <option value="2" selected>2x 清晰</option>
+                        <option value="3">3x 超清</option>
+                        <option value="4">4x 印刷</option>
+                    </select>
+                </label>
+                <label class="syfe-canvas__export-row"><span>画布留白（px）</span>
+                    <input class="b3-text-field" type="number" min="0" max="400" step="8" value="48" data-role="export-padding" />
+                </label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="export-transparent" /><span>透明背景（PNG/SVG 均可）</span></label>
+                <label class="syfe-canvas__export-row"><span>水印文字</span>
+                    <input class="b3-text-field" type="text" placeholder="可选，显示在右下角" data-role="export-watermark" />
+                </label>
+            </div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
+                <button class="b3-button b3-button--text" data-act="ok">导出</button>
+            </div>`,
+        });
+        let done = false;
+        const finish = (value: CanvasExportConfig | null) => {
+            if (done) return;
+            done = true;
+            dialog.destroy();
+            resolve(value);
+        };
+        const okBtn = dialog.element.querySelector('[data-act="ok"]') as HTMLButtonElement | null;
+        okBtn?.addEventListener("click", () => {
+            const format = (dialog.element.querySelector('[data-role="export-format"]') as HTMLSelectElement).value === "svg" ? "svg" : "png";
+            const scale = Math.max(1, Math.min(4, Number((dialog.element.querySelector('[data-role="export-scale"]') as HTMLSelectElement).value) || 2));
+            const padding = Math.max(0, Math.min(400, Number((dialog.element.querySelector('[data-role="export-padding"]') as HTMLInputElement).value) || 48));
+            const transparent = (dialog.element.querySelector('[data-role="export-transparent"]') as HTMLInputElement).checked;
+            const watermark = (dialog.element.querySelector('[data-role="export-watermark"]') as HTMLInputElement).value.trim();
+            finish({format, scale, padding, transparent, watermark});
+        });
+        dialog.element.querySelector('[data-act="cancel"]')?.addEventListener("click", () => finish(null));
+    });
 }
 
 function promptCanvasInput(title: string, placeholder: string, initial = ""): Promise<string | null> {
@@ -997,6 +1105,12 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         </select>
         <button class="b3-button b3-button--text" data-canvas-act="edge-flip" title="反转选中连线的方向（起止节点、连接侧与箭头互换）" disabled>反转方向</button>
         <button class="b3-button b3-button--text" data-canvas-act="edge-floating" title="浮动连线：按节点相对位置自动选择最合适的起止连接侧" disabled>自动连接侧</button>
+        <select class="b3-select syfe-canvas__shape" data-canvas-act="edge-highlight" title="选中节点时高亮相连连线的方向范围（仅影响显示）">
+            <option value="all">高亮：全部相连</option>
+            <option value="incoming">高亮：仅入边</option>
+            <option value="outgoing">高亮：仅出边</option>
+            <option value="none">高亮：关闭</option>
+        </select>
         <select class="b3-select syfe-canvas__nodeshape" data-canvas-act="node-shape" title="选中节点的形状" disabled>
             <option value="rectangle">矩形</option>
             <option value="round">圆角</option>
@@ -1012,6 +1126,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="present" title="演示模式：有分组按分组分页，否则逐节点分页（方向键翻页，Esc 退出）">演示</button>
         <button class="b3-button b3-button--text" data-canvas-act="export-svg" title="导出当前画布为独立 SVG 文件">导出 SVG</button>
         <button class="b3-button b3-button--text" data-canvas-act="export-png" title="导出当前画布为 2 倍清晰度 PNG 图片">导出 PNG</button>
+        <button class="b3-button b3-button--text" data-canvas-act="export-options" title="打开导出设置：格式、倍率、留白、透明背景与水印">导出…</button>
         <button class="b3-button b3-button--text" data-canvas-act="copy-style" title="复制选中节点或连线的样式" disabled>复制样式</button>
         <button class="b3-button b3-button--text" data-canvas-act="paste-style" title="把复制的样式粘贴到当前选中节点或连线" disabled>粘贴样式</button>
         <button class="b3-button b3-button--text" data-canvas-act="save" title="保存 (Ctrl+S)">保存</button>
@@ -1071,6 +1186,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const endArrowSel = this.element.querySelector('[data-canvas-act="edge-end-arrow"]') as HTMLSelectElement;
             const edgeFlipBtn = this.element.querySelector('[data-canvas-act="edge-flip"]') as HTMLButtonElement;
             const edgeFloatingBtn = this.element.querySelector('[data-canvas-act="edge-floating"]') as HTMLButtonElement;
+            const edgeHighlightSel = this.element.querySelector('[data-canvas-act="edge-highlight"]') as HTMLSelectElement | null;
             const nodeShapeSel = this.element.querySelector('[data-canvas-act="node-shape"]') as HTMLSelectElement;
             const snapBtn = this.element.querySelector('[data-canvas-act="snap"]') as HTMLButtonElement;
             const focusBtn = this.element.querySelector('[data-canvas-act="focus"]') as HTMLButtonElement;
@@ -1097,6 +1213,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             let lockZoom = false;
             let lockPan = false;
             let readOnly = false;
+            let edgeHighlightMode: "all" | "incoming" | "outgoing" | "none" = "all";
+            let syncNodeBreakpoints: () => void = () => undefined;
             let gridSnap = (() => {
                 try { return localStorage.getItem("syfe-canvas-snap-v1") === "1"; } catch { return false; }
             })();
@@ -1117,6 +1235,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const applyTransform = () => {
                 world.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
                 world.style.setProperty("--canvas-zoom", String(zoom));
+                syncNodeBreakpoints();
             };
 
             const setDirty = (value: boolean, text?: string) => {
@@ -1131,6 +1250,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const out = JSON.stringify({...rootObj, nodes: data.nodes, edges: data.edges}, null, 2);
                 try {
                     await writeFile(path, out);
+                    invalidateCanvasPortalCache(resolveCanvasFilePath("", path));
                     if (!disposed || explicit) setDirty(false, explicit ? "" : undefined);
                     if (explicit) showMessage("Canvas 已保存", 1200, "info");
                 } catch (e) {
@@ -1215,8 +1335,13 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const geom = edgeGeometry(a, b, edge, data.nodes);
                     const d = geom.d;
                     const color = nodeColor(edge.color) || "var(--b3-border-color, #9aa0a6)";
-                    const related = selected.has(edge.fromNode) || selected.has(edge.toNode);
-                    const g = svgEl("g", {class: `syfe-canvas__edge${selectedEdge === edge.id ? " is-selected" : ""}${related ? " is-related" : ""}`, "data-edge-id": edge.id});
+                    const incoming = selected.has(edge.toNode);
+                    const outgoing = selected.has(edge.fromNode);
+                    const related = edgeHighlightMode === "all" ? (incoming || outgoing)
+                        : edgeHighlightMode === "incoming" ? incoming
+                        : edgeHighlightMode === "outgoing" ? outgoing
+                        : false;
+                    const g = svgEl("g", {class: `syfe-canvas__edge${selectedEdge === edge.id ? " is-selected" : ""}${related ? " is-related" : ""}${incoming ? " is-incoming" : ""}${outgoing ? " is-outgoing" : ""}`, "data-edge-id": edge.id});
                     const hit = svgEl("path", {d, class: "syfe-canvas__edge-hit"});
                     const fromStyle = arrowStyleOf(edge.fromEnd, "none");
                     const toStyle = arrowStyleOf(edge.toEnd, "triangle");
@@ -1297,12 +1422,22 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     return `<div class="syfe-canvas__group-label"><button class="syfe-canvas__collapse" data-collapse-group="${escapeHtml(node.id)}" title="${node.collapsed ? "展开分组" : "折叠分组"}">${node.collapsed ? "▸" : "▾"}</button><span class="syfe-canvas__group-title">${escapeHtml(node.label || "分组")}</span>${node.collapsed ? `<span class="syfe-canvas__group-count">${count} 项</span>` : ""}</div>`;
                 }
                 if (node.type === "file") {
-                    return `<div class="syfe-canvas__node-title">${escapeHtml(basename(node.file || "未指定文件"))}</div>
-                        <div class="syfe-canvas__node-meta">${escapeHtml(node.file || "")}</div>`;
+                    const isCanvasFile = /\.canvas$/i.test(node.file || "");
+                    const portal = isCanvasFile && node.portal !== false;
+                    return `<div class="syfe-canvas__node-title">${escapeHtml(basename(node.file || "未指定文件"))}${portal ? `<span class="syfe-canvas__portal-badge">门户</span>` : ""}</div>
+                        <div class="syfe-canvas__node-meta">${escapeHtml(node.file || "")}</div>
+                        ${portal ? `<div class="syfe-canvas__portal" data-portal-file="${escapeHtml(node.file || "")}"><div class="syfe-canvas__portal-loading">正在加载画布预览…</div></div>` : ""}`;
                 }
                 if (node.type === "link") {
                     return `<div class="syfe-canvas__node-title">${escapeHtml(node.url || "链接")}</div>
                         <div class="syfe-canvas__node-meta">双击打开链接</div>`;
+                }
+                if (node.pdfAnnotation && typeof node.pdfAnnotation === "object") {
+                    const ann = node.pdfAnnotation;
+                    return `<div class="syfe-canvas__pdf-ann">
+                        <div class="syfe-canvas__pdf-ann-head"><span class="syfe-canvas__pdf-badge">PDF · 第 ${escapeHtml(String(ann.page ?? 1))} 页</span><span class="syfe-canvas__node-meta">${escapeHtml(basename(String(ann.file || "")))}</span></div>
+                        <div class="syfe-canvas__text">${escapeHtml(node.text || "").replace(/\n/g, "<br>")}</div>
+                    </div>`;
                 }
                 return `<div class="syfe-canvas__text">${escapeHtml(node.text || "").replace(/\n/g, "<br>") || '<span class="syfe-canvas__placeholder">双击编辑文本</span>'}</div>`;
             };
@@ -1465,6 +1600,18 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 return (node.text || "文本").split("\n")[0].slice(0, 24);
             };
 
+            const hydratePortalPreview = async (node: CanvasNode, container: HTMLElement) => {
+                if (!node.file) return;
+                const target = resolveCanvasFilePath(path, node.file);
+                const targetData = await loadCanvasPortalData(target);
+                if (!container.isConnected) return;
+                if (!targetData || !targetData.nodes.length) {
+                    container.innerHTML = `<div class="syfe-canvas__portal-empty">无法加载画布预览</div>`;
+                    return;
+                }
+                container.innerHTML = buildCanvasSVG(targetData, false, {padding: 12});
+            };
+
             const renderNodes = () => {
                 nodeLayer.innerHTML = "";
                 nodeEls.clear();
@@ -1511,6 +1658,38 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         menu.addItem({id: "copy-wikilink", label: "复制节点双链", click: () => void copyNodeWikilink(node)});
                         menu.addItem({id: "save-template", label: "保存为节点模板…", click: () => void saveSelectionAsTemplate()});
                         menu.addItem({id: "start-slide", label: rootObj.startSlideNodeId === node.id ? "取消演示起始页" : "设为演示起始页", click: () => toggleStartSlide(node)});
+                        if (node.type === "file" && /\.canvas$/i.test(node.file || "")) {
+                            menu.addItem({id: "portal-toggle", label: node.portal === false ? "开启门户预览" : "关闭门户预览", click: () => {
+                                node.portal = node.portal === false ? true : false;
+                                markDirty();
+                                renderAll();
+                            }});
+                        }
+                        if (node.type === "file" && /\.pdf$/i.test(node.file || "")) {
+                            menu.addItem({id: "pdf-annotate", label: "添加 PDF 批注卡…", click: () => void (async () => {
+                                const pageInput = await promptCanvasInput("PDF 批注页码", "输入 PDF 页码（从 1 开始）", "1");
+                                if (pageInput === null) return;
+                                const page = Math.max(1, Math.floor(Number(pageInput) || 1));
+                                const note = await promptCanvasInput("PDF 批注内容", `第 ${page} 页的摘录或批注`, "");
+                                if (note === null) return;
+                                const created = addNode("text", {
+                                    text: note.trim() || `第 ${page} 页批注`,
+                                    width: 260,
+                                    height: 120,
+                                    pdfAnnotation: {file: node.file, page},
+                                });
+                                showMessage(`已添加 PDF 批注卡：${basename(node.file || "PDF")} 第 ${created.pdfAnnotation.page} 页`, 1800, "info");
+                            })()});
+                        }
+                        if (node.pdfAnnotation) {
+                            menu.addItem({id: "pdf-edit", label: "编辑 PDF 批注内容…", click: () => void (async () => {
+                                const next = await promptCanvasInput("编辑 PDF 批注内容", "批注内容", node.text || "");
+                                if (next === null) return;
+                                node.text = next.trim();
+                                markDirty();
+                                renderAll();
+                            })()});
+                        }
                         if (node.type === "group") {
                             menu.addItem({id: "collapse", label: node.collapsed ? "展开分组" : "折叠分组", click: () => toggleGroupCollapsed(node.id)});
                         }
@@ -1519,6 +1698,23 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                                 menu.addItem({id: "auto-height", label: node.autoResize ? "关闭文本自动适应" : "自动适应文本高度", click: () => toggleAutoHeight(node.id)});
                             }
                             menu.addItem({id: "aspect", label: "设置宽高比…", click: () => void promptAspectRatio(node.id)});
+                            menu.addItem({id: "breakpoint", label: node.breakpoint ? "修改缩放断点…" : "设置缩放断点…", click: () => void (async () => {
+                                const input = await promptCanvasInput("设置缩放断点", "缩放低于此值时隐藏节点内容（如 0.6），留空取消断点", node.breakpoint ? String(node.breakpoint) : "");
+                                if (input === null) return;
+                                const trimmed = input.trim();
+                                if (!trimmed) {
+                                    delete node.breakpoint;
+                                } else {
+                                    const value = Number(trimmed);
+                                    if (!Number.isFinite(value) || value <= 0 || value > 4) {
+                                        showMessage("缩放断点需为 0–4 之间的数字，例如 0.6", 2400, "error");
+                                        return;
+                                    }
+                                    node.breakpoint = value;
+                                }
+                                markDirty();
+                                renderAll();
+                            })()});
                         }
                         if (selected.size > 1) {
                             menu.addItem({id: "flip-h", label: "水平翻转选区", click: () => flipSelection("h")});
@@ -1533,6 +1729,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     el.addEventListener("dblclick", (ev) => {
                         ev.stopPropagation();
                         if (readOnly && (node.type === "text" || node.type === "group")) return;
+                        if (node.type === "text" && node.pdfAnnotation) {
+                            if (node.pdfAnnotation.file) openCanvasFile(plugin, path, node.pdfAnnotation.file);
+                            return;
+                        }
                         if (node.type === "text") {
                             startEditText(node, el);
                         } else if (node.type === "file" && node.file) {
@@ -1563,7 +1763,17 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     if (resize) resize.addEventListener("pointerdown", (ev) => beginResize(ev, node, el));
                     nodeLayer.appendChild(el);
                     nodeEls.set(node.id, el);
+                    const portalEl = el.querySelector(".syfe-canvas__portal") as HTMLElement | null;
+                    if (portalEl) void hydratePortalPreview(node, portalEl);
                 }
+            };
+
+            syncNodeBreakpoints = () => {
+                nodeEls.forEach((el, id) => {
+                    const n = nodeById(id);
+                    const bp = Number(n?.breakpoint);
+                    el.classList.toggle("is-below-breakpoint", Number.isFinite(bp) && bp > 0 && zoom < bp);
+                });
             };
 
             const renderAll = () => {
@@ -1603,6 +1813,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     nodeShapeSel.disabled = !single || single.type === "group";
                     nodeShapeSel.value = single && single.shape ? single.shape : "rectangle";
                 }
+                if (edgeHighlightSel) edgeHighlightSel.value = edgeHighlightMode;
+                syncNodeBreakpoints();
             };
 
             // ===== 工具栏动作 =====
@@ -2271,12 +2483,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             const openCanvasFile = (pl: IPluginForCanvasTab, canvasPath: string, file: string) => {
-                const raw = String(file || "").trim();
-                if (!raw) return;
-                let target = raw;
-                if (!/^[A-Za-z]:[\\/]/.test(raw) && !raw.startsWith("/")) {
-                    target = joinPath(dirname(canvasPath), raw);
-                }
+                const target = resolveCanvasFilePath(canvasPath, file);
+                if (!target) return;
                 pl.openFile?.(target);
             };
 
@@ -2314,8 +2522,11 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     if (found >= 0) index = found;
                 }
 
+                let lastSlideIndex = -1;
                 const renderSlide = () => {
                     const slide = slides[index];
+                    const animateSlide = lastSlideIndex !== index;
+                    lastSlideIndex = index;
                     const ids = new Set(slide.nodeIds);
                     const list = slide.nodeIds.map(nodeById).filter(Boolean) as CanvasNode[];
                     titleEl.textContent = `演示 · ${slide.title}`;
@@ -2403,6 +2614,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     }
                     viewport.innerHTML = "";
                     viewport.appendChild(world);
+                    if (animateSlide) world.classList.add("is-slide-enter");
                     const rect = viewport.getBoundingClientRect();
                     const bw = Math.max(1, maxX - minX);
                     const bh = Math.max(1, maxY - minY);
@@ -2481,7 +2693,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             // ===== 顶部按钮 =====
-            const READONLY_ALLOWED_ACTS = new Set(["readonly", "fit", "focus", "lock-pan", "lock-zoom", "present", "export-png", "export-svg", "save", "zoom-in", "zoom-out"]);
+            const READONLY_ALLOWED_ACTS = new Set(["readonly", "fit", "focus", "lock-pan", "lock-zoom", "present", "export-png", "export-svg", "export-options", "save", "zoom-in", "zoom-out"]);
             const bindAct = (name: string, fn: () => void | Promise<void>) => {
                 this.element.querySelector(`[data-canvas-act="${name}"]`)?.addEventListener("click", (e) => {
                     e.stopPropagation();
@@ -2597,9 +2809,31 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     showMessage(`PNG 导出失败: ${(err as Error)?.message || err}`, 5000, "error");
                 }
             });
+            bindAct("export-options", async () => {
+                const cfg = await openCanvasExportDialog();
+                if (!cfg) return;
+                const stem = basename(path).replace(/\.canvas$/i, "") || "canvas";
+                const options: CanvasExportOptions = {padding: cfg.padding, transparent: cfg.transparent, watermark: cfg.watermark};
+                if (cfg.format === "svg") {
+                    downloadCanvasText(`${stem}.svg`, buildCanvasSVG(data, false, options), "image/svg+xml;charset=utf-8");
+                    showMessage("已导出 SVG", 1800, "info");
+                    return;
+                }
+                try {
+                    await exportSvgAsPng(buildCanvasSVG(data, true, options), `${stem}.png`, cfg.scale);
+                    showMessage(`已导出 PNG（${cfg.scale}x${cfg.transparent ? "，透明背景" : ""}${cfg.watermark ? "，带水印" : ""}）`, 2200, "info");
+                } catch (err) {
+                    showMessage(`PNG 导出失败: ${(err as Error)?.message || err}`, 5000, "error");
+                }
+            });
             bindAct("copy-style", () => copyStyleFromSelection());
             bindAct("paste-style", () => pasteStyleToSelection());
             bindAct("save", () => void saveNow(true));
+            edgeHighlightSel?.addEventListener("change", () => {
+                const val = edgeHighlightSel.value;
+                edgeHighlightMode = val === "incoming" || val === "outgoing" || val === "none" ? val : "all";
+                renderAll();
+            });
             shapeSel?.addEventListener("change", () => {
                 if (readOnly) { renderAll(); return; }
                 if (!selectedEdge) return;
