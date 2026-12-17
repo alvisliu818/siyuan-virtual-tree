@@ -1362,6 +1362,10 @@ interface DashPanelAppearance {
     searchCustomBtnUrl: string;
     /** 是否显示文件类型筛选芯片 */
     searchChips: boolean;
+    /** 网格行高下限 px（0=自动） */
+    rowHeight: number;
+    /** 面板切换器与布局工具栏悬浮时才显示 */
+    chromeHover: boolean;
 }
 const DEFAULT_DASH_APPEARANCE: DashPanelAppearance = {
     bgMode: "none", bgColor: "#1f2937", bgUrl: "", bgOpacity: 0.35, bgBlur: 0,
@@ -1370,6 +1374,7 @@ const DEFAULT_DASH_APPEARANCE: DashPanelAppearance = {
     skyStyle: "live", cardOpacity: 1, cardBlur: 0, cardRadius: 8,
     bannerFade: true, bannerFullWidth: false, skyDrift: true, fitPage: false, mobileStack: true, narrowBelow: 700,
     searchVisible: "inherit", columns: 2, gap: 10, maxWidth: 0, searchPlaceholder: "", searchCustomBtnLabel: "", searchCustomBtnUrl: "", searchChips: true,
+    rowHeight: 0, chromeHover: false,
 };
 
 function normalizeDashAppearance(raw: any): DashPanelAppearance {
@@ -1415,6 +1420,8 @@ function normalizeDashAppearance(raw: any): DashPanelAppearance {
         searchCustomBtnLabel: typeof raw?.searchCustomBtnLabel === "string" ? raw.searchCustomBtnLabel.slice(0, 24) : "",
         searchCustomBtnUrl: typeof raw?.searchCustomBtnUrl === "string" ? raw.searchCustomBtnUrl.slice(0, 500) : "",
         searchChips: raw?.searchChips !== false,
+        rowHeight: Math.round(num(raw?.rowHeight, DEFAULT_DASH_APPEARANCE.rowHeight, 0, 800)),
+        chromeHover: raw?.chromeHover === true,
     };
 }
 
@@ -1797,9 +1804,126 @@ interface DashPanel {
     cardStyles: Record<string, DashCardStyle>;
 }
 
+interface SharedPinEntry {
+    key: string;
+    views?: string[];
+    activeView?: string;
+    wide?: boolean;
+    viewSwitcher?: "header" | "corner" | "hidden";
+    viewStyle?: "tabs" | "dots" | "select";
+    viewRotate?: number;
+    viewSwipe?: boolean;
+    style?: DashCardStyle;
+    pos?: {x: number; y: number; w?: number};
+}
+
 interface DashPanelsState {
     activeId: string;
     panels: DashPanel[];
+    /** 所有面板共享的置顶卡片：定义 / 样式 / 自由画布位置共用一份 */
+    sharedPins?: Record<string, SharedPinEntry>;
+}
+
+function normalizeSharedPins(raw: any): Record<string, SharedPinEntry> {
+    const out: Record<string, SharedPinEntry> = {};
+    if (!raw || typeof raw !== "object") return out;
+    const byKey = new Map(DASH_CARD_DEFS.map(d => [d.key, d]));
+    for (const rawKey of Object.keys(raw)) {
+        const e = raw[rawKey];
+        if (!e || typeof e !== "object") continue;
+        const key = String(e.key || rawKey);
+        const def = byKey.get(key);
+        if (!def || out[key]) continue;
+        const views: string[] = [key];
+        const rawViews = Array.isArray(e.views) ? e.views : [];
+        for (const v of rawViews) {
+            const vk = String(v || "");
+            if (!vk || vk === key || !byKey.has(vk) || views.includes(vk)) continue;
+            views.push(vk);
+        }
+        const entry: SharedPinEntry = {key, wide: typeof e.wide === "boolean" ? e.wide : !!def.wide};
+        if (views.length > 1) {
+            entry.views = views;
+            const activeRaw = String(e.activeView || "");
+            if (activeRaw && activeRaw !== key && views.includes(activeRaw)) entry.activeView = activeRaw;
+            if (e.viewSwitcher === "corner" || e.viewSwitcher === "hidden") entry.viewSwitcher = e.viewSwitcher;
+            if (e.viewStyle === "dots" || e.viewStyle === "select") entry.viewStyle = e.viewStyle;
+            if (Number.isFinite(Number(e.viewRotate)) && Number(e.viewRotate) >= 3) entry.viewRotate = Math.min(120, Math.round(Number(e.viewRotate)));
+            if (e.viewSwipe === true) entry.viewSwipe = true;
+        }
+        const normStyle = normalizeCardStyles({[key]: e.style})[key];
+        if (normStyle) entry.style = normStyle;
+        if (e.pos && Number.isFinite(Number(e.pos.x)) && Number.isFinite(Number(e.pos.y))) {
+            const pos: {x: number; y: number; w?: number} = {x: Math.max(0, Number(e.pos.x)), y: Math.max(0, Number(e.pos.y))};
+            if (Number.isFinite(Number(e.pos.w)) && Number(e.pos.w) >= 180) pos.w = Number(e.pos.w);
+            entry.pos = pos;
+        }
+        out[key] = entry;
+    }
+    return out;
+}
+
+function sharedPinToLayoutItem(e: SharedPinEntry): DashLayoutItem {
+    const item: DashLayoutItem = {key: e.key, hidden: false, wide: e.wide, pinned: true};
+    if (e.views && e.views.length > 1) item.views = e.views.slice();
+    if (e.activeView) item.activeView = e.activeView;
+    if (e.viewSwitcher) item.viewSwitcher = e.viewSwitcher;
+    if (e.viewStyle) item.viewStyle = e.viewStyle;
+    if (e.viewRotate) item.viewRotate = e.viewRotate;
+    if (e.viewSwipe) item.viewSwipe = true;
+    return item;
+}
+
+function setDashCardActiveView(st: DashPanelsState, primary: string, viewKey: string): boolean {
+    const shared = st.sharedPins?.[primary];
+    if (shared) {
+        const views = shared.views && shared.views.length ? shared.views : [primary];
+        if (!views.includes(viewKey)) return false;
+        if (viewKey === primary) delete shared.activeView;
+        else shared.activeView = viewKey;
+        return true;
+    }
+    const item = activeDashPanel(st).cards.find(c => c.key === primary);
+    if (!item) return false;
+    const views = item.views && item.views.length ? item.views : [primary];
+    if (!views.includes(viewKey)) return false;
+    if (viewKey === primary) delete item.activeView;
+    else item.activeView = viewKey;
+    return true;
+}
+
+function buildSharedPinEntry(st: DashPanelsState, key: string, cardEl?: HTMLElement | null): SharedPinEntry | null {
+    const def = DASH_CARD_DEFS.find(d => d.key === key);
+    if (!def) return null;
+    const panel = activeDashPanel(st);
+    const item = panel.cards.find(c => c.key === key);
+    const activeKey = cardEl?.dataset.dashActiveView || item?.activeView || key;
+    const entry: SharedPinEntry = {key, wide: item && typeof item.wide === "boolean" ? item.wide : !!def.wide};
+    const views = item?.views && item.views.length ? item.views.slice() : [key];
+    if (views.length > 1) {
+        entry.views = views;
+        if (activeKey !== key && views.includes(activeKey)) entry.activeView = activeKey;
+        if (item?.viewSwitcher) entry.viewSwitcher = item.viewSwitcher;
+        if (item?.viewStyle) entry.viewStyle = item.viewStyle;
+        if (item?.viewRotate) entry.viewRotate = item.viewRotate;
+        if (item?.viewSwipe) entry.viewSwipe = true;
+    }
+    const style = panel.cardStyles?.[activeKey] || panel.cardStyles?.[key];
+    if (style) entry.style = {...style};
+    if (panel.free?.enabled && cardEl) {
+        entry.pos = {x: Math.max(0, cardEl.offsetLeft), y: Math.max(0, cardEl.offsetTop), w: cardEl.offsetWidth};
+    }
+    return entry;
+}
+
+function saveSharedPinPos(key: string, pos: {x: number; y: number; w?: number}): void {
+    const st = loadPanelsState();
+    const entry = st.sharedPins?.[key];
+    if (!entry) return;
+    const next: {x: number; y: number; w?: number} = {x: Math.max(0, pos.x), y: Math.max(0, pos.y)};
+    if (pos.w && pos.w >= 180) next.w = pos.w;
+    entry.pos = next;
+    savePanelsState(st);
 }
 
 function panelId(): string {
@@ -1829,7 +1953,8 @@ function loadPanelsState(): DashPanelsState {
         }
         if (panels.length) {
             const activeId = panels.some(p => p.id === raw?.activeId) ? String(raw.activeId) : panels[0].id;
-            return {activeId, panels};
+            const sharedPins = normalizeSharedPins(raw?.sharedPins);
+            return {activeId, panels, ...(Object.keys(sharedPins).length ? {sharedPins} : {})};
         }
     } catch {
         // 损坏时从旧单面板存储迁移
@@ -1883,6 +2008,33 @@ export function getActiveDashSearchChrome(): {visible: boolean; placeholder: str
         btnLabel: ap.searchCustomBtnLabel || "",
         btnUrl: ap.searchCustomBtnUrl || "",
     };
+}
+
+/** 切换到指定序号（0 起）的仪表盘面板；不存在返回 false。 */
+export function switchDashboardIndex(index: number): boolean {
+    const st = loadPanelsState();
+    if (!Number.isInteger(index) || index < 0 || index >= st.panels.length) return false;
+    if (st.activeId !== st.panels[index].id) {
+        st.activeId = st.panels[index].id;
+        savePanelsState(st);
+    }
+    rerenderDashboardSection((window as any).syfePlugin);
+    return true;
+}
+
+/** 循环切换到下一个 / 上一个仪表盘面板。 */
+export function switchDashboardRelative(delta: number): boolean {
+    const st = loadPanelsState();
+    if (!st.panels.length) return false;
+    const idx = Math.max(0, st.panels.findIndex(p => p.id === st.activeId));
+    const next = (idx + delta + st.panels.length) % st.panels.length;
+    return switchDashboardIndex(next);
+}
+
+export function switchDashboardById(id: string): boolean {
+    const st = loadPanelsState();
+    const idx = st.panels.findIndex(p => p.id === id);
+    return idx >= 0 ? switchDashboardIndex(idx) : false;
 }
 
 function loadDashLayout(): DashLayoutItem[] {
@@ -2052,6 +2204,7 @@ function applyFreeLayout(dash: HTMLElement | null, st: FreeLayoutState): void {
     const gap = 12;
     const width = dash.clientWidth || dash.parentElement?.clientWidth || 900;
     const colW = Math.max(140, Math.floor((width - gap) / 2));
+    const sharedPins = loadPanelsState().sharedPins || {};
     let autoY = 0;
     for (const card of cards) {
         const key = card.dataset.dashCard || "";
@@ -2064,12 +2217,13 @@ function applyFreeLayout(dash: HTMLElement | null, st: FreeLayoutState): void {
             continue;
         }
         card.style.display = "";
-        let pos = st.positions[key];
+        const sharedPos = sharedPins[key]?.pos;
+        let pos = sharedPos ? {...sharedPos} : st.positions[key];
         if (!pos) {
             pos = {x: 0, y: autoY};
-            st.positions[key] = pos;
             autoY += (card.offsetHeight || 160) + gap;
         }
+        st.positions[key] = pos;
         const w = Math.max(180, Math.min(width, pos.w || defaultW));
         card.style.width = `${w}px`;
         pos.x = Math.max(0, Math.min(Math.max(0, width - w), pos.x));
@@ -2135,7 +2289,11 @@ function dashPanelsHTML(): string {
     const del = st.panels.length > 1
         ? `<button type="button" class="b3-button b3-button--text" data-dash-action="panel-delete" title="删除当前面板">🗑</button>`
         : "";
+    const quick = st.panels.slice(0, 9).map((p, i) =>
+        `<button type="button" class="syfe-dash-quick-btn${p.id === active.id ? " is-active" : ""}" data-dash-action="panel-jump" data-panel-id="${esc(p.id)}" title="切换到「${esc(p.name)}」">${i + 1}</button>`
+    ).join("");
     return `<span class="syfe-dash-panels">
+        <span class="syfe-dash-quick" aria-label="仪表盘快速切换">${quick}</span>
         <select class="b3-select syfe-dash-panel-select" data-dash-panel-select title="切换仪表盘面板">${options}</select>
         <button type="button" class="b3-button b3-button--text" data-dash-action="panel-add" title="新建面板">＋</button>
         <button type="button" class="b3-button b3-button--text" data-dash-action="panel-rename" title="编辑当前面板名称与图标">✎</button>
@@ -2145,7 +2303,7 @@ function dashPanelsHTML(): string {
     </span>`;
 }
 
-function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, cardStyles?: Record<string, DashCardStyle>): string {
+function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, cardStyles?: Record<string, DashCardStyle>, sharedPin = false): string {
     const hidden = item.hidden;
     const wide = typeof item.wide === "boolean" ? item.wide : !!def.wide;
     const pinned = item.pinned === true;
@@ -2197,17 +2355,19 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
         }
     }
     const narrowCls = `${item.narrowHidden ? " is-narrow-hidden" : ""}${item.narrowCollapsed ? " is-narrow-collapsed" : ""}${item.narrowHeight !== undefined ? " has-narrow-height" : ""}`;
-    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}${styleBits.length ? " has-card-style" : ""}${cs?.accent ? " has-card-accent" : ""}${cs?.tint ? " has-card-tint" : ""}${cs?.hideTitle ? " is-title-hidden" : ""}${pinned ? " is-pinned" : ""}${viewExtra ? " has-card-views" : ""}${narrowCls}" data-dash-card="${esc(def.key)}" data-dash-active-view="${esc(activeKey)}"${viewsAttr} data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" data-pinned="${pinned ? "true" : "false"}"${item.narrowHidden ? ` data-narrow-hidden="true"` : ""}${item.narrowOrder !== undefined ? ` data-narrow-order="${item.narrowOrder}"` : ""}${item.narrowHeight !== undefined ? ` data-narrow-height="${item.narrowHeight}"` : ""}${item.narrowCollapsed ? ` data-narrow-collapsed="true"` : ""} draggable="false"${styleAttr}>
+    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}${styleBits.length ? " has-card-style" : ""}${cs?.accent ? " has-card-accent" : ""}${cs?.tint ? " has-card-tint" : ""}${cs?.hideTitle ? " is-title-hidden" : ""}${pinned ? " is-pinned" : ""}${sharedPin ? " is-shared-pin" : ""}${viewExtra ? " has-card-views" : ""}${narrowCls}" data-dash-card="${esc(def.key)}" data-dash-active-view="${esc(activeKey)}"${sharedPin ? ` data-shared-pin="true"` : ""}${viewsAttr} data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" data-pinned="${pinned ? "true" : "false"}"${item.narrowHidden ? ` data-narrow-hidden="true"` : ""}${item.narrowOrder !== undefined ? ` data-narrow-order="${item.narrowOrder}"` : ""}${item.narrowHeight !== undefined ? ` data-narrow-height="${item.narrowHeight}"` : ""}${item.narrowCollapsed ? ` data-narrow-collapsed="true"` : ""} draggable="false"${styleAttr}>
         <div class="syfe-dash-card-tools">
             <span class="syfe-dash-card-drag" title="拖动卡片调整顺序（自由画布下可拖动定位）">⠿</span>
-            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-up" title="上移">↑</button>
+            ${sharedPin ? "" : `<button type="button" class="b3-button b3-button--text" data-dash-action="dash-up" title="上移">↑</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-down" title="下移">↓</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-wide" title="切换单列 / 双列宽度">${wide ? "常规" : "加宽"}</button>
             <button type="button" class="b3-button b3-button--text syfe-dash-pin${pinned ? " is-active" : ""}" data-dash-action="dash-pin" title="${pinned ? "取消固定" : "固定到顶部并保持可见"}">${pinned ? "📌" : "📍"}</button>
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-shared-pin" title="固定到所有面板共享（定义、样式、自由画布位置共用）">🌐</button>`}
+            ${sharedPin ? `<button type="button" class="b3-button b3-button--text syfe-dash-pin is-active" data-dash-action="dash-shared-pin" title="取消所有面板共享固定">🌐</button>` : ""}
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-style" title="自定义这张卡的背景 / 毛玻璃 / 圆角">🎨</button>
-            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-narrow" title="窄屏 / 移动端覆写：隐藏、排序、高度、默认折叠">📱</button>
+            ${sharedPin ? "" : `<button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-narrow" title="窄屏 / 移动端覆写：隐藏、排序、高度、默认折叠">📱</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-views" title="多视图：把其他卡片并入本卡片切换显示">🗂</button>
-            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-hide" title="显示 / 隐藏卡片">${hidden ? "显示" : "隐藏"}</button>
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-hide" title="显示 / 隐藏卡片">${hidden ? "显示" : "隐藏"}</button>`}
         </div>
         <div class="syfe-dash-card-head">${switcher}<div class="syfe-start__dash-title">${esc(titleText)}${hint}</div><button type="button" class="syfe-dash-narrow-expand" data-dash-action="narrow-expand" title="展开 / 收起这张卡片">▸ 展开</button></div>
         ${activeDef.body(plugin)}
@@ -2232,14 +2392,25 @@ export function startDashboardSectionHTML(plugin?: any): string {
         if (calcInput && calcInput.value.trim()) updateCalcResult(calcInput.value);
     }, 0);
     const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
-    const cardStyles = activeDashPanel().cardStyles || {};
-    const layoutItems = loadDashLayout().slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
-    const cards = layoutItems
-        .map(item => {
+    const st = loadPanelsState();
+    const cardStyles = activeDashPanel(st).cardStyles || {};
+    const sharedMap = st.sharedPins || {};
+    const sharedEntries = Object.values(sharedMap);
+    const sharedKeys = new Set(sharedEntries.map(e => e.key));
+    const layoutItems = activeDashPanel(st).cards
+        .filter(item => !sharedKeys.has(item.key))
+        .slice()
+        .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+    const cards = [
+        ...sharedEntries.map(entry => {
+            const def = byKey.get(entry.key);
+            return def ? dashCardHTML(def, sharedPinToLayoutItem(entry), plugin, entry.style ? {[entry.key]: entry.style} : undefined, true) : "";
+        }),
+        ...layoutItems.map(item => {
             const def = byKey.get(item.key);
             return def ? dashCardHTML(def, item, plugin, cardStyles) : "";
-        })
-        .join("");
+        }),
+    ].join("");
     window.setTimeout(() => {
         const dash = document.querySelector(".syfe-start__dash") as HTMLElement | null;
         if (dash) applyFreeLayout(dash, loadFreeState());
@@ -2247,14 +2418,14 @@ export function startDashboardSectionHTML(plugin?: any): string {
     }, 30);
     const ap = activeDashAppearance();
     const bgHtml = dashBgLayerHTML(ap);
-    const sectionStyle = `--syfe-dash-card-alpha:${ap.cardOpacity};--syfe-dash-card-bg:color-mix(in srgb, var(--b3-theme-background, #ffffff) ${Math.round(ap.cardOpacity * 100)}%, transparent);--syfe-dash-card-blur:${ap.cardBlur}px;--syfe-dash-card-radius:${ap.cardRadius}px;--syfe-dash-banner-h:${ap.bannerHeight}px;--syfe-dash-accent:${ap.accent};--syfe-dash-narrow-below:${ap.narrowBelow}px;--syfe-dash-cols:${ap.columns};--syfe-dash-gap:${ap.gap}px;${ap.maxWidth > 0 ? `--syfe-dash-maxw:${ap.maxWidth}px;` : ""}`;
+    const sectionStyle = `--syfe-dash-card-alpha:${ap.cardOpacity};--syfe-dash-card-bg:color-mix(in srgb, var(--b3-theme-background, #ffffff) ${Math.round(ap.cardOpacity * 100)}%, transparent);--syfe-dash-card-blur:${ap.cardBlur}px;--syfe-dash-card-radius:${ap.cardRadius}px;--syfe-dash-banner-h:${ap.bannerHeight}px;--syfe-dash-accent:${ap.accent};--syfe-dash-narrow-below:${ap.narrowBelow}px;--syfe-dash-cols:${ap.columns};--syfe-dash-gap:${ap.gap}px;${ap.rowHeight > 0 ? `--syfe-dash-row-h:${ap.rowHeight}px;` : ""}${ap.maxWidth > 0 ? `--syfe-dash-maxw:${ap.maxWidth}px;` : ""}`;
     const iconRaw = ap.titleIcon.trim();
     const iconHtml = iconRaw
         ? (/^(https?:|data:|blob:|file:|assets\/|data\/assets\/|\/)/i.test(iconRaw)
             ? `<img class="syfe-dash-title-icon is-image" src="${esc(resolveDashBgImage(iconRaw))}" alt="">`
             : `<span class="syfe-dash-title-icon is-text">${esc(iconRaw)}</span>`)
         : `<svg><use xlink:href="#iconCalendar"></use></svg>`;
-    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${ap.maxWidth > 0 ? " has-dash-maxw" : ""}${dashPhonePreview ? " is-phone-preview" : ""}`;
+    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${ap.maxWidth > 0 ? " has-dash-maxw" : ""}${ap.rowHeight > 0 ? " has-row-height" : ""}${ap.chromeHover ? " chrome-hover" : ""}${dashPhonePreview ? " is-phone-preview" : ""}`;
     return `<section class="${sectionClass}" data-section="dashboard" data-dash-design="${ap.design}"${ap.design === "terminal" ? ' tabindex="0"' : ""} style="${sectionStyle}">
         ${bgHtml}
         <div class="syfe-start__section-head">
@@ -2442,10 +2613,7 @@ function ensureDashRotationTicker(plugin?: any): void {
             const active = card.dataset.dashActiveView || views[0];
             const next = views[(Math.max(0, views.indexOf(active)) + 1) % views.length];
             const st = loadPanelsState();
-            const item = activeDashPanel(st).cards.find(c => c.key === key);
-            if (!item) continue;
-            if (next === key) delete item.activeView;
-            else item.activeView = next;
+            if (!setDashCardActiveView(st, key, next)) continue;
             savePanelsState(st);
             rerenderDashboardSection(plugin);
             break;
@@ -2542,6 +2710,7 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
                 rCard.classList.remove("is-free-resizing");
                 rst.positions[rKey] = {...(rst.positions[rKey] || {x: rCard.offsetLeft, y: rCard.offsetTop}), x: rCard.offsetLeft, y: rCard.offsetTop, w: rCard.offsetWidth};
                 saveFreeState(rst);
+                if (rCard.dataset.sharedPin === "true") saveSharedPinPos(rKey, {x: rCard.offsetLeft, y: rCard.offsetTop, w: rCard.offsetWidth});
                 updateFreeDashHeight(rDash);
             };
             window.addEventListener("pointermove", onResizeMove);
@@ -2574,6 +2743,7 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
             card.classList.remove("is-free-dragging");
             st.positions[key] = {...(st.positions[key] || {}), x: card.offsetLeft, y: card.offsetTop, w: card.offsetWidth};
             saveFreeState(st);
+            if (card.dataset.sharedPin === "true") saveSharedPinPos(key, {x: card.offsetLeft, y: card.offsetTop, w: card.offsetWidth});
             updateFreeDashHeight(dash);
         };
         window.addEventListener("pointermove", onMove);
@@ -2593,11 +2763,7 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
         const idx = Math.max(0, views.indexOf(active));
         const next = views[(idx + (dx < 0 ? 1 : -1) + views.length) % views.length];
         const st = loadPanelsState();
-        const item = activeDashPanel(st).cards.find(c => c.key === primary);
-        if (!item) return;
-        if (next === primary) delete item.activeView;
-        else item.activeView = next;
-        savePanelsState(st);
+        if (setDashCardActiveView(st, primary, next)) savePanelsState(st);
         dashRotateLast.set(primary, Date.now());
         rerenderDashboardSection((window as any).syfePlugin);
         if (next === "tasks") void loadDashboardTasks((window as any).syfePlugin);
@@ -2757,7 +2923,7 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
             if (e.key === "m" || e.key === "M") {
                 e.preventDefault();
                 const card = cur || cards[0];
-                openDashCardStyleDialog(plugin, card.dataset.dashCard || "");
+                openDashCardStyleDialog(plugin, card.dataset.dashCard || "", card.dataset.sharedPin === "true");
                 return;
             }
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -2783,13 +2949,8 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
             if (!primary || !viewKey) return;
             const st = loadPanelsState();
             const item = activeDashPanel(st).cards.find(c => c.key === primary);
-            if (item) {
-                const views = item.views && item.views.length ? item.views : [primary];
-                if (views.includes(viewKey)) {
-                    if (viewKey === primary) delete item.activeView;
-                    else item.activeView = viewKey;
-                    savePanelsState(st);
-                }
+            if (item || st.sharedPins?.[primary]) {
+                if (setDashCardActiveView(st, primary, viewKey)) savePanelsState(st);
             }
             dashRotateLast.set(primary, Date.now());
             rerenderDashboardSection(plugin);
@@ -2928,6 +3089,8 @@ function openDashAppearanceDialog(plugin: any): void {
             <label class="syfe-clock-setting"><span>网格列数</span><input type="number" class="b3-text-field" id="syfe-dap-columns" min="1" max="4" step="1" value="${cur.columns}" style="width:90px"><span>列（宽卡仍跨满整行）</span></label>
             <label class="syfe-clock-setting"><span>卡片间距</span><input type="number" class="b3-text-field" id="syfe-dap-gap" min="6" max="32" step="2" value="${cur.gap}" style="width:90px"><span>px</span></label>
             <label class="syfe-clock-setting"><span>内容最大宽度</span><input type="number" class="b3-text-field" id="syfe-dap-maxw" min="0" max="2400" step="40" value="${cur.maxWidth}" style="width:90px"><span>px（0=不限）</span></label>
+            <label class="syfe-clock-setting"><span>网格行高下限</span><input type="number" class="b3-text-field" id="syfe-dap-rowh" min="0" max="800" step="10" value="${cur.rowHeight}" style="width:90px"><span>px（0=按内容自动）</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-chromeehover"${cur.chromeHover ? " checked" : ""}><span>面板切换器与布局按钮仅悬停时显示（减少干扰）</span></label>
             <div class="syfe-dap-sep">搜索区外观</div>
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-searchchips"${cur.searchChips ? " checked" : ""}><span>显示文件类型筛选芯片</span></label>
             <label class="syfe-clock-setting"><span>搜索占位文字</span><input class="b3-text-field fn__flex-1" id="syfe-dap-searchph" maxlength="80" placeholder="留空使用默认占位文字" value="${esc(cur.searchPlaceholder)}"></label>
@@ -3015,6 +3178,8 @@ function openDashAppearanceDialog(plugin: any): void {
             columns: Number((root.querySelector("#syfe-dap-columns") as HTMLInputElement).value),
             gap: Number((root.querySelector("#syfe-dap-gap") as HTMLInputElement).value),
             maxWidth: Number((root.querySelector("#syfe-dap-maxw") as HTMLInputElement).value),
+            rowHeight: Number((root.querySelector("#syfe-dap-rowh") as HTMLInputElement | null)?.value),
+            chromeHover: (root.querySelector("#syfe-dap-chromeehover") as HTMLInputElement | null)?.checked === true,
             searchChips: (root.querySelector("#syfe-dap-searchchips") as HTMLInputElement | null)?.checked !== false,
             searchPlaceholder: (root.querySelector("#syfe-dap-searchph") as HTMLInputElement | null)?.value.trim() || "",
             searchCustomBtnLabel: (root.querySelector("#syfe-dap-searchbtnlabel") as HTMLInputElement | null)?.value.trim() || "",
@@ -3325,9 +3490,9 @@ function openDashCardNarrowDialog(plugin: any, cardKey: string): void {
     root.querySelector("#syfe-dcn-reset")?.addEventListener("click", () => apply(true));
 }
 
-function openDashCardStyleDialog(plugin: any, cardKey: string): void {
+function openDashCardStyleDialog(plugin: any, cardKey: string, shared = false): void {
     if (!cardKey) return;
-    const cur = (activeDashPanel().cardStyles || {})[cardKey] || {};
+    const cur = shared ? ((loadPanelsState().sharedPins?.[cardKey]?.style) || {}) : ((activeDashPanel().cardStyles || {})[cardKey] || {});
     const dlg = new Dialog({
         title: `卡片外观覆盖 · ${cardKey}`,
         width: "420px",
@@ -3365,10 +3530,18 @@ function openDashCardStyleDialog(plugin: any, cardKey: string): void {
     bindRange("syfe-dcs-tint", "%");
     const saveStyle = (next: DashCardStyle | null) => {
         const st = loadPanelsState();
-        const panel = activeDashPanel(st);
-        if (!panel.cardStyles) panel.cardStyles = {};
-        if (next) panel.cardStyles[cardKey] = next;
-        else delete panel.cardStyles[cardKey];
+        if (shared) {
+            const entry = st.sharedPins?.[cardKey];
+            if (entry) {
+                if (next) entry.style = next;
+                else delete entry.style;
+            }
+        } else {
+            const panel = activeDashPanel(st);
+            if (!panel.cardStyles) panel.cardStyles = {};
+            if (next) panel.cardStyles[cardKey] = next;
+            else delete panel.cardStyles[cardKey];
+        }
         savePanelsState(st);
         dlg.destroy();
         rerenderDashboardSection(plugin);
@@ -3433,7 +3606,7 @@ function buildPortablePackage(kind: "dashboard" | "layout"): any {
             app: "siyuan-virtual-tree",
             createdAt: new Date().toISOString(),
             meta: {panelCount: st.panels.length, activeId: st.activeId},
-            payload: {panels: st.panels, activeId: st.activeId},
+            payload: {panels: st.panels, activeId: st.activeId, ...(st.sharedPins && Object.keys(st.sharedPins).length ? {sharedPins: st.sharedPins} : {})},
         };
     }
     const panel = activeDashPanel(st);
@@ -3443,7 +3616,7 @@ function buildPortablePackage(kind: "dashboard" | "layout"): any {
         app: "siyuan-virtual-tree",
         createdAt: new Date().toISOString(),
         meta: {id: panel.id, name: panel.name, cardCount: panel.cards.filter(c => !c.hidden).length},
-        payload: {dashboard: {id: panel.id, name: panel.name, cards: panel.cards, free: panel.free, appearance: panel.appearance, cardStyles: panel.cardStyles}},
+        payload: {dashboard: {id: panel.id, name: panel.name, cards: panel.cards, free: panel.free, appearance: panel.appearance, cardStyles: panel.cardStyles}, ...(st.sharedPins && Object.keys(st.sharedPins).length ? {sharedPins: st.sharedPins} : {})},
     };
 }
 
@@ -3589,11 +3762,14 @@ function openDashBackupDialog(plugin: any): void {
             const isPortable = parsed && typeof parsed === "object" && (Number(parsed.format) >= PORTABLE_PACKAGE_FORMAT || typeof parsed.kind === "string");
             if (isPortable) {
                 const imported = portablePanelsFromPackage(parsed);
+                const importedShared = normalizeSharedPins(parsed?.payload?.sharedPins);
                 const st = loadPanelsState();
                 let lastId = "";
                 if (mode === "replace") {
                     st.panels = imported.map(p => ({...p, id: panelId()}));
                     st.activeId = st.panels[0].id;
+                    if (Object.keys(importedShared).length) st.sharedPins = importedShared;
+                    else delete st.sharedPins;
                 } else {
                     for (const p of imported) {
                         const id = panelId();
@@ -3601,6 +3777,12 @@ function openDashBackupDialog(plugin: any): void {
                         lastId = id;
                     }
                     st.activeId = lastId;
+                    if (Object.keys(importedShared).length) {
+                        st.sharedPins = {...(st.sharedPins || {})};
+                        for (const k of Object.keys(importedShared)) {
+                            if (!st.sharedPins[k]) st.sharedPins[k] = importedShared[k];
+                        }
+                    }
                 }
                 savePanelsState(st);
                 dlg.destroy();
@@ -3798,7 +3980,26 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
         }
         if (action === "dash-card-style") {
             const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
-            openDashCardStyleDialog(plugin, card?.dataset.dashCard || "");
+            openDashCardStyleDialog(plugin, card?.dataset.dashCard || "", card?.dataset.sharedPin === "true");
+            return true;
+        }
+        if (action === "dash-shared-pin") {
+            const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
+            const key = card?.dataset.dashCard || "";
+            if (!key) return true;
+            const st = loadPanelsState();
+            if (st.sharedPins?.[key]) {
+                delete st.sharedPins[key];
+                if (!Object.keys(st.sharedPins).length) delete st.sharedPins;
+            } else {
+                const entry = buildSharedPinEntry(st, key, card);
+                if (entry) {
+                    if (!st.sharedPins) st.sharedPins = {};
+                    st.sharedPins[key] = entry;
+                }
+            }
+            savePanelsState(st);
+            rerenderDashboardSection(plugin);
             return true;
         }
         if (action === "task-fields-config") {
@@ -3845,20 +4046,16 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             const viewKey = actionEl.dataset.viewKey || "";
             if (!primary || !viewKey) return true;
             const st = loadPanelsState();
-            const panel = activeDashPanel(st);
-            const item = panel.cards.find(c => c.key === primary);
-            if (item) {
-                const views = item.views && item.views.length ? item.views : [primary];
-                if (views.includes(viewKey)) {
-                    if (viewKey === primary) delete item.activeView;
-                    else item.activeView = viewKey;
-                    savePanelsState(st);
-                }
-            }
+            if (setDashCardActiveView(st, primary, viewKey)) savePanelsState(st);
             rerenderDashboardSection(plugin);
             dashRotateLast.set(primary, Date.now());
             if (viewKey === "tasks") void loadDashboardTasks(plugin);
             if (viewKey === "calendar") void loadMiniMonthActivity();
+            return true;
+        }
+        if (action === "panel-jump") {
+            const id = actionEl.dataset.panelId || "";
+            if (id) switchDashboardById(id);
             return true;
         }
         if (action === "panel-add") {
