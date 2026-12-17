@@ -12,6 +12,8 @@ import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {openPdfInfoDialog} from "../components/pdf-info-dialog";
+import {openPdfAnnotationDialog} from "../components/pdf-annotation-center-dialog";
+import {openDictDialog} from "../components/dict-dialog";
 
 export interface IPluginForPdfTab {
     app: any;
@@ -82,6 +84,8 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
                         <span class="syfe-pdf__kind">PDF</span>
                         <span class="syfe-pdf__name" title="${escapeHTML(path)}">${escapeHTML(name)}</span>
                         <span class="syfe-pdf__actions">
+                            <button class="b3-button b3-button--text" data-act="annotations">标注与引用</button>
+                            <button class="b3-button b3-button--text" data-act="clipboard-dict">剪贴板查词</button>
                             <button class="b3-button b3-button--text" data-act="info">信息</button>
                             <button class="b3-button b3-button--text" data-act="external">外部打开</button>
                             <button class="b3-button b3-button--text" data-act="reload">重载</button>
@@ -121,6 +125,22 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
 
             this.element.querySelector("[data-act='info']")?.addEventListener("click", () => {
                 openPdfInfoDialog(_plugin as any, path);
+            });
+            this.element.querySelector("[data-act='annotations']")?.addEventListener("click", () => {
+                openPdfAnnotationDialog(_plugin as any);
+            });
+            this.element.querySelector("[data-act='clipboard-dict']")?.addEventListener("click", async () => {
+                try {
+                    const text = (await navigator.clipboard.readText()).trim();
+                    const word = text.split(/\s+/)[0]?.replace(/^[^A-Za-z]+|[^A-Za-z']+$/g, "") || "";
+                    if (!word) {
+                        showMessage("剪贴板里没有可查询的英文单词", 2500, "info");
+                        return;
+                    }
+                    openDictDialog(word, text.slice(0, 300), _plugin as any);
+                } catch (e) {
+                    showMessage(`读取剪贴板失败：${e}`, 3000, "error");
+                }
             });
             this.element.querySelector("[data-act='external']")?.addEventListener("click", () => {
                 void openTreeFileWithExternalApp(path).catch(e => showMessage(`外部打开失败：${e}`, 4000, "error"));

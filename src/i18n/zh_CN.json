@@ -278,5 +278,14 @@
   "speakCurrentNote": "朗读当前笔记（TTS）",
   "speakSelectedText": "朗读选中内容（TTS）",
   "speakCurrentSummary": "AI 概括后朗读当前笔记",
-  "stopSpeaking": "停止朗读"
+  "stopSpeaking": "停止朗读",
+  "openHeadingTools": "标题工具（拆分/合并/展开链接）",
+  "openNoteInsights": "笔记速览（高亮/加粗/代码/引述/标签）",
+  "openRelatedNotes": "相关笔记",
+  "openQuickAdd": "快速添加",
+  "openConfigProfiles": "配置方案",
+  "openNestedProperties": "嵌套属性编辑",
+  "openPdfCenter": "PDF 标注与引用",
+  "openMetaBind": "元数据绑定（内联字段表单）",
+  "openUnifiedSearch": "统一搜索（多源融合）"
 }

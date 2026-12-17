@@ -1,0 +1,314 @@
+// PDF 标注与引用中心（合并 pdf-plus / pdf-studio 的思源实现）。
+// 解析 Markdown 中 [[paper.pdf#page=3&selection=...&note=...|引用]] 链接，按 PDF 聚合展示、
+// 生成引用链接、导出 Markdown 报告；PDF 自动划词不可行，用「从剪贴板查词」补充。
+import {Dialog, showMessage} from "siyuan";
+import {writeFile} from "../api/file";
+import {basename, dirname, normalizePath} from "../utils/path";
+import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab, openMarkdownTab} from "../tabs/markdown-tab";
+import {setPendingRef} from "../utils/file-ref";
+import {
+    buildPdfAnnotationReport,
+    buildPdfLink,
+    groupPdfLinks,
+    parsePdfLinksFromMarkdown,
+    resolvePdfPath,
+    scanPdfLinks,
+    type PdfAnnotationKind,
+    type PdfLinkGroup,
+    type PdfLinkRef,
+} from "../utils/pdf-studio";
+import {copyText} from "./file-tree";
+import {openDictDialog} from "./dict-dialog";
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
+}
+
+export function openPdfAnnotationDialog(plugin: any): void {
+    const visible = getVisibleMarkdownContent(plugin);
+    const visiblePath = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
+    let scope: "current" | "folder" | "vault" = visiblePath ? "current" : "vault";
+    let groups: PdfLinkGroup[] = [];
+    let totalLinks = 0;
+    let scannedFiles = 0;
+    let truncated = false;
+    let busy = false;
+    let query = "";
+    let lastScopePath = visiblePath;
+
+    const dialog = new Dialog({
+        title: "PDF 标注与引用中心",
+        width: "840px",
+        height: "700px",
+        content: `<div class="b3-dialog__content syfe-pdfcenter">
+            <div class="syfe-pdfcenter__hint">解析 Markdown 中的 PDF 引用：<code>[[paper.pdf#page=3&amp;selection=原文&amp;note=批注&amp;color=yellow|显示文字]]</code>；按 PDF 聚合，支持插入引用与导出报告。</div>
+            <div class="syfe-pdfcenter__bar">
+                <button class="b3-button b3-button--outline" data-scope="current">当前笔记</button>
+                <button class="b3-button b3-button--outline" data-scope="folder">当前文件夹</button>
+                <button class="b3-button b3-button--outline" data-scope="vault">全库</button>
+                <input class="b3-text-field fn__flex-1" data-role="filter" placeholder="筛选 PDF / 批注 / 来源…" />
+                <button class="b3-button b3-button--text" data-act="refresh">重新扫描</button>
+            </div>
+            <div class="syfe-pdfcenter__status" data-role="status"></div>
+            <div class="syfe-pdfcenter__list" data-role="list"></div>
+
+            <div class="syfe-pdfcenter__add">
+                <div class="syfe-pdfcenter__label">添加 PDF 引用 / 批注</div>
+                <div class="syfe-pdfcenter__grid">
+                    <label class="syfe-pdfcenter__field"><span>PDF 路径</span><input class="b3-text-field" data-role="add-target" placeholder="例如：/data/assets/paper.pdf" /></label>
+                    <label class="syfe-pdfcenter__field"><span>页码</span><input type="number" min="1" class="b3-text-field" data-role="add-page" value="1" /></label>
+                    <label class="syfe-pdfcenter__field"><span>颜色</span><select class="b3-select" data-role="add-color">
+                        <option value="yellow">黄</option><option value="green">绿</option><option value="blue">蓝</option><option value="pink">粉</option><option value="">无</option>
+                    </select></label>
+                </div>
+                <label class="syfe-pdfcenter__field"><span>引用原文 / 选区</span><input class="b3-text-field" data-role="add-selection" placeholder="PDF 中选中的句子（可从 PDF 复制粘贴）" /></label>
+                <label class="syfe-pdfcenter__field"><span>批注</span><input class="b3-text-field" data-role="add-note" placeholder="可选：你的想法" /></label>
+                <div class="syfe-pdfcenter__actions">
+                    <button class="b3-button" data-act="insert-link">插入到当前笔记</button>
+                    <button class="b3-button b3-button--outline" data-act="copy-link">复制引用链接</button>
+                    <button class="b3-button b3-button--outline" data-act="clipboard-dict">从剪贴板查词</button>
+                    <span class="syfe-pdfcenter__addstatus" data-role="addstatus"></span>
+                </div>
+            </div>
+            <div class="syfe-pdfcenter__footer">
+                <input class="b3-text-field" data-role="report-path" value="/data/pdf-annotations-report.md" placeholder="报告输出路径" />
+                <button class="b3-button b3-button--outline" data-act="copy-report">复制报告 Markdown</button>
+                <button class="b3-button" data-act="export-report">导出报告文件</button>
+            </div>
+        </div>`,
+    });
+
+    const root = dialog.element;
+    const q = <T extends HTMLElement>(sel: string): T => root.querySelector(sel) as T;
+    const listEl = q<HTMLElement>('[data-role="list"]');
+    const statusEl = q<HTMLElement>('[data-role="status"]');
+    const filterEl = q<HTMLInputElement>('[data-role="filter"]');
+    const addStatusEl = q<HTMLElement>('[data-role="addstatus"]');
+    const scopeBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-scope]"));
+
+    const refreshScopeUi = () => {
+        scopeBtns.forEach(btn => {
+            btn.classList.toggle("syfe-pdfcenter__scope--active", btn.dataset.scope === scope);
+            if (btn.dataset.scope === "current" || btn.dataset.scope === "folder") btn.disabled = !visiblePath;
+        });
+    };
+
+    const itemMatches = (ref: PdfLinkRef, group: PdfLinkGroup): boolean => {
+        const qv = query.trim().toLowerCase();
+        if (!qv) return true;
+        return [group.target, ref.text, ref.selection, ref.color, ref.sourcePath, `第 ${ref.page} 页`]
+            .join("\n").toLowerCase().includes(qv);
+    };
+
+    const render = () => {
+        refreshScopeUi();
+        const label = scope === "current" ? "当前笔记" : scope === "folder" ? "当前文件夹" : "全库";
+        statusEl.textContent = busy ? statusEl.textContent : `范围：${label} · 扫描 ${scannedFiles} 篇 · ${totalLinks} 条引用 / ${groups.length} 个 PDF${truncated ? "（达到扫描上限）" : ""}`;
+        listEl.innerHTML = "";
+        if (!groups.length) {
+            listEl.innerHTML = `<div class="syfe-pdfcenter__empty">${busy ? "正在扫描…" : "还没有 PDF 引用；可在下方填写 PDF 路径、页码和引用原文来生成链接，或使用 [[文件.pdf#page=3]] 语法。"}</div>`;
+            return;
+        }
+        let shown = 0;
+        for (const group of groups) {
+            const refs = group.refs.filter(r => itemMatches(r, group));
+            if (!refs.length) continue;
+            shown += refs.length;
+            const card = document.createElement("div");
+            card.className = "syfe-pdfcenter__group";
+            const head = document.createElement("div");
+            head.className = "syfe-pdfcenter__grouphead";
+            head.innerHTML = `<span class="syfe-pdfcenter__pdficon">PDF</span>
+                <span class="syfe-pdfcenter__pdftarget" title="${esc(group.target)}">${esc(group.target)}</span>
+                <span class="syfe-pdfcenter__count">${refs.length} 条</span>`;
+            const openBtn = document.createElement("button");
+            openBtn.className = "b3-button b3-button--text";
+            openBtn.textContent = "打开 PDF";
+            openBtn.addEventListener("click", async () => {
+                const source = group.refs[0]?.sourcePath || visiblePath || "";
+                const targetPath = resolvePdfPath(source, group.target);
+                try {
+                    if (typeof plugin.openFile === "function") await plugin.openFile(targetPath);
+                    else showMessage(`PDF 路径：${targetPath}`, 4000, "info");
+                } catch (e) {
+                    showMessage(`打开 PDF 失败：${(e as Error)?.message || e}`, 4000, "error");
+                }
+            });
+            head.appendChild(openBtn);
+            card.appendChild(head);
+
+            for (const ref of refs) {
+                const row = document.createElement("button");
+                row.className = "syfe-pdfcenter__item";
+                const kindLabel = ref.kind === "highlight" ? "高亮" : ref.kind === "underline" ? "下划线" : ref.kind === "note" ? "批注" : "引用";
+                row.innerHTML = `<span class="syfe-pdfcenter__page">P${ref.page}</span>
+                    <span class="syfe-pdfcenter__main">
+                        <span class="syfe-pdfcenter__text">${esc(ref.text || ref.selection || "(无文字)")}</span>
+                        <span class="syfe-pdfcenter__meta">${esc(kindLabel)}${ref.color ? ` · ${esc(ref.color)}` : ""} · ${esc(basename(ref.sourcePath || ""))} L${ref.line}</span>
+                    </span>`;
+                row.title = `${ref.sourcePath}:${ref.line}`;
+                row.addEventListener("click", () => {
+                    if (!ref.sourcePath) return;
+                    if (ref.sourcePath === visiblePath && typeof (plugin as any).revealLine === "function") {
+                        revealLine(ref.sourcePath, ref.line);
+                        return;
+                    }
+                    setPendingRef(ref.sourcePath, {path: ref.sourcePath, line: ref.line});
+                    openMarkdownTab(plugin, ref.sourcePath);
+                });
+                card.appendChild(row);
+            }
+            listEl.appendChild(card);
+        }
+        if (!shown) {
+            listEl.innerHTML = `<div class="syfe-pdfcenter__empty">没有匹配当前筛选的引用</div>`;
+        }
+    };
+
+    const revealLine = (sourcePath: string, line: number) => {
+        try {
+            // 复用当前可见页签跳行能力（动态导入避免循环依赖）
+            import("../tabs/markdown-tab").then(mod => {
+                if (!mod.revealVisibleMarkdownLine(plugin, line)) {
+                    setPendingRef(sourcePath, {path: sourcePath, line});
+                    openMarkdownTab(plugin, sourcePath);
+                }
+            });
+        } catch {
+            setPendingRef(sourcePath, {path: sourcePath, line});
+            openMarkdownTab(plugin, sourcePath);
+        }
+    };
+
+    const scan = async () => {
+        if (busy) return;
+        busy = true;
+        groups = [];
+        statusEl.textContent = "正在扫描 Markdown 中的 PDF 引用…";
+        listEl.innerHTML = `<div class="syfe-pdfcenter__empty">正在扫描…</div>`;
+        try {
+            let result;
+            if (scope === "current") {
+                const latest = getVisibleMarkdownContent(plugin);
+                const path = latest?.path && !/^[a-z]+:\/\//i.test(latest.path) ? latest.path : visiblePath;
+                if (!path) {
+                    busy = false;
+                    showMessage("当前没有可见 Markdown 笔记", 3000, "info");
+                    render();
+                    return;
+                }
+                const refs = parsePdfLinksFromMarkdown(latest?.text || "", {sourcePath: path});
+                result = {groups: groupPdfLinks(refs), totalLinks: refs.length, scannedFiles: 1, truncated: false};
+            } else if (scope === "folder") {
+                const folder = dirname(visiblePath);
+                result = await scanPdfLinks({type: "folder", path: folder}, {
+                    maxFiles: 300,
+                    onProgress: (done, total) => {
+                        if (busy) statusEl.textContent = `正在扫描当前文件夹 ${done}/${total}…`;
+                    },
+                });
+                lastScopePath = folder;
+            } else {
+                result = await scanPdfLinks({type: "vault"}, {
+                    maxFiles: 300,
+                    onProgress: (done, total) => {
+                        if (busy) statusEl.textContent = `正在扫描全库 ${done}/${total}…`;
+                    },
+                });
+            }
+            groups = result.groups;
+            totalLinks = result.totalLinks;
+            scannedFiles = result.scannedFiles;
+            truncated = result.truncated;
+            busy = false;
+            render();
+        } catch (e) {
+            busy = false;
+            statusEl.textContent = `扫描失败：${(e as Error)?.message || e}`;
+            render();
+        }
+    };
+
+    scopeBtns.forEach(btn => btn.addEventListener("click", () => {
+        scope = btn.dataset.scope as typeof scope;
+        void scan();
+    }));
+    filterEl.addEventListener("input", () => {
+        query = filterEl.value;
+        render();
+    });
+    q<HTMLButtonElement>('[data-act="refresh"]').addEventListener("click", () => void scan());
+
+    const buildLinkFromForm = (): string => {
+        const target = q<HTMLInputElement>('[data-role="add-target"]').value.trim();
+        const page = Number(q<HTMLInputElement>('[data-role="add-page"]').value) || 1;
+        if (!target) throw new Error("先填写 PDF 路径");
+        return buildPdfLink(target, {
+            page,
+            selection: q<HTMLInputElement>('[data-role="add-selection"]').value,
+            comment: q<HTMLInputElement>('[data-role="add-note"]').value,
+            color: q<HTMLSelectElement>('[data-role="add-color"]').value,
+            kind: q<HTMLInputElement>('[data-role="add-selection"]').value.trim() ? "highlight" : "link",
+        });
+    };
+    q<HTMLButtonElement>('[data-act="copy-link"]').addEventListener("click", async () => {
+        try {
+            const link = buildLinkFromForm();
+            await copyText(link);
+            addStatusEl.textContent = "已复制引用链接";
+        } catch (e) {
+            addStatusEl.textContent = (e as Error)?.message || String(e);
+        }
+    });
+    q<HTMLButtonElement>('[data-act="insert-link"]').addEventListener("click", () => {
+        try {
+            const link = buildLinkFromForm();
+            if (insertMarkdownIntoVisibleTab(plugin, `${link}\n`)) {
+                addStatusEl.textContent = "已插入当前笔记";
+                dialog.destroy();
+            } else {
+                void copyText(link).then(() => {
+                    addStatusEl.textContent = "没有可见 Markdown 页签，已改为复制链接";
+                });
+            }
+        } catch (e) {
+            addStatusEl.textContent = (e as Error)?.message || String(e);
+        }
+    });
+    q<HTMLButtonElement>('[data-act="clipboard-dict"]').addEventListener("click", async () => {
+        try {
+            const text = (await navigator.clipboard.readText()).trim();
+            if (!text) {
+                addStatusEl.textContent = "剪贴板为空";
+                return;
+            }
+            const word = text.split(/\s+/)[0].replace(/^[^A-Za-z]+|[^A-Za-z']+$/g, "").slice(0, 64);
+            openDictDialog(word, text.slice(0, 300), plugin);
+        } catch (e) {
+            addStatusEl.textContent = `读取剪贴板失败：${(e as Error)?.message || e}`;
+        }
+    });
+    q<HTMLButtonElement>('[data-act="copy-report"]').addEventListener("click", async () => {
+        await copyText(buildPdfAnnotationReport(groups));
+        addStatusEl.textContent = "已复制 Markdown 报告";
+    });
+    q<HTMLButtonElement>('[data-act="export-report"]').addEventListener("click", async () => {
+        try {
+            const out = normalizePath(q<HTMLInputElement>('[data-role="report-path"]').value.trim() || "/data/pdf-annotations-report.md");
+            await writeFile(out, buildPdfAnnotationReport(groups));
+            plugin.refreshFileTrees?.();
+            addStatusEl.textContent = `报告已写入 ${out}`;
+            showMessage(`PDF 报告已导出：${out}`, 3500, "info");
+        } catch (e) {
+            showMessage(`导出失败：${(e as Error)?.message || e}`, 4500, "error");
+        }
+    });
+
+    // 预填当前笔记里的第一个 PDF 引用目标，减少手输
+    if (visible?.text) {
+        const first = parsePdfLinksFromMarkdown(visible.text, {sourcePath: visiblePath})[0];
+        if (first) q<HTMLInputElement>('[data-role="add-target"]').value = first.target;
+    }
+    render();
+    void scan();
+}

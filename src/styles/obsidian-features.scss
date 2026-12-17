@@ -1,0 +1,112 @@
+// 按功能合并进来的 Obsidian 能力样式：标题工具 / 笔记速览 / 相关笔记 / 快速添加 /
+// 配置方案 / 嵌套属性 / PDF 标注与引用 / 元数据绑定 / 统一搜索。
+@mixin syfe-row { display: flex; align-items: center; gap: 8px; }
+@mixin syfe-panel { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+@mixin syfe-scroll { overflow: auto; flex: 1; min-height: 0; border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-surface); }
+@mixin syfe-active { border-color: var(--b3-theme-primary); color: var(--b3-theme-primary); background: var(--b3-theme-primary-lightest); }
+
+.syfe-headingtools, .syfe-insights, .syfe-related, .syfe-quickadd, .syfe-cfgprof,
+.syfe-nestedprops, .syfe-pdfcenter, .syfe-metabind, .syfe-unified {
+  display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 0; box-sizing: border-box;
+}
+.syfe-headingtools__tabs, .syfe-insights__scopes, .syfe-insights__bar, .syfe-related__bar,
+.syfe-quickadd__modes, .syfe-cfgprof__bar, .syfe-nestedprops__bar, .syfe-metabind__bar,
+.syfe-pdfcenter__bar, .syfe-unified__bar { @include syfe-row; flex-wrap: wrap; }
+.syfe-headingtools__tabs .b3-button, .syfe-quickadd__modes .b3-button,
+.syfe-insights__scope--active, .syfe-headingtools__tab--active, .syfe-quickadd__mode--active { @include syfe-active; }
+.syfe-headingtools__panel { @include syfe-panel; }
+.syfe-headingtools__row, .syfe-quickadd__row, .syfe-insights__bar, .syfe-related__bar { @include syfe-row; }
+.syfe-headingtools__row > span, .syfe-quickadd__row > span { flex: 0 0 130px; color: var(--b3-theme-on-surface-light); font-size: 13px; }
+.syfe-headingtools__grid, .syfe-quickadd__grid, .syfe-pdfcenter__grid, .syfe-metabind__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+.syfe-headingtools__field, .syfe-quickadd__field, .syfe-pdfcenter__field, .syfe-metabind__field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-headingtools__checks { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 13px; }
+.syfe-headingtools__actions, .syfe-quickadd__actions, .syfe-metabind__actions, .syfe-pdfcenter__actions, .syfe-cfgprof__actions, .syfe-related__actions { @include syfe-row; flex-wrap: wrap; }
+.syfe-headingtools__status, .syfe-quickadd__status, .syfe-metabind__status, .syfe-cfgprof__status, .syfe-related__status, .syfe-insights__status, .syfe-nestedprops__status, .syfe-pdfcenter__status, .syfe-unified__status { font-size: 12px; color: var(--b3-theme-on-surface-light); min-height: 18px; }
+.syfe-headingtools__hint, .syfe-insights__status, .syfe-related__hint, .syfe-quickadd__hint, .syfe-cfgprof__hint, .syfe-nestedprops__hint, .syfe-pdfcenter__hint, .syfe-metabind__hint, .syfe-unified__sources { font-size: 12px; line-height: 1.6; color: var(--b3-theme-on-surface-light); }
+.syfe-headingtools__textarea, .syfe-quickadd__textarea, .syfe-cfgprof__textarea, .syfe-metabind__textarea { width: 100%; min-height: 90px; resize: vertical; font-family: var(--b3-font-family-code); box-sizing: border-box; }
+.syfe-headingtools__preview { min-height: 180px; flex: 1; }
+.syfe-headingtools__label, .syfe-quickadd__label, .syfe-cfgprof__label, .syfe-metabind__label, .syfe-pdfcenter__label { font-size: 13px; font-weight: 600; }
+.syfe-headingtools__subactions { @include syfe-row; margin-top: 6px; }
+
+.syfe-insights__search { flex: 1; min-width: 180px; }
+.syfe-insights__kinds, .syfe-related__chips, .syfe-unified__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.syfe-insights__kind, .syfe-unified__chip { padding: 3px 10px; border-radius: 12px; border: 1px solid var(--b3-border-color); background: transparent; color: var(--b3-theme-on-background); font-size: 12px; cursor: pointer; }
+.syfe-insights__kind--active, .syfe-unified__chip:hover { @include syfe-active; }
+.syfe-insights__list, .syfe-related__list, .syfe-cfgprof__list, .syfe-nestedprops__tree,
+.syfe-pdfcenter__list, .syfe-metabind__form, .syfe-unified__list { @include syfe-scroll; display: flex; flex-direction: column; gap: 4px; padding: 6px; }
+.syfe-insights__item, .syfe-related__item, .syfe-pdfcenter__item { display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid transparent; border-radius: 6px; text-align: left; background: transparent; color: var(--b3-theme-on-background); cursor: pointer; width: 100%; box-sizing: border-box; }
+.syfe-insights__item:hover, .syfe-related__item:hover, .syfe-pdfcenter__item:hover { background: var(--b3-theme-surface-lighter); border-color: var(--b3-border-color); }
+.syfe-insights__badge { flex: 0 0 auto; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--b3-theme-primary-lightest); color: var(--b3-theme-primary); }
+.syfe-insights__badge--bold { background: #fde9e7; color: #b33a2b; }
+.syfe-insights__badge--code { background: #e8f1fd; color: #285a9c; }
+.syfe-insights__badge--quote { background: #eef2e6; color: #4f6b2a; }
+.syfe-insights__badge--tag { background: #f1eafd; color: #6538a8; }
+.syfe-insights__main, .syfe-related__item > span, .syfe-unified__main, .syfe-pdfcenter__main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.syfe-insights__text, .syfe-related__snippet, .syfe-unified__snippet, .syfe-pdfcenter__text { white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+.syfe-insights__meta, .syfe-related__meta, .syfe-pdfcenter__meta, .syfe-unified__path, .syfe-cfgprof__meta { font-size: 11px; color: var(--b3-theme-on-surface-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-insights__empty, .syfe-related__empty, .syfe-cfgprof__empty, .syfe-nestedprops__empty, .syfe-pdfcenter__empty, .syfe-metabind__empty, .syfe-unified__empty { padding: 18px; text-align: center; color: var(--b3-theme-on-surface-light); font-size: 13px; }
+
+.syfe-related__head, .syfe-unified__hit { display: flex; align-items: center; gap: 8px; width: 100%; }
+.syfe-related__title { flex: 1; font-weight: 600; font-size: 14px; }
+.syfe-related__score, .syfe-unified__score { font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-related__bar { height: 4px; border-radius: 2px; background: var(--b3-border-color); overflow: hidden; margin: 4px 0; }
+.syfe-related__barfill { display: block; height: 100%; background: var(--b3-theme-primary); }
+
+.syfe-quickadd__panel { display: flex; flex-direction: column; gap: 8px; }
+.syfe-quickadd__content-wrap { display: flex; flex-direction: column; gap: 6px; flex: 1; min-height: 0; }
+.syfe-quickadd__textarea { flex: 1; min-height: 150px; }
+.syfe-quickadd__bar, .syfe-quickadd__row { @include syfe-row; }
+
+.syfe-cfgprof__row { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-background); }
+.syfe-cfgprof__row--active { border-color: var(--b3-theme-primary); }
+.syfe-cfgprof__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.syfe-cfgprof__name { min-width: 120px; }
+.syfe-cfgprof__rowbtns { display: flex; flex-wrap: wrap; gap: 2px; justify-content: flex-end; }
+.syfe-cfgprof__import { display: flex; flex-direction: column; gap: 6px; }
+
+.syfe-nestedprops__node { display: flex; flex-direction: column; }
+.syfe-nestedprops__head { display: flex; align-items: center; gap: 4px; padding: 2px 0; }
+.syfe-nestedprops__toggle { width: 20px; height: 22px; border: none; background: transparent; color: var(--b3-theme-on-surface-light); cursor: pointer; }
+.syfe-nestedprops__key { width: 150px; padding: 2px 6px; font-family: var(--b3-font-family-code); }
+.syfe-nestedprops__index { width: 150px; font-family: var(--b3-font-family-code); color: var(--b3-theme-on-surface-light); font-size: 12px; }
+.syfe-nestedprops__scalar { flex: 1; min-width: 80px; padding: 2px 6px; }
+.syfe-nestedprops__badge { font-size: 11px; color: var(--b3-theme-primary); padding: 0 6px; }
+.syfe-nestedprops__mini { padding: 1px 5px; min-height: 20px; height: auto; font-size: 12px; }
+.syfe-nestedprops__del { color: var(--b3-theme-error); }
+.syfe-nestedprops__children { border-left: 1px dashed var(--b3-border-color); margin-left: 9px; }
+.syfe-nestedprops__addtop { padding: 8px 4px; }
+.syfe-nestedprops__error { color: var(--b3-theme-error); padding: 12px; white-space: pre-wrap; }
+
+.syfe-pdfcenter__group { border: 1px solid var(--b3-border-color); border-radius: 6px; overflow: hidden; }
+.syfe-pdfcenter__grouphead { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--b3-theme-surface-lighter); }
+.syfe-pdfcenter__pdficon { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: #c0392b; color: #fff; }
+.syfe-pdfcenter__pdftarget { flex: 1; font-size: 13px; font-family: var(--b3-font-family-code); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pdfcenter__count, .syfe-pdfcenter__page { font-size: 11px; color: var(--b3-theme-on-surface-light); }
+.syfe-pdfcenter__page { flex: 0 0 32px; font-weight: 600; }
+.syfe-pdfcenter__add { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--b3-border-color); padding-top: 8px; }
+.syfe-pdfcenter__footer { @include syfe-row; flex-wrap: wrap; }
+.syfe-pdfcenter__footer .b3-text-field { flex: 1; min-width: 180px; }
+.syfe-pdfcenter__addstatus, .syfe-metabind__status[data-role="buildstatus"], .syfe-unified__foot [data-role="footstatus"] { font-size: 12px; color: var(--b3-theme-on-surface-light); }
+
+.syfe-metabind__row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-bottom: 1px solid var(--b3-border-color); }
+.syfe-metabind__caption { flex: 0 0 190px; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.syfe-metabind__key { font-family: var(--b3-font-family-code); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-metabind__type { font-size: 10px; padding: 0 5px; border-radius: 4px; background: var(--b3-theme-primary-lightest); color: var(--b3-theme-primary); }
+.syfe-metabind__row > .b3-text-field, .syfe-metabind__row > .b3-select, .syfe-metabind__row > .syfe-metabind__slider { flex: 1; }
+.syfe-metabind__slider { display: flex; align-items: center; gap: 8px; }
+.syfe-metabind__slider input[type="range"] { flex: 1; }
+.syfe-metabind__builder { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--b3-border-color); padding-top: 8px; }
+
+.syfe-unified__sources { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.syfe-unified__status { flex: 1; text-align: right; }
+.syfe-unified__item { display: flex; align-items: center; gap: 4px; border-radius: 6px; }
+.syfe-unified__item:hover { background: var(--b3-theme-surface-lighter); }
+.syfe-unified__hit { display: flex; align-items: center; gap: 8px; flex: 1; padding: 6px; border: none; background: transparent; color: var(--b3-theme-on-background); text-align: left; cursor: pointer; min-width: 0; }
+.syfe-unified__source { flex: 0 0 auto; font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--b3-theme-primary-lightest); color: var(--b3-theme-primary); }
+.syfe-unified__source--everything { background: #fff1d6; color: #9a6200; }
+.syfe-unified__source--anytxt { background: #e4f5ee; color: #1f7a56; }
+.syfe-unified__name { font-size: 13px; font-weight: 600; }
+.syfe-unified__mini { padding: 2px 5px; min-height: 20px; height: auto; font-size: 11px; }
+.syfe-unified__foot { display: flex; align-items: center; gap: 8px; }
+
+.syfe-dict__foot #syfe-dict-due { color: var(--b3-theme-primary); font-size: 12px; }

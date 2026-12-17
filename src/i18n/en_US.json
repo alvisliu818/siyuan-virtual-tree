@@ -278,5 +278,14 @@
   "speakCurrentNote": "Read Current Note (TTS)",
   "speakSelectedText": "Read Selection (TTS)",
   "speakCurrentSummary": "Summarize & Read Current Note",
-  "stopSpeaking": "Stop Speaking"
+  "stopSpeaking": "Stop Speaking",
+  "openHeadingTools": "Heading Tools (Split / Merge / Expand Links)",
+  "openNoteInsights": "Note Insights (Highlights / Bold / Code / Quotes / Tags)",
+  "openRelatedNotes": "Related Notes",
+  "openQuickAdd": "Quick Add",
+  "openConfigProfiles": "Config Profiles",
+  "openNestedProperties": "Nested Properties",
+  "openPdfCenter": "PDF Annotations & Citations",
+  "openMetaBind": "Metadata Bind (Inline Field Form)",
+  "openUnifiedSearch": "Unified Search (Multi-source)"
 }
