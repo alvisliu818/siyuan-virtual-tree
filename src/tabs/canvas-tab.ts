@@ -793,6 +793,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="duplicate" title="复制选中节点及它们之间的连线（Ctrl+D）">复制节点</button>
         <button class="b3-button b3-button--text" data-canvas-act="templates" title="插入已保存的节点模板，或把选中节点保存为模板">模板</button>
         <button class="b3-button b3-button--text" data-canvas-act="snap" title="拖动 / 新建 / 缩放时吸附 24px 网格">吸附网格</button>
+        <button class="b3-button b3-button--text" data-canvas-act="focus" title="聚焦：只显示选中节点及其直接相连的节点（Esc 退出）">聚焦</button>
         <span class="syfe-canvas__sep"></span>
         <select class="b3-select syfe-canvas__color" data-canvas-act="color" title="给选中节点/连线上色">
             ${COLOR_PRESETS.map((c) => `<option value="${c.id}">${c.label}</option>`).join("")}
@@ -908,6 +909,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const edgeFloatingBtn = this.element.querySelector('[data-canvas-act="edge-floating"]') as HTMLButtonElement;
             const nodeShapeSel = this.element.querySelector('[data-canvas-act="node-shape"]') as HTMLSelectElement;
             const snapBtn = this.element.querySelector('[data-canvas-act="snap"]') as HTMLButtonElement;
+            const focusBtn = this.element.querySelector('[data-canvas-act="focus"]') as HTMLButtonElement;
 
             let parsed = normalizeCanvas({});
             let data: CanvasData = parsed.data;
@@ -920,6 +922,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             let connectMode = false;
             let connectFrom: string | null = null;
             let dirty = false;
+            let focusMode = false;
             let gridSnap = (() => {
                 try { return localStorage.getItem("syfe-canvas-snap-v1") === "1"; } catch { return false; }
             })();
@@ -987,7 +990,31 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             const nodeById = (id: string) => data.nodes.find((n) => n.id === id);
-            const hiddenIdsNow = () => hiddenCanvasNodeIds(data);
+            const hiddenIdsNow = () => {
+                const hidden = hiddenCanvasNodeIds(data);
+                if (focusMode && selected.size) {
+                    const visible = new Set(selected);
+                    for (const edge of data.edges) {
+                        if (selected.has(edge.fromNode)) visible.add(edge.toNode);
+                        if (selected.has(edge.toNode)) visible.add(edge.fromNode);
+                    }
+                    for (const group of data.nodes) {
+                        if (group.type !== "group") continue;
+                        if (selected.has(group.id)) {
+                            for (const n of data.nodes) {
+                                if (n.id !== group.id && canvasNodeInsideGroup(group, n)) visible.add(n.id);
+                            }
+                        } else {
+                            for (const id of Array.from(visible)) {
+                                const n = data.nodes.find((x) => x.id === id);
+                                if (n && n.type !== "group" && canvasNodeInsideGroup(group, n)) visible.add(group.id);
+                            }
+                        }
+                    }
+                    for (const n of data.nodes) if (!visible.has(n.id)) hidden.add(n.id);
+                }
+                return hidden;
+            };
 
             const sidePoint = (n: CanvasNode, side: string) => {
                 switch (side) {
@@ -1294,6 +1321,9 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         }
                         const menu = new Menu("syfe-canvas-node-menu");
                         menu.addItem({id: "duplicate", label: "复制节点", click: () => duplicateSelection()});
+                        menu.addItem({id: "select-connected", label: "选中相连节点", click: () => expandSelection("all")});
+                        menu.addItem({id: "select-upstream", label: "选中上游（连入）节点", click: () => expandSelection("incoming")});
+                        menu.addItem({id: "select-downstream", label: "选中下游（连出）节点", click: () => expandSelection("outgoing")});
                         menu.addItem({id: "copy-wikilink", label: "复制节点双链", click: () => void copyNodeWikilink(node)});
                         menu.addItem({id: "save-template", label: "保存为节点模板…", click: () => void saveSelectionAsTemplate()});
                         menu.addItem({id: "start-slide", label: rootObj.startSlideNodeId === node.id ? "取消演示起始页" : "设为演示起始页", click: () => toggleStartSlide(node)});
@@ -1358,6 +1388,11 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const currentColor = single ? (single.color || "") : (edge?.color || "");
                 colorSel.value = COLOR_PRESETS.some((c) => c.id === currentColor) ? currentColor : "";
                 connectBtn.classList.toggle("is-active", connectMode);
+                if (focusBtn) {
+                    focusBtn.classList.toggle("is-active", focusMode);
+                    focusBtn.textContent = focusMode ? "退出聚焦" : "聚焦";
+                    focusBtn.title = focusMode ? "当前处于聚焦模式：只显示选中节点及其直接连线节点（Esc 或点击退出）" : "聚焦：只显示选中节点及其直接相连的节点（Esc 退出）";
+                }
                 if (nodeShapeSel) {
                     nodeShapeSel.disabled = !single || single.type === "group";
                     nodeShapeSel.value = single && single.shape ? single.shape : "rectangle";
@@ -1447,6 +1482,28 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 selected = new Set(clones.map((n) => n.id));
                 selectedEdge = null;
                 markDirty();
+                renderAll();
+            };
+
+            const expandSelection = (mode: "all" | "incoming" | "outgoing") => {
+                if (!selected.size) return;
+                const result = new Set(selected);
+                let changed = true;
+                while (changed) {
+                    changed = false;
+                    for (const edge of data.edges) {
+                        if (mode !== "incoming" && result.has(edge.fromNode) && !result.has(edge.toNode)) {
+                            result.add(edge.toNode);
+                            changed = true;
+                        }
+                        if (mode !== "outgoing" && result.has(edge.toNode) && !result.has(edge.fromNode)) {
+                            result.add(edge.fromNode);
+                            changed = true;
+                        }
+                    }
+                }
+                selected = result;
+                selectedEdge = null;
                 renderAll();
             };
 
@@ -2040,6 +2097,15 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 syncSnapBtn();
                 showMessage(gridSnap ? "已开启 24px 网格吸附" : "已关闭网格吸附", 1200, "info");
             });
+            bindAct("focus", () => {
+                if (!focusMode && !selected.size) {
+                    showMessage("先选中至少一个节点再开启聚焦", 1600, "info");
+                    return;
+                }
+                focusMode = !focusMode;
+                renderAll();
+                showMessage(focusMode ? "聚焦模式：只显示选中节点及其直接相连节点" : "已退出聚焦模式", 1600, "info");
+            });
             bindAct("zoom-in", () => zoomAt(1.2));
             bindAct("zoom-out", () => zoomAt(1 / 1.2));
             bindAct("fit", () => fitView());
@@ -2209,6 +2275,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     }
                 } else if (ev.key === "Escape") {
                     if (connectMode) { connectMode = false; connectFrom = null; hintEl.textContent = "滚轮缩放 · 拖空白平移 · 双击文本编辑 · Shift 多选"; }
+                    if (focusMode) focusMode = false;
                     selected = new Set();
                     selectedEdge = null;
                     renderAll();
