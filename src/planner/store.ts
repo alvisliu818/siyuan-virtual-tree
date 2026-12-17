@@ -12,6 +12,8 @@ import {
     Checkin,
     Countdown,
     createDefaultData,
+    FinanceData,
+    FinanceEntry,
     FocusSession,
     Goal,
     Habit,
@@ -290,6 +292,37 @@ function sanitizeCheckins(raw: any): PlannerData["checkins"] {
 }
 
 /** 把磁盘数据洗成可信结构;任何坏字段都退回默认而不是抛错(损坏文件也要能加载) */
+function sanitizeFinance(raw: any): FinanceData {
+    const out: FinanceData = {version: 1, entries: [], budgets: {}};
+    if (!raw || typeof raw !== "object") return out;
+    const entries: FinanceEntry[] = [];
+    if (Array.isArray(raw.entries)) {
+        for (const e of raw.entries) {
+            if (!e || typeof e !== "object") continue;
+            const amount = Math.abs(num(e.amount, 0));
+            if (!Number.isFinite(amount) || amount <= 0) continue;
+            entries.push({
+                id: typeof e.id === "string" && e.id ? e.id : newId("fin"),
+                kind: e.kind === "income" ? "income" : "expense",
+                amount: Math.round(amount * 100) / 100,
+                category: typeof e.category === "string" && e.category.trim() ? e.category.trim().slice(0, 30) : "其他",
+                note: typeof e.note === "string" ? e.note.slice(0, 200) : "",
+                date: isValidKey(e.date) ? e.date : todayKey(),
+                createdAt: num(e.createdAt, Date.now()),
+            });
+        }
+    }
+    out.entries = entries;
+    if (raw.budgets && typeof raw.budgets === "object") {
+        for (const k of Object.keys(raw.budgets)) {
+            if (!/^\d{4}-\d{2}$/.test(k)) continue;
+            const v = num(raw.budgets[k], 0);
+            if (v > 0) out.budgets[k] = Math.round(v * 100) / 100;
+        }
+    }
+    return out;
+}
+
 function sanitize(raw: any): PlannerData {
     const def = createDefaultData();
     if (!raw || typeof raw !== "object") return def;
@@ -313,6 +346,7 @@ function sanitize(raw: any): PlannerData {
         lists: normalizeOrder(lists),
         countdowns: Array.isArray(raw.countdowns) ? raw.countdowns.map(sanitizeCountdown).filter(Boolean) as Countdown[] : [],
         sessions: Array.isArray(raw.sessions) ? raw.sessions.map(sanitizeSession).filter(Boolean) as FocusSession[] : [],
+        finance: sanitizeFinance(raw.finance),
         notified: sanitizeNotified(raw.notified),
         timer: {
             running: bool(timer.running),
@@ -375,6 +409,7 @@ export function hasAnyData(): boolean {
         || cached.tasks.length > 0
         || cached.goals.length > 0
         || cached.countdowns.length > 0
+        || (cached.finance?.entries?.length || 0) > 0
         || cached.sessions.length > 0
         || Object.keys(cached.checkins).length > 0;
 }
@@ -887,6 +922,66 @@ export function addSession(p: IPlannerPlugin, s: FocusSession): void {
 
 export function getSessions(): FocusSession[] {
     return cached.sessions.slice();
+}
+
+// ==== 财务记账 ====
+
+export function getFinance(): FinanceData {
+    if (!cached.finance) cached.finance = {version: 1, entries: [], budgets: {}};
+    return cached.finance;
+}
+
+export function addFinanceEntry(
+    p: IPlannerPlugin,
+    input: {kind?: FinanceEntry["kind"]; amount: number; category?: string; note?: string; date?: string},
+): FinanceEntry | null {
+    const amount = Math.round(Math.abs(Number(input.amount) || 0) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) return null;
+    const entry: FinanceEntry = {
+        id: newId("fin"),
+        kind: input.kind === "income" ? "income" : "expense",
+        amount,
+        category: String(input.category || "").trim().slice(0, 30) || "其他",
+        note: String(input.note || "").slice(0, 200),
+        date: input.date && isValidKey(input.date) ? input.date : todayKey(),
+        createdAt: Date.now(),
+    };
+    mutate(() => {
+        getFinance().entries.push(entry);
+    }, {kind: "finance", id: entry.id});
+    return entry;
+}
+
+export function updateFinanceEntry(p: IPlannerPlugin, id: string, patch: Partial<Omit<FinanceEntry, "id" | "createdAt">>): void {
+    mutate(() => {
+        const entry = getFinance().entries.find(e => e.id === id);
+        if (!entry) return;
+        if (patch.kind === "income" || patch.kind === "expense") entry.kind = patch.kind;
+        if (patch.amount !== undefined) {
+            const amount = Math.round(Math.abs(Number(patch.amount) || 0) * 100) / 100;
+            if (amount > 0) entry.amount = amount;
+        }
+        if (patch.category !== undefined) entry.category = String(patch.category || "").trim().slice(0, 30) || "其他";
+        if (patch.note !== undefined) entry.note = String(patch.note || "").slice(0, 200);
+        if (patch.date !== undefined && isValidKey(patch.date)) entry.date = String(patch.date);
+    }, {kind: "finance-update", id});
+}
+
+export function deleteFinanceEntry(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const f = getFinance();
+        f.entries = f.entries.filter(e => e.id !== id);
+    }, {kind: "finance-delete", id});
+}
+
+export function setFinanceBudget(p: IPlannerPlugin, monthKey: string, amount: number): void {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
+    mutate(() => {
+        const f = getFinance();
+        const v = Math.round(Math.max(0, Number(amount) || 0) * 100) / 100;
+        if (v > 0) f.budgets[monthKey] = v;
+        else delete f.budgets[monthKey];
+    }, {kind: "finance-budget", month: monthKey});
 }
 
 // ==== 设置 ====
