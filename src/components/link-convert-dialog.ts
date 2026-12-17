@@ -83,6 +83,7 @@ export function openLinkConvertDialog(path: string): void {
                 </select>
                 <span class="syfe-orphan__status" id="syfe-links-scopeinfo"></span>
             </div>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-fm" /> 同时转换 frontmatter（YAML 属性）里的链接</label>
             <div class="syfe-links__modes"></div>
             <div class="syfe-orphan__status" id="syfe-links-status">正在建立文件索引…</div>
             <pre class="syfe-links__preview" id="syfe-links-preview"></pre>
@@ -97,6 +98,7 @@ export function openLinkConvertDialog(path: string): void {
 
     const modesEl = dialog.element.querySelector(".syfe-links__modes") as HTMLElement;
     const scopeEl = dialog.element.querySelector("#syfe-links-scope") as HTMLSelectElement;
+    const fmEl = dialog.element.querySelector("#syfe-links-fm") as HTMLInputElement;
     const scopeInfoEl = dialog.element.querySelector("#syfe-links-scopeinfo") as HTMLElement;
     const statusEl = dialog.element.querySelector("#syfe-links-status") as HTMLElement;
     const previewEl = dialog.element.querySelector("#syfe-links-preview") as HTMLElement;
@@ -104,6 +106,7 @@ export function openLinkConvertDialog(path: string): void {
 
     let original = "";
     let mode: LinkConvertMode = "toMarkdown";
+    let includeFrontmatter = false;
     let scope: ConvertScope = "file";
     let targets: string[] = [path];
     let entries: ConvertEntry[] = [];
@@ -142,7 +145,7 @@ export function openLinkConvertDialog(path: string): void {
             if (orig === undefined) continue;
             // 不含任何链接语法的文件直接跳过，批量时省一次正则扫描
             if (!orig.includes("[[") && !orig.includes("](")) continue;
-            const r = convertLinks(orig, p, mode, index);
+            const r = convertLinks(orig, p, mode, index, includeFrontmatter);
             if (r.changes > 0 && r.content !== orig) {
                 found.push({path: p, original: orig, converted: r.content, changes: r.changes});
                 total += r.changes;
@@ -217,6 +220,10 @@ export function openLinkConvertDialog(path: string): void {
     scopeEl.addEventListener("change", () => {
         scope = scopeEl.value === "folder" ? "folder" : scopeEl.value === "vault" ? "vault" : "file";
         void loadScope();
+    });
+    fmEl.addEventListener("change", () => {
+        includeFrontmatter = fmEl.checked;
+        convertLoaded();
     });
 
     dialog.element.querySelector("#syfe-links-cancel")?.addEventListener("click", () => dialog.destroy());
