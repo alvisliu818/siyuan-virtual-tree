@@ -565,3 +565,21 @@
 .syfe-docassist__status { min-height: 18px; font-size: 12px; opacity: .8; }
 .syfe-docassist__group-desc { font-size: 11px; opacity: .65; margin-top: 6px; }
 .syfe-docassist__confirm-text { line-height: 1.7; }
+
+/* Canvas 只读模式：弱化并禁用编辑类工具，隐藏缩放/折叠手柄 */
+.syfe-canvas.is-readonly .syfe-canvas__bar [data-canvas-act]:not([data-canvas-act="readonly"]):not([data-canvas-act="focus"]):not([data-canvas-act="lock-zoom"]):not([data-canvas-act="lock-pan"]):not([data-canvas-act="zoom-in"]):not([data-canvas-act="zoom-out"]):not([data-canvas-act="fit"]):not([data-canvas-act="present"]):not([data-canvas-act="export-svg"]):not([data-canvas-act="export-png"]):not([data-canvas-act="save"]),
+.syfe-canvas.is-readonly .syfe-canvas__bar select {
+    opacity: .45;
+    pointer-events: none;
+}
+.syfe-canvas.is-readonly .syfe-canvas__bar [data-canvas-act="readonly"] {
+    color: var(--b3-theme-primary);
+    font-weight: 600;
+}
+.syfe-canvas.is-readonly .syfe-canvas__resize,
+.syfe-canvas.is-readonly .syfe-canvas__collapse {
+    display: none;
+}
+.syfe-canvas.is-readonly .syfe-canvas__node {
+    cursor: default;
+}
