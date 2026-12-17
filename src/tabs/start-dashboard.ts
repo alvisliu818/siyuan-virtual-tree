@@ -930,6 +930,7 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {key: "ics", title: "日程订阅（ICS）", hint: "未来 7 天 · 订阅链接 / 本地 .ics", wide: true, body: (p) => extraCardHTML("ics", p)},
     {key: "web", title: "网页", hint: "内嵌网页 / iframe", wide: true, body: (p) => extraCardHTML("web", p)},
     {key: "fileview", title: "文件预览", hint: "预览指定 Markdown", wide: true, body: (p) => extraCardHTML("fileview", p)},
+    {key: "embed", title: "嵌入文件", hint: "笔记 / 图片 / Canvas / Excalidraw / PDF / 音视频", wide: true, body: (p) => extraCardHTML("embed", p)},
     {key: "slideshow", title: "幻灯片", hint: "Markdown 演示", wide: true, body: (p) => extraCardHTML("slideshow", p)},
     {key: "templates", title: "模板与快捷入口", hint: "模板库 / 快速添加 / 命令面板", wide: true, body: (p) => extraCardHTML("templates", p)},
     {key: "pet", title: "宠物", hint: "桌面小宠物，投喂涨经验", body: (p) => extraCardHTML("pet", p)},

@@ -12,6 +12,8 @@ const FUNC_ALIASES: Record<string, string> = {
     COUNT: "COUNT", 计数: "COUNT",
     MIN: "MIN", 最小: "MIN",
     MAX: "MAX", 最大: "MAX",
+    MEDIAN: "MEDIAN", 中位数: "MEDIAN",
+    PRODUCT: "PRODUCT", 乘积: "PRODUCT",
     ROUND: "ROUND", 四舍五入: "ROUND",
 };
 
@@ -143,6 +145,12 @@ export function evaluateTableFormulas(inputRows: string[][]): TableFormulaResult
         if (fn === "AVG") return nums.reduce((a, b) => a + b, 0) / nums.length;
         if (fn === "MIN") return Math.min(...nums);
         if (fn === "MAX") return Math.max(...nums);
+        if (fn === "PRODUCT") return nums.reduce((a, b) => a * b, 1);
+        if (fn === "MEDIAN") {
+            const sorted = [...nums].sort((a, b) => a - b);
+            const mid = Math.floor(sorted.length / 2);
+            return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+        }
         return null;
     };
 

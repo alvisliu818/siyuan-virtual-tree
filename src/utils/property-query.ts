@@ -107,6 +107,34 @@ function unquote(s: string): string {
     return v.trim();
 }
 
+/** 找到 FROM 表达式的结束位置（引用/括号外、空白后紧跟 WHERE/FLATTEN/GROUP BY/SORT/LIMIT） */
+function findTopLevelClause(text: string): number {
+    let quote = "";
+    let depth = 0;
+    let bracket = 0;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (quote) {
+            if (ch === quote) quote = "";
+            continue;
+        }
+        if (ch === "\"" || ch === "'") {
+            quote = ch;
+            continue;
+        }
+        if (ch === "(") depth++;
+        else if (ch === ")") depth = Math.max(0, depth - 1);
+        else if (ch === "[") bracket++;
+        else if (ch === "]") bracket = Math.max(0, bracket - 1);
+        if (depth || bracket) continue;
+        if (/\s/.test(ch)) {
+            const m = /^\s+(WHERE|FLATTEN|GROUP\s+BY|SORT|LIMIT)\b/i.exec(text.slice(i));
+            if (m) return i;
+        }
+    }
+    return -1;
+}
+
 function parseFields(raw: string): QueryField[] {
     const out: QueryField[] = [];
     // 逗号只在括号/引号之外才是分隔符：sum(a, b) 是一个参数列表，不是两列
@@ -192,8 +220,15 @@ export function parsePropertyQuery(input: string): PropertyQuery {
     let limit = 200;
     let groupBy: string | undefined;
     let flatten: PropertyQuery["flatten"];
-    const fromM = /\bFROM\s+(?:"([^"]+)"|'([^']+)'|([^\s]+))/i.exec(rest);
-    if (fromM) from = unquote(fromM[1] ?? fromM[2] ?? fromM[3] ?? "");
+    // FROM 支持组合表达式：`"notes" AND #book`、`"notes" -#private`、`(#a OR #b)`、
+    // `[[某篇笔记]]` 等，截到下一个子句关键字为止（引号内的 WHERE 等不会误截）。
+    const fromM = /\bFROM\s+/i.exec(rest);
+    if (fromM) {
+        const tail = rest.slice(fromM.index + fromM[0].length);
+        const stop = findTopLevelClause(tail);
+        const expr = (stop < 0 ? tail : tail.slice(0, stop)).trim();
+        if (expr) from = expr;
+    }
     const flattenM = /\bFLATTEN\s+([\s\S]+?)(?=\s+\b(WHERE|GROUP\s+BY|SORT|LIMIT)\b|$)/i.exec(rest);
     if (flattenM) {
         const item = flattenM[1].trim();
@@ -285,18 +320,108 @@ function matches(note: PropertyNote, cond: QueryCondition): boolean {
     }
 }
 
+function splitFromTerms(expr: string): string[] {
+    // 顶层空白分隔（引号/括号/[[ ]] 内的空白不算），用于 `"notes" -#private` 这种隐式 AND
+    const out: string[] = [];
+    let cur = "";
+    let quote = "";
+    let depth = 0;
+    let bracket = 0;
+    const src = String(expr || "");
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (quote) {
+            cur += ch;
+            if (ch === quote) quote = "";
+            continue;
+        }
+        if (ch === "\"" || ch === "'") {
+            quote = ch;
+            cur += ch;
+            continue;
+        }
+        if (ch === "(") depth++;
+        else if (ch === ")") depth = Math.max(0, depth - 1);
+        else if (ch === "[") bracket++;
+        else if (ch === "]") bracket = Math.max(0, bracket - 1);
+        if (!depth && !bracket && /\s/.test(ch)) {
+            if (cur.trim()) out.push(cur.trim());
+            cur = "";
+            continue;
+        }
+        cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+}
+
+function inFromTerm(note: PropertyNote, term: string): boolean {
+    const f = term.trim();
+    if (!f) return true;
+    const quoted = (f.startsWith("\"") && f.endsWith("\"")) || (f.startsWith("'") && f.endsWith("'"));
+    const value = unquote(f);
+    if (!value) return true;
+    if (value.startsWith("#")) {
+        const tag = value.slice(1).toLowerCase();
+        const tagHit = note.tags.some(t => {
+            const cleaned = t.replace(/^#/, "").toLowerCase();
+            return cleaned === tag || cleaned.startsWith(tag + "/");
+        });
+        if (tagHit) return true;
+        return note.tasks.some(task => task.tags.some(t => t.replace(/^#/, "").toLowerCase() === tag));
+    }
+    const wiki = /^\[\[([\s\S]+)\]\]$/.exec(value);
+    if (wiki) {
+        const target = wiki[1].split("|")[0].split("#")[0].trim().toLowerCase();
+        if (!target) return true;
+        const path = normalizePath(note.path).replace(/^\/+/, "").toLowerCase();
+        const name = path.split("/").pop() || "";
+        const stem = name.replace(/\.[^.]+$/, "");
+        const title = String(note.title || "").toLowerCase();
+        return path === target || path.replace(/^data\//, "") === target
+            || name === target || stem === target || title === target
+            || path === target + ".md" || path.replace(/^data\//, "") === target + ".md";
+    }
+    if (/^(outgoing|incoming)\s*\(/i.test(f)) return false;
+    const p = normalizePath(note.path).replace(/^\/+/, "");
+    if (!quoted && !/[\\/]/.test(f) && !/^[A-Za-z]:/.test(f) && !f.endsWith(".md")) {
+        // 末级目录名：路径里任一段同名即命中，文件名不算目录。
+        return p.split("/").some(part => part.toLowerCase() === value.toLowerCase());
+    }
+    const dir = normalizePath(value).replace(/^\/+|\/+$/g, "");
+    if (!dir) return false;
+    const lower = p.toLowerCase();
+    const d = dir.toLowerCase();
+    return lower === d || lower === d + ".md" || lower.startsWith(d + "/") || lower.includes("/" + d + "/");
+}
+
 function inFrom(note: PropertyNote, from?: string): boolean {
     const f = String(from || "").trim();
     if (!f) return true;
-    if (f.startsWith("#")) return note.tags.some(t => t.replace(/^#/, "").toLowerCase() === f.slice(1).toLowerCase());
-    const bare = !/[\\/]/.test(f) && !/^[A-Za-z]:/.test(f);
-    const p = normalizePath(note.path).replace(/^\/+/, "");
-    if (bare) {
-        // Dataview 允许只写末级目录名；路径里任一段同名即命中，文件名不算目录。
-        return p.split("/").some(part => part.toLowerCase() === f.toLowerCase());
+    // OR 优先级最低：任意一支命中即可
+    const ors = splitTopLevel(f, /\s+OR\s+/i);
+    if (ors.length > 1) return ors.some(part => inFrom(note, part));
+    const ands = splitTopLevel(f, /\s+AND\s+/i);
+    if (ands.length > 1) return ands.every(part => inFrom(note, part));
+    const terms = splitFromTerms(f);
+    if (terms.length > 1) return terms.every(part => inFrom(note, part));
+    if (f.startsWith("-") && f.length > 1) return !inFrom(note, f.slice(1).trim());
+    if (f.startsWith("(") && f.endsWith(")")) {
+        let depth = 0;
+        let wraps = true;
+        for (let i = 0; i < f.length; i++) {
+            if (f[i] === "(") depth++;
+            else if (f[i] === ")") {
+                depth--;
+                if (depth === 0 && i < f.length - 1) {
+                    wraps = false;
+                    break;
+                }
+            }
+        }
+        if (wraps) return inFrom(note, f.slice(1, -1));
     }
-    const dir = normalizePath(f).replace(/^\/+|\/+$/g, "");
-    return p === dir || p.startsWith(dir + "/") || p.includes("/" + dir + "/");
+    return inFromTerm(note, f);
 }
 
 // ==== TASK / FLATTEN ====

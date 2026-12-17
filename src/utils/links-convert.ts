@@ -6,7 +6,7 @@
 import {basename, dirname} from "../utils/path";
 import {collectScanRoots, normPath, walkFiles} from "../utils/wikilink";
 
-export type LinkConvertMode = "toMarkdown" | "toWiki" | "toRelative" | "toAngleBrackets" | "demoteEmbeds";
+export type LinkConvertMode = "toMarkdown" | "toWiki" | "toRelative" | "toAbsolute" | "toShortest" | "toAngleBrackets" | "demoteEmbeds";
 
 export interface LinkConvertResult {
     content: string;
@@ -85,21 +85,37 @@ export async function buildRefIndex(maxFiles = 20000): Promise<RefIndex> {
     return {byKey};
 }
 
+function resolveFromSource(sourcePath: string, target: string): string {
+    const parts = dirname(sourcePath).replace(/\\/g, "/").split("/").filter(Boolean);
+    for (const seg of target.replace(/\\/g, "/").split("/")) {
+        if (!seg || seg === ".") continue;
+        if (seg === "..") {
+            parts.pop();
+            continue;
+        }
+        parts.push(seg);
+    }
+    return "/" + parts.join("/");
+}
+
 function lookup(index: RefIndex, target: string, sourcePath: string): string | null {
     const clean = target.replace(/\\/g, "/").replace(/%20/gi, " ").replace(/^\.\//, "").trim();
     if (!clean) return null;
     const candidates = index.byKey.get(clean.toLowerCase());
-    if (!candidates?.length) {
-        // 相对来源目录再试一次
-        const base = dirname(sourcePath).replace(/\\/g, "/");
-        const abs = normPath(`${base}/${clean}`);
-        const list = index.byKey.get(abs.toLowerCase()) ?? index.byKey.get(abs.replace(/^\//, "").toLowerCase());
-        return list?.[0] ?? null;
+    if (candidates?.length) {
+        if (candidates.length === 1) return candidates[0];
+        // 同名笔记优先同目录
+        const sameDir = candidates.find(p => dirname(p).toLowerCase() === dirname(sourcePath).toLowerCase());
+        return sameDir ?? candidates[0];
     }
-    if (candidates.length === 1) return candidates[0];
-    // 同名笔记优先同目录
-    const sameDir = candidates.find(p => dirname(p).toLowerCase() === dirname(sourcePath).toLowerCase());
-    return sameDir ?? candidates[0];
+    // 相对来源目录解析（含 ../ 回溯）后重试
+    const resolved = resolveFromSource(sourcePath, clean);
+    const keys = [resolved, resolved.replace(/^\//, "")];
+    for (const key of keys) {
+        const list = index.byKey.get(key.toLowerCase());
+        if (list?.length) return list[0];
+    }
+    return null;
 }
 
 function relativeUrl(fromFile: string, toFile: string): string {
@@ -181,6 +197,38 @@ function toRelative(raw: string, sourcePath: string, index: RefIndex): string | 
     return `${bang}[${text}](${hrefOut}${title || ""})`;
 }
 
+/** Markdown 链接改为内核绝对路径 `/data/...`（对应 better-markdown-links 的 AbsolutePathInVault 风格）。 */
+function toAbsolute(raw: string, sourcePath: string, index: RefIndex): string | null {
+    const parts = parseMdLink(raw);
+    if (!parts) return null;
+    const {bang, text, href, title, angle} = parts;
+    if (EXTERNAL_RE.test(href)) return null;
+    const [target, hash] = href.replace(/%20/gi, " ").split("#");
+    const path = lookup(index, target, sourcePath);
+    if (!path) return null;
+    const url = path.replace(/ /g, "%20") + (hash ? `#${hash}` : "");
+    const hrefOut = angle ? `<${url.replace(/%20/gi, " ")}>` : url;
+    return `${bang}[${text}](${hrefOut}${title || ""})`;
+}
+
+/** Markdown 链接改为最短写法：全库同名唯一时只写文件名，否则退回相对路径。 */
+function toShortest(raw: string, sourcePath: string, index: RefIndex): string | null {
+    const parts = parseMdLink(raw);
+    if (!parts) return null;
+    const {bang, text, href, title, angle} = parts;
+    if (EXTERNAL_RE.test(href)) return null;
+    const [target, hash] = href.replace(/%20/gi, " ").split("#");
+    const path = lookup(index, target, sourcePath);
+    if (!path) return null;
+    const name = basename(path);
+    const sameName = (index.byKey.get(name.toLowerCase()) || [])
+        .filter(p => basename(p).toLowerCase() === name.toLowerCase());
+    const targetUrl = sameName.length === 1 ? name : relativeUrl(sourcePath, path);
+    const url = targetUrl + (hash ? `#${hash}` : "");
+    const hrefOut = angle ? `<${url.replace(/%20/gi, " ")}>` : url;
+    return `${bang}[${text}](${hrefOut}${title || ""})`;
+}
+
 /** Markdown 链接目标含空格/`%20` 时改写为尖括号写法 `[文字](<路径 含空格.md>)`。 */
 function toAngleBrackets(raw: string, sourcePath: string, index: RefIndex): string | null {
     const parts = parseMdLink(raw);
@@ -221,6 +269,8 @@ function replaceInline(line: string, mode: LinkConvertMode, sourcePath: string, 
         if (mode === "toMarkdown") next = fromWiki(match, sourcePath, index);
         else if (mode === "toWiki") next = toWiki(match, sourcePath, index);
         else if (mode === "toRelative") next = toRelative(match, sourcePath, index);
+        else if (mode === "toAbsolute") next = toAbsolute(match, sourcePath, index);
+        else if (mode === "toShortest") next = toShortest(match, sourcePath, index);
         else if (mode === "toAngleBrackets") next = toAngleBrackets(match, sourcePath, index);
         else next = demoteEmbed(match);
         if (next && next !== match) {

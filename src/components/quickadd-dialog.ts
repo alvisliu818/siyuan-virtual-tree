@@ -33,12 +33,35 @@ function timeKey(d = new Date()): string {
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+function formatDatePattern(d: Date, pattern: string): string {
+    const p = (n: number, w = 2) => String(n).padStart(w, "0");
+    const map: Record<string, string> = {
+        YYYY: String(d.getFullYear()),
+        YY: String(d.getFullYear()).slice(-2),
+        MM: p(d.getMonth() + 1),
+        M: String(d.getMonth() + 1),
+        DD: p(d.getDate()),
+        D: String(d.getDate()),
+        HH: p(d.getHours()),
+        H: String(d.getHours()),
+        mm: p(d.getMinutes()),
+        ss: p(d.getSeconds()),
+    };
+    return String(pattern || "").replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|ss/g, token => map[token] ?? token);
+}
+
 export function expandQuickAddVars(text: string, title = ""): string {
     const now = new Date();
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     return String(text || "")
+        .replace(/\{\{\s*date\s*:\s*([^}]+?)\s*\}\}/gi, (_m, fmt: string) => formatDatePattern(now, fmt))
+        .replace(/\{\{\s*time\s*:\s*([^}]+?)\s*\}\}/gi, (_m, fmt: string) => formatDatePattern(now, fmt))
         .replace(/\{\{\s*date\s*\}\}/gi, todayKey(now))
         .replace(/\{\{\s*time\s*\}\}/gi, timeKey(now))
         .replace(/\{\{\s*datetime\s*\}\}/gi, `${todayKey(now)} ${timeKey(now)}`)
+        .replace(/\{\{\s*yesterday\s*\}\}/gi, todayKey(yesterday))
+        .replace(/\{\{\s*tomorrow\s*\}\}/gi, todayKey(tomorrow))
         .replace(/\{\{\s*title\s*\}\}/gi, title);
 }
 
@@ -130,7 +153,7 @@ export async function openQuickAddDialog(plugin: Plugin | any): Promise<void> {
             </div>
 
             <div class="syfe-quickadd__content-wrap" data-role="content-wrap">
-                <div class="syfe-quickadd__label">内容（支持 {{date}} / {{time}} / {{datetime}} / {{title}}）</div>
+                <div class="syfe-quickadd__label">内容（支持 {{date}} / {{time}} / {{datetime}} / {{yesterday}} / {{tomorrow}} / {{date:YYYY-MM-DD}} / {{title}}）</div>
                 <textarea class="b3-text-field syfe-quickadd__textarea" data-role="content" placeholder="输入要添加的内容…"></textarea>
             </div>
             <div class="syfe-quickadd__actions">
