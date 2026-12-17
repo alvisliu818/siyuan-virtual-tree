@@ -655,6 +655,68 @@ export function tableTransposeCommand(view: EditorView, at?: number): boolean {
     return true;
 }
 
+/** 设置当前列对齐（left/center/right/null）；沿用原单元格导航目标 */
+export function tableAlignColumnCommand(view: EditorView, align: Align, at?: number): boolean {
+    const state = view.state;
+    const pos = cmdPos(state, at);
+    const tb = tableAt(state, pos);
+    if (!tb) return false;
+    const model = parseTableModel(linesOf(state, tb));
+    if (!model) return false;
+    const cur = locateCell(state, tb, pos);
+    const col = Math.max(0, Math.min(cur?.col ?? 0, model.aligns.length - 1));
+    const aligns = model.aligns.slice();
+    aligns[col] = align;
+    replaceTable(view, tb, {...model, aligns}, true, {row: cur?.row ?? 1, col});
+    return true;
+}
+
+/** 导出当前表格为 CSV 文本（含表头，RFC 4180 转义）；不在表格内返回 null */
+export function tableToCSV(view: EditorView, at?: number): string | null {
+    const state = view.state;
+    const pos = cmdPos(state, at);
+    const tb = tableAt(state, pos);
+    if (!tb) return null;
+    const model = parseTableModel(linesOf(state, tb));
+    if (!model) return null;
+    const csvCell = (raw: string): string => {
+        const s = String(raw ?? "").trim();
+        return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    return model.rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+}
+
+/** 格式化文档内所有顶层表格（统一列宽与分隔行） */
+export function tableFormatAllCommand(view: EditorView): boolean {
+    const state = view.state;
+    const doc = state.doc;
+    const changes: Array<{from: number; to: number; insert: string}> = [];
+    let n = 1;
+    let count = 0;
+    while (n <= doc.lines) {
+        const line = doc.line(n);
+        const tb = tableAt(state, line.from);
+        if (tb && tb.fromLine === n) {
+            const model = parseTableModel(linesOf(state, tb));
+            if (model) {
+                const out = serializeTable(model, true).join("\n");
+                const from = doc.line(tb.fromLine).from;
+                const to = doc.line(tb.toLine).to;
+                if (doc.sliceString(from, to) !== out) {
+                    changes.push({from, to, insert: out});
+                    count++;
+                }
+            }
+            n = tb.toLine + 1;
+        } else {
+            n++;
+        }
+    }
+    if (!count) return false;
+    view.dispatch({changes, userEvent: "input"});
+    return true;
+}
+
 /** 插入表格骨架。at = 行号时插在该行后;否则插在光标处。光标落表头首格 */
 export function tableInsertCommand(view: EditorView, at?: number): boolean {
     const state = view.state;

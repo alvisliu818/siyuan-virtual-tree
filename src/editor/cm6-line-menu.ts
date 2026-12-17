@@ -24,9 +24,9 @@ import {EditorSelection, EditorState, type Extension, type Line, type Transactio
 import {BlockType, type Command, EditorView, ViewPlugin} from "@codemirror/view";
 import {syntaxTree} from "@codemirror/language";
 import type {SyntaxNode} from "@lezer/common";
-import {Menu} from "siyuan";
+import {Menu, showMessage} from "siyuan";
 import {beginCodeEdit, fencedCodeInfosOfState} from "./cm6-render";
-import {tableAt, type TableBlock, tableDeleteColumn, tableDeleteRow, tableFormatCommand, tableInsertColumnLeft, tableInsertColumnRight, tableInsertCommand, tableInsertRowAbove, tableInsertRowBelow, tableMoveColumnLeft, tableMoveColumnRight, tableMoveRowDown, tableMoveRowUp, tableSortCommand, tableTransposeCommand} from "./cm6-table";
+import {tableAlignColumnCommand, tableAt, type TableBlock, tableDeleteColumn, tableDeleteRow, tableFormatAllCommand, tableFormatCommand, tableInsertColumnLeft, tableInsertColumnRight, tableInsertCommand, tableInsertRowAbove, tableInsertRowBelow, tableMoveColumnLeft, tableMoveColumnRight, tableMoveRowDown, tableMoveRowUp, tableSortCommand, tableToCSV, tableTransposeCommand} from "./cm6-table";
 
 // ===== 1. 行上下文(SB lineTextStart / lineContexts 行级用法) =====
 
@@ -652,6 +652,39 @@ function tableMenuEntries(tb: TableBlock): LineMenuEntry[] {
         {label: "按当前列降序", icon: ICONS.down, run: run((view, at) => tableSortCommand(view, -1, at))},
         {label: "转置表格", icon: ICONS.list, run: run(tableTransposeCommand)},
         {label: "格式化表格", icon: ICONS.text, run: run(tableFormatCommand)},
+        {label: "当前列左对齐", icon: ICONS.outdent, run: run((view, at) => tableAlignColumnCommand(view, "left", at))},
+        {label: "当前列居中", icon: ICONS.text, run: run((view, at) => tableAlignColumnCommand(view, "center", at))},
+        {label: "当前列右对齐", icon: ICONS.indent, run: run((view, at) => tableAlignColumnCommand(view, "right", at))},
+        {label: "复制为 CSV", icon: ICONS.text, run: (view, n) => {
+            const csv = tableToCSV(view, state0(view, n));
+            if (csv == null) return;
+            const fallbackCopy = (text: string): boolean => {
+                const ta = document.createElement("textarea");
+                ta.value = text;
+                ta.style.position = "fixed";
+                ta.style.left = "-9999px";
+                ta.style.opacity = "0";
+                document.body.appendChild(ta);
+                ta.select();
+                let ok = false;
+                try {
+                    ok = document.execCommand("copy");
+                } catch {
+                    ok = false;
+                }
+                ta.remove();
+                return ok;
+            };
+            const done = () => showMessage("已复制 CSV", 2000);
+            const fail = () => {
+                if (fallbackCopy(csv)) done();
+                else showMessage("复制失败", 3000, "error");
+            };
+            const clip = navigator.clipboard;
+            if (clip?.writeText) void clip.writeText(csv).then(done, fail);
+            else fail();
+        }},
+        {label: "格式化全部表格", icon: ICONS.list, run: (view) => { tableFormatAllCommand(view); }},
     ];
 }
 

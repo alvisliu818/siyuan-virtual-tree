@@ -10,8 +10,15 @@ import {joinPath, basename, dirname} from "../utils/path";
 import {showOpenDialog} from "../utils/open-dialog";
 import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
 
+interface FolderTemplateRule {
+    folder: string;
+    template: string;
+}
+
 interface TemplateConfig {
     folder: string;
+    scriptsFolder: string;
+    folderTemplates: FolderTemplateRule[];
 }
 
 interface TemplateItem {
@@ -20,23 +27,62 @@ interface TemplateItem {
 }
 
 const STORAGE_KEY = "templates.json";
-let config: TemplateConfig = {folder: ""};
+let config: TemplateConfig = {folder: "", scriptsFolder: "", folderTemplates: []};
+const AsyncFunction = (new Function("return (async function(){}).constructor")()) as new (...args: string[]) => (...args: any[]) => Promise<any>;
+
+function normalizeConfig(raw: any): TemplateConfig {
+    const src = typeof raw === "string" && raw.trim() ? (() => { try { return JSON.parse(raw); } catch { return {}; } })() : (raw || {});
+    const rules: FolderTemplateRule[] = Array.isArray(src?.folderTemplates)
+        ? src.folderTemplates
+            .filter((r: any) => r && typeof r === "object")
+            .map((r: any) => ({
+                folder: String(r.folder || "").trim().replace(/[\\/]+$/, ""),
+                template: String(r.template || "").trim(),
+            }))
+            .filter((r: FolderTemplateRule) => r.folder && r.template)
+        : [];
+    return {
+        folder: String(src?.folder || "").trim().replace(/[\\/]+$/, ""),
+        scriptsFolder: String(src?.scriptsFolder || "").trim().replace(/[\\/]+$/, ""),
+        folderTemplates: rules,
+    };
+}
 
 export async function initTemplates(plugin: Plugin): Promise<void> {
     try {
         const raw = await plugin.loadData(STORAGE_KEY);
-        if (raw) {
-            const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-            config.folder = String(parsed?.folder || "");
-        }
+        config = raw ? normalizeConfig(raw) : {folder: "", scriptsFolder: "", folderTemplates: []};
     } catch (e) {
         console.warn("[syfe-tpl] 读取模板设置失败:", e);
-        config = {folder: ""};
+        config = {folder: "", scriptsFolder: "", folderTemplates: []};
     }
 }
 
 async function saveConfig(plugin: Plugin): Promise<void> {
     await plugin.saveData(STORAGE_KEY, JSON.stringify(config));
+}
+
+/** 精确判断文件是否存在：内核 getFile 缺文件返回 202（readTextFile 不会抛错），不能靠它判断。 */
+async function fileExists(path: string): Promise<boolean> {
+    if (!path.startsWith("/")) {
+        try {
+            await readTextFile(path);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+    try {
+        const token = (window as any)?.siyuan?.config?.system?.conf?.api?.token;
+        const resp = await fetch("/api/file/getFile", {
+            method: "POST",
+            headers: {"Content-Type": "application/json", ...(token ? {Authorization: `Token ${token}`} : {})},
+            body: JSON.stringify({path}),
+        });
+        return resp.status === 200;
+    } catch {
+        return false;
+    }
 }
 
 async function listTemplates(): Promise<TemplateItem[]> {
@@ -46,6 +92,65 @@ async function listTemplates(): Promise<TemplateItem[]> {
     return out
         .map(f => ({path: f.path, name: f.name.replace(/\.md$/i, "")}))
         .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+}
+
+/** 加载用户脚本文件夹里的 .js：支持 module.exports / exports，单函数或函数对象映射到 tp.user.<文件名>。 */
+async function loadUserScripts(): Promise<Record<string, any>> {
+    const out: Record<string, any> = {};
+    if (!config.scriptsFolder) return out;
+    const files: {path: string; name: string; size: number; updated: string}[] = [];
+    try {
+        await walkFiles(config.scriptsFolder, files, {exts: new Set([".js"]), maxFiles: 500, maxDirs: 100});
+    } catch {
+        return out;
+    }
+    for (const file of files) {
+        const key = file.name.replace(/\.js$/i, "");
+        if (!key) continue;
+        try {
+            const code = await readTextFile(file.path);
+            const moduleObj: {exports: any} = {exports: {}};
+            const req = (s: string) => (window as any).require ? (window as any).require(s) : undefined;
+            const runner = new AsyncFunction("require", "module", "exports", code);
+            const ret = await runner(req, moduleObj, moduleObj.exports);
+            let exported = moduleObj.exports;
+            if (!exported || (typeof exported === "object" && Object.keys(exported).length === 0 && ret !== undefined)) exported = ret;
+            if (exported && typeof exported === "object" && "default" in exported) exported = exported.default;
+            if (typeof exported === "function") out[key] = exported;
+            else if (exported && typeof exported === "object") {
+                const obj: Record<string, any> = {};
+                for (const [k, v] of Object.entries(exported)) {
+                    if (typeof v === "function") obj[k] = v;
+                }
+                if (Object.keys(obj).length) out[key] = obj;
+            }
+        } catch (e) {
+            console.warn(`[syfe-tpl] 加载用户脚本失败：${file.path}`, e);
+        }
+    }
+    return out;
+}
+
+async function resolveFolderTemplate(path: string): Promise<TemplateItem | null> {
+    const norm = String(path || "").replace(/\\/g, "/").replace(/\/+/g, "/");
+    if (!norm) return null;
+    let best: FolderTemplateRule | null = null;
+    for (const rule of config.folderTemplates) {
+        const folder = rule.folder.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "");
+        if (!folder) continue;
+        if (norm === folder || norm.startsWith(folder + "/")) {
+            if (!best || folder.length > best.folder.length) best = rule;
+        }
+    }
+    if (!best) return null;
+    const templates = await listTemplates();
+    const rawName = best.template.replace(/\\/g, "/");
+    const cleanName = rawName.replace(/\.md$/i, "");
+    return templates.find(t => t.path === rawName)
+        || templates.find(t => t.name === cleanName)
+        || templates.find(t => t.name.toLowerCase() === cleanName.toLowerCase())
+        || templates.find(t => t.path.endsWith("/" + cleanName + ".md"))
+        || null;
 }
 
 function pad(n: number): string {
@@ -210,7 +315,7 @@ export function openSuggesterModal(textItems: unknown[], items: unknown[], throw
     });
 }
 
-function buildTp(active: ActiveTemplateFile = {path: "", text: "", frontmatter: {}, tags: []}): any {
+function buildTp(active: ActiveTemplateFile = {path: "", text: "", frontmatter: {}, tags: []}, userScripts: Record<string, any> = {}): any {
     const now = new Date();
     const parseRefDate = (ref?: unknown): Date => {
         if (ref instanceof Date) return new Date(ref.getTime());
@@ -258,6 +363,7 @@ function buildTp(active: ActiveTemplateFile = {path: "", text: "", frontmatter: 
             else if (config.folder) targetPath = joinPath(config.folder, `${cleanName}.md`);
         }
         if (!targetPath) throw new Error(`模板不存在：${name}（请先在模板设置中选择模板文件夹）`);
+        if (!(await fileExists(targetPath))) throw new Error(`模板不存在：${name}`);
         try {
             return await readTextFile(targetPath);
         } catch (e) {
@@ -297,8 +403,51 @@ function buildTp(active: ActiveTemplateFile = {path: "", text: "", frontmatter: 
             frontmatter: active.frontmatter,
             cursor: () => CURSOR_MARKER,
             cursor_append: () => CURSOR_MARKER,
+            exists: async (ref: unknown) => {
+                const raw = String(ref ?? "").trim();
+                if (!raw) return false;
+                const target = raw.startsWith("/") ? raw : joinPath(activeFolder || config.folder || "/data", raw);
+                try {
+                    return await fileExists(target);
+                } catch {
+                    return false;
+                }
+            },
         },
         frontmatter: active.frontmatter,
+        user: userScripts,
+        web: {
+            request: async (url: unknown, method?: unknown, body?: unknown, headers?: unknown): Promise<string> => {
+                const ctrl = new AbortController();
+                const timer = window.setTimeout(() => ctrl.abort(), 15000);
+                try {
+                    const init: RequestInit = {method: String(method || "GET").toUpperCase(), signal: ctrl.signal};
+                    if (headers && typeof headers === "object") init.headers = headers as Record<string, string>;
+                    if (body != null && init.method !== "GET" && init.method !== "HEAD") init.body = typeof body === "string" ? body : JSON.stringify(body);
+                    const resp = await fetch(String(url || ""), init);
+                    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                    return await resp.text();
+                } finally {
+                    window.clearTimeout(timer);
+                }
+            },
+            daily_quote: async (): Promise<string> => {
+                const ctrl = new AbortController();
+                const timer = window.setTimeout(() => ctrl.abort(), 10000);
+                try {
+                    const resp = await fetch("https://zenquotes.io/api/random", {signal: ctrl.signal});
+                    const arr = await resp.json();
+                    if (Array.isArray(arr) && arr[0]?.q) return `${arr[0].q} — ${arr[0].a || "Unknown"}`;
+                    throw new Error("返回格式异常");
+                } finally {
+                    window.clearTimeout(timer);
+                }
+            },
+            random_picture: (size = "1024x768"): string => {
+                const dim = String(size || "1024x768").replace(/[^\dx]/gi, "") || "1024x768";
+                return `https://picsum.photos/${dim}?random=${Date.now()}`;
+            },
+        },
         system: {
             prompt: (question: unknown, fallback?: unknown) => {
                 const answer = window.prompt(String(question || "请输入"), fallback == null ? "" : String(fallback));
@@ -316,18 +465,20 @@ function templateError(err: unknown): string {
 }
 
 // 注意：TS target=es6 会把 async 函数字面量降级成普通函数，必须用字符串取原生 AsyncFunction，
-// 否则 <%* await ... %> 会报 "await is only valid in async functions"。
-const AsyncFunction = (new Function("return (async function(){}).constructor")()) as new (...args: string[]) => (...args: any[]) => Promise<any>;
+// 否则 <%* await ... %> 会报 "await is only valid in async functions"（AsyncFunction 在文件顶部定义）。
 const CURSOR_MARKER = "\uE000SYFE_CURSOR\uE000";
 
 /** Templater 兼容：支持 {{变量}}、<% ... %> 表达式、<%= ... %> 输出与 <%* ... %> JS 语句（可 await、可写 tR）。 */
-async function expandTemplate(raw: string, plugin?: any): Promise<string> {
+async function expandTemplate(raw: string, plugin?: any, activeOverride?: ActiveTemplateFile): Promise<string> {
     let text = raw;
+    const active = activeOverride || getActiveTemplateFile(plugin);
+    const title = active.path ? basename(active.path).replace(/\.md$/i, "") : activeTabTitle();
     // Obsidian 核心模板变量
-    text = text.replace(/\{\{\s*title\s*\}\}/gi, activeTabTitle());
+    text = text.replace(/\{\{\s*title\s*\}\}/gi, title);
     text = text.replace(/\{\{\s*date(?::([^}]+))?\s*\}\}/gi, (_m, fmt) => fmtDate(String(fmt || "YYYY-MM-DD")));
     text = text.replace(/\{\{\s*time(?::([^}]+))?\s*\}\}/gi, (_m, fmt) => fmtDate(String(fmt || "HH:mm")));
-    const tp = buildTp(getActiveTemplateFile(plugin));
+    const userScripts = await loadUserScripts();
+    const tp = buildTp(active, userScripts);
 
     // <%* 语句块 %>：执行 JS 并拼接 tR 输出
     const stmtRe = /<%[*]([\s\S]*?)%>/g;
@@ -382,12 +533,31 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
     const dialog = new Dialog({
         title: "模板（Templater）",
         content: `<div class="b3-dialog__content syfe-tpl">
-            <div class="syfe-tpl__hint">模板是模板文件夹下的 Markdown 文件。支持 {{title}}、{{date}}、{{time}} 与 &lt;% tp.date.now("YYYY-MM-DD") %&gt;、tp.date.weekday、tp.file.title/folder/path/tags/include/frontmatter、tp.frontmatter、tp.file.cursor()、tp.system.prompt/suggester/clipboard；支持 &lt;%* %&gt; JS 语句块（可 await、tR 累积输出）与 &lt;%= %&gt; 表达式输出。</div>
+            <div class="syfe-tpl__hint">模板是模板文件夹下的 Markdown 文件。支持 {{title}}、{{date}}、{{time}} 与 &lt;% tp.date.now("YYYY-MM-DD") %&gt;、tp.date.weekday、tp.file.title/folder/path/tags/include/frontmatter/exists、tp.frontmatter、tp.file.cursor()、tp.user.*（用户脚本）、tp.web.request/daily_quote/random_picture、tp.system.prompt/suggester/clipboard；支持 &lt;%* %&gt; JS 语句块（可 await、tR 累积输出）与 &lt;%= %&gt; 表达式输出。文件夹模板可按路径前缀在新建笔记时自动套用。</div>
             <div class="syfe-tpl__folder">
                 <span>模板文件夹</span>
                 <input class="b3-text-field fn__flex-1" id="syfe-tpl-folder" placeholder="选择一个存放 .md 模板的文件夹" />
                 <button class="b3-button b3-button--outline" id="syfe-tpl-pick">选择…</button>
                 <button class="b3-button b3-button--text" id="syfe-tpl-refresh">刷新</button>
+            </div>
+            <div class="syfe-tpl__folder">
+                <span>用户脚本</span>
+                <input class="b3-text-field fn__flex-1" id="syfe-tpl-scripts-folder" placeholder="存放 .js 脚本的文件夹，脚本导出函数到 tp.user.文件名" />
+                <button class="b3-button b3-button--outline" id="syfe-tpl-scripts-pick">选择…</button>
+                <button class="b3-button b3-button--text" id="syfe-tpl-scripts-new">新建脚本</button>
+            </div>
+            <div class="syfe-tpl__rules-wrap">
+                <div class="syfe-tpl__rules-head">
+                    <span>文件夹模板（新建到匹配路径前缀时套用）</span>
+                    <button class="b3-button b3-button--text" id="syfe-tpl-rule-add">+ 规则</button>
+                </div>
+                <div class="syfe-tpl__rules" id="syfe-tpl-rules"></div>
+                <div class="syfe-tpl__create">
+                    <span>新建笔记</span>
+                    <input class="b3-text-field fn__flex-1" id="syfe-tpl-create-path" placeholder="目标路径，如 /data/notes/新笔记.md" />
+                    <button class="b3-button b3-button--outline" id="syfe-tpl-create-btn">按规则新建</button>
+                </div>
+                <datalist id="syfe-tpl-template-names"></datalist>
             </div>
             <div class="syfe-tpl__body">
                 <div class="syfe-tpl__side">
@@ -407,14 +577,62 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
                 <span class="syfe-tpl__status" id="syfe-tpl-status"></span>
             </div>
         </div>`,
-        width: "860px",
-        height: "620px",
+        width: "900px",
+        height: "760px",
     });
     const folderEl = dialog.element.querySelector("#syfe-tpl-folder") as HTMLInputElement;
+    const scriptsFolderEl = dialog.element.querySelector("#syfe-tpl-scripts-folder") as HTMLInputElement;
+    const rulesEl = dialog.element.querySelector("#syfe-tpl-rules") as HTMLElement;
+    const namesEl = dialog.element.querySelector("#syfe-tpl-template-names") as HTMLDataListElement;
+    const createPathEl = dialog.element.querySelector("#syfe-tpl-create-path") as HTMLInputElement;
     const listEl = dialog.element.querySelector("#syfe-tpl-list") as HTMLElement;
     const codeEl = dialog.element.querySelector("#syfe-tpl-code") as HTMLTextAreaElement;
     const statusEl = dialog.element.querySelector("#syfe-tpl-status") as HTMLElement;
     folderEl.value = config.folder;
+    scriptsFolderEl.value = config.scriptsFolder;
+
+    const renderNames = () => {
+        namesEl.innerHTML = items.map(it => `<option value="${it.name.replace(/"/g, "&quot;")}"></option>`).join("");
+    };
+    const renderRules = () => {
+        rulesEl.innerHTML = "";
+        if (!config.folderTemplates.length) {
+            rulesEl.innerHTML = `<div class="syfe-tpl__empty">暂无规则，点「+ 规则」添加：目标路径位于左侧文件夹时使用右侧模板。</div>`;
+            return;
+        }
+        config.folderTemplates.forEach((rule, idx) => {
+            const row = document.createElement("div");
+            row.className = "syfe-tpl__rule";
+            const folderInput = document.createElement("input");
+            folderInput.className = "b3-text-field fn__flex-1";
+            folderInput.placeholder = "/data/notes（含子文件夹）";
+            folderInput.value = rule.folder;
+            const tplInput = document.createElement("input");
+            tplInput.className = "b3-text-field fn__flex-1";
+            tplInput.placeholder = "模板名（来自模板文件夹）";
+            tplInput.setAttribute("list", "syfe-tpl-template-names");
+            tplInput.value = rule.template;
+            const del = document.createElement("button");
+            del.className = "b3-button b3-button--text";
+            del.textContent = "删除";
+            const persist = async () => {
+                rule.folder = folderInput.value.trim().replace(/[\\/]+$/, "");
+                rule.template = tplInput.value.trim();
+                await saveConfig(plugin as any);
+            };
+            folderInput.addEventListener("change", () => void persist());
+            tplInput.addEventListener("change", () => void persist());
+            del.addEventListener("click", async () => {
+                config.folderTemplates.splice(idx, 1);
+                await saveConfig(plugin as any);
+                renderRules();
+            });
+            row.appendChild(folderInput);
+            row.appendChild(tplInput);
+            row.appendChild(del);
+            rulesEl.appendChild(row);
+        });
+    };
 
     const renderList = () => {
         listEl.innerHTML = "";
@@ -453,6 +671,7 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
                 codeEl.value = "";
             }
             renderList();
+            renderNames();
             statusEl.textContent = items.length ? `共 ${items.length} 个模板` : "没有模板";
         } catch (e) {
             statusEl.textContent = `扫描失败：${(e as Error)?.message || e}`;
@@ -526,7 +745,79 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
             );
         })();
     });
+    (dialog.element.querySelector("#syfe-tpl-scripts-pick") as HTMLButtonElement).addEventListener("click", async () => {
+        const picked = await showOpenDialog({properties: ["openDirectory"]});
+        if (!picked) return;
+        scriptsFolderEl.value = picked;
+        config.scriptsFolder = picked.trim().replace(/[\\/]+$/, "");
+        await saveConfig(plugin as any);
+        const scripts = await loadUserScripts();
+        const count = Object.keys(scripts).length;
+        statusEl.textContent = count ? `用户脚本文件夹已保存，已加载 ${count} 个脚本` : "用户脚本文件夹已保存（没有找到可加载的 .js 脚本）";
+    });
+    scriptsFolderEl.addEventListener("change", async () => {
+        config.scriptsFolder = scriptsFolderEl.value.trim().replace(/[\\/]+$/, "");
+        await saveConfig(plugin as any);
+    });
+    (dialog.element.querySelector("#syfe-tpl-scripts-new") as HTMLButtonElement).addEventListener("click", async () => {
+        if (!config.scriptsFolder) {
+            showMessage("先选择用户脚本文件夹", 3000, "error");
+            return;
+        }
+        let path = joinPath(config.scriptsFolder, "user-script.js");
+        let i = 2;
+        while (await fileExists(path)) {
+            path = joinPath(config.scriptsFolder, `user-script-${i++}.js`);
+        }
+        try {
+            await writeFile(path, "// 在模板中通过 tp.user.<文件名>.<函数名>(...) 调用\nmodule.exports = {\n    hello: (name) => `你好，${name || \"世界\"}！`,\n};\n");
+            statusEl.textContent = `已新建用户脚本：${basename(path)}`;
+        } catch (e) {
+            showMessage(`新建用户脚本失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+    });
+    (dialog.element.querySelector("#syfe-tpl-rule-add") as HTMLButtonElement).addEventListener("click", async () => {
+        config.folderTemplates.push({folder: "", template: ""});
+        renderRules();
+        const inputs = rulesEl.querySelectorAll<HTMLInputElement>(".syfe-tpl__rule input");
+        inputs[inputs.length - 2]?.focus();
+    });
+    (dialog.element.querySelector("#syfe-tpl-create-btn") as HTMLButtonElement).addEventListener("click", async () => {
+        let path = createPathEl.value.trim().replace(/\\/g, "/");
+        if (!path) {
+            showMessage("请输入目标笔记路径", 3000, "error");
+            return;
+        }
+        if (!path.startsWith("/")) path = "/" + path;
+        if (!/\.md$/i.test(path)) path += ".md";
+        const tpl = await resolveFolderTemplate(path);
+        if (!tpl) {
+            showMessage("没有匹配的文件夹模板规则（请先添加规则并填写模板名）", 4000, "error");
+            return;
+        }
+        try {
+            if (await fileExists(path)) {
+                showMessage(`文件已存在：${path}`, 3000, "error");
+                return;
+            }
+            const raw = await readTextFile(tpl.path);
+            const targetActive: ActiveTemplateFile = {path, text: "", frontmatter: {}, tags: []};
+            const text = (await expandTemplate(raw, plugin, targetActive)).split(CURSOR_MARKER).join("");
+            await writeFile(path, text);
+            statusEl.textContent = `已按模板「${tpl.name}」新建：${path}`;
+            showMessage(`已新建：${path}`, 3000);
+            createPathEl.value = "";
+            try {
+                (plugin as any).openFile?.(path);
+            } catch {
+                // 打开失败不影响已创建文件
+            }
+        } catch (e) {
+            showMessage(`按规则新建失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+    });
     (dialog.element.querySelector("#syfe-tpl-close") as HTMLButtonElement).addEventListener("click", () => dialog.destroy());
     renderList();
+    renderRules();
     if (config.folder) void refresh();
 }

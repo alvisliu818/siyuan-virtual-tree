@@ -23464,3 +23464,22 @@ span.syfe-cm-properties__star {
 /* Markdown 任务搜索框 */
 .syfe-md-tasks__search { width: 210px; min-width: 120px; height: 28px; padding: 2px 8px; }
 .syfe-md-tasks__bar { flex-wrap: wrap; gap: 6px; }
+
+/* Templater：用户脚本、文件夹模板、按规则新建 */
+.syfe-tpl__rules-wrap { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 6px 8px; margin-bottom: 8px; }
+.syfe-tpl__rules-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--b3-theme-on-surface-variant, #807a75); margin-bottom: 4px; }
+.syfe-tpl__rules { max-height: 86px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+.syfe-tpl__rule { display: flex; align-items: center; gap: 6px; }
+.syfe-tpl__rule input.b3-text-field { height: 28px; padding: 2px 8px; font-size: 12px; }
+.syfe-tpl__create { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--b3-border-color); }
+.syfe-tpl__create > span { font-size: 12px; flex: none; color: var(--b3-theme-on-surface-variant, #807a75); }
+.syfe-tpl__create input.b3-text-field { height: 28px; padding: 2px 8px; font-size: 12px; }
+
+/* Hearth 便携包与向导 */
+.syfe-dash-wizard__list { max-height: 360px; overflow: auto; display: flex; flex-direction: column; gap: 2px; margin: 8px 0; padding: 4px; border: 1px solid var(--b3-border-color); border-radius: 6px; }
+.syfe-dash-wizard__row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 5px; cursor: pointer; font-size: 13px; }
+.syfe-dash-wizard__row:hover { background: var(--b3-list-hover); }
+.syfe-dash-wizard__name { flex: none; min-width: 92px; font-weight: 500; }
+.syfe-dash-wizard__hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--b3-theme-on-surface-variant, #807a75); font-size: 12px; }
+.syfe-dash-wizard__tag { flex: none; font-size: 11px; padding: 1px 6px; border-radius: 10px; background: color-mix(in srgb, var(--b3-theme-primary, #3575f0) 14%, transparent); color: var(--b3-theme-primary, #3575f0); }
+.syfe-dash-wizard__tag--muted { background: var(--b3-theme-surface-lighter, rgba(0, 0, 0, .05)); color: var(--b3-theme-on-surface-variant, #807a75); }
