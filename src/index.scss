@@ -4769,6 +4769,32 @@ button.syfe-editor__arrow--exp:hover {
     margin-top: 2px;
 }
 
+/* Hearth 今日习惯卡 */
+.syfe-dash-habit {
+    cursor: pointer;
+}
+
+.syfe-dash-habit-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    margin-right: 4px;
+    border-radius: 5px;
+    font-size: 11px;
+    vertical-align: -3px;
+}
+
+.syfe-dash-habit.is-done .syfe-start__dash-doc {
+    opacity: 0.65;
+    text-decoration: line-through;
+}
+
+.syfe-dash-habits-empty {
+    cursor: pointer;
+}
+
 /* 固定区:网格卡片 */
 .syfe-start__grid {
     display: grid;
@@ -16707,7 +16733,7 @@ span.syfe-cm-properties__star {
 
 .syfe-dlog__summary {
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 6px;
     padding: 8px 0;
     border-top: 1px solid var(--b3-border-color);
@@ -16842,9 +16868,9 @@ span.syfe-cm-properties__star {
 .syfe-dlog__head,
 .syfe-dlog__row {
     display: grid;
-    grid-template-columns: 52px 1fr 46px 46px 62px 68px 1fr 34px;
+    grid-template-columns: 48px 1fr 42px 42px 58px 62px 48px 60px 1fr 32px;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     padding: 5px 6px;
     font-size: 12px;
 }

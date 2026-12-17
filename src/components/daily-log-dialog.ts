@@ -18,7 +18,7 @@ import {
 
 const RANGE_OPTIONS = [7, 14, 30] as const;
 
-type ChartMetric = "weight" | "exerciseMin" | "studyMin" | "expense";
+type ChartMetric = "weight" | "exerciseMin" | "studyMin" | "expense" | "sleepHours" | "waterMl";
 type ChartView = ChartMetric | "all";
 
 const CHART_METRICS: Array<{key: ChartMetric; label: string; unit: string}> = [
@@ -26,7 +26,30 @@ const CHART_METRICS: Array<{key: ChartMetric; label: string; unit: string}> = [
     {key: "exerciseMin", label: "运动", unit: "分钟"},
     {key: "studyMin", label: "学习", unit: "分钟"},
     {key: "expense", label: "支出", unit: "元"},
+    {key: "sleepHours", label: "睡眠", unit: "小时"},
+    {key: "waterMl", label: "饮水", unit: "ml"},
 ];
+
+interface SeriesCell {
+    date: string;
+    weight: number | null;
+    exerciseMin: number;
+    studyMin: number;
+    expense: number;
+    sleepHours: number | null;
+    waterMl: number;
+}
+
+function metricValue(cell: SeriesCell, metric: ChartMetric): number | null {
+    switch (metric) {
+        case "weight": return cell.weight;
+        case "exerciseMin": return cell.exerciseMin;
+        case "studyMin": return cell.studyMin;
+        case "expense": return cell.expense;
+        case "sleepHours": return cell.sleepHours;
+        case "waterMl": return cell.waterMl;
+    }
+}
 
 function escapeHTML(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -38,31 +61,27 @@ function fmt(n: number | null | undefined, suffix = ""): string {
 }
 
 function pointText(n: number, metric: ChartMetric): string {
-    return metric === "weight" ? String(Math.round(n * 10) / 10) : String(Math.round(n));
+    return metric === "weight" || metric === "sleepHours" ? String(Math.round(n * 10) / 10) : String(Math.round(n));
 }
 
 function metricTrend(
-    series: Array<{date: string; weight: number | null; exerciseMin: number; studyMin: number; expense: number}>,
+    series: SeriesCell[],
     metric: ChartMetric,
     width = 680,
     height = 150,
 ): string {
     const meta = CHART_METRICS.find(m => m.key === metric) || CHART_METRICS[0];
     const points = series
-        .map((cell, i) => {
-            const value = metric === "weight"
-                ? cell.weight
-                : metric === "exerciseMin" ? cell.exerciseMin : metric === "studyMin" ? cell.studyMin : cell.expense;
-            return {i, date: cell.date, value};
-        })
-        .filter((p): p is {i: number; date: string; value: number} => p.value !== null && (metric === "weight" || p.value > 0));
+        .map((cell, i) => ({i, date: cell.date, value: metricValue(cell, metric)}))
+        .filter((p): p is {i: number; date: string; value: number} =>
+            p.value !== null && (metric === "weight" || metric === "sleepHours" || p.value > 0));
     if (points.length < 2) {
         return `<div class="syfe-dlog__chart-cell"><div class="syfe-dlog__chart-head"><span>${meta.label}趋势</span></div><div class="syfe-dlog__chart-empty">再记录 1 次${meta.label}，就能看到趋势。</div></div>`;
     }
     const padX = width < 400 ? 28 : 34;
     const padY = height < 130 ? 18 : 24;
     const values = points.map(p => p.value);
-    const min = metric === "weight" ? Math.min(...values) : 0;
+    const min = metric === "weight" || metric === "sleepHours" ? Math.min(...values) : 0;
     const max = Math.max(...values);
     const span = max - min || 1;
     const x = (i: number) => padX + (i / Math.max(1, series.length - 1)) * (width - padX * 2);
@@ -71,7 +90,7 @@ function metricTrend(
     const dots = points.map(p => `<circle cx="${x(p.i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3"><title>${p.date} · ${pointText(p.value, metric)} ${meta.unit}</title></circle>`).join("");
     const grid = [0, 0.5, 1].map(t => {
         const yy = padY + t * (height - padY * 2);
-        const value = metric === "weight"
+        const value = metric === "weight" || metric === "sleepHours"
             ? Math.round((max - t * span) * 10) / 10
             : Math.round(max - t * span);
         return `<line x1="${padX}" y1="${yy}" x2="${width - padX}" y2="${yy}"></line><text x="4" y="${yy + 4}">${value}</text>`;
@@ -94,9 +113,9 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
     let chartMetric: ChartView = "weight";
 
     const dialog = new Dialog({
-        title: "每日记录（体重 / 运动 / 学习 / 支出）",
-        width: "720px",
-        height: "76vh",
+        title: "每日记录（体重 / 运动 / 学习 / 支出 / 睡眠 / 饮水）",
+        width: "900px",
+        height: "78vh",
         content: `<div class="b3-dialog__content syfe-dlog">
             <div class="syfe-dlog__form">
                 <label class="syfe-dlog__field"><span>日期</span><input type="date" class="b3-text-field" data-role="date"></label>
@@ -104,6 +123,8 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 <label class="syfe-dlog__field"><span>运动 分钟</span><input type="number" step="1" min="0" class="b3-text-field" data-role="exercise" placeholder="—"></label>
                 <label class="syfe-dlog__field"><span>学习 分钟</span><input type="number" step="1" min="0" class="b3-text-field" data-role="study" placeholder="—"></label>
                 <label class="syfe-dlog__field"><span>支出 元</span><input type="number" step="0.01" min="0" class="b3-text-field" data-role="expense" placeholder="—"></label>
+                <label class="syfe-dlog__field"><span>睡眠 小时</span><input type="number" step="0.1" min="0" max="24" class="b3-text-field" data-role="sleep" placeholder="—"></label>
+                <label class="syfe-dlog__field"><span>饮水 ml</span><input type="number" step="50" min="0" class="b3-text-field" data-role="water" placeholder="—"></label>
             </div>
             <input class="b3-text-field fn__block syfe-dlog__note" data-role="note" placeholder="备注（可选，一行）">
             <div class="syfe-dlog__actions">
@@ -128,6 +149,8 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
     const exerciseEl = root.querySelector('[data-role="exercise"]') as HTMLInputElement;
     const studyEl = root.querySelector('[data-role="study"]') as HTMLInputElement;
     const expenseEl = root.querySelector('[data-role="expense"]') as HTMLInputElement;
+    const sleepEl = root.querySelector('[data-role="sleep"]') as HTMLInputElement;
+    const waterEl = root.querySelector('[data-role="water"]') as HTMLInputElement;
     const noteEl = root.querySelector('[data-role="note"]') as HTMLInputElement;
     const summaryEl = root.querySelector(".syfe-dlog__summary") as HTMLElement;
     const chartEl = root.querySelector(".syfe-dlog__chart") as HTMLElement;
@@ -141,6 +164,8 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
         exerciseEl.value = entry?.exerciseMin !== undefined ? String(entry.exerciseMin) : "";
         studyEl.value = entry?.studyMin !== undefined ? String(entry.studyMin) : "";
         expenseEl.value = entry?.expense !== undefined ? String(entry.expense) : "";
+        sleepEl.value = entry?.sleepHours !== undefined ? String(entry.sleepHours) : "";
+        waterEl.value = entry?.waterMl !== undefined ? String(entry.waterMl) : "";
         noteEl.value = entry?.note || "";
     };
 
@@ -156,6 +181,8 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
         const prevExercise = prevEntries.reduce((n, e) => n + (e.exerciseMin || 0), 0);
         const prevStudy = prevEntries.reduce((n, e) => n + (e.studyMin || 0), 0);
         const prevExpense = Math.round(prevEntries.reduce((n, e) => n + (e.expense || 0), 0) * 100) / 100;
+        const prevSleep = Math.round(prevEntries.reduce((n, e) => n + (e.sleepHours || 0), 0) * 10) / 10;
+        const prevWater = prevEntries.reduce((n, e) => n + (e.waterMl || 0), 0);
         const deltaText = (label: string, cur: number, prev: number, unit: string) => {
             const d = Math.round((cur - prev) * 100) / 100;
             const sign = d > 0 ? "+" : "";
@@ -169,9 +196,11 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
             <div class="syfe-dlog__stat"><b>${summary.totalExerciseMin}</b><span>运动分钟</span></div>
             <div class="syfe-dlog__stat"><b>${summary.totalStudyMin}</b><span>学习分钟</span></div>
             <div class="syfe-dlog__stat"><b>${summary.totalExpense}</b><span>支出（元）</span></div>
+            <div class="syfe-dlog__stat"><b>${fmt(summary.avgSleepHours, " h")}</b><span>平均睡眠</span></div>
+            <div class="syfe-dlog__stat"><b>${summary.totalWaterMl}</b><span>饮水（ml）</span></div>
             <div class="syfe-dlog__stat"><b>${streak}</b><span>连续记录</span></div>
             <div class="syfe-dlog__delta">${hasPrev
-                ? `<span class="syfe-dlog__delta-label">较前 ${range} 天</span>${deltaText("运动", summary.totalExerciseMin, prevExercise, " 分钟")}${deltaText("学习", summary.totalStudyMin, prevStudy, " 分钟")}${deltaText("支出", summary.totalExpense, prevExpense, " 元")}`
+                ? `<span class="syfe-dlog__delta-label">较前 ${range} 天</span>${deltaText("运动", summary.totalExerciseMin, prevExercise, " 分钟")}${deltaText("学习", summary.totalStudyMin, prevStudy, " 分钟")}${deltaText("支出", summary.totalExpense, prevExpense, " 元")}${deltaText("睡眠", summary.totalSleepHours, prevSleep, " 小时")}${deltaText("饮水", summary.totalWaterMl, prevWater, " ml")}`
                 : `<span class="syfe-dlog__delta-label">前 ${range} 天没有记录，暂无对比</span>`}</div>`;
 
         chartEl.innerHTML = chartMetric === "all"
@@ -196,6 +225,8 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 <span class="syfe-dlog__cell">${cell.studyMin ? cell.studyMin + "′" : ""}</span>
                 <span class="syfe-dlog__cell">${cell.weight !== null ? cell.weight + " kg" : ""}</span>
                 <span class="syfe-dlog__cell">${cell.expense ? cell.expense + " 元" : ""}</span>
+                <span class="syfe-dlog__cell">${cell.sleepHours !== null ? cell.sleepHours + " h" : ""}</span>
+                <span class="syfe-dlog__cell">${cell.waterMl ? cell.waterMl + " ml" : ""}</span>
                 <span class="syfe-dlog__note-cell" title="${escapeHTML(entry?.note || "")}">${escapeHTML(entry?.note || "")}</span>
                 <button class="b3-button b3-button--text syfe-dlog__del" data-role="del" ${entry ? "" : "disabled"}>删</button>
             </div>`;
@@ -204,6 +235,7 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 <span class="syfe-dlog__date">日期</span><span class="syfe-dlog__bars">运动/学习</span>
                 <span class="syfe-dlog__cell">运动</span><span class="syfe-dlog__cell">学习</span>
                 <span class="syfe-dlog__cell">体重</span><span class="syfe-dlog__cell">支出</span>
+                <span class="syfe-dlog__cell">睡眠</span><span class="syfe-dlog__cell">饮水</span>
                 <span class="syfe-dlog__note-cell">备注</span><span></span>
             </div>${rows || '<div class="syfe-dlog__empty">这段时间还没有记录</div>'}`;
 
@@ -231,8 +263,8 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
         }
         const cell = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
         const lines = [
-            ["date", "weight", "exerciseMin", "studyMin", "expense", "note"].map(cell).join(","),
-            ...rows.map(e => [e.date, e.weight ?? "", e.exerciseMin ?? "", e.studyMin ?? "", e.expense ?? "", e.note ?? ""].map(cell).join(",")),
+            ["date", "weight", "exerciseMin", "studyMin", "expense", "sleepHours", "waterMl", "note"].map(cell).join(","),
+            ...rows.map(e => [e.date, e.weight ?? "", e.exerciseMin ?? "", e.studyMin ?? "", e.expense ?? "", e.sleepHours ?? "", e.waterMl ?? "", e.note ?? ""].map(cell).join(",")),
         ];
         const blob = new Blob([`\ufeff${lines.join("\r\n")}`], {type: "text/csv;charset=utf-8"});
         const url = URL.createObjectURL(blob);
@@ -255,6 +287,8 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 exerciseMin: exerciseEl.value ? Number(exerciseEl.value) : undefined,
                 studyMin: studyEl.value ? Number(studyEl.value) : undefined,
                 expense: expenseEl.value ? Number(expenseEl.value) : undefined,
+                sleepHours: sleepEl.value ? Number(sleepEl.value) : undefined,
+                waterMl: waterEl.value ? Number(waterEl.value) : undefined,
                 note: noteEl.value,
             });
             await reload();
