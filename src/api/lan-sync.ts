@@ -3129,7 +3129,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         && scopedBaselineCount > 0
         && localCount <= scopedBaselineCount * 0.25
         && remoteMissingLocal >= scopedBaselineCount * 0.5;
-    if (pushable && !opts.onlyPaths?.length && scopedBaselineCount > 0 && (localCount === 0 || massRemoteDeletion)) {
+    // 只同步选定路径时(preserveFilteredBaseline)不走全量防误删保护:本地扫描本来就只剩选定路径。
+    if (pushable && !opts.preserveFilteredBaseline && scopedBaselineCount > 0 && (localCount === 0 || massRemoteDeletion)) {
         throw new Error(
             `本地同步目录「${localRoot}」只扫描到 ${localCount} 个文件，但同步基线里有 ${scopedBaselineCount} 项，` +
             `其中 ${remoteMissingLocal} 项远端仍存在。若继续，会把它们当成“本机已删除”并清空远端。` +
