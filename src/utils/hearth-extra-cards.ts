@@ -8,8 +8,10 @@ import {getWorkspacePath} from "./system-path";
 import {findRepoRoot, gitLocalStatus} from "../api/git-local";
 import {lookupDictionary} from "./dictionary";
 import {addDays, formatHumanDuration, todayKey} from "../planner/dates";
-import {getCountdowns, getData, getGoals, getTasks} from "../planner/store";
+import {getCountdowns, getData, getGoals, getTasks, addTask, completeTask, setTaskStatus} from "../planner/store";
 import {goalProgress} from "../planner/stats";
+import {bindTimerTarget, pauseTimer, resetTimer, startTimer, stopAndRecord, timerSnapshot} from "../planner/timer";
+import {runDatacoreQuery, runDatacoreScript, dcListHTML, type DatacoreLanguage} from "./datacore-query";
 import {listPluginCommands, rankCommands, runPluginCommand} from "./command-registry";
 import {resolveInstant, type InstantAnswer} from "./instant-answer";
 import {normalizeTag} from "./siyuan-tags";
@@ -30,7 +32,9 @@ import {
     PET_MOOD_LABELS,
     PET_SPECIES,
     PET_SPECIES_LABELS,
+    isPetNight,
     petMood,
+    petResolvedColors,
     petSpriteHTML,
     type PetSpecies,
 } from "./hearth-pet";
@@ -113,8 +117,21 @@ const LS = {
     fileviewPath: "syfe-extra-fileview-path-v1",
     embedPath: "syfe-extra-embed-path-v1",
     slideshowPath: "syfe-extra-slideshow-path-v1",
+    slideshowMode: "syfe-extra-slideshow-mode-v1",
+    slideshowImages: "syfe-extra-slideshow-images-v1",
+    slideshowInterval: "syfe-extra-slideshow-interval-v1",
+    slideshowPlay: "syfe-extra-slideshow-play-v1",
+    slideshowOrder: "syfe-extra-slideshow-order-v1",
+    datacoreLang: "syfe-extra-datacore-lang-v1",
+    datacoreQuery: "syfe-extra-datacore-query-v1",
+    datacorePageSize: "syfe-extra-datacore-page-v1",
+    leafView: "syfe-extra-leaf-view-v1",
+    leafFile: "syfe-extra-leaf-file-v1",
+    leafHideHeader: "syfe-extra-leaf-hide-header-v1",
+    operonTab: "syfe-extra-operon-tab-v1",
     pet: "syfe-extra-pet-v1",
     petCfg: "syfe-extra-pet-cfg-v1",
+    petMeta: "syfe-extra-pet-meta-v1",
 };
 
 function defaultDailyPath(): string {
@@ -352,11 +369,38 @@ function embedHTML(): string {
 
 function slideshowHTML(): string {
     const path = readLS(LS.slideshowPath);
-    return `<div class="syfe-extra-inline">
-        <input class="b3-text-field fn__flex-1" data-extra-field="slideshowPath" placeholder="Markdown 路径（用 --- 或 # 标题分页）" value="${escAttr(path)}">
-        <button class="b3-button b3-button--outline" data-extra-action="slideshow-start">开始演示</button>
+    const mode = readLS(LS.slideshowMode, "md") === "images" ? "images" : "md";
+    const images = readLS(LS.slideshowImages);
+    const play = readLS(LS.slideshowPlay, "auto");
+    const order = readLS(LS.slideshowOrder, "path");
+    const interval = readLS(LS.slideshowInterval, "5");
+    return `<div class="syfe-extra-slideshow-cfg">
+        <select class="b3-select" data-extra-field="slideshowMode">
+            <option value="md"${mode === "md" ? " selected" : ""}>Markdown 演示</option>
+            <option value="images"${mode === "images" ? " selected" : ""}>图片轮播</option>
+        </select>
+        <select class="b3-select" data-extra-field="slideshowPlay">
+            <option value="auto"${play === "auto" ? " selected" : ""}>定时轮播</option>
+            <option value="manual"${play === "manual" ? " selected" : ""}>手动翻页</option>
+            <option value="daily"${play === "daily" ? " selected" : ""}>每日一张</option>
+        </select>
+        <select class="b3-select" data-extra-field="slideshowOrder">
+            <option value="path"${order === "path" ? " selected" : ""}>按路径排序</option>
+            <option value="name"${order === "name" ? " selected" : ""}>按文件名排序</option>
+            <option value="random"${order === "random" ? " selected" : ""}>随机顺序</option>
+        </select>
+        <label class="syfe-extra-slide-interval">间隔 <input type="number" class="b3-text-field" min="2" max="120" data-extra-field="slideshowInterval" value="${escAttr(interval)}"> 秒</label>
     </div>
-    <div class="syfe-start__dash-empty">按 <code>---</code> 或 <code># / ##</code> 标题拆分为幻灯片，支持 ← → 与 Esc</div>`;
+    <div class="syfe-extra-inline" data-slideshow-row="md" style="${mode === "images" ? "display:none" : ""}">
+        <input class="b3-text-field fn__flex-1" data-extra-field="slideshowPath" placeholder="Markdown 路径（用 --- 或 # 标题分页）" value="${escAttr(path)}">
+    </div>
+    <div data-slideshow-row="images" style="${mode === "md" ? "display:none" : ""}">
+        <textarea class="b3-text-field syfe-extra-slideshow-images" data-extra-field="slideshowImages" rows="3" placeholder="每行一个图片路径/URL，或写 assets/文件夹/ 自动收集图片">${esc(images)}</textarea>
+    </div>
+    <div class="syfe-extra-inline">
+        <button class="b3-button b3-button--outline" data-extra-action="slideshow-start">开始演示 / 轮播</button>
+        <span class="syfe-start__dash-empty">Markdown 按 <code>---</code> 或 <code># / ##</code> 分页；图片支持文件夹、本地图片与 URL，← → 切换、Esc 退出</span>
+    </div>`;
 }
 
 function templatesHTML(): string {
@@ -367,16 +411,52 @@ function templatesHTML(): string {
     </div>`;
 }
 
-interface PetStoredState {lastPetted: number; pets: number}
-interface PetStoredCfg {name: string; species: PetSpecies}
+interface PetStoredState {lastPetted: number; pets: number; pettedDay?: string; pettedToday?: number}
+type PetAccessoryId = "none" | "hat" | "bow" | "scarf" | "crown";
+interface PetStoredCfg {
+    name: string;
+    species: PetSpecies;
+    bodyColor?: string;
+    accentColor?: string;
+    nightEnabled?: boolean;
+    nightStart?: string;
+    nightEnd?: string;
+    accessory?: PetAccessoryId;
+}
+interface PetMetaStored {seen: string[]; claimed: Record<string, boolean>}
+const PET_ACCESSORIES: Array<{id: PetAccessoryId; label: string; emoji: string; minLevel: number}> = [
+    {id: "none", label: "不佩戴", emoji: "", minLevel: 1},
+    {id: "hat", label: "小礼帽", emoji: "🎩", minLevel: 1},
+    {id: "bow", label: "蝴蝶结", emoji: "🎀", minLevel: 2},
+    {id: "scarf", label: "围巾", emoji: "🧣", minLevel: 3},
+    {id: "crown", label: "小皇冠", emoji: "👑", minLevel: 5},
+];
 let petPulseCache: {today: number; sinceLastMs: number | null; streak: number; loaded: boolean} = {
     today: 0, sinceLastMs: null, streak: 0, loaded: false,
 };
 
+function validPetHex(v: unknown): string | undefined {
+    return typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v) ? v : undefined;
+}
+
+function validClock(v: unknown, fallback: string): string {
+    return typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : fallback;
+}
+
 function petCfg(): PetStoredCfg {
     const raw = readJSON<any>(LS.petCfg, null);
     const species = PET_SPECIES.includes(raw?.species) ? raw.species as PetSpecies : "cat";
-    return {name: String(raw?.name || PET_DEFAULT_NAME), species};
+    const accessory = PET_ACCESSORIES.some(a => a.id === raw?.accessory) ? raw.accessory as PetAccessoryId : "none";
+    return {
+        name: String(raw?.name || PET_DEFAULT_NAME),
+        species,
+        bodyColor: validPetHex(raw?.bodyColor),
+        accentColor: validPetHex(raw?.accentColor),
+        nightEnabled: raw?.nightEnabled === true,
+        nightStart: validClock(raw?.nightStart, "22:00"),
+        nightEnd: validClock(raw?.nightEnd, "07:00"),
+        accessory,
+    };
 }
 
 function petState(): PetStoredState {
@@ -384,7 +464,36 @@ function petState(): PetStoredState {
     return {
         lastPetted: Number(raw?.lastPetted) || 0,
         pets: Number(raw?.pets) || 0,
+        pettedDay: typeof raw?.pettedDay === "string" ? raw.pettedDay : undefined,
+        pettedToday: Number(raw?.pettedToday) || 0,
     };
+}
+
+function petMeta(): PetMetaStored {
+    const raw = readJSON<any>(LS.petMeta, null);
+    const seen = Array.isArray(raw?.seen) ? raw.seen.filter((s: any) => PET_SPECIES.includes(s)) : [];
+    const claimed = raw?.claimed && typeof raw.claimed === "object" ? raw.claimed : {};
+    return {seen: Array.from(new Set(seen)) as string[], claimed};
+}
+
+function recordPetSpecies(species: PetSpecies): PetMetaStored {
+    const meta = petMeta();
+    if (!meta.seen.includes(species)) {
+        meta.seen.push(species);
+        writeJSON(LS.petMeta, meta);
+    }
+    return meta;
+}
+
+function petLevelOf(st: PetStoredState): {level: number; xp: number; next: number} {
+    const level = Math.floor(st.pets / 10) + 1;
+    return {level, xp: st.pets % 10, next: 10};
+}
+
+function petAccessoryHTML(cfg: PetStoredCfg, level: number): string {
+    const acc = PET_ACCESSORIES.find(a => a.id === (cfg.accessory || "none"));
+    if (!acc || acc.id === "none" || level < acc.minLevel) return "";
+    return `<span class="syfe-extra-pet-accessory" title="${escAttr(acc.label)}">${acc.emoji}</span>`;
 }
 
 function parseSiyuanTime(s: unknown): number | null {
@@ -404,25 +513,30 @@ function petHTML(): string {
     const cfg = petCfg();
     const st = petState();
     const p = petPulseCache;
+    const night = isPetNight(cfg);
     const mood = petMood({
         today: p.today,
         sinceLastMs: p.loaded ? p.sinceLastMs : 0,
         pettedMsAgo: st.lastPetted ? Date.now() - st.lastPetted : null,
+        night,
     });
     const displayName = cfg.name.trim() || PET_SPECIES_LABELS[cfg.species];
-    const level = Math.floor(st.pets / 10) + 1;
+    const {level, xp, next} = petLevelOf(st);
+    const colors = petResolvedColors(cfg.species, {body: cfg.bodyColor, accent: cfg.accentColor});
     const meta = p.loaded
-        ? `今日活跃 ${p.today} 篇 · 连续 ${p.streak} 天`
+        ? `今日活跃 ${p.today} 篇 · 连续 ${p.streak} 天${night ? " · 夜间模式" : ""}`
         : "正在感知文档活跃度…";
     return `<div id="syfe-extra-pet" class="syfe-extra-pet">
-        <div class="syfe-extra-pet-avatar">${petSpriteHTML(cfg.species, mood)}</div>
+        <div class="syfe-extra-pet-avatar">${petSpriteHTML(cfg.species, mood, colors)}${petAccessoryHTML(cfg, level)}</div>
         <div class="syfe-extra-pet-info">
-            <div class="syfe-extra-pet-head"><b>${esc(displayName)}</b><span>Lv.${level} · ${PET_MOOD_LABELS[mood]}</span></div>
+            <div class="syfe-extra-pet-head"><b>${esc(displayName)}</b><span>Lv.${level} · ${PET_MOOD_LABELS[mood]}${night ? " · 夜间" : ""}</span></div>
+            <div class="syfe-extra-pet-xp" title="经验 ${xp}/${next}"><span style="width:${Math.round(xp / next * 100)}%"></span></div>
             <div class="syfe-extra-pet-meta">${esc(meta)}</div>
             <div class="syfe-extra-pet-actions">
                 <button class="b3-button b3-button--outline" data-extra-action="pet-pet">摸摸</button>
-                <button class="b3-button b3-button--text" data-extra-action="pet-config">换宠物</button>
-                <span class="syfe-start__dash-time">已互动 ${st.pets} 次</span>
+                <button class="b3-button b3-button--outline" data-extra-action="pet-house">宠物小屋</button>
+                <button class="b3-button b3-button--text" data-extra-action="pet-config">设置</button>
+                <span class="syfe-start__dash-time">已互动 ${st.pets} 次 · ${xp}/${next} XP</span>
             </div>
         </div>
     </div>`;
@@ -464,19 +578,191 @@ async function refreshPet(): Promise<void> {
     } catch {
         petPulseCache = {...petPulseCache, loaded: false};
     }
+    recordPetSpecies(petCfg().species);
     const host = document.getElementById("syfe-extra-pet");
     if (host) host.outerHTML = petHTML();
 }
 
+function petQuestList(): Array<{id: string; title: string; cur: number; target: number; reward: number}> {
+    const st = petState();
+    const today = todayKey();
+    const pettedToday = st.pettedDay === today ? (st.pettedToday || 0) : 0;
+    const p = petPulseCache;
+    return [
+        {id: "pet-once", title: "摸摸宠物 1 次", cur: Math.min(1, pettedToday), target: 1, reward: 3},
+        {id: "active-1", title: "今日活跃 1 篇文档", cur: Math.min(1, p.today), target: 1, reward: 3},
+        {id: "active-3", title: "今日活跃 3 篇文档", cur: Math.min(3, p.today), target: 3, reward: 5},
+        {id: "streak-3", title: "连续活跃 3 天", cur: Math.min(3, p.streak), target: 3, reward: 5},
+    ];
+}
+
+function openPetHouseDialog(): void {
+    const dlg = new Dialog({
+        title: "宠物小屋 · Vault Pet",
+        width: "620px",
+        content: `<div class="b3-dialog__content syfe-pet-house"><div data-pet-house-nav></div><div data-pet-house-body></div></div>`,
+    });
+    const root = dlg.element;
+    const navEl = root.querySelector("[data-pet-house-nav]") as HTMLElement;
+    const bodyEl = root.querySelector("[data-pet-house-body]") as HTMLElement;
+    const tabs: Array<{id: string; label: string}> = [
+        {id: "overview", label: "概况"}, {id: "quests", label: "任务"},
+        {id: "dex", label: "图鉴"}, {id: "badges", label: "徽章"},
+        {id: "wardrobe", label: "衣橱"}, {id: "stats", label: "统计"},
+    ];
+    let tab = "overview";
+    const render = () => {
+        const cfg = petCfg();
+        const st = petState();
+        const meta = petMeta();
+        const p = petPulseCache;
+        const night = isPetNight(cfg);
+        const mood = petMood({
+            today: p.today, sinceLastMs: p.loaded ? p.sinceLastMs : 0,
+            pettedMsAgo: st.lastPetted ? Date.now() - st.lastPetted : null, night,
+        });
+        const {level, xp, next} = petLevelOf(st);
+        const colors = petResolvedColors(cfg.species, {body: cfg.bodyColor, accent: cfg.accentColor});
+        const displayName = cfg.name.trim() || PET_SPECIES_LABELS[cfg.species];
+        navEl.innerHTML = `<div class="syfe-pet-house__tabs">${tabs.map(t => `<button class="b3-button b3-button--text${t.id === tab ? " is-active" : ""}" data-pet-house-tab="${t.id}">${t.label}</button>`).join("")}<button class="b3-button b3-button--text syfe-pet-house__close" data-pet-house-close>关闭</button></div>`;
+        let body = "";
+        if (tab === "overview") {
+            body = `<div class="syfe-pet-house__overview">
+                <div class="syfe-pet-house__avatar">${petSpriteHTML(cfg.species, mood, colors)}${petAccessoryHTML(cfg, level)}</div>
+                <div class="syfe-pet-house__card">
+                    <div class="syfe-pet-house__name">${esc(displayName)} <span>Lv.${level} · ${PET_MOOD_LABELS[mood]}${night ? " · 夜间" : ""}</span></div>
+                    <div class="syfe-extra-pet-xp"><span style="width:${Math.round(xp / next * 100)}%"></span></div>
+                    <div class="syfe-start__dash-empty">经验 ${xp}/${next} · 已互动 ${st.pets} 次 · 连续活跃 ${p.loaded ? p.streak : "…"} 天 · 图鉴 ${meta.seen.length}/${PET_SPECIES.length}</div>
+                    <div class="syfe-extra-inline">
+                        <button class="b3-button b3-button--outline" data-pet-house-pet>摸摸</button>
+                        <button class="b3-button b3-button--outline" data-extra-action="pet-config">宠物设置</button>
+                        <button class="b3-button b3-button--text" data-extra-action="open-planner">打开规划器</button>
+                    </div>
+                </div>
+            </div>`;
+        } else if (tab === "quests") {
+            const today = todayKey();
+            const quests = petQuestList();
+            body = `<div class="syfe-pet-house__quests">${quests.map(q => {
+                const claimed = !!meta.claimed[`${today}:${q.id}`];
+                const done = q.cur >= q.target;
+                return `<div class="syfe-pet-house__quest${claimed ? " is-claimed" : ""}${done ? " is-done" : ""}">
+                    <div><b>${esc(q.title)}</b><span>${q.cur}/${q.target} · 奖励 +${q.reward} XP</span></div>
+                    <div class="syfe-extra-progress"><span style="width:${Math.round(q.cur / q.target * 100)}%"></span></div>
+                    <button class="b3-button b3-button--outline" data-pet-quest="${q.id}"${claimed || !done ? " disabled" : ""}>${claimed ? "已领取" : done ? "领取奖励" : "进行中"}</button>
+                </div>`;
+            }).join("")}</div>`;
+        } else if (tab === "dex") {
+            body = `<div class="syfe-pet-house__dex">${PET_SPECIES.map(sp => {
+                const seen = meta.seen.includes(sp);
+                const c = sp === cfg.species ? colors : petResolvedColors(sp, null);
+                return `<div class="syfe-pet-house__dexcard${seen ? "" : " is-locked"}">
+                    <div class="syfe-pet-house__dexavatar">${petSpriteHTML(sp, seen ? "content" : "sleepy", c)}</div>
+                    <b>${PET_SPECIES_LABELS[sp]}</b>
+                    <span>${seen ? "已解锁" : "未遇见"}</span>
+                </div>`;
+            }).join("")}</div><div class="syfe-start__dash-empty">切换物种并保存即可在图鉴中解锁。</div>`;
+        } else if (tab === "badges") {
+            const badges = [
+                {icon: "🐾", label: "初次见面", desc: "互动 1 次", ok: st.pets >= 1},
+                {icon: "💛", label: "十次互动", desc: "互动 10 次", ok: st.pets >= 10},
+                {icon: "💯", label: "百次陪伴", desc: "互动 100 次", ok: st.pets >= 100},
+                {icon: "🔥", label: "坚持三天", desc: "连续活跃 3 天", ok: p.loaded && p.streak >= 3},
+                {icon: "🌟", label: "坚持一周", desc: "连续活跃 7 天", ok: p.loaded && p.streak >= 7},
+                {icon: "📖", label: "收藏家", desc: "图鉴解锁 3 种", ok: meta.seen.length >= 3},
+                {icon: "🌙", label: "夜猫子", desc: "开启夜间时段", ok: !!cfg.nightEnabled},
+                {icon: "👑", label: "满级伙伴", desc: "达到 Lv.5", ok: level >= 5},
+            ];
+            body = `<div class="syfe-pet-house__badges">${badges.map(b => `<div class="syfe-pet-house__badge${b.ok ? "" : " is-locked"}"><i>${b.icon}</i><b>${b.label}</b><span>${b.desc}</span></div>`).join("")}</div>`;
+        } else if (tab === "wardrobe") {
+            body = `<div class="syfe-pet-house__wardrobe">${PET_ACCESSORIES.map(a => {
+                const locked = level < a.minLevel;
+                const active = (cfg.accessory || "none") === a.id;
+                return `<button class="syfe-pet-house__wear${active ? " is-active" : ""}${locked ? " is-locked" : ""}" data-pet-accessory="${a.id}"${locked ? " disabled" : ""}>
+                    <i>${a.emoji || "∅"}</i><b>${a.label}</b><span>${locked ? `Lv.${a.minLevel} 解锁` : active ? "佩戴中" : "点击佩戴"}</span>
+                </button>`;
+            }).join("")}</div>`;
+        } else {
+            const today = todayKey();
+            const pettedToday = st.pettedDay === today ? (st.pettedToday || 0) : 0;
+            body = `<div class="syfe-extra-kvgrid syfe-pet-house__stats">
+                <div><b>Lv.${level}</b><span>等级</span></div>
+                <div><b>${xp}/${next}</b><span>当前经验</span></div>
+                <div><b>${st.pets}</b><span>累计互动</span></div>
+                <div><b>${pettedToday}</b><span>今日摸摸</span></div>
+                <div><b>${p.loaded ? p.today : "…"}</b><span>今日活跃文档</span></div>
+                <div><b>${p.loaded ? p.streak : "…"}</b><span>连续活跃天数</span></div>
+                <div><b>${meta.seen.length}/${PET_SPECIES.length}</b><span>图鉴解锁</span></div>
+                <div><b>${cfg.nightEnabled ? `${cfg.nightStart}-${cfg.nightEnd}` : "关闭"}</b><span>夜间时段</span></div>
+            </div>`;
+        }
+        bodyEl.innerHTML = body;
+    };
+    root.addEventListener("click", (ev) => {
+        const t = ev.target as HTMLElement;
+        const tabBtn = t.closest("[data-pet-house-tab]") as HTMLElement | null;
+        if (tabBtn) { tab = tabBtn.dataset.petHouseTab || "overview"; render(); return; }
+        if (t.closest("[data-pet-house-close]")) { dlg.destroy(); return; }
+        if (t.closest("[data-pet-house-pet]")) {
+            const st = petState();
+            const today = todayKey();
+            if (st.pettedDay !== today) { st.pettedDay = today; st.pettedToday = 0; }
+            st.lastPetted = Date.now();
+            st.pets += 1;
+            st.pettedToday = (st.pettedToday || 0) + 1;
+            writeJSON(LS.pet, st);
+            const host = document.getElementById("syfe-extra-pet");
+            if (host) host.outerHTML = petHTML();
+            render();
+            return;
+        }
+        const questBtn = t.closest("[data-pet-quest]") as HTMLButtonElement | null;
+        if (questBtn) {
+            const q = petQuestList().find(x => x.id === questBtn.dataset.petQuest);
+            if (!q) return;
+            const today = todayKey();
+            const meta = petMeta();
+            const key = `${today}:${q.id}`;
+            if (meta.claimed[key] || q.cur < q.target) return;
+            meta.claimed[key] = true;
+            writeJSON(LS.petMeta, meta);
+            const st = petState();
+            st.pets += q.reward;
+            writeJSON(LS.pet, st);
+            showMessage(`领取奖励：+${q.reward} XP`, 2200, "info");
+            const host = document.getElementById("syfe-extra-pet");
+            if (host) host.outerHTML = petHTML();
+            render();
+            return;
+        }
+        const wearBtn = t.closest("[data-pet-accessory]") as HTMLButtonElement | null;
+        if (wearBtn && !wearBtn.disabled) {
+            const id = wearBtn.dataset.petAccessory as PetAccessoryId;
+            if (!PET_ACCESSORIES.some(a => a.id === id)) return;
+            const cfgRaw = readJSON<any>(LS.petCfg, {});
+            writeJSON(LS.petCfg, {...cfgRaw, ...petCfg(), accessory: id});
+            const host = document.getElementById("syfe-extra-pet");
+            if (host) host.outerHTML = petHTML();
+            render();
+        }
+    });
+    render();
+}
+
 function openPetConfigDialog(): void {
     const cur = petCfg();
+    const colors = petResolvedColors(cur.species, {body: cur.bodyColor, accent: cur.accentColor});
     const dlg = new Dialog({
         title: "宠物设置",
-        width: "420px",
+        width: "460px",
         content: `<div class="b3-dialog__content syfe-pet-dialog">
             <label class="syfe-jira-row"><span>名字</span><input class="b3-text-field fn__flex-1" id="syfe-pet-name" value="${escAttr(cur.name)}" placeholder="${escAttr(PET_DEFAULT_NAME)}" /></label>
             <label class="syfe-jira-row"><span>物种</span><select class="b3-select" id="syfe-pet-species">${PET_SPECIES.map(sp => `<option value="${sp}"${sp === cur.species ? " selected" : ""}>${PET_SPECIES_LABELS[sp]}</option>`).join("")}</select></label>
-            <div class="syfe-start__dash-empty">宠物心情由今日文档活跃度与最近一次文档改动时间派生：0 篇无聊、1 篇满足、2 篇开心、3 篇以上超兴奋；超过 6 小时没有改动会犯困；「摸摸」可让宠物保持开心 30 分钟。</div>
+            <label class="syfe-jira-row"><span>主体颜色</span><input type="color" id="syfe-pet-color-body" value="${escAttr(colors.body)}"></label>
+            <label class="syfe-jira-row"><span>点缀颜色</span><input type="color" id="syfe-pet-color-accent" value="${escAttr(colors.accent)}"></label>
+            <label class="syfe-jira-row"><span>配饰</span><select class="b3-select" id="syfe-pet-accessory">${PET_ACCESSORIES.map(a => `<option value="${a.id}"${a.id === (cur.accessory || "none") ? " selected" : ""}>${a.emoji} ${a.label}${a.minLevel > 1 ? `（Lv.${a.minLevel} 解锁）` : ""}</option>`).join("")}</select></label>
+            <label class="syfe-jira-row"><span>夜间时段</span><span class="syfe-extra-inline"><input type="checkbox" id="syfe-pet-night-on"${cur.nightEnabled ? " checked" : ""}><input type="time" class="b3-text-field" id="syfe-pet-night-start" value="${escAttr(cur.nightStart || "22:00")}"><span>至</span><input type="time" class="b3-text-field" id="syfe-pet-night-end" value="${escAttr(cur.nightEnd || "07:00")}"></span></label>
+            <div class="syfe-start__dash-empty">宠物心情由今日文档活跃度与最近一次文档改动时间派生：0 篇无聊、1 篇满足、2 篇开心、3 篇以上超兴奋；超过 6 小时没有改动或处于夜间时段会犯困；「摸摸」可让宠物保持开心 30 分钟。支持自定义配色、夜间时段、配饰，以及宠物小屋的日常任务 / 图鉴 / 徽章 / 衣橱 / 统计。</div>
             <div class="syfe-jira-bar">
                 <button class="b3-button b3-button--outline" id="syfe-pet-save">保存</button>
                 <button class="b3-button b3-button--cancel" id="syfe-pet-cancel">取消</button>
@@ -488,12 +774,306 @@ function openPetConfigDialog(): void {
     root.querySelector("#syfe-pet-save")?.addEventListener("click", () => {
         const name = (root.querySelector("#syfe-pet-name") as HTMLInputElement).value.trim() || PET_DEFAULT_NAME;
         const species = (root.querySelector("#syfe-pet-species") as HTMLSelectElement).value as PetSpecies;
-        writeJSON(LS.petCfg, {name, species: PET_SPECIES.includes(species) ? species : "cat"});
+        const bodyColor = (root.querySelector("#syfe-pet-color-body") as HTMLInputElement).value;
+        const accentColor = (root.querySelector("#syfe-pet-color-accent") as HTMLInputElement).value;
+        const accessory = (root.querySelector("#syfe-pet-accessory") as HTMLSelectElement).value as PetAccessoryId;
+        const nightEnabled = (root.querySelector("#syfe-pet-night-on") as HTMLInputElement).checked;
+        const nightStart = (root.querySelector("#syfe-pet-night-start") as HTMLInputElement).value || "22:00";
+        const nightEnd = (root.querySelector("#syfe-pet-night-end") as HTMLInputElement).value || "07:00";
+        const next: PetStoredCfg = {
+            name, species: PET_SPECIES.includes(species) ? species : "cat",
+            bodyColor: validPetHex(bodyColor), accentColor: validPetHex(accentColor),
+            accessory: PET_ACCESSORIES.some(a => a.id === accessory) ? accessory : "none",
+            nightEnabled, nightStart: validClock(nightStart, "22:00"), nightEnd: validClock(nightEnd, "07:00"),
+        };
+        writeJSON(LS.petCfg, next);
+        recordPetSpecies(next.species);
         dlg.destroy();
         const host = document.getElementById("syfe-extra-pet");
         if (host) host.outerHTML = petHTML();
         void refreshPet();
     });
+}
+
+// —— Datacore 卡片 ——
+
+function datacoreHTML(): string {
+    const lang = readLS(LS.datacoreLang, "query");
+    const query = readLS(LS.datacoreQuery, "@page");
+    const pageSize = readLS(LS.datacorePageSize, "0");
+    const langs: Array<[string, string]> = [["query", "查询"], ["js", "JS 脚本"], ["jsx", "JSX 脚本"], ["ts", "TS 脚本"], ["tsx", "TSX 脚本"]];
+    return `<div class="syfe-dc-card">
+        <div class="syfe-extra-inline syfe-dc-bar">
+            <select class="b3-select" data-extra-field="datacoreLang">${langs.map(([v, label]) => `<option value="${v}"${v === lang ? " selected" : ""}>${label}</option>`).join("")}</select>
+            <label class="syfe-extra-slide-interval">分页 <input type="number" class="b3-text-field" min="0" max="500" data-extra-field="datacorePageSize" value="${escAttr(pageSize)}"></label>
+            <button class="b3-button b3-button--outline" data-extra-action="datacore-run">运行</button>
+        </div>
+        <textarea class="b3-text-field syfe-dc-input" data-extra-field="datacoreQuery" rows="3" spellcheck="false" placeholder="@page and #project / @task and !$completed；脚本可用 dc.useQuery、dc.List、dc.Table、dc.Link">${esc(query)}</textarea>
+        <div id="syfe-extra-datacore" class="syfe-dc-result"><div class="syfe-start__dash-empty">输入 Datacore 查询或脚本后点击运行</div></div>
+    </div>`;
+}
+
+async function runDatacoreCard(plugin: any, auto = false): Promise<void> {
+    const langEl = document.querySelector("[data-extra-field='datacoreLang']") as HTMLSelectElement | null;
+    const inputEl = document.querySelector("[data-extra-field='datacoreQuery']") as HTMLTextAreaElement | null;
+    const pageEl = document.querySelector("[data-extra-field='datacorePageSize']") as HTMLInputElement | null;
+    const lang = (langEl?.value || readLS(LS.datacoreLang, "query")) as DatacoreLanguage;
+    const source = (inputEl?.value ?? readLS(LS.datacoreQuery, "")).trim();
+    const pageSize = Math.max(0, Math.min(500, Number(pageEl?.value ?? readLS(LS.datacorePageSize, "0")) || 0));
+    if (inputEl) writeLS(LS.datacoreQuery, inputEl.value);
+    writeLS(LS.datacoreLang, lang);
+    writeLS(LS.datacorePageSize, String(pageSize));
+    const host = document.getElementById("syfe-extra-datacore");
+    if (!host) return;
+    if (!source) {
+        host.innerHTML = `<div class="syfe-start__dash-empty">请输入 Datacore 查询或脚本</div>`;
+        return;
+    }
+    if (!plugin || typeof plugin.scanProperties !== "function") {
+        host.innerHTML = `<div class="syfe-start__dash-empty">属性索引服务不可用</div>`;
+        return;
+    }
+    if (!auto) host.innerHTML = `<div class="syfe-start__dash-empty">运行中…</div>`;
+    try {
+        const scanned = await plugin.scanProperties();
+        const notes = Array.isArray(scanned?.notes) ? scanned.notes : [];
+        if (lang === "query") {
+            const res = runDatacoreQuery(source, notes);
+            if (res.error) {
+                host.innerHTML = `<div class="syfe-dc-error">查询解析失败：${esc(res.error)}</div><pre class="syfe-extra-pre">${esc(source)}</pre>`;
+                return;
+            }
+            host.innerHTML = `<div class="syfe-dc-meta">命中 ${res.rows.length} 条 · 扫描 ${notes.length} 篇</div>${dcListHTML(res.rows, {paging: pageSize > 0 ? pageSize : false})}`;
+            return;
+        }
+        const res = await runDatacoreScript(source, lang, notes);
+        if (res.error) {
+            host.innerHTML = `<div class="syfe-dc-error">脚本运行失败：${esc(res.error)}</div>`;
+            return;
+        }
+        host.innerHTML = `<div class="syfe-dc-meta">${lang.toUpperCase()} 脚本 · 扫描 ${notes.length} 篇</div><div class="syfe-dc-out">${res.html}</div>`;
+    } catch (e) {
+        host.innerHTML = `<div class="syfe-dc-error">运行失败：${esc((e as Error)?.message || e)}</div>`;
+    }
+}
+
+// —— Operon 工作台（任务 / 看板 / 日程 / 计时器） ——
+
+function operonFmtClock(sec: number): string {
+    const total = Math.max(0, Math.floor(sec));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+function operonPriorityIcon(p: number): string {
+    return p >= 3 ? "🔴" : p === 2 ? "🟠" : p === 1 ? "🟡" : "⚪";
+}
+
+const OPERON_TABS: Array<{id: string; label: string}> = [
+    {id: "todo", label: "任务"}, {id: "board", label: "看板"}, {id: "schedule", label: "日程"}, {id: "timer", label: "计时器"},
+];
+
+function operonTabsHTML(active: string): string {
+    return `<div class="syfe-operon-tabs">${OPERON_TABS.map(t => `<button class="b3-button b3-button--text${t.id === active ? " is-active" : ""}" data-extra-action="operon-tab" data-tab="${t.id}">${t.label}</button>`).join("")}<span class="fn__flex-1"></span><button class="b3-button b3-button--text" data-extra-action="operon-planner">打开规划器</button></div>`;
+}
+
+function operonTaskRowHTML(t: any, opts: {checkbox?: boolean; move?: boolean} = {}): string {
+    const meta = [t.due ? `📅 ${t.due}${t.dueTime ? " " + t.dueTime : ""}` : "", Number(t.priority) > 0 ? operonPriorityIcon(Number(t.priority)) : ""].filter(Boolean).join(" ");
+    const check = opts.checkbox ? `<button class="syfe-operon-check" data-extra-action="operon-toggle" data-task-id="${escAttr(t.id)}" title="${t.status === "done" ? "标记未完成" : "标记完成"}">${t.status === "done" ? "☑" : "☐"}</button>` : "";
+    let move = "";
+    if (opts.move) {
+        const idx = ["todo", "doing", "done"].indexOf(t.status);
+        move = `<span class="syfe-operon-move">
+            ${idx > 0 ? `<button class="syfe-operon-mini" data-extra-action="operon-move" data-task-id="${escAttr(t.id)}" data-status="${["todo", "doing", "done"][idx - 1]}" title="移到上一列">←</button>` : ""}
+            ${idx < 2 ? `<button class="syfe-operon-mini" data-extra-action="operon-move" data-task-id="${escAttr(t.id)}" data-status="${["todo", "doing", "done"][idx + 1]}" title="移到下一列">→</button>` : ""}
+        </span>`;
+    }
+    return `<div class="syfe-operon-task${t.status === "done" ? " is-done" : ""}">${check}<span class="syfe-operon-task__title">${esc(t.title)}</span>${meta ? `<span class="syfe-operon-task__meta">${meta}</span>` : ""}${move}</div>`;
+}
+
+function operonInnerHTML(tab: string): string {
+    const tasks = getTasks();
+    const today = todayKey();
+    if (tab === "board") {
+        const cols: Array<{id: string; label: string}> = [{id: "todo", label: "待办"}, {id: "doing", label: "进行中"}, {id: "done", label: "已完成"}];
+        const add = `<div class="syfe-extra-inline syfe-operon-add"><input class="b3-text-field fn__flex-1" data-operon-input data-operon-placeholder placeholder="添加任务，回车或点击 + 创建"><button class="b3-button b3-button--outline" data-extra-action="operon-add">＋ 新建</button></div>`;
+        return `${add}<div class="syfe-operon-board">${cols.map(c => {
+            const list = tasks.filter(t => t.status === c.id).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+            const shown = c.id === "done" ? list.slice(0, 8) : list.slice(0, 20);
+            return `<div class="syfe-operon-col" data-status="${c.id}"><div class="syfe-operon-col__head"><b>${c.label}</b><span>${list.length}</span></div>
+                ${shown.map(t => operonTaskRowHTML(t, {move: true})).join("") || `<div class="syfe-start__dash-empty">空</div>`}</div>`;
+        }).join("")}</div>`;
+    }
+    if (tab === "schedule") {
+        const overdue = tasks.filter(t => t.status !== "done" && t.due && t.due < today).slice(0, 6);
+        const days = [0, 1, 2, 3].map(offset => {
+            const key = addDays(today, offset);
+            const dayTasks = tasks.filter(t => t.status !== "done" && t.due === key);
+            const specials = getCountdowns().filter(c => (c.repeatYearly ? c.date.slice(5) === key.slice(5) : c.date === key));
+            return `<div class="syfe-operon-day"><div class="syfe-operon-day__head"><b>${offset === 0 ? "今天" : offset === 1 ? "明天" : key.slice(5)}</b><span>${key}</span></div>
+                ${dayTasks.map(t => operonTaskRowHTML(t, {checkbox: true})).join("")}
+                ${specials.map(c => `<div class="syfe-operon-task"><span class="syfe-operon-task__title">${esc(c.icon || "📅")} ${esc(c.title)}</span></div>`).join("")}
+                ${!dayTasks.length && !specials.length ? `<div class="syfe-start__dash-empty">无安排</div>` : ""}</div>`;
+        }).join("");
+        return `${overdue.length ? `<div class="syfe-operon-overdue"><b>已逾期</b>${overdue.map(t => operonTaskRowHTML(t, {checkbox: true})).join("")}</div>` : ""}<div class="syfe-operon-schedule">${days}</div>`;
+    }
+    if (tab === "timer") {
+        const snap = timerSnapshot();
+        const clock = operonFmtClock(snap.mode === "stopwatch" ? snap.elapsed : snap.remaining);
+        const task = snap.taskId ? tasks.find(t => t.id === snap.taskId) : null;
+        const modeLabel = snap.mode === "pomodoro" ? (snap.phase === "focus" ? "番茄专注" : "番茄休息") : snap.mode === "countdown" ? "倒计时" : "正计时";
+        const data = getData();
+        const today = todayKey();
+        const todaySec = (Array.isArray(data.sessions) ? data.sessions : []).filter(s => s.dateKey === today).reduce((n, s) => n + (s.seconds || 0), 0);
+        return `<div class="syfe-operon-timer">
+            <div class="syfe-operon-timer__label">${esc(modeLabel)}${snap.running ? " · 运行中" : " · 已暂停"}</div>
+            <div class="syfe-operon-timer__clock" id="syfe-extra-operon-clock">${clock}</div>
+            <div class="syfe-start__dash-time">${task ? `绑定任务：${esc(task.title)}` : "未绑定任务"} · 今日专注 ${esc(formatHumanDuration(todaySec))}</div>
+            <div class="syfe-extra-inline">
+                <button class="b3-button b3-button--outline" data-extra-action="operon-timer-toggle">${snap.running ? "暂停" : "开始"}</button>
+                <button class="b3-button b3-button--outline" data-extra-action="operon-timer-reset">重置</button>
+                <button class="b3-button b3-button--text" data-extra-action="operon-timer-stop">结束并记录</button>
+            </div>
+            <div class="syfe-extra-inline">
+                <select class="b3-select fn__flex-1" id="syfe-operon-task-select">
+                    <option value="">选择要绑定的任务…</option>
+                    ${tasks.filter(t => t.status !== "done").map(t => `<option value="${escAttr(t.id)}"${snap.taskId === t.id ? " selected" : ""}>${esc(t.title)}</option>`).join("")}
+                </select>
+                <button class="b3-button b3-button--outline" data-extra-action="operon-bind">绑定</button>
+            </div>
+        </div>`;
+    }
+    const open = tasks.filter(t => t.status !== "done");
+    const sorted = open.slice().sort((a, b) => {
+        const ad = a.due || "9999-99-99";
+        const bd = b.due || "9999-99-99";
+        if (ad !== bd) return ad < bd ? -1 : 1;
+        return (Number(b.priority) || 0) - (Number(a.priority) || 0);
+    }).slice(0, 18);
+    return `<div class="syfe-extra-inline syfe-operon-add"><input class="b3-text-field fn__flex-1" data-operon-input placeholder="添加任务，回车或点击 + 创建"><button class="b3-button b3-button--outline" data-extra-action="operon-add">＋ 新建</button></div>
+        <div class="syfe-operon-list">${sorted.map(t => operonTaskRowHTML(t, {checkbox: true})).join("") || `<div class="syfe-start__dash-empty">没有未完成任务，写一条开始吧</div>`}</div>
+        ${open.length > sorted.length ? `<div class="syfe-start__dash-empty">还有 ${open.length - sorted.length} 条，打开规划器查看全部</div>` : ""}`;
+}
+
+function operonCardHTML(): string {
+    const tab = readLS(LS.operonTab, "todo");
+    const active = OPERON_TABS.some(t => t.id === tab) ? tab : "todo";
+    return `<div id="syfe-extra-operon" class="syfe-operon" data-tab="${active}">${operonTabsHTML(active)}<div data-operon-body>${operonInnerHTML(active)}</div></div>`;
+}
+
+function rerenderOperon(): void {
+    const root = document.getElementById("syfe-extra-operon");
+    if (!root) return;
+    const tab = OPERON_TABS.some(t => t.id === root.dataset.tab) ? root.dataset.tab || "todo" : "todo";
+    root.dataset.tab = tab;
+    root.innerHTML = `${operonTabsHTML(tab)}<div data-operon-body>${operonInnerHTML(tab)}</div>`;
+}
+
+let operonTicker: number | null = null;
+function ensureOperonTicker(): void {
+    if (operonTicker != null) return;
+    operonTicker = window.setInterval(() => {
+        const clockEl = document.getElementById("syfe-extra-operon-clock");
+        if (!clockEl) {
+            if (operonTicker != null) { window.clearInterval(operonTicker); operonTicker = null; }
+            return;
+        }
+        const snap = timerSnapshot();
+        clockEl.textContent = operonFmtClock(snap.mode === "stopwatch" ? snap.elapsed : snap.remaining);
+        const label = clockEl.previousElementSibling as HTMLElement | null;
+        if (label && label.classList.contains("syfe-operon-timer__label")) {
+            const modeLabel = snap.mode === "pomodoro" ? (snap.phase === "focus" ? "番茄专注" : "番茄休息") : snap.mode === "countdown" ? "倒计时" : "正计时";
+            label.textContent = `${modeLabel}${snap.running ? " · 运行中" : " · 已暂停"}`;
+        }
+    }, 1000);
+}
+
+// —— 视图嵌入（Leaf） ——
+
+const LEAF_VIEWS: Array<[string, string]> = [
+    ["folders", "文件夹"], ["document", "文档预览"], ["outline", "文档大纲"], ["links", "双链统计"], ["tasks", "未完成任务"],
+];
+
+function leafHTML(): string {
+    const view = readLS(LS.leafView, "folders");
+    const file = readLS(LS.leafFile);
+    const hide = readLS(LS.leafHideHeader) === "1";
+    return `<div class="syfe-extra-leaf">
+        <div class="syfe-extra-inline syfe-leaf-cfg">
+            <select class="b3-select" data-extra-field="leafView">${LEAF_VIEWS.map(([v, label]) => `<option value="${v}"${v === view ? " selected" : ""}>${label}</option>`).join("")}</select>
+            <input class="b3-text-field fn__flex-1" data-extra-field="leafFile" placeholder="文档路径（如 /data/notes/demo.md）" value="${escAttr(file)}">
+            <label class="syfe-extra-slide-interval"><input type="checkbox" data-extra-field="leafHideHeader"${hide ? " checked" : ""}> 隐藏标题栏</label>
+            <button class="b3-button b3-button--outline" data-extra-action="leaf-refresh">刷新</button>
+        </div>
+        <div id="syfe-extra-leaf" class="syfe-leaf-host"><div class="syfe-start__dash-empty">正在加载视图…</div></div>
+    </div>`;
+}
+
+async function loadLeafView(): Promise<void> {
+    const host = document.getElementById("syfe-extra-leaf");
+    if (!host) return;
+    const view = readLS(LS.leafView, "folders");
+    const path = readLS(LS.leafFile).trim();
+    const hide = readLS(LS.leafHideHeader) === "1";
+    const head = (title: string) => hide ? "" : `<div class="syfe-leaf-head"><b>${esc(title)}</b></div>`;
+    host.innerHTML = `<div class="syfe-start__dash-empty">加载中…</div>`;
+    try {
+        if (view === "document") {
+            if (!path) { host.innerHTML = `<div class="syfe-start__dash-empty">填写文档路径后点击刷新，例如 notes/demo.md</div>`; return; }
+            const text = await readTextFile(path);
+            let html = `<pre class="syfe-extra-pre">${esc(text.slice(0, 4000))}</pre>`;
+            try {
+                await ensureSiyuanLute();
+                const Lute = (window as any).Lute;
+                if (Lute && typeof Lute.Md2HTML === "function") html = String(Lute.Md2HTML(text) || html);
+            } catch { /* fallback pre */ }
+            host.innerHTML = `${head(basename(path))}<div class="syfe-leaf-doc" data-extra-action="leaf-open" data-path="${escAttr(path)}">${html}</div>
+                <div class="syfe-start__dash-empty">点击文档内容在标签页打开：${esc(path)}</div>`;
+            return;
+        }
+        if (view === "outline") {
+            if (!path) { host.innerHTML = `<div class="syfe-start__dash-empty">填写文档路径后点击刷新以提取大纲</div>`; return; }
+            const text = await readTextFile(path);
+            const rows: string[] = [];
+            text.split(/\r?\n/).forEach((line, i) => {
+                const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+                if (m) rows.push(`<div class="syfe-start__dash-row" data-extra-action="leaf-open" data-path="${escAttr(path)}" data-line="${i + 1}" style="padding-left:${(m[1].length - 1) * 14}px"><span class="syfe-start__dash-doc">${esc(m[2])}</span><span class="syfe-start__dash-time">H${m[1].length}</span></div>`);
+            });
+            host.innerHTML = `${head(`大纲 · ${basename(path)}`)}${rows.join("") || `<div class="syfe-start__dash-empty">没有 Markdown 标题</div>`}`;
+            return;
+        }
+        if (view === "links") {
+            const [counts, tops] = await Promise.all([
+                querySQL("SELECT COUNT(*) AS n FROM refs"),
+                querySQL("SELECT b.id AS id, b.content AS content, b.hpath AS hpath, COUNT(*) AS n FROM refs r JOIN blocks b ON b.id = r.root_id GROUP BY r.root_id ORDER BY n DESC LIMIT 10"),
+            ]);
+            const total = Number(counts?.[0]?.n) || 0;
+            const rows = (tops || []).map((r: any) => `<div class="syfe-start__dash-row" data-extra-action="folder-open" data-doc-id="${escAttr(String(r.id || ""))}"><span class="syfe-start__dash-doc">${esc(String(r.content || r.hpath || r.id || "").slice(0, 60))}</span><span class="syfe-start__dash-time">${Number(r.n) || 0} 次</span></div>`).join("");
+            host.innerHTML = `${head("双链统计")}<div class="syfe-extra-kvgrid"><div><b>${total}</b><span>引用总数</span></div><div><b>${(tops || []).length}</b><span>热门文档</span></div></div>${rows || `<div class="syfe-start__dash-empty">暂无引用</div>`}`;
+            return;
+        }
+        if (view === "tasks") {
+            const tasks = getTasks().filter(t => t.status !== "done").slice(0, 20);
+            host.innerHTML = `${head("未完成任务")}${tasks.map(t => operonTaskRowHTML(t, {checkbox: true})).join("") || `<div class="syfe-start__dash-empty">没有未完成任务</div>`}`;
+            return;
+        }
+        const rows = await querySQL("SELECT id, content, hpath FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT 600");
+        const map = new Map<string, {count: number; docId: string; title: string}>();
+        for (const r of rows || []) {
+            const hpath = String(r?.hpath || "");
+            const segs = hpath.split("/").filter(Boolean);
+            const folder = segs.length > 1 ? segs[0] : "根目录";
+            if (!map.has(folder)) map.set(folder, {count: 0, docId: String(r?.id || ""), title: String(r?.content || "")});
+            map.get(folder)!.count++;
+        }
+        const list = Array.from(map.entries()).sort((a, b) => b[1].count - a[1].count).slice(0, 12);
+        host.innerHTML = `${head("文件夹")}${list.map(([name, info]) => `<div class="syfe-start__dash-row" data-extra-action="folder-open" data-doc-id="${escAttr(info.docId)}" title="${escAttr(info.title)}"><span class="syfe-start__dash-doc">📁 ${esc(name)}</span><span class="syfe-start__dash-time">${info.count} 篇</span></div>`).join("") || `<div class="syfe-start__dash-empty">还没有文档</div>`}`;
+    } catch (e) {
+        host.innerHTML = `<div class="syfe-start__dash-empty">视图加载失败：${esc((e as Error)?.message || e)}</div>`;
+    }
 }
 
 export function extraCardHTML(key: string, plugin: any): string {
@@ -524,6 +1104,9 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "slideshow": return slideshowHTML();
         case "templates": return templatesHTML();
         case "pet": return petHTML();
+        case "datacore": return datacoreHTML();
+        case "operon": return operonCardHTML();
+        case "leafview": return leafHTML();
         default: return "";
     }
 }
@@ -745,6 +1328,15 @@ export async function refreshHearthExtraCards(plugin: any): Promise<void> {
     if (document.querySelector("[data-extra-field='search']")) void runSearch(plugin);
     if (document.querySelector("#syfe-extra-jira")) void refreshJira(false);
     if (document.querySelector("#syfe-extra-pet")) void refreshPet();
+    if (document.querySelector("#syfe-extra-leaf")) void loadLeafView();
+    if (document.querySelector("#syfe-extra-datacore") && readLS(LS.datacoreQuery, "").trim()) {
+        const host = document.getElementById("syfe-extra-datacore");
+        if (host && host.dataset.autorun !== "1") {
+            host.dataset.autorun = "1";
+            void runDatacoreCard(plugin, true);
+        }
+    }
+    if (document.querySelector("#syfe-extra-operon")) ensureOperonTicker();
     if (plugin) {
         void loadSrs(plugin);
         void loadGit();
@@ -921,8 +1513,69 @@ async function runSearch(plugin?: any): Promise<void> {
     }
 }
 
+let slideshowTimer: number | null = null;
+let slideshowKeyHandler: ((ev: KeyboardEvent) => void) | null = null;
+
 function closeSlideshow(): void {
+    if (slideshowTimer != null) {
+        window.clearInterval(slideshowTimer);
+        slideshowTimer = null;
+    }
+    if (slideshowKeyHandler) {
+        window.removeEventListener("keydown", slideshowKeyHandler, true);
+        slideshowKeyHandler = null;
+    }
     document.querySelectorAll(".syfe-hearth-slideshow").forEach(el => el.remove());
+}
+
+function isImageFile(name: string): boolean {
+    return /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(String(name || "").split(/[?#]/)[0] || "");
+}
+
+function mediaSrcForPath(raw: string): string {
+    const value = String(raw || "").trim();
+    if (/^(https?:|data:|blob:)/i.test(value)) return value;
+    let p = value.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (p.startsWith("data/")) p = p.slice(5);
+    return `${window.location.origin}/${p.split("/").map(seg => encodeURIComponent(seg)).join("/")}`;
+}
+
+async function collectImageSlides(raw: string): Promise<Array<{src: string; caption: string}>> {
+    const lines = raw.split(/\r?\n|,/).map(s => s.trim()).filter(Boolean);
+    const out: Array<{src: string; caption: string}> = [];
+    const seen = new Set<string>();
+    const add = (src: string, caption: string) => {
+        if (!src || seen.has(src)) return;
+        seen.add(src);
+        out.push({src, caption});
+    };
+    for (const line of lines) {
+        if (/^https?:\/\//i.test(line) || /^data:/i.test(line)) {
+            const clean = line.split(/[?#]/)[0];
+            add(line, basename(clean) || line);
+            continue;
+        }
+        if (isImageFile(line)) {
+            const p = toKernelPath(line);
+            add(mediaSrcForPath(p), basename(p));
+            continue;
+        }
+        // 文件夹：从思源 assets 表收集图片
+        const folder = line.replace(/^folder:/i, "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/^data\//, "").replace(/\/+$/, "");
+        if (!folder) continue;
+        const safe = folder.replace(/'/g, "''");
+        try {
+            const rows = await querySQL(`SELECT path, name FROM assets WHERE path LIKE '${safe}/%' ORDER BY path LIMIT 500`);
+            for (const r of rows || []) {
+                const path = String(r?.path || "");
+                if (!isImageFile(path)) continue;
+                add(mediaSrcForPath(path), String(r?.name || basename(path)));
+            }
+        } catch {
+            // 单个文件夹失败不影响其余条目
+        }
+    }
+    return out;
 }
 
 function splitSlides(text: string): string[] {
@@ -941,7 +1594,116 @@ function splitSlides(text: string): string[] {
     return [raw.trim()];
 }
 
+async function startImageSlideshow(): Promise<void> {
+    const modeEl = document.querySelector("[data-extra-field='slideshowImages']") as HTMLTextAreaElement | null;
+    const raw = ((modeEl?.value ?? readLS(LS.slideshowImages)) || "").trim();
+    writeLS(LS.slideshowImages, raw);
+    if (!raw) {
+        showMessage("请先填写图片路径、URL 或 assets 文件夹", 2500, "info");
+        return;
+    }
+    let slides = await collectImageSlides(raw);
+    if (!slides.length) {
+        showMessage("没有找到图片：请填写图片路径、URL，或 assets 下的文件夹路径", 4000, "error");
+        return;
+    }
+    const playSel = document.querySelector("[data-extra-field='slideshowPlay']") as HTMLSelectElement | null;
+    const orderSel = document.querySelector("[data-extra-field='slideshowOrder']") as HTMLSelectElement | null;
+    const intervalEl = document.querySelector("[data-extra-field='slideshowInterval']") as HTMLInputElement | null;
+    const play = playSel?.value || readLS(LS.slideshowPlay, "auto");
+    const order = orderSel?.value || readLS(LS.slideshowOrder, "path");
+    const intervalSec = Math.max(2, Math.min(120, Number(intervalEl?.value || readLS(LS.slideshowInterval, "5")) || 5));
+    writeLS(LS.slideshowPlay, play);
+    writeLS(LS.slideshowOrder, order);
+    writeLS(LS.slideshowInterval, String(intervalSec));
+    if (order === "name") slides = slides.slice().sort((a, b) => a.caption.localeCompare(b.caption, "zh-CN"));
+    else if (order === "random") {
+        slides = slides.slice();
+        for (let i = slides.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [slides[i], slides[j]] = [slides[j], slides[i]];
+        }
+    } else slides = slides.slice().sort((a, b) => a.src.localeCompare(b.src));
+    const now = new Date();
+    const dayOfYear = Math.floor((now.getTime() - new Date(now.getFullYear(), 0, 0).getTime()) / 86400000);
+    let index = play === "daily" ? ((dayOfYear % slides.length) + slides.length) % slides.length : 0;
+    let playing = play === "auto";
+    closeSlideshow();
+    const overlay = document.createElement("div");
+    overlay.className = "syfe-hearth-slideshow syfe-hearth-slideshow--images";
+    overlay.innerHTML = `<div class="syfe-hearth-slideshow__stage syfe-hearth-slideshow__stage--image">
+        <img class="syfe-hearth-slideshow__img" data-slide-img alt="">
+        <div class="syfe-hearth-slideshow__caption" data-slide-caption></div>
+        <button class="syfe-hearth-slideshow__nav is-prev" data-slide-prev title="上一张">‹</button>
+        <button class="syfe-hearth-slideshow__nav is-next" data-slide-next title="下一张">›</button>
+        <div class="syfe-hearth-slideshow__bar">
+            <button class="b3-button b3-button--text" data-slide-prev>← 上一张</button>
+            <span data-slide-count></span>
+            <button class="b3-button b3-button--text" data-slide-next>下一张 →</button>
+            <button class="b3-button b3-button--text" data-slide-play></button>
+            <button class="b3-button b3-button--text" data-slide-close>退出 (Esc)</button>
+        </div>
+    </div>`;
+    document.body.appendChild(overlay);
+    const img = overlay.querySelector("[data-slide-img]") as HTMLImageElement;
+    const caption = overlay.querySelector("[data-slide-caption]") as HTMLElement;
+    const countEl = overlay.querySelector("[data-slide-count]") as HTMLElement;
+    const playBtn = overlay.querySelector("[data-slide-play]") as HTMLElement;
+    const stopAuto = () => {
+        if (slideshowTimer != null) {
+            window.clearInterval(slideshowTimer);
+            slideshowTimer = null;
+        }
+    };
+    const draw = () => {
+        const item = slides[index];
+        img.src = item.src;
+        img.alt = item.caption;
+        caption.textContent = item.caption;
+        countEl.textContent = `${index + 1} / ${slides.length}`;
+        playBtn.textContent = playing ? "暂停" : "播放";
+        overlay.classList.remove("is-fade");
+        void overlay.offsetWidth;
+        overlay.classList.add("is-fade");
+    };
+    const go = (delta: number) => {
+        index = (index + delta + slides.length) % slides.length;
+        draw();
+    };
+    const syncPlay = () => {
+        if (playing) {
+            stopAuto();
+            slideshowTimer = window.setInterval(() => go(1), intervalSec * 1000);
+        } else stopAuto();
+        playBtn.textContent = playing ? "暂停" : "播放";
+    };
+    const onKey = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape") closeSlideshow();
+        else if (ev.key === "ArrowRight" || ev.key === "PageDown") { ev.preventDefault(); go(1); }
+        else if (ev.key === "ArrowLeft" || ev.key === "PageUp") { ev.preventDefault(); go(-1); }
+        else if (ev.key === " ") { ev.preventDefault(); playing = !playing; syncPlay(); }
+    };
+    slideshowKeyHandler = onKey;
+    window.addEventListener("keydown", onKey, true);
+    overlay.addEventListener("click", (ev) => {
+        const t = ev.target as HTMLElement;
+        if (t.closest("[data-slide-prev]")) go(-1);
+        else if (t.closest("[data-slide-next]")) go(1);
+        else if (t.closest("[data-slide-play]")) { playing = !playing; syncPlay(); }
+        else if (t.closest("[data-slide-close]") || t === overlay) closeSlideshow();
+    });
+    draw();
+    syncPlay();
+}
+
 async function startSlideshow(): Promise<void> {
+    const modeEl = document.querySelector("[data-extra-field='slideshowMode']") as HTMLSelectElement | null;
+    const mode = modeEl?.value || readLS(LS.slideshowMode, "md");
+    writeLS(LS.slideshowMode, mode === "images" ? "images" : "md");
+    if (mode === "images") {
+        await startImageSlideshow();
+        return;
+    }
     const input = document.querySelector("[data-extra-field='slideshowPath']") as HTMLInputElement | null;
     const path = (input?.value || readLS(LS.slideshowPath) || "").trim();
     if (!path) {
@@ -1001,7 +1763,6 @@ async function startSlideshow(): Promise<void> {
     const onKey = (ev: KeyboardEvent) => {
         if (ev.key === "Escape") {
             closeSlideshow();
-            window.removeEventListener("keydown", onKey, true);
         } else if (ev.key === "ArrowRight" || ev.key === "PageDown" || ev.key === " ") {
             ev.preventDefault();
             go(1);
@@ -1010,15 +1771,13 @@ async function startSlideshow(): Promise<void> {
             go(-1);
         }
     };
+    slideshowKeyHandler = onKey;
     window.addEventListener("keydown", onKey, true);
     overlay.addEventListener("click", (ev) => {
         const t = ev.target as HTMLElement;
         if (t.closest("[data-slide-prev]")) go(-1);
         else if (t.closest("[data-slide-next]")) go(1);
-        else if (t.closest("[data-slide-close]") || t === overlay) {
-            closeSlideshow();
-            window.removeEventListener("keydown", onKey, true);
-        }
+        else if (t.closest("[data-slide-close]") || t === overlay) closeSlideshow();
     });
     draw();
 }
@@ -1039,6 +1798,23 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     else if (key === "fileviewPath") writeLS(LS.fileviewPath, field.value);
     else if (key === "embedPath") writeLS(LS.embedPath, field.value);
     else if (key === "slideshowPath") writeLS(LS.slideshowPath, field.value);
+    else if (key === "slideshowImages") writeLS(LS.slideshowImages, field.value);
+    else if (key === "slideshowInterval") writeLS(LS.slideshowInterval, field.value);
+    else if (key === "slideshowPlay") writeLS(LS.slideshowPlay, field.value);
+    else if (key === "slideshowOrder") writeLS(LS.slideshowOrder, field.value);
+    else if (key === "slideshowMode") {
+        const mode = field.value === "images" ? "images" : "md";
+        writeLS(LS.slideshowMode, mode);
+        document.querySelectorAll<HTMLElement>("[data-slideshow-row]").forEach(row => {
+            row.style.display = row.dataset.slideshowRow === mode ? "" : "none";
+        });
+    }
+    else if (key === "datacoreLang") writeLS(LS.datacoreLang, field.value);
+    else if (key === "datacoreQuery") writeLS(LS.datacoreQuery, field.value);
+    else if (key === "datacorePageSize") writeLS(LS.datacorePageSize, field.value);
+    else if (key === "leafView") { writeLS(LS.leafView, field.value); if (document.querySelector("#syfe-extra-leaf")) void loadLeafView(); }
+    else if (key === "leafFile") writeLS(LS.leafFile, field.value);
+    else if (key === "leafHideHeader") { writeLS(LS.leafHideHeader, (field as HTMLInputElement).checked ? "1" : ""); if (document.querySelector("#syfe-extra-leaf")) void loadLeafView(); }
     return true;
 }
 
@@ -1088,7 +1864,39 @@ export function handleHearthExtraKeydown(e: KeyboardEvent, plugin?: any): boolea
         void loadEmbed();
         return true;
     }
+    if (target?.matches?.("[data-operon-input]")) {
+        e.preventDefault();
+        operonAddTask(plugin);
+        return true;
+    }
+    if (target?.matches?.("[data-extra-field='leafFile']")) {
+        e.preventDefault();
+        void loadLeafView();
+        return true;
+    }
+    if (target?.matches?.("[data-extra-field='datacoreQuery']") && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        void runDatacoreCard(plugin);
+        return true;
+    }
     return false;
+}
+
+function operonAddTask(plugin: any): void {
+    const input = document.querySelector("[data-operon-input]") as HTMLInputElement | null;
+    const title = (input?.value || "").trim();
+    if (!title) return;
+    if (!plugin) {
+        showMessage("规划器服务不可用", 2500, "error");
+        return;
+    }
+    try {
+        addTask(plugin, {title});
+        if (input) input.value = "";
+        rerenderOperon();
+    } catch (e) {
+        showMessage(`新建任务失败：${(e as Error)?.message || e}`, 3000, "error");
+    }
 }
 
 export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
@@ -1271,8 +2079,11 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     if (action === "pet-pet") {
         const st = petState();
         const before = Math.floor(st.pets / 10) + 1;
+        const today = todayKey();
+        if (st.pettedDay !== today) { st.pettedDay = today; st.pettedToday = 0; }
         st.lastPetted = Date.now();
         st.pets += 1;
+        st.pettedToday = (st.pettedToday || 0) + 1;
         writeJSON(LS.pet, st);
         const after = Math.floor(st.pets / 10) + 1;
         const cfg = petCfg();
@@ -1283,6 +2094,112 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "pet-config") {
         openPetConfigDialog();
+        return true;
+    }
+    if (action === "pet-house") {
+        openPetHouseDialog();
+        return true;
+    }
+    if (action === "datacore-run") {
+        void runDatacoreCard(plugin);
+        return true;
+    }
+    if (action === "datacore-open") {
+        const path = el.dataset.path || "";
+        const line = Number(el.dataset.line) || 0;
+        if (path) {
+            try {
+                if (line && typeof plugin?.openFileAtLine === "function") plugin.openFileAtLine(path, line);
+                else void plugin?.openFile?.(path);
+            } catch (err) {
+                showMessage(`打开失败：${(err as Error)?.message || err}`, 3000, "error");
+            }
+        }
+        return true;
+    }
+    if (action === "operon-tab") {
+        const tab = el.dataset.tab || "todo";
+        writeLS(LS.operonTab, tab);
+        const root = document.getElementById("syfe-extra-operon");
+        if (root) root.dataset.tab = tab;
+        rerenderOperon();
+        return true;
+    }
+    if (action === "operon-add") {
+        operonAddTask(plugin);
+        return true;
+    }
+    if (action === "operon-toggle") {
+        const id = el.dataset.taskId || "";
+        const task = getTasks().find(t => t.id === id);
+        if (task && plugin) {
+            try {
+                if (task.status === "done") setTaskStatus(plugin, id, "todo");
+                else completeTask(plugin, id, true);
+                rerenderOperon();
+            } catch (e) {
+                showMessage(`更新任务失败：${(e as Error)?.message || e}`, 3000, "error");
+            }
+        }
+        return true;
+    }
+    if (action === "operon-move") {
+        const id = el.dataset.taskId || "";
+        const status = el.dataset.status;
+        if (id && status && ["todo", "doing", "done"].includes(status) && plugin) {
+            try {
+                setTaskStatus(plugin, id, status as any);
+                rerenderOperon();
+            } catch (e) {
+                showMessage(`移动任务失败：${(e as Error)?.message || e}`, 3000, "error");
+            }
+        }
+        return true;
+    }
+    if (action === "operon-timer-toggle") {
+        const snap = timerSnapshot();
+        if (snap.running) pauseTimer();
+        else startTimer();
+        rerenderOperon();
+        return true;
+    }
+    if (action === "operon-timer-reset") {
+        resetTimer();
+        rerenderOperon();
+        return true;
+    }
+    if (action === "operon-timer-stop") {
+        stopAndRecord();
+        rerenderOperon();
+        return true;
+    }
+    if (action === "operon-bind") {
+        const sel = document.querySelector("#syfe-operon-task-select") as HTMLSelectElement | null;
+        if (sel?.value) {
+            bindTimerTarget({taskId: sel.value});
+            rerenderOperon();
+        }
+        return true;
+    }
+    if (action === "operon-planner") {
+        runLangKey(plugin, "openPlanner");
+        return true;
+    }
+    if (action === "leaf-refresh") {
+        void loadLeafView();
+        return true;
+    }
+    if (action === "leaf-open") {
+        const path = el.dataset.path || "";
+        const line = Number(el.dataset.line) || 0;
+        if (path) {
+            try {
+                if (line && typeof plugin?.openFileAtLine === "function") plugin.openFileAtLine(path, line);
+                else void plugin?.openFile?.(path);
+            } catch (err) {
+                showMessage(`打开失败：${(err as Error)?.message || err}`, 3000, "error");
+            }
+        }
         return true;
     }
     return false;

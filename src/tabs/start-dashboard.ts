@@ -1084,6 +1084,74 @@ const DASH_LAYOUT_STORAGE = "syfe-dashboard-layout-v1";
 const DASH_FREE_STORAGE = "syfe-dashboard-free-v1";
 const DASH_PANELS_STORAGE = "syfe-dashboard-panels-v1";
 
+interface DashPanelAppearance {
+    bgMode: "none" | "color" | "image" | "url" | "wallpaper";
+    bgColor: string;
+    bgUrl: string;
+    bgOpacity: number;
+    bgBlur: number;
+    bannerMode: boolean;
+    bannerHeight: number;
+    wallpaperStyle: "classic" | "expressive";
+    cardOpacity: number;
+    cardBlur: number;
+    cardRadius: number;
+}
+const DEFAULT_DASH_APPEARANCE: DashPanelAppearance = {
+    bgMode: "none", bgColor: "#1f2937", bgUrl: "", bgOpacity: 0.35, bgBlur: 0,
+    bannerMode: false, bannerHeight: 180, wallpaperStyle: "classic",
+    cardOpacity: 1, cardBlur: 0, cardRadius: 8,
+};
+
+function normalizeDashAppearance(raw: any): DashPanelAppearance {
+    const modes: DashPanelAppearance["bgMode"][] = ["none", "color", "image", "url", "wallpaper"];
+    const styles: DashPanelAppearance["wallpaperStyle"][] = ["classic", "expressive"];
+    const num = (v: any, fallback: number, min: number, max: number) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+    };
+    return {
+        bgMode: modes.includes(raw?.bgMode) ? raw.bgMode : "none",
+        bgColor: typeof raw?.bgColor === "string" && /^#[0-9a-fA-F]{3,8}$/.test(raw.bgColor) ? raw.bgColor : DEFAULT_DASH_APPEARANCE.bgColor,
+        bgUrl: typeof raw?.bgUrl === "string" ? raw.bgUrl.slice(0, 2000) : "",
+        bgOpacity: num(raw?.bgOpacity, DEFAULT_DASH_APPEARANCE.bgOpacity, 0, 1),
+        bgBlur: num(raw?.bgBlur, DEFAULT_DASH_APPEARANCE.bgBlur, 0, 30),
+        bannerMode: raw?.bannerMode === true,
+        bannerHeight: num(raw?.bannerHeight, DEFAULT_DASH_APPEARANCE.bannerHeight, 60, 520),
+        wallpaperStyle: styles.includes(raw?.wallpaperStyle) ? raw.wallpaperStyle : "classic",
+        cardOpacity: num(raw?.cardOpacity, DEFAULT_DASH_APPEARANCE.cardOpacity, 0.3, 1),
+        cardBlur: num(raw?.cardBlur, DEFAULT_DASH_APPEARANCE.cardBlur, 0, 24),
+        cardRadius: num(raw?.cardRadius, DEFAULT_DASH_APPEARANCE.cardRadius, 0, 28),
+    };
+}
+
+function resolveDashBgImage(raw: string): string {
+    const url = raw.trim();
+    if (!url) return "";
+    if (/^(https?:|data:|blob:|file:)/i.test(url)) return url;
+    let p = url.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (p.startsWith("data/")) p = p.slice(5);
+    return `${window.location.origin}/${p.split("/").map(segment => encodeURIComponent(segment)).join("/")}`;
+}
+
+function dashBgLayerHTML(ap: DashPanelAppearance): string {
+    if (ap.bgMode === "none") return "";
+    let cls = "";
+    let css = "";
+    if (ap.bgMode === "color") {
+        css = `background:${ap.bgColor};`;
+    } else if (ap.bgMode === "wallpaper") {
+        cls = `is-wallpaper is-${ap.wallpaperStyle}`;
+    } else {
+        const url = resolveDashBgImage(ap.bgUrl).replace(/["\\\n\r]/g, "");
+        if (!url) return "";
+        cls = "is-image";
+        css = `background-image:url("${url}");background-size:cover;background-position:center;background-repeat:no-repeat;`;
+    }
+    const blur = ap.bgBlur > 0 ? `filter:blur(${ap.bgBlur}px);transform:scale(1.06);` : "";
+    return `<div class="syfe-dash-bg${ap.bannerMode ? " is-banner" : ""}" aria-hidden="true"><div class="syfe-dash-bg__layer ${cls}" style="${css}opacity:${ap.bgOpacity};${blur}"></div></div>`;
+}
+
 interface DashLayoutItem {
     key: string;
     hidden: boolean;
@@ -1264,6 +1332,9 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {key: "slideshow", title: "幻灯片", hint: "Markdown 演示", wide: true, body: (p) => extraCardHTML("slideshow", p)},
     {key: "templates", title: "模板与快捷入口", hint: "模板库 / 快速添加 / 命令面板", wide: true, body: (p) => extraCardHTML("templates", p)},
     {key: "pet", title: "宠物", hint: "桌面小宠物，投喂涨经验", body: (p) => extraCardHTML("pet", p)},
+    {key: "datacore", title: "Datacore 查询", hint: "查询语法 / JS 脚本 / 实时列表", wide: true, body: (p) => extraCardHTML("datacore", p)},
+    {key: "operon", title: "任务工作台", hint: "任务 · 看板 · 日程 · 计时器", wide: true, body: (p) => extraCardHTML("operon", p)},
+    {key: "leafview", title: "视图嵌入", hint: "文件夹 / 文档 / 大纲 / 双链 / 任务", wide: true, body: (p) => extraCardHTML("leafview", p)},
 ];
 
 function defaultDashLayout(): DashLayoutItem[] {
@@ -1321,6 +1392,7 @@ interface DashPanel {
     name: string;
     cards: DashLayoutItem[];
     free: FreeLayoutState;
+    appearance: DashPanelAppearance;
 }
 
 interface DashPanelsState {
@@ -1347,6 +1419,7 @@ function loadPanelsState(): DashPanelsState {
                     name: (rawName || "未命名面板").slice(0, 30),
                     cards: normalizeLayoutItems(p.cards),
                     free: normalizeFreeState(p.free),
+                    appearance: normalizeDashAppearance(p.appearance),
                 });
             }
         }
@@ -1366,7 +1439,7 @@ function loadPanelsState(): DashPanelsState {
     }
     return {
         activeId: "default",
-        panels: [{id: "default", name: "默认面板", cards: legacyLayout, free: legacyFree}],
+        panels: [{id: "default", name: "默认面板", cards: legacyLayout, free: legacyFree, appearance: {...DEFAULT_DASH_APPEARANCE}}],
     };
 }
 
@@ -1380,6 +1453,10 @@ function savePanelsState(st: DashPanelsState): void {
 
 function activeDashPanel(st: DashPanelsState = loadPanelsState()): DashPanel {
     return st.panels.find(p => p.id === st.activeId) || st.panels[0];
+}
+
+function activeDashAppearance(): DashPanelAppearance {
+    return normalizeDashAppearance(activeDashPanel().appearance);
 }
 
 function loadDashLayout(): DashLayoutItem[] {
@@ -1581,7 +1658,11 @@ export function startDashboardSectionHTML(plugin?: any): string {
         if (dash) applyFreeLayout(dash, loadFreeState());
         void refreshHearthExtraCards(plugin);
     }, 30);
-    return `<section class="syfe-start__section" data-section="dashboard">
+    const ap = activeDashAppearance();
+    const bgHtml = dashBgLayerHTML(ap);
+    const sectionStyle = `--syfe-dash-card-alpha:${ap.cardOpacity};--syfe-dash-card-bg:color-mix(in srgb, var(--b3-theme-background, #ffffff) ${Math.round(ap.cardOpacity * 100)}%, transparent);--syfe-dash-card-blur:${ap.cardBlur}px;--syfe-dash-card-radius:${ap.cardRadius}px;--syfe-dash-banner-h:${ap.bannerHeight}px;`;
+    return `<section class="syfe-start__section syfe-dash-section${bgHtml ? " has-dash-bg" : ""}" data-section="dashboard" style="${sectionStyle}">
+        ${bgHtml}
         <div class="syfe-start__section-head">
             <svg><use xlink:href="#iconCalendar"></use></svg>
             <span>今日概览</span>
@@ -1589,6 +1670,8 @@ export function startDashboardSectionHTML(plugin?: any): string {
             ${dashPanelsHTML()}
             <span class="syfe-dash-layout-actions">
                 <button class="b3-button b3-button--text syfe-dash-layout-reset" data-dash-action="layout-reset" hidden>恢复默认</button>
+                <button class="b3-button b3-button--text" data-dash-action="dash-appearance" title="背景壁纸与卡片毛玻璃外观">外观</button>
+                <button class="b3-button b3-button--text" data-dash-action="dash-backup" title="导出 / 导入面板配置">备份</button>
                 <button class="b3-button b3-button--text syfe-dash-free-btn" data-dash-action="layout-free" title="自由画布：卡片可任意拖拽定位">自由画布</button>
                 <button class="b3-button b3-button--text syfe-dash-layout-btn" data-dash-action="layout-toggle" title="调整卡片顺序与显隐">布局</button>
             </span>
@@ -1857,6 +1940,10 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
             // localStorage 不可用时仍可输入，仅不持久化
         }
     });
+    root.addEventListener("change", (e: Event) => {
+        const target = e.target as HTMLElement | null;
+        if (target) handleHearthExtraInput(target);
+    });
     root.addEventListener("keydown", (e: KeyboardEvent) => {
         if (handleHearthExtraKeydown(e, plugin)) return;
         const target = e.target as HTMLElement | null;
@@ -1926,6 +2013,157 @@ function openClockSettingsDialog(plugin: any): void {
     });
 }
 
+function openDashAppearanceDialog(plugin: any): void {
+    const cur = activeDashAppearance();
+    const dlg = new Dialog({
+        title: "面板外观（背景与毛玻璃）",
+        width: "500px",
+        content: `<div class="b3-dialog__content syfe-clock-settings">
+            <label class="syfe-clock-setting"><span>背景类型</span><select class="b3-select" id="syfe-dap-bgmode">
+                <option value="none"${cur.bgMode === "none" ? " selected" : ""}>无</option>
+                <option value="color"${cur.bgMode === "color" ? " selected" : ""}>纯色</option>
+                <option value="image"${cur.bgMode === "image" ? " selected" : ""}>本地图片（路径）</option>
+                <option value="url"${cur.bgMode === "url" ? " selected" : ""}>网络图片（URL）</option>
+                <option value="wallpaper"${cur.bgMode === "wallpaper" ? " selected" : ""}>内置壁纸</option>
+            </select></label>
+            <label class="syfe-clock-setting" data-dap-row="color"><span>背景颜色</span><input type="color" id="syfe-dap-color" value="${esc(cur.bgColor)}"></label>
+            <label class="syfe-clock-setting" data-dap-row="image"><span>图片路径</span><input class="b3-text-field fn__flex-1" id="syfe-dap-url" placeholder="assets/bg.png 或 data/assets/bg.png" value="${esc(cur.bgUrl)}"></label>
+            <label class="syfe-clock-setting" data-dap-row="url"><span>图片 URL</span><input class="b3-text-field fn__flex-1" id="syfe-dap-url-net" placeholder="https://…" value="${esc(cur.bgUrl)}"></label>
+            <label class="syfe-clock-setting" data-dap-row="wallpaper"><span>壁纸风格</span><select class="b3-select" id="syfe-dap-wallstyle">
+                <option value="classic"${cur.wallpaperStyle === "classic" ? " selected" : ""}>经典 · 晨光山野</option>
+                <option value="expressive"${cur.wallpaperStyle === "expressive" ? " selected" : ""}>Material 3 Expressive · 色块</option>
+            </select></label>
+            <label class="syfe-clock-setting"><span>背景不透明度</span><input type="range" id="syfe-dap-opacity" min="0" max="100" value="${Math.round(cur.bgOpacity * 100)}"><span id="syfe-dap-opacity-val">${Math.round(cur.bgOpacity * 100)}%</span></label>
+            <label class="syfe-clock-setting"><span>背景模糊</span><input type="range" id="syfe-dap-blur" min="0" max="24" value="${cur.bgBlur}"><span id="syfe-dap-blur-val">${cur.bgBlur}px</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-banner"${cur.bannerMode ? " checked" : ""}><span>以顶部横幅显示（不铺满整个面板）</span></label>
+            <label class="syfe-clock-setting"><span>横幅高度</span><input type="range" id="syfe-dap-bannerh" min="60" max="420" value="${cur.bannerHeight}"><span id="syfe-dap-bannerh-val">${cur.bannerHeight}px</span></label>
+            <div class="syfe-dap-sep">卡片毛玻璃</div>
+            <label class="syfe-clock-setting"><span>卡片不透明度</span><input type="range" id="syfe-dap-cardopacity" min="30" max="100" value="${Math.round(cur.cardOpacity * 100)}"><span id="syfe-dap-cardopacity-val">${Math.round(cur.cardOpacity * 100)}%</span></label>
+            <label class="syfe-clock-setting"><span>卡片模糊</span><input type="range" id="syfe-dap-cardblur" min="0" max="24" value="${cur.cardBlur}"><span id="syfe-dap-cardblur-val">${cur.cardBlur}px</span></label>
+            <label class="syfe-clock-setting"><span>卡片圆角</span><input type="range" id="syfe-dap-cardradius" min="0" max="24" value="${cur.cardRadius}"><span id="syfe-dap-cardradius-val">${cur.cardRadius}px</span></label>
+            <div class="syfe-clock-setting-actions">
+                <button class="b3-button b3-button--outline" id="syfe-dap-save">保存</button>
+                <button class="b3-button b3-button--cancel" id="syfe-dap-cancel">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const modeSel = root.querySelector("#syfe-dap-bgmode") as HTMLSelectElement;
+    const colorEl = root.querySelector("#syfe-dap-color") as HTMLInputElement;
+    const urlLocalEl = root.querySelector("#syfe-dap-url") as HTMLInputElement;
+    const urlNetEl = root.querySelector("#syfe-dap-url-net") as HTMLInputElement;
+    const wallEl = root.querySelector("#syfe-dap-wallstyle") as HTMLSelectElement;
+    const syncRows = () => {
+        const mode = modeSel.value;
+        root.querySelectorAll<HTMLElement>("[data-dap-row]").forEach(row => {
+            row.style.display = row.dataset.dapRow === mode ? "" : "none";
+        });
+        if (mode === "image") urlLocalEl.value = urlLocalEl.value || (cur.bgMode === "image" ? cur.bgUrl : "");
+        if (mode === "url") urlNetEl.value = urlNetEl.value || (cur.bgMode === "url" ? cur.bgUrl : "");
+    };
+    modeSel.addEventListener("change", syncRows);
+    syncRows();
+    const bindRange = (id: string, suffix: string) => {
+        const el = root.querySelector(`#${id}`) as HTMLInputElement;
+        const out = root.querySelector(`#${id}-val`) as HTMLElement;
+        el.addEventListener("input", () => { out.textContent = `${el.value}${suffix}`; });
+    };
+    bindRange("syfe-dap-opacity", "%");
+    bindRange("syfe-dap-blur", "px");
+    bindRange("syfe-dap-bannerh", "px");
+    bindRange("syfe-dap-cardopacity", "%");
+    bindRange("syfe-dap-cardblur", "px");
+    bindRange("syfe-dap-cardradius", "px");
+    root.querySelector("#syfe-dap-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-dap-save")?.addEventListener("click", () => {
+        const mode = modeSel.value as DashPanelAppearance["bgMode"];
+        const next = normalizeDashAppearance({
+            bgMode: mode,
+            bgColor: colorEl.value,
+            bgUrl: mode === "image" ? urlLocalEl.value.trim() : mode === "url" ? urlNetEl.value.trim() : (cur.bgUrl || ""),
+            bgOpacity: Number((root.querySelector("#syfe-dap-opacity") as HTMLInputElement).value) / 100,
+            bgBlur: Number((root.querySelector("#syfe-dap-blur") as HTMLInputElement).value),
+            bannerMode: (root.querySelector("#syfe-dap-banner") as HTMLInputElement).checked,
+            bannerHeight: Number((root.querySelector("#syfe-dap-bannerh") as HTMLInputElement).value),
+            wallpaperStyle: wallEl.value,
+            cardOpacity: Number((root.querySelector("#syfe-dap-cardopacity") as HTMLInputElement).value) / 100,
+            cardBlur: Number((root.querySelector("#syfe-dap-cardblur") as HTMLInputElement).value),
+            cardRadius: Number((root.querySelector("#syfe-dap-cardradius") as HTMLInputElement).value),
+        });
+        const st = loadPanelsState();
+        activeDashPanel(st).appearance = next;
+        savePanelsState(st);
+        dlg.destroy();
+        rerenderDashboardSection(plugin);
+    });
+}
+
+function openDashBackupDialog(plugin: any): void {
+    const current = () => JSON.stringify(loadPanelsState(), null, 2);
+    const dlg = new Dialog({
+        title: "面板与外观备份",
+        width: "600px",
+        content: `<div class="b3-dialog__content syfe-dash-backup">
+            <div class="syfe-start__dash-empty">下面是全部面板的卡片顺序、显隐/宽度、自由画布坐标、背景壁纸与毛玻璃外观；可下载为 JSON，也可粘贴备份后导入覆盖。</div>
+            <textarea class="b3-text-field syfe-dash-backup__text" id="syfe-dash-backup-json" spellcheck="false">${esc(current())}</textarea>
+            <div class="syfe-dash-backup__actions">
+                <button class="b3-button b3-button--outline" id="syfe-dash-backup-download">下载 JSON</button>
+                <button class="b3-button b3-button--outline" id="syfe-dash-backup-copy">复制</button>
+                <button class="b3-button b3-button--outline" id="syfe-dash-backup-import">导入覆盖</button>
+                <button class="b3-button b3-button--text" id="syfe-dash-backup-close">关闭</button>
+                <span id="syfe-dash-backup-status"></span>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const ta = root.querySelector("#syfe-dash-backup-json") as HTMLTextAreaElement;
+    const status = root.querySelector("#syfe-dash-backup-status") as HTMLElement;
+    root.querySelector("#syfe-dash-backup-close")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-dash-backup-download")?.addEventListener("click", () => {
+        try {
+            const blob = new Blob([ta.value], {type: "application/json"});
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = `syfe-dashboard-backup-${todayKey()}.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            status.textContent = "已生成下载";
+        } catch (e) {
+            status.textContent = `下载失败：${(e as Error)?.message || e}`;
+        }
+    });
+    root.querySelector("#syfe-dash-backup-copy")?.addEventListener("click", () => {
+        void (async () => {
+            try {
+                await navigator.clipboard.writeText(ta.value);
+                status.textContent = "已复制到剪贴板";
+            } catch {
+                ta.select();
+                status.textContent = "请按 Ctrl+C 复制";
+            }
+        })();
+    });
+    root.querySelector("#syfe-dash-backup-import")?.addEventListener("click", () => {
+        try {
+            const parsed = JSON.parse(ta.value);
+            if (!Array.isArray(parsed?.panels) || !parsed.panels.length) throw new Error("缺少 panels 数组");
+            if (!parsed.panels.some((p: any) => p && typeof p.id === "string" && p.id.trim())) throw new Error("面板缺少 id");
+            const prev = localStorage.getItem(DASH_PANELS_STORAGE);
+            localStorage.setItem(DASH_PANELS_STORAGE, JSON.stringify(parsed));
+            const normalized = loadPanelsState();
+            if (!normalized.panels.length) throw new Error("没有可用面板");
+            savePanelsState(normalized);
+            dlg.destroy();
+            rerenderDashboardSection(plugin);
+            showMessage("面板配置已导入", 2400, "info");
+        } catch (e) {
+            status.textContent = `导入失败：${(e as Error)?.message || e}`;
+        }
+    });
+}
+
 /** 「今日概览」内的点击：最近修改一行 → 打开对应文档。 */
 export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
     if (handleHearthExtraClick(e, plugin)) return true;
@@ -1948,12 +2186,20 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             openClockSettingsDialog(plugin);
             return true;
         }
+        if (action === "dash-appearance") {
+            openDashAppearanceDialog(plugin);
+            return true;
+        }
+        if (action === "dash-backup") {
+            openDashBackupDialog(plugin);
+            return true;
+        }
         if (action === "panel-add") {
             const st = loadPanelsState();
             askPanelName("新建面板", `面板 ${st.panels.length + 1}`, name => {
                 const cur = loadPanelsState();
                 const id = panelId();
-                cur.panels.push({id, name, cards: defaultDashLayout(), free: {enabled: false, positions: {}}});
+                cur.panels.push({id, name, cards: defaultDashLayout(), free: {enabled: false, positions: {}}, appearance: {...DEFAULT_DASH_APPEARANCE}});
                 cur.activeId = id;
                 savePanelsState(cur);
                 rerenderDashboardSection(plugin);
