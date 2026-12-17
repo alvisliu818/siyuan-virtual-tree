@@ -513,9 +513,41 @@ function routeAStarGeometry(
     rawPoints.push(e, {x: p2.x, y: p2.y});
     const points = simplifyRoute(rawPoints);
     if (points.length < 2) return null;
-    const d = `M ${points.map((p) => `${p.x} ${p.y}`).join(" L ")}`;
     const mid = routeMidpoint(points);
-    return {d, mx: mid.x, my: mid.y};
+    return {d: roundPolylinePath(points, 14), mx: mid.x, my: mid.y};
+}
+
+function roundPolylinePath(points: Array<{x: number; y: number}>, radius: number): string {
+    if (!points.length) return "";
+    if (points.length < 3 || radius <= 0) return `M ${points.map((p) => `${p.x} ${p.y}`).join(" L ")}`;
+    const clean: Array<{x: number; y: number}> = [points[0]];
+    for (let i = 1; i < points.length; i++) {
+        const prev = clean[clean.length - 1];
+        if (Math.hypot(points[i].x - prev.x, points[i].y - prev.y) > 0.01) clean.push(points[i]);
+    }
+    if (clean.length < 3) return `M ${clean.map((p) => `${p.x} ${p.y}`).join(" L ")}`;
+    let d = `M ${clean[0].x} ${clean[0].y}`;
+    for (let i = 1; i < clean.length - 1; i++) {
+        const prev = clean[i - 1];
+        const cur = clean[i];
+        const next = clean[i + 1];
+        const l1 = Math.hypot(prev.x - cur.x, prev.y - cur.y);
+        const l2 = Math.hypot(next.x - cur.x, next.y - cur.y);
+        const r = Math.min(radius, l1 / 2, l2 / 2);
+        const a = {x: cur.x + ((prev.x - cur.x) / l1) * r, y: cur.y + ((prev.y - cur.y) / l1) * r};
+        const b = {x: cur.x + ((next.x - cur.x) / l2) * r, y: cur.y + ((next.y - cur.y) / l2) * r};
+        d += ` L ${a.x} ${a.y} Q ${cur.x} ${cur.y} ${b.x} ${b.y}`;
+    }
+    const last = clean[clean.length - 1];
+    return `${d} L ${last.x} ${last.y}`;
+}
+
+function roundPathD(d: string, radius = 14): string {
+    const nums = (d.match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
+    if (nums.length < 6 || nums.length % 2) return d;
+    const pts: Array<{x: number; y: number}> = [];
+    for (let i = 0; i < nums.length; i += 2) pts.push({x: nums[i], y: nums[i + 1]});
+    return roundPolylinePath(pts, radius);
 }
 
 function edgeGeometry(a: CanvasNode, b: CanvasNode, edge: CanvasEdge, obstacles?: CanvasNode[]): {d: string; mx: number; my: number} {
@@ -532,10 +564,11 @@ function edgeGeometry(a: CanvasNode, b: CanvasNode, edge: CanvasEdge, obstacles?
     }
     if (shape === "astar" && obstacles && obstacles.length) {
         const routed = routeAStarGeometry(a, b, p1, p2, obstacles);
-        if (routed) return routed;
+        if (routed) return {...routed, d: roundPathD(routed.d, 14)};
     }
     if (shape === "step" || shape === "astar") {
-        return stepGeometry(p1, p2);
+        const stepped = stepGeometry(p1, p2);
+        return {...stepped, d: roundPathD(stepped.d, 14)};
     }
     const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
     const k = Math.max(40, Math.min(180, dist * 0.45));
@@ -2964,6 +2997,61 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     index = (index + delta + slides.length) % slides.length;
                     renderSlide();
                 };
+                const slideCenter = (slide: {nodeIds: string[]}): {x: number; y: number} | null => {
+                    const list = slide.nodeIds.map(nodeById).filter(Boolean) as CanvasNode[];
+                    if (!list.length) return null;
+                    const minX = Math.min(...list.map((n) => n.x));
+                    const minY = Math.min(...list.map((n) => n.y));
+                    const maxX = Math.max(...list.map((n) => n.x + n.width));
+                    const maxY = Math.max(...list.map((n) => n.y + n.height));
+                    return {x: (minX + maxX) / 2, y: (minY + maxY) / 2};
+                };
+                const goDirection = (dir: "left" | "right" | "up" | "down") => {
+                    const cur = slideCenter(slides[index]);
+                    if (!cur || slides.length < 2) {
+                        if (dir === "left" || dir === "up") go(-1);
+                        else go(1);
+                        return;
+                    }
+                    let best = -1;
+                    let bestScore = Infinity;
+                    slides.forEach((s, i) => {
+                        if (i === index) return;
+                        const c = slideCenter(s);
+                        if (!c) return;
+                        const dx = c.x - cur.x;
+                        const dy = c.y - cur.y;
+                        let primary = 0;
+                        let perp = 0;
+                        if (dir === "right") {
+                            if (dx <= 8) return;
+                            primary = dx;
+                            perp = Math.abs(dy);
+                        } else if (dir === "left") {
+                            if (dx >= -8) return;
+                            primary = -dx;
+                            perp = Math.abs(dy);
+                        } else if (dir === "down") {
+                            if (dy <= 8) return;
+                            primary = dy;
+                            perp = Math.abs(dx);
+                        } else {
+                            if (dy >= -8) return;
+                            primary = -dy;
+                            perp = Math.abs(dx);
+                        }
+                        const score = primary + perp * 1.75;
+                        if (score < bestScore) {
+                            bestScore = score;
+                            best = i;
+                        }
+                    });
+                    if (best >= 0) {
+                        index = best;
+                        renderSlide();
+                    } else if (dir === "left") go(-1);
+                    else if (dir === "right") go(1);
+                };
                 const syncFsButton = () => {
                     if (fsBtn) fsBtn.textContent = document.fullscreenElement === overlay ? "退出全屏" : "全屏";
                 };
@@ -2993,11 +3081,15 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 };
                 const onResize = () => renderSlide();
                 const onPresentKey = (ev: KeyboardEvent) => {
-                    if (ev.key === "ArrowRight" || ev.key === "PageDown" || ev.key === " ") {
+                    if (ev.key === "ArrowRight" || ev.key === "ArrowLeft" || ev.key === "ArrowUp" || ev.key === "ArrowDown") {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        goDirection(ev.key === "ArrowRight" ? "right" : ev.key === "ArrowLeft" ? "left" : ev.key === "ArrowUp" ? "up" : "down");
+                    } else if (ev.key === "PageDown" || ev.key === " ") {
                         ev.preventDefault();
                         ev.stopPropagation();
                         go(1);
-                    } else if (ev.key === "ArrowLeft" || ev.key === "PageUp") {
+                    } else if (ev.key === "PageUp") {
                         ev.preventDefault();
                         ev.stopPropagation();
                         go(-1);
@@ -3314,6 +3406,21 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const rect = stage.getBoundingClientRect();
                 const worldX = (ev.clientX - rect.left - panX) / zoom;
                 const worldY = (ev.clientY - rect.top - panY) / zoom;
+                if (ev.altKey) {
+                    void pickCanvasFile(dirname(path)).then((file) => {
+                        if (!file) return;
+                        const fw = 280;
+                        const fh = 180;
+                        addNode("file", {
+                            file,
+                            x: snapVal(worldX - fw / 2),
+                            y: snapVal(worldY - fh / 2),
+                            width: fw,
+                            height: fh,
+                        });
+                    });
+                    return;
+                }
                 const width = 220;
                 const height = 110;
                 const node = addNode("text", {
