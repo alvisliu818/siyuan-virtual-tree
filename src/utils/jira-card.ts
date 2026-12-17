@@ -1,6 +1,7 @@
 // Hearth Jira 待办卡（参考 hearth/cards/jira.ts 与 jira.ts：按 JQL 拉取当前账号相关 issue）。
 // 配置和最近结果只保存在本机 localStorage；网络请求走插件统一 httpRequest（桌面端 Node / 移动端内核代理）。
 import {httpRequest} from "../api/http";
+import {assertExternalCallsAllowed} from "./privacy-settings";
 
 export interface JiraConfig {
     host: string;
@@ -144,6 +145,7 @@ function jiraError(status: number, data: any, fallback: string): string {
 }
 
 export async function fetchJiraIssues(cfg: JiraConfig): Promise<JiraIssue[]> {
+    assertExternalCallsAllowed();
     if (!jiraConfigured(cfg)) throw new Error("请先配置 Jira 地址、账号和 Token");
     const basePath = cfg.authMode === "cloud" ? "/rest/api/3/search" : "/rest/api/2/search";
     const params = `jql=${encodeURIComponent(cfg.jql)}&maxResults=${cfg.maxResults}&fields=summary,status,priority,assignee,duedate,updated`;

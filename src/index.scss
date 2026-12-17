@@ -24408,3 +24408,29 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 }
 .syfe-vscode-pick__btn { flex: none; padding: 3px 9px; font-size: 11px; height: auto; }
 .syfe-vscode-pick__status { flex: none; min-height: 16px; font-size: 11px; opacity: 0.7; }
+
+/* ===== 0.6.137 外部调用总开关与模板按钮 ===== */
+.syfe-extra-tpl-buttons { margin-bottom: 4px; }
+.syfe-extra-tplcfg { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; box-sizing: border-box; }
+.syfe-extra-tplcfg__head,
+.syfe-extra-tplcfg__row {
+    display: grid;
+    grid-template-columns: 100px 1.35fr 0.8fr 0.9fr 26px;
+    gap: 6px;
+    align-items: center;
+}
+.syfe-extra-tplcfg__head { font-size: 11px; opacity: 0.65; padding: 0 2px; }
+.syfe-extra-tplcfg__rows { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
+.syfe-extra-tplcfg__row .b3-text-field { width: 100%; min-width: 0; padding: 4px 6px; font-size: 12px; height: 30px; }
+.syfe-extra-tplcfg__del { padding: 0; min-width: 24px; height: 26px; font-size: 16px; line-height: 1; opacity: 0.7; }
+.syfe-extra-tplcfg__del:hover { opacity: 1; color: var(--b3-theme-error); }
+.syfe-extra-tplcfg__actions { display: flex; align-items: center; gap: 8px; padding-top: 4px; }
+@media (max-width: 640px) {
+    .syfe-extra-tplcfg__head { display: none; }
+    .syfe-extra-tplcfg__row { grid-template-columns: 1fr 26px; }
+    .syfe-extra-tplcfg__row [data-f="label"],
+    .syfe-extra-tplcfg__row [data-f="template"],
+    .syfe-extra-tplcfg__row [data-f="folder"],
+    .syfe-extra-tplcfg__row [data-f="pattern"] { grid-column: 1; }
+    .syfe-extra-tplcfg__del { grid-column: 2; grid-row: 1; align-self: start; }
+}

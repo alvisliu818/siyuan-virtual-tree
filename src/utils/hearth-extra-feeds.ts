@@ -1,6 +1,12 @@
 // 今日概览外部数据源卡片：天气 / RSS / 行情。只在用户点击刷新时请求，结果缓存到 localStorage。
 import {httpRequest} from "../api/http";
 import {readTextFile} from "../api/file";
+import {assertExternalCallsAllowed} from "./privacy-settings";
+
+async function netRequest(url: string, opts: any): Promise<any> {
+    assertExternalCallsAllowed();
+    return await httpRequest(url, opts);
+}
 
 function esc(s: unknown): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
@@ -635,7 +641,7 @@ export async function refreshIcs(): Promise<void> {
     try {
         let text = "";
         if (/^https?:\/\//i.test(url)) {
-            const resp = await httpRequest(url, {method: "GET", timeoutMs: 15000});
+            const resp = await netRequest(url, {method: "GET", timeoutMs: 15000});
             if (resp.status < 200 || resp.status >= 300) throw new Error(`请求失败 HTTP ${resp.status}`);
             text = new TextDecoder().decode(resp.bytes);
         } else {
@@ -661,7 +667,7 @@ export async function refreshWeather(): Promise<void> {
     writeLS(FEED_LS.weatherCity, city);
     setHTML("syfe-extra-weather", `<div class="syfe-start__dash-empty">正在获取 ${esc(city)} 天气…</div>`);
     try {
-        const geoResp = await httpRequest(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=zh&format=json`, {method: "GET", timeoutMs: 12000});
+        const geoResp = await netRequest(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=zh&format=json`, {method: "GET", timeoutMs: 12000});
         if (geoResp.status < 200 || geoResp.status >= 300) throw new Error(`地理编码失败 HTTP ${geoResp.status}`);
         const geo = JSON.parse(new TextDecoder().decode(geoResp.bytes));
         const loc = geo?.results?.[0];
@@ -671,7 +677,7 @@ export async function refreshWeather(): Promise<void> {
             + `&hourly=temperature_2m,weather_code,precipitation_probability`
             + `&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,uv_index_max`
             + `&timezone=auto&forecast_days=7`;
-        const fResp = await httpRequest(forecastUrl, {method: "GET", timeoutMs: 12000});
+        const fResp = await netRequest(forecastUrl, {method: "GET", timeoutMs: 12000});
         if (fResp.status < 200 || fResp.status >= 300) throw new Error(`天气请求失败 HTTP ${fResp.status}`);
         const data = JSON.parse(new TextDecoder().decode(fResp.bytes));
         data.city = loc.name || city;
@@ -695,7 +701,7 @@ export async function refreshRss(): Promise<void> {
     writeLS(FEED_LS.rssUrl, url);
     setHTML("syfe-extra-rss", `<div class="syfe-start__dash-empty">正在拉取订阅源…</div>`);
     try {
-        const resp = await httpRequest(url, {method: "GET", timeoutMs: 15000});
+        const resp = await netRequest(url, {method: "GET", timeoutMs: 15000});
         if (resp.status < 200 || resp.status >= 300) throw new Error(`请求失败 HTTP ${resp.status}`);
         const xml = new TextDecoder().decode(resp.bytes);
         const doc = new DOMParser().parseFromString(xml, "application/xml");
@@ -873,7 +879,7 @@ export async function refreshTension(): Promise<void> {
     setHTML("syfe-extra-tension", `<div class="syfe-start__dash-empty">正在获取世界紧张指数…</div>`);
     try {
         const api = "https://kite.kagi.com/api";
-        const latestResp = await httpRequest(`${api}/batches/latest/chaos?lang=en`, {method: "GET", timeoutMs: 15000});
+        const latestResp = await netRequest(`${api}/batches/latest/chaos?lang=en`, {method: "GET", timeoutMs: 15000});
         if (latestResp.status < 200 || latestResp.status >= 300) throw new Error(`HTTP ${latestResp.status}`);
         const latest = JSON.parse(new TextDecoder().decode(latestResp.bytes));
         const score = Number(latest?.chaosIndex ?? latest?.score);
@@ -887,7 +893,7 @@ export async function refreshTension(): Promise<void> {
         };
         let history: TensionPoint[] = [];
         try {
-            const histResp = await httpRequest(`${api}/chaos/history?lang=en&days=14`, {method: "GET", timeoutMs: 15000});
+            const histResp = await netRequest(`${api}/chaos/history?lang=en&days=14`, {method: "GET", timeoutMs: 15000});
             if (histResp.status >= 200 && histResp.status < 300) {
                 const hist = JSON.parse(new TextDecoder().decode(histResp.bytes));
                 if (Array.isArray(hist)) {
@@ -930,7 +936,7 @@ export async function refreshMarket(): Promise<void> {
     for (const sym of symbols) {
         try {
             const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`;
-            const resp = await httpRequest(url, {method: "GET", headers: {"User-Agent": "Mozilla/5.0"}, timeoutMs: 12000});
+            const resp = await netRequest(url, {method: "GET", headers: {"User-Agent": "Mozilla/5.0"}, timeoutMs: 12000});
             if (resp.status < 200 || resp.status >= 300) throw new Error(`HTTP ${resp.status}`);
             const data = JSON.parse(new TextDecoder().decode(resp.bytes));
             const result = data?.chart?.result?.[0];

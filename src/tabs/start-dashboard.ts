@@ -27,6 +27,7 @@ import {
 } from "../utils/hearth-extra-cards";
 import {cachedIcsEvents} from "../utils/hearth-extra-feeds";
 import {isMobileFrontend} from "../utils/platform";
+import {isExternalCallsDisabled, isRemoteHttpUrl, loadPrivacySettings, savePrivacySettings} from "../utils/privacy-settings";
 
 interface DashTaskRow {
     text: string;
@@ -1489,6 +1490,7 @@ function normalizeDashAppearance(raw: any): DashPanelAppearance {
 function resolveDashBgImage(raw: string): string {
     const url = raw.trim();
     if (!url) return "";
+    if (isRemoteHttpUrl(url) && isExternalCallsDisabled()) return "";
     if (/^(https?:|data:|blob:|file:)/i.test(url)) return url;
     let p = url.replace(/\\/g, "/").replace(/^\/+/, "");
     if (p.startsWith("data/")) p = p.slice(5);
@@ -2604,9 +2606,10 @@ export function startDashboardSectionHTML(plugin?: any): string {
     const bgHtml = dashBgLayerHTML(ap);
     const sectionStyle = `--syfe-dash-card-alpha:${ap.cardOpacity};--syfe-dash-card-bg:color-mix(in srgb, var(--b3-theme-background, #ffffff) ${Math.round(ap.cardOpacity * 100)}%, transparent);--syfe-dash-card-blur:${ap.cardBlur}px;--syfe-dash-card-radius:${ap.cardRadius}px;--syfe-dash-banner-h:${ap.bannerHeight}px;--syfe-dash-accent:${ap.accent};--syfe-dash-narrow-below:${ap.narrowBelow}px;--syfe-dash-cols:${ap.columns};--syfe-dash-gap:${ap.gap}px;${ap.rowHeight > 0 ? `--syfe-dash-row-h:${ap.rowHeight}px;` : ""}${ap.maxWidth > 0 ? `--syfe-dash-maxw:${ap.maxWidth}px;` : ""}`;
     const iconRaw = ap.titleIcon.trim();
+    const remoteIconBlocked = isRemoteHttpUrl(iconRaw) && isExternalCallsDisabled();
     const lucideMatch = /^lucide:([a-z0-9_-]+)$/i.exec(iconRaw);
     const lucideHtml = lucideMatch ? lucideIconSVG(lucideMatch[1]) : null;
-    const iconHtml = iconRaw
+    const iconHtml = iconRaw && !remoteIconBlocked
         ? (lucideHtml
             ? lucideHtml
             : /^(https?:|data:|blob:|file:|assets\/|data\/assets\/|\/)/i.test(iconRaw)
@@ -3288,6 +3291,7 @@ function openDashAppearanceDialog(plugin: any): void {
     const cur = activeDashAppearance();
     const globalSearchHide = loadDashGlobalSearchDefault() === "hide";
     const mobileCfg = loadDashMobileSettings();
+    const privacyCfg = loadPrivacySettings();
     const dlg = new Dialog({
         title: "面板外观（背景与毛玻璃）",
         width: "500px",
@@ -3365,6 +3369,7 @@ function openDashAppearanceDialog(plugin: any): void {
             </select></label>
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-mobilefullsearch"${mobileCfg.fullSearch ? " checked" : ""}><span>窄屏 / 移动端全宽搜索（搜索框独占一行，自定义按钮缩为图标）</span></label>
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-mobilesearchonly"${mobileCfg.searchOnly ? " checked" : ""}><span>移动端搜索模式（只保留搜索区与操作栏，隐藏下方仪表盘）</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-disableexternal"${privacyCfg.disableExternalCalls ? " checked" : ""}><span>禁用外部网络调用（联网卡片、汇率、词典、网页嵌入与外链图片/图标全部停用；本地功能不受影响）</span></label>
             <div class="syfe-dap-sep">网格布局</div>
             <label class="syfe-clock-setting"><span>网格列数</span><input type="number" class="b3-text-field" id="syfe-dap-columns" min="1" max="4" step="1" value="${cur.columns}" style="width:90px"><span>列（宽卡仍跨满整行）</span></label>
             <label class="syfe-clock-setting"><span>卡片间距</span><input type="number" class="b3-text-field" id="syfe-dap-gap" min="6" max="32" step="2" value="${cur.gap}" style="width:90px"><span>px</span></label>
@@ -3476,6 +3481,9 @@ function openDashAppearanceDialog(plugin: any): void {
             perf: ((root.querySelector("#syfe-dap-mobileperf") as HTMLSelectElement | null)?.value as DashMobileSettings["perf"]) || "auto",
             fullSearch: (root.querySelector("#syfe-dap-mobilefullsearch") as HTMLInputElement | null)?.checked !== false,
             searchOnly: (root.querySelector("#syfe-dap-mobilesearchonly") as HTMLInputElement | null)?.checked === true,
+        });
+        savePrivacySettings({
+            disableExternalCalls: (root.querySelector("#syfe-dap-disableexternal") as HTMLInputElement | null)?.checked === true,
         });
         savePanelsState(st);
         dlg.destroy();
