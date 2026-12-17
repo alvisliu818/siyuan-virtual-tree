@@ -583,3 +583,25 @@
 .syfe-canvas.is-readonly .syfe-canvas__node {
     cursor: default;
 }
+
+/* 0.6.104 Canvas：门户预览 / PDF 批注卡 / 缩放断点 / 导出设置 / 演示过渡 */
+.syfe-canvas__portal-badge { margin-left: 6px; padding: 0 5px; border-radius: 6px; font-size: 10px; font-weight: 500; vertical-align: middle; background: var(--b3-theme-primary-lightest, rgba(66,133,244,.12)); color: var(--b3-theme-primary); }
+.syfe-canvas__portal { position: relative; margin-top: 6px; height: calc(100% - 42px); min-height: 60px; border: 1px solid var(--b3-border-color); border-radius: 6px; overflow: hidden; background: var(--b3-theme-background); display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.syfe-canvas__portal svg { display: block; width: 100%; height: 100%; }
+.syfe-canvas__portal-loading, .syfe-canvas__portal-empty { font-size: 11px; opacity: .55; padding: 8px; text-align: center; }
+.syfe-canvas__pdf-ann { display: flex; flex-direction: column; gap: 4px; }
+.syfe-canvas__pdf-ann-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.syfe-canvas__pdf-badge { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, #d93025 14%, transparent); color: #c5221f; }
+.syfe-canvas__pdf-ann .syfe-canvas__node-meta { margin-top: 0; }
+.syfe-canvas__node.is-below-breakpoint .syfe-canvas__node-body { position: relative; }
+.syfe-canvas__node.is-below-breakpoint .syfe-canvas__node-body > * { visibility: hidden !important; }
+.syfe-canvas__node.is-below-breakpoint .syfe-canvas__node-body::after { content: "缩放低于断点"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--b3-theme-on-surface-variant, #9aa0a6); text-align: center; padding: 6px; }
+.syfe-canvas__export-form { display: flex; flex-direction: column; gap: 10px; padding-top: 8px; }
+.syfe-canvas__export-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+.syfe-canvas__export-row > span { flex: none; }
+.syfe-canvas__export-row > select, .syfe-canvas__export-row > input { flex: 1; max-width: 220px; }
+.syfe-canvas__export-check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.syfe-canvas__present-world.is-slide-enter { animation: syfe-canvas-slide-in .36s ease-out both; }
+@keyframes syfe-canvas-slide-in { from { opacity: 0; filter: blur(5px); } to { opacity: 1; filter: none; } }
+@media (prefers-reduced-motion: reduce) { .syfe-canvas__present-world.is-slide-enter { animation: none; } }
+.syfe-canvas.is-readonly .syfe-canvas__bar select[data-canvas-act="edge-highlight"] { opacity: 1; pointer-events: auto; }
