@@ -11,7 +11,7 @@ import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {CANVAS_TAB_TYPE} from "../constants";
 import {basename, dirname, joinPath} from "../utils/path";
-import {readTextFile, writeFile} from "../api/file";
+import {readDir, readTextFile, writeFile} from "../api/file";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
@@ -714,6 +714,84 @@ function downloadCanvasText(filename: string, content: string, mime: string): vo
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function pickCanvasFile(baseDir: string): Promise<string | null> {
+    return new Promise((resolve) => {
+        const dialog = new Dialog({
+            title: "添加文件节点",
+            content: `<div class="b3-dialog__content">
+                <input class="b3-text-field fn__block" data-role="canvas-file-search" placeholder="搜索当前目录及子目录中的文件…" />
+                <div class="syfe-canvas__filepick-list" data-role="canvas-file-list"><div class="syfe-canvas__filepick-empty">正在扫描文件…</div></div>
+            </div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
+            </div>`,
+        });
+        const input = dialog.element.querySelector('[data-role="canvas-file-search"]') as HTMLInputElement;
+        const listEl = dialog.element.querySelector('[data-role="canvas-file-list"]') as HTMLElement;
+        let done = false;
+        let files: {name: string; rel: string}[] = [];
+        const finish = (value: string | null) => {
+            if (done) return;
+            done = true;
+            dialog.destroy();
+            resolve(value);
+        };
+        const render = () => {
+            const query = input.value.trim().toLowerCase();
+            const matched = files.filter((f) => !query || f.rel.toLowerCase().includes(query)).slice(0, 200);
+            if (!matched.length) {
+                listEl.innerHTML = `<div class="syfe-canvas__filepick-empty">${files.length ? "没有匹配的文件" : "当前目录下没有可用文件"}</div>`;
+                return;
+            }
+            listEl.innerHTML = "";
+            for (const f of matched) {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "syfe-canvas__filepick-item";
+                btn.dataset.file = `./${f.rel}`;
+                const dirPart = f.rel.includes("/") ? f.rel.slice(0, f.rel.lastIndexOf("/") + 1) : "";
+                btn.innerHTML = `<span class="syfe-canvas__filepick-name">${escapeHtml(f.name)}</span>${dirPart ? `<span class="syfe-canvas__filepick-rel">${escapeHtml(dirPart)}</span>` : ""}`;
+                btn.addEventListener("click", () => finish(btn.dataset.file || null));
+                listEl.appendChild(btn);
+            }
+        };
+        const scan = async () => {
+            const out: {name: string; rel: string}[] = [];
+            const walk = async (dirPath: string, relDir: string, depth: number): Promise<void> => {
+                if (depth > 5 || out.length >= 800) return;
+                let entries: any[] = [];
+                try { entries = await readDir(dirPath); } catch { return; }
+                entries.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+                for (const entry of entries) {
+                    if (out.length >= 800) break;
+                    const name = String(entry.name || "");
+                    if (!name || name.startsWith(".")) continue;
+                    const rel = relDir ? `${relDir}/${name}` : name;
+                    if (entry.isDir) {
+                        await walk(joinPath(dirPath, name), rel, depth + 1);
+                    } else {
+                        out.push({name, rel});
+                    }
+                }
+            };
+            await walk(baseDir, "", 0);
+            files = out;
+            render();
+        };
+        input.addEventListener("input", render);
+        input.addEventListener("keydown", (ev) => {
+            if (ev.key === "Escape") { ev.preventDefault(); finish(null); }
+            else if (ev.key === "Enter") {
+                ev.preventDefault();
+                const first = listEl.querySelector(".syfe-canvas__filepick-item") as HTMLElement | null;
+                if (first) finish(first.dataset.file || null);
+            }
+        });
+        dialog.element.querySelector('[data-act="cancel"]')?.addEventListener("click", () => finish(null));
+        window.setTimeout(() => { input.focus(); void scan(); }, 0);
+    });
 }
 
 async function exportSvgAsPng(svgText: string, filename: string, scale = 2): Promise<void> {
@@ -2401,7 +2479,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (el) startEditText(n, el);
             });
             bindAct("add-file", async () => {
-                const file = await promptCanvasInput("添加笔记节点", "相对画布目录的路径，例如 notes/周报.md", "");
+                const file = await pickCanvasFile(dirname(path));
                 if (!file) return;
                 addNode("file", {file, width: 280, height: 180});
             });
