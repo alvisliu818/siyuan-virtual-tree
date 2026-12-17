@@ -198,6 +198,10 @@ export interface CanvasUiSettings {
     enableSingleNodePopupReferenceCopy: boolean;
     variableBreakpointFeatureEnabled: boolean;
     edgeStylePathfinderPathRounded: boolean;
+    defaultTextNodeStyleAttributes: Record<string, string>;
+    defaultEdgeStyleAttributes: Record<string, string>;
+    nativeFileSearchEnabled: boolean;
+    edgeStyleUpdateWhileDragging: boolean;
 }
 
 const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
@@ -255,7 +259,22 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     enableSingleNodePopupReferenceCopy: false,
     variableBreakpointFeatureEnabled: false,
     edgeStylePathfinderPathRounded: true,
+    defaultTextNodeStyleAttributes: {},
+    defaultEdgeStyleAttributes: {},
+    nativeFileSearchEnabled: true,
+    edgeStyleUpdateWhileDragging: true,
 };
+
+function sanitizeCanvasStyleDefaults(value: any): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+    for (const [rawKey, rawVal] of Object.entries(value)) {
+        const key = String(rawKey || "").trim();
+        if (!key || rawVal === null || rawVal === undefined || rawVal === "") continue;
+        out[key] = String(rawVal);
+    }
+    return out;
+}
 
 function loadCanvasUiSettings(): CanvasUiSettings {
     try {
@@ -329,6 +348,10 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             enableSingleNodePopupReferenceCopy: !!raw.enableSingleNodePopupReferenceCopy,
             variableBreakpointFeatureEnabled: !!raw.variableBreakpointFeatureEnabled,
             edgeStylePathfinderPathRounded: raw.edgeStylePathfinderPathRounded === undefined ? DEFAULT_CANVAS_UI_SETTINGS.edgeStylePathfinderPathRounded : !!raw.edgeStylePathfinderPathRounded,
+            defaultTextNodeStyleAttributes: sanitizeCanvasStyleDefaults(raw.defaultTextNodeStyleAttributes),
+            defaultEdgeStyleAttributes: sanitizeCanvasStyleDefaults(raw.defaultEdgeStyleAttributes),
+            nativeFileSearchEnabled: raw.nativeFileSearchEnabled === undefined ? DEFAULT_CANVAS_UI_SETTINGS.nativeFileSearchEnabled : !!raw.nativeFileSearchEnabled,
+            edgeStyleUpdateWhileDragging: raw.edgeStyleUpdateWhileDragging === undefined ? DEFAULT_CANVAS_UI_SETTINGS.edgeStyleUpdateWhileDragging : !!raw.edgeStyleUpdateWhileDragging,
         };
     } catch {
         return {...DEFAULT_CANVAS_UI_SETTINGS};
@@ -1492,6 +1515,19 @@ export interface CanvasExportConfig {
 function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSettings | null> {
     return new Promise((resolve) => {
         const colorOptions = (selected: string) => COLOR_PRESETS.map((c) => `<option value="${c.id}"${c.id === selected ? " selected" : ""}>${escapeHtml(c.label)}${c.color ? `（${c.color}）` : ""}</option>`).join("");
+        const defaultStyleRows = (() => {
+            const rows: string[] = [];
+            const addRows = (kind: "node" | "edge", defaults: Record<string, string>) => {
+                for (const attr of getCustomCanvasStyleAttributes(kind)) {
+                    const cur = String(defaults?.[attr.key] ?? "");
+                    const options = attr.options.map((o) => `<option value="${escapeHtml(o.value ?? "")}"${cur === (o.value ?? "") ? " selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
+                    rows.push(`<label class="syfe-canvas__export-row"><span>${kind === "node" ? "新文本默认样式" : "新连线默认样式"} · ${escapeHtml(attr.label)}</span><select class="b3-select" data-role="canvas-set-default-${kind}-style" data-style-key="${escapeHtml(attr.key)}">${options}</select></label>`);
+                }
+            };
+            addRows("node", current.defaultTextNodeStyleAttributes || {});
+            addRows("edge", current.defaultEdgeStyleAttributes || {});
+            return rows.join("");
+        })();
         const dialog = new Dialog({
             title: "画布设置",
             content: `<div class="b3-dialog__content syfe-canvas__export-form syfe-canvas__settings-form">
@@ -1579,6 +1615,7 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                     <label class="syfe-canvas__export-row"><span>PDF 页面预览渲染倍率</span>
                         <input class="b3-text-field" type="number" min="0.25" max="4" step="0.05" data-role="canvas-set-pdf-res" value="${current.pdfPageResolution}" />
                     </label>
+                    ${defaultStyleRows}
                     <label class="syfe-canvas__export-row"><span>克隆节点间距 (px)</span>
                         <input class="b3-text-field" type="number" min="0" max="400" step="1" data-role="canvas-set-clone-margin" value="${current.cloneNodeMargin}" />
                     </label>
@@ -1618,6 +1655,8 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-copy-embed-ref"${current.enableSingleNodePopupReferenceCopy ? " checked" : ""} /><span>节点右键菜单显示「复制节点嵌入引用」（![[画布#节点ID]]）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-var-breakpoint"${current.variableBreakpointFeatureEnabled ? " checked" : ""} /><span>启用 CSS 变量缩放断点（节点设置 --variable-breakpoint 后低于该缩放隐藏内容）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-path-rounded"${current.edgeStylePathfinderPathRounded ? " checked" : ""} /><span>A* 避障折线路径使用圆角</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-native-search"${current.nativeFileSearchEnabled ? " checked" : ""} /><span>点击「+ 文件」使用内置文件搜索对话框（关闭后手动输入路径）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-edge-live"${current.edgeStyleUpdateWhileDragging ? " checked" : ""} /><span>拖动节点 / 缩放调整时实时重算连线路径</span></label>
                 <div class="syfe-canvas__settings-note">PDF 文件节点带有 <code>#page=N&pinned=true</code> 子路径时，会在画布节点内渲染该页 PDF 预览；右键 PDF 文件节点可一键导入整份 PDF 的每一页为可批注页面节点（按上方向距与倍率竖向排列）。</div>
                 <div class="syfe-canvas__settings-note">自定义节点/连线样式属性通过 CSS 片段注释定义：<code>/* @advanced-canvas-node-style ... */</code> 或 <code>/* @advanced-canvas-edge-style ... */</code>（支持 YAML 或 JSON 配置，选项值会写入 styleAttributes 并映射为 data-style-* 属性）。</div>
                 <div class="syfe-canvas__settings-note">设置保存在本机。新建默认样式与尺寸限制仅影响之后创建/调整的节点与连线；固定字号、只读隐藏网格与演示参数立即生效。</div>
@@ -1642,6 +1681,15 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
         const numFloat = (role: string, fallback: number, min: number, max: number) => {
             const n = Number(q(role)?.value);
             return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n * 100) / 100)) : fallback;
+        };
+        const collectDefaultStyles = (role: string): Record<string, string> => {
+            const out: Record<string, string> = {};
+            dialog.element.querySelectorAll(`select[data-role="${role}"]`).forEach((el) => {
+                const key = String(el.getAttribute("data-style-key") || "").trim();
+                const val = (el as HTMLSelectElement).value;
+                if (key && val) out[key] = val;
+            });
+            return out;
         };
         dialog.element.querySelector('[data-act="cancel"]')?.addEventListener("click", () => finish(null));
         dialog.element.querySelector('[data-act="ok"]')?.addEventListener("click", () => {
@@ -1709,6 +1757,10 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 enableSingleNodePopupReferenceCopy: !!(q("canvas-set-copy-embed-ref") as HTMLInputElement | null)?.checked,
                 variableBreakpointFeatureEnabled: !!(q("canvas-set-var-breakpoint") as HTMLInputElement | null)?.checked,
                 edgeStylePathfinderPathRounded: !!(q("canvas-set-path-rounded") as HTMLInputElement | null)?.checked,
+                defaultTextNodeStyleAttributes: collectDefaultStyles("canvas-set-default-node-style"),
+                defaultEdgeStyleAttributes: collectDefaultStyles("canvas-set-default-edge-style"),
+                nativeFileSearchEnabled: !!(q("canvas-set-native-search") as HTMLInputElement | null)?.checked,
+                edgeStyleUpdateWhileDragging: !!(q("canvas-set-edge-live") as HTMLInputElement | null)?.checked,
             };
             finish(next);
         });
@@ -2414,6 +2466,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         }
                         if (canvasUiSettings.defaultEdgeLineStyle !== "solid") newEdge.lineStyle = canvasUiSettings.defaultEdgeLineStyle;
                         if (canvasUiSettings.defaultEdgeShape !== "auto") newEdge.shape = canvasUiSettings.defaultEdgeShape;
+                        const edgeStyleDefaults = canvasUiSettings.defaultEdgeStyleAttributes || {};
+                        if (Object.keys(edgeStyleDefaults).length) newEdge.styleAttributes = {...edgeStyleDefaults};
                         const inherited = canvasUiSettings.inheritEdgeColor ? (nodeById(from)?.color || node.color || "") : "";
                         const edgeColor = inherited || canvasUiSettings.defaultEdgeColor;
                         if (edgeColor) newEdge.color = edgeColor;
@@ -2475,7 +2529,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         const el = nodeEls.get(id);
                         if (el) { el.style.left = `${n.x}px`; el.style.top = `${n.y}px`; }
                     }
-                    renderEdges();
+                    if (canvasUiSettings.edgeStyleUpdateWhileDragging) renderEdges();
                     const stageRect = stage.getBoundingClientRect();
                     const wx = (e.clientX - stageRect.left - panX) / zoom;
                     const wy = (e.clientY - stageRect.top - panY) / zoom;
@@ -2514,7 +2568,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     node.height = height;
                     nodeEl.style.width = `${node.width}px`;
                     nodeEl.style.height = `${node.height}px`;
-                    renderEdges();
+                    if (canvasUiSettings.edgeStyleUpdateWhileDragging) renderEdges();
                 };
                 const onUp = () => {
                     window.removeEventListener("pointermove", onMove);
@@ -2945,6 +2999,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     if (node.shape === undefined && cfg.defaultTextShape !== "rectangle") node.shape = cfg.defaultTextShape;
                     if (node.border === undefined && cfg.defaultTextBorder !== "solid") node.border = cfg.defaultTextBorder;
                     if (node.textAlign === undefined && cfg.defaultTextAlign !== "left") node.textAlign = cfg.defaultTextAlign;
+                    const styleDefaults = cfg.defaultTextNodeStyleAttributes || {};
+                    if (Object.keys(styleDefaults).length) {
+                        node.styleAttributes = {...styleDefaults, ...(node.styleAttributes && typeof node.styleAttributes === "object" ? node.styleAttributes : {})};
+                    }
                 }
                 if (type === "text" && cfg.autoResizeByDefault && !node.autoResize) {
                     node.autoResize = true;
@@ -4367,7 +4425,13 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (el) startEditText(n, el);
             });
             bindAct("add-file", async () => {
-                const file = await pickCanvasFile(dirname(path));
+                let file = "";
+                if (canvasUiSettings.nativeFileSearchEnabled) {
+                    file = (await pickCanvasFile(dirname(path))) || "";
+                } else {
+                    const input = await promptCanvasInput("添加文件节点", "输入文件路径（相对当前画布目录）", "");
+                    file = String(input || "").trim();
+                }
                 if (!file) return;
                 addNode("file", {file});
             });
