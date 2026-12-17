@@ -6,7 +6,6 @@
 // - PDF:零依赖尽力提取(解压 FlateDecode 内容流,收集 Tj/TJ 文本操作符);
 //   加密或复杂 CID 字体的 PDF 可能只能搜文件名,完整全文请配合 AnyTXT;
 // - 图片/音视频/压缩包/字体/数据库等二进制类型直接跳过内容,仅名称可搜。
-import {readBinaryFile} from "../api/file";
 import {extname} from "./path";
 
 export interface ExtractedText {
@@ -359,16 +358,10 @@ async function extractPdf(buf: ArrayBuffer): Promise<string> {
 
 // ===== 统一入口 =====
 
-/** 读取并提取文件的可读文本;失败返回空文本和 readable=false,不抛异常。 */
-export async function extractReadableText(path: string, maxBytes = 0): Promise<ExtractedText> {
+/** 从已读取的字节提取文件可读文本（纯函数入口，daemon 和渲染层共用）。 */
+export async function extractReadableTextFromBuffer(path: string, buf: ArrayBuffer, maxBytes = 0): Promise<ExtractedText> {
     const ext = extname(path);
     if (UNREADABLE_EXTENSIONS.has(ext)) return {text: "", readable: false, skipped: "unsupported"};
-    let buf: ArrayBuffer;
-    try {
-        buf = await readBinaryFile(path);
-    } catch {
-        return {text: "", readable: false, skipped: "unsupported"};
-    }
     if (maxBytes > 0 && buf.byteLength > maxBytes) {
         return {text: "", readable: false, skipped: "too-large"};
     }

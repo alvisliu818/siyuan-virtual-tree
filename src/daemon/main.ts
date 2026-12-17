@@ -32,6 +32,7 @@ import {OCR_ONE_SHOT_SOURCE, OCR_WORKER_SOURCE} from "../utils/ocr-scripts";
 import {getLanSyncState, isLanTaskRunning, markLanSyncEngineInDaemon, runLanSync} from "../api/lan-sync-runtime";
 import type {LanSyncTask} from "../api/lan-sync";
 import {clearDetailLog, detailEntries, seedDetailLogFromFile} from "../utils/lan-detail-log";
+import {UnifiedIndexService} from "./unified-index";
 
 declare const __SYFE_VERSION__: string | undefined;
 
@@ -130,6 +131,7 @@ let lastActivity = Date.now();
 let port = 0;
 const jobs = new Map<string, JobInfo>();
 let shuttingDown = false;
+const unifiedIndex = new UnifiedIndexService(args.workspace, (msg) => log(msg));
 
 // ===== 局域网同步任务（引擎在 daemon 里跑，渲染层只下发任务+拉进度） =====
 interface LanJob {
@@ -744,6 +746,7 @@ function health(): any {
         kernelPort: args.kernelPort,
         ocr: {warm: ocr.alive, model: ocr.modelLoaded},
         index: {cached: indexCache.size},
+        unifiedIndex: unifiedIndex.status(),
         jobs: [...jobs.values()],
     };
 }
@@ -799,6 +802,17 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             } finally {
                 jobs.delete(job.id);
             }
+        }
+        if (route === "/unified-index/query" && req.method === "POST") {
+            const body = await readBody(req);
+            return send(res, 200, await unifiedIndex.query(body));
+        }
+        if (route === "/unified-index/rebuild" && req.method === "POST") {
+            const body = await readBody(req);
+            return send(res, 200, await unifiedIndex.rebuild(body));
+        }
+        if (route === "/unified-index/status" && req.method === "POST") {
+            return send(res, 200, unifiedIndex.status());
         }
         if (route === "/lan-sync/run" && req.method === "POST") {
             const body = await readBody(req);
@@ -940,6 +954,11 @@ function shutdown(reason: string): void {
     if (shuttingDown) return;
     shuttingDown = true;
     log(`shutdown (${reason})`);
+    try {
+        unifiedIndex.shutdown();
+    } catch {
+        // ignore
+    }
     try {
         ocr.stop();
     } catch {

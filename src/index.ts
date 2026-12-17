@@ -57,8 +57,10 @@ import {registerBlockPlanner, destroyBlockPlanner} from "./block-planner";
 import {createRecentDockConfig} from "./dock/recent-dock";
 import {createTagDockConfig} from "./dock/tag-dock";
 import {createSearchTabConfig, openSearchTab} from "./components/search-panel";
-import {loadConfig, saveConfig} from "./utils/config";
+import {loadConfig, saveConfig, getIndexFilterText} from "./utils/config";
 import {DEFAULT_SYNC_IGNORE_PATH} from "./utils/sync-defaults";
+import {showOpenDialog} from "./utils/open-dialog";
+import {DEFAULT_EXTERNAL_STORAGE_ROOT} from "./utils/external-storage";
 import {
     applyEditorOptions,
     applyUserSettingsToConfig,
@@ -257,7 +259,7 @@ import {openEudicSyncDialog} from "./components/eudic-sync-dialog";
 import {openOcrDialog} from "./components/ocr-dialog";
 import {openDaemonDialog} from "./components/daemon-dialog";
 import {startImageAutoIndexer, stopImageAutoIndexer, getImageAutoIndexStatus} from "./api/image-auto-index";
-import {ensureDaemon, loadDaemonPrefs, readDaemonInfo, daemonStatus, saveDaemonPrefs} from "./utils/daemon-client";
+import {ensureDaemon, loadDaemonPrefs, readDaemonInfo, daemonStatus, saveDaemonPrefs, daemonRpc} from "./utils/daemon-client";
 import {runOcr as runOcrFile} from "./utils/ocr";
 import {initWordbook, disposeWordbook} from "./utils/wordbook";
 import {scanAudioTracks as scanAudioTracksData} from "./utils/audio-library";
@@ -528,6 +530,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private searchMaxSizeInput?: HTMLInputElement;
     private searchWeightRulesInput?: HTMLTextAreaElement;
     private fileTreeRootInput?: HTMLInputElement;
+    // 库外存储根目录（留空 = E:/HOME/Runtime/SiYuan；<根>/<工作空间名>/<功能文件夹>）
+    private externalStorageRootInput?: HTMLInputElement;
     // 全局搜索服务地址(Everything 文件名 / AnyTXT 全文)
     private searchEverythingUrlInput?: HTMLInputElement;
     private searchAnytxtUrlInput?: HTMLInputElement;
@@ -4924,7 +4928,68 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         unifiedSearchBtn.className = "b3-button b3-button--outline";
         unifiedSearchBtn.textContent = "打开统一搜索…";
         unifiedSearchBtn.addEventListener("click", () => void openUnifiedSearchDialog(this));
-        addRow("fileTree", "统一搜索", "同一个输入框并行查本地笔记、Everything 文件名、AnyTXT 全文，结果按统一权重融合并带来源标记；支持 file:/path:/ext:/tag:/content: 语法、搜索历史与固定查询，单源失败不影响其他来源", unifiedSearchBtn);
+        addRow("fileTree", "统一搜索", "同一个输入框并行查本地文件（全部类型）、Everything 文件名、AnyTXT 全文，结果按统一权重融合并带来源标记；支持 file:/path:/ext:/tag:/content: 语法、搜索历史与固定查询，单源失败不影响其他来源", unifiedSearchBtn);
+
+        // 外部存储根目录（参考 my obsidian 的「库外存储根目录」）：统一搜索索引等库外数据落在这里
+        {
+            const wrap = document.createElement("div");
+            wrap.style.display = "flex";
+            wrap.style.alignItems = "center";
+            wrap.style.gap = "6px";
+            this.externalStorageRootInput = document.createElement("input");
+            this.externalStorageRootInput.className = "b3-text-field";
+            this.externalStorageRootInput.type = "text";
+            this.externalStorageRootInput.style.width = "240px";
+            this.externalStorageRootInput.placeholder = `${DEFAULT_EXTERNAL_STORAGE_ROOT}（留空默认）`;
+            const pickBtn = document.createElement("button");
+            pickBtn.type = "button";
+            pickBtn.className = "b3-button b3-button--outline";
+            pickBtn.textContent = "选择…";
+            pickBtn.addEventListener("click", async () => {
+                const picked = await showOpenDialog({
+                    properties: ["openDirectory"],
+                    title: "选择外部存储根目录",
+                    defaultPath: this.externalStorageRootInput?.value.trim() || DEFAULT_EXTERNAL_STORAGE_ROOT,
+                });
+                if (picked && this.externalStorageRootInput) {
+                    this.externalStorageRootInput.value = picked.replace(/\\/g, "/");
+                }
+            });
+            const rebuildIndexBtn = document.createElement("button");
+            rebuildIndexBtn.type = "button";
+            rebuildIndexBtn.className = "b3-button b3-button--outline";
+            rebuildIndexBtn.textContent = "重建索引";
+            rebuildIndexBtn.title = "清空 SQLite FTS5 索引后由后台服务重新扫描并提取正文（在后台进行，不阻塞界面）";
+            rebuildIndexBtn.addEventListener("click", async () => {
+                rebuildIndexBtn.disabled = true;
+                try {
+                    const roots = daemonScanRoots();
+                    if (!roots?.length) throw new Error("拿不到可扫描的本地根目录");
+                    const res = await daemonRpc<any>("/unified-index/rebuild", {
+                        storageRoot: (this.externalStorageRootInput?.value || "").trim(),
+                        roots,
+                        filter: getIndexFilterText(),
+                        maxBytes: Math.max(1024, Number(this.config?.searchMaxFileSize) || 1024 * 1024),
+                        maxFiles: 12000,
+                    }, {timeoutMs: 120000});
+                    if (!res?.ok) throw new Error(res?.error || "后台服务不支持 SQLite 索引");
+                    showMessage("已开始后台重建统一搜索索引（SQLite FTS5）", 3000, "info");
+                } catch (e) {
+                    showMessage(`重建索引失败：${(e as Error)?.message || e}`, 3500, "error");
+                } finally {
+                    rebuildIndexBtn.disabled = false;
+                }
+            });
+            wrap.appendChild(this.externalStorageRootInput);
+            wrap.appendChild(pickBtn);
+            wrap.appendChild(rebuildIndexBtn);
+            addRow(
+                "fileTree",
+                "外部存储根目录",
+                `统一搜索索引等库外数据的统一根目录；实际路径为 <此目录>/<工作空间名>/<功能文件夹>。桌面端统一搜索索引用 SQLite FTS5 存放在 unified-index/index.sqlite（增量更新、中文 2-gram/BM25、库外存储）；移动端或环境不支持时回退插件存储/旧 JSON 缓存。留空 = ${DEFAULT_EXTERNAL_STORAGE_ROOT}；不同工作空间隔离，删除该文件或点「重建索引」即可重建`,
+                wrap,
+            );
+        }
 
         // 文件树根目录
         this.fileTreeRootInput = document.createElement("input");
@@ -5494,6 +5559,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.fileTreeRootInput) this.fileTreeRootInput.value = this.config.fileTreeRoot;
         if (this.searchEverythingUrlInput) this.searchEverythingUrlInput.value = this.config.searchEverythingUrl || DEFAULT_CONFIG.searchEverythingUrl;
         if (this.searchAnytxtUrlInput) this.searchAnytxtUrlInput.value = this.config.searchAnytxtUrl || DEFAULT_CONFIG.searchAnytxtUrl;
+        if (this.externalStorageRootInput) this.externalStorageRootInput.value = this.config.externalStorageRoot || "";
         if (this.terminalBackendSelect) this.terminalBackendSelect.value = this.config.terminalBackend || "auto";
         if (this.terminalServerUrlInput) this.terminalServerUrlInput.value = this.config.terminalServerUrl;
         if (this.siyuanWorkspacePathInput) this.siyuanWorkspacePathInput.value = this.config.siyuanWorkspacePath;
@@ -5987,6 +6053,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             fileTreeRoot: (this.fileTreeRootInput?.value || "").trim() || "/data",
             searchEverythingUrl: (this.searchEverythingUrlInput?.value || "").trim() || DEFAULT_CONFIG.searchEverythingUrl,
             searchAnytxtUrl: (this.searchAnytxtUrlInput?.value || "").trim() || DEFAULT_CONFIG.searchAnytxtUrl,
+            externalStorageRoot: (this.externalStorageRootInput?.value || "").trim(),
             terminalBackend: (this.terminalBackendSelect?.value as "auto" | "builtin" | "server") || "auto",
             terminalShell: (this.terminalShellSelect?.value as string) || "auto",
             terminalServerUrl: (this.terminalServerUrlInput?.value || "").trim() || DEFAULT_TERMINAL_SERVER_URL,

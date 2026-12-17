@@ -1057,6 +1057,17 @@ export const PLUGIN_DEFS: SettingDef[] = [
     },
 
     {
+        key: "storage.externalRoot",
+        kind: "string",
+        group: G_SEARCH,
+        title: "外部存储根目录",
+        description: "统一搜索索引等库外数据的统一根目录；实际路径为 <此目录>/<工作空间名>/<功能文件夹>，桌面端统一搜索索引用 SQLite FTS5 存放在 unified-index/index.sqlite（移动端/不支持时回退插件存储或旧 JSON 缓存）。留空 = E:/HOME/Runtime/SiYuan；不同工作空间隔离，删除索引或点「重建索引」即可重建",
+        default: "",
+        placeholder: "E:/HOME/Runtime/SiYuan",
+        get: (c) => c.externalStorageRoot || "",
+        set: (c, v) => { c.externalStorageRoot = String(v ?? "").trim(); },
+    },
+    {
         key: "search.everythingUrl",
         kind: "string",
         group: G_SEARCH,
