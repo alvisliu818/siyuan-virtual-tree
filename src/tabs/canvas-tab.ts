@@ -118,6 +118,152 @@ export function normalizeCanvas(raw: any): {data: CanvasData; root: any} {
     return {data: {nodes, edges}, root: {...root, nodes, edges}};
 }
 
+export interface CanvasSlide {
+    title: string;
+    nodeIds: string[];
+}
+
+const sidePointOf = (n: CanvasNode, side: string) => {
+    switch (side) {
+        case "top": return {x: n.x + n.width / 2, y: n.y, dx: 0, dy: -1};
+        case "bottom": return {x: n.x + n.width / 2, y: n.y + n.height, dx: 0, dy: 1};
+        case "left": return {x: n.x, y: n.y + n.height / 2, dx: -1, dy: 0};
+        default: return {x: n.x + n.width, y: n.y + n.height / 2, dx: 1, dy: 0};
+    }
+};
+
+function staticNodeLabel(node: CanvasNode): string {
+    if (node.type === "file") return basename(node.file || "文件");
+    if (node.type === "link") return node.url || "链接";
+    if (node.type === "group") return node.label || "分组";
+    return (node.text || "文本").split("\n")[0].slice(0, 24) || "文本";
+}
+
+/** 演示模式分页：有分组时每个分组一页（含中心点在组内的节点），未分组的节点各占一页。 */
+export function buildCanvasSlides(data: CanvasData): CanvasSlide[] {
+    const groups = data.nodes.filter((n) => n.type === "group").sort((a, b) => a.y - b.y || a.x - b.x);
+    const regular = data.nodes.filter((n) => n.type !== "group");
+    if (!groups.length) {
+        return regular.length ? [{title: "画布", nodeIds: regular.map((n) => n.id)}] : [];
+    }
+    const used = new Set<string>();
+    const slides: CanvasSlide[] = groups.map((g) => {
+        const inside = regular.filter((n) => {
+            const cx = n.x + n.width / 2;
+            const cy = n.y + n.height / 2;
+            return cx >= g.x && cx <= g.x + g.width && cy >= g.y && cy <= g.y + g.height;
+        });
+        for (const n of inside) used.add(n.id);
+        return {title: g.label || "分组", nodeIds: [g.id, ...inside.map((n) => n.id)]};
+    });
+    for (const n of regular) {
+        if (!used.has(n.id)) slides.push({title: staticNodeLabel(n), nodeIds: [n.id]});
+    }
+    return slides;
+}
+
+function edgePathD(a: CanvasNode, b: CanvasNode, edge: CanvasEdge): string {
+    const p1 = sidePointOf(a, edge.fromSide || "right");
+    const p2 = sidePointOf(b, edge.toSide || "left");
+    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const k = Math.max(40, Math.min(180, dist * 0.45));
+    const c1x = p1.x + p1.dx * k;
+    const c1y = p1.y + p1.dy * k;
+    const c2x = p2.x + p2.dx * k;
+    const c2y = p2.y + p2.dy * k;
+    return `M ${p1.x} ${p1.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`;
+}
+
+function xmlEsc(value: unknown): string {
+    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** 把画布导出为独立 SVG（文本使用 foreignObject，浏览器可直接打开/打印）。 */
+export function buildCanvasSVG(data: CanvasData): string {
+    const pad = 48;
+    if (!data.nodes.length) {
+        return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#ffffff"/><text x="320" y="180" text-anchor="middle" fill="#8a8f98" font-family="sans-serif" font-size="16">空画布</text></svg>`;
+    }
+    const minX = Math.min(...data.nodes.map((n) => n.x)) - pad;
+    const minY = Math.min(...data.nodes.map((n) => n.y)) - pad;
+    const maxX = Math.max(...data.nodes.map((n) => n.x + n.width)) + pad;
+    const maxY = Math.max(...data.nodes.map((n) => n.y + n.height)) + pad;
+    const width = Math.max(1, maxX - minX);
+    const height = Math.max(1, maxY - minY);
+    const idMap = new Map(data.nodes.map((n) => [n.id, n]));
+    const markers: string[] = [];
+    const edges: string[] = [];
+    let markerSeq = 0;
+    for (const edge of data.edges) {
+        const a = idMap.get(edge.fromNode);
+        const b = idMap.get(edge.toNode);
+        if (!a || !b) continue;
+        const stroke = nodeColor(edge.color) || "#8a8f98";
+        let markerAttr = "";
+        if (edge.toEnd !== "none") {
+            const mid = `syfe-canvas-export-arrow-${markerSeq++}`;
+            markers.push(`<marker id="${mid}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="${xmlEsc(stroke)}"/></marker>`);
+            markerAttr = ` marker-end="url(#${mid})"`;
+        }
+        const d = edgePathD(a, b, edge);
+        edges.push(`<path d="${d}" fill="none" stroke="${xmlEsc(stroke)}" stroke-width="2"${markerAttr}/>`);
+        if (edge.label) {
+            const p1 = sidePointOf(a, edge.fromSide || "right");
+            const p2 = sidePointOf(b, edge.toSide || "left");
+            const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+            const k = Math.max(40, Math.min(180, dist * 0.45));
+            const mx = (p1.x + p2.x + p1.x + p1.dx * k + p2.x + p2.dx * k) / 4;
+            const my = (p1.y + p2.y + p1.y + p1.dy * k + p2.y + p2.dy * k) / 4;
+            edges.push(`<text x="${mx}" y="${my - 6}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="${xmlEsc(stroke)}" stroke="#ffffff" stroke-width="3" paint-order="stroke">${xmlEsc(edge.label)}</text>`);
+        }
+    }
+    const ordered = [...data.nodes].sort((a, b) => (a.type === "group" ? 0 : 1) - (b.type === "group" ? 0 : 1));
+    const nodes: string[] = [];
+    for (const n of ordered) {
+        const color = nodeColor(n.color);
+        if (n.type === "group") {
+            const stroke = color || "#9aa0a6";
+            const fill = color || "#9aa0a6";
+            nodes.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="12" fill="${xmlEsc(fill)}" fill-opacity="0.10" stroke="${xmlEsc(stroke)}" stroke-width="1.5" stroke-dasharray="6 4"/>`);
+            nodes.push(`<text x="${n.x + 14}" y="${n.y + 24}" font-family="sans-serif" font-size="14" font-weight="600" fill="${xmlEsc(stroke)}">${xmlEsc(n.label || "分组")}</text>`);
+            continue;
+        }
+        const stroke = color || "#c9d1d9";
+        nodes.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="10" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+        let body = "";
+        if (n.type === "file") {
+            body = `<div style="font-weight:600;margin-bottom:6px">${xmlEsc(basename(n.file || "未指定文件"))}</div><div style="font-size:12px;color:#6b7280">${xmlEsc(n.file || "")}</div>`;
+        } else if (n.type === "link") {
+            body = `<div style="font-weight:600;margin-bottom:6px;word-break:break-all">${xmlEsc(n.url || "链接")}</div><div style="font-size:12px;color:#6b7280">外部链接</div>`;
+        } else {
+            body = xmlEsc(n.text || "").replace(/\n/g, "<br/>");
+        }
+        nodes.push(`<foreignObject x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}">
+            <div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;width:100%;height:100%;padding:14px;overflow:hidden;font-family:sans-serif;font-size:14px;line-height:1.5;color:#1f2328;white-space:pre-wrap;word-break:break-word;">${body}</div>
+        </foreignObject>`);
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${minX} ${minY} ${width} ${height}">
+    <defs>${markers.join("")}</defs>
+    <rect x="${minX}" y="${minY}" width="${width}" height="${height}" fill="#ffffff"/>
+    <g>${edges.join("")}</g>
+    <g>${nodes.join("")}</g>
+</svg>`;
+}
+
+function downloadCanvasText(filename: string, content: string, mime: string): void {
+    const blob = new Blob([content], {type: mime});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
 function promptCanvasInput(title: string, placeholder: string, initial = ""): Promise<string | null> {
     return new Promise((resolve) => {
         const dialog = new Dialog({
@@ -241,6 +387,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="zoom-out" title="缩小">−</button>
         <button class="b3-button b3-button--text" data-canvas-act="zoom-in" title="放大">+</button>
         <button class="b3-button b3-button--text" data-canvas-act="fit" title="缩放并居中显示全部节点">适应窗口</button>
+        <button class="b3-button b3-button--text" data-canvas-act="present" title="演示模式：有分组按分组分页，否则逐节点分页（方向键翻页，Esc 退出）">演示</button>
+        <button class="b3-button b3-button--text" data-canvas-act="export-svg" title="导出为独立 SVG 文件">导出 SVG</button>
         <button class="b3-button b3-button--text" data-canvas-act="save" title="保存 (Ctrl+S)">保存</button>
         <span class="syfe-canvas__dirty" data-canvas-dirty></span>
         <span class="syfe-canvas__badge">Canvas</span>
@@ -287,6 +435,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             let disposed = false;
             const nodeEls = new Map<string, HTMLElement>();
             let editingId: string | null = null;
+            let presentCleanup: (() => void) | null = null;
 
             const applyTransform = () => {
                 world.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
@@ -693,6 +842,140 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 pl.openFile?.(target);
             };
 
+            // ===== 演示模式 =====
+            const openPresentation = () => {
+                const slides = buildCanvasSlides(data);
+                if (!slides.length) {
+                    showMessage("画布为空，无法演示", 2200, "info");
+                    return;
+                }
+                presentCleanup?.();
+                const overlay = document.createElement("div");
+                overlay.className = "syfe-canvas__present";
+                overlay.innerHTML = `<div class="syfe-canvas__present-bar">
+                    <span class="syfe-canvas__present-title" data-present-title></span>
+                    <span class="syfe-canvas__present-spacer"></span>
+                    <button class="b3-button b3-button--text" data-present-nav="prev" title="上一页（←）">‹ 上一页</button>
+                    <span class="syfe-canvas__present-counter" data-present-counter></span>
+                    <button class="b3-button b3-button--text" data-present-nav="next" title="下一页（→ / 空格）">下一页 ›</button>
+                    <button class="b3-button b3-button--text" data-present-nav="exit" title="退出演示（Esc）">退出</button>
+                </div>
+                <div class="syfe-canvas__present-viewport"></div>`;
+                document.body.appendChild(overlay);
+                const titleEl = overlay.querySelector("[data-present-title]") as HTMLElement;
+                const counterEl = overlay.querySelector("[data-present-counter]") as HTMLElement;
+                const viewport = overlay.querySelector(".syfe-canvas__present-viewport") as HTMLElement;
+                let index = 0;
+
+                const renderSlide = () => {
+                    const slide = slides[index];
+                    const ids = new Set(slide.nodeIds);
+                    const list = slide.nodeIds.map(nodeById).filter(Boolean) as CanvasNode[];
+                    titleEl.textContent = `演示 · ${slide.title}`;
+                    counterEl.textContent = `${index + 1} / ${slides.length}`;
+                    if (!list.length) {
+                        viewport.innerHTML = `<div class="syfe-canvas__present-empty">这一页没有节点</div>`;
+                        return;
+                    }
+                    const minX = Math.min(...list.map((n) => n.x));
+                    const minY = Math.min(...list.map((n) => n.y));
+                    const maxX = Math.max(...list.map((n) => n.x + n.width));
+                    const maxY = Math.max(...list.map((n) => n.y + n.height));
+                    const world = document.createElement("div");
+                    world.className = "syfe-canvas__present-world";
+                    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+                    svg.setAttribute("class", "syfe-canvas__present-edges");
+                    const defs = svgEl("defs");
+                    let seq = 0;
+                    for (const edge of data.edges) {
+                        if (!ids.has(edge.fromNode) || !ids.has(edge.toNode)) continue;
+                        const a = nodeById(edge.fromNode);
+                        const b = nodeById(edge.toNode);
+                        if (!a || !b) continue;
+                        const stroke = nodeColor(edge.color) || "#8a8f98";
+                        let markerAttr = "";
+                        if (edge.toEnd !== "none") {
+                            const mid = `syfe-pres-arrow-${index}-${seq++}`;
+                            const marker = svgEl("marker", {id: mid, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse"});
+                            marker.appendChild(svgEl("path", {d: "M 0 0 L 10 5 L 0 10 z", fill: stroke}));
+                            defs.appendChild(marker);
+                            markerAttr = `url(#${mid})`;
+                        }
+                        const path = svgEl("path", {
+                            d: edgePathD(a, b, edge),
+                            fill: "none",
+                            stroke,
+                            "stroke-width": "2",
+                        });
+                        if (markerAttr) path.setAttribute("marker-end", markerAttr);
+                        svg.appendChild(path);
+                    }
+                    svg.appendChild(defs);
+                    world.appendChild(svg);
+                    const ordered = [...list].sort((a, b) => (a.type === "group" ? 0 : 1) - (b.type === "group" ? 0 : 1));
+                    for (const node of ordered) {
+                        const el = document.createElement("div");
+                        el.className = `syfe-canvas__node syfe-canvas__node--${node.type}`;
+                        el.style.left = `${node.x}px`;
+                        el.style.top = `${node.y}px`;
+                        el.style.width = `${node.width}px`;
+                        el.style.height = `${node.height}px`;
+                        const color = nodeColor(node.color);
+                        if (color) el.style.setProperty("--node-color", color);
+                        el.innerHTML = `<div class="syfe-canvas__node-body">${renderNodeBody(node)}</div>`;
+                        world.appendChild(el);
+                    }
+                    viewport.innerHTML = "";
+                    viewport.appendChild(world);
+                    const rect = viewport.getBoundingClientRect();
+                    const bw = Math.max(1, maxX - minX);
+                    const bh = Math.max(1, maxY - minY);
+                    const z = Math.max(0.1, Math.min(2.5, Math.min((rect.width - 64) / bw, (rect.height - 64) / bh)));
+                    const tx = (rect.width - bw * z) / 2 - minX * z;
+                    const ty = (rect.height - bh * z) / 2 - minY * z;
+                    world.style.transform = `translate(${tx}px, ${ty}px) scale(${z})`;
+                };
+
+                const go = (delta: number) => {
+                    index = (index + delta + slides.length) % slides.length;
+                    renderSlide();
+                };
+                const close = () => {
+                    document.removeEventListener("keydown", onPresentKey, true);
+                    window.removeEventListener("resize", onResize);
+                    overlay.remove();
+                    if (presentCleanup === close) presentCleanup = null;
+                };
+                const onResize = () => renderSlide();
+                const onPresentKey = (ev: KeyboardEvent) => {
+                    if (ev.key === "ArrowRight" || ev.key === "PageDown" || ev.key === " ") {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        go(1);
+                    } else if (ev.key === "ArrowLeft" || ev.key === "PageUp") {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        go(-1);
+                    } else if (ev.key === "Escape") {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        close();
+                    }
+                };
+                overlay.addEventListener("click", (ev) => {
+                    const btn = (ev.target as HTMLElement).closest("[data-present-nav]") as HTMLElement | null;
+                    if (!btn) return;
+                    ev.stopPropagation();
+                    if (btn.dataset.presentNav === "exit") close();
+                    else if (btn.dataset.presentNav === "prev") go(-1);
+                    else go(1);
+                });
+                document.addEventListener("keydown", onPresentKey, true);
+                window.addEventListener("resize", onResize);
+                presentCleanup = close;
+                renderSlide();
+            };
+
             // ===== 顶部按钮 =====
             const bindAct = (name: string, fn: () => void | Promise<void>) => {
                 this.element.querySelector(`[data-canvas-act="${name}"]`)?.addEventListener("click", (e) => {
@@ -749,6 +1032,12 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             bindAct("zoom-in", () => zoomAt(1.2));
             bindAct("zoom-out", () => zoomAt(1 / 1.2));
             bindAct("fit", () => fitView());
+            bindAct("present", () => openPresentation());
+            bindAct("export-svg", () => {
+                const stem = basename(path).replace(/\.canvas$/i, "") || "canvas";
+                downloadCanvasText(`${stem}.svg`, buildCanvasSVG(data), "image/svg+xml;charset=utf-8");
+                showMessage("已导出 SVG", 1800, "info");
+            });
             bindAct("save", () => void saveNow(true));
             colorSel.addEventListener("change", () => {
                 const color = colorSel.value;
@@ -810,6 +1099,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             }, {passive: false});
 
             const onKeyDown = (ev: KeyboardEvent) => {
+                if (presentCleanup) return;
                 if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
                     ev.preventDefault();
                     ev.stopPropagation();
@@ -860,6 +1150,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
 
             (this as any)._syfeCanvasCleanup = () => {
                 disposed = true;
+                presentCleanup?.();
                 this.element.removeEventListener("keydown", onKeyDown, true);
                 window.removeEventListener("beforeunload", onBeforeUnload);
                 if (saveTimer) window.clearTimeout(saveTimer);

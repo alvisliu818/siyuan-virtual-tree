@@ -389,3 +389,16 @@
 
 .syfe-hoveredit [hidden], .syfe-canvas [hidden] { display: none !important; }
 
+
+/* Canvas 演示模式 */
+.syfe-canvas__present { position: fixed; inset: 0; z-index: 9999; display: flex; flex-direction: column; background: var(--b3-theme-background, #fff); color: var(--b3-theme-on-background, #1f2328); }
+.syfe-canvas__present-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--b3-border-color); }
+.syfe-canvas__present-title { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-canvas__present-spacer { flex: 1; }
+.syfe-canvas__present-counter { font-size: 12px; opacity: .65; min-width: 48px; text-align: center; }
+.syfe-canvas__present-viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; background: radial-gradient(circle at 1px 1px, var(--b3-border-color, #ddd) 1px, transparent 0) 0 0 / 24px 24px; }
+.syfe-canvas__present-world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
+.syfe-canvas__present-world .syfe-canvas__node { cursor: default; pointer-events: none; user-select: none; }
+.syfe-canvas__present-world .syfe-canvas__node.is-selected { outline: none; box-shadow: var(--syfe-canvas-node-shadow, 0 2px 8px rgba(0,0,0,.08)); }
+.syfe-canvas__present-edges { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.syfe-canvas__present-empty { display: flex; align-items: center; justify-content: center; height: 100%; opacity: .55; font-size: 14px; }
