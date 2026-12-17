@@ -91,8 +91,8 @@ export interface CanvasEdge {
 }
 
 export type CanvasStyleClipboard =
-    | {kind: "node"; color?: string; shape?: CanvasNodeShape}
-    | {kind: "edge"; color?: string; lineStyle?: CanvasEdge["lineStyle"]; shape?: CanvasEdge["shape"]; fromEnd?: CanvasArrowStyle; toEnd?: CanvasArrowStyle; floating?: boolean};
+    | {kind: "node"; color?: string; shape?: CanvasNodeShape; styleAttributes?: Record<string, any>}
+    | {kind: "edge"; color?: string; lineStyle?: CanvasEdge["lineStyle"]; shape?: CanvasEdge["shape"]; fromEnd?: CanvasArrowStyle; toEnd?: CanvasArrowStyle; floating?: boolean; styleAttributes?: Record<string, any>};
 
 export interface CanvasData {
     nodes: CanvasNode[];
@@ -177,6 +177,7 @@ interface CanvasUiSettings {
     presentPgUpPgDown: boolean;
     presentDirectionalNav: boolean;
     presentFullscreenEnabled: boolean;
+    combineCustomStylesInDropdown: boolean;
 }
 
 const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
@@ -216,6 +217,7 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     presentPgUpPgDown: true,
     presentDirectionalNav: true,
     presentFullscreenEnabled: true,
+    combineCustomStylesInDropdown: false,
 };
 
 function loadCanvasUiSettings(): CanvasUiSettings {
@@ -272,6 +274,7 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             presentPgUpPgDown: raw.presentPgUpPgDown === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentPgUpPgDown : !!raw.presentPgUpPgDown,
             presentDirectionalNav: raw.presentDirectionalNav === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentDirectionalNav : !!raw.presentDirectionalNav,
             presentFullscreenEnabled: raw.presentFullscreenEnabled === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentFullscreenEnabled : !!raw.presentFullscreenEnabled,
+            combineCustomStylesInDropdown: !!raw.combineCustomStylesInDropdown,
         };
     } catch {
         return {...DEFAULT_CANVAS_UI_SETTINGS};
@@ -405,6 +408,190 @@ function canvasLinkTargetMatchesNode(target: string, file: string): boolean {
     if (fNo === tNo || fNo.endsWith("/" + tNo)) return true;
     if (!t.includes("/")) return basename(fNo) === basename(tNo);
     return false;
+}
+
+export interface CanvasCustomStyleOption {
+    label: string;
+    value: string | null;
+    icon?: string;
+}
+
+export interface CanvasCustomStyleAttribute {
+    key: string;
+    label: string;
+    icon?: string;
+    nodeTypes?: string[];
+    options: CanvasCustomStyleOption[];
+}
+
+function parseCustomStyleYamlScalar(raw: string): any {
+    const v = raw.trim();
+    if (!v) return "";
+    if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("'") && v.endsWith("'"))) return v.slice(1, -1);
+    if (v === "null" || v === "~") return null;
+    if (v === "true") return true;
+    if (v === "false") return false;
+    if (v.startsWith("[") && v.endsWith("]")) {
+        return v.slice(1, -1).split(",").map((s) => String(parseCustomStyleYamlScalar(s))).filter((s) => s !== "");
+    }
+    return v;
+}
+
+/** 解析 CSS 注释中使用的极简 YAML 配置（key/label/nodeTypes/options 列表）。 */
+function parseCustomStyleYamlConfig(text: string): any {
+    const root: any = {};
+    let options: any[] | null = null;
+    let currentOption: any = null;
+    for (const rawLine of String(text || "").split(/\r?\n/)) {
+        const line = rawLine.replace(/\t/g, "  ").replace(/\s+#.*$/, "");
+        if (!line.trim() || line.trim().startsWith("#")) continue;
+        const indent = (line.match(/^\s*/) || [""])[0].length;
+        const content = line.trim();
+        if (indent === 0 && !content.startsWith("-")) {
+            const m = content.match(/^([^:]+):\s*(.*)$/);
+            if (!m) continue;
+            const k = m[1].trim();
+            const v = m[2].trim();
+            if (k === "options") {
+                options = [];
+                root.options = options;
+                currentOption = null;
+            } else {
+                options = null;
+                root[k] = parseCustomStyleYamlScalar(v);
+            }
+        } else if (options) {
+            if (content.startsWith("-")) {
+                currentOption = {};
+                options.push(currentOption);
+                const rest = content.slice(1).trim();
+                if (rest) {
+                    const m = rest.match(/^([^:]+):\s*(.*)$/);
+                    if (m) currentOption[m[1].trim()] = parseCustomStyleYamlScalar(m[2].trim());
+                }
+            } else if (currentOption) {
+                const m = content.match(/^([^:]+):\s*(.*)$/);
+                if (m) currentOption[m[1].trim()] = parseCustomStyleYamlScalar(m[2].trim());
+            }
+        }
+    }
+    return root;
+}
+
+function normalizeCustomStyleAttribute(raw: any): CanvasCustomStyleAttribute | null {
+    if (!raw || typeof raw !== "object") return null;
+    const rawKey = String(raw.key || "").trim();
+    if (!rawKey) return null;
+    const key = rawKey.replace(/[-_]+([a-zA-Z0-9])/g, (_m, c) => String(c).toUpperCase()).replace(/[^a-zA-Z0-9]/g, "");
+    if (!key) return null;
+    const label = String(raw.label || rawKey);
+    const rawOptions = Array.isArray(raw.options) ? raw.options : [];
+    const options: CanvasCustomStyleOption[] = [];
+    for (let i = 0; i < rawOptions.length; i++) {
+        const o = rawOptions[i];
+        if (o && typeof o === "object") {
+            const optLabel = String(o.label ?? o.value ?? `选项 ${i + 1}`);
+            const value = o.value === undefined || o.value === null || o.value === "" ? null : String(o.value);
+            options.push({label: optLabel, value, icon: o.icon ? String(o.icon) : undefined});
+        } else if (o !== undefined && o !== null) {
+            options.push({label: String(o), value: null});
+        }
+    }
+    if (!options.length) return null;
+    if (!options.some((o) => o.value === null)) options.unshift({label: "默认", value: null});
+    const nodeTypes = Array.isArray(raw.nodeTypes)
+        ? raw.nodeTypes.map((t: any) => String(t).trim()).filter(Boolean)
+        : typeof raw.nodeTypes === "string"
+            ? raw.nodeTypes.replace(/^\[|\]$/g, "").split(",").map((t: string) => t.trim()).filter(Boolean)
+            : undefined;
+    return {key, label, icon: raw.icon ? String(raw.icon) : undefined, nodeTypes: nodeTypes && nodeTypes.length ? nodeTypes : undefined, options};
+}
+
+/** 读取文档样式表中的高级画布自定义样式属性定义（与 Obsidian CSS 片段注释格式兼容）。 */
+function getCustomCanvasStyleAttributes(kind: "node" | "edge"): CanvasCustomStyleAttribute[] {
+    const trigger = kind === "node" ? "advanced-canvas-node-style" : "advanced-canvas-edge-style";
+    const found = new Map<string, CanvasCustomStyleAttribute>();
+    const re = new RegExp(`\\/\\*\\s*@${trigger}\\b([\\s\\S]*?)\\*\\/`, "g");
+    try {
+        for (let i = 0; i < document.styleSheets.length; i++) {
+            const sheet = document.styleSheets[i];
+            let text = "";
+            try { text = String((sheet.ownerNode as any)?.textContent || ""); } catch { continue; }
+            if (!text || !text.includes("@" + trigger)) continue;
+            let m: RegExpExecArray | null;
+            re.lastIndex = 0;
+            while ((m = re.exec(text))) {
+                const body = m[1].trim();
+                let parsed: any;
+                try { parsed = JSON.parse(body); } catch { parsed = parseCustomStyleYamlConfig(body); }
+                const list = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === "object" ? [parsed] : []);
+                for (const item of list) {
+                    const attr = normalizeCustomStyleAttribute(item);
+                    if (attr) found.set(attr.key, attr);
+                }
+            }
+        }
+    } catch {
+        // 无法读取的跨域样式表直接忽略
+    }
+    return Array.from(found.values());
+}
+
+function customStyleDataAttr(key: string): string {
+    const kebab = String(key).replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
+    return `data-style-${kebab}`;
+}
+
+function applyStyleAttributesToElement(el: Element, attrs: any): void {
+    if (!attrs || typeof attrs !== "object") return;
+    for (const [k, v] of Object.entries(attrs)) {
+        if (v === null || v === undefined || v === "") continue;
+        const attr = customStyleDataAttr(k);
+        if (!/^data-style-[a-z0-9-]+$/.test(attr)) continue;
+        el.setAttribute(attr, String(v));
+    }
+}
+
+function openCanvasCustomStyleDialog(title: string, attrs: CanvasCustomStyleAttribute[], current: Record<string, any>): Promise<Record<string, string | null> | null> {
+    return new Promise((resolve) => {
+        const rows = attrs.map((attr) => {
+            const cur = current[attr.key];
+            const curVal = cur === undefined || cur === null || cur === "" ? "__default__" : String(cur);
+            const options = attr.options.map((o) => {
+                const val = o.value === null || o.value === "" ? "__default__" : o.value;
+                return `<option value="${escapeHtml(val)}"${val === curVal ? " selected" : ""}>${escapeHtml(o.label)}</option>`;
+            }).join("");
+            return `<label class="syfe-canvas__export-row"><span>${escapeHtml(attr.label)}</span><select class="b3-select" data-role="custom-style-${escapeHtml(attr.key)}">${options}</select></label>`;
+        }).join("");
+        const dialog = new Dialog({
+            title,
+            content: `<div class="b3-dialog__content syfe-canvas__export-form">
+                <div class="syfe-canvas__settings-note">自定义样式属性会写入节点/连线的 styleAttributes，并在元素上生成对应的 <code>data-style-*</code> 属性供 CSS 片段命中。</div>
+                ${rows}
+            </div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
+                <button class="b3-button b3-button--text" data-act="ok">应用</button>
+            </div>`,
+        });
+        let done = false;
+        const finish = (value: Record<string, string | null> | null) => {
+            if (done) return;
+            done = true;
+            dialog.destroy();
+            resolve(value);
+        };
+        dialog.element.querySelector('[data-act="cancel"]')?.addEventListener("click", () => finish(null));
+        dialog.element.querySelector('[data-act="ok"]')?.addEventListener("click", () => {
+            const values: Record<string, string | null> = {};
+            for (const attr of attrs) {
+                const sel = dialog.element.querySelector(`[data-role="custom-style-${attr.key}"]`) as HTMLSelectElement | null;
+                const v = sel?.value || "__default__";
+                values[attr.key] = v === "__default__" ? null : v;
+            }
+            finish(values);
+        });
+    });
 }
 
 export interface CanvasSlide {
@@ -1277,6 +1464,8 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-pg"${current.presentPgUpPgDown ? " checked" : ""} /><span>演示支持 PageUp / PageDown 翻页</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-dir"${current.presentDirectionalNav ? " checked" : ""} /><span>演示方向键按空间方向跳转最近一页（关闭则按顺序上一页/下一页）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-fs"${current.presentFullscreenEnabled ? " checked" : ""} /><span>演示允许切换全屏（F 键与全屏按钮）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-combine-styles"${current.combineCustomStylesInDropdown ? " checked" : ""} /><span>自定义样式合并为单一入口（关闭时右键菜单按属性逐项循环切换）</span></label>
+                <div class="syfe-canvas__settings-note">自定义节点/连线样式属性通过 CSS 片段注释定义：<code>/* @advanced-canvas-node-style ... */</code> 或 <code>/* @advanced-canvas-edge-style ... */</code>（支持 YAML 或 JSON 配置，选项值会写入 styleAttributes 并映射为 data-style-* 属性）。</div>
                 <div class="syfe-canvas__settings-note">设置保存在本机。新建默认样式与尺寸限制仅影响之后创建/调整的节点与连线；固定字号、只读隐藏网格与演示参数立即生效。</div>
             </div>
             <div class="b3-dialog__action">
@@ -1344,6 +1533,7 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 presentPgUpPgDown: !!(q("canvas-set-pres-pg") as HTMLInputElement | null)?.checked,
                 presentDirectionalNav: !!(q("canvas-set-pres-dir") as HTMLInputElement | null)?.checked,
                 presentFullscreenEnabled: !!(q("canvas-set-pres-fs") as HTMLInputElement | null)?.checked,
+                combineCustomStylesInDropdown: !!(q("canvas-set-combine-styles") as HTMLInputElement | null)?.checked,
             };
             finish(next);
         });
@@ -1830,6 +2020,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         : edgeHighlightMode === "outgoing" ? outgoing
                         : false;
                     const g = svgEl("g", {class: `syfe-canvas__edge${selectedEdge === edge.id ? " is-selected" : ""}${related ? " is-related" : ""}${incoming ? " is-incoming" : ""}${outgoing ? " is-outgoing" : ""}`, "data-edge-id": edge.id});
+                    applyStyleAttributesToElement(g, edge.styleAttributes);
                     const hit = svgEl("path", {d, class: "syfe-canvas__edge-hit"});
                     const fromStyle = arrowStyleOf(edge.fromEnd, "none");
                     const toStyle = arrowStyleOf(edge.toEnd, "triangle");
@@ -1866,6 +2057,30 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             markDirty();
                             renderAll();
                         });
+                    });
+                    hit.addEventListener("contextmenu", (ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        if (connectMode) return;
+                        selectedEdge = edge.id;
+                        selected.clear();
+                        renderAll();
+                        if (readOnly) return;
+                        const menu = new Menu("syfe-canvas-edge-menu");
+                        menu.addItem({
+                            id: "edge-label",
+                            label: "编辑连线标签…",
+                            click: () => void promptCanvasInput("编辑连线标签", "输入连线标签，留空则删除", edge.label || "").then((v) => {
+                                if (v === null) return;
+                                const val = v.trim();
+                                if (val) edge.label = val;
+                                else delete edge.label;
+                                markDirty();
+                                renderAll();
+                            }),
+                        });
+                        addCustomStyleMenuItems(menu, "edge", [edge]);
+                        menu.open({x: ev.clientX, y: ev.clientY});
                     });
                     g.appendChild(hit);
                     g.appendChild(visible);
@@ -2139,6 +2354,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const el = document.createElement("div");
                     el.className = `syfe-canvas__node syfe-canvas__node--${node.type}${selected.has(node.id) ? " is-selected" : ""}${connectFrom === node.id ? " is-connect-from" : ""}${node.type === "group" && node.collapsed ? " is-collapsed" : ""}`;
                     el.dataset.nodeId = node.id;
+                    applyStyleAttributesToElement(el, node.styleAttributes);
                     if (node.type !== "group") el.dataset.shape = node.shape || "rectangle";
                     el.dataset.border = node.border || "solid";
                     if (node.textAlign === "center" || node.textAlign === "right") el.style.textAlign = node.textAlign;
@@ -2174,6 +2390,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         if (styleClipboard?.kind === "node") {
                             menu.addItem({id: "paste-node-style", label: "粘贴节点样式", click: () => pasteStyleToSelection()});
                         }
+                        addCustomStyleMenuItems(menu, "node", Array.from(selected).map((id) => nodeById(id)).filter(Boolean));
                         menu.addItem({id: "export-selection-svg", label: "导出选中为 SVG", click: () => void exportSelectionImage("svg")});
                         menu.addItem({id: "export-selection-png", label: "导出选中为 PNG", click: () => void exportSelectionImage("png")});
                         menu.addItem({id: "encapsulate", label: "封装为子画布…", click: () => void encapsulateSelection()});
@@ -2454,6 +2671,69 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     showMessage("文件节点自动连线：没有需要补充的连线", 1800, "info");
                 }
                 return added;
+            };
+
+            const applyCustomStyleUpdates = (kind: "node" | "edge", attrs: CanvasCustomStyleAttribute[], values: Record<string, string | null>) => {
+                if (readOnly) return;
+                const nodes = kind === "node" ? (Array.from(selected).map((id) => nodeById(id)).filter(Boolean) as CanvasNode[]) : [];
+                const edges = kind === "edge" ? (selectedEdge ? data.edges.filter((e) => e.id === selectedEdge) : []) : [];
+                const targets: any[] = [...nodes, ...edges];
+                let changed = false;
+                for (const attr of attrs) {
+                    const val = values[attr.key];
+                    for (const target of targets) {
+                        if (kind === "node" && attr.nodeTypes && !attr.nodeTypes.includes(target.type)) continue;
+                        const sa = target.styleAttributes && typeof target.styleAttributes === "object" ? {...target.styleAttributes} : {};
+                        if (val === null || val === undefined || val === "") delete sa[attr.key];
+                        else sa[attr.key] = val;
+                        if (Object.keys(sa).length) target.styleAttributes = sa;
+                        else delete target.styleAttributes;
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    markDirty();
+                    renderAll();
+                }
+            };
+
+            const addCustomStyleMenuItems = (menu: Menu, kind: "node" | "edge", targets: any[]) => {
+                const attrs = getCustomCanvasStyleAttributes(kind);
+                if (!attrs.length) return;
+                const nodeTypes = new Set(targets.filter((t) => t && t.type).map((t) => t.type));
+                const available = attrs.filter((attr) => kind === "edge" || !attr.nodeTypes || attr.nodeTypes.some((t) => nodeTypes.has(t)));
+                if (!available.length) return;
+                if (canvasUiSettings.combineCustomStylesInDropdown) {
+                    menu.addItem({
+                        id: "custom-styles-dialog",
+                        label: "自定义样式…",
+                        click: () => void (async () => {
+                            const first = targets[0] as any;
+                            const current = first?.styleAttributes && typeof first.styleAttributes === "object" ? first.styleAttributes : {};
+                            const values = await openCanvasCustomStyleDialog(kind === "node" ? "节点自定义样式" : "连线自定义样式", available, current);
+                            if (!values) return;
+                            applyCustomStyleUpdates(kind, available, values);
+                        })(),
+                    });
+                    return;
+                }
+                for (const attr of available) {
+                    const firstVal = targets.map((t) => t?.styleAttributes?.[attr.key]).find((v) => v !== undefined);
+                    const currentOpt = attr.options.find((o) => (firstVal === undefined || firstVal === null || firstVal === "" ? o.value === null : o.value === String(firstVal)))
+                        || attr.options.find((o) => o.value === null)
+                        || attr.options[0];
+                    menu.addItem({
+                        id: `custom-style-${attr.key}`,
+                        label: `样式 · ${attr.label}：${currentOpt.label}`,
+                        click: () => {
+                            const idx = attr.options.findIndex((o) => o === currentOpt);
+                            const next = attr.options[(idx + 1) % attr.options.length];
+                            const vals: Record<string, string | null> = {};
+                            vals[attr.key] = next.value;
+                            applyCustomStyleUpdates(kind, [attr], vals);
+                        },
+                    });
+                }
             };
 
             const deleteSelection = () => {
@@ -2775,7 +3055,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (selectedEdge) {
                     const edge = data.edges.find((e) => e.id === selectedEdge);
                     if (!edge) return;
-                    styleClipboard = {kind: "edge", color: edge.color, lineStyle: edge.lineStyle, shape: edge.shape, fromEnd: edge.fromEnd, toEnd: edge.toEnd, floating: edge.floating};
+                    const edgeStyleAttrs = edge.styleAttributes && typeof edge.styleAttributes === "object" ? {...edge.styleAttributes} : undefined;
+                    styleClipboard = {kind: "edge", color: edge.color, lineStyle: edge.lineStyle, shape: edge.shape, fromEnd: edge.fromEnd, toEnd: edge.toEnd, floating: edge.floating, styleAttributes: edgeStyleAttrs};
                     showMessage("已复制连线样式", 1400, "info");
                     renderAll();
                     return;
@@ -2783,8 +3064,9 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const firstId = Array.from(selected)[0];
                 const node = firstId ? nodeById(firstId) : null;
                 if (!node) return;
-                styleClipboard = {kind: "node", color: node.color, shape: node.type === "group" ? undefined : node.shape};
-                showMessage("已复制节点样式（颜色/形状）", 1400, "info");
+                const nodeStyleAttrs = node.type === "group" ? undefined : (node.styleAttributes && typeof node.styleAttributes === "object" ? {...node.styleAttributes} : undefined);
+                styleClipboard = {kind: "node", color: node.color, shape: node.type === "group" ? undefined : node.shape, styleAttributes: nodeStyleAttrs};
+                showMessage("已复制节点样式（颜色/形状/自定义样式）", 1400, "info");
                 renderAll();
             };
             const pasteStyleToSelection = () => {
@@ -2801,6 +3083,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             if (clip.shape) node.shape = clip.shape;
                             else delete node.shape;
                         }
+                        if (clip.styleAttributes) node.styleAttributes = {...clip.styleAttributes};
+                        else delete node.styleAttributes;
                         applied++;
                     }
                     if (!applied) return;
@@ -2824,6 +3108,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 else delete edge.toEnd;
                 if (clip.floating) edge.floating = true;
                 else delete edge.floating;
+                if (clip.styleAttributes) edge.styleAttributes = {...clip.styleAttributes};
+                else delete edge.styleAttributes;
                 markDirty();
                 renderAll();
                 showMessage("已粘贴连线样式", 1400, "info");
@@ -3449,6 +3735,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     for (const node of ordered) {
                         const el = document.createElement("div");
                         el.className = `syfe-canvas__node syfe-canvas__node--${node.type}`;
+                        applyStyleAttributesToElement(el, node.styleAttributes);
                         el.style.left = `${node.x}px`;
                         el.style.top = `${node.y}px`;
                         el.style.width = `${node.width}px`;
