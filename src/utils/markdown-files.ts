@@ -102,8 +102,8 @@ export async function listMarkdownFiles(opts: ListMarkdownOptions = {}): Promise
     return files;
 }
 
-/** 列出某个文件夹下（含子目录）的 Markdown 文件；供「当前文件夹」范围使用。 */
-export async function listMarkdownInFolder(folder: string, maxFiles = 400): Promise<MarkdownFileInfo[]> {
+/** 列出某个文件夹下的 Markdown 文件；供「当前文件夹」范围使用。recursive=false 时只看当前层。 */
+export async function listMarkdownInFolder(folder: string, maxFiles = 400, recursive = true): Promise<MarkdownFileInfo[]> {
     const root = normalizePath(folder);
     const out: MarkdownFileInfo[] = [];
     const seen = new Set<string>();
@@ -120,6 +120,7 @@ export async function listMarkdownInFolder(folder: string, maxFiles = 400): Prom
             if (!entry.name) continue;
             const full = joinPath(job.dir, entry.name);
             if (entry.isDir) {
+                if (!recursive) continue;
                 if (entry.name.startsWith(".") || job.depth >= 10) continue;
                 if (SKIP_DIRS.has(entry.name.toLowerCase()) || NATIVE_NOTEBOOK_RE.test(entry.name)) continue;
                 queue.push({dir: full, depth: job.depth + 1});
