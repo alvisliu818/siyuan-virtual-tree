@@ -4706,6 +4706,69 @@ button.syfe-editor__arrow--exp:hover {
     font-size: 11px;
 }
 
+/* Hearth 时钟问候卡 */
+.syfe-dash-clock {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.syfe-dash-clock-time {
+    font-size: 30px;
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-dash-clock-date {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.75;
+}
+
+.syfe-dash-clock-greet {
+    font-size: 13px;
+    margin-top: 2px;
+}
+
+/* Hearth 保存的 Dataview 查询卡 */
+.syfe-dash-query {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.syfe-dash-query-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.syfe-dash-query-input {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    font-size: 12px;
+}
+
+.syfe-dash-query-bar .b3-button {
+    height: 28px;
+    min-height: 0;
+    padding: 0 10px;
+    font-size: 12px;
+}
+
+.syfe-dash-query-status {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.7;
+}
+
+.syfe-dash-query-rows {
+    margin-top: 2px;
+}
+
 /* 固定区:网格卡片 */
 .syfe-start__grid {
     display: grid;
