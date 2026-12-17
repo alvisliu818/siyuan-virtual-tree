@@ -1,0 +1,303 @@
+// 元数据绑定面板（Obsidian meta-bind 的思源表单版）。
+// 读取当前 Markdown 或指定文件里的 INPUT[...] 声明，渲染成表单并写回 frontmatter；
+// 同时提供字段生成器，把 INPUT[type:key] 插入当前笔记。
+import {Dialog, showMessage} from "siyuan";
+import {readTextFile, writeFile} from "../api/file";
+import {normalizePath} from "../utils/path";
+import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
+import {splitFrontmatter} from "../utils/heading-tools";
+import {parseYamlSubset, stringifyYamlSubset, setAtPath} from "../utils/nested-yaml";
+import {
+    buildMetaBindInput,
+    coerceFieldValue,
+    defaultValueForField,
+    parseMetaBindFields,
+    type MetaBindField,
+    type MetaBindInputType,
+} from "../utils/meta-bind";
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
+}
+
+export async function openMetaBindDialog(plugin: any): Promise<void> {
+    const visible = getVisibleMarkdownContent(plugin);
+    const visiblePath = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
+    let path = visiblePath;
+    let fields: MetaBindField[] = [];
+    let frontmatterRoot: Record<string, any> = {};
+    let bodyText = "";
+    let parseError = "";
+    let values: Record<string, any> = {};
+
+    const dialog = new Dialog({
+        title: "元数据绑定（内联字段表单）",
+        width: "780px",
+        height: "680px",
+        content: `<div class="b3-dialog__content syfe-metabind">
+            <div class="syfe-metabind__hint">把笔记里的 <code>INPUT[type:字段名]</code> 渲染成表单并写回 frontmatter；支持 text / textarea / number / toggle / date / select(...) / slider(min,max,step)。</div>
+            <div class="syfe-metabind__bar">
+                <input class="b3-text-field fn__flex-1" data-role="path" value="${esc(path)}" placeholder="Markdown 文件路径" />
+                <button class="b3-button b3-button--outline" data-act="load">读取</button>
+                <button class="b3-button" data-act="save">保存到 frontmatter</button>
+            </div>
+            <div class="syfe-metabind__status" data-role="status"></div>
+            <div class="syfe-metabind__form" data-role="form"></div>
+            <div class="syfe-metabind__builder">
+                <div class="syfe-metabind__label">新增输入字段</div>
+                <div class="syfe-metabind__grid">
+                    <label class="syfe-metabind__field"><span>字段名</span><input class="b3-text-field" data-role="b-key" placeholder="例如 status" /></label>
+                    <label class="syfe-metabind__field"><span>类型</span><select class="b3-select" data-role="b-type">
+                        <option value="text">文本 text</option><option value="textarea">多行 textarea</option>
+                        <option value="number">数字 number</option><option value="toggle">开关 toggle</option>
+                        <option value="date">日期 date</option><option value="select">下拉 select</option>
+                        <option value="slider">滑块 slider</option>
+                    </select></label>
+                    <label class="syfe-metabind__field" data-role="b-options-wrap" hidden><span>选项（逗号分隔）</span><input class="b3-text-field" data-role="b-options" placeholder="todo, doing, done" /></label>
+                    <label class="syfe-metabind__field" data-role="b-slider-wrap" hidden><span>范围 min,max,step</span><input class="b3-text-field" data-role="b-slider" value="0,100,1" /></label>
+                </div>
+                <div class="syfe-metabind__actions">
+                    <button class="b3-button b3-button--outline" data-act="copy-snippet">复制声明</button>
+                    <button class="b3-button" data-act="insert-snippet">插入到当前笔记</button>
+                    <span class="syfe-metabind__status" data-role="buildstatus"></span>
+                </div>
+            </div>
+        </div>`,
+    });
+    const root = dialog.element;
+    const q = <T extends HTMLElement>(sel: string): T => root.querySelector(sel) as T;
+    const pathEl = q<HTMLInputElement>('[data-role="path"]');
+    const statusEl = q<HTMLElement>('[data-role="status"]');
+    const formEl = q<HTMLElement>('[data-role="form"]');
+    const buildStatusEl = q<HTMLElement>('[data-role="buildstatus"]');
+    const typeEl = q<HTMLSelectElement>('[data-role="b-type"]');
+    const optionsWrap = q<HTMLElement>('[data-role="b-options-wrap"]');
+    const sliderWrap = q<HTMLElement>('[data-role="b-slider-wrap"]');
+
+    const refreshBuilder = () => {
+        optionsWrap.hidden = typeEl.value !== "select";
+        sliderWrap.hidden = typeEl.value !== "slider";
+    };
+    typeEl.addEventListener("change", refreshBuilder);
+    refreshBuilder();
+
+    const currentValue = (field: MetaBindField): any => {
+        const existing = values[field.key];
+        if (existing !== undefined) return existing;
+        return defaultValueForField(field);
+    };
+
+    const renderForm = () => {
+        formEl.innerHTML = "";
+        if (parseError) {
+            statusEl.textContent = `解析失败：${parseError}`;
+            return;
+        }
+        const base = `${path || "未选择文件"} · 找到 ${fields.length} 个输入字段`;
+        statusEl.textContent = parseError ? `解析失败：${parseError}` : base;
+        if (!fields.length) {
+            formEl.innerHTML = `<div class="syfe-metabind__empty">当前笔记里没有 INPUT[...] 声明。可在下方生成一个并插入，例如 <code>INPUT[text:status]</code>。</div>`;
+            return;
+        }
+        for (const field of fields) {
+            const row = document.createElement("label");
+            row.className = "syfe-metabind__row";
+            const caption = document.createElement("span");
+            caption.className = "syfe-metabind__caption";
+            caption.innerHTML = `<span class="syfe-metabind__key">${esc(field.key)}</span><span class="syfe-metabind__type">${esc(field.type)}</span>`;
+            row.appendChild(caption);
+            const val = currentValue(field);
+            let control: HTMLElement;
+            if (field.type === "toggle") {
+                const input = document.createElement("input");
+                input.type = "checkbox";
+                input.checked = val === true || val === "true";
+                input.addEventListener("change", () => {
+                    values[field.key] = input.checked;
+                });
+                control = input;
+            } else if (field.type === "textarea") {
+                const textarea = document.createElement("textarea");
+                textarea.className = "b3-text-field syfe-metabind__textarea";
+                textarea.value = String(val ?? "");
+                textarea.addEventListener("input", () => {
+                    values[field.key] = textarea.value;
+                });
+                control = textarea;
+            } else if (field.type === "select") {
+                const select = document.createElement("select");
+                select.className = "b3-select";
+                select.innerHTML = field.options.map(opt => `<option value="${esc(opt)}" ${String(val) === opt ? "selected" : ""}>${esc(opt)}</option>`).join("");
+                select.addEventListener("change", () => {
+                    values[field.key] = select.value;
+                });
+                control = select;
+            } else if (field.type === "slider") {
+                const wrap = document.createElement("span");
+                wrap.className = "syfe-metabind__slider";
+                const range = document.createElement("input");
+                range.type = "range";
+                range.min = String(field.min ?? 0);
+                range.max = String(field.max ?? 100);
+                range.step = String(field.step ?? 1);
+                range.value = String(Number(val) || 0);
+                const num = document.createElement("input");
+                num.type = "number";
+                num.className = "b3-text-field";
+                num.min = range.min;
+                num.max = range.max;
+                num.step = range.step;
+                num.value = range.value;
+                range.addEventListener("input", () => {
+                    num.value = range.value;
+                    values[field.key] = Number(range.value);
+                });
+                num.addEventListener("change", () => {
+                    range.value = num.value;
+                    values[field.key] = Number(num.value);
+                });
+                wrap.append(range, num);
+                control = wrap;
+            } else {
+                const input = document.createElement("input");
+                input.className = "b3-text-field";
+                input.type = field.type === "date" ? "date" : field.type === "number" ? "number" : "text";
+                input.value = String(val ?? "");
+                input.addEventListener("input", () => {
+                    values[field.key] = field.type === "number" ? Number(input.value) : input.value;
+                });
+                control = input;
+            }
+            row.appendChild(control);
+            formEl.appendChild(row);
+        }
+    };
+
+    const loadText = (text: string) => {
+        parseError = "";
+        values = {};
+        const fm = splitFrontmatter(text);
+        bodyText = fm.body;
+        if (!fm.raw) {
+            frontmatterRoot = {};
+            parseError = "";
+            fields = parseMetaBindFields(text);
+            for (const f of fields) values[f.key] = defaultValueForField(f);
+            renderForm();
+            return;
+        }
+        const inner = fm.raw.replace(/^---[ \t]*\r?\n/, "").replace(/\r?\n---[ \t]*$/, "");
+        const parsed = parseYamlSubset(inner);
+        if (parsed.ok) {
+            frontmatterRoot = parsed.value;
+            fields = parseMetaBindFields(text);
+            for (const f of fields) {
+                const existing = frontmatterRoot[f.key];
+                values[f.key] = existing !== undefined ? existing : defaultValueForField(f);
+            }
+        } else {
+            parseError = parsed.error;
+            fields = [];
+        }
+        renderForm();
+    };
+
+    const loadFromPath = async () => {
+        const p = normalizePath(pathEl.value.trim());
+        if (!p) {
+            showMessage("先填写 Markdown 路径", 3000, "info");
+            return;
+        }
+        path = p;
+        try {
+            loadText(await readTextFile(p));
+        } catch (e) {
+            parseError = `读取失败：${(e as Error)?.message || e}`;
+            renderForm();
+        }
+    };
+    q<HTMLButtonElement>('[data-act="load"]').addEventListener("click", () => void loadFromPath());
+    pathEl.addEventListener("change", () => {
+        path = normalizePath(pathEl.value.trim());
+        if (path) void loadFromPath();
+    });
+    q<HTMLButtonElement>('[data-act="save"]').addEventListener("click", async () => {
+        if (parseError) {
+            showMessage("frontmatter 解析失败，无法写回", 3500, "error");
+            return;
+        }
+        if (!path) {
+            showMessage("没有目标文件路径", 3000, "error");
+            return;
+        }
+        try {
+            let nextRoot = JSON.parse(JSON.stringify(frontmatterRoot || {}));
+            for (const field of fields) {
+                const coerced = coerceFieldValue(field, values[field.key]);
+                values[field.key] = coerced;
+                nextRoot = setAtPath(nextRoot, [field.key], coerced) as Record<string, any>;
+            }
+            const yaml = stringifyYamlSubset(nextRoot);
+            const body = bodyText.replace(/^\n+/, "");
+            const next = yaml ? `---\n${yaml}\n---\n${body ? `\n${body}` : ""}` : body;
+            await writeFile(path, next);
+            frontmatterRoot = nextRoot;
+            plugin.refreshFileTrees?.();
+            renderForm();
+            showMessage("绑定字段已写回 frontmatter", 3000, "info");
+        } catch (e) {
+            showMessage(`保存失败：${(e as Error)?.message || e}`, 5000, "error");
+        }
+    });
+
+    const buildSnippet = (): string => {
+        const key = q<HTMLInputElement>('[data-role="b-key"]').value.trim();
+        const type = typeEl.value as MetaBindInputType;
+        const optionsRaw = q<HTMLInputElement>('[data-role="b-options"]').value;
+        const sliderRaw = q<HTMLInputElement>('[data-role="b-slider"]').value;
+        let snippet: string;
+        if (type === "select") {
+            snippet = buildMetaBindInput({type, key, options: optionsRaw.split(/[,，]/).map(s => s.trim())});
+        } else if (type === "slider") {
+            const parts = sliderRaw.split(/[,，\s]+/).map(Number);
+            snippet = buildMetaBindInput({type, key, min: parts[0] ?? 0, max: parts[1] ?? 100, step: parts[2] ?? 1});
+        } else {
+            snippet = buildMetaBindInput({type, key});
+        }
+        return snippet;
+    };
+    q<HTMLButtonElement>('[data-act="copy-snippet"]').addEventListener("click", async () => {
+        try {
+            const snippet = buildSnippet();
+            await navigator.clipboard.writeText(snippet);
+            buildStatusEl.textContent = `已复制：${snippet}`;
+        } catch (e) {
+            buildStatusEl.textContent = (e as Error)?.message || String(e);
+        }
+    });
+    q<HTMLButtonElement>('[data-act="insert-snippet"]').addEventListener("click", () => {
+        try {
+            const snippet = buildSnippet();
+            if (insertMarkdownIntoVisibleTab(plugin, `${snippet}\n`)) {
+                buildStatusEl.textContent = `已插入：${snippet}`;
+                const latest = getVisibleMarkdownContent(plugin);
+                if (latest?.text) loadText(latest.text);
+            } else {
+                void navigator.clipboard.writeText(snippet).then(() => {
+                    buildStatusEl.textContent = "没有可见 Markdown 页签，已复制声明";
+                });
+            }
+        } catch (e) {
+            buildStatusEl.textContent = (e as Error)?.message || String(e);
+        }
+    });
+
+    if (path && visible?.text !== undefined && path === visiblePath) {
+        loadText(visible.text);
+    } else if (path) {
+        await loadFromPath();
+    } else {
+        renderForm();
+        statusEl.textContent = "当前没有可见 Markdown 笔记；填写路径后点「读取」";
+    }
+}

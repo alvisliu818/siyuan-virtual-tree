@@ -5,7 +5,7 @@ import type {Plugin} from "siyuan";
 import {chatCompletion} from "../api/ai";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {lookupDictionary, normalizeWord, type DictionaryResult} from "../utils/dictionary";
-import {addWordbookEntry, findWordbookEntry, removeWordbookEntry} from "../utils/wordbook";
+import {addWordbookEntry, findWordbookEntry, removeWordbookEntry, wordbookDueCount} from "../utils/wordbook";
 import {openWordbookDialog} from "./wordbook-dialog";
 
 function escapeHTML(s: string): string {
@@ -40,10 +40,13 @@ export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): voi
     <div class="syfe-dict__search">
         <input class="b3-text-field fn__flex-1" id="syfe-dict-input" placeholder="输入英文单词，例如 example" value="${escapeHTML(initial)}" />
         <button class="b3-button b3-button--outline" id="syfe-dict-lookup">查词</button>
+        <button class="b3-button b3-button--text" id="syfe-dict-speak" title="朗读当前单词">发音</button>
+        <button class="b3-button b3-button--text" id="syfe-dict-clip" title="从剪贴板读取单词">剪贴板</button>
     </div>
     <div class="syfe-dict__body" id="syfe-dict-body"><div class="syfe-dict__empty">输入单词后按回车或点「查词」。</div></div>
     <div class="syfe-dict__foot">
         <span>词典源：Free Dictionary API（需联网）</span>
+        <span id="syfe-dict-due"></span>
         <button class="b3-button b3-button--text" id="syfe-dict-open-book">打开生词本</button>
     </div>
 </div>`,
@@ -181,6 +184,35 @@ export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): voi
 
     const trigger = () => void lookup(input.value);
     root.querySelector("#syfe-dict-lookup")?.addEventListener("click", trigger);
+    root.querySelector("#syfe-dict-speak")?.addEventListener("click", () => {
+        const word = (input.value || current?.word || "").trim();
+        if (!word) return;
+        try {
+            const synth = window.speechSynthesis;
+            if (!synth) throw new Error("当前环境不支持语音朗读");
+            synth.cancel();
+            const utter = new SpeechSynthesisUtterance(word);
+            utter.lang = "en-US";
+            utter.rate = 0.95;
+            synth.speak(utter);
+        } catch (err: any) {
+            showMessage(err?.message || "发音播放失败", 2500, "error");
+        }
+    });
+    root.querySelector("#syfe-dict-clip")?.addEventListener("click", async () => {
+        try {
+            const text = (await navigator.clipboard.readText()).trim();
+            const word = normalizeWord(text);
+            if (!word) {
+                showMessage("剪贴板里没有可查询的单词", 2500, "info");
+                return;
+            }
+            input.value = word;
+            trigger();
+        } catch (err: any) {
+            showMessage(`读取剪贴板失败：${err?.message || err}`, 3000, "error");
+        }
+    });
     input.addEventListener("keydown", (ev: KeyboardEvent) => {
         if (ev.key === "Enter") {
             ev.preventDefault();
@@ -188,6 +220,13 @@ export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): voi
         }
     });
     root.querySelector("#syfe-dict-open-book")?.addEventListener("click", () => openWordbookDialog());
+    const dueEl = root.querySelector("#syfe-dict-due");
+    if (dueEl) {
+        try {
+            const due = wordbookDueCount();
+            dueEl.textContent = due > 0 ? `待复习 ${due}` : "";
+        } catch { /* 词库未初始化时忽略 */ }
+    }
 
     if (initial) void lookup(initial);
     else window.setTimeout(() => input.focus(), 30);

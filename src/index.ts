@@ -268,6 +268,15 @@ import {openLinkFromEditor} from "./utils/wikilink";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {applyBrokenLinkRepair, scanBrokenLinkRepairs, type BrokenLinkRepair} from "./utils/broken-link-repair";
 import {openFilePropsDialog} from "./components/file-props-dialog";
+import {openHeadingToolsDialog} from "./components/heading-tools-dialog";
+import {openNoteInsightsDialog} from "./components/note-insights-dialog";
+import {openRelatedNotesDialog} from "./components/related-notes-dialog";
+import {openQuickAddDialog} from "./components/quickadd-dialog";
+import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
+import {openNestedPropertiesDialog} from "./components/nested-properties-dialog";
+import {openPdfAnnotationDialog} from "./components/pdf-annotation-center-dialog";
+import {openMetaBindDialog} from "./components/meta-bind-dialog";
+import {openUnifiedSearchDialog} from "./components/unified-search-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {emitBacklinkRefreshAll} from "./utils/backlink-events";
 import {registerDocWikilinkHint} from "./protyle/doc-wikilink-hint";
@@ -1585,6 +1594,51 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openEudicSync",
             hotkey: "",
             callback: () => void openEudicSyncDialog(this),
+        });
+        this.addCommand({
+            langKey: "openHeadingTools",
+            hotkey: "",
+            callback: () => openHeadingToolsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openNoteInsights",
+            hotkey: "",
+            callback: () => openNoteInsightsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openRelatedNotes",
+            hotkey: "",
+            callback: () => openRelatedNotesDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openQuickAdd",
+            hotkey: "",
+            callback: () => void openQuickAddDialog(this),
+        });
+        this.addCommand({
+            langKey: "openConfigProfiles",
+            hotkey: "",
+            callback: () => void openConfigProfilesDialog(this),
+        });
+        this.addCommand({
+            langKey: "openNestedProperties",
+            hotkey: "",
+            callback: () => void openNestedPropertiesDialog(this),
+        });
+        this.addCommand({
+            langKey: "openPdfCenter",
+            hotkey: "",
+            callback: () => openPdfAnnotationDialog(this),
+        });
+        this.addCommand({
+            langKey: "openMetaBind",
+            hotkey: "",
+            callback: () => void openMetaBindDialog(this),
+        });
+        this.addCommand({
+            langKey: "openUnifiedSearch",
+            hotkey: "",
+            callback: () => void openUnifiedSearchDialog(this),
         });
         this.addCommand({
             langKey: "openOcr",
@@ -3650,6 +3704,55 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         docCleanBtn.addEventListener("click", () => openDocCleanDialog(this));
         addRow("openFiles", "文档清洗", "从 Obsidian doc-assist 迁移的写入型清洗：压缩连续空行、去行尾空白、中英文加空格、移除不可见字符、清理 AI 引用标记；先预览，点击应用才写回并保存，只处理当前源码页签", docCleanBtn);
 
+        // 按功能合并进来的 Obsidian 缺失能力：都挂在文档工具里，不再单开模块
+        const headingToolsBtn = document.createElement("button");
+        headingToolsBtn.className = "b3-button b3-button--outline";
+        headingToolsBtn.textContent = "标题拆分 / 合并…";
+        headingToolsBtn.addEventListener("click", () => openHeadingToolsDialog(this as any));
+        addRow("openFiles", "标题工具", "按 H1~H6 拆分当前笔记（继承 frontmatter、可生成索引）、按文件或文件夹合并、展开 [[笔记#标题]] 章节正文", headingToolsBtn);
+
+        const noteInsightsBtn = document.createElement("button");
+        noteInsightsBtn.className = "b3-button b3-button--outline";
+        noteInsightsBtn.textContent = "笔记速览…";
+        noteInsightsBtn.addEventListener("click", () => openNoteInsightsDialog(this as any));
+        addRow("openFiles", "笔记速览", "在当前笔记 / 当前文件夹 / 全库中扫描高亮、加粗、代码、引述、标签五类内容，可搜索、点击回跳原文行", noteInsightsBtn);
+
+        const relatedNotesBtn = document.createElement("button");
+        relatedNotesBtn.className = "b3-button b3-button--outline";
+        relatedNotesBtn.textContent = "相关笔记…";
+        relatedNotesBtn.addEventListener("click", () => openRelatedNotesDialog(this as any));
+        addRow("openFiles", "相关笔记", "用当前笔记或手动关键词，在全库 Markdown 中按本地 TF-IDF 相似度找相关笔记，显示相关度、片段与共同词；不联网、不建向量库", relatedNotesBtn);
+
+        const quickAddBtn = document.createElement("button");
+        quickAddBtn.className = "b3-button b3-button--outline";
+        quickAddBtn.textContent = "快速添加…";
+        quickAddBtn.addEventListener("click", () => void openQuickAddDialog(this));
+        addRow("openFiles", "快速添加", "追加/前置到每日笔记或指定笔记、按标题新建笔记（支持 {{date}}/{{time}}/{{title}} 变量），也可把任务加入 planner 待办收集箱", quickAddBtn);
+
+        const nestedPropsBtn = document.createElement("button");
+        nestedPropsBtn.className = "b3-button b3-button--outline";
+        nestedPropsBtn.textContent = "嵌套属性编辑…";
+        nestedPropsBtn.addEventListener("click", () => void openNestedPropertiesDialog(this));
+        addRow("openFiles", "嵌套属性编辑", "把 frontmatter 里的对象 / 数组解析成可展开树，就地编辑标量、增删键与数组项、上下移动后写回 frontmatter", nestedPropsBtn);
+
+        const metaBindBtn = document.createElement("button");
+        metaBindBtn.className = "b3-button b3-button--outline";
+        metaBindBtn.textContent = "元数据绑定…";
+        metaBindBtn.addEventListener("click", () => void openMetaBindDialog(this));
+        addRow("openFiles", "元数据绑定", "解析笔记里的 INPUT[type:字段名] 声明，渲染成表单并写回 frontmatter；支持 text/textarea/number/toggle/date/select/slider，并提供字段声明生成器", metaBindBtn);
+
+        const pdfCenterBtn = document.createElement("button");
+        pdfCenterBtn.className = "b3-button b3-button--outline";
+        pdfCenterBtn.textContent = "PDF 标注与引用…";
+        pdfCenterBtn.addEventListener("click", () => openPdfAnnotationDialog(this as any));
+        addRow("openFiles", "PDF 标注与引用", "合并 pdf-plus / pdf-studio：解析 Markdown 中的 PDF 页链接与选区引用，按 PDF 聚合、插入引用、导出 Markdown 报告，PDF 页签也可从剪贴板查词", pdfCenterBtn);
+
+        const configProfilesBtn = document.createElement("button");
+        configProfilesBtn.className = "b3-button b3-button--outline";
+        configProfilesBtn.textContent = "配置方案…";
+        configProfilesBtn.addEventListener("click", () => void openConfigProfilesDialog(this));
+        addRow("openFiles", "配置方案", "把当前插件配置保存为多套命名快照，支持切换、覆盖、重命名、删除、JSON 导入导出；切换前自动备份当前配置", configProfilesBtn);
+
         // 记住阅读/编辑位置:从 Obsidian scrolling 迁移;只存行号,跨字号/窗口宽度仍有效
         this.rememberScrollPositionInput = document.createElement("input");
         this.rememberScrollPositionInput.type = "checkbox";
@@ -4816,6 +4919,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.searchAnytxtUrlInput.type = "text";
         this.searchAnytxtUrlInput.placeholder = "http://127.0.0.1:9920";
         addRow("fileTree", "AnyTXT 服务地址", "全局搜索范围「AnyTXT」连接的 AnyTXT Searcher 内建 SDK 服务(JSON-RPC),全盘全文搜索。桌面端保持 AnyTXT 运行即可;刚启动还在建索引时可能搜不到东西", this.searchAnytxtUrlInput);
+
+        const unifiedSearchBtn = document.createElement("button");
+        unifiedSearchBtn.className = "b3-button b3-button--outline";
+        unifiedSearchBtn.textContent = "打开统一搜索…";
+        unifiedSearchBtn.addEventListener("click", () => void openUnifiedSearchDialog(this));
+        addRow("fileTree", "统一搜索", "同一个输入框并行查本地笔记、Everything 文件名、AnyTXT 全文，结果按统一权重融合并带来源标记；支持 file:/path:/ext:/tag:/content: 语法、搜索历史与固定查询，单源失败不影响其他来源", unifiedSearchBtn);
 
         // 文件树根目录
         this.fileTreeRootInput = document.createElement("input");

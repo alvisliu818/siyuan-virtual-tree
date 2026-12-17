@@ -1,0 +1,464 @@
+// 标题工具对话框（Obsidian heading-tools 的思源移植）。
+// 三个页签：拆分当前笔记 / 合并笔记 / 展开标题链接。
+import {Dialog, showMessage} from "siyuan";
+import {readDir, readTextFile, writeFile, mkdir} from "../api/file";
+import {basename, dirname, joinPath, normalizePath} from "../utils/path";
+import {showOpenDialog} from "../utils/open-dialog";
+import {getVisibleMarkdownContent} from "../tabs/markdown-tab";
+import {deleteToTrash} from "../utils/trash";
+import {
+    DEFAULT_MERGE_OPTIONS,
+    DEFAULT_SPLIT_OPTIONS,
+    buildSplitChildContent,
+    buildSplitIndexContent,
+    expandHeadingLinks,
+    extractSection,
+    mergeFolderTree,
+    mergeNotesByFile,
+    sanitizeFilename,
+    sourceDisplayName,
+    splitFrontmatter,
+    splitMarkdownByHeadings,
+    type MergeFolderNode,
+    type MergeOptions,
+    type MergeSource,
+    type SplitOptions,
+} from "../utils/heading-tools";
+
+type TabKey = "split" | "merge" | "expand";
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
+}
+
+function uniqueName(base: string, taken: Set<string>): string {
+    let name = `${base}.md`;
+    let n = 2;
+    while (taken.has(name.toLowerCase())) {
+        name = `${base}-${n}.md`;
+        n++;
+    }
+    taken.add(name.toLowerCase());
+    return name;
+}
+
+async function listDirNames(dir: string): Promise<Set<string>> {
+    try {
+        const entries = await readDir(dir);
+        return new Set(entries.map(e => e.name.toLowerCase()));
+    } catch {
+        try {
+            await mkdir(dir);
+        } catch {
+            // 已存在或后端不支持时交给 writeFile 报错
+        }
+        return new Set();
+    }
+}
+
+async function readSources(paths: string[]): Promise<MergeSource[]> {
+    const out: MergeSource[] = [];
+    for (const raw of paths) {
+        const path = normalizePath(raw.trim());
+        if (!path) continue;
+        try {
+            const content = await readTextFile(path);
+            out.push({path, name: sourceDisplayName(path), content});
+        } catch (e) {
+            throw new Error(`读取 ${raw} 失败：${(e as Error)?.message || e}`);
+        }
+    }
+    return out;
+}
+
+async function collectFolderTree(dir: string, depth = 0): Promise<MergeFolderNode> {
+    const root = normalizePath(dir);
+    const node: MergeFolderNode = {name: basename(root), files: [], children: []};
+    if (depth > 8) return node;
+    let entries: any[] = [];
+    try {
+        entries = await readDir(root);
+    } catch {
+        return node;
+    }
+    const sorted = entries.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), "zh-CN"));
+    for (const entry of sorted) {
+        if (!entry?.name || entry.name.startsWith(".")) continue;
+        const full = joinPath(root, entry.name);
+        if (entry.isDir) {
+            node.children.push(await collectFolderTree(full, depth + 1));
+        } else if (/\.md$/i.test(entry.name)) {
+            try {
+                const content = await readTextFile(full);
+                node.files.push({name: entry.name.replace(/\.md$/i, ""), content});
+            } catch {
+                // 单个文件读失败跳过
+            }
+        }
+    }
+    return node;
+}
+
+export function openHeadingToolsDialog(plugin: any): void {
+    const visible = getVisibleMarkdownContent(plugin);
+    const initialPath = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
+
+    const dialog = new Dialog({
+        title: "标题工具（拆分 / 合并 / 展开链接）",
+        width: "820px",
+        height: "680px",
+        content: `<div class="b3-dialog__content syfe-headingtools">
+            <div class="syfe-headingtools__tabs">
+                <button class="b3-button b3-button--outline" data-tab="split">拆分笔记</button>
+                <button class="b3-button b3-button--outline" data-tab="merge">合并笔记</button>
+                <button class="b3-button b3-button--outline" data-tab="expand">展开标题链接</button>
+            </div>
+
+            <div class="syfe-headingtools__panel" data-panel="split">
+                <div class="syfe-headingtools__hint">按指定级别的标题把当前笔记拆成多篇子笔记；子标题自动相对上移、可继承 frontmatter，原笔记可改成拆分索引。</div>
+                <label class="syfe-headingtools__row"><span>源文件</span>
+                    <input class="b3-text-field fn__flex-1" data-role="split-path" value="${esc(initialPath)}" placeholder="Markdown 文件路径" />
+                    <button class="b3-button b3-button--outline" data-act="split-pick">选择…</button>
+                </label>
+                <div class="syfe-headingtools__grid">
+                    <label class="syfe-headingtools__field"><span>拆分级别</span><select class="b3-select" data-role="split-level">
+                        ${[1,2,3,4,5,6].map(n => `<option value="${n}" ${n === 2 ? "selected" : ""}>H${n}</option>`).join("")}
+                    </select></label>
+                    <label class="syfe-headingtools__field"><span>原笔记处理</span><select class="b3-select" data-role="split-action">
+                        <option value="index">改为拆分索引</option>
+                        <option value="keep">保持原样</option>
+                    </select></label>
+                    <label class="syfe-headingtools__field"><span>输出目录（留空 = 源文件所在目录）</span><input class="b3-text-field" data-role="split-folder" placeholder="可选"></label>
+                </div>
+                <div class="syfe-headingtools__checks">
+                    <label><input type="checkbox" data-role="split-keep" checked> 子笔记保留标题行</label>
+                    <label><input type="checkbox" data-role="split-normalize" checked> 统一为 H1 并上移子标题</label>
+                    <label><input type="checkbox" data-role="split-inherit" checked> 继承 frontmatter</label>
+                    <label><input type="checkbox" data-role="split-prefix" checked> 文件名加 01- 序号</label>
+                </div>
+                <div class="syfe-headingtools__actions">
+                    <button class="b3-button" data-act="split-run">开始拆分</button>
+                    <span class="syfe-headingtools__status" data-role="split-status"></span>
+                </div>
+            </div>
+
+            <div class="syfe-headingtools__panel" data-panel="merge" hidden>
+                <div class="syfe-headingtools__hint">把多篇笔记或一个文件夹按文件名合并成一篇，自动生成 merged-from / merged-at 来源信息。</div>
+                <div class="syfe-headingtools__grid">
+                    <label class="syfe-headingtools__field"><span>合并方式</span><select class="b3-select" data-role="merge-mode">
+                        <option value="files">文件列表</option>
+                        <option value="folder">整个文件夹</option>
+                    </select></label>
+                    <label class="syfe-headingtools__field"><span>标题级别</span><select class="b3-select" data-role="merge-level">
+                        ${[1,2,3,4,5,6].map(n => `<option value="${n}" ${n === 1 ? "selected" : ""}>H${n}</option>`).join("")}
+                    </select></label>
+                    <label class="syfe-headingtools__field"><span>输出文件</span><input class="b3-text-field" data-role="merge-output" placeholder="合并结果 .md 路径"></label>
+                </div>
+                <div data-role="merge-files-wrap">
+                    <div class="syfe-headingtools__label">源文件（每行一个路径，按顺序合并）</div>
+                    <textarea class="b3-text-field syfe-headingtools__textarea" data-role="merge-files" placeholder="${esc(initialPath || "a.md\nb.md")}"></textarea>
+                    <div class="syfe-headingtools__subactions">
+                        <button class="b3-button b3-button--outline" data-act="merge-add-current">加入当前笔记</button>
+                        <button class="b3-button b3-button--outline" data-act="merge-pick-file">选择文件…</button>
+                    </div>
+                </div>
+                <div data-role="merge-folder-wrap" hidden>
+                    <label class="syfe-headingtools__row"><span>文件夹</span>
+                        <input class="b3-text-field fn__flex-1" data-role="merge-folder" placeholder="文件夹路径（含子目录）" />
+                        <button class="b3-button b3-button--outline" data-act="merge-pick-folder">选择…</button>
+                    </label>
+                </div>
+                <div class="syfe-headingtools__checks">
+                    <label><input type="checkbox" data-role="merge-title" checked> 用文件名作标题</label>
+                    <label><input type="checkbox" data-role="merge-source" checked> 附来源链接</label>
+                    <label><input type="checkbox" data-role="merge-demote" checked> 降级源笔记内标题</label>
+                    <label><input type="checkbox" data-role="merge-trash"> 合并后把源文件移入回收站</label>
+                </div>
+                <div class="syfe-headingtools__actions">
+                    <button class="b3-button" data-act="merge-run">开始合并</button>
+                    <span class="syfe-headingtools__status" data-role="merge-status"></span>
+                </div>
+            </div>
+
+            <div class="syfe-headingtools__panel" data-panel="expand" hidden>
+                <div class="syfe-headingtools__hint">把独占一行的 <code>[[笔记#标题]]</code> / <code>![[笔记#标题]]</code> 展开成目标章节正文；目标文件按源笔记同目录解析。</div>
+                <label class="syfe-headingtools__row"><span>源文件</span>
+                    <input class="b3-text-field fn__flex-1" data-role="expand-path" value="${esc(initialPath)}" placeholder="Markdown 文件路径" />
+                    <button class="b3-button b3-button--outline" data-act="expand-pick">选择…</button>
+                </label>
+                <label class="syfe-headingtools__row"><span>输出文件（留空 = 写回源文件）</span>
+                    <input class="b3-text-field fn__flex-1" data-role="expand-output" placeholder="可选">
+                </label>
+                <div class="syfe-headingtools__actions">
+                    <button class="b3-button b3-button--outline" data-act="expand-preview">预览</button>
+                    <button class="b3-button" data-act="expand-run">展开并保存</button>
+                    <span class="syfe-headingtools__status" data-role="expand-status"></span>
+                </div>
+                <textarea class="b3-text-field syfe-headingtools__textarea syfe-headingtools__preview" data-role="expand-preview" readonly></textarea>
+            </div>
+        </div>`,
+    });
+
+    const root = dialog.element;
+    const q = <T extends HTMLElement>(sel: string): T => root.querySelector(sel) as T;
+    const tabButtons = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-tab]"));
+    const panels = Array.from(root.querySelectorAll<HTMLElement>("[data-panel]"));
+    let activeTab: TabKey = "split";
+    const setTab = (tab: TabKey) => {
+        activeTab = tab;
+        tabButtons.forEach(btn => btn.classList.toggle("syfe-headingtools__tab--active", btn.dataset.tab === tab));
+        panels.forEach(panel => {
+            panel.hidden = panel.dataset.panel !== tab;
+        });
+    };
+    tabButtons.forEach(btn => btn.addEventListener("click", () => setTab(btn.dataset.tab as TabKey)));
+    setTab("split");
+
+    // ---------- 拆分 ----------
+    const splitPathEl = q<HTMLInputElement>('[data-role="split-path"]');
+    const splitFolderEl = q<HTMLInputElement>('[data-role="split-folder"]');
+    const splitStatusEl = q<HTMLElement>('[data-role="split-status"]');
+    q<HTMLButtonElement>('[data-act="split-pick"]').addEventListener("click", async () => {
+        const picked = await showOpenDialog({
+            properties: ["openFile"],
+            filters: [{name: "Markdown", extensions: ["md", "markdown"]}],
+            defaultPath: splitPathEl.value || undefined,
+        });
+        if (picked) splitPathEl.value = normalizePath(picked);
+    });
+    q<HTMLButtonElement>('[data-act="split-run"]').addEventListener("click", async () => {
+        const sourcePath = normalizePath(splitPathEl.value.trim());
+        if (!sourcePath) {
+            showMessage("先填写源文件路径", 3000, "info");
+            return;
+        }
+        splitStatusEl.textContent = "读取中…";
+        try {
+            const text = await readTextFile(sourcePath);
+            const level = Number(q<HTMLSelectElement>('[data-role="split-level"]').value) || 2;
+            const options: SplitOptions = {
+                ...DEFAULT_SPLIT_OPTIONS,
+                level,
+                keepHeading: q<HTMLInputElement>('[data-role="split-keep"]').checked,
+                normalizeHeadingLevel: q<HTMLInputElement>('[data-role="split-normalize"]').checked,
+                inheritFrontmatter: q<HTMLInputElement>('[data-role="split-inherit"]').checked,
+                prefixWithIndex: q<HTMLInputElement>('[data-role="split-prefix"]').checked,
+            };
+            const result = splitMarkdownByHeadings(text, level);
+            if (!result.sections.length) {
+                splitStatusEl.textContent = `没有找到 H${level} 标题`;
+                showMessage(`当前笔记没有 H${level} 标题可拆分`, 3500, "info");
+                return;
+            }
+            const outDir = normalizePath(splitFolderEl.value.trim() || dirname(sourcePath));
+            const taken = await listDirNames(outDir);
+            const sourceName = sourceDisplayName(sourcePath);
+            const sourceFm = splitFrontmatter(text).raw;
+            const links: Array<{heading: string; link: string}> = [];
+            for (let i = 0; i < result.sections.length; i++) {
+                const section = result.sections[i];
+                const rawBase = sanitizeFilename(section.heading) || "未命名";
+                const base = options.prefixWithIndex ? `${String(i + 1).padStart(2, "0")}-${rawBase}` : rawBase;
+                const fileName = uniqueName(base, taken);
+                const filePath = joinPath(outDir, fileName);
+                const child = buildSplitChildContent(section, {
+                    ...options,
+                    sourceName,
+                    sourceFrontmatter: sourceFm,
+                });
+                await writeFile(filePath, child);
+                links.push({heading: section.heading, link: filePath.replace(/\.md$/i, "")});
+            }
+            const action = q<HTMLSelectElement>('[data-role="split-action"]').value;
+            if (action === "index") {
+                const indexContent = buildSplitIndexContent(text, links, sourceName);
+                await writeFile(sourcePath, indexContent);
+            }
+            plugin.refreshFileTrees?.();
+            splitStatusEl.textContent = `已生成 ${links.length} 篇子笔记 → ${outDir}`;
+            showMessage(`拆分完成：生成 ${links.length} 篇子笔记${action === "index" ? "，原笔记已改为索引" : ""}`, 4000, "info");
+        } catch (e) {
+            splitStatusEl.textContent = `拆分失败：${(e as Error)?.message || e}`;
+            showMessage(splitStatusEl.textContent, 5000, "error");
+        }
+    });
+
+    // ---------- 合并 ----------
+    const mergeModeEl = q<HTMLSelectElement>('[data-role="merge-mode"]');
+    const mergeFilesWrap = q<HTMLElement>('[data-role="merge-files-wrap"]');
+    const mergeFolderWrap = q<HTMLElement>('[data-role="merge-folder-wrap"]');
+    const mergeFilesEl = q<HTMLTextAreaElement>('[data-role="merge-files"]');
+    const mergeFolderEl = q<HTMLInputElement>('[data-role="merge-folder"]');
+    const mergeOutputEl = q<HTMLInputElement>('[data-role="merge-output"]');
+    const mergeStatusEl = q<HTMLElement>('[data-role="merge-status"]');
+    if (initialPath) {
+        mergeFilesEl.value = initialPath;
+        mergeOutputEl.placeholder = joinPath(dirname(initialPath), `merged-${Date.now().toString(36)}.md`);
+    }
+    const refreshMergeMode = () => {
+        const isFolder = mergeModeEl.value === "folder";
+        mergeFilesWrap.hidden = isFolder;
+        mergeFolderWrap.hidden = !isFolder;
+    };
+    mergeModeEl.addEventListener("change", refreshMergeMode);
+    refreshMergeMode();
+    q<HTMLButtonElement>('[data-act="merge-add-current"]').addEventListener("click", () => {
+        const cur = getVisibleMarkdownContent(plugin)?.path;
+        if (!cur) {
+            showMessage("当前没有可见 Markdown 页签", 3000, "info");
+            return;
+        }
+        const lines = mergeFilesEl.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        if (!lines.includes(cur)) lines.push(cur);
+        mergeFilesEl.value = lines.join("\n");
+    });
+    q<HTMLButtonElement>('[data-act="merge-pick-file"]').addEventListener("click", async () => {
+        const picked = await showOpenDialog({
+            properties: ["openFile"],
+            filters: [{name: "Markdown", extensions: ["md", "markdown"]}],
+            defaultPath: mergeFilesEl.value.split(/\r?\n/)[0]?.trim() || undefined,
+        });
+        if (!picked) return;
+        const lines = mergeFilesEl.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        lines.push(normalizePath(picked));
+        mergeFilesEl.value = lines.join("\n");
+    });
+    q<HTMLButtonElement>('[data-act="merge-pick-folder"]').addEventListener("click", async () => {
+        const picked = await showOpenDialog({properties: ["openDirectory"], title: "选择要合并的文件夹"});
+        if (picked) mergeFolderEl.value = normalizePath(picked);
+    });
+    q<HTMLButtonElement>('[data-act="merge-run"]').addEventListener("click", async () => {
+        mergeStatusEl.textContent = "合并中…";
+        try {
+            const options: MergeOptions = {
+                ...DEFAULT_MERGE_OPTIONS,
+                headingLevel: Number(q<HTMLSelectElement>('[data-role="merge-level"]').value) || 1,
+                titleFromFilename: q<HTMLInputElement>('[data-role="merge-title"]').checked,
+                addSourceLink: q<HTMLInputElement>('[data-role="merge-source"]').checked,
+                demoteSourceHeadings: q<HTMLInputElement>('[data-role="merge-demote"]').checked,
+            };
+            let content = "";
+            let sourcePaths: string[] = [];
+            let defaultOut = "";
+            if (mergeModeEl.value === "folder") {
+                const folder = normalizePath(mergeFolderEl.value.trim());
+                if (!folder) {
+                    showMessage("先填写要合并的文件夹", 3000, "info");
+                    return;
+                }
+                const tree = await collectFolderTree(folder);
+                content = mergeFolderTree(tree, options);
+                defaultOut = joinPath(dirname(folder), `${basename(folder)}-merged.md`);
+            } else {
+                const paths = mergeFilesEl.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                if (!paths.length) {
+                    showMessage("先添加至少一个源文件", 3000, "info");
+                    return;
+                }
+                const sources = await readSources(paths);
+                content = mergeNotesByFile(sources, options);
+                sourcePaths = sources.map(s => s.path);
+                defaultOut = joinPath(dirname(paths[0]), `merged-${Date.now().toString(36)}.md`);
+            }
+            const outPath = normalizePath(mergeOutputEl.value.trim() || defaultOut);
+            if (!outPath) {
+                showMessage("无法确定输出路径，请手动填写", 3000, "error");
+                return;
+            }
+            await writeFile(outPath, content);
+            if (q<HTMLInputElement>('[data-role="merge-trash"]').checked && sourcePaths.length) {
+                for (const src of sourcePaths) {
+                    if (src === outPath) continue;
+                    try {
+                        await deleteToTrash(src, false);
+                    } catch {
+                        // 单个源文件移回收站失败不阻断已完成合并
+                    }
+                }
+            }
+            plugin.refreshFileTrees?.();
+            mergeStatusEl.textContent = `已合并写入 ${outPath}`;
+            showMessage(`合并完成：${outPath}`, 4000, "info");
+        } catch (e) {
+            mergeStatusEl.textContent = `合并失败：${(e as Error)?.message || e}`;
+            showMessage(mergeStatusEl.textContent, 5000, "error");
+        }
+    });
+
+    // ---------- 展开标题链接 ----------
+    const expandPathEl = q<HTMLInputElement>('[data-role="expand-path"]');
+    const expandOutputEl = q<HTMLInputElement>('[data-role="expand-output"]');
+    const expandPreviewEl = q<HTMLTextAreaElement>('[data-role="expand-preview"]');
+    const expandStatusEl = q<HTMLElement>('[data-role="expand-status"]');
+    q<HTMLButtonElement>('[data-act="expand-pick"]').addEventListener("click", async () => {
+        const picked = await showOpenDialog({
+            properties: ["openFile"],
+            filters: [{name: "Markdown", extensions: ["md", "markdown"]}],
+            defaultPath: expandPathEl.value || undefined,
+        });
+        if (picked) expandPathEl.value = normalizePath(picked);
+    });
+    const expandCache = new Map<string, string>();
+    const runExpand = async (write: boolean) => {
+        const sourcePath = normalizePath(expandPathEl.value.trim());
+        if (!sourcePath) {
+            showMessage("先填写源文件路径", 3000, "info");
+            return;
+        }
+        expandStatusEl.textContent = "读取中…";
+        try {
+            const text = await readTextFile(sourcePath);
+            const dir = dirname(sourcePath);
+            expandCache.clear();
+            const fileTokens = Array.from(new Set(
+                Array.from(text.matchAll(/\[\[([^\]|#]+)#[^\]|]+\]\]/g)).map(m => m[1].trim()),
+            ));
+            for (const file of fileTokens) {
+                const clean = file.replace(/\\/g, "/").replace(/^\.\//, "");
+                const withExt = /\.md$/i.test(clean) ? clean : `${clean}.md`;
+                const candidates = clean.startsWith("/")
+                    ? [normalizePath(clean)]
+                    : [joinPath(dir, withExt), normalizePath(withExt)];
+                for (const candidate of candidates) {
+                    if (expandCache.has(candidate)) break;
+                    try {
+                        expandCache.set(candidate, await readTextFile(candidate));
+                        break;
+                    } catch {
+                        // 尝试下一个候选路径
+                    }
+                }
+            }
+            const finalResult = expandHeadingLinks(text, (file, heading) => {
+                if (!heading) return null;
+                const clean = file.replace(/\\/g, "/").replace(/^\.\//, "");
+                const withExt = /\.md$/i.test(clean) ? clean : `${clean}.md`;
+                const candidates = clean.startsWith("/")
+                    ? [normalizePath(clean)]
+                    : [joinPath(dir, withExt), normalizePath(withExt)];
+                for (const candidate of candidates) {
+                    const targetText = expandCache.get(candidate);
+                    if (targetText === undefined) continue;
+                    const section = extractSection(targetText, heading);
+                    if (section) return section;
+                }
+                return null;
+            });
+            expandPreviewEl.value = finalResult.content;
+            expandStatusEl.textContent = `展开 ${finalResult.expanded} 处` + (finalResult.missing.length ? `，${finalResult.missing.length} 处未找到：${finalResult.missing.slice(0, 3).join("、")}` : "");
+            if (write) {
+                const outPath = normalizePath(expandOutputEl.value.trim() || sourcePath);
+                await writeFile(outPath, finalResult.content);
+                plugin.refreshFileTrees?.();
+                expandStatusEl.textContent += `，已保存到 ${outPath}`;
+                showMessage(`标题链接展开完成：${finalResult.expanded} 处`, 3500, "info");
+            }
+        } catch (e) {
+            expandStatusEl.textContent = `展开失败：${(e as Error)?.message || e}`;
+            showMessage(expandStatusEl.textContent, 5000, "error");
+        }
+    };
+    q<HTMLButtonElement>('[data-act="expand-preview"]').addEventListener("click", () => void runExpand(false));
+    q<HTMLButtonElement>('[data-act="expand-run"]').addEventListener("click", () => void runExpand(true));
+    if (!basename(initialPath)) splitStatusEl.textContent = "先选择或填写要拆分的 Markdown 文件";
+}

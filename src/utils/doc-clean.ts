@@ -1,6 +1,6 @@
 // 文档清洗(doc-assist 写入型清洗的最小版)。
 // 所有操作都在本地完成,不依赖外部服务;默认只处理代码围栏外的正文。
-export type DocCleanOp = "blankLines" | "trailingSpace" | "cjkSpace" | "invisible" | "aiCitations";
+export type DocCleanOp = "blankLines" | "trailingSpace" | "cjkSpace" | "invisible" | "aiCitations" | "headingSpace" | "headingBlank" | "listMarker";
 
 export const DOC_CLEAN_LABELS: Record<DocCleanOp, string> = {
     blankLines: "压缩连续空行",
@@ -8,6 +8,9 @@ export const DOC_CLEAN_LABELS: Record<DocCleanOp, string> = {
     cjkSpace: "中英文之间加空格",
     invisible: "移除不可见字符",
     aiCitations: "移除 AI 引用标记",
+    headingSpace: "标题 # 后补空格",
+    headingBlank: "标题前后留空行",
+    listMarker: "统一无序列表符号",
 };
 
 export const DOC_CLEAN_DESCRIPTIONS: Record<DocCleanOp, string> = {
@@ -16,6 +19,9 @@ export const DOC_CLEAN_DESCRIPTIONS: Record<DocCleanOp, string> = {
     cjkSpace: "在中文与英文/数字之间补一个空格；跳过行内代码与代码块",
     invisible: "删除零宽空格、零宽连接符、BOM 等不可见字符",
     aiCitations: "删除【…†…】、[citation:…] 等 AI 报告引用残留",
+    headingSpace: "把 `##标题` 规范成 `## 标题`；跳过代码块",
+    headingBlank: "确保标题行前、后各有一个空行（文首/代码块边界除外）",
+    listMarker: "把无序列表开头的 `*` / `+` 统一成 `-`；保留嵌套缩进",
 };
 
 export function defaultDocCleanOps(): Set<DocCleanOp> {
@@ -110,6 +116,37 @@ export function cleanMarkdown(text: string, ops: Set<DocCleanOp>): string {
                 ? next.replace(/^[ \t]+/, "")
                 : next;
         });
+    }
+    if (ops.has("headingSpace")) {
+        out = mapOutsideFences(out, line => line.replace(/^(\s{0,3}#{1,6})(?=[^#\s])/, "$1 "));
+    }
+    if (ops.has("listMarker")) {
+        out = mapOutsideFences(out, line => line.replace(/^(\s*)[*+](\s+)/, "$1-$2"));
+    }
+    if (ops.has("headingBlank")) {
+        const lines = out.split(/\r?\n/);
+        const withBlank: string[] = [];
+        let fence: string | null = null;
+        const isHeading = (line: string): boolean => /^\s{0,3}#{1,6}\s+/.test(line);
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const m = /^\s{0,3}(```+|~~~+)(.*)$/.exec(line);
+            if (m) {
+                if (fence === null) fence = m[1][0];
+                else if (fence === m[1][0]) fence = null;
+                withBlank.push(line);
+                continue;
+            }
+            if (fence === null && isHeading(line)) {
+                if (withBlank.length && withBlank[withBlank.length - 1].trim() !== "") withBlank.push("");
+                withBlank.push(line);
+                const next = lines[i + 1];
+                if (next !== undefined && next.trim() !== "" && !isHeading(next)) withBlank.push("");
+                continue;
+            }
+            withBlank.push(line);
+        }
+        out = withBlank.join("\n");
     }
     return out;
 }

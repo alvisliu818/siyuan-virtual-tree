@@ -11,7 +11,7 @@ import {ensureVisibleMarkdownSource} from "../tabs/markdown-tab";
 import {copyText} from "./file-tree";
 import {basename} from "../utils/path";
 
-const OPS: DocCleanOp[] = ["blankLines", "trailingSpace", "cjkSpace", "invisible", "aiCitations"];
+const OPS: DocCleanOp[] = ["blankLines", "trailingSpace", "cjkSpace", "invisible", "aiCitations", "headingSpace", "headingBlank", "listMarker"];
 const PREVIEW_LIMIT = 120000;
 
 function previewText(s: string): string {
