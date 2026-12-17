@@ -4372,6 +4372,16 @@ button.syfe-editor__arrow--exp:hover {
     gap: 14px;
 }
 
+.syfe-start__dash-stats--grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px 14px;
+}
+
+.syfe-start__dash-num--sm {
+    font-size: 16px;
+}
+
 .syfe-start__dash-stat {
     display: flex;
     flex: 1;
@@ -16066,8 +16076,42 @@ span.syfe-cm-properties__star {
     }
 }
 
+.syfe-dlog__delta {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px 12px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--b3-border-color);
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-dlog__delta-label {
+    opacity: .75;
+}
+
+.syfe-dlog__delta-item.is-up {
+    color: #d9534f;
+}
+
+.syfe-dlog__delta-item.is-down {
+    color: #3a9d5d;
+}
+
 .syfe-dlog__chart {
     padding: 6px 0 2px;
+}
+
+.syfe-dlog__chart-multi {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 16px;
+}
+
+.syfe-dlog__chart-multi svg {
+    height: 110px;
 }
 
 .syfe-dlog__chart-tabs {
