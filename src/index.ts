@@ -43,7 +43,7 @@ import {createMediaTabConfig, openMediaTab} from "./tabs/media-tab";
 import {createPdfTabConfig, openPdfTab} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
 import {createExcalidrawTabConfig, createNewExcalidraw} from "./tabs/excalidraw-tab";
-import {createCanvasTabConfig, createNewCanvas} from "./tabs/canvas-tab";
+import {createCanvasTabConfig, createNewCanvas, runActiveCanvasCommand} from "./tabs/canvas-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
 import {createLanDetailLogTabConfig, openLanDetailLogTab, repairOrphanLanLogTabs} from "./tabs/lan-detail-log-tab";
@@ -1470,6 +1470,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => void createNewCanvas(this as any),
         });
+        const runCanvasPaletteCommand = (action: string) => {
+            const result = runActiveCanvasCommand(action);
+            if (result === "no-canvas") showMessage("请先打开 Canvas 画布页签", 2200, "info");
+            else if (result === "disabled") showMessage("画布命令已在画布设置中关闭", 2200, "info");
+        };
+        const canvasPaletteCommands: Array<[string, string]> = [
+            ["canvasAddText", "add-text"],
+            ["canvasAddFile", "add-file"],
+            ["canvasAddLink", "add-link"],
+            ["canvasAddGroup", "add-group"],
+            ["canvasToggleReadonly", "toggle-readonly"],
+            ["canvasToggleFocus", "toggle-focus"],
+            ["canvasFitView", "fit-view"],
+            ["canvasPresent", "present"],
+            ["canvasExportSvg", "export-svg"],
+            ["canvasExportPng", "export-png"],
+            ["canvasSettings", "open-settings"],
+        ];
+        for (const [langKey, action] of canvasPaletteCommands) {
+            this.addCommand({
+                langKey,
+                hotkey: "",
+                callback: () => runCanvasPaletteCommand(action),
+            });
+        }
         this.addCommand({
             langKey: "openAiChat",
             hotkey: "",
