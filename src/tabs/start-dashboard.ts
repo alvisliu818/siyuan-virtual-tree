@@ -1085,7 +1085,7 @@ const DASH_FREE_STORAGE = "syfe-dashboard-free-v1";
 const DASH_PANELS_STORAGE = "syfe-dashboard-panels-v1";
 
 interface DashPanelAppearance {
-    bgMode: "none" | "color" | "image" | "url" | "wallpaper";
+    bgMode: "none" | "color" | "image" | "url" | "wallpaper" | "sky";
     bgColor: string;
     bgUrl: string;
     bgOpacity: number;
@@ -1093,19 +1093,21 @@ interface DashPanelAppearance {
     bannerMode: boolean;
     bannerHeight: number;
     wallpaperStyle: "classic" | "expressive";
+    skyStyle: "live" | "dawn" | "day" | "dusk" | "night" | "rain" | "snow" | "fog" | "storm";
     cardOpacity: number;
     cardBlur: number;
     cardRadius: number;
 }
 const DEFAULT_DASH_APPEARANCE: DashPanelAppearance = {
     bgMode: "none", bgColor: "#1f2937", bgUrl: "", bgOpacity: 0.35, bgBlur: 0,
-    bannerMode: false, bannerHeight: 180, wallpaperStyle: "classic",
+    bannerMode: false, bannerHeight: 180, wallpaperStyle: "classic", skyStyle: "live",
     cardOpacity: 1, cardBlur: 0, cardRadius: 8,
 };
 
 function normalizeDashAppearance(raw: any): DashPanelAppearance {
-    const modes: DashPanelAppearance["bgMode"][] = ["none", "color", "image", "url", "wallpaper"];
+    const modes: DashPanelAppearance["bgMode"][] = ["none", "color", "image", "url", "wallpaper", "sky"];
     const styles: DashPanelAppearance["wallpaperStyle"][] = ["classic", "expressive"];
+    const skies: DashPanelAppearance["skyStyle"][] = ["live", "dawn", "day", "dusk", "night", "rain", "snow", "fog", "storm"];
     const num = (v: any, fallback: number, min: number, max: number) => {
         const n = Number(v);
         return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
@@ -1119,6 +1121,7 @@ function normalizeDashAppearance(raw: any): DashPanelAppearance {
         bannerMode: raw?.bannerMode === true,
         bannerHeight: num(raw?.bannerHeight, DEFAULT_DASH_APPEARANCE.bannerHeight, 60, 520),
         wallpaperStyle: styles.includes(raw?.wallpaperStyle) ? raw.wallpaperStyle : "classic",
+        skyStyle: skies.includes(raw?.skyStyle) ? raw.skyStyle : "live",
         cardOpacity: num(raw?.cardOpacity, DEFAULT_DASH_APPEARANCE.cardOpacity, 0.3, 1),
         cardBlur: num(raw?.cardBlur, DEFAULT_DASH_APPEARANCE.cardBlur, 0, 24),
         cardRadius: num(raw?.cardRadius, DEFAULT_DASH_APPEARANCE.cardRadius, 0, 28),
@@ -1134,6 +1137,30 @@ function resolveDashBgImage(raw: string): string {
     return `${window.location.origin}/${p.split("/").map(segment => encodeURIComponent(segment)).join("/")}`;
 }
 
+function resolveDashSkyStyle(style: DashPanelAppearance["skyStyle"]): string {
+    if (style !== "live") return style;
+    try {
+        const raw = localStorage.getItem("syfe-extra-weather-cache-v1");
+        const cache = raw ? JSON.parse(raw) : null;
+        const cur = cache?.data?.current || {};
+        const code = Number(cur.weather_code);
+        const hour = new Date().getHours();
+        const isDay = cur.is_day !== undefined ? Number(cur.is_day) === 1 : (hour >= 6 && hour < 18);
+        if (Number.isFinite(code)) {
+            if (code >= 95) return "storm";
+            if (code >= 71 && code <= 77) return "snow";
+            if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return "rain";
+            if (code === 45 || code === 48) return "fog";
+        }
+        if (!isDay) return "night";
+        if (hour < 8) return "dawn";
+        if (hour >= 17 && hour < 20) return "dusk";
+        return "day";
+    } catch {
+        return "day";
+    }
+}
+
 function dashBgLayerHTML(ap: DashPanelAppearance): string {
     if (ap.bgMode === "none") return "";
     let cls = "";
@@ -1142,6 +1169,8 @@ function dashBgLayerHTML(ap: DashPanelAppearance): string {
         css = `background:${ap.bgColor};`;
     } else if (ap.bgMode === "wallpaper") {
         cls = `is-wallpaper is-${ap.wallpaperStyle}`;
+    } else if (ap.bgMode === "sky") {
+        cls = `is-sky is-sky-${resolveDashSkyStyle(ap.skyStyle)}`;
     } else {
         const url = resolveDashBgImage(ap.bgUrl).replace(/["\\\n\r]/g, "");
         if (!url) return "";
@@ -1369,18 +1398,43 @@ function loadLegacyLayout(): DashLayoutItem[] {
     }
 }
 
+interface DashCardStyle {
+    bgColor?: string;
+    opacity?: number;
+    blur?: number;
+    radius?: number;
+}
+
+function normalizeCardStyles(raw: any): Record<string, DashCardStyle> {
+    const out: Record<string, DashCardStyle> = {};
+    if (!raw || typeof raw !== "object") return out;
+    for (const key of Object.keys(raw)) {
+        const s = raw[key];
+        if (!s || typeof s !== "object") continue;
+        const item: DashCardStyle = {};
+        if (typeof s.bgColor === "string" && /^#[0-9a-fA-F]{3,8}$/.test(s.bgColor)) item.bgColor = s.bgColor;
+        if (Number.isFinite(Number(s.opacity))) item.opacity = Math.max(0, Math.min(1, Number(s.opacity)));
+        if (Number.isFinite(Number(s.blur))) item.blur = Math.max(0, Math.min(24, Number(s.blur)));
+        if (Number.isFinite(Number(s.radius))) item.radius = Math.max(0, Math.min(28, Number(s.radius)));
+        if (Object.keys(item).length) out[String(key)] = item;
+    }
+    return out;
+}
+
 interface FreeLayoutState {
     enabled: boolean;
-    positions: Record<string, {x: number; y: number}>;
+    positions: Record<string, {x: number; y: number; w?: number}>;
 }
 
 function normalizeFreeState(raw: any): FreeLayoutState {
-    const positions: Record<string, {x: number; y: number}> = {};
+    const positions: Record<string, {x: number; y: number; w?: number}> = {};
     if (raw && typeof raw.positions === "object" && raw.positions) {
         for (const key of Object.keys(raw.positions)) {
             const p = raw.positions[key];
             if (p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))) {
-                positions[key] = {x: Number(p.x), y: Number(p.y)};
+                const item: {x: number; y: number; w?: number} = {x: Number(p.x), y: Number(p.y)};
+                if (Number.isFinite(Number(p.w)) && Number(p.w) > 0) item.w = Math.max(180, Number(p.w));
+                positions[key] = item;
             }
         }
     }
@@ -1393,6 +1447,7 @@ interface DashPanel {
     cards: DashLayoutItem[];
     free: FreeLayoutState;
     appearance: DashPanelAppearance;
+    cardStyles: Record<string, DashCardStyle>;
 }
 
 interface DashPanelsState {
@@ -1420,6 +1475,7 @@ function loadPanelsState(): DashPanelsState {
                     cards: normalizeLayoutItems(p.cards),
                     free: normalizeFreeState(p.free),
                     appearance: normalizeDashAppearance(p.appearance),
+                    cardStyles: normalizeCardStyles(p.cardStyles),
                 });
             }
         }
@@ -1439,7 +1495,7 @@ function loadPanelsState(): DashPanelsState {
     }
     return {
         activeId: "default",
-        panels: [{id: "default", name: "默认面板", cards: legacyLayout, free: legacyFree, appearance: {...DEFAULT_DASH_APPEARANCE}}],
+        panels: [{id: "default", name: "默认面板", cards: legacyLayout, free: legacyFree, appearance: {...DEFAULT_DASH_APPEARANCE}, cardStyles: {}}],
     };
 }
 
@@ -1558,9 +1614,8 @@ function applyFreeLayout(dash: HTMLElement | null, st: FreeLayoutState): void {
         const key = card.dataset.dashCard || "";
         const isWide = card.dataset.wide === "true";
         const hidden = card.dataset.hidden === "true";
-        const w = isWide ? Math.min(width, colW * 2 + gap) : colW;
+        const defaultW = isWide ? Math.min(width, colW * 2 + gap) : colW;
         card.style.position = "absolute";
-        card.style.width = `${w}px`;
         if (hidden) {
             card.style.display = "none";
             continue;
@@ -1572,6 +1627,8 @@ function applyFreeLayout(dash: HTMLElement | null, st: FreeLayoutState): void {
             st.positions[key] = pos;
             autoY += (card.offsetHeight || 160) + gap;
         }
+        const w = Math.max(180, Math.min(width, pos.w || defaultW));
+        card.style.width = `${w}px`;
         pos.x = Math.max(0, Math.min(Math.max(0, width - w), pos.x));
         card.style.left = `${pos.x}px`;
         card.style.top = `${pos.y}px`;
@@ -1614,20 +1671,32 @@ function dashPanelsHTML(): string {
     </span>`;
 }
 
-function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any): string {
+function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, cardStyles?: Record<string, DashCardStyle>): string {
     const hidden = item.hidden;
     const wide = typeof item.wide === "boolean" ? item.wide : !!def.wide;
     const hint = def.hint ? ` <span class="syfe-start__dash-hint">${esc(def.hint)}</span>` : "";
-    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}" data-dash-card="${esc(def.key)}" data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" draggable="false">
+    const cs = cardStyles?.[def.key];
+    const styleBits: string[] = [];
+    if (cs?.bgColor || cs?.opacity !== undefined) {
+        const alpha = Math.round((cs.opacity !== undefined ? cs.opacity : 1) * 100);
+        const color = cs.bgColor || "var(--b3-theme-background, #ffffff)";
+        styleBits.push(`--syfe-dash-card-bg:color-mix(in srgb, ${color} ${alpha}%, transparent);`);
+    }
+    if (cs?.blur !== undefined) styleBits.push(`--syfe-dash-card-blur:${cs.blur}px;`);
+    if (cs?.radius !== undefined) styleBits.push(`--syfe-dash-card-radius:${cs.radius}px;`);
+    const styleAttr = styleBits.length ? ` style="${styleBits.join("")}"` : "";
+    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}${styleBits.length ? " has-card-style" : ""}" data-dash-card="${esc(def.key)}" data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" draggable="false"${styleAttr}>
         <div class="syfe-dash-card-tools">
             <span class="syfe-dash-card-drag" title="拖动卡片调整顺序（自由画布下可拖动定位）">⠿</span>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-up" title="上移">↑</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-down" title="下移">↓</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-wide" title="切换单列 / 双列宽度">${wide ? "常规" : "加宽"}</button>
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-style" title="自定义这张卡的背景 / 毛玻璃 / 圆角">🎨</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-hide" title="显示 / 隐藏卡片">${hidden ? "显示" : "隐藏"}</button>
         </div>
         <div class="syfe-start__dash-title">${esc(def.title)}${hint}</div>
         ${def.body(plugin)}
+        <span class="syfe-dash-card-resize" data-dash-resize title="自由画布下拖动调整宽度"></span>
     </div>`;
 }
 
@@ -1647,10 +1716,11 @@ export function startDashboardSectionHTML(plugin?: any): string {
         if (calcInput && calcInput.value.trim()) updateCalcResult(calcInput.value);
     }, 0);
     const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
+    const cardStyles = activeDashPanel().cardStyles || {};
     const cards = loadDashLayout()
         .map(item => {
             const def = byKey.get(item.key);
-            return def ? dashCardHTML(def, item, plugin) : "";
+            return def ? dashCardHTML(def, item, plugin, cardStyles) : "";
         })
         .join("");
     window.setTimeout(() => {
@@ -1813,6 +1883,35 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
     root.addEventListener("pointerdown", (e: PointerEvent) => {
         const target = e.target as HTMLElement | null;
         if (!target || target.closest("button,input,select,textarea,a,[contenteditable='true']")) return;
+        const resizeHandle = target.closest("[data-dash-resize]") as HTMLElement | null;
+        if (resizeHandle) {
+            const rCard = resizeHandle.closest("[data-dash-card]") as HTMLElement | null;
+            const rDash = rCard?.closest(".syfe-start__dash") as HTMLElement | null;
+            if (!rCard || !rDash?.classList.contains("is-free")) return;
+            e.preventDefault();
+            const rst = loadFreeState();
+            const rKey = rCard.dataset.dashCard || "";
+            const origW = rCard.offsetWidth;
+            const startX = e.clientX;
+            const maxW = rDash.clientWidth || rDash.parentElement?.clientWidth || 1200;
+            rCard.classList.add("is-free-resizing");
+            const onResizeMove = (ev: PointerEvent) => {
+                const nw = Math.max(180, Math.min(maxW, origW + ev.clientX - startX));
+                rCard.style.width = `${nw}px`;
+                updateFreeDashHeight(rDash);
+            };
+            const onResizeUp = () => {
+                window.removeEventListener("pointermove", onResizeMove);
+                window.removeEventListener("pointerup", onResizeUp);
+                rCard.classList.remove("is-free-resizing");
+                rst.positions[rKey] = {...(rst.positions[rKey] || {x: rCard.offsetLeft, y: rCard.offsetTop}), x: rCard.offsetLeft, y: rCard.offsetTop, w: rCard.offsetWidth};
+                saveFreeState(rst);
+                updateFreeDashHeight(rDash);
+            };
+            window.addEventListener("pointermove", onResizeMove);
+            window.addEventListener("pointerup", onResizeUp);
+            return;
+        }
         const handle = target.closest(".syfe-dash-card-drag") as HTMLElement | null;
         const card = handle?.closest("[data-dash-card]") as HTMLElement | null;
         const dash = card?.closest(".syfe-start__dash") as HTMLElement | null;
@@ -1836,7 +1935,7 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("pointerup", onUp);
             card.classList.remove("is-free-dragging");
-            st.positions[key] = {x: card.offsetLeft, y: card.offsetTop};
+            st.positions[key] = {...(st.positions[key] || {}), x: card.offsetLeft, y: card.offsetTop, w: card.offsetWidth};
             saveFreeState(st);
             updateFreeDashHeight(dash);
         };
@@ -2025,6 +2124,7 @@ function openDashAppearanceDialog(plugin: any): void {
                 <option value="image"${cur.bgMode === "image" ? " selected" : ""}>本地图片（路径）</option>
                 <option value="url"${cur.bgMode === "url" ? " selected" : ""}>网络图片（URL）</option>
                 <option value="wallpaper"${cur.bgMode === "wallpaper" ? " selected" : ""}>内置壁纸</option>
+                <option value="sky"${cur.bgMode === "sky" ? " selected" : ""}>天空（动态 / 固定）</option>
             </select></label>
             <label class="syfe-clock-setting" data-dap-row="color"><span>背景颜色</span><input type="color" id="syfe-dap-color" value="${esc(cur.bgColor)}"></label>
             <label class="syfe-clock-setting" data-dap-row="image"><span>图片路径</span><input class="b3-text-field fn__flex-1" id="syfe-dap-url" placeholder="assets/bg.png 或 data/assets/bg.png" value="${esc(cur.bgUrl)}"></label>
@@ -2032,6 +2132,17 @@ function openDashAppearanceDialog(plugin: any): void {
             <label class="syfe-clock-setting" data-dap-row="wallpaper"><span>壁纸风格</span><select class="b3-select" id="syfe-dap-wallstyle">
                 <option value="classic"${cur.wallpaperStyle === "classic" ? " selected" : ""}>经典 · 晨光山野</option>
                 <option value="expressive"${cur.wallpaperStyle === "expressive" ? " selected" : ""}>Material 3 Expressive · 色块</option>
+            </select></label>
+            <label class="syfe-clock-setting" data-dap-row="sky"><span>天空风格</span><select class="b3-select" id="syfe-dap-skystyle">
+                <option value="live"${cur.skyStyle === "live" ? " selected" : ""}>动态（跟随天气与日夜）</option>
+                <option value="dawn"${cur.skyStyle === "dawn" ? " selected" : ""}>固定 · 黎明</option>
+                <option value="day"${cur.skyStyle === "day" ? " selected" : ""}>固定 · 白天</option>
+                <option value="dusk"${cur.skyStyle === "dusk" ? " selected" : ""}>固定 · 黄昏</option>
+                <option value="night"${cur.skyStyle === "night" ? " selected" : ""}>固定 · 夜晚</option>
+                <option value="rain"${cur.skyStyle === "rain" ? " selected" : ""}>固定 · 雨天</option>
+                <option value="snow"${cur.skyStyle === "snow" ? " selected" : ""}>固定 · 雪天</option>
+                <option value="fog"${cur.skyStyle === "fog" ? " selected" : ""}>固定 · 雾天</option>
+                <option value="storm"${cur.skyStyle === "storm" ? " selected" : ""}>固定 · 雷雨</option>
             </select></label>
             <label class="syfe-clock-setting"><span>背景不透明度</span><input type="range" id="syfe-dap-opacity" min="0" max="100" value="${Math.round(cur.bgOpacity * 100)}"><span id="syfe-dap-opacity-val">${Math.round(cur.bgOpacity * 100)}%</span></label>
             <label class="syfe-clock-setting"><span>背景模糊</span><input type="range" id="syfe-dap-blur" min="0" max="24" value="${cur.bgBlur}"><span id="syfe-dap-blur-val">${cur.bgBlur}px</span></label>
@@ -2053,6 +2164,7 @@ function openDashAppearanceDialog(plugin: any): void {
     const urlLocalEl = root.querySelector("#syfe-dap-url") as HTMLInputElement;
     const urlNetEl = root.querySelector("#syfe-dap-url-net") as HTMLInputElement;
     const wallEl = root.querySelector("#syfe-dap-wallstyle") as HTMLSelectElement;
+    const skyEl = root.querySelector("#syfe-dap-skystyle") as HTMLSelectElement;
     const syncRows = () => {
         const mode = modeSel.value;
         root.querySelectorAll<HTMLElement>("[data-dap-row]").forEach(row => {
@@ -2086,6 +2198,7 @@ function openDashAppearanceDialog(plugin: any): void {
             bannerMode: (root.querySelector("#syfe-dap-banner") as HTMLInputElement).checked,
             bannerHeight: Number((root.querySelector("#syfe-dap-bannerh") as HTMLInputElement).value),
             wallpaperStyle: wallEl.value,
+            skyStyle: skyEl.value,
             cardOpacity: Number((root.querySelector("#syfe-dap-cardopacity") as HTMLInputElement).value) / 100,
             cardBlur: Number((root.querySelector("#syfe-dap-cardblur") as HTMLInputElement).value),
             cardRadius: Number((root.querySelector("#syfe-dap-cardradius") as HTMLInputElement).value),
@@ -2098,16 +2211,78 @@ function openDashAppearanceDialog(plugin: any): void {
     });
 }
 
+function openDashCardStyleDialog(plugin: any, cardKey: string): void {
+    if (!cardKey) return;
+    const cur = (activeDashPanel().cardStyles || {})[cardKey] || {};
+    const dlg = new Dialog({
+        title: `卡片外观覆盖 · ${cardKey}`,
+        width: "420px",
+        content: `<div class="b3-dialog__content syfe-clock-settings">
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcs-usebg"${cur.bgColor ? " checked" : ""}><span>自定义背景色</span>
+                <input type="color" id="syfe-dcs-bg" value="${esc(cur.bgColor || "#ffffff")}"></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcs-useopac"${cur.opacity !== undefined ? " checked" : ""}><span>覆盖不透明度</span>
+                <input type="range" id="syfe-dcs-opac" min="0" max="100" value="${Math.round((cur.opacity !== undefined ? cur.opacity : 1) * 100)}"><span id="syfe-dcs-opac-val">${Math.round((cur.opacity !== undefined ? cur.opacity : 1) * 100)}%</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcs-useblur"${cur.blur !== undefined ? " checked" : ""}><span>覆盖毛玻璃模糊</span>
+                <input type="range" id="syfe-dcs-blur" min="0" max="24" value="${cur.blur !== undefined ? cur.blur : 0}"><span id="syfe-dcs-blur-val">${cur.blur !== undefined ? cur.blur : 0}px</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcs-useradius"${cur.radius !== undefined ? " checked" : ""}><span>覆盖圆角</span>
+                <input type="range" id="syfe-dcs-radius" min="0" max="28" value="${cur.radius !== undefined ? cur.radius : 8}"><span id="syfe-dcs-radius-val">${cur.radius !== undefined ? cur.radius : 8}px</span></label>
+            <div class="syfe-clock-setting-actions">
+                <button class="b3-button b3-button--outline" id="syfe-dcs-reset">恢复继承</button>
+                <button class="b3-button b3-button--text" id="syfe-dcs-save">保存</button>
+                <button class="b3-button b3-button--cancel" id="syfe-dcs-cancel">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const bindRange = (id: string, suffix: string) => {
+        const el = root.querySelector(`#${id}`) as HTMLInputElement;
+        const out = root.querySelector(`#${id}-val`) as HTMLElement;
+        el.addEventListener("input", () => { out.textContent = `${el.value}${suffix}`; });
+    };
+    bindRange("syfe-dcs-opac", "%");
+    bindRange("syfe-dcs-blur", "px");
+    bindRange("syfe-dcs-radius", "px");
+    const saveStyle = (next: DashCardStyle | null) => {
+        const st = loadPanelsState();
+        const panel = activeDashPanel(st);
+        if (!panel.cardStyles) panel.cardStyles = {};
+        if (next) panel.cardStyles[cardKey] = next;
+        else delete panel.cardStyles[cardKey];
+        savePanelsState(st);
+        dlg.destroy();
+        rerenderDashboardSection(plugin);
+    };
+    root.querySelector("#syfe-dcs-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-dcs-reset")?.addEventListener("click", () => saveStyle(null));
+    root.querySelector("#syfe-dcs-save")?.addEventListener("click", () => {
+        const next: DashCardStyle = {};
+        if ((root.querySelector("#syfe-dcs-usebg") as HTMLInputElement).checked) {
+            next.bgColor = (root.querySelector("#syfe-dcs-bg") as HTMLInputElement).value;
+        }
+        if ((root.querySelector("#syfe-dcs-useopac") as HTMLInputElement).checked) {
+            next.opacity = Number((root.querySelector("#syfe-dcs-opac") as HTMLInputElement).value) / 100;
+        }
+        if ((root.querySelector("#syfe-dcs-useblur") as HTMLInputElement).checked) {
+            next.blur = Number((root.querySelector("#syfe-dcs-blur") as HTMLInputElement).value);
+        }
+        if ((root.querySelector("#syfe-dcs-useradius") as HTMLInputElement).checked) {
+            next.radius = Number((root.querySelector("#syfe-dcs-radius") as HTMLInputElement).value);
+        }
+        saveStyle(Object.keys(next).length ? next : null);
+    });
+}
+
 function openDashBackupDialog(plugin: any): void {
     const current = () => JSON.stringify(loadPanelsState(), null, 2);
     const dlg = new Dialog({
         title: "面板与外观备份",
         width: "600px",
         content: `<div class="b3-dialog__content syfe-dash-backup">
-            <div class="syfe-start__dash-empty">下面是全部面板的卡片顺序、显隐/宽度、自由画布坐标、背景壁纸与毛玻璃外观；可下载为 JSON，也可粘贴备份后导入覆盖。</div>
+            <div class="syfe-start__dash-empty">下面是全部面板的卡片顺序、显隐/宽度、自由画布坐标/缩放、单卡外观、背景壁纸/天空与毛玻璃外观；可下载为 JSON，也可粘贴备份后导入覆盖。</div>
             <textarea class="b3-text-field syfe-dash-backup__text" id="syfe-dash-backup-json" spellcheck="false">${esc(current())}</textarea>
             <div class="syfe-dash-backup__actions">
                 <button class="b3-button b3-button--outline" id="syfe-dash-backup-download">下载 JSON</button>
+                <button class="b3-button b3-button--outline" id="syfe-dash-export-html">导出带壁纸 HTML</button>
                 <button class="b3-button b3-button--outline" id="syfe-dash-backup-copy">复制</button>
                 <button class="b3-button b3-button--outline" id="syfe-dash-backup-import">导入覆盖</button>
                 <button class="b3-button b3-button--text" id="syfe-dash-backup-close">关闭</button>
@@ -2132,6 +2307,34 @@ function openDashBackupDialog(plugin: any): void {
             status.textContent = "已生成下载";
         } catch (e) {
             status.textContent = `下载失败：${(e as Error)?.message || e}`;
+        }
+    });
+    root.querySelector("#syfe-dash-export-html")?.addEventListener("click", () => {
+        try {
+            const sec = document.querySelector('.syfe-start__section[data-section="dashboard"]') as HTMLElement | null;
+            if (!sec) throw new Error("当前不在今日概览页");
+            const clone = sec.cloneNode(true) as HTMLElement;
+            clone.querySelectorAll(".syfe-dash-layout-actions,.syfe-dash-panels,.syfe-dash-card-tools,.syfe-dash-card-resize").forEach(el => el.remove());
+            let css = "";
+            for (const sheet of Array.from(document.styleSheets)) {
+                try {
+                    css += Array.from(sheet.cssRules || []).map(r => r.cssText).join("\n") + "\n";
+                } catch {
+                    // 跨源样式表跳过
+                }
+            }
+            const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${window.location.origin}/"><title>今日概览</title><style>${css}</style></head><body class="${document.body.className}">${clone.outerHTML}</body></html>`;
+            const blob = new Blob([html], {type: "text/html;charset=utf-8"});
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = `syfe-dashboard-${todayKey()}.html`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            status.textContent = "已导出带壁纸 / 天空 / 单卡外观的单面板 HTML";
+        } catch (e) {
+            status.textContent = `导出失败：${(e as Error)?.message || e}`;
         }
     });
     root.querySelector("#syfe-dash-backup-copy")?.addEventListener("click", () => {
@@ -2194,12 +2397,17 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             openDashBackupDialog(plugin);
             return true;
         }
+        if (action === "dash-card-style") {
+            const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
+            openDashCardStyleDialog(plugin, card?.dataset.dashCard || "");
+            return true;
+        }
         if (action === "panel-add") {
             const st = loadPanelsState();
             askPanelName("新建面板", `面板 ${st.panels.length + 1}`, name => {
                 const cur = loadPanelsState();
                 const id = panelId();
-                cur.panels.push({id, name, cards: defaultDashLayout(), free: {enabled: false, positions: {}}, appearance: {...DEFAULT_DASH_APPEARANCE}});
+                cur.panels.push({id, name, cards: defaultDashLayout(), free: {enabled: false, positions: {}}, appearance: {...DEFAULT_DASH_APPEARANCE}, cardStyles: {}});
                 cur.activeId = id;
                 savePanelsState(cur);
                 rerenderDashboardSection(plugin);

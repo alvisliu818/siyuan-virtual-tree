@@ -48,7 +48,7 @@ import {
     updateTaskList,
 } from "./store";
 import {fmtHHMM, findFreeSlot, parseHHMM} from "./task-time";
-import {suggestSubtasks} from "./planner-ai";
+import {askPlannerAi, suggestSubtasks, type PlannerAskMessage} from "./planner-ai";
 import {
     colorSwatches,
     el,
@@ -1095,4 +1095,85 @@ export function appendSubtaskQuick(plugin: IPlannerPlugin, taskId: string, title
 
 export function renameSubtaskQuick(plugin: IPlannerPlugin, taskId: string, subId: string, title: string): void {
     updateSubtask(plugin, taskId, subId, {title});
+}
+
+// ==== 规划器数据 AI 多轮问答（Momentum AiAskChat 类功能） ====
+
+export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
+    const history: PlannerAskMessage[] = [];
+    const dlg = new Dialog({
+        title: "问 AI · 基于规划器数据",
+        width: "580px",
+        content: `<div class="b3-dialog__content syfe-pl-ask">
+            <div class="syfe-pl-ask__log" id="syfe-pl-ask-log">
+                <div class="syfe-pl-ask__msg is-assistant">可以问我：今天有哪些任务？本周习惯完成得怎么样？本月花销和结余如何？接下来该先做什么？</div>
+            </div>
+            <div class="syfe-pl-ask__bar">
+                <input class="b3-text-field fn__flex-1" id="syfe-pl-ask-input" placeholder="输入问题，回车发送…" autocomplete="off">
+                <button class="b3-button b3-button--outline" id="syfe-pl-ask-send">发送</button>
+            </div>
+            <div class="syfe-pl-ask__status" id="syfe-pl-ask-status">AI 会读取当前未完成任务、习惯、倒计时、本月收支与本周统计；未配置模型时会提示。</div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const log = root.querySelector("#syfe-pl-ask-log") as HTMLElement;
+    const input = root.querySelector("#syfe-pl-ask-input") as HTMLInputElement;
+    const sendBtn = root.querySelector("#syfe-pl-ask-send") as HTMLButtonElement;
+    const status = root.querySelector("#syfe-pl-ask-status") as HTMLElement;
+    let busy = false;
+    const scrollBottom = () => { log.scrollTop = log.scrollHeight; };
+    const appendMsg = (role: "user" | "assistant", text: string): HTMLElement => {
+        const el = document.createElement("div");
+        el.className = `syfe-pl-ask__msg is-${role}`;
+        el.textContent = text;
+        log.appendChild(el);
+        scrollBottom();
+        return el;
+    };
+    const send = async () => {
+        if (busy) return;
+        const q = input.value.trim();
+        if (!q) return;
+        input.value = "";
+        appendMsg("user", q);
+        const pending = appendMsg("assistant", "思考中…");
+        pending.classList.add("is-pending");
+        busy = true;
+        sendBtn.disabled = true;
+        input.disabled = true;
+        status.textContent = "正在请求 AI 模型…";
+        try {
+            const res = await askPlannerAi(plugin, q, history.slice());
+            pending.classList.remove("is-pending");
+            pending.textContent = res.text || "（AI 没有返回内容）";
+            if (res.usedAi) {
+                history.push({role: "user", content: q});
+                history.push({role: "assistant", content: res.text});
+                status.textContent = "由当前 AI 模型基于规划器真实数据回答。";
+            } else {
+                pending.classList.add("is-note");
+                status.textContent = "未配置 AI 模型：请先在「AI 模型管理」设置默认对话模型。";
+            }
+            scrollBottom();
+        } catch (e) {
+            pending.classList.remove("is-pending");
+            pending.classList.add("is-error");
+            pending.textContent = `请求失败：${(e as Error)?.message || e}`;
+            status.textContent = "请求失败，请检查模型地址 / Key / 网络后重试。";
+            scrollBottom();
+        } finally {
+            busy = false;
+            sendBtn.disabled = false;
+            input.disabled = false;
+            input.focus();
+        }
+    };
+    sendBtn.addEventListener("click", () => { void send(); });
+    input.addEventListener("keydown", (ev: KeyboardEvent) => {
+        if (ev.key === "Enter") {
+            ev.preventDefault();
+            void send();
+        }
+    });
+    window.setTimeout(() => input.focus(), 30);
 }

@@ -9,7 +9,7 @@ import {findRepoRoot, gitLocalStatus} from "../api/git-local";
 import {lookupDictionary} from "./dictionary";
 import {addDays, formatHumanDuration, todayKey} from "../planner/dates";
 import {getCountdowns, getData, getGoals, getTasks, addTask, completeTask, setTaskStatus} from "../planner/store";
-import {openTaskDialog} from "../planner/dialogs";
+import {openPlannerAskDialog, openTaskDialog} from "../planner/dialogs";
 import {parseTaskQuickText} from "../planner/planner-ai";
 import {goalProgress} from "../planner/stats";
 import {bindTimerTarget, pauseTimer, resetTimer, startTimer, stopAndRecord, timerSnapshot} from "../planner/timer";
@@ -125,6 +125,8 @@ const LS = {
     slideshowInterval: "syfe-extra-slideshow-interval-v1",
     slideshowPlay: "syfe-extra-slideshow-play-v1",
     slideshowOrder: "syfe-extra-slideshow-order-v1",
+    slideshowKen: "syfe-extra-slideshow-ken-v1",
+    slideshowHover: "syfe-extra-slideshow-hover-v1",
     datacoreLang: "syfe-extra-datacore-lang-v1",
     datacoreQuery: "syfe-extra-datacore-query-v1",
     datacorePageSize: "syfe-extra-datacore-page-v1",
@@ -377,6 +379,8 @@ function slideshowHTML(): string {
     const play = readLS(LS.slideshowPlay, "auto");
     const order = readLS(LS.slideshowOrder, "path");
     const interval = readLS(LS.slideshowInterval, "5");
+    const ken = readLS(LS.slideshowKen, "0") === "1";
+    const hover = readLS(LS.slideshowHover, "0") === "1";
     return `<div class="syfe-extra-slideshow-cfg">
         <select class="b3-select" data-extra-field="slideshowMode">
             <option value="md"${mode === "md" ? " selected" : ""}>Markdown 演示</option>
@@ -393,12 +397,14 @@ function slideshowHTML(): string {
             <option value="random"${order === "random" ? " selected" : ""}>随机顺序</option>
         </select>
         <label class="syfe-extra-slide-interval">间隔 <input type="number" class="b3-text-field" min="2" max="120" data-extra-field="slideshowInterval" value="${escAttr(interval)}"> 秒</label>
+        <label class="syfe-extra-slide-check"><input type="checkbox" data-extra-field="slideshowKen"${ken ? " checked" : ""}> 缓慢推近（Ken Burns）</label>
+        <label class="syfe-extra-slide-check"><input type="checkbox" data-extra-field="slideshowHover"${hover ? " checked" : ""}> 仅悬停显示控制条</label>
     </div>
     <div class="syfe-extra-inline" data-slideshow-row="md" style="${mode === "images" ? "display:none" : ""}">
         <input class="b3-text-field fn__flex-1" data-extra-field="slideshowPath" placeholder="Markdown 路径（用 --- 或 # 标题分页）" value="${escAttr(path)}">
     </div>
     <div data-slideshow-row="images" style="${mode === "md" ? "display:none" : ""}">
-        <textarea class="b3-text-field syfe-extra-slideshow-images" data-extra-field="slideshowImages" rows="3" placeholder="每行一个图片路径/URL，或写 assets/文件夹/ 自动收集图片">${esc(images)}</textarea>
+        <textarea class="b3-text-field syfe-extra-slideshow-images" data-extra-field="slideshowImages" rows="3" placeholder="每行一个图片路径/URL，支持「路径 | 说明文字」或写 assets/文件夹/ 自动收集图片">${esc(images)}</textarea>
     </div>
     <div class="syfe-extra-inline">
         <button class="b3-button b3-button--outline" data-extra-action="slideshow-start">开始演示 / 轮播</button>
@@ -880,7 +886,7 @@ const OPERON_TABS: Array<{id: string; label: string}> = [
 ];
 
 function operonTabsHTML(active: string): string {
-    return `<div class="syfe-operon-tabs">${OPERON_TABS.map(t => `<button class="b3-button b3-button--text${t.id === active ? " is-active" : ""}" data-extra-action="operon-tab" data-tab="${t.id}">${t.label}</button>`).join("")}<span class="fn__flex-1"></span><button class="b3-button b3-button--text" data-extra-action="operon-planner">打开规划器</button></div>`;
+    return `<div class="syfe-operon-tabs">${OPERON_TABS.map(t => `<button class="b3-button b3-button--text${t.id === active ? " is-active" : ""}" data-extra-action="operon-tab" data-tab="${t.id}">${t.label}</button>`).join("")}<span class="fn__flex-1"></span><button class="b3-button b3-button--text" data-extra-action="operon-ask" title="基于任务/习惯/收支等规划器数据向 AI 提问">问 AI</button><button class="b3-button b3-button--text" data-extra-action="operon-planner">打开规划器</button></div>`;
 }
 
 function operonTaskRowHTML(t: any, opts: {checkbox?: boolean; move?: boolean} = {}): string {
@@ -1589,7 +1595,10 @@ function mediaSrcForPath(raw: string): string {
 }
 
 async function collectImageSlides(raw: string): Promise<Array<{src: string; caption: string}>> {
-    const lines = raw.split(/\r?\n|,/).map(s => s.trim()).filter(Boolean);
+    const rawLines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const lines = rawLines.length === 1 && rawLines[0].includes(",") && !/%2C/i.test(rawLines[0])
+        ? rawLines[0].split(",").map(s => s.trim()).filter(Boolean)
+        : rawLines;
     const out: Array<{src: string; caption: string}> = [];
     const seen = new Set<string>();
     const add = (src: string, caption: string) => {
@@ -1598,18 +1607,22 @@ async function collectImageSlides(raw: string): Promise<Array<{src: string; capt
         out.push({src, caption});
     };
     for (const line of lines) {
-        if (/^https?:\/\//i.test(line) || /^data:/i.test(line)) {
-            const clean = line.split(/[?#]/)[0];
-            add(line, basename(clean) || line);
+        const bar = line.indexOf("|");
+        const subject = (bar >= 0 ? line.slice(0, bar) : line).trim();
+        const customCaption = bar >= 0 ? line.slice(bar + 1).trim() : "";
+        if (!subject) continue;
+        if (/^https?:\/\//i.test(subject) || /^data:/i.test(subject)) {
+            const clean = subject.split(/[?#]/)[0];
+            add(subject, customCaption || basename(clean) || subject);
             continue;
         }
-        if (isImageFile(line)) {
-            const p = toKernelPath(line);
-            add(mediaSrcForPath(p), basename(p));
+        if (isImageFile(subject)) {
+            const p = toKernelPath(subject);
+            add(mediaSrcForPath(p), customCaption || basename(p));
             continue;
         }
         // 文件夹：从思源 assets 表收集图片
-        const folder = line.replace(/^folder:/i, "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/^data\//, "").replace(/\/+$/, "");
+        const folder = subject.replace(/^folder:/i, "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/^data\//, "").replace(/\/+$/, "");
         if (!folder) continue;
         const safe = folder.replace(/'/g, "''");
         try {
@@ -1617,7 +1630,8 @@ async function collectImageSlides(raw: string): Promise<Array<{src: string; capt
             for (const r of rows || []) {
                 const path = String(r?.path || "");
                 if (!isImageFile(path)) continue;
-                add(mediaSrcForPath(path), String(r?.name || basename(path)));
+                const name = String(r?.name || basename(path));
+                add(mediaSrcForPath(path), customCaption ? `${customCaption} · ${name}` : name);
             }
         } catch {
             // 单个文件夹失败不影响其余条目
@@ -1661,9 +1675,15 @@ async function startImageSlideshow(): Promise<void> {
     const play = playSel?.value || readLS(LS.slideshowPlay, "auto");
     const order = orderSel?.value || readLS(LS.slideshowOrder, "path");
     const intervalSec = Math.max(2, Math.min(120, Number(intervalEl?.value || readLS(LS.slideshowInterval, "5")) || 5));
+    const kenEl = document.querySelector("[data-extra-field='slideshowKen']") as HTMLInputElement | null;
+    const hoverEl = document.querySelector("[data-extra-field='slideshowHover']") as HTMLInputElement | null;
+    const kenOn = kenEl ? kenEl.checked : readLS(LS.slideshowKen, "0") === "1";
+    const hoverOn = hoverEl ? hoverEl.checked : readLS(LS.slideshowHover, "0") === "1";
     writeLS(LS.slideshowPlay, play);
     writeLS(LS.slideshowOrder, order);
     writeLS(LS.slideshowInterval, String(intervalSec));
+    writeLS(LS.slideshowKen, kenOn ? "1" : "0");
+    writeLS(LS.slideshowHover, hoverOn ? "1" : "0");
     if (order === "name") slides = slides.slice().sort((a, b) => a.caption.localeCompare(b.caption, "zh-CN"));
     else if (order === "random") {
         slides = slides.slice();
@@ -1678,7 +1698,7 @@ async function startImageSlideshow(): Promise<void> {
     let playing = play === "auto";
     closeSlideshow();
     const overlay = document.createElement("div");
-    overlay.className = "syfe-hearth-slideshow syfe-hearth-slideshow--images";
+    overlay.className = `syfe-hearth-slideshow syfe-hearth-slideshow--images${kenOn ? " is-kenburns" : ""}${hoverOn ? " is-hover-controls" : ""}`;
     overlay.innerHTML = `<div class="syfe-hearth-slideshow__stage syfe-hearth-slideshow__stage--image">
         <img class="syfe-hearth-slideshow__img" data-slide-img alt="">
         <div class="syfe-hearth-slideshow__caption" data-slide-caption></div>
@@ -1708,6 +1728,7 @@ async function startImageSlideshow(): Promise<void> {
         img.src = item.src;
         img.alt = item.caption;
         caption.textContent = item.caption;
+        caption.style.display = item.caption ? "" : "none";
         countEl.textContent = `${index + 1} / ${slides.length}`;
         playBtn.textContent = playing ? "暂停" : "播放";
         overlay.classList.remove("is-fade");
@@ -1835,6 +1856,8 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     if (!field) return false;
     const key = field.dataset.extraField || "";
     if (key === "search") writeLS(LS.search, field.value);
+    else if (key === "slideshowKen") writeLS(LS.slideshowKen, field.checked ? "1" : "0");
+    else if (key === "slideshowHover") writeLS(LS.slideshowHover, field.checked ? "1" : "0");
     else if (key === "searchEngine") writeLS(LS.searchEngine, field.value);
     else if (key === "dailyFolder") writeLS(LS.dailyFolder, field.value);
     else if (key === "dict") writeLS(LS.dict, field.value);
@@ -2253,6 +2276,11 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "operon-planner") {
         runLangKey(plugin, "openPlanner");
+        return true;
+    }
+    if (action === "operon-ask") {
+        if (plugin?.openPlannerAskDialog) plugin.openPlannerAskDialog();
+        else openPlannerAskDialog(plugin);
         return true;
     }
     if (action === "leaf-refresh") {

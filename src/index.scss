@@ -23376,3 +23376,47 @@ span.syfe-cm-properties__star {
 .syfe-ex-remote__sub { font-size: 11px; opacity: 0.58; }
 .syfe-ex-remote__import { flex: 0 0 auto; height: 28px; min-height: 0; padding: 0 10px; font-size: 12px; }
 .syfe-ex-remote__empty { font-size: 12px; opacity: 0.68; padding: 12px 4px; text-align: center; }
+
+/* 0.6.80：动态天空 / 单卡外观 / 自由画布缩放 / 轮播增强 / 规划器 AI 问答 */
+.syfe-dash-bg__layer.is-sky.is-sky-dawn { background: linear-gradient(180deg, #f7b267 0%, #f9d6a5 32%, #a9c9e8 68%, #6c9bd2 100%); }
+.syfe-dash-bg__layer.is-sky.is-sky-day { background: linear-gradient(180deg, #4a9eea 0%, #8cc7f5 45%, #d9efff 100%); }
+.syfe-dash-bg__layer.is-sky.is-sky-dusk { background: linear-gradient(180deg, #f08a5d 0%, #d96b8a 35%, #7a5c9e 65%, #2e335f 100%); }
+.syfe-dash-bg__layer.is-sky.is-sky-night { background: linear-gradient(180deg, #070b1c 0%, #141d3d 45%, #263863 100%); }
+.syfe-dash-bg__layer.is-sky.is-sky-rain { background: linear-gradient(180deg, #3f4c5e 0%, #64788d 50%, #9fb1c2 100%); }
+.syfe-dash-bg__layer.is-sky.is-sky-snow { background: linear-gradient(180deg, #a9bfd6 0%, #dbe7f2 50%, #f7fbff 100%); }
+.syfe-dash-bg__layer.is-sky.is-sky-fog { background: linear-gradient(180deg, #98a3ad 0%, #c8d1d8 50%, #e8eef2 100%); }
+.syfe-dash-bg__layer.is-sky.is-sky-storm { background: linear-gradient(180deg, #1d2230 0%, #3b475c 55%, #66758d 100%); }
+.syfe-dash-bg__layer.is-sky::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(circle at 78% 22%, rgba(255, 255, 255, 0.35) 0 6%, transparent 7%),
+        radial-gradient(ellipse at 25% 35%, rgba(255, 255, 255, 0.22) 0 14%, transparent 15%),
+        radial-gradient(ellipse at 65% 55%, rgba(255, 255, 255, 0.16) 0 18%, transparent 19%); }
+.syfe-dash-bg__layer.is-sky.is-sky-night::after,
+.syfe-dash-bg__layer.is-sky.is-sky-storm::after { background: radial-gradient(circle at 78% 22%, rgba(255, 250, 220, 0.55) 0 3%, transparent 4%), radial-gradient(ellipse at 30% 40%, rgba(255, 255, 255, 0.08) 0 16%, transparent 17%); }
+
+.syfe-start__dash-card.has-card-style { background: var(--syfe-dash-card-bg, var(--b3-theme-background)); backdrop-filter: blur(var(--syfe-dash-card-blur, 0px)); -webkit-backdrop-filter: blur(var(--syfe-dash-card-blur, 0px)); border-radius: var(--syfe-dash-card-radius, 8px); }
+
+.syfe-dash-card-resize { display: none; position: absolute; right: 2px; bottom: 2px; width: 16px; height: 16px; cursor: nwse-resize; z-index: 3; touch-action: none; }
+.syfe-dash-card-resize::after { content: ""; position: absolute; right: 3px; bottom: 3px; width: 8px; height: 8px; border-right: 2px solid var(--b3-theme-on-surface); border-bottom: 2px solid var(--b3-theme-on-surface); opacity: 0.55; border-radius: 0 0 2px 0; }
+.syfe-start__dash.is-free .syfe-dash-card-resize { display: block; }
+.syfe-start__dash-card.is-free-resizing { user-select: none; z-index: 4; }
+
+.syfe-extra-slide-check { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
+.syfe-hearth-slideshow--images.is-hover-controls .syfe-hearth-slideshow__bar,
+.syfe-hearth-slideshow--images.is-hover-controls .syfe-hearth-slideshow__nav { opacity: 0; transition: opacity 0.2s ease; }
+.syfe-hearth-slideshow--images.is-hover-controls:hover .syfe-hearth-slideshow__bar,
+.syfe-hearth-slideshow--images.is-hover-controls:hover .syfe-hearth-slideshow__nav { opacity: 1; }
+.syfe-hearth-slideshow--images.is-kenburns.is-fade .syfe-hearth-slideshow__img { animation: syfe-slide-fade-op 0.35s ease, syfe-slide-ken 18s ease-out both; }
+@keyframes syfe-slide-fade-op { from { opacity: 0.25; } to { opacity: 1; } }
+@keyframes syfe-slide-ken { from { transform: scale(1); } to { transform: scale(1.07); } }
+.syfe-hearth-slideshow__caption:empty { display: none; }
+
+.syfe-pl-ask { display: flex; flex-direction: column; gap: 10px; }
+.syfe-pl-ask__log { max-height: 360px; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px; }
+.syfe-pl-ask__msg { max-width: 86%; padding: 8px 10px; border-radius: 10px; font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.syfe-pl-ask__msg.is-user { align-self: flex-end; background: var(--b3-theme-primary, #4285f4); color: var(--b3-theme-on-primary, #fff); }
+.syfe-pl-ask__msg.is-assistant { align-self: flex-start; background: var(--b3-theme-surface, rgba(128, 128, 128, 0.08)); border: 1px solid var(--b3-border-color, rgba(128, 128, 128, 0.2)); }
+.syfe-pl-ask__msg.is-note { border-style: dashed; }
+.syfe-pl-ask__msg.is-error { color: var(--b3-font-color-error, #d93025); border-color: currentColor; }
+.syfe-pl-ask__msg.is-pending { opacity: 0.65; }
+.syfe-pl-ask__bar { display: flex; gap: 6px; }
+.syfe-pl-ask__status { font-size: 11px; opacity: 0.65; }
