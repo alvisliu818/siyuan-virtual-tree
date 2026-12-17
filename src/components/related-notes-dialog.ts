@@ -29,7 +29,7 @@ export function openRelatedNotesDialog(plugin: any): void {
     const dialog = new Dialog({
         title: "相关笔记（本地关键词相似度）",
         width: "760px",
-        height: "640px",
+        height: "760px",
         content: `<div class="b3-dialog__content syfe-related">
             <div class="syfe-related__hint">按当前笔记正文或手动输入的关键词，用全库 Markdown 的 TF-IDF 词项重合度排序；不联网、不上传内容。</div>
             <div class="syfe-related__bar">
@@ -46,6 +46,19 @@ export function openRelatedNotesDialog(plugin: any): void {
                 <button class="b3-button b3-button--text" data-act="insert-ai" disabled>插入当前笔记</button>
             </div>
             <div class="syfe-related__ai" data-role="ai" style="display:none;"></div>
+            <div class="syfe-related__chat" data-role="chat">
+                <div class="syfe-related__chat-head">
+                    <span class="syfe-related__chat-title">与笔记对话</span>
+                    <span class="syfe-related__chat-tip">基于当前笔记与上方相关笔记回答</span>
+                    <button class="b3-button b3-button--text" data-act="chat-insert" disabled>插入回答</button>
+                    <button class="b3-button b3-button--text" data-act="chat-clear">清空</button>
+                </div>
+                <div class="syfe-related__chat-log" data-role="chat-log"><div class="syfe-related__chat-empty">先找出相关笔记，或直接在当前笔记下提问。</div></div>
+                <div class="syfe-related__chat-input">
+                    <textarea class="b3-text-field" data-role="chat-input" rows="2" placeholder="问一个关于当前笔记/相关笔记的问题，Ctrl+Enter 发送…"></textarea>
+                    <button class="b3-button" data-act="chat-send">发送</button>
+                </div>
+            </div>
         </div>`,
     });
     const root = dialog.element;
@@ -221,4 +234,106 @@ export function openRelatedNotesDialog(plugin: any): void {
     if (visiblePath && visible?.text.trim()) {
         void run("note");
     }
+
+    // ===== 与笔记对话（smart-connections 笔记对话按功能实现） =====
+    const chatLogEl = q<HTMLElement>('[data-role="chat-log"]');
+    const chatInputEl = q<HTMLTextAreaElement>('[data-role="chat-input"]');
+    const chatSendBtn = q<HTMLButtonElement>('[data-act="chat-send"]');
+    const chatInsertBtn = q<HTMLButtonElement>('[data-act="chat-insert"]');
+    const chatClearBtn = q<HTMLButtonElement>('[data-act="chat-clear"]');
+    type ChatMsg = {role: "user" | "assistant"; content: string};
+    let chatHistory: ChatMsg[] = [];
+    let chatBusy = false;
+    let lastAnswer = "";
+
+    const renderChat = (pendingText = "") => {
+        chatLogEl.innerHTML = "";
+        if (!chatHistory.length && !pendingText) {
+            chatLogEl.innerHTML = `<div class="syfe-related__chat-empty">先找出相关笔记，或直接在当前笔记下提问。</div>`;
+            return;
+        }
+        for (const msg of chatHistory) {
+            const item = document.createElement("div");
+            item.className = `syfe-related__chat-msg syfe-related__chat-msg--${msg.role}`;
+            item.innerHTML = `<span class="syfe-related__chat-role">${msg.role === "user" ? "你" : "AI"}</span><div class="syfe-related__chat-text">${esc(msg.content).replace(/\n/g, "<br>")}</div>`;
+            chatLogEl.appendChild(item);
+        }
+        if (pendingText) {
+            const item = document.createElement("div");
+            item.className = "syfe-related__chat-msg syfe-related__chat-msg--assistant is-pending";
+            item.innerHTML = `<span class="syfe-related__chat-role">AI</span><div class="syfe-related__chat-text">${esc(pendingText)}</div>`;
+            chatLogEl.appendChild(item);
+        }
+        chatLogEl.scrollTop = chatLogEl.scrollHeight;
+    };
+
+    const sendChat = async () => {
+        if (chatBusy) return;
+        const question = chatInputEl.value.trim();
+        if (!question) { showMessage("请先输入问题", 2000, "info"); return; }
+        chatBusy = true;
+        chatSendBtn.disabled = true;
+        chatInsertBtn.disabled = true;
+        chatInputEl.value = "";
+        chatHistory.push({role: "user", content: question});
+        renderChat("思考中…");
+        try {
+            const hub = await loadModelHub(plugin);
+            const model = chatModel(hub);
+            if (!model) throw new Error("还没有配置默认对话模型，请先在「AI 模型管理」里设置");
+            const cfg = toAiConfig(model);
+            const latest = getVisibleMarkdownContent(plugin);
+            const baseText = (latest?.text || visible?.text || "").trim();
+            const contextParts: string[] = [];
+            if (baseText) contextParts.push(`【当前笔记${latest?.path ? "：" + basename(latest.path) : ""}】\n${baseText.slice(0, 6000)}`);
+            if (hits.length) {
+                for (const hit of hits.slice(0, 5)) {
+                    let content = "";
+                    try { content = await readTextFile(hit.path); } catch { content = hit.snippet || ""; }
+                    contextParts.push(`【相关笔记：${hit.title}（${hit.path}）】\n${content.slice(0, 2200)}`);
+                }
+            }
+            const sys = `你是知识管理助手。请基于提供的当前笔记与相关笔记回答用户问题，尽量给出可执行的结论；引用笔记时用 [[路径|标题]] 标记来源；资料不足时明确说明。\n\n${contextParts.join("\n\n").slice(0, 26000)}`;
+            const messages: any[] = [{role: "system", content: sys}, ...chatHistory.slice(-10)];
+            const reply = await chatCompletion(cfg, messages, {temperature: 0.4});
+            const answer = String(reply || "").trim();
+            if (!answer) throw new Error("AI 没有返回内容");
+            chatHistory.push({role: "assistant", content: answer});
+            lastAnswer = answer;
+            chatInsertBtn.disabled = false;
+        } catch (e) {
+            const errText = `回答失败：${(e as Error)?.message || e}`;
+            chatHistory.push({role: "assistant", content: errText});
+            showMessage(errText, 5000, "error");
+        } finally {
+            chatBusy = false;
+            chatSendBtn.disabled = false;
+            renderChat();
+            chatInputEl.focus();
+        }
+    };
+
+    chatSendBtn.addEventListener("click", () => void sendChat());
+    chatInputEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+            ev.preventDefault();
+            void sendChat();
+        }
+    });
+    chatClearBtn.addEventListener("click", () => {
+        chatHistory = [];
+        lastAnswer = "";
+        chatInsertBtn.disabled = true;
+        renderChat();
+    });
+    chatInsertBtn.addEventListener("click", () => {
+        if (!lastAnswer) return;
+        if (insertMarkdownIntoVisibleTab(plugin, `\n## 与笔记对话\n\n${lastAnswer}\n`)) {
+            showMessage("已插入当前笔记", 2200, "info");
+        } else {
+            void copyText(lastAnswer);
+            showMessage("未找到可见 Markdown 页签，已复制到剪贴板", 3000, "info");
+        }
+    });
+    renderChat();
 }

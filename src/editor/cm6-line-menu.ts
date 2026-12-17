@@ -26,7 +26,7 @@ import {syntaxTree} from "@codemirror/language";
 import type {SyntaxNode} from "@lezer/common";
 import {Menu} from "siyuan";
 import {beginCodeEdit, fencedCodeInfosOfState} from "./cm6-render";
-import {tableAt, type TableBlock, tableDeleteColumn, tableDeleteRow, tableFormatCommand, tableInsertColumnLeft, tableInsertColumnRight, tableInsertCommand, tableInsertRowAbove, tableInsertRowBelow, tableMoveColumnLeft, tableMoveColumnRight, tableMoveRowDown, tableMoveRowUp} from "./cm6-table";
+import {tableAt, type TableBlock, tableDeleteColumn, tableDeleteRow, tableFormatCommand, tableInsertColumnLeft, tableInsertColumnRight, tableInsertCommand, tableInsertRowAbove, tableInsertRowBelow, tableMoveColumnLeft, tableMoveColumnRight, tableMoveRowDown, tableMoveRowUp, tableSortCommand, tableTransposeCommand} from "./cm6-table";
 
 // ===== 1. 行上下文(SB lineTextStart / lineContexts 行级用法) =====
 
@@ -648,6 +648,9 @@ function tableMenuEntries(tb: TableBlock): LineMenuEntry[] {
         {label: "行下移", icon: ICONS.down, run: run(tableMoveRowDown)},
         {label: "列左移", icon: ICONS.outdent, run: run(tableMoveColumnLeft)},
         {label: "列右移", icon: ICONS.indent, run: run(tableMoveColumnRight)},
+        {label: "按当前列升序", icon: ICONS.up, run: run((view, at) => tableSortCommand(view, 1, at))},
+        {label: "按当前列降序", icon: ICONS.down, run: run((view, at) => tableSortCommand(view, -1, at))},
+        {label: "转置表格", icon: ICONS.list, run: run(tableTransposeCommand)},
         {label: "格式化表格", icon: ICONS.text, run: run(tableFormatCommand)},
     ];
 }

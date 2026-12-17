@@ -1,0 +1,875 @@
+// JSON Canvas (.canvas) 编辑器页签（advanced-canvas 的按功能核心实现）。
+//
+// 读取 Obsidian JSON Canvas 1.0 格式（nodes/edges），在独立页签里提供：
+//  - 文本 / 笔记文件 / 外部链接 / 分组四种节点；拖拽移动、右下角缩放；
+//  - 文本节点双击就地编辑；文件节点双击打开；链接节点双击在浏览器打开；
+//  - 连接模式：依次点击源/目标节点创建贝塞尔连线与箭头；点连线选中后 Delete 删除；
+//  - 多选（Shift/Ctrl/Cmd）、整组拖动、删除、颜色选择、缩放/平移/适应窗口；
+//  - 自动保存 + Ctrl/Cmd+S 显式保存，保留 JSON 中未知字段。
+import {Dialog, showMessage} from "siyuan";
+import {openTabWithPlacement} from "../utils/open-tab-placement";
+import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
+import {CANVAS_TAB_TYPE} from "../constants";
+import {basename, dirname, joinPath} from "../utils/path";
+import {readTextFile, writeFile} from "../api/file";
+import {isMobileFrontend} from "../utils/platform";
+import {openFileOnMobile} from "./mobile-open";
+import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
+import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
+
+export interface IPluginForCanvasTab {
+    app: any;
+    name: string;
+    config?: any;
+    getOpenedTab(): { [key: string]: any[] };
+    openFile?(path: string): void;
+}
+
+interface CanvasTabInstance {
+    element: HTMLElement;
+    data: { path?: string; preview?: boolean };
+    parent?: { updateTitle?: (t: string) => void; close?: () => void; headElement?: HTMLElement };
+}
+
+export type CanvasNodeType = "text" | "file" | "link" | "group";
+
+export interface CanvasNode {
+    id: string;
+    type: CanvasNodeType | string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    color?: string;
+    text?: string;
+    file?: string;
+    subpath?: string;
+    url?: string;
+    label?: string;
+    [key: string]: any;
+}
+
+export interface CanvasEdge {
+    id: string;
+    fromNode: string;
+    fromSide?: "top" | "right" | "bottom" | "left";
+    fromEnd?: "none" | "arrow";
+    toNode: string;
+    toSide?: "top" | "right" | "bottom" | "left";
+    toEnd?: "none" | "arrow";
+    color?: string;
+    label?: string;
+    [key: string]: any;
+}
+
+export interface CanvasData {
+    nodes: CanvasNode[];
+    edges: CanvasEdge[];
+}
+
+const COLOR_PRESETS: {id: string; label: string; color: string}[] = [
+    {id: "", label: "默认", color: ""},
+    {id: "1", label: "红", color: "#fb464c"},
+    {id: "2", label: "橙", color: "#e9973f"},
+    {id: "3", label: "黄", color: "#e0ac00"},
+    {id: "4", label: "绿", color: "#44cf6e"},
+    {id: "5", label: "青", color: "#53dfdd"},
+    {id: "6", label: "紫", color: "#a882ff"},
+];
+
+function escapeHtml(value: string): string {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
+function nodeColor(color?: string): string {
+    if (!color) return "";
+    const preset = COLOR_PRESETS.find((c) => c.id === color);
+    return preset ? preset.color : /^#|^rgb|^hsl/i.test(color) ? color : "";
+}
+
+function newId(prefix: string): string {
+    return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function normalizeCanvas(raw: any): {data: CanvasData; root: any} {
+    const root = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const nodes: CanvasNode[] = Array.isArray(root.nodes) ? root.nodes.filter((n: any) => n && typeof n === "object" && n.id).map((n: any) => ({
+        ...n,
+        id: String(n.id),
+        type: String(n.type || "text"),
+        x: Number.isFinite(Number(n.x)) ? Number(n.x) : 0,
+        y: Number.isFinite(Number(n.y)) ? Number(n.y) : 0,
+        width: Math.max(40, Number.isFinite(Number(n.width)) ? Number(n.width) : 220),
+        height: Math.max(40, Number.isFinite(Number(n.height)) ? Number(n.height) : 120),
+    })) : [];
+    const ids = new Set(nodes.map((n) => n.id));
+    const edges: CanvasEdge[] = Array.isArray(root.edges) ? root.edges.filter((e: any) => e && typeof e === "object" && e.fromNode && e.toNode && ids.has(String(e.fromNode)) && ids.has(String(e.toNode))).map((e: any) => ({
+        ...e,
+        id: String(e.id || newId("e")),
+        fromNode: String(e.fromNode),
+        toNode: String(e.toNode),
+        toEnd: e.toEnd === "none" ? "none" : "arrow",
+    })) : [];
+    return {data: {nodes, edges}, root: {...root, nodes, edges}};
+}
+
+function promptCanvasInput(title: string, placeholder: string, initial = ""): Promise<string | null> {
+    return new Promise((resolve) => {
+        const dialog = new Dialog({
+            title,
+            content: `<div class="b3-dialog__content">
+                <input class="b3-text-field fn__block" data-role="canvas-prompt" value="${escapeHtml(initial)}" placeholder="${escapeHtml(placeholder)}" />
+            </div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
+                <button class="b3-button b3-button--text" data-act="ok">确定</button>
+            </div>`,
+        });
+        const input = dialog.element.querySelector('[data-role="canvas-prompt"]') as HTMLInputElement;
+        let done = false;
+        const finish = (value: string | null) => {
+            if (done) return;
+            done = true;
+            dialog.destroy();
+            resolve(value);
+        };
+        dialog.element.querySelector('[data-act="ok"]')?.addEventListener("click", () => finish(input.value.trim() || null));
+        dialog.element.querySelector('[data-act="cancel"]')?.addEventListener("click", () => finish(null));
+        input.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") { e.preventDefault(); finish(input.value.trim() || null); }
+            else if (e.key === "Escape") { e.preventDefault(); finish(null); }
+        });
+        window.setTimeout(() => { input.focus(); input.select(); }, 0);
+    });
+}
+
+/** 新建 .canvas 文件并打开；dir 缺省为文件树根目录。 */
+export async function createNewCanvas(plugin: IPluginForCanvasTab, dir?: string): Promise<void> {
+    const root = String((plugin as any).getFileTreeRoot?.() || plugin.config?.fileTreeRoot || "").trim();
+    if (!root) {
+        showMessage("请先在插件设置里配置文件树根目录，再新建 Canvas", 5000, "error");
+        return;
+    }
+    const targetDir = (dir || root).replace(/\\/g, "/");
+    const typed = await promptCanvasInput(`新建 Canvas 画布${dir ? `（${basename(targetDir)}）` : ""}`, "看板.canvas", "新画布.canvas");
+    if (!typed) return;
+    const name = /\.canvas$/i.test(typed) ? typed : `${typed}.canvas`;
+    let fullPath = joinPath(targetDir, name);
+    for (let i = 2; i < 100; i++) {
+        try {
+            await readTextFile(fullPath);
+            const stem = name.replace(/\.canvas$/i, "");
+            fullPath = joinPath(targetDir, `${stem}-${i}.canvas`);
+        } catch {
+            break;
+        }
+    }
+    try {
+        await writeFile(fullPath, JSON.stringify({nodes: [], edges: []}, null, 2));
+        try {
+            window.dispatchEvent(new CustomEvent("syfe:files-changed"));
+        } catch { /* ignore */ }
+        openCanvasTab(plugin, fullPath, {forceNewTab: true});
+        showMessage("已创建 Canvas 画布", 1800, "info");
+    } catch (e) {
+        showMessage(`创建失败: ${(e as Error)?.message || e}`, 5000, "error");
+    }
+}
+
+export function openCanvasTab(plugin: IPluginForCanvasTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {
+    if (isMobileFrontend()) {
+        openFileOnMobile(plugin, path, false);
+        return;
+    }
+    const opened = plugin.getOpenedTab()[CANVAS_TAB_TYPE] || [];
+    const matches = (isAlwaysNewTab() || opts?.forceNewTab) ? [] : opened.filter((c: any) => c?.data?.path === path);
+    if (matches.length) {
+        const elsewhere = wantsSplitOpen(opts) ? pickTabOutsideActiveWnd(matches) : null;
+        if (!wantsSplitOpen(opts) || elsewhere) {
+            const tab = ((elsewhere || matches[0]) as any).parent;
+            if (tab?.headElement) (tab.headElement as HTMLElement).click();
+            if (!opts?.preview) promotePreviewTab(tab);
+            return;
+        }
+    }
+    openTabWithPlacement({
+        app: plugin.app,
+        custom: {
+            id: plugin.name + CANVAS_TAB_TYPE,
+            icon: "iconFile",
+            title: basename(path),
+            data: {path, preview: opts?.preview === true},
+        },
+        position: opts?.position,
+        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+    } as any);
+}
+
+export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
+    return {
+        type: CANVAS_TAB_TYPE,
+        init(this: CanvasTabInstance) {
+            const path = this.data?.path;
+            if (!path) {
+                this.element.innerHTML = `<div class="syfe-empty">未指定 Canvas 路径</div>`;
+                return;
+            }
+            this.element.classList.add("syfe-canvas-tab");
+            this.element.dataset.syfePath = path;
+            if (this.data?.preview) beginPreviewTab(this, path);
+            applyFileTabHeadIconWhenReady(this, path, "iconFile");
+
+            this.element.innerHTML = `<div class="syfe-canvas">
+    <div class="syfe-canvas__bar">
+        <span class="syfe-canvas__name" title="${escapeHtml(path)}">${escapeHtml(basename(path))}</span>
+        <span class="syfe-canvas__sep"></span>
+        <button class="b3-button b3-button--text" data-canvas-act="add-text" title="新建文本节点">+ 文本</button>
+        <button class="b3-button b3-button--text" data-canvas-act="add-file" title="新建笔记文件节点">+ 文件</button>
+        <button class="b3-button b3-button--text" data-canvas-act="add-link" title="新建链接节点">+ 链接</button>
+        <button class="b3-button b3-button--text" data-canvas-act="add-group" title="新建分组（有选中节点时包围它们）">+ 分组</button>
+        <button class="b3-button b3-button--text" data-canvas-act="connect" title="连接模式：依次点击源节点和目标节点">连接</button>
+        <button class="b3-button b3-button--text" data-canvas-act="delete" title="删除选中节点或连线（Delete）">删除</button>
+        <span class="syfe-canvas__sep"></span>
+        <select class="b3-select syfe-canvas__color" data-canvas-act="color" title="给选中节点上色">
+            ${COLOR_PRESETS.map((c) => `<option value="${c.id}">${c.label}</option>`).join("")}
+        </select>
+        <button class="b3-button b3-button--text" data-canvas-act="zoom-out" title="缩小">−</button>
+        <button class="b3-button b3-button--text" data-canvas-act="zoom-in" title="放大">+</button>
+        <button class="b3-button b3-button--text" data-canvas-act="fit" title="缩放并居中显示全部节点">适应窗口</button>
+        <button class="b3-button b3-button--text" data-canvas-act="save" title="保存 (Ctrl+S)">保存</button>
+        <span class="syfe-canvas__dirty" data-canvas-dirty></span>
+        <span class="syfe-canvas__badge">Canvas</span>
+    </div>
+    <div class="syfe-canvas__stage" tabindex="0">
+        <div class="syfe-canvas__world">
+            <svg class="syfe-canvas__edges" aria-hidden="true">
+                <defs>
+                    <marker id="syfe-canvas-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke"></path>
+                    </marker>
+                </defs>
+                <g data-role="edge-layer"></g>
+            </svg>
+            <div class="syfe-canvas__nodes" data-role="node-layer"></div>
+        </div>
+        <div class="syfe-canvas__hint" data-role="hint">滚轮缩放 · 拖空白平移 · 双击文本编辑 · Shift 多选</div>
+        <div class="syfe-canvas__error" data-role="error" hidden></div>
+    </div>
+</div>`;
+
+            const stage = this.element.querySelector(".syfe-canvas__stage") as HTMLElement;
+            const world = this.element.querySelector(".syfe-canvas__world") as HTMLElement;
+            const nodeLayer = this.element.querySelector('[data-role="node-layer"]') as HTMLElement;
+            const edgeLayer = this.element.querySelector('[data-role="edge-layer"]') as SVGGElement;
+            const dirtyEl = this.element.querySelector("[data-canvas-dirty]") as HTMLElement;
+            const hintEl = this.element.querySelector('[data-role="hint"]') as HTMLElement;
+            const errorEl = this.element.querySelector('[data-role="error"]') as HTMLElement;
+            const connectBtn = this.element.querySelector('[data-canvas-act="connect"]') as HTMLButtonElement;
+            const colorSel = this.element.querySelector('[data-canvas-act="color"]') as HTMLSelectElement;
+
+            let parsed = normalizeCanvas({});
+            let data: CanvasData = parsed.data;
+            let rootObj: any = parsed.root;
+            let zoom = 1;
+            let panX = 0;
+            let panY = 0;
+            let selected = new Set<string>();
+            let selectedEdge: string | null = null;
+            let connectMode = false;
+            let connectFrom: string | null = null;
+            let dirty = false;
+            let saveTimer: number | undefined;
+            let disposed = false;
+            const nodeEls = new Map<string, HTMLElement>();
+            let editingId: string | null = null;
+
+            const applyTransform = () => {
+                world.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+                world.style.setProperty("--canvas-zoom", String(zoom));
+            };
+
+            const setDirty = (value: boolean, text?: string) => {
+                dirty = value;
+                dirtyEl.textContent = text ?? (value ? "未保存" : "");
+                dirtyEl.classList.toggle("is-error", text === "保存失败");
+                if (this.parent?.updateTitle) this.parent.updateTitle(`${basename(path)}${value ? " ●" : ""}`);
+            };
+
+            const saveNow = async (explicit = false): Promise<void> => {
+                if (saveTimer) { window.clearTimeout(saveTimer); saveTimer = undefined; }
+                const out = JSON.stringify({...rootObj, nodes: data.nodes, edges: data.edges}, null, 2);
+                try {
+                    await writeFile(path, out);
+                    if (!disposed || explicit) setDirty(false, explicit ? "" : undefined);
+                    if (explicit) showMessage("Canvas 已保存", 1200, "info");
+                } catch (e) {
+                    setDirty(true, "保存失败");
+                    if (explicit) showMessage(`保存失败: ${(e as Error)?.message || e}`, 5000, "error");
+                }
+            };
+
+            const markDirty = () => {
+                setDirty(true);
+                try { promotePreviewTab(this); } catch { /* ignore */ }
+                if (saveTimer) window.clearTimeout(saveTimer);
+                saveTimer = window.setTimeout(() => { saveTimer = undefined; if (dirty && !disposed) void saveNow(false); }, 700);
+            };
+
+            const screenToWorld = (clientX: number, clientY: number) => {
+                const rect = stage.getBoundingClientRect();
+                return {
+                    x: (clientX - rect.left - panX) / zoom,
+                    y: (clientY - rect.top - panY) / zoom,
+                    rect,
+                };
+            };
+
+            const centerWorld = (w = 240, h = 120) => {
+                const rect = stage.getBoundingClientRect();
+                return {
+                    x: (rect.width / 2 - panX) / zoom - w / 2,
+                    y: (rect.height / 2 - panY) / zoom - h / 2,
+                };
+            };
+
+            const nodeById = (id: string) => data.nodes.find((n) => n.id === id);
+
+            const sidePoint = (n: CanvasNode, side: string) => {
+                switch (side) {
+                    case "top": return {x: n.x + n.width / 2, y: n.y, dx: 0, dy: -1};
+                    case "bottom": return {x: n.x + n.width / 2, y: n.y + n.height, dx: 0, dy: 1};
+                    case "left": return {x: n.x, y: n.y + n.height / 2, dx: -1, dy: 0};
+                    default: return {x: n.x + n.width, y: n.y + n.height / 2, dx: 1, dy: 0};
+                }
+            };
+
+            const svgEl = (tag: string, attrs: Record<string, string> = {}) => {
+                const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+                for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+                return el;
+            };
+
+            const renderEdges = () => {
+                edgeLayer.innerHTML = "";
+                for (const edge of data.edges) {
+                    const a = nodeById(edge.fromNode);
+                    const b = nodeById(edge.toNode);
+                    if (!a || !b) continue;
+                    const p1 = sidePoint(a, edge.fromSide || "right");
+                    const p2 = sidePoint(b, edge.toSide || "left");
+                    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+                    const k = Math.max(40, Math.min(180, dist * 0.45));
+                    const c1x = p1.x + p1.dx * k;
+                    const c1y = p1.y + p1.dy * k;
+                    const c2x = p2.x + p2.dx * k;
+                    const c2y = p2.y + p2.dy * k;
+                    const d = `M ${p1.x} ${p1.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`;
+                    const color = nodeColor(edge.color) || "var(--b3-border-color, #9aa0a6)";
+                    const g = svgEl("g", {class: `syfe-canvas__edge${selectedEdge === edge.id ? " is-selected" : ""}`, "data-edge-id": edge.id});
+                    const hit = svgEl("path", {d, class: "syfe-canvas__edge-hit"});
+                    const visible = svgEl("path", {
+                        d,
+                        class: "syfe-canvas__edge-path",
+                        stroke: color,
+                        "marker-end": edge.toEnd === "none" ? "" : "url(#syfe-canvas-arrow)",
+                    });
+                    hit.addEventListener("mousedown", (ev) => {
+                        ev.stopPropagation();
+                        if (connectMode) return;
+                        selectedEdge = edge.id;
+                        selected.clear();
+                        renderAll();
+                    });
+                    g.appendChild(hit);
+                    g.appendChild(visible);
+                    if (edge.label) {
+                        const mx = (p1.x + p2.x + c1x + c2x) / 4;
+                        const my = (p1.y + p2.y + c1y + c2y) / 4;
+                        const text = svgEl("text", {x: String(mx), y: String(my - 6), class: "syfe-canvas__edge-label", "text-anchor": "middle"});
+                        text.textContent = edge.label;
+                        g.appendChild(text);
+                    }
+                    edgeLayer.appendChild(g);
+                }
+            };
+
+            const renderNodeBody = (node: CanvasNode): string => {
+                if (node.type === "group") {
+                    return `<div class="syfe-canvas__group-label">${escapeHtml(node.label || "分组")}</div>`;
+                }
+                if (node.type === "file") {
+                    return `<div class="syfe-canvas__node-title">${escapeHtml(basename(node.file || "未指定文件"))}</div>
+                        <div class="syfe-canvas__node-meta">${escapeHtml(node.file || "")}</div>`;
+                }
+                if (node.type === "link") {
+                    return `<div class="syfe-canvas__node-title">${escapeHtml(node.url || "链接")}</div>
+                        <div class="syfe-canvas__node-meta">双击打开链接</div>`;
+                }
+                return `<div class="syfe-canvas__text">${escapeHtml(node.text || "").replace(/\n/g, "<br>") || '<span class="syfe-canvas__placeholder">双击编辑文本</span>'}</div>`;
+            };
+
+            const startEditText = (node: CanvasNode, nodeEl: HTMLElement) => {
+                editingId = node.id;
+                nodeEl.classList.add("is-editing");
+                const body = nodeEl.querySelector(".syfe-canvas__node-body") as HTMLElement;
+                body.innerHTML = `<textarea class="syfe-canvas__editor" spellcheck="false"></textarea>`;
+                const ta = body.querySelector("textarea") as HTMLTextAreaElement;
+                ta.value = node.text || "";
+                ta.focus();
+                ta.select();
+                const commit = () => {
+                    if (editingId !== node.id) return;
+                    node.text = ta.value;
+                    editingId = null;
+                    nodeEl.classList.remove("is-editing");
+                    markDirty();
+                    renderAll();
+                };
+                ta.addEventListener("input", () => { node.text = ta.value; markDirty(); });
+                ta.addEventListener("blur", commit);
+                ta.addEventListener("keydown", (ev) => {
+                    ev.stopPropagation();
+                    if (ev.key === "Escape") { ev.preventDefault(); ta.blur(); }
+                });
+                ta.addEventListener("mousedown", (ev) => ev.stopPropagation());
+                ta.addEventListener("dblclick", (ev) => ev.stopPropagation());
+            };
+
+            const selectNode = (id: string, additive: boolean) => {
+                selectedEdge = null;
+                if (additive) {
+                    if (selected.has(id)) selected.delete(id);
+                    else selected.add(id);
+                } else if (!selected.has(id)) {
+                    selected = new Set([id]);
+                }
+                renderAll();
+            };
+
+            const beginDrag = (ev: MouseEvent, node: CanvasNode, nodeEl: HTMLElement) => {
+                if (ev.button !== 0 || editingId === node.id) return;
+                ev.stopPropagation();
+                try { stage.focus({preventScroll: true}); } catch { /* ignore */ }
+                if (connectMode) {
+                    if (!connectFrom) {
+                        connectFrom = node.id;
+                        selected = new Set([node.id]);
+                        selectedEdge = null;
+                        hintEl.textContent = `连接模式：已选择源节点「${canvasNodeLabel(node)}」，点击目标节点`;
+                        renderAll();
+                    } else if (connectFrom !== node.id) {
+                        const from = connectFrom;
+                        data.edges.push({
+                            id: newId("e"),
+                            fromNode: from,
+                            fromSide: "right",
+                            toNode: node.id,
+                            toSide: "left",
+                            toEnd: "arrow",
+                        });
+                        connectFrom = null;
+                        connectMode = false;
+                        connectBtn.classList.remove("is-active");
+                        hintEl.textContent = "已创建连接 · 滚轮缩放 · 拖空白平移 · 双击文本编辑";
+                        markDirty();
+                        renderAll();
+                    }
+                    return;
+                }
+                const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey;
+                if (additive) {
+                    if (selected.has(node.id)) selected.delete(node.id);
+                    else selected.add(node.id);
+                    selectedEdge = null;
+                    renderAll();
+                } else if (!selected.has(node.id)) {
+                    selected = new Set([node.id]);
+                    selectedEdge = null;
+                    renderAll();
+                }
+                // 拖动分组时连带拖动中心点落在分组内的节点
+                const dragIds = new Set(selected);
+                for (const id of selected) {
+                    const n = nodeById(id);
+                    if (n?.type === "group") {
+                        for (const other of data.nodes) {
+                            if (other.id === n.id || other.type === "group") continue;
+                            const cx = other.x + other.width / 2;
+                            const cy = other.y + other.height / 2;
+                            if (cx >= n.x && cx <= n.x + n.width && cy >= n.y && cy <= n.y + n.height) dragIds.add(other.id);
+                        }
+                    }
+                }
+                const start = {x: ev.clientX, y: ev.clientY};
+                const origin = new Map<string, {x: number; y: number}>();
+                for (const id of dragIds) {
+                    const n = nodeById(id);
+                    if (n) origin.set(id, {x: n.x, y: n.y});
+                }
+                let moved = false;
+                const onMove = (e: PointerEvent) => {
+                    const dx = (e.clientX - start.x) / zoom;
+                    const dy = (e.clientY - start.y) / zoom;
+                    if (!moved && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 2) return;
+                    moved = true;
+                    for (const [id, p] of origin) {
+                        const n = nodeById(id);
+                        if (!n) continue;
+                        n.x = Math.round(p.x + dx);
+                        n.y = Math.round(p.y + dy);
+                        const el = nodeEls.get(id);
+                        if (el) { el.style.left = `${n.x}px`; el.style.top = `${n.y}px`; }
+                    }
+                    renderEdges();
+                };
+                const onUp = () => {
+                    window.removeEventListener("pointermove", onMove);
+                    window.removeEventListener("pointerup", onUp);
+                    if (moved) { markDirty(); renderAll(); }
+                };
+                window.addEventListener("pointermove", onMove);
+                window.addEventListener("pointerup", onUp);
+            };
+
+            const beginResize = (ev: PointerEvent, node: CanvasNode, nodeEl: HTMLElement) => {
+                ev.stopPropagation();
+                ev.preventDefault();
+                const start = {x: ev.clientX, y: ev.clientY, w: node.width, h: node.height};
+                const onMove = (e: PointerEvent) => {
+                    node.width = Math.max(80, Math.round(start.w + (e.clientX - start.x) / zoom));
+                    node.height = Math.max(48, Math.round(start.h + (e.clientY - start.y) / zoom));
+                    nodeEl.style.width = `${node.width}px`;
+                    nodeEl.style.height = `${node.height}px`;
+                    renderEdges();
+                };
+                const onUp = () => {
+                    window.removeEventListener("pointermove", onMove);
+                    window.removeEventListener("pointerup", onUp);
+                    markDirty();
+                    renderAll();
+                };
+                window.addEventListener("pointermove", onMove);
+                window.addEventListener("pointerup", onUp);
+            };
+
+            const canvasNodeLabel = (node: CanvasNode): string => {
+                if (node.type === "file") return basename(node.file || "文件");
+                if (node.type === "link") return node.url || "链接";
+                if (node.type === "group") return node.label || "分组";
+                return (node.text || "文本").split("\n")[0].slice(0, 24);
+            };
+
+            const renderNodes = () => {
+                nodeLayer.innerHTML = "";
+                nodeEls.clear();
+                // 分组永远垫在普通节点下面
+                const ordered = [...data.nodes].sort((a, b) => (a.type === "group" ? 0 : 1) - (b.type === "group" ? 0 : 1));
+                for (const node of ordered) {
+                    const el = document.createElement("div");
+                    el.className = `syfe-canvas__node syfe-canvas__node--${node.type}${selected.has(node.id) ? " is-selected" : ""}${connectFrom === node.id ? " is-connect-from" : ""}`;
+                    el.dataset.nodeId = node.id;
+                    el.style.left = `${node.x}px`;
+                    el.style.top = `${node.y}px`;
+                    el.style.width = `${node.width}px`;
+                    el.style.height = `${node.height}px`;
+                    const color = nodeColor(node.color);
+                    if (color) el.style.setProperty("--node-color", color);
+                    el.innerHTML = `<div class="syfe-canvas__node-body">${renderNodeBody(node)}</div>
+                        ${node.type === "group" ? "" : `<div class="syfe-canvas__resize" title="拖动缩放"></div>`}`;
+                    el.addEventListener("mousedown", (ev) => beginDrag(ev, node, el));
+                    el.addEventListener("dblclick", (ev) => {
+                        ev.stopPropagation();
+                        if (node.type === "text") {
+                            startEditText(node, el);
+                        } else if (node.type === "file" && node.file) {
+                            openCanvasFile(plugin, path, node.file);
+                        } else if (node.type === "link" && node.url) {
+                            window.open(node.url, "_blank", "noopener,noreferrer");
+                        } else if (node.type === "group") {
+                            void promptCanvasInput("编辑分组标签", "分组名称", node.label || "").then((v) => {
+                                if (v === null) return;
+                                node.label = v;
+                                markDirty();
+                                renderAll();
+                            });
+                        }
+                    });
+                    const resize = el.querySelector(".syfe-canvas__resize") as HTMLElement | null;
+                    if (resize) resize.addEventListener("pointerdown", (ev) => beginResize(ev, node, el));
+                    nodeLayer.appendChild(el);
+                    nodeEls.set(node.id, el);
+                }
+            };
+
+            const renderAll = () => {
+                renderNodes();
+                renderEdges();
+                const single = selected.size === 1 ? nodeById(Array.from(selected)[0]) : null;
+                const edge = selectedEdge ? data.edges.find((e) => e.id === selectedEdge) : null;
+                const currentColor = single ? (single.color || "") : (edge?.color || "");
+                colorSel.value = COLOR_PRESETS.some((c) => c.id === currentColor) ? currentColor : "";
+                connectBtn.classList.toggle("is-active", connectMode);
+            };
+
+            // ===== 工具栏动作 =====
+            const addNode = (type: CanvasNodeType, patch: Partial<CanvasNode> = {}) => {
+                const w = patch.width ?? (type === "group" ? 420 : type === "file" ? 260 : 220);
+                const h = patch.height ?? (type === "group" ? 280 : type === "file" ? 160 : 110);
+                const pos = selected.size
+                    ? (() => {
+                        const ns = Array.from(selected).map(nodeById).filter(Boolean) as CanvasNode[];
+                        const maxX = Math.max(...ns.map((n) => n.x + n.width));
+                        const minY = Math.min(...ns.map((n) => n.y));
+                        return {x: maxX + 40, y: minY};
+                    })()
+                    : centerWorld(w, h);
+                const node: CanvasNode = {id: newId("n"), type, x: Math.round(pos.x), y: Math.round(pos.y), width: w, height: h, ...patch};
+                data.nodes.push(node);
+                selected = new Set([node.id]);
+                selectedEdge = null;
+                markDirty();
+                renderAll();
+                return node;
+            };
+
+            const deleteSelection = () => {
+                if (selectedEdge) {
+                    data.edges = data.edges.filter((e) => e.id !== selectedEdge);
+                    selectedEdge = null;
+                    markDirty();
+                    renderAll();
+                    return;
+                }
+                if (!selected.size) return;
+                const ids = new Set(selected);
+                data.nodes = data.nodes.filter((n) => !ids.has(n.id));
+                data.edges = data.edges.filter((e) => !ids.has(e.fromNode) && !ids.has(e.toNode));
+                selected = new Set();
+                markDirty();
+                renderAll();
+            };
+
+            const zoomAt = (factor: number, cx?: number, cy?: number) => {
+                const rect = stage.getBoundingClientRect();
+                const px = cx ?? rect.width / 2;
+                const py = cy ?? rect.height / 2;
+                const next = Math.max(0.2, Math.min(3, zoom * factor));
+                const ratio = next / zoom;
+                panX = px - (px - panX) * ratio;
+                panY = py - (py - panY) * ratio;
+                zoom = next;
+                applyTransform();
+            };
+
+            const fitView = () => {
+                const nodes = data.nodes.filter((n) => n.type !== "group");
+                const list = nodes.length ? nodes : data.nodes;
+                if (!list.length) { zoom = 1; panX = 0; panY = 0; applyTransform(); return; }
+                const minX = Math.min(...list.map((n) => n.x));
+                const minY = Math.min(...list.map((n) => n.y));
+                const maxX = Math.max(...list.map((n) => n.x + n.width));
+                const maxY = Math.max(...list.map((n) => n.y + n.height));
+                const rect = stage.getBoundingClientRect();
+                const pad = 60;
+                const z = Math.max(0.2, Math.min(1.6, Math.min((rect.width - pad * 2) / Math.max(1, maxX - minX), (rect.height - pad * 2) / Math.max(1, maxY - minY))));
+                zoom = z;
+                panX = (rect.width - (maxX - minX) * z) / 2 - minX * z;
+                panY = (rect.height - (maxY - minY) * z) / 2 - minY * z;
+                applyTransform();
+            };
+
+            const openCanvasFile = (pl: IPluginForCanvasTab, canvasPath: string, file: string) => {
+                const raw = String(file || "").trim();
+                if (!raw) return;
+                let target = raw;
+                if (!/^[A-Za-z]:[\\/]/.test(raw) && !raw.startsWith("/")) {
+                    target = joinPath(dirname(canvasPath), raw);
+                }
+                pl.openFile?.(target);
+            };
+
+            // ===== 顶部按钮 =====
+            const bindAct = (name: string, fn: () => void | Promise<void>) => {
+                this.element.querySelector(`[data-canvas-act="${name}"]`)?.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    try { promotePreviewTab(this); } catch { /* ignore */ }
+                    void fn();
+                });
+            };
+            bindAct("add-text", () => {
+                const n = addNode("text", {text: "新文本"});
+                const el = nodeEls.get(n.id);
+                if (el) startEditText(n, el);
+            });
+            bindAct("add-file", async () => {
+                const file = await promptCanvasInput("添加笔记节点", "相对画布目录的路径，例如 notes/周报.md", "");
+                if (!file) return;
+                addNode("file", {file, width: 280, height: 180});
+            });
+            bindAct("add-link", async () => {
+                const url = await promptCanvasInput("添加链接节点", "https://example.com", "");
+                if (!url) return;
+                addNode("link", {url: /^[a-z]+:\/\//i.test(url) ? url : `https://${url}`, width: 260, height: 120});
+            });
+            bindAct("add-group", () => {
+                const ns = Array.from(selected).map(nodeById).filter(Boolean) as CanvasNode[];
+                if (ns.length) {
+                    const minX = Math.min(...ns.map((n) => n.x));
+                    const minY = Math.min(...ns.map((n) => n.y));
+                    const maxX = Math.max(...ns.map((n) => n.x + n.width));
+                    const maxY = Math.max(...ns.map((n) => n.y + n.height));
+                    const pad = 36;
+                    const g = addNode("group", {x: minX - pad, y: minY - pad - 18, width: maxX - minX + pad * 2, height: maxY - minY + pad * 2 + 18, label: "分组"});
+                    // 生成的分组不抢走节点选中态
+                    selected = new Set(ns.map((n) => n.id));
+                    markDirty();
+                    renderAll();
+                    void promptCanvasInput("分组标签", "分组名称", g.label || "").then((v) => {
+                        if (v === null) return;
+                        g.label = v;
+                        markDirty();
+                        renderAll();
+                    });
+                    return;
+                }
+                addNode("group", {label: "分组"});
+            });
+            bindAct("connect", () => {
+                connectMode = !connectMode;
+                connectFrom = null;
+                hintEl.textContent = connectMode ? "连接模式：点击源节点，再点击目标节点" : "滚轮缩放 · 拖空白平移 · 双击文本编辑 · Shift 多选";
+                renderAll();
+            });
+            bindAct("delete", () => deleteSelection());
+            bindAct("zoom-in", () => zoomAt(1.2));
+            bindAct("zoom-out", () => zoomAt(1 / 1.2));
+            bindAct("fit", () => fitView());
+            bindAct("save", () => void saveNow(true));
+            colorSel.addEventListener("change", () => {
+                const color = colorSel.value;
+                if (selectedEdge) {
+                    const edge = data.edges.find((e) => e.id === selectedEdge);
+                    if (edge) { if (color) edge.color = color; else delete edge.color; markDirty(); renderAll(); }
+                    return;
+                }
+                let changed = false;
+                for (const id of selected) {
+                    const n = nodeById(id);
+                    if (!n) continue;
+                    if (color) n.color = color; else delete n.color;
+                    changed = true;
+                }
+                if (changed) { markDirty(); renderAll(); }
+            });
+
+            // ===== 画布交互：平移 / 缩放 / 键盘 =====
+            stage.addEventListener("mousedown", (ev) => {
+                if (ev.button !== 0) return;
+                const target = ev.target as HTMLElement;
+                if (target.closest(".syfe-canvas__node") || target.closest(".syfe-canvas__edge")) return;
+                try { stage.focus({preventScroll: true}); } catch { /* ignore */ }
+                if (editingId) {
+                    const el = nodeEls.get(editingId);
+                    const ta = el?.querySelector("textarea") as HTMLTextAreaElement | null;
+                    ta?.blur();
+                }
+                if (connectMode) { connectFrom = null; renderAll(); return; }
+                if (selected.size || selectedEdge) {
+                    selected = new Set();
+                    selectedEdge = null;
+                    renderAll();
+                }
+                const start = {x: ev.clientX, y: ev.clientY, panX, panY};
+                let moved = false;
+                const onMove = (e: PointerEvent) => {
+                    if (!moved && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 2) return;
+                    moved = true;
+                    stage.classList.add("is-panning");
+                    panX = start.panX + (e.clientX - start.x);
+                    panY = start.panY + (e.clientY - start.y);
+                    applyTransform();
+                };
+                const onUp = () => {
+                    stage.classList.remove("is-panning");
+                    window.removeEventListener("pointermove", onMove);
+                    window.removeEventListener("pointerup", onUp);
+                };
+                window.addEventListener("pointermove", onMove);
+                window.addEventListener("pointerup", onUp);
+            });
+
+            stage.addEventListener("wheel", (ev) => {
+                ev.preventDefault();
+                const rect = stage.getBoundingClientRect();
+                zoomAt(ev.deltaY < 0 ? 1.1 : 1 / 1.1, ev.clientX - rect.left, ev.clientY - rect.top);
+            }, {passive: false});
+
+            const onKeyDown = (ev: KeyboardEvent) => {
+                if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    void saveNow(true);
+                    return;
+                }
+                const tag = (ev.target as HTMLElement)?.tagName;
+                if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
+                if (ev.key === "Delete" || ev.key === "Backspace") {
+                    if (selected.size || selectedEdge) {
+                        ev.preventDefault();
+                        deleteSelection();
+                    }
+                } else if (ev.key === "Escape") {
+                    if (connectMode) { connectMode = false; connectFrom = null; hintEl.textContent = "滚轮缩放 · 拖空白平移 · 双击文本编辑 · Shift 多选"; }
+                    selected = new Set();
+                    selectedEdge = null;
+                    renderAll();
+                }
+            };
+            this.element.addEventListener("keydown", onKeyDown, true);
+
+            const onBeforeUnload = () => {
+                if (dirty) void writeFile(path, JSON.stringify({...rootObj, nodes: data.nodes, edges: data.edges}, null, 2)).catch(() => undefined);
+            };
+            window.addEventListener("beforeunload", onBeforeUnload);
+
+            // ===== 加载文件 =====
+            void (async () => {
+                try {
+                    const text = await readTextFile(path);
+                    let obj: any = {};
+                    if (text.trim()) {
+                        try { obj = JSON.parse(text); } catch { throw new Error("不是合法的 JSON Canvas 文件"); }
+                    }
+                    parsed = normalizeCanvas(obj);
+                    data = parsed.data;
+                    rootObj = parsed.root;
+                    applyTransform();
+                    renderAll();
+                    if (data.nodes.length) fitView();
+                    setDirty(false, "");
+                } catch (e) {
+                    errorEl.hidden = false;
+                    errorEl.textContent = `加载失败: ${(e as Error)?.message || e}`;
+                }
+            })();
+
+            (this as any)._syfeCanvasCleanup = () => {
+                disposed = true;
+                this.element.removeEventListener("keydown", onKeyDown, true);
+                window.removeEventListener("beforeunload", onBeforeUnload);
+                if (saveTimer) window.clearTimeout(saveTimer);
+                if (dirty) {
+                    void writeFile(path, JSON.stringify({...rootObj, nodes: data.nodes, edges: data.edges}, null, 2)).catch(() => undefined);
+                }
+            };
+        },
+        destroy(this: CanvasTabInstance) {
+            (this as any)._syfeCanvasCleanup?.();
+        },
+    };
+}
