@@ -158,6 +158,8 @@ interface CanvasUiSettings {
     autoResizeByDefault: boolean;
     doubleClickNodeType: "text" | "file";
     slideTransitionMs: number;
+    slidePadding: number;
+    presentMaxZoom: number;
 }
 
 const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
@@ -178,6 +180,8 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     autoResizeByDefault: false,
     doubleClickNodeType: "text",
     slideTransitionMs: 360,
+    slidePadding: 64,
+    presentMaxZoom: 2.5,
 };
 
 function loadCanvasUiSettings(): CanvasUiSettings {
@@ -208,6 +212,8 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             autoResizeByDefault: !!raw.autoResizeByDefault,
             doubleClickNodeType: raw.doubleClickNodeType === "file" ? "file" : "text",
             slideTransitionMs: Number.isFinite(Number(raw.slideTransitionMs)) ? Math.max(0, Math.min(2000, Math.round(Number(raw.slideTransitionMs)))) : DEFAULT_CANVAS_UI_SETTINGS.slideTransitionMs,
+            slidePadding: Number.isFinite(Number(raw.slidePadding)) ? Math.max(0, Math.min(240, Math.round(Number(raw.slidePadding)))) : DEFAULT_CANVAS_UI_SETTINGS.slidePadding,
+            presentMaxZoom: Number.isFinite(Number(raw.presentMaxZoom)) ? Math.max(0.5, Math.min(10, Number(raw.presentMaxZoom))) : DEFAULT_CANVAS_UI_SETTINGS.presentMaxZoom,
         };
     } catch {
         return {...DEFAULT_CANVAS_UI_SETTINGS};
@@ -1103,6 +1109,8 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                         </select>
                     </label>
                     <label class="syfe-canvas__export-row"><span>演示翻页过渡时长（ms，0 关闭）</span><input class="b3-text-field" type="number" min="0" max="2000" step="40" value="${current.slideTransitionMs}" data-role="canvas-set-slide-ms" /></label>
+                    <label class="syfe-canvas__export-row"><span>演示每页留白（px）</span><input class="b3-text-field" type="number" min="0" max="240" step="8" value="${current.slidePadding}" data-role="canvas-set-slide-pad" /></label>
+                    <label class="syfe-canvas__export-row"><span>演示最大缩放倍率（0.5–10）</span><input class="b3-text-field" type="number" min="0.5" max="10" step="0.1" value="${current.presentMaxZoom}" data-role="canvas-set-present-zoom" /></label>
                 </div>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-inherit"${current.inheritEdgeColor ? " checked" : ""} /><span>新连线继承起点节点颜色（优先于默认连线颜色）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-snap"${current.autoResizeSnapGrid ? " checked" : ""} /><span>自动适应文本高度时吸附 24px 网格</span></label>
@@ -1148,6 +1156,11 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 autoResizeByDefault: !!(q("canvas-set-autodef") as HTMLInputElement | null)?.checked,
                 doubleClickNodeType: q("canvas-set-dbl-type")?.value === "file" ? "file" : "text",
                 slideTransitionMs: num("canvas-set-slide-ms", current.slideTransitionMs, 0, 2000),
+                slidePadding: num("canvas-set-slide-pad", current.slidePadding, 0, 240),
+                presentMaxZoom: (() => {
+                    const n = Number(q("canvas-set-present-zoom")?.value);
+                    return Number.isFinite(n) ? Math.max(0.5, Math.min(10, Math.round(n * 10) / 10)) : current.presentMaxZoom;
+                })(),
             };
             finish(next);
         });
@@ -1858,10 +1871,23 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         if (el) { el.style.left = `${n.x}px`; el.style.top = `${n.y}px`; }
                     }
                     renderEdges();
+                    const stageRect = stage.getBoundingClientRect();
+                    const wx = (e.clientX - stageRect.left - panX) / zoom;
+                    const wy = (e.clientY - stageRect.top - panY) / zoom;
+                    let previewGroupId = "";
+                    for (const g of data.nodes) {
+                        if (g.type !== "group" || !g.collapsed || origin.has(g.id)) continue;
+                        if (wx >= g.x && wx <= g.x + g.width && wy >= g.y && wy <= g.y + g.height) {
+                            previewGroupId = g.id;
+                            break;
+                        }
+                    }
+                    nodeEls.forEach((el, id) => el.classList.toggle("is-drag-preview", id === previewGroupId));
                 };
                 const onUp = () => {
                     window.removeEventListener("pointermove", onMove);
                     window.removeEventListener("pointerup", onUp);
+                    nodeEls.forEach((el) => el.classList.remove("is-drag-preview"));
                     if (moved) { markDirty(); renderAll(); }
                 };
                 window.addEventListener("pointermove", onMove);
@@ -3184,7 +3210,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const rect = viewport.getBoundingClientRect();
                     const bw = Math.max(1, maxX - minX);
                     const bh = Math.max(1, maxY - minY);
-                    const z = Math.max(0.1, Math.min(2.5, Math.min((rect.width - 64) / bw, (rect.height - 64) / bh)));
+                    const slidePad = Math.max(0, canvasUiSettings.slidePadding);
+                    const z = Math.max(0.1, Math.min(canvasUiSettings.presentMaxZoom, Math.min((rect.width - slidePad * 2) / bw, (rect.height - slidePad * 2) / bh)));
                     const tx = (rect.width - bw * z) / 2 - minX * z;
                     const ty = (rect.height - bh * z) / 2 - minY * z;
                     world.style.transform = `translate(${tx}px, ${ty}px) scale(${z})`;
