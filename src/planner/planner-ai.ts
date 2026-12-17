@@ -614,6 +614,86 @@ export async function generateFinanceInsights(
     return {text: fallback, usedAi: false};
 }
 
+// ==== 规划器数据多轮问答（Momentum AiAskChat 类功能） ====
+
+export interface PlannerAskMessage {
+    role: "user" | "assistant";
+    content: string;
+}
+
+/** 汇总规划器真实数据为紧凑上下文，供 AI 问答引用。 */
+export function buildPlannerAskContext(): string {
+    const data: any = getData() || {};
+    const today = todayKey();
+    const tasks = getTasks() || [];
+    const openTasks = tasks.filter((t: any) => t.status !== "done");
+    const overdue = openTasks.filter((t: any) => t.due && t.due < today);
+    const habits = (data.habits || []).filter((h: any) => !h.archived);
+    const counts = (data.countdowns || []).map((c: any) => ({
+        title: c.title, date: c.date, repeatYearly: !!c.repeatYearly,
+    }));
+    const entries = getFinance().entries || [];
+    const month = today.slice(0, 7);
+    const financeMonth = entries.filter((e: any) => String(e.date || "").startsWith(month) && e.kind !== "transfer");
+    const income = financeMonth.filter((e: any) => e.kind === "income").reduce((s: number, e: any) => s + Number(e.amount || 0), 0);
+    const expense = financeMonth.filter((e: any) => e.kind === "expense").reduce((s: number, e: any) => s + Number(e.amount || 0), 0);
+    const digest = buildPlannerDigest({name: "", loadData: async () => ({}), saveData: async () => ({})} as any, "week");
+    const lines: string[] = [
+        `今天：${today}`,
+        `开放任务 ${openTasks.length} 条（逾期 ${overdue.length} 条）：`,
+        ...openTasks.slice(0, 40).map((t: any) => {
+            const bits = [
+                t.title,
+                t.due ? `截止 ${t.due}${t.dueTime ? " " + t.dueTime : ""}` : "无截止",
+                t.priority ? `优先级 P${t.priority}` : "",
+                t.status === "doing" ? "进行中" : "待办",
+                t.estimatedMinutes ? `预计 ${t.estimatedMinutes} 分钟` : "",
+            ].filter(Boolean);
+            return `- ${bits.join(" | ")}`;
+        }),
+        `习惯 ${habits.length} 个：`,
+        ...habits.slice(0, 30).map((h: any) => {
+            const dayCheck = data.checkins?.[h.id]?.[today];
+            const doneToday = !!dayCheck && (dayCheck.count || 0) >= (h.target || 1);
+            return `- ${h.name}${h.kind === "quit" ? "（戒除）" : ""}${h.schedule ? ` | 计划 ${h.schedule}` : ""}${h.reminder ? ` | 提醒 ${h.reminder}` : ""} | 今日${doneToday ? "已打卡" : "未打卡"}`;
+        }),
+        `倒计时：${counts.length ? counts.slice(0, 20).map((c: any) => `${c.title}(${c.date}${c.repeatYearly ? " 每年" : ""})`).join("、") : "无"}`,
+        `本月收支：收入 ${income.toFixed(2)}，支出 ${expense.toFixed(2)}，结余 ${(income - expense).toFixed(2)}`,
+        `本周统计摘要：${JSON.stringify(digest)}`,
+    ];
+    return lines.join("\n");
+}
+
+export async function askPlannerAi(
+    plugin: IPlannerPlugin,
+    question: string,
+    history: PlannerAskMessage[] = [],
+): Promise<{text: string; usedAi: boolean}> {
+    const q = String(question || "").trim();
+    if (!q) return {text: "", usedAi: false};
+    const cfg = await getPlannerAiConfig(plugin);
+    if (!cfg) {
+        return {
+            text: "还没有配置可用的 AI 模型。请先在「AI 模型管理」里设置默认对话模型后再提问；也可以继续使用驾驶舱的「生成总结」查看本地统计摘要。",
+            usedAi: false,
+        };
+    }
+    const context = buildPlannerAskContext();
+    const system = [
+        "你是个人效率助手，只根据下面提供的用户规划器真实数据回答问题。",
+        "用中文简洁回答，必要时给出可执行的 1-3 条建议；数据里没有的信息要明确说明不知道，不要编造。",
+        "当前规划器数据：",
+        context,
+    ].join("\n");
+    const messages = [
+        {role: "system" as const, content: system},
+        ...history.slice(-8).map(m => ({role: m.role, content: String(m.content || "")})),
+        {role: "user" as const, content: q},
+    ];
+    const text = await chatCompletion(cfg, messages, {temperature: 0.5});
+    return {text: String(text || "").trim(), usedAi: true};
+}
+
 export async function generatePlannerSummary(
     plugin: IPlannerPlugin,
     period: SummaryPeriod,

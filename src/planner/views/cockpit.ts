@@ -19,7 +19,7 @@ import {
     toggleCheckin,
 } from "../store";
 import {habitStreak, isHabitDoneOn, isHabitScheduled} from "../stats";
-import {openTaskDialog} from "../dialogs";
+import {openPlannerAskDialog, openTaskDialog} from "../dialogs";
 import {addDays, addMonths, dateKey, formatCNFull, todayKey, weekdayCN, yearMonthOf} from "../dates";
 import {escapeHTML} from "../ui-common";
 import {donutChartSVG, donutLegendHTML, barChartSVG} from "../../utils/charts";
@@ -207,6 +207,7 @@ export function renderCockpit(ctx: ViewCtx): void {
                     ${(["day", "week", "month"] as const).map(p => `<span class="syfe-pl__segitem${cockpitSummaryPeriod === p ? " is-active" : ""}" data-cockpit-period="${p}">${p === "day" ? "日报" : p === "week" ? "周报" : "月报"}</span>`).join("")}
                 </span>
                 <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" id="cockpit-ai-ask" title="基于规划器数据多轮提问">问 AI</button>
                 ${cockpitSummaryText ? `<button class="b3-button b3-button--outline syfe-pl__minibtn" id="cockpit-ai-copy">复制</button>` : ""}
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" id="cockpit-ai-run">${cockpitSummaryBusy ? "生成中…" : "生成总结"}</button>
             </div>
@@ -424,6 +425,7 @@ function bindCockpitEvents(ctx: ViewCtx, today: string): void {
             }
         });
     });
+    q("#cockpit-ai-ask")?.addEventListener("click", () => openPlannerAskDialog(plugin));
     q("#cockpit-ai-run")?.addEventListener("click", () => {
         if (cockpitSummaryBusy) return;
         cockpitSummaryBusy = true;

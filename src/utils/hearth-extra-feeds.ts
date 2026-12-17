@@ -422,7 +422,7 @@ export async function refreshWeather(): Promise<void> {
         const loc = geo?.results?.[0];
         if (!loc) throw new Error(`找不到城市：${city}`);
         const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}`
-            + `&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,pressure_msl`
+            + `&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,wind_direction_10m,pressure_msl`
             + `&hourly=temperature_2m,weather_code,precipitation_probability`
             + `&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,uv_index_max`
             + `&timezone=auto&forecast_days=7`;
