@@ -23,7 +23,8 @@ interface Pattern {
 const PATTERNS: Pattern[] = [
     {vendor: "Syncthing", re: /\.sync-conflict-\d{8}-\d{6}/i, hint: "Syncthing 冲突副本"},
     {vendor: "Dropbox", re: /\s*\([^)]*conflicted copy[^)]*\)/i, hint: "Dropbox 冲突副本"},
-    {vendor: "iCloud", re: /\s+[2-9](\.[^.]+)?$/, hint: "iCloud 重复副本"},
+    // iCloud 重复副本:保留扩展名在 originalPath 里(合并/定位目标文件需要它)
+    {vendor: "iCloud", re: /\s+[2-9](?=\.[^.]+$|$)/, hint: "iCloud 重复副本"},
     {vendor: "手动", re: /冲突副本|conflict copy|冲突文件/i, hint: "手动/第三方同步冲突"},
     {vendor: "通用", re: /\bconflict\b/i, hint: "文件名含 conflict"},
 ];

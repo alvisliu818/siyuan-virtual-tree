@@ -266,6 +266,8 @@ const DASH_LAYOUT_STORAGE = "syfe-dashboard-layout-v1";
 interface DashLayoutItem {
     key: string;
     hidden: boolean;
+    /** 未保存过时沿用卡片默认宽度（wide 卡片默认占两列） */
+    wide?: boolean;
 }
 
 interface DashCardDef {
@@ -356,7 +358,7 @@ const DASH_CARD_DEFS: DashCardDef[] = [
 ];
 
 function defaultDashLayout(): DashLayoutItem[] {
-    return DASH_CARD_DEFS.map(def => ({key: def.key, hidden: false}));
+    return DASH_CARD_DEFS.map(def => ({key: def.key, hidden: false, wide: !!def.wide}));
 }
 
 function loadDashLayout(): DashLayoutItem[] {
@@ -368,12 +370,14 @@ function loadDashLayout(): DashLayoutItem[] {
         const seen = new Set<string>();
         for (const item of saved) {
             const key = String(item?.key || "");
-            if (!byKey.has(key) || seen.has(key)) continue;
+            const def = byKey.get(key);
+            if (!def || seen.has(key)) continue;
             seen.add(key);
-            out.push({key, hidden: item?.hidden === true});
+            const wide = typeof item?.wide === "boolean" ? item.wide : !!def.wide;
+            out.push({key, hidden: item?.hidden === true, wide});
         }
         for (const def of DASH_CARD_DEFS) {
-            if (!seen.has(def.key)) out.push({key: def.key, hidden: false});
+            if (!seen.has(def.key)) out.push({key: def.key, hidden: false, wide: !!def.wide});
         }
         return out;
     } catch {
@@ -386,7 +390,11 @@ function saveDashLayoutFromDom(): void {
     if (!root) return;
     const cards = Array.from(root.querySelectorAll<HTMLElement>("[data-dash-card]"));
     const layout: DashLayoutItem[] = cards
-        .map(card => ({key: card.dataset.dashCard || "", hidden: card.dataset.hidden === "true"}))
+        .map(card => ({
+            key: card.dataset.dashCard || "",
+            hidden: card.dataset.hidden === "true",
+            wide: card.dataset.wide === "true",
+        }))
         .filter(item => !!item.key);
     try {
         localStorage.setItem(DASH_LAYOUT_STORAGE, JSON.stringify({version: 1, cards: layout}));
@@ -395,12 +403,16 @@ function saveDashLayoutFromDom(): void {
     }
 }
 
-function dashCardHTML(def: DashCardDef, hidden: boolean): string {
+function dashCardHTML(def: DashCardDef, item: DashLayoutItem): string {
+    const hidden = item.hidden;
+    const wide = typeof item.wide === "boolean" ? item.wide : !!def.wide;
     const hint = def.hint ? ` <span class="syfe-start__dash-hint">${esc(def.hint)}</span>` : "";
-    return `<div class="syfe-start__dash-card${def.wide ? " syfe-start__dash-card--wide" : ""}" data-dash-card="${esc(def.key)}" data-hidden="${hidden ? "true" : "false"}">
+    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}" data-dash-card="${esc(def.key)}" data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" draggable="false">
         <div class="syfe-dash-card-tools">
+            <span class="syfe-dash-card-drag" title="拖动卡片调整顺序">⠿</span>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-up" title="上移">↑</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-down" title="下移">↓</button>
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-wide" title="切换单列 / 双列宽度">${wide ? "常规" : "加宽"}</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-hide" title="显示 / 隐藏卡片">${hidden ? "显示" : "隐藏"}</button>
         </div>
         <div class="syfe-start__dash-title">${esc(def.title)}${hint}</div>
@@ -416,7 +428,7 @@ export function startDashboardSectionHTML(plugin?: any): string {
     const cards = loadDashLayout()
         .map(item => {
             const def = byKey.get(item.key);
-            return def ? dashCardHTML(def, item.hidden) : "";
+            return def ? dashCardHTML(def, item) : "";
         })
         .join("");
     return `<section class="syfe-start__section" data-section="dashboard">
@@ -529,6 +541,75 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
     }
 }
 
+let activeDragKey = "";
+
+function clearDashDropMarks(root: ParentNode): void {
+    root.querySelectorAll(".syfe-start__dash-card.is-drop-before, .syfe-start__dash-card.is-drop-after").forEach(card => {
+        card.classList.remove("is-drop-before", "is-drop-after");
+    });
+}
+
+/** 布局编辑态的卡片拖拽排序（HTML5 DnD，事件委托到新标签页 body，重绘后仍生效）。 */
+export function bindStartDashboardDrag(root: HTMLElement): void {
+    root.addEventListener("dragstart", (e: DragEvent) => {
+        const target = e.target as HTMLElement | null;
+        const card = target?.closest("[data-dash-card]") as HTMLElement | null;
+        const dash = card?.closest(".syfe-start__dash") as HTMLElement | null;
+        if (!card || !dash?.classList.contains("is-editing")) return;
+        if (target?.closest("button,input,select,textarea,a,[contenteditable='true']")) {
+            e.preventDefault();
+            return;
+        }
+        activeDragKey = card.dataset.dashCard || "";
+        if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", activeDragKey);
+        }
+        window.requestAnimationFrame(() => card.classList.add("is-dragging"));
+    });
+    root.addEventListener("dragover", (e: DragEvent) => {
+        if (!activeDragKey) return;
+        const target = e.target as HTMLElement | null;
+        const card = target?.closest("[data-dash-card]") as HTMLElement | null;
+        const dash = card?.closest(".syfe-start__dash") as HTMLElement | null;
+        if (!card || !dash?.classList.contains("is-editing")) return;
+        if ((card.dataset.dashCard || "") === activeDragKey) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        const rect = card.getBoundingClientRect();
+        const cols = getComputedStyle(dash).gridTemplateColumns.split(" ").filter(Boolean).length;
+        const after = cols > 1
+            ? e.clientX > rect.left + rect.width / 2
+            : e.clientY > rect.top + rect.height / 2;
+        clearDashDropMarks(dash);
+        card.classList.add(after ? "is-drop-after" : "is-drop-before");
+    });
+    root.addEventListener("drop", (e: DragEvent) => {
+        if (!activeDragKey) return;
+        const target = e.target as HTMLElement | null;
+        const card = target?.closest("[data-dash-card]") as HTMLElement | null;
+        const dash = card?.closest(".syfe-start__dash") as HTMLElement | null;
+        if (!card || !dash?.classList.contains("is-editing")) return;
+        e.preventDefault();
+        const dragCard = dash.querySelector(`[data-dash-card="${CSS.escape(activeDragKey)}"]`) as HTMLElement | null;
+        if (!dragCard || dragCard === card) return;
+        const after = card.classList.contains("is-drop-after");
+        card.parentElement?.insertBefore(dragCard, after ? card.nextSibling : card);
+        activeDragKey = "";
+        clearDashDropMarks(dash);
+        dragCard.classList.remove("is-dragging");
+        saveDashLayoutFromDom();
+    });
+    root.addEventListener("dragend", () => {
+        const dash = root.querySelector(".syfe-start__dash.is-editing") as HTMLElement | null;
+        if (dash) {
+            clearDashDropMarks(dash);
+            dash.querySelectorAll(".is-dragging").forEach(el => el.classList.remove("is-dragging"));
+        }
+        activeDragKey = "";
+    });
+}
+
 /** 「今日概览」内的点击：最近修改一行 → 打开对应文档。 */
 export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
     const actionEl = (e.target as HTMLElement).closest("[data-dash-action]") as HTMLElement | null;
@@ -540,6 +621,11 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             if (!dash) return true;
             const editing = !dash.classList.contains("is-editing");
             dash.classList.toggle("is-editing", editing);
+            activeDragKey = "";
+            dash.querySelectorAll<HTMLElement>("[data-dash-card]").forEach(card => {
+                card.draggable = editing;
+                card.classList.remove("is-dragging", "is-drop-before", "is-drop-after");
+            });
             actionEl.textContent = editing ? "完成" : "布局";
             const reset = section?.querySelector('[data-dash-action="layout-reset"]') as HTMLElement | null;
             if (reset) reset.hidden = !editing;
@@ -552,14 +638,18 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
                 const card = root.querySelector(`[data-dash-card="${item.key}"]`) as HTMLElement | null;
                 if (!card) continue;
                 card.dataset.hidden = "false";
+                card.dataset.wide = item.wide ? "true" : "false";
+                card.classList.toggle("syfe-start__dash-card--wide", !!item.wide);
                 const hideBtn = card.querySelector('[data-dash-action="dash-hide"]') as HTMLElement | null;
                 if (hideBtn) hideBtn.textContent = "隐藏";
+                const wideBtn = card.querySelector('[data-dash-action="dash-wide"]') as HTMLElement | null;
+                if (wideBtn) wideBtn.textContent = item.wide ? "常规" : "加宽";
                 root.appendChild(card);
             }
             saveDashLayoutFromDom();
             return true;
         }
-        if (action === "dash-up" || action === "dash-down" || action === "dash-hide") {
+        if (action === "dash-up" || action === "dash-down" || action === "dash-wide" || action === "dash-hide") {
             const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
             const root = card?.parentElement;
             if (!card || !root) return true;
@@ -567,6 +657,12 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
                 const hidden = card.dataset.hidden === "true";
                 card.dataset.hidden = hidden ? "false" : "true";
                 actionEl.textContent = hidden ? "隐藏" : "显示";
+            } else if (action === "dash-wide") {
+                const wide = card.dataset.wide === "true";
+                const nextWide = !wide;
+                card.dataset.wide = nextWide ? "true" : "false";
+                card.classList.toggle("syfe-start__dash-card--wide", nextWide);
+                actionEl.textContent = nextWide ? "常规" : "加宽";
             } else if (action === "dash-up") {
                 const prev = card.previousElementSibling as HTMLElement | null;
                 if (prev?.hasAttribute("data-dash-card")) root.insertBefore(card, prev);
