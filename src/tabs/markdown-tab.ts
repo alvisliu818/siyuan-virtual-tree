@@ -1694,6 +1694,10 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         openFileTab(plugin, p);
                     },
                     onOpenLogseqPage: (p: string) => openFileTab(plugin, p),
+                    onOpenDataviewLink: (p: string, line?: number) => {
+                        if (line) setPendingRef(p, {path: p, line});
+                        openFileTab(plugin, p);
+                    },
                     currentPath: path,
                     hoverEditor: plugin.config.hoverEditor !== false,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
@@ -1804,6 +1808,10 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         openFileTab(plugin, p);
                     },
                     onOpenLogseqPage: (p: string) => openFileTab(plugin, p),
+                    onOpenDataviewLink: (p: string, line?: number) => {
+                        if (line) setPendingRef(p, {path: p, line});
+                        openFileTab(plugin, p);
+                    },
                     currentPath: path,
                     hoverEditor: plugin.config.hoverEditor !== false,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),

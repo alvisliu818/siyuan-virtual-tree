@@ -25,6 +25,58 @@ function escAttr(s: unknown): string {
     return esc(s).replace(/'/g, "&#39;");
 }
 
+// Dataview 的笔记路径相对 vault 根；本插件的 vault 根是思源工作空间 /data。
+// 内核绝对路径（/data、/conf…）与系统绝对路径保持原样。
+function resolveIoPath(path: string): string {
+    const s = String(path || "").replace(/\\/g, "/").trim();
+    if (!s) return "";
+    if (s.startsWith("/") || /^[A-Za-z]:\//.test(s) || s.startsWith("//")) return s;
+    return `/data/${s.replace(/^\.\/+/, "")}`;
+}
+
+function parseCsvText(text: string): string[][] {
+    const rows: string[][] = [];
+    let row: string[] = [];
+    let cell = "";
+    let quoted = false;
+    const src = String(text || "").replace(/^\uFEFF/, "");
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (quoted) {
+            if (ch === "\"") {
+                if (src[i + 1] === "\"") {
+                    cell += "\"";
+                    i++;
+                } else {
+                    quoted = false;
+                }
+            } else {
+                cell += ch;
+            }
+            continue;
+        }
+        if (ch === "\"") {
+            quoted = true;
+        } else if (ch === ",") {
+            row.push(cell);
+            cell = "";
+        } else if (ch === "\n" || ch === "\r") {
+            if (ch === "\r" && src[i + 1] === "\n") i++;
+            row.push(cell);
+            cell = "";
+            if (row.some(v => v !== "")) rows.push(row);
+            row = [];
+        } else {
+            cell += ch;
+        }
+    }
+    if (cell !== "" || row.length) {
+        row.push(cell);
+        if (row.some(v => v !== "")) rows.push(row);
+    }
+    return rows;
+}
+
 function compareVals(a: any, b: any): number {
     if (a == null && b == null) return 0;
     if (a == null) return -1;
@@ -609,20 +661,45 @@ export async function runDataviewJs(
         io: {
             load: async (path: string) => {
                 try {
-                    return await readTextFile(String(path || "").replace(/^\/+/, ""));
+                    return await readTextFile(resolveIoPath(path));
                 } catch {
                     return "";
                 }
             },
             exists: async (path: string) => {
                 try {
-                    await readTextFile(String(path || "").replace(/^\/+/, ""));
+                    await readTextFile(resolveIoPath(path));
                     return true;
                 } catch {
                     return false;
                 }
             },
             normalize: (path: string) => String(path || "").replace(/^\/+/, "").replace(/\\/g, "/"),
+            csv: async (path: string) => {
+                try {
+                    const text = await readTextFile(resolveIoPath(path));
+                    const rows = parseCsvText(text);
+                    if (!rows.length) return DvArray.from([]);
+                    const headers = rows[0].map(h => h.trim());
+                    const objs = rows.slice(1).map(cols => {
+                        const obj: Record<string, string> = {};
+                        headers.forEach((h, idx) => {
+                            if (h) obj[h] = cols[idx] ?? "";
+                        });
+                        return obj;
+                    });
+                    return DvArray.from(objs);
+                } catch {
+                    return DvArray.from([]);
+                }
+            },
+            json: async (path: string) => {
+                try {
+                    return JSON.parse(await readTextFile(resolveIoPath(path)));
+                } catch {
+                    return null;
+                }
+            },
         },
     };
 
@@ -633,7 +710,9 @@ export async function runDataviewJs(
         error: (...args: any[]) => logs.push(`[error] ${args.map(a => String(a)).join(" ")}`),
     };
 
-    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    // 注意：TS 会把 async 函数降级成普通函数，直接取 async function(){} 的 constructor 会拿到
+// 同步 Function，导致脚本里的顶层 await 报错。用 new Function 在运行时取真正的 AsyncFunction。
+    const AsyncFunction = (new Function("return (async function(){}).constructor")()) as FunctionConstructor;
     const timeoutMs = Math.max(1000, Number(options.timeoutMs) || 8000);
     let timer: number | undefined;
     try {

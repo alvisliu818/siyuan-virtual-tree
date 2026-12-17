@@ -655,6 +655,9 @@ const App: React.FC = () => {
                                 }
                             },
                             zoomToFit: () => ea.scrollToFit(),
+                            getExcalidrawAPI: () => api,
+                            getSelectedElement: () => ea.getSelectedElements()[0] || null,
+                            duplicateSelected: () => ea.duplicateElements(ea.getSelectedElements().map((el: any) => el.id)),
                             exportSVG: async () => {
                                 const svg = await exportToSvg({
                                     elements: api.getSceneElements?.() || [],
@@ -663,6 +666,22 @@ const App: React.FC = () => {
                                     exportPadding: 16,
                                 });
                                 return new XMLSerializer().serializeToString(svg);
+                            },
+                            exportPNG: async (opts: any = {}) => {
+                                const blob = await exportToBlob({
+                                    elements: api.getSceneElements?.() || [],
+                                    appState: api.getAppState?.() || {},
+                                    files: api.getFiles?.() || {},
+                                    mimeType: "image/png",
+                                    exportPadding: Number.isFinite(Number(opts.padding)) ? Number(opts.padding) : 16,
+                                    quality: Number.isFinite(Number(opts.quality)) ? Number(opts.quality) : 1,
+                                });
+                                return await new Promise<string>((resolve, reject) => {
+                                    const reader = new FileReader();
+                                    reader.onload = () => resolve(String(reader.result || ""));
+                                    reader.onerror = () => reject(reader.error || new Error("PNG 导出失败"));
+                                    reader.readAsDataURL(blob);
+                                });
                             },
                         };
                         const consoleProxy = {

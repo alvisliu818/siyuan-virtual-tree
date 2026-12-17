@@ -37,6 +37,7 @@ import {cm6CenteredCursor} from "./cm6-centered-cursor";
 import {cm6MediaTimestamps} from "./cm6-media-timestamps";
 import {cm6FormatToolbar} from "./cm6-format-toolbar";
 import {cm6SyncEmbeds} from "./cm6-sync-embeds";
+import {cm6DataviewBlocks} from "./cm6-dataview";
 import {cm6MystDirectives} from "./cm6-myst";
 import {cm6LmathPlots} from "./cm6-lmath";
 import {cm6MediaEmbed} from "./cm6-media-embed";
@@ -99,6 +100,10 @@ export interface Cm6MarkdownOptions {
     onOpenLogseqBlock?: (path: string, line: number) => void;
     /** Logseq 页面嵌入「打开」按钮 */
     onOpenLogseqPage?: (path: string) => void;
+    /** Dataview 查询结果 / 内联结果点击打开笔记（path, 1-based line 可选） */
+    onOpenDataviewLink?: (path: string, line?: number) => void;
+    /** Dataview 围栏块与内联表达式；需要 currentPath，缺省开启 */
+    dataviewBlocks?: boolean;
     currentPath?: string;
     /** 链接悬停编辑悬浮窗（hover-editor 按功能实现）；需要 currentPath，缺省开启 */
     hoverEditor?: boolean;
@@ -1039,6 +1044,13 @@ export function createCm6MarkdownEditor(
             // sync 围栏必须先于 conql 通用代码块渲染接管，否则先被画成代码卡片
             ...(opts.syncEmbeds && opts.currentPath
                 ? [Prec.highest(cm6SyncEmbeds({currentPath: opts.currentPath, onOpenEmbed: opts.onOpenEmbed}))]
+                : []),
+            // Dataview 围栏块 / 内联表达式同样先于通用代码块渲染接管
+            ...(opts.dataviewBlocks !== false && opts.currentPath
+                ? [Prec.highest(cm6DataviewBlocks({
+                    currentPath: opts.currentPath,
+                    onOpen: opts.onOpenDataviewLink ?? opts.onOpenEmbed,
+                }))]
                 : []),
             // Excalidraw 嵌入：只接管独占一行的 `![[*.excalidraw(.md)]]`
             ...(opts.excalidrawEmbeds !== false && opts.currentPath

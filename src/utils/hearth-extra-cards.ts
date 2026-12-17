@@ -16,7 +16,9 @@ import {refreshSpacedRepetition} from "../extensions/spaced-repetition";
 import {ensureSiyuanLute} from "./lute-guard";
 import {
     FEED_LS,
+    icsCardInnerHTML,
     marketCardInnerHTML,
+    refreshIcs,
     refreshMarket,
     refreshRss,
     refreshWeather,
@@ -379,6 +381,7 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "weather": return weatherCardInnerHTML();
         case "rss": return rssCardInnerHTML();
         case "market": return marketCardInnerHTML();
+        case "ics": return icsCardInnerHTML();
         case "web": return webHTML();
         case "fileview": return fileviewHTML();
         case "slideshow": return slideshowHTML();
@@ -769,6 +772,7 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     else if (key === "weatherCity") writeLS(FEED_LS.weatherCity, field.value);
     else if (key === "rssUrl") writeLS(FEED_LS.rssUrl, field.value);
     else if (key === "marketSymbols") writeLS(FEED_LS.marketSymbols, field.value);
+    else if (key === "icsUrl") writeLS(FEED_LS.icsUrl, field.value);
     else if (key === "webUrl") writeLS(LS.webUrl, field.value);
     else if (key === "fileviewPath") writeLS(LS.fileviewPath, field.value);
     else if (key === "slideshowPath") writeLS(LS.slideshowPath, field.value);
@@ -809,6 +813,11 @@ export function handleHearthExtraKeydown(e: KeyboardEvent, plugin?: any): boolea
     if (target?.matches?.("[data-extra-field='rssUrl']")) {
         e.preventDefault();
         void refreshRss();
+        return true;
+    }
+    if (target?.matches?.("[data-extra-field='icsUrl']")) {
+        e.preventDefault();
+        void refreshIcs();
         return true;
     }
     return false;
@@ -908,6 +917,10 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "market-refresh") {
         void refreshMarket();
+        return true;
+    }
+    if (action === "ics-refresh") {
+        void refreshIcs();
         return true;
     }
     if (action === "web-load") {
