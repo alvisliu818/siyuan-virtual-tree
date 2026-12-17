@@ -24109,7 +24109,7 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 /* 0.6.129 多视图卡片、自定义任务字段、Mini 日历 ICS */
 .syfe-dash-card-head { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
 .syfe-dash-card-head .syfe-start__dash-title { margin-bottom: 0; }
-.syfe-dash-card-views { display: flex; flex-wrap: wrap; gap: 4px; padding-right: 150px; }
+.syfe-dash-card-views { display: flex; flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: thin; gap: 4px; padding-right: 150px; }
 .syfe-dash-viewtab { border: 1px solid var(--b3-border-color); background: transparent; color: var(--b3-theme-on-surface); border-radius: 999px; padding: 1px 8px; font-size: 12px; cursor: pointer; line-height: 18px; }
 .syfe-dash-viewtab.is-active { background: var(--b3-theme-primary); border-color: var(--b3-theme-primary); color: #fff; }
 .syfe-dash-viewtab:hover { border-color: var(--b3-theme-primary); }
@@ -24849,3 +24849,47 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-music-set__foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .monaco-editor .syfe-line-jump-flash { background: rgba(250, 204, 21, 0.30) !important; transition: background-color 0.6s ease; }
 .monaco-editor .syfe-line-jump-flash-glyph { border-left: 3px solid rgba(240, 180, 20, 0.9); }
+
+/* 0.6.146 Frontmatter 图标、关系图谱、TaskChute 卡片、右侧栏卡片 Dock */
+.syfe-note-icon { display: inline-block; min-width: 1em; margin-right: 2px; font-style: normal; line-height: 1; }
+.syfe-extra-graph__cfg { margin-bottom: 6px; }
+.syfe-extra-graph__canvas { border: 1px solid var(--b3-border-color); border-radius: 8px; padding: 4px; background: color-mix(in srgb, var(--b3-theme-surface, #fff) 55%, transparent); overflow: hidden; }
+.syfe-graph-svg { display: block; width: 100%; height: auto; max-height: 320px; color: var(--b3-theme-on-surface, #555); }
+.syfe-graph-edges line { pointer-events: none; }
+.syfe-graph-node { cursor: pointer; }
+.syfe-graph-node circle { fill: color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 30%, var(--b3-theme-background, #fff)); stroke: var(--b3-theme-primary, #4c8bff); stroke-width: 1.5; transition: fill 0.15s ease; }
+.syfe-graph-node.is-center circle { fill: color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 58%, var(--b3-theme-background, #fff)); }
+.syfe-graph-node:hover circle, .syfe-graph-node:focus circle { fill: var(--b3-theme-primary, #4c8bff); }
+.syfe-graph-node text { font-size: 10px; fill: var(--b3-theme-on-surface, #333); pointer-events: none; }
+.syfe-graph-summary { text-align: center; margin-top: 4px; }
+.syfe-tc-summary { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; opacity: 0.75; margin-bottom: 6px; }
+.syfe-tc-overdue { color: #ef4444; opacity: 1; }
+.syfe-tc-list { display: flex; flex-direction: column; gap: 4px; }
+.syfe-tc-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border: 1px solid var(--b3-border-color); border-radius: 6px; cursor: pointer; font-size: 12px; }
+.syfe-tc-row:hover { border-color: var(--b3-theme-primary); }
+.syfe-tc-row.is-done { opacity: 0.55; text-decoration: line-through; }
+.syfe-tc-time { flex: none; min-width: 78px; font-variant-numeric: tabular-nums; color: var(--b3-theme-primary); font-size: 11px; }
+.syfe-tc-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-tc-tag { flex: none; font-size: 10px; padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--b3-theme-primary) 18%, transparent); }
+.syfe-tc-day { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }
+.syfe-tc-dayhead { display: flex; justify-content: space-between; font-size: 11px; opacity: 0.7; }
+.syfe-tc-heat { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
+.syfe-tc-heat .syfe-tc-cell, .syfe-tc-heat-legend .syfe-tc-cell { display: inline-block; aspect-ratio: 1; border-radius: 3px; background: color-mix(in srgb, var(--b3-theme-on-surface, #888) 12%, transparent); }
+.syfe-tc-heat .syfe-tc-cell.is-l1, .syfe-tc-heat-legend .syfe-tc-cell.is-l1 { background: color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 28%, transparent); }
+.syfe-tc-heat .syfe-tc-cell.is-l2, .syfe-tc-heat-legend .syfe-tc-cell.is-l2 { background: color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 48%, transparent); }
+.syfe-tc-heat .syfe-tc-cell.is-l3, .syfe-tc-heat-legend .syfe-tc-cell.is-l3 { background: color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 70%, transparent); }
+.syfe-tc-heat .syfe-tc-cell.is-l4, .syfe-tc-heat-legend .syfe-tc-cell.is-l4 { background: var(--b3-theme-primary, #4c8bff); }
+.syfe-tc-heat-legend { display: flex; align-items: center; gap: 3px; font-size: 10px; opacity: 0.7; margin-top: 6px; }
+.syfe-tc-heat-legend .syfe-tc-cell { width: 10px; height: 10px; aspect-ratio: auto; }
+.syfe-dash-card-dock { min-width: 0; height: 100%; overflow: hidden; }
+.syfe-dash-card-dock__bar { flex: none; }
+.syfe-dash-card-dock__pop { cursor: pointer; }
+.syfe-dash-card-dock__picker { flex: none; padding: 6px 8px; border-bottom: 1px solid var(--b3-border-color); }
+.syfe-dash-card-dock__body { overflow: auto; padding: 8px; }
+.syfe-dash-card-dock__body .syfe-start__dash { display: block !important; padding: 0 !important; margin: 0 !important; min-height: 0 !important; background: transparent !important; }
+.syfe-dash-card-dock__body .syfe-start__dash-card { margin: 0 !important; box-shadow: none !important; border: 0 !important; padding: 0 !important; background: transparent !important; }
+.syfe-dash-card-dock__body .syfe-dash-card-tools, .syfe-card-pop .syfe-dash-card-tools, .syfe-dash-card-dock__body .syfe-dash-resize-handle, .syfe-card-pop .syfe-dash-resize-handle, .syfe-dash-card-dock__body .syfe-dash-narrow-move, .syfe-card-pop .syfe-dash-narrow-move { display: none !important; }
+.syfe-card-pop { padding: 4px 12px 12px; max-height: 72vh; overflow: auto; }
+.syfe-card-pop .syfe-start__dash { display: block !important; padding: 0 !important; margin: 0 !important; min-height: 0 !important; background: transparent !important; }
+.syfe-card-pop .syfe-start__dash-card { margin: 0 !important; box-shadow: none !important; border: 0 !important; padding: 0 !important; background: transparent !important; }
+.syfe-dash-embed .syfe-start__dash-hint { margin-left: 6px; font-weight: normal; opacity: 0.55; font-size: 11px; }

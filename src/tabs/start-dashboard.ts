@@ -31,6 +31,7 @@ import {cachedIcsEvents, handleHearthRssContextMenu} from "../utils/hearth-extra
 import {isMobileFrontend} from "../utils/platform";
 import {isExternalCallsDisabled, isRemoteHttpUrl, loadPrivacySettings, savePrivacySettings} from "../utils/privacy-settings";
 import {loadStartSearchEngine, saveStartSearchEngine, type StartSearchEngine} from "../utils/start-search-mode";
+import {cachedNoteIcon, iconFromIAL, noteIconHTML, readFileFrontmatterIcon, rememberNoteIcon} from "../utils/note-icons";
 
 interface DashTaskRow {
     text: string;
@@ -714,6 +715,30 @@ function writeDashQueryText(text: string): void {
     }
 }
 
+async function hydrateFavoriteIcons(): Promise<void> {
+    const items = getFavorites().slice(0, 6);
+    const docItems = items.filter(it => it.kind === "doc" && it.id);
+    if (docItems.length) {
+        try {
+            const ids = docItems.map(it => `'${String(it.id).replace(/'/g, "''")}'`).join(",");
+            const rows = await querySQL(`SELECT id, substr(ial, 1, 800) AS ial FROM blocks WHERE id IN (${ids}) LIMIT 20`);
+            for (const row of rows || []) {
+                const icon = iconFromIAL(row?.ial);
+                if (icon) rememberNoteIcon("doc", String(row?.id || ""), icon);
+            }
+        } catch {
+            // IAL 读取失败时保留已有缓存/默认图标
+        }
+    }
+    await Promise.all(items.filter(it => it.kind === "file" && it.path).map(async it => {
+        try {
+            await readFileFrontmatterIcon(String(it.path));
+        } catch {
+            // 忽略单个文件读取失败
+        }
+    }));
+}
+
 function favoritesCardHTML(): string {
     const items = getFavorites();
     if (!items.length) {
@@ -722,8 +747,10 @@ function favoritesCardHTML(): string {
     return `<div class="syfe-start__dash-list">${items.slice(0, 6).map((it, index) => {
         const label = it.title || it.path || it.id || "";
         const sub = it.kind === "doc" ? "文档" : "文件";
+        const icon = cachedNoteIcon(it.kind === "doc" ? "doc" : "file", String((it.kind === "doc" ? it.id : it.path) || ""));
+        const fallback = it.kind === "doc" ? "📄" : "📁";
         return `<div class="syfe-start__dash-row" data-dash-action="favorite-open" data-favorite-index="${index}" title="${esc(it.hpath || it.path || label)}">
-            <span class="syfe-start__dash-doc">${it.kind === "doc" ? "📄 " : "📁 "}${esc(label)}</span>
+            <span class="syfe-start__dash-doc">${noteIconHTML(icon, fallback)} ${esc(label)}</span>
             <span class="syfe-start__dash-time">${sub}</span>
         </div>`;
     }).join("")}</div>`;
@@ -1333,8 +1360,7 @@ async function loadDashboardTasks(plugin: any): Promise<void> {
     if (taskRows && Date.now() - taskLoadedAt < TASK_TTL) return;
     taskLoading = true;
     taskError = "";
-    const el = document.getElementById("syfe-dash-tasks");
-    if (el) el.innerHTML = taskCardHTML();
+    document.querySelectorAll<HTMLElement>('[id="syfe-dash-tasks"]').forEach(el => { el.innerHTML = taskCardHTML(); });
     try {
         const extraKeys = loadTaskFieldCfg().map(c => c.key).filter(k => k !== "text" && k !== "due" && k !== "completed");
         const query = `TASK text, due, completed${extraKeys.length ? ", " + extraKeys.join(", ") : ""} WHERE !completed SORT due ASC LIMIT 5`;
@@ -1356,8 +1382,7 @@ async function loadDashboardTasks(plugin: any): Promise<void> {
         taskError = `任务扫描失败：${(e as Error)?.message || e}`;
     } finally {
         taskLoading = false;
-        const current = document.getElementById("syfe-dash-tasks");
-        if (current) current.innerHTML = taskCardHTML();
+        document.querySelectorAll<HTMLElement>('[id="syfe-dash-tasks"]').forEach(el => { el.innerHTML = taskCardHTML(); });
     }
 }
 
@@ -1910,7 +1935,62 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {key: "operon", title: "任务工作台", hint: "任务 · 看板 · 日程 · 计时器", wide: true, body: (p) => extraCardHTML("operon", p)},
     {key: "leafview", title: "视图嵌入", hint: "文件夹 / 文档 / 大纲 / 双链 / 任务", wide: true, body: (p) => extraCardHTML("leafview", p)},
     {key: "launchpad", title: "快捷启动台", hint: "链接 / 笔记 / 命令 / 文件夹 · 自定义网格跨度与配色", wide: true, body: (p) => extraCardHTML("launchpad", p)},
+    {key: "graph", title: "关系图谱", hint: "文档引用与反链 · SVG 节点连线", wide: true, body: (p) => extraCardHTML("graph", p)},
+    {key: "taskchuteToday", title: "TaskChute 今日时间块", hint: "今日日程 · 时间块 · 进行中", wide: true, body: (p) => extraCardHTML("taskchuteToday", p)},
+    {key: "taskchuteFuture", title: "TaskChute 未来总览", hint: "未来 7 天排期与逾期", body: (p) => extraCardHTML("taskchuteFuture", p)},
+    {key: "taskchuteHeat", title: "TaskChute 时间热力图", hint: "近 10 周任务投入分钟数", body: (p) => extraCardHTML("taskchuteHeat", p)},
 ];
+
+/** 可嵌入到浮窗 / 右侧栏的卡片宿主表；卡片内重绘动作也会同步刷新它们。 */
+const embeddedCardHosts = new Map<HTMLElement, {plugin: any; key: string}>();
+
+export function listDashboardCardDefs(): Array<{key: string; title: string}> {
+    return DASH_CARD_DEFS.map(def => ({key: def.key, title: def.title}));
+}
+
+export function getDashboardCardDef(key: string): (typeof DASH_CARD_DEFS)[number] | null {
+    return DASH_CARD_DEFS.find(def => def.key === key) || null;
+}
+
+/** 把任意一张看板卡片单独挂到一个容器里（浮窗 / 右侧栏共用）。 */
+export function mountDashboardCardHost(host: HTMLElement, plugin: any, cardKey: string, hydrated = false): void {
+    const def = getDashboardCardDef(cardKey) || DASH_CARD_DEFS[0];
+    if (!def) return;
+    embeddedCardHosts.set(host, {plugin, key: def.key});
+    host.innerHTML = `<div class="syfe-start__dash syfe-dash-embed"><div class="syfe-start__dash-card is-single is-embedded" data-dash-card="${esc(def.key)}">
+        <div class="syfe-start__dash-title">${esc(def.title)}${def.hint ? `<span class="syfe-start__dash-hint">${esc(def.hint)}</span>` : ""}</div>
+        ${def.body(plugin)}
+    </div></div>`;
+    const wrap = host.firstElementChild as HTMLElement | null;
+    if (!wrap) return;
+    wrap.addEventListener("click", (e: MouseEvent) => {
+        if (handleStartDashboardClick(e, plugin)) e.preventDefault();
+    });
+    bindStartDashboardInput(wrap, plugin);
+    ensureClockTicker();
+    void refreshHearthExtraCards(plugin);
+    if (def.key === "tasks") void loadDashboardTasks(plugin);
+    if (def.key === "favorites" && !hydrated) {
+        void hydrateFavoriteIcons().then(() => {
+            if (host.isConnected) mountDashboardCardHost(host, plugin, def.key, true);
+        });
+    }
+}
+
+/** 独立浮窗运行一张卡片（「卡片命令」和卡片工具条共用）。 */
+export function openDashboardCardFloating(plugin: any, cardKey: string): Dialog | null {
+    const def = getDashboardCardDef(cardKey);
+    if (!def) return null;
+    const dlg = new Dialog({
+        title: `卡片 · ${def.title}`,
+        width: "660px",
+        height: "auto",
+        content: `<div class="syfe-card-pop" data-pop-card="${esc(def.key)}"></div>`,
+    });
+    const host = dlg.element.querySelector(".syfe-card-pop") as HTMLElement | null;
+    if (host) mountDashboardCardHost(host, plugin, def.key);
+    return dlg;
+}
 
 function defaultDashLayout(): DashLayoutItem[] {
     return DASH_CARD_DEFS.map(def => ({key: def.key, hidden: false, wide: !!def.wide}));
@@ -2292,15 +2372,66 @@ function saveFreeState(st: FreeLayoutState): void {
 
 function rerenderDashboardSection(plugin?: any): void {
     const section = document.querySelector('.syfe-start__section[data-section="dashboard"]') as HTMLElement | null;
-    if (!section) return;
+    if (!section) {
+        // 浮窗 / 右侧栏里的卡片：刷新对应卡片的宿主即可
+        for (const [host, info] of Array.from(embeddedCardHosts.entries())) {
+            if (!host.isConnected) {
+                embeddedCardHosts.delete(host);
+                continue;
+            }
+            mountDashboardCardHost(host, plugin || info.plugin, info.key);
+        }
+        return;
+    }
+    // 记录所在滚动容器的位置，替换 DOM 后恢复，避免切换视图时整页跳动
+    const scrollAncestors: Array<{el: HTMLElement; top: number; left: number}> = [];
+    let anc = section.parentElement;
+    while (anc && anc !== document.body) {
+        if (anc.scrollHeight > anc.clientHeight + 2 || anc.scrollWidth > anc.clientWidth + 2) {
+            scrollAncestors.push({el: anc, top: anc.scrollTop, left: anc.scrollLeft});
+        }
+        anc = anc.parentElement;
+    }
+    const winScroll = {x: window.scrollX, y: window.scrollY};
+    const viewScrolls = new Map<string, number>();
+    section.querySelectorAll<HTMLElement>(".syfe-start__dash-card").forEach(card => {
+        const key = card.dataset.dashCard || "";
+        const bar = card.querySelector<HTMLElement>(".syfe-dash-card-views");
+        if (key && bar && bar.scrollLeft > 0) viewScrolls.set(key, bar.scrollLeft);
+    });
+    const focusedKey = (section.querySelector<HTMLElement>(".syfe-start__dash-card.is-kb-focus")?.dataset.dashCard) || "";
     const tmp = document.createElement("div");
     tmp.innerHTML = startDashboardSectionHTML(plugin);
     const next = tmp.firstElementChild as HTMLElement | null;
     if (!next) return;
     section.replaceWith(next);
     const dash = next.querySelector(".syfe-start__dash") as HTMLElement | null;
-    if (dash) applyFreeLayout(dash, loadFreeState());
+    if (dash) {
+        applyFreeLayout(dash, loadFreeState());
+        // 只恢复横向视图条滚动，绝不对卡片调用 scrollIntoView
+        dash.querySelectorAll<HTMLElement>(".syfe-start__dash-card").forEach(card => {
+            const key = card.dataset.dashCard || "";
+            if (focusedKey && key === focusedKey) card.classList.add("is-kb-focus");
+            const bar = card.querySelector<HTMLElement>(".syfe-dash-card-views");
+            if (!bar) return;
+            const saved = viewScrolls.get(key);
+            if (saved !== undefined) {
+                bar.scrollLeft = saved;
+            } else {
+                const active = bar.querySelector<HTMLElement>(".is-active");
+                if (active) {
+                    const target = active.offsetLeft - Math.max(0, (bar.clientWidth - active.offsetWidth) / 2);
+                    bar.scrollLeft = Math.max(0, target);
+                }
+            }
+        });
+    }
     syncDashNarrow(document);
+    for (const s of scrollAncestors) {
+        s.el.scrollTop = s.top;
+        s.el.scrollLeft = s.left;
+    }
+    if (window.scrollX !== winScroll.x || window.scrollY !== winScroll.y) window.scrollTo(winScroll.x, winScroll.y);
     void refreshHearthExtraCards(plugin);
 }
 
@@ -2617,6 +2748,8 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-shared-pin" title="固定到所有面板共享（定义、样式、自由画布位置共用）">🌐</button>`}
             ${sharedPin ? `<button type="button" class="b3-button b3-button--text syfe-dash-pin is-active" data-dash-action="dash-shared-pin" title="取消所有面板共享固定">🌐</button>` : ""}
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-style" title="自定义这张卡的背景 / 毛玻璃 / 圆角">🎨</button>
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-to-dock" title="在右侧栏打开这张卡">右栏</button>
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-pop" title="在浮动窗口单独打开这张卡">浮窗</button>
             ${sharedPin ? "" : `<button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-narrow" title="窄屏 / 移动端覆写：隐藏、排序、高度、默认折叠">📱</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-views" title="多视图：把其他卡片并入本卡片切换显示">🗂</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-hide" title="显示 / 隐藏卡片">${hidden ? "显示" : "隐藏"}</button>`}
@@ -2801,55 +2934,44 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
             }
             map.set(item.day, item.count);
         }
-        const setNum = (id: string, n: number) => {
-            const el = document.getElementById(id);
-            if (el) el.textContent = String(n);
+        const setAll = (id: string, fn: (el: HTMLElement) => void) => {
+            document.querySelectorAll<HTMLElement>(`[id="${id}"]`).forEach(fn);
         };
+        const setText = (id: string, text: string) => setAll(id, el => { el.textContent = text; });
+        const setNum = (id: string, n: number) => setText(id, String(n));
         setNum("syfe-dash-total", cached.total);
         setNum("syfe-dash-new", cached.todayNew);
         setNum("syfe-dash-updated", cached.todayUpdated);
-        const blocksEl = document.getElementById("syfe-dash-blocks");
-        if (blocksEl) blocksEl.innerHTML = blockStatsHTML(cached);
-        const weekEl = document.getElementById("syfe-dash-week");
-        if (weekEl) weekEl.innerHTML = weekStatsHTML(cached);
-        const tagsEl = document.getElementById("syfe-dash-tags");
-        if (tagsEl) tagsEl.innerHTML = tagCloudHTML(cached);
-        const listEl = document.getElementById("syfe-dash-recent");
-        if (listEl) listEl.innerHTML = recentRows(cached);
-        const heatEl = document.getElementById("syfe-dash-heat");
-        if (heatEl) heatEl.innerHTML = heatmapHTML(cached);
-        const miniEl = document.getElementById("syfe-dash-minical");
-        if (miniEl) miniEl.innerHTML = miniCalendarHTML();
+        setAll("syfe-dash-blocks", el => { el.innerHTML = blockStatsHTML(cached); });
+        setAll("syfe-dash-week", el => { el.innerHTML = weekStatsHTML(cached); });
+        setAll("syfe-dash-tags", el => { el.innerHTML = tagCloudHTML(cached); });
+        setAll("syfe-dash-recent", el => { el.innerHTML = recentRows(cached); });
+        setAll("syfe-dash-heat", el => { el.innerHTML = heatmapHTML(cached); });
+        setAll("syfe-dash-minical", el => { el.innerHTML = miniCalendarHTML(); });
         void loadMiniMonthActivity();
-        const todayPlanEl = document.getElementById("syfe-dash-todayplan");
-        if (todayPlanEl) todayPlanEl.innerHTML = todayPlanHTML();
-        const favEl = document.getElementById("syfe-dash-favorites");
-        if (favEl) favEl.innerHTML = favoritesCardHTML();
-        const upEl = document.getElementById("syfe-dash-upcoming");
-        if (upEl) upEl.innerHTML = upcomingCardHTML();
-        const dlogEl = document.getElementById("syfe-dash-dlog");
+        setAll("syfe-dash-todayplan", el => { el.innerHTML = todayPlanHTML(); });
+        if (document.querySelector('[id="syfe-dash-favorites"]')) {
+            await hydrateFavoriteIcons();
+            setAll("syfe-dash-favorites", el => { el.innerHTML = favoritesCardHTML(); });
+        }
+        setAll("syfe-dash-upcoming", el => { el.innerHTML = upcomingCardHTML(); });
         if (plugin) {
             try {
                 const entries = await listDailyLogs(plugin);
                 dashLogDates = new Set(entries.map(e => e.date));
-                if (dlogEl) dlogEl.innerHTML = dailyLogCardHTML(entries, summarizeLogs(entries, 7), dailyLogStreak(entries));
-                const mini2 = document.getElementById("syfe-dash-minical");
-                if (mini2) mini2.innerHTML = miniCalendarHTML();
+                setAll("syfe-dash-dlog", el => { el.innerHTML = dailyLogCardHTML(entries, summarizeLogs(entries, 7), dailyLogStreak(entries)); });
+                setAll("syfe-dash-minical", el => { el.innerHTML = miniCalendarHTML(); });
             } catch {
-                if (dlogEl) dlogEl.textContent = "每日记录读取失败";
+                setAll("syfe-dash-dlog", el => { el.textContent = "每日记录读取失败"; });
             }
         }
         if (plugin) void loadDashboardTasks(plugin);
     } catch (e) {
         console.warn("[siyuan-virtual-tree] 今日概览取数失败:", e);
-        const listEl = document.getElementById("syfe-dash-recent");
-        if (listEl) listEl.innerHTML = `<div class="syfe-start__dash-empty">统计失败：${esc((e as Error)?.message || e)}</div>`;
-        const heatEl = document.getElementById("syfe-dash-heat");
-        if (heatEl) heatEl.innerHTML = `<div class="syfe-start__dash-empty">统计失败</div>`;
-        const dlogEl = document.getElementById("syfe-dash-dlog");
-        if (dlogEl) dlogEl.textContent = "统计失败";
-        const tagsEl = document.getElementById("syfe-dash-tags");
-        if (tagsEl) tagsEl.innerHTML = `<div class="syfe-start__dash-empty">统计失败</div>`;
+        document.querySelectorAll<HTMLElement>('[id="syfe-dash-recent"]').forEach(el => { el.innerHTML = `<div class="syfe-start__dash-empty">统计失败：${esc((e as Error)?.message || e)}</div>`; });
+        document.querySelectorAll<HTMLElement>('[id="syfe-dash-heat"]').forEach(el => { el.innerHTML = `<div class="syfe-start__dash-empty">统计失败</div>`; });
+        document.querySelectorAll<HTMLElement>('[id="syfe-dash-dlog"]').forEach(el => { el.textContent = "统计失败"; });
+        document.querySelectorAll<HTMLElement>('[id="syfe-dash-tags"]').forEach(el => { el.innerHTML = `<div class="syfe-start__dash-empty">统计失败</div>`; });
     } finally {
         loading = false;
     }
@@ -3360,8 +3482,12 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
                     window.setTimeout(() => {
                         const nextCard = Array.from(document.querySelectorAll<HTMLElement>(".syfe-start__dash-card")).find(c => c.dataset.dashCard === primary);
                         if (nextCard) {
+                            document.querySelectorAll(".syfe-start__dash-card.is-kb-focus").forEach(c => c.classList.remove("is-kb-focus"));
                             nextCard.classList.add("is-kb-focus");
-                            nextCard.scrollIntoView({block: "nearest"});
+                            // 不调用 scrollIntoView：只让视图条自身横向滚动
+                            const bar = nextCard.querySelector<HTMLElement>(".syfe-dash-card-views");
+                            const active = bar?.querySelector<HTMLElement>(".is-active");
+                            if (bar && active) bar.scrollLeft = Math.max(0, active.offsetLeft - Math.max(0, (bar.clientWidth - active.offsetWidth) / 2));
                         }
                     }, 30);
                     showMessage(`视图：${viewKey}`, 1200);
@@ -4588,6 +4714,16 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
     const actionEl = (e.target as HTMLElement).closest("[data-dash-action]") as HTMLElement | null;
     if (actionEl) {
         const action = actionEl.dataset.dashAction || "";
+        if (action === "dash-card-to-dock") {
+            const key = actionEl.closest("[data-dash-card]")?.getAttribute("data-dash-card") || actionEl.dataset.cardKey || "";
+            if (key) window.dispatchEvent(new CustomEvent("syfe:open-dash-card-dock", {detail: {key}}));
+            return true;
+        }
+        if (action === "dash-card-pop") {
+            const key = actionEl.closest("[data-dash-card]")?.getAttribute("data-dash-card") || actionEl.dataset.cardKey || "";
+            if (key) openDashboardCardFloating(plugin, key);
+            return true;
+        }
         if (action === "clock-face" || action === "clock-hour12" || action === "clock-seconds") {
             const cfg = loadDashClockCfg();
             if (action === "clock-face") {

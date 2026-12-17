@@ -7,6 +7,9 @@ import {openSiyuanDoc} from "../components/entry-menu";
 import {showDocMenu} from "../components/doc-menu";
 import {basename, dirname, joinPath, normalizePath} from "./path";
 import {getWorkspacePath} from "./system-path";
+import {iconFromIAL, rememberNoteIcon, noteIconHTML} from "./note-icons";
+import {revealInSystemExplorer} from "./external-app";
+import {graphCardHTML, loadGraphCard} from "./graph-card";
 import {sanitizeFilename} from "./heading-tools";
 import {listTemplatesForQuickAdd, renderTemplateForQuickAdd} from "../extensions/templates";
 import {openMarkdownTab} from "../tabs/markdown-tab";
@@ -28,8 +31,8 @@ import {
 } from "../api/git-local";
 import {lookupDictionary} from "./dictionary";
 import {isExternalCallsDisabled} from "./privacy-settings";
-import {addDays, formatHumanDuration, todayKey} from "../planner/dates";
-import {getCountdowns, getData, getGoals, getTasks, addTask, completeTask, setTaskStatus} from "../planner/store";
+import {addDays, dateKey, diffDays, formatHumanDuration, todayKey} from "../planner/dates";
+import {getCountdowns, getData, getGoals, getTasks, getTimeLogs, addTask, completeTask, setTaskStatus} from "../planner/store";
 import {openPlannerAskDialog, openTaskDialog} from "../planner/dialogs";
 import {parseTaskQuickText} from "../planner/planner-ai";
 import {goalProgress} from "../planner/stats";
@@ -133,9 +136,13 @@ function writeJSON(key: string, value: any): void {
     }
 }
 
+function allById(id: string): HTMLElement[] {
+    return Array.from(document.querySelectorAll<HTMLElement>(`[id="${id}"]`));
+}
+
 function setHTML(id: string, html: string): void {
-    const el = document.getElementById(id);
-    if (el) el.innerHTML = html;
+    // 同一张卡片可能同时出现在看板、浮窗和右侧栏，按 id 同步写入所有副本，避免重复 ID 只更新第一个
+    allById(id).forEach(el => { el.innerHTML = html; });
 }
 
 function runLangKey(plugin: any, langKey: string): void {
@@ -268,6 +275,7 @@ function foldersHTML(): string {
     const openMode = getFolderBrowserOpenMode();
     return `<div class="syfe-folder-cardbar">
         <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="folder-browser-open" title="在文件夹浏览器里查看：前进后退 / 列表或平铺预览 / 子文件夹折叠">🗂 文件夹浏览器</button>
+        <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="folder-explorer-open" title="在系统文件资源管理器中打开当前笔记本目录">📂 资源管理器</button>
         <label class="syfe-folder-openmode"><span>打开方式</span><select class="b3-select" data-extra-field="folderOpenMode">
             <option value="dialog"${openMode === "dialog" ? " selected" : ""}>浮窗</option>
             <option value="tab"${openMode === "tab" ? " selected" : ""}>页签</option>
@@ -890,13 +898,37 @@ async function loadRecent(): Promise<void> {
     const host = "syfe-extra-recent-list";
     const count = Math.max(1, Math.min(50, Math.round(Number(readLS(LS.recentCount, "8")) || 8)));
     try {
-        const rows = await querySQL(`SELECT id, content, hpath, updated FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT ${count}`);
+        const rows = await querySQL(`SELECT id, content, hpath, updated, substr(ial, 1, 800) AS ial FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT ${count}`);
         const list = rows || [];
         const titleMap = new Map<string, string>();
+        const iconMap = new Map<string, string>();
+        const ids = list.map(r => `'${String(r?.id || "").replace(/'/g, "''")}'`).join(",");
+        if (list.length && ids) {
+            try {
+                const attrs = await querySQL(`SELECT block_id, name, value FROM attributes WHERE lower(name) IN ('icon','iconize','emoji','custom-icon','custom-iconize') AND block_id IN (${ids}) LIMIT 120`);
+                for (const a of attrs || []) {
+                    const id = String(a?.block_id || "");
+                    const val = recentPropTitle(String(a?.value || ""));
+                    if (id && val && !iconMap.has(id)) {
+                        const icon = rememberNoteIcon("doc", id, val);
+                        if (icon) iconMap.set(id, icon);
+                    }
+                }
+            } catch {
+                // 属性图标读取失败时回退到 IAL icon
+            }
+        }
+        for (const r of list) {
+            const id = String(r?.id || "");
+            const ialIcon = iconFromIAL(r?.ial);
+            if (id && ialIcon) {
+                rememberNoteIcon("doc", id, ialIcon);
+                if (!iconMap.has(id)) iconMap.set(id, ialIcon);
+            }
+        }
         const propRaw = readLS(LS.recentTitleProp, "").trim().replace(/^custom-/i, "");
         if (propRaw && list.length) {
             const prop = propRaw.replace(/'/g, "''").toLowerCase();
-            const ids = list.map(r => `'${String(r?.id || "").replace(/'/g, "''")}'`).join(",");
             try {
                 const attrs = await querySQL(`SELECT block_id, value FROM attributes WHERE lower(name) IN ('${prop}', 'custom-${prop}') AND block_id IN (${ids}) LIMIT 200`);
                 for (const a of attrs || []) {
@@ -916,7 +948,7 @@ async function loadRecent(): Promise<void> {
             const hpath = String(r?.hpath || "");
             const when = recentUpdatedParts(r?.updated);
             return `<div class="syfe-start__dash-row syfe-extra-recent__row" data-dash-doc="${escAttr(id)}" title="${escAttr(hpath)}${when.full ? ` · ${escAttr(when.full)}` : ""}">
-                <span class="syfe-start__dash-doc">📄 ${esc(title)}</span>
+                <span class="syfe-start__dash-doc">${noteIconHTML(iconMap.get(id) || "", "📄")} ${esc(title)}</span>
                 <span class="syfe-start__dash-time">${esc(when.text || hpath.split("/").slice(-2, -1)[0] || "")}</span>
             </div>`;
         }).filter(Boolean);
@@ -924,6 +956,126 @@ async function loadRecent(): Promise<void> {
     } catch (e) {
         setHTML(host, `<div class="syfe-start__dash-empty">最近修改读取失败：${esc((e as Error)?.message || e)}</div>`);
     }
+}
+
+function tcTimeRange(t: any): {start: string; end: string} {
+    const start = String(t?.scheduledTime || "").trim();
+    if (!start) return {start: "", end: ""};
+    let end = String(t?.endTime || "").trim();
+    if (!end) {
+        const mins = Math.max(1, Number(t?.estimatedMinutes) || 60);
+        const m = /^(\d{1,2}):(\d{2})$/.exec(start);
+        if (m) {
+            const total = Number(m[1]) * 60 + Number(m[2]) + mins;
+            end = `${String(Math.floor((total % 1440) / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+        }
+    }
+    return {start, end};
+}
+
+function loadTaskChuteCards(): void {
+    const today = todayKey();
+    let tasks: any[] = [];
+    let logs: any[] = [];
+    try {
+        tasks = getTasks() || [];
+        logs = getTimeLogs() || [];
+    } catch {
+        tasks = [];
+        logs = [];
+    }
+    const todayHosts = allById("syfe-extra-tc-today");
+    if (todayHosts.length) {
+        const active = tasks.filter(t => {
+            if (t.status === "done") {
+                return typeof t.doneAt === "number" && dateKey(new Date(t.doneAt)) === today;
+            }
+            return t.due === today || (!t.due && (t.scheduledTime || t.status === "doing"));
+        }).sort((a, b) => {
+            const ta = tcTimeRange(a).start || "24:00";
+            const tb = tcTimeRange(b).start || "24:00";
+            return ta.localeCompare(tb) || (b.status === "doing" ? 1 : 0) - (a.status === "doing" ? 1 : 0);
+        });
+        const doneCount = active.filter(t => t.status === "done").length;
+        const spentToday = logs.filter(l => l?.date === today).reduce((sum, l) => sum + (Number(l?.duration) || 0), 0);
+        const summary = `<div class="syfe-tc-summary"><span>${active.length} 项安排</span><span>${doneCount} 已完成</span><span>投入 ${Math.round(spentToday / 60)} 分钟</span></div>`;
+        const todayHTML = summary + (active.length ? active.map(t => {
+            const range = tcTimeRange(t);
+            const timeLabel = range.start ? `${range.start}${range.end ? `–${range.end}` : ""}` : "全天";
+            const doing = t.status === "doing" ? `<span class="syfe-tc-tag is-doing">进行中</span>` : "";
+            const done = t.status === "done" ? " is-done" : "";
+            return `<div class="syfe-tc-row syfe-tc-today-row${done}" data-extra-action="taskchute-task" data-task-id="${escAttr(t.id)}" title="${escAttr(t.title || "")}">
+                <span class="syfe-tc-time">${esc(timeLabel)}</span>
+                <span class="syfe-tc-title">${esc(t.title || "未命名任务")}</span>
+                ${doing}
+            </div>`;
+        }).join("") : `<div class="syfe-start__dash-empty">今天还没有时间块安排；在任务里设置「计划开始」或截止日</div>`);
+        todayHosts.forEach(h => { h.innerHTML = todayHTML; });
+    }
+    const futureHosts = allById("syfe-extra-tc-future");
+    if (futureHosts.length) {
+        const end = addDays(today, 7);
+        const overdue = tasks.filter(t => t.status !== "done" && t.due && t.due < today);
+        const byDay = new Map<string, any[]>();
+        for (const t of tasks) {
+            if (t.status === "done" || !t.due || t.due < today || t.due > end) continue;
+            if (!byDay.has(t.due)) byDay.set(t.due, []);
+            byDay.get(t.due)!.push(t);
+        }
+        const days = Array.from(byDay.keys()).sort();
+        const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+        const head = `<div class="syfe-tc-summary"><span>未来 7 天 ${days.reduce((n, d) => n + (byDay.get(d)?.length || 0), 0)} 项</span>${overdue.length ? `<span class="syfe-tc-overdue">已逾期 ${overdue.length}</span>` : ""}</div>`;
+        const body = days.length ? days.map(day => {
+            const list = (byDay.get(day) || []).sort((a, b) => (tcTimeRange(a).start || "24:00").localeCompare(tcTimeRange(b).start || "24:00"));
+            const d = new Date(`${day}T00:00:00`);
+            const label = `${day.slice(5)} 周${weekdays[d.getDay()]}`;
+            const dayName = day === today ? "今天" : day === addDays(today, 1) ? "明天" : label;
+            return `<div class="syfe-tc-day"><div class="syfe-tc-dayhead"><b>${esc(dayName)}</b><span>${list.length} 项</span></div>
+                ${list.map(t => {
+                    const range = tcTimeRange(t);
+                    return `<div class="syfe-tc-row" data-extra-action="taskchute-task" data-task-id="${escAttr(t.id)}" title="${escAttr(t.title || "")}">
+                        <span class="syfe-tc-time">${esc(range.start || "全天")}</span><span class="syfe-tc-title">${esc(t.title || "未命名任务")}</span>
+                    </div>`;
+                }).join("")}</div>`;
+        }).join("") : `<div class="syfe-start__dash-empty">未来 7 天没有排期任务</div>`;
+        futureHosts.forEach(h => { h.innerHTML = head + body; });
+    }
+    const heatHosts = allById("syfe-extra-tc-heat");
+    if (heatHosts.length) {
+        const minutesByDate = new Map<string, number>();
+        for (const l of logs) {
+            const day = String(l?.date || "");
+            if (!day) continue;
+            minutesByDate.set(day, (minutesByDate.get(day) || 0) + Math.round((Number(l?.duration) || 0) / 60));
+        }
+        const weeks = 10;
+        const startDay = addDays(today, -(weeks * 7 - 1));
+        const maxMin = Math.max(30, ...Array.from(minutesByDate.values()));
+        const cells: string[] = [];
+        for (let i = 0; i < weeks * 7; i++) {
+            const day = addDays(startDay, i);
+            const mins = minutesByDate.get(day) || 0;
+            const level = mins <= 0 ? 0 : Math.min(4, Math.ceil((mins / maxMin) * 4));
+            cells.push(`<span class="syfe-tc-cell is-l${level}" data-extra-action="taskchute-heat-day" data-day="${day}" title="${day} · ${mins} 分钟"></span>`);
+        }
+        const todayMin = minutesByDate.get(today) || 0;
+        const totalMin = Array.from({length: weeks * 7}, (_, i) => minutesByDate.get(addDays(startDay, i)) || 0).reduce((a, b) => a + b, 0);
+        heatHosts.forEach(h => {
+            h.innerHTML = `<div class="syfe-tc-summary"><span>今日 ${todayMin} 分钟</span><span>近 ${weeks} 周 ${totalMin} 分钟</span></div>
+            <div class="syfe-tc-heat">${cells.join("")}</div>
+            <div class="syfe-tc-heat-legend"><span>少</span><i class="syfe-tc-cell is-l0"></i><i class="syfe-tc-cell is-l1"></i><i class="syfe-tc-cell is-l2"></i><i class="syfe-tc-cell is-l3"></i><i class="syfe-tc-cell is-l4"></i><span>多</span></div>`;
+        });
+    }
+}
+
+function taskchuteTodayHTML(): string {
+    return `<div class="syfe-tc"><div id="syfe-extra-tc-today" class="syfe-tc-list"><div class="syfe-start__dash-empty">读取任务中…</div></div></div>`;
+}
+function taskchuteFutureHTML(): string {
+    return `<div class="syfe-tc"><div id="syfe-extra-tc-future" class="syfe-tc-list"><div class="syfe-start__dash-empty">读取未来安排…</div></div></div>`;
+}
+function taskchuteHeatHTML(): string {
+    return `<div class="syfe-tc"><div id="syfe-extra-tc-heat" class="syfe-tc-list"><div class="syfe-start__dash-empty">汇总任务时间…</div></div></div>`;
 }
 
 const BIGCD_FORMATS: Array<[string, string]> = [
@@ -1338,8 +1490,7 @@ async function openTemplateButtonsDialog(plugin: any): Promise<void> {
     root.querySelector("#syfe-extra-tplcfg-save")?.addEventListener("click", () => {
         const next = collect();
         writeTemplateButtons(next);
-        const host = document.getElementById("syfe-extra-templates");
-        if (host) host.innerHTML = templatesHTML();
+        setHTML("syfe-extra-templates", templatesHTML());
         dlg.destroy();
         showMessage(next.length ? `已保存 ${next.length} 个模板按钮` : "已清空模板按钮", 3000, "info");
     });
@@ -1528,8 +1679,7 @@ async function refreshPet(): Promise<void> {
         petPulseCache = {...petPulseCache, loaded: false};
     }
     recordPetSpecies(petCfg().species);
-    const host = document.getElementById("syfe-extra-pet");
-    if (host) host.outerHTML = petHTML();
+        allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
 }
 
 function petQuestList(): Array<{id: string; title: string; cur: number; target: number; reward: number}> {
@@ -1660,8 +1810,7 @@ function openPetHouseDialog(): void {
             st.pets += 1;
             st.pettedToday = (st.pettedToday || 0) + 1;
             writeJSON(LS.pet, st);
-            const host = document.getElementById("syfe-extra-pet");
-            if (host) host.outerHTML = petHTML();
+                        allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
             render();
             return;
         }
@@ -1679,8 +1828,7 @@ function openPetHouseDialog(): void {
             st.pets += q.reward;
             writeJSON(LS.pet, st);
             showMessage(`领取奖励：+${q.reward} XP`, 2200, "info");
-            const host = document.getElementById("syfe-extra-pet");
-            if (host) host.outerHTML = petHTML();
+                        allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
             render();
             return;
         }
@@ -1690,8 +1838,7 @@ function openPetHouseDialog(): void {
             if (!PET_ACCESSORIES.some(a => a.id === id)) return;
             const cfgRaw = readJSON<any>(LS.petCfg, {});
             writeJSON(LS.petCfg, {...cfgRaw, ...petCfg(), accessory: id});
-            const host = document.getElementById("syfe-extra-pet");
-            if (host) host.outerHTML = petHTML();
+                        allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
             render();
         }
     });
@@ -1738,8 +1885,7 @@ function openPetConfigDialog(): void {
         writeJSON(LS.petCfg, next);
         recordPetSpecies(next.species);
         dlg.destroy();
-        const host = document.getElementById("syfe-extra-pet");
-        if (host) host.outerHTML = petHTML();
+                allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
         void refreshPet();
     });
 }
@@ -1772,37 +1918,38 @@ async function runDatacoreCard(plugin: any, auto = false): Promise<void> {
     if (inputEl) writeLS(LS.datacoreQuery, inputEl.value);
     writeLS(LS.datacoreLang, lang);
     writeLS(LS.datacorePageSize, String(pageSize));
-    const host = document.getElementById("syfe-extra-datacore");
-    if (!host) return;
+    const hosts = allById("syfe-extra-datacore");
+    if (!hosts.length) return;
+    const paint = (html: string) => hosts.forEach(h => { if (h.isConnected) h.innerHTML = html; });
     if (!source) {
-        host.innerHTML = `<div class="syfe-start__dash-empty">请输入 Datacore 查询或脚本</div>`;
+        paint(`<div class="syfe-start__dash-empty">请输入 Datacore 查询或脚本</div>`);
         return;
     }
     if (!plugin || typeof plugin.scanProperties !== "function") {
-        host.innerHTML = `<div class="syfe-start__dash-empty">属性索引服务不可用</div>`;
+        paint(`<div class="syfe-start__dash-empty">属性索引服务不可用</div>`);
         return;
     }
-    if (!auto) host.innerHTML = `<div class="syfe-start__dash-empty">运行中…</div>`;
+    if (!auto) paint(`<div class="syfe-start__dash-empty">运行中…</div>`);
     try {
         const scanned = await plugin.scanProperties();
         const notes = Array.isArray(scanned?.notes) ? scanned.notes : [];
         if (lang === "query") {
             const res = runDatacoreQuery(source, notes);
             if (res.error) {
-                host.innerHTML = `<div class="syfe-dc-error">查询解析失败：${esc(res.error)}</div><pre class="syfe-extra-pre">${esc(source)}</pre>`;
+                paint(`<div class="syfe-dc-error">查询解析失败：${esc(res.error)}</div><pre class="syfe-extra-pre">${esc(source)}</pre>`);
                 return;
             }
-            host.innerHTML = `<div class="syfe-dc-meta">命中 ${res.rows.length} 条 · 扫描 ${notes.length} 篇</div>${dcListHTML(res.rows, {paging: pageSize > 0 ? pageSize : false})}`;
+            paint(`<div class="syfe-dc-meta">命中 ${res.rows.length} 条 · 扫描 ${notes.length} 篇</div>${dcListHTML(res.rows, {paging: pageSize > 0 ? pageSize : false})}`);
             return;
         }
         const res = await runDatacoreScript(source, lang, notes);
         if (res.error) {
-            host.innerHTML = `<div class="syfe-dc-error">脚本运行失败：${esc(res.error)}</div>`;
+            paint(`<div class="syfe-dc-error">脚本运行失败：${esc(res.error)}</div>`);
             return;
         }
-        host.innerHTML = `<div class="syfe-dc-meta">${lang.toUpperCase()} 脚本 · 扫描 ${notes.length} 篇</div><div class="syfe-dc-out">${res.html}</div>`;
+        paint(`<div class="syfe-dc-meta">${lang.toUpperCase()} 脚本 · 扫描 ${notes.length} 篇</div><div class="syfe-dc-out">${res.html}</div>`);
     } catch (e) {
-        host.innerHTML = `<div class="syfe-dc-error">运行失败：${esc((e as Error)?.message || e)}</div>`;
+        paint(`<div class="syfe-dc-error">运行失败：${esc((e as Error)?.message || e)}</div>`);
     }
 }
 
@@ -1962,16 +2109,17 @@ function leafHTML(): string {
 }
 
 async function loadLeafView(): Promise<void> {
-    const host = document.getElementById("syfe-extra-leaf");
-    if (!host) return;
+    const hosts = allById("syfe-extra-leaf");
+    if (!hosts.length) return;
+    const paint = (html: string) => hosts.forEach(h => { if (h.isConnected) h.innerHTML = html; });
     const view = readLS(LS.leafView, "folders");
     const path = readLS(LS.leafFile).trim();
     const hide = readLS(LS.leafHideHeader) === "1";
     const head = (title: string) => hide ? "" : `<div class="syfe-leaf-head"><b>${esc(title)}</b></div>`;
-    host.innerHTML = `<div class="syfe-start__dash-empty">加载中…</div>`;
+    paint(`<div class="syfe-start__dash-empty">加载中…</div>`);
     try {
         if (view === "document") {
-            if (!path) { host.innerHTML = `<div class="syfe-start__dash-empty">填写文档路径后点击刷新，例如 notes/demo.md</div>`; return; }
+            if (!path) { paint(`<div class="syfe-start__dash-empty">填写文档路径后点击刷新，例如 notes/demo.md</div>`); return; }
             const text = await readTextFile(path);
             let html = `<pre class="syfe-extra-pre">${esc(text.slice(0, 4000))}</pre>`;
             try {
@@ -1979,19 +2127,19 @@ async function loadLeafView(): Promise<void> {
                 const next = luteMarkdownToHTML(text);
                 if (next) html = next;
             } catch { /* fallback pre */ }
-            host.innerHTML = `${head(basename(path))}<div class="syfe-leaf-doc" data-extra-action="leaf-open" data-path="${escAttr(path)}">${html}</div>
-                <div class="syfe-start__dash-empty">点击文档内容在标签页打开：${esc(path)}</div>`;
+            paint(`${head(basename(path))}<div class="syfe-leaf-doc" data-extra-action="leaf-open" data-path="${escAttr(path)}">${html}</div>
+                <div class="syfe-start__dash-empty">点击文档内容在标签页打开：${esc(path)}</div>`);
             return;
         }
         if (view === "outline") {
-            if (!path) { host.innerHTML = `<div class="syfe-start__dash-empty">填写文档路径后点击刷新以提取大纲</div>`; return; }
+            if (!path) { paint(`<div class="syfe-start__dash-empty">填写文档路径后点击刷新以提取大纲</div>`); return; }
             const text = await readTextFile(path);
             const rows: string[] = [];
             text.split(/\r?\n/).forEach((line, i) => {
                 const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
                 if (m) rows.push(`<div class="syfe-start__dash-row" data-extra-action="leaf-open" data-path="${escAttr(path)}" data-line="${i + 1}" style="padding-left:${(m[1].length - 1) * 14}px"><span class="syfe-start__dash-doc">${esc(m[2])}</span><span class="syfe-start__dash-time">H${m[1].length}</span></div>`);
             });
-            host.innerHTML = `${head(`大纲 · ${basename(path)}`)}${rows.join("") || `<div class="syfe-start__dash-empty">没有 Markdown 标题</div>`}`;
+            paint(`${head(`大纲 · ${basename(path)}`)}${rows.join("") || `<div class="syfe-start__dash-empty">没有 Markdown 标题</div>`}`);
             return;
         }
         if (view === "links") {
@@ -2001,12 +2149,12 @@ async function loadLeafView(): Promise<void> {
             ]);
             const total = Number(counts?.[0]?.n) || 0;
             const rows = (tops || []).map((r: any) => `<div class="syfe-start__dash-row" data-extra-action="folder-open" data-doc-id="${escAttr(String(r.id || ""))}"><span class="syfe-start__dash-doc">${esc(String(r.content || r.hpath || r.id || "").slice(0, 60))}</span><span class="syfe-start__dash-time">${Number(r.n) || 0} 次</span></div>`).join("");
-            host.innerHTML = `${head("双链统计")}<div class="syfe-extra-kvgrid"><div><b>${total}</b><span>引用总数</span></div><div><b>${(tops || []).length}</b><span>热门文档</span></div></div>${rows || `<div class="syfe-start__dash-empty">暂无引用</div>`}`;
+            paint(`${head("双链统计")}<div class="syfe-extra-kvgrid"><div><b>${total}</b><span>引用总数</span></div><div><b>${(tops || []).length}</b><span>热门文档</span></div></div>${rows || `<div class="syfe-start__dash-empty">暂无引用</div>`}`);
             return;
         }
         if (view === "tasks") {
             const tasks = getTasks().filter(t => t.status !== "done").slice(0, 20);
-            host.innerHTML = `${head("未完成任务")}${tasks.map(t => operonTaskRowHTML(t, {checkbox: true})).join("") || `<div class="syfe-start__dash-empty">没有未完成任务</div>`}`;
+            paint(`${head("未完成任务")}${tasks.map(t => operonTaskRowHTML(t, {checkbox: true})).join("") || `<div class="syfe-start__dash-empty">没有未完成任务</div>`}`);
             return;
         }
         const rows = await querySQL("SELECT id, content, hpath FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT 600");
@@ -2019,9 +2167,9 @@ async function loadLeafView(): Promise<void> {
             map.get(folder)!.count++;
         }
         const list = Array.from(map.entries()).sort((a, b) => b[1].count - a[1].count).slice(0, 12);
-        host.innerHTML = `${head("文件夹")}${list.map(([name, info]) => `<div class="syfe-start__dash-row" data-extra-action="folder-open" data-doc-id="${escAttr(info.docId)}" title="${escAttr(info.title)}"><span class="syfe-start__dash-doc">📁 ${esc(name)}</span><span class="syfe-start__dash-time">${info.count} 篇</span></div>`).join("") || `<div class="syfe-start__dash-empty">还没有文档</div>`}`;
+        paint(`${head("文件夹")}${list.map(([name, info]) => `<div class="syfe-start__dash-row" data-extra-action="folder-open" data-doc-id="${escAttr(info.docId)}" title="${escAttr(info.title)}"><span class="syfe-start__dash-doc">📁 ${esc(name)}</span><span class="syfe-start__dash-time">${info.count} 篇</span></div>`).join("") || `<div class="syfe-start__dash-empty">还没有文档</div>`}`);
     } catch (e) {
-        host.innerHTML = `<div class="syfe-start__dash-empty">视图加载失败：${esc((e as Error)?.message || e)}</div>`;
+        paint(`<div class="syfe-start__dash-empty">视图加载失败：${esc((e as Error)?.message || e)}</div>`);
     }
 }
 
@@ -2062,6 +2210,10 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "datacore": return datacoreHTML();
         case "operon": return operonCardHTML();
         case "leafview": return leafHTML();
+        case "graph": return graphCardHTML();
+        case "taskchuteToday": return taskchuteTodayHTML();
+        case "taskchuteFuture": return taskchuteFutureHTML();
+        case "taskchuteHeat": return taskchuteHeatHTML();
         default: return "";
     }
 }
@@ -2074,7 +2226,11 @@ function renderFolders(rows: any[]): void {
         title: String(r?.content || ""),
         box: String(r?.box || ""),
         segs: String(r?.hpath || "").split("/").filter(Boolean),
+        icon: iconFromIAL(r?.ial),
     }));
+    for (const d of all) {
+        if (d.id && d.icon) rememberNoteIcon("doc", d.id, d.icon);
+    }
     const pathToDoc = new Map<string, {id: string; box: string; title: string}>();
     for (const d of all) {
         if (d.id) pathToDoc.set(d.segs.join("/"), {id: d.id, box: d.box, title: d.title});
@@ -2087,13 +2243,13 @@ function renderFolders(rows: any[]): void {
         for (let i = 1; i < d.segs.length; i++) folderPaths.add(d.segs.slice(0, i).join("/"));
     }
     const subMap = new Map<string, {count: number}>();
-    const files: Array<{id: string; title: string}> = [];
+    const files: Array<{id: string; title: string; icon: string}> = [];
     for (const d of all) {
         if (!prefixOk(d.segs)) continue;
         const rem = d.segs.slice(curSegs.length);
         if (!rem.length) {
             // 当前路径本身也是一篇文档（SiYuan 父文档）：作为可打开文档列出
-            files.push({id: d.id, title: d.title});
+            files.push({id: d.id, title: d.title, icon: d.icon});
             continue;
         }
         if (rem.length === 1) {
@@ -2102,7 +2258,7 @@ function renderFolders(rows: any[]): void {
                 if (!subMap.has(rem[0])) subMap.set(rem[0], {count: 0});
                 subMap.get(rem[0])!.count++;
             } else {
-                files.push({id: d.id, title: d.title});
+                files.push({id: d.id, title: d.title, icon: d.icon});
             }
         } else {
             const name = rem[0];
@@ -2130,7 +2286,7 @@ function renderFolders(rows: any[]): void {
         </div>`;
     }).join("");
     const fileRows = files.slice(0, 30).map(d => `<div class="syfe-start__dash-row syfe-folder-file" data-extra-action="folder-open" data-doc-id="${escAttr(d.id)}" title="${escAttr(d.title)}">
-        <span class="syfe-start__dash-doc">📄 ${esc(d.title || "未命名")}</span>
+        <span class="syfe-start__dash-doc">${noteIconHTML(d.icon || "", "📄")} ${esc(d.title || "未命名")}</span>
     </div>`).join("");
     const moreSubs = subs.length > 12 ? `<div class="syfe-start__dash-empty">还有 ${subs.length - 12} 个子文件夹</div>` : "";
     const moreFiles = files.length > 30 ? `<div class="syfe-start__dash-empty">还有 ${files.length - 30} 篇文档，可在文件树或搜索中查看</div>` : "";
@@ -2142,7 +2298,7 @@ function renderFolders(rows: any[]): void {
 
 async function loadFolders(): Promise<void> {
     try {
-        const rows = await querySQL("SELECT id, content, hpath, box FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT 800");
+        const rows = await querySQL("SELECT id, content, hpath, box, substr(ial, 1, 800) AS ial FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT 800");
         renderFolders(rows || []);
     } catch (e) {
         setHTML("syfe-extra-folders", `<div class="syfe-start__dash-empty">文件夹读取失败：${esc((e as Error)?.message || e)}</div>`);
@@ -2760,6 +2916,8 @@ export async function refreshHearthExtraCards(plugin: any): Promise<void> {
         window.clearInterval(bigCdTimer);
         bigCdTimer = null;
     }
+    if (document.querySelector("#syfe-extra-graph")) void loadGraphCard();
+    if (document.querySelector("#syfe-extra-tc-today, #syfe-extra-tc-future, #syfe-extra-tc-heat")) loadTaskChuteCards();
     if (document.querySelector("#syfe-extra-recent-list")) void loadRecent();
     if (document.querySelector("#syfe-extra-web")) syncWebRefreshTimer();
     if (document.querySelector("#syfe-extra-vaultstats")) void loadVaultStats(plugin);
@@ -3555,6 +3713,10 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
         writeLS(LS.recentTitleProp, field.value);
         scheduleRecentReload();
     }
+    else if (key === "graphLimit") {
+        try { localStorage.setItem("syfe-graph-card-limit-v1", field.value || "18"); } catch { /* ignore */ }
+        void loadGraphCard();
+    }
     else if (key === "bigcdLabel") {
         writeLS(LS.bigcdLabel, field.value);
         refreshBigCountdownDom();
@@ -3798,6 +3960,21 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         }
         return true;
     }
+    if (action === "graph-open") {
+        const id = el.dataset.docId || "";
+        if (id) void openSiyuanDoc(id, plugin?.app);
+        return true;
+    }
+    if (action === "graph-refresh") {
+        void loadGraphCard();
+        return true;
+    }
+    if (action === "taskchute-task") {
+        const id = el.dataset.taskId || "";
+        const task = getTasks().find(t => t.id === id);
+        if (task) openTaskDialog(plugin, task, () => loadTaskChuteCards());
+        return true;
+    }
     if (action === "folder-open") {
         const id = el.dataset.docId || "";
         if (id) void openSiyuanDoc(id, plugin?.app);
@@ -3806,6 +3983,30 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     if (action === "folder-enter") {
         writeLS(LS.folderPath, el.dataset.folder || "");
         void loadFolders();
+        return true;
+    }
+    if (action === "folder-explorer-open") {
+        void (async () => {
+            let box = "";
+            const folder = String(readLS(LS.folderPath, "") || "").replace(/'/g, "''");
+            try {
+                const rows = folder
+                    ? await querySQL(`SELECT box FROM blocks WHERE type = 'd' AND hpath LIKE '${folder}/%' LIMIT 1`)
+                    : [];
+                box = String(rows?.[0]?.box || "");
+                if (!box) {
+                    const any = await querySQL("SELECT box FROM blocks WHERE type = 'd' LIMIT 1");
+                    box = String(any?.[0]?.box || "");
+                }
+            } catch {
+                box = "";
+            }
+            try {
+                await revealInSystemExplorer(box ? `/data/${box}` : "/data", true);
+            } catch (e) {
+                showMessage(`无法打开系统资源管理器：${(e as Error)?.message || e}`, 3000, "error");
+            }
+        })();
         return true;
     }
     if (action === "folder-browser-open") {
@@ -4272,8 +4473,7 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         const after = Math.floor(st.pets / 10) + 1;
         const cfg = petCfg();
         if (after > before) showMessage(`${cfg.name || PET_SPECIES_LABELS[cfg.species]} 升到了 Lv.${after}！`, 2500, "info");
-        const host = document.getElementById("syfe-extra-pet");
-        if (host) host.outerHTML = petHTML();
+                allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
         return true;
     }
     if (action === "pet-config") {

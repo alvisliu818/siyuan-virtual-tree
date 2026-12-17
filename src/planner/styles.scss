@@ -4444,3 +4444,23 @@
 .syfe-md-sort { flex: none; width: auto; min-width: 108px; font-size: 12px; padding-top: 2px; padding-bottom: 2px; }
 .syfe-md-quick__hint { font-size: 11px; line-height: 1.45; color: var(--b3-theme-on-surface-light, #888); margin: -2px 0 4px; }
 .syfe-md-filters .syfe-md-sort { margin-left: 2px; }
+
+/* 0.6.146 Markdown 任务：标签/优先级/状态过滤标签行与空值字段芯片 */
+.syfe-md-tabrows { display: flex; flex-direction: column; gap: 4px; margin: 0 0 8px; }
+.syfe-md-tabrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.syfe-md-tabrow__label { font-size: 11px; opacity: 0.6; min-width: 44px; }
+.syfe-md-tab {
+    border: 1px solid var(--b3-border-color, rgba(128, 128, 128, 0.25));
+    background: transparent;
+    color: var(--b3-theme-on-surface, inherit);
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 11px;
+    line-height: 1.6;
+    cursor: pointer;
+    opacity: 0.78;
+}
+.syfe-md-tab em { font-style: normal; font-size: 10px; opacity: 0.65; margin-left: 2px; }
+.syfe-md-tab:hover { opacity: 1; }
+.syfe-md-tab.is-active { background: var(--b3-theme-primary, #4c8bff); border-color: var(--b3-theme-primary, #4c8bff); color: #fff; opacity: 1; }
+.syfe-md-task__field.is-empty { opacity: 0.5; font-style: italic; }

@@ -56,6 +56,8 @@ export const GIT_DOCK_TYPE = "siyuan-file-editor-git-dock";
 // 侧边栏「OneDrive 同步」面板(任务状态/进度/手动同步/预览差异)
 export const OD_SYNC_DOCK_TYPE = "siyuan-file-editor-od-sync-dock";
 export const LAN_SYNC_DOCK_TYPE = "siyuan-file-editor-lan-sync-dock";
+// 侧边栏「卡片」面板（可下拉切换任意看板卡片）
+export const DASH_CARD_DOCK_TYPE = "siyuan-file-editor-dash-card-dock";
 // 侧边栏「分享收件箱」面板(其他 App 分享进思源的附件,导入后可打开/再次分享)
 export const SHARE_INBOX_DOCK_TYPE = "siyuan-file-editor-share-inbox-dock";
 
