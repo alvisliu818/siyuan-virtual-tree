@@ -9,6 +9,8 @@ import {querySQL} from "../api/file";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {dailyLogStreak, listDailyLogs, summarizeLogs, todayKeyOf, type DailyLogEntry, type DailyLogSummary} from "../utils/daily-log";
 import {listNativeTagStats, type NativeTagStat} from "../utils/siyuan-tags";
+import {getCountdowns} from "../planner/store";
+import {countdownInfo} from "../planner/stats";
 
 interface DashTaskRow {
     text: string;
@@ -206,6 +208,33 @@ function taskCardHTML(): string {
     </div>`).join("");
 }
 
+function countdownCardHTML(): string {
+    try {
+        const infos = getCountdowns()
+            .map(cd => countdownInfo(cd))
+            .sort((a, b) => {
+                if (a.cd.pinned !== b.cd.pinned) return a.cd.pinned ? -1 : 1;
+                return a.sortKey - b.sortKey;
+            });
+        if (!infos.length) {
+            return `<div class="syfe-start__dash-empty">还没有倒数日，可在「习惯与目标 → 倒数日」添加</div>`;
+        }
+        return infos.slice(0, 5).map(info => {
+            const cd = info.cd;
+            const days = Math.abs(info.days);
+            const head = cd.kind === "until"
+                ? (info.passed ? `已过 ${days} 天` : days === 0 ? "就是今天" : `还剩 ${days} 天`)
+                : (info.passed ? `已经 ${days} 天` : days === 0 ? "从今天开始" : `还要 ${days} 天`);
+            return `<div class="syfe-start__dash-row syfe-start__dash-cd" data-dash-action="open-countdown" title="${esc(cd.note || cd.title)}">
+                <span class="syfe-start__dash-doc">${esc(cd.icon || "📅")} ${esc(cd.title)}</span>
+                <span class="syfe-start__dash-time">${esc(head)}</span>
+            </div>`;
+        }).join("");
+    } catch {
+        return `<div class="syfe-start__dash-empty">倒数日读取失败</div>`;
+    }
+}
+
 async function loadDashboardTasks(plugin: any): Promise<void> {
     if (!plugin?.runPropertyQuery || taskLoading) return;
     if (taskRows && Date.now() - taskLoadedAt < TASK_TTL) return;
@@ -232,68 +261,175 @@ async function loadDashboardTasks(plugin: any): Promise<void> {
     }
 }
 
+const DASH_LAYOUT_STORAGE = "syfe-dashboard-layout-v1";
+
+interface DashLayoutItem {
+    key: string;
+    hidden: boolean;
+}
+
+interface DashCardDef {
+    key: string;
+    title: string;
+    hint?: string;
+    wide?: boolean;
+    body: () => string;
+}
+
+const DASH_CARD_DEFS: DashCardDef[] = [
+    {
+        key: "stats",
+        title: "统计",
+        body: () => {
+            const s = cached;
+            return `<div class="syfe-start__dash-stats">
+                ${statCell("syfe-dash-total", "文档总数", s ? s.total : null)}
+                ${statCell("syfe-dash-new", "今日新建", s ? s.todayNew : null)}
+                ${statCell("syfe-dash-updated", "今日更新", s ? s.todayUpdated : null)}
+            </div>`;
+        },
+    },
+    {
+        key: "recent",
+        title: "最近修改",
+        body: () => `<div class="syfe-start__dash-list" id="syfe-dash-recent">${recentRows(cached)}</div>`,
+    },
+    {
+        key: "week",
+        title: "本周概览",
+        hint: "周一起算",
+        body: () => `<div id="syfe-dash-week">${weekStatsHTML(cached)}</div>`,
+    },
+    {
+        key: "blocks",
+        title: "内容统计",
+        hint: "全库内容块",
+        body: () => `<div id="syfe-dash-blocks">${blockStatsHTML(cached)}</div>`,
+    },
+    {
+        key: "random",
+        title: "随机回顾",
+        hint: "Hearth Random",
+        body: () => `<div id="syfe-dash-random">${randomCardHTML(randomDoc)}</div>`,
+    },
+    {
+        key: "tags",
+        title: "标签云",
+        hint: "原生标签 TOP",
+        body: () => `<div id="syfe-dash-tags">${tagCloudHTML(cached)}</div>`,
+    },
+    {
+        key: "actions",
+        title: "快捷入口",
+        body: () => `<div class="syfe-start__dash-actions">
+            <button class="b3-button b3-button--outline" data-dash-action="property-query">属性查询</button>
+            <button class="b3-button b3-button--outline" data-dash-action="daily-log">每日记录</button>
+            <button class="b3-button b3-button--outline" data-dash-action="snapshot">库快照</button>
+            <button class="b3-button b3-button--outline" data-dash-action="random">随机一篇</button>
+        </div>`,
+    },
+    {
+        key: "dlog",
+        title: "每日记录",
+        hint: "Momentum 今日摘要",
+        body: () => `<div id="syfe-dash-dlog" data-dash-action="daily-log" class="syfe-start__dlog-wrap">统计中…</div>`,
+    },
+    {
+        key: "tasks",
+        title: "待办",
+        hint: "TASK 未完成",
+        body: () => `<div id="syfe-dash-tasks" class="syfe-start__dash-list">${taskCardHTML()}</div>`,
+    },
+    {
+        key: "countdown",
+        title: "倒数日",
+        hint: "最近的纪念日 / 截止日",
+        body: () => `<div id="syfe-dash-countdown" class="syfe-start__dash-list">${countdownCardHTML()}</div>`,
+    },
+    {
+        key: "heat",
+        title: "活动热力图",
+        hint: "近 12 周新建文档",
+        wide: true,
+        body: () => `<div id="syfe-dash-heat">${heatmapHTML(cached)}</div>`,
+    },
+];
+
+function defaultDashLayout(): DashLayoutItem[] {
+    return DASH_CARD_DEFS.map(def => ({key: def.key, hidden: false}));
+}
+
+function loadDashLayout(): DashLayoutItem[] {
+    try {
+        const raw = JSON.parse(localStorage.getItem(DASH_LAYOUT_STORAGE) || "null");
+        const saved = Array.isArray(raw?.cards) ? raw.cards : [];
+        const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
+        const out: DashLayoutItem[] = [];
+        const seen = new Set<string>();
+        for (const item of saved) {
+            const key = String(item?.key || "");
+            if (!byKey.has(key) || seen.has(key)) continue;
+            seen.add(key);
+            out.push({key, hidden: item?.hidden === true});
+        }
+        for (const def of DASH_CARD_DEFS) {
+            if (!seen.has(def.key)) out.push({key: def.key, hidden: false});
+        }
+        return out;
+    } catch {
+        return defaultDashLayout();
+    }
+}
+
+function saveDashLayoutFromDom(): void {
+    const root = document.querySelector(".syfe-start__dash");
+    if (!root) return;
+    const cards = Array.from(root.querySelectorAll<HTMLElement>("[data-dash-card]"));
+    const layout: DashLayoutItem[] = cards
+        .map(card => ({key: card.dataset.dashCard || "", hidden: card.dataset.hidden === "true"}))
+        .filter(item => !!item.key);
+    try {
+        localStorage.setItem(DASH_LAYOUT_STORAGE, JSON.stringify({version: 1, cards: layout}));
+    } catch {
+        // localStorage 不可用时仅在当前页面生效
+    }
+}
+
+function dashCardHTML(def: DashCardDef, hidden: boolean): string {
+    const hint = def.hint ? ` <span class="syfe-start__dash-hint">${esc(def.hint)}</span>` : "";
+    return `<div class="syfe-start__dash-card${def.wide ? " syfe-start__dash-card--wide" : ""}" data-dash-card="${esc(def.key)}" data-hidden="${hidden ? "true" : "false"}">
+        <div class="syfe-dash-card-tools">
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-up" title="上移">↑</button>
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-down" title="下移">↓</button>
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-hide" title="显示 / 隐藏卡片">${hidden ? "显示" : "隐藏"}</button>
+        </div>
+        <div class="syfe-start__dash-title">${esc(def.title)}${hint}</div>
+        ${def.body()}
+    </div>`;
+}
+
 /** 渲染「今日概览」分区；数据异步补齐（缓存命中时直接出数）。 */
 export function startDashboardSectionHTML(plugin?: any): string {
-    const s = cached;
     void refreshDashboardStats(plugin);
     if (!randomDoc) void refreshRandomDoc();
+    const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
+    const cards = loadDashLayout()
+        .map(item => {
+            const def = byKey.get(item.key);
+            return def ? dashCardHTML(def, item.hidden) : "";
+        })
+        .join("");
     return `<section class="syfe-start__section" data-section="dashboard">
         <div class="syfe-start__section-head">
             <svg><use xlink:href="#iconCalendar"></use></svg>
             <span>今日概览</span>
             <span class="syfe-start__count">${new Date().toLocaleDateString("zh-CN")}</span>
+            <span class="syfe-dash-layout-actions">
+                <button class="b3-button b3-button--text syfe-dash-layout-reset" data-dash-action="layout-reset" hidden>恢复默认</button>
+                <button class="b3-button b3-button--text syfe-dash-layout-btn" data-dash-action="layout-toggle" title="调整卡片顺序与显隐">布局</button>
+            </span>
         </div>
-        <div class="syfe-start__dash">
-            <div class="syfe-start__dash-card">
-                <div class="syfe-start__dash-title">统计</div>
-                <div class="syfe-start__dash-stats">
-                    ${statCell("syfe-dash-total", "文档总数", s ? s.total : null)}
-                    ${statCell("syfe-dash-new", "今日新建", s ? s.todayNew : null)}
-                    ${statCell("syfe-dash-updated", "今日更新", s ? s.todayUpdated : null)}
-                </div>
-            </div>
-            <div class="syfe-start__dash-card">
-                <div class="syfe-start__dash-title">最近修改</div>
-                <div class="syfe-start__dash-list" id="syfe-dash-recent">${recentRows(s)}</div>
-            </div>
-            <div class="syfe-start__dash-card">
-                <div class="syfe-start__dash-title">本周概览 <span class="syfe-start__dash-hint">周一起算</span></div>
-                <div id="syfe-dash-week">${weekStatsHTML(s)}</div>
-            </div>
-            <div class="syfe-start__dash-card">
-                <div class="syfe-start__dash-title">内容统计 <span class="syfe-start__dash-hint">全库内容块</span></div>
-                <div id="syfe-dash-blocks">${blockStatsHTML(s)}</div>
-            </div>
-            <div class="syfe-start__dash-card">
-                <div class="syfe-start__dash-title">随机回顾 <span class="syfe-start__dash-hint">Hearth Random</span></div>
-                <div id="syfe-dash-random">${randomCardHTML(randomDoc)}</div>
-            </div>
-            <div class="syfe-start__dash-card">
-                <div class="syfe-start__dash-title">标签云 <span class="syfe-start__dash-hint">原生标签 TOP</span></div>
-                <div id="syfe-dash-tags">${tagCloudHTML(s)}</div>
-            </div>
-            <div class="syfe-start__dash-card">
-                <div class="syfe-start__dash-title">快捷入口</div>
-                <div class="syfe-start__dash-actions">
-                    <button class="b3-button b3-button--outline" data-dash-action="property-query">属性查询</button>
-                    <button class="b3-button b3-button--outline" data-dash-action="daily-log">每日记录</button>
-                    <button class="b3-button b3-button--outline" data-dash-action="snapshot">库快照</button>
-                    <button class="b3-button b3-button--outline" data-dash-action="random">随机一篇</button>
-                </div>
-            </div>
-            <div class="syfe-start__dash-card">
-                <div class="syfe-start__dash-title">每日记录 <span class="syfe-start__dash-hint">Momentum 今日摘要</span></div>
-                <div id="syfe-dash-dlog" data-dash-action="daily-log" class="syfe-start__dlog-wrap">统计中…</div>
-            </div>
-            <div class="syfe-start__dash-card">
-                <div class="syfe-start__dash-title">待办 <span class="syfe-start__dash-hint">TASK 未完成</span></div>
-                <div id="syfe-dash-tasks" class="syfe-start__dash-list">${taskCardHTML()}</div>
-            </div>
-            <div class="syfe-start__dash-card syfe-start__dash-card--wide">
-                <div class="syfe-start__dash-title">活动热力图 <span class="syfe-start__dash-hint">近 12 周新建文档</span></div>
-                <div id="syfe-dash-heat">${heatmapHTML(s)}</div>
-            </div>
-        </div>
+        <div class="syfe-start__dash">${cards}</div>
     </section>`;
 }
 
@@ -398,6 +534,49 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
     const actionEl = (e.target as HTMLElement).closest("[data-dash-action]") as HTMLElement | null;
     if (actionEl) {
         const action = actionEl.dataset.dashAction || "";
+        if (action === "layout-toggle") {
+            const section = actionEl.closest(".syfe-start__section");
+            const dash = section?.querySelector(".syfe-start__dash") as HTMLElement | null;
+            if (!dash) return true;
+            const editing = !dash.classList.contains("is-editing");
+            dash.classList.toggle("is-editing", editing);
+            actionEl.textContent = editing ? "完成" : "布局";
+            const reset = section?.querySelector('[data-dash-action="layout-reset"]') as HTMLElement | null;
+            if (reset) reset.hidden = !editing;
+            return true;
+        }
+        if (action === "layout-reset") {
+            const root = actionEl.closest(".syfe-start__section")?.querySelector(".syfe-start__dash") as HTMLElement | null;
+            if (!root) return true;
+            for (const item of defaultDashLayout()) {
+                const card = root.querySelector(`[data-dash-card="${item.key}"]`) as HTMLElement | null;
+                if (!card) continue;
+                card.dataset.hidden = "false";
+                const hideBtn = card.querySelector('[data-dash-action="dash-hide"]') as HTMLElement | null;
+                if (hideBtn) hideBtn.textContent = "隐藏";
+                root.appendChild(card);
+            }
+            saveDashLayoutFromDom();
+            return true;
+        }
+        if (action === "dash-up" || action === "dash-down" || action === "dash-hide") {
+            const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
+            const root = card?.parentElement;
+            if (!card || !root) return true;
+            if (action === "dash-hide") {
+                const hidden = card.dataset.hidden === "true";
+                card.dataset.hidden = hidden ? "false" : "true";
+                actionEl.textContent = hidden ? "隐藏" : "显示";
+            } else if (action === "dash-up") {
+                const prev = card.previousElementSibling as HTMLElement | null;
+                if (prev?.hasAttribute("data-dash-card")) root.insertBefore(card, prev);
+            } else {
+                const next = card.nextElementSibling as HTMLElement | null;
+                if (next?.hasAttribute("data-dash-card")) root.insertBefore(next, card);
+            }
+            saveDashLayoutFromDom();
+            return true;
+        }
         if (action === "random") {
             void (async () => {
                 try {
@@ -421,7 +600,8 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
         const langKey = action === "property-query" ? "openPropertyQuery"
             : action === "daily-log" ? "openDailyLog"
                 : action === "snapshot" ? "openVaultSnapshot"
-                    : action === "tag-center" ? "openNativeTagCenter" : "";
+                    : action === "tag-center" ? "openNativeTagCenter"
+                        : action === "open-countdown" ? "openPlanner" : "";
         if (langKey) {
             try {
                 (plugin?.commands || []).find((c: any) => c.langKey === langKey)?.callback?.();
