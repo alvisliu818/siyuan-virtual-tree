@@ -31,7 +31,7 @@ import {parseTaskQuickText} from "../planner/planner-ai";
 import {goalProgress} from "../planner/stats";
 import {bindTimerTarget, pauseTimer, resetTimer, startTimer, stopAndRecord, timerSnapshot} from "../planner/timer";
 import {runDatacoreQuery, runDatacoreScript, dcListHTML, type DatacoreLanguage} from "./datacore-query";
-import {listPluginCommands, rankCommands, runPluginCommand} from "./command-registry";
+import {getCommandHost, listPluginCommands, rankCommands, runPluginCommand} from "./command-registry";
 import {resolveInstant, type InstantAnswer} from "./instant-answer";
 import {normalizeTag, getNativeTags} from "./siyuan-tags";
 import {dailyLogStreak, listDailyLogs} from "./daily-log";
@@ -649,6 +649,7 @@ function launchpadInnerHTML(editingItem?: LaunchpadItem): string {
     const colsRaw = Number(readLS(LS.launchpadCols, "4"));
     const cols = LAUNCHPAD_COLS.includes(colsRaw) ? colsRaw : 4;
     const formOpen = !!editingItem;
+    const commands = listPluginCommands(getCommandHost());
     const kindIcon = (kind: string) => kind === "link" ? "🔗" : kind === "command" ? "⌘" : kind === "folder" ? "📁" : "📝";
     const grid = items.length
         ? items.map(it => `<div class="syfe-extra-lp-item syfe-extra-lp-item--${escAttr(it.color)}" style="grid-column:span ${it.colSpan};grid-row:span ${it.rowSpan}" data-lp-item="${escAttr(it.id)}" title="${escAttr(it.value)}">
@@ -674,13 +675,14 @@ function launchpadInnerHTML(editingItem?: LaunchpadItem): string {
     <div class="syfe-extra-lp-form" id="syfe-extra-lp-form"${formOpen ? "" : " hidden"}>
         <input class="b3-text-field" data-extra-field="lpLabel" placeholder="显示标签（留空用目标值）" value="${escAttr(edit?.label || "")}">
         <select class="b3-select" data-extra-field="lpKind">${LAUNCHPAD_KINDS.map(([id, label]) => `<option value="${id}"${edit?.kind === id ? " selected" : ""}>${label}</option>`).join("")}</select>
-        <input class="b3-text-field fn__flex-1" data-extra-field="lpValue" placeholder="URL / 笔记路径或块 ID / 命令 langKey / 文件夹路径" value="${escAttr(edit?.value || "")}">
+        <input class="b3-text-field fn__flex-1" data-extra-field="lpValue" list="syfe-extra-lp-cmdlist" placeholder="URL / 笔记路径或块 ID / 命令 langKey（可从下拉选） / 文件夹路径" value="${escAttr(edit?.value || "")}">
         <select class="b3-select" data-extra-field="lpColor">${LAUNCHPAD_COLORS.map(([id, label]) => `<option value="${id}"${(edit?.color || "default") === id ? " selected" : ""}>${label}</option>`).join("")}</select>
         <label>列宽 <select class="b3-select" data-extra-field="lpColSpan">${[1, 2, 3, 4].map(n => `<option value="${n}"${(edit?.colSpan || 1) === n ? " selected" : ""}>${n}</option>`).join("")}</select></label>
         <label>行高 <select class="b3-select" data-extra-field="lpRowSpan">${[1, 2].map(n => `<option value="${n}"${(edit?.rowSpan || 1) === n ? " selected" : ""}>${n}</option>`).join("")}</select></label>
         <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="launchpad-save">${edit ? "保存修改" : "保存入口"}</button>
         <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="launchpad-cancel">取消</button>
     </div>
+    <datalist id="syfe-extra-lp-cmdlist">${commands.map(c => `<option value="${escAttr(c.langKey)}">${esc(c.name)}</option>`).join("")}</datalist>
     <div class="syfe-extra-lp-grid" style="--lp-cols:${cols}">${grid}</div>`;
 }
 
@@ -3100,10 +3102,16 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         }
         const items = readLaunchpadItems();
         const prev = launchpadEditingId ? items.find(it => it.id === launchpadEditingId) : undefined;
+        const kind = (["link", "note", "command", "folder"].includes(val("lpKind")) ? val("lpKind") : "link") as LaunchpadKind;
+        let label = val("lpLabel");
+        if (!label && kind === "command") {
+            const cmd = listPluginCommands(plugin).find(c => c.langKey === value);
+            if (cmd) label = cmd.name;
+        }
         const item: LaunchpadItem = {
             id: prev?.id || `lp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-            label: val("lpLabel") || value,
-            kind: (["link", "note", "command", "folder"].includes(val("lpKind")) ? val("lpKind") : "link") as LaunchpadKind,
+            label: label || value,
+            kind,
             value,
             color: LAUNCHPAD_COLORS.some(([c]) => c === val("lpColor")) ? val("lpColor") : "default",
             colSpan: Math.max(1, Math.min(4, Number(val("lpColSpan")) || 1)),

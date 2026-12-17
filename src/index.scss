@@ -24434,3 +24434,54 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
     .syfe-extra-tplcfg__row [data-f="pattern"] { grid-column: 1; }
     .syfe-extra-tplcfg__del { grid-column: 2; grid-row: 1; align-self: start; }
 }
+
+/* ===== 0.6.138 多视图排序/拆分与 Quick switcher 搜索栏引擎 ===== */
+.syfe-dash-views-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+}
+.syfe-dash-views-check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    cursor: pointer;
+}
+.syfe-dash-views-check span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-dash-views-check em {
+    font-style: normal;
+    font-size: 10px;
+    opacity: 0.65;
+    margin-left: 4px;
+}
+.syfe-dash-views-active {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    opacity: 0.8;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.syfe-dash-views-moves { display: flex; gap: 2px; }
+.syfe-dash-views-move {
+    border: none;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.6;
+    cursor: pointer;
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-size: 12px;
+}
+.syfe-dash-views-move:hover { opacity: 1; background: var(--b3-list-hover); }
+.syfe-dash-views-tools { display: flex; justify-content: flex-end; margin-top: 6px; }

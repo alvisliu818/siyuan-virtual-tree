@@ -28,6 +28,7 @@ import {
 import {cachedIcsEvents} from "../utils/hearth-extra-feeds";
 import {isMobileFrontend} from "../utils/platform";
 import {isExternalCallsDisabled, isRemoteHttpUrl, loadPrivacySettings, savePrivacySettings} from "../utils/privacy-settings";
+import {loadStartSearchEngine, saveStartSearchEngine, type StartSearchEngine} from "../utils/start-search-mode";
 
 interface DashTaskRow {
     text: string;
@@ -3292,6 +3293,7 @@ function openDashAppearanceDialog(plugin: any): void {
     const globalSearchHide = loadDashGlobalSearchDefault() === "hide";
     const mobileCfg = loadDashMobileSettings();
     const privacyCfg = loadPrivacySettings();
+    const searchEngineCfg = loadStartSearchEngine();
     const dlg = new Dialog({
         title: "面板外观（背景与毛玻璃）",
         width: "500px",
@@ -3369,6 +3371,11 @@ function openDashAppearanceDialog(plugin: any): void {
             </select></label>
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-mobilefullsearch"${mobileCfg.fullSearch ? " checked" : ""}><span>窄屏 / 移动端全宽搜索（搜索框独占一行，自定义按钮缩为图标）</span></label>
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-mobilesearchonly"${mobileCfg.searchOnly ? " checked" : ""}><span>移动端搜索模式（只保留搜索区与操作栏，隐藏下方仪表盘）</span></label>
+            <label class="syfe-clock-setting"><span>搜索匹配引擎</span><select class="b3-select" id="syfe-dap-searchengine">
+                <option value="index"${searchEngineCfg === "index" ? " selected" : ""}>索引搜索（默认：文件名筛选 + 正文块）</option>
+                <option value="switcher"${searchEngineCfg === "switcher" ? " selected" : ""}>Quick switcher（仅文件：路径模糊 + frontmatter 别名）</option>
+            </select></label>
+            <div class="syfe-clock-setting-hint">Quick switcher 按完整路径子序列模糊匹配文件名与目录，并支持 frontmatter 的 aliases / alias；不查询正文，适合按记忆中的路径或别名直接跳转。> 命令、# 标签、属性与网页搜索入口仍照常可用。</div>
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-disableexternal"${privacyCfg.disableExternalCalls ? " checked" : ""}><span>禁用外部网络调用（联网卡片、汇率、词典、网页嵌入与外链图片/图标全部停用；本地功能不受影响）</span></label>
             <div class="syfe-dap-sep">网格布局</div>
             <label class="syfe-clock-setting"><span>网格列数</span><input type="number" class="b3-text-field" id="syfe-dap-columns" min="1" max="4" step="1" value="${cur.columns}" style="width:90px"><span>列（宽卡仍跨满整行）</span></label>
@@ -3485,6 +3492,7 @@ function openDashAppearanceDialog(plugin: any): void {
         savePrivacySettings({
             disableExternalCalls: (root.querySelector("#syfe-dap-disableexternal") as HTMLInputElement | null)?.checked === true,
         });
+        saveStartSearchEngine(((root.querySelector("#syfe-dap-searchengine") as HTMLSelectElement | null)?.value as StartSearchEngine) || "index");
         savePanelsState(st);
         dlg.destroy();
         rerenderDashboardSection(plugin);
@@ -3631,14 +3639,20 @@ function openDashCardViewsDialog(plugin: any, primaryKey: string): void {
         title: `多视图卡片 · ${primaryDef.title}`,
         width: "460px",
         content: `<div class="b3-dialog__content syfe-clock-settings syfe-dash-views-dialog">
-            <div class="syfe-dap-sep">当前视图（取消勾选可恢复为独立卡片）</div>
-            <div class="syfe-dash-views-list">
+            <div class="syfe-dap-sep">当前视图（可排序、取消勾选可拆分回独立卡片）</div>
+            <div class="syfe-dash-views-list" id="syfe-dcv-list">
                 ${current.map(k => {
                     const def = byKey.get(k);
                     const isPrimary = k === primaryKey;
-                    return `<label class="syfe-dash-views-item"><input type="checkbox" ${isPrimary ? "checked disabled" : `checked data-dcv-remove="${esc(k)}"`}><span>${esc(def?.title || k)}${isPrimary ? " <em>主视图</em>" : ""}</span></label>`;
+                    const isActive = isPrimary ? (!item.activeView || item.activeView === k) : item.activeView === k;
+                    return `<div class="syfe-dash-views-item${isPrimary ? " is-primary" : ""}" data-view-key="${esc(k)}">
+                        <label class="syfe-dash-views-check"><input type="checkbox" ${isPrimary ? "checked disabled" : `checked data-dcv-remove="${esc(k)}"`}><span>${esc(def?.title || k)}${isPrimary ? " <em>主视图</em>" : ""}</span></label>
+                        <label class="syfe-dash-views-active" title="设为默认显示的视图"><input type="radio" name="syfe-dcv-active" value="${esc(k)}"${isActive ? " checked" : ""}><span>默认</span></label>
+                        ${isPrimary ? "" : `<span class="syfe-dash-views-moves"><button type="button" class="syfe-dash-views-move" data-dcv-move="up" title="上移">↑</button><button type="button" class="syfe-dash-views-move" data-dcv-move="down" title="下移">↓</button></span>`}
+                    </div>`;
                 }).join("")}
             </div>
+            <div class="syfe-dash-views-tools"><button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-dcv-splitall">拆分全部为独立卡片</button></div>
             <div class="syfe-dap-sep">把其他卡片并入本卡片</div>
             <select class="b3-select syfe-dash-views-add" id="syfe-dcv-add" multiple size="7">
                 ${available.map(def => `<option value="${esc(def.key)}">${esc(def.title)}${def.hint ? ` · ${esc(def.hint)}` : ""}</option>`).join("") || `<option disabled>没有可合并的独立卡片</option>`}
@@ -3666,16 +3680,36 @@ function openDashCardViewsDialog(plugin: any, primaryKey: string): void {
         </div>`,
     });
     const root = dlg.element;
+    const viewsList = root.querySelector("#syfe-dcv-list");
+    viewsList?.addEventListener("click", (ev) => {
+        const btn = (ev.target as HTMLElement | null)?.closest?.("[data-dcv-move]") as HTMLElement | null;
+        if (!btn) return;
+        const row = btn.closest(".syfe-dash-views-item") as HTMLElement | null;
+        if (!row) return;
+        if (btn.dataset.dcvMove === "up") {
+            const prev = row.previousElementSibling as HTMLElement | null;
+            if (prev && !prev.classList.contains("is-primary")) viewsList?.insertBefore(row, prev);
+        } else {
+            const next = row.nextElementSibling as HTMLElement | null;
+            if (next) viewsList?.insertBefore(next, row);
+        }
+    });
+    root.querySelector("#syfe-dcv-splitall")?.addEventListener("click", () => {
+        root.querySelectorAll<HTMLInputElement>("[data-dcv-remove]").forEach(el => { el.checked = false; });
+    });
     root.querySelector("#syfe-dcv-cancel")?.addEventListener("click", () => dlg.destroy());
     root.querySelector("#syfe-dcv-save")?.addEventListener("click", () => {
         const removeKeys = Array.from(root.querySelectorAll<HTMLInputElement>("[data-dcv-remove]:not(:checked)")).map(el => el.dataset.dcvRemove || "");
         const addSel = root.querySelector("#syfe-dcv-add") as HTMLSelectElement | null;
         const addKeys = addSel ? Array.from(addSel.selectedOptions).map(o => o.value).filter(Boolean) : [];
+        const orderedKeys = Array.from(root.querySelectorAll<HTMLElement>("#syfe-dcv-list [data-view-key]"))
+            .map(el => el.dataset.viewKey || "")
+            .filter(k => k && byKey.has(k));
         const cur = loadPanelsState();
         const cp = activeDashPanel(cur);
         const target = cp.cards.find(c => c.key === primaryKey);
         if (!target) return;
-        let views = (target.views && target.views.length ? target.views : [primaryKey]).filter(k => k === primaryKey || !removeKeys.includes(k));
+        let views = orderedKeys.filter(k => k === primaryKey || !removeKeys.includes(k));
         if (!views.includes(primaryKey)) views.unshift(primaryKey);
         for (const rk of removeKeys) {
             if (!byKey.has(rk) || rk === primaryKey) continue;
@@ -3714,12 +3748,15 @@ function openDashCardViewsDialog(plugin: any, primaryKey: string): void {
         const vsStyle = (root.querySelector("#syfe-dcv-style") as HTMLSelectElement | null)?.value || "tabs";
         const vsRotate = Number((root.querySelector("#syfe-dcv-rotate") as HTMLInputElement | null)?.value || 0);
         const vsSwipe = !!(root.querySelector("#syfe-dcv-swipe") as HTMLInputElement | null)?.checked;
+        const activeSel = root.querySelector<HTMLInputElement>('input[name="syfe-dcv-active"]:checked')?.value || primaryKey;
         if (views.length > 1) {
             target.views = views;
             if (vsPos === "corner" || vsPos === "hidden") target.viewSwitcher = vsPos; else delete target.viewSwitcher;
             if (vsStyle === "dots" || vsStyle === "select") target.viewStyle = vsStyle; else delete target.viewStyle;
             if (Number.isFinite(vsRotate) && vsRotate >= 3) target.viewRotate = Math.min(120, Math.round(vsRotate)); else delete target.viewRotate;
             if (vsSwipe) target.viewSwipe = true; else delete target.viewSwipe;
+            if (activeSel && activeSel !== primaryKey && views.includes(activeSel)) target.activeView = activeSel;
+            else delete target.activeView;
         } else {
             delete target.views;
             delete target.activeView;
@@ -3728,7 +3765,6 @@ function openDashCardViewsDialog(plugin: any, primaryKey: string): void {
             delete target.viewRotate;
             delete target.viewSwipe;
         }
-        if (target.activeView && !views.includes(target.activeView)) delete target.activeView;
         savePanelsState(cur);
         dlg.destroy();
         rerenderDashboardSection(plugin);
