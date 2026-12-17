@@ -6,7 +6,7 @@
 //  - 连接模式：依次点击源/目标节点创建贝塞尔连线与箭头；点连线选中后 Delete 删除；
 //  - 多选（Shift/Ctrl/Cmd）、整组拖动、删除、颜色选择、缩放/平移/适应窗口；
 //  - 自动保存 + Ctrl/Cmd+S 显式保存，保留 JSON 中未知字段。
-import {Dialog, showMessage} from "siyuan";
+import {Dialog, Menu, showMessage} from "siyuan";
 import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {CANVAS_TAB_TYPE} from "../constants";
@@ -142,10 +142,35 @@ function staticNodeLabel(node: CanvasNode): string {
     return (node.text || "文本").split("\n")[0].slice(0, 24) || "文本";
 }
 
+/** 非分组节点中心点是否落在分组矩形内（用于分组拖动、折叠与演示分页）。 */
+function canvasNodeInsideGroup(group: CanvasNode, node: CanvasNode): boolean {
+    if (group.id === node.id || node.type === "group") return false;
+    const cx = node.x + node.width / 2;
+    const cy = node.y + node.height / 2;
+    return cx >= group.x && cx <= group.x + group.width && cy >= group.y && cy <= group.y + group.height;
+}
+
+/** 折叠分组内部被隐藏的普通节点 id 集合（节点仍保留在 JSON 中，展开即恢复）。 */
+export function hiddenCanvasNodeIds(data: CanvasData): Set<string> {
+    const hidden = new Set<string>();
+    for (const group of data.nodes) {
+        if (group.type !== "group" || !group.collapsed) continue;
+        if (Array.isArray(group.collapsedChildren)) {
+            for (const id of group.collapsedChildren) hidden.add(String(id));
+        } else {
+            for (const node of data.nodes) {
+                if (canvasNodeInsideGroup(group, node)) hidden.add(node.id);
+            }
+        }
+    }
+    return hidden;
+}
+
 /** 演示模式分页：有分组时每个分组一页（含中心点在组内的节点），未分组的节点各占一页。 */
 export function buildCanvasSlides(data: CanvasData): CanvasSlide[] {
+    const hidden = hiddenCanvasNodeIds(data);
     const groups = data.nodes.filter((n) => n.type === "group").sort((a, b) => a.y - b.y || a.x - b.x);
-    const regular = data.nodes.filter((n) => n.type !== "group");
+    const regular = data.nodes.filter((n) => n.type !== "group" && !hidden.has(n.id));
     if (!groups.length) {
         return regular.length ? [{title: "画布", nodeIds: regular.map((n) => n.id)}] : [];
     }
@@ -217,16 +242,18 @@ function xmlEsc(value: unknown): string {
 /** 把画布导出为独立 SVG（文本使用 foreignObject，浏览器可直接打开/打印）。 */
 export function buildCanvasSVG(data: CanvasData): string {
     const pad = 48;
-    if (!data.nodes.length) {
+    const hidden = hiddenCanvasNodeIds(data);
+    const visibleNodes = data.nodes.filter((n) => !hidden.has(n.id));
+    if (!visibleNodes.length) {
         return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#ffffff"/><text x="320" y="180" text-anchor="middle" fill="#8a8f98" font-family="sans-serif" font-size="16">空画布</text></svg>`;
     }
-    const minX = Math.min(...data.nodes.map((n) => n.x)) - pad;
-    const minY = Math.min(...data.nodes.map((n) => n.y)) - pad;
-    const maxX = Math.max(...data.nodes.map((n) => n.x + n.width)) + pad;
-    const maxY = Math.max(...data.nodes.map((n) => n.y + n.height)) + pad;
+    const minX = Math.min(...visibleNodes.map((n) => n.x)) - pad;
+    const minY = Math.min(...visibleNodes.map((n) => n.y)) - pad;
+    const maxX = Math.max(...visibleNodes.map((n) => n.x + n.width)) + pad;
+    const maxY = Math.max(...visibleNodes.map((n) => n.y + n.height)) + pad;
     const width = Math.max(1, maxX - minX);
     const height = Math.max(1, maxY - minY);
-    const idMap = new Map(data.nodes.map((n) => [n.id, n]));
+    const idMap = new Map(visibleNodes.map((n) => [n.id, n]));
     const markers: string[] = [];
     const edges: string[] = [];
     let markerSeq = 0;
@@ -251,7 +278,7 @@ export function buildCanvasSVG(data: CanvasData): string {
             edges.push(`<text x="${geom.mx}" y="${geom.my - 6}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="${xmlEsc(stroke)}" stroke="#ffffff" stroke-width="3" paint-order="stroke">${xmlEsc(edge.label)}</text>`);
         }
     }
-    const ordered = [...data.nodes].sort((a, b) => (a.type === "group" ? 0 : 1) - (b.type === "group" ? 0 : 1));
+    const ordered = [...visibleNodes].sort((a, b) => (a.type === "group" ? 0 : 1) - (b.type === "group" ? 0 : 1));
     const nodes: string[] = [];
     for (const n of ordered) {
         const color = nodeColor(n.color);
@@ -423,6 +450,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="add-group" title="新建分组（有选中节点时包围它们）">+ 分组</button>
         <button class="b3-button b3-button--text" data-canvas-act="connect" title="连接模式：依次点击源节点和目标节点">连接</button>
         <button class="b3-button b3-button--text" data-canvas-act="delete" title="删除选中节点或连线（Delete）">删除</button>
+        <button class="b3-button b3-button--text" data-canvas-act="duplicate" title="复制选中节点及它们之间的连线（Ctrl+D）">复制节点</button>
+        <button class="b3-button b3-button--text" data-canvas-act="snap" title="拖动 / 新建 / 缩放时吸附 24px 网格">吸附网格</button>
         <span class="syfe-canvas__sep"></span>
         <select class="b3-select syfe-canvas__color" data-canvas-act="color" title="给选中节点/连线上色">
             ${COLOR_PRESETS.map((c) => `<option value="${c.id}">${c.label}</option>`).join("")}
@@ -480,6 +509,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const startArrowBtn = this.element.querySelector('[data-canvas-act="edge-start-arrow"]') as HTMLButtonElement;
             const endArrowBtn = this.element.querySelector('[data-canvas-act="edge-end-arrow"]') as HTMLButtonElement;
             const nodeShapeSel = this.element.querySelector('[data-canvas-act="node-shape"]') as HTMLSelectElement;
+            const snapBtn = this.element.querySelector('[data-canvas-act="snap"]') as HTMLButtonElement;
 
             let parsed = normalizeCanvas({});
             let data: CanvasData = parsed.data;
@@ -492,6 +522,17 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             let connectMode = false;
             let connectFrom: string | null = null;
             let dirty = false;
+            let gridSnap = (() => {
+                try { return localStorage.getItem("syfe-canvas-snap-v1") === "1"; } catch { return false; }
+            })();
+            const GRID = 24;
+            const snapVal = (value: number) => gridSnap ? Math.round(value / GRID) * GRID : Math.round(value);
+            const syncSnapBtn = () => {
+                if (!snapBtn) return;
+                snapBtn.classList.toggle("is-active", gridSnap);
+                snapBtn.title = gridSnap ? "已开启 24px 网格吸附（点击关闭）" : "拖动 / 新建 / 缩放时吸附 24px 网格";
+            };
+            syncSnapBtn();
             let saveTimer: number | undefined;
             let disposed = false;
             const nodeEls = new Map<string, HTMLElement>();
@@ -548,6 +589,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             const nodeById = (id: string) => data.nodes.find((n) => n.id === id);
+            const hiddenIdsNow = () => hiddenCanvasNodeIds(data);
 
             const sidePoint = (n: CanvasNode, side: string) => {
                 switch (side) {
@@ -566,10 +608,11 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
 
             const renderEdges = () => {
                 edgeLayer.innerHTML = "";
+                const hidden = hiddenIdsNow();
                 for (const edge of data.edges) {
                     const a = nodeById(edge.fromNode);
                     const b = nodeById(edge.toNode);
-                    if (!a || !b) continue;
+                    if (!a || !b || hidden.has(a.id) || hidden.has(b.id)) continue;
                     const geom = edgeGeometry(a, b, edge);
                     const d = geom.d;
                     const color = nodeColor(edge.color) || "var(--b3-border-color, #9aa0a6)";
@@ -630,7 +673,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
 
             const renderNodeBody = (node: CanvasNode): string => {
                 if (node.type === "group") {
-                    return `<div class="syfe-canvas__group-label">${escapeHtml(node.label || "分组")}</div>`;
+                    const count = node.collapsed && Array.isArray(node.collapsedChildren)
+                        ? node.collapsedChildren.length
+                        : data.nodes.filter((n) => n.type !== "group" && canvasNodeInsideGroup(node, n)).length;
+                    return `<div class="syfe-canvas__group-label"><button class="syfe-canvas__collapse" data-collapse-group="${escapeHtml(node.id)}" title="${node.collapsed ? "展开分组" : "折叠分组"}">${node.collapsed ? "▸" : "▾"}</button><span class="syfe-canvas__group-title">${escapeHtml(node.label || "分组")}</span>${node.collapsed ? `<span class="syfe-canvas__group-count">${count} 项</span>` : ""}</div>`;
                 }
                 if (node.type === "file") {
                     return `<div class="syfe-canvas__node-title">${escapeHtml(basename(node.file || "未指定文件"))}</div>
@@ -722,16 +768,17 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     selectedEdge = null;
                     renderAll();
                 }
-                // 拖动分组时连带拖动中心点落在分组内的节点
+                // 拖动分组时连带拖动中心点落在分组内的节点（即使分组已折叠也一起移动，保持相对位置）
                 const dragIds = new Set(selected);
                 for (const id of selected) {
                     const n = nodeById(id);
                     if (n?.type === "group") {
+                        if (n.collapsed && Array.isArray(n.collapsedChildren)) {
+                            for (const cid of n.collapsedChildren) dragIds.add(String(cid));
+                        }
                         for (const other of data.nodes) {
                             if (other.id === n.id || other.type === "group") continue;
-                            const cx = other.x + other.width / 2;
-                            const cy = other.y + other.height / 2;
-                            if (cx >= n.x && cx <= n.x + n.width && cy >= n.y && cy <= n.y + n.height) dragIds.add(other.id);
+                            if (canvasNodeInsideGroup(n, other)) dragIds.add(other.id);
                         }
                     }
                 }
@@ -750,8 +797,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     for (const [id, p] of origin) {
                         const n = nodeById(id);
                         if (!n) continue;
-                        n.x = Math.round(p.x + dx);
-                        n.y = Math.round(p.y + dy);
+                        const nx = snapVal(p.x + dx);
+                        const ny = snapVal(p.y + dy);
+                        n.x = nx;
+                        n.y = ny;
                         const el = nodeEls.get(id);
                         if (el) { el.style.left = `${n.x}px`; el.style.top = `${n.y}px`; }
                     }
@@ -771,8 +820,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 ev.preventDefault();
                 const start = {x: ev.clientX, y: ev.clientY, w: node.width, h: node.height};
                 const onMove = (e: PointerEvent) => {
-                    node.width = Math.max(80, Math.round(start.w + (e.clientX - start.x) / zoom));
-                    node.height = Math.max(48, Math.round(start.h + (e.clientY - start.y) / zoom));
+                    node.width = Math.max(80, snapVal(start.w + (e.clientX - start.x) / zoom));
+                    node.height = Math.max(48, snapVal(start.h + (e.clientY - start.y) / zoom));
                     nodeEl.style.width = `${node.width}px`;
                     nodeEl.style.height = `${node.height}px`;
                     renderEdges();
@@ -797,11 +846,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const renderNodes = () => {
                 nodeLayer.innerHTML = "";
                 nodeEls.clear();
-                // 分组永远垫在普通节点下面
-                const ordered = [...data.nodes].sort((a, b) => (a.type === "group" ? 0 : 1) - (b.type === "group" ? 0 : 1));
+                const hidden = hiddenIdsNow();
+                // 分组永远垫在普通节点下面；同类型按 data.nodes 顺序叠放（右键可上移/下移/置顶/置底）
+                const ordered = [...data.nodes]
+                    .filter((n) => !hidden.has(n.id))
+                    .sort((a, b) => (a.type === "group" ? 0 : 1) - (b.type === "group" ? 0 : 1));
                 for (const node of ordered) {
                     const el = document.createElement("div");
-                    el.className = `syfe-canvas__node syfe-canvas__node--${node.type}${selected.has(node.id) ? " is-selected" : ""}${connectFrom === node.id ? " is-connect-from" : ""}`;
+                    el.className = `syfe-canvas__node syfe-canvas__node--${node.type}${selected.has(node.id) ? " is-selected" : ""}${connectFrom === node.id ? " is-connect-from" : ""}${node.type === "group" && node.collapsed ? " is-collapsed" : ""}`;
                     el.dataset.nodeId = node.id;
                     if (node.type !== "group") el.dataset.shape = node.shape || "rectangle";
                     el.style.left = `${node.x}px`;
@@ -813,6 +865,25 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     el.innerHTML = `<div class="syfe-canvas__node-body">${renderNodeBody(node)}</div>
                         ${node.type === "group" ? "" : `<div class="syfe-canvas__resize" title="拖动缩放"></div>`}`;
                     el.addEventListener("mousedown", (ev) => beginDrag(ev, node, el));
+                    el.addEventListener("contextmenu", (ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        if (!selected.has(node.id)) {
+                            selected = new Set([node.id]);
+                            selectedEdge = null;
+                            renderAll();
+                        }
+                        const menu = new Menu("syfe-canvas-node-menu");
+                        menu.addItem({id: "duplicate", label: "复制节点", click: () => duplicateSelection()});
+                        if (node.type === "group") {
+                            menu.addItem({id: "collapse", label: node.collapsed ? "展开分组" : "折叠分组", click: () => toggleGroupCollapsed(node.id)});
+                        }
+                        menu.addItem({id: "front", label: "上移一层", click: () => reorderSelection("forward")});
+                        menu.addItem({id: "back", label: "下移一层", click: () => reorderSelection("backward")});
+                        menu.addItem({id: "top", label: "置顶", click: () => reorderSelection("top")});
+                        menu.addItem({id: "bottom", label: "置底", click: () => reorderSelection("bottom")});
+                        menu.open({x: ev.clientX, y: ev.clientY});
+                    });
                     el.addEventListener("dblclick", (ev) => {
                         ev.stopPropagation();
                         if (node.type === "text") {
@@ -830,6 +901,16 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             });
                         }
                     });
+                    const collapseBtn = el.querySelector(".syfe-canvas__collapse") as HTMLElement | null;
+                    if (collapseBtn) {
+                        collapseBtn.addEventListener("mousedown", (ev) => ev.stopPropagation());
+                        collapseBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+                        collapseBtn.addEventListener("click", (ev) => {
+                            ev.stopPropagation();
+                            ev.preventDefault();
+                            toggleGroupCollapsed(node.id);
+                        });
+                    }
                     const resize = el.querySelector(".syfe-canvas__resize") as HTMLElement | null;
                     if (resize) resize.addEventListener("pointerdown", (ev) => beginResize(ev, node, el));
                     nodeLayer.appendChild(el);
@@ -863,7 +944,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         return {x: maxX + 40, y: minY};
                     })()
                     : centerWorld(w, h);
-                const node: CanvasNode = {id: newId("n"), type, x: Math.round(pos.x), y: Math.round(pos.y), width: w, height: h, ...patch};
+                const node: CanvasNode = {id: newId("n"), type, x: snapVal(pos.x), y: snapVal(pos.y), width: w, height: h, ...patch};
                 data.nodes.push(node);
                 selected = new Set([node.id]);
                 selectedEdge = null;
@@ -889,6 +970,106 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 renderAll();
             };
 
+            /** 复制选中节点（选中分组时连同组内节点一起复制）并克隆两端都在选区内的连线，偏移 32px。 */
+            const duplicateSelection = () => {
+                if (!selected.size) return;
+                const sourceIds = new Set<string>();
+                for (const id of selected) {
+                    const n = nodeById(id);
+                    if (!n) continue;
+                    sourceIds.add(id);
+                    if (n.type === "group") {
+                        if (n.collapsed && Array.isArray(n.collapsedChildren)) {
+                            for (const cid of n.collapsedChildren) sourceIds.add(String(cid));
+                        } else {
+                            for (const other of data.nodes) {
+                                if (other.type !== "group" && canvasNodeInsideGroup(n, other)) sourceIds.add(other.id);
+                            }
+                        }
+                    }
+                }
+                const idMap = new Map<string, string>();
+                const clones: CanvasNode[] = [];
+                const offset = 32;
+                for (const id of sourceIds) {
+                    const n = nodeById(id);
+                    if (!n) continue;
+                    const cloneId = newId("n");
+                    idMap.set(id, cloneId);
+                    clones.push({...n, id: cloneId, x: Math.round(n.x + offset), y: Math.round(n.y + offset)});
+                }
+                if (!clones.length) return;
+                for (const clone of clones) {
+                    if (clone.type === "group" && clone.collapsed && Array.isArray(clone.collapsedChildren)) {
+                        clone.collapsedChildren = clone.collapsedChildren.map((id: any) => idMap.get(String(id)) || String(id));
+                    }
+                }
+                data.nodes.push(...clones);
+                for (const edge of [...data.edges]) {
+                    const from = idMap.get(edge.fromNode);
+                    const to = idMap.get(edge.toNode);
+                    if (from && to) {
+                        data.edges.push({...edge, id: newId("e"), fromNode: from, toNode: to});
+                    }
+                }
+                selected = new Set(clones.map((n) => n.id));
+                selectedEdge = null;
+                markDirty();
+                renderAll();
+            };
+
+            /** 调整选中节点叠放顺序：forward/backward 一层，top/bottom 置顶/置底。 */
+            const reorderSelection = (kind: "forward" | "backward" | "top" | "bottom") => {
+                if (!selected.size) return;
+                const ids = new Set(selected);
+                if (kind === "top" || kind === "bottom") {
+                    const picked = data.nodes.filter((n) => ids.has(n.id));
+                    const rest = data.nodes.filter((n) => !ids.has(n.id));
+                    data.nodes = kind === "top" ? [...rest, ...picked] : [...picked, ...rest];
+                } else if (kind === "forward") {
+                    for (let i = data.nodes.length - 2; i >= 0; i--) {
+                        if (ids.has(data.nodes[i].id) && !ids.has(data.nodes[i + 1].id)) {
+                            const tmp = data.nodes[i];
+                            data.nodes[i] = data.nodes[i + 1];
+                            data.nodes[i + 1] = tmp;
+                        }
+                    }
+                } else {
+                    for (let i = 1; i < data.nodes.length; i++) {
+                        if (ids.has(data.nodes[i].id) && !ids.has(data.nodes[i - 1].id)) {
+                            const tmp = data.nodes[i];
+                            data.nodes[i] = data.nodes[i - 1];
+                            data.nodes[i - 1] = tmp;
+                        }
+                    }
+                }
+                markDirty();
+                renderAll();
+            };
+
+            const toggleGroupCollapsed = (id: string) => {
+                const group = nodeById(id);
+                if (!group || group.type !== "group") return;
+                if (group.collapsed) {
+                    delete group.collapsed;
+                    if (Number.isFinite(Number(group.expandedHeight))) group.height = Number(group.expandedHeight);
+                    delete group.expandedHeight;
+                    delete group.collapsedChildren;
+                } else {
+                    const children = data.nodes
+                        .filter((n) => n.type !== "group" && canvasNodeInsideGroup(group, n))
+                        .map((n) => n.id);
+                    group.expandedHeight = group.height;
+                    group.collapsedChildren = children;
+                    group.height = Math.min(group.height, 42);
+                    group.collapsed = true;
+                }
+                selected = new Set([id]);
+                selectedEdge = null;
+                markDirty();
+                renderAll();
+            };
+
             const zoomAt = (factor: number, cx?: number, cy?: number) => {
                 const rect = stage.getBoundingClientRect();
                 const px = cx ?? rect.width / 2;
@@ -902,8 +1083,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             const fitView = () => {
-                const nodes = data.nodes.filter((n) => n.type !== "group");
-                const list = nodes.length ? nodes : data.nodes;
+                const hidden = hiddenIdsNow();
+                const visible = data.nodes.filter((n) => !hidden.has(n.id));
+                const nodes = visible.filter((n) => n.type !== "group");
+                const list = nodes.length ? nodes : visible;
                 if (!list.length) { zoom = 1; panX = 0; panY = 0; applyTransform(); return; }
                 const minX = Math.min(...list.map((n) => n.x));
                 const minY = Math.min(...list.map((n) => n.y));
@@ -1115,6 +1298,13 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 renderAll();
             });
             bindAct("delete", () => deleteSelection());
+            bindAct("duplicate", () => duplicateSelection());
+            bindAct("snap", () => {
+                gridSnap = !gridSnap;
+                try { localStorage.setItem("syfe-canvas-snap-v1", gridSnap ? "1" : "0"); } catch { /* ignore */ }
+                syncSnapBtn();
+                showMessage(gridSnap ? "已开启 24px 网格吸附" : "已关闭网格吸附", 1200, "info");
+            });
             bindAct("zoom-in", () => zoomAt(1.2));
             bindAct("zoom-out", () => zoomAt(1 / 1.2));
             bindAct("fit", () => fitView());
@@ -1235,6 +1425,12 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 }
                 const tag = (ev.target as HTMLElement)?.tagName;
                 if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
+                if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "d") {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    duplicateSelection();
+                    return;
+                }
                 if (ev.key === "Delete" || ev.key === "Backspace") {
                     if (selected.size || selectedEdge) {
                         ev.preventDefault();
