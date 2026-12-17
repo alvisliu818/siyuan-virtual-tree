@@ -4538,6 +4538,174 @@ button.syfe-editor__arrow--exp:hover {
     color: var(--b3-theme-on-surface);
 }
 
+.syfe-start__dash-time.is-overdue {
+    color: var(--b3-theme-error, #e0574a);
+    font-weight: 600;
+}
+
+.syfe-start__todayplan-list {
+    margin-top: 8px;
+}
+
+/* Hearth 月历卡（Mini calendar） */
+.syfe-minical__head {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-bottom: 4px;
+}
+
+.syfe-minical__head .b3-button {
+    height: 20px;
+    min-height: 0;
+    padding: 0 5px;
+    font-size: 14px;
+    line-height: 1;
+}
+
+.syfe-minical__label {
+    flex: 1;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--b3-theme-on-background);
+}
+
+.syfe-minical__head .syfe-minical__today {
+    font-size: 11px;
+}
+
+.syfe-minical__week,
+.syfe-minical__grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 2px;
+}
+
+.syfe-minical__week span {
+    padding-bottom: 2px;
+    text-align: center;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-minical__blank {
+    height: 26px;
+}
+
+.syfe-minical__day {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 26px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--b3-border-radius-b);
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    font-size: 11px;
+    cursor: pointer;
+
+    &:hover {
+        background: var(--b3-theme-surface);
+    }
+}
+
+.syfe-minical__day--l1 {
+    background: var(--b3-theme-primary-lightest, #d8e8ff);
+}
+
+.syfe-minical__day--l2 {
+    background: var(--b3-theme-primary-light, #98c5ff);
+}
+
+.syfe-minical__day--l3 {
+    background: var(--b3-theme-primary, #3478f6);
+    color: #fff;
+}
+
+.syfe-minical__day.is-today {
+    border-color: var(--b3-theme-primary);
+    font-weight: 700;
+}
+
+.syfe-minical__logdot {
+    position: absolute;
+    left: 3px;
+    bottom: 3px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: #f5a623;
+}
+
+.syfe-minical__legend {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 5px;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-minical__legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.syfe-minical__legend-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+}
+
+.syfe-minical__legend-dot--log {
+    background: #f5a623;
+}
+
+.syfe-minical__legend-dot--act {
+    background: var(--b3-theme-primary, #3478f6);
+}
+
+/* Hearth 速记卡（jot-down） */
+.syfe-start__scratch {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.syfe-start__scratch-input {
+    width: 100%;
+    min-height: 70px;
+    box-sizing: border-box;
+    resize: vertical;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.syfe-start__scratch-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.syfe-start__scratch-status {
+    font-size: 10px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.7;
+}
+
+.syfe-start__scratch-foot .b3-button {
+    height: 20px;
+    min-height: 0;
+    padding: 0 6px;
+    font-size: 11px;
+}
+
 /* 固定区:网格卡片 */
 .syfe-start__grid {
     display: grid;

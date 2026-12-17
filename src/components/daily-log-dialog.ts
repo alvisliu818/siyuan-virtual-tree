@@ -88,7 +88,7 @@ function metricTrend(
         </svg></div>`;
 }
 
-export function openDailyLogDialog(plugin: Plugin | any): void {
+export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): void {
     let range: number = RANGE_OPTIONS[0];
     let entries: DailyLogEntry[] = [];
     let chartMetric: ChartView = "weight";
@@ -294,8 +294,9 @@ export function openDailyLogDialog(plugin: Plugin | any): void {
     });
 
     void reload().then(() => {
-        loadDate(todayKeyOf());
-        // 今天没记录时留空表单，日期顺手归到今天
-        if (!entries.some(e => e.date === todayKeyOf())) fillForm(undefined);
+        const target = /^\d{4}-\d{2}-\d{2}$/.test(initialDate || "") ? initialDate! : todayKeyOf();
+        loadDate(target);
+        // 目标日期没记录时留空表单，日期顺手归到目标日
+        if (!entries.some(e => e.date === target)) fillForm(undefined);
     });
 }

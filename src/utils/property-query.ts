@@ -52,7 +52,10 @@ export interface PropertyQuery {
     from?: string;
     /** OR 分组：组内 AND，组间 OR */
     conditionGroups: QueryCondition[][];
+    /** 第一排序键（兼容旧调用方）；完整排序键见 sorts */
     sort?: {field: string; desc: boolean};
+    /** SORT 支持多个排序键，按书写顺序依次比较 */
+    sorts?: Array<{field: string; desc: boolean}>;
     limit: number;
     raw: string;
     /** GROUP BY 的字段或表达式；有值时按组出一行 */
@@ -61,6 +64,8 @@ export interface PropertyQuery {
     flatten?: {field: string; alias?: string};
     /** CALENDAR 使用的日期字段 */
     calendarField?: string;
+    /** TABLE WITHOUT ID：显式声明不输出自动列（本实现本来就没有自动列，仅兼容语法） */
+    withoutId?: boolean;
 }
 
 export interface PropertyQueryRow {
@@ -163,9 +168,17 @@ export function parsePropertyQuery(input: string): PropertyQuery {
     const kind: QueryKind = upper === "LIST" ? "list" : upper === "TASK" ? "task" : upper === "CALENDAR" ? "calendar" : "table";
     const body = raw.slice(km[0].length).trim();
     const first = CLAUSE_RE.exec(body);
-    const head = first ? body.slice(0, first.index).trim() : body;
+    let head = first ? body.slice(0, first.index).trim() : body;
     const rest = first ? body.slice(first.index).trim() : "";
     const calendarField = kind === "calendar" ? (unquote(head) || "date") : undefined;
+    let withoutId = false;
+    if (kind === "table") {
+        const withoutM = /^WITHOUT\s+ID\b/i.exec(head);
+        if (withoutM) {
+            withoutId = true;
+            head = head.slice(withoutM[0].length).trim();
+        }
+    }
     const fields = kind === "table"
         ? parseFields(head)
         : kind === "task"
@@ -175,7 +188,7 @@ export function parsePropertyQuery(input: string): PropertyQuery {
                 : [];
     let from: string | undefined;
     let conditionGroups: QueryCondition[][] = [];
-    let sort: {field: string; desc: boolean} | undefined;
+    let sorts: Array<{field: string; desc: boolean}> = [];
     let limit = 200;
     let groupBy: string | undefined;
     let flatten: PropertyQuery["flatten"];
@@ -192,17 +205,26 @@ export function parsePropertyQuery(input: string): PropertyQuery {
     if (groupM) groupBy = groupM[1].trim();
     const whereM = /\bWHERE\s+([\s\S]+?)(?=\s+\b(FLATTEN|GROUP\s+BY|SORT|LIMIT)\b|$)/i.exec(rest);
     if (whereM) conditionGroups = parseConditions(whereM[1]);
-    const sortM = /\bSORT\s+([\s\S]+?)(?:\s+(ASC|DESC))?(?=\s+\bLIMIT\b|$)/i.exec(rest);
-    if (sortM) sort = {field: sortM[1].trim(), desc: (sortM[2] || "").toUpperCase() === "DESC"};
+    const sortM = /\bSORT\s+([\s\S]+?)(?=\s+\bLIMIT\b|$)/i.exec(rest);
+    if (sortM) {
+        for (const part of splitTopLevel(sortM[1], ",")) {
+            const item = part.trim();
+            if (!item) continue;
+            const dir = /\s+(ASC|DESC)\s*$/i.exec(item);
+            const field = (dir ? item.slice(0, dir.index) : item).trim();
+            if (field) sorts.push({field, desc: (dir?.[1] || "").toUpperCase() === "DESC"});
+        }
+    }
+    const sort = sorts[0];
     const limitM = /\bLIMIT\s+(\d+)/i.exec(rest);
     if (limitM) limit = Math.max(1, Math.min(1000, Number(limitM[1]) || 200));
-    return {kind, fields, from, conditionGroups, sort, limit, raw, groupBy, flatten, calendarField};
+    return {kind, fields, from, conditionGroups, sort, sorts, limit, raw, groupBy, flatten, calendarField, withoutId};
 }
 
 function fieldValue(note: PropertyNote, field: string): string {
     const f = String(field || "").trim();
     const lower = f.toLowerCase();
-    if (lower === "file.name" || lower === "name" || lower === "title") return note.title;
+    if (lower === "file.name" || lower === "name" || lower === "title" || lower === "file.link" || lower === "link") return note.title;
     if (lower === "file.path" || lower === "path") return note.path;
     if (lower === "file.tags" || lower === "tags" || lower === "tag") return note.tags.join(", ");
     if (lower === "file.mtime" || lower === "updated" || lower === "mtime") return note.updated;
@@ -398,6 +420,18 @@ function cellForField(field: QueryField, notes: PropertyNote[]): string {
     return valueOf(first, field.key);
 }
 
+/** 排序键可以是表达式列/别名，也可以是普通字段。 */
+function sortValueOf(note: PropertyNote, query: PropertyQuery, field: string): string {
+    const match = query.fields.find(f => f.key === field || f.label === field);
+    if (match) return match.expr ? toText(evalExpression(match.expr, exprContext(note))) : valueOf(note, match.key);
+    return valueOf(note, field);
+}
+
+function activeSorts(query: PropertyQuery): Array<{field: string; desc: boolean}> {
+    if (query.sorts?.length) return query.sorts;
+    return query.sort ? [query.sort] : [];
+}
+
 export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<typeof scanPropertyNotes>>): PropertyQueryResult {
     const query = parsePropertyQuery(input);
     // 无 frontmatter 的任务笔记只服务 TASK；TABLE/LIST/CALENDAR 仍只扫有属性的笔记。
@@ -434,14 +468,17 @@ export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<type
             if (list) list.push(note);
             else buckets.set(key, [note]);
         }
-        let groups = Array.from(buckets.entries()).map(([key, notes]) => ({key, notes}));
-        if (query.sort) {
-            const {field, desc} = query.sort;
+        const groups = Array.from(buckets.entries()).map(([key, notes]) => ({key, notes}));
+        const sorts = activeSorts(query);
+        if (sorts.length) {
             const qFields = query.fields;
-            const sortField: QueryField = qFields.find(f => f.key === field || f.label === field) ?? {key: field, label: field};
             groups.sort((a, b) => {
-                const c = compare(cellForField(sortField, a.notes), cellForField(sortField, b.notes));
-                return desc ? -c : c;
+                for (const s of sorts) {
+                    const sortField: QueryField = qFields.find(f => f.key === s.field || f.label === s.field) ?? {key: s.field, label: s.field};
+                    const c = compare(cellForField(sortField, a.notes), cellForField(sortField, b.notes));
+                    if (c !== 0) return s.desc ? -c : c;
+                }
+                return 0;
             });
         } else {
             groups.sort((a, b) => compare(a.key, b.key));
@@ -468,11 +505,14 @@ export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<type
         };
     }
 
-    if (query.sort) {
-        const {field, desc} = query.sort;
+    const sorts = activeSorts(query);
+    if (sorts.length) {
         workingNotes.sort((a, b) => {
-            const c = compare(valueOf(a, field), valueOf(b, field));
-            return desc ? -c : c;
+            for (const s of sorts) {
+                const c = compare(sortValueOf(a, query, s.field), sortValueOf(b, query, s.field));
+                if (c !== 0) return s.desc ? -c : c;
+            }
+            return 0;
         });
     } else {
         workingNotes.sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
