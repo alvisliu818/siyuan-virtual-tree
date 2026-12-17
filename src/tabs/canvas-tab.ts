@@ -144,7 +144,7 @@ function persistCanvasTemplates(list: CanvasNodeTemplate[]): void {
     }
 }
 
-interface CanvasUiSettings {
+export interface CanvasUiSettings {
     textWidth: number;
     textHeight: number;
     fileWidth: number;
@@ -196,6 +196,8 @@ interface CanvasUiSettings {
     newEdgeFromSideFloating: boolean;
     showSetStartNodeInPopup: boolean;
     enableSingleNodePopupReferenceCopy: boolean;
+    variableBreakpointFeatureEnabled: boolean;
+    edgeStylePathfinderPathRounded: boolean;
 }
 
 const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
@@ -251,6 +253,8 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     newEdgeFromSideFloating: false,
     showSetStartNodeInPopup: true,
     enableSingleNodePopupReferenceCopy: false,
+    variableBreakpointFeatureEnabled: false,
+    edgeStylePathfinderPathRounded: true,
 };
 
 function loadCanvasUiSettings(): CanvasUiSettings {
@@ -323,6 +327,8 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             newEdgeFromSideFloating: !!raw.newEdgeFromSideFloating,
             showSetStartNodeInPopup: raw.showSetStartNodeInPopup === undefined ? DEFAULT_CANVAS_UI_SETTINGS.showSetStartNodeInPopup : !!raw.showSetStartNodeInPopup,
             enableSingleNodePopupReferenceCopy: !!raw.enableSingleNodePopupReferenceCopy,
+            variableBreakpointFeatureEnabled: !!raw.variableBreakpointFeatureEnabled,
+            edgeStylePathfinderPathRounded: raw.edgeStylePathfinderPathRounded === undefined ? DEFAULT_CANVAS_UI_SETTINGS.edgeStylePathfinderPathRounded : !!raw.edgeStylePathfinderPathRounded,
         };
     } catch {
         return {...DEFAULT_CANVAS_UI_SETTINGS};
@@ -351,6 +357,10 @@ const COLOR_PRESETS: {id: string; label: string; color: string}[] = [
 ];
 
 let canvasUiSettings: CanvasUiSettings = loadCanvasUiSettings();
+
+export function getCanvasUiSettings(): CanvasUiSettings {
+    return {...canvasUiSettings};
+}
 
 function escapeHtml(value: string): string {
     return String(value ?? "")
@@ -1071,7 +1081,7 @@ function edgeGeometry(a: CanvasNode, b: CanvasNode, edge: CanvasEdge, obstacles?
     }
     if (shape === "astar" && obstacles && obstacles.length) {
         const routed = routeAStarGeometry(a, b, p1, p2, obstacles);
-        if (routed) return {...routed, d: roundPathD(routed.d, canvasUiSettings.cornerRadius)};
+        if (routed) return {...routed, d: canvasUiSettings.edgeStylePathfinderPathRounded ? roundPathD(routed.d, canvasUiSettings.cornerRadius) : routed.d};
     }
     if (shape === "step" || shape === "astar") {
         const stepped = stepGeometry(p1, p2);
@@ -1606,6 +1616,8 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-edge-to-floating"${current.allowFloatingEdgeCreation ? " checked" : ""} /><span>新建连线终点自动选择连接侧（连接模式点击目标时终点浮动）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-show-start-node"${current.showSetStartNodeInPopup ? " checked" : ""} /><span>节点右键菜单显示「设为演示起始页」</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-copy-embed-ref"${current.enableSingleNodePopupReferenceCopy ? " checked" : ""} /><span>节点右键菜单显示「复制节点嵌入引用」（![[画布#节点ID]]）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-var-breakpoint"${current.variableBreakpointFeatureEnabled ? " checked" : ""} /><span>启用 CSS 变量缩放断点（节点设置 --variable-breakpoint 后低于该缩放隐藏内容）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-path-rounded"${current.edgeStylePathfinderPathRounded ? " checked" : ""} /><span>A* 避障折线路径使用圆角</span></label>
                 <div class="syfe-canvas__settings-note">PDF 文件节点带有 <code>#page=N&pinned=true</code> 子路径时，会在画布节点内渲染该页 PDF 预览；右键 PDF 文件节点可一键导入整份 PDF 的每一页为可批注页面节点（按上方向距与倍率竖向排列）。</div>
                 <div class="syfe-canvas__settings-note">自定义节点/连线样式属性通过 CSS 片段注释定义：<code>/* @advanced-canvas-node-style ... */</code> 或 <code>/* @advanced-canvas-edge-style ... */</code>（支持 YAML 或 JSON 配置，选项值会写入 styleAttributes 并映射为 data-style-* 属性）。</div>
                 <div class="syfe-canvas__settings-note">设置保存在本机。新建默认样式与尺寸限制仅影响之后创建/调整的节点与连线；固定字号、只读隐藏网格与演示参数立即生效。</div>
@@ -1695,6 +1707,8 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 allowFloatingEdgeCreation: !!(q("canvas-set-edge-to-floating") as HTMLInputElement | null)?.checked,
                 showSetStartNodeInPopup: !!(q("canvas-set-show-start-node") as HTMLInputElement | null)?.checked,
                 enableSingleNodePopupReferenceCopy: !!(q("canvas-set-copy-embed-ref") as HTMLInputElement | null)?.checked,
+                variableBreakpointFeatureEnabled: !!(q("canvas-set-var-breakpoint") as HTMLInputElement | null)?.checked,
+                edgeStylePathfinderPathRounded: !!(q("canvas-set-path-rounded") as HTMLInputElement | null)?.checked,
             };
             finish(next);
         });
@@ -2858,7 +2872,12 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             syncNodeBreakpoints = () => {
                 nodeEls.forEach((el, id) => {
                     const n = nodeById(id);
-                    const bp = Number(n?.breakpoint);
+                    let bp = Number(n?.breakpoint);
+                    if ((!Number.isFinite(bp) || bp <= 0) && canvasUiSettings.variableBreakpointFeatureEnabled) {
+                        const rawBp = window.getComputedStyle(el).getPropertyValue("--variable-breakpoint").trim();
+                        const parsed = parseFloat(rawBp);
+                        if (Number.isFinite(parsed) && parsed > 0) bp = parsed;
+                    }
                     el.classList.toggle("is-below-breakpoint", Number.isFinite(bp) && bp > 0 && zoom < bp);
                 });
             };
