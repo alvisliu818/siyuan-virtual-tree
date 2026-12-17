@@ -1,6 +1,6 @@
 // Hearth Instant Answers：搜索框里的即时答案（本地计算优先）。
 // 支持：数学表达式、单位/进制换算、汇率换算、日期/天数差、世界时间、掷骰/抛硬币/随机数。
-import {evaluateExpression, formatCalcValue} from "./calc-expr";
+import {calcDecimalSeparator, evaluateExpression, formatCalcValue} from "./calc-expr";
 import {isCurrencyQuery, resolveCurrencyConversion, tryConvertSync} from "./calc-convert";
 
 export interface InstantAnswer {
@@ -268,9 +268,10 @@ function mathAnswer(raw: string): InstantAnswer | null {
     const hasFunc = /\b(?:sqrt|sin|cos|tan|asin|acos|atan|log|ln|abs|round|floor|ceil|min|max|pi|e)\b/i.test(s);
     if (!hasOp && !hasFunc) return null;
     if (/^[A-Za-z]+:/.test(s)) return null;
-    const res = evaluateExpression(s);
+    const sep = calcDecimalSeparator();
+    const res = evaluateExpression(s, sep);
     if (res.ok && res.value !== undefined) {
-        return {kind: "calc", label: "计算", value: `= ${formatCalcValue(res.value)}`};
+        return {kind: "calc", label: "计算", value: `= ${formatCalcValue(res.value, sep)}`};
     }
     return null;
 }

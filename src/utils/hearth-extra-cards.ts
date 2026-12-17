@@ -10,6 +10,7 @@ import {getWorkspacePath} from "./system-path";
 import {sanitizeFilename} from "./heading-tools";
 import {listTemplatesForQuickAdd, renderTemplateForQuickAdd} from "../extensions/templates";
 import {openMarkdownTab} from "../tabs/markdown-tab";
+import {openQuickAddDialog} from "../components/quickadd-dialog";
 import {
     findRepoRoot,
     gitLocalCommit,
@@ -147,6 +148,8 @@ function runLangKey(plugin: any, langKey: string): void {
 const LS = {
     search: "syfe-extra-search-v1",
     searchType: "syfe-extra-search-type-v1",
+    searchStrict: "syfe-extra-search-strict-v1",
+    searchOffTypes: "syfe-extra-search-off-types-v1",
     searchEngine: "syfe-extra-search-engine-v1",
     dailyFolder: "syfe-extra-daily-folder-v1",
     dict: "syfe-extra-dict-v1",
@@ -155,6 +158,8 @@ const LS = {
     fileviewPath: "syfe-extra-fileview-path-v1",
     folderPath: "syfe-extra-folder-path-v1",
     embedPath: "syfe-extra-embed-path-v1",
+    embedSection: "syfe-extra-embed-section-v1",
+    embedShowHeading: "syfe-extra-embed-show-heading-v1",
     embedImgFit: "syfe-extra-embed-img-fit-v1",
     embedImgAnchor: "syfe-extra-embed-img-anchor-v1",
     embedZoom: "syfe-extra-embed-zoom-v1",
@@ -163,6 +168,7 @@ const LS = {
     templateButtons: "syfe-extra-template-buttons-v1",
     heatMetric: "syfe-extra-heat-metric-v1",
     heatAttr: "syfe-extra-heat-attr-v1",
+    heatTint: "syfe-extra-heat-tint-v1",
     gitRepo: "syfe-extra-git-repo-v1",
     gitMsg: "syfe-extra-git-msg-v1",
     slideshowPath: "syfe-extra-slideshow-path-v1",
@@ -350,7 +356,7 @@ function formatQueryVarDate(d: Date, fmt: string): string {
 }
 
 /** 展开搜索框里的日期变量：{{today}} / {{yesterday}} / {{tomorrow}} / {{now}}，支持 |date:"YYYY-MM"。 */
-function fillSearchQueryVariables(raw: string): string {
+export function fillSearchQueryVariables(raw: string): string {
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const dayAt = (offset: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
@@ -370,13 +376,22 @@ function fillSearchQueryVariables(raw: string): string {
 function searchHTML(): string {
     const type = readLS(LS.searchType, "all") || "all";
     const engine = readLS(LS.searchEngine, "bing") || "bing";
+    const strict = readLS(LS.searchStrict, "0") === "1";
+    const off = new Set(readLS(LS.searchOffTypes, "").split(",").filter(Boolean));
+    const allOn = SEARCH_TYPES.every(t => t.id === "all" || !off.has(t.id));
+    const activeOf = (id: string) => {
+        if (!strict) return id === type;
+        if (id === "all") return allOn;
+        return id !== "all" && !off.has(id);
+    };
     return `<div class="syfe-extra-search">
         <input class="b3-text-field fn__flex-1" data-extra-field="search" placeholder="搜索文档；支持 #标签、key:value 属性、>命令、日期变量，以及 1+1、100 USD to CNY…" value="${escAttr(readLS(LS.search))}">
         <button class="b3-button b3-button--outline" data-extra-action="search-run">搜索</button>
     </div>
     <div class="syfe-extra-search__chips">
-        ${SEARCH_TYPES.map(t => `<button type="button" class="syfe-extra-search__chip${t.id === type ? " is-active" : ""}" data-extra-action="search-type" data-type="${t.id}">${t.label}</button>`).join("")}
+        ${SEARCH_TYPES.map(t => `<button type="button" class="syfe-extra-search__chip${activeOf(t.id) ? " is-active" : ""}" data-extra-action="search-type" data-type="${t.id}">${t.label}</button>`).join("")}
     </div>
+    <label class="syfe-extra-inline syfe-extra-search__strict" title="开启后筛选芯片成为白名单：只搜索选中的类型，取消某个芯片即排除该类型"><input type="checkbox" data-extra-field="searchStrict"${strict ? " checked" : ""}><span>只搜索勾选类型</span><span class="syfe-start__dash-time">${strict ? "芯片可多选；点「全部」恢复全部类型" : "当前为单选筛选；勾选后可按类型白名单多选排除"}</span></label>
     <div class="syfe-extra-search__vars">
         <span class="syfe-start__dash-time">日期变量</span>
         <button type="button" class="syfe-extra-search__chip is-var" data-extra-action="search-insert-var" data-var="{{today}}" title="插入 {{today}}">今天</button>
@@ -521,18 +536,41 @@ function compactDate(d: Date): string {
     return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
 }
 
+function normalizeHeatTint(raw: string): string {
+    const text = String(raw || "").trim().replace(/^#/, "");
+    if (!text) return "";
+    const full = text.length === 3 ? text.replace(/./g, c => c + c) : text;
+    return /^[0-9a-fA-F]{6}$/.test(full) ? `#${full.toLowerCase()}` : "";
+}
+
+function applyHeatTint(host?: HTMLElement | null): void {
+    const el = host || document.getElementById("syfe-extra-heatadv");
+    if (!el) return;
+    const tint = normalizeHeatTint(readLS(LS.heatTint, ""));
+    if (tint) {
+        el.classList.add("has-heat-tint");
+        el.style.setProperty("--syfe-heat-tint", tint);
+    } else {
+        el.classList.remove("has-heat-tint");
+        el.style.removeProperty("--syfe-heat-tint");
+    }
+}
+
 function heatAdvHTML(): string {
     const metricRaw = readLS(LS.heatMetric, "new");
     const metric = HEAT_METRICS.some(([id]) => id === metricRaw) ? metricRaw : "new";
     const attr = readLS(LS.heatAttr, "");
+    const tint = normalizeHeatTint(readLS(LS.heatTint, ""));
     return `<div class="syfe-extra-inline syfe-extra-heatadv-bar">
         <select class="b3-select" data-extra-field="heatMetric" title="热力图指标">
             ${HEAT_METRICS.map(([id, label]) => `<option value="${id}"${id === metric ? " selected" : ""}>${label}</option>`).join("")}
         </select>
         <input class="b3-text-field fn__flex-1" data-extra-field="heatAttr" placeholder="自定义属性名（如 custom-date / custom-score，仅自定义指标用）" value="${escAttr(attr)}">
+        <label class="syfe-extra-heatadv-tint"><span>网格颜色</span><input type="color" data-extra-field="heatTint" value="${tint || "#3478f6"}" title="自定义热力图网格颜色"></label>
+        <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="heatadv-tint-reset" title="清除自定义颜色，跟随主题">跟随主题</button>
         <button class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="heatadv-load">应用</button>
     </div>
-    <div id="syfe-extra-heatadv" class="syfe-extra-heatadv"><div class="syfe-start__dash-empty">加载热力图…</div></div>`;
+    <div id="syfe-extra-heatadv" class="syfe-extra-heatadv${tint ? " has-heat-tint" : ""}"${tint ? ` style="--syfe-heat-tint:${tint}"` : ""}><div class="syfe-start__dash-empty">加载热力图…</div></div>`;
 }
 
 function renderHeatAdv(map: Map<string, number>, metric: string, attr: string): void {
@@ -561,11 +599,13 @@ function renderHeatAdv(map: Map<string, number>, metric: string, attr: string): 
         : `指标：${def[1]}`;
     setHTML("syfe-extra-heatadv", `<div class="syfe-start__heatmap">${cells.join("")}</div>
         <div class="syfe-start__heat-legend"><span>少</span><i class="syfe-start__heat syfe-start__heat--0"></i><i class="syfe-start__heat syfe-start__heat--1"></i><i class="syfe-start__heat syfe-start__heat--2"></i><i class="syfe-start__heat syfe-start__heat--3"></i><span>多</span><span class="syfe-start__dash-time syfe-extra-heatadv-hint">${esc(hint)}</span></div>`);
+    applyHeatTint();
 }
 
 async function loadHeatAdv(): Promise<void> {
     const host = document.getElementById("syfe-extra-heatadv");
     if (!host) return;
+    applyHeatTint(host);
     const metricRaw = readLS(LS.heatMetric, "new");
     const metric = HEAT_METRICS.some(([id]) => id === metricRaw) ? metricRaw : "new";
     const attr = readLS(LS.heatAttr, "").trim();
@@ -786,11 +826,15 @@ function fileviewHTML(): string {
 
 function embedHTML(): string {
     const path = readLS(LS.embedPath);
+    const section = readLS(LS.embedSection);
+    const showHeading = readLS(LS.embedShowHeading, "1") !== "0";
     return `<div class="syfe-extra-inline">
         <input class="b3-text-field fn__flex-1" data-extra-field="embedPath" placeholder="任意文件：notes/a.md、assets/a.png、canvas/a.canvas、a.excalidraw、a.pdf…" value="${escAttr(path)}">
+        <input class="b3-text-field syfe-extra-embed-section-input" data-extra-field="embedSection" placeholder="节（可选）：#标题 或 #^块" value="${escAttr(section)}">
         <button class="b3-button b3-button--outline" data-extra-action="embed-load">嵌入预览</button>
         <button class="b3-button b3-button--text" data-extra-action="embed-open">打开</button>
     </div>
+    <label class="syfe-extra-inline syfe-extra-embed-showhead"><input type="checkbox" data-extra-field="embedShowHeading"${showHeading ? " checked" : ""}><span>显示节标题</span><span class="syfe-start__dash-time">仅 Markdown 笔记；写入如 #Today、## 计划、![[Note#Today]] 或 #^block</span></label>
     <div id="syfe-extra-embed" class="syfe-extra-result syfe-extra-embed"><div class="syfe-start__dash-empty">支持笔记 / 图片 / Canvas / Excalidraw / PDF / 音视频 / 文本</div></div>`;
 }
 
@@ -1931,8 +1975,8 @@ async function loadLeafView(): Promise<void> {
             let html = `<pre class="syfe-extra-pre">${esc(text.slice(0, 4000))}</pre>`;
             try {
                 await ensureSiyuanLute();
-                const Lute = (window as any).Lute;
-                if (Lute && typeof Lute.Md2HTML === "function") html = String(Lute.Md2HTML(text) || html);
+                const next = luteMarkdownToHTML(text);
+                if (next) html = next;
             } catch { /* fallback pre */ }
             host.innerHTML = `${head(basename(path))}<div class="syfe-leaf-doc" data-extra-action="leaf-open" data-path="${escAttr(path)}">${html}</div>
                 <div class="syfe-start__dash-empty">点击文档内容在标签页打开：${esc(path)}</div>`;
@@ -2296,8 +2340,7 @@ async function loadFileView(): Promise<void> {
         let html = "";
         try {
             await ensureSiyuanLute();
-            const Lute = (window as any).Lute;
-            if (Lute && typeof Lute.Md2HTML === "function") html = String(Lute.Md2HTML(text.slice(0, 4000)) || "");
+            html = luteMarkdownToHTML(text.slice(0, 4000));
         } catch {
             // fallback
         }
@@ -2313,6 +2356,20 @@ function toKernelPath(raw: string): string {
     if (!p) return "";
     if (p.startsWith("/") || /^[A-Za-z]:\//.test(p) || p.startsWith("//")) return p;
     return `/data/${p.replace(/^\.\/+/, "")}`;
+}
+
+/** SiYuan 的 Lute JS API：需要 Lute.New() 实例上的 Md2HTML（window.Lute.Md2HTML 并不存在）。 */
+function luteMarkdownToHTML(md: string): string {
+    try {
+        const Lute = (window as any).Lute;
+        if (!Lute) return "";
+        const inst = typeof Lute.New === "function" ? Lute.New() : Lute;
+        if (inst && typeof inst.Md2HTML === "function") return String(inst.Md2HTML(md) || "");
+        if (typeof Lute.Md2HTML === "function") return String(Lute.Md2HTML(md) || "");
+    } catch {
+        // fallback
+    }
+    return "";
 }
 
 interface EmbedViewState {scale: number; x: number; y: number}
@@ -2443,15 +2500,79 @@ function embedImageHTML(path: string, name: string): string {
     </div>`;
 }
 
-function embedNoteToolsHTML(zoom: number, editing: boolean): string {
+function embedNoteToolsHTML(zoom: number, editing: boolean, sectionMode = false): string {
     return `<div class="syfe-extra-embed-tools">
         <button type="button" class="b3-button b3-button--text" data-extra-action="embed-zoom-out" title="缩小嵌入笔记字号">A−</button>
         <span class="syfe-extra-embed-zoom">${zoom}%</span>
         <button type="button" class="b3-button b3-button--text" data-extra-action="embed-zoom-in" title="放大嵌入笔记字号">A+</button>
         <button type="button" class="b3-button b3-button--text" data-extra-action="embed-zoom-reset" title="恢复 100%">重置</button>
         <span class="fn__flex-1"></span>
-        <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="embed-edit-toggle">${editing ? "退出编辑" : "编辑源文"}</button>
+        ${sectionMode
+            ? `<span class="syfe-start__dash-time">节模式（只读）· 点击下方可打开原文</span>`
+            : `<button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="embed-edit-toggle">${editing ? "退出编辑" : "编辑源文"}</button>`}
     </div>`;
+}
+
+function normalizeEmbedSection(raw: string): string | null {
+    let s = String(raw || "").trim();
+    if (!s) return null;
+    s = s.replace(/^!?\[\[/, "").replace(/\]\]$/, "");
+    const pipe = s.indexOf("|");
+    if (pipe >= 0) s = s.slice(0, pipe);
+    if (!s.startsWith("#")) {
+        const hash = s.indexOf("#");
+        s = hash >= 0 ? s.slice(hash) : `#${s}`;
+    }
+    const body = s.replace(/^#+/, "").trim();
+    return body ? `#${body}` : null;
+}
+
+function resolveEmbedSection(text: string, raw: string, hideHeading: boolean): {text: string; heading: boolean; anchor: number; subpath: string} | null {
+    const subpath = normalizeEmbedSection(raw);
+    if (!subpath) return null;
+    const body = subpath.slice(1);
+    const rawLines = text.replace(/\r\n?/g, "\n").split("\n");
+    if (body.startsWith("^")) {
+        const id = body.slice(1).trim();
+        if (!id) return null;
+        const re = new RegExp(`(^|[ \\t])\\^${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
+        let end = -1;
+        for (let i = 0; i < rawLines.length; i++) {
+            if (re.test(rawLines[i])) { end = i; break; }
+        }
+        if (end < 0) return null;
+        let start = end;
+        while (start > 0 && rawLines[start - 1].trim() && !/^\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|>)/.test(rawLines[start - 1])) {
+            start--;
+        }
+        const lines = rawLines.slice(start, end + 1);
+        lines[lines.length - 1] = lines[lines.length - 1].replace(re, "");
+        let from = 0;
+        let to = lines.length - 1;
+        while (from <= to && !lines[from].trim()) from++;
+        while (to >= from && !lines[to].trim()) to--;
+        return {subpath, anchor: end, heading: false, text: from > to ? "" : lines.slice(from, to + 1).join("\n")};
+    }
+    const headings: {level: number; title: string; line: number}[] = [];
+    for (let i = 0; i < rawLines.length; i++) {
+        const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(rawLines[i]);
+        if (m) headings.push({level: m[1].length, title: m[2].trim(), line: i});
+    }
+    const idx = headings.findIndex(h => h.title.toLowerCase() === body.toLowerCase());
+    if (idx < 0) return null;
+    const target = headings[idx];
+    const next = headings.slice(idx + 1).find(h => h.level <= target.level);
+    const end = next ? next.line - 1 : rawLines.length - 1;
+    let from = hideHeading ? target.line + 1 : target.line;
+    let to = end;
+    while (from <= to && !rawLines[from].trim()) from++;
+    while (to >= from && !rawLines[to].trim()) to--;
+    return {
+        subpath,
+        anchor: target.line,
+        heading: true,
+        text: from > to ? "" : rawLines.slice(from, to + 1).join("\n"),
+    };
 }
 
 async function loadEmbed(): Promise<void> {
@@ -2460,7 +2581,9 @@ async function loadEmbed(): Promise<void> {
         setHTML("syfe-extra-embed", `<div class="syfe-start__dash-empty">输入文件路径后点击嵌入预览</div>`);
         return;
     }
-    const path = toKernelPath(raw);
+    const hashAt = raw.indexOf("#");
+    const inlineSection = hashAt > 0 && /\.(md|markdown)$/i.test(raw.slice(0, hashAt)) ? raw.slice(hashAt) : "";
+    const path = toKernelPath(inlineSection ? raw.slice(0, hashAt) : raw);
     const name = basename(path);
     const lower = name.toLowerCase();
     const ext = lower.includes(".") ? lower.split(".").pop() || "" : "";
@@ -2570,7 +2693,19 @@ async function loadEmbed(): Promise<void> {
         }
         if (ext === "md" || ext === "markdown" || lower.endsWith(".excalidraw.md")) {
             const zoom = embedZoom();
-            const editing = embedEditingPath === raw;
+            const sectionRaw = (readLS(LS.embedSection) || inlineSection || "").trim();
+            const showHeading = readLS(LS.embedShowHeading, "1") !== "0";
+            let displayText = text;
+            let section: {text: string; heading: boolean; anchor: number; subpath: string} | null = null;
+            if (sectionRaw) {
+                section = resolveEmbedSection(text, sectionRaw, !showHeading);
+                if (!section) {
+                    setHTML("syfe-extra-embed", `<div class="syfe-start__dash-empty">未找到节：${esc(sectionRaw)}（标题可能已重命名或块 ID 不存在）</div>`);
+                    return;
+                }
+                displayText = section.text;
+            }
+            const editing = !section && embedEditingPath === raw;
             if (editing) {
                 setHTML("syfe-extra-embed", `${embedNoteToolsHTML(zoom, true)}
                     <textarea class="b3-text-field syfe-extra-embed-editor" id="syfe-extra-embed-editor" rows="14" spellcheck="false">${esc(text)}</textarea>
@@ -2584,15 +2719,14 @@ async function loadEmbed(): Promise<void> {
             let html = "";
             try {
                 await ensureSiyuanLute();
-                const Lute = (window as any).Lute;
-                if (Lute && typeof Lute.Md2HTML === "function") html = String(Lute.Md2HTML(text.slice(0, 4000)) || "");
+                html = luteMarkdownToHTML(displayText.slice(0, 8000));
             } catch {
                 // fallback
             }
-            if (!html) html = `<pre class="syfe-extra-pre">${esc(text.slice(0, 2000))}</pre>`;
-            setHTML("syfe-extra-embed", `${embedNoteToolsHTML(zoom, false)}
-                <div class="syfe-extra-md syfe-extra-embed-zoom" style="font-size:${Math.round(14 * zoom / 100)}px">${html}</div>
-                <div class="syfe-start__dash-empty" data-extra-action="embed-open">点击打开完整文件</div>`);
+            if (!html) html = `<pre class="syfe-extra-pre">${esc(displayText.slice(0, 2000))}</pre>`;
+            setHTML("syfe-extra-embed", `${embedNoteToolsHTML(zoom, false, !!section)}
+                <div class="syfe-extra-md syfe-extra-embed-zoom" style="font-size:${Math.round(14 * zoom / 100)}px">${html || `<div class="syfe-start__dash-empty">这一节没有内容</div>`}</div>
+                <div class="syfe-start__dash-empty" data-extra-action="embed-open">${section ? `节 ${esc(section.subpath)} · ` : ""}点击打开完整文件</div>`);
             return;
         }
         // 其余文本 / JSON / CSV / 代码等：展示前 2000 字
@@ -2677,12 +2811,13 @@ function renderDocRows(rows: any[]): string[] {
     return html;
 }
 
-function renderAssetRows(rows: any[], typeFilter: string): string[] {
+function renderAssetRows(rows: any[], typeFilter: string, allowedCats?: Set<string>): string[] {
     const out: string[] = [];
     for (const r of rows || []) {
         const path = String(r.path || "");
         const name = String(r.title || r.name || path.split("/").pop() || "未命名");
         const cat = assetCategory(String(r.name || path));
+        if (allowedCats && !allowedCats.has(cat)) continue;
         if (typeFilter !== "all" && typeFilter !== "doc" && cat !== typeFilter) continue;
         const url = location.origin && location.origin !== "null" ? `${location.origin}/${path.replace(/^\/+/, "")}` : `/${path.replace(/^\/+/, "")}`;
         const catLabel = {image: "图片", video: "视频", audio: "音频", pdf: "PDF", other: "文件"}[cat as "image" | "video" | "audio" | "pdf" | "other"] || "文件";
@@ -2695,11 +2830,11 @@ function renderAssetRows(rows: any[], typeFilter: string): string[] {
     return out;
 }
 
-async function searchAssets(keyword: string, typeFilter: string): Promise<string[]> {
+async function searchAssets(keyword: string, typeFilter: string, allowedCats?: Set<string>): Promise<string[]> {
     const safe = keyword.replace(/'/g, "''").toLowerCase().slice(0, 80);
     const where = safe ? `WHERE lower(name) LIKE '%${safe}%' OR lower(title) LIKE '%${safe}%'` : "";
     const rows = await querySQL(`SELECT name, path, title, id FROM assets ${where} ORDER BY id DESC LIMIT 120`);
-    return renderAssetRows(rows || [], typeFilter);
+    return renderAssetRows(rows || [], typeFilter, allowedCats);
 }
 
 function instantHTML(answer: InstantAnswer): string {
@@ -2723,26 +2858,38 @@ async function runSearch(plugin?: any): Promise<void> {
         expandedEl.hidden = !expanded;
         expandedEl.textContent = expanded ? `已代入变量：${kw}` : "";
     }
-    const type = readLS(LS.searchType, "all") || "all";
+    const strict = readLS(LS.searchStrict, "0") === "1";
+    const offTypes = new Set(readLS(LS.searchOffTypes, "").split(",").filter(Boolean));
+    const rawType = readLS(LS.searchType, "all") || "all";
+    const type = strict ? "all" : rawType;
+    const allowType = (id: string) => !strict || !offTypes.has(id);
+    const allowDoc = strict ? allowType("doc") : (type === "all" || type === "doc");
+    const assetCats = strict
+        ? new Set(SEARCH_TYPES.map(t => t.id).filter(id => id !== "all" && id !== "doc" && allowType(id)))
+        : undefined;
+    const allowAssets = strict ? assetCats!.size > 0 : (type === "all" || type !== "doc");
     const host = "syfe-extra-search-results";
     setHTML(host, `<div class="syfe-start__dash-empty">搜索中…</div>`);
     try {
         // 1) 空查询：显示最近修改或最近文件
         if (!kw) {
-            if (type === "all" || type === "doc") {
+            if (allowDoc) {
                 const rows = await querySQL("SELECT id, content, hpath, updated FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT 8");
                 const html = renderDocRows(rows || []);
-                setHTML(host, html.length
-                    ? `<div class="syfe-start__dash-empty">最近修改</div>${html.join("")}`
+                const assetHtml = strict && allowAssets ? await searchAssets("", "all", assetCats) : [];
+                setHTML(host, html.length || assetHtml.length
+                    ? `<div class="syfe-start__dash-empty">最近修改</div>${html.join("")}${assetHtml.slice(0, 8).join("")}`
                     : `<div class="syfe-start__dash-empty">还没有文档；输入关键词搜索，或点上方「新建笔记」</div>`);
-            } else {
-                const html = await searchAssets("", type);
+            } else if (allowAssets) {
+                const html = await searchAssets("", type, assetCats);
                 setHTML(host, html.length ? `<div class="syfe-start__dash-empty">最近文件</div>${html.join("")}` : `<div class="syfe-start__dash-empty">没有该类型的文件</div>`);
+            } else {
+                setHTML(host, `<div class="syfe-start__dash-empty">当前筛选下没有可搜索的类型（全部已关闭）</div>`);
             }
             return;
         }
         // 2) >命令：搜索并执行本插件命令
-        if (kw.startsWith(">") && (type === "all" || type === "doc")) {
+        if (kw.startsWith(">") && allowDoc) {
             const q = kw.slice(1).trim();
             const cmdList = plugin ? listPluginCommands(plugin) : [];
             const matched = q ? rankCommands(cmdList, q).slice(0, 10) : cmdList.slice(0, 10);
@@ -2758,14 +2905,14 @@ async function runSearch(plugin?: any): Promise<void> {
             return;
         }
         // 2.5) Hearth Instant Answers：数学/单位/汇率/日期/世界时间/随机
-        const instant = type === "all" || type === "doc" ? await resolveInstant(kw) : null;
+        const instant = allowDoc ? await resolveInstant(kw) : null;
         const instantBlock = instant ? instantHTML(instant) : "";
         if (instant && type === "doc") {
             // 文档类型下仍继续搜正文，把即时答案放在最上方
         }
         // 3) #标签：按思源原生标签查找文档
         const tagMatch = /^#([^\s#]+)$/.exec(kw);
-        if (tagMatch && (type === "all" || type === "doc")) {
+        if (tagMatch && allowDoc) {
             const tag = normalizeTag(tagMatch[1]).replace(/'/g, "''");
             const likeTag = `%#${tag.replace(/%/g, "\\%").replace(/_/g, "\\_")}#%`;
             // 思源原生标签不是独立块类型（blocks.type='t' 是表格块），而是块正文里的 `#标签#`
@@ -2783,7 +2930,7 @@ async function runSearch(plugin?: any): Promise<void> {
         }
         // 4) key:value：按文档自定义属性查找（支持 custom- 前缀）
         const propMatch = /^([A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5-]*):(.*)$/.exec(kw);
-        if (propMatch && !kw.includes("://") && (type === "all" || type === "doc") && !["http", "https"].includes(propMatch[1].toLowerCase())) {
+        if (propMatch && !kw.includes("://") && allowDoc && !["http", "https"].includes(propMatch[1].toLowerCase())) {
             const key = propMatch[1].toLowerCase().replace(/'/g, "''");
             const val = propMatch[2].trim().replace(/'/g, "''").toLowerCase();
             const rows = await querySQL(`SELECT DISTINCT b.id, b.content, b.hpath, b.type FROM attributes a JOIN blocks b ON b.id = a.block_id WHERE b.type = 'd' AND lower(a.name) IN ('custom-${key}', '${key}') AND lower(a.value) LIKE '%${val}%' LIMIT 20`);
@@ -2793,19 +2940,28 @@ async function runSearch(plugin?: any): Promise<void> {
                 : `<div class="syfe-start__dash-empty">没有找到属性 ${esc(propMatch[1])} 包含「${esc(propMatch[2].trim())}」的文档</div>`);
             return;
         }
-        // 5) 特定文件类型
-        if (type !== "all" && type !== "doc") {
+        // 5) 特定文件类型（非严格模式）
+        if (!strict && type !== "all" && type !== "doc") {
             const html = await searchAssets(kw, type);
             setHTML(host, html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的${esc(SEARCH_TYPES.find(t => t.id === type)?.label || "文件")}</div>`);
+            return;
+        }
+        if (!allowDoc) {
+            if (allowAssets) {
+                const html = await searchAssets(kw, "all", assetCats);
+                setHTML(host, html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的文件</div>`);
+            } else {
+                setHTML(host, `<div class="syfe-start__dash-empty">当前筛选下没有可搜索的类型（全部已关闭）</div>`);
+            }
             return;
         }
         // 6) 普通全文搜索（文档标题/内容）
         const safe = kw.replace(/'/g, "''").slice(0, 80);
         const rows = await querySQL(`SELECT id, root_id, type, content, hpath FROM blocks WHERE instr(content, '${safe}') > 0 OR instr(hpath, '${safe}') > 0 ORDER BY updated DESC LIMIT 10`);
         const html = renderDocRows(rows || []);
-        if (type === "all") {
-            const assetHtml = await searchAssets(kw, "all");
-            html.push(...assetHtml.slice(0, 4));
+        if (allowAssets) {
+            const assetHtml = await searchAssets(kw, "all", assetCats);
+            html.push(...assetHtml.slice(0, strict ? 8 : 4));
         }
         const bodyHtml = html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的内容</div>`;
         setHTML(host, `${instantBlock}${bodyHtml}`);
@@ -3118,14 +3274,8 @@ async function startNotesSlideshow(): Promise<void> {
         Lute = null;
     }
     const renderMd = (md: string): string => {
-        if (Lute && typeof Lute.Md2HTML === "function") {
-            try {
-                return String(Lute.Md2HTML(md) || "");
-            } catch {
-                // fallback
-            }
-        }
-        return `<pre class="syfe-extra-pre">${esc(md)}</pre>`;
+        const html = Lute ? luteMarkdownToHTML(md) : "";
+        return html || `<pre class="syfe-extra-pre">${esc(md)}</pre>`;
     };
     const transRaw = readLS(LS.slideshowTransition, "fade");
     const transition = transRaw === "slide" || transRaw === "zoom" ? transRaw : "fade";
@@ -3292,14 +3442,8 @@ async function startSlideshow(): Promise<void> {
         Lute = null;
     }
     const renderMd = (md: string): string => {
-        if (Lute && typeof Lute.Md2HTML === "function") {
-            try {
-                return String(Lute.Md2HTML(md) || "");
-            } catch {
-                // fallback
-            }
-        }
-        return `<pre class="syfe-extra-pre">${esc(md)}</pre>`;
+        const html = Lute ? luteMarkdownToHTML(md) : "";
+        return html || `<pre class="syfe-extra-pre">${esc(md)}</pre>`;
     };
     const mdTransRaw = readLS(LS.slideshowTransition, "fade");
     const mdTransition = mdTransRaw === "slide" || mdTransRaw === "zoom" ? mdTransRaw : "fade";
@@ -3391,6 +3535,13 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     if (!field) return false;
     const key = field.dataset.extraField || "";
     if (key === "search") writeLS(LS.search, field.value);
+    else if (key === "searchStrict") {
+        writeLS(LS.searchStrict, field.checked ? "1" : "0");
+        if (field.checked) writeLS(LS.searchOffTypes, "");
+        const chips = document.querySelectorAll<HTMLElement>("[data-extra-action='search-type']");
+        chips.forEach(btn => btn.classList.toggle("is-active", field.checked || btn.dataset.type === (readLS(LS.searchType, "all") || "all")));
+        void runSearch();
+    }
     else if (key === "recentCount") {
         const n = Math.max(1, Math.min(50, Math.round(Number(field.value) || 8)));
         writeLS(LS.recentCount, String(n));
@@ -3444,6 +3595,10 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     else if (key === "tensionMode") { writeLS(FEED_LS.tensionMode, field.value); rerenderTensionFromCache(); }
     else if (key === "tensionShowExtra") { writeLS(FEED_LS.tensionShowExtra, field.checked ? "1" : "0"); rerenderTensionFromCache(); }
     else if (key === "heatMetric") { writeLS(LS.heatMetric, field.value); void loadHeatAdv(); }
+    else if (key === "heatTint") {
+        writeLS(LS.heatTint, field.value);
+        applyHeatTint();
+    }
     else if (key === "heatAttr") {
         writeLS(LS.heatAttr, field.value);
         if (heatAdvTimer != null) window.clearTimeout(heatAdvTimer);
@@ -3464,6 +3619,8 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
         writeLS(LS.embedPath, field.value);
         if (embedEditingPath && embedEditingPath !== field.value.trim()) embedEditingPath = "";
     }
+    else if (key === "embedSection") writeLS(LS.embedSection, field.value);
+    else if (key === "embedShowHeading") writeLS(LS.embedShowHeading, field.checked ? "1" : "0");
     else if (key === "embedImgFit") { writeLS(LS.embedImgFit, field.value); void loadEmbed(); }
     else if (key === "embedImgAnchor") { writeLS(LS.embedImgAnchor, field.value); void loadEmbed(); }
     else if (key === "slideshowPath") writeLS(LS.slideshowPath, field.value);
@@ -3529,7 +3686,7 @@ export function handleHearthExtraKeydown(e: KeyboardEvent, plugin?: any): boolea
         void refreshIcs();
         return true;
     }
-    if (target?.matches?.("[data-extra-field='embedPath']")) {
+    if (target?.matches?.("[data-extra-field='embedPath']") || target?.matches?.("[data-extra-field='embedSection']")) {
         e.preventDefault();
         void loadEmbed();
         return true;
@@ -3713,10 +3870,28 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "search-type") {
         const nextType = el.dataset.type || "all";
-        writeLS(LS.searchType, nextType);
-        document.querySelectorAll("[data-extra-action='search-type']").forEach(btn => {
-            btn.classList.toggle("is-active", (btn as HTMLElement).dataset.type === nextType);
-        });
+        const strict = readLS(LS.searchStrict, "0") === "1";
+        if (strict) {
+            const off = new Set(readLS(LS.searchOffTypes, "").split(",").filter(Boolean));
+            if (nextType === "all") {
+                off.clear();
+            } else if (off.has(nextType)) {
+                off.delete(nextType);
+            } else {
+                off.add(nextType);
+            }
+            writeLS(LS.searchOffTypes, Array.from(off).join(","));
+            const allOn = SEARCH_TYPES.every(t => t.id === "all" || !off.has(t.id));
+            document.querySelectorAll<HTMLElement>("[data-extra-action='search-type']").forEach(btn => {
+                const id = btn.dataset.type || "";
+                btn.classList.toggle("is-active", id === "all" ? allOn : id !== "all" && !off.has(id));
+            });
+        } else {
+            writeLS(LS.searchType, nextType);
+            document.querySelectorAll("[data-extra-action='search-type']").forEach(btn => {
+                btn.classList.toggle("is-active", (btn as HTMLElement).dataset.type === nextType);
+            });
+        }
         void runSearch(plugin);
         return true;
     }
@@ -3841,6 +4016,14 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "heatadv-load") {
         void loadHeatAdv();
+        return true;
+    }
+    if (action === "heatadv-tint-reset") {
+        try { localStorage.removeItem(LS.heatTint); } catch { /* ignore */ }
+        const picker = document.querySelector("[data-extra-field='heatTint']") as HTMLInputElement | null;
+        if (picker) picker.value = "#3478f6";
+        applyHeatTint();
+        showMessage("已恢复跟随主题色", 1800, "info");
         return true;
     }
     if (action === "web-load") {
@@ -4032,7 +4215,9 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         const input = document.querySelector("[data-extra-field='embedPath']") as HTMLInputElement | null;
         const raw = (input?.value || readLS(LS.embedPath) || "").trim();
         if (raw) {
-            const path = toKernelPath(raw);
+            const hashAt = raw.indexOf("#");
+            const openRaw = hashAt > 0 && /\.(md|markdown)$/i.test(raw.slice(0, hashAt)) ? raw.slice(0, hashAt) : raw;
+            const path = toKernelPath(openRaw);
             try {
                 plugin?.openFile?.(path);
             } catch (err) {
@@ -4054,6 +4239,15 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         return true;
     }
     if (action === "open-quickadd") {
+        const card = el.closest(".syfe-start__dash-card");
+        const searchField = card?.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
+        const queryText = (searchField?.value || "").trim();
+        const isFilterQuery = !queryText || /^[#>\-]/.test(queryText) || /^[A-Za-z_][\w-]*:/.test(queryText) || /^[a-z]+:\/\//i.test(queryText);
+        if (queryText && !isFilterQuery) {
+            const title = sanitizeFilename(queryText.replace(/[\\/:*?"<>|]/g, " "));
+            void openQuickAddDialog(plugin, {mode: "new", title});
+            return true;
+        }
         runLangKey(plugin, "openQuickAdd");
         return true;
     }

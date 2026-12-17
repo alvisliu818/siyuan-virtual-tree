@@ -27,13 +27,15 @@ import {
     type MdTaskStatus,
 } from "../md-tasks";
 
-type MdView = "inbox" | "today" | "upcoming" | "board" | "calendar" | "done";
+type MdView = "inbox" | "today" | "upcoming" | "eisenhower" | "board" | "calendar" | "done";
+type MdQuickFilter = "all" | "today" | "overdue" | "high" | "dated";
 
 const STORAGE_KEY = "md-tasks.json";
 const VIEWS: {id: MdView; label: string}[] = [
     {id: "inbox", label: "收件箱"},
     {id: "today", label: "今天"},
     {id: "upcoming", label: "即将"},
+    {id: "eisenhower", label: "四象限"},
     {id: "board", label: "看板"},
     {id: "calendar", label: "日历"},
     {id: "done", label: "已完成"},
@@ -48,6 +50,7 @@ interface MdState {
     error: string;
     settings: MdTaskSettings;
     view: MdView;
+    quickFilter: MdQuickFilter;
     month: string;
     query: string;
     stale: boolean;
@@ -63,6 +66,7 @@ const state: MdState = {
     error: "",
     settings: {...DEFAULT_MD_TASK_SETTINGS},
     view: "today",
+    quickFilter: "all",
     month: "",
     query: "",
     stale: true,
@@ -123,6 +127,8 @@ function taskMetaHTML(t: MdTask, today: string): string {
         ${t.dependsOn.length ? `<span class="syfe-pl__metaitem" title="依赖任务${blockedDeps.length ? `（未完成：${escapeHTML(blockedDeps.join(", "))}）` : "（已全部完成）"}">⛔ ${escapeHTML(t.dependsOn.join(","))}${blockedDeps.length ? " ⏳" : " ✓"}</span>` : ""}
         ${t.heading ? `<span class="syfe-pl__metaitem">${escapeHTML(t.heading)}</span>` : ""}
         ${t.recurrence ? `<span class="syfe-pl__metaitem" title="重复（完成后自动生成下一次）">↻ ${escapeHTML(t.recurrence)}</span>` : ""}
+        ${Object.entries(t.metadata || {}).filter(([k]) => !["due", "scheduled", "start", "priority"].includes(k)).map(([k, v]) =>
+            `<span class="syfe-pl__metaitem syfe-md-task__field" title="${escapeHTML(k)}:: ${escapeHTML(v)}">${escapeHTML(k)}: ${escapeHTML(v)}</span>`).join("")}
     </div>`;
 }
 
@@ -229,8 +235,66 @@ function matchesQuery(t: MdTask): boolean {
     return true;
 }
 
+const QUAD_DEFAULTS = ["#e5484d", "#f5a524", "#3b82f6", "#8b8f98"];
+const QUAD_META: Array<{n: number; title: string; hint: string}> = [
+    {n: 1, title: "① 重要且紧急", hint: "立刻做"},
+    {n: 2, title: "② 紧急不重要", hint: "尽快处理或委派"},
+    {n: 3, title: "③ 重要不紧急", hint: "安排时间"},
+    {n: 4, title: "④ 不重要不紧急", hint: "有空再做"},
+];
+
+function quadColor(n: number): string {
+    try {
+        const v = localStorage.getItem(`syfe-md-quad-color-${n}`) || "";
+        return /^#[0-9a-fA-F]{6}$/.test(v) ? v : QUAD_DEFAULTS[n - 1] || QUAD_DEFAULTS[0];
+    } catch {
+        return QUAD_DEFAULTS[n - 1] || QUAD_DEFAULTS[0];
+    }
+}
+
+function quadrantOf(t: MdTask, today: string): number {
+    const urgent = !!t.due && t.due <= addDays(today, 1);
+    const high = t.priority === "high" || t.priority === "highest";
+    const low = t.priority === "low" || t.priority === "lowest";
+    const important = high || (!low && (!!t.due || t.status === "doing"));
+    if (important && urgent) return 1;
+    if (urgent) return 2;
+    if (important) return 3;
+    return 4;
+}
+
+function applyQuickFilter(tasks: MdTask[], today: string): MdTask[] {
+    switch (state.quickFilter) {
+        case "today": return tasks.filter(t => t.due === today || t.scheduled === today);
+        case "overdue": return tasks.filter(t => mdTaskOverdue(t, today));
+        case "high": return tasks.filter(t => t.priority === "high" || t.priority === "highest");
+        case "dated": return tasks.filter(t => !!t.due || !!t.scheduled);
+        default: return tasks;
+    }
+}
+
+function renderEisenhower(today: string): string {
+    const open = applyQuickFilter(state.tasks.filter(matchesQuery), today)
+        .filter(t => t.status === "todo" || t.status === "doing");
+    const buckets: Record<number, MdTask[]> = {1: [], 2: [], 3: [], 4: []};
+    for (const t of open) buckets[quadrantOf(t, today)].push(t);
+    return `<div class="syfe-md-eisen">${QUAD_META.map(q => {
+        const color = quadColor(q.n);
+        const list = buckets[q.n] || [];
+        return `<div class="syfe-md-quad syfe-md-quad--q${q.n}" data-md-quad="${q.n}" style="--mdq-color:${color}">
+            <div class="syfe-md-quad__head" style="border-top-color:${color}">
+                <div><b>${q.title}</b><span class="syfe-md-quad__hint">${q.hint} · ${list.length}</span></div>
+                <input type="color" class="syfe-md-quad__color" data-md-qcolor="${q.n}" value="${color}" title="象限颜色">
+            </div>
+            <div class="syfe-md-quad__body">
+                ${list.length ? list.map(t => taskCardHTML(t, today)).join("") : `<div class="syfe-pl__hintline syfe-pl__hintline--tiny">暂无任务</div>`}
+            </div>
+        </div>`;
+    }).join("")}</div>`;
+}
+
 function filterTasks(view: MdView, today: string): MdTask[] {
-    const tasks = state.tasks.filter(matchesQuery);
+    const tasks = applyQuickFilter(state.tasks.filter(matchesQuery), today);
     if (view === "inbox") {
         return tasks.filter(t => t.path === state.settings.inboxPath);
     }
@@ -239,6 +303,9 @@ function filterTasks(view: MdView, today: string): MdTask[] {
     }
     if (view === "upcoming") {
         return tasks.filter(t => (t.status === "todo" || t.status === "doing") && (!!t.due && t.due > today || !!t.scheduled && t.scheduled >= today && !t.due));
+    }
+    if (view === "eisenhower") {
+        return tasks.filter(t => t.status === "todo" || t.status === "doing");
     }
     if (view === "done") {
         return tasks.filter(t => t.status === "done" || t.status === "cancelled");
@@ -253,8 +320,7 @@ function renderCalendar(today: string): string {
     const firstWeekday = first.getDay();
     const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
     const byDay = new Map<string, MdTask[]>();
-    for (const t of state.tasks) {
-        if (!matchesQuery(t)) continue;
+    for (const t of applyQuickFilter(state.tasks.filter(matchesQuery), today)) {
         if (t.status === "done" || t.status === "cancelled") continue;
         const key = t.due || t.scheduled;
         if (!key || !key.startsWith(month)) continue;
@@ -296,7 +362,7 @@ function renderBoard(today: string): string {
         {key: "done", label: "已完成"},
         {key: "cancelled", label: "已取消"},
     ];
-    const visibleTasks = state.tasks.filter(matchesQuery);
+    const visibleTasks = applyQuickFilter(state.tasks.filter(matchesQuery), today);
     return `<div class="syfe-pl__board syfe-md-board">${cols.map(c => {
         const list = visibleTasks.filter(t => t.status === c.key);
         return `<div class="syfe-pl__boardcol syfe-md-boardcol" data-md-status="${c.key}">
@@ -548,6 +614,18 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         <button class="b3-button b3-button--outline syfe-pl__minibtn" data-md-act="refresh" title="重新扫描">刷新</button>
         <button class="b3-button b3-button--outline syfe-pl__minibtn" data-md-act="settings">设置</button>`;
     host.appendChild(bar);
+    const quickFilters: Array<{id: MdQuickFilter; label: string}> = [
+        {id: "all", label: "全部"},
+        {id: "today", label: "今天"},
+        {id: "overdue", label: "逾期"},
+        {id: "high", label: "高优先级"},
+        {id: "dated", label: "有日期"},
+    ];
+    const filterRow = document.createElement("div");
+    filterRow.className = "syfe-md-filters";
+    filterRow.innerHTML = quickFilters.map(f =>
+        `<button type="button" class="syfe-md-filter${state.quickFilter === f.id ? " is-active" : ""}" data-md-filter="${f.id}">${f.label}</button>`).join("");
+    host.appendChild(filterRow);
     if (state.loaded) {
         const openTasks = state.tasks.filter(t => t.status === "todo" || t.status === "doing");
         const dueToday = openTasks.filter(t => t.due === today).length;
@@ -583,6 +661,7 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         inbox: "快速新建到收件箱，回车添加（不支持语法时可写 #标签 📅日期）",
         today: "新建今天的任务，回车添加",
         upcoming: "新建即将到来的任务，回车添加（可带 📅YYYY-MM-DD）",
+        eisenhower: "新建任务，回车添加（可用 ⏫ 高优先级、[priority:: high] 或 📅日期）",
         board: "新建待办任务，回车添加",
         calendar: "新建任务，回车添加",
         done: "新建任务，回车添加",
@@ -617,6 +696,8 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         host.insertAdjacentHTML("beforeend", emptyState("正在扫描 Markdown 任务…", "首次扫描会读取工作区内的 Markdown 文件"));
     } else if (state.view === "board") {
         host.insertAdjacentHTML("beforeend", renderBoard(today));
+    } else if (state.view === "eisenhower") {
+        host.insertAdjacentHTML("beforeend", renderEisenhower(today));
     } else if (state.view === "calendar") {
         host.insertAdjacentHTML("beforeend", renderCalendar(today));
     } else {
@@ -710,6 +791,13 @@ export function renderMdTasksView(ctx: ViewCtx): void {
 
     host.addEventListener("click", async (ev) => {
         const clickTarget = ev.target as HTMLElement;
+        const filterBtn = clickTarget.closest("[data-md-filter]") as HTMLElement | null;
+        if (filterBtn) {
+            const next = filterBtn.dataset.mdFilter as MdQuickFilter;
+            state.quickFilter = ["all", "today", "overdue", "high", "dated"].includes(next) ? next : "all";
+            renderMdTasksView(ctx);
+            return;
+        }
         if (clickTarget.closest('[data-md-act="goto-today"]')) {
             state.view = "today";
             renderMdTasksView(ctx);
@@ -813,6 +901,21 @@ export function renderMdTasksView(ctx: ViewCtx): void {
             },
         });
         menu.open({x: ev.clientX, y: ev.clientY});
+    });
+
+    host.addEventListener("change", (ev) => {
+        const input = ev.target as HTMLInputElement;
+        const qn = Number(input?.dataset?.mdQcolor || 0);
+        if (!qn || qn < 1 || qn > 4) return;
+        const v = String(input.value || "");
+        if (!/^#[0-9a-fA-F]{6}$/.test(v)) return;
+        try { localStorage.setItem(`syfe-md-quad-color-${qn}`, v); } catch { /* ignore */ }
+        const quad = input.closest(".syfe-md-quad") as HTMLElement | null;
+        if (quad) {
+            quad.style.setProperty("--mdq-color", v);
+            const head = quad.querySelector(".syfe-md-quad__head") as HTMLElement | null;
+            if (head) head.style.borderTopColor = v;
+        }
     });
 
     // 看板拖拽改状态

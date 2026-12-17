@@ -74,6 +74,8 @@ export interface MdTask {
     heading: string;
     taskId?: string;
     dependsOn: string[];
+    /** Obsidian Tasks / Dataview 行内字段，如 [priority:: high]、[owner:: alice] */
+    metadata?: Record<string, string>;
     /** 任务下方缩进说明行（去掉缩进与列表符号） */
     description?: string[];
 }
@@ -127,9 +129,19 @@ export function parseMdTaskLine(rawLine: string, path: string, line: number, hea
         const re = new RegExp(`${escapeRe(emoji)}\\s*(\\d{4}-\\d{2}-\\d{2})`, "u");
         return re.exec(body)?.[1];
     };
-    const due = takeDate("📅") || takeDate("📆") || takeDate("🗓");
-    const scheduled = takeDate("⏳");
-    const start = takeDate("🛫");
+    const metadata: Record<string, string> = {};
+    for (const mm of body.matchAll(/\[([A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5-]*)\s*::\s*([^\]]+)\]/gu)) {
+        const k = mm[1].trim().toLowerCase();
+        const v = mm[2].trim();
+        if (k && v) metadata[k] = v;
+    }
+    const metaDate = (key: string): string | undefined => {
+        const m = /(\d{4})-(\d{2})-(\d{2})/.exec(metadata[key] || "");
+        return m ? `${m[1]}-${m[2]}-${m[3]}` : undefined;
+    };
+    const dueMeta = takeDate("📅") || takeDate("📆") || takeDate("🗓");
+    const scheduledMeta = takeDate("⏳");
+    const startMeta = takeDate("🛫");
     const created = takeDate("➕");
     const done = takeDate("✅");
     const cancelled = takeDate("❌");
@@ -141,7 +153,19 @@ export function parseMdTaskLine(rawLine: string, path: string, line: number, hea
     for (const p of PRIORITY_EMOJI) {
         if (body.includes(p.emoji)) { priority = p.key; break; }
     }
-    const tags = Array.from(new Set(Array.from(body.matchAll(/(^|\s)#([^\s#]+)/gu)).map(x => x[2]).filter(Boolean)));
+    if (!priority && metadata.priority) {
+        const pm: Record<string, MdTaskPriority> = {
+            highest: "highest", high: "high", medium: "medium", normal: "medium", low: "low", lowest: "lowest",
+            "最高": "highest", "高": "high", "中": "medium", "低": "low", "最低": "lowest",
+        };
+        priority = pm[metadata.priority.toLowerCase()] ?? null;
+    }
+    const due = dueMeta || metaDate("due");
+    const scheduled = scheduledMeta || metaDate("scheduled");
+    const start = startMeta || metaDate("start");
+    const tags = Array.from(new Set([
+        ...Array.from(body.matchAll(/(^|\s)#([^\s#]+)/gu)).map(x => x[2]).filter(Boolean),
+    ]));
     const title = stripTaskMetadata(body);
     return {
         id: `${path}#${line}`,
@@ -165,6 +189,7 @@ export function parseMdTaskLine(rawLine: string, path: string, line: number, hea
         heading,
         taskId,
         dependsOn,
+        metadata,
         description: [],
     };
 }
@@ -179,6 +204,7 @@ function stripTaskMetadata(body: string): string {
     s = s.replace(/🔁\s*.+?(?=\s+(?:[📅📆🗓⏳🛫➕✅❌🔺⏫🔼🔽⏬🆔⛔]|#)|$)/gu, " ");
     s = s.replace(/🆔\s*[A-Za-z0-9_-]+/gu, " ");
     s = s.replace(/⛔\s*[^\s#]+/gu, " ");
+    s = s.replace(/\[([A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5-]*)\s*::\s*([^\]]+)\]/gu, " ");
     s = s.replace(/(^|\s)#[^\s#]+/gu, "$1");
     return s.replace(/\s{2,}/g, " ").trim() || "(无标题)";
 }

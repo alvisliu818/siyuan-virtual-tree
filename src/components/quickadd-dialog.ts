@@ -324,11 +324,11 @@ async function runQuickAddSteps(
     return {ok: true, summaries, createdPath: createdPath || undefined};
 }
 
-export async function openQuickAddDialog(plugin: Plugin | any): Promise<void> {
+export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: QuickAddAction; title?: string}): Promise<void> {
     const prefs = await loadPrefs(plugin);
     const visible = getVisibleMarkdownContent(plugin);
     const visiblePath = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
-    const initialMode = prefs.mode || (visiblePath ? "note" : "daily");
+    const initialMode = opts?.mode || prefs.mode || (visiblePath ? "note" : "daily");
 
     const dialog = new Dialog({
         title: "快速添加",
@@ -946,6 +946,10 @@ export async function openQuickAddDialog(plugin: Plugin | any): Promise<void> {
         }
     });
 
+    if (opts?.title) {
+        newTitleEl.value = opts.title;
+        tplTitleEl.value = opts.title;
+    }
     refreshDailyFile();
     renderMacroSelect();
     renderMacroEditor();
