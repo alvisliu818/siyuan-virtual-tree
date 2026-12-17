@@ -1,12 +1,26 @@
 // 「财务」视图：Momentum Finances 按功能并入规划器。
 // 收支流水分录、月度汇总、预算进度、支出分类环图、近 6 个月收入/支出趋势、明细删除、CSV 导出与月报复制。
-import {showMessage} from "siyuan";
+import {confirm, showMessage} from "siyuan";
 import {ViewCtx} from "../context";
 import {
     addFinanceEntry,
+    addRecurringItem,
+    addSavingsBucket,
+    addSavingsContribution,
+    applyRecurringToMonth,
     deleteFinanceEntry,
+    deleteRecurringItem,
+    deleteSavingsBucket,
     getFinance,
+    getSavingsBuckets,
+    recurringDatesInMonth,
+    recurringMonthlyEquivalent,
+    savingsBalance,
+    seedRecurringTemplate,
     setFinanceBudget,
+    setFinanceStartingBalance,
+    updateRecurringItem,
+    updateSavingsBucket,
 } from "../store";
 import {addMonths, formatCNFull, todayKey, yearMonthOf} from "../dates";
 import {emptyState, escapeHTML} from "../ui-common";
@@ -17,9 +31,18 @@ import {
     lineChartSVG,
     ringProgressSVG,
 } from "../../utils/charts";
+import {RecurringItem, SavingsBucket} from "../types";
 
 let currentMonth = yearMonthOf(todayKey());
 let currentKind: FinanceKind = "expense";
+let bucketAddOpen = false;
+let bucketEditId: string | null = null;
+let bucketContribId: string | null = null;
+let recurringForm: {id: string | null} | null = null;
+const recurringOpenWeeks = new Set<number>([1]);
+
+const BUCKET_COLORS = ["#2f9e44", "#f59e0b", "#8b5cf6", "#e64980", "#0c8599", "#eab308"];
+const REC_WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
 interface CategoryDef {
     name: string;
@@ -131,6 +154,151 @@ export function renderFinance(ctx: ViewCtx): void {
     const cats = categoriesOf(currentKind);
     const defaultCat = cats[0].name;
 
+    // 净资产：初始余额 + 全部历史收支
+    const startingBalance = finance.startingBalance || 0;
+    const allIncome = finance.entries.filter(e => e.kind === "income").reduce((s, e) => s + e.amount, 0);
+    const allExpense = finance.entries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
+    const netWorth = Math.round((startingBalance + allIncome - allExpense) * 100) / 100;
+    const nwMonths = Array.from({length: 13}, (_, i) => addMonths(`${currentMonth}-01`, i - 12).slice(0, 7));
+    const nwPoints = nwMonths.map(m => {
+        const upTo = finance.entries.filter(e => e.date.slice(0, 7) <= m);
+        const upInc = upTo.filter(e => e.kind === "income").reduce((s, e) => s + e.amount, 0);
+        const upExp = upTo.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
+        return {label: `${Number(m.slice(5))}月`, value: Math.round(startingBalance + upInc - upExp)};
+    });
+    const rateMonths = [addMonths(`${currentMonth}-01`, -2).slice(0, 7), addMonths(`${currentMonth}-01`, -1).slice(0, 7), currentMonth];
+    const savingsRings = rateMonths.map(m => {
+        const inc = finance.entries.filter(e => e.kind === "income" && e.date.startsWith(m)).reduce((s, e) => s + e.amount, 0);
+        const exp = finance.entries.filter(e => e.kind === "expense" && e.date.startsWith(m)).reduce((s, e) => s + e.amount, 0);
+        const rate = inc > 0 ? Math.round(((inc - exp) / inc) * 100) : 0;
+        const color = rate >= 20 ? "#2f9e44" : rate >= 0 ? "#7c3aed" : "#e03131";
+        return ringProgressSVG(Math.max(0, Math.min(100, rate)), {
+            size: 58, thickness: 6, max: 100, color, label: `${rate}%`, sub: `${Number(m.slice(5))}月`,
+        });
+    }).join("");
+
+    // 储蓄桶
+    const buckets = getSavingsBuckets();
+    const savingsTotal = Math.round(buckets.reduce((s, b) => s + savingsBalance(b), 0) * 100) / 100;
+    const bucketColors = buckets.map((b, i) => b.kind === "reserve" ? "#3b82f6" : BUCKET_COLORS[i % BUCKET_COLORS.length]);
+    const savingsSegs = buckets
+        .map((b, i) => ({label: b.name, value: Math.max(0, savingsBalance(b)), color: bucketColors[i]}))
+        .filter(s => s.value > 0);
+    let avgIncome = 0;
+    let incMonths = 0;
+    for (let m = 0; m < 3; m++) {
+        const mk = addMonths(`${currentMonth}-01`, -m).slice(0, 7);
+        const inc = finance.entries.filter(e => e.kind === "income" && e.date.startsWith(mk)).reduce((s, e) => s + e.amount, 0);
+        if (inc > 0) {
+            avgIncome += inc;
+            incMonths++;
+        }
+    }
+    const suggestedReserve = incMonths ? Math.round((avgIncome / incMonths) * 6 * 100) / 100 : 0;
+
+    const bucketRowHTML = (b: SavingsBucket, i: number): string => {
+        const bal = savingsBalance(b);
+        const color = bucketColors[i];
+        const isReserve = b.kind === "reserve";
+        const goal = b.goal ?? (isReserve ? suggestedReserve : 0);
+        const isSuggested = isReserve && b.goal == null && goal > 0;
+        const pct = goal > 0 ? Math.min(100, Math.max(0, Math.round((bal / goal) * 100))) : 0;
+        const editing = bucketEditId === b.id;
+        const contributing = bucketContribId === b.id;
+        return `<div class="syfe-fin__bucket" data-bucket="${escapeHTML(b.id)}">
+            <div class="syfe-fin__buckethead">
+                <span class="syfe-fin__catdot" style="background:${color}"></span>
+                <b>${escapeHTML(b.name)}</b>
+                <span class="syfe-fin__bucketbal">${escapeHTML(fmtMoney(bal))}</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-sb-contrib-toggle="${escapeHTML(b.id)}">${contributing ? "收起" : "存入/取出"}</button>
+                <button class="b3-button b3-button--text syfe-pl__minibtn" data-sb-edit-toggle="${escapeHTML(b.id)}">${editing ? "收起" : "编辑"}</button>
+                ${!isReserve ? `<button class="b3-button b3-button--text syfe-pl__minibtn syfe-pl__danger" data-sb-del="${escapeHTML(b.id)}" title="删除储蓄桶">🗑</button>` : ""}
+            </div>
+            ${goal > 0 ? `<div class="syfe-fin__bucketsub"><span>目标 ${escapeHTML(fmtMoney(goal))}${isSuggested ? "（建议：6 个月收入）" : ""}</span><span>${pct}%</span></div>
+                <div class="syfe-fin__buckettrack"><i style="width:${pct}%;background:${color}"></i></div>` : `<div class="syfe-fin__bucketsub"><span>未设置目标</span></div>`}
+            ${contributing ? `<div class="syfe-fin__inlineform">
+                <input class="b3-text-field syfe-fin__w110" id="syfe-sb-amount" type="number" step="0.01" placeholder="金额（负数=取出）">
+                <input class="b3-text-field" id="syfe-sb-date" type="date" value="${today}">
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-sb-contrib-save="${escapeHTML(b.id)}">保存</button>
+            </div>` : ""}
+            ${editing ? `<div class="syfe-fin__inlineform">
+                ${!isReserve ? `<input class="b3-text-field" id="syfe-sb-name" placeholder="桶名称" value="${escapeHTML(b.name)}">` : ""}
+                <input class="b3-text-field syfe-fin__w110" id="syfe-sb-balance" type="number" step="0.01" title="更正当前总余额（差额记为今天的一笔存取）" value="${bal}">
+                <input class="b3-text-field syfe-fin__w110" id="syfe-sb-goal" type="number" min="0" step="100" placeholder="目标金额（0=清除）" value="${b.goal ?? (isReserve ? suggestedReserve : 0)}">
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-sb-edit-save="${escapeHTML(b.id)}">保存修改</button>
+            </div>` : ""}
+        </div>`;
+    };
+    const bucketFormsHTML = bucketAddOpen ? `<div class="syfe-fin__inlineform">
+        <input class="b3-text-field" id="syfe-sb-new-name" placeholder="新建储蓄桶名称，如 旅行基金">
+        <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-sb-add-save">创建</button>
+        <button class="b3-button b3-button--text syfe-pl__minibtn" id="syfe-sb-add-cancel">取消</button>
+    </div>` : "";
+
+    // 周期模板
+    const recurring = finance.recurring;
+    const recInc = recurring.filter(i => i.kind === "income").reduce((s, i) => s + recurringMonthlyEquivalent(i, currentMonth), 0);
+    const recExp = recurring.filter(i => i.kind === "expense").reduce((s, i) => s + recurringMonthlyEquivalent(i, currentMonth), 0);
+    const [recYear, recMon] = currentMonth.split("-").map(Number);
+    const recDaysInMonth = new Date(recYear, recMon, 0).getDate();
+    const recWeeks = [1, 2, 3, 4].map(w => {
+        const lo = (w - 1) * 7 + 1;
+        const hi = w === 4 ? recDaysInMonth : w * 7;
+        const rows: Array<{item: RecurringItem; date: string}> = [];
+        for (const item of recurring) {
+            for (const date of recurringDatesInMonth(item, currentMonth)) {
+                const day = Number(date.slice(8, 10));
+                if (day >= lo && day <= hi) rows.push({item, date});
+            }
+        }
+        rows.sort((a, b) => a.date.localeCompare(b.date));
+        return {w, lo, hi, rows};
+    });
+    const recFormItem = recurringForm?.id ? recurring.find(x => x.id === recurringForm!.id) : null;
+    const recFormHTML = recurringForm ? `<div class="syfe-fin__recform">
+        <div class="syfe-fin__inlineform">
+            <select class="b3-select" id="syfe-rec-kind">
+                <option value="expense"${(recFormItem?.kind || "expense") === "expense" ? " selected" : ""}>支出</option>
+                <option value="income"${recFormItem?.kind === "income" ? " selected" : ""}>收入</option>
+            </select>
+            <input class="b3-text-field" id="syfe-rec-category" placeholder="分类" value="${escapeHTML(recFormItem?.category || "")}">
+            <input class="b3-text-field syfe-fin__w110" id="syfe-rec-amount" type="number" min="0" step="0.01" placeholder="金额" value="${recFormItem?.amount ?? ""}">
+            <select class="b3-select" id="syfe-rec-freq">
+                <option value="monthly"${(recFormItem?.freq || "monthly") === "monthly" ? " selected" : ""}>每月</option>
+                <option value="weekly"${recFormItem?.freq === "weekly" ? " selected" : ""}>每周</option>
+            </select>
+            <label class="syfe-pl__small">每月几号 <input class="b3-text-field syfe-fin__w70" id="syfe-rec-day" type="number" min="1" max="28" value="${recFormItem?.day ?? 1}"></label>
+            <label class="syfe-pl__small">每周几 <select class="b3-select" id="syfe-rec-weekday">
+                ${REC_WEEKDAYS.map((name, idx) => `<option value="${idx}"${(recFormItem?.weekday ?? 1) === idx ? " selected" : ""}>${name}</option>`).join("")}
+            </select></label>
+            <input class="b3-text-field syfe-fin__flex" id="syfe-rec-note" placeholder="备注（可选）" value="${escapeHTML(recFormItem?.note || "")}">
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-rec-save">${recFormItem ? "保存修改" : "添加周期项"}</button>
+            <button class="b3-button b3-button--text syfe-pl__minibtn" id="syfe-rec-cancel">取消</button>
+        </div>
+    </div>` : "";
+    const recWeeksHTML = recWeeks.map(({w, lo, hi, rows}) => {
+        const open = recurringOpenWeeks.has(w);
+        const wInc = rows.filter(r => r.item.kind === "income").reduce((s, r) => s + r.item.amount, 0);
+        const wExp = rows.filter(r => r.item.kind === "expense").reduce((s, r) => s + r.item.amount, 0);
+        return `<div class="syfe-fin__recweek">
+            <div class="syfe-fin__recweekhead" data-rec-week-toggle="${w}">
+                <b>${open ? "▾" : "▸"} 第 ${w} 周 · ${lo}—${hi} 日</b>
+                <span class="syfe-fin__recweeksum">${rows.length ? `+${escapeHTML(fmtMoney(wInc))} · -${escapeHTML(fmtMoney(wExp))} · 净 ${wInc - wExp >= 0 ? "+" : "-"}${escapeHTML(fmtMoney(Math.abs(wInc - wExp)))}` : "无周期项"}</span>
+                <span class="fn__flex-1"></span>
+                ${rows.length ? `<button class="b3-button b3-button--outline syfe-pl__minibtn" data-rec-apply-week="${w}">应用本周</button>` : ""}
+            </div>
+            ${open && rows.length ? `<div class="syfe-fin__reclist">${rows.map(({item, date}) => `<div class="syfe-fin__recrow">
+                <span class="syfe-pl__small">${escapeHTML(date.slice(5))}</span>
+                <span class="syfe-fin__reccat">${escapeHTML(item.category)}</span>
+                <span class="syfe-pl__small syfe-fin__flex">${escapeHTML(item.note || "")}</span>
+                <span class="syfe-fin__recamt" style="color:${item.kind === "income" ? "#2f9e44" : "#e03131"}">${item.kind === "income" ? "+" : "-"}${escapeHTML(fmtMoney(item.amount))}</span>
+                <button class="b3-button b3-button--text syfe-pl__minibtn" data-rec-edit="${escapeHTML(item.id)}" title="编辑周期项">✎</button>
+                <button class="b3-button b3-button--text syfe-pl__minibtn syfe-pl__danger" data-rec-del="${escapeHTML(item.id)}" title="删除周期项">🗑</button>
+            </div>`).join("")}</div>` : ""}
+        </div>`;
+    }).join("");
+
     container.innerHTML = `<div class="syfe-fin">
         <div class="syfe-pl__toolbar syfe-fin__toolbar">
             <button class="b3-button b3-button--text syfe-fin__navbtn" data-fin-nav="-1" title="上个月">‹</button>
@@ -173,6 +341,19 @@ export function renderFinance(ctx: ViewCtx): void {
             </div>
         </div>
 
+        <div class="syfe-fin__panel syfe-fin__nw">
+            <div class="syfe-fin__panelhead">净资产 <span class="syfe-pl__small">初始余额 + 累计收入 − 累计支出</span></div>
+            <div class="syfe-fin__nwrow">
+                <div class="syfe-fin__nwmain">
+                    <b class="syfe-fin__nwval">${escapeHTML(fmtMoney(netWorth))}</b>
+                    <label class="syfe-fin__nwstart"><span>初始余额</span><input class="b3-text-field syfe-fin__w110" data-fin-startbal type="number" step="0.01" value="${startingBalance}" title="修改初始余额，回车或失焦保存"></label>
+                    <span class="syfe-pl__small">累计收入 ${escapeHTML(fmtMoney(allIncome))} · 累计支出 ${escapeHTML(fmtMoney(allExpense))}</span>
+                </div>
+                <div class="syfe-fin__nwrings" title="近 3 个月储蓄率">${savingsRings}</div>
+            </div>
+            ${lineChartSVG(nwPoints, {width: 560, height: 150, color: "#3b82f6", area: true, unit: " 元"})}
+        </div>
+
         <div class="syfe-fin__add">
             <div class="syfe-pl__seg syfe-fin__kind">
                 <span class="syfe-pl__segitem${currentKind === "expense" ? " is-active" : ""}" data-fin-kind="expense">支出</span>
@@ -211,6 +392,37 @@ export function renderFinance(ctx: ViewCtx): void {
                 <div class="syfe-fin__panelhead">近 6 个月支出</div>
                 ${lineChartSVG(labels.map((label, i) => ({label, value: monthExpense[i]})), {width: 260, height: 130, color: "#e8590c", unit: " 元"})}
             </div>
+        </div>
+
+        <div class="syfe-fin__panel syfe-fin__savings">
+            <div class="syfe-fin__panelhead">储蓄桶 <span class="syfe-pl__small">总计 ${escapeHTML(fmtMoney(savingsTotal))}</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-sb-add-toggle">${bucketAddOpen ? "收起" : "+ 新建储蓄桶"}</button>
+            </div>
+            <div class="syfe-fin__savwrap">
+                <div class="syfe-fin__bucketlist">
+                    ${buckets.map((b, i) => bucketRowHTML(b, i)).join("")}
+                    ${bucketFormsHTML}
+                </div>
+                ${savingsSegs.length ? `<div class="syfe-fin__savdonut">
+                    ${donutChartSVG(savingsSegs, {size: 126, thickness: 18, centerLabel: fmtShort(savingsTotal), centerSub: "总储蓄"})}
+                    ${donutLegendHTML(savingsSegs)}
+                </div>` : ""}
+            </div>
+        </div>
+
+        <div class="syfe-fin__panel syfe-fin__recurring">
+            <div class="syfe-fin__panelhead">周期收支模板
+                <span class="syfe-pl__small">本月折算 +${escapeHTML(fmtMoney(recInc))} / −${escapeHTML(fmtMoney(recExp))} / 净 ${recInc - recExp >= 0 ? "+" : "−"}${escapeHTML(fmtMoney(Math.abs(recInc - recExp)))}</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-rec-add-toggle">${recurringForm ? "收起" : "+ 新增周期项"}</button>
+                ${recurring.length ? `<button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-rec-apply-month">应用到 ${escapeHTML(currentMonth)}</button>` : ""}
+            </div>
+            ${recFormHTML}
+            ${!recurring.length
+        ? `<div class="syfe-fin__empty">还没有周期收支项。载入示例模板后可按月/按周自动记入账本（不会自动记账）。</div>
+                <div class="syfe-fin__receed"><button class="b3-button b3-button--outline syfe-pl__minibtn" data-rec-seed="monthly">载入月度模板</button><button class="b3-button b3-button--outline syfe-pl__minibtn" data-rec-seed="weekly">载入周模板</button></div>`
+        : recWeeksHTML}
         </div>
 
         <div class="syfe-fin__listhead">
@@ -404,5 +616,220 @@ function bindFinanceEvents(ctx: ViewCtx): void {
         void navigator.clipboard.writeText(lines.join("\n"))
             .then(() => showMessage("已复制本月财务月报（Markdown）", 1800, "info"))
             .catch(() => showMessage("复制失败", 2200, "error"));
+    });
+
+    // 初始余额
+    const startEl = q("[data-fin-startbal]") as HTMLInputElement | null;
+    if (startEl) {
+        const saveStart = () => {
+            const value = Number(startEl.value);
+            setFinanceStartingBalance(plugin, Number.isFinite(value) ? value : 0);
+            renderFinance(ctx);
+        };
+        startEl.addEventListener("change", saveStart);
+        startEl.addEventListener("keydown", (ev) => {
+            if ((ev as KeyboardEvent).key === "Enter") {
+                ev.preventDefault();
+                startEl.blur();
+            }
+        });
+    }
+
+    // 储蓄桶
+    container.querySelector(".syfe-fin__savings")?.addEventListener("click", (ev) => {
+        const t = ev.target as HTMLElement;
+        if (t.closest("#syfe-sb-add-toggle")) {
+            bucketAddOpen = !bucketAddOpen;
+            bucketEditId = null;
+            bucketContribId = null;
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("#syfe-sb-add-save")) {
+            const input = container.querySelector("#syfe-sb-new-name") as HTMLInputElement | null;
+            const name = input?.value.trim() || "";
+            const created = addSavingsBucket(plugin, name);
+            if (!created) {
+                showMessage(name ? "已存在同名储蓄桶" : "请输入储蓄桶名称", 2000, "error");
+                return;
+            }
+            bucketAddOpen = false;
+            renderFinance(ctx);
+            showMessage(`已创建储蓄桶：${created.name}`, 1600, "info");
+            return;
+        }
+        if (t.closest("#syfe-sb-add-cancel")) {
+            bucketAddOpen = false;
+            renderFinance(ctx);
+            return;
+        }
+        const contribToggle = t.closest("[data-sb-contrib-toggle]") as HTMLElement | null;
+        if (contribToggle) {
+            const id = contribToggle.dataset.sbContribToggle || "";
+            bucketContribId = bucketContribId === id ? null : id;
+            bucketEditId = null;
+            renderFinance(ctx);
+            return;
+        }
+        const contribSave = t.closest("[data-sb-contrib-save]") as HTMLElement | null;
+        if (contribSave) {
+            const id = contribSave.dataset.sbContribSave || "";
+            const amountEl = container.querySelector("#syfe-sb-amount") as HTMLInputElement | null;
+            const dateEl = container.querySelector("#syfe-sb-date") as HTMLInputElement | null;
+            const amount = Number(amountEl?.value || 0);
+            if (!Number.isFinite(amount) || !amount) {
+                showMessage("请输入非零金额（负数表示取出）", 2000, "error");
+                return;
+            }
+            if (!addSavingsContribution(plugin, id, amount, dateEl?.value || todayKey())) {
+                showMessage("保存失败：储蓄桶不存在", 2000, "error");
+                return;
+            }
+            bucketContribId = null;
+            renderFinance(ctx);
+            showMessage(`${amount > 0 ? "已存入" : "已取出"} ${fmtMoney(Math.abs(amount))}`, 1600, "info");
+            return;
+        }
+        const editToggle = t.closest("[data-sb-edit-toggle]") as HTMLElement | null;
+        if (editToggle) {
+            const id = editToggle.dataset.sbEditToggle || "";
+            bucketEditId = bucketEditId === id ? null : id;
+            bucketContribId = null;
+            renderFinance(ctx);
+            return;
+        }
+        const editSave = t.closest("[data-sb-edit-save]") as HTMLElement | null;
+        if (editSave) {
+            const id = editSave.dataset.sbEditSave || "";
+            const bucket = getSavingsBuckets().find(b => b.id === id);
+            if (!bucket) return;
+            const nameEl = container.querySelector("#syfe-sb-name") as HTMLInputElement | null;
+            const balEl = container.querySelector("#syfe-sb-balance") as HTMLInputElement | null;
+            const goalEl = container.querySelector("#syfe-sb-goal") as HTMLInputElement | null;
+            const goal = Number(goalEl?.value || 0);
+            updateSavingsBucket(plugin, id, {
+                name: nameEl ? nameEl.value : undefined,
+                goal: Number.isFinite(goal) && goal > 0 ? goal : null,
+            });
+            const targetBal = Number(balEl?.value);
+            if (balEl && Number.isFinite(targetBal)) {
+                const current = savingsBalance(bucket);
+                const diff = Math.round((targetBal - current) * 100) / 100;
+                if (Math.abs(diff) >= 0.005) addSavingsContribution(plugin, id, diff, todayKey());
+            }
+            bucketEditId = null;
+            renderFinance(ctx);
+            showMessage("储蓄桶已更新", 1600, "info");
+            return;
+        }
+        const del = t.closest("[data-sb-del]") as HTMLElement | null;
+        if (del) {
+            const id = del.dataset.sbDel || "";
+            const bucket = getSavingsBuckets().find(b => b.id === id);
+            if (!bucket) return;
+            confirm("删除储蓄桶", `确定删除“${bucket.name}”？该桶的贡献记录将一并移除，已记入账本的流水不受影响。`, () => {
+                deleteSavingsBucket(plugin, id);
+                renderFinance(ctx);
+                showMessage("已删除储蓄桶", 1600, "info");
+            });
+        }
+    });
+
+    // 周期收支模板
+    container.querySelector(".syfe-fin__recurring")?.addEventListener("click", (ev) => {
+        const t = ev.target as HTMLElement;
+        if (t.closest("#syfe-rec-add-toggle")) {
+            recurringForm = recurringForm ? null : {id: null};
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("#syfe-rec-cancel")) {
+            recurringForm = null;
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("#syfe-rec-save")) {
+            const kindEl = container.querySelector("#syfe-rec-kind") as HTMLSelectElement | null;
+            const catEl = container.querySelector("#syfe-rec-category") as HTMLInputElement | null;
+            const amtEl = container.querySelector("#syfe-rec-amount") as HTMLInputElement | null;
+            const freqEl = container.querySelector("#syfe-rec-freq") as HTMLSelectElement | null;
+            const dayEl = container.querySelector("#syfe-rec-day") as HTMLInputElement | null;
+            const wdEl = container.querySelector("#syfe-rec-weekday") as HTMLSelectElement | null;
+            const noteEl = container.querySelector("#syfe-rec-note") as HTMLInputElement | null;
+            const amount = Number(amtEl?.value || 0);
+            if (!Number.isFinite(amount) || amount <= 0) {
+                showMessage("请输入大于 0 的周期金额", 2000, "error");
+                return;
+            }
+            const payload = {
+                kind: (kindEl?.value === "income" ? "income" : "expense") as FinanceKind,
+                category: catEl?.value.trim() || "其他",
+                amount,
+                note: noteEl?.value.trim() || "",
+                freq: (freqEl?.value === "weekly" ? "weekly" : "monthly") as "monthly" | "weekly",
+                day: Number(dayEl?.value || 1),
+                weekday: Number(wdEl?.value || 0),
+            };
+            if (recurringForm?.id) updateRecurringItem(plugin, recurringForm.id, payload);
+            else if (!addRecurringItem(plugin, payload)) {
+                showMessage("添加周期项失败", 2000, "error");
+                return;
+            }
+            const wasEdit = !!recurringForm?.id;
+            recurringForm = null;
+            renderFinance(ctx);
+            showMessage(wasEdit ? "周期项已更新" : "已添加周期项", 1600, "info");
+            return;
+        }
+        const seed = t.closest("[data-rec-seed]") as HTMLElement | null;
+        if (seed) {
+            const tpl = seed.dataset.recSeed === "weekly" ? "weekly" : "monthly";
+            const added = seedRecurringTemplate(plugin, tpl);
+            renderFinance(ctx);
+            showMessage(added ? `已载入 ${added} 个${tpl === "weekly" ? "周" : "月度"}示例周期项` : "模板中的周期项已存在", 1800, "info");
+            return;
+        }
+        if (t.closest("#syfe-rec-apply-month")) {
+            const stat = applyRecurringToMonth(plugin, currentMonth);
+            renderFinance(ctx);
+            showMessage(`应用到 ${currentMonth}：新增 ${stat.created} 笔，跳过重复 ${stat.skipped} 笔`, 2200, "info");
+            return;
+        }
+        const applyWeek = t.closest("[data-rec-apply-week]") as HTMLElement | null;
+        if (applyWeek) {
+            const week = Number(applyWeek.dataset.recApplyWeek) || 1;
+            const stat = applyRecurringToMonth(plugin, currentMonth, {week});
+            renderFinance(ctx);
+            showMessage(`应用第 ${week} 周：新增 ${stat.created} 笔，跳过重复 ${stat.skipped} 笔`, 2200, "info");
+            return;
+        }
+        const weekToggle = t.closest("[data-rec-week-toggle]") as HTMLElement | null;
+        if (weekToggle) {
+            const week = Number(weekToggle.dataset.recWeekToggle) || 1;
+            if (recurringOpenWeeks.has(week)) recurringOpenWeeks.delete(week);
+            else recurringOpenWeeks.add(week);
+            renderFinance(ctx);
+            return;
+        }
+        const edit = t.closest("[data-rec-edit]") as HTMLElement | null;
+        if (edit) {
+            recurringForm = {id: edit.dataset.recEdit || null};
+            renderFinance(ctx);
+            const form = container.querySelector(".syfe-fin__recform");
+            form?.scrollIntoView({block: "nearest", behavior: "smooth"});
+            return;
+        }
+        const del = t.closest("[data-rec-del]") as HTMLElement | null;
+        if (del) {
+            const id = del.dataset.recDel || "";
+            const item = getFinance().recurring.find(x => x.id === id);
+            if (!item) return;
+            confirm("删除周期项", `确定删除周期项“${item.note || item.category}”？已记入账本的流水不受影响。`, () => {
+                deleteRecurringItem(plugin, id);
+                if (recurringForm?.id === id) recurringForm = null;
+                renderFinance(ctx);
+                showMessage("已删除周期项", 1600, "info");
+            });
+        }
     });
 }
