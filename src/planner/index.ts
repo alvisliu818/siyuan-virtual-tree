@@ -8,7 +8,8 @@
 //    Dock / Tab / 顶栏 / 命令的注册由宿主 onload / onLayoutReady 完成(见宿主 index.ts)。
 // 所有业务逻辑都在 store / stats / timer / views 里,与独立插件版本保持一致,便于跟随上游。
 import {showMessage} from "siyuan";
-import {flushPlanner, loadPlanner} from "./store";
+import {flushPlanner, loadPlanner, PLANNER_CHANGED_EVENT} from "./store";
+import {loadPlannerGistConfig, savePlannerGistConfig, uploadPlannerBackup} from "./gist-sync";
 import {disposeTimer, initPlannerTimer} from "./timer";
 import {disposeReminders, initReminders} from "./remind";
 import {tryImportLegacy} from "./migrate";
@@ -16,6 +17,40 @@ import "./styles.scss";
 
 let g_host: any = null;
 let g_active = false;
+let g_gistTimer: number | null = null;
+let g_gistHandler: (() => void) | null = null;
+
+function clearGistAutoSync(): void {
+    if (g_gistTimer !== null) {
+        window.clearTimeout(g_gistTimer);
+        g_gistTimer = null;
+    }
+    if (g_gistHandler) {
+        window.removeEventListener(PLANNER_CHANGED_EVENT, g_gistHandler);
+        g_gistHandler = null;
+    }
+}
+
+function initGistAutoSync(): void {
+    clearGistAutoSync();
+    g_gistHandler = () => {
+        if (g_gistTimer !== null) window.clearTimeout(g_gistTimer);
+        g_gistTimer = window.setTimeout(() => {
+            g_gistTimer = null;
+            void (async () => {
+                try {
+                    const cfg = await loadPlannerGistConfig(g_host);
+                    if (!cfg.auto || !cfg.token || !cfg.gistId) return;
+                    const res = await uploadPlannerBackup(g_host, cfg);
+                    await savePlannerGistConfig(g_host, {...cfg, gistId: res.gistId, htmlUrl: res.htmlUrl, updatedAt: res.updatedAt});
+                } catch (e) {
+                    console.warn("[planner] Gist 自动上传失败:", e);
+                }
+            })();
+        }, 4000);
+    };
+    window.addEventListener(PLANNER_CHANGED_EVENT, g_gistHandler);
+}
 
 /**
  * 按总开关启用/停用本模块(幂等;宿主 onLayoutReady 与保存设置后调用)。
@@ -35,6 +70,7 @@ export async function applyPlannerEnabled(host: any, enabled: boolean): Promise<
         await loadPlanner(host);
         initPlannerTimer(host);
         initReminders(host);
+        initGistAutoSync();
     } catch (e) {
         console.error("[planner] 加载数据失败:", e);
         return;
@@ -56,6 +92,7 @@ export function destroyPlanner(): void {
         return;
     }
     g_active = false;
+    clearGistAutoSync();
     try {
         disposeTimer();
         disposeReminders();

@@ -7,7 +7,7 @@ import {PLANNER_TAB_TYPE} from "./constants";
 import {ViewCtx, ViewId} from "./context";
 import {PLANNER_CHANGED_EVENT, IPlannerPlugin} from "./store";
 import {TIMER_TICK_EVENT} from "./timer";
-import {openPlannerSettingsDialog} from "./dialogs";
+import {openPlannerGistDialog, openPlannerSettingsDialog} from "./dialogs";
 import {renderToday} from "./views/today";
 import {renderHabits} from "./views/habits";
 import {renderGoals} from "./views/goals";
@@ -69,7 +69,8 @@ export function createPlannerTabConfig(plugin: IPluginForPlannerTab) {
                         <div class="syfe-pl__navhead">
                             <span class="syfe-pl__navtitle">习惯与目标</span>
                             <span class="fn__flex-1"></span>
-                            <span class="syfe-pl__navbtn" data-act="settings" title="设置">⚙</span>
+                            <span class="syfe-pl__navbtn" data-act="gist" title="GitHub Gist 备份 / 恢复">☁</span>
+<span class="syfe-pl__navbtn" data-act="settings" title="设置">⚙</span>
                             <span class="syfe-pl__navbtn" data-act="refresh" title="刷新">⟳</span>
                         </div>
                         <div class="syfe-pl__navlist">
@@ -100,6 +101,10 @@ export function createPlannerTabConfig(plugin: IPluginForPlannerTab) {
                 const act = target.dataset.act;
                 if (act === "settings") {
                     openPlannerSettingsDialog(plugin, () => go(this._view!));
+                    return;
+                }
+                if (act === "gist") {
+                    openPlannerGistDialog(plugin);
                     return;
                 }
                 if (act === "refresh") {

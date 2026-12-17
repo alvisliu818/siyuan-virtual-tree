@@ -23422,3 +23422,35 @@ span.syfe-cm-properties__star {
 .syfe-pl-ask__status { font-size: 11px; opacity: 0.65; }
 .syfe-start__dash-card.is-pinned { box-shadow: inset 2px 0 0 var(--b3-theme-primary, #4285f4); }
 .syfe-dash-pin.is-active { color: var(--b3-theme-primary, #4285f4); }
+
+/* ==== AI 工作台三标签 / Gist 备份 / PDF 提取 / 天文卡 ==== */
+.syfe-pl-ai-tabs { display: flex; gap: 6px; margin-bottom: 10px; border-bottom: 1px solid var(--b3-border-color); padding-bottom: 6px; }
+.syfe-pl-ai-tab { border: none; background: transparent; color: var(--b3-theme-on-surface); padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.syfe-pl-ai-tab:hover { background: var(--b3-list-hover); }
+.syfe-pl-ai-tab.is-active { background: var(--b3-theme-primary-lightest, rgba(53, 120, 244, .12)); color: var(--b3-theme-primary); font-weight: 600; }
+.syfe-pl-ask__ta { width: 100%; min-height: 96px; resize: vertical; margin: 8px 0; font-family: inherit; line-height: 1.5; }
+.syfe-pl-ask__msg.is-note { color: var(--b3-theme-on-surface-variant, #807a75); font-style: italic; }
+.syfe-pl-ask__msg.is-error { color: var(--b3-theme-error, #d63b3b); }
+.syfe-pl-ops-log { max-height: 220px; overflow: auto; display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.syfe-pl-ai-check { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; padding: 4px 6px; border-radius: 5px; cursor: pointer; }
+.syfe-pl-ai-check:hover { background: var(--b3-list-hover); }
+.syfe-pl-ai-check--all { border-bottom: 1px dashed var(--b3-border-color); margin-bottom: 3px; font-weight: 600; }
+.syfe-pl-gist__row { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.syfe-pl-gist__row > span { width: 92px; flex: none; font-size: 13px; color: var(--b3-theme-on-surface-variant, #807a75); }
+.syfe-pl-gist__row input.b3-text-field { flex: 1; }
+.syfe-pl-gist__check > label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.syfe-pdf-extract__range { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 13px; }
+.syfe-pdf-extract__range input { width: 90px; }
+.syfe-pdf-extract__hint { color: var(--b3-theme-on-surface-variant, #807a75); font-size: 12px; }
+.syfe-pdf-extract__out { width: 100%; min-height: 240px; resize: vertical; font-family: var(--b3-font-family-code, monospace); font-size: 12px; line-height: 1.5; }
+.syfe-astro-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.syfe-astro-svg { display: block; border-radius: 12px; }
+.syfe-astro-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; margin: 8px 0 6px; font-size: 12px; }
+.syfe-astro-stats span { display: flex; justify-content: space-between; gap: 6px; padding: 3px 6px; border-radius: 5px; background: var(--b3-theme-surface-lighter, rgba(0, 0, 0, .03)); }
+.syfe-astro-stats b { font-weight: 600; text-align: right; }
+
+.syfe-tpl-suggester__filter { width: 100%; margin-bottom: 8px; }
+.syfe-tpl-suggester__list { max-height: 300px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.syfe-tpl-suggester__item { text-align: left; border: none; background: transparent; padding: 7px 8px; border-radius: 5px; cursor: pointer; color: var(--b3-theme-on-background); font-size: 13px; }
+.syfe-tpl-suggester__item:hover { background: var(--b3-list-hover); }
+.syfe-tpl-suggester__empty { padding: 12px; text-align: center; opacity: .65; font-size: 13px; }

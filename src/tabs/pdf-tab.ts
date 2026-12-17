@@ -95,6 +95,9 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
                         </span>
                         <span class="syfe-pdf__actions">
                             <button class="b3-button b3-button--text" data-act="annotations">标注与引用</button>
+<button class="b3-button b3-button--text" data-act="extract-text" title="提取 PDF 文本为 Markdown">提取文本</button>
+<button class="b3-button b3-button--text" data-act="native-annotations" title="导出 PDF 内嵌批注">原生批注</button>
+<button class="b3-button b3-button--text" data-act="copy-page-link" title="复制当前页资源链接">复制本页链接</button>
                             <button class="b3-button b3-button--text" data-act="clipboard-dict">剪贴板查词</button>
                             <button class="b3-button b3-button--text" data-act="info">信息</button>
                             <button class="b3-button b3-button--text" data-act="external">外部打开</button>
@@ -158,6 +161,23 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
             });
             this.element.querySelector("[data-act='annotations']")?.addEventListener("click", () => {
                 openPdfAnnotationDialog(_plugin as any);
+            });
+            this.element.querySelector("[data-act='extract-text']")?.addEventListener("click", () => {
+                void import("../components/pdf-extract-dialog").then(m => m.openPdfExtractDialog(_plugin as any, path, "text", viewer.getState().page || 1));
+            });
+            this.element.querySelector("[data-act='native-annotations']")?.addEventListener("click", () => {
+                void import("../components/pdf-extract-dialog").then(m => m.openPdfExtractDialog(_plugin as any, path, "native-annotations", viewer.getState().page || 1));
+            });
+            this.element.querySelector("[data-act='copy-page-link']")?.addEventListener("click", async () => {
+                const page = viewer.getState().page || 1;
+                const name = basename(path);
+                const md = `[${name} 第 ${page} 页](${path}#page=${page})`;
+                try {
+                    await navigator.clipboard.writeText(md);
+                    showMessage(`已复制第 ${page} 页链接`, 2500, "info");
+                } catch (e) {
+                    showMessage(`复制失败：${(e as Error)?.message || e}`, 3000, "error");
+                }
             });
             this.element.querySelector("[data-act='clipboard-dict']")?.addEventListener("click", async () => {
                 try {

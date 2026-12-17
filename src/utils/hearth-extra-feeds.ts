@@ -84,7 +84,7 @@ function weatherText(code: number): string {
     return map[code] || `天气代码 ${code}`;
 }
 
-function moonPhaseInfo(date: Date): {name: string; emoji: string; illumination: number} {
+export function moonPhaseInfo(date: Date): {name: string; emoji: string; illumination: number} {
     const synodic = 29.530588853;
     const newMoon = Date.UTC(2000, 0, 6, 18, 14);
     const days = (date.getTime() - newMoon) / 86400000;
@@ -433,6 +433,8 @@ export async function refreshWeather(): Promise<void> {
         const time = Date.now();
         writeJSON(FEED_LS.weatherCache, {time, data});
         setHTML("syfe-extra-weather", weatherResultHTML(data, time));
+        const astroEl = document.getElementById("syfe-extra-weather-astro");
+        if (astroEl) astroEl.innerHTML = weatherAstroInnerHTML(data, time);
     } catch (e) {
         setHTML("syfe-extra-weather", `<div class="syfe-start__dash-empty">天气获取失败：${esc((e as Error)?.message || e)}</div>`);
     }
@@ -624,4 +626,107 @@ export async function refreshMarket(): Promise<void> {
     const time = Date.now();
     writeJSON(FEED_LS.marketCache, {time, items});
     setHTML("syfe-extra-market", marketResultHTML(items, time));
+}
+
+function moonAge(date: Date): number {
+    const synodic = 29.530588853;
+    const newMoon = Date.UTC(2000, 0, 6, 18, 14);
+    const days = (date.getTime() - newMoon) / 86400000;
+    return ((days % synodic) + synodic) % synodic;
+}
+
+function clockMinutes(hhmm: string): number | null {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
+    if (!m) return null;
+    return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function fmtDuration(min: number): string {
+    const n = Math.max(0, Math.round(min));
+    return `${Math.floor(n / 60)}小时${n % 60}分`;
+}
+
+export function weatherAstroInnerHTML(dataOverride?: any, timeOverride?: number): string {
+    const cache = readJSON<any>(FEED_LS.weatherCache, null);
+    const data = dataOverride || cache?.data;
+    const time = timeOverride || cache?.time || Date.now();
+    if (!data) {
+        return `<div class="syfe-extra-inline">
+            <span class="syfe-start__dash-time fn__flex-1">先在天气卡选择城市并刷新，这里会显示日月轨迹</span>
+            <button class="b3-button b3-button--outline" data-extra-action="weather-refresh">刷新</button>
+        </div>
+        <div class="syfe-start__dash-empty">暂无天文数据（需要天气缓存）</div>`;
+    }
+    const cur = data.current || {};
+    const daily = data.daily || {};
+    const sunrise = clockOfIso(daily.sunrise?.[0]);
+    const sunset = clockOfIso(daily.sunset?.[0]);
+    const srMin = clockMinutes(sunrise);
+    const ssMin = clockMinutes(sunset);
+    const now = new Date(time);
+    const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+    const isDay = cur.is_day === 1 || cur.is_day === true || (srMin !== null && ssMin !== null && nowMin >= srMin && nowMin < ssMin);
+    let progress = 0.5;
+    if (srMin !== null && ssMin !== null && ssMin > srMin) {
+        progress = Math.max(0, Math.min(1, (nowMin - srMin) / (ssMin - srMin)));
+    }
+    const dayLen = srMin !== null && ssMin !== null && ssMin > srMin ? ssMin - srMin : 0;
+    const phase = moonPhaseInfo(now);
+    const age = moonAge(now);
+    const synodic = 29.530588853;
+    const fullIn = ((14.7653 - age) % synodic + synodic) % synodic;
+    const newIn = ((synodic - age) % synodic + synodic) % synodic;
+    const code = Number(cur.weather_code ?? 0);
+    const raining = (code >= 51) || !isDay;
+    const skyTop = isDay ? (raining ? "#7b8aa6" : "#74b9ff") : "#0f172a";
+    const skyBottom = isDay ? (raining ? "#cbd5e1" : "#dbeafe") : "#312e81";
+    // 二次贝塞尔弧线：(24,98) 控制点 (130,-32) (236,98)
+    const arcPoint = (t: number) => {
+        const x = (1 - t) * (1 - t) * 24 + 2 * (1 - t) * t * 130 + t * t * 236;
+        const y = (1 - t) * (1 - t) * 98 + 2 * (1 - t) * t * (-32) + t * t * 98;
+        return {x, y};
+    };
+    const sunPos = arcPoint(progress);
+    const moonT = ((nowMin / 1440) + 0.5) % 1;
+    const moonPos = arcPoint(moonT);
+    const sunEl = isDay
+        ? `<circle cx="${sunPos.x.toFixed(1)}" cy="${sunPos.y.toFixed(1)}" r="9" fill="#fbbf24" stroke="#fff7cc" stroke-width="2"/><circle cx="${sunPos.x.toFixed(1)}" cy="${sunPos.y.toFixed(1)}" r="15" fill="#fbbf24" opacity="0.18"/>`
+        : `<circle cx="${sunPos.x.toFixed(1)}" cy="108" r="7" fill="#64748b" opacity="0.65"/>`;
+    const moonEl = isDay
+        ? `<circle cx="${moonPos.x.toFixed(1)}" cy="${moonPos.y.toFixed(1)}" r="6" fill="#f8fafc" opacity="0.45"/>`
+        : `<circle cx="${moonPos.x.toFixed(1)}" cy="${moonPos.y.toFixed(1)}" r="9" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/><circle cx="${(moonPos.x + 3).toFixed(1)}" cy="${(moonPos.y - 2).toFixed(1)}" r="7" fill="${skyTop}" opacity="0.45"/>`;
+    const stars = isDay ? "" : [[30,22],[70,36],[110,16],[165,40],[205,26],[220,58],[55,64],[180,70]].map(([x, y], i) =>
+        `<circle cx="${x}" cy="${y}" r="${i % 3 === 0 ? 1.3 : 1}" fill="#f8fafc" opacity="${0.45 + (i % 4) * 0.12}"/>`).join("");
+    const svg = `<svg class="syfe-astro-svg" viewBox="0 0 260 118" width="100%" height="118" role="img" aria-label="日月轨迹">
+        <defs><linearGradient id="syfe-astro-sky" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${skyTop}"/><stop offset="100%" stop-color="${skyBottom}"/>
+        </linearGradient></defs>
+        <rect x="0" y="0" width="260" height="118" rx="12" fill="url(#syfe-astro-sky)"/>
+        ${stars}
+        <path d="M24 98 Q130 -32 236 98" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="1.4" stroke-dasharray="4 4"/>
+        <line x1="8" y1="98" x2="252" y2="98" stroke="rgba(255,255,255,0.45)" stroke-width="1"/>
+        <text x="10" y="112" font-size="9" fill="rgba(255,255,255,0.8)">${esc(sunrise || "--:--")}</text>
+        <text x="228" y="112" font-size="9" fill="rgba(255,255,255,0.8)">${esc(sunset || "--:--")}</text>
+        ${sunEl}${moonEl}
+    </svg>`;
+    const period = isDay ? (ssMin !== null ? `白天 · 距日落 ${fmtDuration(ssMin - nowMin)}` : "白天") : (srMin !== null ? `夜晚 · 距日出 ${fmtDuration((1440 - nowMin) + srMin)}` : "夜晚");
+    const updated = time ? new Date(time).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit"}) : "";
+    const stats: Array<[string, string]> = [
+        ["🌅 日出", sunrise || "—"],
+        ["🌇 日落", sunset || "—"],
+        ["⏳ 昼长", dayLen ? fmtDuration(dayLen) : "—"],
+        ["🕒 当前", period],
+        [`${phase.emoji} 月相`, `${phase.name} · 照亮 ${phase.illumination}%`],
+        ["🌕 下次满月", `${fullIn.toFixed(1)} 天后`],
+        ["🌑 下次新月", `${newIn.toFixed(1)} 天后`],
+        ["📍 城市", String(data.city || "")],
+    ];
+    return `${svg}
+        <div class="syfe-astro-stats">${stats.map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("")}</div>
+        <div class="syfe-start__dash-time">${updated ? `更新于 ${updated} · ` : ""}月龄 ${age.toFixed(1)} 天 · 数据来自天气缓存（Open-Meteo）</div>`;
+}
+
+export function weatherAstroCardInnerHTML(): string {
+    return `<div class="syfe-astro-head"><span class="syfe-start__dash-time">日月轨迹 · 日出日落 · 月相</span><button class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="weather-refresh">刷新</button></div>
+        <div id="syfe-extra-weather-astro" class="syfe-extra-weather-astro">${weatherAstroInnerHTML()}</div>`;
 }

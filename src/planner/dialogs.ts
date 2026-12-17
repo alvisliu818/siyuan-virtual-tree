@@ -48,7 +48,8 @@ import {
     updateTaskList,
 } from "./store";
 import {fmtHHMM, findFreeSlot, parseHHMM} from "./task-time";
-import {askPlannerAi, suggestSubtasks, type PlannerAskMessage} from "./planner-ai";
+import {applyScheduleOps, askPlannerAi, describeScheduleOp, extractTasksFromText, planScheduleOps, suggestSubtasks, type PlannerAskMessage, type PlannerScheduleOp} from "./planner-ai";
+import {loadPlannerGistConfig, savePlannerGistConfig, testPlannerGistConnection, uploadPlannerBackup} from "./gist-sync";
 import {
     colorSwatches,
     el,
@@ -1099,27 +1100,76 @@ export function renameSubtaskQuick(plugin: IPlannerPlugin, taskId: string, subId
 
 // ==== 规划器数据 AI 多轮问答（Momentum AiAskChat 类功能） ====
 
+
+// ==== 规划器 AI 工作台：多轮问答 / 日程指令 / 提取任务（Momentum AiAsk / AISchedule / AIExtract 类功能） ====
+
 export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
     const history: PlannerAskMessage[] = [];
+    let plannedOps: PlannerScheduleOp[] = [];
+    let extractedTasks: Array<{title: string; due: string; explicitDue?: boolean; scheduledTime?: string; priority?: 1 | 2 | 3; estimatedMinutes?: number}> = [];
     const dlg = new Dialog({
-        title: "问 AI · 基于规划器数据",
-        width: "580px",
+        title: "AI 工作台 · 规划器",
+        width: "640px",
         content: `<div class="b3-dialog__content syfe-pl-ask">
-            <div class="syfe-pl-ask__log" id="syfe-pl-ask-log">
-                <div class="syfe-pl-ask__msg is-assistant">可以问我：今天有哪些任务？本周习惯完成得怎么样？本月花销和结余如何？接下来该先做什么？</div>
+            <div class="syfe-pl-ai-tabs">
+                <button type="button" class="syfe-pl-ai-tab is-active" data-plai-tab="ask">💬 问答</button>
+                <button type="button" class="syfe-pl-ai-tab" data-plai-tab="ops">⚡ 日程指令</button>
+                <button type="button" class="syfe-pl-ai-tab" data-plai-tab="extract">📝 提取任务</button>
             </div>
-            <div class="syfe-pl-ask__bar">
-                <input class="b3-text-field fn__flex-1" id="syfe-pl-ask-input" placeholder="输入问题，回车发送…" autocomplete="off">
-                <button class="b3-button b3-button--outline" id="syfe-pl-ask-send">发送</button>
+            <div class="syfe-pl-ai-panel" data-plai-panel="ask">
+                <div class="syfe-pl-ask__log" id="syfe-pl-ask-log">
+                    <div class="syfe-pl-ask__msg is-assistant">可以问我：今天有哪些任务？本周习惯完成得怎么样？本月花销和结余如何？接下来该先做什么？</div>
+                </div>
+                <div class="syfe-pl-ask__bar">
+                    <input class="b3-text-field fn__flex-1" id="syfe-pl-ask-input" placeholder="输入问题，回车发送…" autocomplete="off">
+                    <button class="b3-button b3-button--outline" id="syfe-pl-ask-send">发送</button>
+                </div>
+                <div class="syfe-pl-ask__status" id="syfe-pl-ask-status">AI 会读取当前未完成任务、习惯、倒计时、本月收支与本周统计；未配置模型时会提示。</div>
             </div>
-            <div class="syfe-pl-ask__status" id="syfe-pl-ask-status">AI 会读取当前未完成任务、习惯、倒计时、本月收支与本周统计；未配置模型时会提示。</div>
+            <div class="syfe-pl-ai-panel" data-plai-panel="ops" hidden>
+                <div class="syfe-pl-ask__status">每行一条指令。未配置模型时使用本地规则，例如：添加 明天下午3点 写报告 !high 1小时 / 完成 报告 / 删除 报告 / 把 报告 改到周五 10:00 / 重命名 报告 为 周报。配置模型后可理解更自由的说法；执行前会先出预览，可勾选确认。</div>
+                <textarea class="b3-text-field syfe-pl-ask__ta" id="syfe-pl-ops-input" rows="5" placeholder="把明天下午3点的报告改到周五上午10点&#10;添加 今晚8点 复盘 !med&#10;完成 买菜"></textarea>
+                <div class="syfe-pl-ask__bar">
+                    <button class="b3-button b3-button--outline" id="syfe-pl-ops-plan">生成计划</button>
+                    <button class="b3-button b3-button--outline" id="syfe-pl-ops-apply" disabled>执行选中</button>
+                    <button class="b3-button b3-button--text" id="syfe-pl-ops-clear">清空</button>
+                </div>
+                <div class="syfe-pl-ops-log" id="syfe-pl-ops-log"></div>
+                <div class="syfe-pl-ask__status" id="syfe-pl-ops-status"></div>
+            </div>
+            <div class="syfe-pl-ai-panel" data-plai-panel="extract" hidden>
+                <div class="syfe-pl-ask__status">粘贴会议记录、聊天记录或任务清单，提取为待办任务；配置模型时可理解自由文本，未配置时按行解析。可从当前打开的 Markdown 笔记读取。</div>
+                <textarea class="b3-text-field syfe-pl-ask__ta" id="syfe-pl-ext-input" rows="5" placeholder="例如：&#10;明天下午3点前提交报告 !high&#10;周五上午10点 周会 1小时&#10;买牛奶"></textarea>
+                <div class="syfe-pl-ask__bar">
+                    <button class="b3-button b3-button--outline" id="syfe-pl-ext-load">读取当前笔记</button>
+                    <button class="b3-button b3-button--outline" id="syfe-pl-ext-run">提取任务</button>
+                    <button class="b3-button b3-button--outline" id="syfe-pl-ext-apply" disabled>添加选中</button>
+                </div>
+                <div class="syfe-pl-ops-log" id="syfe-pl-ext-list"></div>
+                <div class="syfe-pl-ask__status" id="syfe-pl-ext-status"></div>
+            </div>
         </div>`,
     });
     const root = dlg.element;
-    const log = root.querySelector("#syfe-pl-ask-log") as HTMLElement;
-    const input = root.querySelector("#syfe-pl-ask-input") as HTMLInputElement;
-    const sendBtn = root.querySelector("#syfe-pl-ask-send") as HTMLButtonElement;
-    const status = root.querySelector("#syfe-pl-ask-status") as HTMLElement;
+    const q = <T extends HTMLElement = HTMLElement>(sel: string) => root.querySelector(sel) as T | null;
+
+    // 标签切换
+    root.querySelectorAll<HTMLElement>("[data-plai-tab]").forEach(tab => {
+        tab.addEventListener("click", () => {
+            const name = tab.dataset.plaiTab || "ask";
+            root.querySelectorAll<HTMLElement>("[data-plai-tab]").forEach(t => t.classList.toggle("is-active", t === tab));
+            root.querySelectorAll<HTMLElement>("[data-plai-panel]").forEach(p => {
+                (p as HTMLElement).hidden = p.dataset.plaiPanel !== name;
+            });
+            if (name === "ask") q<HTMLInputElement>("#syfe-pl-ask-input")?.focus();
+        });
+    });
+
+    // —— 问答 ——
+    const log = q("#syfe-pl-ask-log")!;
+    const input = q<HTMLInputElement>("#syfe-pl-ask-input")!;
+    const sendBtn = q<HTMLButtonElement>("#syfe-pl-ask-send")!;
+    const status = q("#syfe-pl-ask-status")!;
     let busy = false;
     const scrollBottom = () => { log.scrollTop = log.scrollHeight; };
     const appendMsg = (role: "user" | "assistant", text: string): HTMLElement => {
@@ -1132,10 +1182,10 @@ export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
     };
     const send = async () => {
         if (busy) return;
-        const q = input.value.trim();
-        if (!q) return;
+        const question = input.value.trim();
+        if (!question) return;
         input.value = "";
-        appendMsg("user", q);
+        appendMsg("user", question);
         const pending = appendMsg("assistant", "思考中…");
         pending.classList.add("is-pending");
         busy = true;
@@ -1143,11 +1193,11 @@ export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
         input.disabled = true;
         status.textContent = "正在请求 AI 模型…";
         try {
-            const res = await askPlannerAi(plugin, q, history.slice());
+            const res = await askPlannerAi(plugin, question, history.slice());
             pending.classList.remove("is-pending");
             pending.textContent = res.text || "（AI 没有返回内容）";
             if (res.usedAi) {
-                history.push({role: "user", content: q});
+                history.push({role: "user", content: question});
                 history.push({role: "assistant", content: res.text});
                 status.textContent = "由当前 AI 模型基于规划器真实数据回答。";
             } else {
@@ -1175,5 +1225,288 @@ export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
             void send();
         }
     });
+
+    // —— 日程指令 ——
+    const opsInput = q<HTMLTextAreaElement>("#syfe-pl-ops-input")!;
+    const opsLog = q("#syfe-pl-ops-log")!;
+    const opsStatus = q("#syfe-pl-ops-status")!;
+    const opsPlanBtn = q<HTMLButtonElement>("#syfe-pl-ops-plan")!;
+    const opsApplyBtn = q<HTMLButtonElement>("#syfe-pl-ops-apply")!;
+    const renderOpsPreview = () => {
+        opsLog.innerHTML = "";
+        if (!plannedOps.length) {
+            opsApplyBtn.disabled = true;
+            return;
+        }
+        plannedOps.forEach((op, i) => {
+            const row = document.createElement("label");
+            row.className = "syfe-pl-ai-check";
+            row.innerHTML = `<input type="checkbox" data-op-idx="${i}" checked><span></span>`;
+            row.querySelector("span")!.textContent = describeScheduleOp(op);
+            opsLog.appendChild(row);
+        });
+        const all = document.createElement("label");
+        all.className = "syfe-pl-ai-check syfe-pl-ai-check--all";
+        all.innerHTML = `<input type="checkbox" id="syfe-pl-ops-all" checked><span>全选 / 取消全选</span>`;
+        all.querySelector("input")!.addEventListener("change", (ev) => {
+            const checked = (ev.target as HTMLInputElement).checked;
+            opsLog.querySelectorAll<HTMLInputElement>("input[data-op-idx]").forEach(el => { el.checked = checked; });
+        });
+        opsLog.prepend(all);
+        opsApplyBtn.disabled = false;
+    };
+    opsPlanBtn.addEventListener("click", async () => {
+        const text = opsInput.value.trim();
+        if (!text) return;
+        opsPlanBtn.disabled = true;
+        opsStatus.textContent = "正在解析指令…";
+        try {
+            const res = await planScheduleOps(plugin, text);
+            plannedOps = res.ops;
+            renderOpsPreview();
+            const note = res.usedAi ? "由 AI 解析" : (res.aiNote || "由本地规则解析（未配置模型）");
+            const errText = res.errors.length ? `；${res.errors.join("；")}` : "";
+            opsStatus.textContent = plannedOps.length
+                ? `${note}，共 ${plannedOps.length} 项操作${errText}`
+                : `没有可执行的操作${errText}`;
+        } catch (e) {
+            opsStatus.textContent = `解析失败：${(e as Error)?.message || e}`;
+        } finally {
+            opsPlanBtn.disabled = false;
+        }
+    });
+    opsApplyBtn.addEventListener("click", () => {
+        const selected = Array.from(opsLog.querySelectorAll<HTMLInputElement>("input[data-op-idx]"))
+            .filter(el => el.checked)
+            .map(el => plannedOps[Number(el.dataset.opIdx)])
+            .filter(Boolean);
+        if (!selected.length) {
+            opsStatus.textContent = "请至少勾选一项操作";
+            return;
+        }
+        const res = applyScheduleOps(plugin, selected);
+        opsStatus.textContent = `已执行 ${res.applied} 项${res.failed ? `，失败 ${res.failed} 项` : ""}`;
+        plannedOps = [];
+        opsLog.innerHTML = "";
+        opsApplyBtn.disabled = true;
+        opsInput.value = "";
+    });
+    q("#syfe-pl-ops-clear")?.addEventListener("click", () => {
+        opsInput.value = "";
+        plannedOps = [];
+        opsLog.innerHTML = "";
+        opsApplyBtn.disabled = true;
+        opsStatus.textContent = "";
+    });
+
+    // —— 提取任务 ——
+    const extInput = q<HTMLTextAreaElement>("#syfe-pl-ext-input")!;
+    const extList = q("#syfe-pl-ext-list")!;
+    const extStatus = q("#syfe-pl-ext-status")!;
+    const extRunBtn = q<HTMLButtonElement>("#syfe-pl-ext-run")!;
+    const extApplyBtn = q<HTMLButtonElement>("#syfe-pl-ext-apply")!;
+    const renderExtPreview = () => {
+        extList.innerHTML = "";
+        if (!extractedTasks.length) {
+            extApplyBtn.disabled = true;
+            return;
+        }
+        extractedTasks.forEach((t, i) => {
+            const row = document.createElement("label");
+            row.className = "syfe-pl-ai-check";
+            const meta = [
+                t.explicitDue || t.scheduledTime ? `${t.due}${t.scheduledTime ? " " + t.scheduledTime : ""}` : "",
+                t.priority ? `P${t.priority}` : "",
+                t.estimatedMinutes ? `${t.estimatedMinutes} 分钟` : "",
+            ].filter(Boolean).join(" · ");
+            row.innerHTML = `<input type="checkbox" data-ext-idx="${i}" checked><span></span>`;
+            row.querySelector("span")!.textContent = `${t.title}${meta ? `  （${meta}）` : ""}`;
+            extList.appendChild(row);
+        });
+        const all = document.createElement("label");
+        all.className = "syfe-pl-ai-check syfe-pl-ai-check--all";
+        all.innerHTML = `<input type="checkbox" id="syfe-pl-ext-all" checked><span>全选 / 取消全选</span>`;
+        all.querySelector("input")!.addEventListener("change", (ev) => {
+            const checked = (ev.target as HTMLInputElement).checked;
+            extList.querySelectorAll<HTMLInputElement>("input[data-ext-idx]").forEach(el => { el.checked = checked; });
+        });
+        extList.prepend(all);
+        extApplyBtn.disabled = false;
+    };
+    q("#syfe-pl-ext-load")?.addEventListener("click", () => {
+        void (async () => {
+            try {
+                const mod = await import("../tabs/markdown-tab");
+                const visible = mod.getVisibleMarkdownContent(plugin as any);
+                if (!visible?.text?.trim()) {
+                    extStatus.textContent = "当前没有打开的 Markdown 笔记";
+                    return;
+                }
+                extInput.value = visible.text;
+                extStatus.textContent = `已读取当前笔记（${visible.text.length} 字符）`;
+            } catch (e) {
+                extStatus.textContent = `读取失败：${(e as Error)?.message || e}`;
+            }
+        })();
+    });
+    extRunBtn.addEventListener("click", async () => {
+        const text = extInput.value.trim();
+        if (!text) return;
+        extRunBtn.disabled = true;
+        extStatus.textContent = "正在提取任务…";
+        try {
+            const res = await extractTasksFromText(plugin, text);
+            extractedTasks = res.tasks;
+            renderExtPreview();
+            extStatus.textContent = extractedTasks.length
+                ? `${res.usedAi ? "由 AI 提取" : (res.note || "由本地规则提取")}，共 ${extractedTasks.length} 条`
+                : (res.note || "没有识别到待办任务");
+        } catch (e) {
+            extStatus.textContent = `提取失败：${(e as Error)?.message || e}`;
+        } finally {
+            extRunBtn.disabled = false;
+        }
+    });
+    extApplyBtn.addEventListener("click", () => {
+        const selected = Array.from(extList.querySelectorAll<HTMLInputElement>("input[data-ext-idx]"))
+            .filter(el => el.checked)
+            .map(el => extractedTasks[Number(el.dataset.extIdx)])
+            .filter(Boolean);
+        if (!selected.length) {
+            extStatus.textContent = "请至少勾选一条任务";
+            return;
+        }
+        for (const t of selected) {
+            addTask(plugin, {
+                title: t.title,
+                due: t.explicitDue || t.scheduledTime ? t.due : undefined,
+                dueTime: t.scheduledTime,
+                scheduledTime: t.scheduledTime,
+                priority: (t.priority || 0) as any,
+                estimatedMinutes: t.estimatedMinutes,
+            });
+        }
+        extStatus.textContent = `已添加 ${selected.length} 条任务到待办`;
+        extractedTasks = [];
+        extList.innerHTML = "";
+        extApplyBtn.disabled = true;
+        extInput.value = "";
+    });
+
     window.setTimeout(() => input.focus(), 30);
 }
+
+// ==== 规划器 GitHub Gist 备份 / 恢复（参考 Momentum GistSyncService） ====
+
+function askPlannerConfirm(title: string, message: string): Promise<boolean> {
+    return new Promise(resolve => {
+        const d = new Dialog({
+            title,
+            width: "420px",
+            content: `<div class="b3-dialog__content"><div class="syfe-pl-gist__row" style="display:block;line-height:1.6">${message}</div>
+                <div class="syfe-pl-ask__bar"><button class="b3-button b3-button--outline" id="syfe-pl-confirm-ok">确定</button><button class="b3-button b3-button--text" id="syfe-pl-confirm-cancel">取消</button></div></div>`,
+        });
+        d.element.querySelector("#syfe-pl-confirm-ok")?.addEventListener("click", () => { resolve(true); d.destroy(); });
+        d.element.querySelector("#syfe-pl-confirm-cancel")?.addEventListener("click", () => { resolve(false); d.destroy(); });
+    });
+}
+
+export function openPlannerGistDialog(plugin: IPlannerPlugin): void {
+    const dlg = new Dialog({
+        title: "规划器备份 · GitHub Gist",
+        width: "560px",
+        content: `<div class="b3-dialog__content syfe-pl-gist">
+            <div class="syfe-pl-ask__status">把规划器数据（习惯 / 任务 / 目标 / 倒数日 / 收支 / 专注记录等）备份到自己的私密 GitHub Gist，换设备或重装后可恢复。Token 需勾选 gist 权限，只保存在本机插件数据目录。</div>
+            <label class="syfe-pl-gist__row"><span>GitHub Token</span><input class="b3-text-field" type="password" id="syfe-pl-gist-token" placeholder="ghp_… 或 github_pat_…" autocomplete="off"></label>
+            <label class="syfe-pl-gist__row"><span>Gist ID</span><input class="b3-text-field" id="syfe-pl-gist-id" placeholder="首次上传后自动生成；也可以粘贴已有备份的 Gist ID" autocomplete="off"></label>
+            <label class="syfe-pl-gist__row"><span>备份文件名</span><input class="b3-text-field" id="syfe-pl-gist-file" placeholder="siyuan-planner-backup.json" autocomplete="off"></label>
+            <label class="syfe-pl-gist__row syfe-pl-gist__check"><span></span><label><input type="checkbox" id="syfe-pl-gist-auto"> 数据变化后自动上传（约 4 秒防抖）</label></label>
+            <div class="syfe-pl-ask__bar">
+                <button class="b3-button b3-button--outline" id="syfe-pl-gist-test">测试连接</button>
+                <button class="b3-button b3-button--outline" id="syfe-pl-gist-upload">上传备份</button>
+                <button class="b3-button b3-button--outline" id="syfe-pl-gist-restore">从 Gist 恢复</button>
+            </div>
+            <div class="syfe-pl-ask__status" id="syfe-pl-gist-status">正在读取配置…</div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const q = <T extends HTMLElement = HTMLElement>(sel: string) => root.querySelector(sel) as T | null;
+    const tokenEl = q<HTMLInputElement>("#syfe-pl-gist-token")!;
+    const idEl = q<HTMLInputElement>("#syfe-pl-gist-id")!;
+    const fileEl = q<HTMLInputElement>("#syfe-pl-gist-file")!;
+    const autoEl = q<HTMLInputElement>("#syfe-pl-gist-auto")!;
+    const status = q("#syfe-pl-gist-status")!;
+    const readCfg = () => ({
+        token: tokenEl.value.trim(),
+        gistId: idEl.value.trim(),
+        filename: fileEl.value.trim() || "siyuan-planner-backup.json",
+        auto: autoEl.checked,
+    });
+    const persist = async (extra?: Partial<{htmlUrl: string; updatedAt: number}>) => {
+        const cfg = {...readCfg(), ...(extra || {})};
+        await savePlannerGistConfig(plugin, cfg);
+        return cfg;
+    };
+    
+    void (async () => {
+        const cfg = await loadPlannerGistConfig(plugin);
+        tokenEl.value = cfg.token;
+        idEl.value = cfg.gistId;
+        fileEl.value = cfg.filename || "siyuan-planner-backup.json";
+        autoEl.checked = cfg.auto;
+        const updated = cfg.updatedAt ? ` · 上次备份 ${new Date(cfg.updatedAt).toLocaleString()}` : "";
+        status.textContent = cfg.token ? `已读取本机配置${cfg.gistId ? `（Gist ${cfg.gistId}）` : ""}${updated}` : "尚未配置 Token；填写后可测试连接并上传。";
+    })();
+
+    autoEl.addEventListener("change", () => { void persist().then(() => { status.textContent = autoEl.checked ? "已开启数据变化后自动上传（需已填 Token 和 Gist ID）" : "已关闭自动上传"; }); });
+
+    q("#syfe-pl-gist-test")!.addEventListener("click", async () => {
+        status.textContent = "正在测试与 GitHub 的连接…";
+        try {
+            const cfg = await persist();
+            const info = await testPlannerGistConnection(cfg.token);
+            status.textContent = `连接成功：${info.login || "GitHub 用户"}${info.hasGistScope ? "，具备 gist 权限" : "，但 Token 可能缺少 gist 权限，上传可能失败"}`;
+        } catch (e) {
+            status.textContent = `连接失败：${(e as Error)?.message || e}`;
+        }
+    });
+
+    q("#syfe-pl-gist-upload")!.addEventListener("click", async () => {
+        status.textContent = "正在上传规划器数据到 Gist…";
+        try {
+            const cfg = await persist();
+            const res = await uploadPlannerBackup(plugin, cfg);
+            idEl.value = res.gistId;
+            await persist({htmlUrl: res.htmlUrl, updatedAt: res.updatedAt});
+            status.textContent = `上传成功：${res.filename}（${(res.bytes / 1024).toFixed(1)} KB）${res.htmlUrl ? ` · ${res.htmlUrl}` : ""}`;
+        } catch (e) {
+            status.textContent = `上传失败：${(e as Error)?.message || e}`;
+        }
+    });
+
+    q("#syfe-pl-gist-restore")!.addEventListener("click", async () => {
+        const cfg = readCfg();
+        if (!cfg.gistId) {
+            status.textContent = "请先填写 Gist ID，或先上传一次生成备份";
+            return;
+        }
+        status.textContent = "正在读取 Gist 备份…";
+        try {
+            await persist();
+            const {downloadPlannerBackup, summarizePlannerBackup} = await import("./gist-sync");
+            const dl = await downloadPlannerBackup(cfg);
+            const summary = summarizePlannerBackup(dl.raw);
+            const ok = await askPlannerConfirm("从 Gist 恢复规划器", `将用 Gist 文件「${dl.filename}」覆盖当前规划器数据（${summary}）。当前数据会被替换，确定继续吗？`);
+            if (!ok) {
+                status.textContent = "已取消恢复";
+                return;
+            }
+            const {restorePlannerFromGist} = await import("./gist-sync");
+            const res = await restorePlannerFromGist(plugin, cfg);
+            status.textContent = `恢复成功：${res.filename}（${res.summary}）`;
+        } catch (e) {
+            status.textContent = `恢复失败：${(e as Error)?.message || e}`;
+        }
+    });
+}
+

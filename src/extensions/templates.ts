@@ -8,7 +8,7 @@ import {readTextFile, writeFile} from "../api/file";
 import {walkFiles} from "../utils/wikilink";
 import {joinPath, basename, dirname} from "../utils/path";
 import {showOpenDialog} from "../utils/open-dialog";
-import {insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
+import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
 
 interface TemplateConfig {
     folder: string;
@@ -80,9 +80,147 @@ function activeTabTitle(): string {
     return text || "未命名";
 }
 
-function buildTp(): any {
+function parseYamlScalar(raw: string): any {
+    let v = String(raw || "").trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    if (v === "true") return true;
+    if (v === "false") return false;
+    if (/^-?\d+(\.\d+)?$/.test(v)) return Number(v);
+    return v;
+}
+
+function parseFrontmatter(text: string): Record<string, any> {
+    const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(text || ""));
+    if (!m) return {};
+    const out: Record<string, any> = {};
+    let currentKey = "";
+    for (const rawLine of m[1].split(/\r?\n/)) {
+        const line = rawLine.replace(/\s+$/, "");
+        if (!line.trim() || /^\s*#/.test(line)) continue;
+        const listItem = /^\s+-\s+(.*)$/.exec(line);
+        if (listItem && currentKey) {
+            if (!Array.isArray(out[currentKey])) out[currentKey] = [];
+            out[currentKey].push(parseYamlScalar(listItem[1]));
+            continue;
+        }
+        const kv = /^([A-Za-z0-9_\-\u4e00-\u9fa5]+)\s*:\s*(.*)$/.exec(line);
+        if (!kv) continue;
+        currentKey = kv[1];
+        const value = kv[2].trim();
+        if (!value) out[currentKey] = [];
+        else if (/^\[.*\]$/.test(value)) out[currentKey] = value.slice(1, -1).split(",").map(v => parseYamlScalar(v.trim())).filter(v => v !== "");
+        else out[currentKey] = parseYamlScalar(value);
+    }
+    return out;
+}
+
+function extractTagsFromText(text: string, fm: Record<string, any>): string[] {
+    const tags = new Set<string>();
+    const fmTags = fm?.tags ?? fm?.tag;
+    if (Array.isArray(fmTags)) fmTags.forEach(t => { const s = String(t || "").replace(/^#/, "").trim(); if (s) tags.add(s); });
+    else if (typeof fmTags === "string") fmTags.split(/[,\s]+/).forEach(t => { const s = t.replace(/^#/, "").trim(); if (s) tags.add(s); });
+    const body = String(text || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+    const re = /(^|[\s(（\[【])#([A-Za-z0-9_\-\u4e00-\u9fa5/]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(body))) {
+        if (/^\d+$/.test(m[2])) continue;
+        tags.add(m[2]);
+    }
+    return Array.from(tags);
+}
+
+interface ActiveTemplateFile {
+    path: string;
+    text: string;
+    frontmatter: Record<string, any>;
+    tags: string[];
+}
+
+function getActiveTemplateFile(plugin: any): ActiveTemplateFile {
+    let path = "";
+    let text = "";
+    try {
+        const active = plugin ? getVisibleMarkdownContent(plugin) : null;
+        if (active) {
+            path = active.path || "";
+            text = active.text || "";
+        }
+    } catch { /* ignore */ }
+    const frontmatter = parseFrontmatter(text);
+    return {path, text, frontmatter, tags: extractTagsFromText(text, frontmatter)};
+}
+
+export function openSuggesterModal(textItems: unknown[], items: unknown[], throwOnCancel = false, placeholder = "请选择"): Promise<any> {
+    return new Promise((resolve, reject) => {
+        const texts = Array.isArray(textItems) ? textItems : [textItems];
+        const values = Array.isArray(items) ? items : [items];
+        let settled = false;
+        const dlg = new Dialog({
+            title: String(placeholder || "请选择"),
+            width: "420px",
+            content: `<div class="b3-dialog__content syfe-tpl-suggester">
+                <input class="b3-text-field syfe-tpl-suggester__filter" id="syfe-tpl-sug-filter" placeholder="输入关键词筛选…" autocomplete="off">
+                <div class="syfe-tpl-suggester__list" id="syfe-tpl-sug-list"></div>
+            </div>`,
+        });
+        const listEl = dlg.element.querySelector("#syfe-tpl-sug-list") as HTMLElement;
+        const filterEl = dlg.element.querySelector("#syfe-tpl-sug-filter") as HTMLInputElement;
+        const done = (ok: boolean, value?: any) => {
+            if (settled) return;
+            settled = true;
+            try { dlg.destroy(); } catch { /* ignore */ }
+            if (ok) resolve(value);
+            else if (throwOnCancel) reject(new Error("用户取消了选择"));
+            else resolve(undefined);
+        };
+        const render = (kw: string) => {
+            const q = kw.trim().toLowerCase();
+            const rows = texts.map((t, i) => ({t: String(t ?? ""), i})).filter(r => !q || r.t.toLowerCase().includes(q));
+            listEl.innerHTML = rows.length
+                ? rows.map(r => `<button type="button" class="syfe-tpl-suggester__item" data-idx="${r.i}">${r.t.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</button>`).join("")
+                : `<div class="syfe-tpl-suggester__empty">没有匹配项</div>`;
+            listEl.querySelectorAll<HTMLElement>("[data-idx]").forEach(btn => {
+                btn.addEventListener("click", () => done(true, values[Number(btn.dataset.idx)]));
+            });
+        };
+        render("");
+        filterEl.addEventListener("input", () => render(filterEl.value));
+        filterEl.addEventListener("keydown", (ev: KeyboardEvent) => {
+            if (ev.key === "Enter") {
+                ev.preventDefault();
+                const first = listEl.querySelector<HTMLElement>("[data-idx]");
+                if (first) first.click();
+            } else if (ev.key === "Escape") {
+                ev.preventDefault();
+                done(false);
+            }
+        });
+        const origDestroy = dlg.destroy?.bind(dlg);
+        if (origDestroy) {
+            (dlg as any).destroy = () => {
+                if (!settled) {
+                    settled = true;
+                    if (throwOnCancel) reject(new Error("用户取消了选择"));
+                    else resolve(undefined);
+                }
+                origDestroy();
+            };
+        }
+        window.setTimeout(() => filterEl.focus(), 30);
+    });
+}
+
+function buildTp(active: ActiveTemplateFile = {path: "", text: "", frontmatter: {}, tags: []}): any {
     const now = new Date();
-    const shiftDate = (fmt: unknown, offset: unknown = 0): string => {
+    const parseRefDate = (ref?: unknown): Date => {
+        if (ref instanceof Date) return new Date(ref.getTime());
+        if (typeof ref === "string" && ref.trim()) {
+            const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(ref.trim());
+            if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), now.getHours(), now.getMinutes(), now.getSeconds());
+        }
+        return new Date(now.getTime());
+    };
+    const shiftDate = (fmt: unknown, offset: unknown = 0, ref?: unknown): string => {
         let days = 0;
         if (typeof offset === "number") days = offset;
         else if (typeof offset === "string") {
@@ -92,40 +230,85 @@ function buildTp(): any {
             else if (offset === "month") days = 30;
             else if (offset === "year") days = 365;
         }
-        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, now.getHours(), now.getMinutes(), now.getSeconds());
+        const base = parseRefDate(ref);
+        const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + days, base.getHours(), base.getMinutes(), base.getSeconds());
         return fmtDate(String(fmt || "YYYY-MM-DD"), d);
     };
-    const callable = (fn: () => string) => {
-        const f: any = () => fn();
+    const callable = (fn: (...args: any[]) => string) => {
+        const f: any = (...args: any[]) => fn(...args);
         f.toString = () => fn();
         f.valueOf = () => fn();
         f[Symbol.toPrimitive] = () => fn();
         return f;
     };
+    const templateFile = async (ref: unknown): Promise<string> => {
+        let name = String(ref ?? "").trim();
+        const wiki = /^\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]$/.exec(name);
+        if (wiki) name = wiki[1].trim();
+        name = name.replace(/^["']|["']$/g, "");
+        if (!name) throw new Error("tp.file.include 需要模板文件名或路径");
+        let targetPath = "";
+        if (/[\\/]/.test(name)) {
+            targetPath = name.startsWith("/") ? name : joinPath(config.folder || "", name);
+        } else {
+            const cleanName = name.replace(/\.md$/i, "");
+            const all = await listTemplates();
+            const found = all.find(t => t.name === cleanName) || all.find(t => t.name.toLowerCase() === cleanName.toLowerCase());
+            if (found) targetPath = found.path;
+            else if (config.folder) targetPath = joinPath(config.folder, `${cleanName}.md`);
+        }
+        if (!targetPath) throw new Error(`模板不存在：${name}（请先在模板设置中选择模板文件夹）`);
+        try {
+            return await readTextFile(targetPath);
+        } catch (e) {
+            throw new Error(`读取模板失败：${name}（${(e as Error)?.message || e}）`);
+        }
+    };
+    const activeFolder = dirname(active.path || config.folder || "");
     return {
         date: {
             now: (fmt?: unknown, offset?: unknown) => shiftDate(fmt, offset),
             today: (fmt?: unknown, offset?: unknown) => shiftDate(fmt, offset),
             tomorrow: (fmt?: unknown) => shiftDate(fmt, 1),
             yesterday: (fmt?: unknown) => shiftDate(fmt, -1),
-            weekday: (fmt?: unknown, offset?: unknown) => shiftDate(fmt, offset),
+            weekday: (fmt?: unknown, weekday?: unknown, ref?: unknown) => {
+                const base = parseRefDate(ref);
+                let target: number;
+                if (typeof weekday === "number") target = weekday;
+                else if (typeof weekday === "string" && /^-?\d+$/.test(weekday.trim())) target = Number(weekday);
+                else if (typeof weekday === "string" && weekday.trim()) return shiftDate(fmt, weekday, ref);
+                else target = base.getDay();
+                if (target < 0 || target > 6) return shiftDate(fmt, target, ref);
+                const diff = target - base.getDay();
+                const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + diff, base.getHours(), base.getMinutes(), base.getSeconds());
+                return fmtDate(String(fmt || "YYYY-MM-DD"), d);
+            },
         },
         file: {
-            title: callable(() => activeTabTitle()),
-            folder: callable(() => dirname(config.folder || "")),
-            path: callable(() => config.folder),
+            title: callable(() => active.path ? basename(active.path).replace(/\.md$/i, "") : activeTabTitle()),
+            folder: callable((relative?: unknown) => {
+                const folder = activeFolder;
+                if (relative === true) return folder.replace(/^\/+/, "");
+                return folder;
+            }),
+            path: callable(() => active.path || config.folder),
+            tags: callable(() => active.tags.join(", ")),
+            include: templateFile,
+            frontmatter: active.frontmatter,
             cursor: () => CURSOR_MARKER,
             cursor_append: () => CURSOR_MARKER,
         },
+        frontmatter: active.frontmatter,
         system: {
             prompt: (question: unknown, fallback?: unknown) => {
                 const answer = window.prompt(String(question || "请输入"), fallback == null ? "" : String(fallback));
                 return answer == null ? "" : answer;
             },
+            suggester: (textItems: unknown[], items: unknown[], throwOnCancel?: boolean, placeholder?: string) => openSuggesterModal(textItems, items, !!throwOnCancel, String(placeholder || "请选择")),
+            clipboard: () => navigator.clipboard?.readText?.().catch(() => "") ?? "",
         },
     };
 }
-
 function templateError(err: unknown): string {
     const message = err instanceof Error ? err.message : String(err);
     showMessage(`模板脚本错误：${message}`, 4000, "error");
@@ -138,13 +321,13 @@ const AsyncFunction = (new Function("return (async function(){}).constructor")()
 const CURSOR_MARKER = "\uE000SYFE_CURSOR\uE000";
 
 /** Templater 兼容：支持 {{变量}}、<% ... %> 表达式、<%= ... %> 输出与 <%* ... %> JS 语句（可 await、可写 tR）。 */
-async function expandTemplate(raw: string): Promise<string> {
+async function expandTemplate(raw: string, plugin?: any): Promise<string> {
     let text = raw;
     // Obsidian 核心模板变量
     text = text.replace(/\{\{\s*title\s*\}\}/gi, activeTabTitle());
     text = text.replace(/\{\{\s*date(?::([^}]+))?\s*\}\}/gi, (_m, fmt) => fmtDate(String(fmt || "YYYY-MM-DD")));
     text = text.replace(/\{\{\s*time(?::([^}]+))?\s*\}\}/gi, (_m, fmt) => fmtDate(String(fmt || "HH:mm")));
-    const tp = buildTp();
+    const tp = buildTp(getActiveTemplateFile(plugin));
 
     // <%* 语句块 %>：执行 JS 并拼接 tR 输出
     const stmtRe = /<%[*]([\s\S]*?)%>/g;
@@ -199,7 +382,7 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
     const dialog = new Dialog({
         title: "模板（Templater）",
         content: `<div class="b3-dialog__content syfe-tpl">
-            <div class="syfe-tpl__hint">模板是模板文件夹下的 Markdown 文件。支持 {{title}}、{{date}}、{{time}} 与 &lt;% tp.date.now("YYYY-MM-DD") %&gt;、&lt;% tp.file.title %&gt;、&lt;% tp.file.cursor() %&gt;、&lt;% tp.system.prompt("提示") %&gt;；支持 &lt;%* %&gt; JS 语句块（可 await、tR 累积输出）与 &lt;%= %&gt; 表达式输出。</div>
+            <div class="syfe-tpl__hint">模板是模板文件夹下的 Markdown 文件。支持 {{title}}、{{date}}、{{time}} 与 &lt;% tp.date.now("YYYY-MM-DD") %&gt;、tp.date.weekday、tp.file.title/folder/path/tags/include/frontmatter、tp.frontmatter、tp.file.cursor()、tp.system.prompt/suggester/clipboard；支持 &lt;%* %&gt; JS 语句块（可 await、tR 累积输出）与 &lt;%= %&gt; 表达式输出。</div>
             <div class="syfe-tpl__folder">
                 <span>模板文件夹</span>
                 <input class="b3-text-field fn__flex-1" id="syfe-tpl-folder" placeholder="选择一个存放 .md 模板的文件夹" />
@@ -327,7 +510,7 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
             return;
         }
         void (async () => {
-            const text = await expandTemplate(codeEl.value);
+            const text = await expandTemplate(codeEl.value, plugin);
             if (insertMarkdownIntoVisibleTab(plugin as any, text)) {
                 statusEl.textContent = "已插入当前笔记";
                 dialog.destroy();
