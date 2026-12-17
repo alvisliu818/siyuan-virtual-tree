@@ -57,6 +57,19 @@ export const FEED_LS = {
     marketCache: "syfe-extra-market-cache-v1",
 };
 
+function weatherIcon(code: number): string {
+    if (code === 0) return "☀️";
+    if (code <= 2) return "🌤️";
+    if (code === 3) return "☁️";
+    if (code === 45 || code === 48) return "🌫️";
+    if (code >= 51 && code <= 57) return "🌦️";
+    if (code >= 61 && code <= 67) return "🌧️";
+    if (code >= 71 && code <= 77) return "❄️";
+    if (code >= 80 && code <= 82) return "🌧️";
+    if (code >= 95) return "⛈️";
+    return "🌤️";
+}
+
 function weatherText(code: number): string {
     const map: Record<number, string> = {
         0: "晴", 1: "大致晴朗", 2: "多云", 3: "阴", 45: "雾", 48: "雾凇",
@@ -90,27 +103,75 @@ function clockOfIso(iso: unknown): string {
     return m ? m[1] : "";
 }
 
+function windDirText(deg: unknown): string {
+    const n = Number(deg);
+    if (!Number.isFinite(n)) return "—";
+    const dirs = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"];
+    return dirs[Math.round(((n % 360) + 360) % 360 / 45) % 8];
+}
+
 function weatherResultHTML(data: any, time?: number): string {
     const cur = data.current || {};
     const daily = data.daily || {};
-    const days = (daily.time || []).slice(0, 3).map((_d: string, i: number) => ({
-        day: i === 0 ? "今天" : i === 1 ? "明天" : "后天",
-        min: daily.temperature_2m_min?.[i],
-        max: daily.temperature_2m_max?.[i],
-    }));
+    const hourly = data.hourly || {};
+    const dayNames = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    const days = (daily.time || []).slice(0, 7).map((d: string, i: number) => {
+        const dt = new Date(`${d}T00:00:00`);
+        const label = i === 0 ? "今天" : i === 1 ? "明天" : dayNames[dt.getDay()] || d.slice(5);
+        return {
+            day: label,
+            date: d,
+            code: Number(daily.weather_code?.[i] ?? 0),
+            min: daily.temperature_2m_min?.[i],
+            max: daily.temperature_2m_max?.[i],
+            rain: daily.precipitation_probability_max?.[i],
+        };
+    });
     const updated = time ? new Date(time).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit"}) : "";
     const sunrise = clockOfIso(daily.sunrise?.[0]);
     const sunset = clockOfIso(daily.sunset?.[0]);
     const moon = moonPhaseInfo(new Date());
+    // 当天逐小时（温度 + 天气 + 降水概率）
+    const todayStr = String(daily.time?.[0] || "");
+    const hourlyIdx: number[] = [];
+    if (Array.isArray(hourly.time)) {
+        for (let i = 0; i < hourly.time.length; i++) {
+            if (String(hourly.time[i]).slice(0, 10) === todayStr) hourlyIdx.push(i);
+        }
+    }
+    const hourlyHTML = hourlyIdx.length
+        ? `<div class="syfe-extra-weather-hourly">${hourlyIdx.map(i => {
+            const hh = clockOfIso(hourly.time[i]) || String(hourly.time[i]).slice(11, 16);
+            const t = Math.round(Number(hourly.temperature_2m?.[i]));
+            const code = Number(hourly.weather_code?.[i] ?? cur.weather_code ?? 0);
+            const rain = Number(hourly.precipitation_probability?.[i] ?? 0);
+            return `<div class="syfe-extra-weather-hour" title="${esc(weatherText(code))} · ${t}°C${rain ? ` · 降水 ${rain}%` : ""}">
+                <span>${esc(hh)}</span><b>${esc(weatherIcon(code))}</b><span>${t}°</span>${rain > 0 ? `<em>${rain}%</em>` : ""}
+            </div>`;
+        }).join("")}</div>`
+        : "";
     const astroParts: string[] = [];
     if (sunrise) astroParts.push(`🌅 日出 ${esc(sunrise)}`);
     if (sunset) astroParts.push(`🌇 日落 ${esc(sunset)}`);
     astroParts.push(`${moon.emoji} ${esc(moon.name)} ${moon.illumination}%`);
+    const uv = daily.uv_index_max?.[0];
+    const detailItems: Array<[string, string]> = [
+        ["💧 湿度", `${cur.relative_humidity_2m ?? "—"}%`],
+        ["🌡️ 体感", cur.apparent_temperature !== undefined ? `${Math.round(Number(cur.apparent_temperature))}°` : "—"],
+        ["🌬️ 风速", `${cur.wind_speed_10m ?? "—"} km/h ${windDirText(cur.wind_direction_10m)}`],
+        ["🌧️ 降水概率", daily.precipitation_probability_max?.[0] !== undefined ? `${daily.precipitation_probability_max[0]}%` : "—"],
+        ["☀️ 紫外线", uv !== undefined ? String(uv) : "—"],
+        ["🧭 气压", cur.pressure_msl !== undefined ? `${Math.round(Number(cur.pressure_msl))} hPa` : "—"],
+    ];
     return `<div class="syfe-extra-weather-main">
-            <span class="syfe-extra-weather-temp">${Math.round(Number(cur.temperature_2m))}°</span>
+            <span class="syfe-extra-weather-temp">${esc(weatherIcon(Number(cur.weather_code ?? 0)))} ${Math.round(Number(cur.temperature_2m))}°</span>
             <div><b>${esc(weatherText(Number(cur.weather_code)))}</b><div class="syfe-start__dash-time">${esc(data.city || "")} · 湿度 ${cur.relative_humidity_2m ?? "—"}% · 风速 ${cur.wind_speed_10m ?? "—"} km/h</div></div>
         </div>
-        <div class="syfe-extra-weather-days">${days.map((d: any) => `<span>${d.day} ${Math.round(Number(d.min))}~${Math.round(Number(d.max))}°</span>`).join("")}</div>
+        <div class="syfe-extra-weather-details">${detailItems.map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("")}</div>
+        <div class="syfe-extra-weather-days syfe-extra-weather-days--7">${days.map((d: any) => `<span title="${esc(weatherText(d.code))}">
+            <em>${esc(d.day)}</em><b>${esc(weatherIcon(d.code))}</b><span>${Math.round(Number(d.min))}~${Math.round(Number(d.max))}°</span>${d.rain > 0 ? `<small>💧${d.rain}%</small>` : ""}
+        </span>`).join("")}</div>
+        ${hourlyHTML ? `<div class="syfe-extra-weather-sub">今日逐小时</div>${hourlyHTML}` : ""}
         <div class="syfe-extra-weather-astro">${astroParts.join(" · ")}</div>
         ${updated ? `<div class="syfe-start__dash-time">更新于 ${updated}</div>` : ""}`;
 }
@@ -178,7 +239,11 @@ export async function refreshWeather(): Promise<void> {
         const geo = JSON.parse(new TextDecoder().decode(geoResp.bytes));
         const loc = geo?.results?.[0];
         if (!loc) throw new Error(`找不到城市：${city}`);
-        const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto&forecast_days=3`;
+        const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}`
+            + `&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,pressure_msl`
+            + `&hourly=temperature_2m,weather_code,precipitation_probability`
+            + `&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,uv_index_max`
+            + `&timezone=auto&forecast_days=7`;
         const fResp = await httpRequest(forecastUrl, {method: "GET", timeoutMs: 12000});
         if (fResp.status < 200 || fResp.status >= 300) throw new Error(`天气请求失败 HTTP ${fResp.status}`);
         const data = JSON.parse(new TextDecoder().decode(fResp.bytes));

@@ -4,42 +4,54 @@
 //  - todo  = 快速清单:一行一个,勾掉就完事,重点是低摩擦录入
 //  - tasks = 完整管理:筛选、清单、看板、优先级、子步骤、目标关联
 // 共用 renderer,靠 mode 切换"露出多少",避免两份实现各自漂移。
+import {showMessage} from "siyuan";
 import {ViewCtx} from "../context";
 import {
     addTask,
     completeTask,
     deleteTask,
+    deleteTimeLog,
+    getActiveTaskTimer,
     getGoals,
     getLists,
+    getProjects,
+    getProject,
     getTasks,
+    getTimeLogs,
     INBOX_LIST_ID,
     listName,
     openTasks,
     reorderTask,
     setTaskStatus,
+    startTaskTimer,
+    stopTaskTimer,
     updateTask,
 } from "../store";
 import {bucketTasksByDue, taskSubtaskProgress} from "../stats";
-import {openListDialog, openTaskDialog} from "../dialogs";
+import {openListDialog, openProjectManagerDialog, openTaskDialog} from "../dialogs";
 import {addDays, daysLabel, todayKey} from "../dates";
 import {barHTML, emptyState, escapeHTML} from "../ui-common";
 import {Task, TaskStatus} from "../types";
 import {renderMdTasksView} from "./md-tasks";
+import {parseTaskQuickText} from "../planner-ai";
+import {findFreeSlot, fmtDuration, fmtHHMM, isTaskSlotOverdue, parseHHMM} from "../task-time";
 
 export type TasksMode = "tasks" | "todo";
 
 interface Filters {
     listId: string;
+    projectId: string;
     status: "open" | "all" | "done";
     priority: number;
     goalId: string;
-    view: "list" | "board" | "matrix";
+    view: "list" | "board" | "matrix" | "analytics";
 }
 
 function readFilters(container: HTMLElement, mode: TasksMode): Filters {
     const q = (id: string) => (container.querySelector("#" + id) as HTMLSelectElement | HTMLInputElement | null)?.value;
     return {
         listId: mode === "todo" ? INBOX_LIST_ID : (q("syfe-pl-filter-list") ?? ""),
+        projectId: mode === "todo" ? "" : (q("syfe-pl-filter-project") ?? ""),
         status: (mode === "todo" ? (container.dataset.status as Filters["status"]) || "all"
             : (q("syfe-pl-filter-status") as Filters["status"]) || "open"),
         priority: mode === "todo" ? 0 : Number(q("syfe-pl-filter-priority") || 0),
@@ -56,6 +68,7 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
 
     let rows = all;
     if (filters.listId) rows = rows.filter(t => t.listId === filters.listId);
+    if (filters.projectId) rows = filters.projectId === "__none__" ? rows.filter(t => !t.projectId) : rows.filter(t => t.projectId === filters.projectId);
     if (filters.status === "open") rows = rows.filter(t => t.status !== "done");
     if (filters.status === "done") rows = rows.filter(t => t.status === "done");
     if (filters.priority) rows = rows.filter(t => t.priority >= filters.priority);
@@ -97,6 +110,11 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
                 <option value="">全部清单</option>
                 ${getLists().map(l => `<option value="${escapeHTML(l.id)}"${l.id === filters.listId ? " selected" : ""}>${escapeHTML(l.name)}</option>`).join("")}
             </select>
+            <select class="b3-select" id="syfe-pl-filter-project" title="按项目筛选">
+                <option value="">全部项目</option>
+                ${getProjects().filter(pr => !pr.archived || pr.id === filters.projectId).map(pr => `<option value="${escapeHTML(pr.id)}"${pr.id === filters.projectId ? " selected" : ""}>${escapeHTML(pr.icon)} ${escapeHTML(pr.name)}</option>`).join("")}
+                <option value="__none__"${filters.projectId === "__none__" ? " selected" : ""}>未归属项目</option>
+            </select>
             <select class="b3-select" id="syfe-pl-filter-status">
                 <option value="open"${filters.status === "open" ? " selected" : ""}>未完成</option>
                 <option value="all"${filters.status === "all" ? " selected" : ""}>全部</option>
@@ -116,8 +134,10 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
                 <span class="syfe-pl__segitem${filters.view === "list" ? " is-active" : ""}" data-view="list">列表</span>
                 <span class="syfe-pl__segitem${filters.view === "board" ? " is-active" : ""}" data-view="board">看板</span>
                 <span class="syfe-pl__segitem${filters.view === "matrix" ? " is-active" : ""}" data-view="matrix" title="艾森豪威尔四象限">四象限</span>
+                <span class="syfe-pl__segitem${filters.view === "analytics" ? " is-active" : ""}" data-view="analytics" title="项目统计与时间日志">分析</span>
             </span>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-lists">管理清单</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-projects">管理项目</button>
             <button class="b3-button b3-button--text" id="syfe-pl-newtask">+ 新建任务</button>`;
         container2.appendChild(bar);
         bar.addEventListener("change", () => renderTasks(ctx, mode));
@@ -130,6 +150,8 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
                 openTaskDialog(plugin, undefined, () => renderTasks(ctx, mode));
             } else if (t.id === "syfe-pl-lists") {
                 openListDialog(plugin, undefined, () => renderTasks(ctx, mode));
+            } else if (t.id === "syfe-pl-projects") {
+                openProjectManagerDialog(plugin, () => renderTasks(ctx, mode));
             }
         });
     }
@@ -154,9 +176,49 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
         renderTasks(ctx, mode);
     });
     quick.appendChild(input);
+    const aiQuick = document.createElement("button");
+    aiQuick.type = "button";
+    aiQuick.id = "syfe-pl-quick-parse";
+    aiQuick.className = "b3-button b3-button--outline syfe-pl__minibtn";
+    aiQuick.title = "自然语言解析：今天/明天/周五、下午3点、1小时、高优先级、空闲时段";
+    aiQuick.textContent = "✨ 智能解析";
+    aiQuick.addEventListener("click", () => {
+        const raw = input.value.trim();
+        if (!raw) return;
+        const parsed = parseTaskQuickText(raw, today);
+        let title = parsed.title;
+        let scheduledTime = parsed.scheduledTime;
+        let endTime = parsed.endTime;
+        let est = parsed.estimatedMinutes;
+        if (!scheduledTime && /空闲时段|空闲时间|找空/.test(raw)) {
+            title = title.replace(/空闲时段|空闲时间|找空|空闲/g, "").trim() || title;
+            const busy = getTasks().filter(x => x.status !== "done" && x.due === parsed.due && x.scheduledTime);
+            const slot = findFreeSlot(busy, est || 60);
+            if (slot) {
+                scheduledTime = slot.scheduledTime;
+                endTime = slot.endTime;
+            }
+        }
+        const startMin = parseHHMM(scheduledTime);
+        if (startMin !== null && !endTime) endTime = fmtHHMM(startMin + (est || 60));
+        const projectId = filters.projectId && filters.projectId !== "__none__" ? filters.projectId : undefined;
+        addTask(plugin, {
+            title,
+            listId: filters.listId || INBOX_LIST_ID,
+            due: parsed.due,
+            priority: parsed.priority || 0,
+            scheduledTime,
+            endTime,
+            estimatedMinutes: est,
+            projectId,
+        });
+        input.value = "";
+        renderTasks(ctx, mode);
+    });
+    quick.appendChild(aiQuick);
     container2.appendChild(quick);
 
-    if (rows.length === 0 && !(mode === "tasks" && filters.view === "matrix")) {
+    if (rows.length === 0 && !(mode === "tasks" && (filters.view === "matrix" || filters.view === "analytics"))) {
         // 同 habits:innerHTML += 会洗掉快速录入框/工具栏的监听
         container2.insertAdjacentHTML("beforeend", emptyState(
             openCount === 0 ? "清单是空的" : "当前筛选下没有任务",
@@ -171,6 +233,8 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
         body.innerHTML = renderBoard(rows);
     } else if (mode === "tasks" && filters.view === "matrix") {
         body.innerHTML = renderMatrix(rows, today);
+    } else if (mode === "tasks" && filters.view === "analytics") {
+        body.innerHTML = renderTaskAnalytics(rows);
     } else {
         body.innerHTML = renderBuckets(rows, mode);
     }
@@ -178,11 +242,29 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
 
     body.addEventListener("click", (ev) => {
         const target = ev.target as HTMLElement;
+        const logDel = target.closest("[data-log-del]") as HTMLElement | null;
+        if (logDel) {
+            const lid = logDel.dataset.logDel || "";
+            if (lid) {
+                deleteTimeLog(plugin, lid);
+                renderTasks(ctx, mode);
+            }
+            return;
+        }
         const row = target.closest("[data-id]") as HTMLElement | null;
         const id = row?.dataset.id;
         if (!id) return;
         const act = target.dataset.act;
-        if (act === "check") {
+        if (act === "timer") {
+            const active = getActiveTaskTimer();
+            if (active?.taskId === id) {
+                const log = stopTaskTimer(plugin);
+                if (log) showMessage(`已结束计时：${fmtDuration(log.duration)}`, 1800, "info");
+            } else {
+                if (startTaskTimer(plugin, id)) showMessage("开始计时，再次点击停止并写入时间日志", 1800, "info");
+            }
+            renderTasks(ctx, mode);
+        } else if (act === "check") {
             completeTask(plugin, id, getTaskSafe(id)?.status !== "done");
             renderTasks(ctx, mode);
         } else if (act === "status") {
@@ -242,21 +324,27 @@ function renderBuckets(rows: Task[], mode: TasksMode): string {
 function taskCardHTML(t: Task, mode: TasksMode): string {
     const today = todayKey();
     const sub = taskSubtaskProgress(t);
-    const overdue = !!t.due && t.due < today && t.status !== "done";
+    const overdue = t.status !== "done" && ((!!t.due && t.due < today) || isTaskSlotOverdue(t));
     const dueText = t.due ? (t.due === today ? "今天" : daysLabel(t.due)) : "";
     const listLabel = t.listId && t.listId !== INBOX_LIST_ID ? listName(t.listId) : "";
-    const spent = t.spentSec > 0 ? `${Math.round(t.spentSec / 60)}′` : "";
+    const spent = t.spentSec > 0 ? fmtDuration(t.spentSec) : "";
+    const proj = getProject(t.projectId);
+    const active = getActiveTaskTimer();
+    const timing = active?.taskId === t.id;
+    const slotText = t.scheduledTime ? `${t.scheduledTime}${t.endTime ? `–${t.endTime}` : ""}` : "";
     return `<div class="syfe-pl__taskcard${t.status === "done" ? " is-done" : ""}${overdue ? " is-overdue" : ""}" data-id="${escapeHTML(t.id)}">
         <span class="syfe-pl__bigcheck" data-act="check" title="完成/取消">${t.status === "done" ? "✓" : ""}</span>
         <div class="syfe-pl__cardmain">
             <div class="syfe-pl__cardtitle${t.status === "done" ? " is-strike" : ""}">${escapeHTML(t.title)}</div>
             <div class="syfe-pl__taskmeta">
                 ${dueText ? `<span class="syfe-pl__tone syfe-pl__tone--${overdue ? "overdue" : "normal"}">${escapeHTML(dueText)}${t.dueTime ? " " + escapeHTML(t.dueTime) : ""}</span>` : ""}
+                ${slotText ? `<span class="syfe-pl__tone syfe-pl__tone--slot">🕒 ${escapeHTML(slotText)}</span>` : ""}
+                ${proj ? `<span class="syfe-pl__projbadge" style="--proj:${escapeHTML(proj.color)}" title="所属项目">${escapeHTML(proj.icon)} ${escapeHTML(proj.name)}</span>` : ""}
                 ${listLabel ? `<span class="syfe-pl__metaitem">${escapeHTML(listLabel)}</span>` : ""}
                 ${t.priority >= 2 ? `<span class="syfe-pl__pri syfe-pl__pri--${t.priority}">${t.priority === 3 ? "高" : "中"}</span>` : ""}
                 ${sub.total ? `<span class="syfe-pl__metaitem">${barHTML(sub.done / sub.total, "var(--b3-theme-primary)", 4)} ${sub.done}/${sub.total}</span>` : ""}
                 ${t.recur ? `<span class="syfe-pl__metaitem" title="重复任务">↻</span>` : ""}
-                ${spent ? `<span class="syfe-pl__metaitem" title="已投入时长">⏱ ${spent}</span>` : ""}
+                ${timing ? `<span class="syfe-pl__timing">⏱ 计时中 ${escapeHTML(fmtDuration((Date.now() - (active?.startedAt || Date.now())) / 1000))}</span>` : spent ? `<span class="syfe-pl__metaitem" title="已投入时长">⏱ ${escapeHTML(spent)}</span>` : ""}
                 ${t.goalId ? `<span class="syfe-pl__metaitem" title="已关联目标">🎯</span>` : ""}
             </div>
             ${t.note ? `<div class="syfe-pl__cardnote">${escapeHTML(t.note)}</div>` : ""}
@@ -264,6 +352,7 @@ function taskCardHTML(t: Task, mode: TasksMode): string {
         `<span class="syfe-pl__subpill${s.done ? " is-done" : ""}">${escapeHTML(s.title)}</span>`).join("")}</div>` : ""}
         </div>
         <div class="syfe-pl__rowacts">
+            <span class="syfe-pl__cardact${timing ? " is-active" : " syfe-pl__timerbtn"}" data-act="timer" title="${timing ? "停止计时并记录时间日志" : "开始任务计时"}">${timing ? "⏹" : "▶"}</span>
             <span class="syfe-pl__cardact" data-act="today" title="设为今天">今</span>
             <span class="syfe-pl__cardact" data-act="tomorrow" title="推到明天">→</span>
             <span class="syfe-pl__cardact" data-act="up" title="上移">↑</span>
@@ -326,18 +415,85 @@ function renderMatrix(rows: Task[], today: string): string {
 
 function boardCardHTML(t: Task, cols: {key: TaskStatus; label: string}[]): string {
     const today = todayKey();
-    const overdue = !!t.due && t.due < today && t.status !== "done";
+    const overdue = t.status !== "done" && ((!!t.due && t.due < today) || isTaskSlotOverdue(t));
     const dueText = t.due ? (t.due === today ? "今天" : daysLabel(t.due)) : "";
+    const proj = getProject(t.projectId);
+    const active = getActiveTaskTimer();
+    const timing = active?.taskId === t.id;
+    const slotText = t.scheduledTime ? `${t.scheduledTime}${t.endTime ? `–${t.endTime}` : ""}` : "";
     const others = cols.filter(c => c.key !== t.status)
         .map(c => `<span class="syfe-pl__move" data-act="status" data-status="${c.key}">→ ${escapeHTML(c.label)}</span>`).join("");
     return `<div class="syfe-pl__boardcard${overdue ? " is-overdue" : ""}" data-id="${escapeHTML(t.id)}">
         <div class="syfe-pl__cardtitle">${escapeHTML(t.title)}</div>
         <div class="syfe-pl__taskmeta">
             ${dueText ? `<span class="syfe-pl__tone syfe-pl__tone--${overdue ? "overdue" : "normal"}">${escapeHTML(dueText)}</span>` : ""}
+            ${slotText ? `<span class="syfe-pl__tone syfe-pl__tone--slot">🕒 ${escapeHTML(slotText)}</span>` : ""}
+            ${proj ? `<span class="syfe-pl__projbadge" style="--proj:${escapeHTML(proj.color)}">${escapeHTML(proj.icon)} ${escapeHTML(proj.name)}</span>` : ""}
             ${t.priority >= 2 ? `<span class="syfe-pl__pri syfe-pl__pri--${t.priority}">${t.priority === 3 ? "高" : "中"}</span>` : ""}
         </div>
         <div class="syfe-pl__boardacts">${others}
+            <span class="syfe-pl__cardact${timing ? " is-active" : " syfe-pl__timerbtn"}" data-act="timer" title="${timing ? "停止计时" : "开始计时"}">${timing ? "⏹" : "▶"}</span>
             <span class="syfe-pl__cardact syfe-pl__danger" data-act="delete" title="删除">🗑</span>
+        </div>
+    </div>`;
+}
+
+// ==== 任务分析（项目统计 + 时间日志） ====
+
+function renderTaskAnalytics(rows: Task[]): string {
+    const projects = getProjects();
+    const groups: Array<{id: string; name: string; icon: string; color: string; tasks: Task[]}> = [];
+    for (const pr of projects) {
+        const list = rows.filter(t => t.projectId === pr.id);
+        if (list.length || !pr.archived) groups.push({id: pr.id, name: pr.name, icon: pr.icon, color: pr.color, tasks: list});
+    }
+    const unassigned = rows.filter(t => !t.projectId || !projects.some(pr => pr.id === t.projectId));
+    if (unassigned.length) groups.push({id: "", name: "未归属项目", icon: "📥", color: "#8a7c6b", tasks: unassigned});
+    if (!rows.length) {
+        return emptyState("还没有可分析的任务", "先新建任务并设置项目、截止日与时间");
+    }
+    const cards = groups.map(g => {
+        const done = g.tasks.filter(t => t.status === "done").length;
+        const open = g.tasks.length - done;
+        const overdue = g.tasks.filter(t => t.status !== "done" && ((!!t.due && t.due < todayKey()) || isTaskSlotOverdue(t))).length;
+        const spent = g.tasks.reduce((s, t) => s + (t.spentSec || 0), 0);
+        const ratio = g.tasks.length ? done / g.tasks.length : 0;
+        return `<div class="syfe-pl__anacard">
+            <div class="syfe-pl__anahead">
+                <span class="syfe-pl__projbadge" style="--proj:${escapeHTML(g.color)}">${escapeHTML(g.icon)} ${escapeHTML(g.name)}</span>
+                <span class="fn__flex-1"></span>
+                <b>${Math.round(ratio * 100)}%</b>
+            </div>
+            <div class="syfe-pl__anabar">${barHTML(ratio, g.color, 6)}</div>
+            <div class="syfe-pl__anameta">
+                <span>共 ${g.tasks.length}</span>
+                <span>完成 ${done}</span>
+                <span>未完成 ${open}</span>
+                ${overdue ? `<span class="syfe-pl__danger">逾期 ${overdue}</span>` : ""}
+                <span>投入 ${escapeHTML(spent ? fmtDuration(spent) : "0")}</span>
+            </div>
+        </div>`;
+    }).join("");
+    const ids = new Set(rows.map(t => t.id));
+    const logs = getTimeLogs().filter(l => ids.has(l.taskId)).sort((a, b) => b.endTime - a.endTime).slice(0, 40);
+    const logRows = logs.map(l => {
+        const pr = getProject(l.projectId);
+        return `<div class="syfe-pl__logrow">
+            <span class="syfe-pl__small">${escapeHTML(l.date)} ${new Date(l.startTime).toTimeString().slice(0, 5)}–${new Date(l.endTime).toTimeString().slice(0, 5)}</span>
+            <b class="fn__flex-1">${escapeHTML(l.taskTitle)}</b>
+            ${pr ? `<span class="syfe-pl__projbadge" style="--proj:${escapeHTML(pr.color)}">${escapeHTML(pr.icon)} ${escapeHTML(pr.name)}</span>` : ""}
+            <span>${escapeHTML(fmtDuration(l.duration))}</span>
+            <button class="syfe-pl__cardact syfe-pl__danger" data-log-del="${escapeHTML(l.id)}" title="删除时间日志">🗑</button>
+        </div>`;
+    }).join("");
+    return `<div class="syfe-pl__analytics">
+        <div class="syfe-pl__anasummary">
+            <div class="syfe-pl__panelhead">项目进度 <span class="syfe-pl__small">${groups.length} 个项目</span></div>
+            <div class="syfe-pl__anagrid">${cards}</div>
+        </div>
+        <div class="syfe-pl__analogs">
+            <div class="syfe-pl__panelhead">时间日志 <span class="syfe-pl__small">${logs.length} 条${logs.length ? ` · 共 ${logs.reduce((s, l) => s + l.duration, 0) > 0 ? escapeHTML(fmtDuration(logs.reduce((s, l) => s + l.duration, 0))) : ""}` : ""}</span></div>
+            ${logs.length ? `<div class="syfe-pl__loglist">${logRows}</div>` : `<div class="syfe-pl__hintline syfe-pl__hintline--tiny">点击任务上的 ▶ 开始计时，停止后在这里显示时间日志</div>`}
         </div>
     </div>`;
 }

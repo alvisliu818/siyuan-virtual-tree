@@ -2,7 +2,7 @@
 //
 // 统一走 formDialog:标题 + 若干「标签 / 控件」行 + 底部按钮。
 // 思源自带的 Setting 类只支持纵向列表,做不了这种表单 + 分组布局,所以直接 HTML + 事件绑定。
-import {Dialog, showMessage} from "siyuan";
+import {confirm, Dialog, showMessage} from "siyuan";
 import {
     Goal,
     HABIT_COLORS,
@@ -10,6 +10,7 @@ import {
     Habit,
     HabitFreq,
     INBOX_LIST_ID,
+    Project,
     Task,
     TaskList,
 } from "./types";
@@ -17,17 +18,20 @@ import {
     addCountdown,
     addGoal,
     addHabit,
+    addProject,
     addSubtask,
     addTask,
     addTaskList,
     deleteHabit,
     deleteCountdown,
     deleteGoal,
+    deleteProject,
     deleteSubtask,
     deleteTask,
     deleteTaskList,
     getGoals,
     getLists,
+    getProjects,
     getSettings,
     getData,
     IPlannerPlugin,
@@ -38,15 +42,19 @@ import {
     updateGoal,
     updateHabit,
     updatePlannerSettings,
+    updateProject,
     updateSubtask,
     updateTask,
     updateTaskList,
 } from "./store";
+import {fmtHHMM, findFreeSlot, parseHHMM} from "./task-time";
+import {suggestSubtasks} from "./planner-ai";
 import {
     colorSwatches,
     el,
     elHTML,
     emojiPicker,
+    escapeHTML,
     numberField,
     selectField,
     checkboxRow,
@@ -444,6 +452,10 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
     body.appendChild(formRow("所属清单", selectField("syfe-task-list",
         getLists().map(l => ({value: l.id, label: l.name})), t.listId)));
 
+    body.appendChild(formRow("所属项目", selectField("syfe-task-project",
+        [{value: "", label: "（不归属项目）"}].concat(getProjects().filter(pr => !pr.archived || pr.id === t.projectId).map(pr => ({value: pr.id, label: `${pr.icon} ${pr.name}`}))),
+        t.projectId || "")));
+
     body.appendChild(formRow("状态", selectField<Task["status"]>("syfe-task-status", [
         {value: "todo", label: "待开始"},
         {value: "doing", label: "进行中"},
@@ -474,6 +486,49 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
     });
     dueRow.appendChild(tomorrowBtn);
     body.appendChild(formRow("截止", dueRow));
+
+    // 计划时段（日程/周视图与空闲时段自动安排使用）
+    const slotRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
+    const startInput = el("input", "b3-text-field") as HTMLInputElement;
+    startInput.type = "time";
+    startInput.id = "syfe-task-start";
+    startInput.value = t.scheduledTime || "";
+    slotRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "开始"));
+    slotRow.appendChild(startInput);
+    const endInput = el("input", "b3-text-field") as HTMLInputElement;
+    endInput.type = "time";
+    endInput.id = "syfe-task-end";
+    endInput.value = t.endTime || "";
+    slotRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "结束"));
+    slotRow.appendChild(endInput);
+    const estInput = numberField("syfe-task-est", t.estimatedMinutes || 60, 5, 720);
+    slotRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "预计分钟"));
+    slotRow.appendChild(estInput);
+    const autoSlotBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "自动安排空闲时段");
+    autoSlotBtn.type = "button";
+    autoSlotBtn.addEventListener("click", () => {
+        const day = isValidKey(dueInput.value) ? dueInput.value : todayKey();
+        const dur = Math.max(5, Number((estInput.querySelector("input") as HTMLInputElement | null)?.value) || 60);
+        const busy = getData().tasks.filter(x => x.id !== t.id && x.status !== "done" && x.due === day && x.scheduledTime);
+        const slot = findFreeSlot(busy, dur);
+        if (!slot) {
+            showMessage("当天 09:00–21:00 内没有足够的空闲时段", 2200, "error");
+            return;
+        }
+        startInput.value = slot.scheduledTime;
+        endInput.value = slot.endTime;
+        if (!dueInput.value) dueInput.value = day;
+    });
+    slotRow.appendChild(autoSlotBtn);
+    body.appendChild(formRow("计划时段", slotRow, "用于日历周视图的时间块与「自动安排空闲时段」"));
+
+    // 自动同步：改了开始/预计分钟但结束为空时自动算结束
+    startInput.addEventListener("change", () => {
+        const s = parseHHMM(startInput.value);
+        const e = parseHHMM(endInput.value);
+        const est = Number((estInput.querySelector("input") as HTMLInputElement | null)?.value) || 0;
+        if (s !== null && e === null && est > 0) endInput.value = fmtHHMM(s + est);
+    });
 
     const taskRemindInput = el("input", "b3-text-field") as HTMLInputElement;
     taskRemindInput.type = "time";
@@ -533,9 +588,40 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
         draftSubtasks.push({id: "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), title: "", done: false});
         renderSubs();
     });
+    const aiSubBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "✨ AI 拆解");
+    aiSubBtn.type = "button";
+    aiSubBtn.addEventListener("click", async () => {
+        const rootEl = body.closest(".syfe-pl__form") || body;
+        const title = (rootEl.querySelector("#syfe-task-title") as HTMLInputElement | null)?.value.trim() || "";
+        if (!title) {
+            showMessage("先填写任务标题", 1800, "error");
+            return;
+        }
+        aiSubBtn.disabled = true;
+        aiSubBtn.textContent = "拆解中…";
+        try {
+            const noteText = (body.querySelector("#syfe-task-note") as HTMLTextAreaElement | null)?.value || "";
+            const res = await suggestSubtasks(plugin, title, noteText);
+            for (const item of res.items) {
+                draftSubtasks.push({id: "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), title: item, done: false});
+            }
+            renderSubs();
+            showMessage(res.usedAi ? `AI 已拆解 ${res.items.length} 个子步骤` : `已生成 ${res.items.length} 个建议子步骤（本地规则）`, 2200, "info");
+        } catch (e) {
+            showMessage(`拆解失败：${(e as Error)?.message || e}`, 2600, "error");
+        } finally {
+            if (aiSubBtn.isConnected) {
+                aiSubBtn.disabled = false;
+                aiSubBtn.textContent = "✨ AI 拆解";
+            }
+        }
+    });
     const subWrap = el("div", "syfe-pl__formctrl");
     subWrap.appendChild(subHost);
-    subWrap.appendChild(addSubBtn);
+    const subBtns = el("div", "syfe-pl__inline");
+    subBtns.appendChild(addSubBtn);
+    subBtns.appendChild(aiSubBtn);
+    subWrap.appendChild(subBtns);
     body.appendChild(formRow("子步骤", subWrap));
 
     const recurEnabled = checkboxRow("syfe-task-recur", "设置重复", !!t.recur);
@@ -596,6 +682,10 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
                 dueTime: /^\d{2}:\d{2}$/.test(timeRaw) ? timeRaw : undefined,
                 remindAt: /^\d{2}:\d{2}$/.test(val(root, "syfe-task-remind")) ? val(root, "syfe-task-remind") : undefined,
                 priority: Number(val(root, "syfe-task-priority")) as Task["priority"],
+                projectId: val(root, "syfe-task-project") || undefined,
+                scheduledTime: /^\d{2}:\d{2}$/.test(val(root, "syfe-task-start")) ? val(root, "syfe-task-start") : undefined,
+                endTime: /^\d{2}:\d{2}$/.test(val(root, "syfe-task-end")) ? val(root, "syfe-task-end") : undefined,
+                estimatedMinutes: Math.max(0, Number(val(root, "syfe-task-est")) || 0) || undefined,
                 goalId: val(root, "syfe-task-goal") || undefined,
                 tags,
                 subtasks: draftSubtasks.filter(s => s.title.trim()),
@@ -755,6 +845,123 @@ export function openListDialog(plugin: IPlannerPlugin, list?: TaskList, onDone?:
             else updateTaskList(plugin, l.id, patch);
             onDone?.();
         },
+    });
+}
+
+// ==== 项目 =====
+
+export function openProjectDialog(plugin: IPlannerPlugin, project?: Project, onDone?: () => void): void {
+    const isNew = !project;
+    const pr = project || {
+        id: "", name: "", color: "#4c8bff", icon: "📁", archived: false, order: 0, createdAt: 0,
+    } as Project;
+    const body = el("div", "syfe-pl__formbody");
+    body.appendChild(formRow("项目名称", textField("syfe-proj-name", pr.name, "如：产品开发 / 个人成长")));
+    const iconRow = el("div", "syfe-pl__formctrl");
+    iconRow.appendChild(hiddenValue("icon", pr.icon));
+    iconRow.appendChild(elHTML("div", "syfe-pl__gridwrap", emojiPicker(pr.icon, "icon")));
+    body.appendChild(formRow("图标", iconRow));
+    const colorRow = el("div", "syfe-pl__formctrl");
+    colorRow.appendChild(hiddenValue("color", pr.color));
+    colorRow.appendChild(elHTML("div", "syfe-pl__gridwrap", colorSwatches(GOAL_COLORS, pr.color, "color")));
+    body.appendChild(formRow("颜色", colorRow));
+    if (!isNew) {
+        body.appendChild(formRow("归档", checkboxRow("syfe-proj-archived", "归档后不出现在筛选/新建默认列表", pr.archived)));
+    }
+    formDialog({
+        title: isNew ? "新建项目" : "编辑项目",
+        width: "460px",
+        body,
+        extraButtons: isNew ? [] : [{
+            id: "syfe-pl-delete",
+            label: "删除项目",
+            cls: "b3-button--outline syfe-pl__danger",
+            onClick: () => {
+                deleteProject(plugin, pr.id);
+                onDone?.();
+            },
+        }],
+        onSave: (root) => {
+            const name = val(root, "syfe-proj-name").trim();
+            if (!name) {
+                showMessage("项目名称不能为空");
+                return false;
+            }
+            const patch = {
+                name,
+                icon: hiddenVal(root, "icon") || "📁",
+                color: hiddenVal(root, "color") || "#4c8bff",
+                archived: checked(root, "syfe-proj-archived"),
+            };
+            if (isNew) addProject(plugin, patch);
+            else updateProject(plugin, pr.id, patch);
+            onDone?.();
+        },
+    });
+}
+
+export function openProjectManagerDialog(plugin: IPlannerPlugin, onDone?: () => void): void {
+    const dialog = new Dialog({
+        title: "管理项目",
+        width: "560px",
+        content: `<div class="b3-dialog__content"><div class="syfe-pl__formbody">
+            <div id="syfe-proj-list" class="syfe-proj__list"></div>
+            <div class="syfe-pl__inline"><button class="b3-button b3-button--outline" id="syfe-proj-new">+ 新建项目</button></div>
+        </div></div>
+        <div class="b3-dialog__action"><button class="b3-button b3-button--cancel" id="syfe-proj-close">关闭</button></div>`,
+    });
+    const root = dialog.element;
+    const listEl = root.querySelector("#syfe-proj-list") as HTMLElement;
+    const renderList = () => {
+        const projects = getProjects();
+        const tasks = getData().tasks;
+        listEl.innerHTML = projects.length ? projects.map(pr => {
+            const cnt = tasks.filter(t => t.projectId === pr.id).length;
+            return `<div class="syfe-proj__row" data-pid="${escapeHTML(pr.id)}">
+                <span class="syfe-proj__icon">${escapeHTML(pr.icon || "📁")}</span>
+                <span class="syfe-proj__dot" style="background:${escapeHTML(pr.color)}"></span>
+                <b class="syfe-proj__name">${escapeHTML(pr.name)}${pr.archived ? ` <span class="syfe-pl__small">（已归档）</span>` : ""}</b>
+                <span class="syfe-pl__small">${cnt} 个任务</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-proj-act="archive">${pr.archived ? "取消归档" : "归档"}</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-proj-act="edit">编辑</button>
+                <button class="b3-button b3-button--text syfe-pl__minibtn syfe-pl__danger" data-proj-act="del">删除</button>
+            </div>`;
+        }).join("") : `<div class="syfe-pl__formhint">还没有项目，点击下方新建；任务可在编辑对话框里归属项目。</div>`;
+    };
+    renderList();
+    root.querySelector("#syfe-proj-close")?.addEventListener("click", () => dialog.destroy());
+    root.querySelector("#syfe-proj-new")?.addEventListener("click", () => {
+        openProjectDialog(plugin, undefined, () => {
+            renderList();
+            onDone?.();
+        });
+    });
+    listEl.addEventListener("click", (ev) => {
+        const target = ev.target as HTMLElement;
+        const actBtn = target.closest("[data-proj-act]") as HTMLElement | null;
+        const row = target.closest("[data-pid]") as HTMLElement | null;
+        if (!actBtn || !row) return;
+        const id = row.dataset.pid || "";
+        const pr = getProjects().find(x => x.id === id);
+        if (!pr) return;
+        const act = actBtn.dataset.projAct;
+        if (act === "edit") {
+            openProjectDialog(plugin, pr, () => {
+                renderList();
+                onDone?.();
+            });
+        } else if (act === "archive") {
+            updateProject(plugin, id, {archived: !pr.archived});
+            renderList();
+            onDone?.();
+        } else if (act === "del") {
+            confirm("删除项目", `确定删除项目“${pr.name}”？关联任务会保留，但不再归属该项目。`, () => {
+                deleteProject(plugin, id);
+                renderList();
+                onDone?.();
+            });
+        }
     });
 }
 

@@ -121,6 +121,14 @@ export interface Task {
     donePomodoros?: number;
     /** 计时累计秒(由计时器回填) */
     spentSec: number;
+    /** 所属项目(项目可选,用于分组统计与日程着色) */
+    projectId?: string;
+    /** 计划开始时间 HH:MM(日程/时间块用) */
+    scheduledTime?: string;
+    /** 计划结束时间 HH:MM(留空按预计时长或 60 分钟计算) */
+    endTime?: string;
+    /** 预计时长(分钟) */
+    estimatedMinutes?: number;
     recur?: RecurRule;
     /** 提醒时间 HH:MM:设了 due 则在截止当天到点提醒,否则每天到点提醒(直到完成/删除) */
     remindAt?: string;
@@ -137,6 +145,61 @@ export interface TaskList {
     /** 内置 Inbox 清单不可删除 */
     builtin?: boolean;
     order: number;
+}
+
+/** 任务项目（Momentum worklife Task Tracker 按功能并入） */
+export interface Project {
+    id: string;
+    name: string;
+    color: string;
+    icon: string;
+    archived: boolean;
+    order: number;
+    createdAt: number;
+}
+
+/** 任务时间日志：一次计时开始→结束的投入记录 */
+export interface TimeLog {
+    id: string;
+    taskId: string;
+    taskTitle: string;
+    projectId?: string;
+    startTime: number;
+    endTime: number;
+    /** 秒 */
+    duration: number;
+    date: DateKey;
+}
+
+/** 正在进行的任务计时（持久化，重启后可恢复） */
+export interface ActiveTaskTimer {
+    taskId: string;
+    startedAt: number;
+}
+
+/** 体重管理（Momentum worklife Weight Tracker 按功能并入） */
+export interface WeightEntry {
+    id: string;
+    date: DateKey;
+    /** kg */
+    weight: number;
+    note?: string;
+    updatedAt: number;
+}
+
+export interface WeightGoal {
+    startWeight: number | null;
+    targetWeight: number | null;
+}
+
+export interface WeightData {
+    version: 1;
+    entries: WeightEntry[];
+    goal: WeightGoal;
+}
+
+export function createDefaultWeightData(): WeightData {
+    return {version: 1, entries: [], goal: {startWeight: null, targetWeight: null}};
 }
 
 /** until = 距离还有 X 天(倒数);since = 已经过去 X 天(纪念日) */
@@ -467,6 +530,10 @@ export interface PlannerData {
     goals: Goal[];
     tasks: Task[];
     lists: TaskList[];
+    projects: Project[];
+    timeLogs: TimeLog[];
+    activeTaskTimer: ActiveTaskTimer | null;
+    weight: WeightData;
     countdowns: Countdown[];
     sessions: FocusSession[];
     finance: FinanceData;
@@ -511,6 +578,10 @@ export function createDefaultData(): PlannerData {
         goals: [],
         tasks: [],
         lists: [{id: INBOX_LIST_ID, name: "待办", color: "#4c8bff", icon: "📥", builtin: true, order: 0}],
+        projects: [],
+        timeLogs: [],
+        activeTaskTimer: null,
+        weight: createDefaultWeightData(),
         countdowns: [],
         sessions: [],
         finance: {version: 1, entries: [], budgets: {}, startingBalance: 0, buckets: createDefaultSavingsBuckets(), recurring: []},

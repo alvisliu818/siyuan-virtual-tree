@@ -22312,6 +22312,91 @@ span.syfe-cm-properties__star {
     background: var(--b3-theme-surface);
 }
 
+.syfe-extra-weather-days--7 {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.syfe-extra-weather-days--7 > span {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 5px 2px;
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+    font-size: 10px;
+    min-width: 0;
+}
+
+.syfe-extra-weather-days--7 > span em {
+    font-style: normal;
+    opacity: 0.72;
+    white-space: nowrap;
+}
+
+.syfe-extra-weather-days--7 > span b {
+    font-size: 15px;
+    line-height: 1.2;
+}
+
+.syfe-extra-weather-days--7 > span small {
+    font-size: 9px;
+    opacity: 0.68;
+    white-space: nowrap;
+}
+
+.syfe-extra-weather-details {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    margin: 6px 0;
+    font-size: 11px;
+    opacity: 0.85;
+}
+
+.syfe-extra-weather-details span {
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-extra-weather-sub {
+    font-size: 11px;
+    opacity: 0.66;
+    margin: 8px 0 3px;
+}
+
+.syfe-extra-weather-hourly {
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+}
+
+.syfe-extra-weather-hour {
+    flex: none;
+    width: 42px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    padding: 4px 2px;
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+    font-size: 10px;
+}
+
+.syfe-extra-weather-hour b {
+    font-size: 14px;
+    line-height: 1.2;
+}
+
+.syfe-extra-weather-hour em {
+    font-style: normal;
+    font-size: 9px;
+    color: #3b82f6;
+}
+
 .syfe-extra-rss-head,
 .syfe-extra-market-row {
     display: flex;
