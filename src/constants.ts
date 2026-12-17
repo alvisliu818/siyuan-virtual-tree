@@ -20,7 +20,7 @@ export const TERMINAL_TAB_TYPE = "siyuan-file-editor-terminal";
 export const MARKDOWN_TAB_TYPE = "siyuan-file-editor-markdown";
 // 音视频播放器 Tab(视频/音频文件不进文本编辑器,也不再提示"二进制文件")
 export const MEDIA_TAB_TYPE = "siyuan-file-editor-media";
-// PDF 查看 Tab(原生 Chromium PDF 阅读器,只读)
+// PDF 查看 Tab(PDF.js 自建阅读器：canvas + 文本层，支持划词查词/生词本/AI 翻译)
 export const PDF_TAB_TYPE = "siyuan-file-editor-pdf";
 // 新标签页(接管顶部「+」后打开的启动台:搜索 + 固定 + 最近打开 + 收藏)
 export const START_TAB_TYPE = "siyuan-file-editor-start";

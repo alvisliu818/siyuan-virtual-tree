@@ -5,7 +5,6 @@ import {openFileOnMobile} from "./mobile-open";
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {PDF_TAB_TYPE} from "../constants";
 import {basename} from "../utils/path";
-import {readBinaryFile} from "../api/file";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
@@ -13,7 +12,7 @@ import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {openPdfInfoDialog} from "../components/pdf-info-dialog";
 import {openPdfAnnotationDialog} from "../components/pdf-annotation-center-dialog";
-import {openDictDialog} from "../components/dict-dialog";
+import {mountPdfJsViewer, type PdfViewerHandle, type PdfViewerState} from "../utils/pdfjs-viewer";
 
 export interface IPluginForPdfTab {
     app: any;
@@ -26,8 +25,8 @@ interface PdfTabInstance {
     data: { path?: string; preview?: boolean };
     parent?: { updateTitle?: (t: string) => void; close?: () => void; headElement?: HTMLElement };
     _path?: string;
-    _url?: string;
     _backlink?: BacklinkPanel;
+    _viewer?: PdfViewerHandle;
 }
 
 function escapeHTML(s: string): string {
@@ -83,6 +82,17 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
                     <div class="syfe-pdf__bar">
                         <span class="syfe-pdf__kind">PDF</span>
                         <span class="syfe-pdf__name" title="${escapeHTML(path)}">${escapeHTML(name)}</span>
+                        <span class="syfe-pdf__nav">
+                            <button class="b3-button b3-button--text" data-act="prev-page" title="上一页">‹</button>
+                            <input class="b3-text-field syfe-pdf__page-input" data-pdf-input="page" value="1" title="输入页码后回车跳转" />
+                            <span class="syfe-pdf__page-total">/ <span data-pdf-total>–</span></span>
+                            <button class="b3-button b3-button--text" data-act="next-page" title="下一页">›</button>
+                            <span class="syfe-pdf__sep"></span>
+                            <button class="b3-button b3-button--text" data-act="zoom-out" title="缩小">−</button>
+                            <span class="syfe-pdf__zoom" data-pdf-zoom>100%</span>
+                            <button class="b3-button b3-button--text" data-act="zoom-in" title="放大">+</button>
+                            <button class="b3-button b3-button--text" data-act="fit-width" title="按窗口宽度适配">适宽</button>
+                        </span>
                         <span class="syfe-pdf__actions">
                             <button class="b3-button b3-button--text" data-act="annotations">标注与引用</button>
                             <button class="b3-button b3-button--text" data-act="clipboard-dict">剪贴板查词</button>
@@ -100,28 +110,48 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
             (this.element.querySelector(".syfe-pdf__backlink") as HTMLElement).appendChild(this._backlink.el);
 
             const bodyEl = this.element.querySelector(".syfe-pdf__body") as HTMLElement;
-            const self = this;
-
-            const load = async () => {
-                bodyEl.innerHTML = `<div class="syfe-pdf__loading">正在加载 PDF…</div>`;
-                if (self._url) {
-                    URL.revokeObjectURL(self._url);
-                    self._url = "";
-                }
-                try {
-                    const data = await readBinaryFile(path);
-                    const blob = new Blob([data], {type: "application/pdf"});
-                    self._url = URL.createObjectURL(blob);
-                    const frame = document.createElement("iframe");
-                    frame.className = "syfe-pdf__frame";
-                    frame.title = name;
-                    frame.src = self._url;
-                    bodyEl.innerHTML = "";
-                    bodyEl.appendChild(frame);
-                } catch (e) {
-                    bodyEl.innerHTML = `<div class="syfe-pdf__error">加载失败：${escapeHTML(String(e))}</div>`;
-                }
+            const pageInput = this.element.querySelector("[data-pdf-input='page']") as HTMLInputElement;
+            const totalEl = this.element.querySelector("[data-pdf-total]") as HTMLElement;
+            const zoomEl = this.element.querySelector("[data-pdf-zoom]") as HTMLElement;
+            const syncState = (state: PdfViewerState) => {
+                totalEl.textContent = state.total ? String(state.total) : "–";
+                if (document.activeElement !== pageInput) pageInput.value = String(state.page || 1);
+                pageInput.max = String(state.total || 1);
+                zoomEl.textContent = `${Math.round((state.zoom || 1) * 100)}%`;
             };
+            const viewer = mountPdfJsViewer({
+                plugin: _plugin,
+                path,
+                container: bodyEl,
+                onState: syncState,
+            });
+            this._viewer = viewer;
+
+            this.element.querySelector("[data-act='prev-page']")?.addEventListener("click", () => {
+                viewer.goToPage(viewer.getState().page - 1);
+            });
+            this.element.querySelector("[data-act='next-page']")?.addEventListener("click", () => {
+                viewer.goToPage(viewer.getState().page + 1);
+            });
+            this.element.querySelector("[data-act='zoom-in']")?.addEventListener("click", () => {
+                viewer.setZoom(viewer.getState().zoom + 0.15);
+            });
+            this.element.querySelector("[data-act='zoom-out']")?.addEventListener("click", () => {
+                viewer.setZoom(viewer.getState().zoom - 0.15);
+            });
+            this.element.querySelector("[data-act='fit-width']")?.addEventListener("click", () => {
+                viewer.fitWidth();
+            });
+            pageInput.addEventListener("keydown", (e: KeyboardEvent) => {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                const n = parseInt(pageInput.value, 10);
+                if (Number.isFinite(n)) viewer.goToPage(n);
+                pageInput.blur();
+            });
+            pageInput.addEventListener("blur", () => {
+                pageInput.value = String(viewer.getState().page || 1);
+            });
 
             this.element.querySelector("[data-act='info']")?.addEventListener("click", () => {
                 openPdfInfoDialog(_plugin as any, path);
@@ -137,6 +167,7 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
                         showMessage("剪贴板里没有可查询的英文单词", 2500, "info");
                         return;
                     }
+                    const {openDictDialog} = await import("../components/dict-dialog");
                     openDictDialog(word, text.slice(0, 300), _plugin as any);
                 } catch (e) {
                     showMessage(`读取剪贴板失败：${e}`, 3000, "error");
@@ -145,15 +176,12 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
             this.element.querySelector("[data-act='external']")?.addEventListener("click", () => {
                 void openTreeFileWithExternalApp(path).catch(e => showMessage(`外部打开失败：${e}`, 4000, "error"));
             });
-            this.element.querySelector("[data-act='reload']")?.addEventListener("click", () => void load());
-
-            void load();
+            this.element.querySelector("[data-act='reload']")?.addEventListener("click", () => viewer.reload());
+            syncState(viewer.getState());
         },
         destroy(this: PdfTabInstance) {
-            if (this._url) {
-                URL.revokeObjectURL(this._url);
-                this._url = "";
-            }
+            this._viewer?.destroy();
+            this._viewer = undefined;
             this._backlink?.dispose();
         },
     };

@@ -122,6 +122,8 @@ function requirePkgDir(name) {
 // vditor 的 dist 与 oniguruma 的 wasm 在生产/开发两个分支都要复制,启动时定位一次
 const VDITOR_DIST = path.join(requirePkgDir("vditor"), "dist");
 const ONIG_WASM = path.join(requirePkgDir("vscode-oniguruma"), "release", "onig.wasm");
+// PDF.js 自建阅读器：worker 脚本与 CMap / 标准字体资源由运行时按 URL 加载，整目录复制到产物。
+const PDFJS_DIST = requirePkgDir("pdfjs-dist");
 
 /**
  * 生成 pyright 的复制规则。
@@ -348,6 +350,10 @@ module.exports = (env, argv) => {
                     // 着色不依赖 CDN(离线可用、加载确定性)
                     {from: "src/grammars/", to: "./grammars/"},
                     {from: ONIG_WASM, to: "./grammars/onig.wasm"},
+                    // PDF.js worker + CMap + 标准字体（PDF 页签自建阅读器用）
+                    {from: path.join(PDFJS_DIST, "build", "pdf.worker.min.js"), to: "./pdfjs/pdf.worker.min.js"},
+                    {from: path.join(PDFJS_DIST, "cmaps"), to: "./pdfjs/cmaps"},
+                    {from: path.join(PDFJS_DIST, "standard_fonts"), to: "./pdfjs/standard_fonts"},
                 ],
             }),
         );
@@ -388,6 +394,10 @@ module.exports = (env, argv) => {
                     // 内置 TextMate 语法 + oniguruma WASM(同生产模式)
                     {from: "src/grammars/", to: "./grammars/"},
                     {from: ONIG_WASM, to: "./grammars/onig.wasm"},
+                    // PDF.js worker + CMap + 标准字体（PDF 页签自建阅读器用）
+                    {from: path.join(PDFJS_DIST, "build", "pdf.worker.min.js"), to: "./pdfjs/pdf.worker.min.js"},
+                    {from: path.join(PDFJS_DIST, "cmaps"), to: "./pdfjs/cmaps"},
+                    {from: path.join(PDFJS_DIST, "standard_fonts"), to: "./pdfjs/standard_fonts"},
                 ],
             }),
         );
