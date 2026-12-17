@@ -157,6 +157,8 @@ const LS = {
     slideshowOrder: "syfe-extra-slideshow-order-v1",
     slideshowKen: "syfe-extra-slideshow-ken-v1",
     slideshowHover: "syfe-extra-slideshow-hover-v1",
+    slideshowEveryDays: "syfe-extra-slideshow-everydays-v1",
+    slideshowTransition: "syfe-extra-slideshow-transition-v1",
     datacoreLang: "syfe-extra-datacore-lang-v1",
     datacoreQuery: "syfe-extra-datacore-query-v1",
     datacorePageSize: "syfe-extra-datacore-page-v1",
@@ -707,6 +709,8 @@ function slideshowHTML(): string {
     const interval = readLS(LS.slideshowInterval, "5");
     const ken = readLS(LS.slideshowKen, "0") === "1";
     const hover = readLS(LS.slideshowHover, "0") === "1";
+    const everyDays = readLS(LS.slideshowEveryDays, "1");
+    const transition = readLS(LS.slideshowTransition, "fade");
     return `<div class="syfe-extra-slideshow-cfg">
         <select class="b3-select" data-extra-field="slideshowMode">
             <option value="md"${mode === "md" ? " selected" : ""}>Markdown 演示</option>
@@ -715,14 +719,20 @@ function slideshowHTML(): string {
         <select class="b3-select" data-extra-field="slideshowPlay">
             <option value="auto"${play === "auto" ? " selected" : ""}>定时轮播</option>
             <option value="manual"${play === "manual" ? " selected" : ""}>手动翻页</option>
-            <option value="daily"${play === "daily" ? " selected" : ""}>每日一张</option>
+            <option value="daily"${play === "daily" ? " selected" : ""}>每日轮换</option>
         </select>
         <select class="b3-select" data-extra-field="slideshowOrder">
             <option value="path"${order === "path" ? " selected" : ""}>按路径排序</option>
             <option value="name"${order === "name" ? " selected" : ""}>按文件名排序</option>
             <option value="random"${order === "random" ? " selected" : ""}>随机顺序</option>
         </select>
+        <select class="b3-select" data-extra-field="slideshowTransition">
+            <option value="fade"${transition === "fade" ? " selected" : ""}>淡入</option>
+            <option value="slide"${transition === "slide" ? " selected" : ""}>横向滑动</option>
+            <option value="zoom"${transition === "zoom" ? " selected" : ""}>缩放</option>
+        </select>
         <label class="syfe-extra-slide-interval">间隔 <input type="number" class="b3-text-field" min="2" max="120" data-extra-field="slideshowInterval" value="${escAttr(interval)}"> 秒</label>
+        <label class="syfe-extra-slide-interval">每 <input type="number" class="b3-text-field" min="1" max="30" data-extra-field="slideshowEveryDays" value="${escAttr(everyDays)}"> 天换一张</label>
         <label class="syfe-extra-slide-check"><input type="checkbox" data-extra-field="slideshowKen"${ken ? " checked" : ""}> 缓慢推近（Ken Burns）</label>
         <label class="syfe-extra-slide-check"><input type="checkbox" data-extra-field="slideshowHover"${hover ? " checked" : ""}> 仅悬停显示控制条</label>
     </div>
@@ -2331,13 +2341,20 @@ async function startImageSlideshow(): Promise<void> {
     const intervalSec = Math.max(2, Math.min(120, Number(intervalEl?.value || readLS(LS.slideshowInterval, "5")) || 5));
     const kenEl = document.querySelector("[data-extra-field='slideshowKen']") as HTMLInputElement | null;
     const hoverEl = document.querySelector("[data-extra-field='slideshowHover']") as HTMLInputElement | null;
+    const everyEl = document.querySelector("[data-extra-field='slideshowEveryDays']") as HTMLInputElement | null;
+    const transEl = document.querySelector("[data-extra-field='slideshowTransition']") as HTMLSelectElement | null;
     const kenOn = kenEl ? kenEl.checked : readLS(LS.slideshowKen, "0") === "1";
     const hoverOn = hoverEl ? hoverEl.checked : readLS(LS.slideshowHover, "0") === "1";
+    const everyDays = Math.max(1, Math.min(30, Math.round(Number(everyEl?.value || readLS(LS.slideshowEveryDays, "1")) || 1)));
+    const transRaw = transEl?.value || readLS(LS.slideshowTransition, "fade");
+    const transition = transRaw === "slide" || transRaw === "zoom" ? transRaw : "fade";
     writeLS(LS.slideshowPlay, play);
     writeLS(LS.slideshowOrder, order);
     writeLS(LS.slideshowInterval, String(intervalSec));
     writeLS(LS.slideshowKen, kenOn ? "1" : "0");
     writeLS(LS.slideshowHover, hoverOn ? "1" : "0");
+    writeLS(LS.slideshowEveryDays, String(everyDays));
+    writeLS(LS.slideshowTransition, transition);
     if (order === "name") slides = slides.slice().sort((a, b) => a.caption.localeCompare(b.caption, "zh-CN"));
     else if (order === "random") {
         slides = slides.slice();
@@ -2348,7 +2365,7 @@ async function startImageSlideshow(): Promise<void> {
     } else slides = slides.slice().sort((a, b) => a.src.localeCompare(b.src));
     const now = new Date();
     const dayOfYear = Math.floor((now.getTime() - new Date(now.getFullYear(), 0, 0).getTime()) / 86400000);
-    let index = play === "daily" ? ((dayOfYear % slides.length) + slides.length) % slides.length : 0;
+    let index = play === "daily" ? (Math.floor(dayOfYear / everyDays) % slides.length + slides.length) % slides.length : 0;
     let playing = play === "auto";
     closeSlideshow();
     const overlay = document.createElement("div");
@@ -2385,9 +2402,9 @@ async function startImageSlideshow(): Promise<void> {
         caption.style.display = item.caption ? "" : "none";
         countEl.textContent = `${index + 1} / ${slides.length}`;
         playBtn.textContent = playing ? "暂停" : "播放";
-        overlay.classList.remove("is-fade");
+        overlay.classList.remove("is-fade", "is-slide", "is-zoom");
         void overlay.offsetWidth;
-        overlay.classList.add("is-fade");
+        overlay.classList.add(`is-${transition}`);
     };
     const go = (delta: number) => {
         index = (index + delta + slides.length) % slides.length;
@@ -2464,9 +2481,11 @@ async function startSlideshow(): Promise<void> {
         }
         return `<pre class="syfe-extra-pre">${esc(md)}</pre>`;
     };
+    const mdTransRaw = readLS(LS.slideshowTransition, "fade");
+    const mdTransition = mdTransRaw === "slide" || mdTransRaw === "zoom" ? mdTransRaw : "fade";
     closeSlideshow();
     const overlay = document.createElement("div");
-    overlay.className = "syfe-hearth-slideshow";
+    overlay.className = "syfe-hearth-slideshow syfe-hearth-slideshow--md";
     overlay.innerHTML = `<div class="syfe-hearth-slideshow__stage"><div class="syfe-hearth-slideshow__content"></div>
         <div class="syfe-hearth-slideshow__bar"><button class="b3-button b3-button--text" data-slide-prev>← 上一页</button>
         <span data-slide-count></span><button class="b3-button b3-button--text" data-slide-next>下一页 →</button>
@@ -2478,6 +2497,9 @@ async function startSlideshow(): Promise<void> {
         countEl.textContent = `${index + 1} / ${slides.length}`;
         contentEl.innerHTML = renderMd(slides[index]);
         contentEl.scrollTop = 0;
+        overlay.classList.remove("is-fade", "is-slide", "is-zoom");
+        void overlay.offsetWidth;
+        overlay.classList.add(`is-${mdTransition}`);
     };
     const go = (delta: number) => {
         index = Math.max(0, Math.min(slides.length - 1, index + delta));
@@ -2512,6 +2534,8 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     if (key === "search") writeLS(LS.search, field.value);
     else if (key === "slideshowKen") writeLS(LS.slideshowKen, field.checked ? "1" : "0");
     else if (key === "slideshowHover") writeLS(LS.slideshowHover, field.checked ? "1" : "0");
+    else if (key === "slideshowEveryDays") writeLS(LS.slideshowEveryDays, field.value);
+    else if (key === "slideshowTransition") writeLS(LS.slideshowTransition, field.value);
     else if (key === "searchEngine") writeLS(LS.searchEngine, field.value);
     else if (key === "dailyFolder") writeLS(LS.dailyFolder, field.value);
     else if (key === "dict") writeLS(LS.dict, field.value);

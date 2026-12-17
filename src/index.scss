@@ -24038,3 +24038,70 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-extra-git-diff-head { display: flex; align-items: center; gap: 6px; font-size: 11px; margin-bottom: 4px; }
 .syfe-extra-git-diff-head span { opacity: .65; }
 .syfe-extra-git-diff-pre { margin: 0; padding: 8px; max-height: 260px; overflow: auto; border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-background); font-family: var(--b3-font-family-code, monospace); font-size: 11px; line-height: 1.5; white-space: pre; }
+
+/* 0.6.128 今日概览设计风格：Material 3 Expressive / Terminal 终端 / 标题图标 / 紧凑间距 */
+.syfe-dash-section.is-compact .syfe-start__section-head { margin-bottom: 6px; }
+.syfe-dash-section.is-compact .syfe-start__dash { gap: 6px; }
+.syfe-dash-section.is-compact .syfe-start__dash-card { padding: 7px 9px; }
+.syfe-dash-title-icon.is-image { width: 20px; height: 20px; object-fit: contain; border-radius: 5px; flex: none; }
+.syfe-dash-title-icon.is-text { font-size: 16px; line-height: 1; flex: none; }
+.syfe-dash-design-expressive { background: color-mix(in srgb, var(--syfe-dash-accent, #4c8bff) 11%, var(--b3-theme-background, #fff)); padding: 14px; border-radius: 26px; }
+.syfe-dash-design-expressive .syfe-start__dash { gap: 12px; }
+.syfe-dash-design-expressive .syfe-start__dash-card {
+    border-radius: 22px;
+    border-color: transparent;
+    background: color-mix(in srgb, var(--syfe-dash-accent, #4c8bff) 13%, var(--b3-theme-background, #fff));
+    box-shadow: 0 1px 0 color-mix(in srgb, var(--syfe-dash-accent, #4c8bff) 20%, transparent);
+}
+.syfe-dash-design-expressive .syfe-dash-layout-actions .b3-button,
+.syfe-dash-design-expressive .syfe-start__count {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--syfe-dash-accent, #4c8bff) 16%, transparent);
+}
+.syfe-dash-design-expressive .syfe-start__dash-row { border-radius: 999px; padding-left: 8px; padding-right: 8px; }
+.syfe-dash-design-expressive .syfe-start__dash-title { font-weight: 700; letter-spacing: .01em; }
+.syfe-dash-design-terminal {
+    --term-fg: #33ff66;
+    --term-text: color-mix(in srgb, var(--term-fg) 42%, #ffffff);
+    background: #050805 !important;
+    color: var(--term-text);
+    border: 1px solid color-mix(in srgb, var(--term-fg) 38%, transparent);
+    border-radius: 4px;
+    padding: 12px;
+    font-family: "JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace;
+}
+.syfe-dash-design-terminal.syfe-dash-scheme-amber { --term-fg: #ffb000; background: #0d0903 !important; }
+.syfe-dash-design-terminal.syfe-dash-scheme-cyan { --term-fg: #22d3ee; background: #030a0d !important; }
+.syfe-dash-design-terminal.syfe-dash-scheme-magenta { --term-fg: #ff5cf4; background: #0c040b !important; }
+.syfe-dash-design-terminal.syfe-dash-scheme-theme { --term-fg: var(--b3-theme-primary, #4c8bff); background: #08080c !important; }
+.syfe-dash-design-terminal .syfe-start__section-head { color: var(--term-fg); letter-spacing: .04em; text-transform: uppercase; padding: 0 2px 4px; border-bottom: 1px dashed color-mix(in srgb, var(--term-fg) 50%, transparent); }
+.syfe-dash-design-terminal .syfe-start__count { border-radius: 0; background: transparent; border: 1px solid color-mix(in srgb, var(--term-fg) 45%, transparent); color: var(--term-fg); }
+.syfe-dash-design-terminal .syfe-start__dash-card {
+    background: color-mix(in srgb, var(--term-fg) 5%, #050805);
+    color: var(--term-text);
+    border: 1px solid color-mix(in srgb, var(--term-fg) 42%, transparent);
+    border-radius: 2px;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-fg) 10%, transparent), 0 0 10px color-mix(in srgb, var(--term-fg) 8%, transparent);
+}
+.syfe-dash-design-terminal .syfe-start__dash-title { color: var(--term-fg); font-weight: 600; }
+.syfe-dash-design-terminal .syfe-start__dash-title::before { content: "> "; color: var(--term-fg); }
+.syfe-dash-design-terminal .syfe-start__dash-hint { color: color-mix(in srgb, var(--term-fg) 55%, transparent); }
+.syfe-dash-design-terminal .syfe-start__dash-card a,
+.syfe-dash-design-terminal .syfe-start__dash-card button { color: var(--term-fg); }
+.syfe-dash-design-terminal .b3-button { border-radius: 0; border: 1px solid color-mix(in srgb, var(--term-fg) 45%, transparent); background: transparent; color: var(--term-fg); font-family: inherit; }
+.syfe-dash-design-terminal .b3-text-field,
+.syfe-dash-design-terminal .b3-select { background: #0a120b; border: 1px solid color-mix(in srgb, var(--term-fg) 42%, transparent); border-radius: 0; color: var(--term-text); font-family: inherit; }
+.syfe-dash-design-terminal .syfe-start__dash-row { border-bottom: 1px dashed color-mix(in srgb, var(--term-fg) 22%, transparent); border-radius: 0; }
+.syfe-dash-design-terminal .syfe-start__dash-time { color: var(--term-fg); }
+.syfe-dash-design-terminal .syfe-dash-layout-actions .b3-button { border: 1px solid color-mix(in srgb, var(--term-fg) 42%, transparent); background: transparent; color: var(--term-fg); padding: 1px 6px; }
+
+/* 0.6.128 演示/轮播切换动画 */
+@keyframes syfe-slide-in { from { opacity: 0.25; transform: translateX(28px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes syfe-slide-zoom { from { opacity: 0.2; transform: scale(0.94); } to { opacity: 1; transform: scale(1); } }
+.syfe-hearth-slideshow--md.is-fade .syfe-hearth-slideshow__content,
+.syfe-hearth-slideshow--images.is-fade .syfe-hearth-slideshow__img { animation: syfe-slide-fade 0.3s ease; }
+.syfe-hearth-slideshow--md.is-slide .syfe-hearth-slideshow__content,
+.syfe-hearth-slideshow--images.is-slide .syfe-hearth-slideshow__img { animation: syfe-slide-in 0.32s ease; }
+.syfe-hearth-slideshow--md.is-zoom .syfe-hearth-slideshow__content,
+.syfe-hearth-slideshow--images.is-zoom .syfe-hearth-slideshow__img { animation: syfe-slide-zoom 0.32s ease; }
+@keyframes syfe-slide-fade { from { opacity: 0.25; transform: scale(0.99); } to { opacity: 1; transform: scale(1); } }

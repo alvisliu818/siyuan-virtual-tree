@@ -15,6 +15,7 @@ import {
     normalizeMdTaskSettings,
     parseMdTaskLine,
     scanMdTasks,
+    setMdTaskDescription,
     setMdTaskDue,
     setMdTaskPriority,
     setMdTaskStatus,
@@ -128,10 +129,12 @@ function taskMetaHTML(t: MdTask, today: string): string {
 function taskCardHTML(t: MdTask, today: string): string {
     const done = t.status === "done" || t.status === "cancelled";
     const overdue = mdTaskOverdue(t, today);
+    const desc = t.description || [];
     return `<div class="syfe-pl__taskcard syfe-md-task${done ? " is-done" : ""}${overdue ? " is-overdue" : ""}" data-md-id="${escapeHTML(t.id)}">
         <span class="syfe-pl__bigcheck" data-md-act="toggle" title="完成/取消完成">${t.status === "done" ? "✓" : t.status === "doing" ? "◐" : t.status === "cancelled" ? "×" : ""}</span>
         <div class="syfe-pl__cardmain">
-            <div class="syfe-pl__cardtitle${done ? " is-strike" : ""}">${escapeHTML(t.title)}</div>
+            <div class="syfe-pl__cardtitle${done ? " is-strike" : ""}" data-md-quick="1" title="点击快速查看 / 编辑">${escapeHTML(t.title)}</div>
+            ${desc.length ? `<div class="syfe-md-task__desc" title="${escapeHTML(desc.join("\n"))}">${escapeHTML(desc[0])}${desc.length > 1 ? ` <span class="syfe-md-task__more">+${desc.length - 1}</span>` : ""}</div>` : ""}
             ${taskMetaHTML(t, today)}
             <div class="syfe-md-task__src" title="打开源文件对应行">${escapeHTML(mdTaskSourceLabel(t))}</div>
         </div>
@@ -149,7 +152,8 @@ function boardCardHTML(t: MdTask, today: string): string {
     const done = t.status === "done" || t.status === "cancelled";
     const overdue = mdTaskOverdue(t, today);
     return `<div class="syfe-pl__boardcard syfe-md-task${done ? " is-done" : ""}${overdue ? " is-overdue" : ""}" draggable="true" data-md-id="${escapeHTML(t.id)}">
-        <div class="syfe-pl__cardtitle">${escapeHTML(t.title)}</div>
+        <div class="syfe-pl__cardtitle" data-md-quick="1" title="点击快速查看 / 编辑">${escapeHTML(t.title)}</div>
+        ${(t.description || []).length ? `<div class="syfe-md-task__desc">${escapeHTML((t.description || [])[0])}${(t.description || []).length > 1 ? ` <span class="syfe-md-task__more">+${(t.description || []).length - 1}</span>` : ""}</div>` : ""}
         ${taskMetaHTML(t, today)}
         <div class="syfe-md-task__src">${escapeHTML(mdTaskSourceLabel(t))}</div>
     </div>`;
@@ -165,6 +169,7 @@ function matchesQuery(t: MdTask): boolean {
         t.title,
         t.path,
         t.heading,
+        (t.description || []).join(" "),
         t.tags.map(x => `#${x}`).join(" "),
         t.recurrence || "",
         t.dependsOn.join(" "),
@@ -364,7 +369,153 @@ function openSettingsDialog(ctx: ViewCtx): void {
     });
 }
 
+let mdQuickCleanup: (() => void) | null = null;
+
+function closeMdQuick(): void {
+    if (mdQuickCleanup) {
+        mdQuickCleanup();
+        mdQuickCleanup = null;
+    }
+    document.querySelectorAll(".syfe-md-quick").forEach(el => el.remove());
+}
+
+const PRIORITY_LABEL: Record<string, string> = {
+    highest: "最高 🔺", high: "高 ⏫", medium: "中 🔼", low: "低 🔽", lowest: "最低 ⏬",
+};
+
+function openMdQuick(
+    task: MdTask,
+    anchor: HTMLElement,
+    today: string,
+    ctx: ViewCtx,
+    mutate: (task: MdTask, transform: (raw: string) => string, okMsg?: string, opts?: {spawnRecurring?: boolean}) => Promise<void>,
+    openSource: (task: MdTask) => void,
+): void {
+    closeMdQuick();
+    const pop = document.createElement("div");
+    pop.className = "syfe-md-quick";
+    pop.dataset.mdQuickId = task.id;
+    const row = (label: string, value: string) => value
+        ? `<div class="syfe-md-quick__row"><span class="syfe-md-quick__k">${label}</span><span class="syfe-md-quick__v">${escapeHTML(value)}</span></div>`
+        : "";
+    pop.innerHTML = `
+        <div class="syfe-md-quick__head">
+            <strong class="syfe-md-quick__title">${escapeHTML(task.title)}</strong>
+            <button class="syfe-md-quick__x" data-quick-act="close" title="关闭">×</button>
+        </div>
+        <div class="syfe-md-quick__meta">
+            ${row("状态", task.status === "todo" ? "待办" : task.status === "doing" ? "进行中" : task.status === "done" ? "已完成" : "已取消")}
+            ${row("到期", task.due || "")}
+            ${row("计划", task.scheduled || "")}
+            ${row("开始", task.start || "")}
+            ${row("优先级", task.priority ? (PRIORITY_LABEL[task.priority] || task.priority) : "")}
+            ${row("重复", task.recurrence || "")}
+            ${row("标签", task.tags.map(t => `#${t}`).join(" "))}
+            ${row("依赖", task.dependsOn.join(", "))}
+            ${row("位置", mdTaskSourceLabel(task) + ` : ${task.line}`)}
+        </div>
+        <div class="syfe-md-quick__raw" title="原始 Markdown 任务行">${escapeHTML(task.raw.trim())}</div>
+        <label class="syfe-md-quick__lbl">到期日期</label>
+        <div class="syfe-md-quick__inline">
+            <input type="date" class="b3-text-field" data-quick-due value="${escapeHTML(task.due || "")}">
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="save-due">保存日期</button>
+        </div>
+        <label class="syfe-md-quick__lbl">说明（每行一条，写入任务下方缩进列表）</label>
+        <textarea class="b3-text-field syfe-md-quick__desc" data-quick-desc rows="3" placeholder="补充说明…">${escapeHTML((task.description || []).join("\n"))}</textarea>
+        <div class="syfe-md-quick__acts">
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="toggle">${task.status === "done" ? "恢复未完成" : "标记完成"}</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="due-today">今天</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="due-tomorrow">明天</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="postpone">顺延</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="priority">优先级</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-quick-act="open">打开原文</button>
+            <button class="b3-button syfe-pl__minibtn" data-quick-act="save-desc">保存说明</button>
+        </div>`;
+    document.body.appendChild(pop);
+    const rect = anchor.getBoundingClientRect();
+    const width = 344;
+    const left = Math.max(10, Math.min(window.innerWidth - width - 10, rect.left));
+    const top = Math.max(10, Math.min(window.innerHeight - 360, rect.bottom + 6));
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+
+    const onDown = (ev: PointerEvent) => {
+        if (!pop.contains(ev.target as Node)) closeMdQuick();
+    };
+    const onKey = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape") closeMdQuick();
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    mdQuickCleanup = () => {
+        document.removeEventListener("pointerdown", onDown, true);
+        document.removeEventListener("keydown", onKey, true);
+        pop.remove();
+    };
+
+    pop.addEventListener("click", async (ev) => {
+        const t = ev.target as HTMLElement;
+        const act = (t.closest("[data-quick-act]") as HTMLElement | null)?.dataset.quickAct;
+        if (!act) return;
+        if (act === "close") {
+            closeMdQuick();
+            return;
+        }
+        if (act === "open") {
+            closeMdQuick();
+            openSource(task);
+            return;
+        }
+        if (act === "save-desc") {
+            const val = (pop.querySelector("[data-quick-desc]") as HTMLTextAreaElement).value;
+            closeMdQuick();
+            state.busy = true;
+            try {
+                await setMdTaskDescription(task.path, task.line, val);
+                showMessage("已保存任务说明", 1800, "info");
+                state.stale = true;
+                state.loaded = false;
+                await refresh(ctx);
+            } catch (e) {
+                showMessage(`保存说明失败：${e instanceof Error ? e.message : e}`, 4000, "error");
+            } finally {
+                state.busy = false;
+            }
+            return;
+        }
+        if (act === "save-due") {
+            const val = (pop.querySelector("[data-quick-due]") as HTMLInputElement).value;
+            if (!val) {
+                showMessage("请选择到期日期", 1800, "info");
+                return;
+            }
+            closeMdQuick();
+            await mutate(task, raw => setMdTaskDue(raw, val), `已设为 ${val}`);
+            return;
+        }
+        if (act === "toggle") {
+            const nextDone = task.status !== "done";
+            closeMdQuick();
+            await mutate(task, raw => toggleMdTaskComplete(raw, nextDone, today), nextDone ? "已完成" : "已恢复", {spawnRecurring: nextDone});
+        } else if (act === "due-today") {
+            closeMdQuick();
+            await mutate(task, raw => setMdTaskDue(raw, today), "已设为今天");
+        } else if (act === "due-tomorrow") {
+            closeMdQuick();
+            await mutate(task, raw => setMdTaskDue(raw, addDays(today, 1)), "已设为明天");
+        } else if (act === "postpone") {
+            closeMdQuick();
+            const base = task.due && task.due >= today ? task.due : today;
+            await mutate(task, raw => setMdTaskDue(raw, addDays(base, 1)), "已顺延 1 天");
+        } else if (act === "priority") {
+            closeMdQuick();
+            await mutate(task, raw => cycleMdTaskPriority(raw), "已切换优先级");
+        }
+    });
+}
+
 export function renderMdTasksView(ctx: ViewCtx): void {
+    closeMdQuick();
     const {plugin, container} = ctx;
     const today = todayKey();
 
@@ -533,7 +684,10 @@ export function renderMdTasksView(ctx: ViewCtx): void {
             const idx = state.tasks.findIndex(t => t.id === task.id);
             if (idx >= 0) {
                 const parsed = parseMdTaskLine(res.raw, task.path, task.line, task.heading);
-                if (parsed) state.tasks[idx] = parsed;
+                if (parsed) {
+                    parsed.description = (task.description || []).slice();
+                    state.tasks[idx] = parsed;
+                }
             }
             if (res.spawnedLine) {
                 for (const other of state.tasks) {
@@ -592,6 +746,8 @@ export function renderMdTasksView(ctx: ViewCtx): void {
             await mutate(task, raw => cycleMdTaskPriority(raw), "已切换优先级");
         } else if (act === "open") {
             openTaskSource(task);
+        } else if (clickTarget.closest("[data-md-quick]")) {
+            openMdQuick(task, (clickTarget.closest(".syfe-md-task") as HTMLElement | null) || clickTarget, today, ctx, mutate, openTaskSource);
         }
     });
 

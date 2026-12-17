@@ -1025,6 +1025,17 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
     heatRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "周"));
     body.appendChild(formRow("热力图跨度", heatRow));
 
+    body.appendChild(formRow("日历周号", checkboxRow("syfe-pl-calweeknum", "显示 ISO 周号", s.calShowWeekNumbers)));
+    body.appendChild(formRow("隐藏周末", checkboxRow("syfe-pl-calhideweekend", "日历隐藏周六 / 周日", s.calHideWeekends)));
+    const calHourRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
+    calHourRow.appendChild(numberField("syfe-pl-calstarthour", s.calStartHour, 0, 23));
+    calHourRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "点 至"));
+    calHourRow.appendChild(numberField("syfe-pl-calendhour", s.calEndHour, 1, 24));
+    calHourRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "点 · 每小时高度"));
+    calHourRow.appendChild(numberField("syfe-pl-calhourheight", s.calHourHeight, 28, 120));
+    calHourRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "px"));
+    body.appendChild(formRow("日历时间网格", calHourRow));
+
     const stat = el("div", "syfe-pl__formhint syfe-pl__statbox");
     const data = getData();
     stat.textContent = `当前存档:${data.habits.length} 个习惯 · ${data.tasks.length} 项任务 · `
@@ -1072,6 +1083,11 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
                 sound: checked(root, "syfe-pl-sound"),
                 weekStart: val(root, "syfe-pl-weekstart") === "0" ? 0 : 1,
                 heatmapWeeks: Math.min(53, Math.max(4, Number(val(root, "syfe-pl-heat")) || 15)),
+                calShowWeekNumbers: checked(root, "syfe-pl-calweeknum"),
+                calHideWeekends: checked(root, "syfe-pl-calhideweekend"),
+                calStartHour: Math.min(23, Math.max(0, Number(val(root, "syfe-pl-calstarthour")) || 0)),
+                calEndHour: Math.min(24, Math.max(1, Number(val(root, "syfe-pl-calendhour")) || 24)),
+                calHourHeight: Math.min(120, Math.max(28, Number(val(root, "syfe-pl-calhourheight")) || 46)),
             });
             onDone?.();
         },

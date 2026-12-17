@@ -738,6 +738,11 @@ function sanitize(raw: any): PlannerData {
             sound: bool(settings.sound, def.settings.sound),
             weekStart: num(settings.weekStart, 1) === 0 ? 0 : 1,
             heatmapWeeks: Math.min(53, Math.max(4, Math.round(num(settings.heatmapWeeks, def.settings.heatmapWeeks)))),
+            calShowWeekNumbers: bool(settings.calShowWeekNumbers, def.settings.calShowWeekNumbers),
+            calHideWeekends: bool(settings.calHideWeekends, def.settings.calHideWeekends),
+            calStartHour: Math.min(23, Math.max(0, Math.round(num(settings.calStartHour, def.settings.calStartHour)))),
+            calEndHour: Math.min(24, Math.max(1, Math.round(num(settings.calEndHour, def.settings.calEndHour)))),
+            calHourHeight: Math.min(120, Math.max(28, Math.round(num(settings.calHourHeight, def.settings.calHourHeight)))),
         },
     };
 }

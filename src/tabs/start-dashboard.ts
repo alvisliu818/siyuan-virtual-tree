@@ -1153,6 +1153,12 @@ interface DashPanelAppearance {
     bannerMode: boolean;
     bannerHeight: number;
     wallpaperStyle: "classic" | "expressive";
+    design: "classic" | "expressive" | "terminal";
+    accent: string;
+    terminalScheme: "green" | "amber" | "cyan" | "magenta" | "theme";
+    title: string;
+    titleIcon: string;
+    compact: boolean;
     skyStyle: "live" | "dawn" | "day" | "dusk" | "night" | "rain" | "snow" | "fog" | "storm";
     cardOpacity: number;
     cardBlur: number;
@@ -1160,13 +1166,16 @@ interface DashPanelAppearance {
 }
 const DEFAULT_DASH_APPEARANCE: DashPanelAppearance = {
     bgMode: "none", bgColor: "#1f2937", bgUrl: "", bgOpacity: 0.35, bgBlur: 0,
-    bannerMode: false, bannerHeight: 180, wallpaperStyle: "classic", skyStyle: "live",
-    cardOpacity: 1, cardBlur: 0, cardRadius: 8,
+    bannerMode: false, bannerHeight: 180, wallpaperStyle: "classic",
+    design: "classic", accent: "#4c8bff", terminalScheme: "green", title: "", titleIcon: "", compact: false,
+    skyStyle: "live", cardOpacity: 1, cardBlur: 0, cardRadius: 8,
 };
 
 function normalizeDashAppearance(raw: any): DashPanelAppearance {
     const modes: DashPanelAppearance["bgMode"][] = ["none", "color", "image", "url", "wallpaper", "sky"];
     const styles: DashPanelAppearance["wallpaperStyle"][] = ["classic", "expressive"];
+    const designs: DashPanelAppearance["design"][] = ["classic", "expressive", "terminal"];
+    const schemes: DashPanelAppearance["terminalScheme"][] = ["green", "amber", "cyan", "magenta", "theme"];
     const skies: DashPanelAppearance["skyStyle"][] = ["live", "dawn", "day", "dusk", "night", "rain", "snow", "fog", "storm"];
     const num = (v: any, fallback: number, min: number, max: number) => {
         const n = Number(v);
@@ -1181,6 +1190,12 @@ function normalizeDashAppearance(raw: any): DashPanelAppearance {
         bannerMode: raw?.bannerMode === true,
         bannerHeight: num(raw?.bannerHeight, DEFAULT_DASH_APPEARANCE.bannerHeight, 60, 520),
         wallpaperStyle: styles.includes(raw?.wallpaperStyle) ? raw.wallpaperStyle : "classic",
+        design: designs.includes(raw?.design) ? raw.design : "classic",
+        accent: typeof raw?.accent === "string" && /^#[0-9a-fA-F]{3,8}$/.test(raw.accent) ? raw.accent : DEFAULT_DASH_APPEARANCE.accent,
+        terminalScheme: schemes.includes(raw?.terminalScheme) ? raw.terminalScheme : "green",
+        title: typeof raw?.title === "string" ? raw.title.slice(0, 40) : "",
+        titleIcon: typeof raw?.titleIcon === "string" ? raw.titleIcon.slice(0, 300) : "",
+        compact: raw?.compact === true,
         skyStyle: skies.includes(raw?.skyStyle) ? raw.skyStyle : "live",
         cardOpacity: num(raw?.cardOpacity, DEFAULT_DASH_APPEARANCE.cardOpacity, 0.3, 1),
         cardBlur: num(raw?.cardBlur, DEFAULT_DASH_APPEARANCE.cardBlur, 0, 24),
@@ -1799,12 +1814,19 @@ export function startDashboardSectionHTML(plugin?: any): string {
     }, 30);
     const ap = activeDashAppearance();
     const bgHtml = dashBgLayerHTML(ap);
-    const sectionStyle = `--syfe-dash-card-alpha:${ap.cardOpacity};--syfe-dash-card-bg:color-mix(in srgb, var(--b3-theme-background, #ffffff) ${Math.round(ap.cardOpacity * 100)}%, transparent);--syfe-dash-card-blur:${ap.cardBlur}px;--syfe-dash-card-radius:${ap.cardRadius}px;--syfe-dash-banner-h:${ap.bannerHeight}px;`;
-    return `<section class="syfe-start__section syfe-dash-section${bgHtml ? " has-dash-bg" : ""}" data-section="dashboard" style="${sectionStyle}">
+    const sectionStyle = `--syfe-dash-card-alpha:${ap.cardOpacity};--syfe-dash-card-bg:color-mix(in srgb, var(--b3-theme-background, #ffffff) ${Math.round(ap.cardOpacity * 100)}%, transparent);--syfe-dash-card-blur:${ap.cardBlur}px;--syfe-dash-card-radius:${ap.cardRadius}px;--syfe-dash-banner-h:${ap.bannerHeight}px;--syfe-dash-accent:${ap.accent};`;
+    const iconRaw = ap.titleIcon.trim();
+    const iconHtml = iconRaw
+        ? (/^(https?:|data:|blob:|file:|assets\/|data\/assets\/|\/)/i.test(iconRaw)
+            ? `<img class="syfe-dash-title-icon is-image" src="${esc(resolveDashBgImage(iconRaw))}" alt="">`
+            : `<span class="syfe-dash-title-icon is-text">${esc(iconRaw)}</span>`)
+        : `<svg><use xlink:href="#iconCalendar"></use></svg>`;
+    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}`;
+    return `<section class="${sectionClass}" data-section="dashboard" data-dash-design="${ap.design}" style="${sectionStyle}">
         ${bgHtml}
         <div class="syfe-start__section-head">
-            <svg><use xlink:href="#iconCalendar"></use></svg>
-            <span>今日概览</span>
+            ${iconHtml}
+            <span class="syfe-dash-title-text">${esc(ap.title.trim() || "今日概览")}</span>
             <span class="syfe-start__count">${new Date().toLocaleDateString("zh-CN")}</span>
             ${dashPanelsHTML()}
             <span class="syfe-dash-layout-actions">
@@ -2189,6 +2211,24 @@ function openDashAppearanceDialog(plugin: any): void {
         title: "面板外观（背景与毛玻璃）",
         width: "500px",
         content: `<div class="b3-dialog__content syfe-clock-settings">
+            <div class="syfe-dap-sep">设计风格与标题</div>
+            <label class="syfe-clock-setting"><span>设计风格</span><select class="b3-select" id="syfe-dap-design">
+                <option value="classic"${cur.design === "classic" ? " selected" : ""}>经典 Classic</option>
+                <option value="expressive"${cur.design === "expressive" ? " selected" : ""}>Material 3 Expressive</option>
+                <option value="terminal"${cur.design === "terminal" ? " selected" : ""}>终端 Terminal</option>
+            </select></label>
+            <label class="syfe-clock-setting" data-dap-row="accent"><span>主题强调色</span><input type="color" id="syfe-dap-accent" value="${esc(cur.accent)}"></label>
+            <label class="syfe-clock-setting" data-dap-row="terminal"><span>终端配色</span><select class="b3-select" id="syfe-dap-termscheme">
+                <option value="green"${cur.terminalScheme === "green" ? " selected" : ""}>绿色 phosphor</option>
+                <option value="amber"${cur.terminalScheme === "amber" ? " selected" : ""}>琥珀 amber</option>
+                <option value="cyan"${cur.terminalScheme === "cyan" ? " selected" : ""}>青色 cyan</option>
+                <option value="magenta"${cur.terminalScheme === "magenta" ? " selected" : ""}>洋红 magenta</option>
+                <option value="theme"${cur.terminalScheme === "theme" ? " selected" : ""}>跟随主题</option>
+            </select></label>
+            <label class="syfe-clock-setting"><span>面板标题</span><input class="b3-text-field fn__flex-1" id="syfe-dap-title" maxlength="40" placeholder="今日概览" value="${esc(cur.title)}"></label>
+            <label class="syfe-clock-setting"><span>标题图标</span><input class="b3-text-field fn__flex-1" id="syfe-dap-icon" maxlength="300" placeholder="Emoji / 图片路径 / URL，留空用默认图标" value="${esc(cur.titleIcon)}"></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-compact"${cur.compact ? " checked" : ""}><span>紧凑间距</span></label>
+            <div class="syfe-dap-sep">背景与毛玻璃</div>
             <label class="syfe-clock-setting"><span>背景类型</span><select class="b3-select" id="syfe-dap-bgmode">
                 <option value="none"${cur.bgMode === "none" ? " selected" : ""}>无</option>
                 <option value="color"${cur.bgMode === "color" ? " selected" : ""}>纯色</option>
@@ -2230,6 +2270,12 @@ function openDashAppearanceDialog(plugin: any): void {
         </div>`,
     });
     const root = dlg.element;
+    const designSel = root.querySelector("#syfe-dap-design") as HTMLSelectElement;
+    const accentEl = root.querySelector("#syfe-dap-accent") as HTMLInputElement;
+    const termSel = root.querySelector("#syfe-dap-termscheme") as HTMLSelectElement;
+    const titleEl = root.querySelector("#syfe-dap-title") as HTMLInputElement;
+    const iconEl = root.querySelector("#syfe-dap-icon") as HTMLInputElement;
+    const compactEl = root.querySelector("#syfe-dap-compact") as HTMLInputElement;
     const modeSel = root.querySelector("#syfe-dap-bgmode") as HTMLSelectElement;
     const colorEl = root.querySelector("#syfe-dap-color") as HTMLInputElement;
     const urlLocalEl = root.querySelector("#syfe-dap-url") as HTMLInputElement;
@@ -2239,12 +2285,18 @@ function openDashAppearanceDialog(plugin: any): void {
     const syncRows = () => {
         const mode = modeSel.value;
         root.querySelectorAll<HTMLElement>("[data-dap-row]").forEach(row => {
-            row.style.display = row.dataset.dapRow === mode ? "" : "none";
+            const rk = row.dataset.dapRow;
+            if (rk === "accent" || rk === "terminal") {
+                row.style.display = rk === "accent" ? (designSel.value === "expressive" ? "" : "none") : (designSel.value === "terminal" ? "" : "none");
+                return;
+            }
+            row.style.display = rk === mode ? "" : "none";
         });
         if (mode === "image") urlLocalEl.value = urlLocalEl.value || (cur.bgMode === "image" ? cur.bgUrl : "");
         if (mode === "url") urlNetEl.value = urlNetEl.value || (cur.bgMode === "url" ? cur.bgUrl : "");
     };
     modeSel.addEventListener("change", syncRows);
+    designSel.addEventListener("change", syncRows);
     syncRows();
     const bindRange = (id: string, suffix: string) => {
         const el = root.querySelector(`#${id}`) as HTMLInputElement;
@@ -2269,6 +2321,12 @@ function openDashAppearanceDialog(plugin: any): void {
             bannerMode: (root.querySelector("#syfe-dap-banner") as HTMLInputElement).checked,
             bannerHeight: Number((root.querySelector("#syfe-dap-bannerh") as HTMLInputElement).value),
             wallpaperStyle: wallEl.value,
+            design: designSel.value,
+            accent: accentEl.value,
+            terminalScheme: termSel.value,
+            title: titleEl.value.trim(),
+            titleIcon: iconEl.value.trim(),
+            compact: compactEl.checked,
             skyStyle: skyEl.value,
             cardOpacity: Number((root.querySelector("#syfe-dap-cardopacity") as HTMLInputElement).value) / 100,
             cardBlur: Number((root.querySelector("#syfe-dap-cardblur") as HTMLInputElement).value),
