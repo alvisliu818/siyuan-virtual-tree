@@ -14,7 +14,7 @@ async function loadPdfJs(): Promise<any> {
     return g_pdfjs;
 }
 
-async function openPdf(path: string): Promise<{doc: any; pdfjs: any}> {
+export async function openPdf(path: string): Promise<{doc: any; pdfjs: any}> {
     const pdfjs = await loadPdfJs();
     const data = await readBinaryFile(path);
     const base = new URL(`/plugins/${PLUGIN_NAME}/pdfjs/`, window.location.origin).toString();
