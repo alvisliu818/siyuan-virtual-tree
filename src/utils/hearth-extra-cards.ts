@@ -29,6 +29,8 @@ import {
     type JiraIssue,
 } from "./jira-card";
 import {ensureSiyuanLute} from "./lute-guard";
+import {currentPreviewTheme, renderExcalidrawEmbed} from "./excalidraw-preview";
+import {buildCanvasSVG, normalizeCanvas} from "../tabs/canvas-tab";
 import {
     PET_DEFAULT_NAME,
     PET_MOOD_LABELS,
@@ -1281,6 +1283,87 @@ function toKernelPath(raw: string): string {
     return `/data/${p.replace(/^\.\/+/, "")}`;
 }
 
+interface EmbedViewState {scale: number; x: number; y: number}
+const embedViewStates = new Map<string, EmbedViewState>();
+
+function embedState(key: string): EmbedViewState {
+    return embedViewStates.get(key) || {scale: 1, x: 0, y: 0};
+}
+
+function embedApplyView(host: HTMLElement, key: string): void {
+    const st = embedState(key);
+    const pan = host.querySelector("[data-embed-pan]") as HTMLElement | null;
+    if (pan) pan.style.transform = `translate(${st.x}px, ${st.y}px) scale(${st.scale})`;
+    const label = host.querySelector("[data-embed-scale]");
+    if (label) label.textContent = `${Math.round(st.scale * 100)}%`;
+}
+
+function embedPanZoomHTML(key: string, body: string, label: string): string {
+    const st = embedState(key);
+    return `<div class="syfe-extra-embed-tools">
+        <span class="syfe-extra-embed-title">${esc(label)}</span>
+        <span class="fn__flex-1"></span>
+        <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="embed-view-zoom-out" title="缩小">−</button>
+        <span class="syfe-extra-embed-zoom" data-embed-scale>${Math.round(st.scale * 100)}%</span>
+        <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="embed-view-zoom-in" title="放大">+</button>
+        <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="embed-view-reset" title="重置缩放与平移">重置视图</button>
+        <span class="syfe-extra-embed-hint">拖拽平移 · 滚轮缩放</span>
+    </div>
+    <div class="syfe-extra-embed-viewport" data-embed-viewport data-embed-path="${escAttr(key)}">
+        <div class="syfe-extra-embed-pan" data-embed-pan style="transform:translate(${st.x}px,${st.y}px) scale(${st.scale})">${body}</div>
+    </div>`;
+}
+
+function adjustEmbedView(host: HTMLElement, action: string): void {
+    const vp = host.querySelector("[data-embed-viewport]") as HTMLElement | null;
+    if (!vp) return;
+    const key = vp.dataset.embedPath || "";
+    const st = embedState(key);
+    if (action === "embed-view-reset") {
+        embedViewStates.set(key, {scale: 1, x: 0, y: 0});
+    } else {
+        const factor = action === "embed-view-zoom-in" ? 1.15 : 1 / 1.15;
+        embedViewStates.set(key, {...st, scale: Math.max(0.3, Math.min(3, st.scale * factor))});
+    }
+    embedApplyView(host, key);
+}
+
+function bindEmbedPanZoom(host: HTMLElement | null): void {
+    if (!host) return;
+    const vp = host.querySelector("[data-embed-viewport]") as HTMLElement | null;
+    if (!vp) return;
+    const key = vp.dataset.embedPath || "";
+    let drag: {sx: number; sy: number; x: number; y: number} | null = null;
+    vp.addEventListener("pointerdown", (ev) => {
+        if ((ev.target as HTMLElement).closest("button")) return;
+        const st = embedState(key);
+        drag = {sx: ev.clientX, sy: ev.clientY, x: st.x, y: st.y};
+        vp.classList.add("is-dragging");
+        try { vp.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+    });
+    vp.addEventListener("pointermove", (ev) => {
+        if (!drag) return;
+        const st = embedState(key);
+        embedViewStates.set(key, {...st, x: drag.x + (ev.clientX - drag.sx), y: drag.y + (ev.clientY - drag.sy)});
+        embedApplyView(host, key);
+    });
+    const endDrag = (ev: PointerEvent) => {
+        if (!drag) return;
+        drag = null;
+        vp.classList.remove("is-dragging");
+        try { vp.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+    };
+    vp.addEventListener("pointerup", endDrag);
+    vp.addEventListener("pointercancel", endDrag);
+    vp.addEventListener("wheel", (ev) => {
+        ev.preventDefault();
+        const st = embedState(key);
+        const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
+        embedViewStates.set(key, {...st, scale: Math.max(0.3, Math.min(3, st.scale * factor))});
+        embedApplyView(host, key);
+    }, {passive: false});
+}
+
 let embedEditingPath = "";
 
 const EMBED_FITS: Array<[string, string]> = [
@@ -1384,6 +1467,20 @@ async function loadEmbed(): Promise<void> {
             try { data = JSON.parse(text); } catch { data = null; }
             const nodes: any[] = Array.isArray(data?.nodes) ? data.nodes : [];
             const edges: any[] = Array.isArray(data?.edges) ? data.edges : [];
+            if (data && nodes.length) {
+                try {
+                    const svg = buildCanvasSVG(normalizeCanvas(data).data);
+                    if (svg) {
+                        const key = raw.trim();
+                        setHTML("syfe-extra-embed", embedPanZoomHTML(key, svg, `Canvas · ${nodes.length} 节点 / ${edges.length} 连线`));
+                        const host = document.getElementById("syfe-extra-embed");
+                        bindEmbedPanZoom(host);
+                        return;
+                    }
+                } catch {
+                    // 回退到文本节点摘要
+                }
+            }
             const labels = nodes.slice(0, 30).map((n: any) => {
                 const label = n.text || n.file || n.label || n.url || n.type || "未命名节点";
                 return `<span class="syfe-extra-embed-chip">${esc(String(label).slice(0, 40))}</span>`;
@@ -1405,6 +1502,17 @@ async function loadEmbed(): Promise<void> {
             } catch {
                 elements = [];
             }
+            if (elements.length) {
+                try {
+                    const dataUrl = await renderExcalidrawEmbed(text, path, currentPreviewTheme());
+                    const key = raw.trim();
+                    setHTML("syfe-extra-embed", embedPanZoomHTML(key, `<img class="syfe-extra-embed-drawing" src="${escAttr(dataUrl)}" alt="${escAttr(name)}">`, `Excalidraw · ${elements.length} 元素`));
+                    bindEmbedPanZoom(document.getElementById("syfe-extra-embed"));
+                    return;
+                } catch {
+                    // 回退到元素统计
+                }
+            }
             const counts = elements.reduce((acc: Record<string, number>, el: any) => {
                 const k = String(el?.type || "unknown");
                 acc[k] = (acc[k] || 0) + 1;
@@ -1417,6 +1525,17 @@ async function loadEmbed(): Promise<void> {
             return;
         }
         const text = await readTextFile(path);
+        if (lower.endsWith(".excalidraw.md")) {
+            try {
+                const dataUrl = await renderExcalidrawEmbed(text, path, currentPreviewTheme());
+                const key = raw.trim();
+                setHTML("syfe-extra-embed", embedPanZoomHTML(key, `<img class="syfe-extra-embed-drawing" src="${escAttr(dataUrl)}" alt="${escAttr(name)}">`, `Excalidraw · ${name}`));
+                bindEmbedPanZoom(document.getElementById("syfe-extra-embed"));
+                return;
+            } catch {
+                // 回退到 Markdown 渲染
+            }
+        }
         if (ext === "md" || ext === "markdown" || lower.endsWith(".excalidraw.md")) {
             const zoom = embedZoom();
             const editing = embedEditingPath === raw;
@@ -2218,6 +2337,11 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     if (action === "embed-load") {
         embedEditingPath = "";
         void loadEmbed();
+        return true;
+    }
+    if (action === "embed-view-zoom-in" || action === "embed-view-zoom-out" || action === "embed-view-reset") {
+        const host = document.getElementById("syfe-extra-embed");
+        if (host) adjustEmbedView(host, action);
         return true;
     }
     if (action === "embed-zoom-out" || action === "embed-zoom-in" || action === "embed-zoom-reset") {

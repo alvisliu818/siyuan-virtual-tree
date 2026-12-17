@@ -22160,6 +22160,47 @@ span.syfe-cm-properties__star {
     font-variant-numeric: tabular-nums;
     opacity: 0.8;
 }
+.syfe-extra-embed-title {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 55%;
+}
+.syfe-extra-embed-hint {
+    opacity: 0.6;
+    white-space: nowrap;
+}
+.syfe-extra-embed-viewport {
+    position: relative;
+    height: 260px;
+    overflow: hidden;
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+.syfe-extra-embed-viewport.is-dragging { cursor: grabbing; }
+.syfe-extra-embed-pan {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transform-origin: center center;
+    will-change: transform;
+}
+.syfe-extra-embed-pan svg,
+.syfe-extra-embed-pan img.syfe-extra-embed-drawing {
+    display: block;
+    max-width: 94%;
+    max-height: 236px;
+    width: auto;
+    height: auto;
+    pointer-events: none;
+    user-select: none;
+}
 .syfe-extra-embed-editor {
     width: 100%;
     box-sizing: border-box;
