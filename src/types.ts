@@ -70,6 +70,8 @@ export interface EditorConfig {
     excalidrawAutoExport: "none" | "svg" | "png" | "both";
     excalidrawNewFolder: string;
     cm6FoldAnywhere: boolean;
+    /** 链接悬停编辑悬浮窗（hover-editor 按功能实现） */
+    hoverEditor: boolean;
     // CM6 双击中文按词语选择(Obsidian cm-chs-patch 最小版)
     cm6ChineseWordSelect: boolean;
     cm6CenteredCursor: boolean;
@@ -461,6 +463,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     excalidrawAutoExport: "none",
     excalidrawNewFolder: "",
     cm6FoldAnywhere: true,        // CM6 任意位置折叠默认开
+    hoverEditor: true,            // 链接悬停编辑窗默认开
     cm6ChineseWordSelect: true,   // 双击中文按词选择默认开
     cm6CenteredCursor: false,     // 居中光标(打字机模式)默认关,避免抢滚动
     cm6FormatToolbar: false,      // CM6 顶部格式工具条默认关,避免占编辑高度

@@ -1695,6 +1695,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     },
                     onOpenLogseqPage: (p: string) => openFileTab(plugin, p),
                     currentPath: path,
+                    hoverEditor: plugin.config.hoverEditor !== false,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     // 思源块只读预览:设置开关 + app 实例(卡片「在思源中打开」用)
                     siyuanBlockPreview: plugin.config.siyuanBlockPreview !== false,
@@ -1804,6 +1805,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     },
                     onOpenLogseqPage: (p: string) => openFileTab(plugin, p),
                     currentPath: path,
+                    hoverEditor: plugin.config.hoverEditor !== false,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,
                     chineseWordSelect: plugin.config.cm6ChineseWordSelect !== false,

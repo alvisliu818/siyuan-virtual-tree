@@ -594,6 +594,67 @@ export function tableFormatCommand(view: EditorView, at?: number): boolean {
     return true;
 }
 
+function tableSortValue(raw: string): number | null {
+    const s = String(raw || "").trim().replace(/[,\s，]/g, "").replace(/^[¥$€£￥]/, "").replace(/%$/, "");
+    if (!s || !/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(s)) return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
+}
+
+function compareTableCells(a: string, b: string): number {
+    const sa = String(a || "").trim();
+    const sb = String(b || "").trim();
+    if (!sa && !sb) return 0;
+    if (!sa) return 1;              // 空值固定排最后
+    if (!sb) return -1;
+    const na = tableSortValue(sa);
+    const nb = tableSortValue(sb);
+    if (na !== null && nb !== null) return na - nb;
+    if (na !== null) return -1;
+    if (nb !== null) return 1;
+    return sa.localeCompare(sb, "zh-CN", {numeric: true, sensitivity: "base"});
+}
+
+/** 按当前列排序正文行(表头不动);dir=1 升序,-1 降序,同值保持原顺序 */
+export function tableSortCommand(view: EditorView, dir: 1 | -1 = 1, at?: number): boolean {
+    const state = view.state;
+    const pos = cmdPos(state, at);
+    const tb = tableAt(state, pos);
+    if (!tb) return false;
+    const model = parseTableModel(linesOf(state, tb));
+    if (!model || model.rows.length < 3) return false; // 只有表头+一行,无需排序
+    const cur = locateCell(state, tb, pos);
+    const col = Math.max(0, Math.min(cur?.col ?? 0, model.aligns.length - 1));
+    const head = model.rows[0];
+    const body = model.rows.slice(1).map((row, idx) => ({row, idx}));
+    body.sort((a, b) => {
+        const av = String(a.row[col] ?? "").trim();
+        const bv = String(b.row[col] ?? "").trim();
+        if (!av && !bv) return a.idx - b.idx;
+        if (!av) return 1;
+        if (!bv) return -1;
+        return compareTableCells(av, bv) * dir || a.idx - b.idx;
+    });
+    replaceTable(view, tb, {...model, rows: [head, ...body.map((x) => x.row)]}, true, {row: 1, col});
+    return true;
+}
+
+/** 转置表格:行列互换,原首列成为新表头,对齐重置 */
+export function tableTransposeCommand(view: EditorView, at?: number): boolean {
+    const state = view.state;
+    const pos = cmdPos(state, at);
+    const tb = tableAt(state, pos);
+    if (!tb) return false;
+    const model = parseTableModel(linesOf(state, tb));
+    if (!model || model.aligns.length < 2 || model.rows.length < 2) return false;
+    const cols = model.aligns.length;
+    const newRows: string[][] = [];
+    for (let c = 0; c < cols; c++) newRows.push(model.rows.map((r) => r[c] ?? ""));
+    const aligns: Align[] = newRows[0].map(() => null);
+    replaceTable(view, tb, {...model, rows: newRows, aligns}, true, {row: 1, col: 0});
+    return true;
+}
+
 /** 插入表格骨架。at = 行号时插在该行后;否则插在光标处。光标落表头首格 */
 export function tableInsertCommand(view: EditorView, at?: number): boolean {
     const state = view.state;

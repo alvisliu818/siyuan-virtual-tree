@@ -48,6 +48,7 @@ import {BLOCK_FONT_FAMILY, BLOCK_FONT_SIZE, BLOCK_LINE_HEIGHT} from "./monaco-bl
 import {getLinkIndex} from "../utils/wikilink";
 import {searchBlocksForRef} from "../utils/backlink";
 import {getBoolSetting} from "../settings/user-settings";
+import {attachHoverEditor} from "./cm6-hover-editor";
 
 export interface Cm6MarkdownOptions {
     /** 初始内容(Markdown 全文) */
@@ -96,6 +97,8 @@ export interface Cm6MarkdownOptions {
     /** Logseq 页面嵌入「打开」按钮 */
     onOpenLogseqPage?: (path: string) => void;
     currentPath?: string;
+    /** 链接悬停编辑悬浮窗（hover-editor 按功能实现）；需要 currentPath，缺省开启 */
+    hoverEditor?: boolean;
     onOpenEmbed?: (path: string) => void;
     /** 思源块只读预览:开 = [[ 混合候选(文件 + 思源块)+ siyuan://blocks 链接
      *  在行下渲染只读块卡片;关 = [[ 只补文件、不渲染卡片 */
@@ -1152,6 +1155,15 @@ export function createCm6MarkdownEditor(
     };
     container.addEventListener("click", liveLinkClickHandler);
 
+    // 链接悬停编辑悬浮窗：hover 在 wikilink / Markdown 链接上浮出可编辑预览。
+    const detachHoverEditor = opts.hoverEditor !== false && opts.currentPath
+        ? attachHoverEditor({
+            container,
+            getPath: () => opts.currentPath,
+            onOpen: (raw) => opts.onOpenLink?.(raw),
+        })
+        : null;
+
     // CM6 的初始 measure 走 rAF;窗口失焦/页签在后台时可能迟迟不跑,行号槽会
     // 一直按 defaultLineHeight(=font-size 14px) 排布而不是真实行高 25px。
     // 显式补一次测量 + 字体/KaTeX/图片就绪后的延时兜底(富渲染 widget 另由
@@ -1229,6 +1241,7 @@ export function createCm6MarkdownEditor(
             view.focus();
         },
         destroy: () => {
+            detachHoverEditor?.();
             container.removeEventListener("click", liveLinkClickHandler);
             view.destroy();
         },

@@ -28,6 +28,8 @@ export const START_TAB_TYPE = "siyuan-file-editor-start";
 export const NOTEBOOK_TAB_TYPE = "siyuan-file-editor-notebook";
 // Excalidraw(.excalidraw JSON)只读预览 Tab
 export const EXCALIDRAW_TAB_TYPE = "siyuan-file-editor-excalidraw";
+// JSON Canvas(.canvas)编辑器 Tab(advanced-canvas 按功能实现)
+export const CANVAS_TAB_TYPE = "siyuan-file-editor-canvas";
 // 消息中心 Tab(监听思源 snackbar,按日期归档;并入自 obsidian-messages)
 export const MESSAGES_TAB_TYPE = "siyuan-file-editor-messages";
 // 局域网同步「详细日志」Tab:逐文件、逐块流水账,可按任务/级别过滤
@@ -73,6 +75,11 @@ export function isPdfFile(path: string): boolean {
 // 是否为 Excalidraw 绘图(纯 JSON / JSON 后缀 / Obsidian 的 .excalidraw.md)
 export function isExcalidrawFile(path: string): boolean {
     return /\.excalidraw(\.md|\.json)?$/i.test(path);
+}
+
+// 是否为 JSON Canvas(.canvas)
+export function isCanvasFile(path: string): boolean {
+    return extname(path) === ".canvas";
 }
 
 // 终端服务默认 WebSocket 地址
