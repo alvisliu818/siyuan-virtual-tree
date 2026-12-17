@@ -1,5 +1,6 @@
 import {confirm, showMessage} from "siyuan";
 import {openTabWithPlacement} from "../utils/open-tab-placement";
+import {autoConvertLinksForSave} from "../utils/links-auto";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import Vditor from "vditor";
@@ -1336,6 +1337,25 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                                 self._findIndex = -1;
                             }
                             self._model.setValue(getVditorValue(self));
+                        }
+                    }
+                    // 可选：保存时按链接转换设置自动转换（默认关闭；结构化内核不支持整篇替换，跳过）
+                    if (self._model) {
+                        try {
+                            const converted = await autoConvertLinksForSave(path, self._model.getValue());
+                            if (converted !== null) {
+                                if (self._mode === "live" && self._cm6) {
+                                    self._cm6.setValue(converted);
+                                    self._model.setValue(converted);
+                                } else if (self._mode === "live" && self._vditor) {
+                                    self._vditor.setValue(converted);
+                                    self._model.setValue(converted);
+                                } else if (self._mode === "source") {
+                                    self._model.setValue(converted);
+                                }
+                            }
+                        } catch {
+                            // 自动转换失败不阻断保存
                         }
                     }
                     await saveModel(path);

@@ -1,5 +1,6 @@
 import {confirm, showMessage, Menu} from "siyuan";
 import {openTabWithPlacement} from "../utils/open-tab-placement";
+import {autoConvertLinksForSave} from "../utils/links-auto";
 import {TAB_TYPE, MARKDOWN_TAB_TYPE, MOUNT_TREE_DOCK_TYPE, isMarkdownFile, isExcalidrawFile, isCanvasFile} from "../constants";
 import {basename, extname, dirname, joinPath} from "../utils/path";
 import {guardUnsavedClose} from "../utils/close-guard";
@@ -568,6 +569,16 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
                         } catch {
                             // 格式化失败不阻断保存
                         }
+                    }
+                    // 「保存时自动转换」:按链接转换面板里开启的模式处理 Markdown
+                    try {
+                        const edModel = self._editor?.getModel();
+                        if (edModel) {
+                            const converted = await autoConvertLinksForSave(path, edModel.getValue());
+                            if (converted !== null) edModel.setValue(converted);
+                        }
+                    } catch {
+                        // 自动转换失败不阻断保存
                     }
                     await saveModel(path);
                     updateDirtyUI(false);

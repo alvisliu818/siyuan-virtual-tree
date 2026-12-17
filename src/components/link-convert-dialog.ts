@@ -5,6 +5,7 @@ import {mkdir, readTextFile, writeFile} from "../api/file";
 import {basename, dirname} from "../utils/path";
 import {clearWikilinkIndex, collectScanRoots, normPath, walkFiles} from "../utils/wikilink";
 import {buildRefIndex, convertLinks, type LinkConvertMode} from "../utils/links-convert";
+import {clearAutoLinkIndexCache, loadAutoLinkConfig, rememberLinkIndex, saveAutoLinkConfig} from "../utils/links-auto";
 
 function stamp(): string {
     return new Date().toISOString().replace(/[:.]/g, "-").slice(0, 23);
@@ -84,6 +85,7 @@ export function openLinkConvertDialog(path: string): void {
                 <span class="syfe-orphan__status" id="syfe-links-scopeinfo"></span>
             </div>
             <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-fm" /> 同时转换 frontmatter（YAML 属性）里的链接</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-auto" /> 保存 Markdown 时自动按所选模式转换（Ctrl/Cmd+S，默认关闭）</label>
             <div class="syfe-links__modes"></div>
             <div class="syfe-orphan__status" id="syfe-links-status">正在建立文件索引…</div>
             <pre class="syfe-links__preview" id="syfe-links-preview"></pre>
@@ -99,14 +101,17 @@ export function openLinkConvertDialog(path: string): void {
     const modesEl = dialog.element.querySelector(".syfe-links__modes") as HTMLElement;
     const scopeEl = dialog.element.querySelector("#syfe-links-scope") as HTMLSelectElement;
     const fmEl = dialog.element.querySelector("#syfe-links-fm") as HTMLInputElement;
+    const autoEl = dialog.element.querySelector("#syfe-links-auto") as HTMLInputElement;
     const scopeInfoEl = dialog.element.querySelector("#syfe-links-scopeinfo") as HTMLElement;
     const statusEl = dialog.element.querySelector("#syfe-links-status") as HTMLElement;
     const previewEl = dialog.element.querySelector("#syfe-links-preview") as HTMLElement;
     const saveBtn = dialog.element.querySelector("#syfe-links-save") as HTMLButtonElement;
 
     let original = "";
-    let mode: LinkConvertMode = "toMarkdown";
-    let includeFrontmatter = false;
+    const autoCfg = loadAutoLinkConfig();
+    let mode: LinkConvertMode = autoCfg.enabled ? autoCfg.mode : "toMarkdown";
+    let includeFrontmatter = autoCfg.enabled ? autoCfg.includeFrontmatter : false;
+    let autoEnabled = autoCfg.enabled;
     let scope: ConvertScope = "file";
     let targets: string[] = [path];
     let entries: ConvertEntry[] = [];
@@ -209,6 +214,7 @@ export function openLinkConvertDialog(path: string): void {
         radio.checked = m.value === mode;
         radio.addEventListener("change", () => {
             mode = m.value;
+            if (autoEnabled) saveAutoLinkConfig({enabled: true, mode, includeFrontmatter});
             convertLoaded();
         });
         const text = document.createElement("span");
@@ -221,9 +227,24 @@ export function openLinkConvertDialog(path: string): void {
         scope = scopeEl.value === "folder" ? "folder" : scopeEl.value === "vault" ? "vault" : "file";
         void loadScope();
     });
+    fmEl.checked = includeFrontmatter;
+    autoEl.checked = autoEnabled;
     fmEl.addEventListener("change", () => {
         includeFrontmatter = fmEl.checked;
+        if (autoEnabled) saveAutoLinkConfig({enabled: true, mode, includeFrontmatter});
         convertLoaded();
+    });
+    autoEl.addEventListener("change", () => {
+        autoEnabled = autoEl.checked;
+        saveAutoLinkConfig({enabled: autoEnabled, mode, includeFrontmatter});
+        const m = MODES.find(x => x.value === mode);
+        showMessage(
+            autoEnabled
+                ? `已开启：保存 Markdown 时自动按「${m?.label || mode}」转换（首次会建立文件索引）`
+                : "已关闭保存 Markdown 时自动转换",
+            3000,
+            "info",
+        );
     });
 
     dialog.element.querySelector("#syfe-links-cancel")?.addEventListener("click", () => dialog.destroy());
@@ -242,6 +263,7 @@ export function openLinkConvertDialog(path: string): void {
                 textCache.set(entry.path, entry.converted);
             }
             clearWikilinkIndex();
+            clearAutoLinkIndexCache();
             try {
                 window.dispatchEvent(new CustomEvent("syfe:files-changed"));
             } catch {
@@ -263,6 +285,7 @@ export function openLinkConvertDialog(path: string): void {
             original = await readTextFile(path);
             textCache.set(path, original);
             index = await buildRefIndex();
+            rememberLinkIndex(index);
             ready = true;
             convertLoaded();
         } catch (e) {
