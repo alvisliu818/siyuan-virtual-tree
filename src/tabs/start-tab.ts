@@ -383,6 +383,34 @@ export function triggerNativeNewDoc(scope?: HTMLElement | null): boolean {
     return true;
 }
 
+// 页签标题：设置为空/全空白时回退到默认「新标签页」，避免出现无名页签
+export function startTabTitleOf(plugin: IPluginForStartTab): string {
+    const raw = plugin?.config?.startTabTitle;
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    return trimmed || "新标签页";
+}
+
+function setTabTitle(tab: any, title: string): void {
+    if (!tab) return;
+    try {
+        if (typeof tab.updateTitle === "function") {
+            tab.updateTitle(title);
+            return;
+        }
+        const el = tab.headElement?.querySelector?.(".item__text") as HTMLElement | null;
+        if (el) el.textContent = title;
+    } catch {
+        // ignore
+    }
+}
+
+/** 设置里改标题后即时更新所有已打开的起始页页签。 */
+export function updateStartTabTitles(plugin: IPluginForStartTab): void {
+    const title = startTabTitleOf(plugin);
+    const opened = plugin.getOpenedTab()[START_TAB_TYPE] || [];
+    for (const inst of opened) setTabTitle((inst as any)?.parent, title);
+}
+
 // 打开新标签页。
 // - 分屏 + 接管(opts.wndId):先聚焦所点分屏再打开,新页签落在所点分屏;newTab=true 时每次
 //   都新建一个起始页(data 唯一,绕过思源 openFile 按 type+data 的同类合并)
@@ -392,12 +420,14 @@ export function openStartTab(plugin: IPluginForStartTab, opts?: {position?: "rig
         openFileOnMobile(plugin, "/data", true);
         return;
     }
+    const title = startTabTitleOf(plugin);
     const opened = plugin.getOpenedTab()[START_TAB_TYPE] || [];
     if (opts?.wndId) {
         focusWnd(opts.wndId);
         if (!opts.newTab) {
             const mine = opened.find((t: any) => (t.parent?.parent as any)?.id === opts.wndId);
             if (mine && (mine as any).parent?.headElement) {
+                setTabTitle((mine as any).parent, title);
                 ((mine as any).parent.headElement as HTMLElement).click();
                 return;
             }
@@ -407,6 +437,7 @@ export function openStartTab(plugin: IPluginForStartTab, opts?: {position?: "rig
         if (existing) {
             const tab = (existing as any).parent;
             if (tab?.headElement) {
+                setTabTitle(tab, title);
                 (tab.headElement as HTMLElement).click();
                 return;
             }
@@ -417,7 +448,7 @@ export function openStartTab(plugin: IPluginForStartTab, opts?: {position?: "rig
         custom: {
             id: plugin.name + START_TAB_TYPE,
             icon: "iconAdd",
-            title: "新标签页",
+            title,
             data: nextStartTabData(),
         },
         position: opts?.position,
@@ -472,6 +503,11 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
         type: START_TAB_TYPE,
         init(this: StartTabInstance) {
             this.element.classList.add("syfe-start-tab");
+            try {
+                setTabTitle((this as any).parent, startTabTitleOf(plugin));
+            } catch {
+                // ignore
+            }
             const syncVisualViewport = () => {
                 if (window.visualViewport) {
                     this.element.style.setProperty("--syfe-vvh", `${Math.round(window.visualViewport.height)}px`);

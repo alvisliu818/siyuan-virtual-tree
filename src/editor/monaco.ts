@@ -477,6 +477,29 @@ export function disposeMonaco(): void {
     initialized = false;
 }
 
+// 搜索结果 / 链接跳转时短暂高亮目标行：返回上一级定位不只是滚动过去，眼睛也能看到落点
+export function flashEditorLine(editor: any, line: number, ms = 1800): void {
+    try {
+        if (!editor || !Number.isFinite(line) || line < 1) return;
+        const model = editor.getModel?.();
+        if (!model || line > model.getLineCount()) return;
+        const col = Math.max(1, model.getLineMaxColumn?.(line) || 1);
+        const decorations = editor.deltaDecorations?.([], [{
+            range: new monaco.Range(line, 1, line, col),
+            options: {
+                isWholeLine: true,
+                className: "syfe-line-jump-flash",
+                linesDecorationsClassName: "syfe-line-jump-flash-glyph",
+            },
+        }]) || [];
+        window.setTimeout(() => {
+            try { editor.deltaDecorations?.(decorations, []); } catch { /* ignore */ }
+        }, Math.max(400, ms));
+    } catch {
+        // 高亮失败不影响跳转
+    }
+}
+
 // 把导航窗格(minimap)开关即时应用到所有已打开的编辑器
 // (兼容旧调用点;现已由 applyEditorOptions 统一处理所有编辑器设置)
 // (设置保存后调用,无需重开 Tab;monaco.editor.getEditors() 枚举当前所有实例)

@@ -48,7 +48,7 @@ import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
 import {createLanDetailLogTabConfig, openLanDetailLogTab, repairOrphanLanLogTabs} from "./tabs/lan-detail-log-tab";
 import {cleanupSystemShareStaging} from "./utils/system-share";
-import {createStartTabConfig, openStartTab, installNewTabHijack} from "./tabs/start-tab";
+import {createStartTabConfig, openStartTab, installNewTabHijack, updateStartTabTitles} from "./tabs/start-tab";
 import {openDashboardCardQuickDialog, switchDashboardIndex, switchDashboardRelative} from "./tabs/start-dashboard";
 import {createJournalsTabConfig, openJournals, repairOrphanJournalsTabs} from "./tabs/journals-tab";
 import {JOURNALS_CONFIG_CHANGED_EVENT} from "./journals/view";
@@ -258,6 +258,7 @@ import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
 import {openAbstractFolderDialog, registerAbstractFolderMenu, createAbstractFolderDockConfig} from "./components/abstract-folder-dialog";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
+import {disposeMusicCard} from "./utils/music-card";
 import {openDictDialog} from "./components/dict-dialog";
 import {openWordbookDialog} from "./components/wordbook-dialog";
 import {openEudicSyncDialog} from "./components/eudic-sync-dialog";
@@ -589,6 +590,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private cm6HighlightActiveLineInput?: HTMLInputElement;
     private newTabReplacePlusInput?: HTMLInputElement;
     private openHomeOnStartupInput?: HTMLInputElement;
+    private startTabTitleInput?: HTMLInputElement;
     private scriptMenuFolderInput?: HTMLInputElement;
     private startSearchBlocksInput?: HTMLInputElement;
     private startSearchWebUrlInput?: HTMLInputElement;
@@ -2869,6 +2871,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 音乐库:停播放并移除浮动条
         try {
             disposeMusicPlayer();
+        disposeMusicCard();
         } catch {
             // ignore
         }
@@ -5466,6 +5469,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.openHomeOnStartupInput.className = "b3-switch";
         addRow("newTab", "启动时自动打开 HOME 页", "默认开：思源启动完成（布局就绪）后自动打开或聚焦插件的「新标签页」（HOME 页）；只作用于主窗口，把页签分离到新窗口时不会在每个窗口都开一份", this.openHomeOnStartupInput);
 
+        this.startTabTitleInput = document.createElement("input");
+        this.startTabTitleInput.className = "b3-text-field";
+        this.startTabTitleInput.type = "text";
+        this.startTabTitleInput.placeholder = "新标签页";
+        addRow("newTab", "新标签页页签标题", "显示在页签头上的标题；留空用默认「新标签页」。修改并保存后即时更新已打开的起始页页签", this.startTabTitleInput);
+
         this.startSearchBlocksInput = document.createElement("input");
         this.startSearchBlocksInput.type = "checkbox";
         this.startSearchBlocksInput.className = "b3-switch";
@@ -5831,6 +5840,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.mediaHotkeyInsertInput) this.mediaHotkeyInsertInput.value = formatHotkey(this.config.mediaHotkeyInsert);
         if (this.newTabReplacePlusInput) this.newTabReplacePlusInput.checked = this.config.newTabReplacePlus !== false;
         if (this.openHomeOnStartupInput) this.openHomeOnStartupInput.checked = this.config.openHomeOnStartup === true;
+        if (this.startTabTitleInput) this.startTabTitleInput.value = this.config.startTabTitle || "";
         if (this.scriptMenuFolderInput) this.scriptMenuFolderInput.value = this.config.scriptMenuFolder || "scripts/obsidian";
         if (this.deleteCleanupInput) this.deleteCleanupInput.checked = this.config.deleteCleanup !== false;
         if (this.startSearchBlocksInput) this.startSearchBlocksInput.checked = this.config.startSearchBlocks !== false;
@@ -6349,6 +6359,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             mediaHotkeyInsert: normalizeHotkeyText(this.mediaHotkeyInsertInput?.value ?? ""),
             newTabReplacePlus: this.newTabReplacePlusInput?.checked ?? true,
             openHomeOnStartup: this.openHomeOnStartupInput?.checked ?? false,
+            startTabTitle: (this.startTabTitleInput?.value || "").trim(),
             deleteCleanup: this.deleteCleanupInput?.checked ?? true,
             // 自定义右键菜单由「编辑右键菜单」对话框维护,设置保存时原样保留
             customMenuItems: this.config.customMenuItems || [],
@@ -6501,6 +6512,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 解析失败保留原默认
         }
         await saveConfig(this, this.config);
+        try {
+            updateStartTabTitles(this as any);
+        } catch {
+            // 改标题失败不影响其他设置保存
+        }
         // 设置里改了端口/令牌/接入地址时,把局域网任务地址同步到新的当前链路
         try {
             await refreshLanSyncTaskAddresses(this as any, true);

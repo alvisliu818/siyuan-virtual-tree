@@ -131,6 +131,29 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         mainEl?.classList.toggle("syfe-set--detail", on && narrow());
     };
 
+    /** 返回上一级：先清空搜索/退出搜索结果，再让窄屏钻取回到分类树。
+     *  Escape 与鼠标返回键（button=3）共用，行为对标 Hearth 设置分类导航。 */
+    const leaveUpper = (): boolean => {
+        if (!mainEl) return false;
+        if (searchInput && searchInput.value) {
+            searchInput.value = "";
+            restoreMoved();
+            if (resultEl) { resultEl.style.display = "none"; resultEl.innerHTML = ""; }
+            if (pageShell) pageShell.style.display = "";
+            setDetail(false);
+            if (currentId) select(currentId);
+            return true;
+        }
+        if (mainEl.classList.contains("syfe-set--detail")) {
+            restoreMoved();
+            if (resultEl) { resultEl.style.display = "none"; resultEl.innerHTML = ""; }
+            if (pageShell) pageShell.style.display = "";
+            setDetail(false);
+            return true;
+        }
+        return false;
+    };
+
     const restoreMoved = (): void => {
         for (let i = moved.length - 1; i >= 0; i--) {
             const m = moved[i];
@@ -323,11 +346,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         detailBar = h("div", "syfe-set__detailbar");
         const backBtn = h("button", "syfe-set__back", "‹ 返回");
         backBtn.addEventListener("click", () => {
-            if (searchInput) searchInput.value = "";
-            restoreMoved();
-            if (resultEl) { resultEl.style.display = "none"; resultEl.innerHTML = ""; }
-            if (pageShell) pageShell.style.display = "";
-            setDetail(false);
+            leaveUpper();
         });
         detailBar.appendChild(backBtn);
         detailLabel = h("span", "syfe-set__detaillabel");
@@ -391,6 +410,21 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         });
         footer.appendChild(saveBtn);
         mainEl.appendChild(footer);
+        // 焦点在面板内时：Escape 返回上一级（不关闭整个设置框）；鼠标返回键同理
+        mainEl.addEventListener("keydown", (e: KeyboardEvent) => {
+            if (e.key !== "Escape" || e.defaultPrevented) return;
+            if (leaveUpper()) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        }, true);
+        mainEl.addEventListener("mousedown", (e: MouseEvent) => {
+            if (e.button !== 3) return;
+            if (leaveUpper()) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        }, true);
         return mainEl;
     };
 
@@ -413,6 +447,21 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
                 if (mainEl && self?.element.contains(mainEl)) cacheHost.appendChild(mainEl);
             },
         });
+        // 弹窗内没有任何输入框获得焦点时，Escape 同样要回到上一级（分类树）
+        self.element.addEventListener("keydown", (e: KeyboardEvent) => {
+            if (e.key !== "Escape" || e.defaultPrevented) return;
+            if (leaveUpper()) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        }, true);
+        self.element.addEventListener("mousedown", (e: MouseEvent) => {
+            if (e.button !== 3) return;
+            if (leaveUpper()) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        }, true);
         return self;
     };
 

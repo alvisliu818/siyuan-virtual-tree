@@ -69,11 +69,17 @@ class MusicPlayerController {
     private query = "";
     private saveTimer: number | undefined;
     private disposed = false;
+    private onOtherPlay?: (ev: Event) => void;
 
     constructor(plugin: any) {
         this.plugin = plugin;
         this.audio = document.createElement("audio");
         this.audio.preload = "metadata";
+        // 仪表盘音乐卡片开始播放时自动暂停音乐库，避免两个播放器同时出声
+        this.onOtherPlay = (ev: Event) => {
+            if ((ev as CustomEvent).detail !== "library") this.audio.pause();
+        };
+        window.addEventListener("syfe-music-other-play", this.onOtherPlay);
         this.audio.addEventListener("timeupdate", () => this.syncControls());
         this.audio.addEventListener("loadedmetadata", () => this.syncControls());
         this.audio.addEventListener("play", () => this.syncControls());
@@ -258,6 +264,7 @@ class MusicPlayerController {
             const blob = new Blob([buf], {type: getMediaMime(track.path)});
             this.objectUrl = URL.createObjectURL(blob);
             this.audio.src = this.objectUrl;
+            window.dispatchEvent(new CustomEvent("syfe-music-other-play", {detail: "library"}));
             this.audio.volume = this.state.volume;
             this.audio.playbackRate = this.state.rate;
             this.audio.currentTime = 0;
@@ -535,6 +542,10 @@ class MusicPlayerController {
 
     dispose(): void {
         this.disposed = true;
+        if (this.onOtherPlay) {
+            window.removeEventListener("syfe-music-other-play", this.onOtherPlay);
+            this.onOtherPlay = undefined;
+        }
         this.closeDock();
         this.dialog?.destroy();
         this.dialog = null;

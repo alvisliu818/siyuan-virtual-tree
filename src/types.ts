@@ -106,6 +106,7 @@ export interface EditorConfig {
     newTabItemSort: "time" | "name" | "type"; // 分区内条目排序:时间倒序 / 名称 / 类型
     newTabPlannerOrder: string;      // 速览卡片顺序:goals,habits,countdowns,calendar
     openHomeOnStartup: boolean;      // 启动思源时自动打开新标签页(HOME 页)
+    startTabTitle: string;           // 新标签页页签标题;空 = 默认「新标签页」
     deleteCleanup: boolean;          // 删除 Markdown 笔记后询问清理它独占的附件与变空的文件夹
     customMenuItems: CustomMenuItem[]; // 文件树右键菜单里追加的自定义命令项(Commander 核心子集)
     // 「脚本命令」右键子菜单读取的目录(相对工作空间根);空 = 默认 scripts/obsidian
@@ -494,6 +495,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     newTabItemSort: "time",          // 条目默认按加入/打开时间倒序(旧行为)
     newTabPlannerOrder: "goals,habits,countdowns,calendar",
     openHomeOnStartup: true,         // 启动自动打开 HOME 页:默认开
+    startTabTitle: "",               // 新标签页页签标题:默认空 = 「新标签页」
     deleteCleanup: true,             // 删除后询问清理独占附件:默认开,永远是一次显式确认
     customMenuItems: [],             // 右键菜单默认不追加任何项
     scriptMenuFolder: "scripts/obsidian", // 右键「脚本命令」默认扫描工作空间 scripts/obsidian

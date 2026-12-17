@@ -7,7 +7,7 @@ import {guardUnsavedClose} from "../utils/close-guard";
 import {applyFileTabHeadIcon, applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {renderPathSegments, showPathSwitchMenu, enableCrumbScroll} from "../components/path-crumbs";
 import {EditorConfig, DirEntry} from "../types";
-import {createEditor, getLanguageByPath} from "../editor/monaco";
+import {createEditor, getLanguageByPath, flashEditorLine} from "../editor/monaco";
 import {readDir} from "../api/file";
 import {BINARY_EXTENSIONS, isImageFile, isOfficeFile, isMediaFile, isNotebookFile, isPdfFile} from "../constants";
 // 双链:插入双链(文件选择器 → [[wikilink]])
@@ -284,6 +284,7 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
                 const line = Math.max(1, Number(ref.line) || 1);
                 target._editor.revealLineInCenter(line);
                 target._editor.setPosition({lineNumber: line, column: 1});
+                flashEditorLine(target._editor, line);
                 target._editor.focus();
             }
             // 文件在思源之外被改过(别的编辑器/git 切换分支/脚本生成)时,
@@ -520,6 +521,7 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
                     if (revealLine !== null) {
                         editor.revealLineInCenter(revealLine);
                         editor.setPosition({lineNumber: revealLine, column: 1});
+                        flashEditorLine(editor, revealLine);
                     }
                     // 右键菜单:复制「当前行」的链接(纯文本/代码文件也支持双链定位)
                     try {

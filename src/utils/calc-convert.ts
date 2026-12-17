@@ -334,17 +334,24 @@ async function getRate(from: string, to: string): Promise<number> {
     const key = `${from}_${to}`;
     const cache = readRateCache();
     const hit = cache[key];
-    if (hit && Date.now() - hit.fetched < RATE_TTL && Number.isFinite(hit.rate)) return hit.rate;
-    assertExternalCallsAllowed();
+    const hasUsableHit = !!hit && Number.isFinite(hit.rate) && hit.rate > 0;
+    if (hasUsableHit && Date.now() - hit!.fetched < RATE_TTL) return hit!.rate;
     const url = `https://api.frankfurter.app/latest?from=${encodeURIComponent(from.toUpperCase())}&to=${encodeURIComponent(to.toUpperCase())}`;
-    const resp = await httpRequest(url, {method: "GET", timeoutMs: 10000});
-    if (resp.status < 200 || resp.status >= 300) throw new Error(`HTTP ${resp.status}`);
-    const data = JSON.parse(new TextDecoder().decode(resp.bytes));
-    const rate = Number(data?.rates?.[to.toUpperCase()]);
-    if (!Number.isFinite(rate) || rate <= 0) throw new Error("接口没有返回该货币对");
-    cache[key] = {rate, fetched: Date.now()};
-    writeRateCache(cache);
-    return rate;
+    try {
+        assertExternalCallsAllowed();
+        const resp = await httpRequest(url, {method: "GET", timeoutMs: 10000});
+        if (resp.status < 200 || resp.status >= 300) throw new Error(`HTTP ${resp.status}`);
+        const data = JSON.parse(new TextDecoder().decode(resp.bytes));
+        const rate = Number(data?.rates?.[to.toUpperCase()]);
+        if (!Number.isFinite(rate) || rate <= 0) throw new Error("接口没有返回该货币对");
+        cache[key] = {rate, fetched: Date.now()};
+        writeRateCache(cache);
+        return rate;
+    } catch (e) {
+        // 断网 / 接口失败时沿用上次成功缓存的旧汇率，跨会话保留（Hearth ECB 汇率同理）
+        if (hasUsableHit) return hit!.rate;
+        throw e;
+    }
 }
 
 /** 同步可判定的换算：单位 / 进制。不是换算表达式时返回 null。 */
