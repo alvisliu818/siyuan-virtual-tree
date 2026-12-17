@@ -23792,3 +23792,124 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-md-tasks__settings-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px; }
 .syfe-md-tasks__check { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
 .syfe-md-tasks__hour { width: 70px; margin-left: 4px; }
+
+/* 0.6.125 天气七种视觉样式与行情多视图 */
+.syfe-extra-wx-style,
+.syfe-extra-market-view {
+    font-size: 12px;
+    min-height: 28px;
+    height: auto;
+    padding: 2px 6px;
+    max-width: 120px;
+}
+.syfe-extra-market-holdings { margin-top: -2px; }
+.syfe-extra-wx-compact {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 16%, transparent), transparent);
+}
+.syfe-extra-wx-compact__icon { font-size: 28px; line-height: 1; }
+.syfe-extra-wx-compact__temp { font-size: 28px; line-height: 1; font-variant-numeric: tabular-nums; }
+.syfe-extra-wx-compact__meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.syfe-extra-wx-compact__meta span { font-size: 11px; opacity: 0.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-extra-wx-clock {
+    text-align: center;
+    padding: 10px 6px;
+    border-radius: 10px;
+    background: var(--b3-theme-surface);
+    margin-bottom: 8px;
+}
+.syfe-extra-wx-clock__time { font-size: 38px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
+.syfe-extra-wx-clock__date { font-size: 12px; opacity: 0.7; margin-top: 2px; }
+.syfe-extra-wx-clock__now { font-size: 14px; margin-top: 8px; }
+.syfe-extra-wx-clock__now b { font-size: 18px; }
+.syfe-extra-wx-daylight-head { display: flex; align-items: baseline; gap: 6px; margin-bottom: 6px; font-size: 13px; }
+.syfe-extra-wx-daylight-head b { font-size: 22px; }
+.syfe-extra-wx-daylight-head span { opacity: 0.75; font-size: 12px; }
+.syfe-extra-wx-astro-inline .syfe-astro-svg { width: 100%; height: auto; border-radius: 8px; display: block; }
+.syfe-extra-wx-astro-inline .syfe-astro-stats { margin-top: 6px; }
+.syfe-extra-wx-horizon {
+    border-radius: 12px;
+    overflow: hidden;
+    margin-bottom: 8px;
+    color: #fff;
+}
+.syfe-extra-wx-horizon__sky { padding: 14px 16px; background: linear-gradient(160deg, #4f9cf9, #a9d4ff); }
+.syfe-extra-wx-horizon.is-night .syfe-extra-wx-horizon__sky { background: linear-gradient(160deg, #0f172a, #312e81); }
+.syfe-extra-wx-horizon.is-rain .syfe-extra-wx-horizon__sky { background: linear-gradient(160deg, #64748b, #94a3b8); }
+.syfe-extra-wx-horizon__city { font-size: 12px; opacity: 0.9; }
+.syfe-extra-wx-horizon__temp { font-size: 36px; font-weight: 700; line-height: 1.15; margin-top: 4px; }
+.syfe-extra-wx-horizon__cond { font-size: 12px; opacity: 0.92; margin-top: 4px; }
+.syfe-extra-wx-horizon__foot { padding: 6px 12px; font-size: 11px; background: var(--b3-theme-surface); color: var(--b3-theme-on-surface); opacity: 0.85; }
+.syfe-extra-market-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px; }
+.syfe-extra-market-tile {
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-surface);
+    cursor: pointer;
+    min-width: 0;
+}
+.syfe-extra-market-tile:hover { border-color: var(--b3-theme-primary, #4c8bff); }
+.syfe-extra-market-tile__head { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
+.syfe-extra-market-tile__head b { font-size: 12px; }
+.syfe-extra-market-tile__name { font-size: 10px; opacity: 0.65; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-extra-market-tile__price { font-size: 20px; font-weight: 700; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+.syfe-extra-market-tile__row { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 11px; }
+.syfe-extra-market-tile__row svg { width: 48%; max-width: 64px; height: 18px; }
+.syfe-extra-market-hero {
+    padding: 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    background: var(--b3-theme-surface);
+    cursor: pointer;
+    margin-bottom: 6px;
+}
+.syfe-extra-market-hero:hover { border-color: var(--b3-theme-primary, #4c8bff); }
+.syfe-extra-market-hero__head { font-size: 13px; display: flex; align-items: baseline; gap: 6px; }
+.syfe-extra-market-hero__head span { font-size: 11px; opacity: 0.65; }
+.syfe-extra-market-hero__price { font-size: 28px; font-weight: 700; line-height: 1.2; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.syfe-extra-market-hero__pct { font-size: 13px; font-weight: 600; }
+.syfe-extra-market-hero__spark svg { display: block; width: 100%; height: 60px; margin-top: 6px; }
+.syfe-extra-market-ticker {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    overflow-x: auto;
+    white-space: nowrap;
+    padding: 6px 2px;
+    border-top: 1px solid var(--b3-border-color);
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 12px;
+    scrollbar-width: thin;
+}
+.syfe-extra-market-tick { cursor: pointer; flex: none; }
+.syfe-extra-market-tick em { font-style: normal; font-weight: 600; margin-left: 2px; }
+.syfe-extra-market-portfolio {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: 8px;
+}
+.syfe-extra-market-portfolio > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: var(--b3-theme-surface);
+    min-width: 0;
+}
+.syfe-extra-market-portfolio span { font-size: 10px; opacity: 0.65; }
+.syfe-extra-market-portfolio b { font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-extra-market-tiles .is-up,
+.syfe-extra-market-hero .is-up,
+.syfe-extra-market-ticker .is-up,
+.syfe-extra-market-portfolio .is-up { color: var(--b3-card-success-color, #2e9e5b); }
+.syfe-extra-market-tiles .is-down,
+.syfe-extra-market-hero .is-down,
+.syfe-extra-market-ticker .is-down,
+.syfe-extra-market-portfolio .is-down { color: var(--b3-card-error-color, #d64545); }

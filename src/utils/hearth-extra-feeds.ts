@@ -51,10 +51,13 @@ function setHTML(id: string, html: string): void {
 
 export const FEED_LS = {
     weatherCity: "syfe-extra-weather-city-v1",
+    weatherStyle: "syfe-extra-weather-style-v1",
     weatherCache: "syfe-extra-weather-cache-v1",
     rssUrl: "syfe-extra-rss-url-v1",
     rssCache: "syfe-extra-rss-cache-v1",
     marketSymbols: "syfe-extra-market-symbols-v1",
+    marketView: "syfe-extra-market-view-v1",
+    marketHoldings: "syfe-extra-market-holdings-v1",
     marketCache: "syfe-extra-market-cache-v1",
     icsUrl: "syfe-extra-ics-url-v1",
     icsCache: "syfe-extra-ics-cache-v1",
@@ -167,17 +170,64 @@ function weatherResultHTML(data: any, time?: number): string {
         ["☀️ 紫外线", uv !== undefined ? String(uv) : "—"],
         ["🧭 气压", cur.pressure_msl !== undefined ? `${Math.round(Number(cur.pressure_msl))} hPa` : "—"],
     ];
-    return `<div class="syfe-extra-weather-main">
+    const styleRaw = readLS(FEED_LS.weatherStyle, "classic");
+    const style = ["classic", "compact", "forecast", "clock", "moon", "daylight", "horizon"].includes(styleRaw) ? styleRaw : "classic";
+    const updatedHTML = updated ? `<div class="syfe-start__dash-time">更新于 ${updated}</div>` : "";
+    const mainHeader = `<div class="syfe-extra-weather-main">
             <span class="syfe-extra-weather-temp">${esc(weatherIcon(Number(cur.weather_code ?? 0)))} ${Math.round(Number(cur.temperature_2m))}°</span>
             <div><b>${esc(weatherText(Number(cur.weather_code)))}</b><div class="syfe-start__dash-time">${esc(data.city || "")} · 湿度 ${cur.relative_humidity_2m ?? "—"}% · 风速 ${cur.wind_speed_10m ?? "—"} km/h</div></div>
-        </div>
-        <div class="syfe-extra-weather-details">${detailItems.map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("")}</div>
-        <div class="syfe-extra-weather-days syfe-extra-weather-days--7">${days.map((d: any) => `<span title="${esc(weatherText(d.code))}">
+        </div>`;
+    const detailsHTML = `<div class="syfe-extra-weather-details">${detailItems.map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("")}</div>`;
+    const daysHTML = `<div class="syfe-extra-weather-days syfe-extra-weather-days--7">${days.map((d: any) => `<span title="${esc(weatherText(d.code))}">
             <em>${esc(d.day)}</em><b>${esc(weatherIcon(d.code))}</b><span>${Math.round(Number(d.min))}~${Math.round(Number(d.max))}°</span>${d.rain > 0 ? `<small>💧${d.rain}%</small>` : ""}
-        </span>`).join("")}</div>
-        ${hourlyHTML ? `<div class="syfe-extra-weather-sub">今日逐小时</div>${hourlyHTML}` : ""}
-        <div class="syfe-extra-weather-astro">${astroParts.join(" · ")}</div>
-        ${updated ? `<div class="syfe-start__dash-time">更新于 ${updated}</div>` : ""}`;
+        </span>`).join("")}</div>`;
+    const hourlyBlock = hourlyHTML ? `<div class="syfe-extra-weather-sub">今日逐小时</div>${hourlyHTML}` : "";
+    const astroHTML = `<div class="syfe-extra-weather-astro">${astroParts.join(" · ")}</div>`;
+    const isDay = cur.is_day === 1 || cur.is_day === true || (sunrise && sunset && new Date().getHours() >= 6 && new Date().getHours() < 18);
+    let body = "";
+    if (style === "compact") {
+        body = `<div class="syfe-extra-wx-compact">
+            <span class="syfe-extra-wx-compact__icon">${esc(weatherIcon(Number(cur.weather_code ?? 0)))}</span>
+            <b class="syfe-extra-wx-compact__temp">${Math.round(Number(cur.temperature_2m))}°</b>
+            <div class="syfe-extra-wx-compact__meta"><b>${esc(weatherText(Number(cur.weather_code)))}</b><span>${esc(data.city || "")} · 体感 ${cur.apparent_temperature !== undefined ? Math.round(Number(cur.apparent_temperature)) + "°" : "—"} · ${cur.relative_humidity_2m ?? "—"}%</span></div>
+            <span class="fn__flex-1"></span>
+            <span class="syfe-start__dash-time">${updated ? esc(updated) : ""}</span>
+        </div>
+        <div class="syfe-extra-weather-details">${detailItems.slice(0, 4).map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("")}</div>`;
+    } else if (style === "forecast") {
+        body = `${mainHeader}${daysHTML}${hourlyBlock}${astroHTML}${updatedHTML}`;
+    } else if (style === "clock") {
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, "0");
+        const mm = String(now.getMinutes()).padStart(2, "0");
+        const dateTxt = now.toLocaleDateString("zh-CN", {month: "long", day: "numeric", weekday: "short"});
+        body = `<div class="syfe-extra-wx-clock">
+            <div class="syfe-extra-wx-clock__time">${hh}:${mm}</div>
+            <div class="syfe-extra-wx-clock__date">${esc(dateTxt)} · ${esc(data.city || "")}</div>
+            <div class="syfe-extra-wx-clock__now">${esc(weatherIcon(Number(cur.weather_code ?? 0)))} <b>${Math.round(Number(cur.temperature_2m))}°</b> ${esc(weatherText(Number(cur.weather_code)))}</div>
+        </div>${daysHTML}${updatedHTML}`;
+    } else if (style === "moon") {
+        body = `${mainHeader}<div class="syfe-extra-wx-astro-inline">${weatherAstroInnerHTML(data, time)}</div>`;
+    } else if (style === "daylight") {
+        const curPeriod = astroParts.join(" · ");
+        body = `<div class="syfe-extra-wx-daylight-head">${esc(weatherIcon(Number(cur.weather_code ?? 0)))} <b>${Math.round(Number(cur.temperature_2m))}°</b> <span>${esc(data.city || "")} · ${esc(weatherText(Number(cur.weather_code)))}</span></div>
+            <div class="syfe-extra-wx-astro-inline">${weatherAstroInnerHTML(data, time)}</div>
+            <div class="syfe-extra-weather-astro">${curPeriod}</div>`;
+    } else if (style === "horizon") {
+        const today = days[0] || {};
+        const skyCls = isDay ? ((Number(cur.weather_code ?? 0) >= 51) ? "is-day is-rain" : "is-day") : "is-night";
+        body = `<div class="syfe-extra-wx-horizon ${skyCls}">
+            <div class="syfe-extra-wx-horizon__sky">
+                <div class="syfe-extra-wx-horizon__city">${esc(data.city || "")}${updated ? ` · ${esc(updated)}` : ""}</div>
+                <div class="syfe-extra-wx-horizon__temp">${esc(weatherIcon(Number(cur.weather_code ?? 0)))} ${Math.round(Number(cur.temperature_2m))}°</div>
+                <div class="syfe-extra-wx-horizon__cond">${esc(weatherText(Number(cur.weather_code)))} · 最高 ${today.max !== undefined ? Math.round(Number(today.max)) + "°" : "—"} / 最低 ${today.min !== undefined ? Math.round(Number(today.min)) + "°" : "—"}</div>
+            </div>
+            <div class="syfe-extra-wx-horizon__foot">${astroParts.join(" · ")}</div>
+        </div>${daysHTML}${detailsHTML}`;
+    } else {
+        body = `${mainHeader}${detailsHTML}${daysHTML}${hourlyBlock}${astroHTML}${updatedHTML}`;
+    }
+    return `<div class="syfe-extra-weather-sc syfe-extra-weather-sc--${esc(style)}">${body}</div>`;
 }
 
 function rssResultHTML(items: any[], title?: string): string {
@@ -199,27 +249,141 @@ function sparklineSVG(values: number[], up: boolean): string {
     return `<svg class="syfe-extra-market-spark ${up ? "is-up" : "is-down"}" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><polyline fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" points="${pts}"/></svg>`;
 }
 
+const MARKET_VIEWS: Array<[string, string]> = [
+    ["list", "列表"],
+    ["spotlight", "焦点图表"],
+    ["tiles", "磁贴"],
+    ["ticker", "行情条"],
+    ["portfolio", "持仓组合"],
+];
+
+interface MarketHolding {qty: number; cost?: number}
+
+function parseMarketHoldings(raw: string): Record<string, MarketHolding> {
+    const out: Record<string, MarketHolding> = {};
+    for (const part of String(raw || "").split(/[,，;\n]+/).map(s => s.trim()).filter(Boolean)) {
+        const segs = part.split(/[:：]/).map(s => s.trim());
+        const symbol = (segs[0] || "").toUpperCase();
+        const qty = Number(segs[1]);
+        if (!symbol || !Number.isFinite(qty)) continue;
+        const cost = segs[2] !== undefined && segs[2] !== "" ? Number(segs[2]) : undefined;
+        out[symbol] = {qty, cost: cost !== undefined && Number.isFinite(cost) ? cost : undefined};
+    }
+    return out;
+}
+
+function marketPctClass(pct: number): string {
+    return pct > 0 ? "is-up" : pct < 0 ? "is-down" : "";
+}
+
+function marketPctText(pct: number): string {
+    return `${pct > 0 ? "+" : ""}${pct.toFixed(2)}%`;
+}
+
 function marketResultHTML(items: any[], time?: number): string {
     if (!items.length) return `<div class="syfe-start__dash-empty">没有行情数据</div>`;
     const updated = time ? new Date(time).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit"}) : "";
-    return items.map(it => {
+    const updatedHTML = updated ? `<div class="syfe-start__dash-time">更新于 ${updated}</div>` : "";
+    const viewRaw = readLS(FEED_LS.marketView, "list");
+    const view = MARKET_VIEWS.some(([id]) => id === viewRaw) ? viewRaw : "list";
+    const rows = items.map(it => {
         const pct = Number(it.changePct) || 0;
-        const cls = pct > 0 ? "is-up" : pct < 0 ? "is-down" : "";
-        const sign = pct > 0 ? "+" : "";
+        const cls = marketPctClass(pct);
         const quoteUrl = `https://finance.yahoo.com/quote/${encodeURIComponent(String(it.symbol || ""))}`;
         const spark = Array.isArray(it.spark) ? sparklineSVG(it.spark.map(Number), pct >= 0) : "";
-        return `<div class="syfe-start__dash-row syfe-extra-market-row" data-extra-action="open-url" data-url="${escAttr(quoteUrl)}" title="在 Yahoo Finance 查看 ${escAttr(it.symbol || "")}">
-            <span class="syfe-start__dash-doc"><b>${esc(it.symbol)}</b> ${esc(it.name || "")}</span>
-            <span class="syfe-extra-market-right">${spark}<span class="syfe-start__dash-time ${cls}">${it.price !== undefined ? Number(it.price).toFixed(2) : "—"} · ${sign}${pct.toFixed(2)}%</span></span>
+        const price = it.price !== undefined && Number.isFinite(Number(it.price)) ? Number(it.price).toFixed(2) : "—";
+        return {it, pct, cls, quoteUrl, spark, price};
+    });
+    if (view === "tiles") {
+        return `<div class="syfe-extra-market-tiles">${rows.map(r => `<div class="syfe-extra-market-tile" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}" title="${escAttr(r.it.name || r.it.symbol || "")}">
+            <div class="syfe-extra-market-tile__head"><b>${esc(r.it.symbol)}</b><span class="syfe-extra-market-tile__name">${esc(r.it.name || "")}</span></div>
+            <div class="syfe-extra-market-tile__price">${r.price}</div>
+            <div class="syfe-extra-market-tile__row"><span class="${r.cls}">${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%</span>${r.spark}</div>
+        </div>`).join("")}</div>${updatedHTML}`;
+    }
+    if (view === "spotlight") {
+        const hero = rows[0];
+        return `<div class="syfe-extra-market-hero" data-extra-action="open-url" data-url="${escAttr(hero.quoteUrl)}">
+            <div class="syfe-extra-market-hero__head"><b>${esc(hero.it.symbol)}</b> <span>${esc(hero.it.name || "")}</span></div>
+            <div class="syfe-extra-market-hero__price">${hero.price}</div>
+            <div class="syfe-extra-market-hero__pct ${hero.cls}">${hero.pct > 0 ? "+" : ""}${hero.pct.toFixed(2)}%</div>
+            <div class="syfe-extra-market-hero__spark">${hero.spark}</div>
+        </div>
+        <div class="syfe-extra-market-rest">${rows.slice(1).map(r => `<div class="syfe-start__dash-row syfe-extra-market-row" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}">
+            <span class="syfe-start__dash-doc"><b>${esc(r.it.symbol)}</b> ${esc(r.it.name || "")}</span>
+            <span class="syfe-extra-market-right">${r.spark}<span class="syfe-start__dash-time ${r.cls}">${r.price} · ${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%</span></span>
+        </div>`).join("")}</div>${updatedHTML}`;
+    }
+    if (view === "ticker") {
+        return `<div class="syfe-extra-market-ticker">${rows.map(r => `<span class="syfe-extra-market-tick" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}" title="${escAttr(r.it.name || r.it.symbol || "")}"><b>${esc(r.it.symbol)}</b> ${r.price} <em class="${r.cls}">${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%</em></span>`).join("")}</div>${updatedHTML}`;
+    }
+    if (view === "portfolio") {
+        const holdings = parseMarketHoldings(readLS(FEED_LS.marketHoldings, ""));
+        const matched = rows.map(r => {
+            const h = holdings[String(r.it.symbol || "").toUpperCase()];
+            return h ? {...r, h} : null;
+        }).filter(Boolean) as Array<typeof rows[number] & {h: MarketHolding}>;
+        if (!matched.length) {
+            return `<div class="syfe-start__dash-empty">持仓组合：在下方持仓框按「代码:数量[:成本价]」填写，如 AAPL:10:180,MSFT:5。当前行情代码中没有匹配项。</div>${updatedHTML}`;
+        }
+        let totalValue = 0, knownCost = 0, knownValue = 0;
+        const portfolioRows = matched.map(r => {
+            const price = Number(r.it.price) || 0;
+            const value = price * r.h.qty;
+            totalValue += value;
+            let gainHTML = `<span class="syfe-start__dash-time">—</span>`;
+            if (r.h.cost !== undefined) {
+                const cost = r.h.cost * r.h.qty;
+                const gain = value - cost;
+                const gp = cost ? (gain / cost) * 100 : 0;
+                knownCost += cost;
+                knownValue += value;
+                gainHTML = `<span class="syfe-start__dash-time ${marketPctClass(gain)}">${gain >= 0 ? "+" : ""}${gain.toFixed(2)} (${marketPctText(gp)})</span>`;
+            }
+            return `<div class="syfe-start__dash-row syfe-extra-market-row" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}">
+                <span class="syfe-start__dash-doc"><b>${esc(r.it.symbol)}</b> <span class="syfe-start__dash-time">${r.h.qty} 股 × ${r.price}</span></span>
+                <span class="syfe-extra-market-right">${gainHTML}<span class="syfe-start__dash-time">市值 ${value.toFixed(2)}</span></span>
+            </div>`;
+        }).join("");
+        const knownGain = knownValue - knownCost;
+        const knownPct = knownCost ? (knownGain / knownCost) * 100 : 0;
+        const summary = `<div class="syfe-extra-market-portfolio">
+            <div><span>总市值</span><b>${totalValue.toFixed(2)}</b></div>
+            <div><span>已知成本</span><b>${knownCost ? knownCost.toFixed(2) : "—"}</b></div>
+            <div><span>浮动盈亏</span><b class="${marketPctClass(knownGain)}">${knownCost ? `${knownGain >= 0 ? "+" : ""}${knownGain.toFixed(2)} (${marketPctText(knownPct)})` : "—"}</b></div>
         </div>`;
-    }).join("") + (updated ? `<div class="syfe-start__dash-time">更新于 ${updated}</div>` : "");
+        return `${summary}${portfolioRows}${updatedHTML}`;
+    }
+    return rows.map(r => `<div class="syfe-start__dash-row syfe-extra-market-row" data-extra-action="open-url" data-url="${escAttr(r.quoteUrl)}" title="在 Yahoo Finance 查看 ${escAttr(r.it.symbol || "")}">
+            <span class="syfe-start__dash-doc"><b>${esc(r.it.symbol)}</b> ${esc(r.it.name || "")}</span>
+            <span class="syfe-extra-market-right">${r.spark}<span class="syfe-start__dash-time ${r.cls}">${r.price} · ${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%</span></span>
+        </div>`).join("") + updatedHTML;
+}
+
+const WEATHER_STYLES: Array<[string, string]> = [
+    ["classic", "经典完整"],
+    ["compact", "紧凑"],
+    ["forecast", "七日元预报"],
+    ["clock", "时钟"],
+    ["moon", "月相"],
+    ["daylight", "日光轨迹"],
+    ["horizon", "天际"],
+];
+
+export function rerenderWeatherFromCache(): void {
+    const cache = readJSON<any>(FEED_LS.weatherCache, null);
+    if (cache && cache.data) setHTML("syfe-extra-weather", weatherResultHTML(cache.data, cache.time));
 }
 
 export function weatherCardInnerHTML(): string {
     const city = readLS(FEED_LS.weatherCity, "深圳") || "深圳";
+    const style = readLS(FEED_LS.weatherStyle, "classic") || "classic";
     const cache = readJSON<any>(FEED_LS.weatherCache, null);
     return `<div class="syfe-extra-inline">
         <input class="b3-text-field fn__flex-1" data-extra-field="weatherCity" placeholder="城市（如 深圳 / Beijing）" value="${escAttr(city)}">
+        <select class="b3-select syfe-extra-wx-style" data-extra-field="weatherStyle" title="天气卡片样式">
+            ${WEATHER_STYLES.map(([id, label]) => `<option value="${id}"${id === style ? " selected" : ""}>${label}</option>`).join("")}
+        </select>
         <button class="b3-button b3-button--outline" data-extra-action="weather-refresh">刷新</button>
     </div>
     <div id="syfe-extra-weather" class="syfe-extra-result">${cache && cache.data ? weatherResultHTML(cache.data, cache.time) : `<div class="syfe-start__dash-empty">点击刷新获取天气（Open-Meteo 免费接口）</div>`}</div>`;
@@ -235,12 +399,25 @@ export function rssCardInnerHTML(): string {
     <div id="syfe-extra-rss" class="syfe-extra-result">${cache && cache.items ? rssResultHTML(cache.items, cache.title) : `<div class="syfe-start__dash-empty">输入订阅链接后点击刷新</div>`}</div>`;
 }
 
+export function rerenderMarketFromCache(): void {
+    const cache = readJSON<any>(FEED_LS.marketCache, null);
+    if (cache && cache.items) setHTML("syfe-extra-market", marketResultHTML(cache.items, cache.time));
+}
+
 export function marketCardInnerHTML(): string {
     const symbols = readLS(FEED_LS.marketSymbols, "AAPL,MSFT,^GSPC") || "AAPL,MSFT,^GSPC";
+    const view = readLS(FEED_LS.marketView, "list") || "list";
+    const holdings = readLS(FEED_LS.marketHoldings, "");
     const cache = readJSON<any>(FEED_LS.marketCache, null);
     return `<div class="syfe-extra-inline">
         <input class="b3-text-field fn__flex-1" data-extra-field="marketSymbols" placeholder="代码逗号分隔：AAPL,600519.SS,0700.HK,BTC-USD,CNY=X" value="${escAttr(symbols)}">
+        <select class="b3-select syfe-extra-market-view" data-extra-field="marketView" title="行情卡片视图">
+            ${MARKET_VIEWS.map(([id, label]) => `<option value="${id}"${id === view ? " selected" : ""}>${label}</option>`).join("")}
+        </select>
         <button class="b3-button b3-button--outline" data-extra-action="market-refresh">刷新</button>
+    </div>
+    <div class="syfe-extra-inline syfe-extra-market-holdings">
+        <input class="b3-text-field fn__flex-1" data-extra-field="marketHoldings" placeholder="持仓（持仓组合视图用）：代码:数量[:成本价]，如 AAPL:10:180,MSFT:5" value="${escAttr(holdings)}">
     </div>
     <div id="syfe-extra-market" class="syfe-extra-result">${cache && cache.items ? marketResultHTML(cache.items, cache.time) : `<div class="syfe-start__dash-empty">输入行情代码后点击刷新（Yahoo Finance，支持股票/指数/ETF/汇率/加密货币）</div>`}</div>`;
 }

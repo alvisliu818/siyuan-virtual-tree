@@ -51,6 +51,8 @@ import {
     refreshRss,
     refreshTension,
     refreshWeather,
+    rerenderMarketFromCache,
+    rerenderWeatherFromCache,
     rssCardInnerHTML,
     tensionCardInnerHTML,
     weatherAstroCardInnerHTML,
@@ -2059,8 +2061,11 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     else if (key === "dailyFolder") writeLS(LS.dailyFolder, field.value);
     else if (key === "dict") writeLS(LS.dict, field.value);
     else if (key === "weatherCity") writeLS(FEED_LS.weatherCity, field.value);
+    else if (key === "weatherStyle") { writeLS(FEED_LS.weatherStyle, field.value); rerenderWeatherFromCache(); }
     else if (key === "rssUrl") writeLS(FEED_LS.rssUrl, field.value);
     else if (key === "marketSymbols") writeLS(FEED_LS.marketSymbols, field.value);
+    else if (key === "marketView") { writeLS(FEED_LS.marketView, field.value); rerenderMarketFromCache(); }
+    else if (key === "marketHoldings") { writeLS(FEED_LS.marketHoldings, field.value); rerenderMarketFromCache(); }
     else if (key === "icsUrl") writeLS(FEED_LS.icsUrl, field.value);
     else if (key === "webUrl") writeLS(LS.webUrl, field.value);
     else if (key === "fileviewPath") writeLS(LS.fileviewPath, field.value);
