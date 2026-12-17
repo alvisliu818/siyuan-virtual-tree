@@ -1,4 +1,4 @@
-// 顶栏插件图标整理对话框:隐藏 / 恢复(只处理 plugin_ 插件按钮)。
+// 顶栏按钮整理对话框:隐藏 / 恢复(思源内置按钮与插件按钮;主菜单受保护)。
 import {Dialog, showMessage} from "siyuan";
 import {listTopbarItems, setTopbarItemHidden, showAllTopbarItems} from "../utils/topbar-organizer";
 
@@ -12,11 +12,11 @@ function escapeHTML(s: string): string {
 
 export function openTopbarOrganizerDialog(plugin: any): void {
     const dlg = new Dialog({
-        title: "顶栏插件图标 · 隐藏 / 恢复",
+        title: "顶栏按钮 · 隐藏 / 恢复",
         width: "520px",
         height: "58vh",
         content: `<div class="syfe-topbar-organizer">
-    <div class="syfe-topbar-organizer__hint">只整理 id 为 <code>plugin_</code> 开头的顶栏插件按钮；思源内置按钮不受影响。勾选隐藏，插件重启后仍保持。</div>
+    <div class="syfe-topbar-organizer__hint">整理思源内置顶栏按钮与插件按钮（主菜单按钮受保护，不会被隐藏）。勾选隐藏，插件重启后仍保持；随时可在这里恢复。</div>
     <div class="syfe-topbar-organizer__list" id="syfe-topbar-list"></div>
     <div class="syfe-topbar-organizer__foot">
         <button class="b3-button b3-button--outline" id="syfe-topbar-show-all">全部显示</button>
@@ -39,9 +39,9 @@ export function openTopbarOrganizerDialog(plugin: any): void {
     const render = (): void => {
         const items = listTopbarItems();
         const hiddenCount = items.filter(i => i.hidden).length;
-        count.textContent = `${items.length} 个插件按钮${hiddenCount ? `，已隐藏 ${hiddenCount} 个` : ""}`;
+        count.textContent = `${items.length} 个顶栏按钮${hiddenCount ? `，已隐藏 ${hiddenCount} 个` : ""}`;
         if (!items.length) {
-            list.innerHTML = `<div class="syfe-topbar-organizer__empty">没有找到插件顶栏按钮。启用的插件会在顶栏注册按钮。</div>`;
+            list.innerHTML = `<div class="syfe-topbar-organizer__empty">没有找到可整理的顶栏按钮。</div>`;
             return;
         }
         list.innerHTML = items.map(rowHTML).join("");
@@ -53,14 +53,14 @@ export function openTopbarOrganizerDialog(plugin: any): void {
         if (!key) return;
         void setTopbarItemHidden(plugin, key, input.checked).then(() => {
             const items = listTopbarItems();
-            count.textContent = `${items.length} 个插件按钮${items.filter(i => i.hidden).length ? `，已隐藏 ${items.filter(i => i.hidden).length} 个` : ""}`;
+            count.textContent = `${items.length} 个顶栏按钮${items.filter(i => i.hidden).length ? `，已隐藏 ${items.filter(i => i.hidden).length} 个` : ""}`;
         });
     });
 
     root.querySelector("#syfe-topbar-show-all")?.addEventListener("click", () => {
         void showAllTopbarItems(plugin).then(() => {
             render();
-            showMessage("已恢复全部顶栏插件图标", 2000, "info");
+            showMessage("已恢复全部顶栏按钮", 2000, "info");
         });
     });
     render();

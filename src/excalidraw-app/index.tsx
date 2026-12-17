@@ -11,6 +11,7 @@ import {
     exportToBlob,
     exportToSvg,
     restore,
+    restoreLibraryItems,
     serializeAsJSON,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
@@ -233,6 +234,7 @@ const App: React.FC = () => {
     const changeTimer = React.useRef<number | undefined>(undefined);
     const pathRef = React.useRef("");
     const markdownRef = React.useRef("");
+    const initialLibraryRef = React.useRef<any[]>([]);
     const [error, setError] = React.useState("");
 
     React.useEffect(() => {
@@ -244,7 +246,19 @@ const App: React.FC = () => {
                 pathRef.current = String(msg.path || "");
                 markdownRef.current = isMarkdownDrawing(pathRef.current) ? String(msg.content || "") : "";
                 try {
-                    setScene(parseScene(String(msg.content || ""), pathRef.current) || {elements: [], appState: {}, files: {}});
+                    const parsed = parseScene(String(msg.content || ""), pathRef.current) || {elements: [], appState: {}, files: {}};
+                    // 素材库由插件数据持久化，跨文件共享；兼容 v1/v2 两种 LibraryItems 结构。
+                    // 注意 Excalidraw 组件不会自动消费 initialData.libraryItems，必须在拿到 API 后调 updateLibrary。
+                    initialLibraryRef.current = [];
+                    if (Array.isArray(msg.libraryItems) && msg.libraryItems.length) {
+                        try {
+                            const libraryItems = restoreLibraryItems(msg.libraryItems, "unpublished");
+                            if (libraryItems.length) initialLibraryRef.current = libraryItems;
+                        } catch {
+                            // 素材库数据损坏时照常打开画布
+                        }
+                    }
+                    setScene(parsed);
                     setTheme(msg.theme === "dark" ? "dark" : "light");
                     setLangCode(String(msg.langCode || "zh-CN"));
                     setViewMode(msg.viewMode === true);
@@ -261,6 +275,17 @@ const App: React.FC = () => {
             }
             if (msg.type === "set-view-mode") {
                 setViewMode(msg.value === true);
+                return;
+            }
+            if (msg.type === "toggle-library") {
+                try {
+                    const api = apiRef.current;
+                    const opened = api?.toggleSidebar?.({name: "default", tab: "library"});
+                    // toggleSidebar 名称/参数异常时兜底强开一次
+                    if (opened === false) api?.toggleSidebar?.({name: "default", tab: "library", force: true});
+                } catch {
+                    // 旧版本 Excalidraw 不支持命令式切换侧栏时忽略
+                }
                 return;
             }
             if (msg.type === "save-request") {
@@ -399,7 +424,22 @@ const App: React.FC = () => {
                         // ignore
                     }
                     // 等一帧，确保 initialData 已经进入 Excalidraw 的 store
-                    window.setTimeout(() => post({type: "ready"}), 120);
+                    window.setTimeout(() => {
+                        const seedLibrary = initialLibraryRef.current;
+                        initialLibraryRef.current = [];
+                        if (seedLibrary.length) {
+                            try {
+                                void Promise.resolve(api.updateLibrary?.({
+                                    libraryItems: seedLibrary,
+                                    merge: true,
+                                    defaultStatus: "unpublished",
+                                })).catch(() => undefined);
+                            } catch {
+                                // 旧版 API 不支持 updateLibrary 时忽略
+                            }
+                        }
+                        post({type: "ready"});
+                    }, 120);
                 }
             }}
             onChange={(elements: any, appState: any, files: any) => {
@@ -412,6 +452,9 @@ const App: React.FC = () => {
                     return;
                 }
                 sendChange(elements, appState, files);
+            }}
+            onLibraryChange={(items: any) => {
+                post({type: "library-change", items});
             }}
             onLinkOpen={(element: any, event: any) => {
                 const link = element?.link;
