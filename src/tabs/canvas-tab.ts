@@ -166,6 +166,21 @@ export function hiddenCanvasNodeIds(data: CanvasData): Set<string> {
     return hidden;
 }
 
+/** 按文本节点宽度估算自动换行后的高度（单位 px，含内边距）。 */
+export function estimateCanvasTextHeight(node: CanvasNode): number {
+    const width = Math.max(80, Number(node.width) || 220);
+    const unitsPerLine = Math.max(4, Math.floor((width - 28) / 7));
+    let lines = 0;
+    for (const raw of String(node.text || "").split("\n")) {
+        let units = 0;
+        for (const ch of Array.from(raw)) {
+            units += /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(ch) ? 2 : 1;
+        }
+        lines += Math.max(1, Math.ceil(units / unitsPerLine));
+    }
+    return Math.max(48, Math.min(1200, lines * 21 + 28));
+}
+
 /** 演示模式分页：有分组时每个分组一页（含中心点在组内的节点），未分组的节点各占一页。 */
 export function buildCanvasSlides(data: CanvasData): CanvasSlide[] {
     const hidden = hiddenCanvasNodeIds(data);
@@ -463,6 +478,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         </select>
         <button class="b3-button b3-button--text" data-canvas-act="edge-start-arrow" title="切换选中连线的起点箭头" disabled>起点箭头</button>
         <button class="b3-button b3-button--text" data-canvas-act="edge-end-arrow" title="切换选中连线的终点箭头" disabled>终点箭头</button>
+        <button class="b3-button b3-button--text" data-canvas-act="edge-flip" title="反转选中连线的方向（起止节点、连接侧与箭头互换）" disabled>反转方向</button>
         <select class="b3-select syfe-canvas__nodeshape" data-canvas-act="node-shape" title="选中节点的形状" disabled>
             <option value="rectangle">矩形</option>
             <option value="round">圆角</option>
@@ -508,6 +524,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const shapeSel = this.element.querySelector('[data-canvas-act="edge-shape"]') as HTMLSelectElement;
             const startArrowBtn = this.element.querySelector('[data-canvas-act="edge-start-arrow"]') as HTMLButtonElement;
             const endArrowBtn = this.element.querySelector('[data-canvas-act="edge-end-arrow"]') as HTMLButtonElement;
+            const edgeFlipBtn = this.element.querySelector('[data-canvas-act="edge-flip"]') as HTMLButtonElement;
             const nodeShapeSel = this.element.querySelector('[data-canvas-act="node-shape"]') as HTMLSelectElement;
             const snapBtn = this.element.querySelector('[data-canvas-act="snap"]') as HTMLButtonElement;
 
@@ -616,7 +633,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const geom = edgeGeometry(a, b, edge);
                     const d = geom.d;
                     const color = nodeColor(edge.color) || "var(--b3-border-color, #9aa0a6)";
-                    const g = svgEl("g", {class: `syfe-canvas__edge${selectedEdge === edge.id ? " is-selected" : ""}`, "data-edge-id": edge.id});
+                    const related = selected.has(edge.fromNode) || selected.has(edge.toNode);
+                    const g = svgEl("g", {class: `syfe-canvas__edge${selectedEdge === edge.id ? " is-selected" : ""}${related ? " is-related" : ""}`, "data-edge-id": edge.id});
                     const hit = svgEl("path", {d, class: "syfe-canvas__edge-hit"});
                     const visible = svgEl("path", {
                         d,
@@ -669,6 +687,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     endArrowBtn.disabled = !curEdge;
                     endArrowBtn.classList.toggle("is-active", !!curEdge && curEdge.toEnd !== "none");
                 }
+                if (edgeFlipBtn) edgeFlipBtn.disabled = !curEdge;
             };
 
             const renderNodeBody = (node: CanvasNode): string => {
@@ -701,6 +720,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const commit = () => {
                     if (editingId !== node.id) return;
                     node.text = ta.value;
+                    if (node.autoResize) node.height = estimateCanvasTextHeight(node);
                     editingId = null;
                     nodeEl.classList.remove("is-editing");
                     markDirty();
@@ -829,6 +849,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const onUp = () => {
                     window.removeEventListener("pointermove", onMove);
                     window.removeEventListener("pointerup", onUp);
+                    if (node.type === "text" && node.autoResize) node.height = estimateCanvasTextHeight(node);
                     markDirty();
                     renderAll();
                 };
@@ -877,6 +898,16 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         menu.addItem({id: "duplicate", label: "复制节点", click: () => duplicateSelection()});
                         if (node.type === "group") {
                             menu.addItem({id: "collapse", label: node.collapsed ? "展开分组" : "折叠分组", click: () => toggleGroupCollapsed(node.id)});
+                        }
+                        if (selected.size === 1) {
+                            if (node.type === "text") {
+                                menu.addItem({id: "auto-height", label: node.autoResize ? "关闭文本自动适应" : "自动适应文本高度", click: () => toggleAutoHeight(node.id)});
+                            }
+                            menu.addItem({id: "aspect", label: "设置宽高比…", click: () => void promptAspectRatio(node.id)});
+                        }
+                        if (selected.size > 1) {
+                            menu.addItem({id: "flip-h", label: "水平翻转选区", click: () => flipSelection("h")});
+                            menu.addItem({id: "flip-v", label: "垂直翻转选区", click: () => flipSelection("v")});
                         }
                         menu.addItem({id: "front", label: "上移一层", click: () => reorderSelection("forward")});
                         menu.addItem({id: "back", label: "下移一层", click: () => reorderSelection("backward")});
@@ -1066,6 +1097,66 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 }
                 selected = new Set([id]);
                 selectedEdge = null;
+                markDirty();
+                renderAll();
+            };
+
+            const toggleAutoHeight = (id: string) => {
+                const node = nodeById(id);
+                if (!node || node.type !== "text") return;
+                if (node.autoResize) {
+                    delete node.autoResize;
+                } else {
+                    node.autoResize = true;
+                    node.height = estimateCanvasTextHeight(node);
+                }
+                markDirty();
+                renderAll();
+            };
+
+            const promptAspectRatio = async (id: string) => {
+                const node = nodeById(id);
+                if (!node) return;
+                const value = await promptCanvasInput("设置宽高比", "输入 宽:高，例如 16:9、4:3 或 1:1", `${Math.round(node.width)}:${Math.round(node.height)}`);
+                if (value === null) return;
+                const m = /^\s*(\d+(?:\.\d+)?)\s*[:：xX/]\s*(\d+(?:\.\d+)?)\s*$/.exec(value);
+                if (!m || Number(m[1]) <= 0 || Number(m[2]) <= 0) {
+                    showMessage("宽高比格式应为 16:9", 2200, "error");
+                    return;
+                }
+                if (node.type === "text" && node.autoResize) delete node.autoResize;
+                node.height = Math.max(40, Math.min(4000, Math.round(node.width * Number(m[2]) / Number(m[1]))));
+                markDirty();
+                renderAll();
+            };
+
+            /** 以选中节点（含选中分组内的节点）的整体包围盒做水平/垂直镜像翻转。 */
+            const flipSelection = (axis: "h" | "v") => {
+                const ids = new Set(selected);
+                for (const id of selected) {
+                    const n = nodeById(id);
+                    if (n?.type !== "group") continue;
+                    if (n.collapsed && Array.isArray(n.collapsedChildren)) {
+                        for (const cid of n.collapsedChildren) ids.add(String(cid));
+                    } else {
+                        for (const other of data.nodes) {
+                            if (other.type !== "group" && canvasNodeInsideGroup(n, other)) ids.add(other.id);
+                        }
+                    }
+                }
+                const nodes = data.nodes.filter((n) => ids.has(n.id));
+                if (nodes.length < 2) return;
+                if (axis === "h") {
+                    const minX = Math.min(...nodes.map((n) => n.x));
+                    const maxX = Math.max(...nodes.map((n) => n.x + n.width));
+                    const sum = minX + maxX;
+                    for (const n of nodes) n.x = Math.round(sum - (n.x + n.width));
+                } else {
+                    const minY = Math.min(...nodes.map((n) => n.y));
+                    const maxY = Math.max(...nodes.map((n) => n.y + n.height));
+                    const sum = minY + maxY;
+                    for (const n of nodes) n.y = Math.round(sum - (n.y + n.height));
+                }
                 markDirty();
                 renderAll();
             };
@@ -1342,6 +1433,22 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (!edge) return;
                 if (edge.toEnd === "none") delete edge.toEnd;
                 else edge.toEnd = "none";
+                markDirty();
+                renderAll();
+            });
+            bindAct("edge-flip", () => {
+                if (!selectedEdge) return;
+                const edge = data.edges.find((en) => en.id === selectedEdge);
+                if (!edge) return;
+                const oldFromNode = edge.fromNode;
+                const oldToNode = edge.toNode;
+                const oldFromSide = edge.fromSide;
+                const oldToSide = edge.toSide;
+                edge.fromNode = oldToNode;
+                edge.toNode = oldFromNode;
+                edge.fromSide = oldToSide || "left";
+                edge.toSide = oldFromSide || "right";
+                // 箭头位置（fromEnd/toEnd）保持不变：单箭头仍指向新的终点，双向箭头仍两端都有
                 markDirty();
                 renderAll();
             });
