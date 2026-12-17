@@ -51,6 +51,9 @@ function truthy(v: ExprValue): boolean {
 
 type Fn = (args: ExprValue[]) => ExprValue;
 
+/** 支持 lambda 参数的高阶函数（`map(list, (x) => ...)`）。 */
+const HIGHER_ORDER = new Set(["map", "filter", "reduce", "flatmap", "sort", "sortby", "all", "any", "none"]);
+
 // 内置函数:名字 → 实现。全部对参数做宽松处理(数字转不了就当 0,列表用逗号切)。
 export const FUNCTIONS: Record<string, Fn> = {
     length: (a) => {
@@ -334,6 +337,11 @@ export const FUNCTIONS: Record<string, Fn> = {
             return `${currency} ${n}`;
         }
     },
+    map: () => null,
+    filter: () => null,
+    reduce: () => null,
+    flatmap: () => null,
+    sortby: () => null,
 };
 
 export const FUNCTION_NAMES = Object.keys(FUNCTIONS);
@@ -431,6 +439,19 @@ function tokenize(src: string): Token[] | null {
             i++;
             continue;
         }
+        if (ch === "=" || ch === "!" || ch === "<" || ch === ">") {
+            const two = src.slice(i, i + 2);
+            if (["=>", "==", "!=", ">=", "<="].includes(two)) {
+                tokens.push({t: "op", v: two});
+                i += 2;
+            } else if (ch === "=" || ch === "<" || ch === ">") {
+                tokens.push({t: "op", v: ch});
+                i++;
+            } else {
+                return null;
+            }
+            continue;
+        }
         if (ch === "(") {
             tokens.push({t: "lp"});
             i++;
@@ -463,6 +484,31 @@ export function evalExpression(expr: string, ctx: ExprContext): ExprValue {
     const peek = (): Token | undefined => toks[pos];
 
     function parseExpr(): ExprValue {
+        let left = parseAdd();
+        while (peek()?.t === "op" && ["=", "==", "!=", ">", "<", ">=", "<="].includes((peek() as {v: string}).v)) {
+            const op = (toks[pos++] as {v: string}).v;
+            if (!peek()) return null;
+            const right = parseAdd();
+            const a = toNumber(left);
+            const b = toNumber(right);
+            let cmp: number;
+            if (a !== null && b !== null) cmp = a === b ? 0 : a > b ? 1 : -1;
+            else {
+                const sa = toText(left);
+                const sb = toText(right);
+                cmp = compareValues(sa, sb);
+            }
+            if (op === "=" || op === "==") left = cmp === 0;
+            else if (op === "!=") left = cmp !== 0;
+            else if (op === ">") left = cmp > 0;
+            else if (op === "<") left = cmp < 0;
+            else if (op === ">=") left = cmp >= 0;
+            else left = cmp <= 0;
+        }
+        return left;
+    }
+
+    function parseAdd(): ExprValue {
         let left = parseTerm();
         while (peek()?.t === "op" && ["+", "-"].includes((peek() as {v: string}).v)) {
             const op = (toks[pos++] as {v: string}).v;
@@ -504,6 +550,65 @@ export function evalExpression(expr: string, ctx: ExprContext): ExprValue {
         return parsePrimary();
     }
 
+    function tokensToExpr(arr: Token[]): string {
+        return arr.map(t => t.t === "str" ? JSON.stringify(t.v) : t.t === "num" ? String(t.v) : t.t === "ident" ? t.v : t.t === "lp" ? "(" : t.t === "rp" ? ")" : t.t === "comma" ? "," : t.v).join(" ");
+    }
+
+    function bindLambda(base: ExprContext, params: string[], values: ExprValue[]): ExprContext {
+        return {
+            field: (name: string): ExprValue => {
+                const idx = params.indexOf(name);
+                if (idx >= 0) return values[idx] ?? "";
+                return base.field(name);
+            },
+        };
+    }
+
+    function parseLambdaSlice(slice: Token[]): {params: string[]; body: Token[]} | null {
+        const arrow = slice.findIndex(t => t.t === "op" && t.v === "=>");
+        if (arrow < 0) return null;
+        const params = slice.slice(0, arrow).filter((t): t is {t: "ident"; v: string} => t.t === "ident").map(t => t.v);
+        const body = slice.slice(arrow + 1);
+        if (!params.length || !body.length) return null;
+        return {params, body};
+    }
+
+    function applyHigher(fname: string, args: Array<{lambda?: {params: string[]; body: Token[]}; value?: ExprValue}>): ExprValue | undefined {
+        const lam = args.find(a => a.lambda)?.lambda;
+        const values = args.map(a => (a.lambda ? null : (a.value ?? null)) as ExprValue);
+        if (!lam) {
+            const fn = FUNCTIONS[fname];
+            return fn ? fn(values) : null;
+        }
+        const callLambda = (vals: ExprValue[]): ExprValue => evalExpression(tokensToExpr(lam.body), bindLambda(ctx, lam.params, vals));
+        const items = toList(values[0]);
+        if (fname === "map") return items.map(x => toText(callLambda([x])));
+        if (fname === "filter") return items.filter(x => truthy(callLambda([x])));
+        if (fname === "flatmap") {
+            const out: string[] = [];
+            for (const x of items) {
+                const r = callLambda([x]);
+                if (Array.isArray(r)) out.push(...r.map(String));
+                else if (r !== null && r !== undefined && toText(r) !== "") out.push(toText(r));
+            }
+            return out;
+        }
+        if (fname === "reduce") {
+            let acc: ExprValue = args.length >= 3 && args[2].value !== undefined ? args[2].value : "";
+            for (const x of items) {
+                acc = lam.params.length >= 2 ? callLambda([acc, x]) : callLambda([x, acc]);
+            }
+            return acc;
+        }
+        if (fname === "sort" || fname === "sortby") {
+            return items.slice().sort((a, b) => compareValues(toText(callLambda([a])), toText(callLambda([b]))));
+        }
+        if (fname === "all") return items.length > 0 && items.every(x => truthy(callLambda([x])));
+        if (fname === "any") return items.some(x => truthy(callLambda([x])));
+        if (fname === "none") return !items.some(x => truthy(callLambda([x])));
+        return undefined;
+    }
+
     function parsePrimary(): ExprValue {
         const token = toks[pos];
         if (!token) return null;
@@ -527,6 +632,44 @@ export function evalExpression(expr: string, ctx: ExprContext): ExprValue {
             // 函数调用:标识符后面紧跟左括号
             if (peek()?.t === "lp") {
                 pos++;
+                const fname = name.toLowerCase();
+                if (HIGHER_ORDER.has(fname)) {
+                    // 把参数按顶层逗号切片，lambda 参数保留为 token 片段按元素再求值
+                    const slices: Token[][] = [];
+                    let cur: Token[] = [];
+                    let depth = 0;
+                    while (pos < toks.length) {
+                        const t = toks[pos++];
+                        if (t.t === "lp") {
+                            depth++;
+                            cur.push(t);
+                        } else if (t.t === "rp") {
+                            if (depth === 0) {
+                                slices.push(cur);
+                                break;
+                            }
+                            depth--;
+                            cur.push(t);
+                        } else if (t.t === "comma" && depth === 0) {
+                            slices.push(cur);
+                            cur = [];
+                        } else {
+                            cur.push(t);
+                        }
+                    }
+                    const parsed: Array<{lambda?: {params: string[]; body: Token[]}; value?: ExprValue}> = [];
+                    for (const slice of slices) {
+                        if (!slice.length) continue;
+                        const lam = parseLambdaSlice(slice);
+                        if (lam) parsed.push({lambda: lam});
+                        else parsed.push({value: evalExpression(tokensToExpr(slice), ctx)});
+                    }
+                    try {
+                        return applyHigher(fname, parsed) ?? null;
+                    } catch {
+                        return null;
+                    }
+                }
                 const args: ExprValue[] = [];
                 if (peek()?.t !== "rp") {
                     args.push(parseExpr());
@@ -536,7 +679,7 @@ export function evalExpression(expr: string, ctx: ExprContext): ExprValue {
                     }
                 }
                 if (peek()?.t === "rp") pos++;
-                const fn = FUNCTIONS[name.toLowerCase()];
+                const fn = FUNCTIONS[fname];
                 if (!fn) return null;
                 try {
                     return fn(args);

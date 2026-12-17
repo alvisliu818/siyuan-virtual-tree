@@ -23078,3 +23078,11 @@ span.syfe-cm-properties__star {
 .cm-editor .syfe-dv-inline.is-loading { opacity: 0.5; }
 .cm-editor .syfe-dv-inline.is-empty { opacity: 0.5; }
 .syfe-extra-ics-row .syfe-start__dash-doc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* GitHub Gist ICS 发布对话框 */
+.syfe-gist { display: flex; flex-direction: column; gap: 10px; }
+.syfe-gist__row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.syfe-gist__row > span:first-child { flex: 0 0 86px; color: var(--b3-theme-on-surface); }
+.syfe-gist__bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.syfe-gist__result { border-top: 1px solid var(--b3-border-color); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.syfe-gist__label { font-weight: 600; font-size: 13px; }

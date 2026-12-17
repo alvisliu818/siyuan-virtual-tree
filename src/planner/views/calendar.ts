@@ -3,7 +3,7 @@
 // 与其他视图的关系:纯只读聚合(store 现查,不缓存),数据变了靠外层
 // PLANNER_CHANGED_EVENT 整视图重绘。点击某天在下方展开当日明细。
 // 月份/选中日的浏览状态存模块级变量 —— 同一会话内切走再切回来不丢位置。
-import {showMessage} from "siyuan";
+import {Dialog, showMessage} from "siyuan";
 import {ViewCtx} from "../context";
 import {getData, getHabits, getTasks, completeTask, getCheckin, getProject} from "../store";
 import {Countdown, DateKey, Task} from "../types";
@@ -21,6 +21,7 @@ import {
 import {escapeHTML} from "../ui-common";
 import {buildPlannerIcs, fmtHHMM, parseHHMM, taskSlotEnd, taskSlotStart} from "../task-time";
 import {openTaskDialog} from "../dialogs";
+import {defaultGistFilename, loadGistConfig, publishIcsToGist, saveGistConfig, verifyGistToken, type GistIcsConfig} from "../../utils/gist-ics";
 
 /** 浏览状态:当前月(以该月任意一天的 key 表示)与选中的日子 */
 let viewMonthAnchor = dateKey();
@@ -86,6 +87,7 @@ export function renderCalendar(ctx: ViewCtx): void {
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="next">›</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="today">今天</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="ics" title="导出任务与倒数日到 .ics 日历文件">导出 ICS</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="gist" title="发布到私密 GitHub Gist，生成可订阅的 ICS 链接">发布到 Gist</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="newtask">+ 新建日程</button>
             </div>
             <div class="syfe-pl__cal-weekdays">
@@ -118,6 +120,10 @@ export function renderCalendar(ctx: ViewCtx): void {
         }
         if (act === "ics") {
             exportCalendarIcs();
+            return;
+        }
+        if (act === "gist") {
+            openGistPublishDialog(plugin);
             return;
         }
         if (act === "newtask") {
@@ -295,6 +301,7 @@ function renderWeekView(ctx: ViewCtx, weekStart: number): void {
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="next">›</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="today">今天</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="ics">导出 ICS</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="gist" title="发布到私密 GitHub Gist，生成可订阅的 ICS 链接">发布到 Gist</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="newtask">+ 新建日程</button>
             </div>
             <div class="syfe-pl__weekwrap">
@@ -326,6 +333,10 @@ function renderWeekView(ctx: ViewCtx, weekStart: number): void {
         }
         if (act === "ics") {
             exportCalendarIcs();
+            return;
+        }
+        if (act === "gist") {
+            openGistPublishDialog(plugin);
             return;
         }
         if (act === "newtask") {
@@ -368,6 +379,125 @@ function exportCalendarIcs(): void {
     } catch (e) {
         showMessage(`导出 ICS 失败：${(e as Error)?.message || e}`, 2200, "error");
     }
+}
+
+function openGistPublishDialog(plugin: any): void {
+    let cfg: GistIcsConfig = {};
+    let publishing = false;
+    const dialog = new Dialog({
+        title: "发布日程到 GitHub Gist（ICS 订阅）",
+        width: "620px",
+        height: "520px",
+        content: `<div class="b3-dialog__content syfe-gist">
+            <div class="syfe-orphan__hint">把当前规划器任务与倒数日生成的 .ics 发布到<strong>私密</strong> GitHub Gist；拿到 Raw 链接后可在系统日历 / 手机日历中订阅。Token 需要 gist 权限，只保存在本机插件数据。</div>
+            <label class="syfe-gist__row"><span>GitHub Token</span><input type="password" class="b3-text-field fn__flex-1" id="syfe-gist-token" autocomplete="off" placeholder="ghp_… 或 github_pat_…" /></label>
+            <label class="syfe-gist__row"><span>Gist ID</span><input class="b3-text-field fn__flex-1" id="syfe-gist-id" placeholder="留空则新建 Gist；填入已有 ID 则更新" /></label>
+            <label class="syfe-gist__row"><span>文件名</span><input class="b3-text-field fn__flex-1" id="syfe-gist-file" value="${defaultGistFilename()}" /></label>
+            <div class="syfe-gist__bar">
+                <span class="syfe-orphan__status" id="syfe-gist-status">正在读取配置…</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text" id="syfe-gist-test">测试 Token</button>
+                <button class="b3-button b3-button--outline" id="syfe-gist-publish">发布到 Gist</button>
+            </div>
+            <div class="syfe-gist__result" id="syfe-gist-result" hidden>
+                <div class="syfe-gist__label">订阅 Raw 链接</div>
+                <div class="syfe-gist__row"><input class="b3-text-field fn__flex-1" id="syfe-gist-raw" readonly /><button class="b3-button b3-button--text" id="syfe-gist-copy">复制</button></div>
+                <div class="syfe-gist__row"><a id="syfe-gist-open" target="_blank" rel="noopener noreferrer">在 GitHub 打开这个 Gist ↗</a></div>
+                <div class="syfe-orphan__status" id="syfe-gist-meta"></div>
+            </div>
+        </div>`,
+    });
+    const tokenEl = dialog.element.querySelector("#syfe-gist-token") as HTMLInputElement;
+    const idEl = dialog.element.querySelector("#syfe-gist-id") as HTMLInputElement;
+    const fileEl = dialog.element.querySelector("#syfe-gist-file") as HTMLInputElement;
+    const statusEl = dialog.element.querySelector("#syfe-gist-status") as HTMLElement;
+    const resultEl = dialog.element.querySelector("#syfe-gist-result") as HTMLElement;
+    const rawEl = dialog.element.querySelector("#syfe-gist-raw") as HTMLInputElement;
+    const openEl = dialog.element.querySelector("#syfe-gist-open") as HTMLAnchorElement;
+    const metaEl = dialog.element.querySelector("#syfe-gist-meta") as HTMLElement;
+    const testBtn = dialog.element.querySelector("#syfe-gist-test") as HTMLButtonElement;
+    const publishBtn = dialog.element.querySelector("#syfe-gist-publish") as HTMLButtonElement;
+    const collect = (): GistIcsConfig => ({
+        token: tokenEl.value.trim(),
+        gistId: idEl.value.trim(),
+        filename: fileEl.value.trim() || defaultGistFilename(),
+        htmlUrl: cfg.htmlUrl,
+        rawUrl: cfg.rawUrl,
+        updatedAt: cfg.updatedAt,
+    });
+    const showResult = (res: {gistId?: string; htmlUrl?: string; rawUrl?: string; updatedAt?: number}) => {
+        if (res.gistId) idEl.value = res.gistId;
+        if (res.rawUrl) rawEl.value = res.rawUrl;
+        if (res.htmlUrl) openEl.href = res.htmlUrl;
+        resultEl.hidden = !res.rawUrl;
+        const when = res.updatedAt ? new Date(res.updatedAt).toLocaleString("zh-CN", {hour12: false}) : "";
+        metaEl.textContent = when ? `最近发布：${when}` : "";
+    };
+    void (async () => {
+        cfg = await loadGistConfig(plugin);
+        tokenEl.value = cfg.token || "";
+        idEl.value = cfg.gistId || "";
+        fileEl.value = cfg.filename || defaultGistFilename();
+        showResult(cfg);
+        statusEl.textContent = cfg.rawUrl ? "已加载上次发布配置" : "填写 Token 后可直接发布（留空 Gist ID 会新建）";
+    })();
+    testBtn.addEventListener("click", async () => {
+        const token = tokenEl.value.trim();
+        if (!token) {
+            statusEl.textContent = "请先填写 GitHub Token";
+            return;
+        }
+        testBtn.disabled = true;
+        statusEl.textContent = "正在验证 Token…";
+        try {
+            const info = await verifyGistToken(token);
+            statusEl.textContent = info.hasGistScope
+                ? `Token 有效：@${info.login}（含 gist 权限）`
+                : `Token 有效：@${info.login}，但未勾选 gist 权限，发布可能失败`;
+        } catch (e) {
+            statusEl.textContent = `验证失败：${(e as Error)?.message || e}`;
+        } finally {
+            testBtn.disabled = false;
+        }
+    });
+    publishBtn.addEventListener("click", async () => {
+        if (publishing) return;
+        const cur = collect();
+        if (!cur.token) {
+            statusEl.textContent = "请先填写 GitHub Token";
+            return;
+        }
+        publishing = true;
+        publishBtn.disabled = true;
+        testBtn.disabled = true;
+        statusEl.textContent = "正在生成 .ics 并发布到 Gist…";
+        try {
+            const ics = buildPlannerIcs(getTasks(), getData().countdowns);
+            const res = await publishIcsToGist(cur.token, cur.gistId || undefined, ics, cur.filename);
+            cfg = {...cur, ...res, gistId: res.id, updatedAt: Date.now()};
+            await saveGistConfig(plugin, cfg);
+            showResult(cfg);
+            statusEl.textContent = `已发布成功（${ics.length} 字符）`;
+            showMessage("已发布到 GitHub Gist", 2500, "info");
+        } catch (e) {
+            statusEl.textContent = `发布失败：${(e as Error)?.message || e}`;
+            showMessage(`发布失败：${(e as Error)?.message || e}`, 4000, "error");
+        } finally {
+            publishing = false;
+            publishBtn.disabled = false;
+            testBtn.disabled = false;
+        }
+    });
+    dialog.element.querySelector("#syfe-gist-copy")?.addEventListener("click", async () => {
+        if (!rawEl.value) return;
+        try {
+            await navigator.clipboard.writeText(rawEl.value);
+            showMessage("已复制 Raw 链接", 1800, "info");
+        } catch {
+            rawEl.select();
+            showMessage("已选中链接，请按 Ctrl+C 复制", 2200, "info");
+        }
+    });
 }
 
 // ==== 选中日的明细 ====
