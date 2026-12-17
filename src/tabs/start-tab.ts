@@ -32,9 +32,10 @@ import {isPlannerActive} from "../planner";
 import {PLANNER_CHANGED_EVENT} from "../planner/store";
 import {startPlannerSectionHTML, handleStartPlannerClick} from "./start-planner";
 import {startDashboardSectionHTML, handleStartDashboardClick, bindStartDashboardDrag, bindStartDashboardInput, getActiveDashSearchVisible, getActiveDashSearchChrome, loadDashMobileSettings, DASH_PANELS_CHANGED_EVENT} from "./start-dashboard";
-import {rankCommands, listPluginCommands, runPluginCommand} from "../utils/command-registry";
+import {rankCommands, listPluginCommands, runPluginCommand, fuzzyScore} from "../utils/command-registry";
 import {listAllTags, openOrCreateNativeTagPage} from "../utils/siyuan-tags";
 import {scanPropertyNotesCached} from "../utils/property-browser";
+import {loadStartSearchEngine} from "../utils/start-search-mode";
 
 // 新标签页所需的插件接口
 export interface IPluginForStartTab {
@@ -220,6 +221,48 @@ function ensureDocHasKids(ids: string[], onChange: () => void): void {
 
 function escapeHTML(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// ===== Quick switcher 搜索栏引擎（Hearth 3.5）=====
+// 仅匹配文件：路径子序列模糊匹配 + frontmatter 的 aliases / alias。
+// 别名从属性扫描缓存里提取，第一次查询触发一次扫描，之后 5 分钟内复用。
+let startAliasCache: {at: number; byPath: Map<string, string[]>} | null = null;
+const START_ALIAS_TTL = 5 * 60 * 1000;
+
+function normalizeStartPath(p: string): string {
+    return String(p || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
+}
+
+function splitAliasText(raw: string): string[] {
+    return String(raw || "").split(/[,，;；、\n]+/).map(s => s.trim()).filter(Boolean);
+}
+
+async function getStartAliases(): Promise<Map<string, string[]>> {
+    if (startAliasCache && Date.now() - startAliasCache.at < START_ALIAS_TTL) return startAliasCache.byPath;
+    const byPath = new Map<string, string[]>();
+    try {
+        const scanned = await scanPropertyNotesCached();
+        for (const note of scanned.notes || []) {
+            const fields = (note.fields || {}) as Record<string, string>;
+            const lists = (note.lists || {}) as Record<string, string[]>;
+            const out = new Set<string>();
+            for (const [key, value] of Object.entries(fields)) {
+                const lk = key.toLowerCase();
+                if (lk !== "aliases" && lk !== "alias") continue;
+                for (const v of splitAliasText(String(value || ""))) out.add(v);
+            }
+            for (const [key, values] of Object.entries(lists)) {
+                const lk = key.toLowerCase();
+                if (lk !== "aliases" && lk !== "alias") continue;
+                for (const v of values || []) for (const a of splitAliasText(String(v || ""))) out.add(a);
+            }
+            if (out.size) byPath.set(normalizeStartPath(note.path), Array.from(out));
+        }
+    } catch {
+        /* 别名扫描失败不影响路径模糊匹配 */
+    }
+    startAliasCache = {at: Date.now(), byPath};
+    return byPath;
 }
 
 // ===== 排序(分区顺序 + 分区内条目) =====
@@ -1106,6 +1149,65 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                     } catch (e) {
                         hintEl.textContent = `属性扫描失败: ${e}`;
                     }
+                    return;
+                }
+                // Quick switcher 搜索栏引擎（Hearth 3.5）：仅文件、路径子序列模糊 + frontmatter 别名
+                if (loadStartSearchEngine() === "switcher") {
+                    const chip = self._activeChip || "";
+                    hintEl.textContent = "Quick switcher 搜索中…";
+                    const tokens = raw.toLowerCase().split(/\s+/).filter(Boolean);
+                    const aliases = await getStartAliases();
+                    if (inputEl.value.trim() !== raw) return;
+                    const scored: Array<{entry: {path: string; name: string; isDir: boolean}; score: number; alias: string}> = [];
+                    for (const entry of (self._entries || [])) {
+                        if (entry.isDir) continue;
+                        if (chip && chipCatOfName(entry.name) !== chip) continue;
+                        const normPath = normalizeStartPath(entry.path).replace(/^data\//, "");
+                        const entryAliases = aliases.get(normalizeStartPath(entry.path)) || [];
+                        const aliasForEntry = entryAliases.find(a => tokens.some(t => fuzzyScore(a, t) >= 0)) || "";
+                        let total = 0;
+                        let ok = true;
+                        for (const token of tokens) {
+                            const byName = fuzzyScore(entry.name, token);
+                            const byPath = fuzzyScore(normPath, token);
+                            let byAlias = -1;
+                            for (const a of entryAliases) {
+                                const s = fuzzyScore(a, token);
+                                if (s >= 0 && (byAlias < 0 || s < byAlias)) byAlias = s;
+                            }
+                            const best = Math.min(
+                                byName >= 0 ? byName : 999,
+                                byPath >= 0 ? byPath + 4 : 999,
+                                byAlias >= 0 ? byAlias + 1 : 999,
+                            );
+                            if (best >= 999) { ok = false; break; }
+                            total += best;
+                        }
+                        if (!ok) continue;
+                        total += Math.min(8, entry.name.length * 0.05);
+                        scored.push({entry, score: total, alias: aliasForEntry});
+                    }
+                    scored.sort((a, b) => a.score - b.score || a.entry.path.localeCompare(b.entry.path));
+                    const switcherOut: SuggestItem[] = scored.slice(0, SUGGEST_LIMIT - 1).map(x => {
+                        const dir = dirname(x.entry.path);
+                        return {
+                            kind: "file" as const,
+                            path: x.entry.path,
+                            name: x.entry.name,
+                            isDir: false,
+                            hint: x.alias ? `别名：${x.alias} · ${dir}` : `${dir} · Quick switcher`,
+                        };
+                    });
+                    switcherOut.push({
+                        kind: "web",
+                        webUrl: webSearchUrl(raw),
+                        name: `在网页中搜索「${raw}」`,
+                        hpath: webSearchLabel(),
+                    });
+                    hintEl.textContent = `Quick switcher · ${switcherOut.length - 1} 条文件匹配（路径 / 别名）`;
+                    self._suggest = switcherOut;
+                    self._suggestIndex = switcherOut.length ? 0 : -1;
+                    renderSuggest(switcherOut, raw);
                     return;
                 }
                 const keyword = raw;
