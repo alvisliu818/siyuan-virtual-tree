@@ -10,6 +10,7 @@
 //  - 不做向思源文档的导出/导入(2026-10-19 决策:数据留在插件侧)
 import {
     ActiveTaskTimer,
+    ActiveWorkoutTimer,
     Checkin,
     Countdown,
     createDefaultData,
@@ -178,6 +179,7 @@ function sanitizeHabit(h: any): Habit | null {
     return {
         id,
         name: str(h.name, "未命名习惯"),
+        kind: h.kind === "quit" ? "quit" : "do",
         icon: str(h.icon, "⭐"),
         color: str(h.color, "#4c8bff"),
         freq: h.freq === "weekly" || h.freq === "monthly" ? h.freq : "daily",
@@ -552,6 +554,20 @@ function sanitizeFitness(raw: any): FitnessData {
             });
         }
     }
+    if (raw.activeWorkoutTimer && typeof raw.activeWorkoutTimer === "object") {
+        const wt = raw.activeWorkoutTimer;
+        const split = splitIds.has(String(wt.split)) ? String(wt.split) : out.splits[0].id;
+        const startedAt = num(wt.startedAt, Date.now());
+        const accumulatedSec = Math.max(0, Math.round(num(wt.accumulatedSec, 0)));
+        out.activeWorkoutTimer = {
+            split,
+            startedAt: startedAt > 0 ? startedAt : Date.now(),
+            accumulatedSec,
+            paused: bool(wt.paused),
+        };
+    } else {
+        out.activeWorkoutTimer = null;
+    }
     return out;
 }
 
@@ -823,6 +839,7 @@ export function addHabit(p: IPlannerPlugin, input: Partial<Habit>): Habit {
     const habit: Habit = {
         id: newId("h"),
         name: input.name || "新习惯",
+        kind: input.kind === "quit" ? "quit" : "do",
         icon: input.icon || "⭐",
         color: input.color || "#4c8bff",
         freq: input.freq || "daily",
@@ -1932,6 +1949,71 @@ export function deleteWorkoutSession(p: IPlannerPlugin, id: string): void {
         const f = getFitness();
         f.workouts = f.workouts.filter(w => w.id !== id);
     }, {kind: "fitness-workout-delete", id});
+}
+
+// —— 训练实时计时（Momentum Fitness active workout timer 按功能并入） ——
+
+export function getWorkoutTimer(): ActiveWorkoutTimer | null {
+    return getFitness().activeWorkoutTimer || null;
+}
+
+export function workoutTimerElapsedSec(timer: ActiveWorkoutTimer): number {
+    const live = timer.paused ? 0 : Math.max(0, (Date.now() - timer.startedAt) / 1000);
+    return Math.max(0, Math.round(timer.accumulatedSec + live));
+}
+
+export function startWorkoutTimer(p: IPlannerPlugin, split?: string): ActiveWorkoutTimer {
+    const fitness = getFitness();
+    const validSplit = fitness.splits.some(s => s.id === split) ? String(split) : fitness.splits[0].id;
+    const timer: ActiveWorkoutTimer = {
+        split: validSplit,
+        startedAt: Date.now(),
+        accumulatedSec: 0,
+        paused: false,
+    };
+    mutate(() => {
+        getFitness().activeWorkoutTimer = timer;
+    }, {kind: "workout-timer"});
+    return timer;
+}
+
+export function pauseWorkoutTimer(p: IPlannerPlugin): void {
+    const timer = getWorkoutTimer();
+    if (!timer || timer.paused) return;
+    const elapsed = workoutTimerElapsedSec(timer);
+    mutate(() => {
+        const t = getFitness().activeWorkoutTimer;
+        if (!t) return;
+        t.accumulatedSec = elapsed;
+        t.paused = true;
+    }, {kind: "workout-timer"});
+}
+
+export function resumeWorkoutTimer(p: IPlannerPlugin): void {
+    const timer = getWorkoutTimer();
+    if (!timer || !timer.paused) return;
+    mutate(() => {
+        const t = getFitness().activeWorkoutTimer;
+        if (!t || !t.paused) return;
+        t.startedAt = Date.now();
+        t.paused = false;
+    }, {kind: "workout-timer"});
+}
+
+export function cancelWorkoutTimer(p: IPlannerPlugin): void {
+    mutate(() => {
+        getFitness().activeWorkoutTimer = null;
+    }, {kind: "workout-timer"});
+}
+
+export function finishWorkoutTimer(p: IPlannerPlugin): {split: string; elapsedSec: number} | null {
+    const timer = getWorkoutTimer();
+    if (!timer) return null;
+    const result = {split: timer.split, elapsedSec: workoutTimerElapsedSec(timer)};
+    mutate(() => {
+        getFitness().activeWorkoutTimer = null;
+    }, {kind: "workout-timer"});
+    return result;
 }
 
 // ==== 营养记录（Momentum Nutrition 按功能并入） ====

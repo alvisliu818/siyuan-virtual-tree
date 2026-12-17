@@ -187,13 +187,18 @@ function renderDayChips(wrap: HTMLElement, days: number[], freq: HabitFreq = "we
 export function openHabitDialog(plugin: IPlannerPlugin, habit?: Habit, onDone?: () => void): void {
     const isNew = !habit;
     const h = habit || {
-        id: "", name: "", icon: "⭐", color: HABIT_COLORS[0], freq: "daily" as HabitFreq,
+        id: "", name: "", kind: "do" as "do" | "quit", icon: "⭐", color: HABIT_COLORS[0], freq: "daily" as HabitFreq,
         days: [], target: 1, unit: "次", startDate: todayKey(), endDate: undefined,
         archived: false, note: "", goalId: undefined, order: 0, createdAt: 0,
     };
     const body = el("div", "syfe-pl__formbody");
 
     body.appendChild(formRow("名称", textField("syfe-habit-name", h.name, "如:每天读书 30 分钟")));
+    const kindSel = selectField<"do" | "quit">("syfe-habit-kind", [
+        {value: "do", label: "养成习惯（打卡完成）"},
+        {value: "quit", label: "戒除习惯（记录破戒，统计连续无破戒天数）"},
+    ], h.kind === "quit" ? "quit" : "do") as HTMLSelectElement;
+    body.appendChild(formRow("类型", kindSel, "戒除型习惯点击日期记录破戒；未破戒的日子自动算连续"));
     const iconRow = el("div", "syfe-pl__formctrl");
     iconRow.appendChild(hiddenValue("icon", h.icon));
     iconRow.appendChild(elHTML("div", "syfe-pl__gridwrap", emojiPicker(h.icon, "icon")));
@@ -224,12 +229,21 @@ export function openHabitDialog(plugin: IPlannerPlugin, habit?: Habit, onDone?: 
     });
     renderDayChips(dayHost, h.days, h.freq);
     syncDays();
-    body.appendChild(formRow("频率", freqRow, "「每周/每月」时点选具体生效的日子,不打卡的日子不会打断连续记录"));
+    const freqRowEl = formRow("频率", freqRow, "「每周/每月」时点选具体生效的日子,不打卡的日子不会打断连续记录");
+    body.appendChild(freqRowEl);
 
     const targetRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
     targetRow.appendChild(numberField("syfe-habit-target", h.target, 1, 999));
     targetRow.appendChild(textField("syfe-habit-unit", h.unit, "单位"));
-    body.appendChild(formRow("每日目标", targetRow, "计数型习惯(如喝 8 杯水)填 8;一次性习惯填 1"));
+    const targetRowEl = formRow("每日目标", targetRow, "计数型习惯(如喝 8 杯水)填 8;一次性习惯填 1");
+    body.appendChild(targetRowEl);
+    const syncKind = () => {
+        const quit = kindSel.value === "quit";
+        freqRowEl.style.display = quit ? "none" : "";
+        targetRowEl.style.display = quit ? "none" : "";
+    };
+    kindSel.addEventListener("change", syncKind);
+    syncKind();
 
     const dateRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
     const startInput = el("input", "b3-text-field") as HTMLInputElement;
@@ -281,6 +295,7 @@ export function openHabitDialog(plugin: IPlannerPlugin, habit?: Habit, onDone?: 
                 return false;
             }
             const freq = freqSel.value as HabitFreq;
+            const kind = kindSel.value === "quit" ? "quit" as const : "do" as const;
             const startDate = val(root, "syfe-habit-start");
             const endDateRaw = val(root, "syfe-habit-end");
             if (!isValidKey(startDate)) {
@@ -289,12 +304,13 @@ export function openHabitDialog(plugin: IPlannerPlugin, habit?: Habit, onDone?: 
             }
             const patch = {
                 name,
+                kind,
                 icon: hiddenVal(root, "icon") || "⭐",
                 color: hiddenVal(root, "color") || HABIT_COLORS[0],
-                freq,
-                days: freq === "daily" ? [] : collectDays(dayHost),
-                target: Math.max(1, Number(val(root, "syfe-habit-target")) || 1),
-                unit: val(root, "syfe-habit-unit").trim() || "次",
+                freq: kind === "quit" ? "daily" : freq,
+                days: kind === "quit" || freq === "daily" ? [] : collectDays(dayHost),
+                target: kind === "quit" ? 1 : Math.max(1, Number(val(root, "syfe-habit-target")) || 1),
+                unit: kind === "quit" ? "次" : (val(root, "syfe-habit-unit").trim() || "次"),
                 startDate,
                 endDate: isValidKey(endDateRaw) ? endDateRaw : undefined,
                 goalId: val(root, "syfe-habit-goal") || undefined,

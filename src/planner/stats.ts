@@ -25,10 +25,16 @@ import {
 
 // ==== 习惯排班与完成度 ====
 
+/** 是否为戒除型习惯（checkin 计数 = 破戒记录，干净无破戒才计连续） */
+export function isQuitHabit(habit: Habit | null | undefined): boolean {
+    return habit?.kind === "quit";
+}
+
 /** 该习惯在某天是否排班生效 */
 export function isHabitScheduled(habit: Habit, key: DateKey): boolean {
     if (key < habit.startDate) return false;
     if (habit.endDate && key > habit.endDate) return false;
+    if (isQuitHabit(habit)) return true;
     if (habit.freq === "daily") return true;
     if (!habit.days || habit.days.length === 0) return true;   // 空表按每天处理(避免习惯凭空消失)
     if (habit.freq === "weekly") return habit.days.includes(weekdayOf(key));
@@ -53,6 +59,10 @@ export function habitDay(habitId: string, key: DateKey): HabitDay {
     const target = Math.max(1, habit.target);
     const count = checkinCount(habitId, key);
     const scheduled = isHabitScheduled(habit, key);
+    if (isQuitHabit(habit)) {
+        const clean = scheduled && count === 0;
+        return {count, target: 1, ratio: clean ? 1 : 0, done: clean, scheduled};
+    }
     const ratio = target > 0 ? Math.min(1, count / target) : 0;
     return {count, target, ratio, done: count >= target, scheduled};
 }
@@ -60,7 +70,50 @@ export function habitDay(habitId: string, key: DateKey): HabitDay {
 export function isHabitDoneOn(habitId: string, key: DateKey): boolean {
     const h = getHabit(habitId);
     if (!h || !isHabitScheduled(h, key)) return false;
+    if (isQuitHabit(h)) return checkinCount(habitId, key) === 0;
     return checkinCount(habitId, key) >= Math.max(1, h.target);
+}
+
+/** 戒除型习惯：某天是否记录了破戒 */
+export function isHabitRelapseOn(habitId: string, key: DateKey): boolean {
+    return checkinCount(habitId, key) > 0;
+}
+
+/** 戒除型习惯：已连续无破戒天数（开始当天无破戒算 1 天，破戒当天为 0） */
+export function habitQuitStreak(habit: Habit, from?: DateKey): number {
+    const anchor = from || todayKey();
+    if (anchor < habit.startDate) return 0;
+    const map = getData().checkins[habit.id] || {};
+    const relapses = Object.keys(map)
+        .filter(k => k <= anchor && (map[k]?.count || 0) > 0)
+        .sort();
+    const last = relapses[relapses.length - 1];
+    if (last === anchor) return 0;
+    if (last) return Math.max(0, diffDays(last, anchor));
+    return Math.max(1, diffDays(habit.startDate, anchor) + 1);
+}
+
+/** 戒除型习惯：历史最佳连续无破戒天数 */
+export function habitQuitBestStreak(habit: Habit): number {
+    const today = todayKey();
+    const map = getData().checkins[habit.id] || {};
+    const relapses = Object.keys(map)
+        .filter(k => k >= habit.startDate && k <= today && (map[k]?.count || 0) > 0)
+        .sort();
+    let best = 0;
+    let cleanStart = habit.startDate;
+    for (const r of relapses) {
+        if (r > cleanStart) best = Math.max(best, diffDays(cleanStart, r));
+        cleanStart = addDays(r, 1);
+    }
+    if (cleanStart <= today) best = Math.max(best, diffDays(cleanStart, today) + 1);
+    return best;
+}
+
+/** 破戒次数 */
+export function habitRelapseCount(habitId: string): number {
+    const map = getData().checkins[habitId] || {};
+    return Object.values(map).filter(c => (c?.count || 0) > 0).length;
 }
 
 /**
@@ -69,6 +122,7 @@ export function isHabitDoneOn(habitId: string, key: DateKey): boolean {
  * 今天尚未完成时从昨天起算(见文件头注释)。
  */
 export function habitStreak(habit: Habit, from?: DateKey): number {
+    if (isQuitHabit(habit)) return habitQuitStreak(habit, from);
     const today = todayKey();
     let cursor = addDays(from || today, -1);
     // 今天/锚点日已经完成 → 从它本身开始算;否则从昨天开始
@@ -91,6 +145,7 @@ export function habitStreak(habit: Habit, from?: DateKey): number {
 
 /** 历史最佳连续天数(在已有的打卡范围内全量扫一遍) */
 export function habitBestStreak(habit: Habit): number {
+    if (isQuitHabit(habit)) return habitQuitBestStreak(habit);
     const map = getData().checkins[habit.id] || {};
     const keys = Object.keys(map).filter(k => isHabitDoneOn(habit.id, k)).sort();
     if (keys.length === 0) return 0;

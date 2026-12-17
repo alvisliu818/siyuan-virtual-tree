@@ -10,6 +10,8 @@ import {lookupDictionary} from "./dictionary";
 import {addDays, formatHumanDuration, todayKey} from "../planner/dates";
 import {getCountdowns, getData, getGoals, getTasks} from "../planner/store";
 import {goalProgress} from "../planner/stats";
+import {listPluginCommands, rankCommands, runPluginCommand} from "./command-registry";
+import {normalizeTag} from "./siyuan-tags";
 import {refreshSpacedRepetition} from "../extensions/spaced-repetition";
 import {ensureSiyuanLute} from "./lute-guard";
 import {
@@ -79,6 +81,8 @@ function runLangKey(plugin: any, langKey: string): void {
 
 const LS = {
     search: "syfe-extra-search-v1",
+    searchType: "syfe-extra-search-type-v1",
+    searchEngine: "syfe-extra-search-engine-v1",
     dailyFolder: "syfe-extra-daily-folder-v1",
     dict: "syfe-extra-dict-v1",
     webUrl: "syfe-extra-web-url-v1",
@@ -154,10 +158,56 @@ function bookmarksHTML(plugin: any): string {
     return `${rows}${list.length > 6 ? `<div class="syfe-start__dash-empty">共 ${list.length} 个书签</div>` : ""}`;
 }
 
+const SEARCH_TYPES: Array<{id: string; label: string}> = [
+    {id: "all", label: "全部"},
+    {id: "doc", label: "文档"},
+    {id: "image", label: "图片"},
+    {id: "video", label: "视频"},
+    {id: "audio", label: "音频"},
+    {id: "pdf", label: "PDF"},
+    {id: "other", label: "其他"},
+];
+
+const SEARCH_ENGINES: Array<{id: string; label: string; url: string}> = [
+    {id: "bing", label: "Bing", url: "https://www.bing.com/search?q="},
+    {id: "baidu", label: "百度", url: "https://www.baidu.com/s?wd="},
+    {id: "google", label: "Google", url: "https://www.google.com/search?q="},
+    {id: "ddg", label: "DuckDuckGo", url: "https://duckduckgo.com/?q="},
+];
+
+function assetCategory(name: string): string {
+    const ext = (name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "").toLowerCase();
+    if (["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico", "heic"].includes(ext)) return "image";
+    if (["mp4", "mov", "webm", "mkv", "avi", "m4v", "flv", "wmv"].includes(ext)) return "video";
+    if (["mp3", "wav", "ogg", "m4a", "flac", "aac", "opus", "wma"].includes(ext)) return "audio";
+    if (ext === "pdf") return "pdf";
+    return "other";
+}
+
+function assetIcon(category: string): string {
+    if (category === "image") return "🖼";
+    if (category === "video") return "🎬";
+    if (category === "audio") return "🎵";
+    if (category === "pdf") return "📕";
+    return "📎";
+}
+
 function searchHTML(): string {
+    const type = readLS(LS.searchType, "all") || "all";
+    const engine = readLS(LS.searchEngine, "bing") || "bing";
     return `<div class="syfe-extra-search">
-        <input class="b3-text-field fn__flex-1" data-extra-field="search" placeholder="搜索文档标题 / 内容…" value="${escAttr(readLS(LS.search))}">
+        <input class="b3-text-field fn__flex-1" data-extra-field="search" placeholder="搜索文档；支持 #标签、key:value 属性、>命令…" value="${escAttr(readLS(LS.search))}">
         <button class="b3-button b3-button--outline" data-extra-action="search-run">搜索</button>
+    </div>
+    <div class="syfe-extra-search__chips">
+        ${SEARCH_TYPES.map(t => `<button type="button" class="syfe-extra-search__chip${t.id === type ? " is-active" : ""}" data-extra-action="search-type" data-type="${t.id}">${t.label}</button>`).join("")}
+    </div>
+    <div class="syfe-extra-search__tools">
+        <select class="b3-select syfe-extra-search__engine" data-extra-field="searchEngine" title="网页搜索引擎">
+            ${SEARCH_ENGINES.map(e => `<option value="${e.id}"${e.id === engine ? " selected" : ""}>${e.label}</option>`).join("")}
+        </select>
+        <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="search-web">🌐 网页搜索</button>
+        <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="open-quickadd">＋ 新建笔记</button>
     </div>
     <div id="syfe-extra-search-results" class="syfe-start__dash-list"></div>`;
 }
@@ -445,6 +495,7 @@ async function loadFileView(): Promise<void> {
 export async function refreshHearthExtraCards(plugin: any): Promise<void> {
     void loadFolders();
     void loadLinks();
+    if (document.querySelector("[data-extra-field='search']")) void runSearch(plugin);
     if (plugin) {
         void loadSrs(plugin);
         void loadGit();
@@ -477,38 +528,131 @@ async function handleDictLookup(): Promise<void> {
     }
 }
 
-async function runSearch(): Promise<void> {
+function renderDocRows(rows: any[]): string[] {
+    const seen = new Set<string>();
+    const html: string[] = [];
+    for (const r of rows || []) {
+        const docId = String(r.type === "d" ? r.id : (r.root_id || r.id) || "");
+        const text = String(r.content || r.hpath || "").replace(/\s+/g, " ").slice(0, 80);
+        const key = `${docId}|${text}`;
+        if (!docId || seen.has(key)) continue;
+        seen.add(key);
+        html.push(`<div class="syfe-start__dash-row" data-dash-doc="${escAttr(docId)}" title="${escAttr(r.hpath || "")}">
+            <span class="syfe-start__dash-doc">${esc(text)}</span>
+            <span class="syfe-start__dash-time">${esc(String(r.hpath || "").split("/").slice(-2, -1)[0] || "")}</span>
+        </div>`);
+    }
+    return html;
+}
+
+function renderAssetRows(rows: any[], typeFilter: string): string[] {
+    const out: string[] = [];
+    for (const r of rows || []) {
+        const path = String(r.path || "");
+        const name = String(r.title || r.name || path.split("/").pop() || "未命名");
+        const cat = assetCategory(String(r.name || path));
+        if (typeFilter !== "all" && typeFilter !== "doc" && cat !== typeFilter) continue;
+        const url = location.origin && location.origin !== "null" ? `${location.origin}/${path.replace(/^\/+/, "")}` : `/${path.replace(/^\/+/, "")}`;
+        const catLabel = {image: "图片", video: "视频", audio: "音频", pdf: "PDF", other: "文件"}[cat as "image" | "video" | "audio" | "pdf" | "other"] || "文件";
+        out.push(`<div class="syfe-start__dash-row" data-extra-action="open-url" data-url="${escAttr(url)}" title="${escAttr(path)}">
+            <span class="syfe-start__dash-doc">${assetIcon(cat)} ${esc(name)}</span>
+            <span class="syfe-start__dash-time">${catLabel}</span>
+        </div>`);
+        if (out.length >= 12) break;
+    }
+    return out;
+}
+
+async function searchAssets(keyword: string, typeFilter: string): Promise<string[]> {
+    const safe = keyword.replace(/'/g, "''").toLowerCase().slice(0, 80);
+    const where = safe ? `WHERE lower(name) LIKE '%${safe}%' OR lower(title) LIKE '%${safe}%'` : "";
+    const rows = await querySQL(`SELECT name, path, title, id FROM assets ${where} ORDER BY id DESC LIMIT 120`);
+    return renderAssetRows(rows || [], typeFilter);
+}
+
+async function runSearch(plugin?: any): Promise<void> {
     const input = document.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
     const kw = (input?.value || "").trim();
     writeLS(LS.search, kw);
-    if (!kw) {
-        setHTML("syfe-extra-search-results", "");
-        return;
-    }
-    setHTML("syfe-extra-search-results", `<div class="syfe-start__dash-empty">搜索中…</div>`);
+    const type = readLS(LS.searchType, "all") || "all";
+    const host = "syfe-extra-search-results";
+    setHTML(host, `<div class="syfe-start__dash-empty">搜索中…</div>`);
     try {
-        const safe = kw.replace(/'/g, "''").slice(0, 80);
-        const rows = await querySQL(`SELECT id, root_id, type, content, hpath FROM blocks WHERE instr(content, '${safe}') > 0 OR instr(hpath, '${safe}') > 0 ORDER BY updated DESC LIMIT 8`);
-        if (!rows?.length) {
-            setHTML("syfe-extra-search-results", `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的内容</div>`);
+        // 1) 空查询：显示最近修改或最近文件
+        if (!kw) {
+            if (type === "all" || type === "doc") {
+                const rows = await querySQL("SELECT id, content, hpath, updated FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT 8");
+                const html = renderDocRows(rows || []);
+                setHTML(host, html.length
+                    ? `<div class="syfe-start__dash-empty">最近修改</div>${html.join("")}`
+                    : `<div class="syfe-start__dash-empty">还没有文档；输入关键词搜索，或点上方「新建笔记」</div>`);
+            } else {
+                const html = await searchAssets("", type);
+                setHTML(host, html.length ? `<div class="syfe-start__dash-empty">最近文件</div>${html.join("")}` : `<div class="syfe-start__dash-empty">没有该类型的文件</div>`);
+            }
             return;
         }
-        const seen = new Set<string>();
-        const html: string[] = [];
-        for (const r of rows) {
-            const docId = String(r.type === "d" ? r.id : (r.root_id || r.id) || "");
-            const text = String(r.content || r.hpath || "").replace(/\s+/g, " ").slice(0, 80);
-            const key = `${docId}|${text}`;
-            if (!docId || seen.has(key)) continue;
-            seen.add(key);
-            html.push(`<div class="syfe-start__dash-row" data-dash-doc="${escAttr(docId)}" title="${escAttr(r.hpath || "")}">
-                <span class="syfe-start__dash-doc">${esc(text)}</span>
-                <span class="syfe-start__dash-time">${esc(String(r.hpath || "").split("/").slice(-2, -1)[0] || "")}</span>
+        // 2) >命令：搜索并执行本插件命令
+        if (kw.startsWith(">") && (type === "all" || type === "doc")) {
+            const q = kw.slice(1).trim();
+            const cmdList = plugin ? listPluginCommands(plugin) : [];
+            const matched = q ? rankCommands(cmdList, q).slice(0, 10) : cmdList.slice(0, 10);
+            if (!matched.length) {
+                setHTML(host, `<div class="syfe-start__dash-empty">没有匹配「${esc(q)}」的命令</div>`);
+                return;
+            }
+            const html = matched.map((c: any) => `<div class="syfe-start__dash-row syfe-extra-search__cmd" data-extra-action="search-command" data-cmd="${escAttr(c.langKey)}" title="执行命令">
+                <span class="syfe-start__dash-doc">⌘ ${esc(c.name)}</span>
+                <span class="syfe-start__dash-time">${esc(c.hotkey || "")}</span>
             </div>`);
+            setHTML(host, `<div class="syfe-start__dash-empty">命令 · 点击或回车执行</div>${html.join("")}`);
+            return;
         }
-        setHTML("syfe-extra-search-results", html.join("") || `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的内容</div>`);
+        // 3) #标签：按思源原生标签查找文档
+        const tagMatch = /^#([^\s#]+)$/.exec(kw);
+        if (tagMatch && (type === "all" || type === "doc")) {
+            const tag = normalizeTag(tagMatch[1]).replace(/'/g, "''");
+            const tagRows = await querySQL(`SELECT DISTINCT root_id, content FROM blocks WHERE type = 't' AND lower(content) LIKE '%${tag.toLowerCase()}%' LIMIT 300`);
+            const ids = Array.from(new Set((tagRows || []).map(r => String(r.root_id || "")).filter(Boolean))).slice(0, 30);
+            if (!ids.length) {
+                setHTML(host, `<div class="syfe-start__dash-empty">没有找到标签 #${esc(tagMatch[1])} 关联的文档</div>`);
+                return;
+            }
+            const inList = ids.map(id => `'${id.replace(/'/g, "''")}'`).join(",");
+            const docs = await querySQL(`SELECT id, content, hpath, type FROM blocks WHERE type = 'd' AND id IN (${inList}) LIMIT 30`);
+            const html = renderDocRows(docs || []);
+            setHTML(host, html.length ? `<div class="syfe-start__dash-empty">标签 #${esc(tagMatch[1])} · ${html.length} 篇文档</div>${html.join("")}` : `<div class="syfe-start__dash-empty">没有匹配标签的文档</div>`);
+            return;
+        }
+        // 4) key:value：按文档自定义属性查找（支持 custom- 前缀）
+        const propMatch = /^([A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5-]*):(.*)$/.exec(kw);
+        if (propMatch && !kw.includes("://") && (type === "all" || type === "doc") && !["http", "https"].includes(propMatch[1].toLowerCase())) {
+            const key = propMatch[1].toLowerCase().replace(/'/g, "''");
+            const val = propMatch[2].trim().replace(/'/g, "''").toLowerCase();
+            const rows = await querySQL(`SELECT DISTINCT b.id, b.content, b.hpath, b.type FROM attributes a JOIN blocks b ON b.id = a.block_id WHERE b.type = 'd' AND lower(a.name) IN ('custom-${key}', '${key}') AND lower(a.value) LIKE '%${val}%' LIMIT 20`);
+            const html = renderDocRows(rows || []);
+            setHTML(host, html.length
+                ? `<div class="syfe-start__dash-empty">属性 ${esc(propMatch[1])}：${esc(propMatch[2].trim())} · ${html.length} 篇</div>${html.join("")}`
+                : `<div class="syfe-start__dash-empty">没有找到属性 ${esc(propMatch[1])} 包含「${esc(propMatch[2].trim())}」的文档</div>`);
+            return;
+        }
+        // 5) 特定文件类型
+        if (type !== "all" && type !== "doc") {
+            const html = await searchAssets(kw, type);
+            setHTML(host, html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的${esc(SEARCH_TYPES.find(t => t.id === type)?.label || "文件")}</div>`);
+            return;
+        }
+        // 6) 普通全文搜索（文档标题/内容）
+        const safe = kw.replace(/'/g, "''").slice(0, 80);
+        const rows = await querySQL(`SELECT id, root_id, type, content, hpath FROM blocks WHERE instr(content, '${safe}') > 0 OR instr(hpath, '${safe}') > 0 ORDER BY updated DESC LIMIT 10`);
+        const html = renderDocRows(rows || []);
+        if (type === "all") {
+            const assetHtml = await searchAssets(kw, "all");
+            html.push(...assetHtml.slice(0, 4));
+        }
+        setHTML(host, html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的内容</div>`);
     } catch (e) {
-        setHTML("syfe-extra-search-results", `<div class="syfe-start__dash-empty">搜索失败：${esc((e as Error)?.message || e)}</div>`);
+        setHTML(host, `<div class="syfe-start__dash-empty">搜索失败：${esc((e as Error)?.message || e)}</div>`);
     }
 }
 
@@ -619,6 +763,7 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     if (!field) return false;
     const key = field.dataset.extraField || "";
     if (key === "search") writeLS(LS.search, field.value);
+    else if (key === "searchEngine") writeLS(LS.searchEngine, field.value);
     else if (key === "dailyFolder") writeLS(LS.dailyFolder, field.value);
     else if (key === "dict") writeLS(LS.dict, field.value);
     else if (key === "weatherCity") writeLS(FEED_LS.weatherCity, field.value);
@@ -630,12 +775,25 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     return true;
 }
 
-export function handleHearthExtraKeydown(e: KeyboardEvent): boolean {
+export function handleHearthExtraKeydown(e: KeyboardEvent, plugin?: any): boolean {
     const target = e.target as HTMLElement | null;
     if (e.key !== "Enter") return false;
     if (target?.matches?.("[data-extra-field='search']")) {
         e.preventDefault();
-        void runSearch();
+        const input = target as HTMLInputElement;
+        const raw = (input.value || "").trim();
+        if (raw.startsWith(">") && plugin) {
+            const q = raw.slice(1).trim();
+            const cmdList = listPluginCommands(plugin);
+            const matched = q ? rankCommands(cmdList, q) : cmdList;
+            if (matched[0]) {
+                void Promise.resolve(runPluginCommand(plugin, matched[0].langKey)).then(ok => {
+                    if (!ok) showMessage(`命令「${matched[0].name}」不可执行`, 3000, "error");
+                });
+                return true;
+            }
+        }
+        void runSearch(plugin);
         return true;
     }
     if (target?.matches?.("[data-extra-field='dict']")) {
@@ -677,7 +835,43 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         return true;
     }
     if (action === "search-run") {
-        void runSearch();
+        void runSearch(plugin);
+        return true;
+    }
+    if (action === "search-type") {
+        const nextType = el.dataset.type || "all";
+        writeLS(LS.searchType, nextType);
+        document.querySelectorAll("[data-extra-action='search-type']").forEach(btn => {
+            btn.classList.toggle("is-active", (btn as HTMLElement).dataset.type === nextType);
+        });
+        void runSearch(plugin);
+        return true;
+    }
+    if (action === "search-command") {
+        const langKey = el.dataset.cmd || "";
+        if (!langKey || !plugin) return true;
+        void Promise.resolve(runPluginCommand(plugin, langKey)).then(ok => {
+            if (!ok) showMessage("命令不可执行", 3000, "error");
+        });
+        return true;
+    }
+    if (action === "search-web") {
+        const input = document.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
+        const raw = (input?.value || "").trim();
+        if (!raw) {
+            showMessage("请先输入要搜索的关键词", 2000, "info");
+            return true;
+        }
+        const sel = document.querySelector("[data-extra-field='searchEngine']") as HTMLSelectElement | null;
+        const engineId = sel?.value || readLS(LS.searchEngine, "bing");
+        const engine = SEARCH_ENGINES.find(e => e.id === engineId) || SEARCH_ENGINES[0];
+        const url = engine.url + encodeURIComponent(raw);
+        try {
+            if (typeof plugin?.openUrl === "function") plugin.openUrl(url);
+            else window.open(url, "_blank", "noopener");
+        } catch {
+            window.open(url, "_blank", "noopener");
+        }
         return true;
     }
     if (action === "daily-open") {

@@ -240,14 +240,16 @@ export function renderCockpit(ctx: ViewCtx): void {
                 </div>
 
                 <div class="syfe-cockpit__panel">
-                    <div class="syfe-cockpit__panelhead"><span>今日习惯</span><span class="syfe-pl__small">点击圆点打卡 / 取消</span></div>
+                    <div class="syfe-cockpit__panelhead"><span>今日习惯</span><span class="syfe-pl__small">点击圆点打卡 / 取消（戒除习惯为记录破戒）</span></div>
                     <div class="syfe-cockpit__rows">
                         ${habits.length ? habits.slice(0, 8).map(h => {
         const done = isHabitDoneOn(h.id, today);
+        const quit = h.kind === "quit";
+        const tip = quit ? (done ? "撤销今日破戒记录" : "记录今日破戒") : (done ? "取消今日打卡" : "今日打卡");
         return `<div class="syfe-cockpit__row">
-                            <span class="syfe-cockpit__check${done ? " is-done" : ""}" data-cockpit-habit="${escapeHTML(h.id)}" title="${done ? "取消今日打卡" : "今日打卡"}">${done ? "●" : "○"}</span>
+                            <span class="syfe-cockpit__check${done ? " is-done" : ""}" data-cockpit-habit="${escapeHTML(h.id)}" title="${tip}">${done ? "●" : "○"}</span>
                             <span class="syfe-cockpit__rowtitle">${escapeHTML(h.icon)} ${escapeHTML(h.name)}</span>
-                            <span class="syfe-pl__small">🔥 ${habitStreak(h)} 天</span>
+                            <span class="syfe-pl__small">${quit ? `🚫 无破戒 ${habitStreak(h)} 天` : `🔥 ${habitStreak(h)} 天`}</span>
                         </div>`;
     }).join("") : `<div class="syfe-cockpit__empty">还没有习惯，可在「习惯」视图创建</div>`}
                     </div>

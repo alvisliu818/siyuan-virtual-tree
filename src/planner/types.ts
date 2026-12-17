@@ -18,6 +18,8 @@ export type HabitFreq = "daily" | "weekly" | "monthly";
 export interface Habit {
     id: string;
     name: string;
+    /** 习惯类型：do=养成(打卡完成) / quit=戒除(记录破戒，连续无破戒天数) */
+    kind?: "do" | "quit";
     /** emoji 或单字,不用 SVG(侧栏小空间里 emoji 渲染成本最低) */
     icon: string;
     /** 主题十六进制色,用于进度环与热力图 */
@@ -384,11 +386,21 @@ export interface WorkoutSession {
     createdAt: number;
 }
 
+export interface ActiveWorkoutTimer {
+    split: string;
+    /** 开始（或最近一次继续）的时间戳 */
+    startedAt: number;
+    /** 暂停前累计秒数 */
+    accumulatedSec: number;
+    paused: boolean;
+}
+
 export interface FitnessData {
     version: 1;
     splits: FitnessSplit[];
     exercises: FitnessExercise[];
     workouts: WorkoutSession[];
+    activeWorkoutTimer?: ActiveWorkoutTimer | null;
 }
 
 // ==== 营养记录（Momentum Nutrition 按功能并入规划器） ====
@@ -462,6 +474,7 @@ export function createDefaultFitnessData(): FitnessData {
         splits: DEFAULT_FITNESS_SPLITS.map(s => ({...s})),
         exercises: [],
         workouts: [],
+        activeWorkoutTimer: null,
     };
 }
 

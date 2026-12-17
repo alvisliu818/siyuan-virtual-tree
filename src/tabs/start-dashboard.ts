@@ -6,6 +6,7 @@
 // 数据来自内核 SQL（blocks 表），不读文件、不建索引；Hearth 的布局编辑器、
 // 40 张卡与 26 个集成不迁（依赖 Obsidian 的 Dataview/Git/Jira 数据源）。
 import {querySQL} from "../api/file";
+import {confirm, Dialog, showMessage} from "siyuan";
 import {openSiyuanDoc, openEntry} from "../components/entry-menu";
 import {openDailyLogDialog} from "../components/daily-log-dialog";
 import {getFavorites} from "../start-page";
@@ -38,7 +39,7 @@ interface DashStats {
     todayNew: number;
     todayUpdated: number;
     recent: Array<{id: string; title: string; hpath: string; updated: string}>;
-    /** 近 12 周每日新建文档数，用于活动热力图 */
+    /** 近一年每日新建文档数，用于活动热力图 */
     activity: Array<{day: string; count: number}>;
     /** 全库内容块按类型统计（p 段落 / h 标题 / i 列表项 / c 代码块 / t 表格等） */
     blocksByType: Record<string, number>;
@@ -624,8 +625,8 @@ function heatmapHTML(stats: DashStats | null): string {
     const today = new Date();
     const end = new Date(today.getFullYear(), today.getMonth(), today.getDate());
     const start = new Date(end);
-    start.setDate(start.getDate() - 83);
-    // 从周一开始，列才是完整的“周”
+    start.setDate(start.getDate() - 364);
+    // 从周一开始，列才是完整的“周”（约 53 列，覆盖近一年，可横向滚动）
     const dow = (start.getDay() + 6) % 7;
     start.setDate(start.getDate() - dow);
     const cells: string[] = [];
@@ -752,6 +753,8 @@ async function loadDashboardTasks(plugin: any): Promise<void> {
 }
 
 const DASH_LAYOUT_STORAGE = "syfe-dashboard-layout-v1";
+const DASH_FREE_STORAGE = "syfe-dashboard-free-v1";
+const DASH_PANELS_STORAGE = "syfe-dashboard-panels-v1";
 
 interface DashLayoutItem {
     key: string;
@@ -904,14 +907,14 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {
         key: "heat",
         title: "活动热力图",
-        hint: "近 12 周新建文档",
+        hint: "近一年新建文档（可横向滚动）",
         wide: true,
         body: () => `<div id="syfe-dash-heat">${heatmapHTML(cached)}</div>`,
     },
     // —— Hearth 扩展卡片（0.7.0：21 → 41 张） ——
     {key: "folders", title: "文件夹", hint: "按顶层目录浏览", body: (p) => extraCardHTML("folders", p)},
     {key: "bookmarks", title: "书签", hint: "网页书签快速打开", body: (p) => extraCardHTML("bookmarks", p)},
-    {key: "search", title: "搜索", hint: "全库文档标题 / 内容", wide: true, body: (p) => extraCardHTML("search", p)},
+    {key: "search", title: "搜索", hint: "文档 / 附件 · #标签 · key:value · >命令", wide: true, body: (p) => extraCardHTML("search", p)},
     {key: "daily", title: "今日笔记", hint: "打开 / 创建今日日记", body: (p) => extraCardHTML("daily", p)},
     {key: "periodic", title: "周期笔记", hint: "本周 / 本月笔记", body: (p) => extraCardHTML("periodic", p)},
     {key: "links", title: "双链", hint: "引用与反链统计", body: (p) => extraCardHTML("links", p)},
@@ -935,61 +938,177 @@ function defaultDashLayout(): DashLayoutItem[] {
     return DASH_CARD_DEFS.map(def => ({key: def.key, hidden: false, wide: !!def.wide}));
 }
 
-function loadDashLayout(): DashLayoutItem[] {
+function normalizeLayoutItems(saved: any): DashLayoutItem[] {
+    const list = Array.isArray(saved) ? saved : [];
+    const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
+    const out: DashLayoutItem[] = [];
+    const seen = new Set<string>();
+    for (const item of list) {
+        const key = String(item?.key || "");
+        const def = byKey.get(key);
+        if (!def || seen.has(key)) continue;
+        seen.add(key);
+        const wide = typeof item?.wide === "boolean" ? item.wide : !!def.wide;
+        out.push({key, hidden: item?.hidden === true, wide});
+    }
+    for (const def of DASH_CARD_DEFS) {
+        if (!seen.has(def.key)) out.push({key: def.key, hidden: false, wide: !!def.wide});
+    }
+    return out;
+}
+
+function loadLegacyLayout(): DashLayoutItem[] {
     try {
         const raw = JSON.parse(localStorage.getItem(DASH_LAYOUT_STORAGE) || "null");
-        const saved = Array.isArray(raw?.cards) ? raw.cards : [];
-        const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
-        const out: DashLayoutItem[] = [];
-        const seen = new Set<string>();
-        for (const item of saved) {
-            const key = String(item?.key || "");
-            const def = byKey.get(key);
-            if (!def || seen.has(key)) continue;
-            seen.add(key);
-            const wide = typeof item?.wide === "boolean" ? item.wide : !!def.wide;
-            out.push({key, hidden: item?.hidden === true, wide});
-        }
-        for (const def of DASH_CARD_DEFS) {
-            if (!seen.has(def.key)) out.push({key: def.key, hidden: false, wide: !!def.wide});
-        }
-        return out;
+        return normalizeLayoutItems(raw?.cards);
     } catch {
         return defaultDashLayout();
     }
 }
-
-const DASH_FREE_STORAGE = "syfe-dashboard-free-v1";
 
 interface FreeLayoutState {
     enabled: boolean;
     positions: Record<string, {x: number; y: number}>;
 }
 
-function loadFreeState(): FreeLayoutState {
-    try {
-        const raw = JSON.parse(localStorage.getItem(DASH_FREE_STORAGE) || "null");
-        const positions: Record<string, {x: number; y: number}> = {};
-        if (raw && typeof raw.positions === "object" && raw.positions) {
-            for (const key of Object.keys(raw.positions)) {
-                const p = raw.positions[key];
-                if (p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))) {
-                    positions[key] = {x: Number(p.x), y: Number(p.y)};
-                }
+function normalizeFreeState(raw: any): FreeLayoutState {
+    const positions: Record<string, {x: number; y: number}> = {};
+    if (raw && typeof raw.positions === "object" && raw.positions) {
+        for (const key of Object.keys(raw.positions)) {
+            const p = raw.positions[key];
+            if (p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))) {
+                positions[key] = {x: Number(p.x), y: Number(p.y)};
             }
         }
-        return {enabled: raw?.enabled === true, positions};
-    } catch {
-        return {enabled: false, positions: {}};
     }
+    return {enabled: raw?.enabled === true, positions};
 }
 
-function saveFreeState(st: FreeLayoutState): void {
+interface DashPanel {
+    id: string;
+    name: string;
+    cards: DashLayoutItem[];
+    free: FreeLayoutState;
+}
+
+interface DashPanelsState {
+    activeId: string;
+    panels: DashPanel[];
+}
+
+function panelId(): string {
+    return `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function loadPanelsState(): DashPanelsState {
     try {
-        localStorage.setItem(DASH_FREE_STORAGE, JSON.stringify(st));
+        const raw = JSON.parse(localStorage.getItem(DASH_PANELS_STORAGE) || "null");
+        const panels: DashPanel[] = [];
+        if (Array.isArray(raw?.panels)) {
+            for (const p of raw.panels) {
+                if (!p || typeof p !== "object") continue;
+                const id = String(p.id || "").trim();
+                if (!id || panels.some(x => x.id === id)) continue;
+                const rawName = String(p.name || "").trim();
+                panels.push({
+                    id,
+                    name: (rawName || "未命名面板").slice(0, 30),
+                    cards: normalizeLayoutItems(p.cards),
+                    free: normalizeFreeState(p.free),
+                });
+            }
+        }
+        if (panels.length) {
+            const activeId = panels.some(p => p.id === raw?.activeId) ? String(raw.activeId) : panels[0].id;
+            return {activeId, panels};
+        }
+    } catch {
+        // 损坏时从旧单面板存储迁移
+    }
+    const legacyLayout = loadLegacyLayout();
+    let legacyFree: FreeLayoutState = {enabled: false, positions: {}};
+    try {
+        legacyFree = normalizeFreeState(JSON.parse(localStorage.getItem(DASH_FREE_STORAGE) || "null"));
     } catch {
         // ignore
     }
+    return {
+        activeId: "default",
+        panels: [{id: "default", name: "默认面板", cards: legacyLayout, free: legacyFree}],
+    };
+}
+
+function savePanelsState(st: DashPanelsState): void {
+    try {
+        localStorage.setItem(DASH_PANELS_STORAGE, JSON.stringify(st));
+    } catch {
+        // localStorage 不可用时仅在当前页面生效
+    }
+}
+
+function activeDashPanel(st: DashPanelsState = loadPanelsState()): DashPanel {
+    return st.panels.find(p => p.id === st.activeId) || st.panels[0];
+}
+
+function loadDashLayout(): DashLayoutItem[] {
+    return activeDashPanel().cards;
+}
+
+function loadFreeState(): FreeLayoutState {
+    return activeDashPanel().free;
+}
+
+function saveFreeState(st: FreeLayoutState): void {
+    const panels = loadPanelsState();
+    activeDashPanel(panels).free = normalizeFreeState(st);
+    savePanelsState(panels);
+}
+
+function rerenderDashboardSection(plugin?: any): void {
+    const section = document.querySelector('.syfe-start__section[data-section="dashboard"]') as HTMLElement | null;
+    if (!section) return;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = startDashboardSectionHTML(plugin);
+    const next = tmp.firstElementChild as HTMLElement | null;
+    if (!next) return;
+    section.replaceWith(next);
+    const dash = next.querySelector(".syfe-start__dash") as HTMLElement | null;
+    if (dash) applyFreeLayout(dash, loadFreeState());
+    void refreshHearthExtraCards(plugin);
+}
+
+function askPanelName(title: string, initial: string, onOk: (name: string) => void): void {
+    const dialog = new Dialog({
+        title,
+        width: "380px",
+        content: `<div class="b3-dialog__content">
+            <input class="b3-text-field fn__block" id="syfe-dash-panel-name" maxlength="30" value="${esc(initial)}" placeholder="面板名称">
+        </div>
+        <div class="b3-dialog__action">
+            <button class="b3-button b3-button--cancel" data-panel-cancel>取消</button>
+            <button class="b3-button b3-button--text" data-panel-ok>确定</button>
+        </div>`,
+    });
+    const input = dialog.element.querySelector("#syfe-dash-panel-name") as HTMLInputElement | null;
+    const submit = () => {
+        const name = (input?.value || "").trim().slice(0, 30);
+        if (!name) {
+            showMessage("面板名称不能为空", 2000, "error");
+            return;
+        }
+        dialog.destroy();
+        onOk(name);
+    };
+    dialog.element.querySelector("[data-panel-cancel]")?.addEventListener("click", () => dialog.destroy());
+    dialog.element.querySelector("[data-panel-ok]")?.addEventListener("click", submit);
+    input?.addEventListener("keydown", (e: KeyboardEvent) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            submit();
+        }
+    });
+    input?.focus();
+    input?.select();
 }
 
 function updateFreeDashHeight(dash: HTMLElement): void {
@@ -1063,12 +1182,27 @@ function saveDashLayoutFromDom(): void {
             wide: card.dataset.wide === "true",
         }))
         .filter(item => !!item.key);
-    try {
-        localStorage.setItem(DASH_LAYOUT_STORAGE, JSON.stringify({version: 1, cards: layout}));
-    } catch {
-        // localStorage 不可用时仅在当前页面生效
-    }
+    const panels = loadPanelsState();
+    activeDashPanel(panels).cards = layout;
+    savePanelsState(panels);
     if (root.classList.contains("is-free")) applyFreeLayout(root as HTMLElement, loadFreeState());
+}
+
+function dashPanelsHTML(): string {
+    const st = loadPanelsState();
+    const active = activeDashPanel(st);
+    const options = st.panels
+        .map(p => `<option value="${esc(p.id)}"${p.id === active.id ? " selected" : ""}>${esc(p.name)}</option>`)
+        .join("");
+    const del = st.panels.length > 1
+        ? `<button type="button" class="b3-button b3-button--text" data-dash-action="panel-delete" title="删除当前面板">🗑</button>`
+        : "";
+    return `<span class="syfe-dash-panels">
+        <select class="b3-select syfe-dash-panel-select" data-dash-panel-select title="切换仪表盘面板">${options}</select>
+        <button type="button" class="b3-button b3-button--text" data-dash-action="panel-add" title="新建面板">＋</button>
+        <button type="button" class="b3-button b3-button--text" data-dash-action="panel-rename" title="重命名当前面板">✎</button>
+        ${del}
+    </span>`;
 }
 
 function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any): string {
@@ -1120,6 +1254,7 @@ export function startDashboardSectionHTML(plugin?: any): string {
             <svg><use xlink:href="#iconCalendar"></use></svg>
             <span>今日概览</span>
             <span class="syfe-start__count">${new Date().toLocaleDateString("zh-CN")}</span>
+            ${dashPanelsHTML()}
             <span class="syfe-dash-layout-actions">
                 <button class="b3-button b3-button--text syfe-dash-layout-reset" data-dash-action="layout-reset" hidden>恢复默认</button>
                 <button class="b3-button b3-button--text syfe-dash-free-btn" data-dash-action="layout-free" title="自由画布：卡片可任意拖拽定位">自由画布</button>
@@ -1137,7 +1272,7 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
     try {
         const day = todayStamp();
         const cutoffDate = new Date();
-        cutoffDate.setDate(cutoffDate.getDate() - 90);
+        cutoffDate.setDate(cutoffDate.getDate() - 370);
         const cutoff = dayStampOf(cutoffDate);
         const monthStart = `${day.slice(0, 6)}01`;
         const nowDate = new Date();
@@ -1391,12 +1526,22 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
         }
     });
     root.addEventListener("keydown", (e: KeyboardEvent) => {
-        if (handleHearthExtraKeydown(e)) return;
+        if (handleHearthExtraKeydown(e, plugin)) return;
         const target = e.target as HTMLElement | null;
         if (!target?.matches?.("[data-dash-query-input]")) return;
         if (e.key !== "Enter") return;
         e.preventDefault();
         void runDashboardQuery(plugin);
+    });
+    root.addEventListener("change", (e: Event) => {
+        const target = e.target as HTMLElement | null;
+        const select = target?.closest?.("[data-dash-panel-select]") as HTMLSelectElement | null;
+        if (!select) return;
+        const st = loadPanelsState();
+        if (!st.panels.some(p => p.id === select.value)) return;
+        st.activeId = select.value;
+        savePanelsState(st);
+        rerenderDashboardSection(plugin);
     });
 }
 
@@ -1406,6 +1551,42 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
     const actionEl = (e.target as HTMLElement).closest("[data-dash-action]") as HTMLElement | null;
     if (actionEl) {
         const action = actionEl.dataset.dashAction || "";
+        if (action === "panel-add") {
+            const st = loadPanelsState();
+            askPanelName("新建面板", `面板 ${st.panels.length + 1}`, name => {
+                const cur = loadPanelsState();
+                const id = panelId();
+                cur.panels.push({id, name, cards: defaultDashLayout(), free: {enabled: false, positions: {}}});
+                cur.activeId = id;
+                savePanelsState(cur);
+                rerenderDashboardSection(plugin);
+            });
+            return true;
+        }
+        if (action === "panel-rename") {
+            const active = activeDashPanel();
+            askPanelName("重命名面板", active.name, name => {
+                const cur = loadPanelsState();
+                activeDashPanel(cur).name = name;
+                savePanelsState(cur);
+                rerenderDashboardSection(plugin);
+            });
+            return true;
+        }
+        if (action === "panel-delete") {
+            const st = loadPanelsState();
+            if (st.panels.length <= 1) return true;
+            const active = activeDashPanel(st);
+            confirm("删除面板", `确定删除面板「${active.name}」吗？`, () => {
+                const cur = loadPanelsState();
+                if (cur.panels.length <= 1) return;
+                cur.panels = cur.panels.filter(p => p.id !== active.id);
+                if (!cur.panels.some(p => p.id === cur.activeId)) cur.activeId = cur.panels[0].id;
+                savePanelsState(cur);
+                rerenderDashboardSection(plugin);
+            });
+            return true;
+        }
         if (action === "layout-free") {
             const section = actionEl.closest(".syfe-start__section");
             const dash = section?.querySelector(".syfe-start__dash") as HTMLElement | null;
@@ -1470,7 +1651,9 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
                 root.appendChild(card);
             }
             try {
-                localStorage.removeItem(DASH_FREE_STORAGE);
+                const panels = loadPanelsState();
+                activeDashPanel(panels).free = {enabled: false, positions: {}};
+                savePanelsState(panels);
             } catch {
                 // ignore
             }

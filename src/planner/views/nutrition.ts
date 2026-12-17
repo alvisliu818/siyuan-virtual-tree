@@ -18,7 +18,14 @@ import {barChartSVG, donutChartSVG, donutLegendHTML, ringProgressSVG} from "../.
 import {FoodSearchResult, searchFoods} from "../../utils/food-search";
 
 let nutDate = todayKey();
+let nutMonth = todayKey().slice(0, 7);
 let nutMeal = "breakfast";
+
+function shiftMonth(monthKey: string, delta: number): string {
+    const [y, m] = monthKey.split("-").map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
 
 function dayTotals(nutrition: ReturnType<typeof getNutrition>, date: string): {cal: number; protein: number; carbs: number} {
     let cal = 0, protein = 0, carbs = 0;
@@ -49,6 +56,7 @@ export function renderNutrition(ctx: ViewCtx): void {
     const {plugin, container} = ctx;
     const nutrition = getNutrition();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(nutDate)) nutDate = todayKey();
+    if (!/^\d{4}-\d{2}$/.test(nutMonth)) nutMonth = nutDate.slice(0, 7);
     if (!nutrition.plans.some(p => p.id === nutMeal)) nutMeal = nutrition.plans[0]?.id || "breakfast";
     const today = todayKey();
     const t = nutrition.targets;
@@ -69,6 +77,53 @@ export function renderNutrition(ctx: ViewCtx): void {
     const last3 = [addDays(today, -2), addDays(today, -1), today];
     const last7 = Array.from({length: 7}, (_, i) => addDays(today, i - 6));
     const trendPoints = last7.map(d => ({label: d.slice(5), value: dayTotals(nutrition, d).cal}));
+
+    // —— 热量月历（Momentum Nutrition 热量日历按功能并入） ——
+    const [ncY, ncM] = nutMonth.split("-").map(Number);
+    const ncDays = new Date(ncY, ncM, 0).getDate();
+    const ncFirstDow = new Date(ncY, ncM - 1, 1).getDay();
+    const ncLead = (ncFirstDow + 6) % 7;
+    const ncCells: string[] = [];
+    for (let i = 0; i < ncLead; i++) ncCells.push(`<span class="syfe-nut__calcell is-blank"></span>`);
+    let ncRecorded = 0;
+    let ncOver = 0;
+    for (let d = 1; d <= ncDays; d++) {
+        const key = `${nutMonth}-${String(d).padStart(2, "0")}`;
+        const cal = dayTotals(nutrition, key).cal;
+        const has = cal > 0;
+        const over = cal > t.calories;
+        if (has) ncRecorded++;
+        if (over) ncOver++;
+        const pct = Math.min(1, cal / Math.max(1, t.calories));
+        const bg = has
+            ? over
+                ? `background:rgba(224,49,49,${(0.2 + 0.42 * pct).toFixed(2)})`
+                : `background:rgba(240,140,0,${(0.14 + 0.5 * pct).toFixed(2)})`
+            : "";
+        const cls = ["syfe-nut__calcell"];
+        if (key === today) cls.push("is-today");
+        if (key === nutDate) cls.push("is-selected");
+        if (has) cls.push("has-cal");
+        if (over) cls.push("is-over");
+        const title = `${key}${has ? ` · ${cal} kcal${over ? "（超出目标）" : ""}` : " · 无记录"}`;
+        ncCells.push(`<button type="button" class="${cls.join(" ")}" data-nut-mday="${key}" title="${title}" style="${bg}">
+            <span class="syfe-nut__calday">${d}</span>${has ? `<span class="syfe-nut__calval">${cal}</span>` : ""}
+        </button>`);
+    }
+    const calorieCalendarHTML = `<div class="syfe-nut__panel syfe-nut__calpanel">
+        <div class="syfe-nut__panelhead">
+            <span>热量月历 · ${ncY} 年 ${ncM} 月</span>
+            <span class="syfe-nut__calnav">
+                <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-nut-mnav="-1">‹ 上月</button>
+                <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-nut-mnav="today">本月</button>
+                <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-nut-mnav="1">下月 ›</button>
+                <span class="syfe-pl__small">已记录 ${ncRecorded} 天${ncOver ? ` · 超标 ${ncOver} 天` : ""}</span>
+            </span>
+        </div>
+        <div class="syfe-nut__calweek">${["一", "二", "三", "四", "五", "六", "日"].map(x => `<span>${x}</span>`).join("")}</div>
+        <div class="syfe-nut__calmonth">${ncCells.join("")}</div>
+        <div class="syfe-pl__small syfe-nut__calhint">颜色越深热量越高，红色表示超出目标 ${t.calories} kcal；点击日期切换到当天记录</div>
+    </div>`;
 
     const ringCard = (label: string, value: number, max: number, unit: string, color: string, sub: string) => `
         <div class="syfe-nut__card">
@@ -126,6 +181,8 @@ export function renderNutrition(ctx: ViewCtx): void {
                 <div class="syfe-nut__waterbar"><i style="width:${Math.min(100, Math.round((selWater / Math.max(1, t.waterMl)) * 100))}%"></i></div>
             </div>
         </div>
+
+        ${calorieCalendarHTML}
 
         <div class="syfe-nut__panel">
             <div class="syfe-nut__panelhead"><span>每日餐单</span><span class="syfe-pl__small">点卡片选择下方餐次；勾选条目后可一键记到所选日期</span></div>
@@ -234,17 +291,20 @@ function bindNutritionEvents(ctx: ViewCtx): void {
         const v = (ev.target as HTMLInputElement).value;
         if (/^\d{4}-\d{2}-\d{2}$/.test(v)) {
             nutDate = v;
+            nutMonth = v.slice(0, 7);
             refresh();
         }
     });
     container.querySelectorAll("[data-nut-datedelta]").forEach(btn => {
         btn.addEventListener("click", () => {
             nutDate = addDays(nutDate, Number((btn as HTMLElement).dataset.nutDatedelta) || 0);
+            nutMonth = nutDate.slice(0, 7);
             refresh();
         });
     });
     q("[data-nut-today]")?.addEventListener("click", () => {
         nutDate = todayKey();
+        nutMonth = nutDate.slice(0, 7);
         refresh();
     });
     container.querySelectorAll("[data-nut-day]").forEach(btn => {
@@ -252,9 +312,24 @@ function bindNutritionEvents(ctx: ViewCtx): void {
             const d = (btn as HTMLElement).dataset.nutDay;
             if (d) {
                 nutDate = d;
+                nutMonth = d.slice(0, 7);
                 refresh();
             }
         });
+    });
+    container.querySelectorAll("[data-nut-mnav]").forEach(btn => {
+        btn.addEventListener("click", () => {
+            const delta = (btn as HTMLElement).dataset.nutMnav || "";
+            nutMonth = delta === "today" ? todayKey().slice(0, 7) : shiftMonth(nutMonth, Number(delta) || 0);
+            refresh();
+        });
+    });
+    container.querySelector(".syfe-nut__calmonth")?.addEventListener("click", (ev) => {
+        const cell = (ev.target as HTMLElement).closest("[data-nut-mday]") as HTMLElement | null;
+        if (!cell?.dataset.nutMday) return;
+        nutDate = cell.dataset.nutMday;
+        nutMonth = nutDate.slice(0, 7);
+        refresh();
     });
 
     q("#nut-meal")?.addEventListener("change", (ev) => {
