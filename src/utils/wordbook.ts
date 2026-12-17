@@ -29,6 +29,40 @@ interface WordbookData {
 let plugin: Plugin | null = null;
 let data: WordbookData = {version: 1, entries: []};
 let saveTimer: number | undefined;
+let revision = 0;
+const changeListeners = new Set<(revision: number) => void>();
+
+export function getWordbookRevision(): number {
+    return revision;
+}
+
+/** 订阅生词本变化(增删改/复习/加载完成),返回取消订阅函数;编辑器生词高亮用。 */
+export function subscribeWordbook(listener: (revision: number) => void): () => void {
+    changeListeners.add(listener);
+    return () => changeListeners.delete(listener);
+}
+
+function notifyWordbookChange(): void {
+    revision += 1;
+    for (const listener of changeListeners) {
+        try {
+            listener(revision);
+        } catch { /* 单个订阅者出错不影响其他编辑器刷新 */ }
+    }
+}
+
+export type WordHighlightLevel = 0 | 1 | 2 | 3;
+
+/**
+ * 生词高亮分级:0 陌生(红) / 1 渐熟(黄) / 2 熟悉(绿) / 3 已掌握(不高亮)。
+ * 按 SM-2 现有复习进度推导,不额外引入字段,老数据直接可用。
+ */
+export function wordHighlightLevel(entry: WordbookEntry): WordHighlightLevel {
+    if (entry.reps <= 0) return 0;
+    if (entry.reps === 1) return 1;
+    if (entry.reps <= 3) return 2;
+    return 3;
+}
 
 function normalizeWord(raw: unknown): string {
     if (typeof raw !== "string") return "";
@@ -99,6 +133,7 @@ export function initWordbook(p: Plugin): Promise<void> {
         } catch {
             data = {version: 1, entries: []};
         }
+        notifyWordbookChange();
     })();
 }
 
@@ -137,6 +172,7 @@ export function addWordbookEntry(input: NewWordbookEntry): WordbookEntry | null 
         if (input.definition) existing.definition = cleanText(input.definition) || existing.definition;
         if (input.context) existing.context = cleanText(input.context, 800) || undefined;
         scheduleSave();
+        notifyWordbookChange();
         return existing;
     }
     const now = Date.now();
@@ -155,6 +191,7 @@ export function addWordbookEntry(input: NewWordbookEntry): WordbookEntry | null 
     data.entries.unshift(entry);
     if (data.entries.length > MAX_ENTRIES) data.entries.length = MAX_ENTRIES;
     scheduleSave();
+    notifyWordbookChange();
     return entry;
 }
 
@@ -164,6 +201,7 @@ export function removeWordbookEntry(word: string): boolean {
     if (index < 0) return false;
     data.entries.splice(index, 1);
     scheduleSave();
+    notifyWordbookChange();
     return true;
 }
 
@@ -217,6 +255,7 @@ export function updateWordbookEntry(word: string, patch: WordbookPatch): Wordboo
     if (patch.definition !== undefined) entry.definition = cleanText(patch.definition) || "(没有保存释义)";
     if (patch.context !== undefined) entry.context = cleanText(patch.context, 800) || undefined;
     scheduleSave();
+    notifyWordbookChange();
     return entry;
 }
 
@@ -282,5 +321,6 @@ export function reviewWordbookEntry(word: string, quality: number): WordbookEntr
         entry.due = now + entry.interval * 86400000;
     }
     scheduleSave();
+    notifyWordbookChange();
     return entry;
 }

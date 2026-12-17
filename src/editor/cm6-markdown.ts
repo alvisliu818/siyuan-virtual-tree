@@ -28,6 +28,8 @@ import {cm6PropertiesField, preloadCm6Katex} from "./cm6-render";
 import {mdParserExtensions} from "./cm6-inline";
 import {cm6LiveMarkdownExtensions} from "./cm6-live-markdown";
 import {cm6SelectionBubble} from "./cm6-selection-bubble";
+import {cm6DictSelectionMenu} from "./cm6-dict-actions";
+import {cm6WordHighlight} from "./cm6-word-highlight";
 import {cm6LineMenu, listBackspaceCommand, listIndentCommand, moveBlockCommand} from "./cm6-line-menu";
 import {cm6BlockPreview} from "./cm6-block-preview";
 import {cm6FoldAnywhere} from "./cm6-fold";
@@ -1060,8 +1062,12 @@ export function createCm6MarkdownEditor(
                 resolveImageSrc: opts.resolveImageSrc,
                 onOpenLink: opts.onOpenLink,
             }),
-            // 选中气泡工具条:选中文本浮出格式按钮(只读态内部早退)
+            // 选中气泡工具条:选中文本浮出格式按钮 + 划词查词/加入生词本(只读态仅保留划词动作)
             cm6SelectionBubble(),
+            // 选区右键菜单:查词 / 加入生词本
+            cm6DictSelectionMenu(),
+            // 生词高亮:按生词本复习进度给可见范围内的单词/短语标色
+            cm6WordHighlight(),
             // 行级菜单:gutter 悬浮 ⋮ 手柄 + 行上下文操作(只读态内部早退)
             cm6LineMenu(),
             // [[ 混合补全(文件 + 思源块)+ (( 思源块引用补全(override = 本编辑器仅有的
