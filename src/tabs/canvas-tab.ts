@@ -141,6 +141,75 @@ function persistCanvasTemplates(list: CanvasNodeTemplate[]): void {
     }
 }
 
+interface CanvasUiSettings {
+    textWidth: number;
+    textHeight: number;
+    fileWidth: number;
+    fileHeight: number;
+    defaultTextColor: string;
+    defaultEdgeColor: string;
+    inheritEdgeColor: boolean;
+    defaultEdgeDirection: "uni" | "bi" | "none";
+    cornerRadius: number;
+    autoResizeMaxHeight: number;
+    autoResizeSnapGrid: boolean;
+}
+
+const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
+const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
+    textWidth: 220,
+    textHeight: 110,
+    fileWidth: 260,
+    fileHeight: 160,
+    defaultTextColor: "",
+    defaultEdgeColor: "",
+    inheritEdgeColor: false,
+    defaultEdgeDirection: "uni",
+    cornerRadius: 14,
+    autoResizeMaxHeight: -1,
+    autoResizeSnapGrid: false,
+};
+
+function loadCanvasUiSettings(): CanvasUiSettings {
+    try {
+        const raw = JSON.parse(localStorage.getItem(CANVAS_UI_SETTINGS_KEY) || "null");
+        if (!raw || typeof raw !== "object") return {...DEFAULT_CANVAS_UI_SETTINGS};
+        const clampDim = (v: any, fallback: number) => {
+            const n = Number(v);
+            return Number.isFinite(n) ? Math.max(60, Math.min(2000, Math.round(n))) : fallback;
+        };
+        const color = (v: any, fallback: string) => COLOR_PRESETS.some((c) => c.id === v) ? String(v) : fallback;
+        const dir = raw.defaultEdgeDirection === "bi" || raw.defaultEdgeDirection === "none" || raw.defaultEdgeDirection === "uni" ? raw.defaultEdgeDirection : DEFAULT_CANVAS_UI_SETTINGS.defaultEdgeDirection;
+        const maxH = Number(raw.autoResizeMaxHeight);
+        return {
+            textWidth: clampDim(raw.textWidth, DEFAULT_CANVAS_UI_SETTINGS.textWidth),
+            textHeight: clampDim(raw.textHeight, DEFAULT_CANVAS_UI_SETTINGS.textHeight),
+            fileWidth: clampDim(raw.fileWidth, DEFAULT_CANVAS_UI_SETTINGS.fileWidth),
+            fileHeight: clampDim(raw.fileHeight, DEFAULT_CANVAS_UI_SETTINGS.fileHeight),
+            defaultTextColor: color(raw.defaultTextColor, ""),
+            defaultEdgeColor: color(raw.defaultEdgeColor, ""),
+            inheritEdgeColor: !!raw.inheritEdgeColor,
+            defaultEdgeDirection: dir,
+            cornerRadius: Number.isFinite(Number(raw.cornerRadius)) ? Math.max(0, Math.min(40, Math.round(Number(raw.cornerRadius)))) : DEFAULT_CANVAS_UI_SETTINGS.cornerRadius,
+            autoResizeMaxHeight: Number.isFinite(maxH) && maxH > 0 ? Math.max(48, Math.min(2000, Math.round(maxH))) : -1,
+            autoResizeSnapGrid: !!raw.autoResizeSnapGrid,
+        };
+    } catch {
+        return {...DEFAULT_CANVAS_UI_SETTINGS};
+    }
+}
+
+const CANVAS_UI_BASE_SETTINGS: CanvasUiSettings = {...DEFAULT_CANVAS_UI_SETTINGS};
+
+function persistCanvasUiSettings(next: CanvasUiSettings): void {
+    canvasUiSettings = {...next};
+    try {
+        localStorage.setItem(CANVAS_UI_SETTINGS_KEY, JSON.stringify(canvasUiSettings));
+    } catch {
+        // 仅当前会话生效
+    }
+}
+
 const COLOR_PRESETS: {id: string; label: string; color: string}[] = [
     {id: "", label: "默认", color: ""},
     {id: "1", label: "红", color: "#fb464c"},
@@ -150,6 +219,8 @@ const COLOR_PRESETS: {id: string; label: string; color: string}[] = [
     {id: "5", label: "青", color: "#53dfdd"},
     {id: "6", label: "紫", color: "#a882ff"},
 ];
+
+let canvasUiSettings: CanvasUiSettings = loadCanvasUiSettings();
 
 function escapeHtml(value: string): string {
     return String(value ?? "")
@@ -271,6 +342,14 @@ export function estimateCanvasTextHeight(node: CanvasNode): number {
         lines += Math.max(1, Math.ceil(units / unitsPerLine));
     }
     return Math.max(48, Math.min(1200, lines * 21 + 28));
+}
+
+function canvasAutoResizeHeight(node: CanvasNode): number {
+    let h = estimateCanvasTextHeight(node);
+    if (canvasUiSettings.autoResizeSnapGrid) h = Math.ceil(h / 24) * 24;
+    const maxH = canvasUiSettings.autoResizeMaxHeight;
+    if (maxH > 0) h = Math.min(h, maxH);
+    return Math.max(40, h);
 }
 
 /** 演示模式分页：有分组时每个分组一页（含中心点在组内的节点），未分组的节点各占一页。 */
@@ -514,7 +593,7 @@ function routeAStarGeometry(
     const points = simplifyRoute(rawPoints);
     if (points.length < 2) return null;
     const mid = routeMidpoint(points);
-    return {d: roundPolylinePath(points, 14), mx: mid.x, my: mid.y};
+    return {d: roundPolylinePath(points, canvasUiSettings.cornerRadius), mx: mid.x, my: mid.y};
 }
 
 function roundPolylinePath(points: Array<{x: number; y: number}>, radius: number): string {
@@ -564,11 +643,11 @@ function edgeGeometry(a: CanvasNode, b: CanvasNode, edge: CanvasEdge, obstacles?
     }
     if (shape === "astar" && obstacles && obstacles.length) {
         const routed = routeAStarGeometry(a, b, p1, p2, obstacles);
-        if (routed) return {...routed, d: roundPathD(routed.d, 14)};
+        if (routed) return {...routed, d: roundPathD(routed.d, canvasUiSettings.cornerRadius)};
     }
     if (shape === "step" || shape === "astar") {
         const stepped = stepGeometry(p1, p2);
-        return {...stepped, d: roundPathD(stepped.d, 14)};
+        return {...stepped, d: roundPathD(stepped.d, canvasUiSettings.cornerRadius)};
     }
     const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
     const k = Math.max(40, Math.min(180, dist * 0.45));
@@ -972,6 +1051,71 @@ export interface CanvasExportConfig {
     watermark: string;
 }
 
+function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSettings | null> {
+    return new Promise((resolve) => {
+        const colorOptions = (selected: string) => COLOR_PRESETS.map((c) => `<option value="${c.id}"${c.id === selected ? " selected" : ""}>${escapeHtml(c.label)}${c.color ? `（${c.color}）` : ""}</option>`).join("");
+        const dialog = new Dialog({
+            title: "画布设置",
+            content: `<div class="b3-dialog__content syfe-canvas__export-form syfe-canvas__settings-form">
+                <div class="syfe-canvas__settings-grid">
+                    <label class="syfe-canvas__export-row"><span>文本节点宽度（px）</span><input class="b3-text-field" type="number" min="60" max="2000" step="10" value="${current.textWidth}" data-role="canvas-set-text-w" /></label>
+                    <label class="syfe-canvas__export-row"><span>文本节点高度（px）</span><input class="b3-text-field" type="number" min="40" max="2000" step="10" value="${current.textHeight}" data-role="canvas-set-text-h" /></label>
+                    <label class="syfe-canvas__export-row"><span>文件节点宽度（px）</span><input class="b3-text-field" type="number" min="60" max="2000" step="10" value="${current.fileWidth}" data-role="canvas-set-file-w" /></label>
+                    <label class="syfe-canvas__export-row"><span>文件节点高度（px）</span><input class="b3-text-field" type="number" min="40" max="2000" step="10" value="${current.fileHeight}" data-role="canvas-set-file-h" /></label>
+                    <label class="syfe-canvas__export-row"><span>新建文本节点默认颜色</span><select class="b3-select" data-role="canvas-set-text-color">${colorOptions(current.defaultTextColor)}</select></label>
+                    <label class="syfe-canvas__export-row"><span>新建连线默认颜色</span><select class="b3-select" data-role="canvas-set-edge-color">${colorOptions(current.defaultEdgeColor)}</select></label>
+                    <label class="syfe-canvas__export-row"><span>新建连线方向</span>
+                        <select class="b3-select" data-role="canvas-set-edge-dir">
+                            <option value="uni"${current.defaultEdgeDirection === "uni" ? " selected" : ""}>单向（终点箭头）</option>
+                            <option value="bi"${current.defaultEdgeDirection === "bi" ? " selected" : ""}>双向箭头</option>
+                            <option value="none"${current.defaultEdgeDirection === "none" ? " selected" : ""}>无箭头</option>
+                        </select>
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>折线圆角半径（px，0 为直角）</span><input class="b3-text-field" type="number" min="0" max="40" step="1" value="${current.cornerRadius}" data-role="canvas-set-radius" /></label>
+                    <label class="syfe-canvas__export-row"><span>文本自动适应最大高度（-1 不限）</span><input class="b3-text-field" type="number" min="-1" max="2000" step="10" value="${current.autoResizeMaxHeight}" data-role="canvas-set-max-h" /></label>
+                </div>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-inherit"${current.inheritEdgeColor ? " checked" : ""} /><span>新连线继承起点节点颜色（优先于默认连线颜色）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-snap"${current.autoResizeSnapGrid ? " checked" : ""} /><span>自动适应文本高度时吸附 24px 网格</span></label>
+                <div class="syfe-canvas__settings-note">设置保存在本机，仅影响之后新建的节点、连线及文本自动适应；已有内容保持不变。</div>
+            </div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
+                <button class="b3-button b3-button--text" data-act="ok">保存</button>
+            </div>`,
+        });
+        let done = false;
+        const finish = (value: CanvasUiSettings | null) => {
+            if (done) return;
+            done = true;
+            dialog.destroy();
+            resolve(value);
+        };
+        const q = (role: string) => dialog.element.querySelector(`[data-role="${role}"]`) as HTMLInputElement | HTMLSelectElement | null;
+        const num = (role: string, fallback: number, min: number, max: number) => {
+            const n = Number(q(role)?.value);
+            return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+        };
+        dialog.element.querySelector('[data-act="cancel"]')?.addEventListener("click", () => finish(null));
+        dialog.element.querySelector('[data-act="ok"]')?.addEventListener("click", () => {
+            const maxH = num("canvas-set-max-h", current.autoResizeMaxHeight, -1, 2000);
+            const next: CanvasUiSettings = {
+                textWidth: num("canvas-set-text-w", current.textWidth, 60, 2000),
+                textHeight: Math.max(40, num("canvas-set-text-h", current.textHeight, 40, 2000)),
+                fileWidth: num("canvas-set-file-w", current.fileWidth, 60, 2000),
+                fileHeight: Math.max(40, num("canvas-set-file-h", current.fileHeight, 40, 2000)),
+                defaultTextColor: (q("canvas-set-text-color")?.value || "") as string,
+                defaultEdgeColor: (q("canvas-set-edge-color")?.value || "") as string,
+                inheritEdgeColor: !!(q("canvas-set-inherit") as HTMLInputElement | null)?.checked,
+                defaultEdgeDirection: ((q("canvas-set-edge-dir")?.value as CanvasUiSettings["defaultEdgeDirection"]) || "uni"),
+                cornerRadius: num("canvas-set-radius", current.cornerRadius, 0, 40),
+                autoResizeMaxHeight: maxH > 0 ? Math.max(48, maxH) : -1,
+                autoResizeSnapGrid: !!(q("canvas-set-snap") as HTMLInputElement | null)?.checked,
+            };
+            finish(next);
+        });
+    });
+}
+
 function openCanvasExportDialog(): Promise<CanvasExportConfig | null> {
     return new Promise((resolve) => {
         const dialog = new Dialog({
@@ -1228,6 +1372,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <button class="b3-button b3-button--text" data-canvas-act="export-options" title="打开导出设置：格式、倍率、留白、透明背景与水印">导出…</button>
         <button class="b3-button b3-button--text" data-canvas-act="copy-style" title="复制选中节点或连线的样式" disabled>复制样式</button>
         <button class="b3-button b3-button--text" data-canvas-act="paste-style" title="把复制的样式粘贴到当前选中节点或连线" disabled>粘贴样式</button>
+        <button class="b3-button b3-button--text" data-canvas-act="canvas-settings" title="画布设置：新建节点/连线默认样式、折线圆角、文本自动适应">设置</button>
         <button class="b3-button b3-button--text" data-canvas-act="save" title="保存 (Ctrl+S)">保存</button>
         <span class="syfe-canvas__dirty" data-canvas-dirty></span>
         <span class="syfe-canvas__badge">Canvas</span>
@@ -1562,7 +1707,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const commit = () => {
                     if (editingId !== node.id) return;
                     node.text = ta.value;
-                    if (node.autoResize) node.height = estimateCanvasTextHeight(node);
+                    if (node.autoResize) node.height = canvasAutoResizeHeight(node);
                     editingId = null;
                     nodeEl.classList.remove("is-editing");
                     markDirty();
@@ -1602,14 +1747,20 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         renderAll();
                     } else if (connectFrom !== node.id) {
                         const from = connectFrom;
-                        data.edges.push({
+                        const dir = canvasUiSettings.defaultEdgeDirection;
+                        const newEdge: CanvasEdge = {
                             id: newId("e"),
                             fromNode: from,
                             fromSide: "right",
                             toNode: node.id,
                             toSide: "left",
-                            toEnd: "arrow",
-                        });
+                            fromEnd: dir === "bi" ? "arrow" : "none",
+                            toEnd: dir === "none" ? "none" : "arrow",
+                        };
+                        const inherited = canvasUiSettings.inheritEdgeColor ? (nodeById(from)?.color || node.color || "") : "";
+                        const edgeColor = inherited || canvasUiSettings.defaultEdgeColor;
+                        if (edgeColor) newEdge.color = edgeColor;
+                        data.edges.push(newEdge);
                         connectFrom = null;
                         connectMode = false;
                         connectBtn.classList.remove("is-active");
@@ -1693,7 +1844,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const onUp = () => {
                     window.removeEventListener("pointermove", onMove);
                     window.removeEventListener("pointerup", onUp);
-                    if (node.type === "text" && node.autoResize) node.height = estimateCanvasTextHeight(node);
+                    if (node.type === "text" && node.autoResize) node.height = canvasAutoResizeHeight(node);
                     markDirty();
                     renderAll();
                 };
@@ -1959,8 +2110,9 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
 
             // ===== 工具栏动作 =====
             const addNode = (type: CanvasNodeType, patch: Partial<CanvasNode> = {}) => {
-                const w = patch.width ?? (type === "group" ? 420 : type === "file" ? 260 : 220);
-                const h = patch.height ?? (type === "group" ? 280 : type === "file" ? 160 : 110);
+                const cfg = canvasUiSettings;
+                const w = patch.width ?? (type === "group" ? 420 : type === "file" ? cfg.fileWidth : type === "text" ? cfg.textWidth : 220);
+                const h = patch.height ?? (type === "group" ? 280 : type === "file" ? cfg.fileHeight : type === "text" ? cfg.textHeight : 110);
                 const pos = selected.size
                     ? (() => {
                         const ns = Array.from(selected).map(nodeById).filter(Boolean) as CanvasNode[];
@@ -1970,6 +2122,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     })()
                     : centerWorld(w, h);
                 const node: CanvasNode = {id: newId("n"), type, x: snapVal(pos.x), y: snapVal(pos.y), width: w, height: h, ...patch};
+                if (type === "text" && node.color === undefined && cfg.defaultTextColor) node.color = cfg.defaultTextColor;
                 data.nodes.push(node);
                 selected = new Set([node.id]);
                 selectedEdge = null;
@@ -2764,7 +2917,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     delete node.autoResize;
                 } else {
                     node.autoResize = true;
-                    node.height = estimateCanvasTextHeight(node);
+                    node.height = canvasAutoResizeHeight(node);
                 }
                 markDirty();
                 renderAll();
@@ -3121,7 +3274,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             // ===== 顶部按钮 =====
-            const READONLY_ALLOWED_ACTS = new Set(["readonly", "fit", "focus", "lock-pan", "lock-zoom", "present", "export-png", "export-svg", "export-options", "save", "zoom-in", "zoom-out"]);
+            const READONLY_ALLOWED_ACTS = new Set(["readonly", "fit", "focus", "lock-pan", "lock-zoom", "present", "export-png", "export-svg", "export-options", "canvas-settings", "save", "zoom-in", "zoom-out"]);
             const bindAct = (name: string, fn: () => void | Promise<void>) => {
                 this.element.querySelector(`[data-canvas-act="${name}"]`)?.addEventListener("click", (e) => {
                     e.stopPropagation();
@@ -3154,7 +3307,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             bindAct("add-file", async () => {
                 const file = await pickCanvasFile(dirname(path));
                 if (!file) return;
-                addNode("file", {file, width: 280, height: 180});
+                addNode("file", {file});
             });
             bindAct("add-link", async () => {
                 const url = await promptCanvasInput("添加链接节点", "https://example.com", "");
@@ -3256,7 +3409,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             });
             bindAct("copy-style", () => copyStyleFromSelection());
             bindAct("paste-style", () => pasteStyleToSelection());
-            bindAct("save", () => void saveNow(true));
+            bindAct("canvas-settings", async () => {
+        const next = await openCanvasSettingsDialog(canvasUiSettings);
+        if (!next) return;
+        persistCanvasUiSettings(next);
+        renderAll();
+        showMessage("画布设置已保存", 1800, "info");
+    });
+    bindAct("save", () => void saveNow(true));
             edgeHighlightSel?.addEventListener("change", () => {
                 const val = edgeHighlightSel.value;
                 edgeHighlightMode = val === "incoming" || val === "outgoing" || val === "none" ? val : "all";
@@ -3409,8 +3569,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (ev.altKey) {
                     void pickCanvasFile(dirname(path)).then((file) => {
                         if (!file) return;
-                        const fw = 280;
-                        const fh = 180;
+                        const fw = canvasUiSettings.fileWidth;
+                        const fh = canvasUiSettings.fileHeight;
                         addNode("file", {
                             file,
                             x: snapVal(worldX - fw / 2),
@@ -3421,8 +3581,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     });
                     return;
                 }
-                const width = 220;
-                const height = 110;
+                const width = canvasUiSettings.textWidth;
+                const height = canvasUiSettings.textHeight;
                 const node = addNode("text", {
                     x: snapVal(worldX - width / 2),
                     y: snapVal(worldY - height / 2),
