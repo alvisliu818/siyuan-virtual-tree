@@ -24519,3 +24519,19 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
     .syfe-rssreader__main { grid-template-columns: 1fr; grid-template-rows: 150px minmax(0, 1fr); }
     .syfe-rssreader__list { border-right: none; border-bottom: 1px solid var(--b3-border-color); padding: 0 0 6px; }
 }
+
+/* 0.6.140 · 单卡面板（Hearth 3.4 Single-card dashboards）与 Terminal 键盘增强 */
+.syfe-dash-single-btn.is-active { color: var(--b3-theme-primary); font-weight: 600; }
+.syfe-dash-single-dialog select { flex: 1; min-width: 0; max-width: 100%; }
+.syfe-start__dash.is-single { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+.syfe-start__dash.is-single .syfe-start__dash-card { width: 100% !important; max-width: none !important; grid-column: 1 / -1 !important; position: relative !important; left: auto !important; top: auto !important; transform: none !important; min-height: 240px; flex: 1 1 auto; display: flex; flex-direction: column; box-sizing: border-box; }
+.syfe-start__dash.is-single .syfe-start__dash-card > * { max-width: 100%; }
+.syfe-start__dash.is-single .syfe-dash-card__resize,
+.syfe-start__dash.is-single .syfe-dash-card__drag { display: none !important; }
+.syfe-start__dash.is-single .syfe-start__dash-card-body,
+.syfe-start__dash.is-single .syfe-dash-card__content { overflow-y: auto; }
+.syfe-dash-section.is-single-card .syfe-dash-layout-btn,
+.syfe-dash-section.is-single-card .syfe-dash-free-btn { display: none; }
+@media (max-width: 700px) {
+    .syfe-start__dash.is-single .syfe-start__dash-card { min-height: 200px; }
+}
