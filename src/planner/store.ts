@@ -12,19 +12,33 @@ import {
     Checkin,
     Countdown,
     createDefaultData,
+    createDefaultFitnessData,
+    createDefaultNutritionData,
+    DEFAULT_MEAL_PLANS,
+    DEFAULT_NUTRITION_TARGETS,
+    ExerciseKind,
     FinanceData,
     FinanceEntry,
+    FitnessData,
+    FitnessExercise,
+    FitnessSplit,
     FocusSession,
     Goal,
     Habit,
     INBOX_LIST_ID,
+    MealItem,
+    MealLog,
     newId,
+    NutritionData,
+    NutritionTargets,
     PlannerData,
     PlannerSettings,
     Subtask,
     Task,
     TaskList,
     TaskStatus,
+    WorkoutExerciseLog,
+    WorkoutSession,
 } from "./types";
 import {addDays, isValidKey, todayKey} from "./dates";
 
@@ -323,6 +337,138 @@ function sanitizeFinance(raw: any): FinanceData {
     return out;
 }
 
+function sanitizeFitness(raw: any): FitnessData {
+    const out = createDefaultFitnessData();
+    if (!raw || typeof raw !== "object") return out;
+    if (Array.isArray(raw.splits)) {
+        const splits: FitnessSplit[] = [];
+        for (const s of raw.splits) {
+            if (!s || typeof s !== "object") continue;
+            const id = String(s.id || "").trim().slice(0, 12);
+            const name = String(s.name || "").trim().slice(0, 40);
+            if (!id || !name || splits.some(x => x.id === id)) continue;
+            splits.push({id, name});
+        }
+        if (splits.length) out.splits = splits;
+    }
+    const splitIds = new Set(out.splits.map(s => s.id));
+    if (Array.isArray(raw.exercises)) {
+        for (const e of raw.exercises) {
+            if (!e || typeof e !== "object") continue;
+            const name = String(e.name || "").trim().slice(0, 60);
+            if (!name) continue;
+            const split = splitIds.has(String(e.split)) ? String(e.split) : out.splits[0].id;
+            const kind: ExerciseKind = e.kind === "cardio" ? "cardio" : "strength";
+            const exercise: FitnessExercise = {
+                id: typeof e.id === "string" && e.id ? e.id : newId("fx"),
+                name,
+                split,
+                kind,
+                sets: String(e.sets || "3x10").trim().slice(0, 20) || "3x10",
+                weight: Math.max(0, Math.round(num(e.weight, 0) * 10) / 10),
+            };
+            const td = num(e.targetDistance, 0);
+            if (td > 0) exercise.targetDistance = Math.round(td * 100) / 100;
+            const tt = num(e.targetDuration, 0);
+            if (tt > 0) exercise.targetDuration = Math.round(tt);
+            out.exercises.push(exercise);
+        }
+    }
+    if (Array.isArray(raw.workouts)) {
+        for (const w of raw.workouts) {
+            if (!w || typeof w !== "object" || !isValidKey(w.date)) continue;
+            const exercises: WorkoutExerciseLog[] = [];
+            if (Array.isArray(w.exercises)) {
+                for (const we of w.exercises) {
+                    if (!we || typeof we !== "object") continue;
+                    const name = String(we.exercise || "").trim().slice(0, 60);
+                    if (!name) continue;
+                    const kind: ExerciseKind = we.kind === "cardio" ? "cardio" : "strength";
+                    const item: WorkoutExerciseLog = {exercise: name, kind};
+                    const weight = num(we.weight, 0);
+                    if (weight > 0) item.weight = Math.round(weight * 10) / 10;
+                    if (typeof we.sets === "string" && we.sets.trim()) item.sets = we.sets.trim().slice(0, 20);
+                    const distance = num(we.distance, 0);
+                    if (distance > 0) item.distance = Math.round(distance * 100) / 100;
+                    const duration = num(we.duration, 0);
+                    if (duration > 0) item.duration = Math.round(duration);
+                    if (typeof we.feel === "string" && we.feel.trim()) item.feel = we.feel.trim().slice(0, 40);
+                    exercises.push(item);
+                }
+            }
+            out.workouts.push({
+                id: typeof w.id === "string" && w.id ? w.id : newId("wk"),
+                date: w.date,
+                split: splitIds.has(String(w.split)) ? String(w.split) : out.splits[0].id,
+                duration: Math.max(0, Math.round(num(w.duration, 0))),
+                exercises,
+                note: typeof w.note === "string" ? w.note.slice(0, 200) : "",
+                createdAt: num(w.createdAt, Date.now()),
+            });
+        }
+    }
+    return out;
+}
+
+function sanitizeMealItem(raw: any): MealItem | null {
+    if (!raw || typeof raw !== "object") return null;
+    const name = String(raw.name || "").trim().slice(0, 60);
+    if (!name) return null;
+    const qty = Math.max(0, Math.round(num(raw.qty, 0)));
+    const cal = Math.max(0, Math.round(num(raw.cal, 0)));
+    const item: MealItem = {name, qty, cal};
+    const protein = num(raw.protein, 0);
+    if (protein > 0) item.protein = Math.round(protein * 10) / 10;
+    const carbs = num(raw.carbs, 0);
+    if (carbs > 0) item.carbs = Math.round(carbs * 10) / 10;
+    return item;
+}
+
+function sanitizeNutrition(raw: any): NutritionData {
+    const out = createDefaultNutritionData();
+    if (!raw || typeof raw !== "object") return out;
+    const rawPlans = Array.isArray(raw.plans) ? raw.plans : [];
+    out.plans = DEFAULT_MEAL_PLANS.map(base => {
+        const saved = rawPlans.find((p: any) => p && p.id === base.id);
+        const items = saved && Array.isArray(saved.items)
+            ? saved.items.map(sanitizeMealItem).filter(Boolean) as MealItem[]
+            : [];
+        return {...base, items};
+    });
+    const mealIds = new Set(out.plans.map(p => p.id));
+    if (Array.isArray(raw.logs)) {
+        for (const l of raw.logs) {
+            if (!l || typeof l !== "object" || !isValidKey(l.date)) continue;
+            const mealId = mealIds.has(String(l.mealId)) ? String(l.mealId) : out.plans[0].id;
+            const items = Array.isArray(l.items) ? l.items.map(sanitizeMealItem).filter(Boolean) as MealItem[] : [];
+            if (!items.length) continue;
+            out.logs.push({
+                id: typeof l.id === "string" && l.id ? l.id : newId("ml"),
+                date: l.date,
+                mealId,
+                items,
+                createdAt: num(l.createdAt, Date.now()),
+            });
+        }
+    }
+    if (raw.water && typeof raw.water === "object") {
+        for (const k of Object.keys(raw.water)) {
+            if (!isValidKey(k)) continue;
+            const v = num(raw.water[k], 0);
+            if (v > 0) out.water[k] = Math.round(v);
+        }
+    }
+    if (raw.targets && typeof raw.targets === "object") {
+        out.targets = {
+            calories: Math.max(200, Math.round(num(raw.targets.calories, DEFAULT_NUTRITION_TARGETS.calories))),
+            protein: Math.max(0, Math.round(num(raw.targets.protein, DEFAULT_NUTRITION_TARGETS.protein))),
+            carbs: Math.max(0, Math.round(num(raw.targets.carbs, DEFAULT_NUTRITION_TARGETS.carbs))),
+            waterMl: Math.max(250, Math.round(num(raw.targets.waterMl, DEFAULT_NUTRITION_TARGETS.waterMl))),
+        };
+    }
+    return out;
+}
+
 function sanitize(raw: any): PlannerData {
     const def = createDefaultData();
     if (!raw || typeof raw !== "object") return def;
@@ -347,6 +493,8 @@ function sanitize(raw: any): PlannerData {
         countdowns: Array.isArray(raw.countdowns) ? raw.countdowns.map(sanitizeCountdown).filter(Boolean) as Countdown[] : [],
         sessions: Array.isArray(raw.sessions) ? raw.sessions.map(sanitizeSession).filter(Boolean) as FocusSession[] : [],
         finance: sanitizeFinance(raw.finance),
+        fitness: sanitizeFitness(raw.fitness),
+        nutrition: sanitizeNutrition(raw.nutrition),
         notified: sanitizeNotified(raw.notified),
         timer: {
             running: bool(timer.running),
@@ -410,6 +558,10 @@ export function hasAnyData(): boolean {
         || cached.goals.length > 0
         || cached.countdowns.length > 0
         || (cached.finance?.entries?.length || 0) > 0
+        || (cached.fitness?.exercises?.length || 0) > 0
+        || (cached.fitness?.workouts?.length || 0) > 0
+        || (cached.nutrition?.logs?.length || 0) > 0
+        || (cached.nutrition?.plans || []).some(p => p.items.length > 0)
         || cached.sessions.length > 0
         || Object.keys(cached.checkins).length > 0;
 }
@@ -982,6 +1134,194 @@ export function setFinanceBudget(p: IPlannerPlugin, monthKey: string, amount: nu
         if (v > 0) f.budgets[monthKey] = v;
         else delete f.budgets[monthKey];
     }, {kind: "finance-budget", month: monthKey});
+}
+
+// ==== 健身训练（Momentum Fitness 按功能并入） ====
+
+export function getFitness(): FitnessData {
+    if (!cached.fitness) cached.fitness = createDefaultFitnessData();
+    return cached.fitness;
+}
+
+export function getFitnessSplits(): FitnessSplit[] {
+    return getFitness().splits;
+}
+
+export function addFitnessExercise(
+    p: IPlannerPlugin,
+    input: {name: string; split: string; kind?: ExerciseKind; sets?: string; weight?: number; targetDistance?: number; targetDuration?: number},
+): FitnessExercise | null {
+    const name = String(input.name || "").trim().slice(0, 60);
+    if (!name) return null;
+    const fitness = getFitness();
+    const split = fitness.splits.some(s => s.id === input.split) ? input.split : fitness.splits[0].id;
+    const kind: ExerciseKind = input.kind === "cardio" ? "cardio" : "strength";
+    const exercise: FitnessExercise = {
+        id: newId("fx"),
+        name,
+        split,
+        kind,
+        sets: String(input.sets || "3x10").trim().slice(0, 20) || "3x10",
+        weight: Math.max(0, Math.round((Number(input.weight) || 0) * 10) / 10),
+    };
+    const td = Number(input.targetDistance) || 0;
+    if (td > 0) exercise.targetDistance = Math.round(td * 100) / 100;
+    const tt = Number(input.targetDuration) || 0;
+    if (tt > 0) exercise.targetDuration = Math.round(tt);
+    mutate(() => {
+        getFitness().exercises.push(exercise);
+    }, {kind: "fitness-exercise", id: exercise.id});
+    return exercise;
+}
+
+export function deleteFitnessExercise(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const f = getFitness();
+        f.exercises = f.exercises.filter(e => e.id !== id);
+    }, {kind: "fitness-exercise-delete", id});
+}
+
+const SAMPLE_FITNESS_EXERCISES: Array<Omit<FitnessExercise, "id">> = [
+    {name: "卧推", split: "A", kind: "strength", sets: "3x10", weight: 40},
+    {name: "肩推", split: "A", kind: "strength", sets: "3x10", weight: 20},
+    {name: "三头下压", split: "A", kind: "strength", sets: "3x12", weight: 15},
+    {name: "引体向上", split: "B", kind: "strength", sets: "3x8", weight: 0},
+    {name: "杠铃划船", split: "B", kind: "strength", sets: "3x10", weight: 35},
+    {name: "哑铃弯举", split: "B", kind: "strength", sets: "3x12", weight: 12},
+    {name: "深蹲", split: "C", kind: "strength", sets: "3x10", weight: 50},
+    {name: "硬拉", split: "C", kind: "strength", sets: "3x8", weight: 60},
+    {name: "平板支撑", split: "D", kind: "strength", sets: "3x60s", weight: 0},
+    {name: "跑步", split: "D", kind: "cardio", sets: "1x", weight: 0, targetDistance: 3, targetDuration: 20},
+];
+
+export function seedSampleFitnessExercises(p: IPlannerPlugin): number {
+    let added = 0;
+    mutate(() => {
+        const f = getFitness();
+        for (const sample of SAMPLE_FITNESS_EXERCISES) {
+            if (!f.splits.some(s => s.id === sample.split)) continue;
+            if (f.exercises.some(e => e.split === sample.split && e.name === sample.name)) continue;
+            f.exercises.push({...sample, id: newId("fx")});
+            added++;
+        }
+    }, {kind: "fitness-seed"});
+    return added;
+}
+
+export function addWorkoutSession(
+    p: IPlannerPlugin,
+    input: {date?: string; split: string; duration?: number; exercises?: WorkoutExerciseLog[]; note?: string},
+): WorkoutSession | null {
+    const fitness = getFitness();
+    const split = fitness.splits.some(s => s.id === input.split) ? input.split : fitness.splits[0].id;
+    const date = input.date && isValidKey(input.date) ? input.date : todayKey();
+    const exercises: WorkoutExerciseLog[] = [];
+    for (const we of input.exercises || []) {
+        const name = String(we.exercise || "").trim().slice(0, 60);
+        if (!name) continue;
+        const kind: ExerciseKind = we.kind === "cardio" ? "cardio" : "strength";
+        const item: WorkoutExerciseLog = {exercise: name, kind};
+        const weight = Number(we.weight) || 0;
+        if (weight > 0) item.weight = Math.round(weight * 10) / 10;
+        if (we.sets && String(we.sets).trim()) item.sets = String(we.sets).trim().slice(0, 20);
+        const distance = Number(we.distance) || 0;
+        if (distance > 0) item.distance = Math.round(distance * 100) / 100;
+        const duration = Number(we.duration) || 0;
+        if (duration > 0) item.duration = Math.round(duration);
+        if (we.feel && String(we.feel).trim()) item.feel = String(we.feel).trim().slice(0, 40);
+        exercises.push(item);
+    }
+    const session: WorkoutSession = {
+        id: newId("wk"),
+        date,
+        split,
+        duration: Math.max(1, Math.round(Number(input.duration) || 45)),
+        exercises,
+        note: String(input.note || "").trim().slice(0, 200),
+        createdAt: Date.now(),
+    };
+    mutate(() => {
+        getFitness().workouts.push(session);
+    }, {kind: "fitness-workout", id: session.id});
+    return session;
+}
+
+export function deleteWorkoutSession(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const f = getFitness();
+        f.workouts = f.workouts.filter(w => w.id !== id);
+    }, {kind: "fitness-workout-delete", id});
+}
+
+// ==== 营养记录（Momentum Nutrition 按功能并入） ====
+
+export function getNutrition(): NutritionData {
+    if (!cached.nutrition) cached.nutrition = createDefaultNutritionData();
+    return cached.nutrition;
+}
+
+export function addMealPlanItem(p: IPlannerPlugin, mealId: string, rawItem: MealItem): boolean {
+    const item = sanitizeMealItem(rawItem);
+    if (!item) return false;
+    let ok = false;
+    mutate(() => {
+        const plan = getNutrition().plans.find(x => x.id === mealId);
+        if (!plan) return;
+        plan.items.push(item);
+        ok = true;
+    }, {kind: "nutrition-plan", id: mealId});
+    return ok;
+}
+
+export function deleteMealPlanItem(p: IPlannerPlugin, mealId: string, index: number): void {
+    mutate(() => {
+        const plan = getNutrition().plans.find(x => x.id === mealId);
+        if (!plan || index < 0 || index >= plan.items.length) return;
+        plan.items.splice(index, 1);
+    }, {kind: "nutrition-plan-delete", id: mealId});
+}
+
+export function addMealLog(
+    p: IPlannerPlugin,
+    input: {date?: string; mealId: string; items: MealItem[]},
+): MealLog | null {
+    const items = (input.items || []).map(sanitizeMealItem).filter(Boolean) as MealItem[];
+    if (!items.length) return null;
+    const nutrition = getNutrition();
+    const mealId = nutrition.plans.some(x => x.id === input.mealId) ? input.mealId : nutrition.plans[0].id;
+    const date = input.date && isValidKey(input.date) ? input.date : todayKey();
+    const log: MealLog = {id: newId("ml"), date, mealId, items, createdAt: Date.now()};
+    mutate(() => {
+        getNutrition().logs.push(log);
+    }, {kind: "nutrition-log", id: log.id});
+    return log;
+}
+
+export function deleteMealLog(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const n = getNutrition();
+        n.logs = n.logs.filter(l => l.id !== id);
+    }, {kind: "nutrition-log-delete", id});
+}
+
+export function addNutritionWater(p: IPlannerPlugin, date: string, deltaMl: number): void {
+    if (!isValidKey(date)) return;
+    mutate(() => {
+        const n = getNutrition();
+        const next = Math.max(0, Math.round((n.water[date] || 0) + (Number(deltaMl) || 0)));
+        if (next > 0) n.water[date] = next;
+        else delete n.water[date];
+    }, {kind: "nutrition-water", date});
+}
+
+export function setNutritionTargets(p: IPlannerPlugin, patch: Partial<NutritionTargets>): void {
+    mutate(() => {
+        const t = getNutrition().targets;
+        if (patch.calories !== undefined) t.calories = Math.max(200, Math.round(Number(patch.calories) || t.calories));
+        if (patch.protein !== undefined) t.protein = Math.max(0, Math.round(Number(patch.protein) || 0));
+        if (patch.carbs !== undefined) t.carbs = Math.max(0, Math.round(Number(patch.carbs) || 0));
+        if (patch.waterMl !== undefined) t.waterMl = Math.max(250, Math.round(Number(patch.waterMl) || t.waterMl));
+    }, {kind: "nutrition-targets"});
 }
 
 // ==== 设置 ====

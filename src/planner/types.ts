@@ -241,6 +241,143 @@ export interface FinanceData {
     budgets: Record<string, number>;
 }
 
+// ==== 健身训练（Momentum Fitness 按功能并入规划器） ====
+
+export type ExerciseKind = "strength" | "cardio";
+
+export interface FitnessSplit {
+    id: string;
+    name: string;
+}
+
+export interface FitnessExercise {
+    id: string;
+    name: string;
+    /** 所属训练日（split id） */
+    split: string;
+    kind: ExerciseKind;
+    /** 力量：组次，如 3x10 */
+    sets: string;
+    /** 力量：参考重量 kg */
+    weight: number;
+    /** 有氧：目标距离 km */
+    targetDistance?: number;
+    /** 有氧：目标时长 分钟 */
+    targetDuration?: number;
+}
+
+export interface WorkoutExerciseLog {
+    exercise: string;
+    kind: ExerciseKind;
+    weight?: number;
+    sets?: string;
+    distance?: number;
+    duration?: number;
+    feel?: string;
+}
+
+export interface WorkoutSession {
+    id: string;
+    date: DateKey;
+    split: string;
+    /** 本次训练总时长（分钟） */
+    duration: number;
+    exercises: WorkoutExerciseLog[];
+    note: string;
+    createdAt: number;
+}
+
+export interface FitnessData {
+    version: 1;
+    splits: FitnessSplit[];
+    exercises: FitnessExercise[];
+    workouts: WorkoutSession[];
+}
+
+// ==== 营养记录（Momentum Nutrition 按功能并入规划器） ====
+
+export interface MealItem {
+    name: string;
+    /** 份量（g） */
+    qty: number;
+    /** 该项总热量 kcal */
+    cal: number;
+    protein?: number;
+    carbs?: number;
+}
+
+export interface MealPlan {
+    id: string;
+    name: string;
+    emoji: string;
+    items: MealItem[];
+}
+
+export interface MealLog {
+    id: string;
+    date: DateKey;
+    mealId: string;
+    items: MealItem[];
+    createdAt: number;
+}
+
+export interface NutritionTargets {
+    calories: number;
+    protein: number;
+    carbs: number;
+    waterMl: number;
+}
+
+export interface NutritionData {
+    version: 1;
+    /** 固定四餐：早餐 / 午餐 / 晚餐 / 加餐 */
+    plans: MealPlan[];
+    logs: MealLog[];
+    /** YYYY-MM-DD -> 饮水 ml */
+    water: Record<string, number>;
+    targets: NutritionTargets;
+}
+
+export const DEFAULT_FITNESS_SPLITS: FitnessSplit[] = [
+    {id: "A", name: "胸 / 肩 / 三头"},
+    {id: "B", name: "背 / 二头"},
+    {id: "C", name: "腿"},
+    {id: "D", name: "核心 / 有氧"},
+];
+
+export const DEFAULT_MEAL_PLANS: Array<{id: string; name: string; emoji: string}> = [
+    {id: "breakfast", name: "早餐", emoji: "☕"},
+    {id: "lunch", name: "午餐", emoji: "🍽️"},
+    {id: "dinner", name: "晚餐", emoji: "🌙"},
+    {id: "snacks", name: "加餐", emoji: "🍎"},
+];
+
+export const DEFAULT_NUTRITION_TARGETS: NutritionTargets = {
+    calories: 2000,
+    protein: 120,
+    carbs: 200,
+    waterMl: 2000,
+};
+
+export function createDefaultFitnessData(): FitnessData {
+    return {
+        version: 1,
+        splits: DEFAULT_FITNESS_SPLITS.map(s => ({...s})),
+        exercises: [],
+        workouts: [],
+    };
+}
+
+export function createDefaultNutritionData(): NutritionData {
+    return {
+        version: 1,
+        plans: DEFAULT_MEAL_PLANS.map(m => ({...m, items: []})),
+        logs: [],
+        water: {},
+        targets: {...DEFAULT_NUTRITION_TARGETS},
+    };
+}
+
 export interface PlannerData {
     version: number;
     habits: Habit[];
@@ -252,6 +389,8 @@ export interface PlannerData {
     countdowns: Countdown[];
     sessions: FocusSession[];
     finance: FinanceData;
+    fitness: FitnessData;
+    nutrition: NutritionData;
     timer: PersistedTimer;
     settings: PlannerSettings;
     /** 已发过的提醒:remindKey -> 触发日 YYYY-MM-DD(去重 + 重启后不重发) */
@@ -293,6 +432,8 @@ export function createDefaultData(): PlannerData {
         countdowns: [],
         sessions: [],
         finance: {version: 1, entries: [], budgets: {}},
+        fitness: createDefaultFitnessData(),
+        nutrition: createDefaultNutritionData(),
         notified: {},
         timer: {
             running: false,

@@ -2573,3 +2573,539 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* ==== 健身视图（Momentum Fitness） ==== */
+.syfe-fit,
+.syfe-nut {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 14px 16px 28px;
+    overflow-y: auto;
+    box-sizing: border-box;
+    min-height: 0;
+}
+
+.syfe-fit__toolbar,
+.syfe-nut__toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-fit__monthlabel {
+    font-size: 15px;
+    min-width: 96px;
+    text-align: center;
+}
+
+.syfe-fit__navbtn {
+    padding: 2px 8px;
+    font-size: 16px;
+}
+
+.syfe-fit__cards,
+.syfe-nut__cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 10px;
+}
+
+.syfe-fit__card {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    background: var(--b3-theme-surface);
+    flex-wrap: wrap;
+}
+
+.syfe-fit__card span {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.72;
+    flex: 0 0 100%;
+}
+
+.syfe-fit__card b {
+    font-size: 22px;
+    font-weight: 700;
+}
+
+.syfe-fit__card b.syfe-fit__datesm {
+    font-size: 17px;
+}
+
+.syfe-fit__card em {
+    font-size: 12px;
+    font-style: normal;
+    opacity: 0.65;
+}
+
+.syfe-fit__grid,
+.syfe-nut__grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 12px;
+}
+
+.syfe-fit__panel,
+.syfe-nut__panel {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 12px;
+    padding: 12px 14px;
+    background: var(--b3-theme-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.syfe-fit__panelhead,
+.syfe-nut__panelhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    flex-wrap: wrap;
+}
+
+.syfe-fit__panelhead--second,
+.syfe-nut__panelhead--second {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--b3-border-color);
+}
+
+.syfe-fit__calweek {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 4px;
+    font-size: 11px;
+    text-align: center;
+    opacity: 0.7;
+}
+
+.syfe-fit__calgrid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 4px;
+}
+
+.syfe-fit__calcell {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 2px;
+    min-height: 46px;
+    padding: 4px 2px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    cursor: pointer;
+    font-size: 12px;
+}
+
+.syfe-fit__calcell.is-empty {
+    cursor: default;
+}
+
+.syfe-fit__calcell:hover:not(.is-empty) {
+    background: var(--b3-theme-surface-lighter, rgba(127, 127, 127, 0.12));
+}
+
+.syfe-fit__calcell.has-workout {
+    background: rgba(47, 158, 68, 0.14);
+    border-color: rgba(47, 158, 68, 0.35);
+}
+
+.syfe-fit__calcell.is-today {
+    border-color: var(--b3-theme-primary);
+}
+
+.syfe-fit__calcell.is-selected {
+    outline: 2px solid var(--b3-theme-primary);
+    outline-offset: -1px;
+}
+
+.syfe-fit__calday {
+    font-weight: 600;
+}
+
+.syfe-fit__caltag {
+    font-size: 10px;
+    line-height: 1;
+    color: #2f9e44;
+    font-weight: 700;
+}
+
+.syfe-fit__calhint {
+    opacity: 0.65;
+}
+
+.syfe-fit__empty,
+.syfe-nut__empty {
+    padding: 14px 8px;
+    font-size: 12px;
+    opacity: 0.68;
+    text-align: center;
+}
+
+.syfe-fit__proglist {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.syfe-fit__progrow {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.syfe-fit__proghead {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.syfe-fit__progtrack,
+.syfe-nut__waterbar {
+    height: 6px;
+    border-radius: 99px;
+    background: var(--b3-border-color);
+    overflow: hidden;
+}
+
+.syfe-fit__progtrack i {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: #2f9e44;
+}
+
+.syfe-fit__plan,
+.syfe-nut__plans {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px;
+}
+
+.syfe-fit__plancard,
+.syfe-nut__plan {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+    min-width: 0;
+}
+
+.syfe-fit__plancard:hover,
+.syfe-nut__plan:hover {
+    border-color: var(--b3-theme-primary);
+}
+
+.syfe-fit__plancard.is-active,
+.syfe-nut__plan.is-active {
+    border-color: var(--b3-theme-primary);
+    background: rgba(76, 139, 255, 0.08);
+}
+
+.syfe-fit__planhead,
+.syfe-nut__planhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 13px;
+}
+
+.syfe-fit__planbody,
+.syfe-nut__planitems {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-height: 24px;
+}
+
+.syfe-fit__planex,
+.syfe-nut__planitem {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.syfe-fit__planex > span:first-child {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-nut__itemcheck {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.syfe-fit__delbtn,
+.syfe-nut__delbtn {
+    border: 0;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.55;
+    cursor: pointer;
+    padding: 0 4px;
+    font-size: 14px;
+    line-height: 1;
+    flex: 0 0 auto;
+}
+
+.syfe-fit__delbtn:hover,
+.syfe-nut__delbtn:hover {
+    opacity: 1;
+    color: #e03131;
+}
+
+.syfe-fit__addform,
+.syfe-fit__logform {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 4px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--b3-border-color);
+}
+
+.syfe-fit__formtitle {
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0.8;
+}
+
+.syfe-fit__formrow,
+.syfe-nut__formrow,
+.syfe-nut__searchrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-fit__w90,
+.syfe-nut__w90 {
+    width: 90px;
+    flex: 0 0 auto;
+}
+
+.syfe-fit__flex,
+.syfe-nut__flex {
+    flex: 1 1 200px;
+    min-width: 150px;
+}
+
+.syfe-fit__inline,
+.syfe-nut__inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.syfe-fit__logrows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.syfe-fit__logrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: var(--b3-theme-surface-lighter, rgba(127, 127, 127, 0.08));
+}
+
+.syfe-fit__logcheck {
+    flex: 1 1 140px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.syfe-fit__history,
+.syfe-nut__logs {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 360px;
+    overflow-y: auto;
+}
+
+.syfe-fit__histrow,
+.syfe-nut__log {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+}
+
+.syfe-fit__histdate {
+    flex: 0 0 84px;
+    font-size: 12px;
+    font-weight: 700;
+    opacity: 0.8;
+}
+
+.syfe-fit__histmain,
+.syfe-nut__logmain {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12px;
+}
+
+.syfe-fit__histex,
+.syfe-nut__logitems {
+    opacity: 0.72;
+    line-height: 1.5;
+    word-break: break-word;
+}
+
+/* ==== 营养视图（Momentum Nutrition） ==== */
+.syfe-nut__card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    background: var(--b3-theme-surface);
+    min-width: 0;
+}
+
+.syfe-nut__cardmeta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.syfe-nut__cardmeta b {
+    font-size: 13px;
+}
+
+.syfe-nut__rings3 {
+    display: flex;
+    justify-content: space-around;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-nut__ringbtn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 4px 8px;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    cursor: pointer;
+    font-size: 11px;
+}
+
+.syfe-nut__ringbtn:hover {
+    background: var(--b3-theme-surface-lighter, rgba(127, 127, 127, 0.1));
+}
+
+.syfe-nut__ringbtn.is-active {
+    border-color: var(--b3-theme-primary);
+}
+
+.syfe-nut__donutwrap {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+}
+
+.syfe-nut__waterrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-nut__waterbar i {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: #0c8599;
+    transition: width 0.2s;
+}
+
+.syfe-nut__planlog {
+    align-self: flex-start;
+    font-size: 12px !important;
+    padding: 3px 10px !important;
+}
+
+.syfe-nut__searchres {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.syfe-nut__searchitem {
+    text-align: left;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    padding: 6px 10px;
+    background: transparent;
+    color: var(--b3-theme-on-background);
+    cursor: pointer;
+    font-size: 12px;
+}
+
+.syfe-nut__searchitem:hover {
+    border-color: var(--b3-theme-primary);
+    background: rgba(76, 139, 255, 0.07);
+}
+
+@media (max-width: 820px) {
+    .syfe-fit__grid,
+    .syfe-nut__grid {
+        grid-template-columns: 1fr;
+    }
+}
