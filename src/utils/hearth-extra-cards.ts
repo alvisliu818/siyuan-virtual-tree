@@ -120,6 +120,9 @@ const LS = {
     fileviewPath: "syfe-extra-fileview-path-v1",
     folderPath: "syfe-extra-folder-path-v1",
     embedPath: "syfe-extra-embed-path-v1",
+    embedImgFit: "syfe-extra-embed-img-fit-v1",
+    embedImgAnchor: "syfe-extra-embed-img-anchor-v1",
+    embedZoom: "syfe-extra-embed-zoom-v1",
     slideshowPath: "syfe-extra-slideshow-path-v1",
     slideshowMode: "syfe-extra-slideshow-mode-v1",
     slideshowImages: "syfe-extra-slideshow-images-v1",
@@ -1278,6 +1281,64 @@ function toKernelPath(raw: string): string {
     return `/data/${p.replace(/^\.\/+/, "")}`;
 }
 
+let embedEditingPath = "";
+
+const EMBED_FITS: Array<[string, string]> = [
+    ["contain", "适应（完整显示）"],
+    ["cover", "裁剪填充"],
+    ["fill", "拉伸铺满"],
+    ["none", "原始大小（滚动）"],
+];
+const EMBED_ANCHORS: Array<[string, string]> = [
+    ["center", "居中"],
+    ["top left", "左上"],
+    ["top center", "上中"],
+    ["top right", "右上"],
+    ["center left", "左中"],
+    ["center right", "右中"],
+    ["bottom left", "左下"],
+    ["bottom center", "下中"],
+    ["bottom right", "右下"],
+];
+
+function embedZoom(): number {
+    const n = Number.parseInt(readLS(LS.embedZoom, "100"), 10);
+    return Math.max(70, Math.min(160, Number.isFinite(n) ? n : 100));
+}
+
+function embedImageHTML(path: string, name: string): string {
+    const fitRaw = readLS(LS.embedImgFit, "contain");
+    const fit = EMBED_FITS.some(([v]) => v === fitRaw) ? fitRaw : "contain";
+    const anchorRaw = readLS(LS.embedImgAnchor, "center");
+    const anchor = EMBED_ANCHORS.some(([v]) => v === anchorRaw) ? anchorRaw : "center";
+    const anchorAttr = anchor.replace(/\s+/g, "-");
+    const url = encodeURI(path);
+    return `<div class="syfe-extra-embed-tools">
+        <label>图片适应
+            <select class="b3-select" data-extra-field="embedImgFit">${EMBED_FITS.map(([v, label]) =>
+                `<option value="${v}"${v === fit ? " selected" : ""}>${label}</option>`).join("")}</select>
+        </label>
+        <label>对齐锚点
+            <select class="b3-select" data-extra-field="embedImgAnchor">${EMBED_ANCHORS.map(([v, label]) =>
+                `<option value="${v}"${v === anchor ? " selected" : ""}>${label}</option>`).join("")}</select>
+        </label>
+    </div>
+    <div class="syfe-extra-embed-media syfe-extra-embed-img" data-fit="${escAttr(fit)}" data-anchor="${escAttr(anchorAttr)}">
+        <img src="${escAttr(url)}" alt="${escAttr(name)}" loading="lazy">
+    </div>`;
+}
+
+function embedNoteToolsHTML(zoom: number, editing: boolean): string {
+    return `<div class="syfe-extra-embed-tools">
+        <button type="button" class="b3-button b3-button--text" data-extra-action="embed-zoom-out" title="缩小嵌入笔记字号">A−</button>
+        <span class="syfe-extra-embed-zoom">${zoom}%</span>
+        <button type="button" class="b3-button b3-button--text" data-extra-action="embed-zoom-in" title="放大嵌入笔记字号">A+</button>
+        <button type="button" class="b3-button b3-button--text" data-extra-action="embed-zoom-reset" title="恢复 100%">重置</button>
+        <span class="fn__flex-1"></span>
+        <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="embed-edit-toggle">${editing ? "退出编辑" : "编辑源文"}</button>
+    </div>`;
+}
+
 async function loadEmbed(): Promise<void> {
     const raw = readLS(LS.embedPath).trim();
     if (!raw) {
@@ -1299,8 +1360,7 @@ async function loadEmbed(): Promise<void> {
         const audioExts = new Set(["mp3", "wav", "ogg", "m4a", "flac", "aac"]);
         const videoExts = new Set(["mp4", "webm", "ogv", "mov", "m4v"]);
         if (imgExts.has(ext)) {
-            const url = encodeURI(path);
-            setHTML("syfe-extra-embed", `<div class="syfe-extra-embed-media"><img src="${escAttr(url)}" alt="${escAttr(name)}" loading="lazy"></div>`);
+            setHTML("syfe-extra-embed", embedImageHTML(path, name));
             return;
         }
         if (audioExts.has(ext)) {
@@ -1358,6 +1418,18 @@ async function loadEmbed(): Promise<void> {
         }
         const text = await readTextFile(path);
         if (ext === "md" || ext === "markdown" || lower.endsWith(".excalidraw.md")) {
+            const zoom = embedZoom();
+            const editing = embedEditingPath === raw;
+            if (editing) {
+                setHTML("syfe-extra-embed", `${embedNoteToolsHTML(zoom, true)}
+                    <textarea class="b3-text-field syfe-extra-embed-editor" id="syfe-extra-embed-editor" rows="14" spellcheck="false">${esc(text)}</textarea>
+                    <div class="syfe-extra-inline">
+                        <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="embed-edit-save">保存</button>
+                        <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="embed-edit-cancel">取消</button>
+                        <span class="syfe-start__dash-empty">直接编辑 Markdown 源文，保存写回文件</span>
+                    </div>`);
+                return;
+            }
             let html = "";
             try {
                 await ensureSiyuanLute();
@@ -1367,7 +1439,9 @@ async function loadEmbed(): Promise<void> {
                 // fallback
             }
             if (!html) html = `<pre class="syfe-extra-pre">${esc(text.slice(0, 2000))}</pre>`;
-            setHTML("syfe-extra-embed", `<div class="syfe-extra-md">${html}</div><div class="syfe-start__dash-empty" data-extra-action="embed-open">点击打开完整文件</div>`);
+            setHTML("syfe-extra-embed", `${embedNoteToolsHTML(zoom, false)}
+                <div class="syfe-extra-md syfe-extra-embed-zoom" style="font-size:${Math.round(14 * zoom / 100)}px">${html}</div>
+                <div class="syfe-start__dash-empty" data-extra-action="embed-open">点击打开完整文件</div>`);
             return;
         }
         // 其余文本 / JSON / CSV / 代码等：展示前 2000 字
@@ -1871,7 +1945,12 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     else if (key === "icsUrl") writeLS(FEED_LS.icsUrl, field.value);
     else if (key === "webUrl") writeLS(LS.webUrl, field.value);
     else if (key === "fileviewPath") writeLS(LS.fileviewPath, field.value);
-    else if (key === "embedPath") writeLS(LS.embedPath, field.value);
+    else if (key === "embedPath") {
+        writeLS(LS.embedPath, field.value);
+        if (embedEditingPath && embedEditingPath !== field.value.trim()) embedEditingPath = "";
+    }
+    else if (key === "embedImgFit") { writeLS(LS.embedImgFit, field.value); void loadEmbed(); }
+    else if (key === "embedImgAnchor") { writeLS(LS.embedImgAnchor, field.value); void loadEmbed(); }
     else if (key === "slideshowPath") writeLS(LS.slideshowPath, field.value);
     else if (key === "slideshowImages") writeLS(LS.slideshowImages, field.value);
     else if (key === "slideshowInterval") writeLS(LS.slideshowInterval, field.value);
@@ -2137,7 +2216,46 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         return true;
     }
     if (action === "embed-load") {
+        embedEditingPath = "";
         void loadEmbed();
+        return true;
+    }
+    if (action === "embed-zoom-out" || action === "embed-zoom-in" || action === "embed-zoom-reset") {
+        const cur = embedZoom();
+        const next = action === "embed-zoom-reset" ? 100 : Math.max(70, Math.min(160, cur + (action === "embed-zoom-in" ? 10 : -10)));
+        writeLS(LS.embedZoom, String(next));
+        void loadEmbed();
+        return true;
+    }
+    if (action === "embed-edit-toggle") {
+        const raw = (readLS(LS.embedPath) || "").trim();
+        if (!raw) {
+            showMessage("请先填写要嵌入的笔记路径", 2000, "info");
+            return true;
+        }
+        embedEditingPath = embedEditingPath === raw ? "" : raw;
+        void loadEmbed();
+        return true;
+    }
+    if (action === "embed-edit-cancel") {
+        embedEditingPath = "";
+        void loadEmbed();
+        return true;
+    }
+    if (action === "embed-edit-save") {
+        const raw = (readLS(LS.embedPath) || "").trim();
+        const editor = document.getElementById("syfe-extra-embed-editor") as HTMLTextAreaElement | null;
+        if (!raw || !editor) return true;
+        void (async () => {
+            try {
+                await writeFile(toKernelPath(raw), editor.value);
+                embedEditingPath = "";
+                showMessage("已保存嵌入笔记", 1800, "info");
+                await loadEmbed();
+            } catch (err) {
+                showMessage(`保存失败：${(err as Error)?.message || err}`, 3500, "error");
+            }
+        })();
         return true;
     }
     if (action === "embed-open") {
