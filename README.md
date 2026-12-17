@@ -228,3 +228,4 @@ pnpm package    # 构建 + 打包(一条命令)
 - **按功能补齐 Dataview lambda 高阶函数/比较表达式与日程 Gist 订阅(0.6.73)**:Dataview 表达式新增 lambda 高阶函数 `map` / `filter` / `reduce` / `flatMap` / `sort`（带 key lambda）/ `all` / `any` / `none`，并支持 `= == != > < >= <=` 比较运算（可用于 `choice` 等表达式列）；规划器日历（月历/周日程）新增「发布到 Gist」，把当前任务与倒数日生成的 ICS 发布到私密 GitHub Gist，支持测试 Token、新建或更新 Gist、复制订阅 Raw 链接，配置存本机插件数据 `gist-ics.json`
 - **链接格式转换支持保存时自动转换(0.6.74)**:链接转换面板新增「保存 Markdown 时自动按所选模式转换」开关（默认关闭）；开启后在 Markdown 源码页签与通用文本编辑页签按 Ctrl/Cmd+S 或点保存时，自动按当前模式（含是否转换 frontmatter 选项）转换并写回编辑区，首次建立索引，后续 45 秒内复用；结构化 Markdown 内核不整篇替换以保安全
 - **时钟卡支持模拟表盘与显示选项，链接转换支持排除目标/相对路径 ./ 前缀(0.6.75)**:Hearth 时钟卡新增模拟表盘（SVG 时/分/秒针）、12/24 小时制切换、显示/隐藏秒开关并持久化；链接格式转换新增「排除链接目标」（路径片段或 /正则/，命中保持原样）与「相对路径前加 ./」选项，手动批量与保存时自动转换共用
+- **新增 Jira 待办卡，结构化 Markdown 内核支持保存时自动转换链接(0.6.76)**:今日概览新增「Jira 待办」卡（Jira Cloud 邮箱+API Token / Server PAT，按 JQL 查询，5 分钟缓存，可配置刷新）；结构化 Markdown 内核新增整篇替换接口，保存 Markdown 时自动链接转换现覆盖源码/CM6/Vditor/结构化/Monaco 全部编辑面

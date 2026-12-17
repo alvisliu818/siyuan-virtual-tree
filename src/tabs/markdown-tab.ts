@@ -1339,7 +1339,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                             self._model.setValue(getVditorValue(self));
                         }
                     }
-                    // 可选：保存时按链接转换设置自动转换（默认关闭；结构化内核不支持整篇替换，跳过）
+                    // 可选：保存时按链接转换设置自动转换（默认关闭；结构化内核通过 setValue 重建文档）
                     if (self._model) {
                         try {
                             const converted = await autoConvertLinksForSave(path, self._model.getValue());
@@ -1347,6 +1347,8 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                                 if (self._mode === "live" && self._cm6) {
                                     self._cm6.setValue(converted);
                                     self._model.setValue(converted);
+                                } else if (self._mode === "live" && self._structured) {
+                                    if (self._structured.setValue(converted)) self._model.setValue(converted);
                                 } else if (self._mode === "live" && self._vditor) {
                                     self._vditor.setValue(converted);
                                     self._model.setValue(converted);

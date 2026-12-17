@@ -1014,6 +1014,7 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {key: "rss", title: "RSS 订阅", hint: "RSS / Atom 阅读器", wide: true, body: (p) => extraCardHTML("rss", p)},
     {key: "market", title: "行情", hint: "股票 / 指数自选", body: (p) => extraCardHTML("market", p)},
     {key: "tension", title: "世界紧张指数", hint: "Kagi News · 0–100", body: (p) => extraCardHTML("tension", p)},
+    {key: "jira", title: "Jira 待办", hint: "Jira Cloud / Server · JQL", wide: true, body: (p) => extraCardHTML("jira", p)},
     {key: "ics", title: "日程订阅（ICS）", hint: "未来 7 天 · 订阅链接 / 本地 .ics", wide: true, body: (p) => extraCardHTML("ics", p)},
     {key: "web", title: "网页", hint: "内嵌网页 / iframe", wide: true, body: (p) => extraCardHTML("web", p)},
     {key: "fileview", title: "文件预览", hint: "预览指定 Markdown", wide: true, body: (p) => extraCardHTML("fileview", p)},
