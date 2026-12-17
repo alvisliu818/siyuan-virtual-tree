@@ -20783,3 +20783,14 @@ span.syfe-cm-properties__star {
     border-radius: 4px;
     background: #ffffff;
 }
+
+/* 今日概览：随机回顾 & 标签云 */
+.syfe-start__dash-random { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.syfe-start__dash-random-title { font-size: 13px; font-weight: 600; color: var(--b3-theme-on-background); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-start__dash-random-title:hover { color: var(--b3-theme-primary); text-decoration: underline; }
+.syfe-start__dash-random-path { font-size: 11px; color: var(--b3-theme-on-surface-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-start__dash-random-actions { display: flex; gap: 4px; margin-top: 2px; }
+.syfe-start__dash-tags { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; }
+.syfe-start__dash-tag { border: 1px solid var(--b3-border-color); border-radius: 12px; background: transparent; color: var(--b3-theme-primary); padding: 1px 8px; line-height: 1.5; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-start__dash-tag span { margin-left: 4px; font-size: 10px; opacity: .65; }
+.syfe-start__dash-tag:hover { background: var(--b3-theme-primary-lightest); }

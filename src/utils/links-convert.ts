@@ -1,11 +1,12 @@
 // Markdown 链接格式转换(better-markdown-links 的核心文件级能力)
 //
 // 只改链接目标/写法,不动正文;代码块、行内代码、frontmatter 原样保留。
-// 支持三种模式:wikilink → Markdown、Markdown → wikilink、Markdown 改相对路径。
+// 支持五种模式:wikilink → Markdown、Markdown → wikilink、Markdown 改相对路径、
+// Markdown 加尖括号(<带空格路径>)、嵌入降级为普通链接。
 import {basename, dirname} from "../utils/path";
 import {collectScanRoots, normPath, walkFiles} from "../utils/wikilink";
 
-export type LinkConvertMode = "toMarkdown" | "toWiki" | "toRelative";
+export type LinkConvertMode = "toMarkdown" | "toWiki" | "toRelative" | "toAngleBrackets" | "demoteEmbeds";
 
 export interface LinkConvertResult {
     content: string;
@@ -18,7 +19,29 @@ interface RefIndex {
 
 const EXTERNAL_RE = /^(https?:|mailto:|tel:|data:|#|\/\/)/i;
 const WIKI_RE = /!?\[\[([^\]]+)\]\]/g;
-const MD_RE = /(!?)\[([^\]]*)\]\(([^)\s]+)(\s+"[^"]*")?\)/g;
+// Markdown 链接目标既支持普通写法，也支持尖括号写法 `[文字](<path with space.md>)`
+const MD_RE = /!?\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(\s+"[^"]*")?\)/g;
+
+interface MdLinkParts {
+    bang: string;
+    text: string;
+    href: string;
+    title: string;
+    angle: boolean;
+}
+
+function parseMdLink(raw: string): MdLinkParts | null {
+    const m = /^(!?)\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+("[^"]*"))?\)$/.exec(raw);
+    if (!m) return null;
+    const angle = m[3] !== undefined;
+    return {
+        bang: m[1] || "",
+        text: m[2] || "",
+        href: angle ? m[3] : (m[4] || ""),
+        title: m[5] || "",
+        angle,
+    };
+}
 
 function addKey(map: Map<string, string[]>, key: string, path: string) {
     if (!key) return;
@@ -63,7 +86,7 @@ export async function buildRefIndex(maxFiles = 20000): Promise<RefIndex> {
 }
 
 function lookup(index: RefIndex, target: string, sourcePath: string): string | null {
-    const clean = target.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+    const clean = target.replace(/\\/g, "/").replace(/%20/gi, " ").replace(/^\.\//, "").trim();
     if (!clean) return null;
     const candidates = index.byKey.get(clean.toLowerCase());
     if (!candidates?.length) {
@@ -126,11 +149,11 @@ function fromWiki(raw: string, sourcePath: string, index: RefIndex): string | nu
 }
 
 function toWiki(raw: string, sourcePath: string, index: RefIndex): string | null {
-    const m = /^(!?)\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/.exec(raw);
-    if (!m) return null;
-    const [, bang, text, href] = m;
+    const parts = parseMdLink(raw);
+    if (!parts) return null;
+    const {bang, text, href} = parts;
     if (EXTERNAL_RE.test(href)) return null;
-    const [rawTarget, hash] = href.split("#");
+    const [rawTarget, hash] = href.replace(/%20/gi, " ").split("#");
     let target = rawTarget.replace(/\\/g, "/");
     if (!target) return null;
     let path = lookup(index, target, sourcePath);
@@ -146,15 +169,43 @@ function toWiki(raw: string, sourcePath: string, index: RefIndex): string | null
 }
 
 function toRelative(raw: string, sourcePath: string, index: RefIndex): string | null {
-    const m = /^(!?)\[([^\]]*)\]\(([^)\s]+)(\s+"[^"]*")?\)$/.exec(raw);
-    if (!m) return null;
-    const [, bang, text, href, title] = m;
+    const parts = parseMdLink(raw);
+    if (!parts) return null;
+    const {bang, text, href, title, angle} = parts;
     if (EXTERNAL_RE.test(href)) return null;
-    const [target, hash] = href.split("#");
+    const [target, hash] = href.replace(/%20/gi, " ").split("#");
     const path = lookup(index, target, sourcePath);
     if (!path) return null;
     const url = relativeUrl(sourcePath, path) + (hash ? `#${hash}` : "");
-    return `${bang}[${text}](${url}${title || ""})`;
+    const hrefOut = angle ? `<${url.replace(/%20/gi, " ")}>` : url;
+    return `${bang}[${text}](${hrefOut}${title || ""})`;
+}
+
+/** Markdown 链接目标含空格/`%20` 时改写为尖括号写法 `[文字](<路径 含空格.md>)`。 */
+function toAngleBrackets(raw: string, sourcePath: string, index: RefIndex): string | null {
+    const parts = parseMdLink(raw);
+    if (!parts || parts.angle) return null;
+    const {bang, text, href, title} = parts;
+    if (EXTERNAL_RE.test(href)) return null;
+    const decoded = href.replace(/%20/gi, " ");
+    const [target, hash] = decoded.split("#");
+    const path = lookup(index, target, sourcePath);
+    let base: string;
+    if (path) {
+        const rel = relativeUrl(sourcePath, path).replace(/%20/gi, " ");
+        base = rel.split("#")[0];
+    } else {
+        if (!/\s/.test(target)) return null;
+        base = target;
+    }
+    if (!/\s/.test(base)) return null;
+    const suffix = hash ? `#${hash}` : "";
+    return `${bang}[${text}](<${base}${suffix}>${title || ""})`;
+}
+
+/** 嵌入降级为普通链接：`![[note]]` → `[[note]]`，`![alt](url)` → `[alt](url)`。 */
+function demoteEmbed(raw: string): string | null {
+    return raw.startsWith("!") ? raw.slice(1) : null;
 }
 
 function replaceInline(line: string, mode: LinkConvertMode, sourcePath: string, index: RefIndex, onCount: () => void): string {
@@ -169,7 +220,9 @@ function replaceInline(line: string, mode: LinkConvertMode, sourcePath: string, 
         let next: string | null = null;
         if (mode === "toMarkdown") next = fromWiki(match, sourcePath, index);
         else if (mode === "toWiki") next = toWiki(match, sourcePath, index);
-        else next = toRelative(match, sourcePath, index);
+        else if (mode === "toRelative") next = toRelative(match, sourcePath, index);
+        else if (mode === "toAngleBrackets") next = toAngleBrackets(match, sourcePath, index);
+        else next = demoteEmbed(match);
         if (next && next !== match) {
             onCount();
             return next;
@@ -178,6 +231,10 @@ function replaceInline(line: string, mode: LinkConvertMode, sourcePath: string, 
     };
     let out = line;
     if (mode === "toMarkdown") out = out.replace(WIKI_RE, replacer as any);
+    else if (mode === "demoteEmbeds") {
+        out = out.replace(WIKI_RE, replacer as any);
+        out = out.replace(MD_RE, replacer as any);
+    }
     else out = out.replace(MD_RE, replacer as any);
     return out;
 }

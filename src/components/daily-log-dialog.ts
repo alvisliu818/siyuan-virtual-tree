@@ -108,6 +108,7 @@ export function openDailyLogDialog(plugin: Plugin | any): void {
             <input class="b3-text-field fn__block syfe-dlog__note" data-role="note" placeholder="备注（可选，一行）">
             <div class="syfe-dlog__actions">
                 <button class="b3-button b3-button--outline" data-role="save">保存这天的记录</button>
+                <button class="b3-button b3-button--text" data-role="export-csv" title="导出全部每日记录为 CSV（UTF-8 带 BOM）">导出 CSV</button>
                 <span class="syfe-dlog__spacer"></span>
                 <div class="syfe-dlog__ranges"></div>
             </div>
@@ -222,6 +223,28 @@ export function openDailyLogDialog(plugin: Plugin | any): void {
     };
 
     dateEl.addEventListener("change", () => loadDate(dateEl.value || todayKeyOf()));
+    (root.querySelector('[data-role="export-csv"]') as HTMLButtonElement | null)?.addEventListener("click", () => {
+        const rows = [...entries].sort((a, b) => a.date.localeCompare(b.date));
+        if (!rows.length) {
+            showMessage("还没有可导出的每日记录", 2000, "info");
+            return;
+        }
+        const cell = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+        const lines = [
+            ["date", "weight", "exerciseMin", "studyMin", "expense", "note"].map(cell).join(","),
+            ...rows.map(e => [e.date, e.weight ?? "", e.exerciseMin ?? "", e.studyMin ?? "", e.expense ?? "", e.note ?? ""].map(cell).join(",")),
+        ];
+        const blob = new Blob([`\ufeff${lines.join("\r\n")}`], {type: "text/csv;charset=utf-8"});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `daily-log-${todayKeyOf()}.csv`;
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    });
 
     (root.querySelector('[data-role="save"]') as HTMLButtonElement).addEventListener("click", async () => {
         const date = dateEl.value || todayKeyOf();

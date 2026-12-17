@@ -8,6 +8,7 @@
 import {querySQL} from "../api/file";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {dailyLogStreak, listDailyLogs, summarizeLogs, todayKeyOf, type DailyLogEntry, type DailyLogSummary} from "../utils/daily-log";
+import {listNativeTagStats, type NativeTagStat} from "../utils/siyuan-tags";
 
 interface DashTaskRow {
     text: string;
@@ -35,6 +36,8 @@ interface DashStats {
     monthActiveDays: number;
     /** 全库内容块字符总数（近似字数） */
     totalChars: number;
+    /** 原生标签 TOP（按出现次数） */
+    topTags: NativeTagStat[];
 }
 
 function esc(s: unknown): string {
@@ -62,6 +65,46 @@ let taskRows: DashTaskRow[] | null = null;
 let taskLoadedAt = 0;
 let taskLoading = false;
 let taskError = "";
+let randomDoc: {id: string; title: string; hpath: string} | null = null;
+
+function randomCardHTML(doc: {id: string; title: string; hpath: string} | null): string {
+    if (!doc) return `<div class="syfe-start__dash-empty">正在挑选…</div>`;
+    return `<div class="syfe-start__dash-random">
+        <div class="syfe-start__dash-random-title" data-dash-doc="${esc(doc.id)}" title="${esc(doc.hpath)}">${esc(doc.title || doc.hpath || doc.id)}</div>
+        <div class="syfe-start__dash-random-path">${esc(doc.hpath || "")}</div>
+        <div class="syfe-start__dash-random-actions">
+            <button class="b3-button b3-button--text" data-dash-action="random-refresh">换一篇</button>
+            <button class="b3-button b3-button--text" data-dash-action="random-open"${doc.id ? "" : " disabled"}>打开</button>
+        </div>
+    </div>`;
+}
+
+async function refreshRandomDoc(): Promise<void> {
+    try {
+        const rows = await querySQL("SELECT id, content, hpath FROM blocks WHERE type = 'd' ORDER BY RANDOM() LIMIT 1");
+        const row = Array.isArray(rows) ? rows[0] : null;
+        randomDoc = row?.id ? {
+            id: String(row.id || ""),
+            title: String(row.content || ""),
+            hpath: String(row.hpath || ""),
+        } : null;
+    } catch {
+        randomDoc = null;
+    }
+    const el = document.getElementById("syfe-dash-random");
+    if (el) el.innerHTML = randomCardHTML(randomDoc);
+}
+
+function tagCloudHTML(stats: DashStats | null): string {
+    if (!stats) return `<div class="syfe-start__dash-empty">统计中…</div>`;
+    if (!stats.topTags.length) return `<div class="syfe-start__dash-empty">还没有原生标签（文档里写 #标签# 即可出现）</div>`;
+    return `<div class="syfe-start__dash-tags">${stats.topTags.map(tag => {
+        const size = 12 + Math.max(0, Math.min(5, Math.round(Math.log2(tag.count + 1) * 1.5)));
+        const shortName = tag.name.length > 18 ? `${tag.name.slice(0, 18)}…` : tag.name;
+        const title = tag.name.length > 18 ? tag.name : `${tag.docCount} 篇文档 · ${tag.count} 次`;
+        return `<button class="syfe-start__dash-tag" data-dash-action="tag-center" style="font-size:${size}px" title="${esc(title)}">#${esc(shortName)}<span>${tag.count}</span></button>`;
+    }).join("")}</div>`;
+}
 
 function statCell(id: string, label: string, value: number | null): string {
     return `<div class="syfe-start__dash-stat">
@@ -193,6 +236,7 @@ async function loadDashboardTasks(plugin: any): Promise<void> {
 export function startDashboardSectionHTML(plugin?: any): string {
     const s = cached;
     void refreshDashboardStats(plugin);
+    if (!randomDoc) void refreshRandomDoc();
     return `<section class="syfe-start__section" data-section="dashboard">
         <div class="syfe-start__section-head">
             <svg><use xlink:href="#iconCalendar"></use></svg>
@@ -219,6 +263,14 @@ export function startDashboardSectionHTML(plugin?: any): string {
             <div class="syfe-start__dash-card">
                 <div class="syfe-start__dash-title">内容统计 <span class="syfe-start__dash-hint">全库内容块</span></div>
                 <div id="syfe-dash-blocks">${blockStatsHTML(s)}</div>
+            </div>
+            <div class="syfe-start__dash-card">
+                <div class="syfe-start__dash-title">随机回顾 <span class="syfe-start__dash-hint">Hearth Random</span></div>
+                <div id="syfe-dash-random">${randomCardHTML(randomDoc)}</div>
+            </div>
+            <div class="syfe-start__dash-card">
+                <div class="syfe-start__dash-title">标签云 <span class="syfe-start__dash-hint">原生标签 TOP</span></div>
+                <div id="syfe-dash-tags">${tagCloudHTML(s)}</div>
             </div>
             <div class="syfe-start__dash-card">
                 <div class="syfe-start__dash-title">快捷入口</div>
@@ -258,7 +310,7 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
         const nowDate = new Date();
         const weekStartDate = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - ((nowDate.getDay() + 6) % 7));
         const weekStart = dayStampOf(weekStartDate);
-        const [total, todayNew, todayUpdated, recent, activity, blockTypes, monthNew, weekNew, weekUpdated, monthActiveDays, totalChars] = await Promise.all([
+        const [total, todayNew, todayUpdated, recent, activity, blockTypes, monthNew, weekNew, weekUpdated, monthActiveDays, totalChars, tags] = await Promise.all([
             querySQL("SELECT COUNT(*) AS n FROM blocks WHERE type = 'd'"),
             querySQL(`SELECT COUNT(*) AS n FROM blocks WHERE type = 'd' AND substr(created, 1, 8) = '${day}'`),
             querySQL(`SELECT COUNT(*) AS n FROM blocks WHERE type = 'd' AND substr(updated, 1, 8) = '${day}'`),
@@ -270,6 +322,7 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
             querySQL(`SELECT COUNT(*) AS n FROM blocks WHERE type = 'd' AND substr(updated, 1, 8) >= '${weekStart}'`),
             querySQL(`SELECT COUNT(DISTINCT substr(updated, 1, 8)) AS n FROM blocks WHERE type = 'd' AND substr(updated, 1, 8) >= '${monthStart}'`),
             querySQL("SELECT COALESCE(SUM(length(content)), 0) AS n FROM blocks WHERE type IN ('p','h','c','l','i','t')"),
+            listNativeTagStats(),
         ]);
         const blocksByType: Record<string, number> = {};
         for (const row of blockTypes || []) {
@@ -296,6 +349,7 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
             weekUpdated: Number(weekUpdated?.[0]?.n) || 0,
             monthActiveDays: Number(monthActiveDays?.[0]?.n) || 0,
             totalChars: Number(totalChars?.[0]?.n) || 0,
+            topTags: Array.isArray(tags) ? tags.slice(0, 14) : [],
         };
         const setNum = (id: string, n: number) => {
             const el = document.getElementById(id);
@@ -308,6 +362,8 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
         if (blocksEl) blocksEl.innerHTML = blockStatsHTML(cached);
         const weekEl = document.getElementById("syfe-dash-week");
         if (weekEl) weekEl.innerHTML = weekStatsHTML(cached);
+        const tagsEl = document.getElementById("syfe-dash-tags");
+        if (tagsEl) tagsEl.innerHTML = tagCloudHTML(cached);
         const listEl = document.getElementById("syfe-dash-recent");
         if (listEl) listEl.innerHTML = recentRows(cached);
         const heatEl = document.getElementById("syfe-dash-heat");
@@ -330,6 +386,8 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
         if (heatEl) heatEl.innerHTML = `<div class="syfe-start__dash-empty">统计失败</div>`;
         const dlogEl = document.getElementById("syfe-dash-dlog");
         if (dlogEl) dlogEl.textContent = "统计失败";
+        const tagsEl = document.getElementById("syfe-dash-tags");
+        if (tagsEl) tagsEl.innerHTML = `<div class="syfe-start__dash-empty">统计失败</div>`;
     } finally {
         loading = false;
     }
@@ -352,9 +410,18 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             })();
             return true;
         }
+        if (action === "random-refresh") {
+            void refreshRandomDoc();
+            return true;
+        }
+        if (action === "random-open") {
+            if (randomDoc?.id) void openSiyuanDoc(randomDoc.id, plugin?.app);
+            return true;
+        }
         const langKey = action === "property-query" ? "openPropertyQuery"
             : action === "daily-log" ? "openDailyLog"
-                : action === "snapshot" ? "openVaultSnapshot" : "";
+                : action === "snapshot" ? "openVaultSnapshot"
+                    : action === "tag-center" ? "openNativeTagCenter" : "";
         if (langKey) {
             try {
                 (plugin?.commands || []).find((c: any) => c.langKey === langKey)?.callback?.();
