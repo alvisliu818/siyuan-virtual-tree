@@ -22524,3 +22524,19 @@ span.syfe-cm-properties__star {
     fill: currentColor;
     opacity: 0.85;
 }
+
+.syfe-occ__keywords {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 7px;
+}
+
+.syfe-occ__keyword {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.1));
+    font-size: 11px;
+    opacity: 0.85;
+}
