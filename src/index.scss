@@ -24180,3 +24180,48 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 @media (prefers-reduced-motion: reduce) {
     .syfe-dash-section.sky-drift .syfe-dash-bg__layer.is-sky { animation: none; }
 }
+
+/* 0.6.131 Hearth 搜索模式 / 筛选芯片 / 操作栏 / 卡片强调色 / Terminal 键盘 / 移动端 */
+.syfe-start__top--hidden, .syfe-start__chips--hidden, .syfe-start__actionbar--hidden { display: none !important; }
+.syfe-start__top { flex-wrap: wrap; align-items: center; gap: 6px; }
+.syfe-start__chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 8px; align-items: center; }
+.syfe-start__chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--b3-border-color); background: transparent; color: var(--b3-theme-on-surface); border-radius: 999px; padding: 2px 10px; font-size: 12px; line-height: 20px; cursor: pointer; }
+.syfe-start__chip:hover { border-color: var(--b3-theme-primary); }
+.syfe-start__chip.is-active { background: var(--b3-theme-primary); border-color: var(--b3-theme-primary); color: #fff; }
+.syfe-start__chip-count { font-size: 10px; opacity: 0.7; }
+.syfe-start__chip--reset { border-style: dashed; opacity: 0.75; }
+.syfe-start__actionbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 8px; }
+.syfe-start__action-btn { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; font-size: 12px; border: 1px solid var(--b3-border-color); border-radius: 999px; background: var(--b3-theme-surface, transparent); color: var(--b3-theme-on-surface); cursor: pointer; }
+.syfe-start__action-btn:hover { border-color: var(--b3-theme-primary); color: var(--b3-theme-primary); }
+.syfe-start__action-btn.is-gear { padding: 0 8px; opacity: 0.7; }
+.syfe-start__web-engine { height: 26px; font-size: 12px; padding: 0 4px; max-width: 132px; }
+.syfe-start__suggest-tag { display: inline-block; color: var(--b3-theme-primary); font-weight: 600; }
+.syfe-start__suggest-kind { font-size: 10px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--b3-border-color); opacity: 0.75; flex: none; }
+.syfe-dash-actionbar-dialog .syfe-dash-ab-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.syfe-dash-actionbar-dialog .syfe-dash-ab-row input { flex: 0 0 120px; }
+.syfe-dash-actionbar-dialog .syfe-dash-ab-row select { flex: 1 1 auto; min-width: 0; }
+
+/* 每卡片强调色与背景着色（Hearth Per-card colors） */
+.syfe-start__dash-card.has-card-accent { border-color: color-mix(in srgb, var(--syfe-dash-card-accent) 55%, var(--b3-border-color, #cccccc)); }
+.syfe-start__dash-card.has-card-accent .syfe-start__dash-title { color: color-mix(in srgb, var(--syfe-dash-card-accent) 78%, var(--b3-theme-on-surface, #1f2937)); }
+.syfe-start__dash-card.has-card-accent .syfe-dash-viewtab.is-active { background: var(--syfe-dash-card-accent); border-color: var(--syfe-dash-card-accent); }
+.syfe-start__dash-card.has-card-accent .syfe-dash-viewdot.is-active { background: var(--syfe-dash-card-accent); }
+.syfe-start__dash-card.has-card-accent a { color: var(--syfe-dash-card-accent); }
+.syfe-start__dash-card.has-card-tint { background-image: linear-gradient(color-mix(in srgb, var(--syfe-dash-card-accent, var(--b3-theme-primary, #4c8bff)) var(--syfe-dash-card-tint, 12%), transparent), color-mix(in srgb, var(--syfe-dash-card-accent, var(--b3-theme-primary, #4c8bff)) var(--syfe-dash-card-tint, 12%), transparent)); }
+
+/* Terminal 模式键盘导航与卡片缩放 */
+.syfe-dash-design-terminal:focus { outline: none; }
+.syfe-dash-design-terminal .syfe-start__dash-card.is-kb-focus { outline: 2px solid var(--term-fg, var(--b3-theme-primary)); outline-offset: 2px; }
+.syfe-start__dash-card.is-zoom { position: fixed !important; inset: 32px !important; left: 32px !important; top: 32px !important; width: auto !important; height: auto !important; max-height: none !important; z-index: 9998 !important; overflow: auto !important; background: var(--b3-theme-background, #fff); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45); }
+.syfe-dash-design-terminal .syfe-start__dash-card.is-zoom { border: 2px solid var(--term-fg, var(--b3-theme-primary)); }
+
+/* 移动端 / 窄屏边缘到边缘与触控目标 */
+@media (max-width: 700px) {
+    .syfe-start { padding-left: 8px; padding-right: 8px; }
+    .syfe-start__top { gap: 4px; }
+    .syfe-start__action-btn { min-height: 40px; padding: 0 14px; font-size: 13px; }
+    .syfe-start__chip { min-height: 32px; padding: 2px 12px; font-size: 13px; }
+    .syfe-start__suggest-item { min-height: 44px; }
+}
+.syfe-dash-section.is-narrow-wrap { padding-left: 6px; padding-right: 6px; }
+.syfe-dash-section.is-narrow-wrap .syfe-start__dash-card .syfe-dash-card-tools .b3-button { min-height: 32px; }

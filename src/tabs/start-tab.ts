@@ -1,7 +1,7 @@
 // 新标签页:接管思源顶部「+」后打开的启动台。
 // 内容:顶部文件搜索框(索引文件名,↑↓ 选择、回车打开)+ 固定区 + 最近打开 + 收藏。
 // 固定/收藏数据来自 src/start-page.ts;最近打开来自 src/recent-files.ts(含思源文档)。
-import {showMessage} from "siyuan";
+import {showMessage, Dialog} from "siyuan";
 import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {getNativeRequire} from "../utils/native-require";
 import {isMobileFrontend} from "../utils/platform";
@@ -31,7 +31,10 @@ import {ICON_THEME_CHANGED_EVENT} from "../extensions/icon-theme-loader";
 import {isPlannerActive} from "../planner";
 import {PLANNER_CHANGED_EVENT} from "../planner/store";
 import {startPlannerSectionHTML, handleStartPlannerClick} from "./start-planner";
-import {startDashboardSectionHTML, handleStartDashboardClick, bindStartDashboardDrag, bindStartDashboardInput} from "./start-dashboard";
+import {startDashboardSectionHTML, handleStartDashboardClick, bindStartDashboardDrag, bindStartDashboardInput, getActiveDashSearchVisible, DASH_PANELS_CHANGED_EVENT} from "./start-dashboard";
+import {rankCommands, listPluginCommands, runPluginCommand} from "../utils/command-registry";
+import {listAllTags, openOrCreateNativeTagPage} from "../utils/siyuan-tags";
+import {scanPropertyNotesCached} from "../utils/property-browser";
 
 // 新标签页所需的插件接口
 export interface IPluginForStartTab {
@@ -57,6 +60,8 @@ interface StartTabInstance {
     _actionHandler?: (e: MouseEvent) => void;
     _keyHandler?: (e: KeyboardEvent) => void;
     _inputHandler?: () => void;
+    _focusHandler?: () => void;
+    _panelsHandler?: () => void;
     _changedHandler?: () => void;
     _plannerChangedHandler?: () => void;
     _iconsHandler?: () => void;
@@ -64,6 +69,7 @@ interface StartTabInstance {
     _suggestIndex?: number;
     _entries?: Array<{path: string; name: string; isDir: boolean}>; // 文件名索引
     _indexing?: boolean;
+    _activeChip?: string;
 }
 
 // 页面内统一条目(文件 / 思源文档)
@@ -76,18 +82,26 @@ interface PageItem {
     group: StartGroup | "recent";
 }
 
-// 搜索建议条目:文件名命中 / 思源块命中 / 网页搜索入口
+// 搜索建议条目:文件名命中 / 思源块命中 / 标签 / 属性 / 命令 / 网页搜索入口 / 最近文件
 interface SuggestItem {
-    kind: "file" | "block" | "web";
+    kind: "file" | "block" | "web" | "doc" | "tag" | "command";
     // file
     path?: string;
     name?: string;
     isDir?: boolean;
+    hint?: string;
     // block:思源块搜索结果(打开落在其所在文档)
     blockId?: string;
     rootId?: string;
     content?: string;
     hpath?: string;
+    // doc:最近打开的思源文档
+    docId?: string;
+    // tag:原生标签
+    tag?: string;
+    // command:插件命令（> 模式）
+    langKey?: string;
+    hotkey?: string;
     // web:网页搜索入口(URL 模板已代入关键词)
     webUrl?: string;
 }
@@ -96,6 +110,82 @@ interface SuggestItem {
 const RECENT_LIMIT = 20;
 const SUGGEST_LIMIT = 40;
 const BLOCK_SUGGEST_LIMIT = 12;
+
+// 网页搜索引擎（Hearth 搜索行的网页搜索入口）
+const WEB_ENGINES: Array<{id: string; label: string; tpl: string}> = [
+    {id: "duckduckgo", label: "DuckDuckGo", tpl: "https://duckduckgo.com/?q={q}"},
+    {id: "duckduckgo-html", label: "DuckDuckGo (无 AI)", tpl: "https://html.duckduckgo.com/html/?q={q}"},
+    {id: "brave", label: "Brave", tpl: "https://search.brave.com/search?q={q}"},
+    {id: "kagi", label: "Kagi", tpl: "https://kagi.com/search?q={q}"},
+    {id: "google", label: "Google", tpl: "https://www.google.com/search?q={q}"},
+    {id: "mojeek", label: "Mojeek", tpl: "https://www.mojeek.com/search?q={q}"},
+    {id: "ecosia", label: "Ecosia", tpl: "https://www.ecosia.org/search?q={q}"},
+    {id: "qwant", label: "Qwant", tpl: "https://www.qwant.com/?q={q}"},
+    {id: "bing", label: "Bing", tpl: "https://www.bing.com/search?q={q}"},
+];
+const SEARCH_ENGINE_LS = "syfe-start-web-engine-v1";
+const CHIPS_HIDDEN_LS = "syfe-start-hidden-chips-v1";
+const ACTIONBAR_LS = "syfe-start-actionbar-v1";
+
+function loadWebEngine(): string {
+    try { return localStorage.getItem(SEARCH_ENGINE_LS) || ""; } catch { return ""; }
+}
+function saveWebEngine(id: string): void {
+    try { if (id) localStorage.setItem(SEARCH_ENGINE_LS, id); else localStorage.removeItem(SEARCH_ENGINE_LS); } catch { /* ignore */ }
+}
+function engineById(id: string) {
+    return WEB_ENGINES.find(e => e.id === id) || WEB_ENGINES[0];
+}
+function loadHiddenChips(): string[] {
+    try {
+        const arr = JSON.parse(localStorage.getItem(CHIPS_HIDDEN_LS) || "[]");
+        return Array.isArray(arr) ? arr.map(String) : [];
+    } catch { return []; }
+}
+function saveHiddenChips(list: string[]): void {
+    try { localStorage.setItem(CHIPS_HIDDEN_LS, JSON.stringify(list)); } catch { /* ignore */ }
+}
+
+interface StartActionBtn {label: string; act: string}
+const DEFAULT_ACTIONBAR: StartActionBtn[] = [
+    {label: "新建笔记", act: "action:new-doc"},
+    {label: "新建绘图", act: "cmd:newExcalidraw"},
+    {label: "录音", act: "cmd:openRecorder"},
+    {label: "今日记录", act: "cmd:openDailyLog"},
+];
+function loadActionbarCfg(): StartActionBtn[] {
+    try {
+        const raw = JSON.parse(localStorage.getItem(ACTIONBAR_LS) || "null");
+        if (Array.isArray(raw)) {
+            const list = raw.filter((x: any) => x && typeof x.act === "string" && x.act)
+                .map((x: any) => ({label: String(x.label || "").slice(0, 20) || "按钮", act: String(x.act)})).slice(0, 6);
+            if (list.length) return list;
+        }
+    } catch { /* ignore */ }
+    return DEFAULT_ACTIONBAR.map(x => ({...x}));
+}
+function saveActionbarCfg(list: StartActionBtn[]): void {
+    try { localStorage.setItem(ACTIONBAR_LS, JSON.stringify(list)); } catch { /* ignore */ }
+}
+const CHIP_CATS: Array<{id: string; label: string; exts: string[]}> = [
+    {id: "md", label: "笔记", exts: [".md", ".sy", ".ipynb"]},
+    {id: "pdf", label: "PDF", exts: [".pdf"]},
+    {id: "image", label: "图片", exts: [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"]},
+    {id: "video", label: "视频", exts: [".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"]},
+    {id: "audio", label: "音频", exts: [".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac"]},
+    {id: "canvas", label: "画布", exts: [".canvas", ".excalidraw"]},
+    {id: "office", label: "Office", exts: [".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt"]},
+    {id: "other", label: "其他", exts: []},
+];
+function chipCatOfName(name: string): string {
+    const lower = name.toLowerCase();
+    const dot = lower.lastIndexOf(".");
+    const ext = dot >= 0 ? lower.slice(dot) : "";
+    for (const cat of CHIP_CATS) {
+        if (cat.exts.length && cat.exts.includes(ext)) return cat.id;
+    }
+    return "other";
+}
 
 // kind=doc 条目里可能混着笔记本 id(固定时没区分)。判定的结果缓存在这里:
 // string = 笔记本(值为它的自定义图标,""=未设置);null = 已判定为普通文档。
@@ -345,13 +435,17 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                         <div class="syfe-start__search">
                             <svg class="syfe-start__search-icon"><use xlink:href="#iconSearch"></use></svg>
                             <input type="text" class="b3-text-field syfe-start__input"
-                                   placeholder="搜索文件(↑↓ 选择,回车打开)" />
+                                   placeholder="搜索文件 / #标签 / 属性:值 / >命令（↑↓ 回车）" />
                         </div>
                         <button class="b3-button b3-button--outline syfe-start__btn" data-action="new-doc">
                             <svg><use xlink:href="#iconAdd"></use></svg>新建思源文档
                         </button>
+                        <select class="b3-select syfe-start__web-engine" title="网页搜索引擎"></select>
+                        <button class="b3-button b3-button--text syfe-start__btn" data-action="web-search" title="用所选引擎搜索当前关键词">网页搜索</button>
                         <button class="b3-button b3-button--text syfe-start__btn" data-action="refresh" title="刷新列表与文件索引">刷新</button>
                     </div>
+                    <div class="syfe-start__actionbar"></div>
+                    <div class="syfe-start__chips"></div>
                     <div class="syfe-start__suggest" style="display:none;"></div>
                     <div class="syfe-start__hint"></div>
                     <div class="syfe-start__body"></div>
@@ -363,6 +457,11 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
             const suggestEl = this.element.querySelector(".syfe-start__suggest") as HTMLElement;
             const hintEl = this.element.querySelector(".syfe-start__hint") as HTMLElement;
             const inputEl = this.element.querySelector(".syfe-start__input") as HTMLInputElement;
+            const actionbarEl = this.element.querySelector(".syfe-start__actionbar") as HTMLElement;
+            const chipsEl = this.element.querySelector(".syfe-start__chips") as HTMLElement;
+            const engineSel = this.element.querySelector(".syfe-start__web-engine") as HTMLSelectElement;
+            engineSel.innerHTML = `<option value="">默认（设置模板 / Bing）</option>` + WEB_ENGINES.map(e => `<option value="${e.id}">${e.label}</option>`).join("");
+            engineSel.value = loadWebEngine();
             this._bodyEl = bodyEl;
             this._suggestEl = suggestEl;
             this._hintEl = hintEl;
@@ -529,6 +628,14 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                     if (!triggerNativeNewDoc(self.element)) {
                         showMessage("未找到思源新建文档按钮", 3000, "error");
                     }
+                } else if (action === "web-search") {
+                    const kw = inputEl.value.trim();
+                    if (!kw) {
+                        inputEl.focus();
+                        showMessage("先输入关键词，再点网页搜索", 1800);
+                        return;
+                    }
+                    openWebSearch(webSearchUrl(kw));
                 } else if (action === "refresh") {
                     render();
                     void buildIndex();
@@ -548,6 +655,7 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                     const {entries} = await enumerateAll(root, 0);
                     self._entries = entries;
                     hintEl.textContent = `已索引 ${entries.length} 个条目(${root})`;
+                    renderChips();
                 } catch (e) {
                     hintEl.textContent = `文件索引失败: ${e}`;
                 } finally {
@@ -555,6 +663,160 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                 }
             }
             void buildIndex();
+
+            // ---- 搜索操作栏（Hearth Action bar：每个按钮可换成任意插件命令） ----
+            const runStartAction = async (act: string) => {
+                if (act === "action:new-doc") {
+                    if (!triggerNativeNewDoc(self.element)) showMessage("未找到思源新建文档按钮", 3000, "error");
+                    return;
+                }
+                if (act === "action:refresh") {
+                    render();
+                    void buildIndex();
+                    return;
+                }
+                if (act.startsWith("cmd:")) {
+                    const ok = await runPluginCommand(plugin, act.slice(4));
+                    if (!ok) showMessage("未找到命令或执行失败", 2500, "error");
+                }
+            };
+            const openActionbarDialog = () => {
+                const cur = loadActionbarCfg();
+                const cmds = listPluginCommands(plugin);
+                const cmdOpts = [
+                    {act: "action:new-doc", label: "新建思源文档（内置）"},
+                    {act: "action:refresh", label: "刷新列表与索引（内置）"},
+                    ...cmds.map(c => ({act: `cmd:${c.langKey}`, label: c.name})),
+                ];
+                const slots = 6;
+                const rows = Array.from({length: slots}, (_, i) => {
+                    const item = cur[i];
+                    const selAct = item?.act || "";
+                    const opts = `<option value="">（空，不显示）</option>` + cmdOpts.map(o => `<option value="${escapeHTML(o.act)}"${o.act === selAct ? " selected" : ""}>${escapeHTML(o.label)}</option>`).join("");
+                    return `<div class="syfe-dash-ab-row" data-ab-row><input class="b3-text-field" data-ab-label maxlength="16" placeholder="按钮文字" value="${escapeHTML(item?.label || "")}"><select class="b3-select" data-ab-act>${opts}</select></div>`;
+                }).join("");
+                const dlg = new Dialog({
+                    title: "配置搜索操作栏",
+                    width: "540px",
+                    content: `<div class="b3-dialog__content syfe-clock-settings syfe-dash-actionbar-dialog">
+                        <div class="syfe-clock-setting-hint">搜索框下方最多 6 个快捷按钮，每个可绑定任意插件命令；按钮文字留空时使用命令名。</div>
+                        ${rows}
+                        <div class="syfe-clock-setting-actions">
+                            <button class="b3-button b3-button--outline" id="syfe-ab-reset">恢复默认</button>
+                            <button class="b3-button b3-button--text" id="syfe-ab-save">保存</button>
+                            <button class="b3-button b3-button--cancel" id="syfe-ab-cancel">取消</button>
+                        </div>
+                    </div>`,
+                });
+                const root = dlg.element;
+                root.querySelector("#syfe-ab-cancel")?.addEventListener("click", () => dlg.destroy());
+                root.querySelector("#syfe-ab-reset")?.addEventListener("click", () => {
+                    saveActionbarCfg(DEFAULT_ACTIONBAR.map(x => ({...x})));
+                    dlg.destroy();
+                    renderActionbar();
+                });
+                root.querySelector("#syfe-ab-save")?.addEventListener("click", () => {
+                    const next: StartActionBtn[] = [];
+                    root.querySelectorAll<HTMLElement>("[data-ab-row]").forEach(row => {
+                        const act = (row.querySelector("[data-ab-act]") as HTMLSelectElement | null)?.value || "";
+                        if (!act) return;
+                        const labelInput = (row.querySelector("[data-ab-label]") as HTMLInputElement | null)?.value.trim() || "";
+                        const optLabel = Array.from((row.querySelector("[data-ab-act]") as HTMLSelectElement).options).find(o => o.value === act)?.textContent || "按钮";
+                        next.push({label: (labelInput || optLabel).slice(0, 20), act});
+                    });
+                    saveActionbarCfg(next);
+                    dlg.destroy();
+                    renderActionbar();
+                    showMessage("已保存操作栏", 1500);
+                });
+            };
+            function renderActionbar() {
+                const list = loadActionbarCfg();
+                actionbarEl.innerHTML = list.map((b, i) => `<button type="button" class="syfe-start__action-btn" data-action="ab-run" data-ab-idx="${i}" title="${escapeHTML(b.act)}">${escapeHTML(b.label)}</button>`).join("")
+                    + `<button type="button" class="syfe-start__action-btn is-gear" data-action="ab-config" title="配置操作栏按钮">⚙</button>`;
+            }
+            renderActionbar();
+            actionbarEl.addEventListener("click", (e: MouseEvent) => {
+                const el = (e.target as HTMLElement).closest("[data-action]") as HTMLElement | null;
+                if (!el) return;
+                if (el.dataset.action === "ab-config") {
+                    openActionbarDialog();
+                    return;
+                }
+                if (el.dataset.action === "ab-run") {
+                    const idx = Number(el.dataset.abIdx);
+                    const item = loadActionbarCfg()[idx];
+                    if (item) void runStartAction(item.act);
+                }
+            });
+
+            // ---- 自动检测文件类型筛选芯片（Hearth Auto-detected filters） ----
+            function renderChips() {
+                const entries = (self._entries || []).filter(e => !e.isDir);
+                if (!entries.length) {
+                    chipsEl.innerHTML = "";
+                    return;
+                }
+                const counts = new Map<string, number>();
+                for (const e of entries) {
+                    const cat = chipCatOfName(e.name);
+                    counts.set(cat, (counts.get(cat) || 0) + 1);
+                }
+                const hidden = loadHiddenChips();
+                const visible = CHIP_CATS.filter(c => (counts.get(c.id) || 0) > 0 && !hidden.includes(c.id));
+                chipsEl.innerHTML = visible.map(c => `<button type="button" class="syfe-start__chip${self._activeChip === c.id ? " is-active" : ""}" data-chip="${c.id}" title="点击筛选；右键隐藏此芯片">${escapeHTML(c.label)}<span class="syfe-start__chip-count">${counts.get(c.id)}</span></button>`).join("")
+                    + (hidden.length ? `<button type="button" class="syfe-start__chip syfe-start__chip--reset" data-chip-reset title="恢复已隐藏的筛选芯片">恢复筛选（${hidden.length}）</button>` : "");
+            }
+            function showChipListing() {
+                const cat = self._activeChip;
+                if (!cat) {
+                    hideSuggest();
+                    return;
+                }
+                const entries = (self._entries || []).filter(e => !e.isDir && chipCatOfName(e.name) === cat).slice(0, SUGGEST_LIMIT);
+                const label = CHIP_CATS.find(c => c.id === cat)?.label || cat;
+                if (!entries.length) {
+                    suggestEl.innerHTML = `<div class="syfe-start__suggest-empty">「${escapeHTML(label)}」类型下没有文件</div>`;
+                    suggestEl.style.display = "";
+                    self._suggest = [];
+                    self._suggestIndex = -1;
+                    return;
+                }
+                const out: SuggestItem[] = entries.map(e => ({kind: "file" as const, path: e.path, name: e.name, isDir: false, hint: `类型筛选 · ${label}`}));
+                self._suggest = out;
+                self._suggestIndex = 0;
+                renderSuggest(out, "");
+            }
+            renderChips();
+            chipsEl.addEventListener("click", (e: MouseEvent) => {
+                const t = e.target as HTMLElement;
+                if (t.closest("[data-chip-reset]")) {
+                    saveHiddenChips([]);
+                    renderChips();
+                    return;
+                }
+                const chip = t.closest("[data-chip]") as HTMLElement | null;
+                if (!chip) return;
+                const id = chip.dataset.chip || "";
+                self._activeChip = self._activeChip === id ? "" : id;
+                renderChips();
+                if (inputEl.value.trim()) void runSearch();
+                else if (self._activeChip) showChipListing();
+                else hideSuggest();
+            });
+            chipsEl.addEventListener("contextmenu", (e: MouseEvent) => {
+                const chip = (e.target as HTMLElement).closest("[data-chip]") as HTMLElement | null;
+                if (!chip) return;
+                e.preventDefault();
+                const id = chip.dataset.chip || "";
+                if (!id) return;
+                const hidden = loadHiddenChips();
+                if (!hidden.includes(id)) hidden.push(id);
+                saveHiddenChips(hidden);
+                if (self._activeChip === id) self._activeChip = "";
+                renderChips();
+                showMessage("已隐藏筛选芯片，可点「恢复筛选」找回", 2000);
+            });
 
             // ---- 搜索建议 ----
             const hideSuggest = () => {
@@ -582,6 +844,30 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                         <span class="syfe-start__suggest-path">${escapeHTML(it.hpath || "思源块")}</span>
                     </div>`;
                     }
+                    if (it.kind === "tag") {
+                        return `
+                    <div class="syfe-start__suggest-item${active}" data-i="${i}">
+                        <span class="syfe-start__suggest-tag">#</span>
+                        <span class="syfe-start__suggest-name">${escapeHTML(it.name || "")}</span>
+                        <span class="syfe-start__suggest-path">${escapeHTML(it.hpath || "标签 · 回车打开标签页")}</span>
+                    </div>`;
+                    }
+                    if (it.kind === "command") {
+                        return `
+                    <div class="syfe-start__suggest-item${active}" data-i="${i}">
+                        <span class="syfe-start__suggest-kind">命令</span>
+                        <span class="syfe-start__suggest-name">${escapeHTML(it.name || "")}</span>
+                        <span class="syfe-start__suggest-path">${escapeHTML(it.hpath || it.langKey || "")}</span>
+                    </div>`;
+                    }
+                    if (it.kind === "doc") {
+                        return `
+                    <div class="syfe-start__suggest-item${active}" data-i="${i}">
+                        ${docTreeIconHTML("", "file")}
+                        <span class="syfe-start__suggest-name">${escapeHTML(it.name || "")}</span>
+                        <span class="syfe-start__suggest-path">${escapeHTML(it.hpath || "思源文档")}</span>
+                    </div>`;
+                    }
                     if (it.kind === "web") {
                         return `
                     <div class="syfe-start__suggest-item${active}" data-i="${i}">
@@ -594,10 +880,32 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                     <div class="syfe-start__suggest-item${active}" data-i="${i}">
                         ${it.isDir ? folderIconHTML(it.name || "", false) : fileIconHTML(it.name || "")}
                         <span class="syfe-start__suggest-name">${escapeHTML(it.name || "")}</span>
-                        <span class="syfe-start__suggest-path">${escapeHTML(dirname(it.path || ""))}</span>
+                        <span class="syfe-start__suggest-path">${escapeHTML(it.hint || dirname(it.path || ""))}</span>
                     </div>`;
                 }).join("");
                 suggestEl.style.display = "";
+            };
+
+            // 回车 / 点击统一执行建议项
+            const activateSuggest = async (target: SuggestItem) => {
+                if (target.kind === "web") {
+                    openWebSearch(target.webUrl!);
+                } else if (target.kind === "block") {
+                    void openSiyuanDoc(target.rootId || target.blockId!, plugin.app);
+                } else if (target.kind === "doc") {
+                    if (target.docId) void openSiyuanDoc(target.docId, plugin.app);
+                } else if (target.kind === "tag") {
+                    if (target.tag) {
+                        try { await openOrCreateNativeTagPage(target.tag); } catch (e) { showMessage(`打开标签失败：${(e as Error)?.message || e}`, 2500, "error"); }
+                    }
+                } else if (target.kind === "command") {
+                    if (target.langKey) {
+                        const ok = await runPluginCommand(plugin, target.langKey);
+                        if (!ok) showMessage("未找到命令或执行失败", 2500, "error");
+                    }
+                } else if (target.path && !target.isDir) {
+                    openFileTab(plugin as any, target.path);
+                }
             };
 
             // 思源块搜索:content LIKE 查询(SQL LIKE 通配符做基础转义,防通配全表)
@@ -622,12 +930,20 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                 }
             }
 
-            // 网页搜索 URL:配置模板代入关键词;经思源浏览器插件打开,未装/未就绪时回落系统浏览器
+            // 网页搜索 URL:优先使用搜索行所选引擎，其次配置模板（默认 Bing）；经思源浏览器插件打开,未装/未就绪时回落系统浏览器
             function webSearchUrl(keyword: string): string {
-                const tpl = (plugin.config?.startSearchWebUrl || "https://www.bing.com/search?q={q}").trim() || "https://www.bing.com/search?q={q}";
+                const chosen = loadWebEngine();
+                const tpl = chosen
+                    ? engineById(chosen).tpl
+                    : ((plugin.config?.startSearchWebUrl || "https://www.bing.com/search?q={q}").trim() || "https://www.bing.com/search?q={q}");
                 return tpl.includes("{q}")
                     ? tpl.replace(/\{q\}/g, encodeURIComponent(keyword))
                     : tpl + encodeURIComponent(keyword);
+            }
+            function webSearchLabel(): string {
+                const chosen = loadWebEngine();
+                if (chosen) return engineById(chosen).label;
+                return (plugin.config?.startSearchWebUrl || "").trim() || "默认 Bing";
             }
             function openWebSearch(url: string): void {
                 const bp = (window as any).browserPlugin;
@@ -650,27 +966,101 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
             }
 
             const runSearch = async () => {
-                const keyword = inputEl.value.trim();
-                const kwLower = keyword.toLowerCase();
-                if (!keyword) {
+                const raw = inputEl.value.trim();
+                if (!raw) {
                     hideSuggest();
                     return;
                 }
+                // `>` 命令模式：搜索并执行本插件注册的命令
+                if (raw.startsWith(">")) {
+                    const q = raw.slice(1).trim();
+                    const cmds = rankCommands(listPluginCommands(plugin), q).slice(0, 20);
+                    const cmdOut: SuggestItem[] = cmds.map(c => ({kind: "command" as const, langKey: c.langKey, name: c.name, hpath: c.hotkey || c.langKey}));
+                    self._suggest = cmdOut;
+                    self._suggestIndex = cmdOut.length ? 0 : -1;
+                    if (!cmdOut.length) {
+                        suggestEl.innerHTML = `<div class="syfe-start__suggest-empty">没有匹配「${escapeHTML(raw)}」的命令</div>`;
+                        suggestEl.style.display = "";
+                    } else {
+                        renderSuggest(cmdOut, raw);
+                    }
+                    return;
+                }
+                // `#` 标签模式：匹配原生标签，回车打开标签页
+                if (raw.startsWith("#")) {
+                    const q = raw.slice(1).trim().toLowerCase();
+                    let tags: string[] = [];
+                    try { tags = await listAllTags(); } catch { tags = []; }
+                    if (inputEl.value.trim() !== raw) return;
+                    const matched = tags.filter(t => !q || t.toLowerCase().includes(q)).slice(0, 20);
+                    const tagOut: SuggestItem[] = matched.map(t => ({kind: "tag" as const, tag: t, name: `#${t}`, hpath: "标签 · 回车打开标签页"}));
+                    self._suggest = tagOut;
+                    self._suggestIndex = tagOut.length ? 0 : -1;
+                    if (!tagOut.length) {
+                        suggestEl.innerHTML = `<div class="syfe-start__suggest-empty">没有匹配「${escapeHTML(raw)}」的标签</div>`;
+                        suggestEl.style.display = "";
+                    } else {
+                        renderSuggest(tagOut, raw);
+                    }
+                    return;
+                }
+                // `key:value` 属性模式：匹配 frontmatter / 属性笔记
+                const propMatch = /^([A-Za-z0-9_\u4e00-\u9fa5-]+):(.*)$/.exec(raw);
+                if (propMatch && !(propMatch[1].length === 1 && /[A-Za-z]/.test(propMatch[1])) && !/^[\\/]/.test(propMatch[2].trim())) {
+                    const key = propMatch[1];
+                    const val = propMatch[2].trim().toLowerCase();
+                    hintEl.textContent = "正在扫描属性…";
+                    try {
+                        const scanned = await scanPropertyNotesCached();
+                        if (inputEl.value.trim() !== raw) return;
+                        const matched = scanned.notes.filter(n => {
+                            const fields = n.fields as Record<string, any>;
+                            if (!fields || !(key in fields)) return false;
+                            const fv = String(Array.isArray(fields[key]) ? fields[key].join(",") : (fields[key] ?? "")).toLowerCase();
+                            return !val || fv.includes(val);
+                        }).slice(0, 20);
+                        const propOut: SuggestItem[] = matched.map(n => ({
+                            kind: "file" as const,
+                            path: n.path,
+                            name: basename(n.path),
+                            isDir: false,
+                            hint: `${key}: ${String((n.fields as any)[key] ?? "").slice(0, 60)}`,
+                        }));
+                        self._suggest = propOut;
+                        self._suggestIndex = propOut.length ? 0 : -1;
+                        hintEl.textContent = `属性匹配 ${propOut.length} 条`;
+                        if (!propOut.length) {
+                            suggestEl.innerHTML = `<div class="syfe-start__suggest-empty">没有匹配「${escapeHTML(raw)}」的属性笔记</div>`;
+                            suggestEl.style.display = "";
+                        } else {
+                            renderSuggest(propOut, raw);
+                        }
+                    } catch (e) {
+                        hintEl.textContent = `属性扫描失败: ${e}`;
+                    }
+                    return;
+                }
+                const keyword = raw;
+                const kwLower = keyword.toLowerCase();
                 const seen = new Set<string>();
                 const out: SuggestItem[] = [];
+                const chip = self._activeChip || "";
                 // 先匹配本地三组(固定/收藏/最近),外部路径也能搜到
                 const local = (self._items || []).filter(it => it.kind === "file" && it.path);
                 for (const it of local) {
                     if (out.length >= SUGGEST_LIMIT) break;
-                    const name = basename(it.path!).toLowerCase();
+                    const bn = basename(it.path!);
+                    const name = bn.toLowerCase();
                     if (!name.includes(kwLower) || seen.has(it.path!)) continue;
+                    if (chip && chipCatOfName(bn) !== chip) continue;
                     seen.add(it.path!);
-                    out.push({kind: "file", path: it.path!, name: basename(it.path!), isDir: false});
+                    out.push({kind: "file", path: it.path!, name: bn, isDir: false});
                 }
                 // 再补全盘索引结果
                 for (const e of self._entries || []) {
                     if (out.length >= SUGGEST_LIMIT) break;
                     if (seen.has(e.path) || !e.name.toLowerCase().includes(kwLower)) continue;
+                    if (chip && (e.isDir || chipCatOfName(e.name) !== chip)) continue;
                     seen.add(e.path);
                     out.push({kind: "file", path: e.path, name: e.name, isDir: e.isDir});
                 }
@@ -679,14 +1069,14 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                     kind: "web",
                     webUrl: webSearchUrl(keyword),
                     name: `在网页中搜索「${keyword}」`,
-                    hpath: (plugin.config?.startSearchWebUrl || "").trim() || "默认 Bing",
+                    hpath: webSearchLabel(),
                 });
                 const fileCount = out.length;
                 self._suggest = out;
                 self._suggestIndex = out.length > 0 ? 0 : -1;
                 renderSuggest(out, keyword);
                 // 思源块搜索(设置开关控制):异步查询,回来后插到网页入口之前重绘
-                if (plugin.config?.startSearchBlocks !== false) {
+                if (plugin.config?.startSearchBlocks !== false && (!chip || chip === "md")) {
                     const blocks = await searchBlocks(keyword);
                     if (blocks.length > 0 && inputEl.value.trim() === keyword && self._suggest?.length) {
                         const webEntry = self._suggest[self._suggest.length - 1];
@@ -698,11 +1088,34 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
 
             let searchTimer: any = null;
             const inputHandler = () => {
+                if (self._activeChip && !inputEl.value.trim()) {
+                    // 清空关键词后仍保留筛选芯片时，显示当前类型列表
+                    if (searchTimer) clearTimeout(searchTimer);
+                    showChipListing();
+                    return;
+                }
                 if (searchTimer) clearTimeout(searchTimer);
                 searchTimer = setTimeout(runSearch, 150);
             };
             this._inputHandler = inputHandler;
             inputEl.addEventListener("input", inputHandler);
+            // 空搜索框获得焦点时显示最近文件（Hearth Recent files）
+            const focusHandler = () => {
+                if (inputEl.value.trim() || self._activeChip) return;
+                const recents: SuggestItem[] = recentToItems().slice(0, 10).map(it => it.kind === "doc"
+                    ? {kind: "doc" as const, docId: it.id, name: it.title, hpath: it.sub || "思源文档"}
+                    : {kind: "file" as const, path: it.path, name: it.title, hint: it.sub || dirname(it.path || "")});
+                if (!recents.length) return;
+                self._suggest = recents;
+                self._suggestIndex = 0;
+                renderSuggest(recents, "");
+            };
+            this._focusHandler = focusHandler;
+            inputEl.addEventListener("focus", focusHandler);
+            engineSel.addEventListener("change", () => {
+                saveWebEngine(engineSel.value);
+                if (inputEl.value.trim() && !inputEl.value.trim().startsWith(">") && !inputEl.value.trim().startsWith("#")) void runSearch();
+            });
 
             const keyHandler = (e: KeyboardEvent) => {
                 // 只在焦点位于本页搜索框时处理建议导航
@@ -730,13 +1143,7 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                     e.preventDefault();
                     hideSuggest();
                     inputEl.value = "";
-                    if (target.kind === "web") {
-                        openWebSearch(target.webUrl!);
-                    } else if (target.kind === "block") {
-                        void openSiyuanDoc(target.rootId || target.blockId!, plugin.app);
-                    } else if (target.path && !target.isDir) {
-                        openFileTab(plugin as any, target.path);
-                    }
+                    void activateSuggest(target);
                 }
             };
             this._keyHandler = keyHandler;
@@ -750,13 +1157,7 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                 if (!target) return;
                 hideSuggest();
                 inputEl.value = "";
-                if (target.kind === "web") {
-                    openWebSearch(target.webUrl!);
-                } else if (target.kind === "block") {
-                    void openSiyuanDoc(target.rootId || target.blockId!, plugin.app);
-                } else if (target.path && !target.isDir) {
-                    openFileTab(plugin as any, target.path);
-                }
+                void activateSuggest(target);
             });
 
             // ---- 数据变化自动重绘 ----
@@ -771,6 +1172,19 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
             const iconsHandler = () => render();
             this._iconsHandler = iconsHandler;
             window.addEventListener(ICON_THEME_CHANGED_EVENT, iconsHandler);
+            // 仪表盘面板切换 / 外观保存后同步本面板的搜索区可见性（Hearth Search visibility）
+            const syncSearchVisibility = () => {
+                const show = getActiveDashSearchVisible();
+                const topEl = self.element.querySelector(".syfe-start__top") as HTMLElement | null;
+                topEl?.classList.toggle("syfe-start__top--hidden", !show);
+                chipsEl.classList.toggle("syfe-start__chips--hidden", !show);
+                actionbarEl.classList.toggle("syfe-start__actionbar--hidden", !show);
+                if (!show) hideSuggest();
+            };
+            const panelsHandler = () => syncSearchVisibility();
+            this._panelsHandler = panelsHandler;
+            window.addEventListener(DASH_PANELS_CHANGED_EVENT, panelsHandler);
+            syncSearchVisibility();
         },
         resize() {
             // 无需特殊处理
@@ -787,6 +1201,12 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
             }
             if (this._inputEl && this._inputHandler) {
                 this._inputEl.removeEventListener("input", this._inputHandler);
+            }
+            if (this._inputEl && this._focusHandler) {
+                this._inputEl.removeEventListener("focus", this._focusHandler);
+            }
+            if (this._panelsHandler) {
+                window.removeEventListener(DASH_PANELS_CHANGED_EVENT, this._panelsHandler);
             }
             if (this._changedHandler) {
                 window.removeEventListener(START_PAGE_CHANGED_EVENT, this._changedHandler);
