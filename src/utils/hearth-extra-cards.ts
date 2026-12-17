@@ -11,6 +11,7 @@ import {addDays, formatHumanDuration, todayKey} from "../planner/dates";
 import {getCountdowns, getData, getGoals, getTasks} from "../planner/store";
 import {goalProgress} from "../planner/stats";
 import {listPluginCommands, rankCommands, runPluginCommand} from "./command-registry";
+import {resolveInstant, type InstantAnswer} from "./instant-answer";
 import {normalizeTag} from "./siyuan-tags";
 import {refreshSpacedRepetition} from "../extensions/spaced-repetition";
 import {ensureSiyuanLute} from "./lute-guard";
@@ -199,7 +200,7 @@ function searchHTML(): string {
     const type = readLS(LS.searchType, "all") || "all";
     const engine = readLS(LS.searchEngine, "bing") || "bing";
     return `<div class="syfe-extra-search">
-        <input class="b3-text-field fn__flex-1" data-extra-field="search" placeholder="搜索文档；支持 #标签、key:value 属性、>命令…" value="${escAttr(readLS(LS.search))}">
+        <input class="b3-text-field fn__flex-1" data-extra-field="search" placeholder="搜索文档；支持 #标签、key:value 属性、>命令，以及 1+1、100 USD to CNY、time in Tokyo…" value="${escAttr(readLS(LS.search))}">
         <button class="b3-button b3-button--outline" data-extra-action="search-run">搜索</button>
     </div>
     <div class="syfe-extra-search__chips">
@@ -693,6 +694,14 @@ async function searchAssets(keyword: string, typeFilter: string): Promise<string
     return renderAssetRows(rows || [], typeFilter);
 }
 
+function instantHTML(answer: InstantAnswer): string {
+    return `<div class="syfe-extra-instant" data-instant-kind="${escAttr(answer.kind)}">
+        <div class="syfe-extra-instant__label">⚡ ${esc(answer.label)}</div>
+        <div class="syfe-extra-instant__value">${esc(answer.value)}</div>
+        ${answer.detail ? `<div class="syfe-extra-instant__detail">${esc(answer.detail)}</div>` : ""}
+    </div>`;
+}
+
 async function runSearch(plugin?: any): Promise<void> {
     const input = document.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
     const kw = (input?.value || "").trim();
@@ -730,6 +739,12 @@ async function runSearch(plugin?: any): Promise<void> {
             </div>`);
             setHTML(host, `<div class="syfe-start__dash-empty">命令 · 点击或回车执行</div>${html.join("")}`);
             return;
+        }
+        // 2.5) Hearth Instant Answers：数学/单位/汇率/日期/世界时间/随机
+        const instant = type === "all" || type === "doc" ? await resolveInstant(kw) : null;
+        const instantBlock = instant ? instantHTML(instant) : "";
+        if (instant && type === "doc") {
+            // 文档类型下仍继续搜正文，把即时答案放在最上方
         }
         // 3) #标签：按思源原生标签查找文档
         const tagMatch = /^#([^\s#]+)$/.exec(kw);
@@ -773,7 +788,8 @@ async function runSearch(plugin?: any): Promise<void> {
             const assetHtml = await searchAssets(kw, "all");
             html.push(...assetHtml.slice(0, 4));
         }
-        setHTML(host, html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的内容</div>`);
+        const bodyHtml = html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的内容</div>`;
+        setHTML(host, `${instantBlock}${bodyHtml}`);
     } catch (e) {
         setHTML(host, `<div class="syfe-start__dash-empty">搜索失败：${esc((e as Error)?.message || e)}</div>`);
     }

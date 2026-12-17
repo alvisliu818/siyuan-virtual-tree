@@ -80,6 +80,8 @@ export interface PropertyNote {
     cover: string;
     excerpt: string;
     tasks: PropertyTask[];
+    /** 正文中指向其他笔记/文件的链接目标（原样，去掉别名与锚点）。 */
+    links: string[];
     updated: string;
     updatedMs: number;
 }
@@ -431,15 +433,61 @@ function bodyLineOffset(text: string, body: string): number {
     return prefix.split(/\r?\n/).length;
 }
 
+/** 从正文提取指向其他笔记/文件的链接目标（纯函数，供 Dataview outgoing/incoming 使用）。 */
+export function extractNoteLinks(text: string): string[] {
+    const raw = String(text || "").replace(/^\uFEFF/, "");
+    if (!raw.includes("[[") && !raw.includes("](")) return [];
+    const kept: string[] = [];
+    let fence: string | null = null;
+    for (const line of raw.split(/\r?\n/)) {
+        const m = /^\s{0,3}(```+|~~~+)/.exec(line);
+        if (m) {
+            if (fence === null) fence = m[1][0];
+            else if (fence === m[1][0]) fence = null;
+            kept.push("");
+            continue;
+        }
+        kept.push(fence === null ? line : "");
+    }
+    const source = kept.join("\n").replace(/`[^`\n]*`/g, " ");
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const push = (target: string) => {
+        let t = String(target || "").trim();
+        const pipe = t.indexOf("|");
+        if (pipe >= 0) t = t.slice(0, pipe);
+        const hash = t.indexOf("#");
+        if (hash >= 0) t = t.slice(0, hash);
+        t = t.trim();
+        if (!t || /^(https?:|mailto:|tel:|data:|javascript:|#|\/\/)/i.test(t)) return;
+        try {
+            t = decodeURIComponent(t.replace(/\+/g, " "));
+        } catch {
+            // 保留原样
+        }
+        const key = t.toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            out.push(t);
+        }
+    };
+    for (const m of source.matchAll(/!?\[\[([^\]\n]+)\]\]/g)) push(m[1]);
+    for (const m of source.matchAll(/!?\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+["'][^"']*["'])?\s*\)/g)) {
+        push(m[1] || m[2] || "");
+    }
+    return out;
+}
+
 export function parsePropertyNote(path: string, text: string, updated = ""): PropertyNote | null {
     const fm = splitFrontmatter(text);
     if (!fm) {
-        // 没有 frontmatter 的普通笔记只有正文任务或内联字段才收录：
-        // TASK 查询需要它；TABLE/LIST/CALENDAR 由调用方按 fields 是否为空过滤。
+        // 没有 frontmatter 的普通笔记只有正文任务/内联字段/链接才收录：
+        // TASK 查询与 Dataview 链接图需要它；TABLE/LIST/CALENDAR 由调用方按 fields 是否为空过滤。
         const source = String(text || "").replace(/^\uFEFF/, "");
         const inline = extractInlineFields(source);
         const tasks = extractTasks(source, 0);
-        if (!Object.keys(inline.fields).length && !tasks.length) return null;
+        const links = extractNoteLinks(source);
+        if (!Object.keys(inline.fields).length && !tasks.length && !links.length) return null;
         return {
             path,
             title: String(inline.fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path),
@@ -449,6 +497,7 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
             cover: "",
             excerpt: excerptOf(source),
             tasks,
+            links,
             updated,
             updatedMs: updatedTimeMs(updated),
         };
@@ -463,7 +512,8 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
     Object.assign(fields, inline.fields);
     Object.assign(lists, inline.lists);
     const tasks = extractTasks(body, bodyLineOffset(text, body));
-    if (!Object.keys(fields).length && !tasks.length) return null;
+    const links = extractNoteLinks(body);
+    if (!Object.keys(fields).length && !tasks.length && !links.length) return null;
     const title = String(fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path);
     return {
         path,
@@ -474,6 +524,7 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
         cover: pickCover(path, fields),
         excerpt: excerptOf(body),
         tasks,
+        links,
         updated,
         updatedMs: updatedTimeMs(updated),
     };

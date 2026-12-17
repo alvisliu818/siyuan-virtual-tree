@@ -14,6 +14,8 @@ const FUNC_ALIASES: Record<string, string> = {
     MAX: "MAX", 最大: "MAX",
     MEDIAN: "MEDIAN", 中位数: "MEDIAN",
     PRODUCT: "PRODUCT", 乘积: "PRODUCT",
+    STDEV: "STDEV", STDDEV: "STDEV", 标准差: "STDEV",
+    VAR: "VAR", VARIANCE: "VAR", 方差: "VAR",
     ROUND: "ROUND", 四舍五入: "ROUND",
 };
 
@@ -146,6 +148,11 @@ export function evaluateTableFormulas(inputRows: string[][]): TableFormulaResult
         if (fn === "MIN") return Math.min(...nums);
         if (fn === "MAX") return Math.max(...nums);
         if (fn === "PRODUCT") return nums.reduce((a, b) => a * b, 1);
+        if (fn === "VAR" || fn === "STDEV") {
+            const mean = nums.reduce((a, b) => a + b, 0) / nums.length;
+            const variance = nums.length > 1 ? nums.reduce((a, b) => a + (b - mean) * (b - mean), 0) / (nums.length - 1) : 0;
+            return fn === "VAR" ? variance : Math.sqrt(variance);
+        }
         if (fn === "MEDIAN") {
             const sorted = [...nums].sort((a, b) => a - b);
             const mid = Math.floor(sorted.length / 2);

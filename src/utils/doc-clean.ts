@@ -1,6 +1,6 @@
 // 文档清洗(doc-assist 写入型清洗的最小版)。
 // 所有操作都在本地完成,不依赖外部服务;默认只处理代码围栏外的正文。
-export type DocCleanOp = "blankLines" | "trailingSpace" | "cjkSpace" | "invisible" | "aiCitations" | "headingSpace" | "headingBlank" | "listMarker";
+export type DocCleanOp = "blankLines" | "trailingSpace" | "cjkSpace" | "invisible" | "aiCitations" | "headingSpace" | "headingBlank" | "listMarker" | "blockquoteSpace" | "inlineSpaces" | "emptyListItems" | "finalNewline";
 
 export const DOC_CLEAN_LABELS: Record<DocCleanOp, string> = {
     blankLines: "压缩连续空行",
@@ -11,6 +11,10 @@ export const DOC_CLEAN_LABELS: Record<DocCleanOp, string> = {
     headingSpace: "标题 # 后补空格",
     headingBlank: "标题前后留空行",
     listMarker: "统一无序列表符号",
+    blockquoteSpace: "引用 > 后补空格",
+    inlineSpaces: "压缩连续空格",
+    emptyListItems: "删除空列表项",
+    finalNewline: "文件末尾单个换行",
 };
 
 export const DOC_CLEAN_DESCRIPTIONS: Record<DocCleanOp, string> = {
@@ -22,6 +26,10 @@ export const DOC_CLEAN_DESCRIPTIONS: Record<DocCleanOp, string> = {
     headingSpace: "把 `##标题` 规范成 `## 标题`；跳过代码块",
     headingBlank: "确保标题行前、后各有一个空行（文首/代码块边界除外）",
     listMarker: "把无序列表开头的 `*` / `+` 统一成 `-`；保留嵌套缩进",
+    blockquoteSpace: "把 `>引用` 规范成 `> 引用`；跳过代码块",
+    inlineSpaces: "把正文中连续两个及以上空格压缩成一个；保留行首缩进、行尾硬换行与行内代码",
+    emptyListItems: "删除只有列表符号、没有内容的空列表项；跳过代码块",
+    finalNewline: "确保非空文件末尾恰好有一个换行；去掉多余空行",
 };
 
 export function defaultDocCleanOps(): Set<DocCleanOp> {
@@ -147,6 +155,24 @@ export function cleanMarkdown(text: string, ops: Set<DocCleanOp>): string {
             withBlank.push(line);
         }
         out = withBlank.join("\n");
+    }
+    if (ops.has("blockquoteSpace")) {
+        out = mapOutsideFences(out, line => line.replace(/^(\s{0,3}>+)(?=\S)/, "$1 "));
+    }
+    if (ops.has("inlineSpaces")) {
+        out = mapOutsideFences(out, line => line.split(/(`[^`]*`)/g).map((part, i) => {
+            if (i % 2 === 1) return part;
+            const m = /^([ \t]*)([\s\S]*)$/.exec(part);
+            if (!m) return part;
+            return m[1] + m[2].replace(/(\S)[ \t]{2,}(?=\S)/g, "$1 ");
+        }).join(""));
+    }
+    if (ops.has("emptyListItems")) {
+        out = mapOutsideFences(out, line => (/^\s*(?:[-*+]|\d+[.)])\s*$/.test(line) ? null : line));
+    }
+    if (ops.has("finalNewline")) {
+        out = out.replace(/\n+$/, "");
+        if (out) out += "\n";
     }
     return out;
 }

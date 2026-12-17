@@ -23014,6 +23014,19 @@ span.syfe-cm-properties__star {
 .syfe-extra-search__tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 2px; }
 .syfe-extra-search__engine { height: 26px; font-size: 11px; padding: 0 6px; max-width: 150px; }
 .syfe-extra-search__cmd { font-family: var(--b3-font-family-code, monospace); }
+.syfe-extra-instant {
+    margin: 6px 0 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.syfe-extra-instant__label { font-size: 12px; opacity: .75; }
+.syfe-extra-instant__value { font-size: 20px; font-weight: 600; line-height: 1.35; word-break: break-word; }
+.syfe-extra-instant__detail { font-size: 12px; opacity: .65; }
 .syfe-extra-market-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .syfe-extra-market-spark { display: block; width: 64px; height: 18px; flex-shrink: 0; }
 .syfe-extra-market-spark.is-up { color: var(--b3-card-success-color, #2e9e5b); }

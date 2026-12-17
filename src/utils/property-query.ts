@@ -13,6 +13,7 @@
 // 排序时两边都是数字才按数字比。
 // 仍然不做：JS 查询脚本。
 import {normalizePath} from "./path";
+import {buildLinkResolver, type LinkResolver} from "./note-links";
 import {scanPropertyNotes, type PropertyNote, type PropertyTask} from "./property-browser";
 import {
     evalExpression,
@@ -355,12 +356,22 @@ function splitFromTerms(expr: string): string[] {
     return out;
 }
 
-function inFromTerm(note: PropertyNote, term: string): boolean {
+function inFromTerm(note: PropertyNote, term: string, resolver?: LinkResolver): boolean {
     const f = term.trim();
     if (!f) return true;
     const quoted = (f.startsWith("\"") && f.endsWith("\"")) || (f.startsWith("'") && f.endsWith("'"));
     const value = unquote(f);
     if (!value) return true;
+    // outgoing([[note]]) / incoming([[note]])：按链接图筛选
+    const linkFn = /^(outgoing|incoming)\s*\(\s*([\s\S]*?)\s*\)$/i.exec(f);
+    if (linkFn) {
+        if (!resolver) return false;
+        const kind = linkFn[1].toLowerCase();
+        const target = linkFn[2].trim();
+        const set = kind === "outgoing" ? resolver.outgoing(target) : resolver.incoming(target);
+        const p = normalizePath(note.path).toLowerCase();
+        return set.has(p) || set.has(p.replace(/^\/data\//, "")) || set.has("/" + p.replace(/^\/data\//, ""));
+    }
     if (value.startsWith("#")) {
         const tag = value.slice(1).toLowerCase();
         const tagHit = note.tags.some(t => {
@@ -382,7 +393,6 @@ function inFromTerm(note: PropertyNote, term: string): boolean {
             || name === target || stem === target || title === target
             || path === target + ".md" || path.replace(/^data\//, "") === target + ".md";
     }
-    if (/^(outgoing|incoming)\s*\(/i.test(f)) return false;
     const p = normalizePath(note.path).replace(/^\/+/, "");
     if (!quoted && !/[\\/]/.test(f) && !/^[A-Za-z]:/.test(f) && !f.endsWith(".md")) {
         // 末级目录名：路径里任一段同名即命中，文件名不算目录。
@@ -395,17 +405,17 @@ function inFromTerm(note: PropertyNote, term: string): boolean {
     return lower === d || lower === d + ".md" || lower.startsWith(d + "/") || lower.includes("/" + d + "/");
 }
 
-function inFrom(note: PropertyNote, from?: string): boolean {
+function inFrom(note: PropertyNote, from?: string, resolver?: LinkResolver): boolean {
     const f = String(from || "").trim();
     if (!f) return true;
     // OR 优先级最低：任意一支命中即可
     const ors = splitTopLevel(f, /\s+OR\s+/i);
-    if (ors.length > 1) return ors.some(part => inFrom(note, part));
+    if (ors.length > 1) return ors.some(part => inFrom(note, part, resolver));
     const ands = splitTopLevel(f, /\s+AND\s+/i);
-    if (ands.length > 1) return ands.every(part => inFrom(note, part));
+    if (ands.length > 1) return ands.every(part => inFrom(note, part, resolver));
     const terms = splitFromTerms(f);
-    if (terms.length > 1) return terms.every(part => inFrom(note, part));
-    if (f.startsWith("-") && f.length > 1) return !inFrom(note, f.slice(1).trim());
+    if (terms.length > 1) return terms.every(part => inFrom(note, part, resolver));
+    if (f.startsWith("-") && f.length > 1) return !inFrom(note, f.slice(1).trim(), resolver);
     if (f.startsWith("(") && f.endsWith(")")) {
         let depth = 0;
         let wraps = true;
@@ -419,9 +429,9 @@ function inFrom(note: PropertyNote, from?: string): boolean {
                 }
             }
         }
-        if (wraps) return inFrom(note, f.slice(1, -1));
+        if (wraps) return inFrom(note, f.slice(1, -1), resolver);
     }
-    return inFromTerm(note, f);
+    return inFromTerm(note, f, resolver);
 }
 
 // ==== TASK / FLATTEN ====
@@ -562,8 +572,10 @@ export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<type
     // 无 frontmatter 的任务笔记只服务 TASK；TABLE/LIST/CALENDAR 仍只扫有属性的笔记。
     const propertyNotes = scanned.notes.filter(n => Object.keys(n.fields).length > 0);
     const sourceNotes = query.kind === "task" ? expandTasks(scanned.notes) : propertyNotes;
+    const needsLinkGraph = !!query.from && /\b(outgoing|incoming)\s*\(/i.test(query.from);
+    const linkResolver = needsLinkGraph ? buildLinkResolver(scanned.notes) : undefined;
     const matchedNotes = sourceNotes.filter(n => {
-        if (!inFrom(n, query.from)) return false;
+        if (!inFrom(n, query.from, linkResolver)) return false;
         // OR 分组：任意一组内全部条件满足即命中；没有 WHERE 时全通过
         if (!query.conditionGroups.length) return true;
         return query.conditionGroups.some(group => group.every(c => matches(n, c)));

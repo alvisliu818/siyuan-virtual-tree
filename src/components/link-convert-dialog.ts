@@ -25,6 +25,7 @@ async function ensureDir(dir: string): Promise<void> {
 
 const MODES: Array<{value: LinkConvertMode; label: string; hint: string}> = [
     {value: "toMarkdown", label: "Wikilink → Markdown", hint: "[[note|别名]] 转成 [别名](相对路径.md)"},
+    {value: "toMarkdownGithub", label: "Markdown（GitHub 标题锚点）", hint: "链接转成 Markdown，并把 #标题 改成 GitHub 风格锚点（如 #my-heading）"},
     {value: "toWiki", label: "Markdown → Wikilink", hint: "[文字](note.md) 转成 [[note|文字]]"},
     {value: "toRelative", label: "Markdown 改相对路径", hint: "只把链接目标改写成相对当前文件的路径，写法不变"},
     {value: "toAbsolute", label: "Markdown 改绝对路径", hint: "链接目标改写成内核根路径 /data/…，不受当前文件位置影响"},

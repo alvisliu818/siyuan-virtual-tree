@@ -6,7 +6,7 @@
 import {basename, dirname} from "../utils/path";
 import {collectScanRoots, normPath, walkFiles} from "../utils/wikilink";
 
-export type LinkConvertMode = "toMarkdown" | "toWiki" | "toRelative" | "toAbsolute" | "toShortest" | "toAngleBrackets" | "demoteEmbeds";
+export type LinkConvertMode = "toMarkdown" | "toMarkdownGithub" | "toWiki" | "toRelative" | "toAbsolute" | "toShortest" | "toAngleBrackets" | "demoteEmbeds";
 
 export interface LinkConvertResult {
     content: string;
@@ -151,7 +151,14 @@ function splitWiki(raw: string): {target: string; heading: string; alias: string
     return {target: target.trim(), heading, alias};
 }
 
-function fromWiki(raw: string, sourcePath: string, index: RefIndex): string | null {
+/** GitHub 风格标题锚点：小写、去标点、空白转连字符（保留中文等 Unicode 字母数字）。 */
+export function githubHeadingSlug(heading: string): string {
+    return String(heading || "").trim().toLowerCase()
+        .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+        .replace(/\s+/g, "-");
+}
+
+function fromWiki(raw: string, sourcePath: string, index: RefIndex, githubAnchors = false): string | null {
     const m = /^(!?)\[\[([\s\S]*)\]\]$/.exec(raw);
     if (!m) return null;
     const bang = m[1];
@@ -159,9 +166,28 @@ function fromWiki(raw: string, sourcePath: string, index: RefIndex): string | nu
     if (!target) return null;
     const path = lookup(index, target, sourcePath);
     if (!path) return null;
-    const url = relativeUrl(sourcePath, path) + (heading ? `#${heading}` : "");
+    const anchor = heading ? (githubAnchors ? githubHeadingSlug(heading) || heading : heading) : "";
+    const url = relativeUrl(sourcePath, path) + (anchor ? `#${anchor}` : "");
     const text = alias || basename(path).replace(/\.[^.]+$/, "");
     return `${bang}[${text}](${url})`;
+}
+
+/** 把已有 Markdown 链接里的标题锚点改写成 GitHub slug；不是链接或没有标题锚点时返回 null。 */
+function toGithubAnchorMarkdown(raw: string, sourcePath: string, index: RefIndex): string | null {
+    const parts = parseMdLink(raw);
+    if (!parts) return null;
+    const {bang, text, href, title, angle} = parts;
+    if (EXTERNAL_RE.test(href)) return null;
+    const hash = href.indexOf("#");
+    if (hash < 0) return null;
+    const base = href.slice(0, hash);
+    const heading = href.slice(hash + 1);
+    if (!heading || heading.startsWith("^")) return null;
+    const slug = githubHeadingSlug(heading);
+    if (!slug || slug === heading) return null;
+    const url = `${base}#${slug}`;
+    const hrefOut = angle ? `<${url.replace(/%20/gi, " ")}>` : url;
+    return `${bang}[${text}](${hrefOut}${title || ""})`;
 }
 
 function toWiki(raw: string, sourcePath: string, index: RefIndex): string | null {
@@ -267,6 +293,7 @@ function replaceInline(line: string, mode: LinkConvertMode, sourcePath: string, 
         if (ticks % 2 === 1) return match;
         let next: string | null = null;
         if (mode === "toMarkdown") next = fromWiki(match, sourcePath, index);
+        else if (mode === "toMarkdownGithub") next = fromWiki(match, sourcePath, index, true) || toGithubAnchorMarkdown(match, sourcePath, index);
         else if (mode === "toWiki") next = toWiki(match, sourcePath, index);
         else if (mode === "toRelative") next = toRelative(match, sourcePath, index);
         else if (mode === "toAbsolute") next = toAbsolute(match, sourcePath, index);
@@ -281,6 +308,10 @@ function replaceInline(line: string, mode: LinkConvertMode, sourcePath: string, 
     };
     let out = line;
     if (mode === "toMarkdown") out = out.replace(WIKI_RE, replacer as any);
+    else if (mode === "toMarkdownGithub") {
+        out = out.replace(WIKI_RE, replacer as any);
+        out = out.replace(MD_RE, replacer as any);
+    }
     else if (mode === "demoteEmbeds") {
         out = out.replace(WIKI_RE, replacer as any);
         out = out.replace(MD_RE, replacer as any);
