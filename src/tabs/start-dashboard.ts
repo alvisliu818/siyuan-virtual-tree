@@ -28,6 +28,13 @@ interface DashStats {
     blocksByType: Record<string, number>;
     /** 本月新建文档数 */
     monthNew: number;
+    /** 本周新建 / 更新文档数（按周一起算） */
+    weekNew: number;
+    weekUpdated: number;
+    /** 本月有更新的天数（按文档 updated 去重） */
+    monthActiveDays: number;
+    /** 全库内容块字符总数（近似字数） */
+    totalChars: number;
 }
 
 function esc(s: unknown): string {
@@ -116,6 +123,19 @@ function blockStatsHTML(stats: DashStats | null): string {
     ).join("")}</div>`;
 }
 
+function weekStatsHTML(stats: DashStats | null): string {
+    if (!stats) return `<div class="syfe-start__dash-empty">统计中…</div>`;
+    const cells: Array<[string, string, string]> = [
+        ["weekNew", "本周新建", String(stats.weekNew)],
+        ["weekUpdated", "本周更新", String(stats.weekUpdated)],
+        ["monthActiveDays", "本月活跃天数", String(stats.monthActiveDays)],
+        ["totalChars", "全库字符", stats.totalChars >= 10000 ? `${(stats.totalChars / 10000).toFixed(1)} 万` : String(stats.totalChars)],
+    ];
+    return `<div class="syfe-start__dash-stats syfe-start__dash-stats--grid syfe-start__dash-stats--week">${cells.map(([key, label, value]) =>
+        `<div class="syfe-start__dash-stat"><span class="syfe-start__dash-num syfe-start__dash-num--sm" id="syfe-dash-week-${key}">${esc(value)}</span><span class="syfe-start__dash-label">${esc(label)}</span></div>`
+    ).join("")}</div>`;
+}
+
 function dailyLogCardHTML(entries: DailyLogEntry[], summary: DailyLogSummary, streak: number): string {
     const today = todayKeyOf();
     const todayEntry = entries.find(e => e.date === today);
@@ -193,6 +213,10 @@ export function startDashboardSectionHTML(plugin?: any): string {
                 <div class="syfe-start__dash-list" id="syfe-dash-recent">${recentRows(s)}</div>
             </div>
             <div class="syfe-start__dash-card">
+                <div class="syfe-start__dash-title">本周概览 <span class="syfe-start__dash-hint">周一起算</span></div>
+                <div id="syfe-dash-week">${weekStatsHTML(s)}</div>
+            </div>
+            <div class="syfe-start__dash-card">
                 <div class="syfe-start__dash-title">内容统计 <span class="syfe-start__dash-hint">全库内容块</span></div>
                 <div id="syfe-dash-blocks">${blockStatsHTML(s)}</div>
             </div>
@@ -231,7 +255,10 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
         cutoffDate.setDate(cutoffDate.getDate() - 90);
         const cutoff = dayStampOf(cutoffDate);
         const monthStart = `${day.slice(0, 6)}01`;
-        const [total, todayNew, todayUpdated, recent, activity, blockTypes, monthNew] = await Promise.all([
+        const nowDate = new Date();
+        const weekStartDate = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - ((nowDate.getDay() + 6) % 7));
+        const weekStart = dayStampOf(weekStartDate);
+        const [total, todayNew, todayUpdated, recent, activity, blockTypes, monthNew, weekNew, weekUpdated, monthActiveDays, totalChars] = await Promise.all([
             querySQL("SELECT COUNT(*) AS n FROM blocks WHERE type = 'd'"),
             querySQL(`SELECT COUNT(*) AS n FROM blocks WHERE type = 'd' AND substr(created, 1, 8) = '${day}'`),
             querySQL(`SELECT COUNT(*) AS n FROM blocks WHERE type = 'd' AND substr(updated, 1, 8) = '${day}'`),
@@ -239,6 +266,10 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
             querySQL(`SELECT substr(created, 1, 8) AS day, COUNT(*) AS n FROM blocks WHERE type = 'd' AND created >= '${cutoff}' GROUP BY day ORDER BY day`),
             querySQL("SELECT type, COUNT(*) AS n FROM blocks GROUP BY type"),
             querySQL(`SELECT COUNT(*) AS n FROM blocks WHERE type = 'd' AND created >= '${monthStart}'`),
+            querySQL(`SELECT COUNT(*) AS n FROM blocks WHERE type = 'd' AND substr(created, 1, 8) >= '${weekStart}'`),
+            querySQL(`SELECT COUNT(*) AS n FROM blocks WHERE type = 'd' AND substr(updated, 1, 8) >= '${weekStart}'`),
+            querySQL(`SELECT COUNT(DISTINCT substr(updated, 1, 8)) AS n FROM blocks WHERE type = 'd' AND substr(updated, 1, 8) >= '${monthStart}'`),
+            querySQL("SELECT COALESCE(SUM(length(content)), 0) AS n FROM blocks WHERE type IN ('p','h','c','l','i','t')"),
         ]);
         const blocksByType: Record<string, number> = {};
         for (const row of blockTypes || []) {
@@ -261,6 +292,10 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
             })),
             blocksByType,
             monthNew: Number(monthNew?.[0]?.n) || 0,
+            weekNew: Number(weekNew?.[0]?.n) || 0,
+            weekUpdated: Number(weekUpdated?.[0]?.n) || 0,
+            monthActiveDays: Number(monthActiveDays?.[0]?.n) || 0,
+            totalChars: Number(totalChars?.[0]?.n) || 0,
         };
         const setNum = (id: string, n: number) => {
             const el = document.getElementById(id);
@@ -271,6 +306,8 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
         setNum("syfe-dash-updated", cached.todayUpdated);
         const blocksEl = document.getElementById("syfe-dash-blocks");
         if (blocksEl) blocksEl.innerHTML = blockStatsHTML(cached);
+        const weekEl = document.getElementById("syfe-dash-week");
+        if (weekEl) weekEl.innerHTML = weekStatsHTML(cached);
         const listEl = document.getElementById("syfe-dash-recent");
         if (listEl) listEl.innerHTML = recentRows(cached);
         const heatEl = document.getElementById("syfe-dash-heat");

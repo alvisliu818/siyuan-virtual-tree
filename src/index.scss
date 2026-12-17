@@ -4378,6 +4378,10 @@ button.syfe-editor__arrow--exp:hover {
     gap: 10px 14px;
 }
 
+.syfe-start__dash-stats--week {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .syfe-start__dash-num--sm {
     font-size: 16px;
 }
@@ -20760,4 +20764,22 @@ span.syfe-cm-properties__star {
     gap: 5px;
 
     .b3-button { padding: 2px 7px; font-size: 11px; height: auto; }
+}
+
+/* ===== CM6 Canvas 嵌入预览 ===== */
+.syfe-canvas-embed .syfe-excalidraw-embed__badge {
+    background: #e7f5ea;
+    color: #1f7a3a;
+}
+
+.syfe-canvas-embed__stage {
+    align-items: stretch;
+    min-height: 96px;
+    overflow: auto;
+}
+
+.syfe-canvas-embed__stage svg {
+    flex: 1 1 auto;
+    border-radius: 4px;
+    background: #ffffff;
 }

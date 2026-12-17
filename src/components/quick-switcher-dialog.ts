@@ -15,6 +15,7 @@ import {cjkFallbackTerms} from "../utils/cjk-tokenize";
 import {isImageAiIndexPath, loadImageIndexEntries, loadImageIndexManifest, type ImageAiIndex} from "../api/image-index";
 import {querySQL} from "../api/file";
 import {rankByWeight, weightRulesFromSetting, type WeightRule} from "../utils/weight-rules";
+import {buildVectorCorpus, vectorQueryHits, vectorQueryTerms, type VectorCorpus} from "../utils/vector-search";
 
 const MAX_RESULTS = 60;
 const MAX_INDEX_FILES = 20000;
@@ -306,6 +307,67 @@ function rankFilesWithContent(
     return rankByWeight(ranked, rules).slice(0, MAX_RESULTS);
 }
 
+// === 向量相似命中文档 ===
+// 在全文索引上建 512 维特征哈希向量，余弦相似度允许多个词部分命中；
+// 与文件名/图片索引分相加，保证精确文件名仍然优先。
+function rankFilesByVector(
+    files: QuickFile[],
+    contentByPath: Map<string, MarkdownContentFile>,
+    vectorCorpus: VectorCorpus,
+    query: string,
+    imageByPath?: Map<string, ImageSearchEntry>,
+    rules: readonly WeightRule[] = [],
+): QuickResult[] {
+    const parsed = parseQuery(query);
+    if (!parsed.tokens.length) return rankFiles(files, query, imageByPath, rules);
+    const hitByPath = new Map(vectorQueryHits(vectorCorpus, query).map(hit => [hit.path, hit]));
+    const queryTerms = vectorQueryTerms(query);
+    const scored: Array<{file: QuickFile; score: number; snippet?: string}> = [];
+    for (const file of files) {
+        if (parsed.ext && extname(file.name) !== parsed.ext) continue;
+        if (parsed.excludes.some((x) => file.lowerPath.includes(x))) continue;
+        const content = contentByPath.get(file.path);
+        const imageEntry = imageByPath?.get(file.path);
+        let nameScore = 0;
+        let nameHit = false;
+        let snippet = "";
+        for (const token of parsed.tokens) {
+            const s = fuzzyScore(file, token);
+            if (s > 0) {
+                nameScore += s;
+                nameHit = true;
+            }
+            const im = imageMatch(imageEntry, token);
+            if (im) {
+                nameScore += im.score;
+                if (!snippet) snippet = im.snippet;
+            }
+        }
+        const vectorHit = hitByPath.get(file.path);
+        const vectorScore = vectorHit ? vectorHit.score * 1400 : 0;
+        if (!nameHit && !vectorScore && !snippet) continue;
+        let score = nameScore + vectorScore;
+        if (!snippet && vectorScore && content) {
+            const lower = content.lower;
+            for (const term of queryTerms) {
+                const at = lower.indexOf(term);
+                if (at >= 0) {
+                    snippet = makeSnippet(content.text, at, term.length);
+                    break;
+                }
+            }
+            if (!snippet && content.text) snippet = `${content.text.replace(/\s+/g, " ").trim().slice(0, 120)}…`;
+        }
+        score += Math.max(0, 80 - file.name.length);
+        scored.push({file, score, snippet: snippet || undefined});
+    }
+    const ranked = scored.sort((a, b) => b.score - a.score
+        || a.file.name.length - b.file.name.length
+        || a.file.path.localeCompare(b.file.path))
+        .map((x) => ({...x.file, snippet: x.snippet}));
+    return rankByWeight(ranked, rules).slice(0, MAX_RESULTS);
+}
+
 /**
  * 打开快速切换对话框。
  * @param onOpen 选中文件后的打开回调（由插件注入 openFileTab）
@@ -327,6 +389,9 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
                 <label class="syfe-quick-switcher__mode" title="读取 Markdown 正文，按内容命中并显示摘要"${imageOnly ? " hidden" : ""}>
                     <input type="checkbox" class="syfe-quick-switcher__content-toggle"> 全文
                 </label>
+                <label class="syfe-quick-switcher__mode" title="在全文索引上做特征哈希向量余弦相似度排序，支持部分词项相近命中"${imageOnly ? " hidden" : ""}>
+                    <input type="checkbox" class="syfe-quick-switcher__vector-toggle"> 向量
+                </label>
             </div>
             <div class="syfe-quick-switcher__meta">正在建立文件索引…</div>
             <div class="syfe-quick-switcher__list" role="listbox"></div>
@@ -334,6 +399,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
     });
     const input = dialog.element.querySelector<HTMLInputElement>(".syfe-quick-switcher__input")!;
     const toggle = dialog.element.querySelector<HTMLInputElement>(".syfe-quick-switcher__content-toggle")!;
+    const vectorToggle = dialog.element.querySelector<HTMLInputElement>(".syfe-quick-switcher__vector-toggle")!;
     const meta = dialog.element.querySelector<HTMLElement>(".syfe-quick-switcher__meta")!;
     const list = dialog.element.querySelector<HTMLElement>(".syfe-quick-switcher__list")!;
 
@@ -350,6 +416,9 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
     let contentBuildToken = 0;
     let contentByPath = new Map<string, MarkdownContentFile>();
     let corpus: Bm25Corpus<MarkdownContentFile> | null = null;
+    let vectorMode = false;
+    let vectorBuilding = false;
+    let vectorCorpus: VectorCorpus | null = null;
     let imageByPath = new Map<string, ImageSearchEntry>();
     let imageReady = false;
     let imageBuilding = false;
@@ -378,9 +447,15 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
             return;
         }
         const query = input.value.trim();
-        const contentSuffix = contentMode
-            ? ` · 全文${contentTruncated ? "（索引已截断）" : ""} · BM25`
-            : "";
+        if (vectorBuilding) {
+            meta.textContent = `正在建立向量索引… ${contentProgress}`;
+            return;
+        }
+        const contentSuffix = vectorMode
+            ? ` · 向量${contentTruncated ? "（索引已截断）" : ""} · 余弦`
+            : contentMode
+                ? ` · 全文${contentTruncated ? "（索引已截断）" : ""} · BM25`
+                : "";
         const imageSuffix = imageBuilding
             ? " · 正在读取图片 AI 索引…"
             : imageReady && imageIndexCount > 0
@@ -392,7 +467,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
     };
 
     const startContentIndex = () => {
-        if (!contentMode || contentReady || contentBuilding || !ready) return;
+        if ((!contentMode && !vectorMode) || contentReady || contentBuilding || !ready) return;
         contentBuilding = true;
         contentProgress = "0/…";
         const token = ++contentBuildToken;
@@ -414,6 +489,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
             }
             contentByPath = new Map(index.files.map((f) => [f.path, f]));
             corpus = buildBm25Corpus(index.files);
+            vectorCorpus = null;
             contentReady = true;
             contentTruncated = index.truncated;
             render();
@@ -428,10 +504,24 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         if (!ready) return;
         for (const file of files) file.imageIndexed = imageByPath.has(file.path);
         const query = input.value.trim();
+        if (vectorMode && contentReady && !vectorCorpus && !vectorBuilding) {
+            vectorBuilding = true;
+            updateMeta();
+            const buildToken = contentBuildToken;
+            window.setTimeout(() => {
+                if (!input.isConnected || buildToken !== contentBuildToken) return;
+                vectorCorpus = buildVectorCorpus(Array.from(contentByPath.values()).map(f => ({path: f.path, text: f.text})));
+                vectorBuilding = false;
+                render();
+            }, 20);
+        }
+        const useVector = vectorMode && contentReady && !!vectorCorpus && query.length >= 2;
         const useContent = contentMode && contentReady && query.length >= 2 && !!corpus;
-        results = useContent
-            ? rankFilesWithContent(files, contentByPath, corpus!, query, imageByPath, weightRules)
-            : rankFiles(files, query, imageByPath, weightRules);
+        results = useVector
+            ? rankFilesByVector(files, contentByPath, vectorCorpus!, query, imageByPath, weightRules)
+            : useContent
+                ? rankFilesWithContent(files, contentByPath, corpus!, query, imageByPath, weightRules)
+                : rankFiles(files, query, imageByPath, weightRules);
         active = 0;
         updateMeta();
         if (!results.length) {
@@ -455,10 +545,21 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
     toggle.addEventListener("change", () => {
         contentMode = toggle.checked;
         if (!contentMode) {
-            contentBuildToken++;
-            contentBuilding = false;
+            if (!vectorMode) {
+                contentBuildToken++;
+                contentBuilding = false;
+            }
         } else {
             startContentIndex();
+        }
+        render();
+    });
+    vectorToggle.addEventListener("change", () => {
+        vectorMode = vectorToggle.checked;
+        if (vectorMode) {
+            startContentIndex();
+        } else {
+            vectorBuilding = false;
         }
         render();
     });

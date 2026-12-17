@@ -60,6 +60,7 @@ interface ParsedQuery {
 interface SearchPrefs {
     history: string[];
     pinned: string[];
+    weights: {local: number; everything: number; anytxt: number};
 }
 
 function esc(s: string): string {
@@ -172,15 +173,25 @@ const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> => new Promise((
     });
 });
 
+function clampWeight(value: unknown): number {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(0.1, Math.min(5, Math.round(n * 10) / 10)) : 1;
+}
+
 async function loadPrefs(plugin: any): Promise<SearchPrefs> {
     try {
         const data = parseStoredData(await plugin.loadData(STORAGE_KEY)) as any;
         return {
             history: Array.isArray(data?.history) ? data.history.filter((x: any) => typeof x === "string").slice(0, 20) : [],
             pinned: Array.isArray(data?.pinned) ? data.pinned.filter((x: any) => typeof x === "string").slice(0, 20) : [],
+            weights: {
+                local: clampWeight(data?.weights?.local ?? 1),
+                everything: clampWeight(data?.weights?.everything ?? 1),
+                anytxt: clampWeight(data?.weights?.anytxt ?? 1),
+            },
         };
     } catch {
-        return {history: [], pinned: []};
+        return {history: [], pinned: [], weights: {local: 1, everything: 1, anytxt: 1}};
     }
 }
 
@@ -212,6 +223,13 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                 <label><input type="checkbox" data-source="everything"> Everything 文件名</label>
                 <label><input type="checkbox" data-source="anytxt"> AnyTXT 全文</label>
                 <span class="syfe-unified__status" data-role="status"></span>
+            </div>
+            <div class="syfe-unified__weights">
+                <span>来源权重</span>
+                <label>本地 <input type="number" class="b3-text-field syfe-unified__weight" data-source-weight="local" min="0.1" max="5" step="0.1" value="${esc(String(prefs.weights.local))}" title="本地文件得分倍率（0.1–5）"></label>
+                <label>Everything <input type="number" class="b3-text-field syfe-unified__weight" data-source-weight="everything" min="0.1" max="5" step="0.1" value="${esc(String(prefs.weights.everything))}" title="Everything 得分倍率（0.1–5）"></label>
+                <label>AnyTXT <input type="number" class="b3-text-field syfe-unified__weight" data-source-weight="anytxt" min="0.1" max="5" step="0.1" value="${esc(String(prefs.weights.anytxt))}" title="AnyTXT 得分倍率（0.1–5）"></label>
+                <span class="syfe-unified__weights-hint">乘到各来源得分后再统一排序</span>
             </div>
             <div class="syfe-unified__chips" data-role="chips"></div>
             <div class="syfe-unified__list" data-role="list"></div>
@@ -315,6 +333,12 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
         const useLocal = (root.querySelector('[data-source="local"]') as HTMLInputElement).checked;
         const useEverything = (root.querySelector('[data-source="everything"]') as HTMLInputElement).checked;
         const useAnytxt = (root.querySelector('[data-source="anytxt"]') as HTMLInputElement).checked;
+        const weightInput = (source: "local" | "everything" | "anytxt") =>
+            clampWeight((root.querySelector(`[data-source-weight="${source}"]`) as HTMLInputElement | null)?.value);
+        const localWeight = weightInput("local");
+        const everythingWeight = weightInput("everything");
+        const anytxtWeight = weightInput("anytxt");
+        prefs.weights = {local: localWeight, everything: everythingWeight, anytxt: anytxtWeight};
         const plain = qParsed.text || [...qParsed.file, ...qParsed.path, ...qParsed.content, ...qParsed.tag].join(" ");
         const rules = parseWeightRules((plugin?.config?.searchWeightRules || "").split(/\r?\n/));
         statusEl.textContent = "正在并行搜索…";
@@ -365,7 +389,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                             path: String(h.path || ""),
                             name: String(h.name || basename(String(h.path || ""))),
                             source: "本地" as const,
-                            score: Number(h.score) || 0,
+                            score: (Number(h.score) || 0) * localWeight,
                             snippet: String(h.snippet || ""),
                         })).filter((h: UnifiedHit) => !!h.path);
                         return {
@@ -469,7 +493,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                         if (item.extractedNow) indexedNow++;
                         const meta = {name, path: file.path, ext, tags, content: text};
                         if (!matchesQuery(meta, qParsed)) continue;
-                        const score = scoreLocalHit(qParsed, name, file.path, text) + weightForPath(file.path, rules);
+                        const score = (scoreLocalHit(qParsed, name, file.path, text) + weightForPath(file.path, rules)) * localWeight;
                         if (score <= 0 && !qParsed.file.length && !qParsed.path.length && !qParsed.ext.length && !qParsed.tag.length && !qParsed.content.length) continue;
                         const snippetQuery = qParsed.text || qParsed.content[0] || qParsed.tag[0] || plain;
                         hits.push({
@@ -502,7 +526,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                         path: normalizePath(h.path || h.name),
                         name: h.name,
                         source: "Everything" as const,
-                        score: 40 + weightForPath(h.path || h.name, rules),
+                        score: (40 + weightForPath(h.path || h.name, rules)) * everythingWeight,
                         snippet: h.isDir ? "文件夹" : "",
                     }));
                     return {source: "Everything", hits, note: `Everything ${hits.length}`};
@@ -519,7 +543,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                         path: normalizePath(h.path || h.name),
                         name: h.name,
                         source: "AnyTXT" as const,
-                        score: 35 + weightForPath(h.path || h.name, rules),
+                        score: (35 + weightForPath(h.path || h.name, rules)) * anytxtWeight,
                         snippet: "",
                     }));
                     return {source: "AnyTXT", hits, note: `AnyTXT ${hits.length}`};
