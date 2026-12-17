@@ -14,6 +14,7 @@ export const FOLDER_BROWSER_KEYS = {
     tileSize: "syfe-folder-browser-tile-size-v1",
     covers: "syfe-folder-browser-covers-v1",
     openMode: "syfe-folder-browser-open-mode-v1",
+    folded: "syfe-folder-browser-folded-v1",
 } as const;
 
 export function getFolderBrowserOpenMode(): "dialog" | "tab" {
@@ -175,7 +176,22 @@ function clampPath(idx: FbIndex, raw: string): string {
 }
 
 const previewCache = new Map<string, {text: string; cover: string}>();
-const sessionFolds = new Set<string>();
+const sessionFolds = (() => {
+    try {
+        const raw = JSON.parse(localStorage.getItem(FOLDER_BROWSER_KEYS.folded) || "[]");
+        return new Set<string>(Array.isArray(raw) ? raw.map(String).filter(Boolean) : []);
+    } catch {
+        return new Set<string>();
+    }
+})();
+
+function saveSessionFolds(): void {
+    try {
+        localStorage.setItem(FOLDER_BROWSER_KEYS.folded, JSON.stringify(Array.from(sessionFolds)));
+    } catch {
+        // ignore
+    }
+}
 
 function stripPreview(md: string): {text: string; cover: string} {
     let raw = String(md || "").replace(/\r\n?/g, "\n");
@@ -457,6 +473,7 @@ export function openFolderBrowser(plugin: any, startPath?: string, options?: {op
                 const p = actEl.dataset.fbPath || "";
                 if (!p) return;
                 if (sessionFolds.has(p)) sessionFolds.delete(p); else sessionFolds.add(p);
+                saveSessionFolds();
                 const panel = actEl.closest(".syfe-fb-panel") as HTMLElement | null;
                 if (panel) panel.classList.toggle("is-folded", sessionFolds.has(p));
                 actEl.textContent = sessionFolds.has(p) ? "▸" : "▾";
@@ -468,6 +485,7 @@ export function openFolderBrowser(plugin: any, startPath?: string, options?: {op
                 const subs = immediateSubfolders(index, currentPath);
                 const allFolded = subs.length > 0 && subs.every(f => sessionFolds.has(f.path));
                 subs.forEach(f => { if (allFolded) sessionFolds.delete(f.path); else sessionFolds.add(f.path); });
+                saveSessionFolds();
                 render(false);
                 return;
             }

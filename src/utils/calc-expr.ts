@@ -1,9 +1,44 @@
 // 计算器表达式求值(桌面卡片用):递归下降解析,不使用 eval / Function。
 // 支持 + - * / ^、括号、后缀百分比、常用函数与常量。
+export type CalcDecimalSeparator = "." | ",";
+
 export interface CalcResult {
     ok: boolean;
     value?: number;
     error?: string;
+}
+
+/** 读取全局数字格式设置（默认点号 1,234.5；逗号时为 1 234,5）。 */
+export function calcDecimalSeparator(): CalcDecimalSeparator {
+    try {
+        return localStorage.getItem("syfe-calc-numfmt-v1") === "comma" ? "," : ".";
+    } catch {
+        return ".";
+    }
+}
+
+/** 把逗号小数点转成句点；函数参数列表里的逗号仍作参数分隔符。 */
+function decimalCommasToPoints(input: string): string {
+    let out = "";
+    const calls: boolean[] = [];
+    for (let i = 0; i < input.length; i++) {
+        const ch = input[i];
+        if (ch === "(") {
+            calls.push(/[a-z][a-z0-9_]*$/i.test(out));
+        } else if (ch === ")") {
+            calls.pop();
+        } else if (
+            ch === "," &&
+            !calls[calls.length - 1] &&
+            /\d/.test(out.slice(-1)) &&
+            /\d/.test(input[i + 1] ?? "")
+        ) {
+            out += ".";
+            continue;
+        }
+        out += ch;
+    }
+    return out;
 }
 
 type Token =
@@ -218,8 +253,10 @@ class Parser {
     }
 }
 
-export function evaluateExpression(input: string): CalcResult {
-    const tokens = tokenize(String(input ?? ""));
+export function evaluateExpression(input: string, decimalSeparator: CalcDecimalSeparator = "."): CalcResult {
+    const raw = String(input ?? "").replace(/，/g, ",");
+    const normalized = decimalSeparator === "," ? decimalCommasToPoints(raw) : raw;
+    const tokens = tokenize(normalized);
     if (typeof tokens === "string") return {ok: false, error: tokens};
     try {
         const value = new Parser(tokens).parse();
@@ -229,9 +266,17 @@ export function evaluateExpression(input: string): CalcResult {
     }
 }
 
-export function formatCalcValue(value: number): string {
-    if (!Number.isFinite(value)) return "—";
+export function formatCalcValue(value: number, decimalSeparator: CalcDecimalSeparator = "."): string {
+    if (!Number.isFinite(value)) return Number.isNaN(value) ? "undefined" : value > 0 ? "∞" : "-∞";
     if (value === 0) return "0";
+    const abs = Math.abs(value);
+    if (abs >= 1e15 || abs < 1e-6) {
+        const exp = value.toExponential(6).replace(/\.?0+e/, "e");
+        return decimalSeparator === "," ? exp.replace(".", ",") : exp;
+    }
     const rounded = Number(value.toPrecision(12));
-    return String(rounded);
+    const parts = rounded.toString().split(".");
+    const group = decimalSeparator === "," ? "\u00A0" : ",";
+    const intPart = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, group);
+    return parts.length > 1 ? `${intPart}${decimalSeparator}${parts[1]}` : intPart;
 }

@@ -24687,3 +24687,23 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-extra-bigcd__cfg label > input.b3-text-field,
 .syfe-extra-bigcd__cfg label > select.b3-select { flex: 1; min-width: 0; }
 .syfe-extra-bigcd__cfg label.syfe-extra-slide-check { display: inline-flex; }
+
+/* 0.6.144：计算器数字格式/复制、热力图独立着色、看板贴边间距、搜索白名单、查询变量 */
+.syfe-dash-calc-resultrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.syfe-dash-calc-resultrow .syfe-dash-calc-result { flex: 1; min-width: 0; }
+.syfe-dash-calc-copy { flex: none; opacity: 0.7; padding: 2px 6px; min-height: 0; }
+.syfe-dash-calc-copy:hover { opacity: 1; }
+.syfe-dash-calc-numfmt { width: auto; flex: none; font-size: 12px; padding-top: 2px; padding-bottom: 2px; }
+.syfe-dash-query-vars { margin: 4px 0 2px; }
+.syfe-extra-heatadv-tint { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; opacity: 0.85; white-space: nowrap; }
+.syfe-extra-heatadv-tint input[type="color"] { width: 26px; height: 24px; padding: 0; border: 1px solid var(--b3-border-color, rgba(128, 128, 128, 0.3)); border-radius: 4px; background: transparent; cursor: pointer; }
+.syfe-extra-heatadv.has-heat-tint .syfe-start__heat--1 { background: color-mix(in srgb, var(--syfe-heat-tint) 26%, var(--b3-theme-surface, #fff)) !important; }
+.syfe-extra-heatadv.has-heat-tint .syfe-start__heat--2 { background: color-mix(in srgb, var(--syfe-heat-tint) 55%, var(--b3-theme-surface, #fff)) !important; }
+.syfe-extra-heatadv.has-heat-tint .syfe-start__heat--3 { background: color-mix(in srgb, var(--syfe-heat-tint) 88%, var(--b3-theme-surface, #fff)) !important; }
+.syfe-extra-heatadv.has-heat-tint .syfe-start__heat--0 { background: color-mix(in srgb, var(--syfe-heat-tint) 9%, var(--b3-theme-surface, #fff)) !important; }
+.syfe-dash-section.is-density-flush { padding-left: 0 !important; padding-right: 0 !important; padding-bottom: 0 !important; border-radius: 0 !important; max-width: none !important; }
+.syfe-dash-section.is-density-flush > .syfe-start__dash { padding-left: 0; padding-right: 0; padding-bottom: 2px; gap: 4px; }
+.syfe-dash-section.is-density-flush > .syfe-start__section-head { padding-left: 2px; padding-right: 2px; }
+.syfe-extra-embed-section-input { max-width: 230px; flex: none; }
+.syfe-extra-embed-showhead { gap: 6px; font-size: 12px; margin: 2px 0 4px; }
+.syfe-extra-search__strict { gap: 6px; font-size: 12px; margin: 2px 0 6px; }

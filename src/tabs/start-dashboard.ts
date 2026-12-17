@@ -15,11 +15,12 @@ import {listNativeTagStats, type NativeTagStat} from "../utils/siyuan-tags";
 import {getCountdowns, getHabits, openTasks, toggleCheckin} from "../planner/store";
 import {countdownInfo, habitDay, habitStreak, isHabitScheduled, todaySummary} from "../planner/stats";
 import {addDays, todayKey} from "../planner/dates";
-import {evaluateExpression, formatCalcValue} from "../utils/calc-expr";
+import {calcDecimalSeparator, evaluateExpression, formatCalcValue} from "../utils/calc-expr";
 import {isCurrencyQuery, resolveCurrencyConversion, tryConvertSync} from "../utils/calc-convert";
 import {ensureSiyuanLute} from "../utils/lute-guard";
 import {
     extraCardHTML,
+    fillSearchQueryVariables,
     handleHearthExtraClick,
     handleHearthExtraContextMenu,
     handleHearthExtraInput,
@@ -557,8 +558,35 @@ function calcResultText(expr: string): string {
     const conv = tryConvertSync(expr);
     if (conv) return conv.text;
     if (isCurrencyQuery(expr)) return "正在获取汇率…";
-    const res = evaluateExpression(expr);
-    return res.ok && res.value !== undefined ? `= ${formatCalcValue(res.value)}` : "表达式有误";
+    const sep = calcDecimalSeparator();
+    const res = evaluateExpression(expr, sep);
+    return res.ok && res.value !== undefined ? `= ${formatCalcValue(res.value, sep)}` : "表达式有误";
+}
+
+function copyTextToClipboard(text: string): void {
+    const fallback = () => {
+        try {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            ta.remove();
+        } catch {
+            // ignore
+        }
+    };
+    try {
+        if (navigator.clipboard?.writeText) {
+            void navigator.clipboard.writeText(text).catch(fallback);
+            return;
+        }
+    } catch {
+        // ignore
+    }
+    fallback();
 }
 
 function updateCalcResult(expr: string): void {
@@ -580,12 +608,20 @@ function updateCalcResult(expr: string): void {
 
 function calculatorCardHTML(): string {
     const expr = readCalcText();
+    const sep = calcDecimalSeparator();
     return `<div class="syfe-dash-calc">
         <div class="syfe-dash-calc-bar">
             <input class="b3-text-field syfe-dash-calc-input" id="syfe-dash-calc-input" data-dash-calc-input placeholder="如 (1+2)*3、10 km to miles、FF hex to decimal、10 USD to CNY" value="${esc(expr)}">
+            <select class="b3-select syfe-dash-calc-numfmt" data-dash-calc-numfmt title="数字格式：1,234.5 或 1 234,5">
+                <option value="dot"${sep === "." ? " selected" : ""}>1,234.5</option>
+                <option value="comma"${sep === "," ? " selected" : ""}>1 234,5</option>
+            </select>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-calc-clear">清空</button>
         </div>
-        <div class="syfe-dash-calc-result" id="syfe-dash-calc-result">${esc(calcResultText(expr))}</div>
+        <div class="syfe-dash-calc-resultrow">
+            <div class="syfe-dash-calc-result" id="syfe-dash-calc-result">${esc(calcResultText(expr))}</div>
+            <button type="button" class="b3-button b3-button--text syfe-dash-calc-copy" data-dash-action="dash-calc-copy" title="复制结果">复制</button>
+        </div>
         <div class="syfe-dash-calc-hint">支持 + - * / ^、括号、% 百分比与常用函数；另支持单位换算（10 km to miles、100 f in c）、进制转换（FF hex to decimal、255 to hex）与汇率换算（10 € to USD、100 美元换成人民币）</div>
     </div>`;
 }
@@ -598,6 +634,7 @@ interface DashQueryRow {
 
 interface DashQueryState {
     query: string;
+    expandedFrom?: string;
     headers: string[];
     rows: DashQueryRow[];
     matched: number;
@@ -1010,7 +1047,8 @@ function dashQueryStatusText(): string {
     if (!res) return "输入 Dataview 查询，回车或点运行";
     if (res.error) return `查询失败：${res.error}`;
     const shown = Math.min(5, res.rows.length);
-    return `命中 ${res.matched} 条${res.matched > shown ? ` · 显示前 ${shown} 条` : ""}`;
+    const expanded = res.expandedFrom ? ` · 已代入变量：${res.expandedFrom}` : "";
+    return `命中 ${res.matched} 条${res.matched > shown ? ` · 显示前 ${shown} 条` : ""}${expanded}`;
 }
 
 function dashQueryRowsHTML(): string {
@@ -1033,6 +1071,11 @@ function dashQueryCardHTML(): string {
             <input class="b3-text-field syfe-dash-query-input" id="syfe-dash-query-input" data-dash-query-input placeholder='如 TABLE title, updated FROM "notes" LIMIT 10' value="${esc(readDashQueryText())}">
             <button type="button" class="b3-button b3-button--outline" data-dash-action="dash-query-run"${dashQueryLoading ? " disabled" : ""}>运行</button>
         </div>
+        <div class="syfe-extra-search__vars syfe-dash-query-vars">
+            <span class="syfe-start__dash-time">保存查询变量（每次运行自动代入）</span>
+            ${([["today", "今天"], ["yesterday", "昨天"], ["tomorrow", "明天"], ["now", "现在"]] as const).map(([key, label]) =>
+                `<button type="button" class="syfe-extra-search__chip is-var" data-dash-action="dash-query-var" data-var="{{${key}}}" title="插入 {{${key}}}">${label}</button>`).join("")}
+        </div>
         <div class="syfe-dash-query-status" id="syfe-dash-query-status">${status}</div>
         <div id="syfe-dash-query-result">${dashQueryRowsHTML()}</div>
     </div>`;
@@ -1041,7 +1084,8 @@ function dashQueryCardHTML(): string {
 async function runDashboardQuery(plugin: any): Promise<void> {
     const input = document.getElementById("syfe-dash-query-input") as HTMLInputElement | null;
     const raw = input?.value ?? readDashQueryText();
-    const query = raw.trim();
+    const expanded = fillSearchQueryVariables(raw).trim();
+    const query = expanded;
     writeDashQueryText(raw);
     const statusEl = document.getElementById("syfe-dash-query-status") as HTMLElement | null;
     const resultEl = document.getElementById("syfe-dash-query-result") as HTMLElement | null;
@@ -1053,7 +1097,7 @@ async function runDashboardQuery(plugin: any): Promise<void> {
         return;
     }
     if (typeof plugin?.runPropertyQuery !== "function") {
-        dashQueryResult = {query, headers: [], rows: [], matched: 0, error: "属性查询服务不可用"};
+        dashQueryResult = {query, expandedFrom: expanded !== raw.trim() ? expanded : undefined, headers: [], rows: [], matched: 0, error: "属性查询服务不可用"};
         if (statusEl) statusEl.textContent = dashQueryStatusText();
         if (resultEl) resultEl.innerHTML = "";
         return;
@@ -1066,6 +1110,7 @@ async function runDashboardQuery(plugin: any): Promise<void> {
         const result = await plugin.runPropertyQuery(query);
         dashQueryResult = {
             query,
+            expandedFrom: expanded !== raw.trim() ? expanded : undefined,
             headers: Array.isArray(result?.headers) ? result.headers.map(String) : [],
             rows: (Array.isArray(result?.rows) ? result.rows : []).slice(0, 5).map((row: any) => ({
                 cells: Array.isArray(row?.cells) ? row.cells.map(String) : [],
@@ -1077,7 +1122,7 @@ async function runDashboardQuery(plugin: any): Promise<void> {
             error: "",
         };
     } catch (e) {
-        dashQueryResult = {query, headers: [], rows: [], matched: 0, error: (e as Error)?.message || String(e)};
+        dashQueryResult = {query, expandedFrom: expanded !== raw.trim() ? expanded : undefined, headers: [], rows: [], matched: 0, error: (e as Error)?.message || String(e)};
     } finally {
         dashQueryLoading = false;
         if (runBtn) runBtn.disabled = false;
@@ -1392,6 +1437,8 @@ interface DashPanelAppearance {
     title: string;
     titleIcon: string;
     compact: boolean;
+    /** 间距档位：roomy 宽松 / compact 紧凑 / flush 贴边（去左右与底部留白） */
+    density: "roomy" | "compact" | "flush";
     skyStyle: "live" | "dawn" | "day" | "dusk" | "night" | "rain" | "snow" | "fog" | "storm";
     cardOpacity: number;
     cardBlur: number;
@@ -1433,7 +1480,7 @@ interface DashPanelAppearance {
 const DEFAULT_DASH_APPEARANCE: DashPanelAppearance = {
     bgMode: "none", bgColor: "#1f2937", bgUrl: "", bgOpacity: 0.35, bgBlur: 0,
     bannerMode: false, bannerHeight: 180, wallpaperStyle: "classic",
-    design: "classic", accent: "#4c8bff", terminalScheme: "green", title: "", titleIcon: "", compact: false,
+    design: "classic", accent: "#4c8bff", terminalScheme: "green", title: "", titleIcon: "", compact: false, density: "roomy",
     skyStyle: "live", cardOpacity: 1, cardBlur: 0, cardRadius: 8,
     bannerFade: true, bannerFullWidth: false, skyDrift: true, fitPage: false, mobileStack: true, narrowBelow: 700,
     searchVisible: "inherit", columns: 2, gap: 10, maxWidth: 0, searchPlaceholder: "", searchCustomBtnLabel: "", searchCustomBtnUrl: "", searchChips: true,
@@ -1450,6 +1497,9 @@ function normalizeDashAppearance(raw: any): DashPanelAppearance {
         const n = Number(v);
         return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
     };
+    const density: DashPanelAppearance["density"] = raw?.density === "flush" || raw?.density === "compact"
+        ? raw.density
+        : raw?.compact === true ? "compact" : "roomy";
     return {
         bgMode: modes.includes(raw?.bgMode) ? raw.bgMode : "none",
         bgColor: typeof raw?.bgColor === "string" && /^#[0-9a-fA-F]{3,8}$/.test(raw.bgColor) ? raw.bgColor : DEFAULT_DASH_APPEARANCE.bgColor,
@@ -1464,7 +1514,8 @@ function normalizeDashAppearance(raw: any): DashPanelAppearance {
         terminalScheme: schemes.includes(raw?.terminalScheme) ? raw.terminalScheme : "green",
         title: typeof raw?.title === "string" ? raw.title.slice(0, 40) : "",
         titleIcon: typeof raw?.titleIcon === "string" ? raw.titleIcon.slice(0, 300) : "",
-        compact: raw?.compact === true,
+        compact: density === "compact",
+        density,
         skyStyle: skies.includes(raw?.skyStyle) ? raw.skyStyle : "live",
         cardOpacity: num(raw?.cardOpacity, DEFAULT_DASH_APPEARANCE.cardOpacity, 0.3, 1),
         cardBlur: num(raw?.cardBlur, DEFAULT_DASH_APPEARANCE.cardBlur, 0, 24),
@@ -2660,7 +2711,7 @@ export function startDashboardSectionHTML(plugin?: any): string {
         : `<svg><use xlink:href="#iconCalendar"></use></svg>`;
     const mobileCfg = loadDashMobileSettings();
     const perf = mobileCfg.perf === "auto" ? (isMobileFrontend() ? "balanced" : "full") : mobileCfg.perf;
-    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${ap.maxWidth > 0 ? " has-dash-maxw" : ""}${ap.rowHeight > 0 ? " has-row-height" : ""}${ap.chromeHover ? " chrome-hover" : ""}${ap.design === "terminal" && ap.terminalText ? " is-terminal-text" : ""}${perf !== "full" ? ` perf-${perf}` : ""}${dashPhonePreview ? " is-phone-preview" : ""}${singleMode ? " is-single-card" : ""}`;
+    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""} is-density-${ap.density}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${ap.maxWidth > 0 ? " has-dash-maxw" : ""}${ap.rowHeight > 0 ? " has-row-height" : ""}${ap.chromeHover ? " chrome-hover" : ""}${ap.design === "terminal" && ap.terminalText ? " is-terminal-text" : ""}${perf !== "full" ? ` perf-${perf}` : ""}${dashPhonePreview ? " is-phone-preview" : ""}${singleMode ? " is-single-card" : ""}`;
     return `<section class="${sectionClass}" data-section="dashboard" data-dash-design="${ap.design}"${singleMode ? ` data-single-card="${esc(singleKey)}"` : ""}${ap.design === "terminal" ? ' tabindex="0"' : ""} style="${sectionStyle}">
         ${bgHtml}
         <div class="syfe-start__section-head">
@@ -3187,6 +3238,17 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     root.addEventListener("input", (e: Event) => {
         const target = e.target as HTMLElement | null;
         if (target && handleHearthExtraInput(target)) return;
+        const calcNumFmt = target?.closest?.("[data-dash-calc-numfmt]") as HTMLSelectElement | null;
+        if (calcNumFmt) {
+            try {
+                localStorage.setItem("syfe-calc-numfmt-v1", calcNumFmt.value === "comma" ? "comma" : "dot");
+            } catch {
+                // ignore
+            }
+            const exprInput = document.getElementById("syfe-dash-calc-input") as HTMLInputElement | null;
+            if (exprInput) updateCalcResult(exprInput.value);
+            return;
+        }
         const noteInput = target?.closest?.("[data-dash-note-input]") as HTMLTextAreaElement | null;
         if (noteInput) {
             writeNoteText(noteInput.value);
@@ -3446,7 +3508,11 @@ function openDashAppearanceDialog(plugin: any): void {
             <label class="syfe-clock-check" data-dap-row="terminal"><input type="checkbox" id="syfe-dap-termtext"${cur.terminalText ? " checked" : ""}><span>终端纯文本界面（等宽字符 / 方框边框 / ASCII 表格 / 去图像与模糊）</span></label>
             <label class="syfe-clock-setting"><span>面板标题</span><input class="b3-text-field fn__flex-1" id="syfe-dap-title" maxlength="40" placeholder="今日概览" value="${esc(cur.title)}"></label>
             <div class="syfe-clock-setting"><span>标题图标</span><input class="b3-text-field fn__flex-1" id="syfe-dap-icon" maxlength="300" placeholder="Emoji / 图片路径 / URL / lucide:home，留空用默认图标" value="${esc(cur.titleIcon)}"><button type="button" class="b3-button b3-button--outline" id="syfe-dap-icon-pick">选择图标</button></div>
-            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-compact"${cur.compact ? " checked" : ""}><span>紧凑间距</span></label>
+            <label class="syfe-clock-setting"><span>卡片间距档位</span><select class="b3-select" id="syfe-dap-density">
+                <option value="roomy"${cur.density === "roomy" ? " selected" : ""}>宽松（默认留白）</option>
+                <option value="compact"${cur.density === "compact" ? " selected" : ""}>紧凑（收紧内边距）</option>
+                <option value="flush"${cur.density === "flush" ? " selected" : ""}>贴边 Flush（去掉左右与底部留白）</option>
+            </select></label>
             <div class="syfe-dap-sep">背景与毛玻璃</div>
             <label class="syfe-clock-setting"><span>背景类型</span><select class="b3-select" id="syfe-dap-bgmode">
                 <option value="none"${cur.bgMode === "none" ? " selected" : ""}>无</option>
@@ -3538,7 +3604,7 @@ function openDashAppearanceDialog(plugin: any): void {
     root.querySelector("#syfe-dap-icon-pick")?.addEventListener("click", () => {
         openLucideIconPicker(v => { iconEl.value = v; });
     });
-    const compactEl = root.querySelector("#syfe-dap-compact") as HTMLInputElement;
+    const densityEl = root.querySelector("#syfe-dap-density") as HTMLSelectElement | null;
     const modeSel = root.querySelector("#syfe-dap-bgmode") as HTMLSelectElement;
     const colorEl = root.querySelector("#syfe-dap-color") as HTMLInputElement;
     const urlLocalEl = root.querySelector("#syfe-dap-url") as HTMLInputElement;
@@ -3590,7 +3656,8 @@ function openDashAppearanceDialog(plugin: any): void {
             terminalText: (root.querySelector("#syfe-dap-termtext") as HTMLInputElement | null)?.checked === true,
             title: titleEl.value.trim(),
             titleIcon: iconEl.value.trim(),
-            compact: compactEl.checked,
+            density: densityEl?.value || "roomy",
+            compact: (densityEl?.value || "roomy") === "compact",
             skyStyle: skyEl.value,
             cardOpacity: Number((root.querySelector("#syfe-dap-cardopacity") as HTMLInputElement).value) / 100,
             cardBlur: Number((root.querySelector("#syfe-dap-cardblur") as HTMLInputElement).value),
@@ -4929,6 +4996,17 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             if (resultEl) resultEl.textContent = "";
             return true;
         }
+        if (action === "dash-calc-copy") {
+            const resultEl = document.getElementById("syfe-dash-calc-result");
+            const text = (resultEl?.textContent || "").replace(/^=\s*/, "").trim();
+            if (!text) {
+                showMessage("没有可复制的结果", 1800, "info");
+                return true;
+            }
+            copyTextToClipboard(text);
+            showMessage(`已复制：${text}`, 1800, "info");
+            return true;
+        }
         if (action === "favorite-open") {
             const index = Number(actionEl.dataset.favoriteIndex);
             const item = getFavorites()[index];
@@ -4943,6 +5021,24 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
         }
         if (action === "dash-query-run") {
             void runDashboardQuery(plugin);
+            return true;
+        }
+        if (action === "dash-query-var") {
+            const v = actionEl.dataset.var || "";
+            const input = document.getElementById("syfe-dash-query-input") as HTMLInputElement | null;
+            if (input && v) {
+                const start = input.selectionStart ?? input.value.length;
+                const end = input.selectionEnd ?? input.value.length;
+                input.value = input.value.slice(0, start) + v + input.value.slice(end);
+                const pos = start + v.length;
+                try {
+                    input.focus();
+                    input.setSelectionRange(pos, pos);
+                } catch {
+                    // ignore
+                }
+                writeDashQueryText(input.value);
+            }
             return true;
         }
         if (action === "dash-query-open") {
