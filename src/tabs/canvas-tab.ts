@@ -1421,6 +1421,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         }
                         menu.addItem({id: "export-selection-svg", label: "导出选中为 SVG", click: () => void exportSelectionImage("svg")});
                         menu.addItem({id: "export-selection-png", label: "导出选中为 PNG", click: () => void exportSelectionImage("png")});
+                        menu.addItem({id: "encapsulate", label: "封装为子画布…", click: () => void encapsulateSelection()});
                         menu.addItem({id: "copy-wikilink", label: "复制节点双链", click: () => void copyNodeWikilink(node)});
                         menu.addItem({id: "save-template", label: "保存为节点模板…", click: () => void saveSelectionAsTemplate()});
                         menu.addItem({id: "start-slide", label: rootObj.startSlideNodeId === node.id ? "取消演示起始页" : "设为演示起始页", click: () => toggleStartSlide(node)});
@@ -1705,6 +1706,71 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 } catch (err) {
                     showMessage(`导出选中节点失败: ${(err as Error)?.message || err}`, 5000, "error");
                 }
+            };
+
+            const encapsulateSelection = async () => {
+                if (!selected.size) {
+                    showMessage("先选中要封装的节点", 1600, "info");
+                    return;
+                }
+                const ids = new Set<string>(selected);
+                for (const id of Array.from(selected)) {
+                    const n = nodeById(id);
+                    if (n?.type !== "group") continue;
+                    for (const other of data.nodes) {
+                        if (other.id !== id && canvasNodeInsideGroup(n, other)) ids.add(other.id);
+                    }
+                }
+                const rawName = await promptCanvasInput("封装为子画布", "子画布文件名（无需 .canvas）", "子画布");
+                if (rawName === null) return;
+                const clean = rawName.trim().replace(/\.canvas$/i, "").replace(/[\\/:*?"<>|]/g, "-").trim();
+                if (!clean) {
+                    showMessage("文件名不能为空", 1800, "info");
+                    return;
+                }
+                const fileName = `${clean}.canvas`;
+                const targetPath = joinPath(dirname(path), fileName);
+                let targetExists = false;
+                try {
+                    const probe = await readTextFile(targetPath);
+                    targetExists = !/^\s*\{\s*"code"\s*:\s*404/.test(probe);
+                } catch { /* 文件不存在，可创建 */ }
+                if (targetExists) {
+                    showMessage(`已存在同名文件：${fileName}`, 2600, "error");
+                    return;
+                }
+                const nodes = data.nodes.filter((n) => ids.has(n.id));
+                if (!nodes.length) return;
+                const nodeSet = new Set(nodes.map((n) => n.id));
+                const edges = data.edges.filter((e) => nodeSet.has(e.fromNode) && nodeSet.has(e.toNode));
+                const minX = Math.min(...nodes.map((n) => n.x));
+                const minY = Math.min(...nodes.map((n) => n.y));
+                const maxX = Math.max(...nodes.map((n) => n.x + n.width));
+                const maxY = Math.max(...nodes.map((n) => n.y + n.height));
+                const localNodes = nodes.map((n) => ({...n, x: Math.round(n.x - minX), y: Math.round(n.y - minY)}));
+                try {
+                    await writeFile(targetPath, JSON.stringify({nodes: localNodes, edges}, null, 2));
+                } catch (err) {
+                    showMessage(`创建子画布失败: ${(err as Error)?.message || err}`, 5000, "error");
+                    return;
+                }
+                const fileNode: CanvasNode = {
+                    id: newId("n"),
+                    type: "file",
+                    file: `./${fileName}`,
+                    x: Math.round(minX),
+                    y: Math.round(minY),
+                    width: Math.max(220, Math.min(360, Math.round(maxX - minX))),
+                    height: Math.max(140, Math.min(260, Math.round(maxY - minY))),
+                };
+                data.nodes = data.nodes.filter((n) => !ids.has(n.id));
+                data.nodes.push(fileNode);
+                data.edges = data.edges.filter((e) => !ids.has(e.fromNode) && !ids.has(e.toNode));
+                selected = new Set([fileNode.id]);
+                selectedEdge = null;
+                markDirty();
+                renderAll();
+                showMessage(`已封装为子画布 ${fileName}，双击文件节点可打开`, 2600, "info");
             };
 
             const collectSelectedSourceIds = (): Set<string> => {
