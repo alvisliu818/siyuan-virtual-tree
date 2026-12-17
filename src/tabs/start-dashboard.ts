@@ -88,6 +88,15 @@ const SCRATCH_STORAGE = "syfe-dashboard-scratch-v1";
 let dashLogDates = new Set<string>();
 let miniCalOffset = 0;
 const monthActivityCache = new Map<string, Map<string, number>>();
+const monthEditCache = new Map<string, Map<string, number>>();
+
+function isoWeekNumber(d: Date): number {
+    const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+    const dayNum = date.getUTCDay() || 7;
+    date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+    return Math.ceil((((date.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+}
 
 function pad2(n: number): string {
     return String(n).padStart(2, "0");
@@ -110,21 +119,59 @@ function miniCalendarHTML(): string {
     const todayKey = localDateKey(today);
     const {year, month, key} = miniMonthMeta();
     const activity = monthActivityCache.get(key);
+    const edits = monthEditCache.get(key);
     const first = new Date(year, month - 1, 1);
     const lead = (first.getDay() + 6) % 7; // 周一起始
     const total = new Date(year, month, 0).getDate();
+    const totalWeeks = Math.ceil((lead + total) / 7);
     const cells: string[] = [];
-    for (let i = 0; i < lead; i++) cells.push(`<span class="syfe-minical__blank"></span>`);
-    for (let d = 1; d <= total; d++) {
-        const dateKey = `${year}-${pad2(month)}-${pad2(d)}`;
-        const stamp = `${year}${pad2(month)}${pad2(d)}`;
-        const count = activity?.get(stamp) || 0;
-        const hasLog = dashLogDates.has(dateKey);
-        const level = count === 0 ? 0 : count <= 1 ? 1 : count <= 3 ? 2 : 3;
-        const tip = `${dateKey}${hasLog ? " · 已记录每日记录" : ""}${count ? ` · 新建 ${count} 篇` : ""} · 点击记录`;
-        cells.push(`<button type="button" class="syfe-minical__day syfe-minical__day--l${level}${dateKey === todayKey ? " is-today" : ""}${hasLog ? " has-log" : ""}" data-dash-action="minical-day" data-date="${dateKey}" title="${esc(tip)}"><span>${d}</span>${hasLog ? `<i class="syfe-minical__logdot"></i>` : ""}</button>`);
+    let dayNum = 1;
+    for (let w = 0; w < totalWeeks; w++) {
+        const rowStart = new Date(year, month - 1, 1 - lead + w * 7);
+        cells.push(`<span class="syfe-minical__weeknum" title="ISO 周号">${isoWeekNumber(rowStart)}</span>`);
+        for (let i = 0; i < 7; i++) {
+            const idx = w * 7 + i;
+            if (idx < lead || dayNum > total) {
+                cells.push(`<span class="syfe-minical__blank"></span>`);
+                continue;
+            }
+            const d = dayNum++;
+            const dateKey = `${year}-${pad2(month)}-${pad2(d)}`;
+            const stamp = `${year}${pad2(month)}${pad2(d)}`;
+            const count = activity?.get(stamp) || 0;
+            const editCount = edits?.get(stamp) || 0;
+            const hasLog = dashLogDates.has(dateKey);
+            const score = count + editCount;
+            const level = score === 0 ? 0 : score <= 1 ? 1 : score <= 3 ? 2 : 3;
+            const tip = `${dateKey}${hasLog ? " · 已记录每日记录" : ""} · 新建 ${count} 篇 · 更新 ${editCount} 篇 · 点击记录`;
+            cells.push(`<button type="button" class="syfe-minical__day syfe-minical__day--l${level}${dateKey === todayKey ? " is-today" : ""}${hasLog ? " has-log" : ""}" data-dash-action="minical-day" data-date="${dateKey}" title="${esc(tip)}"><span>${d}</span>${hasLog ? `<i class="syfe-minical__logdot"></i>` : ""}</button>`);
+        }
     }
     const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
+    const todayK = localDateKey(new Date());
+    const endK = addDays(todayK, 7);
+    const agendaRows: string[] = [];
+    try {
+        const tasks = openTasks().filter(t => !!t.due && t.due >= todayK && t.due <= endK)
+            .sort((a, b) => String(a.due).localeCompare(String(b.due)) || (b.priority || 0) - (a.priority || 0))
+            .slice(0, 4);
+        for (const t of tasks) {
+            const label = t.due === todayK ? "今天" : String(t.due).slice(5);
+            agendaRows.push(`<div class="syfe-minical__agenda-row" data-dash-action="open-planner" title="${esc(t.title)}">
+                <span class="syfe-minical__agenda-date">${esc(label)}</span><span class="syfe-minical__agenda-title">☐ ${esc(t.title)}</span>
+            </div>`);
+        }
+        const infos = getCountdowns().map(cd => countdownInfo(cd)).filter((info: any) => !info.passed && info.days >= 0 && info.days <= 7)
+            .sort((a: any, b: any) => a.days - b.days).slice(0, 3);
+        for (const info of infos) {
+            const label = info.days === 0 ? "今天" : `${info.days} 天后`;
+            agendaRows.push(`<div class="syfe-minical__agenda-row" data-dash-action="open-countdown" title="${esc(info.cd.note || info.cd.title)}">
+                <span class="syfe-minical__agenda-date">${esc(label)}</span><span class="syfe-minical__agenda-title">${esc(info.cd.icon || "📅")} ${esc(info.cd.title)}</span>
+            </div>`);
+        }
+    } catch {
+        // 规划器数据不可用时仅显示月历
+    }
     return `<div class="syfe-minical">
         <div class="syfe-minical__head">
             <button type="button" class="b3-button b3-button--text" data-dash-action="minical-prev" title="上个月">‹</button>
@@ -132,27 +179,40 @@ function miniCalendarHTML(): string {
             <button type="button" class="b3-button b3-button--text" data-dash-action="minical-next" title="下个月">›</button>
             <button type="button" class="b3-button b3-button--text syfe-minical__today" data-dash-action="minical-today"${miniCalOffset === 0 ? " hidden" : ""}>今天</button>
         </div>
-        <div class="syfe-minical__week">${weekdays.map(w => `<span>${w}</span>`).join("")}</div>
+        <div class="syfe-minical__week"><span class="syfe-minical__weeknum-head" title="ISO 周号">周</span>${weekdays.map(w => `<span>${w}</span>`).join("")}</div>
         <div class="syfe-minical__grid">${cells.join("")}</div>
-        <div class="syfe-minical__legend"><span><i class="syfe-minical__legend-dot syfe-minical__legend-dot--log"></i>每日记录</span><span><i class="syfe-minical__legend-dot syfe-minical__legend-dot--act"></i>新建文档</span></div>
+        <div class="syfe-minical__legend"><span><i class="syfe-minical__legend-dot syfe-minical__legend-dot--log"></i>每日记录</span><span><i class="syfe-minical__legend-dot syfe-minical__legend-dot--act"></i>新建 / 更新文档</span></div>
+        <div class="syfe-minical__agenda">
+            <div class="syfe-minical__agenda-head"><b>近日日程</b><span>未来 7 天</span></div>
+            ${agendaRows.length ? agendaRows.join("") : `<div class="syfe-minical__agenda-empty">未来 7 天没有到期任务或纪念日</div>`}
+        </div>
     </div>`;
 }
 
 async function loadMiniMonthActivity(): Promise<void> {
     const {year, month, key} = miniMonthMeta();
-    if (monthActivityCache.has(key)) return;
+    if (monthActivityCache.has(key) && monthEditCache.has(key)) return;
     const start = `${year}${pad2(month)}01`;
     const next = month === 12 ? `${year + 1}0101` : `${year}${pad2(month + 1)}01`;
     try {
-        const rows = await querySQL(`SELECT substr(created, 1, 8) AS day, COUNT(*) AS n FROM blocks WHERE type = 'd' AND created >= '${start}' AND created < '${next}' GROUP BY day ORDER BY day`);
+        const [createdRows, updatedRows] = await Promise.all([
+            querySQL(`SELECT substr(created, 1, 8) AS day, COUNT(*) AS n FROM blocks WHERE type = 'd' AND created >= '${start}' AND created < '${next}' GROUP BY day ORDER BY day`),
+            querySQL(`SELECT substr(updated, 1, 8) AS day, COUNT(*) AS n FROM blocks WHERE type = 'd' AND updated >= '${start}' AND updated < '${next}' GROUP BY day ORDER BY day`),
+        ]);
         const map = new Map<string, number>();
-        for (const row of rows || []) {
+        for (const row of createdRows || []) {
             const day = String(row?.day || "");
             if (day) map.set(day, Number(row?.n) || 0);
+        }
+        const editMap = new Map<string, number>();
+        for (const row of updatedRows || []) {
+            const day = String(row?.day || "");
+            if (day) editMap.set(day, Number(row?.n) || 0);
         }
         // 只有仍在看同一个月时才写缓存与重绘，避免快速翻月时旧请求覆盖
         if (miniMonthMeta().key === key) {
             monthActivityCache.set(key, map);
+            monthEditCache.set(key, editMap);
             const el = document.getElementById("syfe-dash-minical");
             if (el) el.innerHTML = miniCalendarHTML();
         }
@@ -1334,12 +1394,13 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {
         key: "heat",
         title: "活动热力图",
-        hint: "近一年新建文档（可横向滚动）",
+        hint: "近一年文档活动 · 可切换指标 / 自定义属性",
         wide: true,
-        body: () => `<div id="syfe-dash-heat">${heatmapHTML(cached)}</div>`,
+        body: (p) => extraCardHTML("heatadv", p),
     },
     // —— Hearth 扩展卡片（0.7.0：21 → 41 张） ——
     {key: "folders", title: "文件夹", hint: "按顶层目录浏览", body: (p) => extraCardHTML("folders", p)},
+    {key: "vaultstats", title: "库统计", hint: "笔记 · 附件 · 文件夹 · 标签 · 连续记录", body: (p) => extraCardHTML("vaultstats", p)},
     {key: "bookmarks", title: "书签", hint: "网页书签快速打开", body: (p) => extraCardHTML("bookmarks", p)},
     {key: "search", title: "搜索", hint: "文档 / 附件 · #标签 · key:value · >命令", wide: true, body: (p) => extraCardHTML("search", p)},
     {key: "daily", title: "今日笔记", hint: "打开 / 创建今日日记", body: (p) => extraCardHTML("daily", p)},
@@ -1843,6 +1904,7 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
         if (heatEl) heatEl.innerHTML = heatmapHTML(cached);
         const miniEl = document.getElementById("syfe-dash-minical");
         if (miniEl) miniEl.innerHTML = miniCalendarHTML();
+        void loadMiniMonthActivity();
         const todayPlanEl = document.getElementById("syfe-dash-todayplan");
         if (todayPlanEl) todayPlanEl.innerHTML = todayPlanHTML();
         const favEl = document.getElementById("syfe-dash-favorites");
