@@ -1,5 +1,6 @@
 // 今日概览外部数据源卡片：天气 / RSS / 行情。只在用户点击刷新时请求，结果缓存到 localStorage。
 import {httpRequest} from "../api/http";
+import {readTextFile} from "../api/file";
 
 function esc(s: unknown): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
@@ -55,6 +56,8 @@ export const FEED_LS = {
     rssCache: "syfe-extra-rss-cache-v1",
     marketSymbols: "syfe-extra-market-symbols-v1",
     marketCache: "syfe-extra-market-cache-v1",
+    icsUrl: "syfe-extra-ics-url-v1",
+    icsCache: "syfe-extra-ics-cache-v1",
 };
 
 function weatherIcon(code: number): string {
@@ -239,6 +242,171 @@ export function marketCardInnerHTML(): string {
         <button class="b3-button b3-button--outline" data-extra-action="market-refresh">刷新</button>
     </div>
     <div id="syfe-extra-market" class="syfe-extra-result">${cache && cache.items ? marketResultHTML(cache.items, cache.time) : `<div class="syfe-start__dash-empty">输入行情代码后点击刷新（Yahoo Finance，支持股票/指数/ETF/汇率/加密货币）</div>`}</div>`;
+}
+
+interface IcsEvent {
+    start: number;
+    end: number;
+    allDay: boolean;
+    summary: string;
+    location: string;
+}
+
+function unescapeIcs(s: string): string {
+    return String(s || "")
+        .replace(/\\n/gi, "\n")
+        .replace(/\\,/g, ",")
+        .replace(/\\;/g, ";")
+        .replace(/\\\\/g, "\\")
+        .trim();
+}
+
+function parseIcsDate(raw: string): {time: number; allDay: boolean} | null {
+    const s = String(raw || "").trim();
+    if (!s) return null;
+    let m = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
+    if (m) {
+        return {time: new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime(), allDay: true};
+    }
+    m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?(Z)?$/.exec(s);
+    if (m) {
+        const y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3]);
+        const h = Number(m[4]), mi = Number(m[5]), sec = Number(m[6] || 0);
+        return {
+            time: m[7] ? Date.UTC(y, mo, d, h, mi, sec) : new Date(y, mo, d, h, mi, sec).getTime(),
+            allDay: false,
+        };
+    }
+    const parsed = Date.parse(s);
+    return Number.isFinite(parsed) ? {time: parsed, allDay: false} : null;
+}
+
+function parseIcsEvents(xml: string, fromMs: number, toMs: number): IcsEvent[] {
+    const lines = String(xml || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n[ \t]/g, "").split("\n");
+    const events: IcsEvent[] = [];
+    let cur: Record<string, string> | null = null;
+    for (const line of lines) {
+        if (/^BEGIN:VEVENT/i.test(line)) {
+            cur = {};
+            continue;
+        }
+        if (/^END:VEVENT/i.test(line)) {
+            if (cur) {
+                const start = parseIcsDate(cur.DTSTART || "");
+                const end = parseIcsDate(cur.DTEND || "") || start;
+                if (start) {
+                    const summary = unescapeIcs(cur.SUMMARY || "（未命名日程）");
+                    const location = unescapeIcs(cur.LOCATION || "");
+                    const duration = Math.max(0, (end?.time || start.time) - start.time);
+                    const base: IcsEvent = {
+                        start: start.time,
+                        end: end?.time || start.time + (start.allDay ? 86400000 : 3600000),
+                        allDay: start.allDay,
+                        summary,
+                        location,
+                    };
+                    // 简单展开 DAILY / WEEKLY 重复日程（覆盖未来窗口即可；复杂 RRULE 仅取首次）
+                    const rrule = cur.RRULE || "";
+                    const freq = /FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)/i.exec(rrule)?.[1]?.toUpperCase();
+                    if (freq) {
+                        const interval = Math.max(1, Number(/INTERVAL=(\d+)/i.exec(rrule)?.[1] || 1));
+                        const count = Number(/COUNT=(\d+)/i.exec(rrule)?.[1] || 0) || 400;
+                        let t = start.time;
+                        let n = 0;
+                        while (t <= toMs && n < count) {
+                            const evEnd = t + duration;
+                            if (t >= fromMs || evEnd >= fromMs) {
+                                events.push({...base, start: t, end: evEnd, allDay: start.allDay});
+                            }
+                            const step = new Date(t);
+                            if (freq === "DAILY") step.setDate(step.getDate() + interval);
+                            else if (freq === "WEEKLY") step.setDate(step.getDate() + 7 * interval);
+                            else if (freq === "MONTHLY") step.setMonth(step.getMonth() + interval);
+                            else step.setFullYear(step.getFullYear() + interval);
+                            const next = step.getTime();
+                            if (next <= t) break;
+                            t = next;
+                            n++;
+                        }
+                    } else if (base.end >= fromMs && base.start <= toMs) {
+                        events.push(base);
+                    }
+                }
+            }
+            cur = null;
+            continue;
+        }
+        if (!cur) continue;
+        const idx = line.indexOf(":");
+        if (idx <= 0) continue;
+        const key = line.slice(0, idx).split(";")[0].trim().toUpperCase();
+        cur[key] = line.slice(idx + 1).trim();
+    }
+    events.sort((a, b) => a.start - b.start);
+    return events.slice(0, 40);
+}
+
+function icsResultHTML(items: IcsEvent[], time?: number): string {
+    if (!items.length) return `<div class="syfe-start__dash-empty">未来 7 天没有日程</div>`;
+    const now = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    const dayKey = (d: Date) => `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    const todayKey = dayKey(now);
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const tomorrowKey = dayKey(tomorrow);
+    const rows = items.map(ev => {
+        const d = new Date(ev.start);
+        const dk = dayKey(d);
+        const dayLabel = dk === todayKey ? "今天" : dk === tomorrowKey ? "明天" : `${d.getMonth() + 1}/${d.getDate()}`;
+        const timeLabel = ev.allDay ? "全天" : `${p(d.getHours())}:${p(d.getMinutes())}`;
+        return `<div class="syfe-start__dash-row syfe-extra-ics-row">
+            <span class="syfe-start__dash-doc"><b>${esc(dayLabel)} ${esc(timeLabel)}</b> ${esc(ev.summary)}${ev.location ? ` <span class="syfe-start__dash-time">@ ${esc(ev.location)}</span>` : ""}</span>
+        </div>`;
+    }).join("");
+    const updated = time ? new Date(time).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit"}) : "";
+    return rows + (updated ? `<div class="syfe-start__dash-time">更新于 ${updated}</div>` : "");
+}
+
+export function icsCardInnerHTML(): string {
+    const url = readLS(FEED_LS.icsUrl);
+    const cache = readJSON<any>(FEED_LS.icsCache, null);
+    return `<div class="syfe-extra-inline">
+        <input class="b3-text-field fn__flex-1" data-extra-field="icsUrl" placeholder="ICS 订阅链接，或本地 .ics 路径…" value="${escAttr(url)}">
+        <button class="b3-button b3-button--outline" data-extra-action="ics-refresh">刷新</button>
+    </div>
+    <div id="syfe-extra-ics" class="syfe-extra-result">${cache && Array.isArray(cache.items) ? icsResultHTML(cache.items, cache.time) : `<div class="syfe-start__dash-empty">输入 ICS 订阅链接或本地 .ics 路径后点击刷新（显示未来 7 天日程，支持简单重复规则）</div>`}</div>`;
+}
+
+export async function refreshIcs(): Promise<void> {
+    const input = document.querySelector("[data-extra-field='icsUrl']") as HTMLInputElement | null;
+    const url = (input?.value || readLS(FEED_LS.icsUrl) || "").trim();
+    if (!url) {
+        setHTML("syfe-extra-ics", `<div class="syfe-start__dash-empty">请先填写 ICS 订阅链接或本地 .ics 路径</div>`);
+        return;
+    }
+    writeLS(FEED_LS.icsUrl, url);
+    setHTML("syfe-extra-ics", `<div class="syfe-start__dash-empty">正在获取日程…</div>`);
+    try {
+        let text = "";
+        if (/^https?:\/\//i.test(url)) {
+            const resp = await httpRequest(url, {method: "GET", timeoutMs: 15000});
+            if (resp.status < 200 || resp.status >= 300) throw new Error(`请求失败 HTTP ${resp.status}`);
+            text = new TextDecoder().decode(resp.bytes);
+        } else {
+            const localPath = /^([A-Za-z]:[\\/]|\\\\|\/)/.test(url) ? url : `/${url}`;
+            text = await readTextFile(localPath);
+        }
+        if (!/BEGIN:VCALENDAR/i.test(text)) throw new Error("不是有效的 ICS 日历");
+        const dayStart = new Date();
+        dayStart.setHours(0, 0, 0, 0);
+        const from = dayStart.getTime();
+        const to = from + 7 * 86400000;
+        const items = parseIcsEvents(text, from, to);
+        writeJSON(FEED_LS.icsCache, {time: Date.now(), items});
+        setHTML("syfe-extra-ics", icsResultHTML(items, Date.now()));
+    } catch (e) {
+        setHTML("syfe-extra-ics", `<div class="syfe-start__dash-empty">日程获取失败：${esc((e as Error)?.message || e)}</div>`);
+    }
 }
 
 export async function refreshWeather(): Promise<void> {

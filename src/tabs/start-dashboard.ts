@@ -927,6 +927,7 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {key: "weather", title: "天气", hint: "Open-Meteo 当前、7 日与逐小时", body: (p) => extraCardHTML("weather", p)},
     {key: "rss", title: "RSS 订阅", hint: "RSS / Atom 阅读器", wide: true, body: (p) => extraCardHTML("rss", p)},
     {key: "market", title: "行情", hint: "股票 / 指数自选", body: (p) => extraCardHTML("market", p)},
+    {key: "ics", title: "日程订阅（ICS）", hint: "未来 7 天 · 订阅链接 / 本地 .ics", wide: true, body: (p) => extraCardHTML("ics", p)},
     {key: "web", title: "网页", hint: "内嵌网页 / iframe", wide: true, body: (p) => extraCardHTML("web", p)},
     {key: "fileview", title: "文件预览", hint: "预览指定 Markdown", wide: true, body: (p) => extraCardHTML("fileview", p)},
     {key: "slideshow", title: "幻灯片", hint: "Markdown 演示", wide: true, body: (p) => extraCardHTML("slideshow", p)},

@@ -22979,3 +22979,34 @@ span.syfe-cm-properties__star {
 .syfe-dash-panels { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
 .syfe-dash-panel-select { height: 24px; font-size: 12px; padding: 0 6px; max-width: 150px; }
 .syfe-dash-panels .b3-button { padding: 2px 5px; min-height: 22px; font-size: 12px; }
+
+/* ===== 0.6.68 CM6 Dataview 围栏块 / 内联表达式 / ICS 订阅卡 ===== */
+.cm-editor .syfe-dv-block { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-background); font-size: 13px; line-height: 1.6; overflow-x: auto; user-select: text; }
+.cm-editor .syfe-dv-block__head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px dashed var(--b3-border-color); font-size: 11px; color: var(--b3-theme-on-surface); }
+.cm-editor .syfe-dv-block__badge { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; background: var(--b3-theme-primary); color: var(--b3-theme-on-primary, #fff); font-weight: 600; letter-spacing: 0.3px; }
+.cm-editor .syfe-dv-block__src { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.75; font-family: var(--b3-font-family-code, monospace); }
+.cm-editor .syfe-dv-block__body { min-height: 20px; }
+.cm-editor .syfe-dv-tablewrap { overflow-x: auto; }
+.cm-editor .syfe-dv-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.cm-editor .syfe-dv-table th, .cm-editor .syfe-dv-table td { padding: 4px 8px; border: 1px solid var(--b3-border-color); text-align: left; vertical-align: top; }
+.cm-editor .syfe-dv-table th { background: var(--b3-theme-surface); font-weight: 600; white-space: nowrap; }
+.cm-editor .syfe-dv-row[data-dv-open] { cursor: pointer; }
+.cm-editor .syfe-dv-row[data-dv-open]:hover { background: var(--b3-theme-surface); }
+.cm-editor .syfe-dv-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+.cm-editor .syfe-dv-row[data-dv-open] { color: var(--b3-theme-primary); }
+.cm-editor .syfe-dv-empty { padding: 4px 0; opacity: 0.7; font-size: 12px; }
+.cm-editor .syfe-dv-error { color: var(--b3-card-error-color, #d64545); font-size: 12px; }
+.cm-editor .syfe-dv-foot { margin-top: 5px; font-size: 11px; opacity: 0.6; }
+.cm-editor .syfe-dv-muted { opacity: 0.65; font-size: 11px; color: var(--b3-theme-on-surface); }
+.cm-editor .syfe-dv-calendar { display: flex; flex-direction: column; gap: 3px; }
+.cm-editor .syfe-dv-cal-row { display: flex; align-items: baseline; gap: 8px; padding: 3px 5px; border-radius: 5px; font-size: 12px; cursor: pointer; }
+.cm-editor .syfe-dv-cal-row:hover { background: var(--b3-theme-surface); }
+.cm-editor .syfe-dv-cal-row b { flex: 0 0 auto; color: var(--b3-theme-primary); }
+.cm-editor .syfe-dv-cal-row span { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-editor .syfe-dv-cal-row em { flex: 0 0 auto; opacity: 0.65; font-style: normal; }
+.cm-editor .syfe-dv-logs { margin-top: 6px; font-size: 11px; }
+.cm-editor .syfe-dv-logs pre { margin: 4px 0 0; padding: 5px 7px; border-radius: 5px; background: var(--b3-theme-surface); white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
+.cm-editor .syfe-dv-inline { display: inline; padding: 0 2px; border-radius: 3px; background: var(--b3-theme-surface); color: var(--b3-theme-on-background); }
+.cm-editor .syfe-dv-inline.is-loading { opacity: 0.5; }
+.cm-editor .syfe-dv-inline.is-empty { opacity: 0.5; }
+.syfe-extra-ics-row .syfe-start__dash-doc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
