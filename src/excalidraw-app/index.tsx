@@ -428,11 +428,19 @@ const App: React.FC = () => {
                         };
                         const ea: any = {
                             getElements,
+                            getSceneElements: getElements,
+                            getElementById: (id: string) => getElements().find((el: any) => el.id === id) || null,
+                            getElementsByType: (type: string) => getElements().filter((el: any) => el.type === type),
                             getSelectedElements: () => {
                                 const selected = api.getAppState?.()?.selectedElementIds || {};
                                 return getElements().filter((el: any) => selected[el.id]);
                             },
                             getAppState: () => api.getAppState?.() || latestRef.current?.appState || {},
+                            setAppState: (patch: any) => {
+                                const appState = {...(api.getAppState?.() || {}), ...(patch || {})};
+                                api.updateScene?.({appState});
+                                return appState;
+                            },
                             getFiles: () => clone(api.getFiles?.() ?? latestRef.current?.files ?? {}) || {},
                             setElements: (elements: any[]) => commit(Array.isArray(elements) ? elements : []),
                             clear: () => commit([]),
@@ -448,6 +456,61 @@ const App: React.FC = () => {
                                 points: [[0, 0], [x2 - x1, y2 - y1]],
                                 ...opts,
                             }])[0],
+                            addLine: (x1: number, y1: number, x2: number, y2: number, opts: any = {}) => addElements([{
+                                type: "line",
+                                x: x1, y: y1,
+                                width: Math.abs(x2 - x1), height: Math.abs(y2 - y1),
+                                points: [[0, 0], [x2 - x1, y2 - y1]],
+                                ...opts,
+                            }])[0],
+                            addFrame: (x: number, y: number, w: number, h: number, name = "Frame", opts: any = {}) => addElements([{
+                                type: "frame", x, y, width: w, height: h, name: String(name), ...opts,
+                            }])[0],
+                            duplicateElements: (ids?: string | string[], dx = 20, dy = 20) => {
+                                const all = getElements();
+                                const list = ids === undefined
+                                    ? all
+                                    : all.filter((el: any) => (Array.isArray(ids) ? ids.includes(el.id) : el.id === ids));
+                                const copies = list.map((el: any) => ({
+                                    ...clone(el),
+                                    id: `script-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+                                    x: (Number(el.x) || 0) + Number(dx || 0),
+                                    y: (Number(el.y) || 0) + Number(dy || 0),
+                                    version: 1,
+                                    versionNonce: Math.floor(Math.random() * 1e9),
+                                    updated: Date.now(),
+                                }));
+                                if (copies.length) commit([...all, ...copies]);
+                                return copies.map((el: any) => el.id);
+                            },
+                            moveElements: (ids: string | string[], dx: number, dy: number) => {
+                                const list = getElements();
+                                const set = new Set(Array.isArray(ids) ? ids : [ids]);
+                                let n = 0;
+                                for (const el of list) {
+                                    if (!set.has(el.id)) continue;
+                                    el.x = (Number(el.x) || 0) + (Number(dx) || 0);
+                                    el.y = (Number(el.y) || 0) + (Number(dy) || 0);
+                                    el.version = (Number(el.version) || 1) + 1;
+                                    n++;
+                                }
+                                if (n) commit(list);
+                                return n;
+                            },
+                            moveElementsTo: (ids: string | string[], x: number, y: number) => {
+                                const list = getElements();
+                                const set = new Set(Array.isArray(ids) ? ids : [ids]);
+                                let n = 0;
+                                for (const el of list) {
+                                    if (!set.has(el.id)) continue;
+                                    el.x = Number(x) || 0;
+                                    el.y = Number(y) || 0;
+                                    el.version = (Number(el.version) || 1) + 1;
+                                    n++;
+                                }
+                                if (n) commit(list);
+                                return n;
+                            },
                             updateElement: (id: string, patch: any) => {
                                 const list = getElements();
                                 const el = list.find((x: any) => x.id === id);
@@ -476,12 +539,112 @@ const App: React.FC = () => {
                                 commit(list);
                                 return set.size;
                             },
+                            deleteSelected: () => {
+                                const ids = ea.getSelectedElements().map((el: any) => el.id);
+                                if (!ids.length) return 0;
+                                return ea.deleteElements(ids);
+                            },
                             select: (ids: string | string[]) => {
                                 const arr = Array.isArray(ids) ? ids : [ids];
                                 const selectedElementIds: Record<string, boolean> = {};
                                 for (const id of arr) selectedElementIds[id] = true;
                                 const appState = {...(api.getAppState?.() || {}), selectedElementIds};
                                 api.updateScene?.({appState});
+                                return arr.length;
+                            },
+                            selectAll: () => ea.select(getElements().map((el: any) => el.id)),
+                            clearSelection: () => {
+                                const appState = {...(api.getAppState?.() || {}), selectedElementIds: {}};
+                                api.updateScene?.({appState});
+                                return 0;
+                            },
+                            groupElements: (ids: string | string[]) => {
+                                const list = getElements();
+                                const set = new Set(Array.isArray(ids) ? ids : [ids]);
+                                const gid = `script-group-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                                let n = 0;
+                                for (const el of list) {
+                                    if (!set.has(el.id)) continue;
+                                    el.groupIds = [...(Array.isArray(el.groupIds) ? el.groupIds : []), gid];
+                                    el.version = (Number(el.version) || 1) + 1;
+                                    n++;
+                                }
+                                if (n) commit(list);
+                                return n ? gid : "";
+                            },
+                            ungroupElements: (ids?: string | string[]) => {
+                                const list = getElements();
+                                const set = ids === undefined
+                                    ? new Set(ea.getSelectedElements().map((el: any) => el.id))
+                                    : new Set(Array.isArray(ids) ? ids : [ids]);
+                                let n = 0;
+                                for (const el of list) {
+                                    if (!set.has(el.id)) continue;
+                                    if (Array.isArray(el.groupIds) && el.groupIds.length) {
+                                        el.groupIds = el.groupIds.slice(0, -1);
+                                        el.version = (Number(el.version) || 1) + 1;
+                                        n++;
+                                    }
+                                }
+                                if (n) commit(list);
+                                return n;
+                            },
+                            alignElements: (ids: string | string[], mode = "left") => {
+                                const list = getElements();
+                                const set = new Set(Array.isArray(ids) ? ids : [ids]);
+                                const arr = list.filter((el: any) => set.has(el.id));
+                                if (!arr.length) return 0;
+                                const left = Math.min(...arr.map((el: any) => Number(el.x) || 0));
+                                const top = Math.min(...arr.map((el: any) => Number(el.y) || 0));
+                                const right = Math.max(...arr.map((el: any) => (Number(el.x) || 0) + (Number(el.width) || 0)));
+                                const bottom = Math.max(...arr.map((el: any) => (Number(el.y) || 0) + (Number(el.height) || 0)));
+                                const cx = (left + right) / 2;
+                                const cy = (top + bottom) / 2;
+                                for (const el of arr) {
+                                    const w = Number(el.width) || 0;
+                                    const h = Number(el.height) || 0;
+                                    if (mode === "left") el.x = left;
+                                    else if (mode === "right") el.x = right - w;
+                                    else if (mode === "center" || mode === "middle" || mode === "hcenter") el.x = cx - w / 2;
+                                    else if (mode === "top") el.y = top;
+                                    else if (mode === "bottom") el.y = bottom - h;
+                                    else if (mode === "vcenter") el.y = cy - h / 2;
+                                    el.version = (Number(el.version) || 1) + 1;
+                                }
+                                commit(list);
+                                return arr.length;
+                            },
+                            distributeElements: (ids: string | string[], axis = "horizontal") => {
+                                const list = getElements();
+                                const set = new Set(Array.isArray(ids) ? ids : [ids]);
+                                const arr = list.filter((el: any) => set.has(el.id));
+                                if (arr.length < 3) return 0;
+                                if (axis === "vertical") {
+                                    arr.sort((a: any, b: any) => (Number(a.y) || 0) - (Number(b.y) || 0));
+                                    const start = Number(arr[0].y) || 0;
+                                    const end = (Number(arr[arr.length - 1].y) || 0) + (Number(arr[arr.length - 1].height) || 0);
+                                    const total = arr.reduce((s: number, el: any) => s + (Number(el.height) || 0), 0);
+                                    const gap = (end - start - total) / (arr.length - 1);
+                                    let cursor = start;
+                                    for (const el of arr) {
+                                        el.y = cursor;
+                                        cursor += (Number(el.height) || 0) + gap;
+                                        el.version = (Number(el.version) || 1) + 1;
+                                    }
+                                } else {
+                                    arr.sort((a: any, b: any) => (Number(a.x) || 0) - (Number(b.x) || 0));
+                                    const start = Number(arr[0].x) || 0;
+                                    const end = (Number(arr[arr.length - 1].x) || 0) + (Number(arr[arr.length - 1].width) || 0);
+                                    const total = arr.reduce((s: number, el: any) => s + (Number(el.width) || 0), 0);
+                                    const gap = (end - start - total) / (arr.length - 1);
+                                    let cursor = start;
+                                    for (const el of arr) {
+                                        el.x = cursor;
+                                        cursor += (Number(el.width) || 0) + gap;
+                                        el.version = (Number(el.version) || 1) + 1;
+                                    }
+                                }
+                                commit(list);
                                 return arr.length;
                             },
                             scrollToFit: () => {
@@ -491,6 +654,7 @@ const App: React.FC = () => {
                                     // ignore
                                 }
                             },
+                            zoomToFit: () => ea.scrollToFit(),
                             exportSVG: async () => {
                                 const svg = await exportToSvg({
                                     elements: api.getSceneElements?.() || [],

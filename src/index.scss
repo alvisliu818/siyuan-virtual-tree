@@ -22443,3 +22443,84 @@ span.syfe-cm-properties__star {
     font-size: 12px;
     opacity: 0.85;
 }
+
+.syfe-extra-weather-astro {
+    font-size: 12px;
+    line-height: 1.6;
+    opacity: 0.85;
+    margin-top: 4px;
+}
+
+.syfe-chart__treemap {
+    position: relative;
+    width: 100%;
+    min-height: 90px;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.06));
+}
+
+.syfe-chart__treemapitem {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1px solid var(--b3-theme-background, #fff);
+    border-radius: 3px;
+    color: #fff;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    overflow: hidden;
+    font-size: 12px;
+    line-height: 1.2;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.syfe-chart__treemapitem b {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 92%;
+}
+
+.syfe-chart__treemapitem span {
+    font-size: 11px;
+    opacity: 0.9;
+}
+
+.syfe-chart__ring {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+}
+
+.syfe-chart__ringcenter {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    pointer-events: none;
+    text-align: center;
+}
+
+.syfe-chart__ringcenter b {
+    font-size: 18px;
+    line-height: 1.1;
+}
+
+.syfe-chart__ringcenter span {
+    font-size: 10px;
+    opacity: 0.7;
+}
+
+.syfe-chart--scatter .syfe-chart-dot {
+    fill: currentColor;
+    opacity: 0.85;
+}

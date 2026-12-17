@@ -14,7 +14,7 @@ import {
 } from "../stats";
 import {addDays, formatCN, formatDuration, formatHumanDuration, todayKey} from "../dates";
 import {escapeHTML, ringHTML} from "../ui-common";
-import {barChartSVG, donutChartSVG, donutLegendHTML, horizontalBarsSVG, lineChartSVG, radarChartSVG} from "../../utils/charts";
+import {barChartSVG, clockProgressSVG, donutChartSVG, donutLegendHTML, horizontalBarsSVG, lineChartSVG, radarChartSVG, ringProgressSVG, scatterChartSVG, treemapHTML} from "../../utils/charts";
 import {dailyLogStreak, listDailyLogs, summarizeLogs, type DailyLogEntry} from "../../utils/daily-log";
 
 let statsLogs: DailyLogEntry[] | null = null;
@@ -48,8 +48,20 @@ function domainScores(logs: DailyLogEntry[]): Array<{label: string; value: numbe
 function momentumHTML(days: number, logs: DailyLogEntry[] | null): string {
     const domains = domainScores(logs || []);
     const axes = domains.map(d => ({label: d.label, value: d.value}));
+    const overall = domains.length ? domains.reduce((s, d) => s + d.value, 0) / domains.length : 0;
+    const now = new Date();
     return `<div class="syfe-pl__momentum">
         <div class="syfe-pl__momentum-radar">${radarChartSVG(axes, {size: 220})}</div>
+        <div class="syfe-pl__momentum-overview">
+            <div class="syfe-pl__momentum-rings">
+                ${ringProgressSVG(overall, {size: 116, thickness: 10, color: "#1971c2", label: `${Math.round(overall * 100)}%`, sub: "综合完成度"})}
+                ${clockProgressSVG(now.getHours(), now.getMinutes(), {size: 116, color: "#f08c00", sub: "当前时间"})}
+            </div>
+            <div class="syfe-pl__momentum-treemap">
+                <div class="syfe-pl__minicharthead">领域占比</div>
+                ${treemapHTML(domains.map(d => ({label: d.label, value: Math.max(0.05, d.value), color: d.color})), {height: 132})}
+            </div>
+        </div>
         <div class="syfe-pl__momentum-grid">
             ${domains.map(d => `<div class="syfe-pl__domaincard">
                 <div class="syfe-pl__domainhead"><span>${escapeHTML(d.label)}</span><b style="color:${d.color}">${Math.round(d.value * 100)}%</b></div>
@@ -90,6 +102,12 @@ function dailyLogChartsHTML(logs: DailyLogEntry[] | null, days: number): string 
     const summary = summarizeLogs(filtered.length ? filtered : logs, span, today);
     const series = summary.series;
     const cell = (title: string, chart: string) => `<div class="syfe-pl__minichart"><div class="syfe-pl__minicharthead">${escapeHTML(title)}</div>${chart}</div>`;
+    const scatterPoints = series
+        .map(s => ({x: Number(s.sleepHours), y: Number(s.weight), label: s.date}))
+        .filter(p => Number.isFinite(p.x) && p.x > 0 && Number.isFinite(p.y) && p.y > 0);
+    const scatterCell = scatterPoints.length >= 2
+        ? cell("睡眠 × 体重", scatterChartSVG(scatterPoints, {width: 240, height: 126, color: "#7048e8", xLabel: "睡眠", yLabel: "体重"}))
+        : "";
     return `<div class="syfe-pl__minicharts">
         ${cell("体重 (kg)", lineChartSVG(series.map(s => ({label: s.date.slice(5), value: s.weight})), {width: 240, height: 116, color: "#1971c2", unit: " kg"}))}
         ${cell("睡眠 (h)", lineChartSVG(series.map(s => ({label: s.date.slice(5), value: s.sleepHours})), {width: 240, height: 116, color: "#7048e8", unit: " h"}))}
@@ -97,6 +115,7 @@ function dailyLogChartsHTML(logs: DailyLogEntry[] | null, days: number): string 
         ${cell("学习 (分钟)", barChartSVG(series.map(s => ({label: s.date.slice(8), value: s.studyMin})), {width: 240, height: 116, color: "#0c8599", unit: " 分"}))}
         ${cell("饮水 (ml)", barChartSVG(series.map(s => ({label: s.date.slice(8), value: s.waterMl})), {width: 240, height: 116, color: "#1098ad", unit: " ml"}))}
         ${cell("支出 (元)", barChartSVG(series.map(s => ({label: s.date.slice(8), value: s.expense})), {width: 240, height: 116, color: "#e8590c", unit: " 元"}))}
+        ${scatterCell}
     </div>
     <div class="syfe-pl__small syfe-pl__legend">近 ${span} 天：记录 ${summary.loggedDays} 天 · 连续 ${dailyLogStreak(logs, today)} 天 · 平均睡眠 ${summary.avgSleepHours === null ? "—" : `${summary.avgSleepHours}h`} · 总运动 ${summary.totalExerciseMin} 分钟</div>`;
 }

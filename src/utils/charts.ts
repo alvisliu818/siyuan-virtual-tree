@@ -235,3 +235,152 @@ export function heatmapGridHTML(cells: HeatCell[], opts: {color?: string; column
         return `<span class="syfe-chart__heatcell" style="background:${bg}" title="${esc(c.label)}：${esc(Math.round(c.value * 10) / 10)}">${esc(c.value > 0 ? Math.round(c.value) : "")}</span>`;
     }).join("")}</div>`;
 }
+
+export interface ScatterPoint {
+    x: number;
+    y: number;
+    label?: string;
+}
+
+export function scatterChartSVG(points: ScatterPoint[], opts: {width?: number; height?: number; color?: string; xLabel?: string; yLabel?: string; radius?: number} = {}): string {
+    const width = opts.width || 320;
+    const height = opts.height || 180;
+    const color = opts.color || "var(--b3-theme-primary, #4c8bff)";
+    const valid = points.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+    if (valid.length < 2) return `<div class="syfe-chart-empty">至少需要 2 个数据点</div>`;
+    const padL = 34;
+    const padR = 12;
+    const padT = 12;
+    const padB = 26;
+    const innerW = width - padL - padR;
+    const innerH = height - padT - padB;
+    const xs = valid.map(p => p.x);
+    const ys = valid.map(p => p.y);
+    let minX = Math.min(...xs);
+    let maxX = Math.max(...xs);
+    let minY = Math.min(...ys);
+    let maxY = Math.max(...ys);
+    if (maxX - minX < 1e-9) { minX -= 1; maxX += 1; }
+    if (maxY - minY < 1e-9) { minY -= 1; maxY += 1; }
+    const px = (x: number) => padL + ((x - minX) / (maxX - minX)) * innerW;
+    const py = (y: number) => padT + innerH - ((y - minY) / (maxY - minY)) * innerH;
+    const r = opts.radius || 3.5;
+    const dots = valid.map((p, i) => `<circle class="syfe-chart-dot" cx="${px(p.x).toFixed(1)}" cy="${py(p.y).toFixed(1)}" r="${r}"><title>${esc(p.label || `#${i + 1}`)} (${esc(Math.round(p.x * 10) / 10)}, ${esc(Math.round(p.y * 10) / 10)})</title></circle>`).join("");
+    const grid = [0, 0.5, 1].map(ratio => {
+        const gy = padT + innerH * ratio;
+        const gx = padL + innerW * ratio;
+        return `<line class="syfe-chart-grid" x1="${padL}" y1="${gy.toFixed(1)}" x2="${width - padR}" y2="${gy.toFixed(1)}"></line><line class="syfe-chart-grid" x1="${gx.toFixed(1)}" y1="${padT}" x2="${gx.toFixed(1)}" y2="${padT + innerH}"></line>`;
+    }).join("");
+    const axisText = `<text class="syfe-chart-axis" x="2" y="${(padT + 9).toFixed(1)}">${esc(Math.round(maxY * 10) / 10)}</text>
+        <text class="syfe-chart-axis" x="2" y="${(padT + innerH).toFixed(1)}">${esc(Math.round(minY * 10) / 10)}</text>
+        <text class="syfe-chart-axis" x="${padL}" y="${height - 4}">${esc(opts.xLabel || `${Math.round(minX * 10) / 10}`)}</text>
+        <text class="syfe-chart-axis syfe-chart-axis--end" x="${width - padR}" y="${height - 4}">${esc(opts.xLabel ? `${Math.round(maxX * 10) / 10}` : `${Math.round(maxX * 10) / 10}`)}</text>`;
+    return `<svg class="syfe-chart syfe-chart--scatter" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img">${grid}${dots}${axisText}</svg>`;
+}
+
+export interface TreemapItem {
+    label: string;
+    value: number;
+    color?: string;
+}
+
+function treemapLayout(items: Array<{label: string; value: number; color?: string}>, x: number, y: number, w: number, h: number, out: Array<{label: string; value: number; color?: string; x: number; y: number; w: number; h: number}>): void {
+    if (!items.length) return;
+    if (items.length === 1) {
+        out.push({...items[0], x, y, w, h});
+        return;
+    }
+    const total = items.reduce((s, it) => s + it.value, 0) || 1;
+    let acc = 0;
+    let split = 1;
+    for (let i = 0; i < items.length - 1; i++) {
+        acc += items[i].value;
+        if (acc >= total / 2) { split = i + 1; break; }
+    }
+    const leftItems = items.slice(0, split);
+    const rightItems = items.slice(split);
+    const leftSum = leftItems.reduce((s, it) => s + it.value, 0);
+    const ratio = Math.max(0.05, Math.min(0.95, leftSum / total));
+    if (w >= h) {
+        treemapLayout(leftItems, x, y, w * ratio, h, out);
+        treemapLayout(rightItems, x + w * ratio, y, w * (1 - ratio), h, out);
+    } else {
+        treemapLayout(leftItems, x, y, w, h * ratio, out);
+        treemapLayout(rightItems, x, y + h * ratio, w, h * (1 - ratio), out);
+    }
+}
+
+export function treemapHTML(items: TreemapItem[], opts: {height?: number; colors?: string[]} = {}): string {
+    const list = items.filter(it => Number.isFinite(it.value) && it.value > 0).sort((a, b) => b.value - a.value);
+    if (!list.length) return `<div class="syfe-chart-empty">暂无数据</div>`;
+    const colors = opts.colors || ["var(--b3-theme-primary, #4c8bff)", "#2f9e44", "#f08c00", "#9c36b5", "#0c8599", "#e8590c", "#868e96"];
+    const height = opts.height || 160;
+    const total = list.reduce((s, it) => s + it.value, 0) || 1;
+    const out: Array<{label: string; value: number; color?: string; x: number; y: number; w: number; h: number}> = [];
+    treemapLayout(list, 0, 0, 100, 100, out);
+    return `<div class="syfe-chart__treemap" style="height:${height}px">${out.map((it, i) => {
+        const color = it.color || colors[i % colors.length];
+        const pct = Math.round((it.value / total) * 100);
+        return `<div class="syfe-chart__treemapitem" style="left:${it.x.toFixed(2)}%;top:${it.y.toFixed(2)}%;width:${it.w.toFixed(2)}%;height:${it.h.toFixed(2)}%;background:${esc(color)}" title="${esc(it.label)}：${esc(Math.round(it.value * 10) / 10)} (${pct}%)">
+            <b>${esc(it.label)}</b><span>${pct}%</span>
+        </div>`;
+    }).join("")}</div>`;
+}
+
+export function ringProgressSVG(value: number, opts: {size?: number; thickness?: number; max?: number; color?: string; label?: string; sub?: string} = {}): string {
+    const size = opts.size || 120;
+    const thickness = opts.thickness || 10;
+    const max = opts.max || 1;
+    const ratio = Math.max(0, Math.min(1, max > 0 ? value / max : 0));
+    const color = opts.color || "var(--b3-theme-primary, #4c8bff)";
+    const r = (size - thickness) / 2;
+    const cx = size / 2;
+    const cy = size / 2;
+    const circ = 2 * Math.PI * r;
+    const dash = ratio * circ;
+    const label = opts.label ?? `${Math.round(ratio * 100)}%`;
+    return `<div class="syfe-chart__ring" style="width:${size}px;height:${size}px">
+        <svg class="syfe-chart syfe-chart--ring" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img">
+            <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--b3-border-color)" stroke-width="${thickness}"></circle>
+            <circle class="syfe-chart__ringbar" cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${esc(color)}" stroke-width="${thickness}" stroke-linecap="round" stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"></circle>
+        </svg>
+        <div class="syfe-chart__ringcenter"><b>${esc(label)}</b>${opts.sub ? `<span>${esc(opts.sub)}</span>` : ""}</div>
+    </div>`;
+}
+
+export function clockProgressSVG(hours: number, minutes = 0, opts: {size?: number; color?: string; label?: string; sub?: string} = {}): string {
+    const size = opts.size || 120;
+    const color = opts.color || "var(--b3-theme-primary, #4c8bff)";
+    const h = ((Number(hours) || 0) % 24 + 24) % 24;
+    const m = ((Number(minutes) || 0) % 60 + 60) % 60;
+    const totalMin = h * 60 + m;
+    const ratio = Math.max(0, Math.min(1, totalMin / 1440));
+    const r = size / 2 - 8;
+    const cx = size / 2;
+    const cy = size / 2;
+    const circ = 2 * Math.PI * r;
+    const dash = ratio * circ;
+    const ticks = Array.from({length: 24}, (_, i) => {
+        const a = (i / 24) * 2 * Math.PI - Math.PI / 2;
+        const inner = r - (i % 6 === 0 ? 7 : 4);
+        const x1 = cx + Math.cos(a) * inner;
+        const y1 = cy + Math.sin(a) * inner;
+        const x2 = cx + Math.cos(a) * r;
+        const y2 = cy + Math.sin(a) * r;
+        return `<line class="syfe-chart-grid" x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"></line>`;
+    }).join("");
+    const label = opts.label ?? `${String(Math.floor(h)).padStart(2, "0")}:${String(Math.floor(m)).padStart(2, "0")}`;
+    const handAngle = (totalMin / 1440) * 2 * Math.PI - Math.PI / 2;
+    const hx = cx + Math.cos(handAngle) * (r - 12);
+    const hy = cy + Math.sin(handAngle) * (r - 12);
+    return `<div class="syfe-chart__ring" style="width:${size}px;height:${size}px">
+        <svg class="syfe-chart syfe-chart--clock" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img">
+            ${ticks}
+            <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--b3-border-color)" stroke-width="5"></circle>
+            <circle class="syfe-chart__clockbar" cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${esc(color)}" stroke-width="5" stroke-linecap="round" stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"></circle>
+            <line x1="${cx}" y1="${cy}" x2="${hx.toFixed(1)}" y2="${hy.toFixed(1)}" stroke="${esc(color)}" stroke-width="2" stroke-linecap="round"></line>
+            <circle cx="${cx}" cy="${cy}" r="3" fill="${esc(color)}"></circle>
+        </svg>
+        <div class="syfe-chart__ringcenter"><b>${esc(label)}</b>${opts.sub ? `<span>${esc(opts.sub)}</span>` : ""}</div>
+    </div>`;
+}
