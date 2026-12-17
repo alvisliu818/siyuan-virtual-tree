@@ -40,6 +40,8 @@ export interface PdfLinkGroup {
 
 export interface PdfLinkParseOptions {
     sourcePath?: string;
+    /** 是否解析 `![[paper.pdf]]` 嵌入写法，默认 true。 */
+    includeEmbeds?: boolean;
 }
 
 const PDF_LINK_RE = /(!?)\[\[([^\]|#]+\.pdf)(?:#([^\]|]+))?(?:\|([^\]]+))?\]\]/gi;
@@ -114,6 +116,7 @@ export function parsePdfLinksFromMarkdown(content: string, options: PdfLinkParse
         let m: RegExpExecArray | null;
         while ((m = PDF_LINK_RE.exec(line))) {
             const embed = m[1] === "!";
+            if (embed && options.includeEmbeds === false) continue;
             const target = m[2].trim();
             const fragment = m[3] || "";
             const alias = (m[4] || "").trim();
@@ -250,7 +253,7 @@ export interface PdfScanResult {
     truncated: boolean;
 }
 
-export async function scanPdfLinks(scope: {type: "folder" | "vault" | "file"; path?: string}, opts: {maxFiles?: number; onProgress?: (done: number, total: number) => void} = {}): Promise<PdfScanResult> {
+export async function scanPdfLinks(scope: {type: "folder" | "vault" | "file"; path?: string}, opts: {maxFiles?: number; includeEmbeds?: boolean; onProgress?: (done: number, total: number) => void} = {}): Promise<PdfScanResult> {
     const maxFiles = opts.maxFiles ?? 300;
     let files: MarkdownFileInfo[] = [];
     if (scope.type === "file" && scope.path) {
@@ -272,7 +275,7 @@ export async function scanPdfLinks(scope: {type: "folder" | "vault" | "file"; pa
             }
         }));
         chunk.forEach((file, idx) => {
-            if (contents[idx]) refs.push(...parsePdfLinksFromMarkdown(contents[idx], {sourcePath: file.path}));
+            if (contents[idx]) refs.push(...parsePdfLinksFromMarkdown(contents[idx], {sourcePath: file.path, includeEmbeds: opts.includeEmbeds}));
         });
         done = Math.min(files.length, i + chunk.length);
         opts.onProgress?.(done, files.length);

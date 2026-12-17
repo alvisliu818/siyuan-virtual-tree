@@ -22,6 +22,33 @@ import {
 import {copyText} from "./file-tree";
 import {openDictDialog} from "./dict-dialog";
 
+const PDF_CENTER_SETTINGS_KEY = "pdf-center-settings.json";
+
+interface PdfCenterSettings {
+    maxFiles: number;
+    includeEmbeds: boolean;
+    reportPath: string;
+    selectionColor: string;
+}
+
+function normalizePdfCenterSettings(raw: any): PdfCenterSettings {
+    const obj = raw && typeof raw === "object" ? raw : {};
+    let maxFiles = Number(obj.maxFiles);
+    if (!Number.isFinite(maxFiles)) maxFiles = 300;
+    maxFiles = Math.min(20000, Math.max(20, Math.round(maxFiles)));
+    const colors = ["yellow", "green", "blue", "pink", ""];
+    const selectionColor = colors.includes(String(obj.selectionColor)) ? String(obj.selectionColor) : "yellow";
+    const reportPath = typeof obj.reportPath === "string" && obj.reportPath.trim()
+        ? obj.reportPath.trim()
+        : "/data/pdf-annotations-report.md";
+    return {
+        maxFiles,
+        includeEmbeds: obj.includeEmbeds !== false,
+        reportPath,
+        selectionColor,
+    };
+}
+
 function esc(s: string): string {
     return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
 }
@@ -37,6 +64,7 @@ export function openPdfAnnotationDialog(plugin: any): void {
     let busy = false;
     let query = "";
     let lastScopePath = visiblePath;
+    let settings: PdfCenterSettings = normalizePdfCenterSettings(null);
 
     const dialog = new Dialog({
         title: "PDF 标注与引用中心",
@@ -50,6 +78,12 @@ export function openPdfAnnotationDialog(plugin: any): void {
                 <button class="b3-button b3-button--outline" data-scope="vault">全库</button>
                 <input class="b3-text-field fn__flex-1" data-role="filter" placeholder="筛选 PDF / 批注 / 来源…" />
                 <button class="b3-button b3-button--text" data-act="refresh">重新扫描</button>
+                <button class="b3-button b3-button--text" data-act="toggle-settings">扫描设置</button>
+            </div>
+            <div class="syfe-pdfcenter__settings" data-role="settings-panel" hidden>
+                <label class="syfe-pdfcenter__field"><span>扫描上限（篇，20–20000）</span><input type="number" min="20" max="20000" class="b3-text-field" data-setting="maxFiles" value="300" /></label>
+                <label class="syfe-pdfcenter__check"><input type="checkbox" data-setting="includeEmbeds" checked /><span>解析 ![[paper.pdf]] 嵌入写法</span></label>
+                <span class="syfe-pdfcenter__settings-hint">设置保存在 pdf-center-settings.json；修改后自动重新扫描。</span>
             </div>
             <div class="syfe-pdfcenter__status" data-role="status"></div>
             <div class="syfe-pdfcenter__list" data-role="list"></div>
@@ -101,6 +135,59 @@ export function openPdfAnnotationDialog(plugin: any): void {
         } catch { /* ignore */ }
     });
     const scopeBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-scope]"));
+    const settingsPanel = q<HTMLElement>('[data-role="settings-panel"]');
+    const maxFilesInput = q<HTMLInputElement>('[data-setting="maxFiles"]');
+    const includeEmbedsInput = q<HTMLInputElement>('[data-setting="includeEmbeds"]');
+    const addColorEl = q<HTMLSelectElement>('[data-role="add-color"]');
+    const reportPathEl = q<HTMLInputElement>('[data-role="report-path"]');
+
+    const persistSettings = () => {
+        try {
+            void plugin?.saveData?.(PDF_CENTER_SETTINGS_KEY, settings);
+        } catch {
+            // 保存失败不影响本次扫描
+        }
+    };
+    const applySettingsUi = () => {
+        maxFilesInput.value = String(settings.maxFiles);
+        includeEmbedsInput.checked = settings.includeEmbeds;
+        reportPathEl.value = settings.reportPath;
+        addColorEl.value = settings.selectionColor;
+    };
+    const loadSettings = async () => {
+        try {
+            const raw = await plugin?.loadData?.(PDF_CENTER_SETTINGS_KEY);
+            if (raw && typeof raw === "object") settings = normalizePdfCenterSettings(raw);
+        } catch {
+            settings = normalizePdfCenterSettings(null);
+        }
+        applySettingsUi();
+    };
+    q<HTMLButtonElement>('[data-act="toggle-settings"]').addEventListener("click", () => {
+        settingsPanel.hidden = !settingsPanel.hidden;
+    });
+    maxFilesInput.addEventListener("change", () => {
+        const next = normalizePdfCenterSettings({...settings, maxFiles: Number(maxFilesInput.value)});
+        settings = next;
+        applySettingsUi();
+        persistSettings();
+        void scan();
+    });
+    includeEmbedsInput.addEventListener("change", () => {
+        settings = normalizePdfCenterSettings({...settings, includeEmbeds: includeEmbedsInput.checked});
+        applySettingsUi();
+        persistSettings();
+        void scan();
+    });
+    addColorEl.addEventListener("change", () => {
+        settings = normalizePdfCenterSettings({...settings, selectionColor: addColorEl.value});
+        persistSettings();
+    });
+    reportPathEl.addEventListener("change", () => {
+        settings = normalizePdfCenterSettings({...settings, reportPath: reportPathEl.value});
+        applySettingsUi();
+        persistSettings();
+    });
 
     const refreshScopeUi = () => {
         scopeBtns.forEach(btn => {
@@ -119,7 +206,7 @@ export function openPdfAnnotationDialog(plugin: any): void {
     const render = () => {
         refreshScopeUi();
         const label = scope === "current" ? "当前笔记" : scope === "folder" ? "当前文件夹" : "全库";
-        statusEl.textContent = busy ? statusEl.textContent : `范围：${label} · 扫描 ${scannedFiles} 篇 · ${totalLinks} 条引用 / ${groups.length} 个 PDF${truncated ? "（达到扫描上限）" : ""}`;
+        statusEl.textContent = busy ? statusEl.textContent : `范围：${label} · 扫描 ${scannedFiles} 篇 · ${totalLinks} 条引用 / ${groups.length} 个 PDF${truncated ? `（达到扫描上限 ${settings.maxFiles}）` : ""}`;
         listEl.innerHTML = "";
         if (!groups.length) {
             listEl.innerHTML = `<div class="syfe-pdfcenter__empty">${busy ? "正在扫描…" : "还没有 PDF 引用；可在下方填写 PDF 路径、页码和引用原文来生成链接，或使用 [[文件.pdf#page=3]] 语法。"}</div>`;
@@ -213,12 +300,13 @@ export function openPdfAnnotationDialog(plugin: any): void {
                     render();
                     return;
                 }
-                const refs = parsePdfLinksFromMarkdown(latest?.text || "", {sourcePath: path});
+                const refs = parsePdfLinksFromMarkdown(latest?.text || "", {sourcePath: path, includeEmbeds: settings.includeEmbeds});
                 result = {groups: groupPdfLinks(refs), totalLinks: refs.length, scannedFiles: 1, truncated: false};
             } else if (scope === "folder") {
                 const folder = dirname(visiblePath);
                 result = await scanPdfLinks({type: "folder", path: folder}, {
-                    maxFiles: 300,
+                    maxFiles: settings.maxFiles,
+                    includeEmbeds: settings.includeEmbeds,
                     onProgress: (done, total) => {
                         if (busy) statusEl.textContent = `正在扫描当前文件夹 ${done}/${total}…`;
                     },
@@ -226,7 +314,8 @@ export function openPdfAnnotationDialog(plugin: any): void {
                 lastScopePath = folder;
             } else {
                 result = await scanPdfLinks({type: "vault"}, {
-                    maxFiles: 300,
+                    maxFiles: settings.maxFiles,
+                    includeEmbeds: settings.includeEmbeds,
                     onProgress: (done, total) => {
                         if (busy) statusEl.textContent = `正在扫描全库 ${done}/${total}…`;
                     },
@@ -313,7 +402,10 @@ export function openPdfAnnotationDialog(plugin: any): void {
     });
     q<HTMLButtonElement>('[data-act="export-report"]').addEventListener("click", async () => {
         try {
-            const out = normalizePath(q<HTMLInputElement>('[data-role="report-path"]').value.trim() || "/data/pdf-annotations-report.md");
+            const out = normalizePath(reportPathEl.value.trim() || "/data/pdf-annotations-report.md");
+            settings = normalizePdfCenterSettings({...settings, reportPath: out});
+            reportPathEl.value = settings.reportPath;
+            persistSettings();
             await writeFile(out, buildPdfAnnotationReport(groups));
             plugin.refreshFileTrees?.();
             addStatusEl.textContent = `报告已写入 ${out}`;
@@ -329,5 +421,9 @@ export function openPdfAnnotationDialog(plugin: any): void {
         if (first) q<HTMLInputElement>('[data-role="add-target"]').value = first.target;
     }
     render();
-    void scan();
+    void (async () => {
+        await loadSettings();
+        render();
+        void scan();
+    })();
 }

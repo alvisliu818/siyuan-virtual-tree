@@ -1,8 +1,24 @@
 // 元数据绑定（Obsidian meta-bind 的思源表单版）。
 // 解析笔记中的内联输入字段声明 `INPUT[type:key]`（支持 text/textarea/number/toggle/
-// date/select/slider），把声明映射到 frontmatter 属性；不修改编辑器渲染。
+// date/time/datetime/select/multiselect/slider/list），把声明映射到 frontmatter 属性；不修改编辑器渲染。
 
-export type MetaBindInputType = "text" | "textarea" | "number" | "toggle" | "date" | "select" | "slider" | "unknown";
+export type MetaBindInputType =
+    | "text"
+    | "textarea"
+    | "number"
+    | "toggle"
+    | "date"
+    | "time"
+    | "datetime"
+    | "select"
+    | "multiselect"
+    | "slider"
+    | "list"
+    | "unknown";
+
+const SIMPLE_INPUT_TYPES: MetaBindInputType[] = [
+    "text", "textarea", "number", "toggle", "date", "time", "datetime", "select", "multiselect", "slider", "list",
+];
 
 export interface MetaBindField {
     raw: string;
@@ -74,7 +90,7 @@ export function parseMetaBindFields(text: string): MetaBindField[] {
             const rawType = (typeMatch?.[1] || "text").toLowerCase();
             const argsRaw = typeMatch?.[2] ?? "";
             let type: MetaBindInputType = "unknown";
-            if (["text", "textarea", "number", "toggle", "date", "select", "slider"].includes(rawType)) {
+            if (SIMPLE_INPUT_TYPES.includes(rawType as MetaBindInputType)) {
                 type = rawType as MetaBindInputType;
             }
             const field: MetaBindField = {
@@ -85,7 +101,7 @@ export function parseMetaBindFields(text: string): MetaBindField[] {
                 line: i + 1,
                 index: out.length,
             };
-            if (type === "select") {
+            if (type === "select" || type === "multiselect") {
                 field.options = parseSelectOptions(argsRaw);
             } else if (type === "slider") {
                 const args = argsRaw.split(",").map(a => Number(a.trim()));
@@ -156,10 +172,10 @@ export function parseMetaBindDisplays(text: string): MetaBindDisplay[] {
 export function buildMetaBindInput(options: MetaBindBuildOptions): string {
     const key = String(options.key || "").trim().replace(/[:\[\]]/g, "");
     if (!key) throw new Error("字段名不能为空");
-    if (options.type === "select") {
+    if (options.type === "select" || options.type === "multiselect") {
         const opts = (options.options || []).map(o => o.trim()).filter(Boolean);
-        if (!opts.length) throw new Error("select 至少需要一个选项");
-        return `INPUT[select(${opts.join(", ")}):${key}]`;
+        if (!opts.length) throw new Error(`${options.type} 至少需要一个选项`);
+        return `INPUT[${options.type}(${opts.join(", ")}):${key}]`;
     }
     if (options.type === "slider") {
         const min = Number.isFinite(options.min) ? options.min : 0;
@@ -167,8 +183,21 @@ export function buildMetaBindInput(options: MetaBindBuildOptions): string {
         const step = Number.isFinite(options.step) && (options.step as number) > 0 ? options.step : 1;
         return `INPUT[slider(${min}, ${max}, ${step}):${key}]`;
     }
-    const type = ["text", "textarea", "number", "toggle", "date"].includes(options.type) ? options.type : "text";
+    const type = ["text", "textarea", "number", "toggle", "date", "time", "datetime", "list"].includes(options.type) ? options.type : "text";
     return `INPUT[${type}:${key}]`;
+}
+
+function normalizeStringList(raw: any): string[] {
+    if (Array.isArray(raw)) return raw.map(item => String(item ?? "").trim()).filter(Boolean);
+    if (typeof raw === "string") {
+        const text = raw.trim();
+        if (!text) return [];
+        if (text.startsWith("[") && text.endsWith("]")) {
+            return text.slice(1, -1).split(/[,，]/).map(item => item.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+        }
+        return text.split(/[,，\n]/).map(item => item.trim()).filter(Boolean);
+    }
+    return [];
 }
 
 export function defaultValueForField(field: MetaBindField): any {
@@ -177,7 +206,11 @@ export function defaultValueForField(field: MetaBindField): any {
         case "number":
         case "slider": return field.type === "slider" ? (field.min ?? 0) : 0;
         case "date": return "";
+        case "time": return "";
+        case "datetime": return "";
         case "select": return field.options[0] ?? "";
+        case "multiselect": return [];
+        case "list": return [];
         default: return "";
     }
 }
@@ -193,5 +226,19 @@ export function coerceFieldValue(field: MetaBindField, raw: any): any {
         const text = String(raw ?? "").trim();
         return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : "";
     }
+    if (field.type === "time") {
+        const text = String(raw ?? "").trim();
+        return /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(text) ? text : "";
+    }
+    if (field.type === "datetime") {
+        const text = String(raw ?? "").trim().replace(" ", "T");
+        return /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(text) ? text : "";
+    }
+    if (field.type === "multiselect") {
+        const list = normalizeStringList(raw);
+        const allowed = new Set(field.options);
+        return Array.from(new Set(list.filter(item => allowed.has(item))));
+    }
+    if (field.type === "list") return Array.from(new Set(normalizeStringList(raw)));
     return String(raw ?? "");
 }

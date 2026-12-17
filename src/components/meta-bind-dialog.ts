@@ -37,7 +37,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
         width: "780px",
         height: "680px",
         content: `<div class="b3-dialog__content syfe-metabind">
-            <div class="syfe-metabind__hint">把笔记里的 <code>INPUT[type:字段名]</code> 渲染成表单并写回 frontmatter；支持 text / textarea / number / toggle / date / select(...) / slider(min,max,step)。</div>
+            <div class="syfe-metabind__hint">把笔记里的 <code>INPUT[type:字段名]</code> 渲染成表单并写回 frontmatter；支持 text / textarea / number / toggle / date / time / datetime / select(...) / multiselect(...) / slider(min,max,step) / list（frontmatter 数组）。</div>
             <div class="syfe-metabind__bar">
                 <input class="b3-text-field fn__flex-1" data-role="path" value="${esc(path)}" placeholder="Markdown 文件路径" />
                 <button class="b3-button b3-button--outline" data-act="load">读取</button>
@@ -53,8 +53,11 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
                     <label class="syfe-metabind__field"><span>类型</span><select class="b3-select" data-role="b-type">
                         <option value="text">文本 text</option><option value="textarea">多行 textarea</option>
                         <option value="number">数字 number</option><option value="toggle">开关 toggle</option>
-                        <option value="date">日期 date</option><option value="select">下拉 select</option>
+                        <option value="date">日期 date</option><option value="time">时间 time</option>
+                        <option value="datetime">日期时间 datetime</option><option value="select">下拉 select</option>
+                        <option value="multiselect">多选 multiselect</option>
                         <option value="slider">滑块 slider</option>
+                        <option value="list">数组列表 list</option>
                         <option value="view">只读展示 VIEW[...]</option>
                     </select></label>
                     <label class="syfe-metabind__field" data-role="b-options-wrap" hidden><span>选项（逗号分隔）</span><input class="b3-text-field" data-role="b-options" placeholder="todo, doing, done" /></label>
@@ -80,7 +83,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
     const sliderWrap = q<HTMLElement>('[data-role="b-slider-wrap"]');
 
     const refreshBuilder = () => {
-        optionsWrap.hidden = typeEl.value !== "select";
+        optionsWrap.hidden = typeEl.value !== "select" && typeEl.value !== "multiselect";
         sliderWrap.hidden = typeEl.value !== "slider";
     };
     typeEl.addEventListener("change", refreshBuilder);
@@ -122,13 +125,20 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
             return;
         }
         for (const field of fields) {
-            const row = document.createElement("label");
+            const row = document.createElement(field.type === "list" || field.type === "multiselect" ? "div" : "label");
             row.className = "syfe-metabind__row";
             const caption = document.createElement("span");
             caption.className = "syfe-metabind__caption";
             caption.innerHTML = `<span class="syfe-metabind__key">${esc(field.key)}</span><span class="syfe-metabind__type">${esc(field.type)}</span>`;
             row.appendChild(caption);
-            const val = currentValue(field);
+            const rawVal = currentValue(field);
+            let val: any = rawVal;
+            if (field.type === "list" || field.type === "multiselect") {
+                val = Array.isArray(rawVal)
+                    ? rawVal.map(x => String(x))
+                    : String(rawVal ?? "").split(/[,，\n]/).map(s => s.trim()).filter(Boolean);
+                values[field.key] = val.slice();
+            }
             let control: HTMLElement;
             if (field.type === "toggle") {
                 const input = document.createElement("input");
@@ -154,6 +164,124 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
                     values[field.key] = select.value;
                 });
                 control = select;
+            } else if (field.type === "multiselect") {
+                const wrap = document.createElement("div");
+                wrap.className = "syfe-mb-multi";
+                wrap.dataset.role = "mb-multi";
+                const opts = Array.from(new Set([...field.options, ...val]));
+                if (!opts.length) {
+                    wrap.innerHTML = `<span class="syfe-metabind__empty">该字段没有声明 option(...) 选项</span>`;
+                }
+                for (const opt of opts) {
+                    const item = document.createElement("label");
+                    item.className = "syfe-mb-multi__item";
+                    const cb = document.createElement("input");
+                    cb.type = "checkbox";
+                    cb.dataset.opt = opt;
+                    cb.checked = val.includes(opt);
+                    cb.addEventListener("change", () => {
+                        const current = Array.isArray(values[field.key]) ? values[field.key].slice() : [];
+                        if (cb.checked) {
+                            if (!current.includes(opt)) current.push(opt);
+                        } else {
+                            const idx = current.indexOf(opt);
+                            if (idx >= 0) current.splice(idx, 1);
+                        }
+                        values[field.key] = current;
+                    });
+                    const text = document.createElement("span");
+                    text.textContent = opt;
+                    item.append(cb, text);
+                    wrap.appendChild(item);
+                }
+                control = wrap;
+            } else if (field.type === "list") {
+                const wrap = document.createElement("div");
+                wrap.className = "syfe-mb-list";
+                wrap.dataset.role = "mb-list";
+                const getList = (): string[] => Array.isArray(values[field.key]) ? values[field.key] : [];
+                const commit = (next: string[]) => {
+                    values[field.key] = next;
+                    renderForm();
+                };
+                getList().forEach((item, idx) => {
+                    const line = document.createElement("div");
+                    line.className = "syfe-mb-list__item";
+                    line.dataset.idx = String(idx);
+                    const input = document.createElement("input");
+                    input.className = "b3-text-field fn__flex-1";
+                    input.value = item;
+                    input.addEventListener("input", () => {
+                        const next = getList().slice();
+                        next[idx] = input.value;
+                        values[field.key] = next;
+                    });
+                    const up = document.createElement("button");
+                    up.className = "b3-button b3-button--outline syfe-mb-list__btn";
+                    up.textContent = "↑";
+                    up.title = "上移";
+                    up.dataset.act = "list-up";
+                    up.addEventListener("click", (ev) => {
+                        ev.preventDefault();
+                        if (idx <= 0) return;
+                        const next = getList().slice();
+                        [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                        commit(next);
+                    });
+                    const down = document.createElement("button");
+                    down.className = "b3-button b3-button--outline syfe-mb-list__btn";
+                    down.textContent = "↓";
+                    down.title = "下移";
+                    down.dataset.act = "list-down";
+                    down.addEventListener("click", (ev) => {
+                        ev.preventDefault();
+                        const next = getList().slice();
+                        if (idx >= next.length - 1) return;
+                        [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                        commit(next);
+                    });
+                    const del = document.createElement("button");
+                    del.className = "b3-button b3-button--outline syfe-mb-list__btn";
+                    del.textContent = "×";
+                    del.title = "删除";
+                    del.dataset.act = "list-remove";
+                    del.addEventListener("click", (ev) => {
+                        ev.preventDefault();
+                        const next = getList().slice();
+                        next.splice(idx, 1);
+                        commit(next);
+                    });
+                    line.append(input, up, down, del);
+                    wrap.appendChild(line);
+                });
+                const addLine = document.createElement("div");
+                addLine.className = "syfe-mb-list__add";
+                const addInput = document.createElement("input");
+                addInput.className = "b3-text-field fn__flex-1";
+                addInput.placeholder = "新增一项，回车或点添加";
+                addInput.dataset.role = "list-add";
+                const addBtn = document.createElement("button");
+                addBtn.className = "b3-button b3-button--outline";
+                addBtn.textContent = "添加";
+                addBtn.dataset.act = "list-add";
+                const doAdd = () => {
+                    const text = addInput.value.trim();
+                    if (!text) return;
+                    commit([...getList(), text]);
+                };
+                addBtn.addEventListener("click", (ev) => {
+                    ev.preventDefault();
+                    doAdd();
+                });
+                addInput.addEventListener("keydown", (ev) => {
+                    if (ev.key === "Enter") {
+                        ev.preventDefault();
+                        doAdd();
+                    }
+                });
+                addLine.append(addInput, addBtn);
+                wrap.appendChild(addLine);
+                control = wrap;
             } else if (field.type === "slider") {
                 const wrap = document.createElement("span");
                 wrap.className = "syfe-metabind__slider";
@@ -183,8 +311,11 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
             } else {
                 const input = document.createElement("input");
                 input.className = "b3-text-field";
-                input.type = field.type === "date" ? "date" : field.type === "number" ? "number" : "text";
-                input.value = String(val ?? "");
+                input.type = field.type === "date" ? "date"
+                    : field.type === "time" ? "time"
+                    : field.type === "datetime" ? "datetime-local"
+                    : field.type === "number" ? "number" : "text";
+                input.value = field.type === "datetime" ? String(val ?? "").slice(0, 16) : String(val ?? "");
                 input.addEventListener("input", () => {
                     values[field.key] = field.type === "number" ? Number(input.value) : input.value;
                 });
@@ -280,8 +411,8 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
         let snippet: string;
         if (rawType === "view") {
             snippet = buildMetaBindView(key);
-        } else if (rawType === "select") {
-            snippet = buildMetaBindInput({type: "select", key, options: optionsRaw.split(/[,，]/).map(s => s.trim())});
+        } else if (rawType === "select" || rawType === "multiselect") {
+            snippet = buildMetaBindInput({type: rawType as MetaBindInputType, key, options: optionsRaw.split(/[,，]/).map(s => s.trim())});
         } else if (rawType === "slider") {
             const parts = sliderRaw.split(/[,，\s]+/).map(Number);
             snippet = buildMetaBindInput({type: "slider", key, min: parts[0] ?? 0, max: parts[1] ?? 100, step: parts[2] ?? 1});

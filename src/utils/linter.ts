@@ -44,10 +44,54 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "blankLines", label: "压缩连续空行", description: "把连续多个空行压成一个，去掉文末多余空行；代码块内不动", group: "代码块与空白", defaultOn: true},
 ];
 
-export type LinterConfig = Record<LinterRuleId, boolean>;
+export interface LinterCustomRule {
+    id: string;
+    name: string;
+    pattern: string;
+    replacement: string;
+    flags: string;
+    enabled: boolean;
+    includeCode: boolean;
+}
+
+export type LinterConfig = Record<LinterRuleId, boolean> & { customRules?: LinterCustomRule[] };
+
+const CUSTOM_FLAGS_RE = /^[gimsuy]*$/;
+
+export function sanitizeCustomRuleFlags(raw: unknown): string {
+    const text = String(raw ?? "").trim();
+    if (CUSTOM_FLAGS_RE.test(text)) return Array.from(new Set(text.split(""))).join("");
+    const kept = text.replace(/[^gimsuy]/g, "");
+    return Array.from(new Set(kept.split(""))).join("");
+}
+
+export function sanitizeCustomRules(raw: unknown): LinterCustomRule[] {
+    if (!Array.isArray(raw)) return [];
+    const out: LinterCustomRule[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const obj = item as Record<string, unknown>;
+        const pattern = String(obj.pattern ?? "").trim();
+        if (!pattern) continue;
+        let id = String(obj.id ?? "").trim() || `custom-${out.length + 1}`;
+        while (seen.has(id)) id = `${id}-x`;
+        seen.add(id);
+        out.push({
+            id,
+            name: String(obj.name ?? "").trim(),
+            pattern,
+            replacement: String(obj.replacement ?? ""),
+            flags: sanitizeCustomRuleFlags(obj.flags),
+            enabled: obj.enabled !== false,
+            includeCode: obj.includeCode === true,
+        });
+    }
+    return out;
+}
 
 export function defaultLinterConfig(): LinterConfig {
-    const cfg = {} as LinterConfig;
+    const cfg = {customRules: []} as unknown as LinterConfig;
     for (const rule of LINTER_RULES) cfg[rule.id] = rule.defaultOn;
     return cfg;
 }
@@ -58,8 +102,51 @@ export function normalizeLinterConfig(raw: any): LinterConfig {
         for (const rule of LINTER_RULES) {
             if (typeof raw[rule.id] === "boolean") cfg[rule.id] = raw[rule.id];
         }
+        cfg.customRules = sanitizeCustomRules(raw.customRules);
     }
     return cfg;
+}
+
+function replaceOutsideCodeFences(text: string, re: RegExp, replacement: string): string {
+    const lines = text.split("\n");
+    let fence: FenceState | null = null;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const fm = fenceMarker(line);
+        if (fm) {
+            if (!fence) {
+                fence = {char: fm.char, len: fm.len};
+                continue;
+            }
+            if (isClosingFence(line, fence)) {
+                fence = null;
+                continue;
+            }
+        }
+        if (!fence) lines[i] = line.replace(re, replacement);
+    }
+    return lines.join("\n");
+}
+
+/** 依次应用启用的自定义正则替换规则；默认跳过围栏代码块，非法正则忽略。 */
+export function applyCustomRules(text: string, rules: LinterCustomRule[] | undefined): string {
+    let out = String(text ?? "");
+    for (const rule of sanitizeCustomRules(rules)) {
+        if (!rule.enabled) continue;
+        let re: RegExp;
+        try {
+            const flags = sanitizeCustomRuleFlags(rule.flags);
+            re = new RegExp(rule.pattern, flags.includes("g") ? flags : `${flags}g`);
+        } catch {
+            continue;
+        }
+        try {
+            out = rule.includeCode ? out.replace(re, rule.replacement) : replaceOutsideCodeFences(out, re, rule.replacement);
+        } catch {
+            // 替换串非法时跳过该规则
+        }
+    }
+    return out;
 }
 
 interface FenceState {
@@ -532,6 +619,7 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     }
     // 去掉前面可能多出来的空行（frontmatter 后的空行由上面统一补一个）
     let out = outLines.join("\n");
+    if (cfg.customRules && cfg.customRules.length) out = applyCustomRules(out, cfg.customRules);
     if (hadFinalNewline && out) out += "\n";
     if (crlf) out = out.replace(/\n/g, "\r\n");
     return {
