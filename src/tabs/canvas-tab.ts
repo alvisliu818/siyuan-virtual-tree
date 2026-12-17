@@ -28,14 +28,15 @@ export interface IPluginForCanvasTab {
 
 interface CanvasTabInstance {
     element: HTMLElement;
-    data: { path?: string; preview?: boolean };
+    data: { path?: string; preview?: boolean; canvasNodeId?: string };
     parent?: { updateTitle?: (t: string) => void; close?: () => void; headElement?: HTMLElement };
 }
 
 export type CanvasNodeType = "text" | "file" | "link" | "group";
 export type CanvasNodeShape = "rectangle" | "round" | "pill" | "ellipse" | "circle" | "diamond" | "parallelogram" | "hexagon" | "predefined-process" | "document" | "database";
-export type CanvasArrowStyle = "none" | "arrow" | "triangle" | "thin" | "open" | "circle" | "circle-outline" | "diamond" | "diamond-outline" | "blunt";
-const ARROW_STYLE_VALUES: CanvasArrowStyle[] = ["none", "arrow", "triangle", "thin", "open", "circle", "circle-outline", "diamond", "diamond-outline", "blunt"];
+export type CanvasArrowStyle = "none" | "arrow" | "triangle" | "triangle-outline" | "thin" | "thin-triangle" | "open" | "halved-triangle" | "circle" | "circle-outline" | "diamond" | "diamond-outline" | "blunt";
+const ARROW_STYLE_VALUES: CanvasArrowStyle[] = ["none", "arrow", "triangle", "triangle-outline", "thin", "thin-triangle", "open", "halved-triangle", "circle", "circle-outline", "diamond", "diamond-outline", "blunt"];
+type DrawnArrowStyle = Exclude<CanvasArrowStyle, "arrow">;
 
 function normalizeArrowStyle(value: any, fallback: CanvasArrowStyle): CanvasArrowStyle {
     if (value === undefined || value === null || value === "") return fallback;
@@ -44,14 +45,13 @@ function normalizeArrowStyle(value: any, fallback: CanvasArrowStyle): CanvasArro
 }
 
 /** 统一成实际绘制的箭头样式：arrow 与 triangle 等价，none/invisible 无箭头。 */
-function arrowStyleOf(value: any, fallback: "none" | "triangle"): "none" | "triangle" | "thin" | "open" | "circle" | "circle-outline" | "diamond" | "diamond-outline" | "blunt" {
+function arrowStyleOf(value: any, fallback: "none" | "triangle"): DrawnArrowStyle {
     const style = normalizeArrowStyle(value, fallback);
     if (style === "arrow") return "triangle";
-    if (style === "none") return "none";
-    return style;
+    return style as DrawnArrowStyle;
 }
 
-function arrowMarkerId(style: ReturnType<typeof arrowStyleOf>): string {
+function arrowMarkerId(style: DrawnArrowStyle): string {
     if (style === "none") return "";
     if (style === "triangle") return "syfe-canvas-arrow";
     return `syfe-canvas-arrow-${style}`;
@@ -171,23 +171,45 @@ function newId(prefix: string): string {
 
 export function normalizeCanvas(raw: any): {data: CanvasData; root: any} {
     const root = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-    const nodes: CanvasNode[] = Array.isArray(root.nodes) ? root.nodes.filter((n: any) => n && typeof n === "object" && n.id).map((n: any) => ({
-        ...n,
-        id: String(n.id),
-        type: String(n.type || "text"),
-        x: Number.isFinite(Number(n.x)) ? Number(n.x) : 0,
-        y: Number.isFinite(Number(n.y)) ? Number(n.y) : 0,
-        width: Math.max(40, Number.isFinite(Number(n.width)) ? Number(n.width) : 220),
-        height: Math.max(40, Number.isFinite(Number(n.height)) ? Number(n.height) : 120),
-    })) : [];
+    const nodes: CanvasNode[] = Array.isArray(root.nodes) ? root.nodes.filter((n: any) => n && typeof n === "object" && n.id).map((n: any) => {
+        const sa = n.styleAttributes && typeof n.styleAttributes === "object" ? n.styleAttributes : {};
+        const node: any = {
+            ...n,
+            id: String(n.id),
+            type: String(n.type || "text"),
+            x: Number.isFinite(Number(n.x)) ? Number(n.x) : 0,
+            y: Number.isFinite(Number(n.y)) ? Number(n.y) : 0,
+            width: Math.max(40, Number.isFinite(Number(n.width)) ? Number(n.width) : 220),
+            height: Math.max(40, Number.isFinite(Number(n.height)) ? Number(n.height) : 120),
+        };
+        if (!node.textAlign && (sa.textAlign === "center" || sa.textAlign === "right")) node.textAlign = sa.textAlign;
+        if (!node.shape && ["round", "pill", "ellipse", "circle", "diamond", "parallelogram", "hexagon", "predefined-process", "document", "database"].includes(sa.shape)) node.shape = sa.shape;
+        if (!node.border && (sa.border === "dashed" || sa.border === "dotted" || sa.border === "invisible")) node.border = sa.border;
+        return node;
+    }) : [];
     const ids = new Set(nodes.map((n) => n.id));
-    const edges: CanvasEdge[] = Array.isArray(root.edges) ? root.edges.filter((e: any) => e && typeof e === "object" && e.fromNode && e.toNode && ids.has(String(e.fromNode)) && ids.has(String(e.toNode))).map((e: any) => ({
-        ...e,
-        id: String(e.id || newId("e")),
-        fromNode: String(e.fromNode),
-        toNode: String(e.toNode),
-        toEnd: normalizeArrowStyle(e.toEnd, "arrow"),
-    })) : [];
+    const edges: CanvasEdge[] = Array.isArray(root.edges) ? root.edges.filter((e: any) => e && typeof e === "object" && e.fromNode && e.toNode && ids.has(String(e.fromNode)) && ids.has(String(e.toNode))).map((e: any) => {
+        const sa = e.styleAttributes && typeof e.styleAttributes === "object" ? e.styleAttributes : {};
+        const edge: any = {
+            ...e,
+            id: String(e.id || newId("e")),
+            fromNode: String(e.fromNode),
+            toNode: String(e.toNode),
+            toEnd: normalizeArrowStyle(e.toEnd !== undefined ? e.toEnd : sa.arrow, "arrow"),
+        };
+        if (!edge.lineStyle) {
+            if (sa.path === "dotted") edge.lineStyle = "dotted";
+            else if (sa.path === "short-dashed") edge.lineStyle = "short-dash";
+            else if (sa.path === "long-dashed") edge.lineStyle = "long-dash";
+            else if (sa.path === "invisible") edge.lineStyle = "invisible";
+        }
+        if (!edge.shape) {
+            if (sa.pathfindingMethod === "direct") edge.shape = "straight";
+            else if (sa.pathfindingMethod === "square") edge.shape = "step";
+            else if (sa.pathfindingMethod === "a-star") edge.shape = "astar";
+        }
+        return edge;
+    }) : [];
     return {data: {nodes, edges}, root: {...root, nodes, edges}};
 }
 
@@ -542,13 +564,17 @@ function edgeDashArray(edge: CanvasEdge): string {
     }
 }
 
-function arrowMarkerMarkup(id: string, style: ReturnType<typeof arrowStyleOf>, color: string): string {
+function arrowMarkerMarkup(id: string, style: DrawnArrowStyle, color: string): string {
     const colorAttr = xmlEsc(color);
     let shape = "";
     if (style === "triangle") {
         shape = `<path d="M 0 0 L 10 5 L 0 10 z" fill="${colorAttr}"/>`;
-    } else if (style === "thin") {
+    } else if (style === "triangle-outline") {
+        shape = `<path d="M 0.5 0.5 L 9.5 5 L 0.5 9.5 z" fill="none" stroke="${colorAttr}" stroke-width="1.5" stroke-linejoin="round"/>`;
+    } else if (style === "thin" || style === "thin-triangle") {
         shape = `<path d="M 0 2 L 10 5 L 0 8 z" fill="${colorAttr}"/>`;
+    } else if (style === "halved-triangle") {
+        shape = `<path d="M 0 0 L 10 5 L 0 5 z" fill="${colorAttr}"/>`;
     } else if (style === "open") {
         shape = `<path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="${colorAttr}" stroke-width="1.6" stroke-linejoin="round"/>`;
     } else if (style === "circle") {
@@ -1028,7 +1054,7 @@ export async function createNewCanvas(plugin: IPluginForCanvasTab, dir?: string)
     }
 }
 
-export function openCanvasTab(plugin: IPluginForCanvasTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {
+export function openCanvasTab(plugin: IPluginForCanvasTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; canvasNodeId?: string }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -1041,6 +1067,9 @@ export function openCanvasTab(plugin: IPluginForCanvasTab, path: string, opts?: 
             const tab = ((elsewhere || matches[0]) as any).parent;
             if (tab?.headElement) (tab.headElement as HTMLElement).click();
             if (!opts?.preview) promotePreviewTab(tab);
+            if (opts?.canvasNodeId) {
+                window.dispatchEvent(new CustomEvent("syfe:canvas-focus-node", {detail: {path, nodeId: opts.canvasNodeId}}));
+            }
             return;
         }
     }
@@ -1050,7 +1079,7 @@ export function openCanvasTab(plugin: IPluginForCanvasTab, path: string, opts?: 
             id: plugin.name + CANVAS_TAB_TYPE,
             icon: "iconFile",
             title: basename(path),
-            data: {path, preview: opts?.preview === true},
+            data: {path, preview: opts?.preview === true, canvasNodeId: opts?.canvasNodeId},
         },
         position: opts?.position,
         openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
@@ -1062,6 +1091,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         type: CANVAS_TAB_TYPE,
         init(this: CanvasTabInstance) {
             const path = this.data?.path;
+            let pendingFocusNodeId = String(this.data?.canvasNodeId || "");
             if (!path) {
                 this.element.innerHTML = `<div class="syfe-empty">未指定 Canvas 路径</div>`;
                 return;
@@ -1110,7 +1140,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <select class="b3-select syfe-canvas__shape" data-canvas-act="edge-start-arrow" title="选中连线的起点箭头样式" disabled>
             <option value="none">起点：无</option>
             <option value="triangle">起点：三角形</option>
+            <option value="triangle-outline">起点：空心三角</option>
             <option value="thin">起点：细三角</option>
+            <option value="thin-triangle">起点：细三角（细线）</option>
+            <option value="halved-triangle">起点：半三角</option>
             <option value="open">起点：开口箭头</option>
             <option value="circle">起点：圆点</option>
             <option value="circle-outline">起点：空心圆</option>
@@ -1121,7 +1154,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         <select class="b3-select syfe-canvas__shape" data-canvas-act="edge-end-arrow" title="选中连线的终点箭头样式" disabled>
             <option value="none">终点：无</option>
             <option value="triangle">终点：三角形</option>
+            <option value="triangle-outline">终点：空心三角</option>
             <option value="thin">终点：细三角</option>
+            <option value="thin-triangle">终点：细三角（细线）</option>
+            <option value="halved-triangle">终点：半三角</option>
             <option value="open">终点：开口箭头</option>
             <option value="circle">终点：圆点</option>
             <option value="circle-outline">终点：空心圆</option>
@@ -1172,6 +1208,15 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     </marker>
                     <marker id="syfe-canvas-arrow-thin" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                         <path d="M 0 2 L 10 5 L 0 8 z" fill="context-stroke"></path>
+                    </marker>
+                    <marker id="syfe-canvas-arrow-triangle-outline" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <path d="M 0.5 0.5 L 9.5 5 L 0.5 9.5 z" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linejoin="round"></path>
+                    </marker>
+                    <marker id="syfe-canvas-arrow-thin-triangle" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <path d="M 0 2 L 10 5 L 0 8 z" fill="context-stroke"></path>
+                    </marker>
+                    <marker id="syfe-canvas-arrow-halved-triangle" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <path d="M 0 0 L 10 5 L 0 5 z" fill="context-stroke"></path>
                     </marker>
                     <marker id="syfe-canvas-arrow-open" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                         <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="context-stroke" stroke-width="1.6" stroke-linejoin="round"></path>
@@ -3288,6 +3333,36 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 zoomAt(ev.deltaY < 0 ? 1.1 : 1 / 1.1, ev.clientX - rect.left, ev.clientY - rect.top);
             }, {passive: false});
 
+            const focusNodeById = (id: string) => {
+                const node = nodeById(id);
+                if (!node) {
+                    showMessage(`未找到链接的节点：${id}`, 2200, "info");
+                    return;
+                }
+                const rect = stage.getBoundingClientRect();
+                const viewW = rect.width || 900;
+                const viewH = rect.height || 600;
+                zoom = Math.max(0.4, Math.min(1.6, Math.min((viewW - 120) / Math.max(80, node.width), (viewH - 120) / Math.max(80, node.height))));
+                panX = (viewW - node.width * zoom) / 2 - node.x * zoom;
+                panY = (viewH - node.height * zoom) / 2 - node.y * zoom;
+                selected = new Set([node.id]);
+                selectedEdge = null;
+                applyTransform();
+                renderAll();
+                const el = nodeEls.get(node.id);
+                if (el) {
+                    el.classList.add("is-focus-target");
+                    window.setTimeout(() => el.classList.remove("is-focus-target"), 1500);
+                }
+                hintEl.textContent = `已定位到节点：${staticNodeLabel(node)}`;
+            };
+            const onFocusNodeEvent = (ev: Event) => {
+                const detail = (ev as CustomEvent).detail;
+                if (!detail || detail.path !== path || !detail.nodeId) return;
+                focusNodeById(String(detail.nodeId));
+            };
+            window.addEventListener("syfe:canvas-focus-node", onFocusNodeEvent);
+
             const onKeyDown = (ev: KeyboardEvent) => {
                 if (presentCleanup) return;
                 if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
@@ -3377,6 +3452,11 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     applyTransform();
                     renderAll();
                     if (data.nodes.length) fitView();
+                    if (pendingFocusNodeId) {
+                        const targetId = pendingFocusNodeId;
+                        pendingFocusNodeId = "";
+                        focusNodeById(targetId);
+                    }
                     setDirty(false, "");
                 } catch (e) {
                     errorEl.hidden = false;
@@ -3388,6 +3468,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 disposed = true;
                 presentCleanup?.();
                 this.element.removeEventListener("keydown", onKeyDown, true);
+                window.removeEventListener("syfe:canvas-focus-node", onFocusNodeEvent);
                 window.removeEventListener("beforeunload", onBeforeUnload);
                 if (saveTimer) window.clearTimeout(saveTimer);
                 if (dirty) {

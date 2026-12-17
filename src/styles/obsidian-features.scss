@@ -624,3 +624,10 @@
 .syfe-canvas__node[data-border="dashed"] { border-style: dashed; }
 .syfe-canvas__node[data-border="dotted"] { border-style: dotted; }
 .syfe-canvas__node[data-border="invisible"] { border-color: transparent; box-shadow: none; }
+
+/* 0.6.107 Canvas 单节点深链定位高亮与新增箭头样式 */
+.syfe-canvas__node.is-focus-target { animation: syfe-canvas-focus-pulse .7s ease 2; }
+@keyframes syfe-canvas-focus-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--b3-theme-primary) 45%, transparent); }
+    50% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--b3-theme-primary) 20%, transparent); }
+}
