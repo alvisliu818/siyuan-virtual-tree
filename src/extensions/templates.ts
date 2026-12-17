@@ -114,8 +114,8 @@ function buildTp(): any {
             title: callable(() => activeTabTitle()),
             folder: callable(() => dirname(config.folder || "")),
             path: callable(() => config.folder),
-            cursor: () => "",
-            cursor_append: () => "",
+            cursor: () => CURSOR_MARKER,
+            cursor_append: () => CURSOR_MARKER,
         },
         system: {
             prompt: (question: unknown, fallback?: unknown) => {
@@ -135,6 +135,7 @@ function templateError(err: unknown): string {
 // 注意：TS target=es6 会把 async 函数字面量降级成普通函数，必须用字符串取原生 AsyncFunction，
 // 否则 <%* await ... %> 会报 "await is only valid in async functions"。
 const AsyncFunction = (new Function("return (async function(){}).constructor")()) as new (...args: string[]) => (...args: any[]) => Promise<any>;
+const CURSOR_MARKER = "\uE000SYFE_CURSOR\uE000";
 
 /** Templater 兼容：支持 {{变量}}、<% ... %> 表达式、<%= ... %> 输出与 <%* ... %> JS 语句（可 await、可写 tR）。 */
 async function expandTemplate(raw: string): Promise<string> {
@@ -186,6 +187,9 @@ async function expandTemplate(raw: string): Promise<string> {
         }
         text = text.replace(item.whole, replacement);
     }
+    // 多个 tp.file.cursor()/cursor_append() 只保留第一个光标位，其余标记移除
+    const parts = text.split(CURSOR_MARKER);
+    if (parts.length > 2) text = parts[0] + CURSOR_MARKER + parts.slice(1).join("");
     return text;
 }
 
@@ -195,7 +199,7 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
     const dialog = new Dialog({
         title: "模板（Templater）",
         content: `<div class="b3-dialog__content syfe-tpl">
-            <div class="syfe-tpl__hint">模板是模板文件夹下的 Markdown 文件。支持 {{title}}、{{date}}、{{time}} 与 &lt;% tp.date.now("YYYY-MM-DD") %&gt;、&lt;% tp.file.title %&gt;、&lt;% tp.system.prompt("提示") %&gt;；支持 &lt;%* %&gt; JS 语句块（可 await、tR 累积输出）与 &lt;%= %&gt; 表达式输出。</div>
+            <div class="syfe-tpl__hint">模板是模板文件夹下的 Markdown 文件。支持 {{title}}、{{date}}、{{time}} 与 &lt;% tp.date.now("YYYY-MM-DD") %&gt;、&lt;% tp.file.title %&gt;、&lt;% tp.file.cursor() %&gt;、&lt;% tp.system.prompt("提示") %&gt;；支持 &lt;%* %&gt; JS 语句块（可 await、tR 累积输出）与 &lt;%= %&gt; 表达式输出。</div>
             <div class="syfe-tpl__folder">
                 <span>模板文件夹</span>
                 <input class="b3-text-field fn__flex-1" id="syfe-tpl-folder" placeholder="选择一个存放 .md 模板的文件夹" />
@@ -329,7 +333,8 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
                 dialog.destroy();
                 return;
             }
-            void navigator.clipboard?.writeText(text).then(
+            const cleanText = text.split(CURSOR_MARKER).join("");
+            void navigator.clipboard?.writeText(cleanText).then(
                 () => {
                     statusEl.textContent = "当前没有可编辑的 Markdown 页签，已复制到剪贴板";
                     showMessage("当前没有可编辑的 Markdown 页签，模板已复制到剪贴板", 4000);
