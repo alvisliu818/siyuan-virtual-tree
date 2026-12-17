@@ -25,13 +25,15 @@ import {
     HeatCell,
 } from "../stats";
 import {openHabitDialog} from "../dialogs";
-import {addDays, todayKey} from "../dates";
+import {addDays, addMonths, monthEnd, todayKey} from "../dates";
 import {escapeHTML, emptyState, ringHTML} from "../ui-common";
 import {Habit} from "../types";
 
 export function renderHabits(ctx: ViewCtx): void {
     const {plugin, container} = ctx;
     container.innerHTML = "";
+    const viewMode: "cards" | "month" = container.dataset.view === "month" ? "month" : "cards";
+    const monthKey = /^\d{4}-\d{2}$/.test(container.dataset.month || "") ? container.dataset.month! : todayKey().slice(0, 7);
 
     const toolbar = document.createElement("div");
     toolbar.className = "syfe-pl__toolbar";
@@ -40,6 +42,15 @@ export function renderHabits(ctx: ViewCtx): void {
     addBtn.textContent = "+ 新建习惯";
     addBtn.addEventListener("click", () => openHabitDialog(plugin, undefined, () => renderHabits(ctx)));
     toolbar.appendChild(addBtn);
+    const viewBtn = document.createElement("button");
+    viewBtn.className = "b3-button b3-button--text";
+    viewBtn.textContent = viewMode === "month" ? "卡片视图" : "月历视图";
+    viewBtn.title = viewMode === "month" ? "切回习惯卡片 + 热力图" : "按月查看并补卡";
+    viewBtn.addEventListener("click", () => {
+        container.dataset.view = viewMode === "month" ? "cards" : "month";
+        renderHabits(ctx);
+    });
+    toolbar.appendChild(viewBtn);
     const showArchived = document.createElement("label");
     showArchived.className = "syfe-pl__switch";
     const cb = document.createElement("input") as HTMLInputElement;
@@ -73,6 +84,41 @@ export function renderHabits(ctx: ViewCtx): void {
         tip.className = "syfe-pl__hintline";
         tip.textContent = `另有 ${archived.length} 个已归档习惯,勾选「显示已归档」可查看`;
         container.appendChild(tip);
+    }
+
+    if (viewMode === "month") {
+        const wrap = document.createElement("div");
+        wrap.className = "syfe-pl__monthwrap";
+        wrap.innerHTML = `<div class="syfe-pl__monthnav">
+            <button class="b3-button b3-button--text" data-month-nav="-1">‹ 上月</button>
+            <b>${escapeHTML(monthKey)}</b>
+            <button class="b3-button b3-button--text" data-month-nav="today">本月</button>
+            <button class="b3-button b3-button--text" data-month-nav="1">下月 ›</button>
+        </div>` + list.map(h => habitMonthHTML(h, monthKey)).join("");
+        container.appendChild(wrap);
+        wrap.addEventListener("click", ev => {
+            const target = ev.target as HTMLElement;
+            const nav = target.closest("[data-month-nav]") as HTMLElement | null;
+            if (nav) {
+                const delta = nav.dataset.monthNav || "";
+                container.dataset.month = delta === "today"
+                    ? todayKey().slice(0, 7)
+                    : addMonths(monthKey + "-01", Number(delta)).slice(0, 7);
+                renderHabits(ctx);
+                return;
+            }
+            const cell = target.closest("[data-month-day]") as HTMLElement | null;
+            const host = target.closest("[data-month-habit]") as HTMLElement | null;
+            const id = host?.dataset.monthHabit;
+            if (!cell || !id || !cell.classList.contains("is-clickable")) return;
+            const day = cell.dataset.monthDay!;
+            const habit = getHabits(true).find(h => h.id === id);
+            if (!habit) return;
+            const cur = getData().checkins[id]?.[day]?.count || 0;
+            setCheckin(plugin, id, day, cur >= habit.target ? 0 : habit.target);
+            renderHabits(ctx);
+        });
+        return;
     }
 
     const grid = document.createElement("div");
@@ -115,6 +161,48 @@ export function renderHabits(ctx: ViewCtx): void {
             renderHabits(ctx);
         }
     });
+}
+
+function habitMonthHTML(habit: Habit, monthKey: string): string {
+    const ws = getSettings().weekStart;
+    const labels = ws === 1 ? ["一", "二", "三", "四", "五", "六", "日"] : ["日", "一", "二", "三", "四", "五", "六"];
+    const startKey = `${monthKey}-01`;
+    const days = Number(monthEnd(startKey).slice(8, 10));
+    const firstWeekday = new Date(Number(monthKey.slice(0, 4)), Number(monthKey.slice(5, 7)) - 1, 1).getDay();
+    const offset = (firstWeekday - ws + 7) % 7;
+    const today = todayKey();
+    const cells: string[] = [];
+    for (let i = 0; i < offset; i++) cells.push(`<span class="syfe-pl__mday is-blank"></span>`);
+    let scheduledCount = 0;
+    let doneCount = 0;
+    for (let d = 1; d <= days; d++) {
+        const key = `${monthKey}-${String(d).padStart(2, "0")}`;
+        const count = getData().checkins[habit.id]?.[key]?.count || 0;
+        const scheduled = isHabitScheduled(habit, key);
+        const future = key > today;
+        const done = scheduled && count >= habit.target;
+        if (scheduled && !future) {
+            scheduledCount++;
+            if (done) doneCount++;
+        }
+        const canCheck = scheduled && !future && !habit.archived;
+        const cls = !scheduled ? "is-off" : future ? "is-future" : done ? "is-done" : count > 0 ? "is-part" : "is-todo";
+        const title = future
+            ? `${key} · 未来`
+            : `${key} ${count}/${habit.target}${scheduled ? "" : "（不排班）"}${canCheck ? " · 点击打卡/撤销" : ""}`;
+        cells.push(`<span class="syfe-pl__mday syfe-pl__mday--${cls}${canCheck ? " is-clickable" : ""}" data-month-day="${escapeHTML(key)}" title="${escapeHTML(title)}" style="--pl-cell:${escapeHTML(habit.color)}">${d}</span>`);
+    }
+    const rate = scheduledCount ? Math.round((doneCount / scheduledCount) * 100) : 0;
+    return `<div class="syfe-pl__monthcard${habit.archived ? " is-archived" : ""}" data-month-habit="${escapeHTML(habit.id)}">
+        <div class="syfe-pl__monthhead">
+            <span class="syfe-pl__habiticon" style="background:${escapeHTML(habit.color)}22;color:${escapeHTML(habit.color)}">${escapeHTML(habit.icon)}</span>
+            <span class="syfe-pl__habitname">${escapeHTML(habit.name)}</span>
+            <span class="fn__flex-1"></span>
+            <span class="syfe-pl__small">${doneCount}/${scheduledCount} · ${rate}%</span>
+        </div>
+        <div class="syfe-pl__mweek">${labels.map(l => `<span>${l}</span>`).join("")}</div>
+        <div class="syfe-pl__mdays">${cells.join("")}</div>
+    </div>`;
 }
 
 function habitCardHTML(habit: Habit, list: Habit[]): string {

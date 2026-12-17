@@ -15,6 +15,7 @@ import {getCountdowns, getHabits, openTasks, toggleCheckin} from "../planner/sto
 import {countdownInfo, habitDay, habitStreak, isHabitScheduled, todaySummary} from "../planner/stats";
 import {todayKey} from "../planner/dates";
 import {evaluateExpression, formatCalcValue} from "../utils/calc-expr";
+import {ensureSiyuanLute} from "../utils/lute-guard";
 
 interface DashTaskRow {
     text: string;
@@ -208,6 +209,71 @@ function todayHabitsCardHTML(): string {
     } catch {
         return `<div class="syfe-start__dash-empty">习惯数据读取失败</div>`;
     }
+}
+
+// —— Hearth Markdown 便签卡 ——
+const DASH_NOTE_STORAGE = "syfe-dashboard-note-v1";
+let notePreviewTimer = 0;
+let noteLute: any = null;
+
+function readNoteText(): string {
+    try {
+        return localStorage.getItem(DASH_NOTE_STORAGE) || "";
+    } catch {
+        return "";
+    }
+}
+
+function writeNoteText(text: string): void {
+    try {
+        if (text) localStorage.setItem(DASH_NOTE_STORAGE, text);
+        else localStorage.removeItem(DASH_NOTE_STORAGE);
+    } catch {
+        // ignore
+    }
+}
+
+async function renderNotePreview(el: HTMLElement, text: string): Promise<void> {
+    if (!text.trim()) {
+        el.innerHTML = `<span class="syfe-dash-note-empty">Markdown 预览会显示在这里</span>`;
+        return;
+    }
+    try {
+        if (!noteLute) {
+            await ensureSiyuanLute();
+            noteLute = (window as any).Lute?.New?.() || null;
+        }
+        if (noteLute && typeof noteLute.Md2HTML === "function") {
+            el.innerHTML = String(noteLute.Md2HTML(text) || "");
+            return;
+        }
+        if (noteLute && typeof noteLute.Md2BlockDOM === "function") {
+            el.innerHTML = String(noteLute.Md2BlockDOM(text) || "");
+            return;
+        }
+    } catch {
+        // Lute 不可用时退回纯文本
+    }
+    el.textContent = text;
+}
+
+function scheduleNotePreview(el: HTMLElement, text: string): void {
+    if (notePreviewTimer) window.clearTimeout(notePreviewTimer);
+    notePreviewTimer = window.setTimeout(() => {
+        notePreviewTimer = 0;
+        void renderNotePreview(el, text);
+    }, 120);
+}
+
+function noteCardHTML(): string {
+    return `<div class="syfe-dash-note">
+        <textarea class="b3-text-field syfe-dash-note-input" data-dash-note-input rows="3" placeholder="Markdown 便签：支持标题、列表、任务、链接…">${esc(readNoteText())}</textarea>
+        <div class="syfe-dash-note-preview markdown-rendered" id="syfe-dash-note-preview"><span class="syfe-dash-note-empty">Markdown 预览会显示在这里</span></div>
+        <div class="syfe-start__scratch-foot">
+            <span class="syfe-start__scratch-status">自动保存 · Markdown 便签</span>
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-note-clear">清空</button>
+        </div>
+    </div>`;
 }
 
 function scratchCardHTML(): string {
@@ -727,6 +793,13 @@ const DASH_CARD_DEFS: DashCardDef[] = [
         body: () => scratchCardHTML(),
     },
     {
+        key: "note",
+        title: "便签",
+        hint: "Markdown 便签 · 实时预览",
+        wide: true,
+        body: () => noteCardHTML(),
+    },
+    {
         key: "clock",
         title: "时钟",
         hint: "Hearth Clock & greeting",
@@ -841,6 +914,14 @@ export function startDashboardSectionHTML(plugin?: any): string {
     void refreshDashboardStats(plugin);
     if (!randomDoc) void refreshRandomDoc();
     ensureClockTicker();
+    window.setTimeout(() => {
+        const ta = document.querySelector("[data-dash-note-input]") as HTMLTextAreaElement | null;
+        const pv = document.getElementById("syfe-dash-note-preview");
+        if (ta && pv && !pv.dataset.rendered) {
+            pv.dataset.rendered = "1";
+            void renderNotePreview(pv, ta.value);
+        }
+    }, 0);
     const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
     const cards = loadDashLayout()
         .map(item => {
@@ -1051,6 +1132,13 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
 export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     root.addEventListener("input", (e: Event) => {
         const target = e.target as HTMLElement | null;
+        const noteInput = target?.closest?.("[data-dash-note-input]") as HTMLTextAreaElement | null;
+        if (noteInput) {
+            writeNoteText(noteInput.value);
+            const preview = document.getElementById("syfe-dash-note-preview");
+            if (preview) scheduleNotePreview(preview, noteInput.value);
+            return;
+        }
         const calcInput = target?.closest?.("[data-dash-calc-input]") as HTMLInputElement | null;
         if (calcInput) {
             writeCalcText(calcInput.value);
@@ -1212,6 +1300,14 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
                     console.warn("[siyuan-virtual-tree] 今日习惯打卡失败:", err);
                 }
             }
+            return true;
+        }
+        if (action === "dash-note-clear") {
+            const input = document.querySelector("[data-dash-note-input]") as HTMLTextAreaElement | null;
+            if (input) input.value = "";
+            writeNoteText("");
+            const preview = document.getElementById("syfe-dash-note-preview");
+            if (preview) void renderNotePreview(preview, "");
             return true;
         }
         if (action === "dash-calc-clear") {

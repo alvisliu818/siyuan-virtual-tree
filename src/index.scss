@@ -4769,6 +4769,54 @@ button.syfe-editor__arrow--exp:hover {
     margin-top: 2px;
 }
 
+/* Hearth Markdown 便签卡 */
+.syfe-dash-note {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.syfe-dash-note-input {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 64px;
+    resize: vertical;
+    font-size: 12px;
+    font-family: var(--b3-font-family-code, monospace);
+}
+
+.syfe-dash-note-preview {
+    max-height: 180px;
+    overflow: auto;
+    padding: 6px 8px;
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 4px;
+    font-size: 12px;
+    line-height: 1.6;
+
+    > :first-child {
+        margin-top: 0;
+    }
+
+    > :last-child {
+        margin-bottom: 0;
+    }
+
+    p {
+        margin: 4px 0;
+    }
+
+    ul, ol {
+        margin: 4px 0;
+        padding-left: 18px;
+    }
+}
+
+.syfe-dash-note-empty {
+    color: var(--b3-theme-on-surface);
+    opacity: 0.55;
+}
+
 /* Hearth 计算器卡 */
 .syfe-dash-calc {
     display: flex;

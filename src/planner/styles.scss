@@ -581,6 +581,103 @@
         gap: 12px;
     }
 
+    /* ---- 习惯月历视图 ---- */
+    &__monthwrap {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+
+    &__monthnav {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+    }
+
+    &__monthcard {
+        padding: 12px;
+        border-radius: 8px;
+        border: 1px solid var(--b3-border-color);
+        background: var(--b3-theme-surface);
+
+        &.is-archived {
+            opacity: 0.55;
+        }
+    }
+
+    &__monthhead {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 8px;
+    }
+
+    &__mweek,
+    &__mdays {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 4px;
+    }
+
+    &__mweek {
+        margin-bottom: 4px;
+        font-size: 10px;
+        text-align: center;
+        opacity: 0.6;
+    }
+
+    &__mday {
+        aspect-ratio: 1 / 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        font-size: 11px;
+        background: var(--b3-border-color);
+        user-select: none;
+
+        &.is-blank {
+            background: transparent;
+        }
+
+        &--is-off {
+            background: transparent;
+            opacity: 0.28;
+        }
+
+        &--is-future {
+            background: transparent;
+            opacity: 0.35;
+        }
+
+        &--is-todo {
+            background: var(--pl-cell);
+            opacity: 0.16;
+        }
+
+        &--is-part {
+            background: var(--pl-cell);
+            color: #fff;
+            opacity: 0.58;
+        }
+
+        &--is-done {
+            background: var(--pl-cell);
+            color: #fff;
+            font-weight: 600;
+        }
+
+        &.is-clickable {
+            cursor: pointer;
+
+            &:hover {
+                outline: 2px solid var(--b3-theme-primary);
+                outline-offset: -1px;
+            }
+        }
+    }
+
     &__habitcard {
         padding: 12px;
         border-radius: 8px;
