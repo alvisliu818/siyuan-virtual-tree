@@ -183,6 +183,13 @@ interface CanvasUiSettings {
     pdfPagesGap: number;
     pdfPageSizeFactor: number;
     pdfPageResolution: number;
+    cloneNodeMargin: number;
+    zoomToClonedNode: boolean;
+    expandNodeStepSize: number;
+    slideWidth: number;
+    slideHeight: number;
+    wrapInSlidePadding: number;
+    enableSingleNodeLinks: boolean;
 }
 
 const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
@@ -227,6 +234,13 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     pdfPagesGap: 60,
     pdfPageSizeFactor: 1.5,
     pdfPageResolution: 1.5,
+    cloneNodeMargin: 20,
+    zoomToClonedNode: true,
+    expandNodeStepSize: 20,
+    slideWidth: 1200,
+    slideHeight: 675,
+    wrapInSlidePadding: 20,
+    enableSingleNodeLinks: true,
 };
 
 function loadCanvasUiSettings(): CanvasUiSettings {
@@ -288,6 +302,13 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             pdfPagesGap: Number.isFinite(Number(raw.pdfPagesGap)) ? Math.max(0, Math.min(400, Math.round(Number(raw.pdfPagesGap)))) : DEFAULT_CANVAS_UI_SETTINGS.pdfPagesGap,
             pdfPageSizeFactor: Number.isFinite(Number(raw.pdfPageSizeFactor)) ? Math.max(0.25, Math.min(4, Math.round(Number(raw.pdfPageSizeFactor) * 100) / 100)) : DEFAULT_CANVAS_UI_SETTINGS.pdfPageSizeFactor,
             pdfPageResolution: Number.isFinite(Number(raw.pdfPageResolution)) ? Math.max(0.25, Math.min(4, Math.round(Number(raw.pdfPageResolution) * 100) / 100)) : DEFAULT_CANVAS_UI_SETTINGS.pdfPageResolution,
+            cloneNodeMargin: Number.isFinite(Number(raw.cloneNodeMargin)) ? Math.max(0, Math.min(400, Math.round(Number(raw.cloneNodeMargin)))) : DEFAULT_CANVAS_UI_SETTINGS.cloneNodeMargin,
+            zoomToClonedNode: raw.zoomToClonedNode === undefined ? DEFAULT_CANVAS_UI_SETTINGS.zoomToClonedNode : !!raw.zoomToClonedNode,
+            expandNodeStepSize: Number.isFinite(Number(raw.expandNodeStepSize)) ? Math.max(1, Math.min(200, Math.round(Number(raw.expandNodeStepSize)))) : DEFAULT_CANVAS_UI_SETTINGS.expandNodeStepSize,
+            slideWidth: Number.isFinite(Number(raw.slideWidth)) ? Math.max(320, Math.min(4000, Math.round(Number(raw.slideWidth)))) : DEFAULT_CANVAS_UI_SETTINGS.slideWidth,
+            slideHeight: Number.isFinite(Number(raw.slideHeight)) ? Math.max(180, Math.min(4000, Math.round(Number(raw.slideHeight)))) : DEFAULT_CANVAS_UI_SETTINGS.slideHeight,
+            wrapInSlidePadding: Number.isFinite(Number(raw.wrapInSlidePadding)) ? Math.max(0, Math.min(200, Math.round(Number(raw.wrapInSlidePadding)))) : DEFAULT_CANVAS_UI_SETTINGS.wrapInSlidePadding,
+            enableSingleNodeLinks: raw.enableSingleNodeLinks === undefined ? DEFAULT_CANVAS_UI_SETTINGS.enableSingleNodeLinks : !!raw.enableSingleNodeLinks,
         };
     } catch {
         return {...DEFAULT_CANVAS_UI_SETTINGS};
@@ -1515,6 +1536,21 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                     <label class="syfe-canvas__export-row"><span>PDF 页面预览渲染倍率</span>
                         <input class="b3-text-field" type="number" min="0.25" max="4" step="0.05" data-role="canvas-set-pdf-res" value="${current.pdfPageResolution}" />
                     </label>
+                    <label class="syfe-canvas__export-row"><span>克隆节点间距 (px)</span>
+                        <input class="b3-text-field" type="number" min="0" max="400" step="1" data-role="canvas-set-clone-margin" value="${current.cloneNodeMargin}" />
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>扩展 / 收窄节点步长 (px)</span>
+                        <input class="b3-text-field" type="number" min="1" max="200" step="1" data-role="canvas-set-expand-step" value="${current.expandNodeStepSize}" />
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>默认幻灯片宽度 (px)</span>
+                        <input class="b3-text-field" type="number" min="320" max="4000" step="1" data-role="canvas-set-slide-w" value="${current.slideWidth}" />
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>默认幻灯片高度 (px)</span>
+                        <input class="b3-text-field" type="number" min="180" max="4000" step="1" data-role="canvas-set-slide-h" value="${current.slideHeight}" />
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>封装幻灯片留白 (px)</span>
+                        <input class="b3-text-field" type="number" min="0" max="200" step="1" data-role="canvas-set-slide-pad-wrap" value="${current.wrapInSlidePadding}" />
+                    </label>
                 </div>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-inherit"${current.inheritEdgeColor ? " checked" : ""} /><span>新连线继承起点节点颜色（优先于默认连线颜色）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-snap"${current.autoResizeSnapGrid ? " checked" : ""} /><span>自动适应文本高度时吸附 24px 网格</span></label>
@@ -1531,6 +1567,8 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-fs"${current.presentFullscreenEnabled ? " checked" : ""} /><span>演示允许切换全屏（F 键与全屏按钮）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-combine-styles"${current.combineCustomStylesInDropdown ? " checked" : ""} /><span>自定义样式合并为单一入口（关闭时右键菜单按属性逐项循环切换）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pdf-enable"${current.pdfAnnotationFeatureEnabled ? " checked" : ""} /><span>启用 PDF 页面固定与整份 PDF 页面导入画布（PDF 文件节点右键菜单）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-zoom-clone"${current.zoomToClonedNode ? " checked" : ""} /><span>克隆节点后自动居中定位到新节点</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-single-link"${current.enableSingleNodeLinks ? " checked" : ""} /><span>启用单节点深链（复制节点双链并用 [[画布#节点ID]] 定位节点）</span></label>
                 <div class="syfe-canvas__settings-note">PDF 文件节点带有 <code>#page=N&pinned=true</code> 子路径时，会在画布节点内渲染该页 PDF 预览；右键 PDF 文件节点可一键导入整份 PDF 的每一页为可批注页面节点（按上方向距与倍率竖向排列）。</div>
                 <div class="syfe-canvas__settings-note">自定义节点/连线样式属性通过 CSS 片段注释定义：<code>/* @advanced-canvas-node-style ... */</code> 或 <code>/* @advanced-canvas-edge-style ... */</code>（支持 YAML 或 JSON 配置，选项值会写入 styleAttributes 并映射为 data-style-* 属性）。</div>
                 <div class="syfe-canvas__settings-note">设置保存在本机。新建默认样式与尺寸限制仅影响之后创建/调整的节点与连线；固定字号、只读隐藏网格与演示参数立即生效。</div>
@@ -1609,6 +1647,13 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 pdfPagesGap: num("canvas-set-pdf-gap", current.pdfPagesGap, 0, 400),
                 pdfPageSizeFactor: numFloat("canvas-set-pdf-size", current.pdfPageSizeFactor, 0.25, 4),
                 pdfPageResolution: numFloat("canvas-set-pdf-res", current.pdfPageResolution, 0.25, 4),
+                cloneNodeMargin: num("canvas-set-clone-margin", current.cloneNodeMargin, 0, 400),
+                zoomToClonedNode: !!(q("canvas-set-zoom-clone") as HTMLInputElement | null)?.checked,
+                expandNodeStepSize: num("canvas-set-expand-step", current.expandNodeStepSize, 1, 200),
+                slideWidth: num("canvas-set-slide-w", current.slideWidth, 320, 4000),
+                slideHeight: num("canvas-set-slide-h", current.slideHeight, 180, 4000),
+                wrapInSlidePadding: num("canvas-set-slide-pad-wrap", current.wrapInSlidePadding, 0, 200),
+                enableSingleNodeLinks: !!(q("canvas-set-single-link") as HTMLInputElement | null)?.checked,
             };
             finish(next);
         });
@@ -2559,7 +2604,12 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         menu.addItem({id: "export-selection-svg", label: "导出选中为 SVG", click: () => void exportSelectionImage("svg")});
                         menu.addItem({id: "export-selection-png", label: "导出选中为 PNG", click: () => void exportSelectionImage("png")});
                         menu.addItem({id: "encapsulate", label: "封装为子画布…", click: () => void encapsulateSelection()});
-                        menu.addItem({id: "copy-wikilink", label: "复制节点双链", click: () => void copyNodeWikilink(node)});
+                        if (data.nodes.some((n) => selected.has(n.id) && n.type !== "group")) {
+                            menu.addItem({id: "wrap-slide", label: "封装为幻灯片分组", click: () => addSlideGroup(true)});
+                        }
+                        if (canvasUiSettings.enableSingleNodeLinks) {
+                            menu.addItem({id: "copy-wikilink", label: "复制节点双链", click: () => void copyNodeWikilink(node)});
+                        }
                         menu.addItem({id: "save-template", label: "保存为节点模板…", click: () => void saveSelectionAsTemplate()});
                         menu.addItem({id: "start-slide", label: rootObj.startSlideNodeId === node.id ? "取消演示起始页" : "设为演示起始页", click: () => toggleStartSlide(node)});
                         if (node.type === "file" && /\.canvas$/i.test(node.file || "")) {
@@ -2613,6 +2663,26 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             menu.addItem({id: "collapse", label: node.collapsed ? "展开分组" : "折叠分组", click: () => toggleGroupCollapsed(node.id)});
                         }
                         if (selected.size === 1) {
+                            if (node.type !== "group") {
+                                menu.addItem({
+                                    id: "clone-node", label: "克隆节点", type: "submenu",
+                                    submenu: [
+                                        {id: "clone-right", label: "向右克隆", click: () => cloneNodeDirection(node, "right")},
+                                        {id: "clone-left", label: "向左克隆", click: () => cloneNodeDirection(node, "left")},
+                                        {id: "clone-down", label: "向下克隆", click: () => cloneNodeDirection(node, "down")},
+                                        {id: "clone-up", label: "向上克隆", click: () => cloneNodeDirection(node, "up")},
+                                    ],
+                                });
+                                menu.addItem({
+                                    id: "resize-node", label: "扩展 / 收窄节点", type: "submenu",
+                                    submenu: [
+                                        {id: "resize-right", label: `向右扩展 (+${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "right")},
+                                        {id: "resize-left", label: `向左收窄 (-${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "left")},
+                                        {id: "resize-down", label: `向下扩展 (+${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "down")},
+                                        {id: "resize-up", label: `向上收窄 (-${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "up")},
+                                    ],
+                                });
+                            }
                             if (node.type === "text") {
                                 menu.addItem({id: "auto-height", label: node.autoResize ? "关闭文本自动适应" : "自动适应文本高度", click: () => toggleAutoHeight(node.id)});
                             }
@@ -3151,6 +3221,89 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 }
                 markDirty();
                 renderAll();
+            };
+
+            const cloneNodeDirection = (node: CanvasNode, direction: "left" | "right" | "up" | "down") => {
+                if (readOnly || node.type === "group") return;
+                const margin = Math.max(0, Math.round(canvasUiSettings.cloneNodeMargin));
+                const dx = direction === "left" ? -(node.width + margin) : direction === "right" ? node.width + margin : 0;
+                const dy = direction === "up" ? -(node.height + margin) : direction === "down" ? node.height + margin : 0;
+                const clone: CanvasNode = JSON.parse(JSON.stringify(node));
+                clone.id = newId("n");
+                clone.x = Math.round(node.x + dx);
+                clone.y = Math.round(node.y + dy);
+                delete clone.collapsedChildren;
+                data.nodes.push(clone);
+                selected = new Set([clone.id]);
+                selectedEdge = null;
+                markDirty();
+                if (canvasUiSettings.zoomToClonedNode) focusNodeById(clone.id);
+                else renderAll();
+                showMessage(`已向${direction === "left" ? "左" : direction === "right" ? "右" : direction === "up" ? "上" : "下"}克隆节点`, 1400, "info");
+            };
+
+            const resizeNodeByDirection = (node: CanvasNode, direction: "left" | "right" | "up" | "down") => {
+                if (readOnly) return;
+                const step = Math.max(1, Math.min(200, Math.round(canvasUiSettings.expandNodeStepSize)));
+                const minSize = Math.max(40, Math.round(canvasUiSettings.minNodeSize));
+                if (direction === "right") node.width = Math.min(4000, Math.round(node.width + step));
+                else if (direction === "left") node.width = Math.max(minSize, Math.round(node.width - step));
+                else if (direction === "down") node.height = Math.min(4000, Math.round(node.height + step));
+                else node.height = Math.max(minSize, Math.round(node.height - step));
+                markDirty();
+                renderAll();
+                showMessage(direction === "right" ? `节点宽度 +${step}px` : direction === "left" ? `节点宽度 -${step}px` : direction === "down" ? `节点高度 +${step}px` : `节点高度 -${step}px`, 1200, "info");
+            };
+
+            const addSlideGroup = (wrapSelected: boolean) => {
+                if (readOnly) return;
+                const cfg = canvasUiSettings;
+                const defaultW = Math.max(320, Math.min(4000, Math.round(cfg.slideWidth)));
+                const defaultH = Math.max(180, Math.min(4000, Math.round(cfg.slideHeight)));
+                const aspect = defaultW / defaultH;
+                const picked = wrapSelected ? data.nodes.filter((n) => selected.has(n.id) && n.type !== "group") : [];
+                let x = 0, y = 0, w = defaultW, h = defaultH;
+                if (picked.length) {
+                    const pad = Math.max(0, Math.min(200, Math.round(cfg.wrapInSlidePadding)));
+                    const minX = Math.min(...picked.map((n) => n.x)) - pad;
+                    const minY = Math.min(...picked.map((n) => n.y)) - pad;
+                    const maxX = Math.max(...picked.map((n) => n.x + n.width)) + pad;
+                    const maxY = Math.max(...picked.map((n) => n.y + n.height)) + pad;
+                    const bw = Math.max(40, maxX - minX);
+                    const bh = Math.max(40, maxY - minY);
+                    if (bw / bh > aspect) {
+                        w = Math.round(bw);
+                        h = Math.round(bw / aspect);
+                    } else {
+                        h = Math.round(bh);
+                        w = Math.round(bh * aspect);
+                    }
+                    const cx = (minX + maxX) / 2;
+                    const cy = (minY + maxY) / 2;
+                    x = Math.round(cx - w / 2);
+                    y = Math.round(cy - h / 2);
+                } else {
+                    const pos = centerWorld(w, h);
+                    x = Math.round(pos.x);
+                    y = Math.round(pos.y);
+                }
+                const isFirst = !rootObj.startSlideNodeId || !nodeById(String(rootObj.startSlideNodeId));
+                const group: CanvasNode = {
+                    id: newId("n"),
+                    type: "group",
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                    label: isFirst ? "幻灯片 · 起始页" : "幻灯片",
+                };
+                if (isFirst) rootObj.startSlideNodeId = group.id;
+                data.nodes.unshift(group);
+                selected = new Set([group.id]);
+                selectedEdge = null;
+                markDirty();
+                renderAll();
+                showMessage(picked.length ? `已封装为幻灯片分组（${picked.length} 个节点）` : `已新建幻灯片分组（${w}×${h}）`, 1800, "info");
             };
 
             const groupSelection = () => {
@@ -4368,6 +4521,21 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 window.addEventListener("pointerup", onUp);
             });
 
+            stage.addEventListener("contextmenu", (ev) => {
+                const target = ev.target as HTMLElement;
+                if (target.closest(".syfe-canvas__node") || target.closest(".syfe-canvas__edge")) return;
+                ev.preventDefault();
+                if (readOnly) return;
+                const menu = new Menu("syfe-canvas-stage-menu");
+                menu.addItem({
+                    id: "stage-new-slide",
+                    label: `新建幻灯片分组（${canvasUiSettings.slideWidth}×${canvasUiSettings.slideHeight}）`,
+                    click: () => addSlideGroup(false),
+                });
+                menu.addItem({id: "stage-fit", label: "适应窗口", click: () => fitView()});
+                menu.open({x: ev.clientX, y: ev.clientY});
+            });
+
             stage.addEventListener("dblclick", (ev) => {
                 if (readOnly || connectMode) return;
                 const target = ev.target as HTMLElement;
@@ -4433,6 +4601,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 hintEl.textContent = `已定位到节点：${staticNodeLabel(node)}`;
             };
             const onFocusNodeEvent = (ev: Event) => {
+                if (!canvasUiSettings.enableSingleNodeLinks) return;
                 const detail = (ev as CustomEvent).detail;
                 if (!detail || detail.path !== path || !detail.nodeId) return;
                 focusNodeById(String(detail.nodeId));
@@ -4531,7 +4700,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         void syncAutoFileNodeEdges(true).catch(() => undefined);
                     }
                     if (data.nodes.length) fitView();
-                    if (pendingFocusNodeId) {
+                    if (pendingFocusNodeId && canvasUiSettings.enableSingleNodeLinks) {
                         const targetId = pendingFocusNodeId;
                         pendingFocusNodeId = "";
                         focusNodeById(targetId);
