@@ -9,7 +9,7 @@ import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirro
 import {readTextFile} from "../api/file";
 import {dirname, joinPath} from "../utils/path";
 import {resolveWikilink} from "../utils/wikilink";
-import {buildCanvasSVG, normalizeCanvas, type CanvasData} from "../tabs/canvas-tab";
+import {buildCanvasSVG, getCanvasUiSettings, normalizeCanvas, type CanvasData} from "../tabs/canvas-tab";
 
 export interface CanvasEmbedSpec {
     target: string;
@@ -17,6 +17,8 @@ export interface CanvasEmbedSpec {
     width?: number;
     height?: number;
     align?: string;
+    subpath?: string;
+    nodeId?: string;
 }
 
 interface CanvasEmbedBlock {
@@ -32,9 +34,23 @@ export function parseCanvasEmbed(line: string): CanvasEmbedSpec | null {
     const m = /^\s*!\[\[([^\]]+)\]\]\s*$/.exec(normalized);
     if (!m) return null;
     const parts = m[1].split("|").map(part => part.trim());
-    const target = (parts.shift() || "").split("#")[0].trim();
+    const rawTarget = (parts.shift() || "").trim();
+    const hashIdx = rawTarget.indexOf("#");
+    const target = (hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget).trim();
+    const subpath = hashIdx >= 0 ? rawTarget.slice(hashIdx + 1).trim() : "";
     if (!/\.canvas$/i.test(target)) return null;
     const spec: CanvasEmbedSpec = {target, alias: ""};
+    if (subpath) {
+        spec.subpath = subpath;
+        const first = subpath.split("&")[0].trim();
+        if (first && !/^page=/i.test(first)) {
+            try {
+                spec.nodeId = decodeURIComponent(first.replace(/^node=/i, "").trim());
+            } catch {
+                spec.nodeId = first.replace(/^node=/i, "").trim();
+            }
+        }
+    }
     for (const part of parts) {
         if (!part) continue;
         const size = /^(\d+)(?:\s*x\s*(\d+))?$/i.exec(part);
@@ -92,6 +108,24 @@ export async function readCanvasEmbed(
     return null;
 }
 
+function filterCanvasNodeData(data: CanvasData, nodeId: string): CanvasData | null {
+    const node = data.nodes.find((n) => n.id === nodeId);
+    if (!node) return null;
+    const picked = new Set<string>([node.id]);
+    if (node.type === "group") {
+        for (const n of data.nodes) {
+            if (n.id === node.id || n.type === "group") continue;
+            const cx = n.x + n.width / 2;
+            const cy = n.y + n.height / 2;
+            if (cx >= node.x && cx <= node.x + node.width && cy >= node.y && cy <= node.y + node.height) picked.add(n.id);
+        }
+    }
+    return {
+        nodes: data.nodes.filter((n) => picked.has(n.id)),
+        edges: data.edges.filter((e) => picked.has(e.fromNode) && picked.has(e.toNode)),
+    };
+}
+
 function scanBlocks(state: EditorState): CanvasEmbedBlock[] {
     const out: CanvasEmbedBlock[] = [];
     const doc = state.doc;
@@ -133,6 +167,7 @@ class CanvasEmbedWidget extends WidgetType {
     eq(other: CanvasEmbedWidget): boolean {
         return other.currentPath === this.currentPath
             && other.spec.target === this.spec.target
+            && other.spec.nodeId === this.spec.nodeId
             && other.spec.alias === this.spec.alias
             && other.spec.width === this.spec.width
             && other.spec.height === this.spec.height
@@ -144,7 +179,7 @@ class CanvasEmbedWidget extends WidgetType {
     }
 
     private label(): string {
-        return this.spec.alias || this.spec.target;
+        return this.spec.alias || (this.spec.nodeId ? `${this.spec.target}#${this.spec.nodeId}` : this.spec.target);
     }
 
     toDOM(view: EditorView): HTMLElement {
@@ -152,7 +187,7 @@ class CanvasEmbedWidget extends WidgetType {
         wrap.className = "syfe-excalidraw-embed syfe-canvas-embed";
         if (this.spec.align) wrap.classList.add(`syfe-excalidraw-embed--${this.spec.align}`);
         wrap.contentEditable = "false";
-        wrap.title = `Canvas 嵌入：${this.spec.target}`;
+        wrap.title = this.spec.nodeId ? `Canvas 节点嵌入：${this.spec.target}#${this.spec.nodeId}` : `Canvas 嵌入：${this.spec.target}`;
 
         const head = document.createElement("div");
         head.className = "syfe-excalidraw-embed__head";
@@ -212,11 +247,22 @@ class CanvasEmbedWidget extends WidgetType {
             return;
         }
         wrap.dataset.path = loaded.path;
+        let renderData = loaded.data;
+        if (this.spec.nodeId && getCanvasUiSettings().enableSingleNodeLinks) {
+            const filtered = filterCanvasNodeData(loaded.data, this.spec.nodeId);
+            if (!filtered) {
+                stage.classList.add("is-error");
+                stage.textContent = `找不到 Canvas 节点：${this.spec.nodeId}`;
+                view.requestMeasure();
+                return;
+            }
+            renderData = filtered;
+        }
         const name = wrap.querySelector(".syfe-excalidraw-embed__name") as HTMLElement | null;
         if (name) name.title = loaded.path;
         try {
             stage.classList.remove("is-error");
-            stage.innerHTML = buildCanvasSVG(loaded.data);
+            stage.innerHTML = buildCanvasSVG(renderData);
             const svg = stage.querySelector("svg") as SVGSVGElement | null;
             if (svg) {
                 svg.removeAttribute("width");
