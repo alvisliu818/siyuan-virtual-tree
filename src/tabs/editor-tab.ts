@@ -173,6 +173,8 @@ export interface OpenTabOptions {
     pdfPage?: number;
     pdfSelection?: string;
     pdfColor?: string;
+    /** Canvas 单节点深链：打开画布后选中并居中到指定节点 */
+    canvasNodeId?: string;
 }
 
 // 打开文件编辑 Tab(同文件去重,聚焦已有 Tab)
@@ -185,7 +187,17 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
     // 统一正斜杠:入口(资源管理器/挂载配置/接管)可能带反斜杠。不归一会同一文件
     // 两种 key 并存 —— Monaco URI 相同(Map key 不同)→ createModel 抛
     // "Cannot add model because it already exists",且页签复用检查也失效(实测)
-    const path = (rawPath || "").replace(/\\/g, "/");
+    let path = (rawPath || "").replace(/\\/g, "/");
+    // Canvas 单节点链接：file.canvas#node-id → 剥离节点锚点，打开后定位到节点
+    if (!opts?.canvasNodeId) {
+        const canvasHash = /^(.*\.canvas)#(.+)$/i.exec(path);
+        if (canvasHash) {
+            path = canvasHash[1];
+            let nodePart = canvasHash[2];
+            try { nodePart = decodeURIComponent(nodePart); } catch { /* 保留原始锚点 */ }
+            opts = {...opts, canvasNodeId: nodePart};
+        }
+    }
     // 链接挂载叶子(weblink://):打开链接本身(思源浏览器插件优先),不进页签
     if (isWeblinkPath(path)) {
         openExternalUrl(weblinkUrlOf(path));
