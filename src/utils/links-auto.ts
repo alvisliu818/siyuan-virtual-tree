@@ -1,16 +1,18 @@
 // 链接格式转换的「保存时自动转换」配置与执行（参考 better-markdown-links 的 automatic-conversion）。
 // 默认关闭；开启后只在手动保存 Markdown（Ctrl/Cmd+S、保存按钮）时执行一次转换，不改阅读/自动保存流程。
-import {buildRefIndex, convertLinks, type LinkConvertMode} from "./links-convert";
+import {buildRefIndex, convertLinks, parseExcludeTargets, type LinkConvertMode} from "./links-convert";
 
 export interface AutoLinkConfig {
     enabled: boolean;
     mode: LinkConvertMode;
     includeFrontmatter: boolean;
+    excludeTargets: string;
+    leadingDot: boolean;
 }
 
 const STORAGE_KEY = "syfe-links-auto-v1";
 const VALID_MODES: LinkConvertMode[] = ["toMarkdown", "toMarkdownGithub", "toWiki", "toRelative", "toAbsolute", "toShortest", "toAngleBrackets", "demoteEmbeds"];
-const defaultConfig: AutoLinkConfig = {enabled: false, mode: "toMarkdown", includeFrontmatter: false};
+const defaultConfig: AutoLinkConfig = {enabled: false, mode: "toMarkdown", includeFrontmatter: false, excludeTargets: "", leadingDot: false};
 
 export function loadAutoLinkConfig(): AutoLinkConfig {
     try {
@@ -20,6 +22,8 @@ export function loadAutoLinkConfig(): AutoLinkConfig {
             enabled: raw.enabled === true,
             mode: VALID_MODES.includes(raw.mode) ? raw.mode : defaultConfig.mode,
             includeFrontmatter: raw.includeFrontmatter === true,
+            excludeTargets: typeof raw.excludeTargets === "string" ? raw.excludeTargets : "",
+            leadingDot: raw.leadingDot === true,
         };
     } catch {
         return {...defaultConfig};
@@ -31,6 +35,8 @@ export function saveAutoLinkConfig(cfg: Partial<AutoLinkConfig>): AutoLinkConfig
         enabled: cfg.enabled === true,
         mode: cfg.mode && VALID_MODES.includes(cfg.mode) ? cfg.mode : defaultConfig.mode,
         includeFrontmatter: cfg.includeFrontmatter === true,
+        excludeTargets: typeof cfg.excludeTargets === "string" ? cfg.excludeTargets : "",
+        leadingDot: cfg.leadingDot === true,
     };
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -74,7 +80,7 @@ export async function autoConvertLinksForSave(path: string, text: string): Promi
     if (!raw || (!raw.includes("[[") && !raw.includes("]("))) return null;
     try {
         const index = await getIndex();
-        const r = convertLinks(raw, path, cfg.mode, index, cfg.includeFrontmatter);
+        const r = convertLinks(raw, path, cfg.mode, index, cfg.includeFrontmatter, {excludeTargets: parseExcludeTargets(cfg.excludeTargets), leadingDot: cfg.leadingDot});
         if (r.changes > 0 && r.content !== raw) return r.content;
     } catch {
         // 自动转换失败不阻断保存

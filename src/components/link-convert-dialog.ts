@@ -4,7 +4,7 @@ import {Dialog, showMessage} from "siyuan";
 import {mkdir, readTextFile, writeFile} from "../api/file";
 import {basename, dirname} from "../utils/path";
 import {clearWikilinkIndex, collectScanRoots, normPath, walkFiles} from "../utils/wikilink";
-import {buildRefIndex, convertLinks, type LinkConvertMode} from "../utils/links-convert";
+import {buildRefIndex, convertLinks, parseExcludeTargets, type LinkConvertMode} from "../utils/links-convert";
 import {clearAutoLinkIndexCache, loadAutoLinkConfig, rememberLinkIndex, saveAutoLinkConfig} from "../utils/links-auto";
 
 function stamp(): string {
@@ -86,6 +86,11 @@ export function openLinkConvertDialog(path: string): void {
             </div>
             <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-fm" /> 同时转换 frontmatter（YAML 属性）里的链接</label>
             <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-auto" /> 保存 Markdown 时自动按所选模式转换（Ctrl/Cmd+S，默认关闭）</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-dot" /> 相对路径前加 ./（如 [x](./a.md)）</label>
+            <div class="syfe-links__excl">
+                <span class="syfe-orphan__status">排除链接目标</span>
+                <textarea class="b3-text-field" id="syfe-links-exclude" rows="2" placeholder="每行一条：路径片段或 /正则/（如 attachments/ 或 /\\.excalidraw\\.md$/），命中目标保持原样"></textarea>
+            </div>
             <div class="syfe-links__modes"></div>
             <div class="syfe-orphan__status" id="syfe-links-status">正在建立文件索引…</div>
             <pre class="syfe-links__preview" id="syfe-links-preview"></pre>
@@ -102,6 +107,8 @@ export function openLinkConvertDialog(path: string): void {
     const scopeEl = dialog.element.querySelector("#syfe-links-scope") as HTMLSelectElement;
     const fmEl = dialog.element.querySelector("#syfe-links-fm") as HTMLInputElement;
     const autoEl = dialog.element.querySelector("#syfe-links-auto") as HTMLInputElement;
+    const dotEl = dialog.element.querySelector("#syfe-links-dot") as HTMLInputElement;
+    const excludeEl = dialog.element.querySelector("#syfe-links-exclude") as HTMLTextAreaElement;
     const scopeInfoEl = dialog.element.querySelector("#syfe-links-scopeinfo") as HTMLElement;
     const statusEl = dialog.element.querySelector("#syfe-links-status") as HTMLElement;
     const previewEl = dialog.element.querySelector("#syfe-links-preview") as HTMLElement;
@@ -109,9 +116,14 @@ export function openLinkConvertDialog(path: string): void {
 
     let original = "";
     const autoCfg = loadAutoLinkConfig();
-    let mode: LinkConvertMode = autoCfg.enabled ? autoCfg.mode : "toMarkdown";
-    let includeFrontmatter = autoCfg.enabled ? autoCfg.includeFrontmatter : false;
+    let mode: LinkConvertMode = autoCfg.mode;
+    let includeFrontmatter = autoCfg.includeFrontmatter;
     let autoEnabled = autoCfg.enabled;
+    let excludeText = autoCfg.excludeTargets || "";
+    let leadingDot = autoCfg.leadingDot === true;
+    const persistOptions = (): void => {
+        saveAutoLinkConfig({enabled: autoEnabled, mode, includeFrontmatter, excludeTargets: excludeText, leadingDot});
+    };
     let scope: ConvertScope = "file";
     let targets: string[] = [path];
     let entries: ConvertEntry[] = [];
@@ -150,7 +162,7 @@ export function openLinkConvertDialog(path: string): void {
             if (orig === undefined) continue;
             // 不含任何链接语法的文件直接跳过，批量时省一次正则扫描
             if (!orig.includes("[[") && !orig.includes("](")) continue;
-            const r = convertLinks(orig, p, mode, index, includeFrontmatter);
+            const r = convertLinks(orig, p, mode, index, includeFrontmatter, {excludeTargets: parseExcludeTargets(excludeText), leadingDot});
             if (r.changes > 0 && r.content !== orig) {
                 found.push({path: p, original: orig, converted: r.content, changes: r.changes});
                 total += r.changes;
@@ -214,7 +226,7 @@ export function openLinkConvertDialog(path: string): void {
         radio.checked = m.value === mode;
         radio.addEventListener("change", () => {
             mode = m.value;
-            if (autoEnabled) saveAutoLinkConfig({enabled: true, mode, includeFrontmatter});
+            persistOptions();
             convertLoaded();
         });
         const text = document.createElement("span");
@@ -229,14 +241,26 @@ export function openLinkConvertDialog(path: string): void {
     });
     fmEl.checked = includeFrontmatter;
     autoEl.checked = autoEnabled;
+    dotEl.checked = leadingDot;
+    excludeEl.value = excludeText;
     fmEl.addEventListener("change", () => {
         includeFrontmatter = fmEl.checked;
-        if (autoEnabled) saveAutoLinkConfig({enabled: true, mode, includeFrontmatter});
+        persistOptions();
+        convertLoaded();
+    });
+    dotEl.addEventListener("change", () => {
+        leadingDot = dotEl.checked;
+        persistOptions();
+        convertLoaded();
+    });
+    excludeEl.addEventListener("change", () => {
+        excludeText = excludeEl.value;
+        persistOptions();
         convertLoaded();
     });
     autoEl.addEventListener("change", () => {
         autoEnabled = autoEl.checked;
-        saveAutoLinkConfig({enabled: autoEnabled, mode, includeFrontmatter});
+        persistOptions();
         const m = MODES.find(x => x.value === mode);
         showMessage(
             autoEnabled

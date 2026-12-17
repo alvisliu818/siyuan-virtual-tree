@@ -23086,3 +23086,22 @@ span.syfe-cm-properties__star {
 .syfe-gist__bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 .syfe-gist__result { border-top: 1px solid var(--b3-border-color); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .syfe-gist__label { font-weight: 600; font-size: 13px; }
+
+/* Hearth 时钟卡：模拟表盘与显示选项 */
+.syfe-dash-clock-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 2px; }
+.syfe-dash-clock-tool { border: none; background: transparent; color: var(--b3-theme-on-surface); opacity: 0.65; font-size: 11px; padding: 0 4px; border-radius: 3px; cursor: pointer; }
+.syfe-dash-clock-tool:hover { opacity: 1; background: var(--b3-theme-background-hover, rgba(128,128,128,0.12)); }
+.syfe-dash-clock-facewrap { display: flex; justify-content: center; padding: 2px 0; }
+.syfe-dash-clock-analog { width: 116px; height: 116px; display: block; }
+.syfe-dash-clock-face { fill: var(--b3-theme-surface, transparent); stroke: var(--b3-border-color); stroke-width: 1.5; }
+.syfe-dash-clock-tick { stroke: var(--b3-theme-on-surface); stroke-width: 0.8; opacity: 0.4; }
+.syfe-dash-clock-tick.is-major { stroke-width: 1.6; opacity: 0.75; }
+.syfe-dash-clock-hand { stroke: var(--b3-theme-on-surface); stroke-linecap: round; }
+.syfe-dash-clock-hand--hour { stroke-width: 3.4; }
+.syfe-dash-clock-hand--minute { stroke-width: 2.2; }
+.syfe-dash-clock-hand--second { stroke-width: 1; stroke: var(--b3-theme-primary, #d9534f); }
+.syfe-dash-clock-pin { fill: var(--b3-theme-primary, #d9534f); }
+
+.syfe-links__excl { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; }
+.syfe-links__excl > span { flex: 0 0 auto; padding-top: 4px; }
+.syfe-links__excl textarea { flex: 1; min-height: 42px; resize: vertical; font-size: 12px; }
