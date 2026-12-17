@@ -52,6 +52,8 @@
   "newExcalidraw": "新建 Excalidraw 绘图",
   "newCanvas": "新建 Canvas 画布",
   "startHome": "打开起始页（今日概览）",
+  "focusBoardSearch": "聚焦看板搜索",
+  "openCard": "打开卡片…",
   "dashboardNext": "切换到下一个仪表盘",
   "dashboardPrev": "切换到上一个仪表盘",
   "canvasAddText": "画布：新建文本节点",

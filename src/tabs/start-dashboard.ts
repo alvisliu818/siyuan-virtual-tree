@@ -1624,6 +1624,10 @@ function resolveDashSkyStyle(style: DashPanelAppearance["skyStyle"]): string {
     }
 }
 
+function dashBgVideoURL(url: string): boolean {
+    return /^data:video\//i.test(url) || /\.(mp4|webm|ogv|mov|m4v)(?:[?#]|$)/i.test(url);
+}
+
 function dashBgLayerHTML(ap: DashPanelAppearance): string {
     if (ap.bgMode === "none") return "";
     let cls = "";
@@ -1637,6 +1641,11 @@ function dashBgLayerHTML(ap: DashPanelAppearance): string {
     } else {
         const url = resolveDashBgImage(ap.bgUrl).replace(/["\\\n\r]/g, "");
         if (!url) return "";
+        const blur = ap.bgBlur > 0 ? `filter:blur(${ap.bgBlur}px);transform:scale(1.06);` : "";
+        const bannerCls = ap.bannerMode ? ` is-banner${ap.bannerFade ? " has-fade" : ""}${ap.bannerFullWidth ? " is-banner-full" : ""}` : "";
+        if (dashBgVideoURL(url)) {
+            return `<div class="syfe-dash-bg${bannerCls}" aria-hidden="true"><div class="syfe-dash-bg__layer is-video" style="opacity:${ap.bgOpacity};${blur}"><video class="syfe-dash-bg__video" src="${url}" autoplay muted loop playsinline preload="metadata"></video></div></div>`;
+        }
         cls = "is-image";
         css = `background-image:url("${url}");background-size:cover;background-position:center;background-repeat:no-repeat;`;
     }
@@ -1692,7 +1701,8 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {
         key: "recent",
         title: "最近修改",
-        body: () => `<div class="syfe-start__dash-list" id="syfe-dash-recent">${recentRows(cached)}</div>`,
+        hint: "全库最近修改的文档 · 最新在前",
+        body: (p) => extraCardHTML("recent", p),
     },
     {
         key: "week",
@@ -1840,7 +1850,8 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {key: "web", title: "网页", hint: "内嵌网页 / iframe", wide: true, body: (p) => extraCardHTML("web", p)},
     {key: "fileview", title: "文件预览", hint: "预览指定 Markdown", wide: true, body: (p) => extraCardHTML("fileview", p)},
     {key: "embed", title: "嵌入文件", hint: "笔记 / 图片 / Canvas / Excalidraw / PDF / 音视频", wide: true, body: (p) => extraCardHTML("embed", p)},
-    {key: "slideshow", title: "幻灯片", hint: "Markdown 演示", wide: true, body: (p) => extraCardHTML("slideshow", p)},
+    {key: "slideshow", title: "幻灯片", hint: "Markdown 演示 · 图片 · 笔记文件夹轮播", wide: true, body: (p) => extraCardHTML("slideshow", p)},
+    {key: "bigcountdown", title: "目标倒计时", hint: "大数字 · 翻块 · 日历页 · 单行", body: (p) => extraCardHTML("bigcountdown", p)},
     {key: "templates", title: "模板与快捷入口", hint: "模板库 / 快速添加 / 命令面板", wide: true, body: (p) => extraCardHTML("templates", p)},
     {key: "pet", title: "宠物", hint: "桌面小宠物，投喂涨经验", body: (p) => extraCardHTML("pet", p)},
     {key: "datacore", title: "Datacore 查询", hint: "查询语法 / JS 脚本 / 实时列表", wide: true, body: (p) => extraCardHTML("datacore", p)},
@@ -3446,8 +3457,8 @@ function openDashAppearanceDialog(plugin: any): void {
                 <option value="sky"${cur.bgMode === "sky" ? " selected" : ""}>天空（动态 / 固定）</option>
             </select></label>
             <label class="syfe-clock-setting" data-dap-row="color"><span>背景颜色</span><input type="color" id="syfe-dap-color" value="${esc(cur.bgColor)}"></label>
-            <label class="syfe-clock-setting" data-dap-row="image"><span>图片路径</span><input class="b3-text-field fn__flex-1" id="syfe-dap-url" placeholder="assets/bg.png 或 data/assets/bg.png" value="${esc(cur.bgUrl)}"></label>
-            <label class="syfe-clock-setting" data-dap-row="url"><span>图片 URL</span><input class="b3-text-field fn__flex-1" id="syfe-dap-url-net" placeholder="https://…" value="${esc(cur.bgUrl)}"></label>
+            <label class="syfe-clock-setting" data-dap-row="image"><span>图片 / 视频路径</span><input class="b3-text-field fn__flex-1" id="syfe-dap-url" placeholder="assets/bg.png、assets/bg.mp4 或 data/assets/bg.mp4" value="${esc(cur.bgUrl)}"></label>
+            <label class="syfe-clock-setting" data-dap-row="url"><span>图片 / 视频 URL</span><input class="b3-text-field fn__flex-1" id="syfe-dap-url-net" placeholder="https://…（支持 .mp4 / .webm）" value="${esc(cur.bgUrl)}"></label>
             <label class="syfe-clock-setting" data-dap-row="wallpaper"><span>壁纸风格</span><select class="b3-select" id="syfe-dap-wallstyle">
                 <option value="classic"${cur.wallpaperStyle === "classic" ? " selected" : ""}>经典 · 晨光山野</option>
                 <option value="expressive"${cur.wallpaperStyle === "expressive" ? " selected" : ""}>Material 3 Expressive · 色块</option>
@@ -3989,6 +4000,38 @@ function openDashSingleCardDialog(plugin: any): void {
     root.querySelector("#syfe-dsc-cancel")?.addEventListener("click", () => dlg.destroy());
     root.querySelector("#syfe-dsc-save")?.addEventListener("click", () => apply(false));
     root.querySelector("#syfe-dsc-style")?.addEventListener("click", () => apply(true));
+}
+
+/** 命令面板用：选择一个看板卡片并以单卡面板打开。 */
+export function openDashboardCardQuickDialog(plugin: any): void {
+    const state = loadPanelsState();
+    const panel = activeDashPanel(state);
+    const current = panel.singleCard || "";
+    const options = DASH_CARD_DEFS.map(def => `<option value="${esc(def.key)}"${def.key === current ? " selected" : ""}>${esc(def.title)} — ${esc(def.hint || "")}</option>`).join("");
+    const dlg = new Dialog({
+        title: "打开卡片",
+        width: "460px",
+        content: `<div class="b3-dialog__content syfe-clock-settings">
+            <div class="syfe-clock-setting-hint">选择一张卡片，直接在单卡面板中打开；之后可在看板右上角切回完整看板。</div>
+            <label class="syfe-clock-setting"><span>卡片</span><select class="b3-select" id="syfe-dcq-card">${options}</select></label>
+            <div class="syfe-clock-setting-actions">
+                <button class="b3-button b3-button--text" id="syfe-dcq-open">打开</button>
+                <button class="b3-button b3-button--cancel" id="syfe-dcq-cancel">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const open = () => {
+        const key = (root.querySelector("#syfe-dcq-card") as HTMLSelectElement | null)?.value || "";
+        if (!key) return;
+        const next = loadPanelsState();
+        activeDashPanel(next).singleCard = key;
+        savePanelsState(next);
+        dlg.destroy();
+        rerenderDashboardSection(plugin);
+    };
+    root.querySelector("#syfe-dcq-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-dcq-open")?.addEventListener("click", open);
 }
 
 function openDashCardStyleDialog(plugin: any, cardKey: string, shared = false): void {

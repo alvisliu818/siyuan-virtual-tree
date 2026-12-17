@@ -2,6 +2,7 @@
 // 日程 / 间隔重复 / Git / 词典 / 网页 / 文件预览 / 幻灯片 / 模板 / 宠物，以及外部数据源（天气/RSS/行情）。
 import {Dialog, Menu, showMessage} from "siyuan";
 import {mkdir, querySQL, readTextFile, writeFile} from "../api/file";
+import {exportDocMarkdown} from "../api/block-io";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {showDocMenu} from "../components/doc-menu";
 import {basename, dirname, joinPath, normalizePath} from "./path";
@@ -166,6 +167,8 @@ const LS = {
     gitMsg: "syfe-extra-git-msg-v1",
     slideshowPath: "syfe-extra-slideshow-path-v1",
     slideshowMode: "syfe-extra-slideshow-mode-v1",
+    slideshowFolder: "syfe-extra-slideshow-folder-v1",
+    slideshowNotesSubfolders: "syfe-extra-slideshow-notes-subfolders-v1",
     slideshowImages: "syfe-extra-slideshow-images-v1",
     slideshowInterval: "syfe-extra-slideshow-interval-v1",
     slideshowPlay: "syfe-extra-slideshow-play-v1",
@@ -174,6 +177,13 @@ const LS = {
     slideshowHover: "syfe-extra-slideshow-hover-v1",
     slideshowEveryDays: "syfe-extra-slideshow-everydays-v1",
     slideshowTransition: "syfe-extra-slideshow-transition-v1",
+    recentCount: "syfe-extra-recent-count-v1",
+    recentTitleProp: "syfe-extra-recent-title-prop-v1",
+    bigcdLabel: "syfe-extra-bigcd-label-v1",
+    bigcdTarget: "syfe-extra-bigcd-target-v1",
+    bigcdStyle: "syfe-extra-bigcd-style-v1",
+    bigcdFormat: "syfe-extra-bigcd-format-v1",
+    bigcdShowTarget: "syfe-extra-bigcd-show-target-v1",
     datacoreLang: "syfe-extra-datacore-lang-v1",
     datacoreQuery: "syfe-extra-datacore-query-v1",
     datacorePageSize: "syfe-extra-datacore-page-v1",
@@ -315,16 +325,67 @@ function assetIcon(category: string): string {
     return "📎";
 }
 
+const QUERY_MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const QUERY_MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function formatQueryVarDate(d: Date, fmt: string): string {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return fmt.replace(/YYYY|YY|MMMM|MMM|MM|M|DD|D|HH|H|mm|ss/g, tok => {
+        switch (tok) {
+            case "YYYY": return String(d.getFullYear());
+            case "YY": return pad(d.getFullYear() % 100);
+            case "MMMM": return QUERY_MONTH_NAMES[d.getMonth()] || "";
+            case "MMM": return QUERY_MONTH_SHORT[d.getMonth()] || "";
+            case "MM": return pad(d.getMonth() + 1);
+            case "M": return String(d.getMonth() + 1);
+            case "DD": return pad(d.getDate());
+            case "D": return String(d.getDate());
+            case "HH": return pad(d.getHours());
+            case "H": return String(d.getHours());
+            case "mm": return pad(d.getMinutes());
+            case "ss": return pad(d.getSeconds());
+            default: return tok;
+        }
+    });
+}
+
+/** 展开搜索框里的日期变量：{{today}} / {{yesterday}} / {{tomorrow}} / {{now}}，支持 |date:"YYYY-MM"。 */
+function fillSearchQueryVariables(raw: string): string {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const dayAt = (offset: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    return String(raw || "").replace(
+        /\{\{\s*(today|yesterday|tomorrow|now)\s*(?:\|\s*date\s*:\s*(?:"([^"]*)"|'([^']*)'|([^}]*)))?\s*\}\}/gi,
+        (whole, nameRaw, f1, f2, f3) => {
+            const name = String(nameRaw || "").toLowerCase();
+            const fmtRaw = f1 ?? f2 ?? f3;
+            const base = name === "yesterday" ? dayAt(-1) : name === "tomorrow" ? dayAt(1) : name === "now" ? now : dayAt(0);
+            if (fmtRaw !== undefined) return formatQueryVarDate(base, String(fmtRaw).trim());
+            const date = `${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}`;
+            return name === "now" ? `${date} ${pad(base.getHours())}:${pad(base.getMinutes())}` : date;
+        },
+    );
+}
+
 function searchHTML(): string {
     const type = readLS(LS.searchType, "all") || "all";
     const engine = readLS(LS.searchEngine, "bing") || "bing";
     return `<div class="syfe-extra-search">
-        <input class="b3-text-field fn__flex-1" data-extra-field="search" placeholder="搜索文档；支持 #标签、key:value 属性、>命令，以及 1+1、100 USD to CNY、time in Tokyo…" value="${escAttr(readLS(LS.search))}">
+        <input class="b3-text-field fn__flex-1" data-extra-field="search" placeholder="搜索文档；支持 #标签、key:value 属性、>命令、日期变量，以及 1+1、100 USD to CNY…" value="${escAttr(readLS(LS.search))}">
         <button class="b3-button b3-button--outline" data-extra-action="search-run">搜索</button>
     </div>
     <div class="syfe-extra-search__chips">
         ${SEARCH_TYPES.map(t => `<button type="button" class="syfe-extra-search__chip${t.id === type ? " is-active" : ""}" data-extra-action="search-type" data-type="${t.id}">${t.label}</button>`).join("")}
     </div>
+    <div class="syfe-extra-search__vars">
+        <span class="syfe-start__dash-time">日期变量</span>
+        <button type="button" class="syfe-extra-search__chip is-var" data-extra-action="search-insert-var" data-var="{{today}}" title="插入 {{today}}">今天</button>
+        <button type="button" class="syfe-extra-search__chip is-var" data-extra-action="search-insert-var" data-var="{{yesterday}}" title="插入 {{yesterday}}">昨天</button>
+        <button type="button" class="syfe-extra-search__chip is-var" data-extra-action="search-insert-var" data-var="{{tomorrow}}" title="插入 {{tomorrow}}">明天</button>
+        <button type="button" class="syfe-extra-search__chip is-var" data-extra-action="search-insert-var" data-var="{{now}}" title="插入 {{now}}">此刻</button>
+        <span class="syfe-start__dash-time">也可写 |date:"YYYY-MM"</span>
+    </div>
+    <div class="syfe-extra-search__expanded" id="syfe-extra-search-expanded" hidden></div>
     <div class="syfe-extra-search__tools">
         <select class="b3-select syfe-extra-search__engine" data-extra-field="searchEngine" title="网页搜索引擎">
             ${SEARCH_ENGINES.map(e => `<option value="${e.id}"${e.id === engine ? " selected" : ""}>${e.label}</option>`).join("")}
@@ -733,9 +794,282 @@ function embedHTML(): string {
     <div id="syfe-extra-embed" class="syfe-extra-result syfe-extra-embed"><div class="syfe-start__dash-empty">支持笔记 / 图片 / Canvas / Excalidraw / PDF / 音视频 / 文本</div></div>`;
 }
 
+function recentHTML(): string {
+    const count = Math.max(1, Math.min(50, Math.round(Number(readLS(LS.recentCount, "8")) || 8)));
+    const prop = readLS(LS.recentTitleProp, "");
+    return `<div class="syfe-extra-recent">
+        <div class="syfe-extra-inline syfe-extra-recent__cfg">
+            <label class="syfe-extra-slide-interval">数量 <input type="number" class="b3-text-field" min="1" max="50" data-extra-field="recentCount" value="${count}"></label>
+            <input class="b3-text-field fn__flex-1" data-extra-field="recentTitleProp" placeholder="标题属性（可选，如 aliases / 自定义属性名）" value="${escAttr(prop)}">
+            <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="recent-refresh">刷新</button>
+        </div>
+        <div id="syfe-extra-recent-list" class="syfe-start__dash-list"><div class="syfe-start__dash-empty">读取中…</div></div>
+    </div>`;
+}
+
+function recentUpdatedParts(raw: unknown): {text: string; full: string} {
+    const s = String(raw ?? "").trim();
+    let d: Date | null = null;
+    const m = /^(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?$/.exec(s);
+    if (m) d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0));
+    else if (s) {
+        const t = Date.parse(s);
+        if (Number.isFinite(t)) d = new Date(t);
+    }
+    if (!d || Number.isNaN(d.getTime())) return {text: "", full: s};
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const full = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const diff = Date.now() - d.getTime();
+    if (diff >= 0 && diff < 60_000) return {text: "刚刚", full};
+    if (diff >= 0 && diff < 3_600_000) return {text: `${Math.max(1, Math.floor(diff / 60_000))} 分钟前`, full};
+    if (diff >= 0 && diff < 86_400_000) return {text: `${Math.max(1, Math.floor(diff / 3_600_000))} 小时前`, full};
+    if (diff >= 0 && diff < 86_400_000 * 7) return {text: `${Math.max(1, Math.floor(diff / 86_400_000))} 天前`, full};
+    return {text: full.slice(0, 10), full};
+}
+
+function recentPropTitle(raw: string): string {
+    let value = String(raw || "").trim();
+    if (!value) return "";
+    try {
+        const parsed = JSON.parse(value);
+        if (Array.isArray(parsed)) value = String(parsed[0] ?? "");
+        else if (parsed && typeof parsed === "object") value = String((parsed as any).value ?? "");
+        else value = String(parsed ?? "");
+    } catch {
+        // 普通字符串属性
+    }
+    return value.replace(/^["']+|["']+$/g, "").trim();
+}
+
+async function loadRecent(): Promise<void> {
+    const host = "syfe-extra-recent-list";
+    const count = Math.max(1, Math.min(50, Math.round(Number(readLS(LS.recentCount, "8")) || 8)));
+    try {
+        const rows = await querySQL(`SELECT id, content, hpath, updated FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT ${count}`);
+        const list = rows || [];
+        const titleMap = new Map<string, string>();
+        const propRaw = readLS(LS.recentTitleProp, "").trim().replace(/^custom-/i, "");
+        if (propRaw && list.length) {
+            const prop = propRaw.replace(/'/g, "''").toLowerCase();
+            const ids = list.map(r => `'${String(r?.id || "").replace(/'/g, "''")}'`).join(",");
+            try {
+                const attrs = await querySQL(`SELECT block_id, value FROM attributes WHERE lower(name) IN ('${prop}', 'custom-${prop}') AND block_id IN (${ids}) LIMIT 200`);
+                for (const a of attrs || []) {
+                    const id = String(a?.block_id || "");
+                    const title = recentPropTitle(String(a?.value || ""));
+                    if (id && title && !titleMap.has(id)) titleMap.set(id, title);
+                }
+            } catch {
+                // 属性读取失败时回退到文档标题
+            }
+        }
+        const html = list.map(r => {
+            const id = String(r?.id || "");
+            if (!id) return "";
+            const fallback = String(r?.content || "未命名").replace(/\s+/g, " ").trim() || "未命名";
+            const title = titleMap.get(id) || fallback;
+            const hpath = String(r?.hpath || "");
+            const when = recentUpdatedParts(r?.updated);
+            return `<div class="syfe-start__dash-row syfe-extra-recent__row" data-dash-doc="${escAttr(id)}" title="${escAttr(hpath)}${when.full ? ` · ${escAttr(when.full)}` : ""}">
+                <span class="syfe-start__dash-doc">📄 ${esc(title)}</span>
+                <span class="syfe-start__dash-time">${esc(when.text || hpath.split("/").slice(-2, -1)[0] || "")}</span>
+            </div>`;
+        }).filter(Boolean);
+        setHTML(host, html.length ? html.join("") : `<div class="syfe-start__dash-empty">还没有文档</div>`);
+    } catch (e) {
+        setHTML(host, `<div class="syfe-start__dash-empty">最近修改读取失败：${esc((e as Error)?.message || e)}</div>`);
+    }
+}
+
+const BIGCD_FORMATS: Array<[string, string]> = [
+    ["auto", "自动（最大单位）"],
+    ["md", "月 + 日"],
+    ["dh", "天 + 时"],
+    ["dhm", "天 + 时 + 分"],
+    ["dhms", "天 + 时 + 分 + 秒"],
+];
+const BIGCD_STYLES: Array<[string, string]> = [
+    ["big", "大数字"],
+    ["blocks", "翻块"],
+    ["calendar", "日历页"],
+    ["line", "单行"],
+];
+let bigCdCycle = 0;
+let bigCdTimer: number | null = null;
+
+function defaultBigCountdownTarget(): string {
+    const d = new Date();
+    d.setDate(d.getDate() + 7);
+    d.setHours(0, 0, 0, 0);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function readBigCountdownCfg(): {label: string; targetRaw: string; target: Date | null; style: string; format: string; showTarget: boolean} {
+    const label = readLS(LS.bigcdLabel, "目标倒计时") || "目标倒计时";
+    const targetRaw = readLS(LS.bigcdTarget, defaultBigCountdownTarget());
+    const parsed = targetRaw ? new Date(targetRaw) : null;
+    const target = parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
+    const styleRaw = readLS(LS.bigcdStyle, "big");
+    const style = BIGCD_STYLES.some(([id]) => id === styleRaw) ? styleRaw : "big";
+    const formatRaw = readLS(LS.bigcdFormat, "auto");
+    const format = BIGCD_FORMATS.some(([id]) => id === formatRaw) ? formatRaw : "auto";
+    return {label, targetRaw, target, style, format, showTarget: readLS(LS.bigcdShowTarget, "1") !== "0"};
+}
+
+function computeBigCountdownParts(target: Date, format: string): {past: boolean; reach: boolean; parts: Array<{value: number; unit: string}>} {
+    const now = new Date();
+    const future = target.getTime() >= now.getTime();
+    const start = future ? now : target;
+    const end = future ? target : now;
+    const totalSec = Math.floor(Math.max(0, end.getTime() - start.getTime()) / 1000);
+    if (totalSec < 1) return {past: false, reach: true, parts: [{value: 0, unit: "秒"}]};
+    const days = Math.floor(totalSec / 86400);
+    const hours = Math.floor((totalSec % 86400) / 3600);
+    const minutes = Math.floor((totalSec % 3600) / 60);
+    const seconds = totalSec % 60;
+    let months = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
+    const addMonthsClamped = (base: Date, add: number): Date => {
+        const next = new Date(base.getTime());
+        const day = next.getDate();
+        next.setDate(1);
+        next.setMonth(next.getMonth() + add);
+        const last = new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate();
+        next.setDate(Math.min(day, last));
+        return next;
+    };
+    let anchor = addMonthsClamped(start, Math.max(0, months));
+    if (months > 0 && anchor.getTime() > end.getTime()) {
+        months -= 1;
+        anchor = addMonthsClamped(start, Math.max(0, months));
+    }
+    months = Math.max(0, months);
+    const mdDays = Math.max(0, Math.floor((end.getTime() - anchor.getTime()) / 86400000));
+    const past = !future;
+    if (format === "md") return {past, reach: false, parts: [{value: months, unit: "个月"}, {value: mdDays, unit: "天"}]};
+    if (format === "dh") return {past, reach: false, parts: [{value: days, unit: "天"}, {value: hours, unit: "小时"}]};
+    if (format === "dhm") return {past, reach: false, parts: [{value: days, unit: "天"}, {value: hours, unit: "小时"}, {value: minutes, unit: "分钟"}]};
+    if (format === "dhms") return {past, reach: false, parts: [{value: days, unit: "天"}, {value: hours, unit: "小时"}, {value: minutes, unit: "分钟"}, {value: seconds, unit: "秒"}]};
+    if (months >= 1) return {past, reach: false, parts: [{value: months, unit: "个月"}]};
+    if (days >= 1) return {past, reach: false, parts: [{value: days, unit: "天"}]};
+    if (hours >= 1) return {past, reach: false, parts: [{value: hours, unit: "小时"}]};
+    if (minutes >= 1) return {past, reach: false, parts: [{value: minutes, unit: "分钟"}]};
+    return {past, reach: false, parts: [{value: seconds, unit: "秒"}]};
+}
+
+function bigCountdownInnerHTML(): string {
+    const cfg = readBigCountdownCfg();
+    const target = cfg.target;
+    if (!target) {
+        return `<div class="syfe-extra-bigcd__empty">请在下方「设置目标」填写目标日期与时间</div>`;
+    }
+    const baseIdx = Math.max(0, BIGCD_FORMATS.findIndex(([id]) => id === cfg.format));
+    const format = BIGCD_FORMATS[(baseIdx + bigCdCycle) % BIGCD_FORMATS.length][0];
+    const info = computeBigCountdownParts(target, format);
+    const parts = info.parts;
+    const prefix = info.reach ? "已到达" : info.past ? "已过去" : "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const targetText = `${target.getFullYear()}年${target.getMonth() + 1}月${target.getDate()}日 ${pad(target.getHours())}:${pad(target.getMinutes())}`;
+    const targetLine = cfg.showTarget ? `<div class="syfe-extra-bigcd__target">目标：${esc(targetText)}</div>` : "";
+    const labelHtml = `<div class="syfe-extra-bigcd__label">${esc(cfg.label)}${prefix ? ` <span class="syfe-extra-bigcd__tag">${prefix}</span>` : ""}</div>`;
+    if (cfg.style === "calendar") {
+        return `<div class="syfe-extra-bigcd__inner syfe-extra-bigcd__inner--calendar${info.past ? " is-past" : ""}" data-bigcd-format="${format}">
+            <div class="syfe-extra-bigcd__cal-page"><span>${target.getMonth() + 1} 月</span><b>${target.getDate()}</b><small>${target.getFullYear()}</small></div>
+            <div class="syfe-extra-bigcd__cal-info">${labelHtml}
+                <div class="syfe-extra-bigcd__cal-count">${info.reach ? "就是现在" : `${esc(prefix ? prefix + " " : "")}${parts.map(p => `${p.value} ${p.unit}`).join(" ")}`}</div>
+                ${targetLine}
+            </div>
+            <div class="syfe-extra-bigcd__hint">点击切换显示格式</div>
+        </div>`;
+    }
+    if (cfg.style === "blocks") {
+        return `<div class="syfe-extra-bigcd__inner syfe-extra-bigcd__inner--blocks${info.past ? " is-past" : ""}" data-bigcd-format="${format}">
+            ${labelHtml}
+            <div class="syfe-extra-bigcd__blocks">${info.reach
+                ? `<div class="syfe-extra-bigcd__block"><b>0</b><span>已到达</span></div>`
+                : parts.map(p => `<div class="syfe-extra-bigcd__block"><b>${p.value}</b><span>${p.unit}</span></div>`).join("")}</div>
+            ${targetLine}
+            <div class="syfe-extra-bigcd__hint">点击切换显示格式</div>
+        </div>`;
+    }
+    if (cfg.style === "line") {
+        const text = info.reach ? "就是现在" : `${prefix ? prefix + " " : ""}${parts.map(p => `${p.value} ${p.unit}`).join(" ")}`;
+        return `<div class="syfe-extra-bigcd__inner syfe-extra-bigcd__inner--line${info.past ? " is-past" : ""}" data-bigcd-format="${format}">
+            <div class="syfe-extra-bigcd__line">${labelHtml}<b>${esc(text)}</b></div>
+            ${targetLine}
+            <div class="syfe-extra-bigcd__hint">点击切换显示格式</div>
+        </div>`;
+    }
+    const primary = parts[0] || {value: 0, unit: "秒"};
+    const rest = parts.slice(1);
+    return `<div class="syfe-extra-bigcd__inner syfe-extra-bigcd__inner--big${info.past ? " is-past" : ""}" data-bigcd-format="${format}">
+        ${labelHtml}
+        <div class="syfe-extra-bigcd__value"><b class="syfe-extra-bigcd__num">${info.reach ? 0 : primary.value}</b><span class="syfe-extra-bigcd__unit">${info.reach ? "已到达" : primary.unit}</span></div>
+        ${rest.length && !info.reach ? `<div class="syfe-extra-bigcd__sub">${rest.map(p => `${p.value} ${p.unit}`).join(" · ")}</div>` : ""}
+        ${targetLine}
+        <div class="syfe-extra-bigcd__hint">点击切换显示格式</div>
+    </div>`;
+}
+
+function refreshBigCountdownDom(): void {
+    document.querySelectorAll<HTMLElement>("[data-bigcd-live]").forEach(host => {
+        host.innerHTML = bigCountdownInnerHTML();
+    });
+}
+
+function ensureBigCountdownTicker(): void {
+    const has = !!document.querySelector("[data-bigcd-live]");
+    if (!has) {
+        if (bigCdTimer != null) {
+            window.clearInterval(bigCdTimer);
+            bigCdTimer = null;
+        }
+        return;
+    }
+    refreshBigCountdownDom();
+    if (bigCdTimer != null) return;
+    let lastSecond = Math.floor(Date.now() / 1000);
+    bigCdTimer = window.setInterval(() => {
+        if (!document.querySelector("[data-bigcd-live]")) {
+            if (bigCdTimer != null) window.clearInterval(bigCdTimer);
+            bigCdTimer = null;
+            return;
+        }
+        const sec = Math.floor(Date.now() / 1000);
+        if (sec === lastSecond) return;
+        lastSecond = sec;
+        refreshBigCountdownDom();
+    }, 1000);
+}
+
+function bigcountdownHTML(): string {
+    const cfg = readBigCountdownCfg();
+    const targetValue = cfg.target
+        ? `${cfg.target.getFullYear()}-${String(cfg.target.getMonth() + 1).padStart(2, "0")}-${String(cfg.target.getDate()).padStart(2, "0")}T${String(cfg.target.getHours()).padStart(2, "0")}:${String(cfg.target.getMinutes()).padStart(2, "0")}`
+        : cfg.targetRaw;
+    return `<div class="syfe-extra-bigcd">
+        <div class="syfe-extra-bigcd__display" data-extra-action="bigcd-cycle" title="点击切换显示格式">
+            <div data-bigcd-live>${bigCountdownInnerHTML()}</div>
+        </div>
+        <details class="syfe-extra-bigcd__settings">
+            <summary>设置目标</summary>
+            <div class="syfe-extra-bigcd__cfg">
+                <label>名称 <input class="b3-text-field" data-extra-field="bigcdLabel" value="${escAttr(cfg.label)}" maxlength="40"></label>
+                <label>目标时间 <input type="datetime-local" class="b3-text-field" data-extra-field="bigcdTarget" value="${escAttr(targetValue)}"></label>
+                <label>样式 <select class="b3-select" data-extra-field="bigcdStyle">${BIGCD_STYLES.map(([id, label]) => `<option value="${id}"${cfg.style === id ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+                <label>格式 <select class="b3-select" data-extra-field="bigcdFormat">${BIGCD_FORMATS.map(([id, label]) => `<option value="${id}"${cfg.format === id ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+                <label class="syfe-extra-slide-check"><input type="checkbox" data-extra-field="bigcdShowTarget"${cfg.showTarget ? " checked" : ""}> 显示目标日期</label>
+            </div>
+        </details>
+    </div>`;
+}
+
 function slideshowHTML(): string {
     const path = readLS(LS.slideshowPath);
-    const mode = readLS(LS.slideshowMode, "md") === "images" ? "images" : "md";
+    const modeRaw = readLS(LS.slideshowMode, "md");
+    const mode = modeRaw === "images" || modeRaw === "notes" ? modeRaw : "md";
+    const folder = readLS(LS.slideshowFolder, "");
+    const notesSub = readLS(LS.slideshowNotesSubfolders, "1") !== "0";
     const images = readLS(LS.slideshowImages);
     const play = readLS(LS.slideshowPlay, "auto");
     const order = readLS(LS.slideshowOrder, "path");
@@ -748,6 +1082,7 @@ function slideshowHTML(): string {
         <select class="b3-select" data-extra-field="slideshowMode">
             <option value="md"${mode === "md" ? " selected" : ""}>Markdown 演示</option>
             <option value="images"${mode === "images" ? " selected" : ""}>图片轮播</option>
+            <option value="notes"${mode === "notes" ? " selected" : ""}>笔记文件夹轮播</option>
         </select>
         <select class="b3-select" data-extra-field="slideshowPlay">
             <option value="auto"${play === "auto" ? " selected" : ""}>定时轮播</option>
@@ -757,6 +1092,7 @@ function slideshowHTML(): string {
         <select class="b3-select" data-extra-field="slideshowOrder">
             <option value="path"${order === "path" ? " selected" : ""}>按路径排序</option>
             <option value="name"${order === "name" ? " selected" : ""}>按文件名排序</option>
+            <option value="updated"${order === "updated" ? " selected" : ""}>按修改时间排序</option>
             <option value="random"${order === "random" ? " selected" : ""}>随机顺序</option>
         </select>
         <select class="b3-select" data-extra-field="slideshowTransition">
@@ -769,15 +1105,19 @@ function slideshowHTML(): string {
         <label class="syfe-extra-slide-check"><input type="checkbox" data-extra-field="slideshowKen"${ken ? " checked" : ""}> 缓慢推近（Ken Burns）</label>
         <label class="syfe-extra-slide-check"><input type="checkbox" data-extra-field="slideshowHover"${hover ? " checked" : ""}> 仅悬停显示控制条</label>
     </div>
-    <div class="syfe-extra-inline" data-slideshow-row="md" style="${mode === "images" ? "display:none" : ""}">
+    <div class="syfe-extra-inline" data-slideshow-row="md" style="${mode === "md" ? "" : "display:none"}">
         <input class="b3-text-field fn__flex-1" data-extra-field="slideshowPath" placeholder="Markdown 路径（用 --- 或 # 标题分页）" value="${escAttr(path)}">
     </div>
-    <div data-slideshow-row="images" style="${mode === "md" ? "display:none" : ""}">
+    <div class="syfe-extra-inline" data-slideshow-row="notes" style="${mode === "notes" ? "" : "display:none"}">
+        <input class="b3-text-field fn__flex-1" data-extra-field="slideshowFolder" placeholder="文档文件夹路径（留空 = 全部文档，按路径逐篇轮播）" value="${escAttr(folder)}">
+        <label class="syfe-extra-slide-check"><input type="checkbox" data-extra-field="slideshowNotesSubfolders"${notesSub ? " checked" : ""}> 包含子文件夹</label>
+    </div>
+    <div data-slideshow-row="images" style="${mode === "images" ? "" : "display:none"}">
         <textarea class="b3-text-field syfe-extra-slideshow-images" data-extra-field="slideshowImages" rows="3" placeholder="每行一个图片路径/URL，支持「路径 | 说明文字」或写 assets/文件夹/ 自动收集图片">${esc(images)}</textarea>
     </div>
     <div class="syfe-extra-inline">
         <button class="b3-button b3-button--outline" data-extra-action="slideshow-start">开始演示 / 轮播</button>
-        <span class="syfe-start__dash-empty">Markdown 按 <code>---</code> 或 <code># / ##</code> 分页；图片支持文件夹、本地图片与 URL，← → 切换、Esc 退出</span>
+        <span class="syfe-start__dash-empty">Markdown 按 <code>---</code> 或 <code># / ##</code> 分页；图片支持文件夹与 URL；笔记文件夹逐篇轮播；页码可点击输入跳转，← → 切换、Esc 退出</span>
     </div>`;
 }
 
@@ -1669,6 +2009,8 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "heatadv": return heatAdvHTML();
         case "embed": return embedHTML();
         case "slideshow": return slideshowHTML();
+        case "recent": return recentHTML();
+        case "bigcountdown": return bigcountdownHTML();
         case "templates": return templatesHTML();
         case "pet": return petHTML();
         case "datacore": return datacoreHTML();
@@ -2276,6 +2618,12 @@ export async function refreshHearthExtraCards(plugin: any): Promise<void> {
         }
     }
     if (document.querySelector("#syfe-extra-operon")) ensureOperonTicker();
+    if (document.querySelector("[data-bigcd-live]")) ensureBigCountdownTicker();
+    else if (bigCdTimer != null) {
+        window.clearInterval(bigCdTimer);
+        bigCdTimer = null;
+    }
+    if (document.querySelector("#syfe-extra-recent-list")) void loadRecent();
     if (document.querySelector("#syfe-extra-web")) syncWebRefreshTimer();
     if (document.querySelector("#syfe-extra-vaultstats")) void loadVaultStats(plugin);
     if (document.querySelector("#syfe-extra-heatadv")) void loadHeatAdv();
@@ -2356,7 +2704,9 @@ async function searchAssets(keyword: string, typeFilter: string): Promise<string
 
 function instantHTML(answer: InstantAnswer): string {
     return `<div class="syfe-extra-instant" data-instant-kind="${escAttr(answer.kind)}">
-        <div class="syfe-extra-instant__label">⚡ ${esc(answer.label)}</div>
+        <div class="syfe-extra-instant__label">⚡ ${esc(answer.label)}
+            <button type="button" class="b3-button b3-button--text syfe-extra-instant__copy" data-extra-action="instant-copy" data-value="${escAttr(answer.value)}" title="复制结果">复制</button>
+        </div>
         <div class="syfe-extra-instant__value">${esc(answer.value)}</div>
         ${answer.detail ? `<div class="syfe-extra-instant__detail">${esc(answer.detail)}</div>` : ""}
     </div>`;
@@ -2364,8 +2714,15 @@ function instantHTML(answer: InstantAnswer): string {
 
 async function runSearch(plugin?: any): Promise<void> {
     const input = document.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
-    const kw = (input?.value || "").trim();
-    writeLS(LS.search, kw);
+    const rawKw = (input?.value || "").trim();
+    writeLS(LS.search, rawKw);
+    const kw = fillSearchQueryVariables(rawKw);
+    const expandedEl = document.getElementById("syfe-extra-search-expanded");
+    if (expandedEl) {
+        const expanded = kw !== rawKw && kw !== "";
+        expandedEl.hidden = !expanded;
+        expandedEl.textContent = expanded ? `已代入变量：${kw}` : "";
+    }
     const type = readLS(LS.searchType, "all") || "all";
     const host = "syfe-extra-search-results";
     setHTML(host, `<div class="syfe-start__dash-empty">搜索中…</div>`);
@@ -2603,7 +2960,7 @@ async function startImageSlideshow(): Promise<void> {
         <button class="syfe-hearth-slideshow__nav is-next" data-slide-next title="下一张">›</button>
         <div class="syfe-hearth-slideshow__bar">
             <button class="b3-button b3-button--text" data-slide-prev>← 上一张</button>
-            <span data-slide-count></span>
+            <span class="syfe-hearth-slideshow__jumpwrap"><input class="syfe-hearth-slideshow__jump" data-slide-jump type="text" inputmode="numeric" value="1" aria-label="当前页码"> / <span data-slide-total>${slides.length}</span></span>
             <button class="b3-button b3-button--text" data-slide-next>下一张 →</button>
             <button class="b3-button b3-button--text" data-slide-play></button>
             <button class="b3-button b3-button--text" data-slide-close>退出 (Esc)</button>
@@ -2612,7 +2969,7 @@ async function startImageSlideshow(): Promise<void> {
     document.body.appendChild(overlay);
     const img = overlay.querySelector("[data-slide-img]") as HTMLImageElement;
     const caption = overlay.querySelector("[data-slide-caption]") as HTMLElement;
-    const countEl = overlay.querySelector("[data-slide-count]") as HTMLElement;
+    const jumpEl = overlay.querySelector("[data-slide-jump]") as HTMLInputElement;
     const playBtn = overlay.querySelector("[data-slide-play]") as HTMLElement;
     const stopAuto = () => {
         if (slideshowTimer != null) {
@@ -2620,13 +2977,16 @@ async function startImageSlideshow(): Promise<void> {
             slideshowTimer = null;
         }
     };
+    const syncJump = () => {
+        if (document.activeElement !== jumpEl) jumpEl.value = String(index + 1);
+    };
     const draw = () => {
         const item = slides[index];
         img.src = item.src;
         img.alt = item.caption;
         caption.textContent = item.caption;
         caption.style.display = item.caption ? "" : "none";
-        countEl.textContent = `${index + 1} / ${slides.length}`;
+        syncJump();
         playBtn.textContent = playing ? "暂停" : "播放";
         overlay.classList.remove("is-fade", "is-slide", "is-zoom");
         void overlay.offsetWidth;
@@ -2643,7 +3003,36 @@ async function startImageSlideshow(): Promise<void> {
         } else stopAuto();
         playBtn.textContent = playing ? "暂停" : "播放";
     };
+    const jumpTo = (raw: string) => {
+        const n = Math.round(Number(raw));
+        if (!Number.isFinite(n) || n <= 0) return false;
+        index = ((n - 1) % slides.length + slides.length) % slides.length;
+        return true;
+    };
+    jumpEl.addEventListener("click", ev => ev.stopPropagation());
+    jumpEl.addEventListener("focus", () => {
+        jumpEl.select();
+        stopAuto();
+    });
+    jumpEl.addEventListener("blur", () => {
+        jumpEl.value = String(index + 1);
+        if (playing) syncPlay();
+    });
+    jumpEl.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+            ev.preventDefault();
+            if (jumpTo(jumpEl.value)) draw();
+            jumpEl.value = String(index + 1);
+            jumpEl.blur();
+        } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            jumpEl.value = String(index + 1);
+            jumpEl.blur();
+        }
+    });
     const onKey = (ev: KeyboardEvent) => {
+        if ((ev.target as HTMLElement | null)?.matches?.("[data-slide-jump]")) return;
         if (ev.key === "Escape") closeSlideshow();
         else if (ev.key === "ArrowRight" || ev.key === "PageDown") { ev.preventDefault(); go(1); }
         else if (ev.key === "ArrowLeft" || ev.key === "PageUp") { ev.preventDefault(); go(-1); }
@@ -2662,12 +3051,217 @@ async function startImageSlideshow(): Promise<void> {
     syncPlay();
 }
 
+async function startNotesSlideshow(): Promise<void> {
+    const folderInput = document.querySelector("[data-extra-field='slideshowFolder']") as HTMLInputElement | null;
+    const folder = ((folderInput?.value ?? readLS(LS.slideshowFolder)) || "").trim();
+    writeLS(LS.slideshowFolder, folder);
+    const subEl = document.querySelector("[data-extra-field='slideshowNotesSubfolders']") as HTMLInputElement | null;
+    const includeSub = subEl ? subEl.checked : readLS(LS.slideshowNotesSubfolders, "1") !== "0";
+    writeLS(LS.slideshowNotesSubfolders, includeSub ? "1" : "0");
+    let rows: any[] = [];
+    try {
+        rows = await querySQL("SELECT id, content, hpath, updated FROM blocks WHERE type = 'd' ORDER BY hpath LIMIT 800");
+    } catch (e) {
+        showMessage(`读取文档失败：${(e as Error)?.message || e}`, 4000, "error");
+        return;
+    }
+    const norm = (s: unknown) => String(s || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const prefix = norm(folder);
+    let slides: Array<{id: string; title: string; hpath: string; updated: string}> = [];
+    for (const r of rows || []) {
+        const hpath = norm(r?.hpath);
+        const id = String(r?.id || "");
+        if (!id || !hpath) continue;
+        if (prefix) {
+            if (!(hpath === prefix || hpath.startsWith(`${prefix}/`))) continue;
+            if (!includeSub) {
+                const parent = hpath.split("/").slice(0, -1).join("/");
+                if (parent !== prefix) continue;
+            }
+        }
+        slides.push({id, title: String(r?.content || "未命名文档"), hpath, updated: String(r?.updated || "")});
+    }
+    if (!slides.length) {
+        showMessage(prefix ? `文件夹「${folder}」下没有文档` : "当前没有可轮播的文档", 3500, "info");
+        return;
+    }
+    const playSel = document.querySelector("[data-extra-field='slideshowPlay']") as HTMLSelectElement | null;
+    const orderSel = document.querySelector("[data-extra-field='slideshowOrder']") as HTMLSelectElement | null;
+    const intervalEl = document.querySelector("[data-extra-field='slideshowInterval']") as HTMLInputElement | null;
+    const everyEl = document.querySelector("[data-extra-field='slideshowEveryDays']") as HTMLInputElement | null;
+    const play = playSel?.value || readLS(LS.slideshowPlay, "auto");
+    const order = orderSel?.value || readLS(LS.slideshowOrder, "path");
+    const intervalSec = Math.max(2, Math.min(120, Number(intervalEl?.value || readLS(LS.slideshowInterval, "5")) || 5));
+    const everyDays = Math.max(1, Math.min(30, Math.round(Number(everyEl?.value || readLS(LS.slideshowEveryDays, "1")) || 1)));
+    writeLS(LS.slideshowPlay, play);
+    writeLS(LS.slideshowOrder, order);
+    writeLS(LS.slideshowInterval, String(intervalSec));
+    writeLS(LS.slideshowEveryDays, String(everyDays));
+    if (order === "name") slides = slides.slice().sort((a, b) => a.title.localeCompare(b.title, "zh-CN") || a.hpath.localeCompare(b.hpath, "zh-CN"));
+    else if (order === "updated") slides = slides.slice().sort((a, b) => b.updated.localeCompare(a.updated) || a.hpath.localeCompare(b.hpath, "zh-CN"));
+    else if (order === "random") {
+        slides = slides.slice();
+        for (let i = slides.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [slides[i], slides[j]] = [slides[j], slides[i]];
+        }
+    } else slides = slides.slice().sort((a, b) => a.hpath.localeCompare(b.hpath, "zh-CN"));
+    const now = new Date();
+    const dayOfYear = Math.floor((now.getTime() - new Date(now.getFullYear(), 0, 0).getTime()) / 86400000);
+    let index = play === "daily" ? (Math.floor(dayOfYear / everyDays) % slides.length + slides.length) % slides.length : 0;
+    let playing = play === "auto";
+    let Lute: any = null;
+    try {
+        await ensureSiyuanLute();
+        Lute = (window as any).Lute || null;
+    } catch {
+        Lute = null;
+    }
+    const renderMd = (md: string): string => {
+        if (Lute && typeof Lute.Md2HTML === "function") {
+            try {
+                return String(Lute.Md2HTML(md) || "");
+            } catch {
+                // fallback
+            }
+        }
+        return `<pre class="syfe-extra-pre">${esc(md)}</pre>`;
+    };
+    const transRaw = readLS(LS.slideshowTransition, "fade");
+    const transition = transRaw === "slide" || transRaw === "zoom" ? transRaw : "fade";
+    closeSlideshow();
+    const overlay = document.createElement("div");
+    overlay.className = "syfe-hearth-slideshow syfe-hearth-slideshow--md syfe-hearth-slideshow--notes";
+    overlay.innerHTML = `<div class="syfe-hearth-slideshow__stage">
+        <div class="syfe-hearth-slideshow__note-head"><span class="syfe-hearth-slideshow__caption" data-slide-caption></span></div>
+        <div class="syfe-hearth-slideshow__content" data-slide-content></div>
+        <div class="syfe-hearth-slideshow__bar">
+            <button class="b3-button b3-button--text" data-slide-prev>← 上一篇</button>
+            <span class="syfe-hearth-slideshow__jumpwrap"><input class="syfe-hearth-slideshow__jump" data-slide-jump type="text" inputmode="numeric" value="1" aria-label="当前页码"> / <span data-slide-total>${slides.length}</span></span>
+            <button class="b3-button b3-button--text" data-slide-next>下一篇 →</button>
+            <button class="b3-button b3-button--text" data-slide-play></button>
+            <button class="b3-button b3-button--text" data-slide-close>退出 (Esc)</button>
+        </div>
+    </div>`;
+    document.body.appendChild(overlay);
+    const contentEl = overlay.querySelector("[data-slide-content]") as HTMLElement;
+    const captionEl = overlay.querySelector("[data-slide-caption]") as HTMLElement;
+    const jumpEl = overlay.querySelector("[data-slide-jump]") as HTMLInputElement;
+    const playBtn = overlay.querySelector("[data-slide-play]") as HTMLElement;
+    const mdCache = new Map<string, string>();
+    let drawSeq = 0;
+    const stopAuto = () => {
+        if (slideshowTimer != null) {
+            window.clearInterval(slideshowTimer);
+            slideshowTimer = null;
+        }
+    };
+    const syncJump = () => {
+        if (document.activeElement !== jumpEl) jumpEl.value = String(index + 1);
+    };
+    const draw = () => {
+        const item = slides[index];
+        const seq = ++drawSeq;
+        syncJump();
+        captionEl.textContent = `${item.title} · ${item.hpath}`;
+        playBtn.textContent = playing ? "暂停" : "播放";
+        contentEl.scrollTop = 0;
+        contentEl.innerHTML = `<div class="syfe-start__dash-empty">加载中…</div>`;
+        overlay.classList.remove("is-fade", "is-slide", "is-zoom");
+        void overlay.offsetWidth;
+        overlay.classList.add(`is-${transition}`);
+        void (async () => {
+            let md = mdCache.get(item.id);
+            if (md === undefined) {
+                try {
+                    const doc = await exportDocMarkdown(item.id);
+                    md = String(doc?.content || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+                } catch {
+                    md = "";
+                }
+                mdCache.set(item.id, md);
+            }
+            if (seq !== drawSeq) return;
+            contentEl.innerHTML = md.trim() ? renderMd(md) : `<div class="syfe-start__dash-empty">（空白笔记）</div>`;
+            contentEl.scrollTop = 0;
+        })();
+    };
+    const go = (delta: number) => {
+        index = (index + delta + slides.length) % slides.length;
+        draw();
+    };
+    const syncPlay = () => {
+        if (playing) {
+            stopAuto();
+            slideshowTimer = window.setInterval(() => go(1), intervalSec * 1000);
+        } else stopAuto();
+        playBtn.textContent = playing ? "暂停" : "播放";
+    };
+    const jumpTo = (raw: string) => {
+        const n = Math.round(Number(raw));
+        if (!Number.isFinite(n) || n <= 0) return false;
+        index = ((n - 1) % slides.length + slides.length) % slides.length;
+        return true;
+    };
+    jumpEl.addEventListener("click", ev => ev.stopPropagation());
+    jumpEl.addEventListener("focus", () => {
+        jumpEl.select();
+        stopAuto();
+    });
+    jumpEl.addEventListener("blur", () => {
+        jumpEl.value = String(index + 1);
+        if (playing) syncPlay();
+    });
+    jumpEl.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+            ev.preventDefault();
+            if (jumpTo(jumpEl.value)) draw();
+            jumpEl.value = String(index + 1);
+            jumpEl.blur();
+        } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            jumpEl.value = String(index + 1);
+            jumpEl.blur();
+        }
+    });
+    const onKey = (ev: KeyboardEvent) => {
+        if ((ev.target as HTMLElement | null)?.matches?.("[data-slide-jump]")) return;
+        if (ev.key === "Escape") {
+            closeSlideshow();
+        } else if (ev.key === "ArrowRight" || ev.key === "PageDown" || ev.key === " ") {
+            ev.preventDefault();
+            if (ev.key === " ") { playing = !playing; syncPlay(); }
+            else go(1);
+        } else if (ev.key === "ArrowLeft" || ev.key === "PageUp") {
+            ev.preventDefault();
+            go(-1);
+        }
+    };
+    slideshowKeyHandler = onKey;
+    window.addEventListener("keydown", onKey, true);
+    overlay.addEventListener("click", (ev) => {
+        const t = ev.target as HTMLElement;
+        if (t.closest("[data-slide-prev]")) go(-1);
+        else if (t.closest("[data-slide-next]")) go(1);
+        else if (t.closest("[data-slide-play]")) { playing = !playing; syncPlay(); }
+        else if (t.closest("[data-slide-close]") || t === overlay) closeSlideshow();
+    });
+    draw();
+    syncPlay();
+}
+
 async function startSlideshow(): Promise<void> {
     const modeEl = document.querySelector("[data-extra-field='slideshowMode']") as HTMLSelectElement | null;
-    const mode = modeEl?.value || readLS(LS.slideshowMode, "md");
-    writeLS(LS.slideshowMode, mode === "images" ? "images" : "md");
+    const modeRaw = modeEl?.value || readLS(LS.slideshowMode, "md");
+    const mode = modeRaw === "images" || modeRaw === "notes" ? modeRaw : "md";
+    writeLS(LS.slideshowMode, mode);
     if (mode === "images") {
         await startImageSlideshow();
+        return;
+    }
+    if (mode === "notes") {
+        await startNotesSlideshow();
         return;
     }
     const input = document.querySelector("[data-extra-field='slideshowPath']") as HTMLInputElement | null;
@@ -2714,13 +3308,17 @@ async function startSlideshow(): Promise<void> {
     overlay.className = "syfe-hearth-slideshow syfe-hearth-slideshow--md";
     overlay.innerHTML = `<div class="syfe-hearth-slideshow__stage"><div class="syfe-hearth-slideshow__content"></div>
         <div class="syfe-hearth-slideshow__bar"><button class="b3-button b3-button--text" data-slide-prev>← 上一页</button>
-        <span data-slide-count></span><button class="b3-button b3-button--text" data-slide-next>下一页 →</button>
+        <span class="syfe-hearth-slideshow__jumpwrap"><input class="syfe-hearth-slideshow__jump" data-slide-jump type="text" inputmode="numeric" value="1" aria-label="当前页码"> / <span data-slide-total>${slides.length}</span></span>
+        <button class="b3-button b3-button--text" data-slide-next>下一页 →</button>
         <button class="b3-button b3-button--text" data-slide-close>退出 (Esc)</button></div></div>`;
     document.body.appendChild(overlay);
     const contentEl = overlay.querySelector(".syfe-hearth-slideshow__content") as HTMLElement;
-    const countEl = overlay.querySelector("[data-slide-count]") as HTMLElement;
+    const jumpEl = overlay.querySelector("[data-slide-jump]") as HTMLInputElement;
+    const syncJump = () => {
+        if (document.activeElement !== jumpEl) jumpEl.value = String(index + 1);
+    };
     const draw = () => {
-        countEl.textContent = `${index + 1} / ${slides.length}`;
+        syncJump();
         contentEl.innerHTML = renderMd(slides[index]);
         contentEl.scrollTop = 0;
         overlay.classList.remove("is-fade", "is-slide", "is-zoom");
@@ -2731,7 +3329,32 @@ async function startSlideshow(): Promise<void> {
         index = Math.max(0, Math.min(slides.length - 1, index + delta));
         draw();
     };
+    const jumpTo = (raw: string) => {
+        const n = Math.round(Number(raw));
+        if (!Number.isFinite(n) || n <= 0) return false;
+        index = Math.max(0, Math.min(slides.length - 1, n - 1));
+        return true;
+    };
+    jumpEl.addEventListener("click", ev => ev.stopPropagation());
+    jumpEl.addEventListener("focus", () => jumpEl.select());
+    jumpEl.addEventListener("blur", () => {
+        jumpEl.value = String(index + 1);
+    });
+    jumpEl.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+            ev.preventDefault();
+            if (jumpTo(jumpEl.value)) draw();
+            jumpEl.value = String(index + 1);
+            jumpEl.blur();
+        } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            jumpEl.value = String(index + 1);
+            jumpEl.blur();
+        }
+    });
     const onKey = (ev: KeyboardEvent) => {
+        if ((ev.target as HTMLElement | null)?.matches?.("[data-slide-jump]")) return;
         if (ev.key === "Escape") {
             closeSlideshow();
         } else if (ev.key === "ArrowRight" || ev.key === "PageDown" || ev.key === " ") {
@@ -2753,12 +3376,54 @@ async function startSlideshow(): Promise<void> {
     draw();
 }
 
+let recentReloadTimer: number | null = null;
+
+function scheduleRecentReload(): void {
+    if (recentReloadTimer != null) window.clearTimeout(recentReloadTimer);
+    recentReloadTimer = window.setTimeout(() => {
+        recentReloadTimer = null;
+        void loadRecent();
+    }, 300);
+}
+
 export function handleHearthExtraInput(target: HTMLElement): boolean {
     const field = target?.closest?.("[data-extra-field]") as HTMLInputElement | null;
     if (!field) return false;
     const key = field.dataset.extraField || "";
     if (key === "search") writeLS(LS.search, field.value);
-    else if (key === "folderOpenMode") setFolderBrowserOpenMode(field.value);
+    else if (key === "recentCount") {
+        const n = Math.max(1, Math.min(50, Math.round(Number(field.value) || 8)));
+        writeLS(LS.recentCount, String(n));
+        scheduleRecentReload();
+    }
+    else if (key === "recentTitleProp") {
+        writeLS(LS.recentTitleProp, field.value);
+        scheduleRecentReload();
+    }
+    else if (key === "bigcdLabel") {
+        writeLS(LS.bigcdLabel, field.value);
+        refreshBigCountdownDom();
+    }
+    else if (key === "bigcdTarget") {
+        writeLS(LS.bigcdTarget, field.value);
+        bigCdCycle = 0;
+        refreshBigCountdownDom();
+    }
+    else if (key === "bigcdStyle") {
+        writeLS(LS.bigcdStyle, field.value);
+        refreshBigCountdownDom();
+    }
+    else if (key === "bigcdFormat") {
+        writeLS(LS.bigcdFormat, field.value);
+        bigCdCycle = 0;
+        refreshBigCountdownDom();
+    }
+    else if (key === "bigcdShowTarget") {
+        writeLS(LS.bigcdShowTarget, field.checked ? "1" : "0");
+        refreshBigCountdownDom();
+    }
+    else if (key === "slideshowFolder") writeLS(LS.slideshowFolder, field.value);
+    else if (key === "slideshowNotesSubfolders") writeLS(LS.slideshowNotesSubfolders, field.checked ? "1" : "0");
     else if (key === "slideshowKen") writeLS(LS.slideshowKen, field.checked ? "1" : "0");
     else if (key === "slideshowHover") writeLS(LS.slideshowHover, field.checked ? "1" : "0");
     else if (key === "slideshowEveryDays") writeLS(LS.slideshowEveryDays, field.value);
@@ -2807,7 +3472,8 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     else if (key === "slideshowPlay") writeLS(LS.slideshowPlay, field.value);
     else if (key === "slideshowOrder") writeLS(LS.slideshowOrder, field.value);
     else if (key === "slideshowMode") {
-        const mode = field.value === "images" ? "images" : "md";
+        const rawMode = field.value;
+        const mode = rawMode === "images" || rawMode === "notes" ? rawMode : "md";
         writeLS(LS.slideshowMode, mode);
         document.querySelectorAll<HTMLElement>("[data-slideshow-row]").forEach(row => {
             row.style.display = row.dataset.slideshowRow === mode ? "" : "none";
@@ -2876,6 +3542,15 @@ export function handleHearthExtraKeydown(e: KeyboardEvent, plugin?: any): boolea
     if (target?.matches?.("[data-extra-field='leafFile']")) {
         e.preventDefault();
         void loadLeafView();
+        return true;
+    }
+    if (target?.matches?.("[data-extra-field='recentTitleProp'], [data-extra-field='recentCount']")) {
+        e.preventDefault();
+        if (recentReloadTimer != null) {
+            window.clearTimeout(recentReloadTimer);
+            recentReloadTimer = null;
+        }
+        void loadRecent();
         return true;
     }
     if (target?.matches?.("[data-extra-field='datacoreQuery']") && (e.ctrlKey || e.metaKey)) {
@@ -2982,6 +3657,60 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         void runSearch(plugin);
         return true;
     }
+    if (action === "search-insert-var") {
+        const input = document.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
+        const token = el.dataset.var || "";
+        if (input && token) {
+            const start = input.selectionStart ?? input.value.length;
+            const end = input.selectionEnd ?? input.value.length;
+            input.value = input.value.slice(0, start) + token + input.value.slice(end);
+            writeLS(LS.search, input.value);
+            input.focus();
+            const pos = start + token.length;
+            try {
+                input.setSelectionRange(pos, pos);
+            } catch {
+                // ignore
+            }
+        }
+        return true;
+    }
+    if (action === "instant-copy") {
+        const text = el.dataset.value || "";
+        if (!text) return true;
+        const fallback = () => {
+            try {
+                const ta = document.createElement("textarea");
+                ta.value = text;
+                ta.style.position = "fixed";
+                ta.style.opacity = "0";
+                document.body.appendChild(ta);
+                ta.select();
+                const ok = document.execCommand("copy");
+                ta.remove();
+                showMessage(ok ? "已复制" : "复制失败", 1800, ok ? "info" : "error");
+            } catch {
+                showMessage("复制失败", 1800, "error");
+            }
+        };
+        try {
+            if (navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(text).then(() => showMessage("已复制", 1800, "info")).catch(fallback);
+            } else fallback();
+        } catch {
+            fallback();
+        }
+        return true;
+    }
+    if (action === "recent-refresh") {
+        void loadRecent();
+        return true;
+    }
+    if (action === "bigcd-cycle") {
+        bigCdCycle = (bigCdCycle + 1) % BIGCD_FORMATS.length;
+        refreshBigCountdownDom();
+        return true;
+    }
     if (action === "search-type") {
         const nextType = el.dataset.type || "all";
         writeLS(LS.searchType, nextType);
@@ -3006,10 +3735,11 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
             showMessage("请先输入要搜索的关键词", 2000, "info");
             return true;
         }
+        const kw = fillSearchQueryVariables(raw) || raw;
         const sel = document.querySelector("[data-extra-field='searchEngine']") as HTMLSelectElement | null;
         const engineId = sel?.value || readLS(LS.searchEngine, "bing");
         const engine = SEARCH_ENGINES.find(e => e.id === engineId) || SEARCH_ENGINES[0];
-        const url = engine.url + encodeURIComponent(raw);
+        const url = engine.url + encodeURIComponent(kw);
         try {
             if (typeof plugin?.openUrl === "function") plugin.openUrl(url);
             else window.open(url, "_blank", "noopener");
