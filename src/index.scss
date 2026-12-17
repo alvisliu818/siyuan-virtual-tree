@@ -23124,3 +23124,76 @@ span.syfe-cm-properties__star {
 .syfe-jira-row--top { align-items: flex-start; }
 .syfe-jira-row--top > span:first-child { padding-top: 4px; }
 .syfe-jira-bar { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+
+/* Hearth 时钟卡：堆叠 / 翻页 / 环形 / 形状 / 轨道表盘与设置 */
+.syfe-dash-clock-stack { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.syfe-dash-clock-stack-main { display: flex; flex-direction: column; line-height: 0.92; }
+.syfe-dash-clock-stack-h, .syfe-dash-clock-stack-m { font-size: 27px; font-weight: 700; letter-spacing: 0.02em; }
+.syfe-dash-clock-stack-side { display: flex; flex-direction: column; gap: 2px; font-size: 11px; opacity: 0.72; }
+.syfe-dash-clock-stack-side:empty { display: none; }
+.syfe-dash-clock-flip { display: flex; align-items: center; gap: 4px; padding: 2px 0; }
+.syfe-dash-clock-flip-tile { position: relative; min-width: 42px; height: 46px; padding: 0 5px; border-radius: 7px; background: var(--b3-theme-surface, #2b2b33); border: 1px solid var(--b3-border-color); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.syfe-dash-clock-flip-tile::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--b3-border-color); opacity: 0.7; }
+.syfe-dash-clock-flip-tile span { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+.syfe-dash-clock-flip-tile.is-turning { animation: syfe-flip-turn 0.36s ease; }
+.syfe-dash-clock-flip-colon { font-size: 20px; font-weight: 700; opacity: 0.55; }
+.syfe-dash-clock-flip-p { font-size: 11px; opacity: 0.7; margin-left: 2px; }
+@keyframes syfe-flip-turn { 0% { transform: rotateX(0deg); } 50% { transform: rotateX(-80deg); opacity: 0.55; } 100% { transform: rotateX(0deg); opacity: 1; } }
+.syfe-dash-clock-ring-svg, .syfe-dash-clock-orbit-svg { width: 118px; height: 118px; display: block; margin: 0 auto; }
+.syfe-dash-clock-ring-track { fill: none; stroke: var(--b3-border-color); stroke-width: 4; opacity: 0.55; }
+.syfe-dash-clock-ring-bar { fill: none; stroke-width: 5; stroke-linecap: round; stroke-dasharray: 0 101; transition: stroke-dasharray 0.3s linear; }
+.syfe-dash-clock-ring-bar.is-minutes { stroke: var(--b3-theme-primary, #3b82f6); }
+.syfe-dash-clock-ring-bar.is-hours { stroke: #e8a33d; }
+.syfe-dash-clock-ring-bar.is-seconds { stroke: #d9534f; stroke-width: 3; }
+.syfe-dash-clock-ring-bar.is-empty { opacity: 0.15; }
+.syfe-dash-clock-ring-time { fill: var(--b3-theme-on-background); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.syfe-dash-clock-shapes { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.syfe-dash-clock-shape { position: relative; width: 38px; height: 38px; display: flex; align-items: center; justify-content: center; }
+.syfe-dash-clock-shape svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.syfe-dash-clock-shape.is-hours svg { fill: rgba(59, 130, 246, 0.22); stroke: rgba(59, 130, 246, 0.55); stroke-width: 2; }
+.syfe-dash-clock-shape.is-minutes svg { fill: rgba(232, 163, 61, 0.24); stroke: rgba(232, 163, 61, 0.6); stroke-width: 2; }
+.syfe-dash-clock-shape span { position: relative; z-index: 1; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.syfe-dash-clock-shapes-extra { display: flex; flex-direction: column; gap: 3px; }
+.syfe-dash-clock-shape-pill { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 8px; background: var(--b3-theme-surface); border: 1px solid var(--b3-border-color); }
+.syfe-dash-clock-orbit-face { fill: var(--b3-theme-surface, transparent); stroke: var(--b3-border-color); stroke-width: 1.4; }
+.syfe-dash-clock-orbit-track { fill: none; stroke: var(--b3-theme-on-surface); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 0.01 1; opacity: 0.28; }
+.syfe-dash-clock-orbit-min { fill: var(--b3-theme-primary, #3b82f6); }
+.syfe-dash-clock-orbit-sec { fill: #d9534f; }
+.syfe-dash-clock-orbit-p { font-size: 7px; fill: var(--b3-theme-on-surface); opacity: 0.7; }
+.syfe-dash-clock-orbit-h { font-size: 19px; font-weight: 700; fill: var(--b3-theme-on-background); }
+.syfe-dash-clock-orbit-m { font-size: 12px; fill: var(--b3-theme-on-surface); opacity: 0.8; }
+.syfe-clock-settings { display: flex; flex-direction: column; gap: 8px; }
+.syfe-clock-setting { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.syfe-clock-setting > span:first-child { flex: 0 0 86px; color: var(--b3-theme-on-surface); }
+.syfe-clock-check { display: flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
+.syfe-clock-setting-actions { display: flex; gap: 8px; margin-top: 4px; }
+
+/* Hearth 宠物卡：像素精灵与活跃度心情 */
+.syfe-extra-pet-avatar { background: var(--b3-theme-surface); overflow: hidden; }
+.syfe-extra-pet-sprite { width: 56px; height: 56px; display: block; image-rendering: pixelated; }
+.syfe-extra-pet-frame { opacity: 0; animation: syfe-pet-frame 2.7s steps(1, end) infinite; }
+@keyframes syfe-pet-frame { 0%, 33.32% { opacity: 1; } 33.33%, 100% { opacity: 0; } }
+.syfe-extra-pet-meta { font-size: 11px; color: var(--b3-theme-on-surface); opacity: 0.72; }
+.syfe-extra-pet-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.syfe-extra-pet-actions .b3-button { height: 24px; min-height: 0; padding: 0 8px; font-size: 11px; }
+.syfe-pet-dialog { display: flex; flex-direction: column; gap: 9px; }
+
+/* Excalidraw 脚本库与在线脚本目录 */
+.syfe-ex-script__lib { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.syfe-ex-script__lib > span { opacity: 0.75; }
+.syfe-ex-script__lib select { max-width: 150px; height: 28px; }
+.syfe-ex-script__lib input { width: 130px; height: 28px; }
+.syfe-ex-script__lib .b3-button { height: 28px; min-height: 0; padding: 0 7px; font-size: 12px; }
+.syfe-ex-script__online { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.syfe-ex-script__online[hidden] { display: none; }
+.syfe-ex-script__online-bar { display: flex; align-items: center; gap: 6px; }
+.syfe-ex-script__online-bar input { flex: 1; min-width: 0; height: 28px; }
+.syfe-ex-script__online-bar select { height: 28px; max-width: 150px; }
+.syfe-ex-script__online-list { max-height: 210px; overflow: auto; display: flex; flex-direction: column; gap: 5px; }
+.syfe-ex-script__online-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 5px; background: var(--b3-theme-surface); }
+.syfe-ex-script__online-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.syfe-ex-script__online-meta span { font-size: 11px; opacity: 0.65; }
+.syfe-ex-script__online-meta p { margin: 0; font-size: 11px; opacity: 0.75; line-height: 1.4; }
+.syfe-ex-script__online-item .b3-button { flex: 0 0 auto; height: 26px; min-height: 0; padding: 0 8px; font-size: 12px; }
+.syfe-ex-script__online-empty { font-size: 12px; opacity: 0.7; padding: 10px 4px; text-align: center; }
+.syfe-ex-script__online-empty.is-error { color: var(--b3-theme-error, #d9534f); opacity: 1; }

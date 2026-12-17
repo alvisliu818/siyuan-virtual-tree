@@ -429,12 +429,34 @@ const App: React.FC = () => {
                         const ea: any = {
                             getElements,
                             getSceneElements: getElements,
-                            getElementById: (id: string) => getElements().find((el: any) => el.id === id) || null,
-                            getElementsByType: (type: string) => getElements().filter((el: any) => el.type === type),
+                            getViewElements: getElements,
                             getSelectedElements: () => {
                                 const selected = api.getAppState?.()?.selectedElementIds || {};
                                 return getElements().filter((el: any) => selected[el.id]);
                             },
+                            getViewSelectedElements: () => ea.getSelectedElements(),
+                            getMaximumGroups: (input?: any[]) => {
+                                const list = Array.isArray(input) ? input : ea.getSelectedElements();
+                                const map = new Map<string, any[]>();
+                                for (const el of list) {
+                                    const gids = Array.isArray(el.groupIds) ? el.groupIds : [];
+                                    const key = gids.length ? String(gids[gids.length - 1]) : `__single_${el.id}`;
+                                    const arr = map.get(key) || [];
+                                    arr.push(el);
+                                    map.set(key, arr);
+                                }
+                                return Array.from(map.values());
+                            },
+                            getExcalidrawAPI: () => api,
+                            verifyMinimumPluginVersion: () => true,
+                            getScriptSettings: () => {
+                                try { return JSON.parse(localStorage.getItem("syfe-ex-script-settings-v1") || "{}"); } catch { return {}; }
+                            },
+                            setScriptSettings: (settings: any) => {
+                                try { localStorage.setItem("syfe-ex-script-settings-v1", JSON.stringify(settings || {})); } catch { /* ignore */ }
+                            },
+                            getElementById: (id: string) => getElements().find((el: any) => el.id === id) || null,
+                            getElementsByType: (type: string) => getElements().filter((el: any) => el.type === type),
                             getAppState: () => api.getAppState?.() || latestRef.current?.appState || {},
                             setAppState: (patch: any) => {
                                 const appState = {...(api.getAppState?.() || {}), ...(patch || {})};
@@ -655,7 +677,6 @@ const App: React.FC = () => {
                                 }
                             },
                             zoomToFit: () => ea.scrollToFit(),
-                            getExcalidrawAPI: () => api,
                             getSelectedElement: () => ea.getSelectedElements()[0] || null,
                             duplicateSelected: () => ea.duplicateElements(ea.getSelectedElements().map((el: any) => el.id)),
                             exportSVG: async () => {
@@ -691,8 +712,11 @@ const App: React.FC = () => {
                             error: (...args: any[]) => logs.push(`[error] ${args.map(fmt).join(" ")}`),
                         };
                         const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-                        const fn = new AsyncFunction("ea", "console", scriptText);
-                        const result = await fn(ea, consoleProxy);
+                        class NoticeShim {
+                            constructor(message: any) { logs.push(`[Notice] ${fmt(message)}`); }
+                        }
+                        const fn = new AsyncFunction("ea", "console", "Notice", scriptText);
+                        const result = await fn(ea, consoleProxy, NoticeShim);
                         if (changed) {
                             try {
                                 const elements = api.getSceneElements?.() || latestRef.current?.elements || [];

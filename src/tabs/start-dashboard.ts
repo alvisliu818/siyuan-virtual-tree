@@ -407,22 +407,45 @@ let dashQueryResult: DashQueryState | null = null;
 let dashQueryLoading = false;
 let clockTimer = 0;
 
+type DashClockFace = "digital" | "analog" | "stacked" | "flip" | "ring" | "shapes" | "orbit";
+type DashClockDateMode = "full" | "long" | "short" | "iso" | "weekday" | "custom" | "none";
 interface DashClockCfg {
-    face: "digital" | "analog";
+    face: DashClockFace;
     hour12: boolean;
     showSeconds: boolean;
+    dateMode: DashClockDateMode;
+    dateFormat: string;
+    showGreeting: boolean;
+    greetingText: string;
+    playfulGreetings: boolean;
 }
 const DASH_CLOCK_CFG_KEY = "syfe-dash-clock-cfg-v1";
-const DEFAULT_DASH_CLOCK_CFG: DashClockCfg = {face: "digital", hour12: false, showSeconds: true};
+const DASH_CLOCK_FACES: DashClockFace[] = ["digital", "analog", "stacked", "flip", "ring", "shapes", "orbit"];
+const DASH_CLOCK_FACE_LABELS: Record<DashClockFace, string> = {
+    digital: "数字", analog: "模拟", stacked: "堆叠", flip: "翻页", ring: "环形", shapes: "形状", orbit: "轨道",
+};
+const DASH_CLOCK_DATE_MODES: DashClockDateMode[] = ["full", "long", "short", "iso", "weekday", "custom", "none"];
+const DASH_CLOCK_DATE_LABELS: Record<DashClockDateMode, string> = {
+    full: "完整日期", long: "长日期", short: "短日期", iso: "ISO", weekday: "仅星期", custom: "自定义", none: "不显示",
+};
+const DEFAULT_DASH_CLOCK_CFG: DashClockCfg = {
+    face: "digital", hour12: false, showSeconds: true, dateMode: "full", dateFormat: "",
+    showGreeting: true, greetingText: "", playfulGreetings: false,
+};
 
 function loadDashClockCfg(): DashClockCfg {
     try {
         const raw = JSON.parse(localStorage.getItem(DASH_CLOCK_CFG_KEY) || "null");
         if (!raw || typeof raw !== "object") return {...DEFAULT_DASH_CLOCK_CFG};
         return {
-            face: raw.face === "analog" ? "analog" : "digital",
+            face: DASH_CLOCK_FACES.includes(raw.face) ? raw.face : "digital",
             hour12: raw.hour12 === true,
             showSeconds: raw.showSeconds !== false,
+            dateMode: DASH_CLOCK_DATE_MODES.includes(raw.dateMode) ? raw.dateMode : "full",
+            dateFormat: typeof raw.dateFormat === "string" ? raw.dateFormat : "",
+            showGreeting: raw.showGreeting !== false,
+            greetingText: typeof raw.greetingText === "string" ? raw.greetingText : "",
+            playfulGreetings: raw.playfulGreetings === true,
         };
     } catch {
         return {...DEFAULT_DASH_CLOCK_CFG};
@@ -468,23 +491,95 @@ function favoritesCardHTML(): string {
     }).join("")}</div>`;
 }
 
-function clockParts(): {time: string; date: string; greeting: string; h: number; m: number; s: number} {
+interface DashClockParts {
+    d: Date;
+    h24: number;
+    hour: number;
+    minute: number;
+    second: number;
+    hh: string;
+    mm: string;
+    ss: string;
+    period: string;
+    time: string;
+}
+
+function clockParts(cfg: DashClockCfg): DashClockParts {
     const d = new Date();
-    const cfg = loadDashClockCfg();
     const h24 = d.getHours();
-    const m = d.getMinutes();
-    const s = d.getSeconds();
-    let displayHour = h24;
-    let suffix = "";
-    if (cfg.hour12) {
-        displayHour = h24 % 12 || 12;
-        suffix = h24 < 12 ? " AM" : " PM";
+    const minute = d.getMinutes();
+    const second = d.getSeconds();
+    const hour = cfg.hour12 ? (h24 % 12 || 12) : h24;
+    const period = cfg.hour12 ? (h24 < 12 ? "AM" : "PM") : "";
+    const hh = pad2(hour);
+    const mm = pad2(minute);
+    const ss = pad2(second);
+    const time = `${hh}:${mm}${cfg.showSeconds ? `:${ss}` : ""}${period ? ` ${period}` : ""}`;
+    return {d, h24, hour, minute, second, hh, mm, ss, period, time};
+}
+
+function formatDashClockDate(d: Date, cfg: DashClockCfg): string {
+    const yyyy = String(d.getFullYear());
+    const M = String(d.getMonth() + 1);
+    const D = String(d.getDate());
+    const MM = pad2(d.getMonth() + 1);
+    const DD = pad2(d.getDate());
+    const HH = pad2(d.getHours());
+    const mm = pad2(d.getMinutes());
+    const ss = pad2(d.getSeconds());
+    const weekday = `星期${["日", "一", "二", "三", "四", "五", "六"][d.getDay()]}`;
+    switch (cfg.dateMode) {
+        case "none": return "";
+        case "short": return `${yyyy}/${M}/${D}`;
+        case "iso": return `${yyyy}-${MM}-${DD}`;
+        case "weekday": return weekday;
+        case "long": return `${yyyy} 年 ${M} 月 ${D} 日 · ${weekday}`;
+        case "custom": {
+            const fmt = cfg.dateFormat.trim();
+            if (!fmt) return "";
+            return fmt.replace(/YYYY|YY|MM|DD|HH|mm|ss|M|D/g, token => ({
+                YYYY: yyyy, YY: yyyy.slice(-2), MM, DD, HH, mm, ss, M, D,
+            } as Record<string, string>)[token] || token);
+        }
+        case "full":
+        default:
+            return `${yyyy} 年 ${M} 月 ${D} 日 · ${weekday}`;
     }
-    const time = `${pad2(displayHour)}:${pad2(m)}${cfg.showSeconds ? `:${pad2(s)}` : ""}${suffix}`;
-    const weekday = ["日", "一", "二", "三", "四", "五", "六"][d.getDay()];
-    const date = `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${weekday}`;
-    const greeting = h24 < 6 ? "夜深了，注意休息" : h24 < 9 ? "早上好" : h24 < 12 ? "上午好" : h24 < 14 ? "中午好" : h24 < 18 ? "下午好" : h24 < 23 ? "晚上好" : "夜深了，注意休息";
-    return {time, date, greeting, h: h24, m, s};
+}
+
+const DASH_PLAYFUL_GREETINGS: string[][] = [
+    ["夜深了，灵感在梦里发芽", "夜猫子，记得早点睡"],
+    ["清晨好，新的一天开始了", "早起的鸟儿有虫吃"],
+    ["上午好，专注正当时", "上午好，先完成最重要的一件事"],
+    ["中午好，记得休息一下", "午安，给大脑充个电"],
+    ["下午好，继续稳步推进", "下午好，喝口水再出发"],
+    ["晚上好，今天辛苦了", "晚上好，收个尾就休息吧"],
+];
+
+function dashGreeting(hour: number, cfg: DashClockCfg): string {
+    if (!cfg.showGreeting) return "";
+    const override = cfg.greetingText.trim();
+    if (override) return override;
+    if (cfg.playfulGreetings) {
+        const bucket = hour < 5 ? 0 : hour < 8 ? 1 : hour < 12 ? 2 : hour < 17 ? 3 : hour < 22 ? 4 : 5;
+        const pool = DASH_PLAYFUL_GREETINGS[bucket];
+        const idx = (new Date().getDay() + hour) % pool.length;
+        return pool[idx];
+    }
+    return hour < 6 ? "夜深了，注意休息" : hour < 9 ? "早上好" : hour < 12 ? "上午好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : hour < 23 ? "晚上好" : "夜深了，注意休息";
+}
+
+function dashWavyPath(cx: number, cy: number, r: number, amp: number, waves: number): string {
+    const steps = Math.max(48, waves * 16);
+    let d = "";
+    for (let i = 0; i <= steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        const rr = r + amp * Math.cos(waves * a);
+        const x = cx + Math.sin(a) * rr;
+        const y = cy - Math.cos(a) * rr;
+        d += `${i === 0 ? "M" : "L"}${x.toFixed(2)} ${y.toFixed(2)}`;
+    }
+    return `${d}Z`;
 }
 
 function analogClockSVG(): string {
@@ -522,42 +617,189 @@ function updateAnalogHands(h: number, m: number, s: number, cfg: DashClockCfg): 
     }
 }
 
+function clockFaceHTML(cfg: DashClockCfg, c: DashClockParts): string {
+    switch (cfg.face) {
+        case "analog":
+            return `<div class="syfe-dash-clock-facewrap">${analogClockSVG()}</div>`;
+        case "stacked":
+            return `<div class="syfe-dash-clock-stack">
+                <div class="syfe-dash-clock-stack-main">
+                    <div id="syfe-dash-clock-stack-h" class="syfe-dash-clock-stack-h">${c.hh}</div>
+                    <div id="syfe-dash-clock-stack-m" class="syfe-dash-clock-stack-m">${c.mm}</div>
+                </div>
+                <div class="syfe-dash-clock-stack-side">
+                    ${cfg.showSeconds ? `<span id="syfe-dash-clock-stack-s" class="syfe-dash-clock-stack-s">${c.ss}</span>` : ""}
+                    <span id="syfe-dash-clock-stack-p" class="syfe-dash-clock-stack-p">${esc(c.period)}</span>
+                </div>
+            </div>`;
+        case "flip":
+            return `<div class="syfe-dash-clock-flip${cfg.showSeconds ? " with-seconds" : ""}">
+                <div class="syfe-dash-clock-flip-tile" data-clock-tile="h"><span id="syfe-dash-clock-flip-h">${c.hh}</span></div>
+                <span class="syfe-dash-clock-flip-colon">:</span>
+                <div class="syfe-dash-clock-flip-tile" data-clock-tile="m"><span id="syfe-dash-clock-flip-m">${c.mm}</span></div>
+                ${cfg.showSeconds ? `<span class="syfe-dash-clock-flip-colon">:</span><div class="syfe-dash-clock-flip-tile" data-clock-tile="s"><span id="syfe-dash-clock-flip-s">${c.ss}</span></div>` : ""}
+                <span id="syfe-dash-clock-flip-p" class="syfe-dash-clock-flip-p">${esc(c.period)}</span>
+            </div>`;
+        case "ring": {
+            const ring = (r: number, id: string, cls: string) => `<circle cx="50" cy="50" r="${r}" class="syfe-dash-clock-ring-track ${cls}" />
+                <path id="${id}" d="${dashWavyPath(50, 50, r, 0, 1)}" pathLength="100" class="syfe-dash-clock-ring-bar ${cls}" />`;
+            return `<svg class="syfe-dash-clock-ring-svg" viewBox="0 0 100 100" aria-label="环形时钟">
+                ${ring(44, "syfe-dash-clock-ring-min", "is-minutes")}
+                ${ring(33, "syfe-dash-clock-ring-hour", "is-hours")}
+                ${cfg.showSeconds ? ring(22, "syfe-dash-clock-ring-sec", "is-seconds") : ""}
+                <text id="syfe-dash-clock-ring-time" x="50" y="50" text-anchor="middle" dominant-baseline="central" class="syfe-dash-clock-ring-time">${c.hh}:${c.mm}</text>
+            </svg>`;
+        }
+        case "shapes": {
+            const tiles = [{waves: 4, amp: 7}, {waves: 9, amp: 2.6}, {waves: 8, amp: 4}, {waves: 0, amp: 0}];
+            const text = `${c.hh}${c.mm}`;
+            return `<div class="syfe-dash-clock-shapes">
+                ${tiles.map((shape, i) => {
+                    const bg = shape.waves === 0
+                        ? `<rect x="4" y="4" width="92" height="92" rx="34" />`
+                        : `<path d="${dashWavyPath(50, 50, 46 - shape.amp, shape.amp, shape.waves)}" />`;
+                    return `<div class="syfe-dash-clock-shape ${i < 2 ? "is-hours" : "is-minutes"}">
+                        <svg viewBox="0 0 100 100" aria-hidden="true">${bg}</svg>
+                        <span id="syfe-dash-clock-shape-${i}">${esc(text.charAt(i))}</span>
+                    </div>`;
+                }).join("")}
+                <div class="syfe-dash-clock-shapes-extra">
+                    ${cfg.showSeconds ? `<span id="syfe-dash-clock-shape-s" class="syfe-dash-clock-shape-pill is-seconds">${c.ss}</span>` : ""}
+                    <span id="syfe-dash-clock-shape-p" class="syfe-dash-clock-shape-pill is-period">${esc(c.period)}</span>
+                </div>
+            </div>`;
+        }
+        case "orbit":
+            return `<svg class="syfe-dash-clock-orbit-svg" viewBox="0 0 100 100" aria-label="轨道时钟">
+                <path d="${dashWavyPath(50, 50, 38.5, 1.5, 12)}" class="syfe-dash-clock-orbit-face" />
+                <circle cx="50" cy="50" r="46" pathLength="60" class="syfe-dash-clock-orbit-track" />
+                <circle id="syfe-dash-clock-orbit-min" cx="50" cy="4" r="4" class="syfe-dash-clock-orbit-min" />
+                ${cfg.showSeconds ? `<circle id="syfe-dash-clock-orbit-sec" cx="50" cy="18" r="1.8" class="syfe-dash-clock-orbit-sec" />` : ""}
+                <text id="syfe-dash-clock-orbit-p" x="50" y="27" text-anchor="middle" dominant-baseline="central" class="syfe-dash-clock-orbit-p">${esc(c.period)}</text>
+                <text id="syfe-dash-clock-orbit-h" x="50" y="48" text-anchor="middle" dominant-baseline="central" class="syfe-dash-clock-orbit-h">${c.hh}</text>
+                <text id="syfe-dash-clock-orbit-m" x="50" y="71" text-anchor="middle" dominant-baseline="central" class="syfe-dash-clock-orbit-m">${c.mm}</text>
+            </svg>`;
+        case "digital":
+        default:
+            return `<div class="syfe-dash-clock-time" id="syfe-dash-clock-time">${esc(c.time)}</div>`;
+    }
+}
+
 function clockCardHTML(): string {
     const cfg = loadDashClockCfg();
-    const c = clockParts();
-    const face = cfg.face === "analog"
-        ? `<div class="syfe-dash-clock-facewrap">${analogClockSVG()}</div>`
-        : `<div class="syfe-dash-clock-time" id="syfe-dash-clock-time">${c.time}</div>`;
+    const c = clockParts(cfg);
+    const nextFace = DASH_CLOCK_FACES[(DASH_CLOCK_FACES.indexOf(cfg.face) + 1) % DASH_CLOCK_FACES.length];
     return `<div class="syfe-dash-clock syfe-dash-clock--${cfg.face}">
         <div class="syfe-dash-clock-tools">
-            <button type="button" class="syfe-dash-clock-tool" data-dash-action="clock-face" title="切换模拟/数字表盘">${cfg.face === "analog" ? "数字表盘" : "模拟表盘"}</button>
+            <button type="button" class="syfe-dash-clock-tool" data-dash-action="clock-face" title="切换表盘样式">表盘：${DASH_CLOCK_FACE_LABELS[nextFace]}</button>
             <button type="button" class="syfe-dash-clock-tool" data-dash-action="clock-hour12" title="切换 12/24 小时制">${cfg.hour12 ? "24 小时制" : "12 小时制"}</button>
             <button type="button" class="syfe-dash-clock-tool" data-dash-action="clock-seconds" title="显示或隐藏秒">${cfg.showSeconds ? "隐藏秒" : "显示秒"}</button>
+            <button type="button" class="syfe-dash-clock-tool" data-dash-action="clock-settings" title="时钟设置">设置</button>
         </div>
-        ${face}
-        <div class="syfe-dash-clock-date" id="syfe-dash-clock-date">${esc(c.date)}</div>
-        <div class="syfe-dash-clock-greet" id="syfe-dash-clock-greet">${esc(c.greeting)}</div>
+        ${clockFaceHTML(cfg, c)}
+        <div class="syfe-dash-clock-date" id="syfe-dash-clock-date"${cfg.dateMode === "none" ? ' style="display:none"' : ""}>${esc(formatDashClockDate(c.d, cfg))}</div>
+        <div class="syfe-dash-clock-greet" id="syfe-dash-clock-greet"${cfg.showGreeting ? "" : ' style="display:none"'}>${esc(dashGreeting(c.h24, cfg))}</div>
     </div>`;
+}
+
+function setClockText(id: string, text: string): void {
+    const el = document.getElementById(id);
+    if (el && el.textContent !== text) el.textContent = text;
+}
+
+function updateClockFace(cfg: DashClockCfg, c: DashClockParts): void {
+    switch (cfg.face) {
+        case "digital":
+            setClockText("syfe-dash-clock-time", c.time);
+            break;
+        case "analog":
+            updateAnalogHands(c.h24, c.minute, c.second, cfg);
+            break;
+        case "stacked":
+            setClockText("syfe-dash-clock-stack-h", c.hh);
+            setClockText("syfe-dash-clock-stack-m", c.mm);
+            if (cfg.showSeconds) setClockText("syfe-dash-clock-stack-s", c.ss);
+            setClockText("syfe-dash-clock-stack-p", c.period);
+            break;
+        case "flip": {
+            const setTile = (id: string, text: string) => {
+                const el = document.getElementById(id);
+                if (!el || el.textContent === text) return;
+                const first = el.textContent === "";
+                el.textContent = text;
+                if (first) return;
+                const tile = el.closest(".syfe-dash-clock-flip-tile") as HTMLElement | null;
+                if (!tile) return;
+                tile.classList.remove("is-turning");
+                void tile.offsetWidth;
+                tile.classList.add("is-turning");
+            };
+            setTile("syfe-dash-clock-flip-h", c.hh);
+            setTile("syfe-dash-clock-flip-m", c.mm);
+            if (cfg.showSeconds) setTile("syfe-dash-clock-flip-s", c.ss);
+            const pEl = document.getElementById("syfe-dash-clock-flip-p");
+            if (pEl) { pEl.textContent = c.period; pEl.style.display = c.period ? "" : "none"; }
+            break;
+        }
+        case "ring": {
+            const setRing = (id: string, fraction: number) => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                const pct = Math.round(fraction * 1000) / 10;
+                el.setAttribute("stroke-dasharray", `${pct} ${100 - pct + 1}`);
+                el.classList.toggle("is-empty", pct === 0);
+            };
+            setRing("syfe-dash-clock-ring-min", (c.minute + c.second / 60) / 60);
+            setRing("syfe-dash-clock-ring-hour", ((c.h24 % 12) + c.minute / 60) / 12);
+            if (cfg.showSeconds) setRing("syfe-dash-clock-ring-sec", c.second / 60);
+            setClockText("syfe-dash-clock-ring-time", `${c.hh}:${c.mm}`);
+            break;
+        }
+        case "shapes": {
+            const text = `${c.hh}${c.mm}`;
+            for (let i = 0; i < 4; i++) setClockText(`syfe-dash-clock-shape-${i}`, text.charAt(i));
+            if (cfg.showSeconds) setClockText("syfe-dash-clock-shape-s", c.ss);
+            const pEl = document.getElementById("syfe-dash-clock-shape-p");
+            if (pEl) { pEl.textContent = c.period; pEl.style.display = c.period ? "" : "none"; }
+            break;
+        }
+        case "orbit": {
+            const minEl = document.getElementById("syfe-dash-clock-orbit-min");
+            const secEl = document.getElementById("syfe-dash-clock-orbit-sec");
+            if (minEl) minEl.setAttribute("transform", `rotate(${((c.minute + c.second / 60) * 6).toFixed(2)} 50 50)`);
+            if (secEl) secEl.setAttribute("transform", `rotate(${(c.second * 6).toFixed(2)} 50 50)`);
+            setClockText("syfe-dash-clock-orbit-p", c.period);
+            setClockText("syfe-dash-clock-orbit-h", c.hh);
+            setClockText("syfe-dash-clock-orbit-m", c.mm);
+            break;
+        }
+    }
 }
 
 function ensureClockTicker(): void {
     if (clockTimer) return;
     clockTimer = window.setInterval(() => {
         const root = document.querySelector(".syfe-dash-clock");
-        const timeEl = document.getElementById("syfe-dash-clock-time");
-        const dateEl = document.getElementById("syfe-dash-clock-date");
-        const greetEl = document.getElementById("syfe-dash-clock-greet");
         if (!root) {
             window.clearInterval(clockTimer);
             clockTimer = 0;
             return;
         }
         const cfg = loadDashClockCfg();
-        const c = clockParts();
-        if (timeEl) timeEl.textContent = c.time;
-        if (dateEl) dateEl.textContent = c.date;
-        if (greetEl) greetEl.textContent = c.greeting;
-        if (cfg.face === "analog") updateAnalogHands(c.h, c.m, c.s, cfg);
+        const c = clockParts(cfg);
+        updateClockFace(cfg, c);
+        const dateEl = document.getElementById("syfe-dash-clock-date");
+        if (dateEl) {
+            const dateText = formatDashClockDate(c.d, cfg);
+            if (dateText) dateEl.textContent = dateText;
+            dateEl.style.display = dateText ? "" : "none";
+        }
+        const greetEl = document.getElementById("syfe-dash-clock-greet");
+        if (greetEl) {
+            const greetText = dashGreeting(c.h24, cfg);
+            if (greetText) greetEl.textContent = greetText;
+            greetEl.style.display = greetText ? "" : "none";
+        }
     }, 1000);
 }
 
@@ -1635,6 +1877,55 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     });
 }
 
+function openClockSettingsDialog(plugin: any): void {
+    const cur = loadDashClockCfg();
+    const dlg = new Dialog({
+        title: "时钟设置",
+        width: "460px",
+        content: `<div class="b3-dialog__content syfe-clock-settings">
+            <label class="syfe-clock-setting"><span>表盘</span><select class="b3-select" id="syfe-clock-set-face">${DASH_CLOCK_FACES.map(f => `<option value="${f}"${f === cur.face ? " selected" : ""}>${DASH_CLOCK_FACE_LABELS[f]}</option>`).join("")}</select></label>
+            <label class="syfe-clock-setting"><span>日期格式</span><select class="b3-select" id="syfe-clock-set-date">${DASH_CLOCK_DATE_MODES.map(m => `<option value="${m}"${m === cur.dateMode ? " selected" : ""}>${DASH_CLOCK_DATE_LABELS[m]}</option>`).join("")}</select></label>
+            <label class="syfe-clock-setting" id="syfe-clock-set-custom-row"><span>自定义格式</span><input class="b3-text-field fn__flex-1" id="syfe-clock-set-format" placeholder="YYYY-MM-DD HH:mm" value="${esc(cur.dateFormat)}"></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-clock-set-hour12"${cur.hour12 ? " checked" : ""}><span>12 小时制</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-clock-set-seconds"${cur.showSeconds ? " checked" : ""}><span>显示秒</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-clock-set-greeting"${cur.showGreeting ? " checked" : ""}><span>显示问候语</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-clock-set-playful"${cur.playfulGreetings ? " checked" : ""}><span>俏皮问候语（共 6 个时段随机稳定轮换）</span></label>
+            <label class="syfe-clock-setting"><span>问候语覆盖</span><input class="b3-text-field fn__flex-1" id="syfe-clock-set-text" placeholder="留空使用默认问候" value="${esc(cur.greetingText)}"></label>
+            <div class="syfe-clock-setting-actions">
+                <button class="b3-button b3-button--outline" id="syfe-clock-set-save">保存</button>
+                <button class="b3-button b3-button--cancel" id="syfe-clock-set-cancel">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const dateSel = root.querySelector("#syfe-clock-set-date") as HTMLSelectElement;
+    const customRow = root.querySelector("#syfe-clock-set-custom-row") as HTMLElement;
+    const syncCustom = () => { customRow.style.display = dateSel.value === "custom" ? "" : "none"; };
+    dateSel.addEventListener("change", syncCustom);
+    syncCustom();
+    const apply = (read: boolean): DashClockCfg => {
+        const next: DashClockCfg = {
+            face: (root.querySelector("#syfe-clock-set-face") as HTMLSelectElement).value as DashClockFace,
+            hour12: (root.querySelector("#syfe-clock-set-hour12") as HTMLInputElement).checked,
+            showSeconds: (root.querySelector("#syfe-clock-set-seconds") as HTMLInputElement).checked,
+            dateMode: dateSel.value as DashClockDateMode,
+            dateFormat: (root.querySelector("#syfe-clock-set-format") as HTMLInputElement).value,
+            showGreeting: (root.querySelector("#syfe-clock-set-greeting") as HTMLInputElement).checked,
+            greetingText: (root.querySelector("#syfe-clock-set-text") as HTMLInputElement).value,
+            playfulGreetings: (root.querySelector("#syfe-clock-set-playful") as HTMLInputElement).checked,
+        };
+        if (read) saveDashClockCfg(next);
+        return next;
+    };
+    root.querySelector("#syfe-clock-set-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-clock-set-save")?.addEventListener("click", () => {
+        apply(true);
+        dlg.destroy();
+        rerenderDashboardSection(plugin);
+        ensureClockTicker();
+    });
+}
+
 /** 「今日概览」内的点击：最近修改一行 → 打开对应文档。 */
 export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
     if (handleHearthExtraClick(e, plugin)) return true;
@@ -1643,12 +1934,18 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
         const action = actionEl.dataset.dashAction || "";
         if (action === "clock-face" || action === "clock-hour12" || action === "clock-seconds") {
             const cfg = loadDashClockCfg();
-            if (action === "clock-face") cfg.face = cfg.face === "analog" ? "digital" : "analog";
-            else if (action === "clock-hour12") cfg.hour12 = !cfg.hour12;
+            if (action === "clock-face") {
+                const idx = DASH_CLOCK_FACES.indexOf(cfg.face);
+                cfg.face = DASH_CLOCK_FACES[(idx + 1) % DASH_CLOCK_FACES.length];
+            } else if (action === "clock-hour12") cfg.hour12 = !cfg.hour12;
             else cfg.showSeconds = !cfg.showSeconds;
             saveDashClockCfg(cfg);
             rerenderDashboardSection(plugin);
             ensureClockTicker();
+            return true;
+        }
+        if (action === "clock-settings") {
+            openClockSettingsDialog(plugin);
             return true;
         }
         if (action === "panel-add") {
