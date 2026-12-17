@@ -127,6 +127,8 @@ const LS = {
     embedImgFit: "syfe-extra-embed-img-fit-v1",
     embedImgAnchor: "syfe-extra-embed-img-anchor-v1",
     embedZoom: "syfe-extra-embed-zoom-v1",
+    launchpad: "syfe-extra-launchpad-v1",
+    launchpadCols: "syfe-extra-launchpad-cols-v1",
     slideshowPath: "syfe-extra-slideshow-path-v1",
     slideshowMode: "syfe-extra-slideshow-mode-v1",
     slideshowImages: "syfe-extra-slideshow-images-v1",
@@ -358,6 +360,105 @@ function webHTML(): string {
         <button class="b3-button b3-button--text" data-extra-action="open-url" data-url="${escAttr(url)}">打开</button>
     </div>
     <div id="syfe-extra-web" class="syfe-extra-web">${url ? `<iframe src="${escAttr(url)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerpolicy="no-referrer"></iframe>` : `<div class="syfe-start__dash-empty">输入网址后点击加载嵌入网页</div>`}</div>`;
+}
+
+type LaunchpadKind = "link" | "note" | "command" | "folder";
+interface LaunchpadItem {
+    id: string;
+    label: string;
+    kind: LaunchpadKind;
+    value: string;
+    color: string;
+    colSpan: number;
+    rowSpan: number;
+}
+const LAUNCHPAD_KINDS: Array<[LaunchpadKind, string]> = [
+    ["link", "链接"],
+    ["note", "笔记"],
+    ["command", "命令"],
+    ["folder", "文件夹"],
+];
+const LAUNCHPAD_COLORS: Array<[string, string]> = [
+    ["default", "默认"],
+    ["blue", "蓝色"],
+    ["green", "绿色"],
+    ["orange", "橙色"],
+    ["purple", "紫色"],
+    ["red", "红色"],
+];
+const LAUNCHPAD_COLS = [3, 4, 6];
+let launchpadEditingId = "";
+
+function readLaunchpadItems(): LaunchpadItem[] {
+    try {
+        const raw = JSON.parse(readLS(LS.launchpad, "[]") || "[]");
+        if (!Array.isArray(raw)) return [];
+        return raw.filter((x: any) => x && typeof x === "object" && x.value).map((x: any, i: number) => ({
+            id: String(x.id || `lp-${i}`),
+            label: String(x.label || x.value || "入口"),
+            kind: (["link", "note", "command", "folder"].includes(x.kind) ? x.kind : "link") as LaunchpadKind,
+            value: String(x.value || ""),
+            color: LAUNCHPAD_COLORS.some(([c]) => c === x.color) ? String(x.color) : "default",
+            colSpan: Math.max(1, Math.min(4, Number(x.colSpan) || 1)),
+            rowSpan: Math.max(1, Math.min(2, Number(x.rowSpan) || 1)),
+        }));
+    } catch {
+        return [];
+    }
+}
+
+function writeLaunchpadItems(items: LaunchpadItem[]): void {
+    writeLS(LS.launchpad, JSON.stringify(items));
+}
+
+function launchpadInnerHTML(editingItem?: LaunchpadItem): string {
+    const items = readLaunchpadItems();
+    const colsRaw = Number(readLS(LS.launchpadCols, "4"));
+    const cols = LAUNCHPAD_COLS.includes(colsRaw) ? colsRaw : 4;
+    const formOpen = !!editingItem;
+    const kindIcon = (kind: string) => kind === "link" ? "🔗" : kind === "command" ? "⌘" : kind === "folder" ? "📁" : "📝";
+    const grid = items.length
+        ? items.map(it => `<div class="syfe-extra-lp-item syfe-extra-lp-item--${escAttr(it.color)}" style="grid-column:span ${it.colSpan};grid-row:span ${it.rowSpan}" data-lp-item="${escAttr(it.id)}" title="${escAttr(it.value)}">
+            <button type="button" class="syfe-extra-lp-main" data-extra-action="launchpad-run" data-id="${escAttr(it.id)}">
+                <span class="syfe-extra-lp-icon">${kindIcon(it.kind)}</span>
+                <span class="syfe-extra-lp-label">${esc(it.label || it.value)}</span>
+            </button>
+            <span class="syfe-extra-lp-ops">
+                <button type="button" class="syfe-extra-lp-op" data-extra-action="launchpad-edit" data-id="${escAttr(it.id)}" title="编辑">✎</button>
+                <button type="button" class="syfe-extra-lp-op" data-extra-action="launchpad-delete" data-id="${escAttr(it.id)}" title="删除">×</button>
+            </span>
+        </div>`).join("")
+        : `<div class="syfe-start__dash-empty syfe-extra-lp-empty">还没有快捷入口，点击「＋ 添加入口」创建链接、笔记、命令或文件夹。</div>`;
+    const edit = editingItem;
+    return `<div class="syfe-extra-lp-bar">
+        <span class="syfe-start__dash-time">${items.length} 个入口</span>
+        <span class="fn__flex-1"></span>
+        <label class="syfe-extra-lp-cols">网格列数
+            <select class="b3-select" data-extra-field="launchpadCols">${LAUNCHPAD_COLS.map(n => `<option value="${n}"${n === cols ? " selected" : ""}>${n} 列</option>`).join("")}</select>
+        </label>
+        <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="launchpad-add-toggle">${formOpen ? "收起表单" : "＋ 添加入口"}</button>
+    </div>
+    <div class="syfe-extra-lp-form" id="syfe-extra-lp-form"${formOpen ? "" : " hidden"}>
+        <input class="b3-text-field" data-extra-field="lpLabel" placeholder="显示标签（留空用目标值）" value="${escAttr(edit?.label || "")}">
+        <select class="b3-select" data-extra-field="lpKind">${LAUNCHPAD_KINDS.map(([id, label]) => `<option value="${id}"${edit?.kind === id ? " selected" : ""}>${label}</option>`).join("")}</select>
+        <input class="b3-text-field fn__flex-1" data-extra-field="lpValue" placeholder="URL / 笔记路径或块 ID / 命令 langKey / 文件夹路径" value="${escAttr(edit?.value || "")}">
+        <select class="b3-select" data-extra-field="lpColor">${LAUNCHPAD_COLORS.map(([id, label]) => `<option value="${id}"${(edit?.color || "default") === id ? " selected" : ""}>${label}</option>`).join("")}</select>
+        <label>列宽 <select class="b3-select" data-extra-field="lpColSpan">${[1, 2, 3, 4].map(n => `<option value="${n}"${(edit?.colSpan || 1) === n ? " selected" : ""}>${n}</option>`).join("")}</select></label>
+        <label>行高 <select class="b3-select" data-extra-field="lpRowSpan">${[1, 2].map(n => `<option value="${n}"${(edit?.rowSpan || 1) === n ? " selected" : ""}>${n}</option>`).join("")}</select></label>
+        <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="launchpad-save">${edit ? "保存修改" : "保存入口"}</button>
+        <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="launchpad-cancel">取消</button>
+    </div>
+    <div class="syfe-extra-lp-grid" style="--lp-cols:${cols}">${grid}</div>`;
+}
+
+function launchpadHTML(): string {
+    return `<div id="syfe-extra-launchpad" class="syfe-extra-launchpad">${launchpadInnerHTML()}</div>`;
+}
+
+function rerenderLaunchpadCard(plugin: any): void {
+    void plugin;
+    const editing = launchpadEditingId ? readLaunchpadItems().find(it => it.id === launchpadEditingId) : undefined;
+    setHTML("syfe-extra-launchpad", launchpadInnerHTML(editing));
 }
 
 function fileviewHTML(): string {
@@ -1118,6 +1219,7 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "jira": return jiraCardInnerHTML();
         case "web": return webHTML();
         case "fileview": return fileviewHTML();
+        case "launchpad": return launchpadHTML();
         case "embed": return embedHTML();
         case "slideshow": return slideshowHTML();
         case "templates": return templatesHTML();
@@ -2066,6 +2168,11 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     else if (key === "marketSymbols") writeLS(FEED_LS.marketSymbols, field.value);
     else if (key === "marketView") { writeLS(FEED_LS.marketView, field.value); rerenderMarketFromCache(); }
     else if (key === "marketHoldings") { writeLS(FEED_LS.marketHoldings, field.value); rerenderMarketFromCache(); }
+    else if (key === "launchpadCols") {
+        writeLS(LS.launchpadCols, field.value);
+        const grid = document.querySelector("#syfe-extra-launchpad .syfe-extra-lp-grid") as HTMLElement | null;
+        if (grid) grid.style.setProperty("--lp-cols", field.value);
+    }
     else if (key === "icsUrl") writeLS(FEED_LS.icsUrl, field.value);
     else if (key === "webUrl") writeLS(LS.webUrl, field.value);
     else if (key === "fileviewPath") writeLS(LS.fileviewPath, field.value);
@@ -2337,6 +2444,104 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "slideshow-start") {
         void startSlideshow();
+        return true;
+    }
+    if (action === "launchpad-add-toggle") {
+        const form = document.getElementById("syfe-extra-lp-form") as HTMLElement | null;
+        const isOpen = !!form && !form.hidden;
+        if (!isOpen) {
+            launchpadEditingId = "";
+            rerenderLaunchpadCard(plugin);
+            const f2 = document.getElementById("syfe-extra-lp-form") as HTMLElement | null;
+            if (f2) {
+                f2.hidden = false;
+                const btn = document.querySelector("#syfe-extra-launchpad [data-extra-action=launchpad-add-toggle]");
+                if (btn) btn.textContent = "收起表单";
+                const labelInput = f2.querySelector("[data-extra-field=lpLabel]") as HTMLInputElement | null;
+                labelInput?.focus();
+            }
+        } else {
+            launchpadEditingId = "";
+            form.hidden = true;
+            const btn = document.querySelector("#syfe-extra-launchpad [data-extra-action=launchpad-add-toggle]");
+            if (btn) btn.textContent = "＋ 添加入口";
+        }
+        return true;
+    }
+    if (action === "launchpad-cancel") {
+        launchpadEditingId = "";
+        rerenderLaunchpadCard(plugin);
+        return true;
+    }
+    if (action === "launchpad-edit") {
+        const id = el.dataset.id || "";
+        if (id) {
+            launchpadEditingId = id;
+            rerenderLaunchpadCard(plugin);
+        }
+        return true;
+    }
+    if (action === "launchpad-delete") {
+        const id = el.dataset.id || "";
+        if (id) {
+            writeLaunchpadItems(readLaunchpadItems().filter(it => it.id !== id));
+            if (launchpadEditingId === id) launchpadEditingId = "";
+            rerenderLaunchpadCard(plugin);
+        }
+        return true;
+    }
+    if (action === "launchpad-save") {
+        const root = document.getElementById("syfe-extra-lp-form");
+        if (!root) return true;
+        const val = (name: string) => {
+            const f = root.querySelector(`[data-extra-field="${name}"]`) as HTMLInputElement | HTMLSelectElement | null;
+            return (f?.value || "").trim();
+        };
+        const value = val("lpValue");
+        if (!value) {
+            showMessage("请填写入口目标（URL / 笔记路径 / 命令 / 文件夹）", 2500, "info");
+            return true;
+        }
+        const items = readLaunchpadItems();
+        const prev = launchpadEditingId ? items.find(it => it.id === launchpadEditingId) : undefined;
+        const item: LaunchpadItem = {
+            id: prev?.id || `lp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            label: val("lpLabel") || value,
+            kind: (["link", "note", "command", "folder"].includes(val("lpKind")) ? val("lpKind") : "link") as LaunchpadKind,
+            value,
+            color: LAUNCHPAD_COLORS.some(([c]) => c === val("lpColor")) ? val("lpColor") : "default",
+            colSpan: Math.max(1, Math.min(4, Number(val("lpColSpan")) || 1)),
+            rowSpan: Math.max(1, Math.min(2, Number(val("lpRowSpan")) || 1)),
+        };
+        if (prev) Object.assign(prev, item);
+        else items.push(item);
+        writeLaunchpadItems(items);
+        launchpadEditingId = "";
+        rerenderLaunchpadCard(plugin);
+        showMessage(prev ? "已保存快捷入口" : "已添加快捷入口", 1600, "info");
+        return true;
+    }
+    if (action === "launchpad-run") {
+        const id = el.dataset.id || "";
+        const item = readLaunchpadItems().find(it => it.id === id);
+        if (!item) return true;
+        try {
+            if (item.kind === "link") {
+                let url = item.value;
+                if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = `https://${url}`;
+                if (typeof plugin?.openUrl === "function") plugin.openUrl(url);
+                else window.open(url, "_blank", "noopener");
+            } else if (item.kind === "command") {
+                void Promise.resolve(runPluginCommand(plugin, item.value)).then(ok => {
+                    if (!ok) showMessage(`命令「${item.label}」不可执行`, 3000, "error");
+                });
+            } else {
+                if (typeof plugin?.openFile === "function") plugin.openFile(item.value);
+                else showMessage(`无法打开：${item.value}`, 2500, "error");
+            }
+        } catch (err) {
+            showMessage(`打开失败：${(err as Error)?.message || err}`, 3000, "error");
+        }
         return true;
     }
     if (action === "embed-load") {
