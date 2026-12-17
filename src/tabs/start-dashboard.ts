@@ -1335,12 +1335,25 @@ interface DashPanelAppearance {
     cardOpacity: number;
     cardBlur: number;
     cardRadius: number;
+    /** 顶部横幅下缘渐隐到页面 */
+    bannerFade: boolean;
+    /** 顶部横幅横向铺满视口（edge-to-edge） */
+    bannerFullWidth: boolean;
+    /** 动态天空缓慢漂移 */
+    skyDrift: boolean;
+    /** 锁在一屏内，卡片内部滚动 */
+    fitPage: boolean;
+    /** 窄于阈值时重排为单列 */
+    mobileStack: boolean;
+    /** 窄屏阈值（面板实测宽度，px） */
+    narrowBelow: number;
 }
 const DEFAULT_DASH_APPEARANCE: DashPanelAppearance = {
     bgMode: "none", bgColor: "#1f2937", bgUrl: "", bgOpacity: 0.35, bgBlur: 0,
     bannerMode: false, bannerHeight: 180, wallpaperStyle: "classic",
     design: "classic", accent: "#4c8bff", terminalScheme: "green", title: "", titleIcon: "", compact: false,
     skyStyle: "live", cardOpacity: 1, cardBlur: 0, cardRadius: 8,
+    bannerFade: true, bannerFullWidth: false, skyDrift: true, fitPage: false, mobileStack: true, narrowBelow: 700,
 };
 
 function normalizeDashAppearance(raw: any): DashPanelAppearance {
@@ -1372,6 +1385,12 @@ function normalizeDashAppearance(raw: any): DashPanelAppearance {
         cardOpacity: num(raw?.cardOpacity, DEFAULT_DASH_APPEARANCE.cardOpacity, 0.3, 1),
         cardBlur: num(raw?.cardBlur, DEFAULT_DASH_APPEARANCE.cardBlur, 0, 24),
         cardRadius: num(raw?.cardRadius, DEFAULT_DASH_APPEARANCE.cardRadius, 0, 28),
+        bannerFade: raw?.bannerFade !== false,
+        bannerFullWidth: raw?.bannerFullWidth === true,
+        skyDrift: raw?.skyDrift !== false,
+        fitPage: raw?.fitPage === true,
+        mobileStack: raw?.mobileStack !== false,
+        narrowBelow: Math.round(num(raw?.narrowBelow, DEFAULT_DASH_APPEARANCE.narrowBelow, 320, 1400)),
     };
 }
 
@@ -1425,7 +1444,8 @@ function dashBgLayerHTML(ap: DashPanelAppearance): string {
         css = `background-image:url("${url}");background-size:cover;background-position:center;background-repeat:no-repeat;`;
     }
     const blur = ap.bgBlur > 0 ? `filter:blur(${ap.bgBlur}px);transform:scale(1.06);` : "";
-    return `<div class="syfe-dash-bg${ap.bannerMode ? " is-banner" : ""}" aria-hidden="true"><div class="syfe-dash-bg__layer ${cls}" style="${css}opacity:${ap.bgOpacity};${blur}"></div></div>`;
+    const bannerCls = ap.bannerMode ? ` is-banner${ap.bannerFade ? " has-fade" : ""}${ap.bannerFullWidth ? " is-banner-full" : ""}` : "";
+    return `<div class="syfe-dash-bg${bannerCls}" aria-hidden="true"><div class="syfe-dash-bg__layer ${cls}" style="${css}opacity:${ap.bgOpacity};${blur}"></div></div>`;
 }
 
 interface DashLayoutItem {
@@ -1439,6 +1459,16 @@ interface DashLayoutItem {
     views?: string[];
     /** 当前激活的视图 key；缺省为主 key */
     activeView?: string;
+    /** 多视图切换器位置 / 形态 / 自动轮换秒数 / 滑动切换 */
+    viewSwitcher?: "header" | "corner" | "hidden";
+    viewStyle?: "tabs" | "dots" | "select";
+    viewRotate?: number;
+    viewSwipe?: boolean;
+    /** 窄屏（移动端）卡片覆写 */
+    narrowHidden?: boolean;
+    narrowOrder?: number;
+    narrowHeight?: number;
+    narrowCollapsed?: boolean;
 }
 
 interface DashCardDef {
@@ -1650,6 +1680,16 @@ function normalizeLayoutItems(saved: any): DashLayoutItem[] {
         const next: DashLayoutItem = {key, hidden: item?.hidden === true, wide, pinned: item?.pinned === true};
         if (views.length > 1) next.views = views;
         if (activeView !== key) next.activeView = activeView;
+        if (views.length > 1) {
+            if (item?.viewSwitcher === "corner" || item?.viewSwitcher === "hidden") next.viewSwitcher = item.viewSwitcher;
+            if (item?.viewStyle === "dots" || item?.viewStyle === "select") next.viewStyle = item.viewStyle;
+            if (Number.isFinite(Number(item?.viewRotate)) && Number(item.viewRotate) >= 3) next.viewRotate = Math.min(120, Math.round(Number(item.viewRotate)));
+            if (item?.viewSwipe === true) next.viewSwipe = true;
+        }
+        if (item?.narrowHidden === true) next.narrowHidden = true;
+        if (Number.isFinite(Number(item?.narrowOrder))) next.narrowOrder = Math.max(0, Math.min(999, Math.round(Number(item.narrowOrder))));
+        if (Number.isFinite(Number(item?.narrowHeight)) && Number(item.narrowHeight) >= 60) next.narrowHeight = Math.min(1400, Math.round(Number(item.narrowHeight)));
+        if (item?.narrowCollapsed === true) next.narrowCollapsed = true;
         out.push(next);
     }
     for (const def of DASH_CARD_DEFS) {
@@ -1808,6 +1848,7 @@ function rerenderDashboardSection(plugin?: any): void {
     section.replaceWith(next);
     const dash = next.querySelector(".syfe-start__dash") as HTMLElement | null;
     if (dash) applyFreeLayout(dash, loadFreeState());
+    syncDashNarrow(document);
     void refreshHearthExtraCards(plugin);
 }
 
@@ -1921,8 +1962,27 @@ function saveDashLayoutFromDom(): void {
                 wide: card.dataset.wide === "true",
                 pinned: card.dataset.pinned === "true",
             };
-            if (views.length > 1) item.views = views;
+            if (views.length > 1) {
+                item.views = views;
+                const vsPos = card.dataset.viewSwitcher;
+                if (vsPos === "corner" || vsPos === "hidden") item.viewSwitcher = vsPos;
+                const vsStyle = card.dataset.viewStyle;
+                if (vsStyle === "dots" || vsStyle === "select") item.viewStyle = vsStyle;
+                const rot = Number(card.dataset.viewRotate || 0);
+                if (Number.isFinite(rot) && rot >= 3) item.viewRotate = Math.min(120, Math.round(rot));
+                if (card.dataset.viewSwipe === "true") item.viewSwipe = true;
+            }
             if (activeView && activeView !== key && views.includes(activeView)) item.activeView = activeView;
+            if (card.dataset.narrowHidden === "true") item.narrowHidden = true;
+            if (card.dataset.narrowOrder !== undefined && card.dataset.narrowOrder !== "") {
+                const ord = Number(card.dataset.narrowOrder);
+                if (Number.isFinite(ord)) item.narrowOrder = Math.max(0, Math.min(999, Math.round(ord)));
+            }
+            if (card.dataset.narrowHeight !== undefined && card.dataset.narrowHeight !== "") {
+                const nh = Number(card.dataset.narrowHeight);
+                if (Number.isFinite(nh) && nh >= 60) item.narrowHeight = Math.min(1400, Math.round(nh));
+            }
+            if (card.dataset.narrowCollapsed === "true") item.narrowCollapsed = true;
             return item;
         })
         .filter(item => !!item.key);
@@ -1969,15 +2029,35 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
     }
     if (cs?.blur !== undefined) styleBits.push(`--syfe-dash-card-blur:${cs.blur}px;`);
     if (cs?.radius !== undefined) styleBits.push(`--syfe-dash-card-radius:${cs.radius}px;`);
+    if (item.narrowOrder !== undefined) styleBits.push(`--syfe-narrow-order:${item.narrowOrder};`);
+    if (item.narrowHeight !== undefined) styleBits.push(`--syfe-narrow-height:${item.narrowHeight}px;`);
     const styleAttr = styleBits.length ? ` style="${styleBits.join("")}"` : "";
-    const viewsAttr = attached.length > 1 ? ` data-dash-views="${esc(attached.join(","))}"` : "";
-    const switcher = attached.length > 1
-        ? `<div class="syfe-dash-card-views">${attached.map(k => {
-            const vd = byKey.get(k);
-            return `<button type="button" class="syfe-dash-viewtab${k === activeKey ? " is-active" : ""}" data-dash-action="dash-card-view" data-view-key="${esc(k)}" title="切换到「${esc(vd?.title || k)}」">${esc(vd?.title || k)}</button>`;
-        }).join("")}</div>`
-        : "";
-    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}${styleBits.length ? " has-card-style" : ""}${pinned ? " is-pinned" : ""}${attached.length > 1 ? " has-card-views" : ""}" data-dash-card="${esc(def.key)}" data-dash-active-view="${esc(activeKey)}"${viewsAttr} data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" data-pinned="${pinned ? "true" : "false"}" draggable="false"${styleAttr}>
+    const viewExtra = attached.length > 1;
+    const vsPos = item.viewSwitcher === "corner" || item.viewSwitcher === "hidden" ? item.viewSwitcher : "header";
+    const vsStyle = item.viewStyle === "dots" || item.viewStyle === "select" ? item.viewStyle : "tabs";
+    const viewsAttr = viewExtra ? ` data-dash-views="${esc(attached.join(","))}" data-view-switcher="${esc(vsPos)}" data-view-style="${esc(vsStyle)}"${item.viewRotate ? ` data-view-rotate="${item.viewRotate}"` : ""}${item.viewSwipe ? ` data-view-swipe="true"` : ""}` : "";
+    const viewBtnHTML = (k: string) => {
+        const vd = byKey.get(k);
+        const label = esc(vd?.title || k);
+        const active = k === activeKey;
+        if (vsStyle === "dots") {
+            return `<button type="button" class="syfe-dash-viewdot${active ? " is-active" : ""}" data-dash-action="dash-card-view" data-view-key="${esc(k)}" title="切换到「${label}」" aria-label="${label}"></button>`;
+        }
+        return `<button type="button" class="syfe-dash-viewtab${active ? " is-active" : ""}" data-dash-action="dash-card-view" data-view-key="${esc(k)}" title="切换到「${label}」">${label}</button>`;
+    };
+    let switcher = "";
+    if (viewExtra && vsPos !== "hidden") {
+        if (vsStyle === "select") {
+            switcher = `<div class="syfe-dash-card-views is-select${vsPos === "corner" ? " is-corner" : ""}"><select class="b3-select syfe-dash-viewselect" data-dash-view-select="${esc(def.key)}" title="切换卡片视图">${attached.map(k => {
+                const vd = byKey.get(k);
+                return `<option value="${esc(k)}"${k === activeKey ? " selected" : ""}>${esc(vd?.title || k)}</option>`;
+            }).join("")}</select></div>`;
+        } else {
+            switcher = `<div class="syfe-dash-card-views is-${vsStyle}${vsPos === "corner" ? " is-corner" : ""}" data-view-bar="${esc(vsPos)}">${attached.map(viewBtnHTML).join("")}</div>`;
+        }
+    }
+    const narrowCls = `${item.narrowHidden ? " is-narrow-hidden" : ""}${item.narrowCollapsed ? " is-narrow-collapsed" : ""}${item.narrowHeight !== undefined ? " has-narrow-height" : ""}`;
+    return `<div class="syfe-start__dash-card${wide ? " syfe-start__dash-card--wide" : ""}${styleBits.length ? " has-card-style" : ""}${pinned ? " is-pinned" : ""}${viewExtra ? " has-card-views" : ""}${narrowCls}" data-dash-card="${esc(def.key)}" data-dash-active-view="${esc(activeKey)}"${viewsAttr} data-hidden="${hidden ? "true" : "false"}" data-wide="${wide ? "true" : "false"}" data-pinned="${pinned ? "true" : "false"}"${item.narrowHidden ? ` data-narrow-hidden="true"` : ""}${item.narrowOrder !== undefined ? ` data-narrow-order="${item.narrowOrder}"` : ""}${item.narrowHeight !== undefined ? ` data-narrow-height="${item.narrowHeight}"` : ""}${item.narrowCollapsed ? ` data-narrow-collapsed="true"` : ""} draggable="false"${styleAttr}>
         <div class="syfe-dash-card-tools">
             <span class="syfe-dash-card-drag" title="拖动卡片调整顺序（自由画布下可拖动定位）">⠿</span>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-up" title="上移">↑</button>
@@ -1985,12 +2065,14 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-wide" title="切换单列 / 双列宽度">${wide ? "常规" : "加宽"}</button>
             <button type="button" class="b3-button b3-button--text syfe-dash-pin${pinned ? " is-active" : ""}" data-dash-action="dash-pin" title="${pinned ? "取消固定" : "固定到顶部并保持可见"}">${pinned ? "📌" : "📍"}</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-style" title="自定义这张卡的背景 / 毛玻璃 / 圆角">🎨</button>
+            <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-narrow" title="窄屏 / 移动端覆写：隐藏、排序、高度、默认折叠">📱</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-card-views" title="多视图：把其他卡片并入本卡片切换显示">🗂</button>
             <button type="button" class="b3-button b3-button--text" data-dash-action="dash-hide" title="显示 / 隐藏卡片">${hidden ? "显示" : "隐藏"}</button>
         </div>
-        <div class="syfe-dash-card-head">${switcher}<div class="syfe-start__dash-title">${esc(activeDef.title)}${hint}</div></div>
+        <div class="syfe-dash-card-head">${switcher}<div class="syfe-start__dash-title">${esc(activeDef.title)}${hint}</div><button type="button" class="syfe-dash-narrow-expand" data-dash-action="narrow-expand" title="展开 / 收起这张卡片">▸ 展开</button></div>
         ${activeDef.body(plugin)}
         <span class="syfe-dash-card-resize" data-dash-resize title="自由画布下拖动调整宽度"></span>
+        <span class="syfe-dash-narrow-resize" data-dash-narrow-resize title="拖动调整窄屏卡片高度"></span>
     </div>`;
 }
 
@@ -2025,14 +2107,14 @@ export function startDashboardSectionHTML(plugin?: any): string {
     }, 30);
     const ap = activeDashAppearance();
     const bgHtml = dashBgLayerHTML(ap);
-    const sectionStyle = `--syfe-dash-card-alpha:${ap.cardOpacity};--syfe-dash-card-bg:color-mix(in srgb, var(--b3-theme-background, #ffffff) ${Math.round(ap.cardOpacity * 100)}%, transparent);--syfe-dash-card-blur:${ap.cardBlur}px;--syfe-dash-card-radius:${ap.cardRadius}px;--syfe-dash-banner-h:${ap.bannerHeight}px;--syfe-dash-accent:${ap.accent};`;
+    const sectionStyle = `--syfe-dash-card-alpha:${ap.cardOpacity};--syfe-dash-card-bg:color-mix(in srgb, var(--b3-theme-background, #ffffff) ${Math.round(ap.cardOpacity * 100)}%, transparent);--syfe-dash-card-blur:${ap.cardBlur}px;--syfe-dash-card-radius:${ap.cardRadius}px;--syfe-dash-banner-h:${ap.bannerHeight}px;--syfe-dash-accent:${ap.accent};--syfe-dash-narrow-below:${ap.narrowBelow}px;`;
     const iconRaw = ap.titleIcon.trim();
     const iconHtml = iconRaw
         ? (/^(https?:|data:|blob:|file:|assets\/|data\/assets\/|\/)/i.test(iconRaw)
             ? `<img class="syfe-dash-title-icon is-image" src="${esc(resolveDashBgImage(iconRaw))}" alt="">`
             : `<span class="syfe-dash-title-icon is-text">${esc(iconRaw)}</span>`)
         : `<svg><use xlink:href="#iconCalendar"></use></svg>`;
-    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}`;
+    const sectionClass = `syfe-start__section syfe-dash-section syfe-dash-design-${ap.design} syfe-dash-scheme-${ap.terminalScheme}${bgHtml ? " has-dash-bg" : ""}${ap.compact ? " is-compact" : ""}${ap.design === "terminal" ? " has-dash-bg" : ""}${ap.fitPage ? " is-fit-page" : ""}${ap.skyDrift ? " sky-drift" : ""}${ap.mobileStack ? " mobile-stack" : ""}${dashPhonePreview ? " is-phone-preview" : ""}`;
     return `<section class="${sectionClass}" data-section="dashboard" data-dash-design="${ap.design}" style="${sectionStyle}">
         ${bgHtml}
         <div class="syfe-start__section-head">
@@ -2045,6 +2127,7 @@ export function startDashboardSectionHTML(plugin?: any): string {
                 <button class="b3-button b3-button--text" data-dash-action="dash-appearance" title="背景壁纸与卡片毛玻璃外观">外观</button>
                 <button class="b3-button b3-button--text" data-dash-action="dash-backup" title="导出 / 导入面板配置">备份</button>
                 <button class="b3-button b3-button--text" data-dash-action="dash-wizard" title="根据当前库内容推荐卡片布局">向导</button>
+                <button class="b3-button b3-button--text${dashPhonePreview ? " is-active" : ""}" data-dash-action="dash-phone-preview" title="按手机宽度预览窄屏单列布局">${dashPhonePreview ? "退出预览" : "手机预览"}</button>
                 <button class="b3-button b3-button--text syfe-dash-free-btn" data-dash-action="layout-free" title="自由画布：卡片可任意拖拽定位">自由画布</button>
                 <button class="b3-button b3-button--text syfe-dash-layout-btn" data-dash-action="layout-toggle" title="调整卡片顺序与显隐">布局</button>
             </span>
@@ -2173,6 +2256,62 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
 }
 
 let activeDragKey = "";
+let dashPhonePreview = false;
+let dashSwipeState: {card: HTMLElement; x: number; y: number} | null = null;
+const dashRotateLast = new Map<string, number>();
+let dashRotateHooked = false;
+
+function syncDashNarrow(root: ParentNode = document): void {
+    root.querySelectorAll(".syfe-dash-section").forEach(sec => {
+        const dash = sec.querySelector(".syfe-start__dash") as HTMLElement | null;
+        if (!dash) return;
+        dashPhonePreview = sec.classList.contains("is-phone-preview");
+        const threshold = parseFloat(getComputedStyle(sec).getPropertyValue("--syfe-dash-narrow-below")) || 700;
+        const w = dash.clientWidth || sec.clientWidth || 0;
+        const auto = sec.classList.contains("mobile-stack") && w > 0 && w < threshold - 1;
+        const narrow = dashPhonePreview || auto;
+        dash.classList.toggle("is-narrow", narrow);
+        sec.classList.toggle("is-narrow-wrap", narrow);
+    });
+}
+
+function ensureDashRotationTicker(plugin?: any): void {
+    if (dashRotateHooked) return;
+    dashRotateHooked = true;
+    window.setInterval(() => {
+        if (document.hidden) return;
+        if (document.querySelector(".b3-dialog--open, .syfe-dash-card.is-free-dragging")) return;
+        const cards = Array.from(document.querySelectorAll(".syfe-start__dash-card[data-view-rotate]")) as HTMLElement[];
+        if (!cards.length) return;
+        const now = Date.now();
+        for (const card of cards) {
+            if (card.matches(":hover")) continue;
+            const interval = (Number(card.dataset.viewRotate) || 0) * 1000;
+            if (interval < 3000) continue;
+            const key = card.dataset.dashCard || "";
+            if (!key) continue;
+            const last = dashRotateLast.get(key);
+            if (last === undefined) {
+                dashRotateLast.set(key, now);
+                continue;
+            }
+            if (now - last < interval) continue;
+            dashRotateLast.set(key, now);
+            const views = (card.dataset.dashViews || "").split(",").filter(Boolean);
+            if (views.length < 2) continue;
+            const active = card.dataset.dashActiveView || views[0];
+            const next = views[(Math.max(0, views.indexOf(active)) + 1) % views.length];
+            const st = loadPanelsState();
+            const item = activeDashPanel(st).cards.find(c => c.key === key);
+            if (!item) continue;
+            if (next === key) delete item.activeView;
+            else item.activeView = next;
+            savePanelsState(st);
+            rerenderDashboardSection(plugin);
+            break;
+        }
+    }, 1000);
+}
 
 function clearDashDropMarks(root: ParentNode): void {
     root.querySelectorAll(".syfe-start__dash-card.is-drop-before, .syfe-start__dash-card.is-drop-after").forEach(card => {
@@ -2184,9 +2323,48 @@ function clearDashDropMarks(root: ParentNode): void {
 export function bindStartDashboardDrag(root: HTMLElement): void {
     const initialDash = root.querySelector(".syfe-start__dash") as HTMLElement | null;
     if (initialDash) applyFreeLayout(initialDash, loadFreeState());
+    window.setTimeout(() => syncDashNarrow(root), 0);
+    if (typeof ResizeObserver !== "undefined") {
+        try {
+            const ro = new ResizeObserver(() => syncDashNarrow(root));
+            ro.observe(root);
+        } catch { /* ignore */ }
+    }
     root.addEventListener("pointerdown", (e: PointerEvent) => {
         const target = e.target as HTMLElement | null;
-        if (!target || target.closest("button,input,select,textarea,a,[contenteditable='true']")) return;
+        if (!target || target.closest("button,input,select,textarea,a,[contenteditable='true']")) { dashSwipeState = null; return; }
+        const swipeCard = target.closest("[data-dash-card][data-view-swipe='true']") as HTMLElement | null;
+        dashSwipeState = swipeCard ? {card: swipeCard, x: e.clientX, y: e.clientY} : null;
+        const narrowHandle = target.closest("[data-dash-narrow-resize]") as HTMLElement | null;
+        if (narrowHandle) {
+            const nCard = narrowHandle.closest("[data-dash-card]") as HTMLElement | null;
+            const nDash = nCard?.closest(".syfe-start__dash") as HTMLElement | null;
+            if (!nCard || !nDash?.classList.contains("is-narrow")) return;
+            e.preventDefault();
+            const startY = e.clientY;
+            const startH = nCard.getBoundingClientRect().height;
+            const nKey = nCard.dataset.dashCard || "";
+            let nh = Math.round(startH);
+            nCard.classList.add("is-narrow-resizing", "has-narrow-height");
+            const onNarrowMove = (ev: PointerEvent) => {
+                nh = Math.max(60, Math.min(1400, Math.round(startH + ev.clientY - startY)));
+                nCard.style.setProperty("--syfe-narrow-height", `${nh}px`);
+            };
+            const onNarrowUp = () => {
+                window.removeEventListener("pointermove", onNarrowMove);
+                window.removeEventListener("pointerup", onNarrowUp);
+                nCard.classList.remove("is-narrow-resizing");
+                const st = loadPanelsState();
+                const item = activeDashPanel(st).cards.find(c => c.key === nKey);
+                if (item) {
+                    item.narrowHeight = nh;
+                    savePanelsState(st);
+                }
+            };
+            window.addEventListener("pointermove", onNarrowMove);
+            window.addEventListener("pointerup", onNarrowUp);
+            return;
+        }
         const resizeHandle = target.closest("[data-dash-resize]") as HTMLElement | null;
         if (resizeHandle) {
             const rCard = resizeHandle.closest("[data-dash-card]") as HTMLElement | null;
@@ -2245,6 +2423,29 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
         };
         window.addEventListener("pointermove", onMove);
         window.addEventListener("pointerup", onUp);
+    });
+    root.addEventListener("pointerup", (e: PointerEvent) => {
+        if (!dashSwipeState) return;
+        const {card, x, y} = dashSwipeState;
+        dashSwipeState = null;
+        const dx = e.clientX - x;
+        const dy = e.clientY - y;
+        if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.3) return;
+        const views = (card.dataset.dashViews || "").split(",").filter(Boolean);
+        if (views.length < 2) return;
+        const primary = card.dataset.dashCard || "";
+        const active = card.dataset.dashActiveView || views[0];
+        const idx = Math.max(0, views.indexOf(active));
+        const next = views[(idx + (dx < 0 ? 1 : -1) + views.length) % views.length];
+        const st = loadPanelsState();
+        const item = activeDashPanel(st).cards.find(c => c.key === primary);
+        if (!item) return;
+        if (next === primary) delete item.activeView;
+        else item.activeView = next;
+        savePanelsState(st);
+        dashRotateLast.set(primary, Date.now());
+        rerenderDashboardSection((window as any).syfePlugin);
+        if (next === "tasks") void loadDashboardTasks((window as any).syfePlugin);
     });
     root.addEventListener("dragstart", (e: DragEvent) => {
         const target = e.target as HTMLElement | null;
@@ -2311,6 +2512,8 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
 
 /** 今日概览内的输入事件：速记自动保存；查询卡输入即保存查询文本，回车运行。 */
 export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
+    ensureDashRotationTicker(plugin);
+    (window as any).syfePlugin = plugin || (window as any).syfePlugin;
     root.addEventListener("input", (e: Event) => {
         const target = e.target as HTMLElement | null;
         if (target && handleHearthExtraInput(target)) return;
@@ -2357,6 +2560,27 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     });
     root.addEventListener("change", (e: Event) => {
         const target = e.target as HTMLElement | null;
+        const viewSel = target?.closest?.("[data-dash-view-select]") as HTMLSelectElement | null;
+        if (viewSel) {
+            const primary = viewSel.dataset.dashViewSelect || "";
+            const viewKey = viewSel.value || "";
+            if (!primary || !viewKey) return;
+            const st = loadPanelsState();
+            const item = activeDashPanel(st).cards.find(c => c.key === primary);
+            if (item) {
+                const views = item.views && item.views.length ? item.views : [primary];
+                if (views.includes(viewKey)) {
+                    if (viewKey === primary) delete item.activeView;
+                    else item.activeView = viewKey;
+                    savePanelsState(st);
+                }
+            }
+            dashRotateLast.set(primary, Date.now());
+            rerenderDashboardSection(plugin);
+            if (viewKey === "tasks") void loadDashboardTasks(plugin);
+            if (viewKey === "calendar") void loadMiniMonthActivity();
+            return;
+        }
         const select = target?.closest?.("[data-dash-panel-select]") as HTMLSelectElement | null;
         if (!select) return;
         const st = loadPanelsState();
@@ -2470,6 +2694,13 @@ function openDashAppearanceDialog(plugin: any): void {
             <label class="syfe-clock-setting"><span>背景模糊</span><input type="range" id="syfe-dap-blur" min="0" max="24" value="${cur.bgBlur}"><span id="syfe-dap-blur-val">${cur.bgBlur}px</span></label>
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-banner"${cur.bannerMode ? " checked" : ""}><span>以顶部横幅显示（不铺满整个面板）</span></label>
             <label class="syfe-clock-setting"><span>横幅高度</span><input type="range" id="syfe-dap-bannerh" min="60" max="420" value="${cur.bannerHeight}"><span id="syfe-dap-bannerh-val">${cur.bannerHeight}px</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-bannerfade"${cur.bannerFade ? " checked" : ""}><span>横幅下缘渐隐到页面</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-bannerfull"${cur.bannerFullWidth ? " checked" : ""}><span>横幅左右铺满（edge-to-edge）</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-skydrift"${cur.skyDrift ? " checked" : ""}><span>动态天空缓慢漂移</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-fitpage"${cur.fitPage ? " checked" : ""}><span>锁定在一屏内（fit to page，卡片内部滚动）</span></label>
+            <div class="syfe-dap-sep">窄屏与移动端</div>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-mobilestack"${cur.mobileStack ? " checked" : ""}><span>窄屏时重排为单列（卡片全宽，按桌面阅读顺序）</span></label>
+            <label class="syfe-clock-setting"><span>窄屏阈值</span><input type="number" class="b3-text-field" id="syfe-dap-narrowbelow" min="320" max="1400" step="10" value="${cur.narrowBelow}" style="width:90px"><span>px</span></label>
             <div class="syfe-dap-sep">卡片毛玻璃</div>
             <label class="syfe-clock-setting"><span>卡片不透明度</span><input type="range" id="syfe-dap-cardopacity" min="30" max="100" value="${Math.round(cur.cardOpacity * 100)}"><span id="syfe-dap-cardopacity-val">${Math.round(cur.cardOpacity * 100)}%</span></label>
             <label class="syfe-clock-setting"><span>卡片模糊</span><input type="range" id="syfe-dap-cardblur" min="0" max="24" value="${cur.cardBlur}"><span id="syfe-dap-cardblur-val">${cur.cardBlur}px</span></label>
@@ -2542,6 +2773,12 @@ function openDashAppearanceDialog(plugin: any): void {
             cardOpacity: Number((root.querySelector("#syfe-dap-cardopacity") as HTMLInputElement).value) / 100,
             cardBlur: Number((root.querySelector("#syfe-dap-cardblur") as HTMLInputElement).value),
             cardRadius: Number((root.querySelector("#syfe-dap-cardradius") as HTMLInputElement).value),
+            bannerFade: (root.querySelector("#syfe-dap-bannerfade") as HTMLInputElement).checked,
+            bannerFullWidth: (root.querySelector("#syfe-dap-bannerfull") as HTMLInputElement).checked,
+            skyDrift: (root.querySelector("#syfe-dap-skydrift") as HTMLInputElement).checked,
+            fitPage: (root.querySelector("#syfe-dap-fitpage") as HTMLInputElement).checked,
+            mobileStack: (root.querySelector("#syfe-dap-mobilestack") as HTMLInputElement).checked,
+            narrowBelow: Number((root.querySelector("#syfe-dap-narrowbelow") as HTMLInputElement).value),
         });
         const st = loadPanelsState();
         activeDashPanel(st).appearance = next;
@@ -2704,6 +2941,21 @@ function openDashCardViewsDialog(plugin: any, primaryKey: string): void {
                 ${available.map(def => `<option value="${esc(def.key)}">${esc(def.title)}${def.hint ? ` · ${esc(def.hint)}` : ""}</option>`).join("") || `<option disabled>没有可合并的独立卡片</option>`}
             </select>
             <div class="syfe-clock-setting-hint">按住 Ctrl / Shift 可多选。合并后卡片的全部内容会作为可切换视图显示在本卡片内；取消已有视图会把它放回独立卡片。</div>
+            <div class="syfe-dap-sep">切换器</div>
+            <div class="syfe-dash-views-settings">
+                <label class="syfe-clock-setting"><span>位置</span><select class="b3-select" id="syfe-dcv-pos">
+                    <option value="header"${(item.viewSwitcher || "header") === "header" ? " selected" : ""}>卡头（默认）</option>
+                    <option value="corner"${item.viewSwitcher === "corner" ? " selected" : ""}>悬浮角落</option>
+                    <option value="hidden"${item.viewSwitcher === "hidden" ? " selected" : ""}>隐藏（仍可自动轮换 / 滑动）</option>
+                </select></label>
+                <label class="syfe-clock-setting"><span>形态</span><select class="b3-select" id="syfe-dcv-style">
+                    <option value="tabs"${(item.viewStyle || "tabs") === "tabs" ? " selected" : ""}>文字标签 tabs</option>
+                    <option value="dots"${item.viewStyle === "dots" ? " selected" : ""}>圆点 dots</option>
+                    <option value="select"${item.viewStyle === "select" ? " selected" : ""}>下拉菜单 select</option>
+                </select></label>
+                <label class="syfe-clock-setting"><span>自动轮换</span><input type="number" class="b3-text-field" id="syfe-dcv-rotate" min="0" max="120" step="1" style="width:76px" value="${item.viewRotate || 0}"><span>秒（0=关闭）</span></label>
+                <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcv-swipe"${item.viewSwipe ? " checked" : ""}><span>支持左右滑动切换视图</span></label>
+            </div>
             <div class="syfe-clock-setting-actions">
                 <button class="b3-button b3-button--text" id="syfe-dcv-save">保存</button>
                 <button class="b3-button b3-button--cancel" id="syfe-dcv-cancel">取消</button>
@@ -2755,16 +3007,82 @@ function openDashCardViewsDialog(plugin: any, primaryKey: string): void {
             }
             views.push(ak);
         }
-        if (views.length > 1) target.views = views;
-        else {
+        const vsPos = (root.querySelector("#syfe-dcv-pos") as HTMLSelectElement | null)?.value || "header";
+        const vsStyle = (root.querySelector("#syfe-dcv-style") as HTMLSelectElement | null)?.value || "tabs";
+        const vsRotate = Number((root.querySelector("#syfe-dcv-rotate") as HTMLInputElement | null)?.value || 0);
+        const vsSwipe = !!(root.querySelector("#syfe-dcv-swipe") as HTMLInputElement | null)?.checked;
+        if (views.length > 1) {
+            target.views = views;
+            if (vsPos === "corner" || vsPos === "hidden") target.viewSwitcher = vsPos; else delete target.viewSwitcher;
+            if (vsStyle === "dots" || vsStyle === "select") target.viewStyle = vsStyle; else delete target.viewStyle;
+            if (Number.isFinite(vsRotate) && vsRotate >= 3) target.viewRotate = Math.min(120, Math.round(vsRotate)); else delete target.viewRotate;
+            if (vsSwipe) target.viewSwipe = true; else delete target.viewSwipe;
+        } else {
             delete target.views;
             delete target.activeView;
+            delete target.viewSwitcher;
+            delete target.viewStyle;
+            delete target.viewRotate;
+            delete target.viewSwipe;
         }
         if (target.activeView && !views.includes(target.activeView)) delete target.activeView;
         savePanelsState(cur);
         dlg.destroy();
         rerenderDashboardSection(plugin);
     });
+}
+
+function openDashCardNarrowDialog(plugin: any, cardKey: string): void {
+    if (!cardKey) return;
+    const target = activeDashPanel().cards.find(c => c.key === cardKey);
+    if (!target) return;
+    const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
+    const def = byKey.get(cardKey);
+    const dlg = new Dialog({
+        title: `窄屏 / 移动端覆写 · ${def?.title || cardKey}`,
+        width: "430px",
+        content: `<div class="b3-dialog__content syfe-clock-settings syfe-dash-narrow-dialog">
+            <div class="syfe-clock-setting-hint">面板宽度小于「窄屏阈值」或点击「手机预览」时生效；不会改写桌面布局。</div>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcn-hidden"${target.narrowHidden ? " checked" : ""}><span>窄屏时隐藏这张卡片</span></label>
+            <label class="syfe-clock-setting"><span>窄屏排序</span><input type="number" class="b3-text-field" id="syfe-dcn-order" min="0" max="999" step="1" style="width:86px" placeholder="默认" value="${target.narrowOrder !== undefined ? target.narrowOrder : ""}"><span>数字越小越靠前</span></label>
+            <label class="syfe-clock-setting"><span>窄屏高度</span><input type="number" class="b3-text-field" id="syfe-dcn-height" min="60" max="1400" step="10" style="width:86px" placeholder="自动" value="${target.narrowHeight !== undefined ? target.narrowHeight : ""}"><span>px（留空自动；卡片内部滚动）</span></label>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcn-collapsed"${target.narrowCollapsed ? " checked" : ""}><span>窄屏时默认折叠为一行标题，点击「展开」才显示内容</span></label>
+            <div class="syfe-clock-setting-actions">
+                <button class="b3-button b3-button--outline" id="syfe-dcn-reset">清除覆写</button>
+                <button class="b3-button b3-button--text" id="syfe-dcn-save">保存</button>
+                <button class="b3-button b3-button--cancel" id="syfe-dcn-cancel">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const apply = (clear: boolean) => {
+        const st = loadPanelsState();
+        const item = activeDashPanel(st).cards.find(c => c.key === cardKey);
+        if (!item) return;
+        if (clear) {
+            delete item.narrowHidden;
+            delete item.narrowOrder;
+            delete item.narrowHeight;
+            delete item.narrowCollapsed;
+        } else {
+            const hidden = (root.querySelector("#syfe-dcn-hidden") as HTMLInputElement | null)?.checked === true;
+            const collapsed = (root.querySelector("#syfe-dcn-collapsed") as HTMLInputElement | null)?.checked === true;
+            const orderRaw = (root.querySelector("#syfe-dcn-order") as HTMLInputElement | null)?.value.trim() || "";
+            const heightRaw = (root.querySelector("#syfe-dcn-height") as HTMLInputElement | null)?.value.trim() || "";
+            const order = Number(orderRaw);
+            const height = Number(heightRaw);
+            if (hidden) item.narrowHidden = true; else delete item.narrowHidden;
+            if (collapsed) item.narrowCollapsed = true; else delete item.narrowCollapsed;
+            if (orderRaw !== "" && Number.isFinite(order)) item.narrowOrder = Math.max(0, Math.min(999, Math.round(order))); else delete item.narrowOrder;
+            if (heightRaw !== "" && Number.isFinite(height) && height >= 60) item.narrowHeight = Math.min(1400, Math.round(height)); else delete item.narrowHeight;
+        }
+        savePanelsState(st);
+        dlg.destroy();
+        rerenderDashboardSection(plugin);
+    };
+    root.querySelector("#syfe-dcn-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-dcn-save")?.addEventListener("click", () => apply(false));
+    root.querySelector("#syfe-dcn-reset")?.addEventListener("click", () => apply(true));
 }
 
 function openDashCardStyleDialog(plugin: any, cardKey: string): void {
@@ -3239,6 +3557,31 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             openDashCardViewsDialog(plugin, card?.dataset.dashCard || "");
             return true;
         }
+        if (action === "dash-card-narrow") {
+            const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
+            openDashCardNarrowDialog(plugin, card?.dataset.dashCard || "");
+            return true;
+        }
+        if (action === "narrow-expand") {
+            const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
+            if (card) {
+                const open = card.classList.toggle("is-narrow-open");
+                actionEl.textContent = open ? "▾ 收起" : "▸ 展开";
+                actionEl.classList.toggle("is-open", open);
+            }
+            return true;
+        }
+        if (action === "dash-phone-preview") {
+            const sec = actionEl.closest(".syfe-dash-section") as HTMLElement | null;
+            if (sec) {
+                dashPhonePreview = !dashPhonePreview;
+                sec.classList.toggle("is-phone-preview", dashPhonePreview);
+                actionEl.classList.toggle("is-active", dashPhonePreview);
+                actionEl.textContent = dashPhonePreview ? "退出预览" : "手机预览";
+                syncDashNarrow(document);
+            }
+            return true;
+        }
         if (action === "dash-card-view") {
             const card = actionEl.closest("[data-dash-card]") as HTMLElement | null;
             const primary = card?.dataset.dashCard || "";
@@ -3256,6 +3599,7 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
                 }
             }
             rerenderDashboardSection(plugin);
+            dashRotateLast.set(primary, Date.now());
             if (viewKey === "tasks") void loadDashboardTasks(plugin);
             if (viewKey === "calendar") void loadMiniMonthActivity();
             return true;
