@@ -3783,7 +3783,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         linterBtn.className = "b3-button b3-button--outline";
         linterBtn.textContent = "笔记格式化…";
         linterBtn.addEventListener("click", () => openLinterDialog(this as any));
-        addRow("openFiles", "笔记格式化（Linter）", "参考 Obsidian Linter 的规则化格式化：YAML frontmatter 空白/去重/排序、标题层级与空行、任务复选框、表格管道、数学块、脚注格式/排序、强调符号、代码围栏、换行与空行；规则可勾选并保存，先预览再写回当前笔记", linterBtn);
+        addRow("openFiles", "笔记格式化（Linter）", "参考 Obsidian Linter 的规则化格式化：YAML frontmatter 空白/去重/排序、标题层级与空行、任务复选框、表格管道、数学块、脚注格式/排序、强调符号、代码围栏、换行与空行，并支持自定义正则替换规则（按顺序应用、默认跳过代码块）；规则可勾选并保存，先预览再写回当前笔记", linterBtn);
 
         // 按功能合并进来的 Obsidian 缺失能力：都挂在文档工具里，不再单开模块
         const headingToolsBtn = document.createElement("button");
@@ -3820,13 +3820,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         metaBindBtn.className = "b3-button b3-button--outline";
         metaBindBtn.textContent = "元数据绑定…";
         metaBindBtn.addEventListener("click", () => void openMetaBindDialog(this));
-        addRow("openFiles", "元数据绑定", "解析笔记里的 INPUT[type:字段名] 声明，渲染成表单并写回 frontmatter；支持 text/textarea/number/toggle/date/select/slider，并提供字段声明生成器", metaBindBtn);
+        addRow("openFiles", "元数据绑定", "解析笔记里的 INPUT[type:字段名] 声明，渲染成表单并写回 frontmatter；支持 text/textarea/number/toggle/date/time/datetime/select/multiselect/slider/list（frontmatter 数组），并提供字段声明生成器", metaBindBtn);
 
         const pdfCenterBtn = document.createElement("button");
         pdfCenterBtn.className = "b3-button b3-button--outline";
         pdfCenterBtn.textContent = "PDF 标注与引用…";
         pdfCenterBtn.addEventListener("click", () => openPdfAnnotationDialog(this as any));
-        addRow("openFiles", "PDF 标注与引用", "合并 pdf-plus / pdf-studio：解析 Markdown 中的 PDF 页链接与选区引用，按 PDF 聚合、插入引用、导出 Markdown 报告，PDF 页签也可从剪贴板查词", pdfCenterBtn);
+        addRow("openFiles", "PDF 标注与引用", "合并 pdf-plus / pdf-studio：解析 Markdown 中的 PDF 页链接与选区引用，按 PDF 聚合、插入引用、导出 Markdown 报告，支持扫描设置（扫描上限、是否解析嵌入写法、报告路径与默认颜色并持久化），PDF 页签也可从剪贴板查词", pdfCenterBtn);
 
         const configProfilesBtn = document.createElement("button");
         configProfilesBtn.className = "b3-button b3-button--outline";

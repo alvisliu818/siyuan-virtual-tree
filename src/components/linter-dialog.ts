@@ -9,6 +9,7 @@ import {
     lintMarkdown,
     normalizeLinterConfig,
     type LinterConfig,
+    type LinterCustomRule,
     type LinterRuleId,
 } from "../utils/linter";
 
@@ -40,6 +41,13 @@ export function openLinterDialog(plugin: any): void {
         content: `<div class="b3-dialog__content syfe-docclean syfe-linter">
             <div class="syfe-docclean__hint">参考 Obsidian Linter 的规则化格式化：勾选规则后即时预览，点击「应用」才会写回并保存当前源码页签。规则偏好会自动保存；代码块内部不处理。</div>
             <div class="syfe-linter__rules" id="syfe-linter-rules"></div>
+            <div class="syfe-linter__custom" data-role="custom-panel">
+                <div class="syfe-linter__custom-head">
+                    <span class="syfe-linter__custom-title">自定义正则替换（按顺序应用，支持 $1 捕获组）</span>
+                    <button class="b3-button b3-button--outline" data-act="add-custom">新增规则</button>
+                </div>
+                <div class="syfe-linter__custom-list" data-role="custom-list"></div>
+            </div>
             <div class="syfe-docclean__bar">
                 <span class="syfe-orphan__status" id="syfe-linter-status"></span>
                 <span class="fn__flex-1"></span>
@@ -66,6 +74,123 @@ export function openLinterDialog(plugin: any): void {
     const beforeEl = dialog.element.querySelector("#syfe-linter-before") as HTMLElement;
     const afterEl = dialog.element.querySelector("#syfe-linter-after") as HTMLElement;
     const applyBtn = dialog.element.querySelector("#syfe-linter-apply") as HTMLButtonElement;
+    const customListEl = dialog.element.querySelector('[data-role="custom-list"]') as HTMLElement;
+    const customPanelEl = dialog.element.querySelector('[data-role="custom-panel"]') as HTMLElement;
+
+    const renderCustom = () => {
+        const rules = cfg.customRules || [];
+        customListEl.innerHTML = "";
+        if (!rules.length) {
+            customListEl.innerHTML = `<div class="syfe-linter__custom-empty">还没有自定义规则。可添加如 正则 <code>\\s+$</code> → 空替换 来清理行尾空白。</div>`;
+            return;
+        }
+        rules.forEach((rule, idx) => {
+            const item = document.createElement("div");
+            item.className = "syfe-linter__custom-item";
+            item.dataset.id = rule.id;
+            const head = document.createElement("div");
+            head.className = "syfe-linter__custom-row";
+            const enabledLabel = document.createElement("label");
+            enabledLabel.className = "syfe-docclean__chk";
+            const enabled = document.createElement("input");
+            enabled.type = "checkbox";
+            enabled.checked = rule.enabled;
+            enabled.dataset.field = "enabled";
+            enabled.addEventListener("change", () => {
+                rule.enabled = enabled.checked;
+                persist();
+                refresh();
+            });
+            const enabledText = document.createElement("span");
+            enabledText.textContent = `#${idx + 1} 启用`;
+            enabledLabel.append(enabled, enabledText);
+            const nameInput = document.createElement("input");
+            nameInput.className = "b3-text-field fn__flex-1";
+            nameInput.placeholder = "规则名称（可选）";
+            nameInput.value = rule.name;
+            nameInput.dataset.field = "name";
+            nameInput.addEventListener("input", () => {
+                rule.name = nameInput.value;
+            });
+            nameInput.addEventListener("change", () => persist());
+            const delBtn = document.createElement("button");
+            delBtn.className = "b3-button b3-button--outline";
+            delBtn.textContent = "删除";
+            delBtn.dataset.act = "del-custom";
+            delBtn.addEventListener("click", () => {
+                cfg.customRules = (cfg.customRules || []).filter(r => r.id !== rule.id);
+                persist();
+                renderCustom();
+                refresh();
+            });
+            head.append(enabledLabel, nameInput, delBtn);
+            const body = document.createElement("div");
+            body.className = "syfe-linter__custom-row";
+            const patternInput = document.createElement("input");
+            patternInput.className = "b3-text-field syfe-linter__custom-pattern";
+            patternInput.placeholder = "正则，如 (foo)\\s+bar";
+            patternInput.value = rule.pattern;
+            patternInput.dataset.field = "pattern";
+            patternInput.addEventListener("input", () => {
+                rule.pattern = patternInput.value;
+                refresh();
+            });
+            patternInput.addEventListener("change", () => persist());
+            const arrow = document.createElement("span");
+            arrow.className = "syfe-linter__custom-arrow";
+            arrow.textContent = "→";
+            const replacementInput = document.createElement("input");
+            replacementInput.className = "b3-text-field fn__flex-1";
+            replacementInput.placeholder = "替换为，如 $1";
+            replacementInput.value = rule.replacement;
+            replacementInput.dataset.field = "replacement";
+            replacementInput.addEventListener("input", () => {
+                rule.replacement = replacementInput.value;
+                refresh();
+            });
+            replacementInput.addEventListener("change", () => persist());
+            const flagsInput = document.createElement("input");
+            flagsInput.className = "b3-text-field syfe-linter__custom-flags";
+            flagsInput.placeholder = "flags";
+            flagsInput.value = rule.flags;
+            flagsInput.dataset.field = "flags";
+            flagsInput.addEventListener("input", () => {
+                rule.flags = flagsInput.value;
+                refresh();
+            });
+            flagsInput.addEventListener("change", () => {
+                rule.flags = flagsInput.value;
+                persist();
+            });
+            const codeLabel = document.createElement("label");
+            codeLabel.className = "syfe-docclean__chk";
+            const codeCb = document.createElement("input");
+            codeCb.type = "checkbox";
+            codeCb.checked = rule.includeCode;
+            codeCb.dataset.field = "includeCode";
+            codeCb.addEventListener("change", () => {
+                rule.includeCode = codeCb.checked;
+                persist();
+                refresh();
+            });
+            const codeText = document.createElement("span");
+            codeText.textContent = "含代码块";
+            codeLabel.append(codeCb, codeText);
+            body.append(patternInput, arrow, replacementInput, flagsInput, codeLabel);
+            item.append(head, body);
+            customListEl.appendChild(item);
+        });
+    };
+    customPanelEl.querySelector('[data-act="add-custom"]')?.addEventListener("click", () => {
+        const rules = cfg.customRules || (cfg.customRules = []);
+        let id = `custom-${Date.now().toString(36)}-${rules.length + 1}`;
+        while (rules.some(r => r.id === id)) id += "x";
+        const rule: LinterCustomRule = {id, name: "", pattern: "", replacement: "", flags: "g", enabled: true, includeCode: false};
+        rules.push(rule);
+        renderCustom();
+        const last = customListEl.querySelector(`[data-id="${id}"] [data-field="pattern"]`) as HTMLInputElement | null;
+        last?.focus();
+    });
 
     const groups = new Map<string, typeof LINTER_RULES>();
     for (const rule of LINTER_RULES) {
@@ -117,11 +242,13 @@ export function openLinterDialog(plugin: any): void {
         const changed = result.changed;
         applyBtn.disabled = !changed;
         const enabled = LINTER_RULES.filter(r => cfg[r.id]).length;
+        const customEnabled = (cfg.customRules || []).filter(r => r.enabled && r.pattern.trim()).length;
+        const customNote = (cfg.customRules || []).length ? ` · 自定义 ${customEnabled}/${(cfg.customRules || []).length} 条` : "";
         if (changed) {
             const delta = original.length - cleaned.length;
-            statusEl.textContent = `${result.beforeLines} → ${result.afterLines} 行，${original.length} → ${cleaned.length} 字符${delta > 0 ? `，减少 ${delta}` : delta < 0 ? `，增加 ${-delta}` : ""} · 已启用 ${enabled}/${LINTER_RULES.length} 条规则`;
+            statusEl.textContent = `${result.beforeLines} → ${result.afterLines} 行，${original.length} → ${cleaned.length} 字符${delta > 0 ? `，减少 ${delta}` : delta < 0 ? `，增加 ${-delta}` : ""} · 已启用 ${enabled}/${LINTER_RULES.length} 条规则${customNote}`;
         } else {
-            statusEl.textContent = `没有需要应用的改动 · 已启用 ${enabled}/${LINTER_RULES.length} 条规则`;
+            statusEl.textContent = `没有需要应用的改动 · 已启用 ${enabled}/${LINTER_RULES.length} 条规则${customNote}`;
         }
     };
 
@@ -133,6 +260,7 @@ export function openLinterDialog(plugin: any): void {
                 rulesEl.querySelectorAll<HTMLInputElement>("input[data-rule]").forEach(input => {
                     input.checked = !!cfg[input.dataset.rule as LinterRuleId];
                 });
+                renderCustom();
                 refresh();
             }
         } catch {
@@ -145,6 +273,7 @@ export function openLinterDialog(plugin: any): void {
         rulesEl.querySelectorAll<HTMLInputElement>("input[data-rule]").forEach(input => {
             input.checked = !!cfg[input.dataset.rule as LinterRuleId];
         });
+        renderCustom();
         persist();
         refresh();
     });
@@ -169,5 +298,6 @@ export function openLinterDialog(plugin: any): void {
             applyBtn.disabled = false;
         }
     });
+    renderCustom();
     refresh();
 }
