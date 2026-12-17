@@ -10,7 +10,10 @@
 // 「在页签中打开」,同样的选择会带进独立的比较页签(tabs/diff-tab.ts)。
 
 import {Dialog, showMessage} from "siyuan";
-import {basename} from "../utils/path";
+import {basename, dirname, joinPath} from "../utils/path";
+import {readDir, readTextFile} from "../api/file";
+import {conflictInfo, type ConflictFile} from "../utils/conflicts";
+import {openConflictMergeDialog} from "../components/conflict-merge-dialog";
 import {getModel} from "../editor/model-manager";
 import {FileVersion, getVersions, getVersionedPaths, clearVersions} from "./file-versions";
 import {
@@ -54,13 +57,19 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     let onlyChanges = false;
     let view: "preview" | "diff" = opts?.initialView === "diff" ? "diff" : "preview";
     let diffToken = Symbol();
+    let conflicts: ConflictFile[] = [];
+    let selectedConflict = "";
+    let conflictText = "";
 
     const dlg = new Dialog({
         title: `本地版本历史 · ${basename(path)}`,
         content: `<div class="b3-dialog__content syfe-ver" style="display:flex;flex-direction:column;height:100%;gap:8px;padding:12px 16px;box-sizing:border-box;">
-    <div class="syfe-ver__hint">每次保存时自动保留修改前的内容(最新 ${versions.length} 条)。恢复会写进编辑器但<b>不自动落盘</b>,确认无误后再保存；差异比较可在左/右下拉任选两个版本（或当前内容）。</div>
+    <div class="syfe-ver__hint">每次保存时自动保留修改前的内容(最新 ${versions.length} 条)。恢复会写进编辑器但<b>不自动落盘</b>,确认无误后再保存；差异比较可在左/右下拉任选两个版本（或当前内容）。同目录冲突副本也会列在左侧，可预览后合并。</div>
     <div class="syfe-ver__body" style="display:flex;flex:1;min-height:0;gap:8px;">
-        <div id="syfe-ver-list" class="syfe-ver__list"></div>
+        <div class="syfe-ver__left">
+            <div id="syfe-ver-list" class="syfe-ver__list"></div>
+            <div id="syfe-ver-conflicts" class="syfe-ver__conflicts"></div>
+        </div>
         <div class="syfe-ver__right" style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;">
             <div class="syfe-ver__tabs" id="syfe-ver-tabs">
                 <button class="syfe-ver__tab syfe-ver__tab--on" data-view="preview">预览</button>
@@ -94,6 +103,7 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     });
 
     const listEl = dlg.element.querySelector("#syfe-ver-list") as HTMLElement;
+    const conflictsEl = dlg.element.querySelector("#syfe-ver-conflicts") as HTMLElement;
     const previewEl = dlg.element.querySelector("#syfe-ver-preview") as HTMLElement;
     const diffEl = dlg.element.querySelector("#syfe-ver-diff") as HTMLElement;
     const diffBarEl = dlg.element.querySelector("#syfe-ver-diffbar") as HTMLElement;
@@ -104,19 +114,42 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     const onlyChk = dlg.element.querySelector("#syfe-ver-only") as HTMLInputElement;
     const statsEl = dlg.element.querySelector("#syfe-ver-stats") as HTMLElement;
 
-    const renderList = () => {
-        if (versions.length === 0) {
-            listEl.innerHTML = `<div class="syfe-ver__empty">暂无历史版本。编辑并保存一次后,这里会出现修改前的内容。</div>`;
+    const renderConflictList = () => {
+        if (!conflicts.length) {
+            conflictsEl.innerHTML = "";
+            conflictsEl.hidden = true;
             return;
         }
-        listEl.innerHTML = versions.map((v, i) => `
-            <div class="syfe-ver-item${i === selected ? " syfe-ver-item--on" : ""}" data-idx="${i}">
-                <div>${fmtTime(v.time)}</div>
-                <div class="syfe-ver-item__size">${fmtSize(v.size)}</div>
+        conflictsEl.hidden = false;
+        conflictsEl.innerHTML = `<div class="syfe-ver__conflicts-title">冲突副本（${conflicts.length}）</div>` + conflicts.map(c => `
+            <div class="syfe-ver__conflict${selectedConflict === c.path ? " is-on" : ""}" data-conflict="${escapeHTML(c.path)}">
+                <div class="syfe-ver__conflict-name" title="${escapeHTML(c.path)}">${escapeHTML(c.name)}</div>
+                <div class="syfe-ver__conflict-meta">${escapeHTML(c.vendor)} · ${escapeHTML(c.hint)}</div>
+                <div class="syfe-ver__conflict-actions">
+                    <button class="b3-button b3-button--text" data-conflict-act="merge">合并</button>
+                    <button class="b3-button b3-button--text" data-conflict-act="open">打开</button>
+                </div>
             </div>`).join("");
     };
 
+    const renderList = () => {
+        if (versions.length === 0) {
+            listEl.innerHTML = `<div class="syfe-ver__empty">暂无历史版本。编辑并保存一次后,这里会出现修改前的内容。</div>`;
+        } else {
+            listEl.innerHTML = versions.map((v, i) => `
+            <div class="syfe-ver-item${i === selected && !selectedConflict ? " syfe-ver-item--on" : ""}" data-idx="${i}">
+                <div>${fmtTime(v.time)}</div>
+                <div class="syfe-ver-item__size">${fmtSize(v.size)}</div>
+            </div>`).join("");
+        }
+        renderConflictList();
+    };
+
     const renderPreview = () => {
+        if (selectedConflict) {
+            previewEl.textContent = conflictText;
+            return;
+        }
         if (selected < 0 || !versions[selected]) {
             previewEl.textContent = "";
             return;
@@ -183,6 +216,8 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         const item = (e.target as HTMLElement).closest(".syfe-ver-item") as HTMLElement | null;
         if (!item) return;
         selected = parseInt(item.dataset.idx || "0", 10);
+        selectedConflict = "";
+        conflictText = "";
         // 差异视图下点列表 = 把该版本放到左侧与右侧(默认当前内容)比较,
         // 符合"挑一个旧版本看看改了什么"的直觉
         if (view === "diff" && versions[selected]) {
@@ -192,6 +227,38 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         }
         renderList();
         renderPreview();
+    });
+
+    conflictsEl.addEventListener("click", (e: MouseEvent) => {
+        const item = (e.target as HTMLElement).closest(".syfe-ver__conflict") as HTMLElement | null;
+        if (!item?.dataset.conflict) return;
+        const pathOfConflict = item.dataset.conflict;
+        const conflict = conflicts.find(c => c.path === pathOfConflict);
+        if (!conflict) return;
+        const btn = (e.target as HTMLElement).closest("[data-conflict-act]") as HTMLElement | null;
+        if (btn?.dataset.conflictAct === "merge") {
+            openConflictMergeDialog(plugin, conflict);
+            return;
+        }
+        if (btn?.dataset.conflictAct === "open") {
+            void plugin?.openFile?.(conflict.path);
+            return;
+        }
+        selected = -1;
+        selectedConflict = conflict.path;
+        conflictText = "读取冲突副本中…";
+        renderList();
+        renderPreview();
+        if (view === "diff") switchView("preview");
+        void readTextFile(conflict.path).then(content => {
+            if (selectedConflict !== conflict.path) return;
+            conflictText = content;
+            renderPreview();
+        }).catch(err => {
+            if (selectedConflict !== conflict.path) return;
+            conflictText = `读取失败：${(err as Error)?.message || err}`;
+            renderPreview();
+        });
     });
 
     tabsEl.addEventListener("click", (e: MouseEvent) => {
@@ -276,9 +343,37 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         })();
     });
 
+    const loadConflicts = async () => {
+        try {
+            const dir = dirname(path);
+            if (!dir) return;
+            const entries = await readDir(dir);
+            const targetName = basename(path);
+            const stemOf = (s: string) => s.replace(/\.[^.]+$/, "").toLowerCase();
+            const targetStem = stemOf(targetName);
+            const found: ConflictFile[] = [];
+            const seen = new Set<string>();
+            for (const ent of entries) {
+                if (ent.isDir) continue;
+                const full = joinPath(dir, ent.name);
+                if (full === path || seen.has(full)) continue;
+                const info = conflictInfo(full);
+                if (!info) continue;
+                if (stemOf(info.originalPath) !== targetStem && info.originalPath.toLowerCase() !== targetName.toLowerCase()) continue;
+                seen.add(full);
+                found.push(info);
+            }
+            conflicts = found;
+            renderConflictList();
+        } catch {
+            // 远程挂载 / 无目录权限时静默跳过冲突副本列表
+        }
+    };
+
     renderList();
     renderPreview();
     renderSelects();
+    void loadConflicts();
     if (view === "diff") switchView("diff");
 }
 
