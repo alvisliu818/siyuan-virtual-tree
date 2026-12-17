@@ -1,6 +1,7 @@
 // 计算器扩展：单位换算、进制转换与汇率换算（参考 Hearth calculator/currency 按功能并入）。
 // 单位/进制纯本地；汇率走免费 Frankfurter API，结果缓存到 localStorage 6 小时。
 import {httpRequest} from "../api/http";
+import {assertExternalCallsAllowed} from "./privacy-settings";
 
 export interface ConvertHit {
     text: string;
@@ -334,6 +335,7 @@ async function getRate(from: string, to: string): Promise<number> {
     const cache = readRateCache();
     const hit = cache[key];
     if (hit && Date.now() - hit.fetched < RATE_TTL && Number.isFinite(hit.rate)) return hit.rate;
+    assertExternalCallsAllowed();
     const url = `https://api.frankfurter.app/latest?from=${encodeURIComponent(from.toUpperCase())}&to=${encodeURIComponent(to.toUpperCase())}`;
     const resp = await httpRequest(url, {method: "GET", timeoutMs: 10000});
     if (resp.status < 200 || resp.status >= 300) throw new Error(`HTTP ${resp.status}`);

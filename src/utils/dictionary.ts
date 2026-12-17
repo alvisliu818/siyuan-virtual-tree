@@ -2,6 +2,7 @@
 //
 // 使用免费 Free Dictionary API,不要求 API Key;只在用户主动查词时请求。
 // 查询结果缓存在内存中,不做持久化,避免把学习内容写进插件数据目录。
+import {assertExternalCallsAllowed} from "./privacy-settings";
 export interface DictionaryDefinition {
     definition: string;
     example?: string;
@@ -43,6 +44,7 @@ export async function lookupDictionary(raw: string): Promise<DictionaryResult> {
     const key = word.toLowerCase();
     const hit = cache.get(key);
     if (hit) return hit;
+    assertExternalCallsAllowed();
 
     const controller = new AbortController();
     const timer = globalThis.setTimeout(() => controller.abort(), 15000);

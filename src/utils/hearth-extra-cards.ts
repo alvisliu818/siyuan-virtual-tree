@@ -5,6 +5,9 @@ import {mkdir, querySQL, readTextFile, writeFile} from "../api/file";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {basename, dirname, joinPath, normalizePath} from "./path";
 import {getWorkspacePath} from "./system-path";
+import {sanitizeFilename} from "./heading-tools";
+import {listTemplatesForQuickAdd, renderTemplateForQuickAdd} from "../extensions/templates";
+import {openMarkdownTab} from "../tabs/markdown-tab";
 import {
     findRepoRoot,
     gitLocalCommit,
@@ -20,6 +23,7 @@ import {
     type GitStatus,
 } from "../api/git-local";
 import {lookupDictionary} from "./dictionary";
+import {isExternalCallsDisabled} from "./privacy-settings";
 import {addDays, formatHumanDuration, todayKey} from "../planner/dates";
 import {getCountdowns, getData, getGoals, getTasks, addTask, completeTask, setTaskStatus} from "../planner/store";
 import {openPlannerAskDialog, openTaskDialog} from "../planner/dialogs";
@@ -145,6 +149,7 @@ const LS = {
     embedZoom: "syfe-extra-embed-zoom-v1",
     launchpad: "syfe-extra-launchpad-v1",
     launchpadCols: "syfe-extra-launchpad-cols-v1",
+    templateButtons: "syfe-extra-template-buttons-v1",
     heatMetric: "syfe-extra-heat-metric-v1",
     heatAttr: "syfe-extra-heat-attr-v1",
     gitRepo: "syfe-extra-git-repo-v1",
@@ -412,6 +417,7 @@ function stopWebRefreshTimer(): void {
 
 function syncWebRefreshTimer(): void {
     stopWebRefreshTimer();
+    if (isExternalCallsDisabled()) return;
     const url = readLS(LS.webUrl).trim();
     const sec = Number(readLS(LS.webRefresh, "0")) || 0;
     if (!url || sec <= 0) return;
@@ -567,6 +573,14 @@ async function loadVaultStats(plugin: any): Promise<void> {
     }
 }
 
+function webFrameHTML(url: string, emptyText: string): string {
+    if (!url) return `<div class="syfe-start__dash-empty">${esc(emptyText)}</div>`;
+    if (isExternalCallsDisabled()) {
+        return `<div class="syfe-start__dash-empty">已禁用外部网络调用，网页嵌入已关闭（可在起始页外观设置中开启）</div>`;
+    }
+    return `<iframe src="${escAttr(url)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerpolicy="no-referrer"></iframe>`;
+}
+
 function webHTML(): string {
     const url = readLS(LS.webUrl);
     const refresh = Number(readLS(LS.webRefresh, "0")) || 0;
@@ -578,7 +592,7 @@ function webHTML(): string {
         <button class="b3-button b3-button--outline" data-extra-action="web-load">加载</button>
         <button class="b3-button b3-button--text" data-extra-action="open-url" data-url="${escAttr(url)}">打开</button>
     </div>
-    <div id="syfe-extra-web" class="syfe-extra-web">${url ? `<iframe src="${escAttr(url)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerpolicy="no-referrer"></iframe>` : `<div class="syfe-start__dash-empty">输入网址后点击加载嵌入网页</div>`}</div>`;
+    <div id="syfe-extra-web" class="syfe-extra-web">${webFrameHTML(url, "输入网址后点击加载嵌入网页")}</div>`;
 }
 
 type LaunchpadKind = "link" | "note" | "command" | "folder";
@@ -748,11 +762,197 @@ function slideshowHTML(): string {
     </div>`;
 }
 
+interface TemplateButtonCfg {
+    id: string;
+    label: string;
+    template: string;
+    folder: string;
+    pattern: string;
+}
+
+function readTemplateButtons(): TemplateButtonCfg[] {
+    const raw = readJSON<any[]>(LS.templateButtons, []);
+    if (!Array.isArray(raw)) return [];
+    const out: TemplateButtonCfg[] = [];
+    for (const item of raw) {
+        const template = String(item?.template || "").trim();
+        if (!template) continue;
+        const pattern = String(item?.pattern || "").trim() || "{{date}}";
+        const label = String(item?.label || "").trim() || basename(template).replace(/\.md$/i, "") || "新建笔记";
+        out.push({
+            id: String(item?.id || `tpl-${out.length + 1}`),
+            label: label.slice(0, 40),
+            template,
+            folder: String(item?.folder || "").trim() || "inbox",
+            pattern: pattern.slice(0, 120),
+        });
+        if (out.length >= 24) break;
+    }
+    return out;
+}
+
+function writeTemplateButtons(list: TemplateButtonCfg[]): void {
+    writeJSON(LS.templateButtons, list.slice(0, 24));
+}
+
+function formatTplDate(d: Date, pattern: string): string {
+    const p = (n: number) => String(n).padStart(2, "0");
+    const map: Record<string, string> = {
+        YYYY: String(d.getFullYear()),
+        YY: String(d.getFullYear()).slice(-2),
+        MM: p(d.getMonth() + 1),
+        M: String(d.getMonth() + 1),
+        DD: p(d.getDate()),
+        D: String(d.getDate()),
+        HH: p(d.getHours()),
+        H: String(d.getHours()),
+        mm: p(d.getMinutes()),
+        ss: p(d.getSeconds()),
+    };
+    return String(pattern || "").replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|ss/g, t => map[t] ?? t);
+}
+
+function expandTemplatePattern(pattern: string, label: string): string {
+    const now = new Date();
+    const dateOf = (offset: number) => {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    };
+    const time = `${String(now.getHours()).padStart(2, "0")}-${String(now.getMinutes()).padStart(2, "0")}`;
+    return String(pattern || "")
+        .replace(/\{\{\s*date\s*:\s*([^}]+?)\s*\}\}/gi, (_m, fmt: string) => formatTplDate(now, fmt))
+        .replace(/\{\{\s*time\s*:\s*([^}]+?)\s*\}\}/gi, (_m, fmt: string) => formatTplDate(now, fmt))
+        .replace(/\{\{\s*date\s*\}\}/gi, dateOf(0))
+        .replace(/\{\{\s*time\s*\}\}/gi, time)
+        .replace(/\{\{\s*datetime\s*\}\}/gi, `${dateOf(0)} ${time}`)
+        .replace(/\{\{\s*yesterday\s*\}\}/gi, dateOf(-1))
+        .replace(/\{\{\s*tomorrow\s*\}\}/gi, dateOf(1))
+        .replace(/\{\{\s*title\s*\}\}/gi, label);
+}
+
+async function templateTargetExists(path: string): Promise<boolean> {
+    try {
+        const text = await readTextFile(path);
+        return !/^\s*\{\s*"code"\s*:\s*404\b/.test(text);
+    } catch {
+        return false;
+    }
+}
+
+async function runTemplateButton(plugin: any, idx: number): Promise<void> {
+    const cfg = readTemplateButtons()[idx];
+    if (!cfg) {
+        showMessage("模板按钮不存在，请重新配置", 3000, "error");
+        return;
+    }
+    try {
+        const title = expandTemplatePattern(cfg.pattern || "{{date}}", cfg.label).trim() || cfg.label || "新笔记";
+        const folder = normalizePath(cfg.folder || "inbox");
+        try { await mkdir(folder); } catch { /* 文件夹已存在 */ }
+        const base = sanitizeFilename(title) || "新笔记";
+        let path = joinPath(folder, `${base}.md`);
+        for (let n = 2; n <= 99 && await templateTargetExists(path); n++) {
+            path = joinPath(folder, `${base} ${n}.md`);
+        }
+        const templatePath = normalizePath(cfg.template);
+        let text = await renderTemplateForQuickAdd(templatePath, plugin, path);
+        if (!text.trim()) text = `# ${title}\n`;
+        if (!text.endsWith("\n")) text += "\n";
+        await writeFile(path, text);
+        plugin?.refreshFileTrees?.();
+        showMessage(`已按模板「${cfg.label}」新建：${path}`, 4000, "info");
+        try { openMarkdownTab(plugin, path); } catch { plugin?.openFile?.(path); }
+    } catch (e) {
+        showMessage(`按模板新建失败：${(e as Error)?.message || e}`, 6000, "error");
+    }
+}
+
+async function openTemplateButtonsDialog(plugin: any): Promise<void> {
+    let templates: Array<{path: string; name: string}> = [];
+    try { templates = await listTemplatesForQuickAdd(); } catch { templates = []; }
+    let draft = readTemplateButtons().map(x => ({...x}));
+    if (!draft.length) draft = [{id: "tpl-1", label: "", template: "", folder: "inbox", pattern: "{{date}}"}];
+    const dlg = new Dialog({
+        title: "配置模板按钮（从模板新建）",
+        width: "720px",
+        height: "70vh",
+        content: `<div class="b3-dialog__content syfe-extra-tplcfg">
+            <div class="syfe-vscode-pick__hint">每个按钮 = 模板文件 + 目标文件夹 + 文件名模式。支持 {{date}}、{{date:YYYY-MM-DD}}、{{time}}、{{yesterday}}、{{tomorrow}}、{{title}}；同一个模板可添加多个按钮指向不同文件夹。</div>
+            <datalist id="syfe-tpl-datalist">${templates.map(t => `<option value="${escAttr(t.path)}">${esc(t.name)}</option>`).join("")}</datalist>
+            <div class="syfe-extra-tplcfg__head"><span>按钮名</span><span>模板文件</span><span>目标文件夹</span><span>文件名模式</span><span></span></div>
+            <div id="syfe-extra-tplcfg-rows" class="syfe-extra-tplcfg__rows"></div>
+            <div class="syfe-extra-tplcfg__actions">
+                <button class="b3-button b3-button--outline" id="syfe-extra-tplcfg-add" type="button">＋ 添加按钮</button>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline" id="syfe-extra-tplcfg-save" type="button">保存</button>
+                <button class="b3-button b3-button--cancel" id="syfe-extra-tplcfg-cancel" type="button">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dlg.element;
+    const rowsEl = root.querySelector("#syfe-extra-tplcfg-rows") as HTMLElement;
+    const renderRows = () => {
+        rowsEl.innerHTML = draft.map((row, i) => `<div class="syfe-extra-tplcfg__row" data-row="${i}">
+            <input class="b3-text-field" data-f="label" placeholder="如 日记" value="${escAttr(row.label)}">
+            <input class="b3-text-field" data-f="template" list="syfe-tpl-datalist" placeholder="/data/templates/daily.md" value="${escAttr(row.template)}">
+            <input class="b3-text-field" data-f="folder" placeholder="inbox" value="${escAttr(row.folder)}">
+            <input class="b3-text-field" data-f="pattern" placeholder="{{date}}" value="${escAttr(row.pattern)}">
+            <button class="b3-button b3-button--text syfe-extra-tplcfg__del" data-del="${i}" type="button" title="删除此按钮">×</button>
+        </div>`).join("");
+    };
+    const collect = () => {
+        const out: TemplateButtonCfg[] = [];
+        root.querySelectorAll<HTMLElement>(".syfe-extra-tplcfg__row").forEach((rowEl, i) => {
+            const val = (f: string) => (rowEl.querySelector(`[data-f="${f}"]`) as HTMLInputElement)?.value.trim() || "";
+            const template = val("template");
+            if (!template) return;
+            out.push({
+                id: draft[i]?.id || `tpl-${Date.now()}-${i}`,
+                label: val("label") || basename(template).replace(/\.md$/i, "") || "新建笔记",
+                template,
+                folder: val("folder") || "inbox",
+                pattern: val("pattern") || "{{date}}",
+            });
+        });
+        return out;
+    };
+    renderRows();
+    rowsEl.addEventListener("click", (ev: MouseEvent) => {
+        const del = (ev.target as HTMLElement).closest("[data-del]") as HTMLElement | null;
+        if (!del) return;
+        draft = collect();
+        draft.splice(Number(del.dataset.del), 1);
+        if (!draft.length) draft = [{id: `tpl-${Date.now()}`, label: "", template: "", folder: "inbox", pattern: "{{date}}"}];
+        renderRows();
+    });
+    root.querySelector("#syfe-extra-tplcfg-add")?.addEventListener("click", () => {
+        draft = collect();
+        draft.push({id: `tpl-${Date.now()}-${draft.length}`, label: "", template: "", folder: "inbox", pattern: "{{date}}"});
+        renderRows();
+    });
+    root.querySelector("#syfe-extra-tplcfg-cancel")?.addEventListener("click", () => dlg.destroy());
+    root.querySelector("#syfe-extra-tplcfg-save")?.addEventListener("click", () => {
+        const next = collect();
+        writeTemplateButtons(next);
+        const host = document.getElementById("syfe-extra-templates");
+        if (host) host.innerHTML = templatesHTML();
+        dlg.destroy();
+        showMessage(next.length ? `已保存 ${next.length} 个模板按钮` : "已清空模板按钮", 3000, "info");
+    });
+}
+
 function templatesHTML(): string {
-    return `<div class="syfe-start__dash-actions">
-        <button class="b3-button b3-button--outline" data-extra-action="open-templates">模板库</button>
-        <button class="b3-button b3-button--outline" data-extra-action="open-quickadd">快速添加</button>
-        <button class="b3-button b3-button--outline" data-extra-action="open-command">命令面板</button>
+    const btns = readTemplateButtons();
+    const quick = btns.length
+        ? `<div class="syfe-start__dash-actions syfe-extra-tpl-buttons">${btns.map((b, i) => `<button type="button" class="b3-button b3-button--outline syfe-extra-tpl-btn" data-extra-action="tpl-run" data-idx="${i}" title="模板：${escAttr(b.template)} → ${escAttr(b.folder)}/${escAttr(b.pattern)}">＋ ${esc(b.label)}</button>`).join("")}</div>`
+        : `<div class="syfe-start__dash-empty">可把常用模板配成按钮：同一个模板能指向不同文件夹与文件名模式。</div>`;
+    return `<div id="syfe-extra-templates">${quick}
+        <div class="syfe-start__dash-actions">
+            <button type="button" class="b3-button b3-button--outline" data-extra-action="tpl-buttons-edit">配置模板按钮</button>
+            <button type="button" class="b3-button b3-button--outline" data-extra-action="open-templates">模板库</button>
+            <button type="button" class="b3-button b3-button--outline" data-extra-action="open-quickadd">快速添加</button>
+            <button type="button" class="b3-button b3-button--outline" data-extra-action="open-command">命令面板</button>
+        </div>
     </div>`;
 }
 
@@ -2819,7 +3019,7 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
         writeLS(LS.webUrl, url);
         if (input) input.value = url;
-        setHTML("syfe-extra-web", `<iframe src="${escAttr(url)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerpolicy="no-referrer"></iframe>`);
+        setHTML("syfe-extra-web", webFrameHTML(url, "请先输入网址"));
         syncWebRefreshTimer();
         return true;
     }
@@ -2999,6 +3199,14 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
                 showMessage(`打开失败：${(err as Error).message}`, 3000, "error");
             }
         }
+        return true;
+    }
+    if (action === "tpl-run") {
+        void runTemplateButton(plugin, Number(el.dataset.idx));
+        return true;
+    }
+    if (action === "tpl-buttons-edit") {
+        void openTemplateButtonsDialog(plugin);
         return true;
     }
     if (action === "open-templates") {
