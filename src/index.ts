@@ -281,6 +281,7 @@ import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
 import {openNestedPropertiesDialog} from "./components/nested-properties-dialog";
 import {openPdfAnnotationDialog} from "./components/pdf-annotation-center-dialog";
 import {openMetaBindDialog} from "./components/meta-bind-dialog";
+import {openKanbanBoardDialog} from "./components/kanban-board-dialog";
 import {openUnifiedSearchDialog} from "./components/unified-search-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {emitBacklinkRefreshAll} from "./utils/backlink-events";
@@ -1664,6 +1665,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openMetaBind",
             hotkey: "",
             callback: () => void openMetaBindDialog(this),
+        });
+        this.addCommand({
+            langKey: "openKanbanBoard",
+            hotkey: "",
+            callback: () => void openKanbanBoardDialog(this),
         });
         this.addCommand({
             langKey: "openUnifiedSearch",

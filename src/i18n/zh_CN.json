@@ -291,5 +291,6 @@
   "openNestedProperties": "嵌套属性编辑",
   "openPdfCenter": "PDF 标注与引用",
   "openMetaBind": "元数据绑定（内联字段表单）",
+  "openKanbanBoard": "Kanban 看板（泳道/卡片/归档）",
   "openUnifiedSearch": "统一搜索（多源融合）"
 }

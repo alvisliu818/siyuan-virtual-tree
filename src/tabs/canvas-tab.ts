@@ -33,10 +33,12 @@ interface CanvasTabInstance {
 }
 
 export type CanvasNodeType = "text" | "file" | "link" | "group";
+export type CanvasNodeShape = "rectangle" | "round" | "pill" | "ellipse" | "diamond";
 
 export interface CanvasNode {
     id: string;
     type: CanvasNodeType | string;
+    shape?: CanvasNodeShape;
     x: number;
     y: number;
     width: number;
@@ -261,7 +263,17 @@ export function buildCanvasSVG(data: CanvasData): string {
             continue;
         }
         const stroke = color || "#c9d1d9";
-        nodes.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="10" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+        const shape = n.shape || "rectangle";
+        const cx = n.x + n.width / 2;
+        const cy = n.y + n.height / 2;
+        if (shape === "ellipse") {
+            nodes.push(`<ellipse cx="${cx}" cy="${cy}" rx="${n.width / 2}" ry="${n.height / 2}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+        } else if (shape === "diamond") {
+            nodes.push(`<polygon points="${cx},${n.y} ${n.x + n.width},${cy} ${cx},${n.y + n.height} ${n.x},${cy}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+        } else {
+            const rx = shape === "pill" ? n.height / 2 : shape === "round" ? 24 : 10;
+            nodes.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rx}" fill="#ffffff" stroke="${xmlEsc(stroke)}" stroke-width="1.5"/>`);
+        }
         let body = "";
         if (n.type === "file") {
             body = `<div style="font-weight:600;margin-bottom:6px">${xmlEsc(basename(n.file || "未指定文件"))}</div><div style="font-size:12px;color:#6b7280">${xmlEsc(n.file || "")}</div>`;
@@ -421,6 +433,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             <option value="step">折线</option>
         </select>
         <button class="b3-button b3-button--text" data-canvas-act="edge-start-arrow" title="切换选中连线的起点箭头" disabled>起点箭头</button>
+        <button class="b3-button b3-button--text" data-canvas-act="edge-end-arrow" title="切换选中连线的终点箭头" disabled>终点箭头</button>
+        <select class="b3-select syfe-canvas__nodeshape" data-canvas-act="node-shape" title="选中节点的形状" disabled>
+            <option value="rectangle">矩形</option>
+            <option value="round">圆角</option>
+            <option value="pill">胶囊</option>
+            <option value="ellipse">椭圆</option>
+            <option value="diamond">菱形</option>
+        </select>
         <button class="b3-button b3-button--text" data-canvas-act="zoom-out" title="缩小">−</button>
         <button class="b3-button b3-button--text" data-canvas-act="zoom-in" title="放大">+</button>
         <button class="b3-button b3-button--text" data-canvas-act="fit" title="缩放并居中显示全部节点">适应窗口</button>
@@ -458,6 +478,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const colorSel = this.element.querySelector('[data-canvas-act="color"]') as HTMLSelectElement;
             const shapeSel = this.element.querySelector('[data-canvas-act="edge-shape"]') as HTMLSelectElement;
             const startArrowBtn = this.element.querySelector('[data-canvas-act="edge-start-arrow"]') as HTMLButtonElement;
+            const endArrowBtn = this.element.querySelector('[data-canvas-act="edge-end-arrow"]') as HTMLButtonElement;
+            const nodeShapeSel = this.element.querySelector('[data-canvas-act="node-shape"]') as HTMLSelectElement;
 
             let parsed = normalizeCanvas({});
             let data: CanvasData = parsed.data;
@@ -599,6 +621,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (startArrowBtn) {
                     startArrowBtn.disabled = !curEdge;
                     startArrowBtn.classList.toggle("is-active", curEdge?.fromEnd === "arrow");
+                }
+                if (endArrowBtn) {
+                    endArrowBtn.disabled = !curEdge;
+                    endArrowBtn.classList.toggle("is-active", !!curEdge && curEdge.toEnd !== "none");
                 }
             };
 
@@ -777,6 +803,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const el = document.createElement("div");
                     el.className = `syfe-canvas__node syfe-canvas__node--${node.type}${selected.has(node.id) ? " is-selected" : ""}${connectFrom === node.id ? " is-connect-from" : ""}`;
                     el.dataset.nodeId = node.id;
+                    if (node.type !== "group") el.dataset.shape = node.shape || "rectangle";
                     el.style.left = `${node.x}px`;
                     el.style.top = `${node.y}px`;
                     el.style.width = `${node.width}px`;
@@ -818,6 +845,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const currentColor = single ? (single.color || "") : (edge?.color || "");
                 colorSel.value = COLOR_PRESETS.some((c) => c.id === currentColor) ? currentColor : "";
                 connectBtn.classList.toggle("is-active", connectMode);
+                if (nodeShapeSel) {
+                    nodeShapeSel.disabled = !single || single.type === "group";
+                    nodeShapeSel.value = single && single.shape ? single.shape : "rectangle";
+                }
             };
 
             // ===== 工具栏动作 =====
@@ -1111,6 +1142,27 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (!edge) return;
                 if (edge.fromEnd === "arrow") delete edge.fromEnd;
                 else edge.fromEnd = "arrow";
+                markDirty();
+                renderAll();
+            });
+            endArrowBtn?.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (!selectedEdge) return;
+                const edge = data.edges.find((en) => en.id === selectedEdge);
+                if (!edge) return;
+                if (edge.toEnd === "none") delete edge.toEnd;
+                else edge.toEnd = "none";
+                markDirty();
+                renderAll();
+            });
+            nodeShapeSel?.addEventListener("change", (e) => {
+                e.stopPropagation();
+                if (selected.size !== 1) return;
+                const node = nodeById(Array.from(selected)[0]);
+                if (!node || node.type === "group") return;
+                const val = nodeShapeSel.value;
+                if (val === "round" || val === "pill" || val === "ellipse" || val === "diamond") node.shape = val;
+                else delete node.shape;
                 markDirty();
                 renderAll();
             });

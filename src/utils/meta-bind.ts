@@ -99,6 +99,14 @@ export function parseMetaBindFields(text: string): MetaBindField[] {
     return out;
 }
 
+export interface MetaBindDisplay {
+    raw: string;
+    key: string;
+    label?: string;
+    line: number;
+    index: number;
+}
+
 export interface MetaBindBuildOptions {
     type: MetaBindInputType;
     key: string;
@@ -106,6 +114,43 @@ export interface MetaBindBuildOptions {
     min?: number;
     max?: number;
     step?: number;
+}
+
+export function buildMetaBindView(key: string, label?: string): string {
+    const cleanKey = String(key || "").trim().replace(/[:\[\]{}]/g, "");
+    if (!cleanKey) throw new Error("字段名不能为空");
+    const cleanLabel = String(label || "").trim().replace(/[\[\]]/g, "");
+    return cleanLabel ? `VIEW[{${cleanKey}}][${cleanLabel}]` : `VIEW[{${cleanKey}}]`;
+}
+
+const VIEW_RE = /VIEW\[([^\]]+)\](?:\[([^\]]*)\])?/g;
+
+/** 解析笔记里的只读展示声明 `VIEW[{key}]` / `VIEW[{key}][标签]`。 */
+export function parseMetaBindDisplays(text: string): MetaBindDisplay[] {
+    const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+    const out: MetaBindDisplay[] = [];
+    let fence: string | null = null;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const fm = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+        if (fm) {
+            if (fence === null) fence = fm[1][0];
+            else if (fence === fm[1][0]) fence = null;
+            continue;
+        }
+        if (fence !== null) continue;
+        VIEW_RE.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = VIEW_RE.exec(line))) {
+            const inner = m[1].trim();
+            const brace = /\{([^{}]+)\}/.exec(inner);
+            const key = unquote(brace ? brace[1] : inner);
+            if (!key) continue;
+            const label = m[2] ? unquote(m[2]) : undefined;
+            out.push({raw: m[0], key, label, line: i + 1, index: out.length});
+        }
+    }
+    return out;
 }
 
 export function buildMetaBindInput(options: MetaBindBuildOptions): string {

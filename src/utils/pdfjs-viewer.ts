@@ -11,6 +11,8 @@ import {openDictDialog} from "../components/dict-dialog";
 import {addWordbookEntry, findWordbookEntry} from "./wordbook";
 import {chatCompletion} from "../api/ai";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
+import {buildPdfLink} from "./pdf-studio";
+import {insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
 
 export interface PdfViewerState {
     page: number;
@@ -304,18 +306,21 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         }
     };
 
-    const showSelectionBar = (text: string, context: string, rect: DOMRect) => {
+    const showSelectionBar = (text: string, context: string, rect: DOMRect, page = 1) => {
         hideSelectionBar();
         document.querySelectorAll(".syfe-pdfview-selbar").forEach(el => el.remove());
         const bar = document.createElement("div");
         bar.className = "syfe-pdfview-selbar";
         const word = isEnglishWord(text);
         const canWordbook = word || (hasLatinLetters(text) && text.length <= 80);
+        const pdfLink = buildPdfLink(path, {page, selection: text});
         bar.innerHTML = `
             <div class="syfe-pdfview-selbar__row">
                 ${word ? `<button class="b3-button b3-button--text" data-sel-act="lookup">查词</button>` : ""}
                 <button class="b3-button b3-button--text" data-sel-act="translate">AI 翻译</button>
                 ${canWordbook ? `<button class="b3-button b3-button--text" data-sel-act="wordbook">${word ? "生词本" : "加入生词本"}</button>` : ""}
+                <button class="b3-button b3-button--text" data-sel-act="cite-copy" title="复制带页码与选区的 PDF 双向引用">复制引用</button>
+                <button class="b3-button b3-button--text" data-sel-act="cite-insert" title="把引用插入当前可见 Markdown 笔记光标处">插入引用</button>
                 <button class="b3-button b3-button--text" data-sel-act="copy">复制</button>
             </div>`;
         // 阻止按钮点击时浏览器清除 PDF 文本选区
@@ -343,6 +348,24 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                         context,
                     });
                     showMessage(added ? `已加入生词本「${added.word}」` : "加入生词本失败", 2200, added ? "info" : "error");
+                }
+                hideSelectionBar();
+            } else if (act === "cite-copy") {
+                const copyText = () => navigator.clipboard.writeText(pdfLink).then(
+                    () => showMessage("已复制 PDF 引用", 1800, "info"),
+                    () => showMessage("复制失败", 2200, "error"),
+                );
+                void copyText();
+                hideSelectionBar();
+            } else if (act === "cite-insert") {
+                const inserted = insertMarkdownIntoVisibleTab(plugin, ` ${pdfLink} `);
+                if (inserted) {
+                    showMessage("已插入 PDF 引用", 1800, "info");
+                } else {
+                    void navigator.clipboard.writeText(pdfLink).then(
+                        () => showMessage("没有可编辑的 Markdown 页签，已复制 PDF 引用", 2400, "info"),
+                        () => showMessage("没有可编辑的 Markdown 页签，插入失败", 2400, "error"),
+                    );
                 }
                 hideSelectionBar();
             } else if (act === "copy") {
@@ -393,7 +416,8 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 context = pageText;
             }
         }
-        showSelectionBar(text.slice(0, 1500), context, range.getBoundingClientRect());
+        const page = Math.max(1, Number(pageEl?.dataset.page || 1) || 1);
+        showSelectionBar(text.slice(0, 1500), context, range.getBoundingClientRect(), page);
     };
     document.addEventListener("mouseup", onDocMouseUp, true);
 
