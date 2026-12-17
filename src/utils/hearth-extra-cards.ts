@@ -9,7 +9,7 @@ import {basename, dirname, joinPath, normalizePath} from "./path";
 import {getWorkspacePath} from "./system-path";
 import {iconFromIAL, rememberNoteIcon, noteIconHTML} from "./note-icons";
 import {revealInSystemExplorer} from "./external-app";
-import {graphCardHTML, loadGraphCard} from "./graph-card";
+import {buildGraphHTML, graphCardHTML, loadGraphCard} from "./graph-card";
 import {sanitizeFilename} from "./heading-tools";
 import {listTemplatesForQuickAdd, renderTemplateForQuickAdd} from "../extensions/templates";
 import {openMarkdownTab} from "../tabs/markdown-tab";
@@ -2090,7 +2090,7 @@ function ensureOperonTicker(): void {
 // —— 视图嵌入（Leaf） ——
 
 const LEAF_VIEWS: Array<[string, string]> = [
-    ["folders", "文件夹"], ["document", "文档预览"], ["outline", "文档大纲"], ["links", "双链统计"], ["tasks", "未完成任务"],
+    ["folders", "文件夹"], ["document", "文档预览"], ["outline", "文档大纲"], ["links", "双链统计"], ["tasks", "未完成任务"], ["graph", "关系图谱"],
 ];
 
 function leafHTML(): string {
@@ -2150,6 +2150,11 @@ async function loadLeafView(): Promise<void> {
             const total = Number(counts?.[0]?.n) || 0;
             const rows = (tops || []).map((r: any) => `<div class="syfe-start__dash-row" data-extra-action="folder-open" data-doc-id="${escAttr(String(r.id || ""))}"><span class="syfe-start__dash-doc">${esc(String(r.content || r.hpath || r.id || "").slice(0, 60))}</span><span class="syfe-start__dash-time">${Number(r.n) || 0} 次</span></div>`).join("");
             paint(`${head("双链统计")}<div class="syfe-extra-kvgrid"><div><b>${total}</b><span>引用总数</span></div><div><b>${(tops || []).length}</b><span>热门文档</span></div></div>${rows || `<div class="syfe-start__dash-empty">暂无引用</div>`}`);
+            return;
+        }
+        if (view === "graph") {
+            const html = await buildGraphHTML();
+            paint(`${head("关系图谱")}<div class="syfe-extra-graph__canvas">${html}</div>`);
             return;
         }
         if (view === "tasks") {

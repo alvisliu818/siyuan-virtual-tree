@@ -16,6 +16,10 @@ export interface MdTaskSettings {
     reminders: boolean;
     reminderHour: number;
     lastReminderDate?: string;
+    /** 「从任务新建笔记」的目标目录；留空 = 与任务所在 Markdown 同目录。 */
+    convertNoteFolder?: string;
+    /** 「从任务新建笔记」使用的 Markdown 模板路径（支持 {{title}}/Templater 变量）；留空 = 默认正文。 */
+    convertNoteTemplate?: string;
 }
 
 export const DEFAULT_MD_TASK_SETTINGS: MdTaskSettings = {
@@ -25,6 +29,8 @@ export const DEFAULT_MD_TASK_SETTINGS: MdTaskSettings = {
     globalFilter: "",
     reminders: false,
     reminderHour: 9,
+    convertNoteFolder: "",
+    convertNoteTemplate: "",
 };
 
 export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
@@ -38,6 +44,14 @@ export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
     const reminderHour = Number.isFinite(rawHour)
         ? Math.max(0, Math.min(23, Math.round(rawHour)))
         : DEFAULT_MD_TASK_SETTINGS.reminderHour;
+    const normNotePath = (rawVal: any, trimFolder: boolean): string => {
+        let v = String(rawVal || "").trim().replace(/\\/g, "/");
+        if (!v) return "";
+        if (trimFolder) v = v.replace(/\/+$/, "");
+        if (!v) return "";
+        if (!v.startsWith("/") && !/^[A-Za-z]:\//.test(v)) v = `/data/${v.replace(/^\.?\/*/, "")}`;
+        return v;
+    };
     return {
         inboxPath: inbox.startsWith("/") ? inbox : `/${inbox}`,
         folders: folders.map((f: string) => (f.startsWith("/") ? f : `/${f}`)),
@@ -46,6 +60,8 @@ export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
         reminders: src.reminders === true,
         reminderHour,
         lastReminderDate: typeof src.lastReminderDate === "string" ? src.lastReminderDate : "",
+        convertNoteFolder: normNotePath(src.convertNoteFolder, true),
+        convertNoteTemplate: normNotePath(src.convertNoteTemplate, false),
     };
 }
 

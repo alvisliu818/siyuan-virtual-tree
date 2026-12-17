@@ -28,11 +28,8 @@ export function graphCardHTML(): string {
     </div>`;
 }
 
-export async function loadGraphCard(): Promise<void> {
-    // 同一张图谱卡可能同时存在于主看板 / 浮窗 / 右侧栏，渲染所有副本
-    const hosts = Array.from(document.querySelectorAll<HTMLElement>('[id="syfe-extra-graph"]'));
-    if (!hosts.length) return;
-    const paint = (html: string) => hosts.forEach(h => { if (h.isConnected) h.innerHTML = html; });
+/** 构建关系图谱 HTML；供 Graph 卡片与 Leaf 视图卡的「关系图谱」视图模板共用。 */
+export async function buildGraphHTML(): Promise<string> {
     try {
         const edgesRaw = await querySQL(
             "SELECT root_id AS src, def_block_root_id AS dst, COUNT(*) AS weight FROM refs WHERE root_id != def_block_root_id GROUP BY root_id, def_block_root_id ORDER BY weight DESC LIMIT 400",
@@ -45,8 +42,7 @@ export async function loadGraphCard(): Promise<void> {
             edges.push({src, dst, weight: Math.max(1, Number(r?.weight) || 1)});
         }
         if (!edges.length) {
-            paint(`<div class="syfe-start__dash-empty">还没有文档引用关系；在笔记里用 (( 引用其他文档后会自动出现在这里</div>`);
-            return;
+            return `<div class="syfe-start__dash-empty">还没有文档引用关系；在笔记里用 (( 引用其他文档后会自动出现在这里</div>`;
         }
         const degree = new Map<string, number>();
         for (const e of edges) {
@@ -73,8 +69,7 @@ export async function loadGraphCard(): Promise<void> {
         }
         const nodes = topIds.filter(id => docs.has(id));
         if (!nodes.length) {
-            paint(`<div class="syfe-start__dash-empty">没有找到可显示的文档节点</div>`);
-            return;
+            return `<div class="syfe-start__dash-empty">没有找到可显示的文档节点</div>`;
         }
         // 径向布局：连接最多的文档居中，其余均匀分布在外圈
         const cx = 300;
@@ -110,11 +105,19 @@ export async function loadGraphCard(): Promise<void> {
                 <text x="${p.x}" y="${p.y + r + 12}" text-anchor="middle">${esc(label)}</text>
             </g>`;
         }).join("");
-        paint(`<svg class="syfe-graph-svg" viewBox="0 0 600 340" role="img" aria-label="文档关系图谱">
+        return `<svg class="syfe-graph-svg" viewBox="0 0 600 340" role="img" aria-label="文档关系图谱">
             <g class="syfe-graph-edges">${lineHTML}</g>
             <g class="syfe-graph-nodes">${nodeHTML}</g>
-        </svg><div class="syfe-start__dash-time syfe-graph-summary">${nodes.length} 篇文档 · ${visibleEdges.length} 条引用 · 点击节点打开</div>`);
+        </svg><div class="syfe-start__dash-time syfe-graph-summary">${nodes.length} 篇文档 · ${visibleEdges.length} 条引用 · 点击节点打开</div>`;
     } catch (e) {
-        paint(`<div class="syfe-start__dash-empty">图谱构建失败：${esc((e as Error)?.message || e)}</div>`);
+        return `<div class="syfe-start__dash-empty">图谱构建失败：${esc((e as Error)?.message || e)}</div>`;
     }
+}
+
+export async function loadGraphCard(): Promise<void> {
+    // 同一张图谱卡可能同时存在于主看板 / 浮窗 / 右侧栏，渲染所有副本
+    const hosts = Array.from(document.querySelectorAll<HTMLElement>('[id="syfe-extra-graph"]'));
+    if (!hosts.length) return;
+    const html = await buildGraphHTML();
+    hosts.forEach(h => { if (h.isConnected) h.innerHTML = html; });
 }

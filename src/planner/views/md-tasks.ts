@@ -6,7 +6,8 @@ import type {ViewCtx} from "../context";
 import {addDays, dateKey, parseKey, todayKey} from "../dates";
 import {emptyState, escapeHTML} from "../ui-common";
 import {getVisibleMarkdownContent} from "../../tabs/markdown-tab";
-import {readDir, writeFile} from "../../api/file";
+import {mkdir, readDir, writeFile} from "../../api/file";
+import {renderTemplateForQuickAdd} from "../../extensions/templates";
 import {sanitizeFilename} from "../../utils/heading-tools";
 import {
     appendMdTask,
@@ -31,7 +32,7 @@ import {
 
 type MdView = "inbox" | "today" | "upcoming" | "eisenhower" | "board" | "calendar" | "done";
 type MdQuickFilter = "all" | "today" | "overdue" | "high" | "dated";
-type MdSort = "default" | "due" | "scheduled" | "start" | "priority" | "title" | "status";
+type MdSort = "default" | "due" | "scheduled" | "start" | "created" | "done" | "priority" | "title" | "status";
 
 const STORAGE_KEY = "md-tasks.json";
 const SORT_KEY = "syfe-md-sort-v1";
@@ -40,6 +41,8 @@ const SORTS: Array<{id: MdSort; label: string}> = [
     {id: "due", label: "按到期日"},
     {id: "scheduled", label: "按计划日"},
     {id: "start", label: "按开始日"},
+    {id: "created", label: "按创建日"},
+    {id: "done", label: "按完成日"},
     {id: "priority", label: "按优先级"},
     {id: "title", label: "按标题"},
     {id: "status", label: "按状态"},
@@ -142,6 +145,8 @@ function sortTasks(tasks: MdTask[]): MdTask[] {
     if (mode === "due") copy.sort(byDate(t => t.due));
     else if (mode === "scheduled") copy.sort(byDate(t => t.scheduled));
     else if (mode === "start") copy.sort(byDate(t => t.start));
+    else if (mode === "created") copy.sort(byDate(t => t.created));
+    else if (mode === "done") copy.sort(byDate(t => t.done));
     else if (mode === "priority") copy.sort((a, b) => {
         const av = a.priority ? (TASK_PRIORITY_RANK[a.priority] ?? 9) : 9;
         const bv = b.priority ? (TASK_PRIORITY_RANK[b.priority] ?? 9) : 9;
@@ -164,10 +169,18 @@ function pathBasename(path: string): string {
     return i >= 0 ? norm.slice(i + 1) : norm;
 }
 
-/** 从任务创建一篇同目录下的 Markdown 笔记（frontmatter 带 title/due/priority/source）。 */
+/** 从任务创建一篇 Markdown 笔记：支持指定目标目录与模板（留空则沿用任务同目录 / 默认正文）。 */
 async function createNoteFromTask(task: MdTask, plugin: any): Promise<void> {
     const title = sanitizeFilename(task.title.replace(/\s+/g, " ").trim()).slice(0, 60) || "任务笔记";
-    const dir = pathDirname(task.path);
+    const configuredDir = String(state.settings.convertNoteFolder || "").trim().replace(/\/+$/, "");
+    const dir = configuredDir || pathDirname(task.path);
+    if (configuredDir) {
+        try {
+            await mkdir(configuredDir);
+        } catch {
+            // 目录已存在或无权限创建时继续尝试写入
+        }
+    }
     let existing: Set<string> | null = null;
     try {
         const entries = await readDir(dir || "/data");
@@ -189,25 +202,41 @@ async function createNoteFromTask(task: MdTask, plugin: any): Promise<void> {
         showMessage("无法创建笔记：同名文件过多", 2600, "error");
         return;
     }
-    const fmLines = ["---", `title: "${title.replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"`];
-    if (task.due) fmLines.push(`due: ${task.due}`);
-    if (task.scheduled) fmLines.push(`scheduled: ${task.scheduled}`);
-    if (task.priority) fmLines.push(`priority: ${task.priority}`);
-    if (task.tags.length) fmLines.push(`tags:\n${task.tags.map(tag => `  - ${tag}`).join("\n")}`);
-    fmLines.push(`source: "${pathBasename(task.path).replace(/"/g, "\\\"")}"`, "---");
-    const desc = (task.description || []).map(line => `  ${line}`).join("\n");
-    const body = [
-        "",
-        `# ${task.title}`,
-        "",
-        `- [${task.status === "done" ? "x" : " "}] ${task.title}${task.due ? ` 📅 ${task.due}` : ""}${task.priority ? ` [priority:: ${task.priority}]` : ""}`,
-        desc ? desc : "",
-        "",
-        `来源任务：${pathBasename(task.path)} : ${task.line}`,
-        "",
-    ].filter(x => x !== "").join("\n");
+    const templatePath = String(state.settings.convertNoteTemplate || "").trim();
+    let templateText = "";
+    if (templatePath) {
+        try {
+            templateText = String(await renderTemplateForQuickAdd(templatePath, plugin, target) || "").trim();
+        } catch {
+            // 模板读取/渲染失败时回退默认正文
+        }
+    }
+    let content = "";
+    if (templateText) {
+        const desc = (task.description || []).map(line => `- ${String(line).trim()}`).join("\n");
+        content = `${templateText.replace(/\s+$/, "")}${desc ? `\n\n${desc}` : ""}\n`;
+    } else {
+        const fmLines = ["---", `title: "${title.replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"`];
+        if (task.due) fmLines.push(`due: ${task.due}`);
+        if (task.scheduled) fmLines.push(`scheduled: ${task.scheduled}`);
+        if (task.priority) fmLines.push(`priority: ${task.priority}`);
+        if (task.tags.length) fmLines.push(`tags:\n${task.tags.map(tag => `  - ${tag}`).join("\n")}`);
+        fmLines.push(`source: "${pathBasename(task.path).replace(/"/g, "\\\"")}"`, "---");
+        const desc = (task.description || []).map(line => `  ${line}`).join("\n");
+        const body = [
+            "",
+            `# ${task.title}`,
+            "",
+            `- [${task.status === "done" ? "x" : " "}] ${task.title}${task.due ? ` 📅 ${task.due}` : ""}${task.priority ? ` [priority:: ${task.priority}]` : ""}`,
+            desc ? desc : "",
+            "",
+            `来源任务：${pathBasename(task.path)} : ${task.line}`,
+            "",
+        ].filter(x => x !== "").join("\n");
+        content = `${fmLines.join("\n")}\n${body}`;
+    }
     try {
-        await writeFile(target, `${fmLines.join("\n")}\n${body}`);
+        await writeFile(target, content);
         showMessage(`已创建笔记：${pathBasename(target)}`, 2200, "info");
         const anyPlugin = plugin as any;
         try {
@@ -619,6 +648,11 @@ function openSettingsDialog(ctx: ViewCtx): void {
                 </label>
             </div>
             <div class="syfe-pl__hintline syfe-pl__hintline--tiny">开启后每天到点检查一次，有逾期或今天到期的未完成任务会用闪消息提醒；底部任务页也会显示今日/逾期待办条。</div>
+            <div class="b3-form__label" style="display:block;margin:12px 0 4px;">从任务新建笔记：目标目录（留空=与任务所在文件同目录）</div>
+            <input class="b3-text-field fn__block" id="syfe-md-note-folder" value="${escapeHTML(s.convertNoteFolder || "")}" placeholder="/data/任务笔记（也支持相对路径 任务笔记）" />
+            <div class="b3-form__label" style="display:block;margin:10px 0 4px;">笔记模板（可选，.md 路径；支持 {{title}} / Templater 变量，留空=默认正文）</div>
+            <input class="b3-text-field fn__block" id="syfe-md-note-template" value="${escapeHTML(s.convertNoteTemplate || "")}" placeholder="/data/模板/任务笔记.md" />
+            <div class="syfe-pl__hintline syfe-pl__hintline--tiny">任务右键「从任务新建笔记」会在目标目录创建笔记并按模板渲染（模板渲染失败时回退默认正文）。</div>
         </div>
         <div class="b3-dialog__action">
             <button class="b3-button b3-button--cancel" data-md-act="cancel">取消</button>
@@ -637,6 +671,8 @@ function openSettingsDialog(ctx: ViewCtx): void {
         const reminders = (dialog.element.querySelector("#syfe-md-reminders") as HTMLInputElement).checked;
         const reminderHourRaw = Number((dialog.element.querySelector("#syfe-md-reminder-hour") as HTMLInputElement).value);
         const reminderHour = Number.isFinite(reminderHourRaw) ? Math.max(0, Math.min(23, Math.round(reminderHourRaw))) : DEFAULT_MD_TASK_SETTINGS.reminderHour;
+        const convertNoteFolder = (dialog.element.querySelector("#syfe-md-note-folder") as HTMLInputElement).value.trim();
+        const convertNoteTemplate = (dialog.element.querySelector("#syfe-md-note-template") as HTMLInputElement).value.trim();
         state.settings = normalizeMdTaskSettings({
             inboxPath: inbox,
             folders,
@@ -645,6 +681,8 @@ function openSettingsDialog(ctx: ViewCtx): void {
             reminders,
             reminderHour,
             lastReminderDate: state.settings.lastReminderDate || "",
+            convertNoteFolder,
+            convertNoteTemplate,
         });
         try {
             await plugin.saveData(STORAGE_KEY, state.settings);

@@ -31,7 +31,7 @@ import {cachedIcsEvents, handleHearthRssContextMenu} from "../utils/hearth-extra
 import {isMobileFrontend} from "../utils/platform";
 import {isExternalCallsDisabled, isRemoteHttpUrl, loadPrivacySettings, savePrivacySettings} from "../utils/privacy-settings";
 import {loadStartSearchEngine, saveStartSearchEngine, type StartSearchEngine} from "../utils/start-search-mode";
-import {cachedNoteIcon, iconFromIAL, noteIconHTML, readFileFrontmatterIcon, rememberNoteIcon} from "../utils/note-icons";
+import {cachedNoteIcon, iconFromIAL, noteIconHTML, readFileFrontmatterIcon, readFileFrontmatterTitle, rememberNoteIcon} from "../utils/note-icons";
 
 interface DashTaskRow {
     text: string;
@@ -715,26 +715,98 @@ function writeDashQueryText(text: string): void {
     }
 }
 
+const FAV_TITLE_PROP_KEY = "syfe-extra-favorites-title-prop-v1";
+const favIconMap = new Map<string, string>();
+const favTitleMap = new Map<string, string>();
+let favTitleReloadTimer: number | null = null;
+
+function readFavTitleProp(): string {
+    try {
+        return String(localStorage.getItem(FAV_TITLE_PROP_KEY) || "").trim();
+    } catch {
+        return "";
+    }
+}
+
+function favCacheKey(it: any): string {
+    const kind = it?.kind === "doc" ? "doc" : "file";
+    return `${kind}:${String((kind === "doc" ? it?.id : it?.path) || "")}`;
+}
+
+function favoritePropTitle(raw: string): string {
+    let value = String(raw || "").trim();
+    if (!value) return "";
+    try {
+        const parsed = JSON.parse(value);
+        if (Array.isArray(parsed)) value = String(parsed.find(x => x != null && String(x).trim() !== "") ?? "");
+        else if (parsed && typeof parsed === "object") value = String((parsed as any).value ?? "");
+        else value = String(parsed ?? "");
+    } catch {
+        // 普通字符串属性
+    }
+    return value.replace(/^["']+|["']+$/g, "").trim();
+}
+
 async function hydrateFavoriteIcons(): Promise<void> {
     const items = getFavorites().slice(0, 6);
+    favIconMap.clear();
+    favTitleMap.clear();
+    const propRaw = readFavTitleProp().replace(/^custom-/i, "").trim();
     const docItems = items.filter(it => it.kind === "doc" && it.id);
     if (docItems.length) {
+        const ids = docItems.map(it => `'${String(it.id).replace(/'/g, "''")}'`).join(",");
         try {
-            const ids = docItems.map(it => `'${String(it.id).replace(/'/g, "''")}'`).join(",");
             const rows = await querySQL(`SELECT id, substr(ial, 1, 800) AS ial FROM blocks WHERE id IN (${ids}) LIMIT 20`);
             for (const row of rows || []) {
+                const id = String(row?.id || "");
                 const icon = iconFromIAL(row?.ial);
-                if (icon) rememberNoteIcon("doc", String(row?.id || ""), icon);
+                if (id && icon) {
+                    rememberNoteIcon("doc", id, icon);
+                    favIconMap.set(`doc:${id}`, icon);
+                }
             }
         } catch {
             // IAL 读取失败时保留已有缓存/默认图标
         }
+        try {
+            const attrs = await querySQL(`SELECT block_id, name, value FROM attributes WHERE lower(name) IN ('icon','iconize','emoji','custom-icon','custom-iconize') AND block_id IN (${ids}) LIMIT 120`);
+            for (const a of attrs || []) {
+                const id = String(a?.block_id || "");
+                const icon = rememberNoteIcon("doc", id, favoritePropTitle(String(a?.value || "")));
+                if (id && icon && !favIconMap.has(`doc:${id}`)) favIconMap.set(`doc:${id}`, icon);
+            }
+        } catch {
+            // 属性图标读取失败时回退到 IAL icon
+        }
+        if (propRaw) {
+            const prop = propRaw.replace(/'/g, "''").toLowerCase();
+            try {
+                const attrs = await querySQL(`SELECT block_id, value FROM attributes WHERE lower(name) IN ('${prop}', 'custom-${prop}') AND block_id IN (${ids}) LIMIT 200`);
+                for (const a of attrs || []) {
+                    const id = String(a?.block_id || "");
+                    const title = favoritePropTitle(String(a?.value || ""));
+                    if (id && title && !favTitleMap.has(`doc:${id}`)) favTitleMap.set(`doc:${id}`, title);
+                }
+            } catch {
+                // 标题属性读取失败时回退到默认标题
+            }
+        }
     }
     await Promise.all(items.filter(it => it.kind === "file" && it.path).map(async it => {
+        const key = favCacheKey(it);
         try {
-            await readFileFrontmatterIcon(String(it.path));
+            const icon = await readFileFrontmatterIcon(String(it.path));
+            if (icon) favIconMap.set(key, icon);
         } catch {
             // 忽略单个文件读取失败
+        }
+        if (propRaw) {
+            try {
+                const title = await readFileFrontmatterTitle(String(it.path), propRaw);
+                if (title) favTitleMap.set(key, title);
+            } catch {
+                // 忽略单个文件标题属性读取失败
+            }
         }
     }));
 }
@@ -744,16 +816,34 @@ function favoritesCardHTML(): string {
     if (!items.length) {
         return `<div class="syfe-start__dash-empty">还没有收藏；在文件树右键文件或文档点「收藏」</div>`;
     }
-    return `<div class="syfe-start__dash-list">${items.slice(0, 6).map((it, index) => {
-        const label = it.title || it.path || it.id || "";
+    return items.slice(0, 6).map((it, index) => {
+        const key = favCacheKey(it);
+        const fallback = it.title || it.path || it.id || "";
+        const label = favTitleMap.get(key) || fallback;
         const sub = it.kind === "doc" ? "文档" : "文件";
-        const icon = cachedNoteIcon(it.kind === "doc" ? "doc" : "file", String((it.kind === "doc" ? it.id : it.path) || ""));
-        const fallback = it.kind === "doc" ? "📄" : "📁";
+        const icon = favIconMap.get(key) || cachedNoteIcon(it.kind === "doc" ? "doc" : "file", String((it.kind === "doc" ? it.id : it.path) || ""));
+        const iconFallback = it.kind === "doc" ? "📄" : "📁";
         return `<div class="syfe-start__dash-row" data-dash-action="favorite-open" data-favorite-index="${index}" title="${esc(it.hpath || it.path || label)}">
-            <span class="syfe-start__dash-doc">${noteIconHTML(icon, fallback)} ${esc(label)}</span>
+            <span class="syfe-start__dash-doc">${noteIconHTML(icon, iconFallback)} ${esc(label)}</span>
             <span class="syfe-start__dash-time">${sub}</span>
         </div>`;
-    }).join("")}</div>`;
+    }).join("");
+}
+
+async function refreshFavoritesList(): Promise<void> {
+    await hydrateFavoriteIcons();
+    const html = favoritesCardHTML();
+    document.querySelectorAll<HTMLElement>('[id="syfe-dash-favorites-list"]').forEach(el => {
+        if (el.isConnected) el.innerHTML = html;
+    });
+}
+
+function scheduleFavoritesReload(): void {
+    if (favTitleReloadTimer != null) window.clearTimeout(favTitleReloadTimer);
+    favTitleReloadTimer = window.setTimeout(() => {
+        favTitleReloadTimer = null;
+        void refreshFavoritesList();
+    }, 450);
 }
 
 interface DashClockParts {
@@ -1874,7 +1964,12 @@ const DASH_CARD_DEFS: DashCardDef[] = [
         key: "favorites",
         title: "收藏",
         hint: "新标签页收藏区",
-        body: () => `<div id="syfe-dash-favorites">${favoritesCardHTML()}</div>`,
+        body: () => `<div id="syfe-dash-favorites">
+            <div class="syfe-extra-inline syfe-extra-recent__cfg">
+                <input class="b3-text-field fn__flex-1" data-favorite-title-prop placeholder="标题属性（可选，如 aliases / 自定义属性名）" value="${esc(readFavTitleProp())}">
+            </div>
+            <div id="syfe-dash-favorites-list" class="syfe-start__dash-list">${favoritesCardHTML()}</div>
+        </div>`,
     },
     {
         key: "query",
@@ -2952,7 +3047,7 @@ export async function refreshDashboardStats(plugin?: any): Promise<void> {
         setAll("syfe-dash-todayplan", el => { el.innerHTML = todayPlanHTML(); });
         if (document.querySelector('[id="syfe-dash-favorites"]')) {
             await hydrateFavoriteIcons();
-            setAll("syfe-dash-favorites", el => { el.innerHTML = favoritesCardHTML(); });
+            setAll("syfe-dash-favorites-list", el => { el.innerHTML = favoritesCardHTML(); });
         }
         setAll("syfe-dash-upcoming", el => { el.innerHTML = upcomingCardHTML(); });
         if (plugin) {
@@ -3307,6 +3402,18 @@ export function bindStartDashboardDrag(root: HTMLElement): void {
     });
 }
 
+function handleFavoriteTitlePropInput(target: HTMLElement | null): boolean {
+    const field = target?.closest?.("[data-favorite-title-prop]") as HTMLInputElement | null;
+    if (!field) return false;
+    try {
+        localStorage.setItem(FAV_TITLE_PROP_KEY, field.value.trim());
+    } catch {
+        // localStorage 不可用时只在本次运行生效
+    }
+    scheduleFavoritesReload();
+    return true;
+}
+
 /** 今日概览内的输入事件：速记自动保存；查询卡输入即保存查询文本，回车运行。 */
 export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     ensureDashRotationTicker(plugin);
@@ -3360,6 +3467,7 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     root.addEventListener("pointercancel", cancelFolderLongPress);
     root.addEventListener("input", (e: Event) => {
         const target = e.target as HTMLElement | null;
+        if (handleFavoriteTitlePropInput(target)) return;
         if (target && handleHearthExtraInput(target)) return;
         const calcNumFmt = target?.closest?.("[data-dash-calc-numfmt]") as HTMLSelectElement | null;
         if (calcNumFmt) {
@@ -3403,6 +3511,7 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     });
     root.addEventListener("change", (e: Event) => {
         const target = e.target as HTMLElement | null;
+        if (target && handleFavoriteTitlePropInput(target)) return;
         if (target) handleHearthExtraInput(target);
     });
     root.addEventListener("keydown", (e: KeyboardEvent) => {
