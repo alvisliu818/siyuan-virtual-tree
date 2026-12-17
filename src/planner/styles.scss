@@ -2168,3 +2168,28 @@
         flex-wrap: wrap;
     }
 }
+
+.syfe-pl__momentum-overview {
+    display: grid;
+    grid-template-columns: minmax(200px, auto) 1fr;
+    gap: 14px;
+    align-items: center;
+}
+
+.syfe-pl__momentum-rings {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.syfe-pl__momentum-treemap {
+    min-width: 0;
+}
+
+@media (max-width: 720px) {
+    .syfe-pl__momentum-overview {
+        grid-template-columns: 1fr;
+    }
+}

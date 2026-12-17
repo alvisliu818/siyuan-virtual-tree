@@ -67,6 +67,29 @@ function weatherText(code: number): string {
     return map[code] || `天气代码 ${code}`;
 }
 
+function moonPhaseInfo(date: Date): {name: string; emoji: string; illumination: number} {
+    const synodic = 29.530588853;
+    const newMoon = Date.UTC(2000, 0, 6, 18, 14);
+    const days = (date.getTime() - newMoon) / 86400000;
+    const age = ((days % synodic) + synodic) % synodic;
+    const phase = age / synodic;
+    const illumination = Math.round(((1 - Math.cos(2 * Math.PI * phase)) / 2) * 100);
+    if (phase < 0.03 || phase > 0.97) return {name: "新月", emoji: "🌑", illumination};
+    if (phase < 0.22) return {name: "蛾眉月", emoji: "🌒", illumination};
+    if (phase < 0.28) return {name: "上弦月", emoji: "🌓", illumination};
+    if (phase < 0.47) return {name: "盈凸月", emoji: "🌔", illumination};
+    if (phase < 0.53) return {name: "满月", emoji: "🌕", illumination};
+    if (phase < 0.72) return {name: "亏凸月", emoji: "🌖", illumination};
+    if (phase < 0.78) return {name: "下弦月", emoji: "🌗", illumination};
+    return {name: "残月", emoji: "🌘", illumination};
+}
+
+function clockOfIso(iso: unknown): string {
+    const s = String(iso || "");
+    const m = /T(\d{2}:\d{2})/.exec(s);
+    return m ? m[1] : "";
+}
+
 function weatherResultHTML(data: any, time?: number): string {
     const cur = data.current || {};
     const daily = data.daily || {};
@@ -76,11 +99,19 @@ function weatherResultHTML(data: any, time?: number): string {
         max: daily.temperature_2m_max?.[i],
     }));
     const updated = time ? new Date(time).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit"}) : "";
+    const sunrise = clockOfIso(daily.sunrise?.[0]);
+    const sunset = clockOfIso(daily.sunset?.[0]);
+    const moon = moonPhaseInfo(new Date());
+    const astroParts: string[] = [];
+    if (sunrise) astroParts.push(`🌅 日出 ${esc(sunrise)}`);
+    if (sunset) astroParts.push(`🌇 日落 ${esc(sunset)}`);
+    astroParts.push(`${moon.emoji} ${esc(moon.name)} ${moon.illumination}%`);
     return `<div class="syfe-extra-weather-main">
             <span class="syfe-extra-weather-temp">${Math.round(Number(cur.temperature_2m))}°</span>
             <div><b>${esc(weatherText(Number(cur.weather_code)))}</b><div class="syfe-start__dash-time">${esc(data.city || "")} · 湿度 ${cur.relative_humidity_2m ?? "—"}% · 风速 ${cur.wind_speed_10m ?? "—"} km/h</div></div>
         </div>
         <div class="syfe-extra-weather-days">${days.map((d: any) => `<span>${d.day} ${Math.round(Number(d.min))}~${Math.round(Number(d.max))}°</span>`).join("")}</div>
+        <div class="syfe-extra-weather-astro">${astroParts.join(" · ")}</div>
         ${updated ? `<div class="syfe-start__dash-time">更新于 ${updated}</div>` : ""}`;
 }
 
@@ -147,7 +178,7 @@ export async function refreshWeather(): Promise<void> {
         const geo = JSON.parse(new TextDecoder().decode(geoResp.bytes));
         const loc = geo?.results?.[0];
         if (!loc) throw new Error(`找不到城市：${city}`);
-        const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=3`;
+        const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto&forecast_days=3`;
         const fResp = await httpRequest(forecastUrl, {method: "GET", timeoutMs: 12000});
         if (fResp.status < 200 || fResp.status >= 300) throw new Error(`天气请求失败 HTTP ${fResp.status}`);
         const data = JSON.parse(new TextDecoder().decode(fResp.bytes));

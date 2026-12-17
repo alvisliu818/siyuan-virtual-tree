@@ -4,6 +4,7 @@ import {readTextFile} from "../api/file";
 import {basename, dirname} from "./path";
 import type {PropertyNote, PropertyTask} from "./property-parse";
 import type {PropertyScanResult} from "./property-browser";
+import {runPropertyQuery} from "./property-query";
 
 export interface DataviewJsOptions {
     currentPath?: string;
@@ -258,10 +259,15 @@ function makeDvDate(input?: any) {
     return {
         date: d,
         toISODate: () => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
+        toISOTime: () => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`,
+        toISO: () => d.toISOString(),
+        toMillis: () => d.getTime(),
+        toSeconds: () => Math.floor(d.getTime() / 1000),
         toFormat: (fmt: string) => {
             const p = (n: number) => String(n).padStart(2, "0");
             return String(fmt || "yyyy-MM-dd")
                 .replace(/yyyy/g, String(d.getFullYear()))
+                .replace(/MMM/g, ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()])
                 .replace(/MM/g, p(d.getMonth() + 1))
                 .replace(/dd/g, p(d.getDate()))
                 .replace(/HH/g, p(d.getHours()))
@@ -284,6 +290,60 @@ function makeDvDate(input?: any) {
             months: -(opts.months || 0),
             years: -(opts.years || 0),
         }),
+    };
+}
+
+function makeDvDuration(input?: any): any {
+    let ms = 0;
+    if (typeof input === "number") ms = input;
+    else if (input && typeof input === "object") {
+        if (typeof input.toMillis === "function") ms = Number(input.toMillis()) || 0;
+        else {
+            const units: Record<string, number> = {
+                years: 365 * 86400000, months: 30 * 86400000, weeks: 7 * 86400000,
+                days: 86400000, hours: 3600000, minutes: 60000, seconds: 1000, milliseconds: 1,
+            };
+            for (const [k, v] of Object.entries(units)) ms += (Number((input as any)[k]) || 0) * v;
+        }
+    } else if (typeof input === "string" && input.trim()) {
+        const s = input.trim().toLowerCase();
+        const unitMs: Record<string, number> = {
+            y: 365 * 86400000, year: 365 * 86400000, years: 365 * 86400000,
+            mo: 30 * 86400000, month: 30 * 86400000, months: 30 * 86400000,
+            w: 604800000, week: 604800000, weeks: 604800000,
+            d: 86400000, day: 86400000, days: 86400000,
+            h: 3600000, hour: 3600000, hours: 3600000,
+            m: 60000, min: 60000, minute: 60000, minutes: 60000,
+            s: 1000, sec: 1000, second: 1000, seconds: 1000,
+        };
+        let matched = false;
+        for (const part of s.split(/[\s,]+/).filter(Boolean)) {
+            const m = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))([a-z]+)$/.exec(part);
+            if (m && unitMs[m[2]]) {
+                ms += Number(m[1]) * unitMs[m[2]];
+                matched = true;
+            }
+        }
+        if (!matched) ms = Number(s) || 0;
+    }
+    const as = (unit: string): number => {
+        const u = String(unit || "").toLowerCase().replace(/s$/, "");
+        const map: Record<string, number> = {
+            millisecond: 1, second: 1000, minute: 60000, hour: 3600000, day: 86400000,
+            week: 604800000, month: 30 * 86400000, year: 365 * 86400000,
+        };
+        return ms / (map[u] || 1);
+    };
+    return {
+        __dvDuration: true,
+        toMillis: () => ms,
+        toSeconds: () => ms / 1000,
+        toMinutes: () => ms / 60000,
+        toHours: () => ms / 3600000,
+        toDays: () => ms / 86400000,
+        as,
+        toString: () => `${ms}ms`,
+        valueOf: () => ms,
     };
 }
 
@@ -315,6 +375,28 @@ function filterPages(pages: any[], source?: string): any[] {
         }
         return neg ? !hit : hit;
     }));
+}
+
+function queryResultHTML(res: any): string {
+    const kind = String(res?.query?.kind || "table");
+    const headers: string[] = Array.isArray(res?.headers) ? res.headers : [];
+    const rows: any[] = Array.isArray(res?.rows) ? res.rows : [];
+    if (!rows.length) return `<div class="syfe-dvjs-empty">查询没有命中</div>`;
+    if (kind === "list" || kind === "task") {
+        const items = rows.map(row => {
+            const cells = Array.isArray(row.cells) ? row.cells : [];
+            const text = cells.join(" · ");
+            const path = row?.note?.path || row?.note?.file?.path || "";
+            return `<li>${path ? linkHTML(String(path), text || basename(String(path)), Number(row?.line) || 0) : esc(text)}</li>`;
+        }).join("");
+        return `<ul class="syfe-dvjs-list">${items}</ul>`;
+    }
+    const head = headers.map(h => `<th>${esc(h)}</th>`).join("");
+    const body = rows.map(row => {
+        const cells = Array.isArray(row.cells) ? row.cells : [];
+        return `<tr>${cells.map((c: any) => `<td>${esc(c)}</td>`).join("")}</tr>`;
+    }).join("");
+    return `<table class="syfe-dvjs-table">${head ? `<thead><tr>${head}</tr></thead>` : ""}<tbody>${body}</tbody></table>`;
 }
 
 /**
@@ -394,6 +476,49 @@ export async function runDataviewJs(
             push(`<${safeTag}${cls}>${renderValue(text)}</${safeTag}>`);
         },
         date: (input?: any) => makeDvDate(input),
+        duration: (input?: any) => makeDvDuration(input),
+        query: (source: string, _origin?: string) => {
+            try {
+                const res = runPropertyQuery(String(source || ""), scan as any);
+                return {headers: res.headers, values: res.rows.map(row => row.cells), successful: true, type: res.query.kind};
+            } catch (e) {
+                return {headers: [], values: [], successful: false, error: String((e as Error)?.message || e)};
+            }
+        },
+        execute: (source: string) => {
+            try {
+                const res = runPropertyQuery(String(source || ""), scan as any);
+                push(queryResultHTML(res));
+                return true;
+            } catch (e) {
+                push(`<div class="syfe-dvjs-empty">查询失败：${esc((e as Error)?.message || e)}</div>`);
+                return false;
+            }
+        },
+        sectionLink: (path: string, section: string, display?: string) => ({
+            __dvLink: true,
+            path: String(path || ""),
+            display: String(display || section || basename(String(path || ""))),
+        }) as DvLink,
+        blockLink: (path: string, block: string, display?: string) => ({
+            __dvLink: true,
+            path: String(path || ""),
+            display: String(display || block || basename(String(path || ""))),
+        }) as DvLink,
+        luxon: {
+            DateTime: {
+                fromISO: (s: string) => makeDvDate(s),
+                fromFormat: (s: string) => makeDvDate(s),
+                fromMillis: (ms: number) => makeDvDate(new Date(ms)),
+                local: () => makeDvDate(new Date()),
+                utc: () => makeDvDate(new Date()),
+                now: () => makeDvDate(new Date()),
+            },
+            Duration: {
+                fromMillis: (ms: number) => makeDvDuration(ms),
+                fromObject: (obj: any) => makeDvDuration(obj),
+            },
+        },
         fileLink: (path: string, _embed?: boolean, display?: string) => ({
             __dvLink: true,
             path: String(path || ""),
@@ -415,6 +540,7 @@ export async function runDataviewJs(
                     return false;
                 }
             },
+            normalize: (path: string) => String(path || "").replace(/^\/+/, "").replace(/\\/g, "/"),
         },
     };
 

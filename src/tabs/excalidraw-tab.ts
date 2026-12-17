@@ -793,12 +793,20 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                         name: "给选中元素加编号",
                         code: `const selected = ea.getSelectedElements();\nif (!selected.length) {\n  console.log("请先在画布上选中元素");\n} else {\n  selected.forEach((el, i) => {\n    ea.addText(String(i + 1), (el.x || 0) + 6, (el.y || 0) - 24, {fontSize: 16, strokeColor: "#e03131"});\n  });\n  console.log("已编号", selected.length, "个元素");\n}`,
                     },
+                    {
+                        name: "批量生成卡片并分组",
+                        code: `const els = ea.getElements();\nconst baseX = els.length ? Math.max(...els.map(e => (e.x || 0) + (e.width || 0))) + 60 : 0;\nconst ids = [];\nfor (let i = 0; i < 3; i++) {\n  const card = ea.addRect(baseX + i * 180, 0, 150, 90, {backgroundColor: "#f8f9fa", strokeColor: "#495057", rounded: true});\n  ea.addText("卡片 " + (i + 1), baseX + i * 180 + 18, 32, {fontSize: 18});\n  ids.push(card.id);\n}\nea.distributeElements(ids, "horizontal");\nconsole.log("已生成并均匀分布", ids.length, "张卡片");\nea.zoomToFit();`,
+                    },
+                    {
+                        name: "复制元素并移动",
+                        code: `const rects = ea.getElementsByType("rectangle");\nif (!rects.length) {\n  console.log("画布上没有矩形");\n} else {\n  const copies = ea.duplicateElements(rects.map(r => r.id), 40, 40);\n  ea.moveElements(copies, 0, 0);\n  const group = ea.groupElements(copies);\n  console.log("已复制", copies.length, "个元素，分组 ID：", group);\n}`,
+                    },
                 ];
                 const dlg = new Dialog({
                     title: "Excalidraw 脚本控制台",
                     width: "760px",
                     content: `<div class="b3-dialog__content syfe-ex-script">
-                        <div class="syfe-ex-script__hint">脚本在画布 iframe 内运行，可 <code>await</code>；通过 <code>ea</code> 批量读写元素：<code>getElements()</code> / <code>addRect()</code> / <code>addText()</code> / <code>addArrow()</code> / <code>updateElements()</code> / <code>deleteElements()</code> / <code>select()</code> / <code>exportSVG()</code>。修改会自动标记为未保存并触发自动保存。</div>
+                        <div class="syfe-ex-script__hint">脚本在画布 iframe 内运行，可 <code>await</code>；通过 <code>ea</code> 批量读写元素：<code>getElements()</code> / <code>getElementById()</code> / <code>getElementsByType()</code> / <code>addRect()</code> / <code>addText()</code> / <code>addArrow()</code> / <code>addLine()</code> / <code>addFrame()</code> / <code>duplicateElements()</code> / <code>moveElements()</code> / <code>groupElements()</code> / <code>ungroupElements()</code> / <code>alignElements()</code> / <code>distributeElements()</code> / <code>updateElements()</code> / <code>deleteSelected()</code> / <code>selectAll()</code> / <code>clearSelection()</code> / <code>setAppState()</code> / <code>zoomToFit()</code> / <code>exportSVG()</code>。修改会自动标记为未保存并触发自动保存。</div>
                         <div class="syfe-ex-script__samples">
                             <span>示例</span>
                             <select class="b3-select" data-script-sample-select>
