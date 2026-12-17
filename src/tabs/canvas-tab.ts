@@ -153,6 +153,11 @@ interface CanvasUiSettings {
     cornerRadius: number;
     autoResizeMaxHeight: number;
     autoResizeSnapGrid: boolean;
+    defaultEdgeFloating: boolean;
+    pathfinderDiagonal: boolean;
+    autoResizeByDefault: boolean;
+    doubleClickNodeType: "text" | "file";
+    slideTransitionMs: number;
 }
 
 const CANVAS_UI_SETTINGS_KEY = "syfe-canvas-ui-settings-v1";
@@ -168,6 +173,11 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     cornerRadius: 14,
     autoResizeMaxHeight: -1,
     autoResizeSnapGrid: false,
+    defaultEdgeFloating: false,
+    pathfinderDiagonal: false,
+    autoResizeByDefault: false,
+    doubleClickNodeType: "text",
+    slideTransitionMs: 360,
 };
 
 function loadCanvasUiSettings(): CanvasUiSettings {
@@ -193,6 +203,11 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             cornerRadius: Number.isFinite(Number(raw.cornerRadius)) ? Math.max(0, Math.min(40, Math.round(Number(raw.cornerRadius)))) : DEFAULT_CANVAS_UI_SETTINGS.cornerRadius,
             autoResizeMaxHeight: Number.isFinite(maxH) && maxH > 0 ? Math.max(48, Math.min(2000, Math.round(maxH))) : -1,
             autoResizeSnapGrid: !!raw.autoResizeSnapGrid,
+            defaultEdgeFloating: !!raw.defaultEdgeFloating,
+            pathfinderDiagonal: !!raw.pathfinderDiagonal,
+            autoResizeByDefault: !!raw.autoResizeByDefault,
+            doubleClickNodeType: raw.doubleClickNodeType === "file" ? "file" : "text",
+            slideTransitionMs: Number.isFinite(Number(raw.slideTransitionMs)) ? Math.max(0, Math.min(2000, Math.round(Number(raw.slideTransitionMs)))) : DEFAULT_CANVAS_UI_SETTINGS.slideTransitionMs,
         };
     } catch {
         return {...DEFAULT_CANVAS_UI_SETTINGS};
@@ -547,7 +562,10 @@ function routeAStarGeometry(
         }
         return top;
     };
-    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const allowDiag = canvasUiSettings.pathfinderDiagonal;
+    const dirs = allowDiag
+        ? [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+        : [[1, 0], [-1, 0], [0, 1], [0, -1]];
     let found = false;
     while (heapIdx.length) {
         const cur = popHeap();
@@ -565,11 +583,16 @@ function routeAStarGeometry(
             if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
             const ni = ny * cols + nx;
             if (closed[ni] || blocked[ni]) continue;
-            const tentative = gScore[cur] + 1;
+            const diagonal = dx !== 0 && dy !== 0;
+            if (diagonal && (blocked[cy * cols + nx] || blocked[ny * cols + cx])) continue;
+            const tentative = gScore[cur] + (diagonal ? 1.4142 : 1);
             if (tentative < gScore[ni]) {
                 gScore[ni] = tentative;
                 came[ni] = cur;
-                const f = tentative + Math.abs(nx - ex) + Math.abs(ny - ey);
+                const adx = Math.abs(nx - ex);
+                const ady = Math.abs(ny - ey);
+                const heuristic = allowDiag ? Math.max(adx, ady) + 0.4142 * Math.min(adx, ady) : adx + ady;
+                const f = tentative + heuristic;
                 fScore[ni] = f;
                 pushHeap(ni, f);
             }
@@ -593,7 +616,7 @@ function routeAStarGeometry(
     const points = simplifyRoute(rawPoints);
     if (points.length < 2) return null;
     const mid = routeMidpoint(points);
-    return {d: roundPolylinePath(points, canvasUiSettings.cornerRadius), mx: mid.x, my: mid.y};
+    return {d: `M ${points.map((p) => `${p.x} ${p.y}`).join(" L ")}`, mx: mid.x, my: mid.y};
 }
 
 function roundPolylinePath(points: Array<{x: number; y: number}>, radius: number): string {
@@ -1073,10 +1096,20 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                     </label>
                     <label class="syfe-canvas__export-row"><span>折线圆角半径（px，0 为直角）</span><input class="b3-text-field" type="number" min="0" max="40" step="1" value="${current.cornerRadius}" data-role="canvas-set-radius" /></label>
                     <label class="syfe-canvas__export-row"><span>文本自动适应最大高度（-1 不限）</span><input class="b3-text-field" type="number" min="-1" max="2000" step="10" value="${current.autoResizeMaxHeight}" data-role="canvas-set-max-h" /></label>
+                    <label class="syfe-canvas__export-row"><span>双击空白新建节点类型</span>
+                        <select class="b3-select" data-role="canvas-set-dbl-type">
+                            <option value="text"${current.doubleClickNodeType === "text" ? " selected" : ""}>文本节点</option>
+                            <option value="file"${current.doubleClickNodeType === "file" ? " selected" : ""}>文件节点（打开文件选择器）</option>
+                        </select>
+                    </label>
+                    <label class="syfe-canvas__export-row"><span>演示翻页过渡时长（ms，0 关闭）</span><input class="b3-text-field" type="number" min="0" max="2000" step="40" value="${current.slideTransitionMs}" data-role="canvas-set-slide-ms" /></label>
                 </div>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-inherit"${current.inheritEdgeColor ? " checked" : ""} /><span>新连线继承起点节点颜色（优先于默认连线颜色）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-snap"${current.autoResizeSnapGrid ? " checked" : ""} /><span>自动适应文本高度时吸附 24px 网格</span></label>
-                <div class="syfe-canvas__settings-note">设置保存在本机，仅影响之后新建的节点、连线及文本自动适应；已有内容保持不变。</div>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-float"${current.defaultEdgeFloating ? " checked" : ""} /><span>新连线使用自动连接侧（浮动连线，拖动节点时自动选边）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-diag"${current.pathfinderDiagonal ? " checked" : ""} /><span>A* 避障折线允许对角线穿行（不跨越障碍拐角）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-autodef"${current.autoResizeByDefault ? " checked" : ""} /><span>新建文本节点默认开启自动适应高度</span></label>
+                <div class="syfe-canvas__settings-note">设置保存在本机，仅影响之后新建的节点、连线、演示与文本自动适应；已有内容保持不变。</div>
             </div>
             <div class="b3-dialog__action">
                 <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
@@ -1110,6 +1143,11 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 cornerRadius: num("canvas-set-radius", current.cornerRadius, 0, 40),
                 autoResizeMaxHeight: maxH > 0 ? Math.max(48, maxH) : -1,
                 autoResizeSnapGrid: !!(q("canvas-set-snap") as HTMLInputElement | null)?.checked,
+                defaultEdgeFloating: !!(q("canvas-set-float") as HTMLInputElement | null)?.checked,
+                pathfinderDiagonal: !!(q("canvas-set-diag") as HTMLInputElement | null)?.checked,
+                autoResizeByDefault: !!(q("canvas-set-autodef") as HTMLInputElement | null)?.checked,
+                doubleClickNodeType: q("canvas-set-dbl-type")?.value === "file" ? "file" : "text",
+                slideTransitionMs: num("canvas-set-slide-ms", current.slideTransitionMs, 0, 2000),
             };
             finish(next);
         });
@@ -1757,6 +1795,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             fromEnd: dir === "bi" ? "arrow" : "none",
                             toEnd: dir === "none" ? "none" : "arrow",
                         };
+                        if (canvasUiSettings.defaultEdgeFloating) newEdge.floating = true;
                         const inherited = canvasUiSettings.inheritEdgeColor ? (nodeById(from)?.color || node.color || "") : "";
                         const edgeColor = inherited || canvasUiSettings.defaultEdgeColor;
                         if (edgeColor) newEdge.color = edgeColor;
@@ -2123,6 +2162,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     : centerWorld(w, h);
                 const node: CanvasNode = {id: newId("n"), type, x: snapVal(pos.x), y: snapVal(pos.y), width: w, height: h, ...patch};
                 if (type === "text" && node.color === undefined && cfg.defaultTextColor) node.color = cfg.defaultTextColor;
+                if (type === "text" && cfg.autoResizeByDefault && !node.autoResize) {
+                    node.autoResize = true;
+                    node.height = canvasAutoResizeHeight(node);
+                }
                 data.nodes.push(node);
                 selected = new Set([node.id]);
                 selectedEdge = null;
@@ -3028,6 +3071,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     <button class="b3-button b3-button--text" data-present-nav="exit" title="退出演示（Esc）">退出</button>
                 </div>
                 <div class="syfe-canvas__present-viewport"></div>`;
+                overlay.style.setProperty("--syfe-slide-duration", `${canvasUiSettings.slideTransitionMs}ms`);
                 document.body.appendChild(overlay);
                 const titleEl = overlay.querySelector("[data-present-title]") as HTMLElement;
                 const counterEl = overlay.querySelector("[data-present-counter]") as HTMLElement;
@@ -3566,7 +3610,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const rect = stage.getBoundingClientRect();
                 const worldX = (ev.clientX - rect.left - panX) / zoom;
                 const worldY = (ev.clientY - rect.top - panY) / zoom;
-                if (ev.altKey) {
+                if (ev.altKey || canvasUiSettings.doubleClickNodeType === "file") {
                     void pickCanvasFile(dirname(path)).then((file) => {
                         if (!file) return;
                         const fw = canvasUiSettings.fileWidth;
