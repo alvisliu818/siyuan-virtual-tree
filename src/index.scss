@@ -24225,3 +24225,43 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 }
 .syfe-dash-section.is-narrow-wrap { padding-left: 6px; padding-right: 6px; }
 .syfe-dash-section.is-narrow-wrap .syfe-start__dash-card .syfe-dash-card-tools .b3-button { min-height: 32px; }
+
+/* 0.6.132：面板网格覆写 / 图标与重排 / 搜索区外观 / 绘制背景 / 标题 / 自由画布吸附合并 */
+.syfe-start__dash {
+    grid-template-columns: repeat(var(--syfe-dash-cols, 2), minmax(0, 1fr));
+    gap: var(--syfe-dash-gap, 10px);
+}
+@media (max-width: 720px) {
+    .syfe-start__dash { grid-template-columns: 1fr; }
+}
+.syfe-dash-section.has-dash-maxw { width: 100%; max-width: var(--syfe-dash-maxw, 1200px); margin-left: auto; margin-right: auto; box-sizing: border-box; }
+.syfe-dash-panels button:disabled { opacity: 0.35; pointer-events: none; }
+.syfe-start__dash-card.is-title-hidden .syfe-start__dash-title { display: none; }
+.syfe-start__dash-card.is-title-hidden .syfe-dash-card-head { min-height: 0; }
+.syfe-dash-bg__layer.is-wallpaper.is-cabin { background: linear-gradient(180deg, #7fb9e0 0%, #cde8f2 38%, #f7d9a4 55%, #8fbf74 57%, #4d8754 82%, #2f6a45 100%); }
+.syfe-dash-bg__layer.is-wallpaper.is-cabin::after {
+    content: ""; position: absolute; inset: 0;
+    background:
+        radial-gradient(circle at 78% 22%, rgba(255, 247, 208, 0.95) 0 7%, transparent 8%),
+        radial-gradient(ellipse at 22% 80%, rgba(46, 102, 62, 0.62) 0 28%, transparent 29%),
+        radial-gradient(ellipse at 78% 84%, rgba(32, 80, 52, 0.58) 0 32%, transparent 33%),
+        linear-gradient(to top right, transparent 49.3%, rgba(255, 255, 255, 0.8) 49.5% 50.5%, transparent 50.7%) 61% 66% / 9% 12% no-repeat,
+        linear-gradient(135deg, rgba(139, 74, 42, 0.95) 0 46%, transparent 47%) 60.5% 72% / 10% 8% no-repeat,
+        linear-gradient(135deg, rgba(222, 168, 112, 0.95) 0 46%, transparent 47%) 32% 73% / 13% 9% no-repeat;
+}
+.syfe-dash-bg__layer.is-wallpaper.is-harbour { background: linear-gradient(180deg, #26406d 0%, #5f7fb2 32%, #e7a97e 54%, #2c5478 55%, #102a45 100%); }
+.syfe-dash-bg__layer.is-wallpaper.is-harbour::after {
+    content: ""; position: absolute; inset: 0;
+    background:
+        radial-gradient(circle at 72% 47%, rgba(255, 224, 170, 0.98) 0 6%, rgba(255, 214, 150, 0.35) 6.5% 9%, transparent 10%),
+        linear-gradient(180deg, transparent 0 54%, rgba(255, 223, 174, 0.35) 54% 56%, transparent 56%),
+        radial-gradient(ellipse 18% 5% at 72% 63%, rgba(255, 214, 150, 0.55) 0 70%, transparent 72%),
+        linear-gradient(to top right, transparent 49%, rgba(255, 255, 255, 0.92) 50% 52%, transparent 53%) 28% 48% / 8% 13% no-repeat,
+        linear-gradient(120deg, rgba(22, 42, 66, 0.9) 0 46%, transparent 47%) 27% 55% / 11% 5% no-repeat;
+}
+.syfe-start__dash.is-free { width: 100%; box-sizing: border-box; }
+.syfe-start__dash.is-free .syfe-start__dash-card { box-sizing: border-box; }
+.syfe-start__dash.is-free .syfe-start__dash-card.is-merge-right { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right-color: transparent; }
+.syfe-start__dash.is-free .syfe-start__dash-card.is-merge-left { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-color: transparent; }
+.syfe-start__dash.is-free .syfe-start__dash-card.is-merge-bottom { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-color: transparent; }
+.syfe-start__dash.is-free .syfe-start__dash-card.is-merge-top { border-top-left-radius: 0; border-top-right-radius: 0; border-top-color: transparent; }
