@@ -1,9 +1,9 @@
-// 链接格式转换面板(better-markdown-links 的文件级入口)
+// 链接格式转换面板(better-markdown-links 的文件/文件夹/全库入口)
 // 先预览再写回;写回前把原文件备份到 /data/trash/links-convert/<时间>。
 import {Dialog, showMessage} from "siyuan";
 import {mkdir, readTextFile, writeFile} from "../api/file";
-import {basename} from "../utils/path";
-import {clearWikilinkIndex} from "../utils/wikilink";
+import {basename, dirname} from "../utils/path";
+import {clearWikilinkIndex, collectScanRoots, normPath, walkFiles} from "../utils/wikilink";
 import {buildRefIndex, convertLinks, type LinkConvertMode} from "../utils/links-convert";
 
 function stamp(): string {
@@ -23,6 +23,15 @@ async function ensureDir(dir: string): Promise<void> {
     }
 }
 
+type ConvertScope = "file" | "folder" | "vault";
+
+interface ConvertEntry {
+    path: string;
+    original: string;
+    converted: string;
+    changes: number;
+}
+
 const MODES: Array<{value: LinkConvertMode; label: string; hint: string}> = [
     {value: "toMarkdown", label: "Wikilink → Markdown", hint: "[[note|别名]] 转成 [别名](相对路径.md)"},
     {value: "toMarkdownGithub", label: "Markdown（GitHub 标题锚点）", hint: "链接转成 Markdown，并把 #标题 改成 GitHub 风格锚点（如 #my-heading）"},
@@ -34,11 +43,46 @@ const MODES: Array<{value: LinkConvertMode; label: string; hint: string}> = [
     {value: "demoteEmbeds", label: "嵌入 → 普通链接", hint: "![[note]] → [[note]]，![alt](url) → [alt](url)"},
 ];
 
+async function collectScopeFiles(scope: ConvertScope, currentPath: string): Promise<string[]> {
+    if (scope === "file") return [currentPath];
+    const roots = scope === "folder" ? [dirname(currentPath)] : ["/data", ...collectScanRoots()];
+    const seenRoots = new Set<string>();
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const maxFiles = 20000;
+    for (const root of roots) {
+        const key = normPath(root).replace(/\/+$/, "");
+        if (!key || seenRoots.has(key)) continue;
+        seenRoots.add(key);
+        const files: {path: string; name: string; size: number; updated: string}[] = [];
+        await walkFiles(root, files, {maxFiles, maxDirs: 12000});
+        for (const f of files) {
+            if (!/\.md$/i.test(f.path)) continue;
+            const p = normPath(f.path);
+            if (seen.has(p)) continue;
+            seen.add(p);
+            out.push(p);
+            if (out.length >= maxFiles) break;
+        }
+        if (out.length >= maxFiles) break;
+    }
+    return out;
+}
+
 export function openLinkConvertDialog(path: string): void {
     const dialog = new Dialog({
         title: `转换链接：${basename(path)}`,
         content: `<div class="b3-dialog__content syfe-links">
-            <div class="syfe-orphan__hint">只转换正文中的链接；frontmatter、围栏代码、行内代码保持原样。先在下方预览，确认后写回。</div>
+            <div class="syfe-orphan__hint">只转换正文中的链接；frontmatter、围栏代码、行内代码保持原样。先在下方预览，确认后写回；批量转换会先逐个备份原文件。</div>
+            <div class="syfe-links__scope">
+                <span class="syfe-orphan__status">范围</span>
+                <select class="b3-select" id="syfe-links-scope">
+                    <option value="file">当前文件</option>
+                    <option value="folder">当前文件夹（含子目录 .md）</option>
+                    <option value="vault">整个库（全部 .md）</option>
+                </select>
+                <span class="syfe-orphan__status" id="syfe-links-scopeinfo"></span>
+            </div>
             <div class="syfe-links__modes"></div>
             <div class="syfe-orphan__status" id="syfe-links-status">正在建立文件索引…</div>
             <pre class="syfe-links__preview" id="syfe-links-preview"></pre>
@@ -48,39 +92,109 @@ export function openLinkConvertDialog(path: string): void {
             </div>
         </div>`,
         width: "860px",
-        height: "620px",
+        height: "660px",
     });
 
     const modesEl = dialog.element.querySelector(".syfe-links__modes") as HTMLElement;
+    const scopeEl = dialog.element.querySelector("#syfe-links-scope") as HTMLSelectElement;
+    const scopeInfoEl = dialog.element.querySelector("#syfe-links-scopeinfo") as HTMLElement;
     const statusEl = dialog.element.querySelector("#syfe-links-status") as HTMLElement;
     const previewEl = dialog.element.querySelector("#syfe-links-preview") as HTMLElement;
     const saveBtn = dialog.element.querySelector("#syfe-links-save") as HTMLButtonElement;
 
     let original = "";
     let mode: LinkConvertMode = "toMarkdown";
-    let converted = "";
+    let scope: ConvertScope = "file";
+    let targets: string[] = [path];
+    let entries: ConvertEntry[] = [];
     let changes = 0;
     let ready = false;
+    let loadSeq = 0;
+    let index: Awaited<ReturnType<typeof buildRefIndex>> | null = null;
+    const textCache = new Map<string, string>();
 
     const renderPreview = () => {
-        previewEl.textContent = converted || "";
-        const changed = converted !== original;
-        saveBtn.disabled = !ready || !changed;
-        statusEl.textContent = ready
-            ? changed ? `预览：将修改 ${changes} 处链接` : "没有找到可转换的链接"
-            : "正在建立文件索引…";
+        if (!entries.length) {
+            previewEl.textContent = scope === "file" ? (textCache.get(path) || "") : "";
+            saveBtn.disabled = true;
+            statusEl.textContent = ready ? "没有找到可转换的链接" : "正在建立文件索引…";
+            return;
+        }
+        if (scope === "file") {
+            previewEl.textContent = entries[0].converted;
+        } else {
+            const list = entries.slice(0, 300).map(e => `${e.path}  ·  ${e.changes} 处`).join("\n");
+            const more = entries.length > 300 ? `\n…还有 ${entries.length - 300} 个文件未列出` : "";
+            previewEl.textContent = `${list}${more}\n\n—— 首个文件预览：${entries[0].path} ——\n${entries[0].converted.slice(0, 4000)}`;
+        }
+        saveBtn.disabled = !ready;
+        statusEl.textContent = scope === "file"
+            ? `预览：将修改 ${changes} 处链接`
+            : `预览：将修改 ${entries.length} 个文件，共 ${changes} 处链接`;
     };
 
-    const convert = () => {
-        if (!ready) return;
-        // buildRefIndex 在 load 里只建一次，这里用闭包 index
-        const r = convertLinks(original, path, mode, index!);
-        converted = r.content;
-        changes = r.changes;
+    const convertLoaded = () => {
+        if (!ready || !index) return;
+        const found: ConvertEntry[] = [];
+        let total = 0;
+        for (const p of targets) {
+            const orig = textCache.get(p);
+            if (orig === undefined) continue;
+            // 不含任何链接语法的文件直接跳过，批量时省一次正则扫描
+            if (!orig.includes("[[") && !orig.includes("](")) continue;
+            const r = convertLinks(orig, p, mode, index);
+            if (r.changes > 0 && r.content !== orig) {
+                found.push({path: p, original: orig, converted: r.content, changes: r.changes});
+                total += r.changes;
+            }
+        }
+        entries = found;
+        changes = total;
         renderPreview();
     };
 
-    let index: Awaited<ReturnType<typeof buildRefIndex>> | null = null;
+    const loadScope = async () => {
+        if (!ready) return;
+        const seq = ++loadSeq;
+        scopeInfoEl.textContent = scope === "file" ? "" : "正在扫描 Markdown 文件…";
+        statusEl.textContent = scope === "file" ? "正在预览…" : "正在扫描 Markdown 文件…";
+        try {
+            const list = await collectScopeFiles(scope, path);
+            if (seq !== loadSeq) return;
+            targets = list;
+            if (scope === "file") {
+                if (!textCache.has(path)) textCache.set(path, await readTextFile(path));
+                if (seq !== loadSeq) return;
+                original = textCache.get(path) || "";
+                scopeInfoEl.textContent = "";
+                convertLoaded();
+                return;
+            }
+            let done = 0;
+            for (const p of targets) {
+                if (seq !== loadSeq) return;
+                if (!textCache.has(p)) {
+                    try {
+                        textCache.set(p, await readTextFile(p));
+                    } catch {
+                        textCache.set(p, "");
+                    }
+                }
+                done++;
+                if (done % 25 === 0) {
+                    scopeInfoEl.textContent = `已读取 ${done}/${targets.length}`;
+                    statusEl.textContent = `读取文件中 ${done}/${targets.length}…`;
+                }
+            }
+            if (seq !== loadSeq) return;
+            scopeInfoEl.textContent = `共 ${targets.length} 篇 .md`;
+            convertLoaded();
+        } catch (e) {
+            if (seq !== loadSeq) return;
+            scopeInfoEl.textContent = "";
+            statusEl.textContent = `扫描失败：${(e as Error)?.message || e}`;
+        }
+    };
 
     for (const m of MODES) {
         const label = document.createElement("label");
@@ -92,7 +206,7 @@ export function openLinkConvertDialog(path: string): void {
         radio.checked = m.value === mode;
         radio.addEventListener("change", () => {
             mode = m.value;
-            convert();
+            convertLoaded();
         });
         const text = document.createElement("span");
         text.innerHTML = `<b>${m.label}</b><br><span class="syfe-orphan__status">${m.hint}</span>`;
@@ -100,22 +214,36 @@ export function openLinkConvertDialog(path: string): void {
         modesEl.appendChild(label);
     }
 
+    scopeEl.addEventListener("change", () => {
+        scope = scopeEl.value === "folder" ? "folder" : scopeEl.value === "vault" ? "vault" : "file";
+        void loadScope();
+    });
+
     dialog.element.querySelector("#syfe-links-cancel")?.addEventListener("click", () => dialog.destroy());
     saveBtn.addEventListener("click", async () => {
-        if (!converted || converted === original) return;
+        if (!entries.length) return;
         saveBtn.disabled = true;
         try {
             const backupDir = `/data/trash/links-convert/${stamp()}`;
             await ensureDir(backupDir);
-            await writeFile(`${backupDir}/${basename(path)}`, original);
-            await writeFile(path, converted);
+            for (const entry of entries) {
+                const flat = entry.path.replace(/^\/+/, "").replace(/[:\\/*?"<>|]/g, "_");
+                await writeFile(`${backupDir}/${flat}`, entry.original);
+            }
+            for (const entry of entries) {
+                await writeFile(entry.path, entry.converted);
+                textCache.set(entry.path, entry.converted);
+            }
             clearWikilinkIndex();
             try {
                 window.dispatchEvent(new CustomEvent("syfe:files-changed"));
             } catch {
                 // ignore
             }
-            showMessage(`已转换 ${changes} 处链接：${path}`, 3500, "info");
+            const summary = entries.length === 1
+                ? `已转换 ${changes} 处链接：${entries[0].path}`
+                : `已转换 ${entries.length} 个文件，共 ${changes} 处链接`;
+            showMessage(summary, 3500, "info");
             dialog.destroy();
         } catch (e) {
             saveBtn.disabled = false;
@@ -126,9 +254,10 @@ export function openLinkConvertDialog(path: string): void {
     void (async () => {
         try {
             original = await readTextFile(path);
+            textCache.set(path, original);
             index = await buildRefIndex();
             ready = true;
-            convert();
+            convertLoaded();
         } catch (e) {
             statusEl.textContent = `读取失败：${(e as Error)?.message || e}`;
         }

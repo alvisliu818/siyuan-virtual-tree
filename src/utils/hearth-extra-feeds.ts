@@ -58,6 +58,7 @@ export const FEED_LS = {
     marketCache: "syfe-extra-market-cache-v1",
     icsUrl: "syfe-extra-ics-url-v1",
     icsCache: "syfe-extra-ics-cache-v1",
+    tensionCache: "syfe-extra-tension-cache-v1",
 };
 
 function weatherIcon(code: number): string {
@@ -466,6 +467,122 @@ export async function refreshRss(): Promise<void> {
         setHTML("syfe-extra-rss", rssResultHTML(items, title || url));
     } catch (e) {
         setHTML("syfe-extra-rss", `<div class="syfe-start__dash-empty">订阅获取失败：${esc((e as Error)?.message || e)}</div>`);
+    }
+}
+
+interface TensionReading {
+    score: number;
+    summary: string;
+    updated: number | null;
+}
+
+interface TensionPoint {
+    date: string;
+    score: number;
+    summary?: string;
+}
+
+function tensionBand(score: number): {label: string; color: string} {
+    if (score <= 20) return {label: "平静", color: "#2f9e44"};
+    if (score <= 40) return {label: "温和", color: "#74b816"};
+    if (score <= 60) return {label: "升温", color: "#f08c00"};
+    if (score <= 80) return {label: "紧张", color: "#e8590c"};
+    return {label: "炽热", color: "#c92a2a"};
+}
+
+function tensionSparkHTML(history: TensionPoint[]): string {
+    const pts = (history || []).filter(p => Number.isFinite(Number(p.score))).slice(-14);
+    if (pts.length < 2) return "";
+    const w = 220;
+    const h = 42;
+    const coords = pts.map((p, i) => {
+        const x = pts.length === 1 ? w / 2 : (i / (pts.length - 1)) * (w - 6) + 3;
+        const y = h - 4 - (Math.max(0, Math.min(100, Number(p.score))) / 100) * (h - 8);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    const last = pts[pts.length - 1];
+    const band = tensionBand(Number(last.score));
+    const firstDate = pts[0].date?.slice(0, 10) || "";
+    const lastDate = last.date?.slice(0, 10) || "";
+    return `<div class="syfe-extra-tension__spark">
+        <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" aria-label="近 ${pts.length} 天趋势">
+            <polyline fill="none" stroke="${band.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${coords.join(" ")}"></polyline>
+        </svg>
+        <div class="syfe-start__dash-time">${esc(firstDate)} → ${esc(lastDate)} · 历史 ${pts.length} 天</div>
+    </div>`;
+}
+
+function tensionResultHTML(data: {now: TensionReading; history?: TensionPoint[]}, time: number): string {
+    const now = data.now;
+    const band = tensionBand(now.score);
+    const when = now.updated ? new Date(now.updated).toLocaleString("zh-CN", {hour12: false}) : "";
+    const fetched = time ? new Date(time).toLocaleTimeString("zh-CN", {hour12: false}) : "";
+    return `<div class="syfe-extra-tension">
+        <div class="syfe-extra-tension__head">
+            <b style="color:${band.color}">${now.score}</b>
+            <span class="syfe-extra-tension__band" style="color:${band.color}">${band.label}</span>
+            <span class="fn__flex-1"></span>
+            <button class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="tension-open">Kagi News ↗</button>
+        </div>
+        <div class="syfe-extra-tension__bar"><span style="width:${Math.max(0, Math.min(100, now.score))}%;background:${band.color}"></span></div>
+        ${now.summary ? `<div class="syfe-extra-tension__summary">${esc(now.summary)}</div>` : ""}
+        ${tensionSparkHTML(data.history || [])}
+        <div class="syfe-start__dash-time">${when ? `Kagi 更新于 ${esc(when)}` : ""}${when && fetched ? " · " : ""}${fetched ? `抓取 ${esc(fetched)}` : ""} · 模型对新闻的解读，非测量数据</div>
+    </div>`;
+}
+
+export function tensionCardInnerHTML(): string {
+    const cache = readJSON<any>(FEED_LS.tensionCache, null);
+    return `<div class="syfe-extra-inline">
+        <span class="syfe-start__dash-time fn__flex-1">Kagi News World Tension（0–100）</span>
+        <button class="b3-button b3-button--outline" data-extra-action="tension-refresh">刷新</button>
+    </div>
+    <div id="syfe-extra-tension" class="syfe-extra-result">${cache && cache.now ? tensionResultHTML(cache, cache.time) : `<div class="syfe-start__dash-empty">点击刷新获取世界紧张指数（Kagi News 免费接口，无需 Key）</div>`}</div>`;
+}
+
+export async function refreshTension(): Promise<void> {
+    setHTML("syfe-extra-tension", `<div class="syfe-start__dash-empty">正在获取世界紧张指数…</div>`);
+    try {
+        const api = "https://kite.kagi.com/api";
+        const latestResp = await httpRequest(`${api}/batches/latest/chaos?lang=en`, {method: "GET", timeoutMs: 15000});
+        if (latestResp.status < 200 || latestResp.status >= 300) throw new Error(`HTTP ${latestResp.status}`);
+        const latest = JSON.parse(new TextDecoder().decode(latestResp.bytes));
+        const score = Number(latest?.chaosIndex ?? latest?.score);
+        if (!Number.isFinite(score)) throw new Error("接口没有返回指数");
+        const updatedRaw = latest?.chaosLastUpdated ?? latest?.lastUpdated ?? latest?.date;
+        const updatedMs = updatedRaw ? Date.parse(String(updatedRaw)) : NaN;
+        const now: TensionReading = {
+            score: Math.max(0, Math.min(100, Math.round(score))),
+            summary: String(latest?.chaosDescription ?? latest?.summary ?? "").trim(),
+            updated: Number.isFinite(updatedMs) ? updatedMs : null,
+        };
+        let history: TensionPoint[] = [];
+        try {
+            const histResp = await httpRequest(`${api}/chaos/history?lang=en&days=14`, {method: "GET", timeoutMs: 15000});
+            if (histResp.status >= 200 && histResp.status < 300) {
+                const hist = JSON.parse(new TextDecoder().decode(histResp.bytes));
+                if (Array.isArray(hist)) {
+                    history = hist.map((p: any) => ({
+                        date: String(p?.date ?? ""),
+                        score: Number(p?.score),
+                        summary: String(p?.summary ?? ""),
+                    })).filter(p => Number.isFinite(p.score));
+                }
+            }
+        } catch {
+            // 历史接口失败不影响当前指数
+        }
+        const time = Date.now();
+        const data = {time, now, history};
+        writeJSON(FEED_LS.tensionCache, data);
+        setHTML("syfe-extra-tension", tensionResultHTML(data, time));
+    } catch (e) {
+        const cache = readJSON<any>(FEED_LS.tensionCache, null);
+        if (cache && cache.now) {
+            setHTML("syfe-extra-tension", `<div class="syfe-start__dash-empty">刷新失败，显示上次结果：${esc((e as Error)?.message || e)}</div>${tensionResultHTML(cache, cache.time)}`);
+        } else {
+            setHTML("syfe-extra-tension", `<div class="syfe-start__dash-empty">世界紧张指数获取失败：${esc((e as Error)?.message || e)}</div>`);
+        }
     }
 }
 
