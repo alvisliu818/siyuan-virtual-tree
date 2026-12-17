@@ -22961,3 +22961,21 @@ span.syfe-cm-properties__star {
         grid-template-columns: 1fr;
     }
 }
+
+/* ===== 0.6.67 Hearth 搜索增强 / 行情 sparkline / 多面板仪表盘 ===== */
+.syfe-extra-search__chips { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 6px; }
+.syfe-extra-search__chip { border: 1px solid var(--b3-border-color); background: transparent; color: var(--b3-theme-on-background); border-radius: 999px; padding: 2px 9px; font-size: 11px; line-height: 1.5; cursor: pointer; }
+.syfe-extra-search__chip:hover { background: var(--b3-theme-surface); }
+.syfe-extra-search__chip.is-active { background: var(--b3-theme-primary); border-color: var(--b3-theme-primary); color: var(--b3-theme-on-primary, #fff); }
+.syfe-extra-search__tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 2px; }
+.syfe-extra-search__engine { height: 26px; font-size: 11px; padding: 0 6px; max-width: 150px; }
+.syfe-extra-search__cmd { font-family: var(--b3-font-family-code, monospace); }
+.syfe-extra-market-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.syfe-extra-market-spark { display: block; width: 64px; height: 18px; flex-shrink: 0; }
+.syfe-extra-market-spark.is-up { color: var(--b3-card-success-color, #2e9e5b); }
+.syfe-extra-market-spark.is-down { color: var(--b3-card-error-color, #d64545); }
+.syfe-extra-market-row { cursor: pointer; }
+.syfe-extra-market-row:hover { background: var(--b3-theme-surface); border-radius: 6px; }
+.syfe-dash-panels { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+.syfe-dash-panel-select { height: 24px; font-size: 12px; padding: 0 6px; max-width: 150px; }
+.syfe-dash-panels .b3-button { padding: 2px 5px; min-height: 22px; font-size: 12px; }

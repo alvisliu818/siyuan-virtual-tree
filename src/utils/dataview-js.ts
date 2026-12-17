@@ -109,6 +109,68 @@ class DvArray<T = any> {
         return new DvArray<R>(this.items.map((item, i) => fn(item, i)));
     }
 
+    flatMap<R>(fn: (item: T, index: number) => R | R[]): DvArray<R> {
+        const out: R[] = [];
+        this.items.forEach((item, i) => {
+            const value = fn(item, i);
+            if (Array.isArray(value)) out.push(...value);
+            else out.push(value);
+        });
+        return new DvArray<R>(out);
+    }
+
+    find(fn: (item: T, index: number) => any): T | undefined {
+        return this.items.find((item, i) => !!fn(item, i));
+    }
+
+    findIndex(fn: (item: T, index: number) => any): number {
+        return this.items.findIndex((item, i) => !!fn(item, i));
+    }
+
+    some(fn: (item: T, index: number) => any): boolean {
+        return this.items.some((item, i) => !!fn(item, i));
+    }
+
+    every(fn: (item: T, index: number) => any): boolean {
+        return this.items.every((item, i) => !!fn(item, i));
+    }
+
+    reduce<R>(fn: (acc: R, item: T, index: number) => R, initial: R): R;
+    reduce(fn: (acc: T, item: T, index: number) => T): T;
+    reduce(fn: any, initial?: any): any {
+        return arguments.length >= 2 ? this.items.reduce(fn, initial) : this.items.reduce(fn);
+    }
+
+    includes(value: T): boolean {
+        return this.items.includes(value);
+    }
+
+    distinct(): DvArray<T> {
+        const out: T[] = [];
+        const seen = new Set<string>();
+        for (const item of this.items) {
+            const key = typeof item === "object" && item !== null ? JSON.stringify(item) : String(item);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(item);
+        }
+        return new DvArray<T>(out);
+    }
+
+    join(sep = ", "): string {
+        return this.items.map(v => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v))).join(sep);
+    }
+
+    concat(...others: any[]): DvArray<any> {
+        const extra: any[] = [];
+        for (const o of others) {
+            if (o instanceof DvArray) extra.push(...o.array());
+            else if (Array.isArray(o)) extra.push(...o);
+            else extra.push(o);
+        }
+        return new DvArray<any>([...this.items, ...extra]);
+    }
+
     sort(cmpOrKey?: any, direction?: "asc" | "desc" | "ASC" | "DESC"): DvArray<T> {
         const arr = this.items.slice();
         if (typeof cmpOrKey === "function" && direction === undefined && cmpOrKey.length >= 2) {
@@ -369,6 +431,26 @@ function filterPages(pages: any[], source?: string): any[] {
         if (t.startsWith("#")) {
             const tag = t.slice(1).toLowerCase();
             hit = (p.tags || []).some((x: string) => String(x).toLowerCase() === tag || String(x).toLowerCase().startsWith(`${tag}/`));
+        } else if (/^(path|file|name|folder):/i.test(t)) {
+            const idx = t.indexOf(":");
+            const kind = t.slice(0, idx).toLowerCase();
+            const value = t.slice(idx + 1).toLowerCase();
+            if (kind === "path") hit = String(p.file.path || "").toLowerCase().includes(value);
+            else if (kind === "folder") hit = String(p.file.folder || "").toLowerCase().includes(value);
+            else if (kind === "name") hit = String(p.file.name || p.file.basename || "").toLowerCase().includes(value);
+            else hit = String(p.file.name || p.file.path || "").toLowerCase().includes(value);
+        } else if (!t.includes(" ")) {
+            const fm = /^([^:]+):(.*)$/.exec(t);
+            if (fm) {
+                const field = fm[1];
+                const want = fm[2].replace(/^#/, "").toLowerCase();
+                const actual = getPathValue(p, field);
+                const list = Array.isArray(actual) ? actual : [actual];
+                hit = list.some(v => String(v ?? "").toLowerCase().includes(want));
+            } else {
+                const folder = t.replace(/\/+$/, "");
+                hit = p.file.path.startsWith(`${folder}/`) || p.file.path.includes(`/${folder}/`) || p.file.folder === folder || p.file.folder.endsWith(`/${folder}`);
+            }
         } else {
             const folder = t.replace(/\/+$/, "");
             hit = p.file.path.startsWith(`${folder}/`) || p.file.path.includes(`/${folder}/`) || p.file.folder === folder || p.file.folder.endsWith(`/${folder}`);

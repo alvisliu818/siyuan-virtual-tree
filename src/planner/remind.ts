@@ -48,7 +48,7 @@ function tick(): void {
             fireOnce(`task:${t.id}:${t.due ?? day}`, "任务提醒", `⏰ ${t.title}${t.due ? "(今天截止)" : ""}`);
         }
         for (const h of getHabits()) {
-            if (h.archived || !h.remindAt || hm < h.remindAt) continue;
+            if (h.archived || h.kind === "quit" || !h.remindAt || hm < h.remindAt) continue;
             if (!isHabitScheduled(h, day)) continue;
             if ((getCheckin(h.id, day)?.count ?? 0) >= h.target) continue;
             fireOnce(`habit:${h.id}:${day}`, "习惯提醒", `${h.icon || "⭐"} ${h.name} 今天还没完成`);

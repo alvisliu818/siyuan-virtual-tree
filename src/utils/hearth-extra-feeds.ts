@@ -184,6 +184,17 @@ function rssResultHTML(items: any[], title?: string): string {
     </div>`).join("");
 }
 
+function sparklineSVG(values: number[], up: boolean): string {
+    const nums = values.filter(v => Number.isFinite(v));
+    if (nums.length < 2) return "";
+    const w = 64, h = 18;
+    const min = Math.min(...nums);
+    const max = Math.max(...nums);
+    const span = max - min || 1;
+    const pts = nums.map((v, i) => `${(i / (nums.length - 1) * w).toFixed(1)},${(h - 1 - (v - min) / span * (h - 2)).toFixed(1)}`).join(" ");
+    return `<svg class="syfe-extra-market-spark ${up ? "is-up" : "is-down"}" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><polyline fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" points="${pts}"/></svg>`;
+}
+
 function marketResultHTML(items: any[], time?: number): string {
     if (!items.length) return `<div class="syfe-start__dash-empty">没有行情数据</div>`;
     const updated = time ? new Date(time).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit"}) : "";
@@ -191,9 +202,11 @@ function marketResultHTML(items: any[], time?: number): string {
         const pct = Number(it.changePct) || 0;
         const cls = pct > 0 ? "is-up" : pct < 0 ? "is-down" : "";
         const sign = pct > 0 ? "+" : "";
-        return `<div class="syfe-start__dash-row syfe-extra-market-row">
+        const quoteUrl = `https://finance.yahoo.com/quote/${encodeURIComponent(String(it.symbol || ""))}`;
+        const spark = Array.isArray(it.spark) ? sparklineSVG(it.spark.map(Number), pct >= 0) : "";
+        return `<div class="syfe-start__dash-row syfe-extra-market-row" data-extra-action="open-url" data-url="${escAttr(quoteUrl)}" title="在 Yahoo Finance 查看 ${escAttr(it.symbol || "")}">
             <span class="syfe-start__dash-doc"><b>${esc(it.symbol)}</b> ${esc(it.name || "")}</span>
-            <span class="syfe-start__dash-time ${cls}">${it.price !== undefined ? Number(it.price).toFixed(2) : "—"} · ${sign}${pct.toFixed(2)}%</span>
+            <span class="syfe-extra-market-right">${spark}<span class="syfe-start__dash-time ${cls}">${it.price !== undefined ? Number(it.price).toFixed(2) : "—"} · ${sign}${pct.toFixed(2)}%</span></span>
         </div>`;
     }).join("") + (updated ? `<div class="syfe-start__dash-time">更新于 ${updated}</div>` : "");
 }
@@ -222,10 +235,10 @@ export function marketCardInnerHTML(): string {
     const symbols = readLS(FEED_LS.marketSymbols, "AAPL,MSFT,^GSPC") || "AAPL,MSFT,^GSPC";
     const cache = readJSON<any>(FEED_LS.marketCache, null);
     return `<div class="syfe-extra-inline">
-        <input class="b3-text-field fn__flex-1" data-extra-field="marketSymbols" placeholder="代码逗号分隔：AAPL,MSFT,^GSPC" value="${escAttr(symbols)}">
+        <input class="b3-text-field fn__flex-1" data-extra-field="marketSymbols" placeholder="代码逗号分隔：AAPL,600519.SS,0700.HK,BTC-USD,CNY=X" value="${escAttr(symbols)}">
         <button class="b3-button b3-button--outline" data-extra-action="market-refresh">刷新</button>
     </div>
-    <div id="syfe-extra-market" class="syfe-extra-result">${cache && cache.items ? marketResultHTML(cache.items, cache.time) : `<div class="syfe-start__dash-empty">输入行情代码后点击刷新（Yahoo Finance）</div>`}</div>`;
+    <div id="syfe-extra-market" class="syfe-extra-result">${cache && cache.items ? marketResultHTML(cache.items, cache.time) : `<div class="syfe-start__dash-empty">输入行情代码后点击刷新（Yahoo Finance，支持股票/指数/ETF/汇率/加密货币）</div>`}</div>`;
 }
 
 export async function refreshWeather(): Promise<void> {
@@ -302,16 +315,19 @@ export async function refreshMarket(): Promise<void> {
     let lastErr = "";
     for (const sym of symbols) {
         try {
-            const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=1d&interval=1d`;
+            const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`;
             const resp = await httpRequest(url, {method: "GET", headers: {"User-Agent": "Mozilla/5.0"}, timeoutMs: 12000});
             if (resp.status < 200 || resp.status >= 300) throw new Error(`HTTP ${resp.status}`);
             const data = JSON.parse(new TextDecoder().decode(resp.bytes));
-            const meta = data?.chart?.result?.[0]?.meta;
+            const result = data?.chart?.result?.[0];
+            const meta = result?.meta;
             if (!meta) throw new Error("无结果");
             const price = meta.regularMarketPrice;
             const prev = meta.chartPreviousClose ?? meta.previousClose ?? price;
             const pct = prev ? ((price - prev) / prev) * 100 : 0;
-            items.push({symbol: sym, name: meta.shortName || meta.longName || "", price, changePct: pct});
+            const closes: any[] = result?.indicators?.quote?.[0]?.close || [];
+            const spark = closes.map((v: any) => Number(v)).filter((v: number) => Number.isFinite(v)).slice(-10);
+            items.push({symbol: sym, name: meta.shortName || meta.longName || "", price, changePct: pct, spark});
         } catch (e) {
             lastErr = (e as Error)?.message || String(e);
         }

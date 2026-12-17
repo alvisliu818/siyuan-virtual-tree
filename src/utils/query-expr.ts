@@ -100,6 +100,36 @@ export const FUNCTIONS: Record<string, Fn> = {
         const d = new Date(text.replace(" ", "T"));
         return Number.isNaN(d.getTime()) ? text : d.toISOString().slice(0, 10);
     },
+    split: (a) => toText(a[0]).split(toText(a[1]) || ",").map(s => s.trim()).filter(Boolean),
+    replace: (a) => toText(a[0]).split(toText(a[1])).join(toText(a[2])),
+    choice: (a) => (truthy(a[0]) ? (a[1] ?? "") : (a[2] ?? "")),
+    avg: (a) => {
+        const nums = (a.length === 1 ? toList(a[0]) : a).map(toNumber).filter((n): n is number => n !== null);
+        return nums.length ? nums.reduce((s, n) => s + n, 0) / nums.length : null;
+    },
+    average: (a) => {
+        const nums = (a.length === 1 ? toList(a[0]) : a).map(toNumber).filter((n): n is number => n !== null);
+        return nums.length ? nums.reduce((s, n) => s + n, 0) / nums.length : null;
+    },
+    regexmatch: (a) => {
+        try {
+            return new RegExp(toText(a[0]), "i").test(toText(a[1]));
+        } catch {
+            return false;
+        }
+    },
+    typeof: (a) => {
+        const v = a[0];
+        if (v === null || v === undefined) return "null";
+        if (Array.isArray(v)) return "array";
+        return typeof v;
+    },
+    clamp: (a) => {
+        const n = toNumber(a[0]) ?? 0;
+        const lo = toNumber(a[1]);
+        const hi = toNumber(a[2]);
+        return Math.min(hi ?? Number.POSITIVE_INFINITY, Math.max(lo ?? Number.NEGATIVE_INFINITY, n));
+    },
 };
 
 export const FUNCTION_NAMES = Object.keys(FUNCTIONS);

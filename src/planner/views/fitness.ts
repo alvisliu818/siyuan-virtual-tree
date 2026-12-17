@@ -7,13 +7,20 @@ import {
     addWeightEntry,
     addWorkoutSession,
     applyFitnessPlan,
+    cancelWorkoutTimer,
     deleteFitnessExercise,
     deleteWeightEntry,
     deleteWorkoutSession,
+    finishWorkoutTimer,
     getFitness,
     getWeight,
+    getWorkoutTimer,
+    pauseWorkoutTimer,
+    resumeWorkoutTimer,
     seedSampleFitnessExercises,
     setWeightGoal,
+    startWorkoutTimer,
+    workoutTimerElapsedSec,
 } from "../store";
 import {addMonths, todayKey, yearMonthOf} from "../dates";
 import {emptyState, escapeHTML} from "../ui-common";
@@ -24,6 +31,17 @@ import {generateWorkoutPlan} from "../planner-ai";
 let fitSplit: string | null = null;
 let fitMonth = yearMonthOf(todayKey());
 let fitDay = todayKey();
+let fitDurationPrefill: number | null = null;
+let fitTimerInterval: number | undefined;
+
+function fmtClock(sec: number): string {
+    const total = Math.max(0, Math.round(sec));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${p(h)}:${p(m)}:${p(s)}`;
+}
 
 function fmtDate(d: string): string {
     return d.length >= 10 ? d.slice(5) : d;
@@ -72,6 +90,10 @@ function workoutLineHTML(w: WorkoutSession): string {
 
 export function renderFitness(ctx: ViewCtx): void {
     const {plugin, container} = ctx;
+    if (fitTimerInterval) {
+        window.clearInterval(fitTimerInterval);
+        fitTimerInterval = undefined;
+    }
     const fitness = getFitness();
     if (!fitSplit || !fitness.splits.some(s => s.id === fitSplit)) fitSplit = fitness.splits[0]?.id || "A";
     if (!/^\d{4}-\d{2}$/.test(fitMonth)) fitMonth = yearMonthOf(todayKey());
@@ -194,6 +216,30 @@ export function renderFitness(ctx: ViewCtx): void {
         return {ex, latestVal, maxVal, unit: ex.kind === "cardio" ? (latest?.distance ? "km" : "分钟") : "kg"};
     });
 
+    // —— 实时训练计时（Momentum 活跃训练计时器按功能并入） ——
+    const workoutTimer = getWorkoutTimer();
+    const timerElapsed = workoutTimer ? workoutTimerElapsedSec(workoutTimer) : 0;
+    const timerSplit = workoutTimer?.split || fitSplit;
+    const timerHTML = `<div class="syfe-fit__panel syfe-fit__timerpanel${workoutTimer ? (workoutTimer.paused ? " is-paused" : " is-running") : ""}">
+        <div class="syfe-fit__panelhead">
+            <span>训练计时</span>
+            <span class="syfe-pl__small">${workoutTimer ? (workoutTimer.paused ? "已暂停" : "计时中 · 结束后自动填入时长") : "无需先选训练日，直接开始计时"}</span>
+        </div>
+        <div class="syfe-fit__timerbar">
+            <select class="b3-select syfe-fit__timersplit" id="fit-timer-split" title="训练日"${workoutTimer ? " disabled" : ""}>
+                ${splits.map(s => `<option value="${escapeHTML(s.id)}"${s.id === timerSplit ? " selected" : ""}>${escapeHTML(s.id)} · ${escapeHTML(s.name)}</option>`).join("")}
+            </select>
+            <b class="syfe-fit__timerclock" id="fit-timer-clock">${fmtClock(timerElapsed)}</b>
+            ${workoutTimer
+        ? `<button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" id="fit-timer-pause">${workoutTimer.paused ? "▶ 继续" : "⏸ 暂停"}</button>
+               <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" id="fit-timer-finish">⏹ 结束并记录</button>
+               <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" id="fit-timer-cancel">放弃</button>`
+        : `<button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" id="fit-timer-start">▶ 开始训练</button>`}
+        </div>
+    </div>`;
+    const logDurationValue = fitDurationPrefill ?? 45;
+    if (fitDurationPrefill !== null) fitDurationPrefill = null;
+
     container.innerHTML = `<div class="syfe-fit">
         <div class="syfe-pl__toolbar syfe-fit__toolbar">
             <button class="b3-button b3-button--text syfe-fit__navbtn" data-fit-nav="-1" title="上个月">‹</button>
@@ -221,6 +267,8 @@ export function renderFitness(ctx: ViewCtx): void {
             <div class="syfe-fit__card"><span>平均时长</span><b>${avgDuration}</b><em>分钟</em></div>
             <div class="syfe-fit__card"><span>最近训练</span><b class="syfe-fit__datesm">${escapeHTML(fmtDate(lastDate))}</b><em>${lastDate === "—" ? "" : escapeHTML(lastDate.slice(0, 4))}</em></div>
         </div>
+
+        ${timerHTML}
 
         <div class="syfe-fit__grid">
             <div class="syfe-fit__panel">
@@ -286,7 +334,7 @@ export function renderFitness(ctx: ViewCtx): void {
             <div class="syfe-fit__logform">
                 <div class="syfe-fit__formrow">
                     <label class="syfe-fit__inline">日期 <input class="b3-text-field" type="date" id="fit-log-date" value="${escapeHTML(fitDay)}"></label>
-                    <label class="syfe-fit__inline">时长 <input class="b3-text-field syfe-fit__w90" type="number" min="1" step="1" id="fit-log-dur" value="45"> 分钟</label>
+                    <label class="syfe-fit__inline">时长 <input class="b3-text-field syfe-fit__w90" type="number" min="1" step="1" id="fit-log-dur" value="${logDurationValue}"> 分钟</label>
                     <input class="b3-text-field syfe-fit__flex" id="fit-log-note" placeholder="备注（可选）">
                 </div>
                 <div class="syfe-fit__logrows">
@@ -324,6 +372,19 @@ export function renderFitness(ctx: ViewCtx): void {
     </div>`;
 
     bindFitnessEvents(ctx);
+
+    if (workoutTimer && !workoutTimer.paused) {
+        fitTimerInterval = window.setInterval(() => {
+            const current = getWorkoutTimer();
+            const el = container.querySelector("#fit-timer-clock") as HTMLElement | null;
+            if (!current || !el) {
+                if (fitTimerInterval) window.clearInterval(fitTimerInterval);
+                fitTimerInterval = undefined;
+                return;
+            }
+            el.textContent = fmtClock(workoutTimerElapsedSec(current));
+        }, 1000);
+    }
 }
 
 function bindFitnessEvents(ctx: ViewCtx): void {
@@ -365,6 +426,37 @@ function bindFitnessEvents(ctx: ViewCtx): void {
             showMessage(`生成失败：${(e as Error)?.message || e}`, 2600, "error");
             refresh();
         });
+    });
+
+    // 训练计时器
+    q("#fit-timer-start")?.addEventListener("click", () => {
+        const split = (q("#fit-timer-split") as HTMLSelectElement | null)?.value || fitSplit || "A";
+        fitSplit = split;
+        startWorkoutTimer(plugin, split);
+        showMessage("训练计时已开始，结束后会自动填入本次时长", 2200, "info");
+        refresh();
+    });
+    q("#fit-timer-pause")?.addEventListener("click", () => {
+        const current = getWorkoutTimer();
+        if (!current) return;
+        if (current.paused) resumeWorkoutTimer(plugin);
+        else pauseWorkoutTimer(plugin);
+        refresh();
+    });
+    q("#fit-timer-finish")?.addEventListener("click", () => {
+        const res = finishWorkoutTimer(plugin);
+        if (!res) return;
+        fitSplit = res.split;
+        fitDay = todayKey();
+        fitMonth = fitDay.slice(0, 7);
+        fitDurationPrefill = Math.max(1, Math.round(res.elapsedSec / 60));
+        showMessage(`本次训练 ${fmtClock(res.elapsedSec)}，已填入时长 ${fitDurationPrefill} 分钟，请确认后保存`, 2800, "info");
+        refresh();
+    });
+    q("#fit-timer-cancel")?.addEventListener("click", () => {
+        cancelWorkoutTimer(plugin);
+        showMessage("已放弃本次训练计时", 1800, "info");
+        refresh();
     });
 
     container.querySelector(".syfe-fit__calgrid")?.addEventListener("click", (ev) => {
