@@ -10,7 +10,11 @@ import {
     deleteHabit,
     getHabits,
     getData,
+    getFitness,
+    getNutrition,
     getSettings,
+    getStudies,
+    getTasks,
     reorderHabit,
     setCheckin,
     updateHabit,
@@ -21,18 +25,22 @@ import {
     habitHeatmap,
     habitStreak,
     habitTotalCheckins,
+    isHabitDoneOn,
     isHabitScheduled,
     HeatCell,
 } from "../stats";
 import {openHabitDialog} from "../dialogs";
-import {addDays, addMonths, monthEnd, todayKey} from "../dates";
+import {addDays, addMonths, dateKey, monthEnd, todayKey} from "../dates";
 import {escapeHTML, emptyState, ringHTML} from "../ui-common";
 import {Habit} from "../types";
+import {lineChartSVG, ringProgressSVG} from "../../utils/charts";
 
 export function renderHabits(ctx: ViewCtx): void {
     const {plugin, container} = ctx;
     container.innerHTML = "";
-    const viewMode: "cards" | "month" = container.dataset.view === "month" ? "month" : "cards";
+    const rawViewMode = container.dataset.view;
+    const viewMode: "cards" | "month" | "analysis" =
+        rawViewMode === "month" ? "month" : rawViewMode === "analysis" ? "analysis" : "cards";
     const monthKey = /^\d{4}-\d{2}$/.test(container.dataset.month || "") ? container.dataset.month! : todayKey().slice(0, 7);
 
     const toolbar = document.createElement("div");
@@ -42,15 +50,25 @@ export function renderHabits(ctx: ViewCtx): void {
     addBtn.textContent = "+ 新建习惯";
     addBtn.addEventListener("click", () => openHabitDialog(plugin, undefined, () => renderHabits(ctx)));
     toolbar.appendChild(addBtn);
-    const viewBtn = document.createElement("button");
-    viewBtn.className = "b3-button b3-button--text";
-    viewBtn.textContent = viewMode === "month" ? "卡片视图" : "月历视图";
-    viewBtn.title = viewMode === "month" ? "切回习惯卡片 + 热力图" : "按月查看并补卡";
-    viewBtn.addEventListener("click", () => {
-        container.dataset.view = viewMode === "month" ? "cards" : "month";
-        renderHabits(ctx);
-    });
-    toolbar.appendChild(viewBtn);
+    const modeWrap = document.createElement("div");
+    modeWrap.className = "syfe-habits__modes";
+    const modeDefs: Array<{id: "cards" | "month" | "analysis"; label: string; title: string}> = [
+        {id: "cards", label: "卡片视图", title: "习惯卡片 + 热力图"},
+        {id: "month", label: "月历视图", title: "按月查看并补卡"},
+        {id: "analysis", label: "分析视图", title: "一致性环图 / 点阵 / 周柱 / 滚动趋势（含健身/饮食/任务/学习系统习惯）"},
+    ];
+    for (const m of modeDefs) {
+        const b = document.createElement("button");
+        b.className = `b3-button b3-button--text${viewMode === m.id ? " is-active" : ""}`;
+        b.textContent = m.label;
+        b.title = m.title;
+        b.addEventListener("click", () => {
+            container.dataset.view = m.id;
+            renderHabits(ctx);
+        });
+        modeWrap.appendChild(b);
+    }
+    toolbar.appendChild(modeWrap);
     const showArchived = document.createElement("label");
     showArchived.className = "syfe-pl__switch";
     const cb = document.createElement("input") as HTMLInputElement;
@@ -71,12 +89,16 @@ export function renderHabits(ctx: ViewCtx): void {
     const active = all.filter(h => !h.archived);
     const list = cb.checked ? all : active;
 
-    if (list.length === 0) {
+    if (list.length === 0 && viewMode !== "analysis") {
         // 不能用 innerHTML += —— 会把容器(含已绑监听的工具栏按钮)整体重新解析,按钮变死
         container.insertAdjacentHTML("beforeend", emptyState(
             "还没有习惯",
             "习惯是每天/每周重复的事;打卡记录会累积成连续天数",
         ));
+        return;
+    }
+    if (viewMode === "analysis") {
+        renderHabitAnalytics(container, ctx, monthKey, cb.checked ? all : active);
         return;
     }
     if (archived.length && !cb.checked) {
@@ -309,4 +331,205 @@ export function renderHeatmapHTML(habit: Habit, cells: HeatCell[], weekStart: 0 
         </div>`);
     }
     return `<div class="syfe-pl__heat">${rows.join("")}</div>`;
+}
+
+// ==== 习惯一致性分析（Momentum HabitTracker 按功能并入） ====
+interface AnalyticsDef {
+    id: string;
+    name: string;
+    icon: string;
+    color: string;
+    doneOn: (day: string) => boolean;
+    clickable?: boolean;
+    habit?: Habit;
+}
+
+function renderHabitAnalytics(container: HTMLElement, ctx: ViewCtx, monthKey: string, customHabits: Habit[]): void {
+    const {plugin} = ctx;
+    const today = todayKey();
+    const daysInMonth = Number(monthEnd(`${monthKey}-01`).slice(8, 10));
+    const dates = Array.from({length: daysInMonth}, (_, i) => `${monthKey}-${String(i + 1).padStart(2, "0")}`);
+
+    const fitness = getFitness();
+    const nutrition = getNutrition();
+    const studies = getStudies();
+    const tasks = getTasks();
+    const workoutDates = new Set(fitness.workouts.map(w => w.date));
+    const mealDates = new Set(nutrition.logs.map(l => l.date));
+    const taskDoneDates = new Set(tasks
+        .filter(t => t.status === "done")
+        .map(t => dateKey(new Date(t.doneAt || t.updatedAt || t.createdAt))));
+    const studyDates = new Set(studies.cards.map(c => dateKey(new Date(c.modified))));
+    const calByDate = new Map<string, number>();
+    for (const log of nutrition.logs) {
+        const cal = log.items.reduce((s, it) => s + (it.cal || 0), 0);
+        calByDate.set(log.date, (calByDate.get(log.date) || 0) + cal);
+    }
+    const waterTarget = nutrition.targets.waterMl;
+    const calTarget = nutrition.targets.calories;
+
+    const defs: AnalyticsDef[] = [];
+    if (fitness.workouts.length) {
+        defs.push({id: "sys-workout", name: "健身训练", icon: "🏋️", color: "#2f9e44", doneOn: d => workoutDates.has(d)});
+    }
+    if (nutrition.logs.length) {
+        defs.push({id: "sys-meal", name: "记录饮食", icon: "🥗", color: "#f08c00", doneOn: d => mealDates.has(d)});
+    }
+    if (Object.keys(nutrition.water).length) {
+        defs.push({id: "sys-water", name: "饮水达标", icon: "💧", color: "#0c8599", doneOn: d => (nutrition.water[d] || 0) >= waterTarget});
+    }
+    if (nutrition.logs.length) {
+        defs.push({id: "sys-cal", name: "热量达标", icon: "🔥", color: "#e64980", doneOn: d => {
+            const cal = calByDate.get(d) || 0;
+            return cal > 0 && cal <= calTarget;
+        }});
+    }
+    if (taskDoneDates.size) {
+        defs.push({id: "sys-task", name: "完成任务", icon: "✅", color: "#3b82f6", doneOn: d => taskDoneDates.has(d)});
+    }
+    if (studyDates.size) {
+        defs.push({id: "sys-study", name: "学习卡片", icon: "📚", color: "#7c3aed", doneOn: d => studyDates.has(d)});
+    }
+    for (const h of customHabits) {
+        defs.push({
+            id: h.id,
+            name: h.name,
+            icon: h.icon || "🎯",
+            color: h.color || "#4c8bff",
+            doneOn: d => isHabitDoneOn(h.id, d),
+            clickable: !h.archived,
+            habit: h,
+        });
+    }
+
+    if (!defs.length) {
+        container.insertAdjacentHTML("beforeend", emptyState(
+            "还没有可分析的习惯数据",
+            "在「习惯」创建习惯并打卡，或记录健身 / 饮食 / 任务 / 学习后，这里会出现系统习惯一致性分析",
+        ));
+        return;
+    }
+
+    const scoreForDay = (d: string) => {
+        const done = defs.filter(x => x.doneOn(d)).length;
+        return {done, total: defs.length, pct: defs.length ? Math.round((done / defs.length) * 100) : 0};
+    };
+    const streakOf = (doneOn: (d: string) => boolean) => {
+        let d = today;
+        if (!doneOn(d)) d = addDays(d, -1);
+        let n = 0;
+        for (let i = 0; i < 366; i++) {
+            if (!doneOn(d)) break;
+            n++;
+            d = addDays(d, -1);
+        }
+        return n;
+    };
+
+    const ringColors = ["#94a3b8", "#3b82f6", "#2f9e44"];
+    const last3 = [addDays(today, -2), addDays(today, -1), today];
+    const ringsHTML = last3.map((d, i) => {
+        const sc = scoreForDay(d);
+        return `<div class="syfe-pl__aringcard" title="${d}：${sc.done}/${sc.total} 项完成">
+            ${ringProgressSVG(sc.pct, {size: 78, thickness: 8, max: 100, color: ringColors[i], label: `${sc.pct}%`, sub: d === today ? "今天" : d.slice(5)})}
+            <span class="syfe-pl__small">${sc.done}/${sc.total} 项</span>
+        </div>`;
+    }).join("");
+
+    const cardsHTML = defs.map(def => {
+        const dots = dates.map(d => {
+            const done = def.doneOn(d);
+            const future = d > today;
+            const cls = ["syfe-pl__adot"];
+            if (done) cls.push("is-done");
+            if (future) cls.push("is-future");
+            if (d === today) cls.push("is-today");
+            if (def.clickable && !future) cls.push("is-clickable");
+            return `<span class="${cls.join(" ")}"${def.clickable ? ` data-analytics-habit="${escapeHTML(def.id)}" data-analytics-day="${d}"` : ""}
+                title="${d}${def.clickable ? (done ? " · 已打卡（点击撤销）" : " · 点击打卡") : done ? " · 已完成" : ""}"
+                style="background:${done ? escapeHTML(def.color) : ""}"></span>`;
+        }).join("");
+
+        const chunks: string[][] = [];
+        for (let i = 0; i < dates.length; i += 7) chunks.push(dates.slice(i, i + 7));
+        const weeks = chunks.map(ch => {
+            const done = ch.filter(d => d <= today && def.doneOn(d)).length;
+            const actual = Math.max(1, ch.filter(d => d <= today).length);
+            const pct = Math.round((done / actual) * 100);
+            return `<div class="syfe-pl__aweek" title="${ch[0]} ~ ${ch[ch.length - 1]}：${done}/${actual}">
+                <div class="syfe-pl__aweektrack"><i style="height:${pct}%;background:${escapeHTML(def.color)}"></i></div>
+                <span>${Number(ch[0].slice(8))}</span>
+            </div>`;
+        }).join("");
+
+        const points: Array<{label: string; value: number}> = [];
+        for (const d of dates) {
+            if (d > today) continue;
+            let done = 0;
+            for (let i = 0; i < 7; i++) if (def.doneOn(addDays(d, -i))) done++;
+            points.push({label: d.slice(8), value: Math.round((done / 7) * 100)});
+        }
+        const line = points.length >= 2
+            ? lineChartSVG(points, {width: 300, height: 88, color: def.color, unit: "%"})
+            : `<div class="syfe-pl__small">数据不足，多几天记录后显示滚动趋势</div>`;
+
+        return `<div class="syfe-pl__acard">
+            <div class="syfe-pl__acardhead">
+                <span class="syfe-pl__habiticon" style="background:${escapeHTML(def.color)}22;color:${escapeHTML(def.color)}">${escapeHTML(def.icon)}</span>
+                <b class="syfe-pl__habitname">${escapeHTML(def.name)}</b>
+                ${def.habit?.archived ? `<span class="syfe-pl__badge">已归档</span>` : ""}
+                <span class="fn__flex-1"></span>
+                <span class="syfe-pl__small">🔥 连续 ${streakOf(def.doneOn)} 天</span>
+            </div>
+            <div class="syfe-pl__adots">${dots}</div>
+            <div class="syfe-pl__acharts">
+                <div class="syfe-pl__achartbox">
+                    <div class="syfe-pl__small">周完成率</div>
+                    <div class="syfe-pl__aweeks">${weeks}</div>
+                </div>
+                <div class="syfe-pl__achartbox syfe-pl__achartbox--line">
+                    <div class="syfe-pl__small">7 天滚动完成率</div>
+                    ${line}
+                </div>
+            </div>
+        </div>`;
+    }).join("");
+
+    const wrap = document.createElement("div");
+    wrap.className = "syfe-pl__analysis";
+    wrap.innerHTML = `<div class="syfe-pl__analysishead">
+        <div class="syfe-pl__monthnav">
+            <button class="b3-button b3-button--text" data-analytics-month="-1">‹ 上月</button>
+            <b>${escapeHTML(monthKey)}</b>
+            <button class="b3-button b3-button--text" data-analytics-month="today">本月</button>
+            <button class="b3-button b3-button--text" data-analytics-month="1">下月 ›</button>
+        </div>
+        <div class="syfe-pl__analysisrings">${ringsHTML}</div>
+        <div class="syfe-pl__small">按近 3 天、全月点阵、按周完成率、7 天滚动完成率统计；自定义习惯可点击点阵补卡/撤销</div>
+    </div>
+    <div class="syfe-pl__acards">${cardsHTML}</div>`;
+    container.appendChild(wrap);
+
+    wrap.addEventListener("click", ev => {
+        const target = ev.target as HTMLElement;
+        const nav = target.closest("[data-analytics-month]") as HTMLElement | null;
+        if (nav) {
+            const delta = nav.dataset.analyticsMonth || "";
+            container.dataset.month = delta === "today"
+                ? todayKey().slice(0, 7)
+                : addMonths(monthKey + "-01", Number(delta)).slice(0, 7);
+            renderHabits(ctx);
+            return;
+        }
+        const dot = target.closest("[data-analytics-habit]") as HTMLElement | null;
+        if (!dot) return;
+        const id = dot.dataset.analyticsHabit || "";
+        const day = dot.dataset.analyticsDay || "";
+        if (!id || !day || day > today) return;
+        const habit = getHabits(true).find(h => h.id === id);
+        if (!habit || habit.archived) return;
+        const cur = getData().checkins[id]?.[day]?.count || 0;
+        setCheckin(plugin, id, day, cur >= habit.target ? 0 : habit.target);
+        renderHabits(ctx);
+    });
 }

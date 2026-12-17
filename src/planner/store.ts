@@ -14,6 +14,7 @@ import {
     createDefaultData,
     createDefaultFitnessData,
     createDefaultNutritionData,
+    createDefaultStudiesData,
     DEFAULT_MEAL_PLANS,
     DEFAULT_NUTRITION_TARGETS,
     ExerciseKind,
@@ -33,6 +34,10 @@ import {
     NutritionTargets,
     PlannerData,
     PlannerSettings,
+    StudiesData,
+    StudyCard,
+    StudyColumn,
+    StudyTopic,
     Subtask,
     Task,
     TaskList,
@@ -469,6 +474,55 @@ function sanitizeNutrition(raw: any): NutritionData {
     return out;
 }
 
+function sanitizeStudies(raw: any): StudiesData {
+    const out = createDefaultStudiesData();
+    if (!raw || typeof raw !== "object") return out;
+    if (Array.isArray(raw.columns)) {
+        const cols: StudyColumn[] = [];
+        for (const c of raw.columns) {
+            if (!c || typeof c !== "object") continue;
+            const id = String(c.id || "").trim().slice(0, 30);
+            if (!id || cols.some(x => x.id === id)) continue;
+            const name = String(c.name || "").trim().slice(0, 40) || id;
+            cols.push({id, name});
+        }
+        if (cols.length) out.columns = cols;
+    }
+    const colIds = new Set(out.columns.map(c => c.id));
+    if (Array.isArray(raw.topics)) {
+        for (const t of raw.topics) {
+            if (!t || typeof t !== "object") continue;
+            const name = String(t.name || "").trim().slice(0, 40);
+            if (!name || out.topics.some(x => x.name === name)) continue;
+            out.topics.push({
+                id: String(t.id || name.toLowerCase().replace(/[^a-z0-9]+/g, "-")).slice(0, 40) || newId("st"),
+                name,
+                emoji: String(t.emoji || "📚").trim().slice(0, 8) || "📚",
+            });
+        }
+    }
+    if (Array.isArray(raw.cards)) {
+        for (const c of raw.cards) {
+            if (!c || typeof c !== "object") continue;
+            const title = String(c.title || "").trim().slice(0, 120);
+            if (!title) continue;
+            const status = colIds.has(String(c.status)) ? String(c.status) : out.columns[0].id;
+            out.cards.push({
+                id: typeof c.id === "string" && c.id ? c.id : newId("sc"),
+                title,
+                topic: String(c.topic || "General").trim().slice(0, 40) || "General",
+                subtopic: String(c.subtopic || "").trim().slice(0, 60),
+                status,
+                url: String(c.url || "").trim().slice(0, 500),
+                date: isValidKey(c.date) ? c.date : todayKey(),
+                modified: num(c.modified, Date.now()),
+                order: num(c.order, 0),
+            });
+        }
+    }
+    return out;
+}
+
 function sanitize(raw: any): PlannerData {
     const def = createDefaultData();
     if (!raw || typeof raw !== "object") return def;
@@ -495,6 +549,7 @@ function sanitize(raw: any): PlannerData {
         finance: sanitizeFinance(raw.finance),
         fitness: sanitizeFitness(raw.fitness),
         nutrition: sanitizeNutrition(raw.nutrition),
+        studies: sanitizeStudies(raw.studies),
         notified: sanitizeNotified(raw.notified),
         timer: {
             running: bool(timer.running),
@@ -562,6 +617,8 @@ export function hasAnyData(): boolean {
         || (cached.fitness?.workouts?.length || 0) > 0
         || (cached.nutrition?.logs?.length || 0) > 0
         || (cached.nutrition?.plans || []).some(p => p.items.length > 0)
+        || (cached.studies?.cards?.length || 0) > 0
+        || (cached.studies?.topics?.length || 0) > 0
         || cached.sessions.length > 0
         || Object.keys(cached.checkins).length > 0;
 }
@@ -1322,6 +1379,198 @@ export function setNutritionTargets(p: IPlannerPlugin, patch: Partial<NutritionT
         if (patch.carbs !== undefined) t.carbs = Math.max(0, Math.round(Number(patch.carbs) || 0));
         if (patch.waterMl !== undefined) t.waterMl = Math.max(250, Math.round(Number(patch.waterMl) || t.waterMl));
     }, {kind: "nutrition-targets"});
+}
+
+// ==== 学习看板（Momentum Studies 按功能并入） ====
+
+export function getStudies(): StudiesData {
+    if (!cached.studies) cached.studies = createDefaultStudiesData();
+    return cached.studies;
+}
+
+export function getStudyTopics(): StudyTopic[] {
+    return getStudies().topics.slice();
+}
+
+export function addStudyTopic(p: IPlannerPlugin, input: {name: string; emoji?: string}): StudyTopic | null {
+    const name = String(input.name || "").trim().slice(0, 40);
+    if (!name) return null;
+    const studies = getStudies();
+    const existing = studies.topics.find(t => t.name === name);
+    if (existing) return existing;
+    const topic: StudyTopic = {
+        id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || newId("st"),
+        name,
+        emoji: String(input.emoji || "📚").trim().slice(0, 8) || "📚",
+    };
+    mutate(() => {
+        getStudies().topics.push(topic);
+    }, {kind: "study-topic", id: topic.id});
+    return topic;
+}
+
+export function updateStudyTopic(p: IPlannerPlugin, oldName: string, patch: {name?: string; emoji?: string}): void {
+    const name = String(patch.name ?? oldName).trim().slice(0, 40);
+    if (!name) return;
+    mutate(() => {
+        const s = getStudies();
+        const topic = s.topics.find(t => t.name === oldName);
+        if (!topic) return;
+        if (name !== oldName) {
+            if (s.topics.some(t => t.name === name && t !== topic)) return;
+            topic.name = name;
+            for (const c of s.cards) if (c.topic === oldName) c.topic = name;
+        }
+        if (patch.emoji !== undefined) topic.emoji = String(patch.emoji || "📚").trim().slice(0, 8) || "📚";
+    }, {kind: "study-topic-update", id: oldName});
+}
+
+export function deleteStudyTopic(p: IPlannerPlugin, name: string): void {
+    mutate(() => {
+        const s = getStudies();
+        s.topics = s.topics.filter(t => t.name !== name);
+    }, {kind: "study-topic-delete", id: name});
+}
+
+export function addStudyColumn(p: IPlannerPlugin, input: {name: string; emoji?: string}): StudyColumn | null {
+    const raw = String(input.name || "").trim().slice(0, 32);
+    if (!raw) return null;
+    const s = getStudies();
+    if (s.columns.length >= 5) return null;
+    const id = raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || newId("scol");
+    if (s.columns.some(c => c.id === id)) return null;
+    const col: StudyColumn = {id, name: `${String(input.emoji || "").trim()} ${raw}`.trim()};
+    mutate(() => {
+        getStudies().columns.push(col);
+    }, {kind: "study-column", id});
+    return col;
+}
+
+export function updateStudyColumn(p: IPlannerPlugin, id: string, input: {name: string; emoji?: string}): void {
+    const raw = String(input.name || "").trim().slice(0, 32);
+    if (!raw) return;
+    mutate(() => {
+        const col = getStudies().columns.find(c => c.id === id);
+        if (!col) return;
+        col.name = `${String(input.emoji || "").trim()} ${raw}`.trim();
+    }, {kind: "study-column-update", id});
+}
+
+export function moveStudyColumn(p: IPlannerPlugin, id: string, dir: -1 | 1): void {
+    mutate(() => {
+        const cols = getStudies().columns;
+        const i = cols.findIndex(c => c.id === id);
+        const j = i + dir;
+        if (i < 0 || j < 0 || j >= cols.length) return;
+        [cols[i], cols[j]] = [cols[j], cols[i]];
+    }, {kind: "study-column-move", id});
+}
+
+/** 删除状态列（done 列保护；至少保留一列），卡片回落到第一列 */
+export function deleteStudyColumn(p: IPlannerPlugin, id: string): boolean {
+    const s = getStudies();
+    if (id === "done" || s.columns.length <= 1) return false;
+    let ok = false;
+    mutate(() => {
+        const studies = getStudies();
+        const remaining = studies.columns.filter(c => c.id !== id);
+        if (!remaining.length) return;
+        const fallback = remaining[0].id;
+        for (const c of studies.cards) if (c.status === id) c.status = fallback;
+        studies.columns = remaining;
+        ok = true;
+    }, {kind: "study-column-delete", id});
+    return ok;
+}
+
+function studyOrder(a: StudyCard, b: StudyCard): number {
+    return (a.order - b.order) || b.modified - a.modified;
+}
+
+export function addStudyCard(
+    p: IPlannerPlugin,
+    input: {title: string; topic?: string; subtopic?: string; status?: string; url?: string},
+): StudyCard | null {
+    const title = String(input.title || "").trim().slice(0, 120);
+    if (!title) return null;
+    const s = getStudies();
+    const status = s.columns.some(c => c.id === input.status) ? String(input.status) : s.columns[0].id;
+    const minOrder = s.cards.filter(c => c.status === status).reduce((m, c) => Math.min(m, c.order), 0);
+    const card: StudyCard = {
+        id: newId("sc"),
+        title,
+        topic: String(input.topic || "General").trim().slice(0, 40) || "General",
+        subtopic: String(input.subtopic || "").trim().slice(0, 60),
+        status,
+        url: String(input.url || "").trim().slice(0, 500),
+        date: todayKey(),
+        modified: Date.now(),
+        order: minOrder - 1,
+    };
+    mutate(() => {
+        getStudies().cards.push(card);
+    }, {kind: "study-card", id: card.id});
+    return card;
+}
+
+export function updateStudyCard(
+    p: IPlannerPlugin,
+    id: string,
+    patch: {title?: string; topic?: string; subtopic?: string; status?: string; url?: string},
+): void {
+    mutate(() => {
+        const s = getStudies();
+        const card = s.cards.find(c => c.id === id);
+        if (!card) return;
+        if (patch.title !== undefined) {
+            const t = String(patch.title).trim().slice(0, 120);
+            if (t) card.title = t;
+        }
+        if (patch.topic !== undefined) card.topic = String(patch.topic).trim().slice(0, 40) || "General";
+        if (patch.subtopic !== undefined) card.subtopic = String(patch.subtopic).trim().slice(0, 60);
+        if (patch.status !== undefined && s.columns.some(c => c.id === patch.status)) card.status = patch.status;
+        if (patch.url !== undefined) card.url = String(patch.url).trim().slice(0, 500);
+        card.modified = Date.now();
+    }, {kind: "study-card-update", id});
+}
+
+/** 切换完成/恢复：done 列 <-> 第一列（与参考实现一致） */
+export function setStudyCardStatus(p: IPlannerPlugin, id: string, status: string): void {
+    mutate(() => {
+        const s = getStudies();
+        const card = s.cards.find(c => c.id === id);
+        if (!card) return;
+        const col = s.columns.some(c => c.id === status) ? status : s.columns[0].id;
+        card.status = col;
+        const minOrder = s.cards.filter(c => c.status === col && c.id !== id).reduce((m, c) => Math.min(m, c.order), 0);
+        card.order = minOrder - 1;
+        card.modified = Date.now();
+    }, {kind: "study-card-status", id});
+}
+
+/** 拖拽移动：移到目标列并插到 afterId 之后（afterId=null 表示插到最上面） */
+export function moveStudyCard(p: IPlannerPlugin, id: string, toStatus: string, afterId: string | null): void {
+    mutate(() => {
+        const s = getStudies();
+        const card = s.cards.find(c => c.id === id);
+        if (!card) return;
+        const col = s.columns.some(c => c.id === toStatus) ? toStatus : s.columns[0].id;
+        card.status = col;
+        card.modified = Date.now();
+        const colCards = s.cards.filter(c => c.status === col && c.id !== id).sort(studyOrder);
+        let idx = afterId ? colCards.findIndex(c => c.id === afterId) + 1 : 0;
+        if (afterId && idx === 0) idx = colCards.length;
+        if (idx > colCards.length) idx = colCards.length;
+        colCards.splice(idx, 0, card);
+        colCards.forEach((c, i) => { c.order = i; });
+    }, {kind: "study-card-move", id});
+}
+
+export function deleteStudyCard(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const s = getStudies();
+        s.cards = s.cards.filter(c => c.id !== id);
+    }, {kind: "study-card-delete", id});
 }
 
 // ==== 设置 ====
