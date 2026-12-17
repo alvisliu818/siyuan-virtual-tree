@@ -1524,7 +1524,9 @@ async function runSearch(plugin?: any): Promise<void> {
         const tagMatch = /^#([^\s#]+)$/.exec(kw);
         if (tagMatch && (type === "all" || type === "doc")) {
             const tag = normalizeTag(tagMatch[1]).replace(/'/g, "''");
-            const tagRows = await querySQL(`SELECT DISTINCT root_id, content FROM blocks WHERE type = 't' AND lower(content) LIKE '%${tag.toLowerCase()}%' LIMIT 300`);
+            const likeTag = `%#${tag.replace(/%/g, "\\%").replace(/_/g, "\\_")}#%`;
+            // 思源原生标签不是独立块类型（blocks.type='t' 是表格块），而是块正文里的 `#标签#`
+            const tagRows = await querySQL(`SELECT DISTINCT root_id FROM blocks WHERE content LIKE '${likeTag}' ESCAPE '\\' LIMIT 300`);
             const ids = Array.from(new Set((tagRows || []).map(r => String(r.root_id || "")).filter(Boolean))).slice(0, 30);
             if (!ids.length) {
                 setHTML(host, `<div class="syfe-start__dash-empty">没有找到标签 #${esc(tagMatch[1])} 关联的文档</div>`);

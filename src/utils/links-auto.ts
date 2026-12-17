@@ -1,6 +1,6 @@
 // 链接格式转换的「保存时自动转换」配置与执行（参考 better-markdown-links 的 automatic-conversion）。
 // 默认关闭；开启后只在手动保存 Markdown（Ctrl/Cmd+S、保存按钮）时执行一次转换，不改阅读/自动保存流程。
-import {buildRefIndex, convertLinks, parseExcludeTargets, type LinkConvertMode} from "./links-convert";
+import {buildRefIndex, convertLinks, isSourcePathIgnored, parseExcludeTargets, type LinkConvertMode} from "./links-convert";
 
 export interface AutoLinkConfig {
     enabled: boolean;
@@ -8,11 +8,32 @@ export interface AutoLinkConfig {
     includeFrontmatter: boolean;
     excludeTargets: string;
     leadingDot: boolean;
+    /** 只处理这些源笔记路径（空 = 全部）；每行路径片段、glob 或 /正则/ */
+    includePaths: string;
+    /** 跳过这些源笔记路径 */
+    excludePaths: string;
+    /** 嵌入转换保留附件扩展名（如 ![a.png](…)） */
+    embedAliasWithExtension: boolean;
+    /** 保留嵌入显式空别名（![[note|]] → ![](…)） */
+    allowEmptyEmbedAlias: boolean;
+    /** 嵌入降级为普通链接时在下方追加文件名 */
+    appendFileNameWhenDemotingEmbeds: boolean;
 }
 
 const STORAGE_KEY = "syfe-links-auto-v1";
 const VALID_MODES: LinkConvertMode[] = ["toMarkdown", "toMarkdownGithub", "toWiki", "toRelative", "toAbsolute", "toShortest", "toAngleBrackets", "demoteEmbeds"];
-const defaultConfig: AutoLinkConfig = {enabled: false, mode: "toMarkdown", includeFrontmatter: false, excludeTargets: "", leadingDot: false};
+const defaultConfig: AutoLinkConfig = {
+    enabled: false,
+    mode: "toMarkdown",
+    includeFrontmatter: false,
+    excludeTargets: "",
+    leadingDot: false,
+    includePaths: "",
+    excludePaths: "",
+    embedAliasWithExtension: false,
+    allowEmptyEmbedAlias: true,
+    appendFileNameWhenDemotingEmbeds: false,
+};
 
 export function loadAutoLinkConfig(): AutoLinkConfig {
     try {
@@ -24,6 +45,11 @@ export function loadAutoLinkConfig(): AutoLinkConfig {
             includeFrontmatter: raw.includeFrontmatter === true,
             excludeTargets: typeof raw.excludeTargets === "string" ? raw.excludeTargets : "",
             leadingDot: raw.leadingDot === true,
+            includePaths: typeof raw.includePaths === "string" ? raw.includePaths : "",
+            excludePaths: typeof raw.excludePaths === "string" ? raw.excludePaths : "",
+            embedAliasWithExtension: raw.embedAliasWithExtension === true,
+            allowEmptyEmbedAlias: raw.allowEmptyEmbedAlias !== false,
+            appendFileNameWhenDemotingEmbeds: raw.appendFileNameWhenDemotingEmbeds === true,
         };
     } catch {
         return {...defaultConfig};
@@ -37,6 +63,11 @@ export function saveAutoLinkConfig(cfg: Partial<AutoLinkConfig>): AutoLinkConfig
         includeFrontmatter: cfg.includeFrontmatter === true,
         excludeTargets: typeof cfg.excludeTargets === "string" ? cfg.excludeTargets : "",
         leadingDot: cfg.leadingDot === true,
+        includePaths: typeof cfg.includePaths === "string" ? cfg.includePaths : "",
+        excludePaths: typeof cfg.excludePaths === "string" ? cfg.excludePaths : "",
+        embedAliasWithExtension: cfg.embedAliasWithExtension === true,
+        allowEmptyEmbedAlias: cfg.allowEmptyEmbedAlias !== false,
+        appendFileNameWhenDemotingEmbeds: cfg.appendFileNameWhenDemotingEmbeds === true,
     };
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -76,11 +107,22 @@ async function getIndex(): Promise<any> {
 export async function autoConvertLinksForSave(path: string, text: string): Promise<string | null> {
     const cfg = loadAutoLinkConfig();
     if (!cfg.enabled || !/\.md$/i.test(String(path || ""))) return null;
+    const includePaths = parseExcludeTargets(cfg.includePaths);
+    const excludePaths = parseExcludeTargets(cfg.excludePaths);
+    if (isSourcePathIgnored(path, includePaths, excludePaths)) return null;
     const raw = String(text ?? "");
     if (!raw || (!raw.includes("[[") && !raw.includes("]("))) return null;
     try {
         const index = await getIndex();
-        const r = convertLinks(raw, path, cfg.mode, index, cfg.includeFrontmatter, {excludeTargets: parseExcludeTargets(cfg.excludeTargets), leadingDot: cfg.leadingDot});
+        const r = convertLinks(raw, path, cfg.mode, index, cfg.includeFrontmatter, {
+            excludeTargets: parseExcludeTargets(cfg.excludeTargets),
+            leadingDot: cfg.leadingDot,
+            includePaths,
+            excludePaths,
+            embedAliasWithExtension: cfg.embedAliasWithExtension,
+            allowEmptyEmbedAlias: cfg.allowEmptyEmbedAlias,
+            appendFileNameWhenDemotingEmbeds: cfg.appendFileNameWhenDemotingEmbeds,
+        });
         if (r.changes > 0 && r.content !== raw) return r.content;
     } catch {
         // 自动转换失败不阻断保存

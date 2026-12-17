@@ -89,8 +89,19 @@ export function openLinkConvertDialog(path: string): void {
             <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-dot" /> 相对路径前加 ./（如 [x](./a.md)）</label>
             <div class="syfe-links__excl">
                 <span class="syfe-orphan__status">排除链接目标</span>
-                <textarea class="b3-text-field" id="syfe-links-exclude" rows="2" placeholder="每行一条：路径片段或 /正则/（如 attachments/ 或 /\\.excalidraw\\.md$/），命中目标保持原样"></textarea>
+                <textarea class="b3-text-field" id="syfe-links-exclude" rows="2" placeholder="每行一条：路径片段、glob 或 /正则/（如 attachments/、*.pdf 或 /\\.excalidraw\\.md$/），命中目标保持原样"></textarea>
             </div>
+            <div class="syfe-links__excl">
+                <span class="syfe-orphan__status">仅处理源路径</span>
+                <textarea class="b3-text-field" id="syfe-links-include-path" rows="2" placeholder="留空 = 全部笔记；每行一条路径片段、glob 或 /正则/（如 Notes/、Notes/**/*.md、*.md）"></textarea>
+            </div>
+            <div class="syfe-links__excl">
+                <span class="syfe-orphan__status">跳过源路径</span>
+                <textarea class="b3-text-field" id="syfe-links-exclude-path" rows="2" placeholder="每行一条路径片段、glob 或 /正则/（如 templates/、Archive/**、/\\.excalidraw\\.md$/），这些笔记不转换"></textarea>
+            </div>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-embed-ext" /> 嵌入转 Markdown 时保留附件扩展名（如 ![a.png](…)）</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-empty-alias" /> 保留嵌入的显式空别名（![[note|]] → ![](…)）</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-append-name" /> 嵌入降级为普通链接时在下方追加文件名</label>
             <div class="syfe-links__modes"></div>
             <div class="syfe-orphan__status" id="syfe-links-status">正在建立文件索引…</div>
             <pre class="syfe-links__preview" id="syfe-links-preview"></pre>
@@ -99,8 +110,8 @@ export function openLinkConvertDialog(path: string): void {
                 <button class="b3-button b3-button--outline" id="syfe-links-save" disabled>转换并保存</button>
             </div>
         </div>`,
-        width: "860px",
-        height: "660px",
+        width: "900px",
+        height: "760px",
     });
 
     const modesEl = dialog.element.querySelector(".syfe-links__modes") as HTMLElement;
@@ -109,6 +120,11 @@ export function openLinkConvertDialog(path: string): void {
     const autoEl = dialog.element.querySelector("#syfe-links-auto") as HTMLInputElement;
     const dotEl = dialog.element.querySelector("#syfe-links-dot") as HTMLInputElement;
     const excludeEl = dialog.element.querySelector("#syfe-links-exclude") as HTMLTextAreaElement;
+    const includePathEl = dialog.element.querySelector("#syfe-links-include-path") as HTMLTextAreaElement;
+    const excludePathEl = dialog.element.querySelector("#syfe-links-exclude-path") as HTMLTextAreaElement;
+    const embedExtEl = dialog.element.querySelector("#syfe-links-embed-ext") as HTMLInputElement;
+    const emptyAliasEl = dialog.element.querySelector("#syfe-links-empty-alias") as HTMLInputElement;
+    const appendNameEl = dialog.element.querySelector("#syfe-links-append-name") as HTMLInputElement;
     const scopeInfoEl = dialog.element.querySelector("#syfe-links-scopeinfo") as HTMLElement;
     const statusEl = dialog.element.querySelector("#syfe-links-status") as HTMLElement;
     const previewEl = dialog.element.querySelector("#syfe-links-preview") as HTMLElement;
@@ -121,9 +137,34 @@ export function openLinkConvertDialog(path: string): void {
     let autoEnabled = autoCfg.enabled;
     let excludeText = autoCfg.excludeTargets || "";
     let leadingDot = autoCfg.leadingDot === true;
+    let includePaths = autoCfg.includePaths || "";
+    let excludePaths = autoCfg.excludePaths || "";
+    let embedAliasWithExtension = autoCfg.embedAliasWithExtension === true;
+    let allowEmptyEmbedAlias = autoCfg.allowEmptyEmbedAlias !== false;
+    let appendFileNameWhenDemotingEmbeds = autoCfg.appendFileNameWhenDemotingEmbeds === true;
     const persistOptions = (): void => {
-        saveAutoLinkConfig({enabled: autoEnabled, mode, includeFrontmatter, excludeTargets: excludeText, leadingDot});
+        saveAutoLinkConfig({
+            enabled: autoEnabled,
+            mode,
+            includeFrontmatter,
+            excludeTargets: excludeText,
+            leadingDot,
+            includePaths,
+            excludePaths,
+            embedAliasWithExtension,
+            allowEmptyEmbedAlias,
+            appendFileNameWhenDemotingEmbeds,
+        });
     };
+    const convertOptions = () => ({
+        excludeTargets: parseExcludeTargets(excludeText),
+        leadingDot,
+        includePaths: parseExcludeTargets(includePaths),
+        excludePaths: parseExcludeTargets(excludePaths),
+        embedAliasWithExtension,
+        allowEmptyEmbedAlias,
+        appendFileNameWhenDemotingEmbeds,
+    });
     let scope: ConvertScope = "file";
     let targets: string[] = [path];
     let entries: ConvertEntry[] = [];
@@ -162,7 +203,7 @@ export function openLinkConvertDialog(path: string): void {
             if (orig === undefined) continue;
             // 不含任何链接语法的文件直接跳过，批量时省一次正则扫描
             if (!orig.includes("[[") && !orig.includes("](")) continue;
-            const r = convertLinks(orig, p, mode, index, includeFrontmatter, {excludeTargets: parseExcludeTargets(excludeText), leadingDot});
+            const r = convertLinks(orig, p, mode, index, includeFrontmatter, convertOptions());
             if (r.changes > 0 && r.content !== orig) {
                 found.push({path: p, original: orig, converted: r.content, changes: r.changes});
                 total += r.changes;
@@ -243,6 +284,11 @@ export function openLinkConvertDialog(path: string): void {
     autoEl.checked = autoEnabled;
     dotEl.checked = leadingDot;
     excludeEl.value = excludeText;
+    includePathEl.value = includePaths;
+    excludePathEl.value = excludePaths;
+    embedExtEl.checked = embedAliasWithExtension;
+    emptyAliasEl.checked = allowEmptyEmbedAlias;
+    appendNameEl.checked = appendFileNameWhenDemotingEmbeds;
     fmEl.addEventListener("change", () => {
         includeFrontmatter = fmEl.checked;
         persistOptions();
@@ -255,6 +301,31 @@ export function openLinkConvertDialog(path: string): void {
     });
     excludeEl.addEventListener("change", () => {
         excludeText = excludeEl.value;
+        persistOptions();
+        convertLoaded();
+    });
+    includePathEl.addEventListener("change", () => {
+        includePaths = includePathEl.value;
+        persistOptions();
+        convertLoaded();
+    });
+    excludePathEl.addEventListener("change", () => {
+        excludePaths = excludePathEl.value;
+        persistOptions();
+        convertLoaded();
+    });
+    embedExtEl.addEventListener("change", () => {
+        embedAliasWithExtension = embedExtEl.checked;
+        persistOptions();
+        convertLoaded();
+    });
+    emptyAliasEl.addEventListener("change", () => {
+        allowEmptyEmbedAlias = emptyAliasEl.checked;
+        persistOptions();
+        convertLoaded();
+    });
+    appendNameEl.addEventListener("change", () => {
+        appendFileNameWhenDemotingEmbeds = appendNameEl.checked;
         persistOptions();
         convertLoaded();
     });

@@ -18,6 +18,16 @@ export interface LinkConvertOptions {
     excludeTargets?: string[];
     /** 相对路径前加 ./（如 [x](./a.md)） */
     leadingDot?: boolean;
+    /** 只处理源笔记路径命中这些模式的笔记（空 = 全部处理），对应 better-markdown-links 的 includePaths */
+    includePaths?: string[];
+    /** 跳过源笔记路径命中这些模式的笔记，对应 better-markdown-links 的 excludePaths */
+    excludePaths?: string[];
+    /** 嵌入转 Markdown 时默认显示名是否保留附件扩展名（如 ![a.png](…)） */
+    embedAliasWithExtension?: boolean;
+    /** 嵌入的显式空别名（![[note|]]）是否保留为空（true → ![](…)） */
+    allowEmptyEmbedAlias?: boolean;
+    /** 嵌入降级为普通链接时是否在下方追加一行文件名 */
+    appendFileNameWhenDemotingEmbeds?: boolean;
 }
 
 export function parseExcludeTargets(text: string | undefined | null): string[] {
@@ -25,6 +35,92 @@ export function parseExcludeTargets(text: string | undefined | null): string[] {
         .split(/\r?\n|,/)
         .map(s => s.trim())
         .filter(Boolean);
+}
+
+function globSource(pattern: string): string {
+    let src = "";
+    for (let i = 0; i < pattern.length; i++) {
+        const c = pattern[i];
+        if (c === "*") {
+            if (pattern[i + 1] === "*") {
+                if (pattern[i + 2] === "/") {
+                    src += "(?:.*/)?";
+                    i += 2;
+                } else {
+                    src += ".*";
+                    i++;
+                }
+            } else {
+                src += "[^/]*";
+            }
+        } else if (c === "?") {
+            src += "[^/]";
+        } else {
+            src += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        }
+    }
+    return src;
+}
+
+/** 源/目标路径匹配：支持路径片段、glob（* / ** / ?、结尾 / 表示目录）与 /正则/flags。 */
+export function pathMatchesPattern(path: string, rawPattern: string): boolean {
+    const raw = String(rawPattern || "").trim();
+    if (!raw) return false;
+    const rel = String(path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    const vaultRel = rel.replace(/^data\//i, "");
+    const full = "/" + rel;
+    const regexEntry = /^\/(.+)\/([a-z]*)$/i.exec(raw);
+    if (regexEntry) {
+        const body = regexEntry[1];
+        // 「/data/Notes」这类普通路径（没有正则元字符）不按正则处理
+        if (/[\\^$.*+?()[\]{}|]/.test(body)) {
+            try {
+                const re = new RegExp(body, regexEntry[2] || "i");
+                return re.test(rel) || re.test(full) || re.test(vaultRel) || re.test("/" + vaultRel);
+            } catch {
+                // 非法正则按普通路径处理
+            }
+        }
+    }
+    const dirOnly = /\/$/.test(raw);
+    let pat = raw.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "").toLowerCase();
+    if (!pat) return false;
+    if (/[*?]/.test(pat)) {
+        const src = globSource(pat);
+        const variants = Array.from(new Set([rel.toLowerCase(), vaultRel.toLowerCase()]));
+        try {
+            if (dirOnly) {
+                const re = pat.includes("/")
+                    ? new RegExp(`^${src}(/|$)`, "i")
+                    : new RegExp(`(^|/)${src}(/|$)`, "i");
+                return variants.some(v => re.test(v));
+            }
+            if (pat.includes("/")) {
+                const re = new RegExp(`^${src}$`, "i");
+                return variants.some(v => re.test(v));
+            }
+            const re = new RegExp(`^${src}$`, "i");
+            return variants.some(v => re.test(basename(v)));
+        } catch {
+            return false;
+        }
+    }
+    const candidates = Array.from(new Set([rel.toLowerCase(), vaultRel.toLowerCase(), full.toLowerCase(), ("/" + vaultRel).toLowerCase()]));
+    return candidates.some(v => {
+        if (v === pat) return true;
+        if (v.startsWith(pat + "/")) return true;
+        if (v.includes("/" + pat + "/")) return true;
+        if (v.endsWith("/" + pat)) return true;
+        return basename(v) === pat && !pat.includes("/");
+    });
+}
+
+/** 当前源笔记是否被 includePaths / excludePaths 过滤掉。 */
+export function isSourcePathIgnored(path: string, includePaths?: string[], excludePaths?: string[]): boolean {
+    const inc = (includePaths || []).map(s => s.trim()).filter(Boolean);
+    if (inc.length && !inc.some(pat => pathMatchesPattern(path, pat))) return true;
+    const exc = (excludePaths || []).map(s => s.trim()).filter(Boolean);
+    return exc.some(pat => pathMatchesPattern(path, pat));
 }
 
 function targetExcluded(path: string | null, href: string, opts?: LinkConvertOptions): boolean {
@@ -176,12 +272,14 @@ function wikiTarget(path: string): string {
     return rel.replace(/\.md$/i, "");
 }
 
-function splitWiki(raw: string): {target: string; heading: string; alias: string} {
+function splitWiki(raw: string): {target: string; heading: string; alias: string; hasAlias: boolean} {
     let target = raw;
     let heading = "";
     let alias = "";
+    let hasAlias = false;
     const pipe = target.indexOf("|");
     if (pipe >= 0) {
+        hasAlias = true;
         alias = target.slice(pipe + 1);
         target = target.slice(0, pipe);
     }
@@ -190,7 +288,7 @@ function splitWiki(raw: string): {target: string; heading: string; alias: string
         heading = target.slice(hash + 1);
         target = target.slice(0, hash);
     }
-    return {target: target.trim(), heading, alias};
+    return {target: target.trim(), heading, alias, hasAlias};
 }
 
 /** GitHub 风格标题锚点：小写、去标点、空白转连字符（保留中文等 Unicode 字母数字）。 */
@@ -204,13 +302,16 @@ function fromWiki(raw: string, sourcePath: string, index: RefIndex, githubAnchor
     const m = /^(!?)\[\[([\s\S]*)\]\]$/.exec(raw);
     if (!m) return null;
     const bang = m[1];
-    const {target, heading, alias} = splitWiki(m[2]);
+    const {target, heading, alias, hasAlias} = splitWiki(m[2]);
     if (!target) return null;
     const path = lookup(index, target, sourcePath);
     if (!path || targetExcluded(path, target, opts)) return null;
     const anchor = heading ? (githubAnchors ? githubHeadingSlug(heading) || heading : heading) : "";
     const url = leadingDotUrl(relativeUrl(sourcePath, path), opts) + (anchor ? `#${anchor}` : "");
-    const text = alias || basename(path).replace(/\.[^.]+$/, "");
+    const isEmbed = bang === "!";
+    const stem = basename(path).replace(/\.[^.]+$/, "");
+    const defaultText = isEmbed && opts?.embedAliasWithExtension && !/\.md$/i.test(path) ? basename(path) : stem;
+    const text = alias || (isEmbed && hasAlias && opts?.allowEmptyEmbedAlias !== false ? "" : defaultText);
     return `${bang}[${text}](${url})`;
 }
 
@@ -325,17 +426,30 @@ function toAngleBrackets(raw: string, sourcePath: string, index: RefIndex, opts?
 }
 
 /** 嵌入降级为普通链接：`![[note]]` → `[[note]]`，`![alt](url)` → `[alt](url)`。 */
-function demoteEmbed(raw: string, opts?: LinkConvertOptions): string | null {
-    if (opts?.excludeTargets?.length) {
-        const wiki = /^!\[\[([\s\S]*)\]\]$/.exec(raw);
-        const md = /^!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))/.exec(raw);
-        const target = wiki ? splitWiki(wiki[1]).target : (md ? (md[2] || md[3] || "") : raw);
-        if (targetExcluded(null, target, opts)) return null;
+function demoteEmbed(raw: string, sourcePath: string, index: RefIndex, opts?: LinkConvertOptions): string | null {
+    const wiki = /^!\[\[([\s\S]*)\]\]$/.exec(raw);
+    const md = parseMdLink(raw);
+    let target = "";
+    let path: string | null = null;
+    if (wiki) {
+        target = splitWiki(wiki[1]).target;
+        if (target) path = lookup(index, target, sourcePath);
+    } else if (md) {
+        target = md.href;
+        if (target && !EXTERNAL_RE.test(target)) path = lookup(index, target, sourcePath);
     }
-    return raw.startsWith("!") ? raw.slice(1) : null;
+    if (!raw.startsWith("!")) return null;
+    if (opts?.excludeTargets?.length && targetExcluded(path, target, opts)) return null;
+    if (path && targetExcluded(path, path, opts)) return null;
+    const link = raw.slice(1);
+    if (!opts?.appendFileNameWhenDemotingEmbeds) return link;
+    const name = path ? basename(path) : basename(target.split("#")[0].replace(/\\/g, "/"));
+    if (!name) return link;
+    return `${link}\n  - ${name}`;
 }
 
 function replaceInline(line: string, mode: LinkConvertMode, sourcePath: string, index: RefIndex, onCount: () => void, opts?: LinkConvertOptions): string {
+    const headingLine = mode === "demoteEmbeds" && /^\s{0,3}#{1,6}(\s|$)/.test(line);
     const replacer = (...args: unknown[]): string => {
         const match = String(args[0]);
         // replace 回调最后两个参数固定是 offset 与整串
@@ -344,6 +458,8 @@ function replaceInline(line: string, mode: LinkConvertMode, sourcePath: string, 
         const before = line.slice(0, offset).replace(/\\`/g, "");
         const ticks = (before.match(/`/g) || []).length;
         if (ticks % 2 === 1) return match;
+        // 标题行里的嵌入是标题文字的一部分，降级会改变标题并让指向该标题的链接失效
+        if (headingLine && match.startsWith("!")) return match;
         let next: string | null = null;
         if (mode === "toMarkdown") next = fromWiki(match, sourcePath, index, false, opts);
         else if (mode === "toMarkdownGithub") next = fromWiki(match, sourcePath, index, true, opts) || toGithubAnchorMarkdown(match, sourcePath, index, opts);
@@ -352,7 +468,7 @@ function replaceInline(line: string, mode: LinkConvertMode, sourcePath: string, 
         else if (mode === "toAbsolute") next = toAbsolute(match, sourcePath, index, opts);
         else if (mode === "toShortest") next = toShortest(match, sourcePath, index, opts);
         else if (mode === "toAngleBrackets") next = toAngleBrackets(match, sourcePath, index, opts);
-        else next = demoteEmbed(match, opts);
+        else next = demoteEmbed(match, sourcePath, index, opts);
         if (next && next !== match) {
             onCount();
             return next;
@@ -374,6 +490,9 @@ function replaceInline(line: string, mode: LinkConvertMode, sourcePath: string, 
 }
 
 export function convertLinks(content: string, sourcePath: string, mode: LinkConvertMode, index: RefIndex, includeFrontmatter = false, options: LinkConvertOptions = {}): LinkConvertResult {
+    if (isSourcePathIgnored(sourcePath, options.includePaths, options.excludePaths)) {
+        return {content, changes: 0};
+    }
     const lines = content.replace(/^\uFEFF/, "").split("\n");
     let inFence = false;
     let inFrontmatter = false;
