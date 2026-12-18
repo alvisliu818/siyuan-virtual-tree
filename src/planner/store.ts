@@ -25,6 +25,7 @@ import {
     ExerciseKind,
     FinanceData,
     FinanceEntry,
+    FinanceIncomeMode,
     FinanceKind,
     FitnessData,
     FitnessExercise,
@@ -411,7 +412,10 @@ function sanitizeCheckins(raw: any): PlannerData["checkins"] {
 
 /** 把磁盘数据洗成可信结构;任何坏字段都退回默认而不是抛错(损坏文件也要能加载) */
 function sanitizeFinance(raw: any): FinanceData {
-    const out: FinanceData = {version: 1, entries: [], budgets: {}, startingBalance: 0, buckets: createDefaultSavingsBuckets(), recurring: []};
+    const out: FinanceData = {
+        version: 1, entries: [], budgets: {}, startingBalance: 0,
+        buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
+    };
     if (!raw || typeof raw !== "object") return out;
     const entries: FinanceEntry[] = [];
     if (Array.isArray(raw.entries)) {
@@ -492,6 +496,20 @@ function sanitizeFinance(raw: any): FinanceData {
             if (freq === "monthly") item.day = Math.min(28, Math.max(1, Math.round(num(r.day, 1))));
             else item.weekday = weekdays.has(String(r.weekday)) ? Number(r.weekday) : 1;
             out.recurring.push(item);
+        }
+    }
+    if (raw.incomeModes && typeof raw.incomeModes === "object") {
+        for (const k of Object.keys(raw.incomeModes)) {
+            if (!/^\d{4}-\d{2}$/.test(k)) continue;
+            const m = raw.incomeModes[k];
+            if (m === "plan" || m === "fact" || m === "manual") out.incomeModes[k] = m;
+        }
+    }
+    if (raw.manualIncome && typeof raw.manualIncome === "object") {
+        for (const k of Object.keys(raw.manualIncome)) {
+            if (!/^\d{4}-\d{2}$/.test(k)) continue;
+            const v = num(raw.manualIncome[k], NaN);
+            if (Number.isFinite(v) && v >= 0) out.manualIncome[k] = Math.round(v * 100) / 100;
         }
     }
     return out;
@@ -1566,13 +1584,20 @@ export function getSessions(): FocusSession[] {
 // ==== 财务记账 ====
 
 export function getFinance(): FinanceData {
-    if (!cached.finance) cached.finance = {version: 1, entries: [], budgets: {}, startingBalance: 0, buckets: createDefaultSavingsBuckets(), recurring: []};
+    if (!cached.finance) {
+        cached.finance = {
+            version: 1, entries: [], budgets: {}, startingBalance: 0,
+            buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
+        };
+    }
     if (!Array.isArray(cached.finance.buckets)) cached.finance.buckets = createDefaultSavingsBuckets();
     if (!cached.finance.buckets.some(b => b.id === EMERGENCY_FUND_ID)) {
         cached.finance.buckets.unshift({id: EMERGENCY_FUND_ID, name: "应急基金", kind: "reserve", log: {}});
     }
     if (!Array.isArray(cached.finance.recurring)) cached.finance.recurring = [];
     if (typeof cached.finance.startingBalance !== "number") cached.finance.startingBalance = 0;
+    if (!cached.finance.incomeModes || typeof cached.finance.incomeModes !== "object") cached.finance.incomeModes = {};
+    if (!cached.finance.manualIncome || typeof cached.finance.manualIncome !== "object") cached.finance.manualIncome = {};
     return cached.finance;
 }
 
@@ -1634,6 +1659,29 @@ export function setFinanceStartingBalance(p: IPlannerPlugin, amount: number): vo
     mutate(() => {
         getFinance().startingBalance = v;
     }, {kind: "finance-starting-balance"});
+}
+
+/** 设置某月收入口径（plan 计划预计 / fact 实际 / manual 手动） */
+export function setFinanceIncomeMode(p: IPlannerPlugin, monthKey: string, mode: FinanceIncomeMode): void {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
+    if (mode !== "plan" && mode !== "fact" && mode !== "manual") return;
+    mutate(() => {
+        getFinance().incomeModes[monthKey] = mode;
+    }, {kind: "finance-income-mode", month: monthKey});
+}
+
+/** 设置某月手动收入覆盖；传入 null/NaN 清除覆盖（回退账本手动进账） */
+export function setFinanceManualIncome(p: IPlannerPlugin, monthKey: string, amount: number | null): void {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
+    mutate(() => {
+        const f = getFinance();
+        if (amount === null || !Number.isFinite(Number(amount))) {
+            delete f.manualIncome[monthKey];
+            return;
+        }
+        const v = Math.round(Math.max(0, Number(amount)) * 100) / 100;
+        f.manualIncome[monthKey] = v;
+    }, {kind: "finance-manual-income", month: monthKey});
 }
 
 // ==== 储蓄桶 ====

@@ -20,13 +20,15 @@ import {
     savingsBalance,
     seedRecurringTemplate,
     setFinanceBudget,
+    setFinanceIncomeMode,
+    setFinanceManualIncome,
     setFinanceStartingBalance,
     updateRecurringItem,
     updateSavingsBucket,
 } from "../store";
 import {addMonths, formatCNFull, todayKey, yearMonthOf} from "../dates";
 import {emptyState, escapeHTML} from "../ui-common";
-import {FinanceEntry, FinanceKind} from "../types";
+import {FinanceEntry, FinanceIncomeMode, FinanceKind} from "../types";
 import {
     donutChartSVG,
     donutLegendHTML,
@@ -37,6 +39,11 @@ import {
 import {RecurringItem, SavingsBucket} from "../types";
 import {generateFinanceInsights, parseExpenseWithAi} from "../planner-ai";
 import {collectMonthWorkEarnings} from "../task-pay";
+import {
+    describeMonthIncome,
+    incomeModeShortLabel,
+    resolveMonthIncome,
+} from "../finance-income";
 import {buildFinanceWorkbook, financeWorkbookFileName} from "../finance-excel";
 import {buildFinanceMonthReportMarkdown} from "../finance-report";
 import {createDocWithMd, lsNotebooks, postJSON, querySQL} from "../../api/file";
@@ -136,12 +143,50 @@ export function renderFinance(ctx: ViewCtx): void {
     const monthEntries = finance.entries
         .filter(e => e.date.startsWith(currentMonth))
         .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
-    const income = monthEntries.filter(e => e.kind === "income").reduce((s, e) => s + e.amount, 0);
     const expense = monthEntries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
-    const balance = income - expense;
     const budget = finance.budgets[currentMonth] || 0;
     const budgetRatio = budget > 0 ? expense / budget : 0;
-    const monthWork = collectMonthWorkEarnings(getTasks(), getTimeLogs(), currentMonth);
+    const tasks = getTasks();
+    const logs = getTimeLogs();
+    const monthWork = collectMonthWorkEarnings(tasks, logs, currentMonth);
+    const workCache = new Map<string, ReturnType<typeof collectMonthWorkEarnings>>();
+    workCache.set(currentMonth, monthWork);
+    const workFor = (m: string) => {
+        if (m === currentMonth) return monthWork;
+        let w = workCache.get(m);
+        if (!w) {
+            w = collectMonthWorkEarnings(tasks, logs, m);
+            workCache.set(m, w);
+        }
+        return w;
+    };
+    const incomeBreakdown = resolveMonthIncome(finance, currentMonth, monthWork);
+    const income = incomeBreakdown.total;
+    const balance = income - expense;
+
+    // 收入口径覆盖的月份范围（含账本、口径设置、手动覆盖与切换到的月份）
+    const firstMonthKey = (() => {
+        let min = currentMonth;
+        let max = currentMonth;
+        const bump = (k: string) => {
+            if (!/^\d{4}-\d{2}$/.test(k)) return;
+            if (k < min) min = k;
+            if (k > max) max = k;
+        };
+        for (const e of finance.entries) bump(String(e.date || "").slice(0, 7));
+        for (const k of Object.keys(finance.incomeModes || {})) bump(k);
+        for (const k of Object.keys(finance.manualIncome || {})) bump(k);
+        return {min, max};
+    })();
+    const allMonths: string[] = [];
+    for (let cur = firstMonthKey.min; cur <= firstMonthKey.max && allMonths.length < 600; cur = addMonths(`${cur}-01`, 1).slice(0, 7)) {
+        allMonths.push(cur);
+    }
+    const incomeByMonth = new Map<string, number>();
+    for (const m of allMonths) incomeByMonth.set(m, resolveMonthIncome(finance, m, workFor(m)).total);
+    const incomeFor = (m: string) => incomeByMonth.has(m)
+        ? incomeByMonth.get(m)!
+        : resolveMonthIncome(finance, m, workFor(m)).total;
 
     // 支出分类聚合
     const byCat = new Map<string, number>();
@@ -158,25 +203,24 @@ export function renderFinance(ctx: ViewCtx): void {
 
     // 近 6 个月趋势
     const trendMonths = Array.from({length: 6}, (_, i) => addMonths(`${currentMonth}-01`, i - 5).slice(0, 7));
-    const monthIncome = trendMonths.map(m => finance.entries.filter(e => e.kind === "income" && e.date.startsWith(m)).reduce((s, e) => s + e.amount, 0));
+    const monthIncome = trendMonths.map(m => incomeFor(m));
     const monthExpense = trendMonths.map(m => finance.entries.filter(e => e.kind === "expense" && e.date.startsWith(m)).reduce((s, e) => s + e.amount, 0));
     const labels = trendMonths.map(m => `${Number(m.slice(5))}月`);
 
     const cats = categoriesOf(currentKind);
     const defaultCat = cats[0].name;
 
-    // 净资产：初始余额 + 全部历史收支
+    // 净资产：初始余额 + 全部月份（按各月收入口径）收入 − 全部历史支出
     const startingBalance = finance.startingBalance || 0;
-    const allIncome = finance.entries.filter(e => e.kind === "income").reduce((s, e) => s + e.amount, 0);
-    const allExpense = finance.entries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
+    const allIncome = Math.round([...incomeByMonth.values()].reduce((s, v) => s + v, 0) * 100) / 100;
+    const allExpense = Math.round(finance.entries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0) * 100) / 100;
     const netWorth = Math.round((startingBalance + allIncome - allExpense) * 100) / 100;
     const nwMonths = Array.from({length: 13}, (_, i) => addMonths(`${currentMonth}-01`, i - 12).slice(0, 7));
     const nwCumIncome: Array<{label: string; value: number}> = [];
     const nwCumExpense: Array<{label: string; value: number}> = [];
     const nwPoints = nwMonths.map(m => {
-        const upTo = finance.entries.filter(e => e.date.slice(0, 7) <= m);
-        const upInc = upTo.filter(e => e.kind === "income").reduce((s, e) => s + e.amount, 0);
-        const upExp = upTo.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
+        const upInc = [...incomeByMonth.entries()].filter(([k]) => k <= m).reduce((s, [, v]) => s + v, 0);
+        const upExp = finance.entries.filter(e => e.kind === "expense" && e.date.slice(0, 7) <= m).reduce((s, e) => s + e.amount, 0);
         const label = `${Number(m.slice(5))}月`;
         nwCumIncome.push({label, value: Math.round(upInc)});
         nwCumExpense.push({label, value: Math.round(upExp)});
@@ -184,7 +228,7 @@ export function renderFinance(ctx: ViewCtx): void {
     });
     const rateMonths = [addMonths(`${currentMonth}-01`, -2).slice(0, 7), addMonths(`${currentMonth}-01`, -1).slice(0, 7), currentMonth];
     const savingsRings = rateMonths.map(m => {
-        const inc = finance.entries.filter(e => e.kind === "income" && e.date.startsWith(m)).reduce((s, e) => s + e.amount, 0);
+        const inc = incomeFor(m);
         const exp = finance.entries.filter(e => e.kind === "expense" && e.date.startsWith(m)).reduce((s, e) => s + e.amount, 0);
         const rate = inc > 0 ? Math.round(((inc - exp) / inc) * 100) : 0;
         const color = rate >= 20 ? "#2f9e44" : rate >= 0 ? "#7c3aed" : "#e03131";
@@ -204,7 +248,7 @@ export function renderFinance(ctx: ViewCtx): void {
     let incMonths = 0;
     for (let m = 0; m < 3; m++) {
         const mk = addMonths(`${currentMonth}-01`, -m).slice(0, 7);
-        const inc = finance.entries.filter(e => e.kind === "income" && e.date.startsWith(mk)).reduce((s, e) => s + e.amount, 0);
+        const inc = incomeFor(mk);
         if (inc > 0) {
             avgIncome += inc;
             incMonths++;
@@ -332,9 +376,13 @@ export function renderFinance(ctx: ViewCtx): void {
 
         <div class="syfe-fin__cards">
             <div class="syfe-fin__card is-income">
-                <span class="syfe-fin__cardlabel">本月收入</span>
+                <span class="syfe-fin__cardlabel">本月收入 <span class="syfe-fin__modebadge">${escapeHTML(incomeModeShortLabel(incomeBreakdown.mode))}</span></span>
                 <b class="syfe-fin__cardval">+${escapeHTML(fmtMoney(income))}</b>
-                <span class="syfe-fin__cardsub">${monthEntries.filter(e => e.kind === "income").length} 笔进账</span>
+                <span class="syfe-fin__cardsub">${incomeBreakdown.mode === "manual"
+                    ? (incomeBreakdown.overrideUsed
+                        ? `手动设定 ${escapeHTML(fmtMoney(incomeBreakdown.manualOverride || 0))} · 未计任务报酬`
+                        : `${incomeBreakdown.ledgerCount} 笔手动进账 · 未计任务报酬`)
+                    : `手动进账 ${escapeHTML(fmtMoney(incomeBreakdown.ledgerIncome))} · 任务报酬 ${escapeHTML(fmtMoney(incomeBreakdown.fromTasks))}`}</span>
             </div>
             <div class="syfe-fin__card is-expense">
                 <span class="syfe-fin__cardlabel">本月支出</span>
@@ -360,12 +408,29 @@ export function renderFinance(ctx: ViewCtx): void {
             </div>
         </div>
 
+        <div class="syfe-fin__incomestrip" title="参考 Momentum 财务收入口径：计划含待完成预计任务报酬，实际只算已完成任务报酬，手动模式可手动覆盖月收入">
+            <span class="syfe-fin__worklabel">💰 收入口径</span>
+            <div class="syfe-fin__modes">
+                ${([
+                    ["fact", "实际"],
+                    ["plan", "计划"],
+                    ["manual", "手动"],
+                ] as Array<[FinanceIncomeMode, string]>).map(([id, label]) => `<button type="button" class="syfe-fin__modebtn${incomeBreakdown.mode === id ? " is-active" : ""}" data-fin-income-mode="${id}" aria-pressed="${incomeBreakdown.mode === id}">${label}</button>`).join("")}
+            </div>
+            ${incomeBreakdown.mode === "manual"
+                ? `<label class="syfe-fin__manualin"><span>手动月收入</span><input class="b3-text-field syfe-fin__manualinput" data-fin-manual-income type="number" min="0" step="0.01" placeholder="留空=账本 ${incomeBreakdown.ledgerIncome}" value="${incomeBreakdown.overrideUsed ? incomeBreakdown.manualOverride : ""}" title="留空则回退账本中的手动收入进账；填写后仅本口径使用该覆盖值"></label>`
+                : ""}
+            <span class="syfe-pl__small syfe-fin__incdesc">${escapeHTML(describeMonthIncome(incomeBreakdown))} → 合计 ${escapeHTML(fmtMoney(income))}</span>
+            <span class="fn__flex-1"></span>
+            <span class="syfe-pl__small">${incomeBreakdown.mode === "manual" ? "任务报酬未计入本月收入" : incomeBreakdown.mode === "plan" && incomeBreakdown.fromTasksExpected > 0 ? `含待完成预计 ${escapeHTML(fmtMoney(incomeBreakdown.fromTasksExpected))}` : "任务报酬已计入本月收入"}</span>
+        </div>
+
         <div class="syfe-fin__workstrip" title="任务中勾选「工作计费」并设置时薪/日薪，完成后按完成日期计入本月工作收入">
             <span class="syfe-fin__worklabel">💼 工作计费收入</span>
             <b class="syfe-fin__workval">${escapeHTML(fmtMoney(monthWork.total))}</b>
             <span class="syfe-pl__small">本月已完成 ${monthWork.doneCount} 项${monthWork.openCount ? ` · 待完成 ${monthWork.openCount} 项预计 ${escapeHTML(fmtMoney(monthWork.expectedOpen))}` : ""}</span>
             <span class="fn__flex-1"></span>
-            <span class="syfe-pl__small">仅统计任务报酬，不计入上方收支流水${monthWork.rows.length ? ` · 最近：${escapeHTML(monthWork.rows[0].title)} ${escapeHTML(fmtMoney(monthWork.rows[0].amount))}` : ""}</span>
+            <span class="syfe-pl__small">${incomeBreakdown.mode === "manual" ? "当前为手动收入口径，任务报酬未计入本月收入" : `已按「${escapeHTML(incomeModeShortLabel(incomeBreakdown.mode))}」口径计入本月收入`}${monthWork.rows.length ? ` · 最近：${escapeHTML(monthWork.rows[0].title)} ${escapeHTML(fmtMoney(monthWork.rows[0].amount))}` : ""}</span>
         </div>
 
         <div class="syfe-fin__panel syfe-fin__nw">
@@ -602,13 +667,17 @@ function bindFinanceEvents(ctx: ViewCtx): void {
             if (e.kind === "expense") catMap.set(e.category, (catMap.get(e.category) || 0) + e.amount);
         }
         const catsForAi = [...catMap.entries()].sort((a, b) => b[1] - a[1]).map(([name, amount]) => ({name, amount}));
-        const aiIncome = mEntries.filter(e => e.kind === "income").reduce((s, e) => s + e.amount, 0);
+        const tasks = getTasks();
+        const logs = getTimeLogs();
+        const workNow = collectMonthWorkEarnings(tasks, logs, currentMonth);
+        const breakdownNow = resolveMonthIncome(fin, currentMonth, workNow);
+        const aiIncome = breakdownNow.total;
         const aiExpense = mEntries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
         const aiBudget = fin.budgets[currentMonth] || 0;
         const recent = Array.from({length: 3}, (_, i) => addMonths(`${currentMonth}-01`, -i).slice(0, 7))
             .map(m => ({
                 month: m,
-                income: fin.entries.filter(e => e.kind === "income" && e.date.startsWith(m)).reduce((s, e) => s + e.amount, 0),
+                income: resolveMonthIncome(fin, m, collectMonthWorkEarnings(tasks, logs, m)).total,
                 expense: fin.entries.filter(e => e.kind === "expense" && e.date.startsWith(m)).reduce((s, e) => s + e.amount, 0),
             }));
         financeInsightsBusy = true;
@@ -672,6 +741,31 @@ function bindFinanceEvents(ctx: ViewCtx): void {
         renderFinance(ctx);
     });
 
+    // 收入口径切换与手动月收入覆盖
+    container.querySelectorAll("[data-fin-income-mode]").forEach(btn => {
+        btn.addEventListener("click", () => {
+            const mode = (btn as HTMLElement).dataset.finIncomeMode;
+            if (mode !== "plan" && mode !== "fact" && mode !== "manual") return;
+            setFinanceIncomeMode(plugin, currentMonth, mode);
+            renderFinance(ctx);
+        });
+    });
+    const manualIncomeEl = q("[data-fin-manual-income]") as HTMLInputElement | null;
+    if (manualIncomeEl) {
+        const saveManual = () => {
+            const raw = manualIncomeEl.value.trim();
+            setFinanceManualIncome(plugin, currentMonth, raw === "" ? null : Number(raw));
+            renderFinance(ctx);
+        };
+        manualIncomeEl.addEventListener("change", saveManual);
+        manualIncomeEl.addEventListener("keydown", (ev) => {
+            if ((ev as KeyboardEvent).key === "Enter") {
+                ev.preventDefault();
+                manualIncomeEl.blur();
+            }
+        });
+    }
+
     // 预算
     const budgetEl = q("[data-fin-budget]") as HTMLInputElement | null;
     if (budgetEl) {
@@ -731,13 +825,23 @@ function bindFinanceEvents(ctx: ViewCtx): void {
     q("[data-fin-export-xls]")?.addEventListener("click", () => {
         const fin = getFinance();
         const entries = fin.entries.filter(e => e.date.startsWith(currentMonth));
-        const work = collectMonthWorkEarnings(getTasks(), getTimeLogs(), currentMonth);
+        const tasks = getTasks();
+        const logs = getTimeLogs();
+        const work = collectMonthWorkEarnings(tasks, logs, currentMonth);
+        const income = resolveMonthIncome(fin, currentMonth, work);
+        const trendMonths = Array.from({length: 6}, (_, i) => addMonths(`${currentMonth}-01`, i - 5).slice(0, 7));
+        const incomeByMonth: Record<string, number> = {};
+        for (const m of trendMonths) {
+            incomeByMonth[m] = resolveMonthIncome(fin, m, collectMonthWorkEarnings(tasks, logs, m)).total;
+        }
         const xml = buildFinanceWorkbook({
             monthKey: currentMonth,
             monthLabel: monthTitle(currentMonth),
             finance: fin,
             monthEntries: entries,
             work,
+            income,
+            incomeByMonth,
         });
         const blob = new Blob([xml], {type: "application/vnd.ms-excel;charset=utf-8"});
         const url = URL.createObjectURL(blob);
@@ -755,7 +859,9 @@ function bindFinanceEvents(ctx: ViewCtx): void {
     // 复制月报 / 保存为笔记（共用 Markdown 月报）
     const buildReport = () => {
         const finance = getFinance();
-        const work = collectMonthWorkEarnings(getTasks(), getTimeLogs(), currentMonth);
+        const tasks = getTasks();
+        const logs = getTimeLogs();
+        const work = collectMonthWorkEarnings(tasks, logs, currentMonth);
         const entries = finance.entries.filter(e => e.date.startsWith(currentMonth));
         return buildFinanceMonthReportMarkdown({
             monthKey: currentMonth,
@@ -763,6 +869,7 @@ function bindFinanceEvents(ctx: ViewCtx): void {
             finance,
             monthEntries: entries,
             work,
+            income: resolveMonthIncome(finance, currentMonth, work),
         });
     };
     q("[data-fin-copy]")?.addEventListener("click", () => {
