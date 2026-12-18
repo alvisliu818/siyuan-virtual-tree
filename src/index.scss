@@ -16644,6 +16644,51 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     height: 9px;
     border-radius: 50%;
 }
+.syfe-lmath__params {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    padding: 8px 10px;
+    border-top: 1px solid var(--b3-border-color);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-lmath__param {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.syfe-lmath__param input[type="range"] {
+    width: 130px;
+    accent-color: #4a90d9;
+}
+.syfe-lmath__param code {
+    min-width: 44px;
+    font: 11px ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.syfe-lmath__solutions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 6px 10px;
+    border-top: 1px solid var(--b3-border-color);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-lmath__solutions[hidden] {
+    display: none;
+}
+.syfe-lmath__solutions-title {
+    font-weight: 600;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-lmath__solutions span {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.syfe-lmath__solutions-empty {
+    font-family: inherit !important;
+    opacity: 0.8;
+}
 .syfe-lmath__error {
     padding: 16px 12px;
     color: var(--b3-theme-error);

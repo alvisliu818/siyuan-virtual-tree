@@ -1,14 +1,30 @@
-// CM6 函数图块（LMath 的最小 _graph/_system/_derivate 子集）
+// CM6 函数图块（LMath：_graph/_system/_derivate/_integral/_trig/_vector 按功能整合）。
 //
-// 只做显式 y=f(x)：解析表达式、画笛卡尔坐标、拖动平移、滚轮缩放、
-// 鼠标十字线读数。解析器在 utils/math-expr.ts，不使用 eval。
+// 支持显式/隐式/参数/极坐标曲线、方程组交点、符号导数与不定积分展示、
+// 定义域约束、参数滑块、零点/极值/渐近线标记，以及定积分与单位圆/向量块。
+// 解析器在 utils/math-expr.ts，不使用 eval。
 import {EditorState, StateField, type Extension, type Range} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
-import {compileMathExpression, compileMathExpression2, derivativeOf, type MathFunction} from "../utils/math-expr";
+import {
+    compileMathExpression,
+    compileMathExpression2,
+    derivativeOf,
+    differentiateMathExpression,
+    integrateMathExpression,
+    type MathFunction,
+} from "../utils/math-expr";
 
 const OPEN_FENCE = /^\s*```\s*(_graph|_system|_derivate|_integral|_trig|_vector)\s*$/i;
 const CLOSE_FENCE = /^\s*```\s*$/;
 const COLORS = ["#4a90d9", "#d64545", "#2e9e5b", "#9b59b6", "#d99528"];
+
+interface PlotMarker {
+    x: number;
+    y: number;
+    label?: string;
+    color?: string;
+    kind?: "root" | "vertex" | "intercept" | "solution";
+}
 
 interface PlotSpec {
     label: string;
@@ -22,7 +38,35 @@ interface PlotSpec {
     tMax?: number;
     /** 定积分阴影区间 [a,b] */
     area?: {a: number; b: number};
+    /** 零点/极值/交点等标记 */
+    markers?: PlotMarker[];
+    /** 垂直渐近线 x 坐标 */
+    asymptotes?: number[];
+    /** 显式函数定义域约束 */
+    domain?: DomainConstraint;
     color: string;
+}
+
+interface ParamDeclaration {
+    name: string;
+    value: number;
+}
+
+interface DomainConstraint {
+    min: number;
+    max: number;
+    label: string;
+}
+
+interface ParsedDomain {
+    expr: string;
+    domain?: DomainConstraint;
+}
+
+interface SystemSolution {
+    x: number;
+    y: number;
+    colors: string[];
 }
 
 interface PlotBlock {
@@ -113,8 +157,8 @@ function parseIntegral(source: string): {expr: string; variable: string; a: numb
         const expr = match[3]!.trim();
         if (!expr) throw new Error("积分缺少被积函数");
         const variable = match[4]!.toLowerCase();
-        if (variable !== "x") {
-            throw new Error("定积分目前只支持对 x 积分");
+        if (!/^[a-zA-Z]$/.test(variable)) {
+            throw new Error("定积分变量需要是单个字母");
         }
         return {
             expr,
@@ -143,6 +187,341 @@ function integrate(fn: MathFunction, a: number, b: number, n = 2000): number {
     }
     const value = (h / 3) * sum;
     return sign * (Number.isFinite(value) ? value : NaN);
+}
+
+const PARAM_RESERVED = new Set(["x", "y", "t", "theta", "r", "f", "e", "pi", "tau", "infinity"]);
+
+function extractParamDeclarations(source: string): {params: ParamDeclaration[]; lines: string[]} {
+    const params: ParamDeclaration[] = [];
+    const lines: string[] = [];
+    for (const raw of source.replace(/\r\n?/g, "\n").split("\n")) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const match = /^([A-Za-z][A-Za-z0-9_]*)\s*=\s*(-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*$/.exec(line);
+        if (match && !PARAM_RESERVED.has(match[1]!.toLowerCase())) {
+            const value = Number(match[2]);
+            if (Number.isFinite(value)) {
+                params.push({name: match[1]!, value});
+                continue;
+            }
+        }
+        lines.push(raw);
+    }
+    return {params, lines};
+}
+
+function escapeRegExpText(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function applyParamsToText(text: string, params: ParamDeclaration[]): string {
+    let out = text;
+    for (const param of params) {
+        const re = new RegExp(`\\b${escapeRegExpText(param.name)}\\b`, "g");
+        out = out.replace(re, `(${param.value})`);
+    }
+    return out;
+}
+
+function parseDomainConstraint(source: string, variable: string): ParsedDomain {
+    const text = source.trim();
+    const match = /^(.*?)\s*\{([^{}]+)\}\s*$/.exec(text);
+    if (!match) return {expr: text};
+    const raw = match[2]!.trim();
+    if (!/(<=|>=|<|>|≤|≥|\\le|\\ge|\\lt|\\gt)/i.test(raw)) return {expr: text};
+    const expr = match[1]!.trim();
+    const cleaned = raw
+        .replace(/\\leq?/gi, "<=")
+        .replace(/\\geq?/gi, ">=")
+        .replace(/\\lt/gi, "<")
+        .replace(/\\gt/gi, ">")
+        .replace(/≤/g, "<=")
+        .replace(/≥/g, ">=")
+        .replace(/[−–]/g, "-")
+        .replace(/\s+/g, "");
+    const parts = cleaned.split(/(<=|>=|<|>)/).filter(part => part.length > 0);
+    const name = variable.toLowerCase();
+    const evalBound = (bound: string): number => {
+        try {
+            const value = compileMathExpression(bound)(0);
+            return Number.isFinite(value) ? value : NaN;
+        } catch {
+            return NaN;
+        }
+    };
+    let min = -Infinity;
+    let max = Infinity;
+    if (parts.length === 5 && parts[2]?.toLowerCase() === name) {
+        const left = evalBound(parts[0]!);
+        const op1 = parts[1]!;
+        const right = evalBound(parts[4]!);
+        const op2 = parts[3]!;
+        if (Number.isFinite(left)) {
+            if (op1 === "<=" || op1 === "<") min = left;
+            else max = left;
+        }
+        if (Number.isFinite(right)) {
+            if (op2 === "<=" || op2 === "<") max = right;
+            else min = right;
+        }
+    } else if (parts.length === 3) {
+        const [left, op, right] = parts as [string, string, string];
+        if (left.toLowerCase() === name) {
+            const value = evalBound(right);
+            if (Number.isFinite(value)) {
+                if (op === "<=" || op === "<") max = value;
+                else min = value;
+            }
+        } else if (right.toLowerCase() === name) {
+            const value = evalBound(left);
+            if (Number.isFinite(value)) {
+                if (op === "<=" || op === "<") min = value;
+                else max = value;
+            }
+        }
+    }
+    if (min > max || (min === -Infinity && max === Infinity)) return {expr};
+    const label = Number.isFinite(min) && Number.isFinite(max)
+        ? `${variable} ∈ [${formatNumber(min)}, ${formatNumber(max)}]`
+        : Number.isFinite(min)
+            ? `${variable} ≥ ${formatNumber(min)}`
+            : `${variable} ≤ ${formatNumber(max)}`;
+    return {expr, domain: {min, max, label}};
+}
+
+function withDomain(fn: MathFunction, domain?: DomainConstraint): MathFunction {
+    if (!domain) return fn;
+    return (x: number) => {
+        if (x < domain.min - 1e-9 || x > domain.max + 1e-9) return NaN;
+        return fn(x);
+    };
+}
+
+function domainRange(domain?: DomainConstraint): [number, number] {
+    const hasMin = domain && Number.isFinite(domain.min);
+    const hasMax = domain && Number.isFinite(domain.max);
+    if (hasMin && hasMax) return [domain!.min, domain!.max];
+    if (hasMin) return [domain!.min, domain!.min + 20];
+    if (hasMax) return [domain!.max - 20, domain!.max];
+    return [-10, 10];
+}
+
+function bisectZero(fn: MathFunction, lo: number, hi: number, fLo: number, fHi: number): number | null {
+    let left = lo;
+    let right = hi;
+    let leftVal = fLo;
+    let rightVal = fHi;
+    for (let i = 0; i < 56; i++) {
+        const mid = (left + right) / 2;
+        const value = fn(mid);
+        if (!Number.isFinite(value)) return null;
+        if (Math.abs(value) < 1e-12 || Math.abs(right - left) < 1e-10) return mid;
+        if ((leftVal >= 0) === (value >= 0)) {
+            left = mid;
+            leftVal = value;
+        } else {
+            right = mid;
+            rightVal = value;
+        }
+    }
+    return Math.abs(leftVal) <= Math.abs(rightVal) ? left : right;
+}
+
+function findFunctionRoots(fn: MathFunction, domain?: DomainConstraint): number[] {
+    const [lo, hi] = domainRange(domain);
+    const span = hi - lo;
+    if (!(span > 0)) return [];
+    const steps = Math.min(800, Math.max(160, Math.floor(span * 30)));
+    const roots: number[] = [];
+    const pushRoot = (x: number) => {
+        if (!Number.isFinite(x) || x < lo - 1e-7 || x > hi + 1e-7) return;
+        if (Math.abs(x) < 1e-7) x = 0;
+        if (!roots.some(existing => Math.abs(existing - x) < 1e-3)) roots.push(x);
+    };
+    let prevX = lo;
+    let prevF = fn(prevX);
+    if (Number.isFinite(prevF) && Math.abs(prevF) < 1e-9) pushRoot(prevX);
+    for (let i = 1; i <= steps; i++) {
+        const x = lo + (span * i) / steps;
+        const value = fn(x);
+        if (Number.isFinite(prevF) && Number.isFinite(value)) {
+            if (Math.abs(value) < 1e-9) pushRoot(x);
+            else if ((prevF >= 0) !== (value >= 0)) {
+                const root = bisectZero(fn, prevX, x, prevF, value);
+                if (root !== null) pushRoot(root);
+            }
+        }
+        prevX = x;
+        prevF = value;
+        if (roots.length >= 12) break;
+    }
+    return roots.slice(0, 12);
+}
+
+function findFunctionExtrema(fn: MathFunction, domain?: DomainConstraint): Array<{x: number; y: number; max: boolean}> {
+    const [lo, hi] = domainRange(domain);
+    const span = hi - lo;
+    if (!(span > 0)) return [];
+    const steps = Math.min(600, Math.max(120, Math.floor(span * 20)));
+    const values: number[] = [];
+    for (let i = 0; i <= steps; i++) values.push(fn(lo + (span * i) / steps));
+    const out: Array<{x: number; y: number; max: boolean}> = [];
+    const push = (x: number, y: number, max: boolean) => {
+        if (out.length >= 6) return;
+        if (out.some(item => Math.abs(item.x - x) < 0.08)) return;
+        out.push({x, y, max});
+    };
+    for (let i = 1; i < steps; i++) {
+        const a = values[i - 1]!;
+        const b = values[i]!;
+        const c = values[i + 1]!;
+        if (![a, b, c].every(Number.isFinite)) continue;
+        const max = b > a && b >= c;
+        const min = b < a && b <= c;
+        if (!max && !min) continue;
+        const x = lo + (span * i) / steps;
+        const step = span / steps;
+        let left = Math.max(lo, x - step);
+        let right = Math.min(hi, x + step);
+        for (let k = 0; k < 28; k++) {
+            const m1 = left + (right - left) / 3;
+            const m2 = right - (right - left) / 3;
+            const v1 = fn(m1);
+            const v2 = fn(m2);
+            if (!Number.isFinite(v1) || !Number.isFinite(v2)) break;
+            if (max ? v1 < v2 : v1 > v2) left = m1;
+            else right = m2;
+        }
+        const bestX = (left + right) / 2;
+        const bestY = fn(bestX);
+        if (Number.isFinite(bestY) && Math.abs(bestX - x) < step * 1.5) push(bestX, bestY, max);
+    }
+    return out;
+}
+
+function findVerticalAsymptotes(fn: MathFunction, domain?: DomainConstraint): number[] {
+    const [lo, hi] = domainRange(domain);
+    const span = hi - lo;
+    if (!(span > 0)) return [];
+    const steps = 360;
+    const out: number[] = [];
+    const push = (x: number) => {
+        if (!out.some(existing => Math.abs(existing - x) < 0.08)) out.push(x);
+    };
+    let prevX = lo;
+    let prev = fn(prevX);
+    for (let i = 1; i <= steps; i++) {
+        const x = lo + (span * i) / steps;
+        const value = fn(x);
+        if (Number.isFinite(prev) && Number.isFinite(value)) {
+            if (Math.abs(prev) > 500 && Math.abs(value) > 500 && prev * value < 0) {
+                push((prevX + x) / 2);
+            } else if (Math.abs(value - prev) > 1e5 && Math.abs(value - prev) / Math.max(1e-6, Math.abs(value) + Math.abs(prev)) > 0.5) {
+                push(x);
+            }
+        }
+        prevX = x;
+        prev = value;
+        if (out.length >= 8) break;
+    }
+    return out.slice(0, 8);
+}
+
+function annotateSpec(spec: PlotSpec): PlotSpec {
+    if (!spec.fn) return spec;
+    const markers: PlotMarker[] = spec.markers ? spec.markers.slice() : [];
+    const seen = (x: number, kind?: string) => markers.some(m => Math.abs(m.x - x) < 0.04 && (!kind || m.kind === kind));
+    const roots = findFunctionRoots(spec.fn, spec.domain);
+    for (const root of roots) {
+        if (!seen(root, "root")) markers.push({x: root, y: 0, label: `x≈${formatNumber(root)}`, kind: "root"});
+    }
+    const extrema = findFunctionExtrema(spec.fn, spec.domain);
+    for (const item of extrema) {
+        if (!seen(item.x, "vertex")) markers.push({x: item.x, y: item.y, label: item.max ? "极大" : "极小", kind: "vertex"});
+    }
+    const inDomain = !spec.domain || (0 >= spec.domain.min - 1e-9 && 0 <= spec.domain.max + 1e-9);
+    const zero = inDomain ? spec.fn(0) : NaN;
+    if (Number.isFinite(zero) && !seen(0, "intercept") && !markers.some(m => Math.abs(m.x) < 0.05 && Math.abs(m.y) < 0.05)) {
+        markers.push({x: 0, y: zero, label: `(0, ${formatNumber(zero)})`, kind: "intercept"});
+    }
+    spec.markers = markers.slice(0, 16);
+    const asymptotes = findVerticalAsymptotes(spec.fn, spec.domain);
+    if (asymptotes.length) spec.asymptotes = asymptotes;
+    return spec;
+}
+
+function computeSystemSolutions(specs: PlotSpec[]): SystemSolution[] {
+    const curves = specs.filter(spec => spec.fn && !spec.implicit && !spec.curve);
+    const solutions: SystemSolution[] = [];
+    const push = (x: number, y: number, colors: string[]) => {
+        if (!Number.isFinite(x) || !Number.isFinite(y) || y > 1e6 || y < -1e6) return;
+        if (solutions.some(s => Math.abs(s.x - x) < 0.03 && Math.abs(s.y - y) < 0.03)) return;
+        if (solutions.length < 24) solutions.push({x, y, colors});
+    };
+    for (let i = 0; i < curves.length; i++) {
+        for (let j = i + 1; j < curves.length; j++) {
+            const a = curves[i]!;
+            const b = curves[j]!;
+            const rangeA = domainRange(a.domain);
+            const rangeB = domainRange(b.domain);
+            const lo = Math.max(rangeA[0], rangeB[0]);
+            const hi = Math.min(rangeA[1], rangeB[1]);
+            if (!(hi > lo)) continue;
+            const diff: MathFunction = (x) => {
+                const av = a.fn!(x);
+                const bv = b.fn!(x);
+                return Number.isFinite(av) && Number.isFinite(bv) ? av - bv : NaN;
+            };
+            const steps = Math.min(500, Math.max(160, Math.floor((hi - lo) * 30)));
+            const values: number[] = [];
+            let finiteCount = 0;
+            let nearZeroCount = 0;
+            for (let k = 0; k <= steps; k++) {
+                const v = diff(lo + ((hi - lo) * k) / steps);
+                values.push(v);
+                if (Number.isFinite(v)) {
+                    finiteCount++;
+                    if (Math.abs(v) < 1e-4) nearZeroCount++;
+                }
+            }
+            // 两条曲线完全重合时没有离散交点，避免输出成百上千个伪解
+            if (finiteCount > 20 && nearZeroCount > finiteCount * 0.8) continue;
+            for (let k = 1; k <= steps; k++) {
+                const x0 = lo + ((hi - lo) * (k - 1)) / steps;
+                const x1 = lo + ((hi - lo) * k) / steps;
+                const v0 = values[k - 1]!;
+                const v1 = values[k]!;
+                if (!Number.isFinite(v0) || !Number.isFinite(v1)) continue;
+                if (Math.abs(v1) < 1e-9) {
+                    push(x1, a.fn!(x1), [a.color, b.color]);
+                } else if ((v0 >= 0) !== (v1 >= 0)) {
+                    const root = bisectZero(diff, x0, x1, v0, v1);
+                    if (root !== null) push(root, a.fn!(root), [a.color, b.color]);
+                }
+            }
+            // 相切型交点（如 x² 与 0 在原点）：抓 |diff| 局部极小值
+            for (let k = 1; k < steps; k++) {
+                const absPrev = Math.abs(values[k - 1]!);
+                const absCur = Math.abs(values[k]!);
+                const absNext = Math.abs(values[k + 1]!);
+                if (!(absCur <= absPrev && absCur <= absNext && absCur < 0.15)) continue;
+                let left = lo + ((hi - lo) * (k - 1)) / steps;
+                let right = lo + ((hi - lo) * (k + 1)) / steps;
+                for (let it = 0; it < 36; it++) {
+                    const m1 = left + (right - left) / 3;
+                    const m2 = right - (right - left) / 3;
+                    const a1 = Math.abs(diff(m1));
+                    const a2 = Math.abs(diff(m2));
+                    if (!Number.isFinite(a1) || !Number.isFinite(a2)) break;
+                    if (a1 < a2) right = m2;
+                    else left = m1;
+                }
+                const candidate = (left + right) / 2;
+                if (Math.abs(diff(candidate)) < 1e-4) push(candidate, a.fn!(candidate), [a.color, b.color]);
+            }
+        }
+    }
+    return solutions;
 }
 
 interface TrigAngle {
@@ -335,56 +714,73 @@ class TrigRenderer {
     }
 }
 
-function buildSpecs(lang: string, source: string): PlotSpec[] {
-    const lines = source.replace(/\r\n?/g, "\n").split("\n")
+function buildSpecs(lang: string, source: string, paramOverrides: Record<string, number> = {}): PlotSpec[] {
+    const extracted = extractParamDeclarations(source);
+    const params: ParamDeclaration[] = extracted.params.map(param => ({
+        name: param.name,
+        value: Object.prototype.hasOwnProperty.call(paramOverrides, param.name) ? paramOverrides[param.name]! : param.value,
+    }));
+    const lines = extracted.lines
         .map((line) => line.trim())
         .filter((line) => line && !line.startsWith("#"));
     if (!lines.length) throw new Error("图块内容为空");
+    const substitute = (text: string): string => applyParamsToText(text, params);
     if (lang === "_graph") {
         // 参数方程：x(t) / y(t) 各一行
         const xLine = lines.find((line) => /^x\s*\(\s*t\s*\)\s*=/i.test(line));
         const yLine = lines.find((line) => /^y\s*\(\s*t\s*\)\s*=/i.test(line));
         if (xLine && yLine) {
-            const xExpr = /^x\s*\(\s*t\s*\)\s*=\s*(.+)$/i.exec(xLine)![1]!.trim();
-            const yExpr = /^y\s*\(\s*t\s*\)\s*=\s*(.+)$/i.exec(yLine)![1]!.trim();
-            const fx = compileMathExpression(xExpr, "t");
-            const fy = compileMathExpression(yExpr, "t");
+            const rawX = /^x\s*\(\s*t\s*\)\s*=\s*(.+)$/i.exec(xLine)![1]!.trim();
+            const rawY = /^y\s*\(\s*t\s*\)\s*=\s*(.+)$/i.exec(yLine)![1]!.trim();
+            const parsedX = parseDomainConstraint(rawX, "t");
+            const xExpr = parsedX.expr;
+            const yExpr = rawY;
+            const fx = compileMathExpression(substitute(xExpr), "t");
+            const fy = compileMathExpression(substitute(yExpr), "t");
             const tMinLine = lines.find((line) => /^t\s*min\s*[:=]/i.test(line));
             const tMaxLine = lines.find((line) => /^t\s*max\s*[:=]/i.test(line));
             const parseBound = (line: string | undefined, fallback: number): number => {
                 if (!line) return fallback;
-                const raw = line.replace(/^t\s*(?:min|max)\s*[:=]\s*/i, "").trim();
-                const value = compileMathExpression(raw) (0);
+                const raw = substitute(line.replace(/^t\s*(?:min|max)\s*[:=]\s*/i, "").trim());
+                const value = compileMathExpression(raw)(0);
                 return Number.isFinite(value) ? value : fallback;
             };
+            const domain = parsedX.domain;
+            const baseTMin = domain && Number.isFinite(domain.min) ? domain.min : parseBound(tMinLine, 0);
+            const baseTMax = domain && Number.isFinite(domain.max) ? domain.max : parseBound(tMaxLine, Math.PI * 2);
             return [{
-                label: `参数曲线 x(t)=${xExpr}, y(t)=${yExpr}`,
+                label: `参数曲线 x(t)=${xExpr}, y(t)=${yExpr}${domain ? `（${domain.label}）` : ""}`,
                 curve: (t) => [fx(t), fy(t)],
-                tMin: parseBound(tMinLine, 0),
-                tMax: parseBound(tMaxLine, Math.PI * 2),
+                tMin: baseTMin,
+                tMax: baseTMax,
                 color: COLORS[0]!,
             }];
         }
         // 极坐标：r = f(theta) / r(θ) = ...
         const rLine = lines.find((line) => /^r\s*(?:\(\s*(?:theta|θ)\s*\))?\s*=/i.test(line));
         if (rLine) {
-            const rExpr = rLine.replace(/^r\s*(?:\(\s*(?:theta|θ)\s*\))?\s*=\s*/i, "").trim();
-            const fr = compileMathExpression(rExpr, "theta");
+            const rawR = rLine.replace(/^r\s*(?:\(\s*(?:theta|θ)\s*\))?\s*=\s*/i, "").trim();
+            const parsedR = parseDomainConstraint(rawR, "theta");
+            const rExpr = parsedR.expr;
+            const fr = compileMathExpression(substitute(rExpr), "theta");
+            const domain = parsedR.domain;
             return [{
-                label: `r(θ) = ${rExpr}`,
+                label: `r(θ) = ${rExpr}${domain ? `（${domain.label}）` : ""}`,
                 curve: (theta) => {
+                    if (domain && (theta < domain.min - 1e-9 || theta > domain.max + 1e-9)) return [NaN, NaN];
                     const r = fr(theta);
                     return [r * Math.cos(theta), r * Math.sin(theta)];
                 },
-                tMin: 0,
-                tMax: Math.PI * 2,
+                tMin: domain && Number.isFinite(domain.min) ? domain.min : 0,
+                tMax: domain && Number.isFinite(domain.max) ? domain.max : Math.PI * 2,
                 color: COLORS[0]!,
             }];
         }
-        // 隐式方程：x^2 + y^2 = 4（只取第一个含 = 的表达式）
-        const first = lines[0]!;
+        // 隐式方程：x^2 + y^2 = 4（排除 <= / >= / == / != 等比较符号）
+        const first = substitute(lines[0]!);
         const explicitForm = /^(?:y|f\s*\(\s*x\s*\))\s*=\s*([\s\S]+)$/i.exec(first);
-        const implicitForm = first.includes("=") && (!explicitForm || /\by\b/i.test(explicitForm[1]!));
+        const hasEquation = /(?<![<>!])=(?!=)/.test(first);
+        const implicitForm = hasEquation && (!explicitForm || /\by\b/i.test(explicitForm[1]!));
         if (implicitForm) {
             const eq = first.indexOf("=");
             const lhs = first.slice(0, eq).trim();
@@ -393,37 +789,103 @@ function buildSpecs(lang: string, source: string): PlotSpec[] {
             if (!/[xy]/i.test(first)) throw new Error("隐式方程需要包含 x 或 y");
             const fn = compileMathExpression2(`(${lhs})-(${rhs})`, ["x", "y"]);
             return [{
-                label: `隐式曲线 ${first}`,
+                label: `隐式曲线 ${lines[0]}`,
                 implicit: (x, y) => fn({x, y}),
                 color: COLORS[0]!,
             }];
         }
-        const expr = extractExpression(first);
-        return [{label: `y = ${expr}`, fn: compileMathExpression(expr), color: COLORS[0]!}];
+        const parsed = parseDomainConstraint(lines[0]!, "x");
+        const expr = extractExpression(parsed.expr);
+        const fn = withDomain(compileMathExpression(substitute(expr)), parsed.domain);
+        const isF = /^f\s*\(\s*x\s*\)/i.test(parsed.expr.trim());
+        const baseLabel = `${isF ? "f(x)" : "y"} = ${expr}`;
+        const spec: PlotSpec = {
+            label: parsed.domain ? `${baseLabel}（${parsed.domain.label}）` : baseLabel,
+            fn,
+            domain: parsed.domain,
+            color: COLORS[0]!,
+        };
+        return [annotateSpec(spec)];
     }
     if (lang === "_integral") {
-        const parsed = parseIntegral(lines.join(" "));
+        const joined = substitute(lines.join(" "));
+        const parsed = parseIntegral(joined);
         const fn = compileMathExpression(parsed.expr, parsed.variable);
         const value = integrate(fn, parsed.a, parsed.b);
         const shown = Number.isFinite(value) ? formatNumber(value) : "数值积分失败";
+        const antiderivative = integrateMathExpression(parsed.expr, parsed.variable);
+        const prefix = antiderivative ? `F(${parsed.variable}) = ${antiderivative} · ` : "";
         return [{
-            label: `∫_[${formatNumber(parsed.a)}, ${formatNumber(parsed.b)}] ${parsed.expr} d${parsed.variable} = ${shown}`,
+            label: `${prefix}∫_[${formatNumber(parsed.a)}, ${formatNumber(parsed.b)}] ${parsed.expr} d${parsed.variable} = ${shown}`,
             fn,
             area: {a: parsed.a, b: parsed.b},
             color: COLORS[3]!,
         }];
     }
     if (lang === "_derivate") {
-        const expr = extractExpression(lines[0]!);
-        return [{label: `f'(x), f(x) = ${expr}`, fn: derivativeOf(compileMathExpression(expr)), color: COLORS[1]!}];
+        const parsed = parseDomainConstraint(lines[0]!, "x");
+        const expr = extractExpression(parsed.expr);
+        const subExpr = substitute(expr);
+        const symbolic = differentiateMathExpression(subExpr, "x");
+        const spec: PlotSpec = {
+            label: symbolic ? `f(x) = ${expr} · f'(x) = ${symbolic}` : `f(x) = ${expr} · f'(x)（数值）`,
+            fn: withDomain(derivativeOf(compileMathExpression(subExpr)), parsed.domain),
+            domain: parsed.domain,
+            color: COLORS[1]!,
+        };
+        return [annotateSpec(spec)];
+    }
+    if (lang === "_system") {
+        const equations: string[] = [];
+        for (const raw of lines) {
+            const cleaned = raw
+                .replace(/\\begin\{cases\}/gi, "")
+                .replace(/\\end\{cases\}/gi, "")
+                .trim();
+            for (const part of cleaned.split(/\\\\|\\cr/)) {
+                const eq = part.replace(/&/g, "").trim().replace(/^,|,$/g, "").trim();
+                if (eq) equations.push(eq);
+            }
+        }
+        if (!equations.length) throw new Error("方程组内容为空");
+        return equations.map((rawEq, index) => {
+            const eq = substitute(rawEq).trim();
+            const explicit = /^(?:y|f\s*\(\s*x\s*\))\s*=\s*([\s\S]+)$/i.exec(eq);
+            if (explicit) {
+                const rhs = explicit[1]!.trim();
+                const parsed = parseDomainConstraint(rhs, "x");
+                return {
+                    label: rawEq,
+                    fn: withDomain(compileMathExpression(parsed.expr), parsed.domain),
+                    domain: parsed.domain,
+                    color: COLORS[index % COLORS.length]!,
+                };
+            }
+            if (eq.includes("=")) {
+                const at = eq.indexOf("=");
+                const lhs = eq.slice(0, at).trim();
+                const rhs = eq.slice(at + 1).trim();
+                if (!lhs || !rhs) throw new Error(`方程组方程不完整：${rawEq}`);
+                const fn = compileMathExpression2(`(${lhs})-(${rhs})`, ["x", "y"]);
+                return {
+                    label: rawEq,
+                    implicit: (x: number, y: number) => fn({x, y}),
+                    color: COLORS[index % COLORS.length]!,
+                };
+            }
+            throw new Error(`无法识别的方程：${rawEq}`);
+        });
     }
     return lines.map((line, index) => {
-        const expr = extractExpression(line);
-        return {
+        const parsed = parseDomainConstraint(line, "x");
+        const expr = extractExpression(parsed.expr);
+        const spec: PlotSpec = {
             label: `y = ${expr}`,
-            fn: compileMathExpression(expr),
+            fn: withDomain(compileMathExpression(substitute(expr)), parsed.domain),
+            domain: parsed.domain,
             color: COLORS[index % COLORS.length]!,
         };
+        return annotateSpec(spec);
     });
 }
 
@@ -441,7 +903,7 @@ class PlotRenderer {
     private observer: ResizeObserver;
     private readonly canvas: HTMLCanvasElement;
     private readonly hud: HTMLElement;
-    private readonly specs: PlotSpec[];
+    private specs: PlotSpec[];
 
     constructor(canvas: HTMLCanvasElement, hud: HTMLElement, specs: PlotSpec[]) {
         this.canvas = canvas;
@@ -472,6 +934,11 @@ class PlotRenderer {
         this.cx = 0;
         this.cy = 0;
         this.scale = Math.max(4, Math.min(this.width / 20, this.height / 12));
+        this.draw();
+    }
+
+    updateSpecs(specs: PlotSpec[]): void {
+        this.specs = specs;
         this.draw();
     }
 
@@ -717,6 +1184,51 @@ class PlotRenderer {
                 }
             }
             ctx.stroke();
+        }
+
+        // 垂直渐近线
+        for (const spec of this.specs) {
+            if (!spec.asymptotes?.length) continue;
+            ctx.save();
+            ctx.setLineDash([5, 4]);
+            ctx.strokeStyle = spec.color;
+            ctx.globalAlpha = 0.5;
+            ctx.lineWidth = 1.2;
+            for (const x of spec.asymptotes) {
+                const px = this.xToPx(x);
+                if (!Number.isFinite(px) || px < -10 || px > w + 10) continue;
+                ctx.beginPath();
+                ctx.moveTo(px, 0);
+                ctx.lineTo(px, h);
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        // 零点 / 极值 / 交点标记
+        for (const spec of this.specs) {
+            if (!spec.markers?.length) continue;
+            for (const marker of spec.markers) {
+                if (!Number.isFinite(marker.x) || !Number.isFinite(marker.y)) continue;
+                const px = this.xToPx(marker.x);
+                const py = this.yToPx(marker.y);
+                if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+                const color = marker.color || spec.color;
+                ctx.fillStyle = color;
+                ctx.strokeStyle = dark ? "#1b1d21" : "#ffffff";
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.arc(px, py, marker.kind === "solution" ? 4.5 : 3.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+                if (marker.label) {
+                    ctx.fillStyle = text;
+                    ctx.font = "10px ui-monospace, SFMono-Regular, monospace";
+                    ctx.textAlign = "left";
+                    ctx.textBaseline = "middle";
+                    ctx.fillText(marker.label, px + 6, py - 9);
+                }
+            }
         }
 
         if (this.hover) {
@@ -1033,9 +1545,12 @@ class LmathWidget extends WidgetType {
         head.appendChild(reset);
         wrap.appendChild(head);
 
+        const declarations = extractParamDeclarations(this.source).params;
+        const paramState: Record<string, number> = {};
+        for (const declaration of declarations) paramState[declaration.name] = declaration.value;
         let specs: PlotSpec[];
         try {
-            specs = buildSpecs(this.lang, this.source);
+            specs = buildSpecs(this.lang, this.source, paramState);
         } catch (e) {
             const error = document.createElement("div");
             error.className = "syfe-lmath__error";
@@ -1058,18 +1573,102 @@ class LmathWidget extends WidgetType {
         hud.className = "syfe-lmath__hud";
         hud.textContent = "拖动平移 · 滚轮缩放";
         stage.appendChild(hud);
-        wrap.appendChild(stage);
 
         const legend = document.createElement("div");
         legend.className = "syfe-lmath__legend";
-        legend.innerHTML = specs.map((spec) =>
-            `<span><i style="background:${spec.color}"></i>${escapeText(spec.label)}</span>`
-        ).join("");
-        wrap.appendChild(legend);
+        const solutionsEl = document.createElement("div");
+        solutionsEl.className = "syfe-lmath__solutions";
+        solutionsEl.hidden = true;
+        const paramsEl = document.createElement("div");
+        paramsEl.className = "syfe-lmath__params";
 
-        const plot = new PlotRenderer(canvas, hud, specs);
+        let plot: PlotRenderer | null = null;
+        const renderLegend = () => {
+            legend.innerHTML = specs.map((spec) =>
+                `<span><i style="background:${spec.color}"></i>${escapeText(spec.label)}</span>`
+            ).join("");
+        };
+        const refreshSolutions = () => {
+            if (this.lang !== "_system") {
+                solutionsEl.hidden = true;
+                return;
+            }
+            const solutions = computeSystemSolutions(specs);
+            if (solutions.length && specs[0]) {
+                specs[0]!.markers = [
+                    ...(specs[0]!.markers || []),
+                    ...solutions.map(solution => ({
+                        x: solution.x,
+                        y: solution.y,
+                        label: `(${formatNumber(solution.x)}, ${formatNumber(solution.y)})`,
+                        color: solution.colors[0],
+                        kind: "solution" as const,
+                    })),
+                ];
+            }
+            const hasImplicit = specs.some(spec => spec.implicit);
+            solutionsEl.hidden = false;
+            if (solutions.length) {
+                solutionsEl.innerHTML = `<span class="syfe-lmath__solutions-title">方程组解（${solutions.length}）</span>` +
+                    solutions.map(solution => `<span>(${escapeText(formatNumber(solution.x))}, ${escapeText(formatNumber(solution.y))})</span>`).join("");
+            } else {
+                solutionsEl.innerHTML = `<span class="syfe-lmath__solutions-empty">${hasImplicit ? "含隐式方程，交点请结合图像观察" : "未找到显式曲线交点"}</span>`;
+            }
+        };
+        renderLegend();
+        refreshSolutions();
+
+        const updateAfterParams = (failed?: string) => {
+            if (failed) {
+                hud.textContent = failed;
+                return;
+            }
+            renderLegend();
+            refreshSolutions();
+            plot?.updateSpecs(specs);
+        };
+        if (declarations.length) {
+            for (const declaration of declarations) {
+                const row = document.createElement("label");
+                row.className = "syfe-lmath__param";
+                const name = document.createElement("span");
+                name.textContent = `${declaration.name} = `;
+                const input = document.createElement("input");
+                input.type = "range";
+                const base = declaration.value;
+                const pad = Math.max(1, Math.abs(base) * 2 || 2);
+                const min = base >= 0 ? Math.min(0, base - pad) : base - pad;
+                const max = base >= 0 ? base + pad : Math.max(0, base + pad);
+                input.min = String(min);
+                input.max = String(max);
+                input.step = String(Math.max(0.01, (max - min) / 200));
+                input.value = String(base);
+                const value = document.createElement("code");
+                value.textContent = formatNumber(base);
+                input.addEventListener("input", () => {
+                    const next = Number(input.value);
+                    if (!Number.isFinite(next)) return;
+                    paramState[declaration.name] = next;
+                    value.textContent = formatNumber(next);
+                    try {
+                        specs = buildSpecs(this.lang, this.source, paramState);
+                        updateAfterParams();
+                    } catch (e) {
+                        updateAfterParams(`参数更新失败：${(e as Error)?.message || e}`);
+                    }
+                });
+                row.append(name, input, value);
+                paramsEl.appendChild(row);
+            }
+            wrap.appendChild(paramsEl);
+        }
+        wrap.appendChild(stage);
+        wrap.appendChild(legend);
+        wrap.appendChild(solutionsEl);
+
+        plot = new PlotRenderer(canvas, hud, specs);
         (wrap as any).__syfePlot = plot;
-        reset.addEventListener("click", () => plot.reset());
+        reset.addEventListener("click", () => plot?.reset());
         return wrap;
     }
 

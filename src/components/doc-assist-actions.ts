@@ -11,6 +11,14 @@ import {
     singleLineBreaksToParagraphs,
     splitBilingualParagraphsInText,
 } from "../utils/doc-assist-ops";
+import {cleanMarkdown, DOC_CLEAN_LABELS, type DocCleanOp} from "../utils/doc-clean";
+import {
+    countKeyInfoByType,
+    formatKeyInfo,
+    scanKeyInfo,
+    SUMMARY_CALLOUT_PREFIX,
+    type KeyInfoType,
+} from "../utils/doc-highlights";
 
 export type DocAssistActionId =
     | "mergeList"
@@ -164,6 +172,79 @@ export async function runDocAssistAction(plugin: any, action: DocAssistActionId)
         return {ok: true, changed: true, message: doneMessage};
     } catch (e) {
         return {ok: false, changed: false, message: `处理失败：${(e as Error)?.message || e}`};
+    }
+}
+
+function insertCalloutText(full: string, label: string, body: string): string {
+    const lines = String(full || "").replace(/\r\n?/g, "\n").split("\n");
+    let insertAt = 0;
+    if (lines[0]?.trim() === "---") {
+        for (let i = 1; i < lines.length; i++) {
+            if (lines[i]?.trim() === "---") {
+                insertAt = i + 1;
+                break;
+            }
+        }
+    }
+    const quoted = body.split("\n").map(line => `> ${line}`).join("\n");
+    const callout = `${SUMMARY_CALLOUT_PREFIX}：${label}\n${quoted}\n\n`;
+    const out = lines.slice();
+    out.splice(insertAt, 0, ...callout.split("\n"));
+    return out.join("\n");
+}
+
+/** 在文档顶部（frontmatter 之后）插入摘要 callout，走源码页签写回并保存。 */
+export async function runDocAssistInsertCallout(plugin: any, label: string, body: string): Promise<DocAssistActionOutcome> {
+    if (!body.trim()) return {ok: false, changed: false, message: "没有可插入的关键内容"};
+    const ctx = await resolveSourceContext(plugin);
+    if (!ctx) return {ok: false, changed: false, message: "请先打开一个 Markdown 源码页签"};
+    try {
+        const newFull = insertCalloutText(ctx.full, label, body);
+        const applied = await applyText(ctx, newFull, 0);
+        if (!applied) return {ok: false, changed: false, message: "写回失败：请确认页签仍处于源码模式"};
+        return {ok: true, changed: true, message: `已把「${label}」摘要插入文档顶部并保存`};
+    } catch (e) {
+        return {ok: false, changed: false, message: `插入摘要失败：${(e as Error)?.message || e}`};
+    }
+}
+
+/** doc-assist 清洗命令：对当前源码页签执行单个清洗动作并保存。 */
+export async function runDocAssistCleanOp(plugin: any, op: DocCleanOp): Promise<DocAssistActionOutcome> {
+    const ctx = await resolveSourceContext(plugin);
+    if (!ctx) return {ok: false, changed: false, message: "请先打开一个 Markdown 源码页签"};
+    try {
+        const next = cleanMarkdown(ctx.full, new Set([op]));
+        if (next === ctx.full) return {ok: false, changed: false, message: `没有需要处理的内容（${DOC_CLEAN_LABELS[op]}）`};
+        const applied = await applyText(ctx, next, 0);
+        if (!applied) return {ok: false, changed: false, message: "写回失败：请确认页签仍处于源码模式"};
+        return {ok: true, changed: true, message: `已执行「${DOC_CLEAN_LABELS[op]}」并保存`};
+    } catch (e) {
+        return {ok: false, changed: false, message: `清洗失败：${(e as Error)?.message || e}`};
+    }
+}
+
+/** 关键内容提炼命令：扫描当前源码页签，按类型筛选后在文档顶部插入摘要 callout。 */
+export async function runDocAssistKeyInfo(plugin: any, label: string, types?: KeyInfoType[]): Promise<DocAssistActionOutcome> {
+    const ctx = await resolveSourceContext(plugin);
+    if (!ctx) return {ok: false, changed: false, message: "请先打开一个 Markdown 源码页签"};
+    try {
+        const items = scanKeyInfo(ctx.full);
+        const filtered = types?.length
+            ? items.filter(item => item.types.some(type => types.includes(type)))
+            : items;
+        if (!filtered.length) return {ok: false, changed: false, message: `没有找到${label}的关键内容`};
+        const body = formatKeyInfo(filtered);
+        if (!body) return {ok: false, changed: false, message: `没有找到${label}的关键内容`};
+        const newFull = insertCalloutText(ctx.full, label, body);
+        const applied = await applyText(ctx, newFull, 0);
+        if (!applied) return {ok: false, changed: false, message: "写回失败：请确认页签仍处于源码模式"};
+        return {
+            ok: true,
+            changed: true,
+            message: `已插入 ${filtered.length} 条${label}（${countKeyInfoByType(filtered)}）并保存`,
+        };
+    } catch (e) {
+        return {ok: false, changed: false, message: `提炼失败：${(e as Error)?.message || e}`};
     }
 }
 

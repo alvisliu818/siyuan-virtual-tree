@@ -9,6 +9,7 @@ import {
 import {getVisibleMarkdownContent, revealVisibleMarkdownLine} from "../tabs/markdown-tab";
 import {copyText} from "./file-tree";
 import {basename} from "../utils/path";
+import {runDocAssistInsertCallout} from "./doc-assist-actions";
 
 const DEFAULT_KINDS: DocHighlightKind[] = [
     "heading", "bold", "highlight", "italic", "underline",
@@ -38,6 +39,7 @@ export function openDocHighlightsDialog(plugin: any): void {
             <div class="syfe-docpoints__filters" id="syfe-docpoints-filters"></div>
             <div class="syfe-docpoints__actions">
                 <button class="b3-button b3-button--text" id="syfe-docpoints-copy">复制要点</button>
+                <button class="b3-button b3-button--text" id="syfe-docpoints-insert">插入摘要</button>
                 <button class="b3-button b3-button--text" id="syfe-docpoints-refresh">重新扫描</button>
                 <span class="syfe-orphan__status" id="syfe-docpoints-status"></span>
             </div>
@@ -112,6 +114,16 @@ export function openDocHighlightsDialog(plugin: any): void {
         }
         await copyText(md);
         showMessage(`已复制 ${list.length} 个要点`, 2000, "info");
+    });
+    (dialog.element.querySelector("#syfe-docpoints-insert") as HTMLButtonElement).addEventListener("click", async () => {
+        const list = visible();
+        if (!list.length) {
+            showMessage("当前筛选下没有可插入的要点", 2500, "info");
+            return;
+        }
+        const md = list.map(it => `- [${DOC_HIGHLIGHT_LABELS[it.kind]}] ${it.label}（第 ${it.line} 行）`).join("\n");
+        const outcome = await runDocAssistInsertCallout(plugin, "文档要点", md);
+        showMessage(outcome.message, 3000, outcome.ok ? "info" : "error");
     });
     render();
 }
