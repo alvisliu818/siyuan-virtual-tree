@@ -4605,7 +4605,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         musicBtn.className = "b3-button b3-button--outline";
         musicBtn.textContent = "打开音乐库…";
         musicBtn.addEventListener("click", () => openMusicPlayerDialog(this));
-        addRow("openFiles", "音乐库", "从 Obsidian music-player 迁移的最小版：扫描 /data 与挂载根下的 mp3/wav/ogg/m4a/flac/aac 等音频，支持搜索、收藏、顺序/列表循环/单曲循环/随机、倍速与音量；播放后右下角常驻浮动条，关闭对话框或切换页签都不会停；同名 .lrc/.srt/.vtt 歌词会显示并支持点击跳转；不解析封面，不联网", musicBtn);
+        addRow("openFiles", "音乐库", "扫描 /data 与挂载根下的 mp3/wav/ogg/m4a/flac/aac 等音频；解析 ID3/FLAC/MP4 标签（标题/歌手/专辑/流派/年份/音轨）、内嵌歌词（含逐字卡拉OK）与内嵌封面，并优先使用同目录 cover.*、同名图片与同名 .lrc/.srt/.vtt；支持收藏、自定义歌单、按专辑/艺术家分组、搜索、队列弹窗、顺序/列表循环/单曲循环/随机、倍速/音量/键盘快捷键；播放后右下角常驻浮动条可切换歌词与唱片视图，关闭对话框不会停；支持音乐文件夹过滤、打开自动播放、默认播放模式；不联网", musicBtn);
 
         const dupAttachBtn = document.createElement("button");
         dupAttachBtn.className = "b3-button b3-button--outline";

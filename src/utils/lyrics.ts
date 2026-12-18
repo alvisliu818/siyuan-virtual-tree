@@ -7,15 +7,24 @@
 import {readDir, readTextFile} from "../api/file";
 import {basename, dirname} from "../utils/path";
 
+export interface LyricWord {
+    time: number;
+    text: string;
+}
+
 export interface LyricLine {
     time: number;
     text: string;
+    /** 逐字歌词(karaoke)的分词与时间,普通歌词行没有该字段。 */
+    words?: LyricWord[];
 }
 
 export interface LoadedLyrics {
     path: string;
     format: "lrc" | "srt" | "vtt";
     lines: LyricLine[];
+    /** file = 同名外部歌词; embedded = 音频内嵌歌词标签。 */
+    source?: "file" | "embedded";
 }
 
 const MAX_LYRICS_BYTES = 2 * 1024 * 1024;
@@ -58,11 +67,59 @@ export function parseLrc(text: string): LyricLine[] {
             last = re.lastIndex;
         }
         if (!tags.length) continue;
-        const body = cleanText(raw.slice(last));
-        if (!body) continue;
-        for (const t of tags) out.push({time: Math.max(0, t + offset), text: body});
+        const bodyText = raw.slice(last);
+        const parsed = parseLrcBody(bodyText);
+        if (!parsed.text) continue;
+        for (const t of tags) {
+            const line: LyricLine = {time: Math.max(0, t + offset), text: parsed.text};
+            if (parsed.words?.length) {
+                line.words = parsed.words.map(w => ({time: Math.max(0, w.time + offset), text: w.text}));
+            }
+            out.push(line);
+        }
     }
     return out.sort((a, b) => a.time - b.time);
+}
+
+function cleanWordText(s: string): string {
+    return s
+        .replace(/<br\s*\/?>/gi, " ")
+        .replace(/\{\\[^}]+\}/g, "")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/\s+/g, " ");
+}
+
+/** 解析逐字歌词: [mm:ss.xx]<mm:ss.xx>字<mm:ss.xx>字...;无逐字标签时回退普通文本。 */
+function parseLrcBody(bodyText: string): {text: string; words?: LyricWord[]} {
+    const tagRe = /<(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
+    const tags: Array<{index: number; end: number; time: number}> = [];
+    let m: RegExpExecArray | null;
+    while ((m = tagRe.exec(bodyText)) !== null) {
+        tags.push({
+            index: m.index,
+            end: tagRe.lastIndex,
+            time: stampToSeconds(undefined, m[1], m[2], m[3]),
+        });
+    }
+    if (tags.length) {
+        const words: LyricWord[] = [];
+        const prefix = cleanWordText(bodyText.slice(0, tags[0].index)).trim();
+        if (prefix) words.push({time: tags[0].time, text: prefix + " "});
+        for (let i = 0; i < tags.length; i++) {
+            const start = tags[i].end;
+            const end = i + 1 < tags.length ? tags[i + 1].index : bodyText.length;
+            const rawWord = cleanWordText(bodyText.slice(start, end));
+            if (!rawWord.trim()) continue;
+            const isLast = i === tags.length - 1;
+            const text = isLast ? rawWord.replace(/\s+$/, "") : rawWord;
+            if (text) words.push({time: tags[i].time, text});
+        }
+        if (words.length) {
+            const text = words.map(w => w.text).join("").replace(/\s+/g, " ").trim();
+            return {text, words};
+        }
+    }
+    return {text: cleanText(bodyText)};
 }
 
 function parseCueBlocks(text: string, format: "srt" | "vtt"): LyricLine[] {
@@ -98,8 +155,22 @@ function parseByFormat(text: string, format: LoadedLyrics["format"]): LyricLine[
     return parseVtt(text);
 }
 
+export function detectLyricsFormat(text: string): LoadedLyrics["format"] {
+    const head = text.replace(/^\uFEFF/, "").trimStart().slice(0, 64);
+    if (/^WEBVTT\b/i.test(head)) return "vtt";
+    if (/^\d{1,2}:\d{2}(?::\d{2})?[,.]\d{1,3}\s*-->/.test(head) || /\n\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->/.test(text)) return "srt";
+    return "lrc";
+}
+
+/** 解析音频内嵌歌词标签(LRC / 逐字 LRC / SRT / VTT 自动识别)。 */
+export function parseEmbeddedLyrics(text: string): LyricLine[] {
+    if (!text || !text.trim()) return [];
+    const format = detectLyricsFormat(text);
+    return parseByFormat(text, format);
+}
+
 /** 按同名规则找 .lrc/.srt/.vtt;先精确小写再扫目录做大小写不敏感匹配。 */
-export async function loadLyricsForAudio(path: string): Promise<LoadedLyrics | null> {
+export async function loadLyricsForAudio(path: string, embeddedText?: string): Promise<LoadedLyrics | null> {
     const stem = basename(path).replace(/\.[^.]+$/, "");
     const dir = dirname(path);
     const candidates: string[] = [];
@@ -112,7 +183,7 @@ export async function loadLyricsForAudio(path: string): Promise<LoadedLyrics | n
             if (!text || text.length > MAX_LYRICS_BYTES) continue;
             const format = p.slice(p.lastIndexOf(".") + 1).toLowerCase() as LoadedLyrics["format"];
             const lines = parseByFormat(text, format);
-            if (lines.length) return {path: p, format, lines};
+            if (lines.length) return {path: p, format, lines, source: "file"};
         } catch {
             // 精确路径不存在时继续扫目录
         }
@@ -127,10 +198,15 @@ export async function loadLyricsForAudio(path: string): Promise<LoadedLyrics | n
             const text = await readTextFile(p);
             if (!text || text.length > MAX_LYRICS_BYTES) continue;
             const lines = parseByFormat(text, ext as LoadedLyrics["format"]);
-            if (lines.length) return {path: p, format: ext as LoadedLyrics["format"], lines};
+            if (lines.length) return {path: p, format: ext as LoadedLyrics["format"], lines, source: "file"};
         }
     } catch {
-        // 目录读不到就当作没有歌词
+        // 目录读不到就当作没有外部歌词
+    }
+    if (embeddedText && embeddedText.trim() && embeddedText.length <= MAX_LYRICS_BYTES) {
+        const format = detectLyricsFormat(embeddedText);
+        const lines = parseByFormat(embeddedText, format);
+        if (lines.length) return {path: `${path}#embedded`, format, lines, source: "embedded"};
     }
     return null;
 }
