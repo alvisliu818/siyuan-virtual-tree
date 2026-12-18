@@ -107,8 +107,8 @@ export function openNestedPropertyDialog(key: string, rawValue: string, onSave: 
     const statusEl = dialog.element.querySelector(".syfe-nested__status") as HTMLElement;
     const rerender = () => {
         treeEl.innerHTML = "";
-        // 空白属性可以直接转成对象/数组，否则只能编辑标量。
-        if (!Array.isArray(root) && !isPlainObject(root)) {
+        // 仅空白属性显示「转为对象/数组」，避免误点把已有标量值清空。
+        if (!Array.isArray(root) && !isPlainObject(root) && (root === null || root === undefined || root === "")) {
             const convert = document.createElement("div");
             convert.className = "syfe-nested__convert";
             const toObject = document.createElement("button");
