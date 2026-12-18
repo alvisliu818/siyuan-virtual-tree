@@ -2658,6 +2658,54 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             },
         });
 
+        // 命令:把当前打开的文本文件上传/更新到 Google Drive（对应 Momentum save active file）
+        this.addCommand({
+            langKey: "gdriveSaveCurrent",
+            hotkey: "",
+            callback: () => {
+                if (!isPlannerActive()) {
+                    showMessage("「习惯与目标」已在设置中停用", 3000, "info");
+                    return;
+                }
+                void import("./planner/views/files").then((m) => m.saveCurrentFileToGdrive(this as any));
+            },
+        });
+
+        // 命令:立即同步所有 Google Drive 任务（对应 Momentum sync now）
+        this.addCommand({
+            langKey: "gdriveSyncNow",
+            hotkey: "",
+            callback: () => {
+                if (!isPlannerActive()) {
+                    showMessage("「习惯与目标」已在设置中停用", 3000, "info");
+                    return;
+                }
+                void import("./planner/views/files").then((m) => m.syncGoogleDriveNow(this as any));
+            },
+        });
+
+        // 命令:导出可读笔记与月度 Hub（对应 Momentum migrate notes to readable names）
+        this.addCommand({
+            langKey: "exportReadableNotes",
+            hotkey: "",
+            callback: () => {
+                if (!isPlannerActive()) {
+                    showMessage("「习惯与目标」已在设置中停用", 3000, "info");
+                    return;
+                }
+                void (async () => {
+                    try {
+                        const m = await import("./planner/readable-notes");
+                        const res = await m.exportReadableNotesToSiYuan();
+                        showMessage(m.formatReadableNotesSummary(res), 4200, "info");
+                        if (res.firstHubId) window.open(`siyuan://blocks/${res.firstHubId}`, "_blank");
+                    } catch (e) {
+                        showMessage(`导出可读笔记失败：${(e as Error)?.message || e}`, 4500, "error");
+                    }
+                })();
+            },
+        });
+
         // 命令:立即把 .sylink 双击记录的位置写回块属性(平时由定时器自动跑)
         this.addCommand({
             langKey: "importDocLinkPlacements",
