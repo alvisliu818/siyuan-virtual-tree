@@ -14471,6 +14471,159 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     font-size: 12px;
 }
 
+.syfe-sql__tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-sql__tab {
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    font-weight: 600;
+}
+
+.syfe-sql__tab.is-active {
+    border-bottom-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
+}
+
+.syfe-sql__dbpanel {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+.syfe-sql__dbhead {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-sql__dbs {
+    max-height: 104px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-sql__dbs-empty,
+.syfe-sql__history-empty {
+    padding: 8px 10px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-sql__dbrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 12px;
+}
+
+.syfe-sql__dbrow:last-child {
+    border-bottom: 0;
+}
+
+.syfe-sql__dbalias {
+    font-weight: 600;
+    color: var(--b3-theme-primary);
+    min-width: 72px;
+}
+
+.syfe-sql__dbpath {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--b3-font-family-code);
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-sql__dbadd {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.syfe-sql__dbadd input {
+    min-width: 120px;
+}
+
+.syfe-sql__limit {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-sql__limit input {
+    width: 72px;
+    padding: 3px 6px;
+    font-size: 12px;
+}
+
+.syfe-sql__history-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-sql__history {
+    max-height: 96px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-sql__history-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    padding: 5px 8px;
+    border: 0;
+    border-bottom: 1px solid var(--b3-border-color);
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    font-size: 12px;
+}
+
+.syfe-sql__history-item:last-child {
+    border-bottom: 0;
+}
+
+.syfe-sql__history-item:hover {
+    background: var(--b3-list-hover);
+}
+
+.syfe-sql__history-sql {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--b3-font-family-code);
+}
+
+.syfe-sql__history-meta {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
 /* --- 插件诊断 --- */
 .syfe-diag {
     display: flex;

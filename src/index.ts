@@ -4879,7 +4879,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         linterBtn.className = "b3-button b3-button--outline";
         linterBtn.textContent = "笔记格式化…";
         linterBtn.addEventListener("click", () => openLinterDialog(this as any));
-        addRow("openFiles", "笔记格式化（Linter）", "参考 Obsidian Linter 的规则化格式化：YAML frontmatter 空白/去重/排序、标题层级与空行、任务复选框、表格管道、数学块、脚注格式/排序、强调符号、代码围栏、换行与空行，并支持自定义正则替换规则（按顺序应用、默认跳过代码块）；规则可勾选并保存，先预览再写回当前笔记", linterBtn);
+        addRow("openFiles", "笔记格式化（Linter）", "参考 Obsidian Linter 的规则化格式化：31 条规则覆盖 YAML frontmatter 空白/去重/排序/压缩、标题层级/空行/末尾标点/文件名标题、列表标记/编号/空项/连续标记、链接内空格与裸 URL、引用块、脚注格式/排序/移到文末/重新编号、强调符号、中英文间距、代码围栏、换行与空行，并支持自定义正则替换规则（按顺序应用、默认跳过代码块）；支持全选/全不选/恢复默认，先预览再写回当前笔记", linterBtn);
 
         // 按功能合并进来的 Obsidian 缺失能力：都挂在文档工具里，不再单开模块
         const headingToolsBtn = document.createElement("button");
@@ -5328,7 +5328,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         sqlBtn.className = "b3-button b3-button--outline";
         sqlBtn.textContent = "打开 SQL 查询…";
         sqlBtn.addEventListener("click", () => openSqlConsoleDialog(this as any));
-        addRow("tools", "SQL 查询", "从 Obsidian super-useful-sql 迁移：直接查询思源内核数据库（blocks / refs / attributes / assets / spans），内置常用查询，结果可复制为 Markdown 表格；只读", sqlBtn);
+        addRow("tools", "SQL 查询", "从 Obsidian super-useful-sql 迁移：思源内核模式直接查询 blocks / refs / attributes / assets / spans；外部 SQLite 模式通过 node:sqlite 只读连接注册库外 .db 文件并支持跨库 JOIN（别名.表名）、查询历史、数据字典与 Markdown/CSV 复制导出；只读，不改任何数据", sqlBtn);
 
         const maintBtn = document.createElement("button");
         maintBtn.className = "b3-button b3-button--outline";
