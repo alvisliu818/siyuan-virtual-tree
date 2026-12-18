@@ -79,6 +79,39 @@ export async function postJSON<T = any>(url: string, data: any): Promise<T> {
     return json.data as T;
 }
 
+// 目录请求走 XHR：部分内核/客户端组合下，内嵌 fetch 包装对 /api/file/readDir 的
+// POST 缓存路径会永久挂起（实测 fetch 默认缓存与 cache:reload 都可能卡住），
+// XHR 能稳定直达内核。仅用于只读目录枚举，避免影响其它接口。
+function postJSONViaXHR<T = any>(url: string, data: any): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        try {
+            const xhr = new XMLHttpRequest();
+            xhr.open("POST", url, true);
+            xhr.setRequestHeader("Content-Type", "application/json");
+            const token = (window as any)?.siyuan?.config?.system?.conf?.api?.token;
+            if (token) xhr.setRequestHeader("Authorization", `Token ${token}`);
+            xhr.onload = () => {
+                if (xhr.status < 200 || xhr.status >= 300) {
+                    reject(new Error(`HTTP ${xhr.status}: ${url}`));
+                    return;
+                }
+                try {
+                    const json = JSON.parse(xhr.responseText || "{}");
+                    if (json.code !== 0) reject(new Error(json.msg || `API error: ${url}`));
+                    else resolve(json.data as T);
+                } catch (e) {
+                    reject(e instanceof Error ? e : new Error(String(e)));
+                }
+            };
+            xhr.onerror = () => reject(new Error(`network error: ${url}`));
+            xhr.ontimeout = () => reject(new Error(`timeout: ${url}`));
+            xhr.send(JSON.stringify(data));
+        } catch (e) {
+            reject(e instanceof Error ? e : new Error(String(e)));
+        }
+    });
+}
+
 // 读取文本文件内容(/api/file/getFile 返回原始二进制,必须用原生 fetch)
 // 自动检测编码:UTF-8 优先,失败回退 GBK(保存时统一写回 UTF-8)
 export async function readTextFile(path: string): Promise<string> {
@@ -351,7 +384,7 @@ export async function readDir(path: string): Promise<DirEntry[]> {
         return readAssetsDirFromSQL();
     }
     if (!isKernelPath(path)) return nativeReadDir(path);
-    const data = await postJSON<any>("/api/file/readDir", {path});
+    const data = await postJSONViaXHR<any>("/api/file/readDir", {path});
     // 情况1:data 本身是数组
     if (Array.isArray(data)) return data;
     // 情况2:data.entries 是数组(注意:若 data 是数组,data.entries 会是 Array.prototype.entries 函数)

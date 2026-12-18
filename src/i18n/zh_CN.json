@@ -147,6 +147,7 @@
   "insertSyncEmbed": "同步嵌入：插入单条同步块",
   "insertMultiSyncEmbed": "同步嵌入：插入多条同步块",
   "insertSyncEmbedDate": "同步嵌入：插入今日动态日期块",
+  "insertTasksQueryBlock": "任务：插入 Tasks 查询块",
   "refreshSyncEmbeds": "同步嵌入：刷新当前文档嵌入",
   "openPropertyBrowser": "属性画廊",
   "openPropertyQuery": "属性查询",

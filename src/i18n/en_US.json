@@ -147,6 +147,7 @@
   "insertSyncEmbed": "Sync embeds: insert synced embed",
   "insertMultiSyncEmbed": "Sync embeds: insert multi-embed block",
   "insertSyncEmbedDate": "Sync embeds: insert today's dynamic date embed",
+  "insertTasksQueryBlock": "Tasks: insert Tasks query block",
   "refreshSyncEmbeds": "Sync embeds: refresh embeds in current note",
   "openPropertyBrowser": "Property gallery",
   "openPropertyQuery": "Property query",

@@ -1,6 +1,7 @@
 import {confirm, showMessage} from "siyuan";
 import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {autoConvertLinksForSave} from "../utils/links-auto";
+import {loadMdTaskSettings} from "../planner/md-tasks";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import Vditor from "vditor";
@@ -1782,6 +1783,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         openFileTab(plugin, p);
                     },
                     currentPath: path,
+                    loadTasksSettings: () => loadMdTaskSettings(plugin),
                     hoverEditor: plugin.config.hoverEditor !== false,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     // 思源块只读预览:设置开关 + app 实例(卡片「在思源中打开」用)
@@ -1916,6 +1918,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         openFileTab(plugin, p);
                     },
                     currentPath: path,
+                    loadTasksSettings: () => loadMdTaskSettings(plugin),
                     hoverEditor: plugin.config.hoverEditor !== false,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,

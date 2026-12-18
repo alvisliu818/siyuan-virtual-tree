@@ -2474,6 +2474,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => insertSyncBlock("date"),
         });
         this.addCommand({
+            langKey: "insertTasksQueryBlock",
+            hotkey: "",
+            callback: () => {
+                const snippet = "\n\n```tasks\nnot done\nsort by due\ngroup by path\nlimit 20\n```\n\n";
+                if (!insertMarkdownIntoVisibleTab(this as any, snippet)) {
+                    showMessage("请先打开可编辑的 Markdown 页签", 3000, "info");
+                }
+            },
+        });
+        this.addCommand({
             langKey: "refreshSyncEmbeds",
             hotkey: "",
             callback: () => {
