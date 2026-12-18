@@ -336,6 +336,22 @@ const INCOME_RULES: Array<[RegExp, string]> = [
 ];
 
 function guessExpenseCategory(text: string, kind: "expense" | "income"): string {
+    const needle = String(text || "").toLowerCase();
+    const finance = getFinance();
+    // 用户自定义分类优先（名称 + 关键词），再走内置规则
+    if (kind === "income") {
+        const custom = (finance.incomeCategories || []).filter(Boolean);
+        for (const name of custom) {
+            const n = String(name).toLowerCase();
+            if (needle.includes(n)) return name;
+        }
+    } else {
+        for (const c of finance.expenseCategories || []) {
+            if (!c || !c.name) continue;
+            const keys = [c.name, ...(c.keywords || [])].map(k => String(k || "").toLowerCase()).filter(Boolean);
+            if (keys.some(k => needle.includes(k))) return c.name;
+        }
+    }
     const rules = kind === "income" ? INCOME_RULES : EXPENSE_RULES;
     for (const [re, cat] of rules) if (re.test(text)) return cat;
     return "其他";
@@ -394,10 +410,18 @@ export async function parseExpenseWithAi(plugin: IPlannerPlugin, text: string): 
         const raw = await chatCompletion(cfg, [
             {
                 role: "system",
-                content: "你是记账助手。把用户的一段话拆成收支条目，只输出 JSON 数组，不要解释。"
-                    + "每项格式：{\"kind\":\"expense|income\",\"amount\":数字,\"category\":\"分类\",\"note\":\"简短备注\"}。"
-                    + "支出分类只能从：餐饮,交通,购物,居住,娱乐,医疗,学习,人情,通讯,其他 中选择；"
-                    + "收入分类只能从：工资,奖金,理财,兼职,红包,其他 中选择。支持 1.2k、1200元、35块 等写法。",
+                content: (() => {
+                    const fin = getFinance();
+                    const builtinExp = ["餐饮", "交通", "购物", "居住", "娱乐", "医疗", "学习", "人情", "通讯", "其他"];
+                    const customExp = (fin.expenseCategories || []).map(c => c.name).filter(n => n && !builtinExp.includes(n));
+                    const incCats = (fin.incomeCategories && fin.incomeCategories.length)
+                        ? fin.incomeCategories
+                        : ["工资", "奖金", "理财", "兼职", "红包", "其他"];
+                    return "你是记账助手。把用户的一段话拆成收支条目，只输出 JSON 数组，不要解释。"
+                        + "每项格式：{\"kind\":\"expense|income\",\"amount\":数字,\"category\":\"分类\",\"note\":\"简短备注\"}。"
+                        + `支出分类只能从：${[...builtinExp, ...customExp].join(",")} 中选择；`
+                        + `收入分类只能从：${incCats.join(",")} 中选择。支持 1.2k、1200元、35块 等写法。`;
+                })(),
             },
             {role: "user", content: text.slice(0, 2000)},
         ], {temperature: 0.1});

@@ -6,6 +6,7 @@ import {
     addBudgetPlanCategory,
     addBudgetPlanSavings,
     addFinanceEntry,
+    addFinanceExpenseCategory,
     addFinanceIncomeCategory,
     addFinanceIncomeSource,
     addRecurringItem,
@@ -18,6 +19,7 @@ import {
     deleteBudgetPlanCategory,
     deleteBudgetPlanSavings,
     deleteFinanceEntry,
+    deleteFinanceExpenseCategory,
     deleteFinanceIncomeCategory,
     deleteFinanceIncomeSource,
     deleteRecurringItem,
@@ -40,6 +42,7 @@ import {
     setFinanceStartingBalance,
     updateBudgetPlanCategory,
     updateBudgetPlanSavings,
+    updateFinanceExpenseCategory,
     updateFinanceIncomeSource,
     updateRecurringItem,
     updateSavingsBucket,
@@ -63,7 +66,7 @@ import {
     incomeModeShortLabel,
     resolveMonthIncome,
 } from "../finance-income";
-import {buildFinanceWorkbook, financeWorkbookFileName} from "../finance-excel";
+import {buildFinanceWorkbook, buildFinanceYearWorkbook, financeWorkbookFileName, financeYearWorkbookFileName} from "../finance-excel";
 import {buildFinanceMonthReportMarkdown} from "../finance-report";
 import {createDocWithMd, lsNotebooks, postJSON, querySQL} from "../../api/file";
 
@@ -81,6 +84,9 @@ let finSourceEditId: string | null = null;
 let finCatManageOpen = false;
 // 月度预算分配计划（Momentum FinanceTracker Budget tab 按功能并入）
 let finRulesEditing = false;
+// 自定义支出分类管理（Momentum ExpenseCategories）
+let finExpCatManageOpen = false;
+let finExpCatEditId: string | null = null;
 let bucketEditId: string | null = null;
 let bucketContribId: string | null = null;
 let recurringForm: {id: string | null} | null = null;
@@ -93,6 +99,8 @@ interface CategoryDef {
     name: string;
     icon: string;
     keywords: string[];
+    id?: string;
+    custom?: boolean;
 }
 
 const EXPENSE_CATEGORIES: CategoryDef[] = [
@@ -120,7 +128,51 @@ const INCOME_CATEGORIES: CategoryDef[] = [
 const CAT_COLORS = ["#4c8bff", "#2f9e44", "#f08c00", "#9c36b5", "#0c8599", "#e8590c", "#868e96", "#d6336c", "#5c7cfa", "#37b24d"];
 
 function categoriesOf(kind: FinanceKind): CategoryDef[] {
-    return kind === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    if (kind === "income") return INCOME_CATEGORIES;
+    const base = EXPENSE_CATEGORIES;
+    const builtinNames = new Set(base.map(c => c.name));
+    const customs: CategoryDef[] = (getFinance().expenseCategories || [])
+        .filter(c => c && c.name && !builtinNames.has(c.name))
+        .map(c => ({id: c.id, name: c.name, icon: c.icon || "📦", keywords: c.keywords || [], custom: true}));
+    if (!customs.length) return base;
+    const otherIdx = base.findIndex(c => c.name === "其他");
+    if (otherIdx < 0) return [...base, ...customs];
+    return [...base.slice(0, otherIdx), ...customs, ...base.slice(otherIdx)];
+}
+
+function expenseCategoryManagerHTML(): string {
+    if (!finExpCatManageOpen) return "";
+    const cats = categoriesOf("expense");
+    const rows = cats.map(c => {
+        if (!c.custom || !c.id) {
+            return `<span class="syfe-fin__cattag is-builtin" title="内置支出分类">${escapeHTML(c.icon)} ${escapeHTML(c.name)}<em>内置</em></span>`;
+        }
+        if (finExpCatEditId === c.id) {
+            return `<span class="syfe-fin__cattag is-editing" data-ec-id="${escapeHTML(c.id)}">
+                <input class="b3-text-field syfe-fin__ecicon" data-ec-edit-icon maxlength="8" value="${escapeHTML(c.icon)}" title="图标">
+                <input class="b3-text-field syfe-fin__ecname" data-ec-edit-name value="${escapeHTML(c.name)}" placeholder="分类名称">
+                <input class="b3-text-field syfe-fin__eckw" data-ec-edit-kw value="${escapeHTML((c.keywords || []).join(","))}" placeholder="关键词，逗号分隔">
+                <button class="b3-button b3-button--text syfe-pl__minibtn" data-ec-save="${escapeHTML(c.id)}" title="保存">✓</button>
+                <button class="b3-button b3-button--text syfe-pl__minibtn" data-ec-cancel title="取消">✕</button>
+            </span>`;
+        }
+        return `<span class="syfe-fin__cattag" data-ec-id="${escapeHTML(c.id)}">${escapeHTML(c.icon)} ${escapeHTML(c.name)}
+            <button class="b3-button b3-button--text syfe-pl__minibtn" data-ec-edit="${escapeHTML(c.id)}" title="编辑名称/图标/关键词">✎</button>
+            <button class="b3-button b3-button--text syfe-pl__minibtn syfe-pl__danger" data-ec-del="${escapeHTML(c.id)}" title="删除自定义分类">✕</button>
+        </span>`;
+    }).join("");
+    return `<div class="syfe-fin__catmgr">
+        <div class="syfe-fin__catmgrhead"><b>支出分类管理</b>
+            <span class="syfe-pl__small">内置分类保留；自定义分类可设图标与联想关键词（逗号分隔），手动记账与智能记账会自动识别；删除后历史流水保留原分类文字。</span>
+        </div>
+        <div class="syfe-fin__catmgrlist">${rows}</div>
+        <div class="syfe-fin__inlineform syfe-fin__catmgrform">
+            <input class="b3-text-field syfe-fin__ecicon" id="syfe-ec-new-icon" maxlength="8" value="📦" title="图标">
+            <input class="b3-text-field syfe-fin__ecname" id="syfe-ec-new-name" placeholder="新支出分类名称">
+            <input class="b3-text-field fn__flex-1" id="syfe-ec-new-kw" placeholder="关键词，逗号分隔，如：宠物,猫粮,狗粮">
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-ec-add">+ 添加分类</button>
+        </div>
+    </div>`;
 }
 
 function categoryIcon(kind: FinanceKind, name: string): string {
@@ -620,7 +672,8 @@ export function renderFinance(ctx: ViewCtx): void {
             <span class="fn__flex-1"></span>
             <span class="syfe-pl__small">今天 ${escapeHTML(formatCNFull(today))}</span>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export>导出 CSV</button>
-            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export-xls title="多工作表 Excel（总览/明细/分类/每日/预算与储蓄/周期模板/工作计费）">导出 Excel</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export-xls title="本月多工作表 Excel（总览/明细/分类/每日/预算与储蓄/周期模板/工作计费）">导出月度 Excel</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export-xls-year title="当前年份 12 个月年度财务 Excel（总览含 12 个月收支预算表 + 7 个工作表）">导出年度 Excel</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-copy>复制月报</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export-note title="把本月财务月报保存为思源笔记并打开（已有同名月报会覆盖更新）">保存为笔记</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-insights>✨ AI 分析</button>
@@ -721,7 +774,9 @@ export function renderFinance(ctx: ViewCtx): void {
             <span class="syfe-fin__smartlabel">✨ 智能记账</span>
             <input class="b3-text-field fn__flex-1" id="syfe-fin-smart" placeholder="一句话或多笔记账，如：午饭 35，打车 18；工资 +3000">
             <button class="b3-button b3-button--outline" id="syfe-fin-smart-btn">解析并记账</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-fin-expcat-manage">${finExpCatManageOpen ? "收起支出分类" : "管理支出分类"}</button>
         </div>
+        ${expenseCategoryManagerHTML()}
 
         ${financeInsights && financeInsights.month === currentMonth ? `<div class="syfe-fin__panel syfe-fin__ai">
             <div class="syfe-fin__panelhead">✨ 财务分析 <span class="syfe-pl__small">${financeInsights.usedAi ? "AI 生成" : "本地规则生成（未配置 AI 模型）"}</span>
@@ -907,6 +962,97 @@ function bindFinanceEvents(ctx: ViewCtx): void {
         if ((ev as KeyboardEvent).key === "Enter") {
             ev.preventDefault();
             void doSmartAdd();
+        }
+    });
+
+    q("#syfe-fin-expcat-manage")?.addEventListener("click", () => {
+        finExpCatManageOpen = !finExpCatManageOpen;
+        finExpCatEditId = null;
+        renderFinance(ctx);
+    });
+    const ecRoot = container.querySelector(".syfe-fin__catmgr");
+    ecRoot?.addEventListener("click", (ev) => {
+        const t = ev.target as HTMLElement;
+        if (t.closest("#syfe-ec-add")) {
+            const iconEl = container.querySelector("#syfe-ec-new-icon") as HTMLInputElement | null;
+            const nameEl = container.querySelector("#syfe-ec-new-name") as HTMLInputElement | null;
+            const kwEl = container.querySelector("#syfe-ec-new-kw") as HTMLInputElement | null;
+            const name = nameEl?.value.trim() || "";
+            if (!name) {
+                showMessage("请输入支出分类名称", 1800, "error");
+                nameEl?.focus();
+                return;
+            }
+            if (EXPENSE_CATEGORIES.some(c => c.name === name) || getFinance().expenseCategories.some(c => c.name === name)) {
+                showMessage(`分类「${name}」已存在`, 1800, "error");
+                return;
+            }
+            const added = addFinanceExpenseCategory(plugin, {name, icon: iconEl?.value || "📦", keywords: kwEl?.value || ""});
+            if (!added) {
+                showMessage("添加分类失败：名称为空或重复", 1800, "error");
+                return;
+            }
+            renderFinance(ctx);
+            showMessage(`已添加支出分类「${added.icon} ${added.name}」`, 1600, "info");
+            return;
+        }
+        const editBtn = t.closest("[data-ec-edit]") as HTMLElement | null;
+        if (editBtn) {
+            finExpCatEditId = editBtn.dataset.ecEdit || null;
+            renderFinance(ctx);
+            const nameInput = container.querySelector(".syfe-fin__cattag.is-editing [data-ec-edit-name]") as HTMLInputElement | null;
+            nameInput?.focus();
+            return;
+        }
+        const cancelBtn = t.closest("[data-ec-cancel]") as HTMLElement | null;
+        if (cancelBtn) {
+            finExpCatEditId = null;
+            renderFinance(ctx);
+            return;
+        }
+        const saveBtn = t.closest("[data-ec-save]") as HTMLElement | null;
+        if (saveBtn) {
+            const id = saveBtn.dataset.ecSave || "";
+            const row = saveBtn.closest(".syfe-fin__cattag") as HTMLElement | null;
+            if (!row) return;
+            const icon = (row.querySelector("[data-ec-edit-icon]") as HTMLInputElement | null)?.value || "📦";
+            const name = ((row.querySelector("[data-ec-edit-name]") as HTMLInputElement | null)?.value || "").trim();
+            const keywords = (row.querySelector("[data-ec-edit-kw]") as HTMLInputElement | null)?.value || "";
+            if (!name) {
+                showMessage("分类名称不能为空", 1800, "error");
+                return;
+            }
+            if (EXPENSE_CATEGORIES.some(c => c.name === name) || getFinance().expenseCategories.some(c => c.id !== id && c.name === name)) {
+                showMessage(`分类「${name}」已存在`, 1800, "error");
+                return;
+            }
+            updateFinanceExpenseCategory(plugin, id, {name, icon, keywords});
+            finExpCatEditId = null;
+            renderFinance(ctx);
+            showMessage(`已更新支出分类「${name}」`, 1600, "info");
+            return;
+        }
+        const delBtn = t.closest("[data-ec-del]") as HTMLElement | null;
+        if (delBtn) {
+            const id = delBtn.dataset.ecDel || "";
+            const cat = getFinance().expenseCategories.find(c => c.id === id);
+            if (!cat) return;
+            confirm("删除支出分类", `确定删除自定义支出分类“${cat.name}”？已有流水会保留原分类文字，历史统计不受影响。`, () => {
+                deleteFinanceExpenseCategory(plugin, id);
+                if (finExpCatEditId === id) finExpCatEditId = null;
+                renderFinance(ctx);
+                showMessage(`已删除支出分类「${cat.name}」`, 1600, "info");
+            });
+        }
+    });
+    ecRoot?.addEventListener("keydown", (ev) => {
+        const ke = ev as KeyboardEvent;
+        if (ke.key !== "Enter") return;
+        const target = ev.target as HTMLElement;
+        if (target.closest(".syfe-fin__catmgrform") || target.matches("[data-ec-edit-kw], [data-ec-edit-name], [data-ec-edit-icon]")) {
+            ke.preventDefault();
+            if (target.closest(".syfe-fin__catmgrform")) (ecRoot.querySelector("#syfe-ec-add") as HTMLElement | null)?.click();
+            else (target.closest(".syfe-fin__cattag")?.querySelector("[data-ec-save]") as HTMLElement | null)?.click();
         }
     });
 
@@ -1110,6 +1256,43 @@ function bindFinanceEvents(ctx: ViewCtx): void {
         a.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 5000);
         showMessage(`已导出财务 Excel 月报（7 个工作表）`, 1800, "info");
+    });
+
+    // 导出年度 Excel（当前年份 1-12 月汇总 + 7 个工作表）
+    q("[data-fin-export-xls-year]")?.addEventListener("click", () => {
+        const fin = getFinance();
+        const year = currentMonth.slice(0, 4);
+        const tasks = getTasks();
+        const logs = getTimeLogs();
+        const workByMonth: Record<string, ReturnType<typeof collectMonthWorkEarnings>> = {};
+        const incomeByMonth: Record<string, number> = {};
+        const incomeBreakdowns: Record<string, ReturnType<typeof resolveMonthIncome>> = {};
+        for (let i = 1; i <= 12; i++) {
+            const mk = `${year}-${String(i).padStart(2, "0")}`;
+            const w = collectMonthWorkEarnings(tasks, logs, mk);
+            workByMonth[mk] = w;
+            const b = resolveMonthIncome(fin, mk, w);
+            incomeBreakdowns[mk] = b;
+            incomeByMonth[mk] = b.total;
+        }
+        const xml = buildFinanceYearWorkbook({
+            year: Number(year),
+            finance: fin,
+            workByMonth,
+            incomeByMonth,
+            incomeBreakdowns,
+        });
+        const blob = new Blob([xml], {type: "application/vnd.ms-excel;charset=utf-8"});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = financeYearWorkbookFileName(year);
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+        showMessage(`已导出 ${year} 年度财务 Excel（7 个工作表）`, 1800, "info");
     });
 
     // 复制月报 / 保存为笔记（共用 Markdown 月报）

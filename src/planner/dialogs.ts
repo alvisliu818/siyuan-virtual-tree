@@ -1322,6 +1322,7 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
     body.appendChild(formRow("提醒", checkboxRow("syfe-pl-notify", "阶段结束时显示提示", s.notify)));
     body.appendChild(formRow("", checkboxRow("syfe-pl-sound", "阶段结束时播放提示音", s.sound)));
     body.appendChild(formRow("系统通知", checkboxRow("syfe-pl-reminders", "开启任务 / 习惯 / 倒数日系统通知", s.remindersEnabled)));
+    body.appendChild(formRow("逾期顺延", checkboxRow("syfe-pl-carryover", "每天自动把逾期未完成的待办顺延到今天（保留原截止日）", s.carryOverOverdue)));
     body.appendChild(formRow("", checkboxRow("syfe-pl-overdue", "任务超过计划时段仍未完成时提醒", s.notifyOverdue)));
     body.appendChild(formRow("", checkboxRow("syfe-pl-estimate", "任务累计计时超过预计时长时提醒", s.notifyEstimateExceeded)));
     body.appendChild(formRow("", checkboxRow("syfe-pl-deadlines", "倒数日提前一天 / 当天 / 到点提醒", s.notifyDeadlines)));
@@ -1397,6 +1398,7 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
                 notify: checked(root, "syfe-pl-notify"),
                 sound: checked(root, "syfe-pl-sound"),
                 remindersEnabled: checked(root, "syfe-pl-reminders"),
+                carryOverOverdue: checked(root, "syfe-pl-carryover"),
                 notifyOverdue: checked(root, "syfe-pl-overdue"),
                 notifyEstimateExceeded: checked(root, "syfe-pl-estimate"),
                 notifyDeadlines: checked(root, "syfe-pl-deadlines"),

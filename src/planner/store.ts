@@ -28,6 +28,7 @@ import {
     ExerciseKind,
     FinanceData,
     FinanceEntry,
+    FinanceExpenseCategory,
     FinanceIncomeMode,
     FinanceIncomeSource,
     FinanceKind,
@@ -277,6 +278,7 @@ function sanitizeTask(t: any): Task | null {
         overtimeStart: bool(t.isWorkTask) && Number.isFinite(Number(t.overtimeStart)) && Number(t.overtimeStart) > 0 ? Number(t.overtimeStart) : undefined,
         overtimeMultiplier: bool(t.isWorkTask) && Number.isFinite(Number(t.overtimeMultiplier)) && Number(t.overtimeMultiplier) > 1 ? Number(t.overtimeMultiplier) : undefined,
         kanbanColumnId: typeof t.kanbanColumnId === "string" && t.kanbanColumnId ? t.kanbanColumnId : undefined,
+        carriedOverFrom: isValidKey(t.carriedOverFrom) ? t.carriedOverFrom : undefined,
         order: num(t.order, 0),
         createdAt: num(t.createdAt, Date.now()),
         updatedAt: num(t.updatedAt, Number(t.createdAt) || Date.now()),
@@ -540,7 +542,7 @@ function sanitizeFinance(raw: any): FinanceData {
     const out: FinanceData = {
         version: 1, entries: [], budgets: {}, startingBalance: 0,
         buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
-        manualIncomeSources: [], incomeCategories: [], budgetPlans: {},
+        manualIncomeSources: [], incomeCategories: [], expenseCategories: [], budgetPlans: {},
     };
     if (!raw || typeof raw !== "object") return out;
     const entries: FinanceEntry[] = [];
@@ -669,6 +671,25 @@ function sanitizeFinance(raw: any): FinanceData {
     }
     // 旧数据缺字段 / 空数组时补默认分类；用户删空后刷新也会回到默认集合，与界面兜底一致
     out.incomeCategories = cats.length ? cats : DEFAULT_INCOME_CATEGORIES.slice();
+    if (Array.isArray(raw.expenseCategories)) {
+        const seenNames = new Set<string>();
+        for (const c of raw.expenseCategories) {
+            if (!c || typeof c !== "object") continue;
+            const name = String(c.name || "").trim().slice(0, 30);
+            if (!name || seenNames.has(name)) continue;
+            seenNames.add(name);
+            out.expenseCategories.push({
+                id: typeof c.id === "string" && c.id ? c.id.slice(0, 60) : newId("fec"),
+                name,
+                icon: String(c.icon || "📦").trim().slice(0, 8) || "📦",
+                keywords: Array.isArray(c.keywords)
+                    ? Array.from(new Set(c.keywords.map((k: any) => String(k || "").trim().toLowerCase()).filter(Boolean))).slice(0, 30) as string[]
+                    : [name.toLowerCase()],
+                createdAt: num(c.createdAt, Date.now()),
+            });
+            if (out.expenseCategories.length >= 50) break;
+        }
+    }
     if (raw.budgetPlans && typeof raw.budgetPlans === "object") {
         for (const k of Object.keys(raw.budgetPlans)) {
             if (!/^\d{4}-\d{2}$/.test(k)) continue;
@@ -928,6 +949,7 @@ function sanitize(raw: any): PlannerData {
             notifyEstimateExceeded: bool(settings.notifyEstimateExceeded, def.settings.notifyEstimateExceeded),
             notifyDeadlines: bool(settings.notifyDeadlines, def.settings.notifyDeadlines),
             reminderLeadMinutes: Math.min(120, Math.max(0, Math.round(num(settings.reminderLeadMinutes, def.settings.reminderLeadMinutes)))),
+            carryOverOverdue: settings.carryOverOverdue !== false,
             pomodoro: {
                 focus: Math.max(1, Math.round(num(pom.focus, def.settings.pomodoro.focus))),
                 short: Math.max(1, Math.round(num(pom.short, def.settings.pomodoro.short))),
@@ -1222,6 +1244,51 @@ export function getTasks(): Task[] {
 /** 未完成的任务/待办 */
 export function openTasks(): Task[] {
     return cached.tasks.filter(t => t.status !== "done");
+}
+
+// ==== 逾期任务顺延（Momentum carryOverOverdue）====
+let lastCarryOverDate = "";
+
+/**
+ * 把未完成（todo）且截止日早于今天的任务顺延到今天。
+ * - 与今天已有同名任务（如重复任务已生成下一期）时跳过，避免重复；
+ * - 保留原截止日到 carriedOverFrom，并保留计划时段；
+ * - manual=true 时忽略「自动顺延」设置（工具栏按钮显式触发）。
+ */
+export function carryOverOverdueTasks(p: IPlannerPlugin, opts: {manual?: boolean; today?: string} = {}): number {
+    const today = opts.today || todayKey();
+    if (!opts.manual && cached.settings.carryOverOverdue === false) return 0;
+    const todayTitles = new Set(
+        cached.tasks.filter(t => t.due === today).map(t => (t.title || "").trim()).filter(Boolean),
+    );
+    const candidates = cached.tasks.filter(t =>
+        t.status === "todo"
+        && !!t.due
+        && t.due < today
+        && !todayTitles.has((t.title || "").trim()),
+    );
+    if (!candidates.length) return 0;
+    mutate(() => {
+        for (const t of candidates) {
+            t.carriedOverFrom = t.due;
+            t.due = today;
+            t.updatedAt = Date.now();
+        }
+    }, {kind: "task-carry-over", id: today});
+    return candidates.length;
+}
+
+/** 自动顺延：每个自然日只跑一次，忽略设置关闭的情况 */
+export function maybeCarryOverOverdue(p: IPlannerPlugin): number {
+    const today = todayKey();
+    if (cached.settings.carryOverOverdue === false) return 0;
+    if (lastCarryOverDate === today) return 0;
+    lastCarryOverDate = today;
+    return carryOverOverdueTasks(p, {today});
+}
+
+export function resetCarryOverDayForTest(): void {
+    lastCarryOverDate = "";
 }
 
 export function getTask(id: string): Task | undefined {
@@ -1861,7 +1928,7 @@ export function getFinance(): FinanceData {
         cached.finance = {
             version: 1, entries: [], budgets: {}, startingBalance: 0,
             buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
-            manualIncomeSources: [], incomeCategories: DEFAULT_INCOME_CATEGORIES.slice(), budgetPlans: {},
+            manualIncomeSources: [], incomeCategories: DEFAULT_INCOME_CATEGORIES.slice(), expenseCategories: [], budgetPlans: {},
         };
     }
     if (!Array.isArray(cached.finance.buckets)) cached.finance.buckets = createDefaultSavingsBuckets();
@@ -2031,6 +2098,65 @@ export function addFinanceIncomeCategory(p: IPlannerPlugin, name: string): boole
         if (!finance.incomeCategories.includes(clean)) finance.incomeCategories.push(clean);
     }, {kind: "finance-income-category-add", id: clean});
     return true;
+}
+
+// ==== 自定义支出分类（Momentum FinanceTracker ExpenseCategories）====
+
+export function addFinanceExpenseCategory(
+    p: IPlannerPlugin,
+    input: {name: string; icon?: string; keywords?: string[] | string},
+): FinanceExpenseCategory | null {
+    const name = String(input.name || "").trim().slice(0, 30);
+    if (!name) return null;
+    const f = getFinance();
+    if (f.expenseCategories.some(c => c.name === name)) return null;
+    const rawKeywords = Array.isArray(input.keywords)
+        ? input.keywords
+        : String(input.keywords || "").split(/[,，\s]+/);
+    const keywords = Array.from(new Set(rawKeywords.map(k => String(k || "").trim().toLowerCase()).filter(Boolean))).slice(0, 30);
+    const cat: FinanceExpenseCategory = {
+        id: newId("fec"),
+        name,
+        icon: String(input.icon || "📦").trim().slice(0, 8) || "📦",
+        keywords: keywords.length ? keywords : [name.toLowerCase()],
+        createdAt: Date.now(),
+    };
+    mutate(() => {
+        getFinance().expenseCategories.push(cat);
+    }, {kind: "finance-expense-category-add", id: cat.id});
+    return cat;
+}
+
+export function updateFinanceExpenseCategory(
+    p: IPlannerPlugin,
+    id: string,
+    patch: {name?: string; icon?: string; keywords?: string[] | string},
+): void {
+    mutate(() => {
+        const cat = getFinance().expenseCategories.find(c => c.id === id);
+        if (!cat) return;
+        if (patch.name !== undefined) {
+            const name = String(patch.name || "").trim().slice(0, 30);
+            if (name) cat.name = name;
+        }
+        if (patch.icon !== undefined) {
+            cat.icon = String(patch.icon || "📦").trim().slice(0, 8) || "📦";
+        }
+        if (patch.keywords !== undefined) {
+            const raw = Array.isArray(patch.keywords)
+                ? patch.keywords
+                : String(patch.keywords || "").split(/[,，\s]+/);
+            const keywords = Array.from(new Set(raw.map(k => String(k || "").trim().toLowerCase()).filter(Boolean))).slice(0, 30);
+            cat.keywords = keywords.length ? keywords : [cat.name.toLowerCase()];
+        }
+    }, {kind: "finance-expense-category-update", id});
+}
+
+export function deleteFinanceExpenseCategory(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const f = getFinance();
+        f.expenseCategories = f.expenseCategories.filter(c => c.id !== id);
+    }, {kind: "finance-expense-category-delete", id});
 }
 
 export function deleteFinanceIncomeCategory(p: IPlannerPlugin, name: string): void {

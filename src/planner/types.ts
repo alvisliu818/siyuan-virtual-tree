@@ -154,6 +154,8 @@ export interface Task {
     overtimeMultiplier?: number;
     /** 停放在无状态自由看板列中的列 id（Momentum worklife 自定义看板） */
     kanbanColumnId?: string;
+    /** 逾期自动/手动顺延前的原截止日（Momentum carryOverOverdue 的 carriedOverFrom） */
+    carriedOverFrom?: DateKey;
     order: number;
     createdAt: number;
     updatedAt: number;
@@ -336,6 +338,8 @@ export interface PlannerSettings {
     notifyDeadlines: boolean;
     /** 计划开始前提前多少分钟提醒（0 = 到点提醒，配合 due + scheduledTime 使用） */
     reminderLeadMinutes: number;
+    /** Momentum carryOverOverdue：每天自动把逾期未完成的 todo 任务截止日顺延到今天（默认开启） */
+    carryOverOverdue: boolean;
     /** 结束是否响铃(WebAudio 合成音,不带资源文件) */
     sound: boolean;
     /** 一周的第一天:0=周日 1=周一 */
@@ -361,6 +365,15 @@ export type FinanceIncomeMode = "plan" | "fact" | "manual";
 
 /** 工作收入分析的默认收入分类（用户可在分析面板里增删） */
 export const DEFAULT_INCOME_CATEGORIES = ["工资", "奖金", "兼职", "理财", "红包", "其他"];
+
+/** 用户自定义支出分类（Momentum FinanceTracker ExpenseCategories 按功能并入） */
+export interface FinanceExpenseCategory {
+    id: string;
+    name: string;
+    icon: string;
+    keywords: string[];
+    createdAt: number;
+}
 
 /** 一笔收支记录（Momentum Finances 按功能并入规划器） */
 export interface FinanceEntry {
@@ -455,6 +468,8 @@ export interface FinanceData {
     /** 工作收入分析：手动额外收入来源与收入分类（Momentum FinancialAnalytics） */
     manualIncomeSources: FinanceIncomeSource[];
     incomeCategories: string[];
+    /** 用户自定义支出分类（内置支出分类仍在视图内定义） */
+    expenseCategories: FinanceExpenseCategory[];
     /** YYYY-MM -> 月度预算分配计划（Momentum FinanceTracker Budget tab） */
     budgetPlans: Record<string, MonthBudgetPlan>;
 }
@@ -703,6 +718,7 @@ export const DEFAULT_SETTINGS: PlannerSettings = {
     notifyEstimateExceeded: true,
     notifyDeadlines: true,
     reminderLeadMinutes: 0,
+    carryOverOverdue: true,
     sound: true,
     weekStart: 1,
     heatmapWeeks: 15,
@@ -735,7 +751,7 @@ export function createDefaultData(): PlannerData {
         finance: {
             version: 1, entries: [], budgets: {}, startingBalance: 0,
             buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
-            manualIncomeSources: [], incomeCategories: DEFAULT_INCOME_CATEGORIES.slice(), budgetPlans: {},
+            manualIncomeSources: [], incomeCategories: DEFAULT_INCOME_CATEGORIES.slice(), expenseCategories: [], budgetPlans: {},
         },
         fitness: createDefaultFitnessData(),
         nutrition: createDefaultNutritionData(),
