@@ -16,14 +16,45 @@ export interface LineChartOptions {
     height?: number;
     color?: string;
     area?: boolean;
+    smooth?: boolean;
+    gradient?: boolean;
     unit?: string;
+    goal?: number;
+    goalLabel?: string;
     valueFormat?: (value: number) => string;
+}
+
+let chartUid = 0;
+function nextChartId(prefix: string): string {
+    chartUid = (chartUid + 1) % 1000000;
+    return `${prefix}-${chartUid}`;
 }
 
 function fmtNumber(n: number, opts?: LineChartOptions): string {
     if (opts?.valueFormat) return opts.valueFormat(n);
     const rounded = Math.round(n * 10) / 10;
     return `${rounded}${opts?.unit || ""}`;
+}
+
+interface XYPoint {x: number; y: number}
+
+/** 用 Catmull-Rom 转三次贝塞尔生成平滑折线路径（与 Momentum 面积图一致的手感）。 */
+function smoothSvgPath(pts: XYPoint[]): string {
+    if (!pts.length) return "";
+    if (pts.length === 1) return `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+    let d = `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+        const p0 = pts[Math.max(0, i - 1)];
+        const p1 = pts[i];
+        const p2 = pts[i + 1];
+        const p3 = pts[Math.min(pts.length - 1, i + 2)];
+        const c1x = p1.x + (p2.x - p0.x) / 6;
+        const c1y = p1.y + (p2.y - p0.y) / 6;
+        const c2x = p2.x - (p3.x - p1.x) / 6;
+        const c2y = p2.y - (p3.y - p1.y) / 6;
+        d += ` C ${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+    }
+    return d;
 }
 
 export function lineChartSVG(points: ChartPoint[], opts: LineChartOptions = {}): string {
@@ -40,16 +71,30 @@ export function lineChartSVG(points: ChartPoint[], opts: LineChartOptions = {}):
     const padB = 22;
     const innerW = width - padL - padR;
     const innerH = height - padT - padB;
-    const min = Math.min(...vals);
-    const max = Math.max(...vals);
-    const span = max - min || 1;
-    const y = (v: number) => padT + innerH - ((v - min) / span) * innerH;
+    let min = Math.min(...vals);
+    let max = Math.max(...vals);
+    if (opts.goal !== undefined && Number.isFinite(opts.goal)) {
+        min = Math.min(min, opts.goal);
+        max = Math.max(max, opts.goal);
+    }
+    if (min === max) { min -= 1; max += 1; }
+    const padSpan = (max - min) * 0.08;
+    const yMin = min - padSpan;
+    const yMax = max + padSpan;
+    const span = yMax - yMin || 1;
+    const y = (v: number) => padT + innerH - ((v - yMin) / span) * innerH;
     const x = (i: number) => padL + (points.length <= 1 ? innerW / 2 : (i / (points.length - 1)) * innerW);
     const valid = points.map((p, i) => ({...p, i})).filter((p): p is ChartPoint & {i: number; value: number} => p.value !== null && Number.isFinite(p.value));
-    const line = valid.map(p => `${x(p.i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
-    const area = valid.length
-        ? `M ${x(valid[0].i).toFixed(1)},${(padT + innerH).toFixed(1)} ` + valid.map(p => `L ${x(p.i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ") + ` L ${x(valid[valid.length - 1].i).toFixed(1)},${(padT + innerH).toFixed(1)} Z`
-        : "";
+    const xy = valid.map(p => ({x: x(p.i), y: y(p.value)}));
+    const line = xy.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const smooth = !!opts.smooth;
+    const baseline = (padT + innerH).toFixed(1);
+    const linePath = smooth ? smoothSvgPath(xy) : "";
+    const area = smooth && xy.length
+        ? `${linePath} L ${xy[xy.length - 1].x.toFixed(1)},${baseline} L ${xy[0].x.toFixed(1)},${baseline} Z`
+        : xy.length
+            ? `M ${xy[0].x.toFixed(1)},${baseline} ` + xy.map(p => `L ${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ") + ` L ${xy[xy.length - 1].x.toFixed(1)},${baseline} Z`
+            : "";
     const grid = [0, 0.5, 1].map(r => {
         const gy = padT + innerH * r;
         return `<line class="syfe-chart-grid" x1="${padL}" y1="${gy.toFixed(1)}" x2="${width - padR}" y2="${gy.toFixed(1)}"></line>`;
@@ -57,16 +102,30 @@ export function lineChartSVG(points: ChartPoint[], opts: LineChartOptions = {}):
     const dots = valid.map(p => `<circle class="syfe-chart-dot" cx="${x(p.i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3"><title>${esc(p.label)} ${esc(fmtNumber(p.value, opts))}</title></circle>`).join("");
     const labels = points.length
         ? `<text class="syfe-chart-axis" x="${padL}" y="${height - 5}">${esc(points[0].label)}</text>
-           <text class="syfe-chart-axis syfe-chart-axis--end" x="${width - padR}" y="${height - 5}">${esc(points[points.length - 1].label)}</text>`
+           <text class="syfe-chart-axis syfe-chart-axis--end" x="${width - padR}" y="${height - 5}" text-anchor="end">${esc(points[points.length - 1].label)}</text>`
         : "";
     const minLabel = `<text class="syfe-chart-axis" x="2" y="${(padT + innerH).toFixed(1)}">${esc(fmtNumber(min, opts))}</text>`;
     const maxLabel = `<text class="syfe-chart-axis" x="2" y="${(padT + 9).toFixed(1)}">${esc(fmtNumber(max, opts))}</text>`;
-    return `<svg class="syfe-chart syfe-chart--line" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img">
-        ${grid}${minLabel}${maxLabel}
-        ${opts.area !== false ? `<path class="syfe-chart-area" d="${area}" fill="${color}" opacity="0.14"></path>` : ""}
-        <polyline class="syfe-chart-line" points="${line}" fill="none" stroke="${color}" stroke-width="2"></polyline>
+    const gradId = nextChartId("syfe-line-grad");
+    const useGradient = !!opts.gradient;
+    const areaFill = useGradient ? `url(#${gradId})` : color;
+    const defs = useGradient ? `<defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${esc(color)}" stop-opacity="0.34"></stop><stop offset="60%" stop-color="${esc(color)}" stop-opacity="0.12"></stop><stop offset="100%" stop-color="${esc(color)}" stop-opacity="0.01"></stop></linearGradient></defs>` : "";
+    const goalLine = opts.goal !== undefined && Number.isFinite(opts.goal)
+        ? `<line class="syfe-chart-goal" x1="${padL}" y1="${y(opts.goal).toFixed(1)}" x2="${width - padR}" y2="${y(opts.goal).toFixed(1)}" stroke-dasharray="4 3" stroke="#e8590c" stroke-width="1.2" opacity="0.75"><title>${esc(opts.goalLabel || `目标 ${fmtNumber(opts.goal, opts)}`)}</title></line>`
+        : "";
+    const stroke = smooth
+        ? `<path class="syfe-chart-line" d="${linePath}" fill="none" stroke="${esc(color)}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>`
+        : `<polyline class="syfe-chart-line" points="${line}" fill="none" stroke="${esc(color)}" stroke-width="2"></polyline>`;
+    return `<svg class="syfe-chart syfe-chart--line${smooth ? " syfe-chart--smooth" : ""}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img">
+        ${defs}${grid}${minLabel}${maxLabel}${goalLine}
+        ${opts.area !== false ? `<path class="syfe-chart-area" d="${area}" fill="${esc(areaFill)}" ${useGradient ? "" : `opacity="0.14"`}></path>` : ""}
+        ${stroke}
         ${dots}${labels}
     </svg>`;
+}
+
+export function areaChartSVG(points: ChartPoint[], opts: LineChartOptions = {}): string {
+    return lineChartSVG(points, {smooth: true, gradient: true, area: true, ...opts});
 }
 
 export interface BarChartOptions {
@@ -74,6 +133,9 @@ export interface BarChartOptions {
     height?: number;
     color?: string;
     unit?: string;
+    negativeColor?: string;
+    showValues?: boolean;
+    valueFormat?: (value: number) => string;
     colorFor?: (point: ChartPoint, index: number) => string | undefined;
 }
 
@@ -81,27 +143,152 @@ export function barChartSVG(points: ChartPoint[], opts: BarChartOptions = {}): s
     const width = opts.width || 360;
     const height = opts.height || 150;
     const color = opts.color || "var(--b3-theme-primary, #4c8bff)";
-    const max = Math.max(1, ...points.map(p => p.value || 0));
+    const vals = points.map(p => Number.isFinite(p.value as number) ? Number(p.value) : 0);
+    const max = Math.max(0, ...vals);
+    const min = Math.min(0, ...vals);
+    const span = (max - min) || 1;
     const padL = 8;
     const padR = 8;
-    const padT = 14;
+    const padT = opts.showValues ? 18 : 14;
     const padB = 22;
     const innerW = width - padL - padR;
     const innerH = height - padT - padB;
     const gap = points.length > 16 ? 2 : 5;
     const bw = Math.max(3, (innerW - gap * Math.max(0, points.length - 1)) / Math.max(1, points.length));
+    const zeroY = padT + innerH - ((0 - min) / span) * innerH;
+    const scale = (v: number) => (Math.abs(v) / span) * innerH;
     const bars = points.map((p, i) => {
-        const v = Math.max(0, p.value || 0);
-        const h = v > 0 ? Math.max(2, (v / max) * innerH) : 0;
+        const v = Number.isFinite(p.value as number) ? Number(p.value) : 0;
+        const h = v !== 0 ? Math.max(2, scale(v)) : 0;
         const x = padL + i * (bw + gap);
-        const y = padT + innerH - h;
-        const fill = opts.colorFor?.(p, i) || color;
+        const y = v >= 0 ? zeroY - h : zeroY;
+        const fill = opts.colorFor?.(p, i) || (v < 0 ? (opts.negativeColor || "#e03131") : color);
         const labelEvery = points.length > 14 ? Math.ceil(points.length / 7) : 1;
         const label = i % labelEvery === 0 ? `<text class="syfe-chart-axis" x="${(x + bw / 2).toFixed(1)}" y="${height - 5}" text-anchor="middle">${esc(p.label)}</text>` : "";
-        return `<g><rect class="syfe-chart-bar" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${esc(fill)}"><title>${esc(p.label)} ${esc(Math.round(v * 10) / 10)}${esc(opts.unit || "")}</title></rect>${label}</g>`;
+        const valueText = opts.valueFormat ? opts.valueFormat(v) : `${Math.round(v * 10) / 10}${opts.unit || ""}`;
+        const valueLabel = opts.showValues
+            ? `<text class="syfe-chart-value" x="${(x + bw / 2).toFixed(1)}" y="${(v >= 0 ? y - 4 : y + h + 11).toFixed(1)}" text-anchor="middle">${esc(valueText)}</text>`
+            : "";
+        return `<g><rect class="syfe-chart-bar${v < 0 ? " is-negative" : ""}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${esc(fill)}"><title>${esc(p.label)} ${esc(valueText)}</title></rect>${valueLabel}${label}</g>`;
     }).join("");
+    const zeroLine = min < 0 ? `<line class="syfe-chart-zero" x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${width - padR}" y2="${zeroY.toFixed(1)}"></line>` : "";
     return `<svg class="syfe-chart syfe-chart--bar" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img">
-        <line class="syfe-chart-grid" x1="${padL}" y1="${padT + innerH}" x2="${width - padR}" y2="${padT + innerH}"></line>${bars}</svg>`;
+        <line class="syfe-chart-grid" x1="${padL}" y1="${padT + innerH}" x2="${width - padR}" y2="${padT + innerH}"></line>${zeroLine}${bars}</svg>`;
+}
+
+export interface MultiLineSeries {
+    name: string;
+    color: string;
+    points: ChartPoint[];
+    /** 单条序列是否填充面积（默认继承 opts.area） */
+    area?: boolean;
+}
+
+export interface MultiLineOptions {
+    width?: number;
+    height?: number;
+    area?: boolean;
+    smooth?: boolean;
+    unit?: string;
+    showLegend?: boolean;
+    valueFormat?: (value: number) => string;
+}
+
+/** 多条折线共享坐标轴（对齐 Momentum 的净值趋势：结余 / 收入 / 支出 / 储蓄多线）。 */
+export function multiLineChartSVG(series: MultiLineSeries[], opts: MultiLineOptions = {}): string {
+    const width = opts.width || 560;
+    const height = opts.height || 160;
+    const list = series.filter(s => s.points && s.points.length);
+    if (!list.length) return `<div class="syfe-chart-empty">暂无数据</div>`;
+    const allVals = list.flatMap(s => s.points.map(p => p.value)).filter((v): v is number => v !== null && Number.isFinite(v));
+    if (!allVals.length) return `<div class="syfe-chart-empty">暂无数据</div>`;
+    const padL = 38, padR = 12, padT = 12, padB = 22;
+    const innerW = width - padL - padR;
+    const innerH = height - padT - padB;
+    let min = Math.min(...allVals), max = Math.max(...allVals);
+    if (min === max) { min -= 1; max += 1; }
+    const pad = (max - min) * 0.08;
+    const yMin = min - pad, yMax = max + pad;
+    const span = yMax - yMin || 1;
+    const len = Math.max(...list.map(s => s.points.length));
+    const x = (i: number) => padL + (len <= 1 ? innerW / 2 : (i / (len - 1)) * innerW);
+    const y = (v: number) => padT + innerH - ((v - yMin) / span) * innerH;
+    const grid = [0, 0.5, 1].map(r => {
+        const gy = padT + innerH * r;
+        return `<line class="syfe-chart-grid" x1="${padL}" y1="${gy.toFixed(1)}" x2="${width - padR}" y2="${gy.toFixed(1)}"></line>`;
+    }).join("");
+    const fmt = (n: number) => opts.valueFormat ? opts.valueFormat(n) : `${Math.round(n * 10) / 10}${opts.unit || ""}`;
+    const paths = list.map(s => {
+        const valid = s.points.map((p, i) => ({...p, i})).filter((p): p is ChartPoint & {i: number; value: number} => p.value !== null && Number.isFinite(p.value));
+        const xy = valid.map(p => ({x: x(p.i), y: y(p.value)}));
+        if (!xy.length) return "";
+        const useArea = s.area !== undefined ? s.area : !!opts.area;
+        const linePath = opts.smooth || useArea ? smoothSvgPath(xy) : "";
+        const poly = xy.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+        const stroke = opts.smooth || useArea
+            ? `<path class="syfe-chart-line" d="${linePath}" fill="none" stroke="${esc(s.color)}" stroke-width="2" stroke-linecap="round"></path>`
+            : `<polyline class="syfe-chart-line" points="${poly}" fill="none" stroke="${esc(s.color)}" stroke-width="2"></polyline>`;
+        const baseY = (padT + innerH).toFixed(1);
+        const lineD = linePath || `M ${xy[0].x.toFixed(1)},${baseY} ${xy.map(p => `L ${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}`;
+        const areaD = linePath
+            ? `${linePath} L ${xy[xy.length - 1].x.toFixed(1)},${baseY} L ${xy[0].x.toFixed(1)},${baseY} Z`
+            : `${lineD} L ${xy[xy.length - 1].x.toFixed(1)},${baseY} Z`;
+        const gradId = nextChartId("syfe-mline-grad");
+        const area = useArea && xy.length
+            ? `<defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${esc(s.color)}" stop-opacity="0.20"></stop><stop offset="100%" stop-color="${esc(s.color)}" stop-opacity="0.01"></stop></linearGradient></defs><path class="syfe-chart-area" d="${areaD}" fill="url(#${gradId})"></path>`
+            : "";
+        const dots = valid.map(p => `<circle class="syfe-chart-dot" cx="${x(p.i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="2.5" fill="${esc(s.color)}"><title>${esc(s.name)} · ${esc(p.label)} ${esc(fmt(p.value))}</title></circle>`).join("");
+        return `${area}${stroke}${dots}`;
+    }).join("");
+    const labels = list[0].points.length
+        ? `<text class="syfe-chart-axis" x="${padL}" y="${height - 5}">${esc(list[0].points[0].label)}</text>
+           <text class="syfe-chart-axis" x="${width - padR}" y="${height - 5}" text-anchor="end">${esc(list[0].points[list[0].points.length - 1].label)}</text>`
+        : "";
+    const legend = (opts.showLegend !== false)
+        ? `<div class="syfe-chart-legend">${list.map(s => `<span class="syfe-chart-legend__item"><i style="background:${esc(s.color)}"></i>${esc(s.name)}</span>`).join("")}</div>`
+        : "";
+    return `<div class="syfe-chart-multi">
+        <svg class="syfe-chart syfe-chart--line" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img">
+            ${grid}<text class="syfe-chart-axis" x="2" y="${(padT + innerH).toFixed(1)}">${esc(fmt(min))}</text><text class="syfe-chart-axis" x="2" y="${(padT + 9).toFixed(1)}">${esc(fmt(max))}</text>${paths}${labels}
+        </svg>${legend}</div>`;
+}
+
+export interface StackedBarSeries {
+    name: string;
+    color: string;
+    values: number[];
+}
+
+/** 堆叠柱状图：用于多月收入/支出构成对比。 */
+export function stackedBarChartSVG(labels: string[], series: StackedBarSeries[], opts: {width?: number; height?: number; showLegend?: boolean; unit?: string} = {}): string {
+    const width = opts.width || 420;
+    const height = opts.height || 160;
+    const list = series.filter(s => s.values?.length);
+    if (!list.length || !labels.length) return `<div class="syfe-chart-empty">暂无数据</div>`;
+    const totals = labels.map((_, i) => list.reduce((sum, s) => sum + Math.max(0, Number(s.values[i]) || 0), 0));
+    const max = Math.max(1, ...totals);
+    const padL = 8, padR = 8, padT = 12, padB = 22;
+    const innerW = width - padL - padR;
+    const innerH = height - padT - padB;
+    const gap = labels.length > 12 ? 2 : 6;
+    const bw = Math.max(4, (innerW - gap * Math.max(0, labels.length - 1)) / Math.max(1, labels.length));
+    const labelEvery = labels.length > 12 ? Math.ceil(labels.length / 7) : 1;
+    const groups = labels.map((label, i) => {
+        let acc = 0;
+        const x = padL + i * (bw + gap);
+        const rects = list.map(s => {
+            const v = Math.max(0, Number(s.values[i]) || 0);
+            if (!v) return "";
+            const h = (v / max) * innerH;
+            const y = padT + innerH - acc - h;
+            acc += h;
+            return `<rect class="syfe-chart-bar" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" fill="${esc(s.color)}"><title>${esc(label)} · ${esc(s.name)} ${esc(Math.round(v * 10) / 10)}${esc(opts.unit || "")}</title></rect>`;
+        }).join("");
+        const axis = i % labelEvery === 0 ? `<text class="syfe-chart-axis" x="${(x + bw / 2).toFixed(1)}" y="${height - 5}" text-anchor="middle">${esc(label)}</text>` : "";
+        return `<g>${rects}${axis}</g>`;
+    }).join("");
+    const legend = opts.showLegend !== false ? `<div class="syfe-chart-legend">${list.map(s => `<span class="syfe-chart-legend__item"><i style="background:${esc(s.color)}"></i>${esc(s.name)}</span>`).join("")}</div>` : "";
+    return `<div class="syfe-chart-stacked"><svg class="syfe-chart syfe-chart--bar" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img"><line class="syfe-chart-grid" x1="${padL}" y1="${padT + innerH}" x2="${width - padR}" y2="${padT + innerH}"></line>${groups}</svg>${legend}</div>`;
 }
 
 export interface HorizontalBarRow {

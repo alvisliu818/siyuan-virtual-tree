@@ -18,7 +18,21 @@ import {
     type DailyLogEntry,
     type CheckinKey,
 } from "../utils/daily-log";
-import {barChartSVG, lineChartSVG} from "../utils/charts";
+import {
+    areaChartSVG,
+    barChartSVG,
+    clockProgressSVG,
+    donutChartSVG,
+    donutLegendHTML,
+    heatmapGridHTML,
+    horizontalBarsSVG,
+    lineChartSVG,
+    radarChartSVG,
+    ringProgressSVG,
+    scatterChartSVG,
+    sparklineSVG,
+    treemapHTML,
+} from "../utils/charts";
 
 const RANGE_OPTIONS = [7, 14, 30] as const;
 
@@ -68,7 +82,24 @@ function pointText(n: number, metric: ChartMetric): string {
     return metric === "weight" || metric === "sleepHours" ? String(Math.round(n * 10) / 10) : String(Math.round(n));
 }
 
-type ChartStyle = "line" | "area" | "bar";
+type ChartStyle = "line" | "area" | "bar" | "hbar" | "donut" | "ring" | "clock" | "radar" | "scatter" | "treemap" | "heatmap" | "sparkline";
+
+const CHART_STYLE_LABELS: Array<{key: ChartStyle; label: string}> = [
+    {key: "line", label: "折线"},
+    {key: "area", label: "面积"},
+    {key: "bar", label: "柱状"},
+    {key: "hbar", label: "横向条"},
+    {key: "donut", label: "环形"},
+    {key: "ring", label: "进度环"},
+    {key: "clock", label: "时钟"},
+    {key: "radar", label: "雷达"},
+    {key: "scatter", label: "散点"},
+    {key: "treemap", label: "矩形树图"},
+    {key: "heatmap", label: "热力"},
+    {key: "sparkline", label: "迷你线"},
+];
+
+const CHART_PALETTE = ["var(--b3-theme-primary, #4c8bff)", "#2f9e44", "#f08c00", "#e03131", "#9c36b5", "#0c8599", "#868e96", "#5c7cfa"];
 
 function metricTrend(
     series: SeriesCell[],
@@ -82,21 +113,57 @@ function metricTrend(
         .map((cell, i) => ({i, date: cell.date, value: metricValue(cell, metric)}))
         .filter((p): p is {i: number; date: string; value: number} =>
             p.value !== null && (metric === "weight" || metric === "sleepHours" || p.value > 0));
-    if (points.length < 2) {
-        return `<div class="syfe-dlog__chart-cell"><div class="syfe-dlog__chart-head"><span>${meta.label}趋势</span></div><div class="syfe-dlog__chart-empty">再记录 1 次${meta.label}，就能看到趋势。</div></div>`;
+    const allowSingle = style === "donut" || style === "ring" || style === "clock" || style === "treemap" || style === "heatmap";
+    if (points.length < (allowSingle ? 1 : 2)) {
+        return `<div class="syfe-dlog__chart-cell"><div class="syfe-dlog__chart-head"><span>${meta.label}趋势</span></div><div class="syfe-dlog__chart-empty">再记录 ${allowSingle ? 0 : 1} 次${meta.label}，就能看到趋势。</div></div>`;
     }
     const values = points.map(p => p.value);
     const min = metric === "weight" || metric === "sleepHours" ? Math.min(...values) : 0;
     const max = Math.max(...values);
+    const latest = values[values.length - 1];
+    const color = "var(--b3-theme-primary, #4c8bff)";
     const chartPoints = series.map(cell => ({
         label: cell.date.slice(5),
         value: metricValue(cell, metric),
     }));
+    const validChartPoints = points.map(p => ({label: p.date.slice(5), value: p.value}));
+    const chartWidth = Math.max(260, width);
     const chartHeight = Math.max(110, Math.min(220, height));
-    const svg = style === "bar"
-        ? barChartSVG(chartPoints, {width: Math.max(260, width), height: chartHeight, color: "var(--b3-theme-primary, #4c8bff)", unit: ` ${meta.unit}`})
-        : lineChartSVG(chartPoints, {width: Math.max(260, width), height: chartHeight, color: "var(--b3-theme-primary, #4c8bff)", area: style === "area", unit: ` ${meta.unit}`});
-    return `<div class="syfe-dlog__chart-cell"><div class="syfe-dlog__chart-head"><span>${meta.label}趋势 · ${style === "bar" ? "柱状" : style === "area" ? "面积" : "折线"}</span><span>${pointText(min, metric)}–${pointText(max, metric)} ${meta.unit}</span></div>${svg}</div>`;
+    const recent = validChartPoints.slice(-8);
+    let body = "";
+    if (style === "bar") {
+        body = barChartSVG(chartPoints, {width: chartWidth, height: chartHeight, color, unit: ` ${meta.unit}`, showValues: validChartPoints.length <= 12});
+    } else if (style === "area") {
+        body = areaChartSVG(chartPoints, {width: chartWidth, height: chartHeight, color, unit: ` ${meta.unit}`});
+    } else if (style === "line") {
+        body = lineChartSVG(chartPoints, {width: chartWidth, height: chartHeight, color, area: false, unit: ` ${meta.unit}`});
+    } else if (style === "hbar") {
+        body = horizontalBarsSVG(recent.slice(-10).map((p, i) => ({label: p.label, value: p.value, color: CHART_PALETTE[i % CHART_PALETTE.length]})), {unit: ` ${meta.unit}`});
+    } else if (style === "donut") {
+        const segs = recent.map((p, i) => ({label: p.label, value: p.value, color: CHART_PALETTE[i % CHART_PALETTE.length]}));
+        body = `<div class="syfe-dlog__chart-pair">${donutChartSVG(segs, {size: 132, thickness: 18, centerLabel: pointText(latest, metric), centerSub: meta.unit})}${donutLegendHTML(segs)}</div>`;
+    } else if (style === "ring") {
+        body = ringProgressSVG(latest, {size: 132, thickness: 11, max: Math.max(1, max), color, label: pointText(latest, metric), sub: meta.unit});
+    } else if (style === "clock") {
+        let h = 0, m = 0;
+        if (metric === "exerciseMin" || metric === "studyMin") { h = Math.floor(latest / 60); m = Math.round(latest % 60); }
+        else if (metric === "sleepHours") { h = Math.floor(latest); m = Math.round((latest - h) * 60); }
+        else { const frac = Math.max(0, Math.min(1, latest / Math.max(1, max))); const mins = Math.round(frac * 1440); h = Math.floor(mins / 60); m = mins % 60; }
+        body = clockProgressSVG(h, m, {size: 132, color, label: `${pointText(latest, metric)} ${meta.unit}`, sub: metric === "exerciseMin" || metric === "studyMin" || metric === "sleepHours" ? "时长" : "占最大值比例"});
+    } else if (style === "radar") {
+        const axes = recent.slice(-6).map(p => ({label: p.label, value: max > 0 ? Math.max(0, Math.min(1, p.value / max)) : 0}));
+        body = radarChartSVG(axes, {size: 196, color});
+    } else if (style === "scatter") {
+        body = scatterChartSVG(points.map((p, i) => ({x: i + 1, y: p.value, label: p.date})), {width: chartWidth, height: chartHeight, color, xLabel: "序号", yLabel: meta.unit});
+    } else if (style === "treemap") {
+        body = treemapHTML(recent.map((p, i) => ({label: p.label, value: p.value, color: CHART_PALETTE[i % CHART_PALETTE.length]})), {height: 150});
+    } else if (style === "heatmap") {
+        body = heatmapGridHTML(points.map(p => ({label: p.date, value: p.value})), {color, columns: Math.min(12, Math.max(4, points.length))});
+    } else if (style === "sparkline") {
+        body = `<div class="syfe-dlog__sparkwrap">${sparklineSVG(values, {width: 260, height: 56, color})}<span>${pointText(min, metric)} – ${pointText(max, metric)} ${meta.unit}</span></div>`;
+    }
+    const styleLabel = CHART_STYLE_LABELS.find(s => s.key === style)?.label || "折线";
+    return `<div class="syfe-dlog__chart-cell"><div class="syfe-dlog__chart-head"><span>${meta.label}趋势 · ${styleLabel}</span><span>${pointText(min, metric)}–${pointText(max, metric)} ${meta.unit}</span></div>${body}</div>`;
 }
 
 export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): void {
@@ -136,9 +203,7 @@ export function openDailyLogDialog(plugin: Plugin | any, initialDate?: string): 
                 ${CHART_METRICS.map(m => `<button class="b3-button b3-button--text" data-metric="${m.key}">${m.label}</button>`).join("")}
                 <button class="b3-button b3-button--text" data-metric="all">全部</button>
                 <span class="syfe-dlog__chart-modes">
-                    <button class="b3-button b3-button--text" data-chart-style="line">折线</button>
-                    <button class="b3-button b3-button--text" data-chart-style="area">面积</button>
-                    <button class="b3-button b3-button--text" data-chart-style="bar">柱状</button>
+                    ${CHART_STYLE_LABELS.map(s => `<button class="b3-button b3-button--text" data-chart-style="${s.key}">${s.label}</button>`).join("")}
                 </span>
             </div>
             <div class="syfe-dlog__chart"></div>

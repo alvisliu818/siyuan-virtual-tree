@@ -29,6 +29,7 @@ import {
     donutChartSVG,
     donutLegendHTML,
     lineChartSVG,
+    multiLineChartSVG,
     ringProgressSVG,
 } from "../../utils/charts";
 import {RecurringItem, SavingsBucket} from "../types";
@@ -163,11 +164,16 @@ export function renderFinance(ctx: ViewCtx): void {
     const allExpense = finance.entries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
     const netWorth = Math.round((startingBalance + allIncome - allExpense) * 100) / 100;
     const nwMonths = Array.from({length: 13}, (_, i) => addMonths(`${currentMonth}-01`, i - 12).slice(0, 7));
+    const nwCumIncome: Array<{label: string; value: number}> = [];
+    const nwCumExpense: Array<{label: string; value: number}> = [];
     const nwPoints = nwMonths.map(m => {
         const upTo = finance.entries.filter(e => e.date.slice(0, 7) <= m);
         const upInc = upTo.filter(e => e.kind === "income").reduce((s, e) => s + e.amount, 0);
         const upExp = upTo.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
-        return {label: `${Number(m.slice(5))}月`, value: Math.round(startingBalance + upInc - upExp)};
+        const label = `${Number(m.slice(5))}月`;
+        nwCumIncome.push({label, value: Math.round(upInc)});
+        nwCumExpense.push({label, value: Math.round(upExp)});
+        return {label, value: Math.round(startingBalance + upInc - upExp)};
     });
     const rateMonths = [addMonths(`${currentMonth}-01`, -2).slice(0, 7), addMonths(`${currentMonth}-01`, -1).slice(0, 7), currentMonth];
     const savingsRings = rateMonths.map(m => {
@@ -355,7 +361,11 @@ export function renderFinance(ctx: ViewCtx): void {
                 </div>
                 <div class="syfe-fin__nwrings" title="近 3 个月储蓄率">${savingsRings}</div>
             </div>
-            ${lineChartSVG(nwPoints, {width: 560, height: 150, color: "#3b82f6", area: true, unit: " 元"})}
+            ${multiLineChartSVG([
+                {name: "净资产", color: "#3b82f6", points: nwPoints, area: true},
+                {name: "累计收入", color: "#2f9e44", points: nwCumIncome},
+                {name: "累计支出", color: "#e8590c", points: nwCumExpense},
+            ], {width: 560, height: 170, smooth: true, area: true, unit: " 元"})}
         </div>
 
         <div class="syfe-fin__add">
