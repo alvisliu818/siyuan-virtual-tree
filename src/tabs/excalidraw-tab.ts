@@ -376,17 +376,25 @@ const EX_SCRIPT_STORE_URLS = [
     "https://raw.githubusercontent.com/zsviczian/obsidian-excalidraw-plugin/master/ea-scripts/script-store.json",
 ];
 
+const EX_SCRIPT_STORE_CACHE_KEY = "syfe-ex-script-store-v1";
+
 function exScriptMirrorUrls(url: string): string[] {
-    const rawPrefix = "https://raw.githubusercontent.com/zsviczian/obsidian-excalidraw-plugin/master/";
-    if (url.startsWith(rawPrefix)) {
-        const rest = url.slice(rawPrefix.length);
-        return [
-            `https://cdn.jsdelivr.net/gh/zsviczian/obsidian-excalidraw-plugin@master/${rest}`,
-            `https://fastly.jsdelivr.net/gh/zsviczian/obsidian-excalidraw-plugin@master/${rest}`,
-            url,
-        ];
+    const out: string[] = [];
+    let owner = "", repo = "", branch = "", rest = "";
+    const rawMatch = /^https?:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/i.exec(url);
+    const blobMatch = /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/i.exec(url);
+    if (rawMatch) {
+        [, owner, repo, branch, rest] = rawMatch;
+    } else if (blobMatch) {
+        [, owner, repo, branch, rest] = blobMatch;
     }
-    return [url];
+    if (owner && repo && branch && rest) {
+        out.push(`https://cdn.jsdelivr.net/gh/${owner}/${repo}@${branch}/${rest}`);
+        out.push(`https://fastly.jsdelivr.net/gh/${owner}/${repo}@${branch}/${rest}`);
+        out.push(`https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${rest}`);
+    }
+    if (!out.includes(url)) out.push(url);
+    return out;
 }
 
 async function fetchExText(urls: string[], timeoutMs = 12000): Promise<string> {
@@ -1011,7 +1019,19 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                         await loadCatalog(force);
                         render();
                     } catch (e) {
-                        metaEl.textContent = `加载失败：${(e as Error)?.message || e}`;
+                        let stale: any = null;
+                        try {
+                            stale = JSON.parse(localStorage.getItem(EX_LIBRARY_CACHE_KEY) || "null");
+                        } catch {
+                            stale = null;
+                        }
+                        if (stale && Array.isArray(stale.items) && stale.items.length) {
+                            catalog = stale.items;
+                            render();
+                            metaEl.textContent = `网络加载失败，已使用上次缓存的素材库目录（${catalog.length} 个）：${(e as Error)?.message || e}`;
+                        } else {
+                            metaEl.textContent = `加载失败：${(e as Error)?.message || e}`;
+                        }
                     } finally {
                         refreshBtn.disabled = false;
                     }
@@ -1071,6 +1091,14 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                         code: `const els = ea.getElements();\nconst baseX = els.length ? Math.max(...els.map(e => (e.x || 0) + (e.width || 0))) + 60 : 0;\nconst ids = [];\nfor (let i = 0; i < 3; i++) {\n  const card = ea.addRect(baseX + i * 180, 0, 150, 90, {backgroundColor: "#f8f9fa", strokeColor: "#495057", rounded: true});\n  ea.addText("卡片 " + (i + 1), baseX + i * 180 + 18, 32, {fontSize: 18});\n  ids.push(card.id);\n}\nea.distributeElements(ids, "horizontal");\nconsole.log("已生成并均匀分布", ids.length, "张卡片");\nea.zoomToFit();`,
                     },
                     {
+                        name: "上游脚本：工作台卡片并连线",
+                        code: `ea.reset();\nconst a = ea.addRect(0, 0, 180, 80);\nea.addText(40, 28, "节点 A", {fontSize: 18});\nea.style.backgroundColor = "#fff4e6";\nea.style.strokeColor = "#e8590c";\nconst b = ea.addRect(260, 0, 180, 80);\nea.addText(300, 28, "节点 B", {fontSize: 18});\nea.connectObjects(a, "right", b, "left", {endArrowHead: "arrow"});\nawait ea.addElementsToView();\nconsole.log("已通过工作台生成节点与连线");`,
+                    },
+                    {
+                        name: "上游脚本：复制选中元素并改色",
+                        code: `const selected = ea.getViewSelectedElements();\nif (!selected.length) {\n  console.log("请先选中至少一个元素");\n} else {\n  ea.copyViewElementsToEAforEditing(selected);\n  for (const el of ea.getElements()) {\n    el.x += 40;\n    el.y += 40;\n    el.strokeColor = "#1971c2";\n  }\n  await ea.addElementsToView();\n  console.log("已复制", selected.length, "个元素");\n}`,
+                    },
+                    {
                         name: "复制元素并移动",
                         code: `const rects = ea.getElementsByType("rectangle");\nif (!rects.length) {\n  console.log("画布上没有矩形");\n} else {\n  const copies = ea.duplicateElements(rects.map(r => r.id), 40, 40);\n  ea.moveElements(copies, 0, 0);\n  const group = ea.groupElements(copies);\n  console.log("已复制", copies.length, "个元素，分组 ID：", group);\n}`,
                     },
@@ -1079,7 +1107,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     title: "Excalidraw 脚本控制台",
                     width: "820px",
                     content: `<div class="b3-dialog__content syfe-ex-script">
-                        <div class="syfe-ex-script__hint">脚本在画布 iframe 内运行，可 <code>await</code>；通过 <code>ea</code> 批量读写元素：<code>getElements()</code> / <code>getElementsByType()</code> / <code>addRect()</code> / <code>addText()</code> / <code>addArrow()</code> / <code>addFrame()</code> / <code>duplicateElements()</code> / <code>moveElements()</code> / <code>groupElements()</code> / <code>alignElements()</code> / <code>distributeElements()</code> / <code>updateElements()</code> / <code>selectAll()</code> / <code>setAppState()</code> / <code>zoomToFit()</code> / <code>exportSVG()</code> / <code>exportPNG()</code>。修改会自动标记为未保存并触发自动保存。</div>
+                        <div class="syfe-ex-script__hint">脚本在画布 iframe 内运行，可 <code>await</code>；通过 <code>ea</code> 读写画布与工作台：<code>reset()</code> / <code>setStyle()</code> / <code>addRect()</code> / <code>addText()</code> / <code>addArrow()</code> / <code>addStickyNote()</code> / <code>connectObjects()</code> / <code>connectObjectWithViewSelectedElement()</code> / <code>addLabelToLine()</code> / <code>copyViewElementsToEAforEditing()</code> / <code>addElementsToView()</code> / <code>updateElements()</code> / <code>alignElements()</code> / <code>distributeElements()</code> / <code>createSVG()</code> / <code>createPNG()</code> / <code>importSVG()</code> / <code>addMermaid()</code> / <code>zoomToFit()</code> 等。也兼容旧版直接改画布写法；可用 <code>ea</code>、<code>console</code>、<code>Notice</code>、<code>app</code>（只读占位）。修改会自动标记为未保存并触发自动保存。</div>
                         <div class="syfe-ex-script__samples">
                             <span>示例</span>
                             <select class="b3-select" data-script-sample-select>
@@ -1199,9 +1227,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 const loadOnlineStore = async (force = false) => {
                     if (onlineLoaded && !force) { renderOnline(); return; }
                     onlineList.innerHTML = `<div class="syfe-ex-script__online-empty">正在加载在线脚本目录…</div>`;
-                    try {
-                        const text = await fetchExText(EX_SCRIPT_STORE_URLS, 12000);
-                        const data = JSON.parse(text);
+                    const applyData = (data: any) => {
                         onlineScripts = Array.isArray(data?.scripts) ? data.scripts.filter((x: any) => x && x.name && x.installUrl) : [];
                         const cats = Array.from(new Set(onlineScripts.flatMap((it: any) => Array.isArray(it.categories) ? it.categories : []))) as string[];
                         const prevCat = onlineCat.value;
@@ -1209,8 +1235,29 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                         onlineCat.value = cats.includes(prevCat) ? prevCat : "";
                         onlineLoaded = true;
                         renderOnline();
+                    };
+                    try {
+                        const text = await fetchExText(EX_SCRIPT_STORE_URLS, 12000);
+                        const data = JSON.parse(text);
+                        applyData(data);
+                        try {
+                            localStorage.setItem(EX_SCRIPT_STORE_CACHE_KEY, JSON.stringify({at: Date.now(), data}));
+                        } catch {
+                            // ignore quota
+                        }
                     } catch (e) {
-                        onlineList.innerHTML = `<div class="syfe-ex-script__online-empty is-error">加载失败：${escapeHtml((e as Error)?.message || String(e))}</div>`;
+                        let stale: any = null;
+                        try {
+                            stale = JSON.parse(localStorage.getItem(EX_SCRIPT_STORE_CACHE_KEY) || "null");
+                        } catch {
+                            stale = null;
+                        }
+                        if (stale?.data && Array.isArray(stale.data.scripts) && stale.data.scripts.length) {
+                            applyData(stale.data);
+                            onlineList.insertAdjacentHTML("afterbegin", `<div class="syfe-ex-script__online-empty">当前网络不可用，已载入上次缓存的在线脚本目录（${new Date(Number(stale.at) || Date.now()).toLocaleDateString()}）。</div>`);
+                        } else {
+                            onlineList.innerHTML = `<div class="syfe-ex-script__online-empty is-error">加载失败：${escapeHtml((e as Error)?.message || String(e))}</div>`;
+                        }
                     }
                 };
                 root.querySelector("[data-script-online]")?.addEventListener("click", () => {
@@ -1241,7 +1288,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                             savedSelect.value = String(savedScripts.findIndex(s => s.name === name));
                             inputEl.value = code;
                             outputEl.classList.remove("is-error");
-                            outputEl.textContent = `已安装「${name}」到我的脚本并填入编辑框。\n提示：上游脚本可能使用 Obsidian 专属 API（如 app.vault / Notice），在本插件内仅使用 ea / console 的脚本可直接运行。`;
+                            outputEl.textContent = `已安装「${name}」到我的脚本并填入编辑框。\n提示：已兼容 ExcalidrawAutomate 常用 API（reset / style / addElementsToView / connectObjects / importSVG 等）；使用 Obsidian 专属 API（app.vault 读写库文件、第三方插件）的脚本需按提示改写。`;
                         } catch (e) {
                             outputEl.classList.add("is-error");
                             outputEl.textContent = `安装失败：${(e as Error)?.message || e}`;

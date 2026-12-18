@@ -17042,9 +17042,37 @@ span.syfe-cm-properties__star {
 
 .syfe-dlog__chart-tabs {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 2px;
     padding-top: 6px;
     border-top: 1px solid var(--b3-border-color);
+}
+
+.syfe-dlog__chart-modes {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+    padding-left: 8px;
+    border-left: 1px solid var(--b3-border-color);
+}
+
+.syfe-dlog__chart-pair {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.syfe-dlog__sparkwrap {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
 }
 
 .syfe-dlog__chart-tabs button {
@@ -22032,6 +22060,58 @@ span.syfe-cm-properties__star {
 
 .syfe-chart--bar {
     display: block;
+}
+
+.syfe-chart--smooth .syfe-chart-line {
+    stroke-width: 2.2;
+}
+
+.syfe-chart-value {
+    font-size: 9px;
+    fill: var(--b3-theme-on-surface);
+    opacity: 0.72;
+}
+
+.syfe-chart-zero {
+    stroke: var(--b3-theme-on-surface);
+    stroke-width: 1;
+    opacity: 0.35;
+}
+
+.syfe-chart-goal {
+    stroke-dasharray: 4 3;
+}
+
+.syfe-chart-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-chart-legend__item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.syfe-chart-legend__item i {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+}
+
+.syfe-chart-multi,
+.syfe-chart-stacked {
+    width: 100%;
+}
+
+.syfe-chart-multi .syfe-chart-legend,
+.syfe-chart-stacked .syfe-chart-legend {
+    justify-content: flex-end;
 }
 
 .syfe-chart-radarpoly {
