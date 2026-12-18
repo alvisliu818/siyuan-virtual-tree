@@ -673,6 +673,19 @@ export function createDefaultStudiesData(): StudiesData {
     };
 }
 
+export interface NotificationLogEntry {
+    id: string;
+    /** 触发时间戳(ms) */
+    at: number;
+    title: string;
+    body: string;
+    ok: boolean;
+    /** 来源:提醒 / 番茄钟 / 计时结束 / 测试 */
+    source: string;
+    /** 失败原因或权限状态 */
+    detail?: string;
+}
+
 export interface PlannerData {
     version: number;
     habits: Habit[];
@@ -696,6 +709,8 @@ export interface PlannerData {
     settings: PlannerSettings;
     /** 已发过的提醒:remindKey -> 触发日 YYYY-MM-DD(去重 + 重启后不重发) */
     notified: Record<string, string>;
+    /** 最近系统通知记录(最多 100 条)，用于设置页诊断 */
+    notificationHistory: NotificationLogEntry[];
 }
 
 export const PLANNER_VERSION = 1;
@@ -757,6 +772,7 @@ export function createDefaultData(): PlannerData {
         nutrition: createDefaultNutritionData(),
         studies: createDefaultStudiesData(),
         notified: {},
+        notificationHistory: [],
         timer: {
             running: false,
             mode: "pomodoro",
