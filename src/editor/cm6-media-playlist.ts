@@ -10,6 +10,7 @@
 import {EditorState, StateField, type Extension, type Range} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
 import {parseMediaPlaylistBlock, type MediaPlaylistItem, type MediaPlaylistSpec} from "../utils/media-playlist";
+import {attachMediaSubtitles, type MediaSubtitleHandle} from "../utils/media-subtitles";
 
 const OPEN_FENCE = /^\s*```\s*playlist\s*$/i;
 const CLOSE_FENCE = /^\s*```\s*$/;
@@ -22,6 +23,7 @@ interface PlaylistBlock {
 
 interface MediaPlaylistOptions {
     resolveSrc?: (src: string) => Promise<string | null>;
+    resolvePath?: (src: string) => string | null;
 }
 
 function formatClock(seconds: number): string {
@@ -79,7 +81,11 @@ function scanBlocks(state: EditorState): PlaylistBlock[] {
 }
 
 class MediaPlaylistWidget extends WidgetType {
-    constructor(readonly source: string, readonly resolveSrc?: MediaPlaylistOptions["resolveSrc"]) {
+    constructor(
+        readonly source: string,
+        readonly resolveSrc?: MediaPlaylistOptions["resolveSrc"],
+        readonly resolvePath?: MediaPlaylistOptions["resolvePath"],
+    ) {
         super();
     }
 
@@ -148,6 +154,7 @@ class MediaPlaylistWidget extends WidgetType {
         let currentIndex = -1;
         let media: HTMLMediaElement | null = null;
         let playToken = 0;
+        let subtitleHandle: MediaSubtitleHandle | null = null;
 
         const setActive = () => {
             if (!spec.title) title.textContent = spec.items[currentIndex]?.title || "播放列表";
@@ -215,6 +222,12 @@ class MediaPlaylistWidget extends WidgetType {
             const item = spec.items[index]!;
             const token = ++playToken;
             try {
+                subtitleHandle?.dispose();
+            } catch {
+                // 忽略
+            }
+            subtitleHandle = null;
+            try {
                 media?.pause();
             } catch {
                 // 忽略
@@ -236,6 +249,17 @@ class MediaPlaylistWidget extends WidgetType {
             });
             stage.appendChild(el);
             media = el;
+            if (item.local) {
+                const target = this.resolvePath?.(item.url) || item.url;
+                void attachMediaSubtitles(el, target, {captionHost: wrap, before: list}).then((handle) => {
+                    if (!handle) return;
+                    if (token !== playToken || !el.isConnected) {
+                        handle.dispose();
+                        return;
+                    }
+                    subtitleHandle = handle;
+                });
+            }
             let rangeDone = false;
             el.addEventListener("loadedmetadata", () => {
                 if (token !== playToken || currentIndex !== index || item.start === undefined) return;
@@ -287,6 +311,12 @@ class MediaPlaylistWidget extends WidgetType {
             destroy: () => {
                 playToken++;
                 try {
+                    subtitleHandle?.dispose();
+                } catch {
+                    // 忽略
+                }
+                subtitleHandle = null;
+                try {
                     media?.pause();
                 } catch {
                     // 忽略
@@ -315,7 +345,7 @@ function buildDecorations(state: EditorState, opts: MediaPlaylistOptions = {}): 
     const ranges: Array<Range<Decoration>> = [];
     for (const block of scanBlocks(state)) {
         ranges.push(Decoration.replace({
-            widget: new MediaPlaylistWidget(block.source, opts.resolveSrc),
+            widget: new MediaPlaylistWidget(block.source, opts.resolveSrc, opts.resolvePath),
             block: true,
         }).range(block.from, block.to));
     }

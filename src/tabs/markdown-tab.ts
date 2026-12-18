@@ -1759,6 +1759,11 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     onOpenMediaLoop: (start: number, end: number) => openBareMediaTime(self, plugin, path, start, end, true),
                     // cm6 富渲染:图片地址 → blob URL(与 vditor 预览同一条解析链)
                     resolveImageSrc: resolveCmImageSrc,
+                    resolveMediaPath: (src: string) => {
+                        if (!src) return null;
+                        if (/^(https?:|data:|blob:|mailto:|\/\/|#)/i.test(src)) return null;
+                        return resolveAssetSrc(self._path!, src);
+                    },
                     onSave: save,
                     onInput: () => {
                         markDirty(path, true);
@@ -1874,6 +1879,11 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     onOpenMediaTime: (sec: number) => openBareMediaTime(self, plugin, path, sec),
                     onOpenMediaLoop: (start: number, end: number) => openBareMediaTime(self, plugin, path, start, end, true),
                     resolveImageSrc: resolveCmImageSrc,
+                    resolveMediaPath: (src: string) => {
+                        if (!src) return null;
+                        if (/^(https?:|data:|blob:|mailto:|\/\/|#)/i.test(src)) return null;
+                        return resolveAssetSrc(self._path!, src);
+                    },
                     onSave: () => undefined,    // 只读态不落盘
                     onInput: () => undefined,   // 只读态 docChanged 已被事务过滤器丢弃
                     // 行号右键与编辑态完全一致(阅读态只是禁止点击进入编辑)

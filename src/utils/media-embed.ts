@@ -27,6 +27,8 @@ export interface MediaEmbedSpec {
     title: string;
     start?: number;
     end?: number;
+    /** 到 end 后回到 start 循环播放（本地音视频/直链） */
+    loop?: boolean;
     height: number;
 }
 
@@ -101,9 +103,10 @@ export function parseMediaEmbedBlock(source: string): MediaEmbedSpec {
     let title = "";
     let start: number | undefined;
     let end: number | undefined;
+    let loop = false;
     let height = 360;
     for (const line of lines) {
-        const option = /^(url|title|start|end|height)\s*[:=]\s*(.*)$/i.exec(line);
+        const option = /^(url|title|start|end|loop|height)\s*[:=]\s*(.*)$/i.exec(line);
         if (option) {
             const key = option[1]!.toLowerCase();
             const value = option[2]!.trim();
@@ -114,6 +117,8 @@ export function parseMediaEmbedBlock(source: string): MediaEmbedSpec {
                 if (seconds === null) throw new Error(`${key} 不是有效时间：${value}`);
                 if (key === "start") start = seconds;
                 else end = seconds;
+            } else if (key === "loop") {
+                loop = /^(1|true|yes|on)$/i.test(value);
             } else if (key === "height") {
                 height = clampHeight(Number(value));
             }
@@ -150,6 +155,7 @@ export function parseMediaEmbedBlock(source: string): MediaEmbedSpec {
             title: title || (localKind === "audio" ? "本地音频" : "本地视频"),
             start,
             end,
+            loop: loop || undefined,
             height: localKind === "audio" ? 64 : clampHeight(height),
         };
     }
