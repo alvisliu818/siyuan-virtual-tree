@@ -21,11 +21,12 @@ import {
     type PalettePrefs,
 } from "../utils/command-hotkeys";
 import {hotkeyFromEvent, normalizeHotkeyText} from "../utils/hotkey";
+import {openMacroManagerDialog} from "./macro-manager-dialog";
 
 export async function openCommandPalette(plugin: Plugin | any): Promise<void> {
-    const all = listPluginCommands(plugin);
-    const knownKeys = new Set(all.map(cmd => cmd.langKey));
-    const prefs: PalettePrefs = await loadPalettePrefs();
+    let all = listPluginCommands(plugin);
+    let knownKeys = new Set(all.map(cmd => cmd.langKey));
+    let prefs: PalettePrefs = await loadPalettePrefs();
     prefs.pinned = prefs.pinned.filter(key => knownKeys.has(key));
     prefs.recent = prefs.recent.filter(key => knownKeys.has(key));
     prefs.hidden = prefs.hidden.filter(key => knownKeys.has(key));
@@ -46,6 +47,7 @@ export async function openCommandPalette(plugin: Plugin | any): Promise<void> {
             <input class="b3-text-field fn__block syfe-palette__input" placeholder="输入命令名或别名，回车执行（↑↓ 选择，Esc 关闭；点 ☆ 置顶）">
             <div class="syfe-palette__meta">
                 <span class="syfe-palette__meta-text"></span>
+                <button type="button" class="syfe-palette__hidden-toggle syfe-palette__macros-btn" data-act="open-macros">宏管理</button>
                 <button type="button" class="syfe-palette__hidden-toggle syfe-palette__bindings-toggle" data-act="toggle-bindings">快捷键/别名</button>
                 <button type="button" class="syfe-palette__hidden-toggle" hidden></button>
             </div>
@@ -77,10 +79,15 @@ export async function openCommandPalette(plugin: Plugin | any): Promise<void> {
     const bindHotkeyEl = dialog.element.querySelector('[data-role="bind-hotkey"]') as HTMLInputElement;
     const bindHintEl = dialog.element.querySelector('[data-role="bind-hint"]') as HTMLElement;
 
-    const sortedForSelect = all.slice().sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
-    bindCommandEl.innerHTML = sortedForSelect
-        .map(cmd => `<option value="${escapeAttr(cmd.langKey)}">${escapeHtml(cmd.name)}</option>`)
-        .join("");
+    const populateBindSelect = () => {
+        const sortedForSelect = all.slice().sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+        const previous = bindCommandEl.value;
+        bindCommandEl.innerHTML = sortedForSelect
+            .map(cmd => `<option value="${escapeAttr(cmd.langKey)}">${escapeHtml(cmd.name)}</option>`)
+            .join("");
+        if (previous && sortedForSelect.some(cmd => cmd.langKey === previous)) bindCommandEl.value = previous;
+    };
+    populateBindSelect();
 
     const isPinned = (langKey: string) => prefs.pinned.includes(langKey);
     const isHidden = (langKey: string) => prefs.hidden.includes(langKey);
@@ -257,6 +264,25 @@ export async function openCommandPalette(plugin: Plugin | any): Promise<void> {
         render();
     };
 
+    const refreshAfterMacroEdit = async () => {
+        all = listPluginCommands(plugin);
+        knownKeys = new Set(all.map(cmd => cmd.langKey));
+        const fresh = await loadPalettePrefs();
+        fresh.pinned = fresh.pinned.filter(key => knownKeys.has(key));
+        fresh.recent = fresh.recent.filter(key => knownKeys.has(key));
+        fresh.hidden = fresh.hidden.filter(key => knownKeys.has(key));
+        for (const key of Object.keys(fresh.hotkeys)) {
+            if (!knownKeys.has(key)) delete fresh.hotkeys[key];
+        }
+        for (const key of Object.keys(fresh.aliases)) {
+            if (!knownKeys.has(key)) delete fresh.aliases[key];
+        }
+        prefs = fresh;
+        populateBindSelect();
+        syncBindInputs();
+        applyFilter();
+    };
+
     inputEl.addEventListener("input", applyFilter);
     inputEl.addEventListener("keydown", (e: KeyboardEvent) => {
         if (e.key === "ArrowDown") {
@@ -352,6 +378,9 @@ export async function openCommandPalette(plugin: Plugin | any): Promise<void> {
     (dialog.element.querySelector('[data-act="bind-close"]') as HTMLButtonElement).addEventListener("click", () => {
         showBindings = false;
         bindPanelEl.hidden = true;
+    });
+    (dialog.element.querySelector('[data-act="open-macros"]') as HTMLButtonElement).addEventListener("click", () => {
+        void openMacroManagerDialog(plugin, refreshAfterMacroEdit);
     });
 
     applyFilter();

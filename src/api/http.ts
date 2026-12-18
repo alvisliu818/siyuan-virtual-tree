@@ -401,6 +401,190 @@ async function directRequest(
     }
 }
 
+// 流式请求的 Node 实现：每收到一块响应数据就回调 onChunk，同时累积完整响应。
+// 与 nodeRequest 保持相同的重定向/取消/超时语义，供 AI 对话 SSE 使用。
+function nodeStreamRequest(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body: string | Uint8Array | null,
+    onChunk: ((chunk: Uint8Array) => void) | undefined,
+    redirects = 0,
+    signal?: AbortSignal,
+): Promise<HttpResponse> {
+    return new Promise((resolve, reject) => {
+        const req = getNativeRequire()!;
+        let mod: any;
+        try {
+            mod = req(url.startsWith("http://") ? "http" : "https");
+        } catch (e) {
+            reject(new Error(`无法加载 Node http(s) 模块: ${e}`));
+            return;
+        }
+        let u: URL;
+        try {
+            u = new URL(url);
+        } catch {
+            reject(new Error(`URL 无效: ${url}`));
+            return;
+        }
+        const r = mod.request(u, {
+            method,
+            headers,
+            timeout: 60000,
+            agent: getKeepAliveAgent(mod, url.startsWith("http://") ? "http" : "https"),
+        }, (res: any) => {
+            const status = res.statusCode || 0;
+            const loc = res.headers?.location;
+            if (status >= 300 && status < 400 && loc && redirects < 5) {
+                res.resume();
+                const nextUrl = new URL(loc, u);
+                nodeStreamRequest(
+                    nextUrl.toString(),
+                    method,
+                    redirectHeaders(headers, u, nextUrl),
+                    body,
+                    onChunk,
+                    redirects + 1,
+                    signal,
+                ).then(resolve, reject);
+                return;
+            }
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => {
+                chunks.push(c);
+                if (onChunk) {
+                    try {
+                        onChunk(new Uint8Array(c));
+                    } catch {
+                        // 消费回调异常不影响响应收尾
+                    }
+                }
+            });
+            res.on("end", () => {
+                const buf = Buffer.concat(chunks);
+                const out = new Uint8Array(buf.length);
+                out.set(buf);
+                resolve({
+                    status,
+                    bytes: out.buffer,
+                    contentType: String(res.headers?.["content-type"] || ""),
+                    headers: headerRecord(res.headers),
+                });
+            });
+            res.on("error", reject);
+        });
+        const onAbort = (): void => r.destroy(abortError());
+        if (signal) {
+            if (signal.aborted) onAbort();
+            else signal.addEventListener("abort", onAbort, {once: true});
+        }
+        r.on("close", () => signal?.removeEventListener("abort", onAbort));
+        r.on("timeout", () => r.destroy(new Error("请求超时(60s)")));
+        r.on("error", reject);
+        if (body !== null) {
+            const payload = typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body);
+            r.setHeader("Content-Length", payload.length);
+            r.write(payload);
+        }
+        r.end();
+    });
+}
+
+// 浏览器/移动端 fetch 流式读取；返回前累积全部字节。
+async function fetchStreamRequest(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body: string | Uint8Array | null,
+    onChunk: ((chunk: Uint8Array) => void) | undefined,
+    signal?: AbortSignal,
+): Promise<HttpResponse> {
+    const resp = await fetch(url, {
+        method,
+        headers,
+        body: body === null ? undefined : (typeof body === "string" ? body : new Uint8Array(body)),
+        signal,
+    });
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    const push = (bytes: Uint8Array): void => {
+        if (!bytes.length) return;
+        chunks.push(bytes);
+        total += bytes.length;
+        if (onChunk) {
+            try {
+                onChunk(bytes);
+            } catch {
+                // ignore consumer errors
+            }
+        }
+    };
+    if (resp.body) {
+        const reader = resp.body.getReader();
+        while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            if (value?.length) push(new Uint8Array(value));
+        }
+    } else {
+        push(new Uint8Array(await resp.arrayBuffer()));
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.length;
+    }
+    return {
+        status: resp.status,
+        bytes: out.buffer,
+        contentType: resp.headers.get("content-type") || "",
+        headers: headerRecord(resp.headers),
+    };
+}
+
+/**
+ * 流式 HTTP 请求：每个响应数据块到达时回调 onChunk，最后返回完整响应。
+ * 桌面端走 Node http(s)；移动端优先 fetch 流式，直连失败（如 CORS）时退回
+ * httpRequest 缓冲读取（此时只在响应结束后回调一次完整内容）。
+ */
+export async function httpStreamRequest(
+    url: string,
+    opts: HttpRequestOptions = {},
+    onChunk?: (chunk: Uint8Array) => void,
+): Promise<HttpResponse> {
+    const method = opts.method || "GET";
+    const headers = opts.headers || {};
+    const body = opts.body === undefined ? null : opts.body;
+    if (isNodeModulesAvailable()) {
+        return await nodeStreamRequest(url, method, headers, body, onChunk, 0, opts.signal);
+    }
+    let emitted = false;
+    const wrapped = (chunk: Uint8Array): void => {
+        emitted = true;
+        onChunk?.(chunk);
+    };
+    if (typeof fetch === "function") {
+        try {
+            return await fetchStreamRequest(url, method, headers, body, wrapped, opts.signal);
+        } catch (e) {
+            if (opts.signal?.aborted) throw abortError();
+            if (emitted) throw e;
+            // 请求尚未返回任何内容：降到统一缓冲请求（含内核代理回退）
+        }
+    }
+    const resp = await httpRequest(url, opts);
+    if (onChunk && resp.bytes.byteLength) {
+        try {
+            onChunk(new Uint8Array(resp.bytes));
+        } catch {
+            // ignore
+        }
+    }
+    return resp;
+}
+
 // 统一请求入口:桌面端走 Node https,浏览器端优先直连、失败回退内核代理。
 // 调用方负责注入自己的默认头(鉴权 / UA / Accept-Encoding)。
 // body 支持 Uint8Array(经内核代理流式转发,移动端上传网盘分片用)。
