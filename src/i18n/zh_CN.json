@@ -77,6 +77,8 @@
   "openMacroManager": "宏管理",
   "openDailyLog": "每日记录",
   "openCssSnippets": "CSS 片段",
+  "cssSnippetSwitcher": "CSS 片段快速切换",
+  "newCssSnippet": "新建 CSS 片段",
   "openEmptyDirs": "空文件夹清理",
   "openVaultLint": "库巡检",
   "openTriage": "待处理中心",

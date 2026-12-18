@@ -74,6 +74,10 @@ export interface EditorConfig {
     hoverEditor: boolean;
     // CM6 双击中文按词语选择(Obsidian cm-chs-patch 最小版)
     cm6ChineseWordSelect: boolean;
+    /** 代码/文本文件只读嵌入（code-link 按功能实现） */
+    codeEmbeds: boolean;
+    /** 块级最后编辑时间标签（tracetime 按功能实现） */
+    tracetimeBlocks: boolean;
     cm6CenteredCursor: boolean;
     // CM6 实时预览顶部常驻格式工具条(Obsidian editing-toolbar 最小版)
     cm6FormatToolbar: boolean;
@@ -493,6 +497,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     cm6FoldAnywhere: true,        // CM6 任意位置折叠默认开
     hoverEditor: true,            // 链接悬停编辑窗默认开
     cm6ChineseWordSelect: true,   // 双击中文按词选择默认开
+    codeEmbeds: true,             // 代码文件嵌入预览默认开
+    tracetimeBlocks: true,        // 块级编辑时间标签默认开
     cm6CenteredCursor: false,     // 居中光标(打字机模式)默认关,避免抢滚动
     cm6FormatToolbar: false,      // CM6 顶部格式工具条默认关,避免占编辑高度
     gitLineAuthoring: false,      // Git 行作者信息默认关,按需在设置/命令面板开启

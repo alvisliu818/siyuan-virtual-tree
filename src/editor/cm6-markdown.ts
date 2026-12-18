@@ -45,6 +45,8 @@ import {cm6MediaEmbed} from "./cm6-media-embed";
 import {cm6ExcalidrawEmbed} from "./cm6-excalidraw-embed";
 import {cm6DrawioEmbed} from "./cm6-drawio";
 import {cm6CanvasEmbed} from "./cm6-canvas-embed";
+import {cm6CodeEmbed} from "./cm6-code-embed";
+import {cm6TracetimeLabels} from "./cm6-tracetime";
 import {cm6MediaPlaylist} from "./cm6-media-playlist";
 import {cm6ChineseWordSelect} from "./cm6-chinese-word";
 import {cm6LogseqBlocks} from "./cm6-logseq";
@@ -104,6 +106,10 @@ export interface Cm6MarkdownOptions {
     drawioEmbeds?: boolean;
     /** Canvas 嵌入预览(`![[board.canvas]]`)；需要 currentPath | 缺省开启 */
     canvasEmbeds?: boolean;
+    /** 代码/文本文件只读嵌入(`![[demo.ts]]` / `#Symbol` / `#L12-L30`)；需要 currentPath，缺省开启 */
+    codeEmbeds?: boolean;
+    /** 块级最后编辑时间标签（tracetime）；需要 currentPath */
+    tracetimeBlocks?: boolean;
     /** Logseq 风格 TODO / ((块引用)) / {{embed}}（md-editor 最小版） */
     logseqBlocks?: boolean;
     /** Logseq 块引用跨文件命中后打开文件（path, 1-based line） */
@@ -1153,6 +1159,14 @@ export function createCm6MarkdownEditor(
                 : []),
             ...(opts.canvasEmbeds !== false && opts.currentPath
                 ? [Prec.highest(cm6CanvasEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
+                : []),
+            // 代码/文本文件嵌入：![[demo.ts]] / ![[demo.ts#Symbol]] / ![[demo.ts#L12-L30]]
+            ...(opts.codeEmbeds !== false && opts.currentPath
+                ? [Prec.highest(cm6CodeEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
+                : []),
+            // 块级最后编辑时间标签（右侧 gutter 式 overlay）
+            ...(opts.tracetimeBlocks && opts.currentPath
+                ? [cm6TracetimeLabels({path: opts.currentPath})]
                 : []),
             // MyST 指令和 sync 一样要先于通用代码块渲染接管
             ...(opts.mystDirectives && opts.currentPath

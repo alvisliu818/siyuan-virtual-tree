@@ -77,6 +77,8 @@
   "openMacroManager": "Macro Manager",
   "openDailyLog": "Daily Log",
   "openCssSnippets": "CSS Snippets",
+  "cssSnippetSwitcher": "CSS snippet quick switcher",
+  "newCssSnippet": "Create CSS snippet",
   "openEmptyDirs": "Empty Folders",
   "openVaultLint": "Vault Lint",
   "openTriage": "Triage",
