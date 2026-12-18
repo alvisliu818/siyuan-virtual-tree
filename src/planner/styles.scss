@@ -4773,3 +4773,48 @@
 .syfe-fin__ecicon { width: 46px; flex: none; text-align: center; padding: 2px 4px; }
 .syfe-fin__ecname { width: 150px; flex: none; padding: 2px 6px; }
 .syfe-fin__eckw { flex: 1 1 200px; min-width: 140px; padding: 2px 6px; }
+
+/* ==== 0.6.183: AI 联网搜索 / 复盘风格 / 通知历史诊断 ==== */
+.syfe-pl-ask__webrow {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    margin-top: 6px; font-size: 12px; cursor: pointer;
+    color: var(--b3-theme-on-surface, #333);
+}
+.syfe-pl-ask__webrow input[type="checkbox"] { margin: 0; cursor: pointer; }
+.syfe-pl-ask__sources {
+    margin: -2px 0 6px 4px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px;
+    border-left: 3px solid var(--b3-theme-primary, #4c8bff);
+    background: var(--b3-theme-surface-lighter, rgba(127, 127, 127, 0.08));
+    border-radius: 4px; font-size: 12px; max-width: 92%;
+}
+.syfe-pl-ask__srchead { font-weight: 600; opacity: 0.75; }
+.syfe-pl-ask__srclink {
+    color: var(--b3-theme-primary, #4c8bff); text-decoration: none;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.syfe-pl-ask__srclink:hover { text-decoration: underline; }
+
+.syfe-cockpit__stylesel {
+    height: 24px; padding: 0 6px; font-size: 12px; width: auto; flex: none;
+    line-height: 22px; cursor: pointer;
+}
+.syfe-cockpit__aiopts { margin: 4px 0 8px; }
+.syfe-cockpit__extra {
+    width: 100%; font-size: 12px; padding: 4px 8px; min-height: 26px;
+    box-sizing: border-box;
+}
+
+.syfe-pl__notifhist { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.syfe-pl__notiflist { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; }
+.syfe-pl__notifrow {
+    display: flex; align-items: flex-start; gap: 8px; padding: 5px 7px;
+    border-radius: 4px; background: var(--b3-theme-surface-lighter, rgba(127, 127, 127, 0.08));
+}
+.syfe-pl__notifrow.is-fail { box-shadow: inset 3px 0 0 var(--b3-theme-error, #d9534f); }
+.syfe-pl__notificon { flex: none; line-height: 1.4; }
+.syfe-pl__notifmain { flex: 1; min-width: 0; }
+.syfe-pl__notiftitle { font-weight: 600; }
+.syfe-pl__notifbody { opacity: 0.82; word-break: break-word; }
+.syfe-pl__notifdetail { color: var(--b3-theme-error, #d9534f); font-size: 11px; margin-top: 1px; }
+.syfe-pl__notiftime { flex: none; opacity: 0.6; font-size: 11px; white-space: nowrap; }
+.syfe-pl__notifbtns { gap: 6px; margin-top: 2px; flex-wrap: wrap; }

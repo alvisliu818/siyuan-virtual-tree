@@ -6,7 +6,7 @@
 //  - 习惯:当天被排程(isHabitScheduled)且当天计数未达标时,到点提醒。
 // 去重:每个 remindKey(实体+日期)一天只发一次,状态记在 planner.json 的 notified
 // 段 —— 重启后也不会对同一天的同一实体重发。
-import {getCheckin, getCountdowns, getData, getHabits, getSettings, markNotified, maybeCarryOverOverdue, openTasks} from "./store";
+import {getCheckin, getCountdowns, getData, getHabits, getSettings, markNotified, maybeCarryOverOverdue, openTasks, recordNotificationHistory} from "./store";
 import {isHabitScheduled} from "./stats";
 import {diffDays, todayKey} from "./dates";
 import {isTaskSlotOverdue, parseHHMM} from "./task-time";
@@ -153,26 +153,45 @@ function fireOnce(key: string, title: string, body: string): void {
     if (!settings.remindersEnabled) return;
     if (notifiedOn(key, day)) return;
     markNotified(key, day);
-    systemNotify(title, body, settings.sound);
+    systemNotify(title, body, settings.sound, "提醒");
 }
 
 /**
  * 发系统通知(桌面端由 Electron 接管,Windows 走系统托盘通知)。
- * 环境不支持(老内核/无通知权限)时静默放弃 —— 调用方通常已另有 showMessage。
+ * 每次调用都会写入「通知历史」(设置页可查看成功/失败与原因)，便于诊断
+ * 权限被拒 / 环境不支持等问题；返回是否成功发出。
  */
-export function systemNotify(title: string, body: string, sound = true): void {
+export function systemNotify(title: string, body: string, sound = true, source = "系统通知"): boolean {
+    let ok = false;
+    let detail = "";
     try {
-        if (typeof Notification === "undefined") return;
-        const n = new Notification(title, {body, silent: !sound});
-        n.onclick = () => {
-            try {
-                window.focus();
-            } catch {
-                // ignore
+        if (typeof Notification === "undefined") {
+            detail = "当前环境不支持 Notification";
+        } else {
+            const perm = typeof Notification.permission === "string" ? Notification.permission : "granted";
+            if (perm === "denied") {
+                detail = "系统通知权限已被拒绝";
+            } else {
+                const n = new Notification(title, {body, silent: !sound});
+                ok = true;
+                if (perm === "default") detail = "通知权限尚未明确授权，可能被系统静默";
+                n.onclick = () => {
+                    try {
+                        window.focus();
+                    } catch {
+                        // ignore
+                    }
+                    if (hostRef) openPlannerTab(hostRef);
+                };
             }
-            if (hostRef) openPlannerTab(hostRef);
-        };
-    } catch {
-        // ignore
+        }
+    } catch (e) {
+        detail = String((e as Error)?.message || e || "发送失败").slice(0, 120);
     }
+    try {
+        recordNotificationHistory({title, body, ok, source, detail: detail || undefined});
+    } catch {
+        // 记录失败不影响通知本身
+    }
+    return ok;
 }

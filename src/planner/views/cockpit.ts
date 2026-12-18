@@ -24,7 +24,7 @@ import {addDays, addMonths, dateKey, formatCNFull, todayKey, weekdayCN, yearMont
 import {escapeHTML} from "../ui-common";
 import {donutChartSVG, donutLegendHTML, barChartSVG} from "../../utils/charts";
 import {TaskList} from "../types";
-import {generatePlannerSummary, type SummaryPeriod} from "../planner-ai";
+import {generatePlannerSummary, type SummaryPeriod, type SummaryStyle} from "../planner-ai";
 
 let cockpitBoard = "all";
 let cockpitLimit = 12;
@@ -33,6 +33,24 @@ let cockpitSummaryPeriod: SummaryPeriod = "day";
 let cockpitSummaryText: string | null = null;
 let cockpitSummaryUsedAi = false;
 let cockpitSummaryBusy = false;
+const SUMMARY_STYLE_KEY = "planner-summary-style";
+const SUMMARY_EXTRA_KEY = "planner-summary-extra";
+let cockpitSummaryStyle: SummaryStyle = (() => {
+    try {
+        const v = localStorage.getItem(SUMMARY_STYLE_KEY);
+        if (v === "brief" || v === "detailed" || v === "bullets" || v === "executive" || v === "custom") return v;
+    } catch {
+        // ignore
+    }
+    return "detailed";
+})();
+let cockpitSummaryExtra = (() => {
+    try {
+        return localStorage.getItem(SUMMARY_EXTRA_KEY) || "";
+    } catch {
+        return "";
+    }
+})();
 
 function cleanLabel(s: string): string {
     return s.replace(/^[^\p{L}\p{N}]+/u, "").trim() || s;
@@ -207,13 +225,25 @@ export function renderCockpit(ctx: ViewCtx): void {
                     ${(["day", "week", "month"] as const).map(p => `<span class="syfe-pl__segitem${cockpitSummaryPeriod === p ? " is-active" : ""}" data-cockpit-period="${p}">${p === "day" ? "日报" : p === "week" ? "周报" : "月报"}</span>`).join("")}
                 </span>
                 <span class="fn__flex-1"></span>
+                <select class="b3-select syfe-pl__minibtn syfe-cockpit__stylesel" id="cockpit-ai-style" title="总结风格">
+                    ${([
+                        ["brief", "简要"],
+                        ["detailed", "详细"],
+                        ["bullets", "要点"],
+                        ["executive", "高管摘要"],
+                        ["custom", "自定义"],
+                    ] as Array<[SummaryStyle, string]>).map(([v, label]) => `<option value="${v}"${cockpitSummaryStyle === v ? " selected" : ""}>${label}</option>`).join("")}
+                </select>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" id="cockpit-ai-ask" title="基于规划器数据多轮提问">问 AI</button>
                 ${cockpitSummaryText ? `<button class="b3-button b3-button--outline syfe-pl__minibtn" id="cockpit-ai-copy">复制</button>` : ""}
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" id="cockpit-ai-run">${cockpitSummaryBusy ? "生成中…" : "生成总结"}</button>
             </div>
+            <div class="syfe-cockpit__aiopts">
+                <input class="b3-text-field syfe-cockpit__extra" id="cockpit-ai-extra" autocomplete="off" value="${escapeHTML(cockpitSummaryExtra)}" placeholder="${cockpitSummaryStyle === "custom" ? "自定义风格：如 用表格对比本周任务、习惯与财务重点" : "额外指令（可选）：如 重点分析财务与习惯变化"}">
+            </div>
             ${cockpitSummaryText
         ? `<pre class="syfe-cockpit__aitext">${escapeHTML(cockpitSummaryText)}</pre><div class="syfe-pl__small">${cockpitSummaryUsedAi ? "由当前 AI 模型基于规划器数据生成" : "未配置 AI 模型，已使用本地统计摘要"}</div>`
-        : `<div class="syfe-pl__small">按日 / 周 / 月汇总习惯打卡、任务、专注、财务、健身、热量与体重，生成可复制的复盘总结。</div>`}
+        : `<div class="syfe-pl__small">按日 / 周 / 月汇总习惯打卡、任务、专注、财务、健身、热量与体重；支持简要、详细、要点、高管摘要与自定义风格，并可追加额外指令。</div>`}
         </div>
 
         <div class="syfe-cockpit__donuts">
@@ -426,11 +456,39 @@ function bindCockpitEvents(ctx: ViewCtx, today: string): void {
         });
     });
     q("#cockpit-ai-ask")?.addEventListener("click", () => openPlannerAskDialog(plugin));
+    q("#cockpit-ai-style")?.addEventListener("change", (ev) => {
+        const v = (ev.target as HTMLSelectElement).value;
+        if (v === "brief" || v === "detailed" || v === "bullets" || v === "executive" || v === "custom") {
+            cockpitSummaryStyle = v;
+            try {
+                localStorage.setItem(SUMMARY_STYLE_KEY, v);
+            } catch {
+                // ignore
+            }
+            refresh();
+        }
+    });
+    const extraInput = q("#cockpit-ai-extra") as HTMLInputElement | null;
+    if (extraInput) {
+        extraInput.addEventListener("input", () => {
+            cockpitSummaryExtra = extraInput.value;
+            try {
+                localStorage.setItem(SUMMARY_EXTRA_KEY, cockpitSummaryExtra);
+            } catch {
+                // ignore
+            }
+        });
+    }
     q("#cockpit-ai-run")?.addEventListener("click", () => {
         if (cockpitSummaryBusy) return;
         cockpitSummaryBusy = true;
         refresh();
-        void generatePlannerSummary(plugin, cockpitSummaryPeriod).then(res => {
+        const extra = cockpitSummaryExtra.trim();
+        void generatePlannerSummary(plugin, cockpitSummaryPeriod, {
+            style: cockpitSummaryStyle,
+            customStyle: cockpitSummaryStyle === "custom" ? extra : undefined,
+            extraPrompt: cockpitSummaryStyle === "custom" ? undefined : extra,
+        }).then(res => {
             cockpitSummaryText = res.text;
             cockpitSummaryUsedAi = res.usedAi;
             showMessage(res.usedAi ? "AI 总结已生成" : "已生成本地统计摘要（配置 AI 模型后可增强）", 2000, "info");

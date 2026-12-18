@@ -20,6 +20,7 @@ import {
     seedSampleFitnessExercises,
     setWeightGoal,
     startWorkoutTimer,
+    updateWeightEntry,
     workoutTimerElapsedSec,
 } from "../store";
 import {addMonths, todayKey, yearMonthOf} from "../dates";
@@ -33,6 +34,7 @@ let fitSplit: string | null = null;
 let fitMonth = yearMonthOf(todayKey());
 let fitDay = todayKey();
 let fitDurationPrefill: number | null = null;
+let editingWeightId: string | null = null;
 let fitTimerInterval: number | undefined;
 
 function fmtClock(sec: number): string {
@@ -192,7 +194,8 @@ export function renderFitness(ctx: ViewCtx): void {
                         <input class="b3-text-field syfe-fit__w120" type="date" id="fit-w-date" value="${escapeHTML(today)}">
                         <input class="b3-text-field syfe-fit__w90" type="number" step="0.1" min="1" id="fit-w-weight" placeholder="体重 kg">
                         <input class="b3-text-field syfe-fit__flex" id="fit-w-note" placeholder="备注（可选）">
-                        <button class="b3-button b3-button--outline syfe-pl__minibtn" id="fit-w-add">+ 记录体重</button>
+                        <button class="b3-button b3-button--outline syfe-pl__minibtn" id="fit-w-add">${editingWeightId ? "保存修改" : "+ 记录体重"}</button>
+                        <button class="b3-button b3-button--text syfe-pl__minibtn" id="fit-w-cancel"${editingWeightId ? "" : " hidden"}>取消</button>
                     </div>
                 </div>
             </div>
@@ -202,6 +205,7 @@ export function renderFitness(ctx: ViewCtx): void {
                 <span class="syfe-fit__wdate">${escapeHTML(e.date)}</span>
                 <b>${e.weight} kg</b>
                 <span class="syfe-pl__small syfe-fit__flex">${escapeHTML(e.note || "")}</span>
+                <button type="button" class="syfe-pl__cardact" data-fit-edit-wt="${escapeHTML(e.id)}" title="编辑体重记录">✏️</button>
                 <button type="button" class="syfe-pl__cardact syfe-pl__danger" data-fit-del-wt="${escapeHTML(e.id)}" title="删除体重记录">🗑</button>
             </div>`).join("")}</div>`
         : `<div class="syfe-fit__empty">输入今天的体重，开始追踪变化与目标进度</div>`}
@@ -565,12 +569,23 @@ function bindFitnessEvents(ctx: ViewCtx): void {
             showMessage("请输入有效的体重（kg）", 2000, "error");
             return;
         }
+        if (editingWeightId) {
+            updateWeightEntry(plugin, editingWeightId, {date, weight: weightVal, note});
+            showMessage(`已更新体重记录 ${weightVal} kg`, 1600, "info");
+            editingWeightId = null;
+            refresh();
+            return;
+        }
         const entry = addWeightEntry(plugin, {date, weight: weightVal, note});
         if (!entry) {
             showMessage("记录体重失败", 2000, "error");
             return;
         }
         showMessage(`已记录体重 ${entry.weight} kg`, 1600, "info");
+        refresh();
+    });
+    q("#fit-w-cancel")?.addEventListener("click", () => {
+        editingWeightId = null;
         refresh();
     });
     q("#fit-wg-save")?.addEventListener("click", () => {
@@ -584,10 +599,31 @@ function bindFitnessEvents(ctx: ViewCtx): void {
         refresh();
     });
     container.querySelector(".syfe-fit__whist")?.addEventListener("click", (ev) => {
+        const edit = (ev.target as HTMLElement).closest("[data-fit-edit-wt]") as HTMLElement | null;
+        if (edit) {
+            const id = edit.dataset.fitEditWt || "";
+            const entry = getWeight().entries.find(e => e.id === id);
+            if (!entry) return;
+            editingWeightId = id;
+            const dateEl = q("#fit-w-date") as HTMLInputElement | null;
+            const weightEl = q("#fit-w-weight") as HTMLInputElement | null;
+            const noteEl = q("#fit-w-note") as HTMLInputElement | null;
+            if (dateEl) dateEl.value = entry.date;
+            if (weightEl) weightEl.value = String(entry.weight);
+            if (noteEl) noteEl.value = entry.note || "";
+            const addBtn = q("#fit-w-add") as HTMLButtonElement | null;
+            if (addBtn) addBtn.textContent = "保存修改";
+            const cancelBtn = q("#fit-w-cancel") as HTMLButtonElement | null;
+            if (cancelBtn) cancelBtn.hidden = false;
+            weightEl?.focus();
+            weightEl?.select();
+            return;
+        }
         const del = (ev.target as HTMLElement).closest("[data-fit-del-wt]") as HTMLElement | null;
         if (!del) return;
         const id = del.dataset.fitDelWt || "";
         if (!id) return;
+        if (editingWeightId === id) editingWeightId = null;
         deleteWeightEntry(plugin, id);
         refresh();
     });

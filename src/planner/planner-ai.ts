@@ -18,6 +18,7 @@ import {
 import {addDays, monthStart, todayKey, weekdayOf} from "./dates";
 import type {IPlannerPlugin} from "./store";
 import type {RecurRule} from "./types";
+import {buildSearchQuery, formatSearchContext, searchWeb, webSearchSourceLabel, type WebSearchResponse} from "./web-search";
 
 export async function getPlannerAiConfig(plugin: IPlannerPlugin): Promise<AiConfig | null> {
     try {
@@ -812,46 +813,128 @@ export function buildPlannerAskContext(): string {
     return lines.join("\n");
 }
 
+export interface PlannerAskOptions {
+    /** 是否在回答前联网搜索（DuckDuckGo / Wikipedia），结果注入系统提示并随回复返回 */
+    webSearch?: boolean;
+}
+
+export interface PlannerAskResult {
+    text: string;
+    usedAi: boolean;
+    /** 本次问答的联网搜索信息（含检索词、命中的后端、结果或失败原因） */
+    search?: {query: string; response: WebSearchResponse};
+}
+
+async function runPlannerWebSearch(q: string): Promise<{query: string; response: WebSearchResponse} | undefined> {
+    const query = buildSearchQuery(q);
+    if (!query) return undefined;
+    try {
+        return {query, response: await searchWeb(query, 5)};
+    } catch (e) {
+        return {query, response: {ok: false, results: [], error: String((e as Error)?.message || e || "联网搜索失败")}};
+    }
+}
+
 export async function askPlannerAi(
     plugin: IPlannerPlugin,
     question: string,
     history: PlannerAskMessage[] = [],
-): Promise<{text: string; usedAi: boolean}> {
+    opts: PlannerAskOptions = {},
+): Promise<PlannerAskResult> {
     const q = String(question || "").trim();
     if (!q) return {text: "", usedAi: false};
+    const searchInfo = opts.webSearch ? await runPlannerWebSearch(q) : undefined;
     const cfg = await getPlannerAiConfig(plugin);
     if (!cfg) {
+        if (searchInfo?.response.results.length) {
+            const lines = searchInfo.response.results.map((r, i) =>
+                `[${i + 1}] ${r.title}\n${r.url}${r.snippet ? `\n${r.snippet}` : ""}`,
+            );
+            return {
+                text: `还没有配置可用的 AI 模型（请先在「AI 模型管理」设置默认对话模型）。已先为你联网检索「${searchInfo.query}」，结果如下：\n\n${lines.join("\n\n")}`,
+                usedAi: false,
+                search: searchInfo,
+            };
+        }
         return {
             text: "还没有配置可用的 AI 模型。请先在「AI 模型管理」里设置默认对话模型后再提问；也可以继续使用驾驶舱的「生成总结」查看本地统计摘要。",
             usedAi: false,
+            search: searchInfo,
         };
     }
     const context = buildPlannerAskContext();
+    let searchBlock = "";
+    if (searchInfo) {
+        const response = searchInfo.response;
+        if (response.results.length) {
+            searchBlock = [
+                "",
+                formatSearchContext(response.results, searchInfo.query),
+                `（以上结果来自 ${webSearchSourceLabel(response.source)}；引用时请在相关陈述后用 [1] 这样的编号标注来源，并在末尾列出「参考来源」标题与链接。若结果与问题无关，请忽略并明确说明。）`,
+            ].join("\n");
+        } else {
+            searchBlock = `\n[联网搜索未取得结果：${response.error || "无结果"}。请仅根据规划器数据回答，并说明未能联网获取相关信息。]`;
+        }
+    }
     const system = [
-        "你是个人效率助手，只根据下面提供的用户规划器真实数据回答问题。",
+        opts.webSearch
+            ? "你是个人效率助手，可结合下面提供的用户规划器真实数据与实时联网搜索结果回答问题。"
+            : "你是个人效率助手，只根据下面提供的用户规划器真实数据回答问题。",
         "用中文简洁回答，必要时给出可执行的 1-3 条建议；数据里没有的信息要明确说明不知道，不要编造。",
         "当前规划器数据：",
         context,
-    ].join("\n");
+        searchBlock,
+    ].filter(Boolean).join("\n");
     const messages = [
         {role: "system" as const, content: system},
         ...history.slice(-8).map(m => ({role: m.role, content: String(m.content || "")})),
         {role: "user" as const, content: q},
     ];
     const text = await chatCompletion(cfg, messages, {temperature: 0.5});
-    return {text: String(text || "").trim(), usedAi: true};
+    return {text: String(text || "").trim(), usedAi: true, search: searchInfo};
+}
+
+export type SummaryStyle = "brief" | "detailed" | "bullets" | "executive" | "custom";
+
+export interface SummaryStyleOptions {
+    style?: SummaryStyle;
+    /** style=custom 时用户自定义的写作风格/格式要求 */
+    customStyle?: string;
+    /** 任意风格下追加的额外指令 */
+    extraPrompt?: string;
+}
+
+function summaryStyleHint(o: SummaryStyleOptions): string {
+    const style = o.style || "detailed";
+    let hint: string;
+    if (style === "brief") {
+        hint = "用 2-3 句话概括，只保留最重要的结论";
+    } else if (style === "bullets") {
+        hint = "只输出要点列表，每条一句";
+    } else if (style === "executive") {
+        hint = "输出高管摘要 Markdown：先用 `## 结论（TL;DR）` 写一句话结论，再写 `## 关键事实`（3-5 条数据要点），最后写 `## 风险与待决`（1-3 条）";
+    } else if (style === "custom") {
+        const custom = String(o.customStyle || "").trim();
+        hint = custom ? `严格遵循用户自定义的风格与格式要求：${custom}` : "输出 Markdown，包含概况、亮点、风险、下期建议";
+    } else {
+        hint = "输出 Markdown，包含概况、亮点、风险、下期建议";
+    }
+    const extra = String(o.extraPrompt || "").trim();
+    if (extra) hint += `；额外要求：${extra}`;
+    return hint;
 }
 
 export async function generatePlannerSummary(
     plugin: IPlannerPlugin,
     period: SummaryPeriod,
-    style: "brief" | "detailed" | "bullets" = "detailed",
+    style: SummaryStyle | SummaryStyleOptions = "detailed",
+    extraOpts?: SummaryStyleOptions,
 ): Promise<{text: string; usedAi: boolean; digest: PlannerDigest}> {
     const digest = buildPlannerDigest(plugin, period);
     const cfg = await getPlannerAiConfig(plugin);
     if (!cfg) return {text: fallbackSummary(digest), usedAi: false, digest};
-    const styleHint = style === "brief" ? "用 2-3 句话概括"
-        : style === "bullets" ? "只输出要点列表，每条一句" : "输出 Markdown，包含概况、亮点、风险、下期建议";
+    const opts: SummaryStyleOptions = typeof style === "string" ? {...(extraOpts || {}), style} : {...style};
+    const styleHint = summaryStyleHint(opts);
     try {
         const text = await chatCompletion(cfg, [
             {

@@ -46,6 +46,7 @@ import {
     MealLog,
     MonthBudgetPlan,
     newId,
+    NotificationLogEntry,
     NutritionData,
     NutritionTargets,
     PlannerData,
@@ -157,6 +158,53 @@ function sanitizeNotified(raw: any): Record<string, string> {
         }
     }
     return out;
+}
+
+function sanitizeNotificationHistory(raw: any): NotificationLogEntry[] {
+    if (!Array.isArray(raw)) return [];
+    const out: NotificationLogEntry[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const title = String(item.title || "").trim();
+        if (!title) continue;
+        out.push({
+            id: typeof item.id === "string" && item.id ? item.id : newId("ntf"),
+            at: num(item.at, Date.now()),
+            title: title.slice(0, 120),
+            body: String(item.body || "").slice(0, 300),
+            ok: item.ok !== false,
+            source: String(item.source || "系统通知").slice(0, 30),
+            detail: item.detail ? String(item.detail).slice(0, 120) : undefined,
+        });
+        if (out.length >= 100) break;
+    }
+    return out;
+}
+
+/**
+ * 记录一条系统通知历史（最多 100 条，只落盘不广播，避免提醒触发时重绘界面）。
+ * 供设置页「通知历史与诊断」查看。
+ */
+export function recordNotificationHistory(entry: {title: string; body?: string; ok: boolean; source?: string; detail?: string}): void {
+    const title = String(entry.title || "").trim();
+    if (!title) return;
+    const item: NotificationLogEntry = {
+        id: newId("ntf"),
+        at: Date.now(),
+        title: title.slice(0, 120),
+        body: String(entry.body || "").slice(0, 300),
+        ok: !!entry.ok,
+        source: String(entry.source || "系统通知").slice(0, 30),
+        detail: entry.detail ? String(entry.detail).slice(0, 120) : undefined,
+    };
+    cached.notificationHistory.unshift(item);
+    if (cached.notificationHistory.length > 100) cached.notificationHistory.length = 100;
+    schedulePersist();
+}
+
+export function clearNotificationHistory(): void {
+    cached.notificationHistory = [];
+    schedulePersist();
 }
 
 /** 所有写操作的唯一入口 */
@@ -931,6 +979,7 @@ function sanitize(raw: any): PlannerData {
         nutrition: sanitizeNutrition(raw.nutrition),
         studies: sanitizeStudies(raw.studies),
         notified: sanitizeNotified(raw.notified),
+        notificationHistory: sanitizeNotificationHistory(raw.notificationHistory),
         timer: {
             running: bool(timer.running),
             mode: ["pomodoro", "stopwatch", "countdown"].includes(timer.mode) ? timer.mode : "pomodoro",

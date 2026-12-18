@@ -22,6 +22,7 @@ import {
     addSubtask,
     addTask,
     addTaskList,
+    clearNotificationHistory,
     deleteHabit,
     deleteCountdown,
     deleteGoal,
@@ -52,6 +53,8 @@ import {
 } from "./store";
 import {fmtHHMM, findFreeSlot, parseHHMM} from "./task-time";
 import {applyScheduleOps, askPlannerAi, describeScheduleOp, extractTasksFromText, planScheduleOps, suggestSubtasks, type PlannerAskMessage, type PlannerScheduleOp} from "./planner-ai";
+import {systemNotify} from "./remind";
+import {webSearchSourceLabel} from "./web-search";
 import {loadPlannerGistConfig, savePlannerGistConfig, testPlannerGistConnection, uploadPlannerBackup} from "./gist-sync";
 import {
     colorSwatches,
@@ -1358,6 +1361,67 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
         + `${Object.keys(data.checkins).length} 个习惯有打卡记录 · ${data.sessions.length} 条专注记录`;
     body.appendChild(formRow("存档", stat));
 
+    // 通知历史与诊断（参考 Momentum notificationTelemetry：展示最近系统通知成功/失败与原因）
+    const notifWrap = el("div", "syfe-pl__notifhist");
+    const notifSummary = el("div", "syfe-pl__formhint");
+    const notifList = el("div", "syfe-pl__notiflist");
+    const notifBtns = el("div", "syfe-pl__inline syfe-pl__notifbtns");
+    const testNotifyBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "发送测试通知") as HTMLButtonElement;
+    testNotifyBtn.type = "button";
+    testNotifyBtn.id = "syfe-pl-test-notify";
+    const clearNotifyBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "清空通知历史") as HTMLButtonElement;
+    clearNotifyBtn.type = "button";
+    clearNotifyBtn.id = "syfe-pl-clear-notifhist";
+    notifBtns.appendChild(testNotifyBtn);
+    notifBtns.appendChild(clearNotifyBtn);
+    notifWrap.appendChild(notifSummary);
+    notifWrap.appendChild(notifList);
+    notifWrap.appendChild(notifBtns);
+    const fmtNotifTime = (at: number) => {
+        const d = new Date(at);
+        const p = (n: number) => String(n).padStart(2, "0");
+        return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    };
+    const renderNotifHistory = () => {
+        notifList.innerHTML = "";
+        const history = getData().notificationHistory || [];
+        const failed = history.filter(h => !h.ok).length;
+        notifSummary.textContent = history.length
+            ? `最近 ${history.length} 条通知（成功 ${history.length - failed} · 失败/未送达 ${failed}）`
+            : "暂无通知记录。任务 / 习惯 / 倒数日 / 番茄钟触发系统通知后会记在这里。";
+        if (!history.length) return;
+        for (const n of history.slice(0, 12)) {
+            const row = el("div", `syfe-pl__notifrow${n.ok ? "" : " is-fail"}`);
+            const icon = el("span", "syfe-pl__notificon", n.ok ? "✅" : "⚠️");
+            const main = el("div", "syfe-pl__notifmain");
+            const titleLine = el("div", "syfe-pl__notiftitle", `${n.title} · ${n.source}`);
+            const bodyLine = el("div", "syfe-pl__notifbody", n.body || "（无正文）");
+            main.appendChild(titleLine);
+            main.appendChild(bodyLine);
+            if (n.detail) main.appendChild(el("div", "syfe-pl__notifdetail", n.detail));
+            const time = el("span", "syfe-pl__notiftime", fmtNotifTime(n.at));
+            row.appendChild(icon);
+            row.appendChild(main);
+            row.appendChild(time);
+            notifList.appendChild(row);
+        }
+        if (history.length > 12) {
+            notifList.appendChild(el("div", "syfe-pl__formhint", `仅显示最近 12 条，共 ${history.length} 条`));
+        }
+    };
+    renderNotifHistory();
+    testNotifyBtn.addEventListener("click", () => {
+        const ok = systemNotify("测试通知", "这是一条来自规划器的测试通知", true, "测试");
+        renderNotifHistory();
+        showMessage(ok ? "已发送测试通知" : "通知未能发出，请查看下方失败原因", 2200, ok ? "info" : "error");
+    });
+    clearNotifyBtn.addEventListener("click", () => {
+        clearNotificationHistory();
+        renderNotifHistory();
+        showMessage("已清空通知历史", 1600, "info");
+    });
+    body.appendChild(formRow("通知历史", notifWrap));
+
     formDialog({
         title: "习惯与目标设置",
         width: "520px",
@@ -1462,6 +1526,11 @@ export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
                     <input class="b3-text-field fn__flex-1" id="syfe-pl-ask-input" placeholder="输入问题，回车发送…" autocomplete="off">
                     <button class="b3-button b3-button--outline" id="syfe-pl-ask-send">发送</button>
                 </div>
+                <label class="syfe-pl-ask__webrow">
+                    <input type="checkbox" id="syfe-pl-ask-web">
+                    <span>🌐 联网搜索（DuckDuckGo / Wikipedia）</span>
+                    <span class="syfe-pl__small">回答前实时检索公开网页，并在回复下方附上来源链接</span>
+                </label>
                 <div class="syfe-pl-ask__status" id="syfe-pl-ask-status">AI 会读取当前未完成任务、习惯、倒计时、本月收支与本周统计；未配置模型时会提示。</div>
             </div>
             <div class="syfe-pl-ai-panel" data-plai-panel="ops" hidden>
@@ -1508,6 +1577,20 @@ export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
     const input = q<HTMLInputElement>("#syfe-pl-ask-input")!;
     const sendBtn = q<HTMLButtonElement>("#syfe-pl-ask-send")!;
     const status = q("#syfe-pl-ask-status")!;
+    const webBox = q<HTMLInputElement>("#syfe-pl-ask-web")!;
+    const WEB_SEARCH_KEY = "planner-ai-websearch";
+    try {
+        webBox.checked = localStorage.getItem(WEB_SEARCH_KEY) === "1";
+        webBox.addEventListener("change", () => {
+            try {
+                localStorage.setItem(WEB_SEARCH_KEY, webBox.checked ? "1" : "0");
+            } catch {
+                // localStorage 不可用时忽略
+            }
+        });
+    } catch {
+        // ignore
+    }
     let busy = false;
     const scrollBottom = () => { log.scrollTop = log.scrollHeight; };
     const appendMsg = (role: "user" | "assistant", text: string): HTMLElement => {
@@ -1517,6 +1600,26 @@ export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
         log.appendChild(el);
         scrollBottom();
         return el;
+    };
+    const appendSearchSources = (results: Array<{title: string; url: string}>) => {
+        if (!results.length) return;
+        const srcBox = document.createElement("div");
+        srcBox.className = "syfe-pl-ask__sources";
+        const head = document.createElement("div");
+        head.className = "syfe-pl-ask__srchead";
+        head.textContent = "参考来源：";
+        srcBox.appendChild(head);
+        results.forEach((r, i) => {
+            const a = document.createElement("a");
+            a.className = "syfe-pl-ask__srclink";
+            a.href = r.url;
+            a.target = "_blank";
+            a.rel = "noreferrer noopener";
+            a.title = r.url;
+            a.textContent = `[${i + 1}] ${r.title}`;
+            srcBox.appendChild(a);
+        });
+        log.appendChild(srcBox);
     };
     const send = async () => {
         if (busy) return;
@@ -1529,18 +1632,39 @@ export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
         busy = true;
         sendBtn.disabled = true;
         input.disabled = true;
-        status.textContent = "正在请求 AI 模型…";
+        const useWeb = webBox.checked === true;
+        status.textContent = useWeb ? "正在联网搜索并请求 AI 模型…" : "正在请求 AI 模型…";
         try {
-            const res = await askPlannerAi(plugin, question, history.slice());
+            const res = await askPlannerAi(plugin, question, history.slice(), {webSearch: useWeb});
             pending.classList.remove("is-pending");
             pending.textContent = res.text || "（AI 没有返回内容）";
             if (res.usedAi) {
                 history.push({role: "user", content: question});
                 history.push({role: "assistant", content: res.text});
-                status.textContent = "由当前 AI 模型基于规划器真实数据回答。";
+                const sr = res.search;
+                if (useWeb && sr) {
+                    if (sr.response.results.length) {
+                        status.textContent = `已联网搜索（${webSearchSourceLabel(sr.response.source)}，${sr.response.results.length} 条来源）：「${sr.query}」 · 由当前 AI 模型结合规划器数据与联网结果回答。`;
+                        appendSearchSources(sr.response.results);
+                    } else {
+                        const why = sr.response.error ? `（${String(sr.response.error).slice(0, 100)}）` : "";
+                        status.textContent = `联网搜索未取得结果${why}，已仅基于规划器数据回答。`;
+                    }
+                } else {
+                    status.textContent = "由当前 AI 模型基于规划器真实数据回答。";
+                }
             } else {
                 pending.classList.add("is-note");
-                status.textContent = "未配置 AI 模型：请先在「AI 模型管理」设置默认对话模型。";
+                const sr = res.search;
+                if (sr?.response.results.length) {
+                    status.textContent = `未配置 AI 模型，已先展示联网搜索结果（${webSearchSourceLabel(sr.response.source)}，${sr.response.results.length} 条来源）：「${sr.query}」。配置模型后可继续让 AI 结合规划器数据总结。`;
+                    appendSearchSources(sr.response.results);
+                } else if (useWeb && sr && !sr.response.results.length) {
+                    const why = sr.response.error ? `（${String(sr.response.error).slice(0, 100)}）` : "";
+                    status.textContent = `未配置 AI 模型；联网搜索也未取得结果${why}。`;
+                } else {
+                    status.textContent = "未配置 AI 模型：请先在「AI 模型管理」设置默认对话模型。";
+                }
             }
             scrollBottom();
         } catch (e) {
