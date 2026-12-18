@@ -51,6 +51,8 @@ export interface PropertyQuery {
     kind: QueryKind;
     fields: QueryField[];
     from?: string;
+    /** WHERE 原始表达式（支持 and/or/not、括号、函数调用等完整 DQL 表达式；无法求值时回退 conditionGroups） */
+    whereExpr?: string;
     /** OR 分组：组内 AND，组间 OR */
     conditionGroups: QueryCondition[][];
     /** 第一排序键（兼容旧调用方）；完整排序键见 sorts */
@@ -216,6 +218,7 @@ export function parsePropertyQuery(input: string): PropertyQuery {
                 ? [{key: calendarField!, label: calendarField!}]
                 : [];
     let from: string | undefined;
+    let whereExpr: string | undefined;
     let conditionGroups: QueryCondition[][] = [];
     let sorts: Array<{field: string; desc: boolean}> = [];
     let limit = 200;
@@ -240,7 +243,10 @@ export function parsePropertyQuery(input: string): PropertyQuery {
     const groupM = /\bGROUP\s+BY\s+([\s\S]+?)(?=\s+\b(FLATTEN|SORT|LIMIT)\b|$)/i.exec(rest);
     if (groupM) groupBy = groupM[1].trim();
     const whereM = /\bWHERE\s+([\s\S]+?)(?=\s+\b(FLATTEN|GROUP\s+BY|SORT|LIMIT)\b|$)/i.exec(rest);
-    if (whereM) conditionGroups = parseConditions(whereM[1]);
+    if (whereM) {
+        whereExpr = whereM[1].trim();
+        conditionGroups = parseConditions(whereM[1]);
+    }
     const sortM = /\bSORT\s+([\s\S]+?)(?=\s+\bLIMIT\b|$)/i.exec(rest);
     if (sortM) {
         for (const part of splitTopLevel(sortM[1], ",")) {
@@ -254,16 +260,25 @@ export function parsePropertyQuery(input: string): PropertyQuery {
     const sort = sorts[0];
     const limitM = /\bLIMIT\s+(\d+)/i.exec(rest);
     if (limitM) limit = Math.max(1, Math.min(1000, Number(limitM[1]) || 200));
-    return {kind, fields, from, conditionGroups, sort, sorts, limit, raw, groupBy, flatten, calendarField, withoutId};
+    return {kind, fields, from, whereExpr, conditionGroups, sort, sorts, limit, raw, groupBy, flatten, calendarField, withoutId};
 }
 
 function fieldValue(note: PropertyNote, field: string): string {
     const f = String(field || "").trim();
     const lower = f.toLowerCase();
-    if (lower === "file.name" || lower === "name" || lower === "title" || lower === "file.link" || lower === "link") return note.title;
-    if (lower === "file.path" || lower === "path") return note.path;
-    if (lower === "file.tags" || lower === "tags" || lower === "tag") return note.tags.join(", ");
-    if (lower === "file.mtime" || lower === "updated" || lower === "mtime") return note.updated;
+    if (lower === "file.name" || lower === "name" || lower === "title" || lower === "file.link" || lower === "link" || lower === "this.file.name") return note.title;
+    if (lower === "file.path" || lower === "path" || lower === "this.file.path") return note.path;
+    if (lower === "file.folder" || lower === "folder" || lower === "this.file.folder") {
+        const p = normalizePath(note.path).replace(/^\/+|\/+$/g, "");
+        const idx = p.lastIndexOf("/");
+        return idx >= 0 ? "/" + p.slice(0, idx) : "/";
+    }
+    if (lower === "file.ext" || lower === "extension") {
+        const m = /\.([^./]+)$/.exec(note.path);
+        return m ? m[1].toLowerCase() : "";
+    }
+    if (lower === "file.tags" || lower === "tags" || lower === "tag" || lower === "this.file.tags") return note.tags.join(", ");
+    if (lower === "file.mtime" || lower === "updated" || lower === "mtime" || lower === "this.file.mtime") return note.updated;
     const key = Object.keys(note.fields).find(k => k.toLowerCase() === lower);
     return key ? String(note.fields[key] ?? "") : "";
 }
@@ -274,12 +289,52 @@ function numeric(s: string): number | null {
     return Number(v);
 }
 
+function dayText(d: Date): string {
+    const p2 = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+}
+
+function dateKeyOffset(base: Date, days: number): string {
+    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + days);
+    return dayText(d);
+}
+
+/** DQL 内置日期变量（today / now / tomorrow / yesterday / sow / eow / som / eom / soy / eoy）。 */
+function dynamicDateValue(name: string): string | null {
+    const lower = name.toLowerCase();
+    if (!["today", "now", "tomorrow", "yesterday", "sow", "eow", "som", "eom", "soy", "eoy"].includes(lower)) return null;
+    const now = new Date();
+    if (lower === "now") {
+        const p2 = (n: number) => String(n).padStart(2, "0");
+        return `${dayText(now)} ${p2(now.getHours())}:${p2(now.getMinutes())}:${p2(now.getSeconds())}`;
+    }
+    if (lower === "today") return dayText(now);
+    if (lower === "tomorrow") return dateKeyOffset(now, 1);
+    if (lower === "yesterday") return dateKeyOffset(now, -1);
+    if (lower === "sow") {
+        const dow = (now.getDay() + 6) % 7;
+        return dateKeyOffset(now, -dow);
+    }
+    if (lower === "eow") {
+        const dow = (now.getDay() + 6) % 7;
+        return dateKeyOffset(now, 6 - dow);
+    }
+    if (lower === "som") return dayText(new Date(now.getFullYear(), now.getMonth(), 1));
+    if (lower === "eom") return dayText(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+    if (lower === "soy") return `${now.getFullYear()}-01-01`;
+    return `${now.getFullYear()}-12-31`;
+}
+
 /** 表达式求值上下文:字段名 → 值。数字样式的值转成 number,标签转成数组。 */
 function exprContext(note: PropertyNote): ExprContext {
     return {
         field: (name: string) => {
             const lower = String(name || "").toLowerCase();
-            if (lower === "file.tags" || lower === "tags" || lower === "tag") return note.tags;
+            const dyn = dynamicDateValue(lower);
+            if (dyn !== null) return dyn;
+            if (lower === "file.tags" || lower === "tags" || lower === "tag" || lower === "this.file.tags") return note.tags.map(t => (t.startsWith("#") ? t : `#${t}`));
+            if (lower === "this") return note.title;
+            if (lower === "completed") return note.fields.completed === "true" || note.fields.completed === "1";
             const value = fieldValue(note, name);
             const num = numeric(value);
             return num !== null ? num : value;
@@ -319,6 +374,21 @@ function matches(note: PropertyNote, cond: QueryCondition): boolean {
         default:
             return compare(left, right) <= 0;
     }
+}
+
+function whereMatches(note: PropertyNote, query: PropertyQuery): boolean {
+    if (query.whereExpr) {
+        const value = evalExpression(query.whereExpr, exprContext(note));
+        if (value !== null) {
+            if (Array.isArray(value)) return value.length > 0;
+            if (typeof value === "boolean") return value;
+            if (typeof value === "number") return value !== 0;
+            const s = String(value).trim();
+            return !!s && s.toLowerCase() !== "false" && s !== "0";
+        }
+    }
+    if (!query.conditionGroups.length) return true;
+    return query.conditionGroups.some(group => group.every(c => matches(note, c)));
 }
 
 function splitFromTerms(expr: string): string[] {
@@ -576,9 +646,7 @@ export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<type
     const linkResolver = needsLinkGraph ? buildLinkResolver(scanned.notes) : undefined;
     const matchedNotes = sourceNotes.filter(n => {
         if (!inFrom(n, query.from, linkResolver)) return false;
-        // OR 分组：任意一组内全部条件满足即命中；没有 WHERE 时全通过
-        if (!query.conditionGroups.length) return true;
-        return query.conditionGroups.some(group => group.every(c => matches(n, c)));
+        return whereMatches(n, query);
     });
 
     if (query.kind === "calendar") {

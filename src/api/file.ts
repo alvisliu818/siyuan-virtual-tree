@@ -112,7 +112,44 @@ function postJSONViaXHR<T = any>(url: string, data: any): Promise<T> {
     });
 }
 
-// 读取文本文件内容(/api/file/getFile 返回原始二进制,必须用原生 fetch)
+// 读取内核文件正文：同样走 XHR，避免内嵌 fetch 包装在批量扫描时永久挂起。
+function getKernelFileViaXHR(path: string): Promise<ArrayBuffer> {
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+        try {
+            const xhr = new XMLHttpRequest();
+            xhr.open("POST", "/api/file/getFile", true);
+            xhr.responseType = "arraybuffer";
+            xhr.setRequestHeader("Content-Type", "application/json");
+            const token = (window as any)?.siyuan?.config?.system?.conf?.api?.token;
+            if (token) xhr.setRequestHeader("Authorization", `Token ${token}`);
+            xhr.onload = () => {
+                const data = xhr.response as ArrayBuffer | null;
+                if (xhr.status === 202) {
+                    let msg = "";
+                    try {
+                        msg = new TextDecoder().decode(new Uint8Array(data || new ArrayBuffer(0)));
+                        const parsed = JSON.parse(msg);
+                        if (parsed && parsed.msg) msg = parsed.msg;
+                    } catch { /* 非 JSON 错误体按原文处理 */ }
+                    reject(new Error(`读取文件失败: ${path} (${msg})`));
+                    return;
+                }
+                if (xhr.status < 200 || xhr.status >= 300) {
+                    reject(new Error(`读取文件失败: ${path} (${xhr.status})`));
+                    return;
+                }
+                resolve(data || new ArrayBuffer(0));
+            };
+            xhr.onerror = () => reject(new Error(`读取文件失败: ${path} (network error)`));
+            xhr.ontimeout = () => reject(new Error(`读取文件失败: ${path} (timeout)`));
+            xhr.send(JSON.stringify({path}));
+        } catch (e) {
+            reject(e instanceof Error ? e : new Error(String(e)));
+        }
+    });
+}
+
+// 读取文本文件内容(/api/file/getFile 返回原始二进制)
 // 自动检测编码:UTF-8 优先,失败回退 GBK(保存时统一写回 UTF-8)
 export async function readTextFile(path: string): Promise<string> {
     // 合并挂载:先按源顺序定位真实文件,再走正常读取
@@ -140,24 +177,7 @@ export async function readTextFile(path: string): Promise<string> {
     if (isGitRepoPath(path)) return decodeAuto(new Uint8Array(await gitDownloadFile(path)));
     // 工作空间外路径走原生 fs
     if (!isKernelPath(path)) return nativeReadTextFile(path);
-    const resp = await fetch("/api/file/getFile", {
-        method: "POST",
-        headers: {"Content-Type": "application/json", ...authHeaders()},
-        body: JSON.stringify({path}),
-    });
-    if (resp.status === 202) {
-        // 思源 /api/file/getFile 对不存在/不可读文件返回 HTTP 202 + JSON 错误体
-        // （fetch 仍视为 ok），必须在这里转成异常，避免把错误 JSON 当成正文。
-        const raw = await resp.text();
-        let msg = raw;
-        try {
-            const parsed = JSON.parse(raw);
-            if (parsed && parsed.msg) msg = parsed.msg;
-        } catch { /* 非 JSON 错误体按原文处理 */ }
-        throw new Error(`读取文件失败: ${path} (${msg})`);
-    }
-    if (!resp.ok) throw new Error(`读取文件失败: ${path} (${resp.status})`);
-    return decodeAuto(new Uint8Array(await resp.arrayBuffer()));
+    return decodeAuto(new Uint8Array(await getKernelFileViaXHR(path)));
 }
 
 // 读取二进制文件内容
@@ -174,22 +194,7 @@ export async function readBinaryFile(path: string): Promise<ArrayBuffer> {
     if (isGitRepoPath(path)) return gitDownloadFile(path);
     // 工作空间外路径走原生 fs
     if (!isKernelPath(path)) return nativeReadBinaryFile(path);
-    const resp = await fetch("/api/file/getFile", {
-        method: "POST",
-        headers: {"Content-Type": "application/json", ...authHeaders()},
-        body: JSON.stringify({path}),
-    });
-    if (resp.status === 202) {
-        const raw = await resp.text();
-        let msg = raw;
-        try {
-            const parsed = JSON.parse(raw);
-            if (parsed && parsed.msg) msg = parsed.msg;
-        } catch { /* 非 JSON 错误体按原文处理 */ }
-        throw new Error(`读取文件失败: ${path} (${msg})`);
-    }
-    if (!resp.ok) throw new Error(`读取文件失败: ${path} (${resp.status})`);
-    return await resp.arrayBuffer();
+    return getKernelFileViaXHR(path);
 }
 
 // 写入文件内容(/api/file/putFile,multipart)

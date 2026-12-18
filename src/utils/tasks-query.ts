@@ -11,12 +11,14 @@ import {
     type MdTaskStatus,
 } from "../planner/md-tasks";
 import {basename, dirname} from "./path";
+import {evalExpression, type ExprContext, type ExprValue} from "./query-expr";
 
 export interface TasksQueryPlan {
     filters: Array<{raw: string; test: (task: MdTask, ctx: TaskFilterCtx) => boolean}>;
     errors: string[];
     groupBy?: string;
-    sorts: Array<{field: string; reverse: boolean}>;
+    groupByExpr?: string;
+    sorts: Array<{field: string; reverse: boolean; expr?: string}>;
     limit?: number;
     layout: "list" | "table";
     columns: string[];
@@ -48,7 +50,8 @@ export interface TasksQueryResult {
     truncated: boolean;
     groups: TasksQueryGroup[] | null;
     groupBy?: string;
-    sorts: Array<{field: string; reverse: boolean}>;
+    groupByExpr?: string;
+    sorts: Array<{field: string; reverse: boolean; expr?: string}>;
     limit?: number;
     layout: "list" | "table";
     columns: string[];
@@ -563,6 +566,108 @@ function parseFilterLine(line: string, ctx: {today: string}, plan: TasksQueryPla
     plan.filters.push({raw: line, test: parsed.test});
 }
 
+/** Tasks 上游 `filter/group/sort by function` 的安全表达式预处理：把常用方法改写为表达式函数调用。 */
+function normalizeTaskFunctionExpr(raw: string): string {
+    let out = String(raw || "").trim();
+    out = out.replace(/===/g, "==").replace(/!==/g, "!=");
+    out = out.replace(/([A-Za-z_\u4e00-\u9fa5][\w.\u4e00-\u9fa5]*)\.includes\(\s*([^()]*)\)/g, "contains($1, $2)");
+    out = out.replace(/([A-Za-z_\u4e00-\u9fa5][\w.\u4e00-\u9fa5]*)\.startsWith\(\s*([^()]*)\)/g, "startswith($1, $2)");
+    out = out.replace(/([A-Za-z_\u4e00-\u9fa5][\w.\u4e00-\u9fa5]*)\.endsWith\(\s*([^()]*)\)/g, "endswith($1, $2)");
+    out = out.replace(/([A-Za-z_\u4e00-\u9fa5][\w.\u4e00-\u9fa5]*)\.toLowerCase\(\)/g, "lower($1)");
+    out = out.replace(/([A-Za-z_\u4e00-\u9fa5][\w.\u4e00-\u9fa5]*)\.toUpperCase\(\)/g, "upper($1)");
+    out = out.replace(/([A-Za-z_\u4e00-\u9fa5][\w.\u4e00-\u9fa5]*)\.format\(\s*(["'])([^"']+)\2\s*\)/g, 'dateformat($1, "$3")');
+    return out;
+}
+
+function taskIsBlocked(task: MdTask, byId: Map<string, MdTask>): boolean {
+    return task.dependsOn.some(id => {
+        const dep = byId.get(id);
+        return !!dep && dep.status !== "done" && dep.status !== "cancelled";
+    });
+}
+
+function taskExprContext(task: MdTask, ctx: TaskFilterCtx): ExprContext {
+    return {
+        field: (rawName: string): ExprValue => {
+            let n = String(rawName || "").trim().toLowerCase();
+            if (n.startsWith("task.")) n = n.slice(5);
+            if (n.startsWith("this.")) n = n.slice(5);
+            if (n.startsWith("file.")) {
+                switch (n) {
+                    case "file.path": return task.path;
+                    case "file.name": return basename(task.path) || "";
+                    case "file.folder": return dirname(task.path) || "/";
+                    case "file.tags": return task.tags.map(t => `#${t}`);
+                    case "file.link": return `[[${basename(task.path)}]]`;
+                    case "file.ext": { const m = /\.([^./]+)$/.exec(task.path); return m ? m[1] : ""; }
+                }
+            }
+            if (n.endsWith(".length")) {
+                const base = n.slice(0, -7);
+                const v = taskExprContext(task, ctx).field(base);
+                return Array.isArray(v) ? v.length : toTextForTaskExpr(v).length;
+            }
+            switch (n) {
+                case "description": case "text": case "title": case "task": return task.title;
+                case "status": return task.status;
+                case "status.type": return task.status;
+                case "status.name": case "name": return task.statusName || statusLabel(task.status);
+                case "status.symbol": case "symbol": return task.statusChar || " ";
+                case "isDone": case "isdone": return task.status === "done";
+                case "isNotDone": case "isnotdone": case "notdone": return task.status !== "done";
+                case "isCancelled": case "iscancelled": return task.status === "cancelled";
+                case "isOverdue": case "isoverdue": return mdTaskOverdue(task, ctx.today);
+                case "isRecurring": case "isrecurring": return !!task.recurrence;
+                case "isBlocked": case "isblocked": return taskIsBlocked(task, ctx.byId);
+                case "priority": return task.priority || "none";
+                case "due": return task.due || "";
+                case "scheduled": return task.scheduled || "";
+                case "start": case "starts": return task.start || "";
+                case "created": return task.created || "";
+                case "done": return task.done || "";
+                case "cancelled": return task.cancelled || "";
+                case "tags": return task.tags.map(t => `#${t}`);
+                case "dependsOn": case "dependson": case "depends": return task.dependsOn;
+                case "id": case "taskid": case "task.id": return task.taskId || "";
+                case "recurrence": return task.recurrence || "";
+                case "heading": return task.heading || "";
+                case "path": return task.path;
+                case "folder": return dirname(task.path) || "/";
+                case "filename": return basename(task.path) || "";
+                case "urgency": return computeUrgency(task, ctx.today);
+                case "line": case "lineNumber": case "linenumber": return task.line;
+                case "today": case "now": return ctx.today;
+            }
+            return taskFieldValue(task, n, ctx.today);
+        },
+    };
+}
+
+function toTextForTaskExpr(v: ExprValue): string {
+    if (v === null || v === undefined) return "";
+    if (Array.isArray(v)) return v.join(", ");
+    return String(v);
+}
+
+function evalTaskExpression(raw: string, task: MdTask, ctx: TaskFilterCtx): ExprValue {
+    const expr = normalizeTaskFunctionExpr(raw);
+    if (!expr) return null;
+    try {
+        return evalExpression(expr, taskExprContext(task, ctx));
+    } catch {
+        return null;
+    }
+}
+
+function isTaskExprTruthy(v: ExprValue): boolean {
+    if (v === null || v === undefined) return false;
+    if (Array.isArray(v)) return v.length > 0;
+    if (typeof v === "boolean") return v;
+    if (typeof v === "number") return v !== 0;
+    const s = String(v).trim();
+    return !!s && s.toLowerCase() !== "false" && s !== "0";
+}
+
 /** 解析 tasks 查询块为可执行计划。source 为围栏内文本。 */
 export function parseTasksQuery(source: string, settings: MdTaskSettings, today = todayKey()): TasksQueryPlan {
     const plan = emptyPlan();
@@ -578,6 +683,15 @@ export function parseTasksQuery(source: string, settings: MdTaskSettings, today 
             plan.limit = n;
             continue;
         }
+        if ((m = /^group\s+by\s+function\s+(.+)$/i.exec(line))) {
+            const expr = m[1].trim();
+            if (!expr) plan.errors.push("group by function 缺少表达式");
+            else {
+                plan.groupBy = "function";
+                plan.groupByExpr = expr;
+            }
+            continue;
+        }
         if ((m = /^group\s+by\s+(.+)$/i.exec(line))) {
             const field = normalizeFieldName(m[1]);
             if (!isGroupableField(field)) {
@@ -585,6 +699,19 @@ export function parseTasksQuery(source: string, settings: MdTaskSettings, today 
                 continue;
             }
             plan.groupBy = field;
+            plan.groupByExpr = undefined;
+            continue;
+        }
+        if ((m = /^sort\s+by\s+function\s+(.+)$/i.exec(line))) {
+            let rest = m[1].trim();
+            let reverse = false;
+            const rm = /\s+(reverse|desc|descending|ascending|asc)$/i.exec(rest);
+            if (rm) {
+                reverse = !/^asc/i.test(rm[1]);
+                rest = rest.slice(0, rm.index).trim();
+            }
+            if (!rest) plan.errors.push("sort by function 缺少表达式");
+            else plan.sorts.push({field: "function", reverse, expr: rest});
             continue;
         }
         if ((m = /^sort\s+by\s+(.+)$/i.exec(line))) {
@@ -622,6 +749,12 @@ export function parseTasksQuery(source: string, settings: MdTaskSettings, today 
         if (/^show\s+backlinks$/i.test(line)) { plan.hideBacklinks = false; continue; }
         if (/^show\s+task\s+count$/i.test(line)) { plan.hideTaskCount = false; continue; }
         if (/^(no )?hide\s+tree$/i.test(line)) { continue; }
+        if ((m = /^filter\s+by\s+function\s+(.+)$/i.exec(line))) {
+            const expr = m[1].trim();
+            if (!expr) plan.errors.push("filter by function 缺少表达式");
+            else plan.filters.push({raw: line, test: (t, c) => isTaskExprTruthy(evalTaskExpression(expr, t, c))});
+            continue;
+        }
         if (lower.startsWith("filter by ")) {
             plan.errors.push(`暂不支持 filter by 表达式：${line}`);
             continue;
@@ -723,10 +856,11 @@ function compareField(a: any, b: any, field: string): number {
     return sa.localeCompare(sb, "zh-CN", {numeric: true, sensitivity: "base"});
 }
 
-function compareTasks(a: MdTask, b: MdTask, sorts: Array<{field: string; reverse: boolean}>, today: string): number {
+function compareTasks(a: MdTask, b: MdTask, sorts: Array<{field: string; reverse: boolean; expr?: string}>, today: string, ctx: TaskFilterCtx): number {
     for (const sort of sorts) {
-        const va = taskFieldValue(a, sort.field, today);
-        const vb = taskFieldValue(b, sort.field, today);
+        const expr = (sort as any).expr as string | undefined;
+        const va = expr ? evalTaskExpression(expr, a, ctx) : taskFieldValue(a, sort.field, today) as ExprValue;
+        const vb = expr ? evalTaskExpression(expr, b, ctx) : taskFieldValue(b, sort.field, today) as ExprValue;
         let c = compareField(va, vb, sort.field);
         if (sort.field === "due" || sort.field === "scheduled" || sort.field === "start" || sort.field === "created" || sort.field === "done" || sort.field === "cancelled") {
             // 空日期始终排最后，不随 reverse 翻到最前
@@ -875,7 +1009,7 @@ export async function runTasksQuery(
     const ctx: TaskFilterCtx = {today, byId, settings};
     let filtered = tasks.filter(t => plan.filters.every(f => f.test(t, ctx)));
     if (plan.sorts.length) {
-        filtered = [...filtered].sort((a, b) => compareTasks(a, b, plan.sorts, today));
+        filtered = [...filtered].sort((a, b) => compareTasks(a, b, plan.sorts, today, ctx));
     }
     const total = filtered.length;
     if (plan.limit !== undefined) filtered = filtered.slice(0, plan.limit);
@@ -884,7 +1018,14 @@ export async function runTasksQuery(
     if (plan.groupBy) {
         const map = new Map<string, TasksQueryGroup>();
         for (const t of filtered) {
-            const g = groupLabelFor(t, plan.groupBy, today);
+            let g: {key: string; label: string};
+            if (plan.groupByExpr) {
+                const value = evalTaskExpression(plan.groupByExpr, t, ctx);
+                const key = toTextForTaskExpr(value).trim();
+                g = key ? {key, label: key} : {key: NO_GROUP, label: "（无）"};
+            } else {
+                g = groupLabelFor(t, plan.groupBy, today);
+            }
             let entry = map.get(g.key);
             if (!entry) {
                 entry = {key: g.key, label: g.label, tasks: []};
@@ -909,6 +1050,7 @@ export async function runTasksQuery(
         truncated,
         groups,
         groupBy: plan.groupBy,
+        groupByExpr: plan.groupByExpr,
         sorts: plan.sorts,
         limit: plan.limit,
         layout: plan.layout,
