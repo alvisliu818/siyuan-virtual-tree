@@ -6,7 +6,7 @@
 //  - 习惯:当天被排程(isHabitScheduled)且当天计数未达标时,到点提醒。
 // 去重:每个 remindKey(实体+日期)一天只发一次,状态记在 planner.json 的 notified
 // 段 —— 重启后也不会对同一天的同一实体重发。
-import {getCheckin, getCountdowns, getData, getHabits, getSettings, markNotified, openTasks} from "./store";
+import {getCheckin, getCountdowns, getData, getHabits, getSettings, markNotified, maybeCarryOverOverdue, openTasks} from "./store";
 import {isHabitScheduled} from "./stats";
 import {diffDays, todayKey} from "./dates";
 import {isTaskSlotOverdue, parseHHMM} from "./task-time";
@@ -43,6 +43,8 @@ function notifiedOn(key: string, day: string): boolean {
 
 function tick(): void {
     try {
+        // 跨天后自动顺延逾期待办（不受系统通知开关影响）
+        if (hostRef) maybeCarryOverOverdue(hostRef);
         const settings = getSettings();
         if (!settings.remindersEnabled) return;
         const day = todayKey();

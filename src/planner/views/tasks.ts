@@ -8,6 +8,7 @@ import {confirm, showMessage} from "siyuan";
 import {ViewCtx} from "../context";
 import {
     addTask,
+    carryOverOverdueTasks,
     clearTimeLogs,
     completeTask,
     deleteTask,
@@ -171,6 +172,7 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
     if (filters.goalId) rows = rows.filter(t => t.goalId === filters.goalId);
 
     const openCount = openTasks().length;
+    const overdueTodoCount = all.filter(t => t.status === "todo" && !!t.due && t.due < today).length;
     const container2 = container;
     const taskSource = mode === "tasks" ? ((container.dataset.taskSource as "planner" | "md") || "planner") : "planner";
     container2.innerHTML = "";
@@ -234,6 +236,7 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
             </span>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-lists">管理清单</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-projects">管理项目</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-carry-over"${overdueTodoCount ? "" : " disabled"} title="把所有未完成且已逾期的待办顺延到今天（保留原截止日；可在设置里开关每日自动顺延）">⏩ 顺延逾期${overdueTodoCount ? ` (${overdueTodoCount})` : ""}</button>
             <button class="b3-button b3-button--text" id="syfe-pl-newtask">+ 新建任务</button>`;
         container2.appendChild(bar);
         bar.addEventListener("change", () => {
@@ -254,6 +257,10 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
                 openListDialog(plugin, undefined, () => renderTasks(ctx, mode));
             } else if (t.id === "syfe-pl-projects") {
                 openProjectManagerDialog(plugin, () => renderTasks(ctx, mode));
+            } else if (t.id === "syfe-pl-carry-over") {
+                const moved = carryOverOverdueTasks(plugin, {manual: true});
+                showMessage(moved ? `已将 ${moved} 条逾期任务顺延到今天` : "没有需要顺延的逾期任务", 1800, "info");
+                renderTasks(ctx, mode);
             }
         });
     }
@@ -558,6 +565,7 @@ function taskCardHTML(t: Task, mode: TasksMode): string {
             <div class="syfe-pl__cardtitle${t.status === "done" ? " is-strike" : ""}">${escapeHTML(t.title)}</div>
             <div class="syfe-pl__taskmeta">
                 ${dueText ? `<span class="syfe-pl__tone syfe-pl__tone--${overdue ? "overdue" : "normal"}">${escapeHTML(dueText)}${t.dueTime ? " " + escapeHTML(t.dueTime) : ""}</span>` : ""}
+                ${t.carriedOverFrom ? `<span class="syfe-pl__tone syfe-pl__tone--carry" title="原截止 ${escapeHTML(t.carriedOverFrom)}，已顺延到今天">⏩ 顺延自 ${escapeHTML(t.carriedOverFrom.slice(5))}${t.due ? `（原 ${escapeHTML(t.carriedOverFrom)}）` : ""}</span>` : ""}
                 ${slotText ? `<span class="syfe-pl__tone syfe-pl__tone--slot">🕒 ${escapeHTML(slotText)}</span>` : ""}
                 ${proj ? `<span class="syfe-pl__projbadge" style="--proj:${escapeHTML(proj.color)}" title="所属项目">${escapeHTML(proj.icon)} ${escapeHTML(proj.name)}</span>` : ""}
                 ${listLabel ? `<span class="syfe-pl__metaitem">${escapeHTML(listLabel)}</span>` : ""}
@@ -677,6 +685,7 @@ function boardCardHTML(t: Task, cols: KanbanColumnDef[], currentColId: string | 
         <div class="syfe-pl__cardtitle">${escapeHTML(t.title)}</div>
         <div class="syfe-pl__taskmeta">
             ${dueText ? `<span class="syfe-pl__tone syfe-pl__tone--${overdue ? "overdue" : "normal"}">${escapeHTML(dueText)}</span>` : ""}
+            ${t.carriedOverFrom ? `<span class="syfe-pl__tone syfe-pl__tone--carry" title="原截止 ${escapeHTML(t.carriedOverFrom)}">⏩ 顺延自 ${escapeHTML(t.carriedOverFrom.slice(5))}</span>` : ""}
             ${slotText ? `<span class="syfe-pl__tone syfe-pl__tone--slot">🕒 ${escapeHTML(slotText)}</span>` : ""}
             ${proj ? `<span class="syfe-pl__projbadge" style="--proj:${escapeHTML(proj.color)}">${escapeHTML(proj.icon)} ${escapeHTML(proj.name)}</span>` : ""}
             ${t.priority >= 2 ? `<span class="syfe-pl__pri syfe-pl__pri--${t.priority}">${t.priority === 3 ? "高" : "中"}</span>` : ""}

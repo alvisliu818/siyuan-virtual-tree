@@ -8,7 +8,7 @@
 //    Dock / Tab / 顶栏 / 命令的注册由宿主 onload / onLayoutReady 完成(见宿主 index.ts)。
 // 所有业务逻辑都在 store / stats / timer / views 里,与独立插件版本保持一致,便于跟随上游。
 import {showMessage} from "siyuan";
-import {flushPlanner, loadPlanner, PLANNER_CHANGED_EVENT} from "./store";
+import {flushPlanner, loadPlanner, maybeCarryOverOverdue, PLANNER_CHANGED_EVENT} from "./store";
 import {loadPlannerGistConfig, savePlannerGistConfig, uploadPlannerBackup} from "./gist-sync";
 import {disposeTimer, initPlannerTimer} from "./timer";
 import {disposeReminders, initReminders} from "./remind";
@@ -68,6 +68,11 @@ export async function applyPlannerEnabled(host: any, enabled: boolean): Promise<
     g_host = host;
     try {
         await loadPlanner(host);
+        try {
+            maybeCarryOverOverdue(host);
+        } catch {
+            // 顺延失败不影响启动
+        }
         initPlannerTimer(host);
         initReminders(host);
         initGistAutoSync();

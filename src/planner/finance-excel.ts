@@ -480,6 +480,356 @@ export function buildFinanceWorkbook(input: FinanceWorkbookInput): string {
     return buildFinanceWorkbookXml([overview, entriesSheet, categorySheet, dailySheet, budgetSheet, recurringSheet, workSheet]);
 }
 
+export interface FinanceYearWorkbookInput {
+    year: number;
+    finance: FinanceData;
+    /** YYYY-MM -> 该月工作计费汇总（12 个月） */
+    workByMonth: Record<string, MonthWorkEarnings>;
+    /** YYYY-MM -> 该月按收入口径解析后的总收入 */
+    incomeByMonth: Record<string, number>;
+    /** YYYY-MM -> 该月收入口径明细（用于分类表补工作计费收入） */
+    incomeBreakdowns?: Record<string, MonthIncomeBreakdown>;
+}
+
+/** 生成年度财务 Excel（7 个工作表：总览/收支明细/分类汇总/每日流水/预算与储蓄/周期模板/工作计费） */
+export function buildFinanceYearWorkbook(input: FinanceYearWorkbookInput): string {
+    const {year, finance} = input;
+    const y = String(year);
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+    const months = Array.from({length: 12}, (_, i) => `${y}-${pad2(i + 1)}`);
+    const emptyWork: MonthWorkEarnings = {rows: [], total: 0, doneCount: 0, expectedOpen: 0, openCount: 0};
+    const workFor = (mk: string) => input.workByMonth[mk] || emptyWork;
+    const yearEntries = [...(finance.entries || [])]
+        .filter(e => (e.date || "").startsWith(`${y}-`))
+        .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+    const totalExpense = sumEntries(yearEntries, "expense");
+    let totalIncome = 0;
+    let maxIncomeMonth = "";
+    let maxIncome = 0;
+    let maxExpenseMonth = "";
+    let maxExpense = 0;
+
+    const monthlyRows: FinanceExcelRow[] = months.map(mk => {
+        const inc = round2(Number(input.incomeByMonth[mk]) || 0);
+        totalIncome = round2(totalIncome + inc);
+        const list = yearEntries.filter(e => (e.date || "").startsWith(mk));
+        const exp = sumEntries(list, "expense");
+        const bal = round2(inc - exp);
+        const budget = Number(finance.budgets?.[mk]) || 0;
+        const w = workFor(mk);
+        if (inc > maxIncome) { maxIncome = inc; maxIncomeMonth = mk; }
+        if (exp > maxExpense) { maxExpense = exp; maxExpenseMonth = mk; }
+        return [
+            C(mk, "label"),
+            C(inc, "money"),
+            C(exp, "money"),
+            C(bal, bal >= 0 ? "money" : "totalMoney"),
+            C(inc > 0 ? Math.round((bal / inc) * 1000) / 10 : 0, "percent"),
+            C(budget, "money"),
+            C(budget > 0 ? Math.round((exp / budget) * 1000) / 10 : 0, "percent"),
+            C(round2(budget - exp), budget - exp >= 0 ? "money" : "totalMoney"),
+            C(w.total, "money"),
+            C(w.doneCount, "int"),
+        ] as FinanceExcelRow;
+    });
+    const totalBalance = round2(totalIncome - totalExpense);
+    const activeMonths = months.filter(mk => (Number(input.incomeByMonth[mk]) || 0) > 0 || yearEntries.some(e => e.date.startsWith(mk))).length;
+    const avgIncome = activeMonths ? round2(totalIncome / activeMonths) : 0;
+    const avgExpense = activeMonths ? round2(totalExpense / activeMonths) : 0;
+    const savingsRate = totalIncome > 0 ? Math.round((totalBalance / totalIncome) * 1000) / 10 : 0;
+    const allLedgerIncome = sumEntries(finance.entries || [], "income");
+    const allLedgerExpense = sumEntries(finance.entries || [], "expense");
+    const startingBalance = Number(finance.startingBalance) || 0;
+    const netWorth = round2(startingBalance + allLedgerIncome - allLedgerExpense);
+    const buckets = finance.buckets || [];
+    const savingsTotal = round2(buckets.reduce((s, b) => s + bucketBalance(b), 0));
+    const bucketYearDelta = (b: SavingsBucket): number => round2(
+        Object.entries(b.log || {}).filter(([d]) => d.startsWith(`${y}-`)).reduce((s, [, v]) => s + (Number(v) || 0), 0),
+    );
+
+    // —— 1. 总览 ——
+    const overview: FinanceExcelSheet = {
+        name: "总览",
+        colWidths: [180, 110, 110, 110, 110, 110, 110, 110, 110, 70],
+        rows: [
+            [C(`${y} 年度财务报告`, "title"), C(`${y}-01 ~ ${y}-12`, "subtitle")],
+            [],
+            [C("── 年度摘要 ──", "section")],
+            [C("全年收入（按各月收入口径）", "label"), C(totalIncome, "totalMoney")],
+            [C("全年支出（账本支出）", "label"), C(totalExpense, "totalMoney")],
+            [C("全年结余", "label"), C(totalBalance, totalBalance >= 0 ? "totalMoney" : "totalMoney")],
+            [C("年度储蓄率 %", "label"), C(savingsRate, "percent")],
+            [C("有记录月份数", "label"), C(activeMonths, "int")],
+            [C("月均收入", "label"), C(avgIncome, "money")],
+            [C("月均支出", "label"), C(avgExpense, "money")],
+            [C("收入最高月份", "label"), C(maxIncomeMonth ? `${maxIncomeMonth}（${maxIncome.toFixed(2)}）` : "—", "chip")],
+            [C("支出最高月份", "label"), C(maxExpenseMonth ? `${maxExpenseMonth}（${maxExpense.toFixed(2)}）` : "—", "chip")],
+            [C("储蓄桶总额", "label"), C(savingsTotal, "money")],
+            [C("当前净资产（账本口径）", "label"), C(netWorth, "totalMoney")],
+            [],
+            [C("── 12 个月收支与预算 ──", "section")],
+            [
+                C("月份", "header"), C("收入", "header"), C("支出", "header"), C("结余", "header"),
+                C("储蓄率 %", "header"), C("月预算", "header"), C("预算使用率 %", "header"),
+                C("预算剩余/超支", "header"), C("工作计费", "header"), C("完成计费任务", "header"),
+            ],
+            ...monthlyRows,
+            [
+                C("合计", "total"), C(totalIncome, "totalMoney"), C(totalExpense, "totalMoney"),
+                C(totalBalance, "totalMoney"), C(savingsRate, "totalPercent"), C("", "total"), C("", "total"),
+                C("", "total"), C("", "total"), C("", "total"),
+            ],
+        ],
+    };
+
+    // —— 2. 收支明细 ——
+    const entryRows: FinanceExcelRow[] = yearEntries.map(e => [
+        C(e.date || "", "label"),
+        C(e.kind === "income" ? "收入" : "支出"),
+        C(e.category || ""),
+        C(e.kind === "income" ? round2(e.amount) : -round2(e.amount), "money"),
+        C(e.note || ""),
+    ]);
+    const entriesSheet: FinanceExcelSheet = {
+        name: "收支明细",
+        colWidths: [90, 60, 100, 100, 220],
+        rows: [
+            [C(`${y} 年度收支明细`, "title")],
+            [
+                C("日期", "header"), C("类型", "header"), C("分类", "header"),
+                C("金额（收入正/支出负）", "header"), C("备注", "header"),
+            ],
+            ...entryRows,
+            [
+                C("账本收入合计", "total"), C("", "total"), C("", "total"),
+                C(round2(sumEntries(yearEntries, "income")), "totalMoney"), C("", "total"),
+            ],
+            [
+                C("支出合计", "total"), C("", "total"), C("", "total"),
+                C(round2(-totalExpense), "totalMoney"), C("", "total"),
+            ],
+            [
+                C("账本结余", "total"), C("", "total"), C("", "total"),
+                C(round2(sumEntries(yearEntries, "income") - totalExpense), "totalMoney"), C("", "total"),
+            ],
+        ],
+    };
+
+    // —— 3. 分类汇总 ——
+    const cats = new Map<string, {kind: FinanceEntry["kind"]; category: string; amount: number; count: number}>();
+    for (const e of yearEntries) {
+        const kind = e.kind === "income" ? "income" : "expense";
+        const key = `${kind}::${e.category || "其他"}`;
+        const prev = cats.get(key) || {kind, category: e.category || "其他", amount: 0, count: 0};
+        prev.amount = round2(prev.amount + (Number(e.amount) || 0));
+        prev.count += 1;
+        cats.set(key, prev);
+    }
+    for (const mk of months) {
+        const b = input.incomeBreakdowns?.[mk];
+        if (!b || b.mode === "manual" || !(b.fromTasks > 0)) continue;
+        const w = workFor(mk);
+        const key = "income::工作计费（任务报酬）";
+        const count = w.doneCount + (b.mode === "plan" ? w.openCount : 0);
+        const prev = cats.get(key) || {kind: "income", category: "工作计费（任务报酬）", amount: 0, count: 0};
+        prev.amount = round2(prev.amount + (Number(b.fromTasks) || 0));
+        prev.count += count;
+        cats.set(key, prev);
+    }
+    const catList = [...cats.values()].sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === "expense" ? -1 : 1;
+        return b.amount - a.amount;
+    });
+    const categorySheet: FinanceExcelSheet = {
+        name: "分类汇总",
+        colWidths: [70, 130, 110, 80, 70, 100],
+        rows: [
+            [C(`${y} 年度分类汇总`, "title")],
+            [
+                C("类型", "header"), C("分类", "header"), C("金额", "header"),
+                C("占比 %", "header"), C("笔数", "header"), C("平均每笔", "header"),
+            ],
+            ...catList.map(c => {
+                const total = c.kind === "income" ? totalIncome : totalExpense;
+                return [
+                    C(c.kind === "income" ? "收入" : "支出", "label"),
+                    C(c.category),
+                    C(c.amount, "money"),
+                    C(shareOf(c.amount, total), "percent"),
+                    C(c.count, "int"),
+                    C(c.count ? round2(c.amount / c.count) : 0, "money"),
+                ] as FinanceExcelRow;
+            }),
+            [
+                C("支出合计", "total"), C("", "total"), C(totalExpense, "totalMoney"),
+                C(totalExpense > 0 ? 100 : 0, "totalPercent"),
+                C(yearEntries.filter(e => e.kind === "expense").length, "total"), C("", "total"),
+            ],
+            [
+                C("收入合计（按各月口径）", "total"), C("", "total"), C(totalIncome, "totalMoney"),
+                C(totalIncome > 0 ? 100 : 0, "totalPercent"),
+                C(yearEntries.filter(e => e.kind === "income").length, "total"), C("", "total"),
+            ],
+            [C("说明：收入合计按各月收入口径（账本/任务计费/手动）解析；任务计费收入按月度口径汇总入分类表。", "note")],
+        ],
+    };
+
+    // —— 4. 每日流水 ——
+    const dayMap = new Map<string, {income: number; expense: number; count: number}>();
+    for (const e of yearEntries) {
+        const day = e.date || "—";
+        const prev = dayMap.get(day) || {income: 0, expense: 0, count: 0};
+        if (e.kind === "income") prev.income = round2(prev.income + (Number(e.amount) || 0));
+        else prev.expense = round2(prev.expense + (Number(e.amount) || 0));
+        prev.count += 1;
+        dayMap.set(day, prev);
+    }
+    const dayList = [...dayMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    const dailySheet: FinanceExcelSheet = {
+        name: "每日流水",
+        colWidths: [100, 110, 110, 110, 70],
+        rows: [
+            [C(`${y} 年度每日流水`, "title")],
+            [C("日期", "header"), C("收入", "header"), C("支出", "header"), C("净额", "header"), C("笔数", "header")],
+            ...dayList.map(([day, v]) => [
+                C(day, "label"), C(v.income, "money"), C(v.expense, "money"),
+                C(round2(v.income - v.expense), "money"), C(v.count, "int"),
+            ] as FinanceExcelRow),
+            [
+                C("合计", "total"), C(round2(sumEntries(yearEntries, "income")), "totalMoney"),
+                C(totalExpense, "totalMoney"), C(round2(sumEntries(yearEntries, "income") - totalExpense), "totalMoney"),
+                C(yearEntries.length, "total"),
+            ],
+        ],
+    };
+
+    // —— 5. 预算与储蓄 ——
+    const budgetRows: FinanceExcelRow[] = months.map(mk => {
+        const budget = Number(finance.budgets?.[mk]) || 0;
+        const list = yearEntries.filter(e => (e.date || "").startsWith(mk));
+        const exp = sumEntries(list, "expense");
+        return [
+            C(mk, "label"), C(budget, "money"), C(exp, "money"),
+            C(budget > 0 ? Math.round((exp / budget) * 1000) / 10 : 0, "percent"),
+            C(round2(budget - exp), budget - exp >= 0 ? "money" : "totalMoney"),
+        ] as FinanceExcelRow;
+    });
+    const budgetTotal = round2(months.reduce((s, mk) => s + (Number(finance.budgets?.[mk]) || 0), 0));
+    const budgetSheet: FinanceExcelSheet = {
+        name: "预算与储蓄",
+        colWidths: [140, 100, 110, 100, 110, 100, 100],
+        rows: [
+            [C(`${y} 年度预算与储蓄`, "title")],
+            [C("年度预算合计", "label"), C(budgetTotal, "totalMoney"), C("全年支出", "label"), C(totalExpense, "totalMoney")],
+            [C("全年预算剩余/超支", "label"), C(round2(budgetTotal - totalExpense), budgetTotal - totalExpense >= 0 ? "totalMoney" : "totalMoney"),
+                C("储蓄桶总额", "label"), C(savingsTotal, "totalMoney")],
+            [C("当前净资产", "label"), C(netWorth, "totalMoney"), C("", "label"), C("", "label")],
+            [],
+            [C("── 月度预算执行 ──", "section")],
+            [C("月份", "header"), C("月预算", "header"), C("实际支出", "header"), C("使用率 %", "header"), C("剩余/超支", "header")],
+            ...budgetRows,
+            [
+                C("合计", "total"), C(budgetTotal, "totalMoney"), C(totalExpense, "totalMoney"),
+                C(budgetTotal > 0 ? Math.round((totalExpense / budgetTotal) * 1000) / 10 : 0, "totalPercent"),
+                C(round2(budgetTotal - totalExpense), "totalMoney"),
+            ],
+            [],
+            [C("── 储蓄桶 ──", "section")],
+            [
+                C("名称", "header"), C("类型", "header"), C("当前余额", "header"),
+                C("目标", "header"), C("达成率 %", "header"), C("本年变动", "header"), C("记录天数", "header"),
+            ],
+            ...buckets.map(b => {
+                const bal = bucketBalance(b);
+                const goal = Number(b.goal) || 0;
+                return [
+                    C(b.name, "label"),
+                    C(b.kind === "reserve" ? "应急基金" : "自定义"),
+                    C(bal, "money"),
+                    C(goal, "money"),
+                    C(goal > 0 ? Math.round((bal / goal) * 1000) / 10 : 0, "percent"),
+                    C(bucketYearDelta(b), "money"),
+                    C(Object.keys(b.log || {}).length, "int"),
+                ] as FinanceExcelRow;
+            }),
+            [
+                C("合计", "total"), C("", "total"), C(savingsTotal, "totalMoney"),
+                C(round2(buckets.reduce((s, b) => s + (Number(b.goal) || 0), 0)), "totalMoney"),
+                C("", "total"),
+                C(round2(buckets.reduce((s, b) => s + bucketYearDelta(b), 0)), "totalMoney"),
+                C("", "total"),
+            ],
+        ],
+    };
+
+    // —— 6. 周期模板 ——
+    const recurringSheet: FinanceExcelSheet = {
+        name: "周期模板",
+        colWidths: [70, 100, 100, 70, 100, 200],
+        rows: [
+            [C("周期收支模板", "title")],
+            [
+                C("类型", "header"), C("分类", "header"), C("金额", "header"),
+                C("频率", "header"), C("日期", "header"), C("备注", "header"),
+            ],
+            ...(finance.recurring || []).map(r => [
+                C(r.kind === "income" ? "收入" : "支出", "label"),
+                C(r.category || ""),
+                C(round2(r.amount), "money"),
+                C(r.freq === "weekly" ? "每周" : "每月"),
+                C(recurringWhen(r)),
+                C(r.note || ""),
+            ] as FinanceExcelRow),
+            [
+                C("月均合计", "total"), C("", "total"),
+                C(round2((finance.recurring || []).reduce((s, r) => s + (r.freq === "weekly" ? (Number(r.amount) || 0) * 52 / 12 : (Number(r.amount) || 0)), 0)), "totalMoney"),
+                C("", "total"), C("", "total"), C("", "total"),
+            ],
+        ],
+    };
+
+    // —— 7. 工作计费 ——
+    const workRows = months.flatMap(mk => (workFor(mk).rows || []).map(r => ({mk, r})));
+    const yearWorkTotal = round2(months.reduce((s, mk) => s + (workFor(mk).total || 0), 0));
+    const yearWorkDone = months.reduce((s, mk) => s + (workFor(mk).doneCount || 0), 0);
+    const yearWorkExpected = round2(months.reduce((s, mk) => s + (workFor(mk).expectedOpen || 0), 0));
+    const yearWorkOpen = months.reduce((s, mk) => s + (workFor(mk).openCount || 0), 0);
+    const workSheet: FinanceExcelSheet = {
+        name: "工作计费",
+        colWidths: [100, 220, 80, 100, 90, 110],
+        rows: [
+            [C(`${y} 年度工作计费收入`, "title")],
+            [C("全年已完成收入", "label"), C(yearWorkTotal, "totalMoney"), C("已完成任务", "label"), C(yearWorkDone, "int")],
+            [C("全年待完成预计", "label"), C(yearWorkExpected, "money"), C("待完成任务", "label"), C(yearWorkOpen, "int")],
+            [],
+            [
+                C("月份", "header"), C("完成日期", "header"), C("任务", "header"),
+                C("计费方式", "header"), C("单价", "header"), C("有效小时", "header"), C("金额", "header"),
+            ],
+            ...workRows.map(({mk, r}) => [
+                C(mk, "label"),
+                C(r.date, "label"),
+                C(r.title),
+                C(r.paymentType === "day" ? "按天" : "按小时"),
+                C(r.rate, "money"),
+                C(round2(r.hours), "money"),
+                C(r.amount, "money"),
+            ] as FinanceExcelRow),
+            ...(workRows.length ? [] : [[C("年度暂无已完成的工作计费任务；可在任务编辑里勾选「工作计费」并设置时薪/日薪。", "note")]]),
+            [
+                C("合计", "total"), C("", "total"), C("", "total"),
+                C("", "total"), C("", "total"), C("", "total"), C(yearWorkTotal, "totalMoney"),
+            ],
+        ],
+    };
+
+    return buildFinanceWorkbookXml([overview, entriesSheet, categorySheet, dailySheet, budgetSheet, recurringSheet, workSheet]);
+}
+
 export function financeWorkbookFileName(monthKey: string): string {
     return `finance-${monthKey}.xls`;
+}
+
+export function financeYearWorkbookFileName(year: number | string): string {
+    return `finance-${year}.xls`;
 }
