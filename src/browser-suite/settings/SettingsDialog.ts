@@ -251,7 +251,7 @@ export class SettingsDialog {
             <div class="b3-form__row">
                 <label title="${escapeAttr(this.i18n.extensionsDirDesc || "")}">${this.i18n.extensionsDir || "扩展数据目录"}</label>
                 <div style="display:flex;gap:6px;align-items:center;flex:1;min-width:0;">
-                    <input id="sb-ext-dir" type="text" value="${escapeAttr(s.extensionsDir || "")}" placeholder="${escapeAttr(this.i18n.extensionsDirDefault || "留空 = 库内默认目录")}" style="flex:1;min-width:0;"/>
+                    <input id="sb-ext-dir" type="text" value="${escapeAttr(s.extensionsDir || "")}" placeholder="${escapeAttr(this.i18n.extensionsDirDefault || "留空 = 外部存储根目录/<工作空间>/extensions")}" style="flex:1;min-width:0;"/>
                     <button class="b3-button b3-button--outline" id="sb-pick-ext-dir" type="button">${this.i18n.pickFolder || "选择文件夹..."}</button>
                 </div>
             </div>

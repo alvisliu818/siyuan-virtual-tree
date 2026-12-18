@@ -46,6 +46,7 @@ import {DirEntry} from "../types";
 import {sortFileEntries} from "../utils/file-name-sort";
 import {openFileDiffPicker} from "../diff/diff-dialog";
 import {openLocalVersionHistoryPanel} from "../version-control/version-ui";
+import {indexFileTreePath} from "../utils/index-manager";
 import {speakFile, speakFileSummarized} from "../voice/tts-actions";
 
 // 文件树操作接口(由插件入口提供)
@@ -1584,6 +1585,14 @@ export function showFileTreeMenu(
             label: "比较本地版本…",
             click: () => openLocalVersionHistoryPanel(actions.plugin, path, isDir, "diff"),
         });
+        // 统一搜索索引：按需把单个文件/整个文件夹补进 SQLite FTS5 索引
+        if (actions.plugin) {
+            menu.addItem({
+                icon: "iconSearch",
+                label: isDir ? "加入搜索索引（含子目录）" : "加入搜索索引",
+                click: () => void indexFileTreePath(actions.plugin, path, isDir),
+            });
+        }
     }
     // 语音朗读:按文件内容直接朗读 / AI 概括后朗读（对齐 Obsidian TTS / voice-notes）
     if (!isDir && isMarkdownFile(path) && !isRemotePath(path) && !isVirtualPath(path)) {

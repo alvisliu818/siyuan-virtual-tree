@@ -5,20 +5,63 @@
 //   同步记录/基线这类数据是「这台设备自己的」,一旦被官方 S3 或 OneDrive 同步到
 //   另一台设备,两端会互相覆盖(手机和电脑的基线互相打架,表现为一直提示未同步)。
 //
-// 为什么是 /external:
-//   - 思源内核以「工作空间」为根,前端用 /api/file/* 就能读写,桌面端和移动端都通;
-//   - 工作空间根下的 external 与 data 同级,不在内核的同步索引里(官方同步只覆盖 data/),
-//     所以本地可读、又不会被云端同步;
-//   - 也不在 data/storage/petal 下,写入不会触发内核广播 reloadPlugin
-//     (避免「自己写自己 → 插件被重载」的自激循环)。
-//
-// 路径口径:内核路径 /external/siyuan-virtual-tree/<name>。
-// 桌面端真实位置:<工作空间>/external/siyuan-virtual-tree/<name>。
+// 存储位置(对齐 my obsidian 全局库外存储根目录):
+//   - 桌面端(有原生 fs):<外部根>/<工作空间名>/<模块目录>/<文件名>，不同工作空间隔离；
+//     各模块目录:save-control-versions(版本历史)、scrolling(阅读位置)、
+//     lan-vault-sync(局域网同步运行态)、onedrive-sync、command-palette、runtime-state。
+//   - 移动端/无原生 fs:回退内核路径 /external/siyuan-virtual-tree/<name>
+//     (工作空间根下的 external 与 data 同级,官方同步不覆盖 data 之外的文件)。
+//   - 旧数据自动迁移:先读新库外位置；没有则读旧 /external 位置并复制过去；
+//     仍没有则由 loadLocalState*Migrated 从旧 petal(plugin.loadData) 搬一次。
+import {
+    isNativeFsAvailable,
+    nativeReadTextFile,
+    nativeRemoveFile,
+    nativeWriteFile,
+} from "../api/native-fs";
+import {
+    currentWorkspaceDir,
+    EXTERNAL_FOLDER_COMMAND_PALETTE,
+    EXTERNAL_FOLDER_LAN_SYNC,
+    EXTERNAL_FOLDER_ONEDRIVE,
+    EXTERNAL_FOLDER_RUNTIME,
+    EXTERNAL_FOLDER_SAVE_CONTROL,
+    EXTERNAL_FOLDER_SCROLLING,
+    workspaceRuntimeFolder,
+} from "./external-storage";
 
 const STATE_BASE = "/external/siyuan-virtual-tree";
 
+let pluginRef: {config?: {externalStorageRoot?: string}} | null = null;
+
+/** 主插件加载配置后登记一次；之后每次读写都会实时读取 config.externalStorageRoot。 */
+export function configureLocalStateStorage(plugin: any): void {
+    pluginRef = plugin || null;
+}
+
 export function localStatePath(name: string): string {
     return `${STATE_BASE}/${name}`;
+}
+
+/** 某个运行态文件归属的模块子目录（与 my obsidian 库外存储目录命名保持一致）。 */
+export function localStateModuleFolder(name: string): string {
+    const base = String(name || "").split("/").pop() || "state.json";
+    if (base === "file-versions.json") return EXTERNAL_FOLDER_SAVE_CONTROL;
+    if (base === "scroll-positions.json") return EXTERNAL_FOLDER_SCROLLING;
+    if (base.startsWith("lan-")) return EXTERNAL_FOLDER_LAN_SYNC;
+    if (base.startsWith("od-")) return EXTERNAL_FOLDER_ONEDRIVE;
+    if (base.startsWith("command-palette")) return EXTERNAL_FOLDER_COMMAND_PALETTE;
+    return EXTERNAL_FOLDER_RUNTIME;
+}
+
+/** 当前桌面端库外真实路径；无原生 fs / 无工作空间时返回 ""（走旧内核回退路径）。 */
+export function localStateExternalPath(name: string): string {
+    if (!isNativeFsAvailable()) return "";
+    const ws = currentWorkspaceDir();
+    if (!ws) return "";
+    const base = String(name || "").split("/").pop() || "state.json";
+    const root = pluginRef?.config?.externalStorageRoot ?? "";
+    return `${workspaceRuntimeFolder(localStateModuleFolder(name), root, ws)}/${base}`;
 }
 
 /** 写入运行态 JSON(对象或字符串)。失败抛错,调用方决定是否降级。 */
@@ -28,6 +71,16 @@ export async function saveLocalStateJson(name: string, data: unknown): Promise<v
 }
 
 export async function saveLocalStateText(name: string, text: string): Promise<void> {
+    // 桌面端优先写到库外全局存储根，避免工作空间目录膨胀并保持各模块集中管理
+    const external = localStateExternalPath(name);
+    if (external) {
+        try {
+            await nativeWriteFile(external, text);
+            return;
+        } catch (e) {
+            console.warn(`[local-state] 写入库外路径失败,回退内置 external 目录: ${external}`, e);
+        }
+    }
     const fileName = name.split("/").pop() || "state.json";
     const fd = new FormData();
     fd.append("path", localStatePath(name));
@@ -48,10 +101,10 @@ export async function saveLocalStateText(name: string, text: string): Promise<vo
 }
 
 /**
- * 读取运行态文本。不存在返回 null。
+ * 读取旧内核路径(/external/siyuan-virtual-tree/<name>)。
  * /api/file/getFile 成功时直接返回文件正文,文件缺失时返回 {"code":404,...}。
  */
-export async function loadLocalStateText(name: string): Promise<string | null> {
+async function loadLegacyLocalStateText(name: string): Promise<string | null> {
     try {
         const resp = await fetch("/api/file/getFile", {
             method: "POST",
@@ -76,6 +129,30 @@ export async function loadLocalStateText(name: string): Promise<string | null> {
     }
 }
 
+/**
+ * 读取运行态文本。不存在返回 null。
+ * 桌面端先读库外新位置；缺失时读旧 /external 位置并自动复制到库外新位置。
+ */
+export async function loadLocalStateText(name: string): Promise<string | null> {
+    const external = localStateExternalPath(name);
+    if (external) {
+        try {
+            const text = await nativeReadTextFile(external);
+            if (text !== null && text !== undefined && text !== "") return text;
+        } catch {
+            // 文件不存在/尚未迁移 → 走旧位置
+        }
+        const legacy = await loadLegacyLocalStateText(name);
+        if (legacy !== null) {
+            // 从工作空间 /external 自动搬到全局库外根，失败不阻塞读取
+            await nativeWriteFile(external, legacy).catch(() => undefined);
+            return legacy;
+        }
+        return null;
+    }
+    return loadLegacyLocalStateText(name);
+}
+
 export async function loadLocalStateJson<T = any>(name: string): Promise<T | null> {
     const text = await loadLocalStateText(name);
     if (!text) return null;
@@ -87,6 +164,14 @@ export async function loadLocalStateJson<T = any>(name: string): Promise<T | nul
 }
 
 export async function removeLocalState(name: string): Promise<void> {
+    const external = localStateExternalPath(name);
+    if (external) {
+        try {
+            await nativeRemoveFile(external);
+        } catch {
+            /* 文件不存在/删除失败不致命 */
+        }
+    }
     try {
         await fetch("/api/file/removeFile", {
             method: "POST",
@@ -105,7 +190,7 @@ interface LegacyStore {
 
 /**
  * 读运行态 JSON;新位置没有时,从旧的 petal 存储(plugin.loadData)搬一次。
- * 迁移成功后就写进 /external,旧键不再读取(但也不删除,留给用户手动清理)。
+ * 迁移成功后写入库外存储根(移动端写 /external),旧键不再读取(但也不删除,留给用户手动清理)。
  */
 export async function loadLocalStateJsonMigrated<T = any>(plugin: LegacyStore | null | undefined, name: string): Promise<T | null> {
     const local = await loadLocalStateJson<T>(name);

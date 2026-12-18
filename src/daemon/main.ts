@@ -827,7 +827,16 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             return send(res, 200, await unifiedIndex.rebuild(body));
         }
         if (route === "/unified-index/status" && req.method === "POST") {
-            return send(res, 200, unifiedIndex.status());
+            const body = await readBody(req);
+            return send(res, 200, await unifiedIndex.inspect(body));
+        }
+        if (route === "/unified-index/sync" && req.method === "POST") {
+            const body = await readBody(req);
+            return send(res, 200, await unifiedIndex.syncAll(body));
+        }
+        if (route === "/unified-index/index-paths" && req.method === "POST") {
+            const body = await readBody(req);
+            return send(res, 200, await unifiedIndex.indexPaths(body));
         }
         if (route === "/lan-sync/run" && req.method === "POST") {
             const body = await readBody(req);

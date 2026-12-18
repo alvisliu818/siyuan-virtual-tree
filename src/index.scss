@@ -13773,6 +13773,21 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     gap: 8px;
 }
 
+.syfe-diag__section-title {
+    font-size: 13px;
+    font-weight: 600;
+    margin-top: 2px;
+}
+
+.syfe-diag__idxpath {
+    grid-column: 1 / -1;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    font-family: var(--b3-font-family-code);
+    word-break: break-all;
+    user-select: text;
+}
+
 .syfe-diag__status {
     font-size: 12px;
     color: var(--b3-theme-on-surface-light);

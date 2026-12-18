@@ -3,6 +3,7 @@
 // 只存「行号」而不是像素:字号/窗口宽度变化后像素没有意义,行号仍能落回同一段。
 // 写入按路径去抖,避免每次光标移动都落盘;启动时懒加载,文件不存在静默忽略。
 import type {Plugin} from "siyuan";
+import {loadLocalStateJsonMigrated, loadLocalStateTextMigrated, saveLocalStateText} from "../utils/local-state";
 
 const STORAGE_KEY = "scroll-positions.json";
 const MAX_ENTRIES = 2000;
@@ -18,10 +19,15 @@ let saver: ((data: string) => Promise<void>) | null = null;
 let saveTimer: number | undefined;
 
 export async function initScrollPositions(plugin: Plugin): Promise<void> {
-    saver = (data: string) => plugin.saveData(STORAGE_KEY, data);
+    // 存到全局库外根 <外部根>/<工作空间>/scrolling/scroll-positions.json；
+    // 旧数据(旧 /external 或 petal 的 scroll-positions.json)首次加载时自动迁移。
+    saver = (data: string) => saveLocalStateText(STORAGE_KEY, data);
     positions = {};
     try {
-        const raw = await plugin.loadData(STORAGE_KEY);
+        const rawText = await loadLocalStateTextMigrated(plugin as any, STORAGE_KEY);
+        const raw = rawText ? (() => {
+            try { return JSON.parse(rawText); } catch { return rawText; }
+        })() : await loadLocalStateJsonMigrated<any>(plugin as any, STORAGE_KEY);
         if (raw) {
             const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
             const src = parsed?.positions && typeof parsed.positions === "object" ? parsed.positions : parsed;

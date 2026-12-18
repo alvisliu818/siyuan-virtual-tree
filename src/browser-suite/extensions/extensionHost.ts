@@ -8,6 +8,7 @@ import { BROWSER_PARTITION } from "../constants";
 import { UserscriptInjector } from "./userscriptInjector";
 import { loadRuntimeJson, saveRuntimeJson } from "../storage/runtimeStore";
 import { extractCrx3PublicKey, extensionIdFromPublicKey, injectManifestKey } from "./crxKey";
+import { EXTERNAL_FOLDER_EXTENSIONS, workspaceRuntimeFolder } from "../../utils/external-storage";
 
 /**
  * Chrome 扩展支持（模拟扩展宿主）。
@@ -102,8 +103,8 @@ function samePath(a: string, b: string): boolean {
     return pathResolve(a).replace(/\\/g, "/").toLowerCase() === pathResolve(b).replace(/\\/g, "/").toLowerCase();
 }
 
-/** 库内默认扩展数据根目录；workspaceDir 不可用时返回空串（由调用方报错） */
-function defaultExtensionsRoot(plugin?: any): string {
+/** 旧版库内默认扩展根目录（petal 下，仅用于迁移与路径自愈） */
+function legacyPetalExtensionsRoot(plugin?: any): string {
     const { path } = nodeModules();
     const workspaceDir = (window as any).siyuan?.config?.system?.workspaceDir;
     if (!workspaceDir) return "";
@@ -115,6 +116,70 @@ function defaultExtensionsRoot(plugin?: any): string {
         plugin?.name || "siyuan-virtual-tree",
         "extensions"
     );
+}
+
+/** 默认扩展数据根目录：跟随全局库外存储根 <外部根>/<工作空间>/extensions；无工作空间时返回空串。 */
+function defaultExtensionsRoot(plugin?: any): string {
+    const workspaceDir = (window as any).siyuan?.config?.system?.workspaceDir;
+    if (!workspaceDir) return "";
+    const configured = plugin?.config?.externalStorageRoot
+        ?? (window as any).syfePlugin?.config?.externalStorageRoot
+        ?? "";
+    return workspaceRuntimeFolder(EXTERNAL_FOLDER_EXTENSIONS, configured, workspaceDir);
+}
+
+/**
+ * 旧版默认扩展目录 <工作空间>/data/storage/petal/<插件>/extensions →
+ * 新库外根 <外部根>/<工作空间>/extensions 一次性迁移。
+ * 仅当用户没有自定义 extensionsDir 时执行；逐个扩展目录搬移，不覆盖新位置已有内容。
+ */
+function migrateLegacyDefaultExtensionsRoot(plugin?: any): void {
+    try {
+        const custom = String(plugin?.settingsStore?.get?.()?.extensionsDir || plugin?.settings?.extensionsDir || "").trim();
+        if (custom) return;
+        const { fs, path } = nodeModules();
+        const newRoot = defaultExtensionsRoot(plugin);
+        if (!newRoot) return;
+        const ws = String((window as any)?.siyuan?.config?.system?.workspaceDir || "");
+        const legacyRoots = [
+            legacyPetalExtensionsRoot(plugin),
+            ws ? path.join(ws, "data", "storage", "petal", "siyuan-plugin-browser", "extensions") : "",
+        ].filter((r): r is string => !!r && !samePath(r, newRoot));
+        for (const oldRoot of legacyRoots) {
+            if (!fs.existsSync(oldRoot)) continue;
+            try {
+                if (fs.lstatSync(oldRoot).isSymbolicLink()) {
+                    // 早期 junction 方案：只拆掉旧逻辑路径，真实扩展目录继续由 ext.path 指向
+                    fs.unlinkSync(oldRoot);
+                    continue;
+                }
+            } catch { /* 非链接按目录处理 */ }
+            fs.mkdirSync(newRoot, { recursive: true });
+            const existing = new Set<string>(fs.readdirSync(newRoot));
+            for (const entry of fs.readdirSync(oldRoot, { withFileTypes: true }) as Array<{ name: string }>) {
+                const src = path.join(oldRoot, entry.name);
+                const dst = path.join(newRoot, entry.name);
+                try {
+                    if (!existing.has(entry.name)) {
+                        fs.cpSync(src, dst, { recursive: true });
+                        fs.rmSync(src, { recursive: true, force: true });
+                        existing.add(entry.name);
+                    } else {
+                        // 新位置已有同名扩展（可能来自另一个旧根的迁移）：保留新位置并清掉旧副本
+                        const dstOk = fs.existsSync(dst);
+                        if (dstOk) fs.rmSync(src, { recursive: true, force: true });
+                    }
+                } catch (e) {
+                    console.warn("[browser-plugin] 迁移扩展目录失败:", entry.name, e);
+                }
+            }
+            try {
+                if (fs.readdirSync(oldRoot).length === 0) fs.rmdirSync(oldRoot);
+            } catch { /* 旧目录非空/已删除忽略 */ }
+        }
+    } catch (e) {
+        console.warn("[browser-plugin] 旧版扩展目录迁移跳过:", e);
+    }
 }
 
 /**
@@ -225,6 +290,8 @@ export class ExtensionHost {
 
     async load(): Promise<void> {
         try {
+            // 默认扩展目录改到全局库外存储根：先迁移旧 petal 目录，避免已有扩展失效
+            migrateLegacyDefaultExtensionsRoot(this.plugin);
             // 优先运行态路径（非 petal，不触发内核 reloadPlugin 广播 → 不自我重载）
             let text = await loadRuntimeJson("extensions");
             if (!text) {
@@ -2055,25 +2122,39 @@ export class ExtensionHost {
         const { fs, path } = nodeModules();
         const ws = String((window as any)?.siyuan?.config?.system?.workspaceDir || "");
         const currentRoot = this.extensionsRoot();
+        const legacyRoots = [
+            legacyPetalExtensionsRoot(this.plugin),
+            ws ? path.join(ws, "data", "storage", "petal", "siyuan-plugin-browser", "extensions") : "",
+        ].filter(Boolean);
         const roots = [
             currentRoot,
             defaultExtensionsRoot(this.plugin),
-            ws ? path.join(ws, "data", "storage", "petal", "siyuan-plugin-browser", "extensions") : "",
-            ws ? path.join(ws, "data", "storage", "petal", this.plugin?.name || "siyuan-virtual-tree", "extensions") : "",
+            ...legacyRoots,
         ].filter(Boolean);
+        const isUnder = (child: string, parent: string): boolean => {
+            const c = path.resolve(child).replace(/\\/g, "/").toLowerCase();
+            const p = path.resolve(parent).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+            return c === p || c.startsWith(p + "/");
+        };
+        const hasManifest = (dir: string): boolean => {
+            try { return fs.existsSync(path.join(dir, "manifest.json")); } catch { return false; }
+        };
         let changed = false;
         for (const ext of this.extensions) {
             if (!ext || !ext.path) continue;
-            const hasManifest = (dir: string): boolean => {
-                try { return fs.existsSync(path.join(dir, "manifest.json")); } catch { return false; }
-            };
-            if (hasManifest(ext.path)) continue;
-            const base = path.basename(String(ext.path).replace(/\\/g, "/"));
+            const origPath = String(ext.path);
+            const underLegacy = legacyRoots.some(r => isUnder(origPath, r));
+            const base = path.basename(origPath.replace(/\\/g, "/"));
+            if (hasManifest(origPath) && !underLegacy) continue;
             if (!base) continue;
-            for (const root of roots) {
+            // 当前路径失效，或仍指向旧 petal 目录：优先在当前生效根（通常是库外全局根）按目录名找回
+            const ordered = currentRoot ? [currentRoot, ...roots.filter(r => !samePath(r, currentRoot))] : roots;
+            for (const root of ordered) {
                 const cand = path.join(root, base);
                 if (!hasManifest(cand)) continue;
-                ext.path = path.resolve(cand).replace(/\\/g, "/");
+                const next = path.resolve(cand).replace(/\\/g, "/");
+                if (samePath(origPath, next)) break;
+                ext.path = next;
                 ext.native = false;
                 ext.electronId = undefined;
                 ext.nativeError = undefined;
