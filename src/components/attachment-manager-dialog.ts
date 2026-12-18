@@ -11,7 +11,17 @@ import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {querySQL} from "../api/file";
 import {openFileTab} from "../tabs/editor-tab";
-import {getAttachmentAssetsDirPath, setAttachmentDir} from "../utils/attachment-location";
+import {
+    describeAttachmentLocation,
+    getAttachmentAssetsDirPath,
+    getAttachmentLocationSettings,
+    renderAttachmentTemplate,
+    resolveAttachmentFolder,
+    saveAttachmentLocationSettings,
+    setAttachmentDir,
+    type AttachmentFolderRule,
+} from "../utils/attachment-location";
+import {organizeActiveMarkdown} from "../utils/attachment-organize-runner";
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath} from "../utils/system-path";
 import {openUnusedAttachmentsDialog} from "./unused-attachments-dialog";
@@ -127,7 +137,11 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
             <div class="syfe-attm__dir">
                 <span class="syfe-attm__label">附件保存目录</span>
                 <span class="syfe-attm__path" id="syfe-attm-dir">—</span>
-                <button class="b3-button b3-button--text" id="syfe-attm-setdir">修改…</button>
+                <button class="b3-button b3-button--text" id="syfe-attm-setdir">修改基础目录…</button>
+            </div>
+            <div class="syfe-attm__dir syfe-attm__rulesummary">
+                <span class="syfe-attm__label">生效规则</span>
+                <span class="syfe-attm__path" id="syfe-attm-rulesum">—</span>
             </div>
             <div class="syfe-attm__stats" id="syfe-attm-stats">正在统计…</div>
             <div class="syfe-attm__actions">
@@ -136,6 +150,27 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
                 <button class="b3-button b3-button--outline" id="syfe-attm-duplicate">扫描重复附件…</button>
                 <button class="b3-button b3-button--text" id="syfe-attm-refresh">刷新统计</button>
             </div>
+            <div class="syfe-attm__section">路径模板与文件夹规则</div>
+            <div class="syfe-attm__rulesbox">
+                <label class="syfe-attm__rulefield"><span>全局路径模板</span>
+                    <input class="b3-text-field" id="syfe-attm-rules-template" placeholder="留空沿用基础保存目录；例：./assets/{{noteFileName}}/{{date:YYYY-MM}}">
+                </label>
+                <label class="syfe-attm__rulefield"><span>收集附件模板</span>
+                    <input class="b3-text-field" id="syfe-attm-rules-collected" placeholder="留空沿用全局模板；例：./{{noteFileName}}.assets">
+                </label>
+                <label class="syfe-attm__rulefield"><span>整理时文件命名模板</span>
+                    <input class="b3-text-field" id="syfe-attm-rules-name" placeholder="留空保持原名；例：{{attachmentFileName}}-{{date:YYYYMMDD}}{{attachmentFileExtension}}">
+                </label>
+                <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-rules-dedup"> 目标已有字节相同的附件时合并（删除重复文件并复用已有附件）</label>
+                <div class="syfe-attm__hint">可用变量：{{noteFileName}}、{{noteFolderPath}}、{{noteFolderName}}、{{attachmentFileName}}、{{attachmentFileExtension}}、{{originalAttachmentFileName}}、{{date:YYYY-MM-DD}}、{{time:HH-mm}}、{{sequenceNumber}}、{{random}}、{{uuid}}、{{frontmatter:key}}。模板以 ./ 开头表示相对笔记所在目录，否则相对 data 根。</div>
+                <div class="syfe-attm__ruleshead"><span>文件夹规则（按最长前缀匹配，子文件夹生效）</span><button class="b3-button b3-button--text" id="syfe-attm-rule-add">＋ 添加规则</button></div>
+                <div class="syfe-attm__ruleslist" id="syfe-attm-rules-list"></div>
+                <div class="syfe-attm__preview" id="syfe-attm-rules-preview"></div>
+                <div class="syfe-attm__ruleactions">
+                    <button class="b3-button b3-button--outline" id="syfe-attm-rules-save">保存路径规则</button>
+                    <button class="b3-button b3-button--outline" id="syfe-attm-organize" title="按当前路径规则移动当前打开的本地 Markdown 文档附件并重写链接（不处理思源原生 .sy 文档）">整理当前 Markdown 附件</button>
+                </div>
+            </div>
             <div class="syfe-attm__hint">
                 未引用扫描逐篇 Markdown 检查引用，重复扫描按 SHA-256 比对字节；两者都是只读，不删除文件。
                 附件元数据笔记可在文件树右键附件 →「生成附件元数据笔记」。
@@ -143,18 +178,112 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
             <div class="syfe-attm__section">最大的 20 个附件</div>
             <div class="syfe-attm__list" id="syfe-attm-list"></div>
         </div>`,
-        width: "760px",
-        height: "620px",
+        width: "800px",
+        height: "760px",
     });
 
     const dirEl = dialog.element.querySelector("#syfe-attm-dir") as HTMLElement;
+    const rulesumEl = dialog.element.querySelector("#syfe-attm-rulesum") as HTMLElement;
     const statsEl = dialog.element.querySelector("#syfe-attm-stats") as HTMLElement;
     const listEl = dialog.element.querySelector("#syfe-attm-list") as HTMLElement;
     const refreshBtn = dialog.element.querySelector("#syfe-attm-refresh") as HTMLButtonElement;
+    const tplInput = dialog.element.querySelector("#syfe-attm-rules-template") as HTMLInputElement;
+    const collectedInput = dialog.element.querySelector("#syfe-attm-rules-collected") as HTMLInputElement;
+    const nameInput = dialog.element.querySelector("#syfe-attm-rules-name") as HTMLInputElement;
+    const dedupInput = dialog.element.querySelector("#syfe-attm-rules-dedup") as HTMLInputElement;
+    const rulesListEl = dialog.element.querySelector("#syfe-attm-rules-list") as HTMLElement;
+    const previewEl = dialog.element.querySelector("#syfe-attm-rules-preview") as HTMLElement;
+    const ruleAddBtn = dialog.element.querySelector("#syfe-attm-rule-add") as HTMLButtonElement;
+    const rulesSaveBtn = dialog.element.querySelector("#syfe-attm-rules-save") as HTMLButtonElement;
+    const organizeBtn = dialog.element.querySelector("#syfe-attm-organize") as HTMLButtonElement;
+    let rulesDirty = false;
+
+    const collectRuleRows = (): AttachmentFolderRule[] => {
+        const rows: AttachmentFolderRule[] = [];
+        for (const row of Array.from(rulesListEl.querySelectorAll(".syfe-attm__rulerow"))) {
+            const folder = row.querySelector(".syfe-attm__rule-folder") as HTMLInputElement | null;
+            const tpl = row.querySelector(".syfe-attm__rule-template") as HTMLInputElement | null;
+            const folderPath = String(folder?.value || "").trim();
+            const template = String(tpl?.value || "").trim();
+            if (folderPath || template) rows.push({folderPath, template});
+        }
+        return rows;
+    };
+
+    const updateRulesPreview = () => {
+        try {
+            const base = getAttachmentLocationSettings();
+            const settings = {
+                ...base,
+                template: tplInput.value.trim(),
+                collectedTemplate: collectedInput.value.trim(),
+                collectedNameTemplate: nameInput.value.trim(),
+                folderRules: collectRuleRows(),
+            };
+            const ctx = {notePath: "notes/demo.md", fileName: "photo.png", now: Date.now(), sequenceNumber: Math.max(1, base.sequence)};
+            const normal = resolveAttachmentFolder(ctx, {settings, collected: false});
+            const collected = resolveAttachmentFolder(ctx, {settings, collected: true});
+            let text = `示例 notes/demo.md + photo.png → /data/${normal.dataFolder || normal.folder}/photo.png`;
+            if (normal.matchedRule) text += `（命中文件夹规则：${normal.matchedRule.folderPath}）`;
+            if ((collected.dataFolder || collected.folder) !== (normal.dataFolder || normal.folder)) {
+                text += `；收集模式 → /data/${collected.dataFolder || collected.folder}/`;
+            }
+            if (settings.collectedNameTemplate) {
+                const renderedName = renderAttachmentTemplate(settings.collectedNameTemplate, ctx);
+                text += `；整理命名 → ${renderedName || "photo.png"}`;
+            }
+            previewEl.textContent = text;
+            rulesumEl.textContent = describeAttachmentLocation() + (rulesDirty ? "（有未保存修改）" : "");
+        } catch (e) {
+            previewEl.textContent = `预览失败：${e instanceof Error ? e.message : String(e)}`;
+        }
+    };
+
+    const addRuleRow = (rule: Partial<AttachmentFolderRule> = {}) => {
+        const row = document.createElement("div");
+        row.className = "syfe-attm__rulerow";
+        const folder = document.createElement("input");
+        folder.className = "b3-text-field syfe-attm__rule-folder";
+        folder.placeholder = "笔记文件夹：notes/projects";
+        folder.value = rule.folderPath || "";
+        const tpl = document.createElement("input");
+        tpl.className = "b3-text-field syfe-attm__rule-template";
+        tpl.placeholder = "模板：./assets/{{noteFileName}}";
+        tpl.value = rule.template || "./assets/{{noteFileName}}";
+        const remove = document.createElement("button");
+        remove.className = "b3-button b3-button--text syfe-attm__rule-remove";
+        remove.textContent = "删除";
+        remove.title = "删除此文件夹规则";
+        remove.addEventListener("click", () => {
+            row.remove();
+            rulesDirty = true;
+            updateRulesPreview();
+        });
+        for (const input of [folder, tpl]) {
+            input.addEventListener("input", () => {
+                rulesDirty = true;
+                updateRulesPreview();
+            });
+        }
+        row.append(folder, tpl, remove);
+        rulesListEl.appendChild(row);
+    };
+
+    const loadRulesUi = (s = getAttachmentLocationSettings()) => {
+        tplInput.value = s.template;
+        collectedInput.value = s.collectedTemplate;
+        nameInput.value = s.collectedNameTemplate;
+        dedupInput.checked = !!s.deduplicateIdentical;
+        rulesListEl.innerHTML = "";
+        for (const rule of s.folderRules) addRuleRow(rule);
+        rulesDirty = false;
+        updateRulesPreview();
+    };
 
     const renderDir = () => {
         dirEl.textContent = "/data/" + assetsDirRelative();
-        dirEl.title = "本插件上传资源时使用的目录；思源原生粘贴/拖入仍按思源设置";
+        dirEl.title = "基础保存目录；配置了路径模板/文件夹规则后，上传与整理按规则解析";
+        rulesumEl.textContent = describeAttachmentLocation() + (rulesDirty ? "（有未保存修改）" : "");
     };
 
     let loading = false;
@@ -216,6 +345,80 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         }
     };
 
+    for (const input of [tplInput, collectedInput, nameInput, dedupInput]) {
+        input.addEventListener("input", () => {
+            rulesDirty = true;
+            updateRulesPreview();
+        });
+        input.addEventListener("change", () => {
+            rulesDirty = true;
+            updateRulesPreview();
+        });
+    }
+    ruleAddBtn.addEventListener("click", () => {
+        addRuleRow();
+        rulesDirty = true;
+        updateRulesPreview();
+    });
+    rulesSaveBtn.addEventListener("click", async () => {
+        const rows = collectRuleRows();
+        const incomplete = rows.find(r => !r.folderPath || !r.template);
+        if (incomplete) {
+            showMessage("文件夹规则的「文件夹」与「模板」都不能为空", 4000, "error");
+            return;
+        }
+        rulesSaveBtn.disabled = true;
+        try {
+            const saved = await saveAttachmentLocationSettings(plugin, {
+                template: tplInput.value.trim(),
+                collectedTemplate: collectedInput.value.trim(),
+                collectedNameTemplate: nameInput.value.trim(),
+                deduplicateIdentical: dedupInput.checked,
+                folderRules: rows,
+            });
+            loadRulesUi(saved);
+            renderDir();
+            showMessage(saved.template || saved.folderRules.length ? `已保存附件路径规则：${describeAttachmentLocation()}` : "已保存附件路径规则（当前使用基础保存目录）", 3500, "info");
+        } catch (e) {
+            showMessage(`保存路径规则失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
+        } finally {
+            rulesSaveBtn.disabled = false;
+        }
+    });
+    organizeBtn.addEventListener("click", async () => {
+        const dry = await organizeActiveMarkdown(plugin, {dryRun: true});
+        if (!dry.result) {
+            showMessage(dry.message, 4000, "info");
+            return;
+        }
+        if (!dry.result.moved && !dry.result.changed && !dry.result.skipped && !dry.result.unresolved) {
+            showMessage(dry.message, 3500, "info");
+            return;
+        }
+        const lines = dry.result.items
+            .filter(i => i.from && i.to)
+            .slice(0, 8)
+            .map(i => `${baseName(i.from)} → ${i.to}`);
+        if (dry.result.unresolved) lines.push(`另有 ${dry.result.unresolved} 个引用未能解析为本地附件`);
+        if (!dry.result.moved && !dry.result.changed) {
+            showMessage(dry.message, 3500, "info");
+            return;
+        }
+        if (!window.confirm(`按当前路径规则整理当前 Markdown 文档附件：\n${dry.message}\n\n${lines.join("\n")}\n\n将移动文件并重写当前文档内的链接，继续？`)) return;
+        organizeBtn.disabled = true;
+        try {
+            const done = await organizeActiveMarkdown(plugin, {dryRun: false});
+            showMessage(done.ok ? `已整理当前 Markdown 附件：${done.message}` : `整理未完全成功：${done.message}`, 5000, done.ok ? "info" : "error");
+            sizeCache = null;
+            renderDir();
+            void refresh();
+        } catch (e) {
+            showMessage(`整理失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
+        } finally {
+            organizeBtn.disabled = false;
+        }
+    });
+
     dialog.element.querySelector("#syfe-attm-setdir")?.addEventListener("click", async () => {
         const current = getAttachmentAssetsDirPath();
         const answer = window.prompt(
@@ -226,7 +429,8 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         try {
             const saved = await setAttachmentDir(plugin, answer);
             sizeCache = null;
-            showMessage(saved ? `附件保存目录：${saved}` : "已恢复默认 assets 目录", 3000, "info");
+            showMessage(saved ? `附件基础保存目录：${saved}` : "已恢复默认 assets 基础目录", 3000, "info");
+            loadRulesUi();
             renderDir();
             void refresh();
         } catch (e) {
@@ -250,6 +454,7 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         void refresh();
     });
 
+    loadRulesUi();
     renderDir();
     void refresh();
     markDialogHost(dialog, "attachmentManager", "附件管理");

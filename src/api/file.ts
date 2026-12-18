@@ -1,4 +1,4 @@
-import {getAttachmentAssetsDirPath} from "../utils/attachment-location";
+import {getAttachmentUploadDir} from "../utils/attachment-location";
 import {DirEntry} from "../types";
 import {isKernelPath, joinPath, basename} from "../utils/path";
 import {isBaiduPath} from "../utils/baidu-path";
@@ -525,12 +525,13 @@ export async function importStdMd(notebook: string, localPath: string, toPath: s
 
 // 上传本地文件为思源资源(/api/asset/upload),返回资源相对路径(如 assets/xxx.md)
 // 供"导入 md 时把源文件作为资源插入文档"用
-// assetsDirPath 省略时读取插件设置;空值交给内核默认 assets/
-export async function uploadAsset(fileName: string, data: ArrayBuffer | Blob, assetsDirPath = getAttachmentAssetsDirPath()): Promise<string> {
+// assetsDirPath 省略时按「附件路径模板/文件夹规则/基础保存目录」解析;解析为空交给内核默认 assets/
+export async function uploadAsset(fileName: string, data: ArrayBuffer | Blob, assetsDirPath?: string, notePath = "", ctx: Record<string, any> = {}): Promise<string> {
     const form = new FormData();
     const blob = (data instanceof Blob) ? data : new Blob([data]);
     form.append("file[]", blob, fileName);
-    if (assetsDirPath) form.append("assetsDirPath", assetsDirPath);
+    const dir = assetsDirPath === undefined ? getAttachmentUploadDir(fileName, notePath, ctx) : assetsDirPath;
+    if (dir) form.append("assetsDirPath", dir);
     // FormData 不能手动设 Content-Type(要带 boundary),故不用 postJSON
     const resp = await fetch("/api/asset/upload", {
         method: "POST",

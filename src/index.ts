@@ -280,7 +280,17 @@ import {
     type ViewRule,
 } from "./utils/current-view";
 import {openCurrentViewDialog} from "./components/current-view-dialog";
-import {initAttachmentLocation, getAttachmentAssetsDirPath, setAttachmentDir} from "./utils/attachment-location";
+import {
+    initAttachmentLocation,
+    getAttachmentAssetsDirPath,
+    setAttachmentDir,
+    getAttachmentLocationSettings,
+    saveAttachmentLocationSettings,
+    resolveAttachmentFolder,
+    renderAttachmentTemplate,
+} from "./utils/attachment-location";
+import {organizeMarkdownAttachments} from "./utils/attachment-organize";
+import {organizeActiveMarkdown} from "./utils/attachment-organize-runner";
 import {initTracetime, stopTracetime, flushTracetime as flushTracetimeData, getTracetimeStats as readTracetimeStats, clearTracetime as clearTracetimeData} from "./utils/tracetime";
 import {openTracetimeDialog} from "./components/tracetime-dialog";
 import {scanDuplicateAttachments as scanDuplicateAttachmentsData} from "./utils/attachment-duplicates";
@@ -1983,6 +1993,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => openAttachmentManagerDialog(this),
         });
+        this.addCommand({
+            langKey: "organizeMarkdownAttachments",
+            hotkey: "",
+            callback: () => void this.runOrganizeActiveMarkdown(),
+        });
         // 任意浮层 → 页签 / 分离窗口
         this.addCommand({
             langKey: "dialogToTab",
@@ -3669,6 +3684,54 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return openAttachmentManagerDialog(this);
     }
 
+    // 脚本/测试用:附件路径模板/文件夹规则配置
+    getAttachmentLocationSettings(): ReturnType<typeof getAttachmentLocationSettings> {
+        return getAttachmentLocationSettings();
+    }
+
+    setAttachmentLocationSettings(patch: Parameters<typeof saveAttachmentLocationSettings>[1]): ReturnType<typeof saveAttachmentLocationSettings> {
+        return saveAttachmentLocationSettings(this as any, patch);
+    }
+
+    // 脚本/测试用:预览某笔记路径 + 附件名在路径规则下的目标目录
+    previewAttachmentLocation(notePath: string, fileName: string, extra: Record<string, any> = {}) {
+        const settings = getAttachmentLocationSettings();
+        const ctx = {notePath, fileName, ...extra};
+        const normal = resolveAttachmentFolder(ctx, {settings, collected: false});
+        const collected = resolveAttachmentFolder(ctx, {settings, collected: true});
+        const renderedName = settings.collectedNameTemplate ? renderAttachmentTemplate(settings.collectedNameTemplate, ctx) : fileName;
+        return {normal, collected, renderedName};
+    }
+
+    // 脚本/测试用:按路径规则整理指定 Markdown 文件的附件(dryRun 只预览不落盘)
+    organizeMarkdownAttachments(path: string, opts?: {dryRun?: boolean; collected?: boolean}): ReturnType<typeof organizeMarkdownAttachments> {
+        return organizeMarkdownAttachments(path, opts);
+    }
+
+    // 脚本/测试用:整理当前打开的 Markdown 页签附件
+    organizeActiveMarkdownAttachments(opts?: {dryRun?: boolean; collected?: boolean}) {
+        return organizeActiveMarkdown(this as any, opts);
+    }
+
+    // 命令用:整理当前 Markdown 附件(先预览并确认,再移动文件与重写链接)
+    async runOrganizeActiveMarkdown(): Promise<void> {
+        const dry = await organizeActiveMarkdown(this as any, {dryRun: true});
+        if (!dry.result) {
+            showMessage(dry.message, 4000, "info");
+            return;
+        }
+        if (!dry.result.moved && !dry.result.changed) {
+            showMessage(dry.message, 3500, "info");
+            return;
+        }
+        const lines = dry.result.items.filter(i => i.from && i.to).slice(0, 8).map(i => `${basename(i.from)} → ${i.to}`);
+        if (dry.result.unresolved) lines.push(`另有 ${dry.result.unresolved} 个引用未能解析为本地附件`);
+        confirm("整理当前 Markdown 附件", `按当前路径规则：${dry.message}。\n\n${lines.join("\n")}\n\n将移动文件并重写当前文档内的链接，继续？`, async () => {
+            const done = await organizeActiveMarkdown(this as any, {dryRun: false});
+            showMessage(done.ok ? `已整理当前 Markdown 附件：${done.message}` : `整理未完全成功：${done.message}`, 5000, done.ok ? "info" : "error");
+        });
+    }
+
     // 设置/命令用:按 frontmatter 属性浏览 Markdown
     openPropertyBrowser(): void {
         openPropertyBrowserDialog(this);
@@ -4744,7 +4807,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             }
         });
         attachDirWrap.append(attachDirInput, attachDirSave);
-        addRow("openFiles", "附件保存目录", "从 Obsidian custom-attachment-location 迁移的最小版：本插件上传资源时使用的 data 下相对目录，例如 custom-assets 或 assets/notes；留空使用思源默认 assets/。不会改变思源原生粘贴/拖入的保存位置，路径不能包含 .. 或盘符", attachDirWrap);
+        addRow("openFiles", "附件保存目录", "从 Obsidian custom-attachment-location 迁移：这里设置基础保存目录（data 下相对目录，例如 custom-assets 或 assets/notes；留空使用思源默认 assets/），本插件上传资源时生效。路径模板（{{noteFileName}}、{{date:YYYY-MM}}、{{attachmentFileName}} 等）、按文件夹匹配的规则、收集模板、命名模板与相同内容合并，请到「附件管理 → 路径模板与文件夹规则」配置；并可在那里或命令面板执行「整理当前 Markdown 附件」，按规则移动本地 Markdown 文档附件并重写链接。不会改变思源原生粘贴/拖入的保存位置", attachDirWrap);
 
         const attachManagerBtn = document.createElement("button");
         attachManagerBtn.className = "b3-button b3-button--outline";
