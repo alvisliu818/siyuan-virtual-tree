@@ -41,6 +41,21 @@ import {createDocxPreviewTabConfig, openDocxPreviewTab} from "./tabs/docx-previe
 import {createMarkdownTabConfig, openMarkdownTab, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
 import {syncCm6StyleVars} from "./editor/cm6-markdown";
 import {setGitLineAuthoringEnabled, toggleGitLineAuthoring} from "./editor/cm6-git-blame";
+import {
+    setGitSignsEnabled,
+    toggleGitSigns,
+    gitSignsNextHunk,
+    gitSignsPrevHunk,
+    gitSignsStageAtCursor,
+    gitSignsResetAtCursor,
+    gitSignsPreviewAtCursor,
+} from "./editor/cm6-git-signs";
+import {
+    startGitAutoSync,
+    stopGitAutoSync,
+    runGitAutoBackup,
+    toggleGitAutoPaused,
+} from "./api/git-auto";
 import {createMediaTabConfig, openMediaTab} from "./tabs/media-tab";
 import {createPdfTabConfig, openPdfTab} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
@@ -586,6 +601,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private markdownReadingEngineSelect?: HTMLSelectElement;
     private cm6FoldAnywhereInput?: HTMLInputElement;
     private gitLineAuthoringInput?: HTMLInputElement;
+    private gitEditorSignsInput?: HTMLInputElement;
+    private gitAutoBackupMinutesInput?: HTMLInputElement;
+    private gitAutoBackupRootInput?: HTMLInputElement;
+    private gitAutoBackupMessageInput?: HTMLInputElement;
+    private gitAutoPullStartupInput?: HTMLInputElement;
     private hoverEditorInput?: HTMLInputElement;
     private cm6ChineseWordSelectInput?: HTMLInputElement;
     private cm6CenteredCursorInput?: HTMLInputElement;
@@ -962,6 +982,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.config = {...DEFAULT_CONFIG};
         }
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
+        setGitSignsEnabled(this.config.gitEditorSigns === true);
         // 托盘命令信箱尽早挂上：冷启动期间点击托盘写入的命令会留在持久化队列里，
         // 等 onLayoutReady 后按游标只消费一次；若原生 require / 工作区尚未就绪，
         // attachDaemonUiCommands 会每秒重试，直到信箱真正挂上。
@@ -1298,6 +1319,89 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 void saveConfig(this, this.config).catch((e) => {
                     console.warn("[siyuan-virtual-tree] 保存 Git 行作者信息设置失败:", e);
                 });
+            },
+        });
+        // Git 编辑区变更标记 + Hunk 操作（obsidian-git Signs in the Editor）
+        this.addCommand({
+            langKey: "gitEditorSignsToggle",
+            hotkey: "",
+            callback: () => {
+                const next = toggleGitSigns();
+                this.config.gitEditorSigns = next;
+                if (this.gitEditorSignsInput) this.gitEditorSignsInput.checked = next;
+                showMessage(next ? "已开启 Git 编辑区变更标记" : "已关闭 Git 编辑区变更标记", 2500, "info");
+                void saveConfig(this, this.config).catch((e) => {
+                    console.warn("[siyuan-virtual-tree] 保存 Git 变更标记设置失败:", e);
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "gitSignsNextHunk",
+            hotkey: "",
+            callback: () => { gitSignsNextHunk(); },
+        });
+        this.addCommand({
+            langKey: "gitSignsPrevHunk",
+            hotkey: "",
+            callback: () => { gitSignsPrevHunk(); },
+        });
+        this.addCommand({
+            langKey: "gitSignsStageHunk",
+            hotkey: "",
+            callback: () => { void gitSignsStageAtCursor(); },
+        });
+        this.addCommand({
+            langKey: "gitSignsResetHunk",
+            hotkey: "",
+            callback: () => { void gitSignsResetAtCursor(); },
+        });
+        this.addCommand({
+            langKey: "gitSignsPreviewHunk",
+            hotkey: "",
+            callback: () => { gitSignsPreviewAtCursor(); },
+        });
+        // Git 自动备份 / 启动拉取 / 指定消息提交并同步 / 暂停例程
+        this.addCommand({
+            langKey: "gitAutoBackupNow",
+            hotkey: "",
+            callback: () => { void runGitAutoBackup(this as any, {respectPause: false}); },
+        });
+        this.addCommand({
+            langKey: "gitAutoRoutinesToggle",
+            hotkey: "",
+            callback: () => {
+                const paused = toggleGitAutoPaused();
+                showMessage(paused ? "已暂停 Git 自动备份与启动拉取" : "已恢复 Git 自动备份与启动拉取", 2500, "info");
+            },
+        });
+        this.addCommand({
+            langKey: "gitCommitAndSyncMessage",
+            hotkey: "",
+            callback: () => {
+                const dialog = new Dialog({
+                    title: "Git: 提交并同步（指定消息）",
+                    width: "480px",
+                    content: `<div class="b3-dialog__content">
+                        <textarea id="syfe-git-commit-msg" class="b3-text-field fn__block" rows="4" placeholder="输入提交信息"></textarea>
+                    </div>
+                    <div class="b3-dialog__action">
+                        <button class="b3-button b3-button--cancel" id="syfe-git-commit-msg-cancel">取消</button>
+                        <div class="fn__space"></div>
+                        <button class="b3-button b3-button--text" id="syfe-git-commit-msg-ok">提交并同步</button>
+                    </div>`,
+                });
+                const ta = dialog.element.querySelector("#syfe-git-commit-msg") as HTMLTextAreaElement | null;
+                dialog.element.querySelector("#syfe-git-commit-msg-cancel")?.addEventListener("click", () => dialog.destroy());
+                dialog.element.querySelector("#syfe-git-commit-msg-ok")?.addEventListener("click", () => {
+                    const msg = (ta?.value || "").trim();
+                    if (!msg) {
+                        showMessage("提交信息不能为空", 2500, "error");
+                        return;
+                    }
+                    dialog.destroy();
+                    void runGitAutoBackup(this as any, {message: msg, respectPause: false});
+                });
+                setTimeout(() => ta?.focus(), 30);
             },
         });
 
@@ -2401,6 +2505,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         this.config = await loadConfig(this);
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
+        setGitSignsEnabled(this.config.gitEditorSigns === true);
+        // Git 自动备份(定时 commit-and-sync)与启动自动拉取(配置就位后再起表)
+        startGitAutoSync(this as any);
         // OneDrive 自动同步:按任务的 autoMinutes 轮询(启动 20s 后首查;配置就位后再起表)
         startOdAutoSync(this as any);
         startLanSyncAutoSync(this as any);
@@ -2795,6 +2902,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         try {
             void flushTracetimeData();
             stopTracetime();
+        } catch {
+            // ignore
+        }
+        // Git 自动备份/启动拉取:停表
+        try {
+            stopGitAutoSync();
         } catch {
             // ignore
         }
@@ -4094,6 +4207,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.gitLineAuthoringInput.className = "b3-switch";
         addRow("openFiles", "Git 行作者信息", "Markdown 编辑器 = cm6 的实时编辑/源码态生效:仓库内的本地文件每行末尾显示「作者首字母 · 提交日期」，按提交年龄着色，未提交行显示 +++，点击可复制完整提交哈希；也可在命令面板用「Git: 切换行作者信息」随时开关", this.gitLineAuthoringInput);
 
+        // Git 编辑区变更标记(obsidian-git Signs in the Editor 等价)
+        this.gitEditorSignsInput = document.createElement("input");
+        this.gitEditorSignsInput.type = "checkbox";
+        this.gitEditorSignsInput.className = "b3-switch";
+        addRow("openFiles", "Git 编辑区变更标记（Hunk）", "Markdown 编辑器 = cm6 的实时编辑/源码态生效:在「工作区 vs 暂存区」有改动的行前显示 +（新增）/ ~（修改）/ −（删除）标记与行底色；点击标记暂存该 Hunk，右键可暂存/还原/预览/复制补丁；命令面板提供上下 Hunk 跳转与暂存/还原/预览光标处 Hunk。也可用「Git: 切换编辑区变更标记」随时开关", this.gitEditorSignsInput);
+
         this.hoverEditorInput = document.createElement("input");
         this.hoverEditorInput.type = "checkbox";
         this.hoverEditorInput.className = "b3-switch";
@@ -5210,6 +5329,43 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         gitRepoBtn.addEventListener("click", () => openGitRepoDialog({title: "Git 仓库(GitHub / Gitee)"}));
         addRow("gitRepo", "Git 仓库", "把 GitHub / Gitee 仓库的某个分支挂进虚拟文档树:可浏览、编辑,保存即提交回该分支(新建/删除/改名同样提交)。公开仓库不填令牌也能浏览(匿名 60 次/小时),私有仓库与写回提交需要令牌。在文件树空白处右键 →「挂载 GitHub 仓库 / 挂载 Gitee 仓库」", gitRepoBtn);
 
+        // Git 自动备份 / 启动拉取(obsidian-git automatic routines 等价)
+        this.gitAutoBackupMinutesInput = document.createElement("input");
+        this.gitAutoBackupMinutesInput.type = "number";
+        this.gitAutoBackupMinutesInput.min = "0";
+        this.gitAutoBackupMinutesInput.step = "1";
+        this.gitAutoBackupMinutesInput.className = "b3-text-field";
+        this.gitAutoBackupMinutesInput.style.width = "120px";
+        this.gitAutoBackupMinutesInput.placeholder = "0 = 关闭";
+        addRow("gitRepo", "Git 自动备份间隔（分钟）", "定时执行 commit-and-sync:暂存全部改动 → 有改动才提交 → 有远端则 pull --rebase 后 push；填 0 关闭。多窗口通过租约互斥，同一时刻只有一个窗口执行；可在命令面板用「Git: 暂停/恢复自动例程」临时暂停", this.gitAutoBackupMinutesInput);
+
+        this.gitAutoBackupRootInput = document.createElement("input");
+        this.gitAutoBackupRootInput.type = "text";
+        this.gitAutoBackupRootInput.className = "b3-text-field";
+        this.gitAutoBackupRootInput.style.width = "360px";
+        this.gitAutoBackupRootInput.placeholder = "留空 = 当前思源工作空间";
+        addRow("gitRepo", "Git 自动备份仓库路径", "要自动提交的本地 Git 仓库路径（留空则使用当前思源工作空间根目录；支持 /data/... 内核路径）。仓库没配置远端时只做本地提交；配置了远端会执行 pull --rebase + push", this.gitAutoBackupRootInput);
+
+        this.gitAutoBackupMessageInput = document.createElement("input");
+        this.gitAutoBackupMessageInput.type = "text";
+        this.gitAutoBackupMessageInput.className = "b3-text-field";
+        this.gitAutoBackupMessageInput.style.width = "360px";
+        this.gitAutoBackupMessageInput.placeholder = "vault backup: {{date}} {{time}}";
+        addRow("gitRepo", "自动备份提交信息", "提交信息模板，支持 {{date}}（YYYY-MM-DD）、{{time}}（HH:mm:ss）、{{datetime}}；留空使用默认模板", this.gitAutoBackupMessageInput);
+
+        this.gitAutoPullStartupInput = document.createElement("input");
+        this.gitAutoPullStartupInput.type = "checkbox";
+        this.gitAutoPullStartupInput.className = "b3-switch";
+        addRow("gitRepo", "启动时自动拉取", "插件启动约 12 秒后对上述仓库执行 git pull --rebase；没有远端/跟踪分支时静默跳过，失败会在右上角提示", this.gitAutoPullStartupInput);
+
+        const gitAutoNowBtn = document.createElement("button");
+        gitAutoNowBtn.className = "b3-button b3-button--outline";
+        gitAutoNowBtn.textContent = "立即备份并同步";
+        gitAutoNowBtn.addEventListener("click", () => {
+            void runGitAutoBackup(this as any, {respectPause: false});
+        });
+        addRow("gitRepo", "立即执行一次备份", "手动执行一次 commit-and-sync（与自动备份同一套逻辑，忽略暂停状态与间隔）", gitAutoNowBtn);
+
         // ---------- 插件库 ----------
         // 库内条目是指向外部真实路径的正向链接,库内与外部是同一份数据:
         // 取消同步永远只摘链接,这里选的是「顺带怎么处理已绑定的 Git 远端」。
@@ -5912,6 +6068,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = "cm6";
                 if (this.cm6FoldAnywhereInput) this.cm6FoldAnywhereInput.checked = this.config.cm6FoldAnywhere !== false;
                 if (this.gitLineAuthoringInput) this.gitLineAuthoringInput.checked = this.config.gitLineAuthoring === true;
+        if (this.gitEditorSignsInput) this.gitEditorSignsInput.checked = this.config.gitEditorSigns === true;
+        if (this.gitAutoBackupMinutesInput) this.gitAutoBackupMinutesInput.value = String(Math.max(0, Number(this.config.gitAutoBackupMinutes) || 0));
+        if (this.gitAutoBackupRootInput) this.gitAutoBackupRootInput.value = this.config.gitAutoBackupRoot || "";
+        if (this.gitAutoBackupMessageInput) this.gitAutoBackupMessageInput.value = this.config.gitAutoBackupMessage || "";
+        if (this.gitAutoPullStartupInput) this.gitAutoPullStartupInput.checked = this.config.gitAutoPullStartup === true;
         if (this.hoverEditorInput) this.hoverEditorInput.checked = this.config.hoverEditor !== false;
         if (this.cm6ChineseWordSelectInput) this.cm6ChineseWordSelectInput.checked = this.config.cm6ChineseWordSelect !== false;
         if (this.cm6CenteredCursorInput) this.cm6CenteredCursorInput.checked = this.config.cm6CenteredCursor === true;
@@ -6414,6 +6575,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             excalidrawNewFolder: this.config?.excalidrawNewFolder || "",
             cm6FoldAnywhere: this.cm6FoldAnywhereInput?.checked ?? true,
             gitLineAuthoring: this.gitLineAuthoringInput?.checked ?? this.config?.gitLineAuthoring ?? false,
+            gitEditorSigns: this.gitEditorSignsInput?.checked ?? this.config?.gitEditorSigns ?? false,
+            gitAutoBackupMinutes: Math.max(0, Math.floor(parseInt(this.gitAutoBackupMinutesInput?.value ?? String(this.config?.gitAutoBackupMinutes ?? 0), 10) || 0)),
+            gitAutoBackupRoot: (this.gitAutoBackupRootInput?.value ?? this.config?.gitAutoBackupRoot ?? "").trim(),
+            gitAutoBackupMessage: (this.gitAutoBackupMessageInput?.value ?? this.config?.gitAutoBackupMessage ?? "").trim() || DEFAULT_CONFIG.gitAutoBackupMessage,
+            gitAutoPullStartup: this.gitAutoPullStartupInput?.checked ?? this.config?.gitAutoPullStartup ?? false,
             hoverEditor: this.hoverEditorInput?.checked ?? true,
             cm6ChineseWordSelect: this.cm6ChineseWordSelectInput?.checked ?? true,
             cm6CenteredCursor: this.cm6CenteredCursorInput?.checked ?? false,
@@ -6603,6 +6769,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         await saveConfig(this, this.config);
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
+        setGitSignsEnabled(this.config.gitEditorSigns === true);
+        startGitAutoSync(this as any);
         try {
             updateStartTabTitles(this as any);
         } catch {

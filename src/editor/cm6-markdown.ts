@@ -53,6 +53,7 @@ import {searchBlocksForRef} from "../utils/backlink";
 import {getBoolSetting} from "../settings/user-settings";
 import {attachHoverEditor} from "./cm6-hover-editor";
 import {cm6GitLineAuthoring} from "./cm6-git-blame";
+import {cm6GitSigns} from "./cm6-git-signs";
 import {toSystemPath} from "../utils/system-path";
 
 export interface Cm6MarkdownOptions {
@@ -1096,6 +1097,7 @@ export function createCm6MarkdownEditor(
             }),
             ...(opts.foldAnywhere ? [cm6FoldAnywhere()] : []),
             ...(!readOnly && gitBlamePath ? [cm6GitLineAuthoring(gitBlamePath)] : []),
+            ...(!readOnly && gitBlamePath ? [cm6GitSigns({filePath: gitBlamePath, modelPath: opts.currentPath || gitBlamePath})] : []),
             ...(opts.chineseWordSelect ? [cm6ChineseWordSelect()] : []),
             ...(opts.formatToolbar && !readOnly ? [cm6FormatToolbar()] : []),
             ...(opts.showMediaTimestamps && opts.onOpenMediaTime ? [cm6MediaTimestamps(opts.onOpenMediaTime, opts.onOpenMediaLoop)] : []),
