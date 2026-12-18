@@ -8,8 +8,8 @@ export interface ViewCtx {
     container: HTMLElement;
 }
 
-/** 「今日 / 驾驶舱 / 习惯 / 目标 / 任务 / 待办 / 计时 / 倒数日 / 日历 / 统计 / 财务 / 健身 / 营养 / 学习」十四个分区 */
-export type ViewId = "today" | "cockpit" | "habits" | "goals" | "tasks" | "todo" | "timer" | "countdowns" | "calendar" | "stats" | "finance" | "fitness" | "nutrition" | "studies";
+/** 「今日 / 驾驶舱 / 习惯 / 目标 / 任务 / 待办 / 计时 / 倒数日 / 日历 / 统计 / 文件 / 财务 / 健身 / 营养 / 学习」十五个分区 */
+export type ViewId = "today" | "cockpit" | "habits" | "goals" | "tasks" | "todo" | "timer" | "countdowns" | "calendar" | "stats" | "files" | "finance" | "fitness" | "nutrition" | "studies";
 
 export interface ViewDef {
     id: ViewId;
