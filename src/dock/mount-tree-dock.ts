@@ -44,6 +44,7 @@ import {
 import {openWithExternalApp, revealInSystemExplorer} from "../utils/external-app";
 import {openSiyuanDoc, openSiyuanNotebook} from "../components/entry-menu";
 import {openTrashDialog} from "../components/trash-dialog";
+import {openLocalVersionHistoryPanel} from "../version-control/version-ui";
 // 顶栏横向滚动(悬停滚轮转横向),复用面包屑同款
 import {enableCrumbScroll} from "../components/path-crumbs";
 import {showBacklinkDialog} from "../components/backlink-dialog";
@@ -2945,10 +2946,15 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     openMenu(menu);
                 };
                 if (!row) {
-                    // 点在空白处:只给"添加挂载"入口(逐个取消挂载即可,按用户要求不提供"一键清空")
-                    // 空菜单不加分隔线(顶部会悬一条横线),直接追加挂载项
+                    // 点空白处：挂载入口 + 全库本地历史入口（逐个取消挂载即可，按用户要求不提供一键清空）
                     const menu = new Menu();
                     for (const it of mountMenuItems(null, "")) menu.addItem(it as any);
+                    menu.addSeparator();
+                    menu.addItem({
+                        icon: "iconHistory",
+                        label: "全部本地版本历史…",
+                        click: () => openLocalVersionHistoryPanel(plugin, "", true, "preview"),
+                    });
                     openMenu(menu);
                     return;
                 }

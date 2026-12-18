@@ -4464,3 +4464,22 @@
 .syfe-md-tab:hover { opacity: 1; }
 .syfe-md-tab.is-active { background: var(--b3-theme-primary, #4c8bff); border-color: var(--b3-theme-primary, #4c8bff); color: #fff; opacity: 1; }
 .syfe-md-task__field.is-empty { opacity: 0.5; font-style: italic; }
+
+/* 0.6.151 今日视图：最近文件区（life HOME recentFiles） */
+.syfe-pl__recentlist { display: flex; flex-direction: column; gap: 2px; }
+.syfe-pl__recentrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    min-width: 0;
+}
+.syfe-pl__recentrow:hover { background: var(--b3-list-hover, rgba(128, 128, 128, 0.12)); }
+.syfe-pl__recenticon { flex: none; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; opacity: 0.8; }
+.syfe-pl__recenticon svg { width: 16px; height: 16px; }
+.syfe-pl__recentbody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.syfe-pl__recentname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.syfe-pl__recentsub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; opacity: 0.65; }
+.syfe-pl__recenttime { flex: none; font-size: 11px; opacity: 0.6; white-space: nowrap; }

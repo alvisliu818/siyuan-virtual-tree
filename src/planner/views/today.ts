@@ -26,6 +26,10 @@ import {bindTimerTarget, setTimerMode, startTimer} from "../timer";
 import {daysLabel, formatCN, formatHumanDuration, todayKey, weekdayCN} from "../dates";
 import {emptyState, escapeHTML, ringHTML, sectionShell, setSectionBody} from "../ui-common";
 import {Habit, Task} from "../types";
+import {getRecentEntries, type RecentEntry} from "../../recent-files";
+import {openEntry} from "../../components/entry-menu";
+import {basename, dirname} from "../../utils/path";
+import {fileIconHTML} from "../../utils/icons";
 
 export function renderToday(ctx: ViewCtx): void {
     const {plugin, container} = ctx;
@@ -66,6 +70,7 @@ export function renderToday(ctx: ViewCtx): void {
     container.appendChild(buildTaskSection(ctx, today));
     container.appendChild(buildCountdownSection(ctx));
     container.appendChild(buildQuickTimerSection(ctx));
+    container.appendChild(buildRecentFilesSection(ctx));
 }
 
 // ==== 今日打卡 ====
@@ -273,6 +278,59 @@ function buildQuickTimerSection(ctx: ViewCtx): HTMLElement {
         startTimer();
         ctx.container.dispatchEvent(new CustomEvent("syfe-pl:goto-timer", {bubbles: true}));
     });
+    return sec;
+}
+
+// ==== 最近文件（对齐 Obsidian life HOME 的 recentFiles 区块） ====
+
+function fmtRecentTime(ts: number): string {
+    const diff = Date.now() - (Number(ts) || 0);
+    if (diff >= 0 && diff < 60_000) return "刚刚";
+    if (diff >= 0 && diff < 3600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+    if (diff >= 0 && diff < 86400_000) return `${Math.floor(diff / 3600_000)} 小时前`;
+    const d = new Date(ts);
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function recentRowHTML(entry: RecentEntry, idx: number): string {
+    const isDoc = entry.kind === "doc";
+    const name = isDoc ? (entry.title || entry.id) : basename(entry.path);
+    const sub = isDoc ? (entry.hpath || "思源文档") : dirname(entry.path);
+    const icon = isDoc
+        ? `<svg><use xlink:href="#iconFile"></use></svg>`
+        : fileIconHTML(basename(entry.path));
+    return `<div class="syfe-pl__recentrow" data-recent-idx="${idx}" title="${escapeHTML(isDoc ? (entry.hpath || entry.title || entry.id) : entry.path)}">
+        <span class="syfe-pl__recenticon">${icon}</span>
+        <span class="syfe-pl__recentbody">
+            <span class="syfe-pl__recentname">${escapeHTML(name)}</span>
+            <span class="syfe-pl__recentsub">${escapeHTML(sub)}</span>
+        </span>
+        <span class="syfe-pl__recenttime">${escapeHTML(fmtRecentTime(entry.ts))}</span>
+    </div>`;
+}
+
+function buildRecentFilesSection(ctx: ViewCtx): HTMLElement {
+    const sec = sectionShell("", "最近文件", "");
+    const entries = getRecentEntries().slice(0, 12);
+    const body = sec.querySelector(".syfe-pl__secbody") as HTMLElement;
+    if (!entries.length) {
+        setSectionBody(sec, emptyState("还没有最近打开的文件", "打开文件或思源文档后会出现在这里"));
+    } else {
+        setSectionBody(sec, `<div class="syfe-pl__recentlist">${entries.map((e, i) => recentRowHTML(e, i)).join("")}</div>`);
+        body.addEventListener("click", (ev) => {
+            const row = (ev.target as HTMLElement).closest(".syfe-pl__recentrow") as HTMLElement | null;
+            if (!row) return;
+            const idx = Number(row.dataset.recentIdx);
+            const entry = Number.isFinite(idx) ? entries[idx] : null;
+            if (entry) openEntry(ctx.plugin as any, entry);
+        });
+    }
+    const btn = document.createElement("button");
+    btn.className = "b3-button b3-button--outline syfe-pl__addbtn";
+    btn.textContent = "刷新";
+    btn.addEventListener("click", () => renderToday(ctx));
+    sec.querySelector(".syfe-pl__sechead")!.appendChild(btn);
     return sec;
 }
 

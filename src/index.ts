@@ -194,7 +194,7 @@ import {openAdvancedUriDialog, installAdvancedUriLinkHandler} from "./utils/adva
 import {openObsidianCommunityDialog} from "./components/obsidian-community-dialog";
 import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
-import {initDiagnostics, openDiagnosticsDialog} from "./extensions/diagnostics";
+import {initDiagnostics, openDiagnosticsDialog, copyRuntimeSummary, initRuntimeStatus, disposeRuntimeStatus} from "./extensions/diagnostics";
 import {openVaultSnapshotDialog} from "./components/vault-snapshot-dialog";
 import {createSnapshotIfChanged, listSnapshots, planAutoSnapshot} from "./utils/vault-snapshot";
 import {openCommandPalette} from "./components/command-palette";
@@ -230,7 +230,7 @@ import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog
 import {setPendingRef} from "./utils/file-ref";
 import {retrieveRelevantNotes} from "./utils/ai-rag";
 import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
-import {initOpenTabSettings, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
+import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
     getCurrentViewRules as getCurrentViewRulesData,
@@ -1367,6 +1367,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => openDiagnosticsDialog(this as any),
         });
+        this.addCommand({
+            langKey: "copyRuntimeSummary",
+            hotkey: "",
+            callback: () => void copyRuntimeSummary(this as any),
+        });
         // 命令:向局域网内另一台思源推送一条消息(snackbar)
         this.addCommand({
             langKey: "devicePush",
@@ -2469,6 +2474,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 局域网同步状态栏初始化失败:", e);
         }
+        // 底部状态栏:运行情况(内存占用/错误计数,点击打开诊断面板)
+        try {
+            initRuntimeStatus(this as any);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 运行状态栏初始化失败:", e);
+        }
         // 顶栏插件图标整理:只处理 plugin_ 开头的插件按钮
         void initTopbarOrganizer(this);
         // 配置就位后按真实设置重扫文档内属性面板(onload 时 config 还是 DEFAULT_CONFIG)
@@ -2795,6 +2806,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 底部状态栏:局域网同步状态
         try {
             disposeLanSyncStatus();
+        } catch {
+            // ignore
+        }
+        try {
+            disposeRuntimeStatus();
+        } catch {
+            // ignore
+        }
+        try {
+            disposeOpenTabLayout();
         } catch {
             // ignore
         }
@@ -4283,6 +4304,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 modBackgroundCheck.checked = !modBackgroundCheck.checked;
             });
         });
+        const tabMaxWidthInput = document.createElement("input");
+        tabMaxWidthInput.type = "number";
+        tabMaxWidthInput.className = "b3-text-field";
+        tabMaxWidthInput.style.width = "96px";
+        tabMaxWidthInput.min = "0";
+        tabMaxWidthInput.max = "2000";
+        tabMaxWidthInput.step = "20";
+        tabMaxWidthInput.value = String(getTabMaxWidth());
+        tabMaxWidthInput.addEventListener("change", () => {
+            void saveTabMaxWidth(this, Number(tabMaxWidthInput.value)).then(() => {
+                tabMaxWidthInput.value = String(getTabMaxWidth());
+            }).catch(() => {
+                tabMaxWidthInput.value = String(getTabMaxWidth());
+            });
+        });
         const settingLine = (...nodes: Array<Node | string>): HTMLLabelElement => {
             const line = document.createElement("label");
             line.className = "syfe-open-tab__line";
@@ -4295,8 +4331,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             settingLine("新页签位置：", placementSelect),
             settingLine("Ctrl/Cmd/中键点击：", modSelect),
             settingLine(modBackgroundCheck, " 新页签在后台打开（保持当前页签焦点）"),
+            settingLine("标签页最大宽度（px，0=不限）：", tabMaxWidthInput),
         );
-        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、强制新页签或右侧分栏；默认下 Ctrl/Cmd 与单击一致，中键强制新页签。勾选后台打开后，Mod 点击创建的新页签不会抢走当前页签焦点", openTabLabel);
+        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、强制新页签或右侧分栏；默认下 Ctrl/Cmd 与单击一致，中键强制新页签。勾选后台打开后，Mod 点击创建的新页签不会抢走当前页签焦点。标签页宽度按标题内容自适应，仅受此处最大宽度限制（默认 320px，0 不限）；标签栏溢出时可用滚轮横向滚动", openTabLabel);
 
         const viewRulesBtn = document.createElement("button");
         viewRulesBtn.className = "b3-button b3-button--outline";
@@ -4376,9 +4413,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         const diagBtn = document.createElement("button");
         diagBtn.className = "b3-button b3-button--outline";
-        diagBtn.textContent = "打开诊断…";
+        diagBtn.textContent = "打开运行情况…";
         diagBtn.addEventListener("click", () => openDiagnosticsDialog(this as any));
-        addRow("tools", "插件诊断", "从 Obsidian diagnostics 迁移：汇总思源版本、插件版本、平台、工作空间、挂载树、双链索引规模、插件数据文件与最近错误，生成可复制的 Markdown 报告；只读", diagBtn);
+        addRow("tools", "运行情况 / 插件诊断", "从 Obsidian diagnostics 迁移并补全：汇总运行时长、JS 堆内存、错误/警告、思源版本、插件版本、平台、工作空间、挂载树、双链索引、本地版本与最近使用；支持复制运行摘要与 Markdown 报告；底部状态栏常驻显示内存占用，点击打开此面板", diagBtn);
 
         const snapshotBtn = document.createElement("button");
         snapshotBtn.className = "b3-button b3-button--outline";
