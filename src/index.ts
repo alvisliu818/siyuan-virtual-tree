@@ -303,7 +303,8 @@ import {scanDuplicateAttachments as scanDuplicateAttachmentsData} from "./utils/
 import {openDuplicateAttachmentsDialog} from "./components/duplicate-attachments-dialog";
 import {openDocHighlightsDialog} from "./components/doc-highlights-dialog";
 import {openDocCleanDialog} from "./components/doc-clean-dialog";
-import {openDocAssistActionsDialog, runDocAssistAction} from "./components/doc-assist-actions";
+import {openDocAssistActionsDialog, runDocAssistAction, runDocAssistCleanOp, runDocAssistKeyInfo} from "./components/doc-assist-actions";
+import type {KeyInfoType} from "./utils/doc-highlights";
 import {openLinterDialog} from "./components/linter-dialog";
 import {openImageInfoDialog} from "./components/image-info-dialog";
 import {openAttachmentImportDialog} from "./components/attachment-import-dialog";
@@ -2271,6 +2272,52 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => { void runDocAssistAction(this, "deleteHead"); },
         });
+        this.addCommand({
+            langKey: "docCleanBlankLines",
+            hotkey: "",
+            callback: () => { void runDocAssistCleanOp(this, "blankLines"); },
+        });
+        this.addCommand({
+            langKey: "docCleanTrailingSpace",
+            hotkey: "",
+            callback: () => { void runDocAssistCleanOp(this, "trailingSpace"); },
+        });
+        this.addCommand({
+            langKey: "docCleanClipListPrefix",
+            hotkey: "",
+            callback: () => { void runDocAssistCleanOp(this, "clipListPrefix"); },
+        });
+        this.addCommand({
+            langKey: "docCleanAiResidue",
+            hotkey: "",
+            callback: () => { void runDocAssistCleanOp(this, "aiResidue"); },
+        });
+        this.addCommand({
+            langKey: "docCleanCjkSpace",
+            hotkey: "",
+            callback: () => { void runDocAssistCleanOp(this, "cjkSpace"); },
+        });
+        this.addCommand({
+            langKey: "docCleanPunctuationToggle",
+            hotkey: "",
+            callback: () => { void runDocAssistCleanOp(this, "punctuationToggle"); },
+        });
+        const keyInfoCommands: Array<{langKey: string; label: string; types?: KeyInfoType[]}> = [
+            {langKey: "docKeyInfoSummary", label: "全要素摘要"},
+            {langKey: "docKeyInfoOutline", label: "标题大纲", types: ["heading"]},
+            {langKey: "docKeyInfoEmphasis", label: "重点句", types: ["bold", "highlight", "italic"]},
+            {langKey: "docKeyInfoKeypoints", label: "核心要点", types: ["bold", "highlight", "codeBlock", "blockquote"]},
+            {langKey: "docKeyInfoCode", label: "代码块清单", types: ["codeBlock", "inlineCode"]},
+            {langKey: "docKeyInfoLinks", label: "标签与双链", types: ["tag", "link"]},
+            {langKey: "docKeyInfoQuote", label: "引述块", types: ["blockquote"]},
+        ];
+        for (const command of keyInfoCommands) {
+            this.addCommand({
+                langKey: command.langKey,
+                hotkey: "",
+                callback: () => { void runDocAssistKeyInfo(this, command.label, command.types); },
+            });
+        }
         this.addCommand({
             langKey: "openLinter",
             hotkey: "",
