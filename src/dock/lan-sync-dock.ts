@@ -461,7 +461,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         : (formatSize(item.size) || formatSize(item.remoteSize));
                     let actions = "";
                     if (item.kind === "conflict") {
-                        actions = `${pushable ? choiceBtn(item.path, "keepLocal", "保留本机") : ""}${pullable ? choiceBtn(item.path, "keepRemote", "保留对端") : ""}${choiceBtn(item.path, "skip", "跳过")}`;
+                        actions = `${pushable ? choiceBtn(item.path, "keepLocal", "保留本机") : ""}${pullable ? choiceBtn(item.path, "keepRemote", "保留对端") : ""}${pushable ? choiceBtn(item.path, "keepBoth", "保留两者") : ""}${choiceBtn(item.path, "skip", "跳过")}`;
                     } else if (item.kind === "remoteDeleted") {
                         actions = `${pushable ? choiceBtn(item.path, "keepLocal", "重新上传") : ""}${choiceBtn(item.path, "deleteLocal", "删除本机")}${choiceBtn(item.path, "skip", "跳过")}`;
                     } else if (item.kind !== "skip") {
@@ -496,6 +496,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     <div class="syfe-odsync__plantools">
                         ${conflicts ? `<button class="b3-button b3-button--text" data-plan-batch="conflictLocal"${!pushable ? " disabled" : ""}>冲突保留本机</button>
                         <button class="b3-button b3-button--text" data-plan-batch="conflictRemote"${!pullable ? " disabled" : ""}>冲突保留对端</button>
+                        <button class="b3-button b3-button--text" data-plan-batch="conflictBoth"${!pushable ? " disabled" : ""}>冲突保留两者</button>
                         <button class="b3-button b3-button--text" data-plan-batch="conflictSkip">冲突跳过</button>
                         <button class="b3-button b3-button--text" data-plan-batch="reset">重置</button>` : ""}
                         <span class="fn__flex-1"></span>
@@ -1065,7 +1066,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         plan.choices = {};
                         plan.selected = new Set(plan.report.plan.filter(i => i.kind !== "skip").map(i => i.path));
                     } else {
-                        const choice = mode === "conflictSkip" ? "skip" : mode === "conflictRemote" ? "keepRemote" : "keepLocal";
+                        const choice = mode === "conflictSkip" ? "skip" : mode === "conflictRemote" ? "keepRemote" : mode === "conflictBoth" ? "keepBoth" : "keepLocal";
                         for (const it of plan.report.plan) {
                             if (it.kind !== "conflict") continue;
                             plan.choices[it.path] = choice;
