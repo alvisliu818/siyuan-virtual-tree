@@ -8,6 +8,7 @@
 import type {Plugin} from "siyuan";
 import {showMessage} from "siyuan";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
+import {getNativeRequire} from "../utils/native-require";
 import {
     findRepoRoot,
     gitLocalCommitAll,
@@ -45,16 +46,32 @@ export function toggleGitAutoPaused(): boolean {
     return autoPaused;
 }
 
-export function expandGitBackupMessage(template: string): string {
+function localHostname(): string {
+    try {
+        const req = getNativeRequire();
+        const os = req?.("os");
+        if (os?.hostname) return String(os.hostname() || "").trim();
+    } catch { /* ignore */ }
+    return "";
+}
+
+export function expandGitBackupMessage(
+    template: string,
+    context: {numFiles?: number; files?: string[]} = {},
+): string {
     const now = new Date();
     const pad = (n: number): string => String(n).padStart(2, "0");
     const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
     const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
     const tpl = String(template || "").trim() || "vault backup: {{date}} {{time}}";
+    const files = (context.files || []).join(", ");
     const msg = tpl
         .replace(/\{\{\s*date\s*\}\}/gi, date)
         .replace(/\{\{\s*time\s*\}\}/gi, time)
         .replace(/\{\{\s*datetime\s*\}\}/gi, `${date} ${time}`)
+        .replace(/\{\{\s*hostname\s*\}\}/gi, localHostname())
+        .replace(/\{\{\s*numFiles\s*\}\}/gi, String(context.numFiles ?? 0))
+        .replace(/\{\{\s*files\s*\}\}/gi, files)
         .trim();
     return msg || `vault backup: ${date} ${time}`;
 }
@@ -141,7 +158,10 @@ export async function runGitAutoBackup(
             if (silent) return {ok: true, committed: false, synced: false, skipped: true, message: "没有可备份的改动"};
             return finish({ok: true, committed: false, synced: false, skipped: true, message: "没有可提交的改动"});
         }
-        const msg = expandGitBackupMessage(opts.message || plugin?.config?.gitAutoBackupMessage || "");
+        const msg = expandGitBackupMessage(opts.message || plugin?.config?.gitAutoBackupMessage || "", {
+            numFiles: before.entries.length,
+            files: before.entries.map(e => e.path),
+        });
         const commitRes = await gitLocalCommitAll(root, msg);
         if (!commitRes.committed) {
             if (silent) return {ok: true, committed: false, synced: false, skipped: true, message: "没有可备份的改动"};

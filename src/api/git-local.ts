@@ -997,3 +997,102 @@ export async function gitLocalCommitAll(root: string, message: string): Promise<
     const output = await gitLocalCommit(root, message);
     return {committed: true, output};
 }
+
+/** 仅提交已暂存改动（不自动暂存任何文件）；没有暂存内容时返回 committed=false */
+export async function gitLocalCommitStaged(root: string, message: string): Promise<{committed: boolean; output: string}> {
+    const st = await gitLocalStatus(root);
+    const hasStaged = st.entries.some(e => e.staged || e.conflicted);
+    if (!hasStaged) return {committed: false, output: ""};
+    const output = await gitLocalCommit(root, message);
+    return {committed: true, output};
+}
+
+/** 暂存/取消暂存单个「当前文件」（系统绝对路径或仓库内文件） */
+export async function gitLocalStageFile(filePath: string): Promise<void> {
+    const info = await resolveRepoRelPath(filePath);
+    if (!info) throw new Error("该文件不在 Git 仓库里");
+    await gitLocalStage(info.root, [info.relPath]);
+}
+
+export async function gitLocalUnstageFile(filePath: string): Promise<void> {
+    const info = await resolveRepoRelPath(filePath);
+    if (!info) throw new Error("该文件不在 Git 仓库里");
+    await gitLocalUnstage(info.root, [info.relPath]);
+}
+
+/** 设置本地分支跟踪的上游分支：git branch --set-upstream-to=<upstream> <branch> */
+export async function gitLocalSetUpstream(root: string, branch: string, upstream: string): Promise<string> {
+    const b = String(branch || "").trim();
+    const u = String(upstream || "").trim();
+    if (!b || b.startsWith("-")) throw new Error("当前分支名无效");
+    if (!u || u.startsWith("-") || !/^[A-Za-z0-9._/@{}~-]+$/.test(u)) {
+        throw new Error("上游分支格式无效，例如 origin/main");
+    }
+    return (await runGit(root, ["branch", `--set-upstream-to=${u}`, b], {timeout: 30000})).trim();
+}
+
+export interface GitGithubLink {
+    root: string;
+    relPath: string;
+    branch: string;
+    remoteUrl: string;
+    baseUrl: string;
+    url: string;
+}
+
+/** 把 GitHub 远端地址规范成 https://github.com/owner/repo（支持 https/ssh/git/scp-like） */
+export function githubBaseFromRemote(remoteUrl: string): string | null {
+    const raw = String(remoteUrl || "").trim();
+    if (!raw) return null;
+    let repoPath = "";
+    let m = /^git@github\.com:(.+)$/i.exec(raw);
+    if (m) {
+        repoPath = m[1];
+    } else {
+        m = /^(?:https?|ssh|git):\/\/(?:[^@/]+@)?github\.com(?::\d+)?\/(.+)$/i.exec(raw);
+        if (m) repoPath = m[1];
+    }
+    if (!repoPath) return null;
+    repoPath = repoPath.replace(/[?#].*$/, "").replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+    if (!/^[^/]+\/[^/]+$/.test(repoPath)) return null;
+    return `https://github.com/${repoPath}`;
+}
+
+/**
+ * 生成当前文件在 GitHub 上的页面地址：mode=file 打开文件，mode=history 打开该文件提交历史。
+ * 非 GitHub 远端/仓库外/未打开文件返回 null。
+ */
+export async function gitLocalGithubFileUrl(filePath: string, mode: "file" | "history" = "file"): Promise<GitGithubLink | null> {
+    try {
+        const info = await resolveRepoRelPath(filePath);
+        if (!info) return null;
+        const remotes = await gitLocalRemotes(info.root).catch(() => []);
+        if (!remotes.length) return null;
+        const remote = remotes.find(r => r.name === "origin") || remotes[0];
+        const baseUrl = githubBaseFromRemote(remote.url);
+        if (!baseUrl) return null;
+        let branch = "";
+        try {
+            branch = (await runGit(info.root, ["rev-parse", "--abbrev-ref", "HEAD"], {readOnly: true, timeout: 10000})).trim();
+        } catch { /* 空仓库没有 HEAD */ }
+        if (!branch || branch === "HEAD") {
+            try {
+                branch = (await runGit(info.root, ["rev-parse", "--short", "HEAD"], {readOnly: true, timeout: 10000})).trim();
+            } catch { /* ignore */ }
+        }
+        if (!branch) branch = "HEAD";
+        const safeBranch = branch.split("/").map(part => encodeURIComponent(part)).join("/");
+        const safePath = info.relPath.split("/").map(part => encodeURIComponent(part)).join("/");
+        const kindPath = mode === "history" ? "commits" : "blob";
+        return {
+            root: info.root,
+            relPath: info.relPath,
+            branch,
+            remoteUrl: remote.url,
+            baseUrl,
+            url: `${baseUrl}/${kindPath}/${safeBranch}/${safePath}`,
+        };
+    } catch {
+        return null;
+    }
+}
