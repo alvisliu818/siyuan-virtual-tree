@@ -2,6 +2,7 @@
 // 生成 SpreadsheetML 2003 (.xls) 多工作表工作簿，无第三方依赖，Excel / LibreOffice / WPS 可直接打开。
 import {FinanceData, FinanceEntry, RecurringItem, SavingsBucket} from "./types";
 import type {MonthWorkEarnings} from "./task-pay";
+import {incomeModeLabel, type MonthIncomeBreakdown} from "./finance-income";
 
 export type ExcelCellValue = string | number;
 
@@ -172,13 +173,18 @@ export interface FinanceWorkbookInput {
     finance: FinanceData;
     monthEntries: FinanceEntry[];
     work?: MonthWorkEarnings;
+    income?: MonthIncomeBreakdown;
+    /** YYYY-MM -> 按该月收入口径解析后的收入合计（供近 6 月趋势使用） */
+    incomeByMonth?: Record<string, number>;
 }
 
 /** 生成含总览/明细/分类/每日/预算与储蓄/周期模板/工作计费 7 个工作表的工作簿 XML */
 export function buildFinanceWorkbook(input: FinanceWorkbookInput): string {
     const {monthKey, monthLabel, finance, work} = input;
     const monthEntries = [...input.monthEntries].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
-    const income = sumEntries(monthEntries, "income");
+    const ledgerIncome = sumEntries(monthEntries, "income");
+    const incomeBreakdown = input.income;
+    const income = incomeBreakdown ? incomeBreakdown.total : ledgerIncome;
     const expense = sumEntries(monthEntries, "expense");
     const balance = round2(income - expense);
     const budget = Number(finance.budgets?.[monthKey]) || 0;
@@ -195,7 +201,9 @@ export function buildFinanceWorkbook(input: FinanceWorkbookInput): string {
     const trendMonths = Array.from({length: 6}, (_, i) => shiftMonthKey(monthKey, i - 5));
     const trendRows: FinanceExcelRow[] = trendMonths.map(m => {
         const list = (finance.entries || []).filter(e => (e.date || "").startsWith(m));
-        const inc = sumEntries(list, "income");
+        const inc = input.incomeByMonth && Number.isFinite(Number(input.incomeByMonth[m]))
+            ? round2(Number(input.incomeByMonth[m]))
+            : sumEntries(list, "income");
         const exp = sumEntries(list, "expense");
         const bal = round2(inc - exp);
         return [
@@ -223,11 +231,23 @@ export function buildFinanceWorkbook(input: FinanceWorkbookInput): string {
             [C("初始余额", "label"), C(startingBalance, "money")],
             [C("当前净资产", "label"), C(netWorth, "totalMoney")],
             [],
+            ...(incomeBreakdown ? [
+                [C(`── 收入口径 ──`, "section")],
+                [C("收入口径", "label"), C(incomeModeLabel(incomeBreakdown.mode), "chip")],
+                [C("账本手动进账", "label"), C(incomeBreakdown.ledgerIncome, "money")],
+                [C("任务实际报酬", "label"), C(incomeBreakdown.fromTasksActual, "money")],
+                [C("待完成任务预计", "label"), C(incomeBreakdown.fromTasksExpected, "money")],
+                [C("计入总收入的任务报酬", "label"), C(incomeBreakdown.fromTasks, "money")],
+                [C("手动月收入覆盖", "label"), C(incomeBreakdown.overrideUsed ? incomeBreakdown.manualOverride || 0 : "未设置", incomeBreakdown.overrideUsed ? "money" : "note")],
+                [C("本月收入合计", "label"), C(income, "totalMoney")],
+                [],
+            ] as FinanceExcelRow[] : []),
             [C(`── 工作计费（任务报酬） ──`, "section")],
             [C("本月已完成工作收入", "label"), C(workData.total, "totalMoney")],
             [C("已完成计费任务数", "label"), C(workData.doneCount, "int")],
             [C("待完成预计收入", "label"), C(workData.expectedOpen, "money")],
             [C("待完成计费任务数", "label"), C(workData.openCount, "int")],
+            [C("是否计入本月收入", "label"), C(incomeBreakdown ? (incomeBreakdown.mode === "manual" ? "否（手动口径）" : "是") : "否", "note")],
             [],
             [C(`── 近 6 个月收支 ──`, "section")],
             [
@@ -288,7 +308,17 @@ export function buildFinanceWorkbook(input: FinanceWorkbookInput): string {
         prev.count += 1;
         cats.set(key, prev);
     }
-    const catList = [...cats.values()].sort((a, b) => {
+    const catList = [...cats.values()];
+    if (incomeBreakdown && incomeBreakdown.mode !== "manual" && incomeBreakdown.fromTasks > 0) {
+        const taskCount = workData.doneCount + (incomeBreakdown.mode === "plan" ? workData.openCount : 0);
+        catList.push({
+            kind: "income",
+            category: incomeBreakdown.mode === "plan" ? "工作计费（已完成+预计）" : "工作计费（任务报酬）",
+            amount: round2(incomeBreakdown.fromTasks),
+            count: taskCount,
+        });
+    }
+    catList.sort((a, b) => {
         if (a.kind !== b.kind) return a.kind === "expense" ? -1 : 1;
         return b.amount - a.amount;
     });
@@ -318,7 +348,9 @@ export function buildFinanceWorkbook(input: FinanceWorkbookInput): string {
             ],
             [
                 C("收入合计", "total"), C("", "total"), C(income, "totalMoney"),
-                C(income > 0 ? 100 : 0, "totalPercent"), C(monthEntries.filter(e => e.kind === "income").length, "total"), C("", "total"),
+                C(income > 0 ? 100 : 0, "totalPercent"),
+                C(monthEntries.filter(e => e.kind === "income").length + (incomeBreakdown && incomeBreakdown.mode !== "manual" ? workData.doneCount + (incomeBreakdown.mode === "plan" ? workData.openCount : 0) : 0), "total"),
+                C("", "total"),
             ],
         ],
     };

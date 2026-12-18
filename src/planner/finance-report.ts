@@ -1,13 +1,15 @@
 // 财务月报 Markdown（Momentum worklife finance monthSummaryExport 按功能并入）：复制月报与「保存为笔记」共用。
 import {FinanceData, FinanceEntry} from "./types";
 import type {MonthWorkEarnings} from "./task-pay";
+import {incomeModeLabel, type MonthIncomeBreakdown} from "./finance-income";
 
 export interface FinanceMonthReportInput {
     monthKey: string;
     monthLabel: string;
-    finance: Pick<FinanceData, "entries" | "budgets" | "startingBalance" | "buckets" | "recurring">;
+    finance: Pick<FinanceData, "entries" | "budgets" | "startingBalance" | "buckets" | "recurring" | "incomeModes" | "manualIncome">;
     monthEntries: FinanceEntry[];
     work?: MonthWorkEarnings;
+    income?: MonthIncomeBreakdown;
 }
 
 function fmt(n: number): string {
@@ -26,8 +28,22 @@ function bucketBalance(log: Record<string, number>): number {
 export function buildFinanceMonthReportMarkdown(input: FinanceMonthReportInput): string {
     const {monthKey, monthLabel, finance, work} = input;
     const entries = [...input.monthEntries].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
-    const income = entries.filter(e => e.kind === "income").reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const ledgerIncome = entries.filter(e => e.kind === "income").reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const incomeBreakdown = input.income;
+    const income = incomeBreakdown ? incomeBreakdown.total : ledgerIncome;
     const expense = entries.filter(e => e.kind === "expense").reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    let incomeDetail = `${entries.filter(e => e.kind === "income").length} 笔账本手动进账`;
+    if (incomeBreakdown) {
+        if (incomeBreakdown.mode === "manual") {
+            incomeDetail = incomeBreakdown.overrideUsed
+                ? `手动设定 ${fmt(incomeBreakdown.manualOverride || 0)}，未计任务报酬`
+                : `账本手动进账 ${fmt(incomeBreakdown.ledgerIncome)}（${incomeBreakdown.ledgerCount} 笔），未计任务报酬`;
+        } else if (incomeBreakdown.mode === "plan") {
+            incomeDetail = `手动进账 ${fmt(incomeBreakdown.ledgerIncome)} + 任务已完成 ${fmt(incomeBreakdown.fromTasksActual)}${incomeBreakdown.fromTasksExpected > 0 ? ` + 待完成预计 ${fmt(incomeBreakdown.fromTasksExpected)}` : ""}`;
+        } else {
+            incomeDetail = `手动进账 ${fmt(incomeBreakdown.ledgerIncome)} + 任务已完成 ${fmt(incomeBreakdown.fromTasksActual)}`;
+        }
+    }
     const budget = Number(finance.budgets?.[monthKey]) || 0;
     const allIncome = (finance.entries || []).filter(e => e.kind === "income").reduce((s, e) => s + (Number(e.amount) || 0), 0);
     const allExpense = (finance.entries || []).filter(e => e.kind === "expense").reduce((s, e) => s + (Number(e.amount) || 0), 0);
@@ -48,7 +64,8 @@ export function buildFinanceMonthReportMarkdown(input: FinanceMonthReportInput):
         "",
         "## 收支摘要",
         "",
-        `- 收入：${fmt(income)}（${entries.filter(e => e.kind === "income").length} 笔）`,
+        ...(incomeBreakdown ? [`- 收入口径：${incomeModeLabel(incomeBreakdown.mode)}`] : []),
+        `- 收入：${fmt(income)}（${incomeDetail}）`,
         `- 支出：${fmt(expense)}（${entries.filter(e => e.kind === "expense").length} 笔）`,
         `- 结余：${fmt(income - expense)}`,
         budget > 0 ? `- 预算：${fmt(budget)}（已用 ${Math.round((expense / budget) * 100)}%，剩余 ${fmt(budget - expense)}）` : "- 预算：未设置",
@@ -93,7 +110,7 @@ export function buildFinanceMonthReportMarkdown(input: FinanceMonthReportInput):
         for (const r of work.rows) {
             lines.push(`| ${r.date} | ${cell(r.title)} | ${r.paymentType === "day" ? "按天" : "按小时"} | ${r.paymentType === "day" ? "—" : r.hours} | ${fmt(r.amount)} |`);
         }
-        lines.push("", `工作计费合计：${fmt(work.total)}（${work.doneCount} 项已完成）`);
+        lines.push("", `工作计费合计：${fmt(work.total)}（${work.doneCount} 项已完成${incomeBreakdown ? (incomeBreakdown.mode === "manual" ? "，未计入收入口径" : "，已计入收入口径") : "，未计入收入"}）`);
     }
 
     return lines.join("\n") + "\n";

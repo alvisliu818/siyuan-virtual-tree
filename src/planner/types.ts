@@ -323,6 +323,7 @@ export interface PlannerSettings {
 }
 
 export type FinanceKind = "income" | "expense";
+export type FinanceIncomeMode = "plan" | "fact" | "manual";
 
 /** 一笔收支记录（Momentum Finances 按功能并入规划器） */
 export interface FinanceEntry {
@@ -370,6 +371,10 @@ export interface FinanceData {
     startingBalance: number;
     buckets: SavingsBucket[];
     recurring: RecurringItem[];
+    /** YYYY-MM -> 收入口径：plan 预计 / fact 实际 / manual 手动（缺省按 manual 处理） */
+    incomeModes: Record<string, FinanceIncomeMode>;
+    /** YYYY-MM -> manual 口径下的手动月收入覆盖（键不存在则回退账本手动进账） */
+    manualIncome: Record<string, number>;
 }
 
 export function createDefaultSavingsBuckets(): SavingsBucket[] {
@@ -642,7 +647,10 @@ export function createDefaultData(): PlannerData {
         weight: createDefaultWeightData(),
         countdowns: [],
         sessions: [],
-        finance: {version: 1, entries: [], budgets: {}, startingBalance: 0, buckets: createDefaultSavingsBuckets(), recurring: []},
+        finance: {
+            version: 1, entries: [], budgets: {}, startingBalance: 0,
+            buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
+        },
         fitness: createDefaultFitnessData(),
         nutrition: createDefaultNutritionData(),
         studies: createDefaultStudiesData(),
