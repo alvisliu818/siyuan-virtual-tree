@@ -17,6 +17,7 @@ import {
 } from "./store";
 import {addDays, monthStart, todayKey, weekdayOf} from "./dates";
 import type {IPlannerPlugin} from "./store";
+import type {RecurRule} from "./types";
 
 export async function getPlannerAiConfig(plugin: IPlannerPlugin): Promise<AiConfig | null> {
     try {
@@ -53,6 +54,67 @@ export interface ParsedQuickTask {
     scheduledTime?: string;
     endTime?: string;
     estimatedMinutes?: number;
+    /** 文本中的循环短语（每天 / 每周一三五 / 每两周 / 每月 / 每年 / every day …） */
+    recur?: RecurRule;
+    /** #标签 */
+    tags?: string[];
+}
+
+function quickLooseNum(s: string): number {
+    if (/^\d+$/.test(s)) return Math.max(1, Number(s));
+    const cn: Record<string, number> = {一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10};
+    if (s === "十") return 10;
+    if (s.length === 1) return cn[s] || 1;
+    if (s[0] === "十") return 10 + (cn[s[1]] || 0);
+    if (s[1] === "十") return (cn[s[0]] || 1) * 10 + (cn[s[2]] || 0);
+    return 1;
+}
+
+const QUICK_WD: Record<string, number> = {日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6};
+
+function parseQuickRecur(rest: string): {recur?: RecurRule; rest: string} {
+    const tryMatch = (m: RegExpExecArray | null): {recur: RecurRule; rest: string} | null => {
+        if (!m) return null;
+        return {recur: (m as any).__rule as RecurRule, rest: rest.replace(m[0], " ")};
+    };
+    void tryMatch;
+    let m: RegExpExecArray | null;
+    // 每 N 周 + 星期几（每两周周一三五）
+    m = /每([一二两三四五六七八九十\d]+)(?:周|星期|礼拜)([一二三四五六日天]+)/.exec(rest);
+    if (m) {
+        const wds = Array.from(new Set(m[2].split("").map(ch => QUICK_WD[ch]).filter(n => n !== undefined))).sort((a, b) => a - b);
+        return {recur: {every: quickLooseNum(m[1]), unit: "week", weekdays: wds.length ? wds : undefined, from: "due"}, rest: rest.replace(m[0], " ")};
+    }
+    // 每周一三五
+    m = /每(?:周|星期|礼拜)([一二三四五六日天]+)/.exec(rest);
+    if (m) {
+        const wds = Array.from(new Set(m[1].split("").map(ch => QUICK_WD[ch]).filter(n => n !== undefined))).sort((a, b) => a - b);
+        return {recur: {every: 1, unit: "week", weekdays: wds.length ? wds : undefined, from: "due"}, rest: rest.replace(m[0], " ")};
+    }
+    // 每(个)工作日
+    m = /每(?:个)?工作日/.exec(rest);
+    if (m) return {recur: {every: 1, unit: "week", weekdays: [1, 2, 3, 4, 5], from: "due"}, rest: rest.replace(m[0], " ")};
+    // 每年 / 每 N 年
+    m = /每(?:([一二两三四五六七八九十\d]+)(?:个)?)?年/.exec(rest);
+    if (m) return {recur: {every: m[1] ? quickLooseNum(m[1]) : 1, unit: "year", from: "due"}, rest: rest.replace(m[0], " ")};
+    // 每月 / 每 N 个月
+    m = /每(?:([一二两三四五六七八九十\d]+)(?:个)?)?月/.exec(rest);
+    if (m) return {recur: {every: m[1] ? quickLooseNum(m[1]) : 1, unit: "month", from: "due"}, rest: rest.replace(m[0], " ")};
+    // 每 N 周 / 每周
+    m = /每(?:([一二两三四五六七八九十\d]+)(?:个)?)?(?:周|星期|礼拜)/.exec(rest);
+    if (m) return {recur: {every: m[1] ? quickLooseNum(m[1]) : 1, unit: "week", from: "due"}, rest: rest.replace(m[0], " ")};
+    // 每天 / 每日 / 每 N 天
+    m = /每(?:([一二两三四五六七八九十\d]+)(?:个)?)?[天日]/.exec(rest);
+    if (m) return {recur: {every: m[1] ? quickLooseNum(m[1]) : 1, unit: "day", from: "due"}, rest: rest.replace(m[0], " ")};
+    // English: every 2 weeks / every day / daily / weekly / monthly / yearly
+    m = /\b(?:every\s+(\d+)\s+(day|week|month|year)s?|(daily|weekly|monthly|yearly))\b/i.exec(rest);
+    if (m) {
+        const unitMap: Record<string, RecurRule["unit"]> = {day: "day", week: "week", month: "month", year: "year", daily: "day", weekly: "week", monthly: "month", yearly: "year"};
+        const every = m[1] ? Math.max(1, Number(m[1])) : 1;
+        const unit = unitMap[(m[2] || m[3]).toLowerCase()] || "day";
+        return {recur: {every, unit, from: "due"}, rest: rest.replace(m[0], " ")};
+    }
+    return {rest};
 }
 
 function parseClock(text: string): {time?: string; rest: string} {
@@ -103,13 +165,28 @@ function nextWeekdayDate(base: string, targetDow: number, nextWeek: boolean): st
 export function parseTaskQuickText(text: string, baseDate: string = todayKey()): ParsedQuickTask {
     let rest = String(text || "").trim();
     let due = baseDate;
+    // 循环短语先于日期解析，避免「每周一」被当成普通的下周一
+    const recurParsed = parseQuickRecur(rest);
+    const recur = recurParsed.recur;
+    rest = recurParsed.rest;
+    if (recur) {
+        if (recur.unit === "week" && recur.weekdays?.length) {
+            for (let i = 1; i <= 14; i++) {
+                const d = addDays(baseDate, i);
+                const wd = new Date(`${d}T00:00:00`).getDay();
+                if (recur.weekdays.includes(wd)) { due = d; break; }
+            }
+        } else {
+            due = baseDate;
+        }
+    }
     const dateWords: Array<[RegExp, number]> = [
         [/大后天/g, 3],
         [/(?<!大)后天/g, 2],
         [/明天|明日/g, 1],
         [/今天|今日/g, 0],
     ];
-    let dateMatched = false;
+    let dateMatched = !!recur;
     for (const [re, delta] of dateWords) {
         if (re.test(rest)) {
             re.lastIndex = 0;
@@ -175,6 +252,11 @@ export function parseTaskQuickText(text: string, baseDate: string = todayKey()):
     }
     const clock = parseClock(rest);
     rest = clock.rest;
+    const tags: string[] = [];
+    rest = rest.replace(/(^|\s)#([\p{L}\p{N}_\/-]+)/gu, (_m, pre: string, tag: string) => {
+        if (tag && !tags.includes(tag)) tags.push(tag);
+        return pre + " ";
+    });
     const title = rest.replace(/\s+/g, " ").replace(/^[-—:：\s]+|[-—:：\s]+$/g, "").replace(/^(截止|之前|以前|前|内)\s*/, "").replace(/\s*(截止|之前|以前|前|内)$/, "").trim();
     return {
         title: title || String(text || "").trim(),
@@ -184,6 +266,8 @@ export function parseTaskQuickText(text: string, baseDate: string = todayKey()):
         scheduledTime: clock.time,
         estimatedMinutes,
         endTime: clock.time && estimatedMinutes ? undefined : undefined,
+        recur,
+        tags: tags.length ? tags : undefined,
     };
 }
 
@@ -727,7 +811,7 @@ export async function generatePlannerSummary(
 // 无模型时走本地规则解析，有模型时由模型输出结构化操作，预览确认后统一执行。
 
 export type PlannerScheduleOp =
-    | {type: "add"; title: string; due?: string; dueTime?: string; priority?: 1 | 2 | 3; estimatedMinutes?: number}
+    | {type: "add"; title: string; due?: string; dueTime?: string; priority?: 1 | 2 | 3; estimatedMinutes?: number; recur?: RecurRule; tags?: string[]}
     | {type: "complete"; taskId: string; title: string}
     | {type: "delete"; taskId: string; title: string}
     | {type: "reschedule"; taskId: string; title: string; due?: string; dueTime?: string}
@@ -739,6 +823,8 @@ export function describeScheduleOp(op: PlannerScheduleOp): string {
         if (op.due) bits.push(`截止 ${op.due}${op.dueTime ? " " + op.dueTime : ""}`);
         if (op.priority) bits.push(`P${op.priority}`);
         if (op.estimatedMinutes) bits.push(`预计 ${op.estimatedMinutes} 分钟`);
+        if (op.recur) bits.push(`重复 ${op.recur.every}${op.recur.unit === "day" ? "天" : op.recur.unit === "week" ? "周" : op.recur.unit === "month" ? "月" : "年"}`);
+        if (op.tags?.length) bits.push(op.tags.map(t => "#" + t).join(" "));
         return `＋ 添加任务：${bits.join(" · ")}`;
     }
     if (op.type === "complete") return `✓ 标记完成：「${op.title}」`;
@@ -817,10 +903,12 @@ export function parseLocalScheduleOps(text: string, baseDate: string = todayKey(
         ops.push({
             type: "add",
             title: p.title,
-            due: p.explicitDue || p.scheduledTime ? p.due : undefined,
+            due: p.explicitDue || p.scheduledTime || p.recur ? p.due : undefined,
             dueTime: p.scheduledTime,
             priority: p.priority,
             estimatedMinutes: p.estimatedMinutes,
+            recur: p.recur,
+            tags: p.tags,
         });
     }
     return {ops, errors};
@@ -923,6 +1011,8 @@ export function applyScheduleOps(plugin: IPlannerPlugin, ops: PlannerScheduleOp[
                     scheduledTime: op.dueTime,
                     priority: (op.priority || 0) as any,
                     estimatedMinutes: op.estimatedMinutes,
+                    recur: op.recur,
+                    tags: op.tags,
                 });
                 applied++;
             } else if (op.type === "complete") {

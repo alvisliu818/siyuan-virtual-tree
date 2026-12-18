@@ -95,7 +95,9 @@ export interface Subtask {
 /** 重复规则:完成任务后生成下一次 */
 export interface RecurRule {
     every: number;
-    unit: "day" | "week" | "month";
+    unit: "day" | "week" | "month" | "year";
+    /** 仅 unit=week：生效的星期（0=周日…6=周六）；留空=每 every 周同一星期几 */
+    weekdays?: number[];
     /** done = 完成后按完成日顺延;due = 按原定截止日顺延(避免逾期任务越滚越后) */
     from: "done" | "due";
 }
@@ -132,8 +134,12 @@ export interface Task {
     /** 预计时长(分钟) */
     estimatedMinutes?: number;
     recur?: RecurRule;
+    /** 依赖的任务 id 列表（未全部完成时视为阻塞，对应 Operon 的依赖关系） */
+    dependsOn?: string[];
     /** 提醒时间 HH:MM:设了 due 则在截止当天到点提醒,否则每天到点提醒(直到完成/删除) */
     remindAt?: string;
+    /** 提前提醒分钟数：相对 due(+dueTime，缺省 09:00) 提前 N 分钟再提醒一次（Operon 提醒偏移） */
+    remindBefore?: number;
     order: number;
     createdAt: number;
     updatedAt: number;

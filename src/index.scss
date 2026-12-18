@@ -27794,3 +27794,45 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-csssw__meta { color: var(--b3-theme-on-surface-light, rgba(0, 0, 0, 0.4)); font-size: 11px; }
 .syfe-csssw__empty { padding: 18px; text-align: center; color: var(--b3-theme-on-surface-light, rgba(0, 0, 0, 0.45)); }
 .syfe-csssw__hint { color: var(--b3-theme-on-surface-light, rgba(0, 0, 0, 0.45)); font-size: 11px; }
+
+/* —— Datacore 脚本视图组件 —— */
+.syfe-dc-stack { display: flex; flex-direction: column; gap: 8px; }
+.syfe-dc-group { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--b3-border-color); border-radius: 8px; }
+.syfe-dc-view-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--b3-border-color); border-radius: 10px; background: var(--b3-theme-surface); }
+.syfe-dc-view-card__title { font-weight: 600; font-size: 13px; }
+.syfe-dc-view-card__body { font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+.syfe-dc-callout { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-left: 3px solid var(--syfe-dc-callout-color, var(--b3-theme-primary, #4285f4)); border-radius: 6px; background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.08)); font-size: 12px; }
+.syfe-dc-icon { display: inline-flex; align-items: center; justify-content: center; min-width: 1.2em; }
+
+/* —— Operon 任务增强：阻塞 / 标签 / 时间会话 —— */
+.syfe-operon-blocked { color: #d9534f; font-weight: 600; }
+.syfe-operon-task.is-blocked .syfe-operon-task__open { opacity: 0.78; }
+.syfe-operon-tag { color: var(--b3-theme-primary, #4285f4); font-size: 11px; }
+.syfe-operon-logs { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+.syfe-operon-logs__head { display: flex; align-items: baseline; justify-content: space-between; font-size: 12px; opacity: 0.85; }
+.syfe-operon-log { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.08)); font-size: 12px; }
+.syfe-operon-log__date { opacity: 0.65; white-space: nowrap; }
+.syfe-operon-log__title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-operon-log__dur { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* —— Vault Pet 成长系统 —— */
+.syfe-extra-pet-goal { display: flex; align-items: center; gap: 6px; font-size: 11px; opacity: 0.86; margin: 2px 0; }
+.syfe-extra-pet-goalbar { flex: 1; height: 4px; border-radius: 999px; background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.18)); overflow: hidden; font-style: normal; }
+.syfe-extra-pet-goalbar em { display: block; height: 100%; background: #4caf50; border-radius: inherit; transition: width 0.25s ease; }
+.syfe-pet-house__goal { display: flex; flex-direction: column; gap: 3px; font-size: 12px; margin: 4px 0; }
+.syfe-pet-shop__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-bottom: 8px; font-size: 12px; }
+.syfe-pet-shop__head span { opacity: 0.7; }
+.syfe-pet-shop__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+.syfe-pet-shop__item { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--b3-border-color); border-radius: 10px; }
+.syfe-pet-shop__item.is-owned { border-color: var(--b3-theme-primary, #4285f4); }
+.syfe-pet-shop__icon { font-size: 24px; line-height: 1; }
+.syfe-pet-shop__info { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; }
+.syfe-pet-shop__info span { opacity: 0.7; font-size: 11px; }
+.syfe-pet-shop__info small { opacity: 0.85; }
+.syfe-pet-shop__info em { font-style: normal; opacity: 0.65; font-weight: 400; }
+.syfe-pet-shop__actions { display: flex; flex-direction: column; gap: 4px; }
+.syfe-pet-shop__actions .b3-button { padding: 2px 8px; font-size: 12px; }
+.syfe-pet-fur__swatch { display: inline-block; width: 22px; height: 22px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 0 0 1px var(--b3-border-color); font-style: normal; }
+.syfe-pet-house__badge small { font-size: 10px; opacity: 0.6; }
+.syfe-pet-house__badge .syfe-extra-progress { width: 100%; margin: 3px 0; }
+.syfe-pl__daychip { display: inline-flex; align-items: center; gap: 3px; margin-right: 8px; font-size: 12px; white-space: nowrap; }

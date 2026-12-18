@@ -33,12 +33,36 @@ import {
 import {lookupDictionary} from "./dictionary";
 import {isExternalCallsDisabled} from "./privacy-settings";
 import {addDays, dateKey, diffDays, formatHumanDuration, todayKey} from "../planner/dates";
-import {getCountdowns, getData, getGoals, getTasks, getTimeLogs, addTask, completeTask, setTaskStatus} from "../planner/store";
+import {getCountdowns, getData, getGoals, getTasks, getTimeLogs, addTask, completeTask, setTaskStatus, deleteTimeLog, isTaskBlockedOf} from "../planner/store";
 import {openPlannerAskDialog, openTaskDialog} from "../planner/dialogs";
 import {parseTaskQuickText} from "../planner/planner-ai";
 import {goalProgress} from "../planner/stats";
 import {bindTimerTarget, pauseTimer, resetTimer, startTimer, stopAndRecord, timerSnapshot} from "../planner/timer";
 import {runDatacoreQuery, runDatacoreScript, dcListHTML, type DatacoreLanguage} from "./datacore-query";
+import {
+    PET_ACHIEVEMENTS,
+    PET_DAILY_GOALS,
+    PET_FURS,
+    PET_SHOP_ITEMS,
+    addPetPetted,
+    buyPetShopItem,
+    claimPetQuest,
+    petAchievementsView,
+    petDailyQuests,
+    petFurByKey,
+    petFurUnlocked,
+    petLevelFromXp,
+    petShopItemById,
+    petStarsFromXp,
+    petXpProgress,
+    sanitizePetGrowth,
+    setPetFur,
+    syncPetGrowth,
+    unlockPetAchievements,
+    usePetShopItem,
+    type PetFurDef,
+    type PetGrowthState,
+} from "./vault-pet-growth";
 import {getCommandHost, listPluginCommands, rankCommands, runPluginCommand} from "./command-registry";
 import {resolveInstant, type InstantAnswer} from "./instant-answer";
 import {normalizeTag, getNativeTags} from "./siyuan-tags";
@@ -213,6 +237,7 @@ const LS = {
     pet: "syfe-extra-pet-v1",
     petCfg: "syfe-extra-pet-cfg-v1",
     petMeta: "syfe-extra-pet-meta-v1",
+    petGrowth: "syfe-vault-pet-growth-v1",
 };
 
 function defaultDailyPath(): string {
@@ -1867,9 +1892,23 @@ function recordPetSpecies(species: PetSpecies): PetMetaStored {
     return meta;
 }
 
-function petLevelOf(st: PetStoredState): {level: number; xp: number; next: number} {
-    const level = Math.floor(st.pets / 10) + 1;
-    return {level, xp: st.pets % 10, next: 10};
+function petGrowthState(): PetGrowthState {
+    return sanitizePetGrowth(readJSON<any>(LS.petGrowth, null));
+}
+
+function savePetGrowth(st: PetGrowthState): void {
+    writeJSON(LS.petGrowth, st);
+}
+
+/** 当前宠物显示颜色：若已装备且解锁了毛色则用毛色，否则用自定义颜色 / 物种默认色 */
+function petGrowthColors(cfg: PetStoredCfg, g: PetGrowthState) {
+    const fur = g.fur ? petFurByKey(g.fur) : undefined;
+    if (fur && petFurUnlocked(g, fur)) return petResolvedColors(cfg.species, {body: fur.body, accent: fur.accent});
+    return petResolvedColors(cfg.species, {body: cfg.bodyColor, accent: cfg.accentColor});
+}
+
+function petGrowthLevel(g: PetGrowthState): number {
+    return petLevelFromXp(g.xp);
 }
 
 function petAccessoryHTML(cfg: PetStoredCfg, level: number): string {
@@ -1894,6 +1933,7 @@ function parseSiyuanTime(s: unknown): number | null {
 function petHTML(): string {
     const cfg = petCfg();
     const st = petState();
+    const g = petGrowthState();
     const p = petPulseCache;
     const night = isPetNight(cfg);
     const mood = petMood({
@@ -1903,25 +1943,59 @@ function petHTML(): string {
         night,
     });
     const displayName = cfg.name.trim() || PET_SPECIES_LABELS[cfg.species];
-    const {level, xp, next} = petLevelOf(st);
-    const colors = petResolvedColors(cfg.species, {body: cfg.bodyColor, accent: cfg.accentColor});
+    const prog = petXpProgress(g.xp);
+    const level = prog.level;
+    const colors = petGrowthColors(cfg, g);
     const meta = p.loaded
         ? `今日活跃 ${p.today} 篇 · 连续 ${p.streak} 天${night ? " · 夜间模式" : ""}`
         : "正在感知文档活跃度…";
+    const goalPct = Math.min(100, Math.round(g.charsToday / Math.max(1, g.dailyGoal) * 100));
+    const starBadge = prog.maxed ? " ✨" + prog.stars : "";
+    const xpText = prog.maxed ? `★ ${prog.stars} · ${prog.into}/${prog.need} XP` : `${prog.into}/${prog.need} XP`;
     return `<div id="syfe-extra-pet" class="syfe-extra-pet">
         <div class="syfe-extra-pet-avatar">${petSpriteHTML(cfg.species, mood, colors)}${petAccessoryHTML(cfg, level)}</div>
         <div class="syfe-extra-pet-info">
-            <div class="syfe-extra-pet-head"><b>${esc(displayName)}</b><span>Lv.${level} · ${PET_MOOD_LABELS[mood]}${night ? " · 夜间" : ""}</span></div>
-            <div class="syfe-extra-pet-xp" title="经验 ${xp}/${next}"><span style="width:${Math.round(xp / next * 100)}%"></span></div>
-            <div class="syfe-extra-pet-meta">${esc(meta)}</div>
+            <div class="syfe-extra-pet-head"><b>${esc(displayName)}</b><span>Lv.${level}${starBadge} · ${PET_MOOD_LABELS[mood]}${night ? " · 夜间" : ""} · 🪙 ${g.coins}</span></div>
+            <div class="syfe-extra-pet-xp" title="${escAttr(prog.maxed ? `星级 ${prog.stars}，下一颗星还需 ${prog.need - prog.into} XP` : `经验 ${prog.into}/${prog.need}`)}"><span style="width:${prog.pct}%"></span></div>
+            <div class="syfe-extra-pet-goal" title="每日书写目标 ${g.dailyGoal} 字：达标 +100 金币 +50 XP"><span>今日 ${g.charsToday}/${g.dailyGoal} 字</span><i class="syfe-extra-pet-goalbar"><em style="width:${goalPct}%"></em></i></div>
+            <div class="syfe-extra-pet-meta">${esc(meta)}${g.streak > 0 ? ` · 签到 ${g.signDays} 天` : ""}</div>
             <div class="syfe-extra-pet-actions">
                 <button class="b3-button b3-button--outline" data-extra-action="pet-pet">摸摸</button>
                 <button class="b3-button b3-button--outline" data-extra-action="pet-house">宠物小屋</button>
                 <button class="b3-button b3-button--text" data-extra-action="pet-config">设置</button>
-                <span class="syfe-start__dash-time">已互动 ${st.pets} 次 · ${xp}/${next} XP</span>
+                <span class="syfe-start__dash-time">${esc(xpText)}</span>
             </div>
         </div>
     </div>`;
+}
+
+async function petTodaySnapshot(day: string, activeDocs: number): Promise<{day: string; charsToday: number; tasksDoneToday: number; focusMinToday: number; activeDocs: number}> {
+    const compact = day.replace(/-/g, "");
+    let charsToday = 0;
+    try {
+        const rows = await querySQL(`SELECT COALESCE(SUM(LENGTH(content)), 0) AS n FROM blocks WHERE type IN ('p','h') AND substr(created, 1, 8) = '${compact}'`);
+        charsToday = Number(rows?.[0]?.n) || 0;
+    } catch { charsToday = 0; }
+    let tasksDoneToday = 0;
+    try {
+        for (const t of getTasks()) {
+            if (t.status !== "done") continue;
+            const raw = (t as any).doneAt;
+            let dk = "";
+            if (typeof raw === "number" && raw > 0) dk = dateKey(new Date(raw));
+            else if (typeof raw === "string") dk = raw.slice(0, 10);
+            if (dk === day) tasksDoneToday++;
+        }
+    } catch { tasksDoneToday = 0; }
+    let focusMinToday = 0;
+    try {
+        const data: any = getData();
+        const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+        focusMinToday += sessions.filter((s: any) => s.dateKey === day).reduce((n: number, s: any) => n + (Number(s.seconds) || 0), 0) / 60;
+        const logs = getTimeLogs() || [];
+        focusMinToday += logs.filter((l: any) => String(l.date || "").slice(0, 10) === day).reduce((n: number, l: any) => n + (Number(l.duration) || 0), 0) / 60;
+    } catch { /* ignore */ }
+    return {day, charsToday, tasksDoneToday, focusMinToday: Math.round(focusMinToday), activeDocs};
 }
 
 async function refreshPet(): Promise<void> {
@@ -1957,30 +2031,68 @@ async function refreshPet(): Promise<void> {
             streak,
             loaded: true,
         };
+        // 同步 Vault Pet 成长状态（字数 / 任务 / 专注 / 每日目标 / 签到 / 成就）
+        try {
+            const snap = await petTodaySnapshot(todayKey(), today);
+            const prev = petGrowthState();
+            const res = syncPetGrowth(prev, snap);
+            if (res.changed) savePetGrowth(res.state);
+            if (res.levelUp) showMessage(`🎉 宠物升到了 Lv.${res.toLevel}！`, 2600, "info");
+            if (res.goalJustMet) showMessage(`🎯 今日书写目标 ${res.state.dailyGoal} 字已达成：+50 XP · +100 金币`, 2600, "info");
+            if (res.streakMilestone) showMessage(`🔥 连续活跃 ${res.streakMilestone} 天：+${res.gainedCoins} 金币`, 2600, "info");
+            if (res.gainedXp || res.gainedCoins) {
+                const parts = [`+${res.gainedXp} XP`, `+${res.gainedCoins} 金币`];
+                if (res.newAchievements.length) parts.push(`解锁 ${res.newAchievements.length} 个成就`);
+                showMessage(`Vault Pet 成长：${parts.join(" · ")}`, 2400, "info");
+            }
+        } catch { /* 成长同步失败不影响宠物显示 */ }
     } catch {
         petPulseCache = {...petPulseCache, loaded: false};
     }
     recordPetSpecies(petCfg().species);
-        allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
+    allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
 }
 
-function petQuestList(): Array<{id: string; title: string; cur: number; target: number; reward: number}> {
+function petQuestList(): Array<{id: string; title: string; cur: number; target: number; xp: number; coins: number; claimed: boolean; done: boolean}> {
+    const g = petGrowthState();
     const st = petState();
     const today = todayKey();
     const pettedToday = st.pettedDay === today ? (st.pettedToday || 0) : 0;
-    const p = petPulseCache;
-    return [
-        {id: "pet-once", title: "摸摸宠物 1 次", cur: Math.min(1, pettedToday), target: 1, reward: 3},
-        {id: "active-1", title: "今日活跃 1 篇文档", cur: Math.min(1, p.today), target: 1, reward: 3},
-        {id: "active-3", title: "今日活跃 3 篇文档", cur: Math.min(3, p.today), target: 3, reward: 5},
-        {id: "streak-3", title: "连续活跃 3 天", cur: Math.min(3, p.streak), target: 3, reward: 5},
-    ];
+    return petDailyQuests(g, today, {pettedToday});
+}
+
+function petHouseTabsHTML(active: string, tabs: Array<{id: string; label: string}>): string {
+    return `<div class="syfe-pet-house__tabs">${tabs.map(t => `<button class="b3-button b3-button--text${t.id === active ? " is-active" : ""}" data-pet-house-tab="${t.id}">${t.label}</button>`).join("")}<button class="b3-button b3-button--text syfe-pet-house__close" data-pet-house-close>关闭</button></div>`;
+}
+
+function petShopHTML(g: PetGrowthState, day: string): string {
+    const ownedTotal = PET_SHOP_ITEMS.reduce((n, it) => n + (g.owned[it.id] || 0), 0);
+    return `<div class="syfe-pet-shop__head"><b>🪙 ${g.coins} 金币</b><span>已拥有 ${ownedTotal} 件 · 每日书写前 5000 字每 5 字 1 币，之后每 25 字 1 币</span></div>
+        <div class="syfe-pet-shop__grid">${PET_SHOP_ITEMS.map(it => {
+            const owned = g.owned[it.id] || 0;
+            const fur = it.kind === "fur" ? petFurByKey(it.fur || "") : undefined;
+            const furHave = it.kind === "fur" && fur && petFurUnlocked(g, fur);
+            const priceLabel = it.kind === "fur" && furHave ? "已解锁" : `${it.price} 币`;
+            const actions: string[] = [];
+            if (it.kind === "fur") {
+                if (furHave && owned > 0) actions.push(`<button class="b3-button b3-button--outline" data-pet-fur="${escAttr(it.fur || "")}">装备</button>`);
+                else actions.push(`<button class="b3-button b3-button--outline" data-pet-shop-buy="${it.id}"${furHave || g.coins < it.price ? " disabled" : ""}>购买</button>`);
+            } else {
+                actions.push(`<button class="b3-button b3-button--outline" data-pet-shop-buy="${it.id}"${g.coins < it.price ? " disabled" : ""}>购买</button>`);
+                if (owned > 0) actions.push(`<button class="b3-button b3-button--text" data-pet-shop-use="${it.id}">${it.kind === "food" ? "喂食" : "逗它玩"}</button>`);
+            }
+            return `<div class="syfe-pet-shop__item${owned > 0 ? " is-owned" : ""}">
+                <div class="syfe-pet-shop__icon">${it.icon}</div>
+                <div class="syfe-pet-shop__info"><b>${esc(it.name)}${owned > 0 && it.kind !== "fur" ? ` <em>×${owned}</em>` : ""}</b><span>${esc(it.desc)}</span><small>${priceLabel}</small></div>
+                <div class="syfe-pet-shop__actions">${actions.join("")}</div>
+            </div>`;
+        }).join("")}</div>`;
 }
 
 function openPetHouseDialog(): void {
     const dlg = new Dialog({
         title: "宠物小屋 · Vault Pet",
-        width: "620px",
+        width: "720px",
         content: `<div class="b3-dialog__content syfe-pet-house"><div data-pet-house-nav></div><div data-pet-house-body></div></div>`,
     });
     const root = dlg.element;
@@ -1988,51 +2100,64 @@ function openPetHouseDialog(): void {
     const bodyEl = root.querySelector("[data-pet-house-body]") as HTMLElement;
     const tabs: Array<{id: string; label: string}> = [
         {id: "overview", label: "概况"}, {id: "quests", label: "任务"},
-        {id: "dex", label: "图鉴"}, {id: "badges", label: "徽章"},
-        {id: "wardrobe", label: "衣橱"}, {id: "stats", label: "统计"},
+        {id: "shop", label: "商店"}, {id: "dex", label: "图鉴"},
+        {id: "badges", label: "徽章"}, {id: "wardrobe", label: "衣橱"},
+        {id: "stats", label: "统计"},
     ];
     let tab = "overview";
     const render = () => {
         const cfg = petCfg();
         const st = petState();
         const meta = petMeta();
+        const g = petGrowthState();
+        const today = todayKey();
         const p = petPulseCache;
         const night = isPetNight(cfg);
         const mood = petMood({
             today: p.today, sinceLastMs: p.loaded ? p.sinceLastMs : 0,
             pettedMsAgo: st.lastPetted ? Date.now() - st.lastPetted : null, night,
         });
-        const {level, xp, next} = petLevelOf(st);
-        const colors = petResolvedColors(cfg.species, {body: cfg.bodyColor, accent: cfg.accentColor});
+        const prog = petXpProgress(g.xp);
+        const level = prog.level;
+        const colors = petGrowthColors(cfg, g);
         const displayName = cfg.name.trim() || PET_SPECIES_LABELS[cfg.species];
-        navEl.innerHTML = `<div class="syfe-pet-house__tabs">${tabs.map(t => `<button class="b3-button b3-button--text${t.id === tab ? " is-active" : ""}" data-pet-house-tab="${t.id}">${t.label}</button>`).join("")}<button class="b3-button b3-button--text syfe-pet-house__close" data-pet-house-close>关闭</button></div>`;
+        const pettedToday = st.pettedDay === today ? (st.pettedToday || 0) : 0;
+        const achView = petAchievementsView(g);
+        const achDone = achView.filter(a => a.done).length;
+        navEl.innerHTML = petHouseTabsHTML(tab, tabs);
         let body = "";
         if (tab === "overview") {
+            const goalPct = Math.min(100, Math.round(g.charsToday / Math.max(1, g.dailyGoal) * 100));
+            const starText = prog.maxed ? ` ✨ ${prog.stars} 星` : "";
             body = `<div class="syfe-pet-house__overview">
                 <div class="syfe-pet-house__avatar">${petSpriteHTML(cfg.species, mood, colors)}${petAccessoryHTML(cfg, level)}</div>
                 <div class="syfe-pet-house__card">
-                    <div class="syfe-pet-house__name">${esc(displayName)} <span>Lv.${level} · ${PET_MOOD_LABELS[mood]}${night ? " · 夜间" : ""}</span></div>
-                    <div class="syfe-extra-pet-xp"><span style="width:${Math.round(xp / next * 100)}%"></span></div>
-                    <div class="syfe-start__dash-empty">经验 ${xp}/${next} · 已互动 ${st.pets} 次 · 连续活跃 ${p.loaded ? p.streak : "…"} 天 · 图鉴 ${meta.seen.length}/${PET_SPECIES.length}</div>
+                    <div class="syfe-pet-house__name">${esc(displayName)} <span>Lv.${level}${starText} · ${PET_MOOD_LABELS[mood]}${night ? " · 夜间" : ""}</span></div>
+                    <div class="syfe-extra-pet-xp"><span style="width:${prog.pct}%"></span></div>
+                    <div class="syfe-start__dash-empty">${prog.maxed ? `★ ${prog.stars} · 下一颗星 ${prog.into}/${prog.need} XP` : `经验 ${prog.into}/${prog.need} XP`} · 🪙 ${g.coins} 金币 · 连续 ${p.loaded ? p.streak : "…"} 天</div>
+                    <div class="syfe-pet-house__goal"><span>今日目标 ${g.charsToday}/${g.dailyGoal} 字</span><div class="syfe-extra-progress"><span style="width:${goalPct}%"></span></div></div>
+                    <div class="syfe-start__dash-empty">今日：完成 ${g.tasksToday} 个任务 · 专注 ${g.focusToday} 分钟 · 活跃 ${g.docsToday} 篇 · 互动 ${pettedToday} 次 · 成就 ${g.achievements.length}/${PET_ACHIEVEMENTS.length}</div>
                     <div class="syfe-extra-inline">
                         <button class="b3-button b3-button--outline" data-pet-house-pet>摸摸</button>
-                        <button class="b3-button b3-button--outline" data-extra-action="pet-config">宠物设置</button>
+                        <button class="b3-button b3-button--outline" data-pet-house-tab="shop">去商店</button>
+                        <button class="b3-button b3-button--text" data-extra-action="pet-config">宠物设置</button>
                         <button class="b3-button b3-button--text" data-extra-action="open-planner">打开规划器</button>
                     </div>
                 </div>
             </div>`;
         } else if (tab === "quests") {
-            const today = todayKey();
             const quests = petQuestList();
+            const allDone = quests.every(x => x.claimed);
             body = `<div class="syfe-pet-house__quests">${quests.map(q => {
-                const claimed = !!meta.claimed[`${today}:${q.id}`];
-                const done = q.cur >= q.target;
-                return `<div class="syfe-pet-house__quest${claimed ? " is-claimed" : ""}${done ? " is-done" : ""}">
-                    <div><b>${esc(q.title)}</b><span>${q.cur}/${q.target} · 奖励 +${q.reward} XP</span></div>
+                return `<div class="syfe-pet-house__quest${q.claimed ? " is-claimed" : ""}${q.done ? " is-done" : ""}">
+                    <div><b>${esc(q.title)}</b><span>${q.cur}/${q.target} · 奖励 +${q.xp} XP · +${q.coins} 金币</span></div>
                     <div class="syfe-extra-progress"><span style="width:${Math.round(q.cur / q.target * 100)}%"></span></div>
-                    <button class="b3-button b3-button--outline" data-pet-quest="${q.id}"${claimed || !done ? " disabled" : ""}>${claimed ? "已领取" : done ? "领取奖励" : "进行中"}</button>
+                    <button class="b3-button b3-button--outline" data-pet-growth-quest="${q.id}"${q.claimed || !q.done ? " disabled" : ""}>${q.claimed ? "已领取" : q.done ? "领取奖励" : "进行中"}</button>
                 </div>`;
-            }).join("")}</div>`;
+            }).join("")}</div>
+            <div class="syfe-start__dash-empty">每日 0 点刷新 3 个任务（从字数 / 专注 / 任务 / 文档 / 互动中抽取），三个全部领取额外 +100 XP +50 金币。${allDone ? " 今日已全部完成 🎉" : ""}</div>`;
+        } else if (tab === "shop") {
+            body = petShopHTML(g, today);
         } else if (tab === "dex") {
             body = `<div class="syfe-pet-house__dex">${PET_SPECIES.map(sp => {
                 const seen = meta.seen.includes(sp);
@@ -2044,19 +2169,25 @@ function openPetHouseDialog(): void {
                 </div>`;
             }).join("")}</div><div class="syfe-start__dash-empty">切换物种并保存即可在图鉴中解锁。</div>`;
         } else if (tab === "badges") {
-            const badges = [
-                {icon: "🐾", label: "初次见面", desc: "互动 1 次", ok: st.pets >= 1},
-                {icon: "💛", label: "十次互动", desc: "互动 10 次", ok: st.pets >= 10},
-                {icon: "💯", label: "百次陪伴", desc: "互动 100 次", ok: st.pets >= 100},
-                {icon: "🔥", label: "坚持三天", desc: "连续活跃 3 天", ok: p.loaded && p.streak >= 3},
-                {icon: "🌟", label: "坚持一周", desc: "连续活跃 7 天", ok: p.loaded && p.streak >= 7},
-                {icon: "📖", label: "收藏家", desc: "图鉴解锁 3 种", ok: meta.seen.length >= 3},
-                {icon: "🌙", label: "夜猫子", desc: "开启夜间时段", ok: !!cfg.nightEnabled},
-                {icon: "👑", label: "满级伙伴", desc: "达到 Lv.5", ok: level >= 5},
-            ];
-            body = `<div class="syfe-pet-house__badges">${badges.map(b => `<div class="syfe-pet-house__badge${b.ok ? "" : " is-locked"}"><i>${b.icon}</i><b>${b.label}</b><span>${b.desc}</span></div>`).join("")}</div>`;
+            body = `<div class="syfe-start__dash-empty">已解锁 ${g.achievements.length}/${PET_ACHIEVEMENTS.length} · 达成即自动解锁并发放金币 / XP</div>
+                <div class="syfe-pet-house__badges">${achView.map(a => `<div class="syfe-pet-house__badge${a.done ? "" : " is-locked"}" title="${escAttr(a.desc)} · 奖励 ${a.coins} 金币${a.xp ? ` + ${a.xp} XP` : ""}">
+                    <i>${a.icon}</i><b>${esc(a.title)}</b><span>${esc(a.desc)}</span>
+                    <div class="syfe-extra-progress"><span style="width:${a.pct}%"></span></div>
+                    <small>${a.curValue}/${a.target}${a.claimed ? " · 已领取" : a.done ? " · 已解锁" : ""}</small>
+                </div>`).join("")}</div>`;
         } else if (tab === "wardrobe") {
-            body = `<div class="syfe-pet-house__wardrobe">${PET_ACCESSORIES.map(a => {
+            const furCards = PET_FURS.map(f => {
+                const unlocked = petFurUnlocked(g, f);
+                const active = (g.fur || "") === f.key;
+                const req = f.level ? `Lv.${f.level} 解锁` : `${f.stars} 星 / 商店购买`;
+                return `<button class="syfe-pet-house__wear syfe-pet-fur${active ? " is-active" : ""}${unlocked ? "" : " is-locked"}" data-pet-fur="${f.key}"${unlocked && !active ? "" : " disabled"} title="${escAttr(f.name)}">
+                    <i class="syfe-pet-fur__swatch" style="background:${f.body};border-color:${f.accent}"></i><b>${esc(f.name)}</b><span>${active ? "穿着中" : unlocked ? "点击更换" : req}</span>
+                </button>`;
+            }).join("");
+            body = `<div class="syfe-start__dash-empty">毛色随等级解锁（最高 Lv.80 彩虹），满级后可用金币购买极光 / 霓虹 / 全息毛；自定义颜色可在「宠物设置」中调整。</div>
+                <div class="syfe-pet-house__wardrobe">${furCards}</div>
+                <div class="syfe-start__dash-empty">配饰</div>
+                <div class="syfe-pet-house__wardrobe">${PET_ACCESSORIES.map(a => {
                 const locked = level < a.minLevel;
                 const active = (cfg.accessory || "none") === a.id;
                 return `<button class="syfe-pet-house__wear${active ? " is-active" : ""}${locked ? " is-locked" : ""}" data-pet-accessory="${a.id}"${locked ? " disabled" : ""}>
@@ -2064,13 +2195,23 @@ function openPetHouseDialog(): void {
                 </button>`;
             }).join("")}</div>`;
         } else {
-            const today = todayKey();
-            const pettedToday = st.pettedDay === today ? (st.pettedToday || 0) : 0;
+            const fur = g.fur ? petFurByKey(g.fur) : undefined;
+            const shopOwned = PET_SHOP_ITEMS.reduce((n, it) => n + (g.owned[it.id] || 0), 0);
             body = `<div class="syfe-extra-kvgrid syfe-pet-house__stats">
-                <div><b>Lv.${level}</b><span>等级</span></div>
-                <div><b>${xp}/${next}</b><span>当前经验</span></div>
-                <div><b>${st.pets}</b><span>累计互动</span></div>
-                <div><b>${pettedToday}</b><span>今日摸摸</span></div>
+                <div><b>Lv.${level}${prog.maxed ? ` ✨${prog.stars}` : ""}</b><span>等级</span></div>
+                <div><b>${prog.maxed ? `${prog.into}/${prog.need}` : `${prog.into}/${prog.need}`}</b><span>当前经验</span></div>
+                <div><b>${g.xp}</b><span>累计经验</span></div>
+                <div><b>🪙 ${g.coins}</b><span>金币</span></div>
+                <div><b>${g.charsTotal}</b><span>累计书写字数</span></div>
+                <div><b>${g.charsToday}/${g.dailyGoal}</b><span>今日字数 / 目标</span></div>
+                <div><b>${g.goalDays}（连续 ${g.goalStreak} · 最佳 ${g.goalBestStreak}）</b><span>目标达成</span></div>
+                <div><b>${g.streak} 天</b><span>连续签到（累计 ${g.signDays} 天）</span></div>
+                <div><b>${g.tasksTotal}（今日 ${g.tasksToday}）</b><span>完成任务</span></div>
+                <div><b>${g.focusTotal} 分钟（今日 ${g.focusToday}）</b><span>专注时长</span></div>
+                <div><b>${g.pettedTotal}</b><span>互动次数</span></div>
+                <div><b>${g.achievements.length}/${PET_ACHIEVEMENTS.length}</b><span>成就</span></div>
+                <div><b>${shopOwned}</b><span>商店物品</span></div>
+                <div><b>${fur ? esc(fur.name) : "默认"}</b><span>当前毛色</span></div>
                 <div><b>${p.loaded ? p.today : "…"}</b><span>今日活跃文档</span></div>
                 <div><b>${p.loaded ? p.streak : "…"}</b><span>连续活跃天数</span></div>
                 <div><b>${meta.seen.length}/${PET_SPECIES.length}</b><span>图鉴解锁</span></div>
@@ -2084,6 +2225,9 @@ function openPetHouseDialog(): void {
         const tabBtn = t.closest("[data-pet-house-tab]") as HTMLElement | null;
         if (tabBtn) { tab = tabBtn.dataset.petHouseTab || "overview"; render(); return; }
         if (t.closest("[data-pet-house-close]")) { dlg.destroy(); return; }
+        const refreshPetDom = () => {
+            allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
+        };
         if (t.closest("[data-pet-house-pet]")) {
             const st = petState();
             const today = todayKey();
@@ -2092,25 +2236,55 @@ function openPetHouseDialog(): void {
             st.pets += 1;
             st.pettedToday = (st.pettedToday || 0) + 1;
             writeJSON(LS.pet, st);
-                        allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
+            const g = addPetPetted(readJSON(LS.petGrowth, null), 1);
+            savePetGrowth(g);
+            refreshPetDom();
             render();
             return;
         }
-        const questBtn = t.closest("[data-pet-quest]") as HTMLButtonElement | null;
+        const questBtn = t.closest("[data-pet-growth-quest]") as HTMLButtonElement | null;
         if (questBtn) {
-            const q = petQuestList().find(x => x.id === questBtn.dataset.petQuest);
-            if (!q) return;
-            const today = todayKey();
-            const meta = petMeta();
-            const key = `${today}:${q.id}`;
-            if (meta.claimed[key] || q.cur < q.target) return;
-            meta.claimed[key] = true;
-            writeJSON(LS.petMeta, meta);
+            const g = petGrowthState();
             const st = petState();
-            st.pets += q.reward;
-            writeJSON(LS.pet, st);
-            showMessage(`领取奖励：+${q.reward} XP`, 2200, "info");
-                        allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
+            const today = todayKey();
+            const pettedToday = st.pettedDay === today ? (st.pettedToday || 0) : 0;
+            const res = claimPetQuest(g, questBtn.dataset.petGrowthQuest || "", today, {pettedToday});
+            if (res.ok) {
+                savePetGrowth(g);
+                showMessage(res.msg, 2400, "info");
+                refreshPetDom();
+            } else if (res.msg) {
+                showMessage(res.msg, 2000, "info");
+            }
+            render();
+            return;
+        }
+        const buyBtn = t.closest("[data-pet-shop-buy]") as HTMLButtonElement | null;
+        if (buyBtn) {
+            const g = petGrowthState();
+            const res = buyPetShopItem(g, buyBtn.dataset.petShopBuy || "");
+            if (res.ok) savePetGrowth(g);
+            showMessage(res.msg, 2200, res.ok ? "info" : "error");
+            render();
+            return;
+        }
+        const useBtn = t.closest("[data-pet-shop-use]") as HTMLButtonElement | null;
+        if (useBtn) {
+            const g = petGrowthState();
+            const res = usePetShopItem(g, useBtn.dataset.petShopUse || "", todayKey());
+            if (res.ok) savePetGrowth(g);
+            showMessage(res.msg, 2200, res.ok ? "info" : "error");
+            refreshPetDom();
+            render();
+            return;
+        }
+        const furBtn = t.closest("[data-pet-fur]") as HTMLButtonElement | null;
+        if (furBtn && !furBtn.disabled) {
+            const g = petGrowthState();
+            const res = setPetFur(g, furBtn.dataset.petFur || "");
+            if (res.ok) savePetGrowth(g);
+            showMessage(res.msg, 2000, res.ok ? "info" : "error");
+            refreshPetDom();
             render();
             return;
         }
@@ -2120,7 +2294,7 @@ function openPetHouseDialog(): void {
             if (!PET_ACCESSORIES.some(a => a.id === id)) return;
             const cfgRaw = readJSON<any>(LS.petCfg, {});
             writeJSON(LS.petCfg, {...cfgRaw, ...petCfg(), accessory: id});
-                        allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
+            refreshPetDom();
             render();
         }
     });
@@ -2140,7 +2314,7 @@ function openPetConfigDialog(): void {
             <label class="syfe-jira-row"><span>点缀颜色</span><input type="color" id="syfe-pet-color-accent" value="${escAttr(colors.accent)}"></label>
             <label class="syfe-jira-row"><span>配饰</span><select class="b3-select" id="syfe-pet-accessory">${PET_ACCESSORIES.map(a => `<option value="${a.id}"${a.id === (cur.accessory || "none") ? " selected" : ""}>${a.emoji} ${a.label}${a.minLevel > 1 ? `（Lv.${a.minLevel} 解锁）` : ""}</option>`).join("")}</select></label>
             <label class="syfe-jira-row"><span>夜间时段</span><span class="syfe-extra-inline"><input type="checkbox" id="syfe-pet-night-on"${cur.nightEnabled ? " checked" : ""}><input type="time" class="b3-text-field" id="syfe-pet-night-start" value="${escAttr(cur.nightStart || "22:00")}"><span>至</span><input type="time" class="b3-text-field" id="syfe-pet-night-end" value="${escAttr(cur.nightEnd || "07:00")}"></span></label>
-            <div class="syfe-start__dash-empty">宠物心情由今日文档活跃度与最近一次文档改动时间派生：0 篇无聊、1 篇满足、2 篇开心、3 篇以上超兴奋；超过 6 小时没有改动或处于夜间时段会犯困；「摸摸」可让宠物保持开心 30 分钟。支持自定义配色、夜间时段、配饰，以及宠物小屋的日常任务 / 图鉴 / 徽章 / 衣橱 / 统计。</div>
+            <div class="syfe-start__dash-empty">宠物心情由今日文档活跃度与最近一次文档改动时间派生：0 篇无聊、1 篇满足、2 篇开心、3 篇以上超兴奋；超过 6 小时没有改动或处于夜间时段会犯困；「摸摸」可让宠物保持开心 30 分钟。支持自定义配色、夜间时段、配饰，以及宠物小屋的日常任务 / 商店 / 图鉴 / 徽章 / 衣橱 / 统计；书写字数、完成任务、专注时长会自动换算经验与金币，可在商店购买食物、玩具与满级毛色。</div>
             <div class="syfe-jira-bar">
                 <button class="b3-button b3-button--outline" id="syfe-pet-save">保存</button>
                 <button class="b3-button b3-button--cancel" id="syfe-pet-cancel">取消</button>
@@ -2185,7 +2359,7 @@ function datacoreHTML(): string {
             <label class="syfe-extra-slide-interval">分页 <input type="number" class="b3-text-field" min="0" max="500" data-extra-field="datacorePageSize" value="${escAttr(pageSize)}"></label>
             <button class="b3-button b3-button--outline" data-extra-action="datacore-run">运行</button>
         </div>
-        <textarea class="b3-text-field syfe-dc-input" data-extra-field="datacoreQuery" rows="3" spellcheck="false" placeholder="@page and #project / @task and !$completed；脚本可用 dc.useQuery、dc.List、dc.Table、dc.Link">${esc(query)}</textarea>
+        <textarea class="b3-text-field syfe-dc-input" data-extra-field="datacoreQuery" rows="3" spellcheck="false" placeholder="@page and #project / @task and !$completed；脚本可用 dc.useQuery、dc.useFullQuery、dc.List、dc.Table、dc.Link 与 JSX/TSX（如 const rows = dc.useQuery(&quot;@page&quot;); return &lt;dc.Table rows={rows} /&gt;）">${esc(query)}</textarea>
         <div id="syfe-extra-datacore" class="syfe-dc-result"><div class="syfe-start__dash-empty">输入 Datacore 查询或脚本后点击运行</div></div>
     </div>`;
 }
@@ -2258,9 +2432,42 @@ function operonTabsHTML(active: string): string {
     return `<div class="syfe-operon-tabs">${OPERON_TABS.map(t => `<button class="b3-button b3-button--text${t.id === active ? " is-active" : ""}" data-extra-action="operon-tab" data-tab="${t.id}">${t.label}</button>`).join("")}<span class="fn__flex-1"></span><button class="b3-button b3-button--text" data-extra-action="operon-ask" title="基于任务/习惯/收支等规划器数据向 AI 提问">问 AI</button><button class="b3-button b3-button--text" data-extra-action="operon-planner">打开规划器</button></div>`;
 }
 
-function operonTaskRowHTML(t: any, opts: {checkbox?: boolean; move?: boolean} = {}): string {
-    const meta = [t.due ? `📅 ${t.due}${t.dueTime ? " " + t.dueTime : ""}` : "", Number(t.priority) > 0 ? operonPriorityIcon(Number(t.priority)) : ""].filter(Boolean).join(" ");
-    const check = opts.checkbox ? `<button class="syfe-operon-check" data-extra-action="operon-toggle" data-task-id="${escAttr(t.id)}" title="${t.status === "done" ? "标记未完成" : "标记完成"}">${t.status === "done" ? "☑" : "☐"}</button>` : "";
+function operonRecurLabel(rule: any): string {
+    if (!rule) return "";
+    const every = Math.max(1, Number(rule.every) || 1);
+    const wdNames = ["日", "一", "二", "三", "四", "五", "六"];
+    if (rule.unit === "day") return every === 1 ? "每天" : `每 ${every} 天`;
+    if (rule.unit === "week") {
+        const wds = Array.isArray(rule.weekdays) && rule.weekdays.length
+            ? rule.weekdays.slice().sort((a: number, b: number) => a - b).map((n: number) => wdNames[n] || "?").join("")
+            : "";
+        if (wds) return every === 1 ? `每周${wds}` : `每 ${every} 周 ${wds}`;
+        return every === 1 ? "每周" : `每 ${every} 周`;
+    }
+    if (rule.unit === "month") return every === 1 ? "每月" : `每 ${every} 个月`;
+    if (rule.unit === "year") return every === 1 ? "每年" : `每 ${every} 年`;
+    return "";
+}
+
+function operonTaskRowHTML(t: any, opts: {checkbox?: boolean; move?: boolean; all?: any[]} = {}): string {
+    const tasks = opts.all || getTasks();
+    const subs = Array.isArray(t.subtasks) ? t.subtasks : [];
+    const subDone = subs.filter((s: any) => s.done).length;
+    const blocked = t.status !== "done" && isTaskBlockedOf(t, tasks);
+    const recurLabel = operonRecurLabel(t.recur);
+    const spent = Number(t.spentSec) || 0;
+    const tags = Array.isArray(t.tags) ? t.tags : [];
+    const meta = [
+        t.due ? `📅 ${t.due}${t.dueTime ? " " + t.dueTime : ""}` : "",
+        Number(t.priority) > 0 ? operonPriorityIcon(Number(t.priority)) : "",
+        recurLabel ? `🔁 ${recurLabel}` : "",
+        subs.length ? `☑ ${subDone}/${subs.length}` : "",
+        spent > 0 ? `⏱ ${formatHumanDuration(spent)}` : "",
+        Number(t.remindBefore) > 0 ? `⏰ 提前${t.remindBefore}分` : "",
+        blocked ? `<span class="syfe-operon-blocked" title="依赖的任务尚未完成">⛔ 阻塞</span>` : "",
+        tags.map((x: string) => `<span class="syfe-operon-tag">#${esc(x)}</span>`).join(" "),
+    ].filter(Boolean).join(" ");
+    const check = opts.checkbox ? `<button class="syfe-operon-check" data-extra-action="operon-toggle" data-task-id="${escAttr(t.id)}" title="${t.status === "done" ? "标记未完成" : blocked ? "依赖未完成（仍可强制完成）" : "标记完成"}">${t.status === "done" ? "☑" : "☐"}</button>` : "";
     let move = "";
     if (opts.move) {
         const idx = ["todo", "doing", "done"].indexOf(t.status);
@@ -2269,7 +2476,7 @@ function operonTaskRowHTML(t: any, opts: {checkbox?: boolean; move?: boolean} = 
             ${idx < 2 ? `<button class="syfe-operon-mini" data-extra-action="operon-move" data-task-id="${escAttr(t.id)}" data-status="${["todo", "doing", "done"][idx + 1]}" title="移到下一列">→</button>` : ""}
         </span>`;
     }
-    return `<div class="syfe-operon-task${t.status === "done" ? " is-done" : ""}">${check}<button class="syfe-operon-task__open" data-extra-action="operon-open" data-task-id="${escAttr(t.id)}" title="点击快速编辑任务">${esc(t.title)}</button>${meta ? `<span class="syfe-operon-task__meta">${meta}</span>` : ""}${move}</div>`;
+    return `<div class="syfe-operon-task${t.status === "done" ? " is-done" : ""}${blocked ? " is-blocked" : ""}">${check}<button class="syfe-operon-task__open" data-extra-action="operon-open" data-task-id="${escAttr(t.id)}" title="点击快速编辑任务">${esc(t.title)}</button>${meta ? `<span class="syfe-operon-task__meta">${meta}</span>` : ""}${move}</div>`;
 }
 
 function operonInnerHTML(tab: string): string {
@@ -2277,7 +2484,7 @@ function operonInnerHTML(tab: string): string {
     const today = todayKey();
     if (tab === "board") {
         const cols: Array<{id: string; label: string}> = [{id: "todo", label: "待办"}, {id: "doing", label: "进行中"}, {id: "done", label: "已完成"}];
-        const add = `<div class="syfe-extra-inline syfe-operon-add"><input class="b3-text-field fn__flex-1" data-operon-input placeholder="添加任务，如「明天下午3点 写报告 !high」"><button class="b3-button b3-button--outline" data-extra-action="operon-add">＋ 新建</button></div>`;
+        const add = `<div class="syfe-extra-inline syfe-operon-add"><input class="b3-text-field fn__flex-1" data-operon-input placeholder="添加任务，如「明天下午3点 写报告 !high」「每天 跑步 #健康」「每周一三五 复盘」"><button class="b3-button b3-button--outline" data-extra-action="operon-add">＋ 新建</button></div>`;
         return `${add}<div class="syfe-operon-board">${cols.map(c => {
             const list = tasks.filter(t => t.status === c.id).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
             const shown = c.id === "done" ? list.slice(0, 8) : list.slice(0, 20);
@@ -2322,6 +2529,14 @@ function operonInnerHTML(tab: string): string {
                 </select>
                 <button class="b3-button b3-button--outline" data-extra-action="operon-bind">绑定</button>
             </div>
+        </div>
+        <div class="syfe-operon-logs">
+            <div class="syfe-operon-logs__head"><b>时间会话记录</b><span>${esc(formatHumanDuration((getTimeLogs() || []).reduce((n, l) => n + (Number(l.duration) || 0), 0)))} · ${(getTimeLogs() || []).length} 条</span></div>
+            ${(getTimeLogs() || []).slice().sort((a, b) => b.startTime - a.startTime).slice(0, 12).map(l => {
+                const st = new Date(l.startTime);
+                const hhmm = `${String(st.getHours()).padStart(2, "0")}:${String(st.getMinutes()).padStart(2, "0")}`;
+                return `<div class="syfe-operon-log"><span class="syfe-operon-log__date">${esc(l.date)} ${hhmm}</span><span class="syfe-operon-log__title">${esc(l.taskTitle || "未命名任务")}</span><span class="syfe-operon-log__dur">${esc(formatHumanDuration(l.duration || 0))}</span><button class="syfe-operon-mini" data-extra-action="operon-log-del" data-log-id="${escAttr(l.id)}" title="删除这条时间记录">✕</button></div>`;
+            }).join("") || `<div class="syfe-start__dash-empty">还没有时间会话记录：绑定任务后点「结束并记录」</div>`}
         </div>`;
     }
     const open = tasks.filter(t => t.status !== "done");
@@ -2331,7 +2546,7 @@ function operonInnerHTML(tab: string): string {
         if (ad !== bd) return ad < bd ? -1 : 1;
         return (Number(b.priority) || 0) - (Number(a.priority) || 0);
     }).slice(0, 18);
-    return `<div class="syfe-extra-inline syfe-operon-add"><input class="b3-text-field fn__flex-1" data-operon-input placeholder="添加任务，如「明天下午3点 写报告 !high」"><button class="b3-button b3-button--outline" data-extra-action="operon-add">＋ 新建</button></div>
+    return `<div class="syfe-extra-inline syfe-operon-add"><input class="b3-text-field fn__flex-1" data-operon-input placeholder="添加任务，如「明天下午3点 写报告 !high」「每天 跑步 #健康」「每周一三五 复盘」"><button class="b3-button b3-button--outline" data-extra-action="operon-add">＋ 新建</button></div>
         <div class="syfe-operon-list">${sorted.map(t => operonTaskRowHTML(t, {checkbox: true})).join("") || `<div class="syfe-start__dash-empty">没有未完成任务，写一条开始吧</div>`}</div>
         ${open.length > sorted.length ? `<div class="syfe-start__dash-empty">还有 ${open.length - sorted.length} 条，打开规划器查看全部</div>` : ""}`;
 }
@@ -4197,8 +4412,10 @@ function operonAddTask(plugin: any): void {
     try {
         const parsed = parseTaskQuickText(raw, todayKey());
         const patch: any = {title: parsed.title};
-        if (parsed.explicitDue || parsed.scheduledTime) patch.due = parsed.due;
+        if (parsed.explicitDue || parsed.scheduledTime || parsed.recur) patch.due = parsed.due;
         if (parsed.priority) patch.priority = parsed.priority;
+        if (parsed.recur) patch.recur = parsed.recur;
+        if (parsed.tags?.length) patch.tags = parsed.tags;
         if (parsed.scheduledTime) {
             patch.dueTime = parsed.scheduledTime;
             patch.scheduledTime = parsed.scheduledTime;
@@ -4795,16 +5012,21 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "pet-pet") {
         const st = petState();
-        const before = Math.floor(st.pets / 10) + 1;
         const today = todayKey();
         if (st.pettedDay !== today) { st.pettedDay = today; st.pettedToday = 0; }
         st.lastPetted = Date.now();
         st.pets += 1;
         st.pettedToday = (st.pettedToday || 0) + 1;
         writeJSON(LS.pet, st);
-        const after = Math.floor(st.pets / 10) + 1;
+        const g0 = petGrowthState();
+        const before = petLevelFromXp(g0.xp);
+        const g = addPetPetted(readJSON(LS.petGrowth, null), 1);
+        const extra = unlockPetAchievements(g);
+        savePetGrowth(g);
+        const after = petLevelFromXp(g.xp);
         const cfg = petCfg();
         if (after > before) showMessage(`${cfg.name || PET_SPECIES_LABELS[cfg.species]} 升到了 Lv.${after}！`, 2500, "info");
+        else if (extra.length) showMessage(`解锁成就：${extra.map(id => PET_ACHIEVEMENTS.find(a => a.id === id)?.title || id).join("、")}`, 2500, "info");
                 allById("syfe-extra-pet").forEach(el => { el.outerHTML = petHTML(); });
         return true;
     }
@@ -4859,10 +5081,25 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         if (task && plugin) {
             try {
                 if (task.status === "done") setTaskStatus(plugin, id, "todo");
-                else completeTask(plugin, id, true);
+                else {
+                    if (isTaskBlockedOf(task) && !window.confirm(`「${task.title}」依赖的任务尚未完成，仍要标记完成吗？`)) return true;
+                    completeTask(plugin, id, true);
+                }
                 rerenderOperon();
             } catch (e) {
                 showMessage(`更新任务失败：${(e as Error)?.message || e}`, 3000, "error");
+            }
+        }
+        return true;
+    }
+    if (action === "operon-log-del") {
+        const logId = el.dataset.logId || "";
+        if (logId && plugin) {
+            try {
+                deleteTimeLog(plugin, logId);
+                rerenderOperon();
+            } catch (e) {
+                showMessage(`删除时间记录失败：${(e as Error)?.message || e}`, 3000, "error");
             }
         }
         return true;
