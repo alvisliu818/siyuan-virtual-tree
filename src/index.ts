@@ -256,6 +256,7 @@ import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
 import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
+import {openAiWorkflowDialog} from "./components/ai-workflow-dialog";
 import {createModelManagerTabConfig, openModelManagerDialog} from "./components/model-manager-dialog";
 import {openVaultLogDialog} from "./components/vault-log-dialog";
 import {openMaintenanceCenterDialog} from "./components/maintenance-center-dialog";
@@ -1896,6 +1897,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openModelManager",
             hotkey: "",
             callback: () => void openModelManagerDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openWorkflowManager",
+            hotkey: "",
+            callback: () => openAiWorkflowDialog(this as any),
         });
         this.addCommand({
             langKey: "openVaultLog",
@@ -3841,6 +3847,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 命令/脚本用:打开 AI 模型管理(Provider 下挂多模型/默认对话与识图)
     openModelManager() {
         return openModelManagerDialog(this as any);
+    }
+
+    // 命令/脚本用:打开 AI 工作流管理与运行面板
+    openWorkflowManager(): void {
+        openAiWorkflowDialog(this as any);
     }
 
     // 脚本/测试用:AI 对话的本地笔记关键词检索

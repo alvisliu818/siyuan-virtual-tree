@@ -112,6 +112,17 @@ export async function readTextFile(path: string): Promise<string> {
         headers: {"Content-Type": "application/json", ...authHeaders()},
         body: JSON.stringify({path}),
     });
+    if (resp.status === 202) {
+        // 思源 /api/file/getFile 对不存在/不可读文件返回 HTTP 202 + JSON 错误体
+        // （fetch 仍视为 ok），必须在这里转成异常，避免把错误 JSON 当成正文。
+        const raw = await resp.text();
+        let msg = raw;
+        try {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.msg) msg = parsed.msg;
+        } catch { /* 非 JSON 错误体按原文处理 */ }
+        throw new Error(`读取文件失败: ${path} (${msg})`);
+    }
     if (!resp.ok) throw new Error(`读取文件失败: ${path} (${resp.status})`);
     return decodeAuto(new Uint8Array(await resp.arrayBuffer()));
 }
@@ -135,6 +146,15 @@ export async function readBinaryFile(path: string): Promise<ArrayBuffer> {
         headers: {"Content-Type": "application/json", ...authHeaders()},
         body: JSON.stringify({path}),
     });
+    if (resp.status === 202) {
+        const raw = await resp.text();
+        let msg = raw;
+        try {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.msg) msg = parsed.msg;
+        } catch { /* 非 JSON 错误体按原文处理 */ }
+        throw new Error(`读取文件失败: ${path} (${msg})`);
+    }
     if (!resp.ok) throw new Error(`读取文件失败: ${path} (${resp.status})`);
     return await resp.arrayBuffer();
 }
