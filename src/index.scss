@@ -29291,3 +29291,43 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-pdf-popover__footer { display: flex; justify-content: flex-end; }
 .syfe-pdf-popover__delete { border: 0; background: transparent; color: #c23838; cursor: pointer; font-size: 11px; padding: 3px 6px; border-radius: 4px; }
 .syfe-pdf-popover__delete:hover { background: rgba(194, 56, 56, 0.12); }
+
+/* 0.6.204 Hearth 3.3/3.5 补充：搜索提示 / 收藏平铺 / 月历任务点 / 多视图切换器增强 */
+.syfe-search-tips { max-height: 68vh; overflow: auto; font-size: 13px; }
+.syfe-search-tips__lead { opacity: 0.75; line-height: 1.6; margin-bottom: 10px; }
+.syfe-search-tips__section { font-weight: 600; margin: 12px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--b3-border-color); }
+.syfe-search-tips__row { padding: 6px 0; border-bottom: 1px dashed var(--b3-border-color); }
+.syfe-search-tips__head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.syfe-search-tips__head code, .syfe-search-tips__example code { padding: 0 5px; border-radius: 4px; background: var(--b3-theme-surface-lighter); font-family: var(--b3-font-family-code, monospace); }
+.syfe-search-tips__example { margin-top: 3px; font-size: 12px; opacity: 0.72; }
+.syfe-search-tips__actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+
+.syfe-fav-viewbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; font-size: 11px; opacity: 0.85; }
+.syfe-fav-viewbar__label { opacity: 0.6; }
+.syfe-fav-viewbtns { display: inline-flex; gap: 4px; }
+.syfe-fav-viewbtn { border: 1px solid var(--b3-border-color); background: transparent; color: inherit; border-radius: 5px; padding: 1px 7px; font-size: 11px; cursor: pointer; line-height: 18px; }
+.syfe-fav-viewbtn.is-active { background: var(--b3-theme-primary); border-color: var(--b3-theme-primary); color: var(--b3-theme-on-primary, #fff); }
+.syfe-fav-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+.syfe-fav-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; padding: 8px 9px; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-surface-lighter, rgba(127, 127, 127, 0.06)); color: inherit; cursor: pointer; text-align: left; transition: border-color 0.15s, transform 0.15s; }
+.syfe-fav-tile:hover { border-color: var(--b3-theme-primary); transform: translateY(-1px); }
+.syfe-fav-tile__icon { font-size: 18px; line-height: 22px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-fav-tile__label { font-size: 12px; line-height: 1.35; max-width: 100%; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
+.syfe-fav-tile__sub { font-size: 10px; opacity: 0.55; }
+
+.syfe-minical__taskdot { display: inline-block; width: 4px; height: 4px; border-radius: 50%; background: var(--b3-theme-primary, #4c8bff); margin-left: 2px; vertical-align: middle; }
+.syfe-minical__day.has-task { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 45%, transparent); }
+.syfe-minical__legend-dot--task { background: var(--b3-theme-primary, #4c8bff); }
+
+.syfe-dash-card-views.is-hover { opacity: 0; transition: opacity 0.15s; }
+.syfe-start__dash-card:hover .syfe-dash-card-views.is-hover,
+.syfe-start__dash-card:focus-within .syfe-dash-card-views.is-hover,
+.syfe-start__dash-card.is-kb-focus .syfe-dash-card-views.is-hover { opacity: 1; }
+.syfe-dash-card-views.is-icons { gap: 3px; }
+.syfe-dash-viewiconbtn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; font-size: 13px; line-height: 1; opacity: 0.72; }
+.syfe-dash-viewiconbtn:hover { opacity: 1; background: var(--b3-theme-surface-lighter); }
+.syfe-dash-viewiconbtn.is-active { opacity: 1; border-color: var(--b3-theme-primary); background: color-mix(in srgb, var(--b3-theme-primary) 14%, transparent); }
+.syfe-dash-viewicon { margin-right: 3px; }
+.syfe-dash-viewlabel { vertical-align: middle; }
+.syfe-dash-views-meta { display: flex; gap: 6px; margin: 4px 0 2px 22px; }
+.syfe-dash-views-label { flex: 1; min-width: 0; height: 26px; font-size: 11px; padding: 2px 6px; box-sizing: border-box; }
+.syfe-dash-views-icon { width: 70px; height: 26px; font-size: 11px; padding: 2px 6px; box-sizing: border-box; }

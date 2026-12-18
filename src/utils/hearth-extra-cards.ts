@@ -251,20 +251,26 @@ function defaultDailyPath(): string {
     return joinPath(folder, `${todayKey()}.md`);
 }
 
-function periodicPath(kind: "week" | "month"): string {
+type PeriodicKind = "week" | "month" | "quarter" | "year";
+
+function periodicPath(kind: PeriodicKind): string {
     const d = new Date();
     const y = d.getFullYear();
     const p = (n: number) => String(n).padStart(2, "0");
     if (kind === "month") return joinPath("periodic", `${y}-${p(d.getMonth() + 1)}.md`);
+    if (kind === "quarter") return joinPath("periodic", `${y}-Q${Math.floor(d.getMonth() / 3) + 1}.md`);
+    if (kind === "year") return joinPath("periodic", `${y}.md`);
     const start = new Date(y, d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7));
     return joinPath("periodic", `${start.getFullYear()}-${p(start.getMonth() + 1)}-${p(start.getDate())}.md`);
 }
 
-function periodicTitle(kind: "week" | "month"): string {
+function periodicTitle(kind: PeriodicKind): string {
     const d = new Date();
     const y = d.getFullYear();
     const p = (n: number) => String(n).padStart(2, "0");
     if (kind === "month") return `${y} 年 ${d.getMonth() + 1} 月`;
+    if (kind === "quarter") return `${y} 年第 ${Math.floor(d.getMonth() / 3) + 1} 季度`;
+    if (kind === "year") return `${y} 年`;
     const start = new Date(y, d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7));
     return `${start.getFullYear()}-${p(start.getMonth() + 1)}-${p(start.getDate())} 当周`;
 }
@@ -469,17 +475,20 @@ function dailyHTML(): string {
 }
 
 function periodicHTML(): string {
-    const week = periodicPath("week");
-    const month = periodicPath("month");
-    return `<div class="syfe-start__dash-row" data-extra-action="periodic-open" data-kind="week" title="${escAttr(week)}">
-        <span class="syfe-start__dash-doc">🗓 本周笔记 · ${esc(periodicTitle("week"))}</span>
+    const kinds: Array<[PeriodicKind, string, string]> = [
+        ["week", "🗓", "本周笔记"],
+        ["month", "📅", "本月笔记"],
+        ["quarter", "📊", "本季笔记"],
+        ["year", "🎯", "本年笔记"],
+    ];
+    return `${kinds.map(([kind, icon, label]) => {
+        const path = periodicPath(kind);
+        return `<div class="syfe-start__dash-row" data-extra-action="periodic-open" data-kind="${kind}" title="${escAttr(path)}">
+        <span class="syfe-start__dash-doc">${icon} ${label} · ${esc(periodicTitle(kind))}</span>
         <span class="syfe-start__dash-time">打开</span>
-    </div>
-    <div class="syfe-start__dash-row" data-extra-action="periodic-open" data-kind="month" title="${escAttr(month)}">
-        <span class="syfe-start__dash-doc">📅 本月笔记 · ${esc(periodicTitle("month"))}</span>
-        <span class="syfe-start__dash-time">打开</span>
-    </div>
-    <div class="syfe-start__dash-empty">自动创建于 periodic/ 目录</div>`;
+    </div>`;
+    }).join("")}
+    <div class="syfe-start__dash-empty">自动创建于 periodic/ 目录（周 / 月 / 季 / 年）</div>`;
 }
 
 function goalsHTML(): string {
@@ -4909,7 +4918,8 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         return true;
     }
     if (action === "periodic-open") {
-        const kind = el.dataset.kind === "month" ? "month" : "week";
+        const rawKind = el.dataset.kind || "";
+        const kind: PeriodicKind = rawKind === "month" || rawKind === "quarter" || rawKind === "year" ? rawKind : "week";
         const path = periodicPath(kind);
         void openOrCreateFile(plugin, path, periodicTitle(kind)).catch(err => showMessage(`打开周期笔记失败：${(err as Error).message}`, 4000, "error"));
         return true;
