@@ -4435,7 +4435,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         quickAddBtn.className = "b3-button b3-button--outline";
         quickAddBtn.textContent = "快速添加…";
         quickAddBtn.addEventListener("click", () => void openQuickAddDialog(this));
-        addRow("openFiles", "快速添加", "追加/前置到每日笔记或指定笔记、按标题新建笔记（支持 {{date}}/{{time}}/{{title}} 变量），也可把任务加入 planner 待办收集箱", quickAddBtn);
+        addRow("openFiles", "快速添加", "追加/前置到每日笔记或指定笔记、按标题新建笔记、插入模板、加入 planner 待办收集箱，或捕获当前选区；支持 DATE/VALUE/VDATE/SELECTION/FIELD 等格式变量与宏步骤（等待/执行命令/嵌套宏/选区）", quickAddBtn);
 
         const nestedPropsBtn = document.createElement("button");
         nestedPropsBtn.className = "b3-button b3-button--outline";
@@ -4447,7 +4447,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         metaBindBtn.className = "b3-button b3-button--outline";
         metaBindBtn.textContent = "元数据绑定…";
         metaBindBtn.addEventListener("click", () => void openMetaBindDialog(this));
-        addRow("openFiles", "元数据绑定", "解析笔记里的 INPUT[type:字段名] 声明，渲染成表单并写回 frontmatter；支持 text/textarea/number/toggle/date/time/datetime/select/multiselect/slider/list（frontmatter 数组），并提供字段声明生成器", metaBindBtn);
+        addRow("openFiles", "元数据绑定", "解析笔记里的 INPUT[type:字段名] / VIEW[{字段}][标签] 声明：在编辑器中内联渲染为实时控件并写回 frontmatter，同时提供弹窗表单与字段声明生成器；支持 text/textarea/number/slider/toggle/date/time/datetime/select/multiselect/suggester/list/url/email/password", metaBindBtn);
 
         const pdfCenterBtn = document.createElement("button");
         pdfCenterBtn.className = "b3-button b3-button--outline";
@@ -4837,7 +4837,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         templatesBtn.className = "b3-button b3-button--outline";
         templatesBtn.textContent = "模板管理…";
         templatesBtn.addEventListener("click", () => void openTemplatesDialog(this as any));
-        addRow("openFiles", "模板（Templater）", "从 Obsidian templater 迁移的核心能力：模板文件夹里的 .md 可插入当前笔记，支持 {{title}}/{{date}}/{{time}} 以及 tp.date.now、tp.file.title、tp.system.prompt 等常用表达式；不执行 <%* %> 脚本", templatesBtn);
+        addRow("openFiles", "模板（Templater）", "从 Obsidian templater 迁移：模板文件夹里的 .md 可插入当前笔记或按文件夹规则新建，支持单作用域 <%* %> 异步脚本/表达式/注释与空白控制、tp.date/tp.file/tp.system/tp.web/tp.hooks、tp.config、光标标记与选区、include/create_new/rename/move 及 JS 用户脚本", templatesBtn);
 
         const srsBtn = document.createElement("button");
         srsBtn.className = "b3-button b3-button--outline";

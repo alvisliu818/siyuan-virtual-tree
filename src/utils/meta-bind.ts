@@ -1,6 +1,9 @@
-// 元数据绑定（Obsidian meta-bind 的思源表单版）。
-// 解析笔记中的内联输入字段声明 `INPUT[type:key]`（支持 text/textarea/number/toggle/
-// date/time/datetime/select/multiselect/slider/list），把声明映射到 frontmatter 属性；不修改编辑器渲染。
+// 元数据绑定（Obsidian meta-bind 的思源版）。
+// 解析笔记中的内联输入字段声明 `INPUT[type:key]` 与只读展示 `VIEW[{key}][标签]`，
+// 在编辑器里实时渲染为控件并写回 frontmatter。
+
+import {splitFrontmatter} from "./heading-tools";
+import {getAtPath, parseYamlSubset, setAtPath, stringifyYamlSubset} from "./nested-yaml";
 
 export type MetaBindInputType =
     | "text"
@@ -12,12 +15,17 @@ export type MetaBindInputType =
     | "datetime"
     | "select"
     | "multiselect"
+    | "suggester"
     | "slider"
     | "list"
+    | "url"
+    | "email"
+    | "password"
     | "unknown";
 
 const SIMPLE_INPUT_TYPES: MetaBindInputType[] = [
-    "text", "textarea", "number", "toggle", "date", "time", "datetime", "select", "multiselect", "slider", "list",
+    "text", "textarea", "number", "toggle", "date", "time", "datetime", "select", "multiselect",
+    "suggester", "slider", "list", "url", "email", "password",
 ];
 
 export interface MetaBindField {
@@ -28,6 +36,7 @@ export interface MetaBindField {
     min?: number;
     max?: number;
     step?: number;
+    placeholder?: string;
     line: number;
     index: number;
 }
@@ -40,6 +49,14 @@ function unquote(s: string): string {
         return t.slice(1, -1);
     }
     return t;
+}
+
+/** 归一化绑定目标：支持 {key} / {this.key} / key / 嵌套点路径。 */
+export function normalizeMetaBindKey(raw: string): string {
+    let key = unquote(String(raw ?? "").trim());
+    if (key.startsWith("{") && key.endsWith("}")) key = key.slice(1, -1).trim();
+    if (/^this\./i.test(key)) key = key.slice(5);
+    return key.trim();
 }
 
 function parseSelectOptions(inner: string): string[] {
@@ -84,7 +101,7 @@ export function parseMetaBindFields(text: string): MetaBindField[] {
             const colon = body.lastIndexOf(":");
             if (colon < 0) continue;
             const left = body.slice(0, colon).trim();
-            const key = unquote(body.slice(colon + 1));
+            const key = normalizeMetaBindKey(body.slice(colon + 1));
             if (!key) continue;
             const typeMatch = /^([A-Za-z]+)(?:\((.*)\))?$/.exec(left);
             const rawType = (typeMatch?.[1] || "text").toLowerCase();
@@ -101,13 +118,18 @@ export function parseMetaBindFields(text: string): MetaBindField[] {
                 line: i + 1,
                 index: out.length,
             };
-            if (type === "select" || type === "multiselect") {
+            if (type === "select" || type === "multiselect" || type === "suggester") {
                 field.options = parseSelectOptions(argsRaw);
             } else if (type === "slider") {
                 const args = argsRaw.split(",").map(a => Number(a.trim()));
                 field.min = Number.isFinite(args[0]) ? args[0] : 0;
                 field.max = Number.isFinite(args[1]) ? args[1] : 100;
                 field.step = Number.isFinite(args[2]) && args[2] > 0 ? args[2] : 1;
+            }
+            if (type === "text" || type === "textarea") {
+                const ph = /placeholder\(([^)]*)\)/.exec(argsRaw);
+                if (ph) field.placeholder = unquote(ph[1]);
+                else if (argsRaw.trim()) field.placeholder = unquote(argsRaw);
             }
             out.push(field);
         }
@@ -130,6 +152,7 @@ export interface MetaBindBuildOptions {
     min?: number;
     max?: number;
     step?: number;
+    placeholder?: string;
 }
 
 export function buildMetaBindView(key: string, label?: string): string {
@@ -160,7 +183,7 @@ export function parseMetaBindDisplays(text: string): MetaBindDisplay[] {
         while ((m = VIEW_RE.exec(line))) {
             const inner = m[1].trim();
             const brace = /\{([^{}]+)\}/.exec(inner);
-            const key = unquote(brace ? brace[1] : inner);
+            const key = normalizeMetaBindKey(brace ? brace[1] : inner);
             if (!key) continue;
             const label = m[2] ? unquote(m[2]) : undefined;
             out.push({raw: m[0], key, label, line: i + 1, index: out.length});
@@ -172,7 +195,7 @@ export function parseMetaBindDisplays(text: string): MetaBindDisplay[] {
 export function buildMetaBindInput(options: MetaBindBuildOptions): string {
     const key = String(options.key || "").trim().replace(/[:\[\]]/g, "");
     if (!key) throw new Error("字段名不能为空");
-    if (options.type === "select" || options.type === "multiselect") {
+    if (options.type === "select" || options.type === "multiselect" || options.type === "suggester") {
         const opts = (options.options || []).map(o => o.trim()).filter(Boolean);
         if (!opts.length) throw new Error(`${options.type} 至少需要一个选项`);
         return `INPUT[${options.type}(${opts.join(", ")}):${key}]`;
@@ -183,7 +206,11 @@ export function buildMetaBindInput(options: MetaBindBuildOptions): string {
         const step = Number.isFinite(options.step) && (options.step as number) > 0 ? options.step : 1;
         return `INPUT[slider(${min}, ${max}, ${step}):${key}]`;
     }
-    const type = ["text", "textarea", "number", "toggle", "date", "time", "datetime", "list"].includes(options.type) ? options.type : "text";
+    const ph = options.placeholder ? String(options.placeholder).replace(/[()]/g, "") : "";
+    if ((options.type === "text" || options.type === "textarea") && ph) {
+        return `INPUT[${options.type}(placeholder(${ph})):${key}]`;
+    }
+    const type = ["text", "textarea", "number", "toggle", "date", "time", "datetime", "list", "url", "email", "password"].includes(options.type) ? options.type : "text";
     return `INPUT[${type}:${key}]`;
 }
 
@@ -222,6 +249,9 @@ export function coerceFieldValue(field: MetaBindField, raw: any): any {
         return Number.isFinite(n) ? n : defaultValueForField(field);
     }
     if (field.type === "select") return field.options.includes(String(raw)) ? String(raw) : (field.options[0] ?? "");
+    if (field.type === "suggester" || field.type === "url" || field.type === "email" || field.type === "password") {
+        return String(raw ?? "").trim();
+    }
     if (field.type === "date") {
         const text = String(raw ?? "").trim();
         return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : "";
@@ -241,4 +271,65 @@ export function coerceFieldValue(field: MetaBindField, raw: any): any {
     }
     if (field.type === "list") return Array.from(new Set(normalizeStringList(raw)));
     return String(raw ?? "");
+}
+
+function metaBindKeyPath(key: string): string[] {
+    return normalizeMetaBindKey(key).split(".").map(s => s.trim()).filter(Boolean);
+}
+
+/** 读取笔记 frontmatter 根对象（解析失败返回空对象）。 */
+export function readMetaBindFrontmatter(text: string): Record<string, any> {
+    const sm = splitFrontmatter(String(text ?? ""));
+    if (!sm.raw) return {};
+    const lines = sm.raw.split(/\r?\n/);
+    const raw = lines.slice(1, Math.max(1, lines.length - 1)).join("\n");
+    const parsed = parseYamlSubset(raw);
+    return parsed.ok ? parsed.value : {};
+}
+
+/** 按绑定 key 读取属性值；点路径支持嵌套，例外：若顶层存在带点的同名键优先。 */
+export function getMetaBindValue(root: Record<string, any> | null | undefined, key: string): any {
+    if (!root) return undefined;
+    const norm = normalizeMetaBindKey(key);
+    if (!norm) return undefined;
+    if (Object.prototype.hasOwnProperty.call(root, norm)) return root[norm];
+    const path = norm.split(".").map(s => s.trim()).filter(Boolean);
+    if (path.length <= 1) return root[norm];
+    return getAtPath(root, path);
+}
+
+/** 把绑定 key 的值写入 Markdown 文本的 frontmatter，保留正文与原有键顺序。 */
+export function setMetaBindValueInText(text: string, key: string, value: any): {text: string; ok: boolean; error?: string} {
+    const source = String(text ?? "");
+    const norm = normalizeMetaBindKey(key);
+    if (!norm) return {text: source, ok: false, error: "字段名不能为空"};
+    const sm = splitFrontmatter(source);
+    let root: Record<string, any> = {};
+    if (sm.raw) {
+        const lines = sm.raw.split(/\r?\n/);
+        const raw = lines.slice(1, Math.max(1, lines.length - 1)).join("\n");
+        const parsed = parseYamlSubset(raw);
+        if (!parsed.ok) return {text: source, ok: false, error: parsed.error};
+        root = parsed.value;
+    }
+    const path = norm.split(".").map(s => s.trim()).filter(Boolean);
+    let nextRoot: Record<string, any>;
+    if (path.length <= 1 || Object.prototype.hasOwnProperty.call(root, norm)) {
+        nextRoot = {...root, [path.length <= 1 ? norm : norm]: value};
+    } else {
+        try {
+            nextRoot = setAtPath(root, path, value) as Record<string, any>;
+        } catch {
+            nextRoot = {...root, [norm]: value};
+        }
+    }
+    const yaml = stringifyYamlSubset(nextRoot);
+    const rawBlock = `---\n${yaml}\n---`;
+    let nextText: string;
+    if (sm.raw) {
+        nextText = `${rawBlock}\n${sm.body}`;
+    } else {
+        nextText = `${rawBlock}\n${source}`;
+    }
+    return {text: nextText, ok: true};
 }

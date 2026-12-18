@@ -925,6 +925,26 @@ export function getVisibleMarkdownContent(
     return null;
 }
 
+// 当前可见 Markdown 页签里选中的文本（QuickAdd 选区捕获 / Templater tp.file.selection）。
+export function getVisibleMarkdownSelection(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+): string {
+    const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
+    for (const inst of opened as MarkdownTabInstance[]) {
+        const el = inst?.element;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        try {
+            const cmSel = inst._cm6?.getSelection?.();
+            if (typeof cmSel === "string") return cmSel;
+            const structuredSel = inst._structured?.selectionMarkdown?.();
+            if (typeof structuredSel === "string") return structuredSel;
+        } catch {
+            // 单个页签取选区失败，继续尝试下一个
+        }
+    }
+    return "";
+}
+
 // 整篇替换当前可见 Markdown 页签正文；阅读态/结构化编辑面不支持时返回 false。
 export function replaceVisibleMarkdown(
     plugin: {getOpenedTab(): { [key: string]: any[] }},

@@ -12,6 +12,7 @@ import {
     buildMetaBindView,
     coerceFieldValue,
     defaultValueForField,
+    getMetaBindValue,
     parseMetaBindDisplays,
     parseMetaBindFields,
     type MetaBindField,
@@ -37,7 +38,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
         width: "780px",
         height: "680px",
         content: `<div class="b3-dialog__content syfe-metabind">
-            <div class="syfe-metabind__hint">把笔记里的 <code>INPUT[type:字段名]</code> 渲染成表单并写回 frontmatter；支持 text / textarea / number / toggle / date / time / datetime / select(...) / multiselect(...) / slider(min,max,step) / list（frontmatter 数组）。</div>
+            <div class="syfe-metabind__hint">把笔记里的 <code>INPUT[type:字段名]</code> / <code>VIEW[{字段名}][标签]</code> 渲染成表单并写回 frontmatter（编辑器内也会实时渲染内联控件）；支持 text / textarea / number / toggle / date / time / datetime / select(...) / multiselect(...) / suggester(...) / slider(min,max,step) / list / url / email / password。</div>
             <div class="syfe-metabind__bar">
                 <input class="b3-text-field fn__flex-1" data-role="path" value="${esc(path)}" placeholder="Markdown 文件路径" />
                 <button class="b3-button b3-button--outline" data-act="load">读取</button>
@@ -55,9 +56,10 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
                         <option value="number">数字 number</option><option value="toggle">开关 toggle</option>
                         <option value="date">日期 date</option><option value="time">时间 time</option>
                         <option value="datetime">日期时间 datetime</option><option value="select">下拉 select</option>
-                        <option value="multiselect">多选 multiselect</option>
+                        <option value="multiselect">多选 multiselect</option><option value="suggester">输入建议 suggester</option>
                         <option value="slider">滑块 slider</option>
                         <option value="list">数组列表 list</option>
+                        <option value="url">链接 url</option><option value="email">邮箱 email</option><option value="password">密码 password</option>
                         <option value="view">只读展示 VIEW[...]</option>
                     </select></label>
                     <label class="syfe-metabind__field" data-role="b-options-wrap" hidden><span>选项（逗号分隔）</span><input class="b3-text-field" data-role="b-options" placeholder="todo, doing, done" /></label>
@@ -83,7 +85,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
     const sliderWrap = q<HTMLElement>('[data-role="b-slider-wrap"]');
 
     const refreshBuilder = () => {
-        optionsWrap.hidden = typeEl.value !== "select" && typeEl.value !== "multiselect";
+        optionsWrap.hidden = typeEl.value !== "select" && typeEl.value !== "multiselect" && typeEl.value !== "suggester";
         sliderWrap.hidden = typeEl.value !== "slider";
     };
     typeEl.addEventListener("change", refreshBuilder);
@@ -97,10 +99,10 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
         }
         displaysEl.innerHTML = `<div class="syfe-metabind__display-title">只读展示（VIEW[...] · 共 ${displays.length} 项）</div>` +
             displays.map(d => {
-                const val = values[d.key] !== undefined ? values[d.key] : frontmatterRoot[d.key];
+                const val = values[d.key] !== undefined ? values[d.key] : getMetaBindValue(frontmatterRoot, d.key);
                 const shown = val === undefined || val === null || val === ""
                     ? "（未设置）"
-                    : typeof val === "object" ? JSON.stringify(val) : String(val);
+                    : Array.isArray(val) ? val.join(", ") : typeof val === "object" ? JSON.stringify(val) : String(val);
                 return `<div class="syfe-metabind__display-row"><span class="syfe-metabind__display-label">${esc(d.label || d.key)}</span><span class="syfe-metabind__display-value">${esc(shown)}</span></div>`;
             }).join("");
     };
@@ -282,6 +284,22 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
                 addLine.append(addInput, addBtn);
                 wrap.appendChild(addLine);
                 control = wrap;
+            } else if (field.type === "suggester") {
+                const input = document.createElement("input");
+                input.className = "b3-text-field";
+                input.type = "text";
+                input.setAttribute("list", `syfe-mb-options-${field.index}`);
+                input.value = String(val ?? "");
+                const dl = document.createElement("datalist");
+                dl.id = `syfe-mb-options-${field.index}`;
+                dl.innerHTML = field.options.map(opt => `<option value="${esc(opt)}"></option>`).join("");
+                input.addEventListener("input", () => {
+                    values[field.key] = input.value;
+                });
+                const wrap = document.createElement("span");
+                wrap.className = "syfe-metabind__suggester";
+                wrap.append(input, dl);
+                control = wrap;
             } else if (field.type === "slider") {
                 const wrap = document.createElement("span");
                 wrap.className = "syfe-metabind__slider";
@@ -314,7 +332,11 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
                 input.type = field.type === "date" ? "date"
                     : field.type === "time" ? "time"
                     : field.type === "datetime" ? "datetime-local"
-                    : field.type === "number" ? "number" : "text";
+                    : field.type === "number" ? "number"
+                    : field.type === "url" ? "url"
+                    : field.type === "email" ? "email"
+                    : field.type === "password" ? "password" : "text";
+                if (field.placeholder) input.placeholder = field.placeholder;
                 input.value = field.type === "datetime" ? String(val ?? "").slice(0, 16) : String(val ?? "");
                 input.addEventListener("input", () => {
                     values[field.key] = field.type === "number" ? Number(input.value) : input.value;
@@ -345,7 +367,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
             frontmatterRoot = parsed.value;
             fields = parseMetaBindFields(text);
             for (const f of fields) {
-                const existing = frontmatterRoot[f.key];
+                const existing = getMetaBindValue(frontmatterRoot, f.key);
                 values[f.key] = existing !== undefined ? existing : defaultValueForField(f);
             }
         } else {
@@ -388,7 +410,12 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
             for (const field of fields) {
                 const coerced = coerceFieldValue(field, values[field.key]);
                 values[field.key] = coerced;
-                nextRoot = setAtPath(nextRoot, [field.key], coerced) as Record<string, any>;
+                const dotPath = field.key.split(".").map(s => s.trim()).filter(Boolean);
+                if (dotPath.length > 1 && getMetaBindValue(frontmatterRoot, field.key) !== undefined) {
+                    nextRoot = setAtPath(nextRoot, dotPath, coerced) as Record<string, any>;
+                } else {
+                    nextRoot = {...nextRoot, [field.key]: coerced};
+                }
             }
             const yaml = stringifyYamlSubset(nextRoot);
             const body = bodyText.replace(/^\n+/, "");
@@ -411,7 +438,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
         let snippet: string;
         if (rawType === "view") {
             snippet = buildMetaBindView(key);
-        } else if (rawType === "select" || rawType === "multiselect") {
+        } else if (rawType === "select" || rawType === "multiselect" || rawType === "suggester") {
             snippet = buildMetaBindInput({type: rawType as MetaBindInputType, key, options: optionsRaw.split(/[,，]/).map(s => s.trim())});
         } else if (rawType === "slider") {
             const parts = sliderRaw.split(/[,，\s]+/).map(Number);
