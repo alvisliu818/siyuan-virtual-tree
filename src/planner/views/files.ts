@@ -22,6 +22,12 @@ import {
     uploadGdriveBrowserFile,
 } from "../../api/gdrive-sync";
 import {bytesToBase64, formatLanSyncReport, pickSyncFs} from "../../api/lan-sync";
+import {findActiveEditorPath} from "../../version-control/version-actions";
+import {isVirtualPath} from "../../utils/virtual-tree";
+import {
+    exportReadableNotesToSiYuan,
+    formatReadableNotesSummary,
+} from "../readable-notes";
 import {
     donutChartSVG,
     donutLegendHTML,
@@ -146,6 +152,7 @@ export function renderFiles(ctx: ViewCtx): void {
             <span class="syfe-fm__title">📁 文件管理</span>
             <span class="syfe-fm__sub" id="syfe-fm-summary"></span>
             <span class="fn__flex-1"></span>
+            <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-fm-readable-notes title="把财务/营养/健身记录导出为可读命名的思源笔记与月度 Hub">可读笔记</button>
             <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-fm-refresh>${state.scanning ? "扫描中…" : "刷新"}</button>
         </div>
         <div id="syfe-fm-body" class="syfe-fm__body"></div>`;
@@ -320,6 +327,7 @@ function bodyHTML(snap: FileManagerSnapshot, prefs: FileManagerPrefs): string {
                 <span class="fn__flex-1"></span>
                 <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-fm-drive-manage>任务设置…</button>
                 <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-fm-drive-refresh>刷新</button>
+                <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-fm-drive-save-active title="把当前打开的文本文件上传/更新到 Google Drive">保存当前文件</button>
                 <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-fm-drive-sync>立即同步</button>
             </div>
             <div id="syfe-fm-drive-body" class="syfe-fm__drivebody"></div>
@@ -998,6 +1006,85 @@ async function uploadDriveRow(ctx: ViewCtx, path: string): Promise<void> {
     }
 }
 
+function normDriveRel(rel: string): string {
+    return String(rel || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/");
+}
+
+/** 当前打开的文本文件 → 对应 Drive 同步任务的上传/更新（Momentum saveActiveToDrive）。 */
+export async function uploadActiveFileToDrive(plugin: any): Promise<{taskName: string; rel: string; updated: boolean}> {
+    const tasks = parseGdriveSyncTasks(plugin?.config?.gdriveSyncTasks);
+    if (!tasks.length) throw new Error("还没有 Google Drive 同步任务");
+    const active = findActiveEditorPath(plugin);
+    if (!active || isVirtualPath(active)) throw new Error("当前没有打开的本地文本文件");
+    const activeSlash = active.replace(/\\/g, "/");
+    const activeCmp = activeSlash.toLowerCase();
+    let matched: {task: GdriveSyncTask; root: string; rel: string} | null = null;
+    for (const task of tasks) {
+        let root = "";
+        try {
+            root = pickSyncFs(task).root;
+        } catch {
+            continue;
+        }
+        const rootSlash = root.replace(/\\/g, "/").replace(/\/+$/, "");
+        if (!rootSlash) continue;
+        const rootCmp = rootSlash.toLowerCase();
+        if (!activeCmp.startsWith(rootCmp + "/")) continue;
+        const rel = normDriveRel(activeSlash.slice(rootSlash.length + 1));
+        if (!rel) continue;
+        if (!matched || rootSlash.length > matched.root.length) matched = {task, root, rel};
+    }
+    if (!matched) throw new Error("当前文件不在任何 Google Drive 同步任务目录内");
+    const {task, root, rel} = matched;
+    const {fs} = pickSyncFs(task);
+    const buf = await fs.read(root, rel);
+    const tree = await listGdriveBrowserTree(task);
+    const relCmp = normDriveRel(rel).toLowerCase();
+    const existing = tree.find((e) => !e.isFolder && normDriveRel(e.path).toLowerCase() === relCmp);
+    if (existing?.isGoogleNative) throw new Error("当前文件对应 Google 原生文档，无法直接覆盖上传");
+    await uploadGdriveBrowserFile(task, rel, buf.dataBase64, existing?.id);
+    return {taskName: task.name || task.id, rel, updated: !!existing};
+}
+
+export async function saveCurrentFileToGdrive(plugin: any): Promise<void> {
+    try {
+        const res = await uploadActiveFileToDrive(plugin);
+        showMessage(`已${res.updated ? "更新" : "上传"}到 Google Drive：${res.rel}`, 3200, "info");
+    } catch (e) {
+        showMessage(`保存到 Google Drive 失败：${(e as Error)?.message || e}`, 4500, "error");
+    }
+}
+
+/** 立即同步所有 Google Drive 任务（Momentum sync Google Drive now）。 */
+export async function syncGoogleDriveNow(plugin: any): Promise<void> {
+    const tasks = parseGdriveSyncTasks(plugin?.config?.gdriveSyncTasks);
+    if (!tasks.length) {
+        showMessage("还没有 Google Drive 同步任务", 3000, "info");
+        return;
+    }
+    let okCount = 0;
+    let failCount = 0;
+    const parts: string[] = [];
+    for (const task of tasks) {
+        try {
+            const report = await runGdriveSyncTask(plugin, task, false);
+            const fresh = parseGdriveSyncTasks(plugin?.config?.gdriveSyncTasks);
+            const hit = fresh.find((t) => t.id === task.id);
+            if (hit) {
+                hit.lastSyncTs = Date.now();
+                await saveGdriveSyncTasks(plugin, fresh);
+            }
+            okCount++;
+            parts.push(`${task.name || task.id}: ${formatLanSyncReport(report)}`);
+        } catch (e) {
+            failCount++;
+            parts.push(`${task.name || task.id}: 失败 ${(e as Error)?.message || e}`);
+        }
+    }
+    const summary = `Google Drive 同步完成（${okCount} 成功${failCount ? `，${failCount} 失败` : ""}）：${parts.join("；")}`;
+    showMessage(summary, 6500, failCount ? "error" : "info");
+}
+
 async function handleDriveClick(ctx: ViewCtx, target: HTMLElement): Promise<boolean> {
     const manage = target.closest("[data-fm-drive-manage]") as HTMLElement | null;
     if (manage) {
@@ -1013,6 +1100,25 @@ async function handleDriveClick(ctx: ViewCtx, target: HTMLElement): Promise<bool
     const sync = target.closest("[data-fm-drive-sync]") as HTMLElement | null;
     if (sync) {
         await runDriveSync(ctx);
+        return true;
+    }
+    const saveActive = target.closest("[data-fm-drive-save-active]") as HTMLElement | null;
+    if (saveActive) {
+        if (driveState.syncing) return true;
+        driveState.statusMsg = "正在上传当前文件…";
+        driveState.error = "";
+        paintDriveBody();
+        try {
+            const res = await uploadActiveFileToDrive(ctx.plugin);
+            showMessage(`已${res.updated ? "更新" : "上传"}到 Google Drive：${res.rel}`, 3200, "info");
+            driveState.loaded = false;
+            driveState.statusMsg = "";
+            await loadDrive(ctx, true);
+        } catch (e) {
+            driveState.error = `保存当前文件失败：${(e as Error)?.message || e}`;
+            driveState.statusMsg = "";
+            paintDriveBody();
+        }
         return true;
     }
     const filter = target.closest("[data-fm-drive-filter]") as HTMLElement | null;
@@ -1078,6 +1184,24 @@ async function handleClick(ctx: ViewCtx, ev: Event): Promise<void> {
     if (!target) return;
     if (target.closest("#syfe-fm-drive")) {
         if (await handleDriveClick(ctx, target)) return;
+    }
+    const readableBtn = target.closest("[data-fm-readable-notes]") as HTMLButtonElement | null;
+    if (readableBtn) {
+        if (readableBtn.disabled) return;
+        readableBtn.disabled = true;
+        const oldLabel = readableBtn.textContent || "可读笔记";
+        readableBtn.textContent = "导出中…";
+        try {
+            const res = await exportReadableNotesToSiYuan();
+            showMessage(formatReadableNotesSummary(res), 4200, "info");
+            if (res.firstHubId) openEntry(ctx.plugin as any, {kind: "doc", id: res.firstHubId});
+        } catch (e) {
+            showMessage(`导出可读笔记失败：${(e as Error)?.message || e}`, 4500, "error");
+        } finally {
+            readableBtn.disabled = false;
+            readableBtn.textContent = oldLabel;
+        }
+        return;
     }
     const refresh = target.closest("[data-fm-refresh]") as HTMLElement | null;
     if (refresh) {
