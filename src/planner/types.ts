@@ -160,6 +160,12 @@ export interface Task {
     kanbanColumnId?: string;
     /** 逾期自动/手动顺延前的原截止日（Momentum carryOverOverdue 的 carriedOverFrom） */
     carriedOverFrom?: DateKey;
+    /** Google Tasks 稳定同步键（Momentum googletasks / gtSync：google_id） */
+    googleId?: string;
+    /** 该任务所属的 Google Tasks 清单 id（google_list） */
+    googleList?: string;
+    /** 远端任务被删除后归档标记：不再参与同步，也不会被重新推回 Google */
+    googleOrphaned?: boolean;
     order: number;
     createdAt: number;
     updatedAt: number;
@@ -376,6 +382,52 @@ export interface PlannerSettings {
     ntfyDigestDelayed: boolean;
     /** 默认打开的任务看板 id（"default" 为内置看板） */
     defaultKanbanBoardId: string;
+    /** Momentum Google Tasks 双向同步：总开关（默认关闭） */
+    googleTasksEnabled: boolean;
+    /** 启动后自动同步一次（参考 Momentum googleTasksSyncOnStartup） */
+    googleTasksSyncOnStartup: boolean;
+    /** Google OAuth Access Token（可直接粘贴，或由 Refresh Token 自动续期） */
+    googleTasksAccessToken: string;
+    googleTasksRefreshToken: string;
+    googleTasksClientId: string;
+    googleTasksClientSecret: string;
+    /** Access Token 过期时间戳（毫秒）；0 表示未知 */
+    googleTasksTokenExpiresAt: number;
+    /** Tasks API 基地址（高级/测试用，默认官方 tasks/v1） */
+    googleTasksApiBase: string;
+    /** OAuth Token 端点（高级/测试用，默认 oauth2.googleapis.com/token） */
+    googleTasksTokenUrl: string;
+}
+
+/** Google Tasks 上一次同步基线（三项核心字段；用于三方合并） */
+export interface GoogleTasksBaseline {
+    title: string;
+    status: "needsAction" | "completed";
+    due: string;
+    notes?: string;
+}
+
+/** 本地删除但远端尚未删除的 Google 任务墓碑 */
+export interface GoogleTasksPendingDelete {
+    id: string;
+    list: string;
+}
+
+/** Google Tasks 同步状态（随 planner.json 持久化） */
+export interface GoogleTasksSyncState {
+    /** Google task id -> 上次同步基线 */
+    baselines: Record<string, GoogleTasksBaseline>;
+    pendingDeletes: GoogleTasksPendingDelete[];
+    /** 本地清单 id -> Google Tasks 清单 id */
+    listMap: Record<string, string>;
+    /** 本地已删除清单名墓碑：远端残留同名清单不再重新发现为本地清单 */
+    ignoredLists: string[];
+    lastSyncAt?: number;
+    lastSummary?: string;
+}
+
+export function createDefaultGoogleTasksSyncState(): GoogleTasksSyncState {
+    return {baselines: {}, pendingDeletes: [], listMap: {}, ignoredLists: []};
 }
 
 export type FinanceKind = "income" | "expense";
@@ -729,6 +781,8 @@ export interface PlannerData {
     notified: Record<string, string>;
     /** 最近系统通知记录(最多 100 条)，用于设置页诊断 */
     notificationHistory: NotificationLogEntry[];
+    /** Google Tasks 同步状态与基线 */
+    googleTasksSync: GoogleTasksSyncState;
 }
 
 export const PLANNER_VERSION = 1;
@@ -768,6 +822,15 @@ export const DEFAULT_SETTINGS: PlannerSettings = {
     ntfyDigestTime: "06:00",
     ntfyDigestDelayed: true,
     defaultKanbanBoardId: "default",
+    googleTasksEnabled: false,
+    googleTasksSyncOnStartup: false,
+    googleTasksAccessToken: "",
+    googleTasksRefreshToken: "",
+    googleTasksClientId: "",
+    googleTasksClientSecret: "",
+    googleTasksTokenExpiresAt: 0,
+    googleTasksApiBase: "https://tasks.googleapis.com/tasks/v1",
+    googleTasksTokenUrl: "https://oauth2.googleapis.com/token",
 };
 
 /** 内置 Inbox 清单 = 界面上的「待办」 */
@@ -798,6 +861,7 @@ export function createDefaultData(): PlannerData {
         studies: createDefaultStudiesData(),
         notified: {},
         notificationHistory: [],
+        googleTasksSync: createDefaultGoogleTasksSyncState(),
         timer: {
             running: false,
             mode: "pomodoro",

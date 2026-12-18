@@ -17,6 +17,7 @@ import {
     Countdown,
     createDefaultData,
     createDefaultFitnessData,
+    createDefaultGoogleTasksSyncState,
     createDefaultNutritionData,
     createDefaultSavingsBuckets,
     createDefaultStudiesData,
@@ -37,6 +38,9 @@ import {
     FitnessSplit,
     FocusSession,
     Goal,
+    GoogleTasksBaseline,
+    GoogleTasksPendingDelete,
+    GoogleTasksSyncState,
     Habit,
     INBOX_LIST_ID,
     KanbanBoard,
@@ -329,6 +333,9 @@ function sanitizeTask(t: any): Task | null {
         overtimeMultiplier: bool(t.isWorkTask) && Number.isFinite(Number(t.overtimeMultiplier)) && Number(t.overtimeMultiplier) > 1 ? Number(t.overtimeMultiplier) : undefined,
         kanbanColumnId: typeof t.kanbanColumnId === "string" && t.kanbanColumnId ? t.kanbanColumnId : undefined,
         carriedOverFrom: isValidKey(t.carriedOverFrom) ? t.carriedOverFrom : undefined,
+        googleId: typeof t.googleId === "string" && t.googleId ? t.googleId : undefined,
+        googleList: typeof t.googleList === "string" && t.googleList ? t.googleList : undefined,
+        googleOrphaned: bool(t.googleOrphaned) || undefined,
         order: num(t.order, 0),
         createdAt: num(t.createdAt, Date.now()),
         updatedAt: num(t.updatedAt, Number(t.createdAt) || Date.now()),
@@ -944,6 +951,56 @@ function sanitizeStudies(raw: any): StudiesData {
     return out;
 }
 
+function sanitizeGoogleTasksSync(raw: any): GoogleTasksSyncState {
+    const def = createDefaultGoogleTasksSyncState();
+    if (!raw || typeof raw !== "object") return def;
+    const baselines: Record<string, GoogleTasksBaseline> = {};
+    if (raw.baselines && typeof raw.baselines === "object") {
+        for (const [id, b] of Object.entries(raw.baselines)) {
+            if (!id || !b || typeof b !== "object") continue;
+            const src = b as any;
+            baselines[id] = {
+                title: str(src.title),
+                status: src.status === "completed" ? "completed" : "needsAction",
+                due: normalizeYmdKey(src.due),
+                notes: typeof src.notes === "string" ? src.notes : "",
+            };
+        }
+    }
+    const pendingDeletes: GoogleTasksPendingDelete[] = [];
+    if (Array.isArray(raw.pendingDeletes)) {
+        for (const item of raw.pendingDeletes) {
+            if (item && typeof item.id === "string" && item.id) {
+                pendingDeletes.push({id: item.id, list: typeof item.list === "string" ? item.list : ""});
+            }
+        }
+    }
+    const listMap: Record<string, string> = {};
+    if (raw.listMap && typeof raw.listMap === "object") {
+        for (const [k, v] of Object.entries(raw.listMap)) {
+            if (k && typeof v === "string" && v) listMap[k] = v;
+        }
+    }
+    const ignoredLists = Array.isArray(raw.ignoredLists)
+        ? Array.from(new Set<string>(raw.ignoredLists.filter((x: any) => typeof x === "string" && x.trim()).map((x: string) => x.trim())))
+        : [];
+    return {
+        baselines,
+        pendingDeletes,
+        listMap,
+        ignoredLists,
+        lastSyncAt: Number.isFinite(Number(raw.lastSyncAt)) && Number(raw.lastSyncAt) > 0 ? Number(raw.lastSyncAt) : undefined,
+        lastSummary: typeof raw.lastSummary === "string" ? raw.lastSummary.slice(0, 500) : undefined,
+    };
+}
+
+function normalizeYmdKey(v: any): string {
+    const s = String(v || "").trim();
+    if (!s) return "";
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return iso ? `${iso[1]}-${iso[2]}-${iso[3]}` : "";
+}
+
 function sanitize(raw: any): PlannerData {
     const def = createDefaultData();
     if (!raw || typeof raw !== "object") return def;
@@ -982,6 +1039,7 @@ function sanitize(raw: any): PlannerData {
         studies: sanitizeStudies(raw.studies),
         notified: sanitizeNotified(raw.notified),
         notificationHistory: sanitizeNotificationHistory(raw.notificationHistory),
+        googleTasksSync: sanitizeGoogleTasksSync(raw.googleTasksSync),
         timer: {
             running: bool(timer.running),
             mode: ["pomodoro", "stopwatch", "countdown"].includes(timer.mode) ? timer.mode : "pomodoro",
@@ -1029,6 +1087,19 @@ function sanitize(raw: any): PlannerData {
             ntfyDigestTime: /^\d{1,2}:\d{2}$/.test(String(settings.ntfyDigestTime || "")) ? String(settings.ntfyDigestTime) : def.settings.ntfyDigestTime,
             ntfyDigestDelayed: bool(settings.ntfyDigestDelayed, def.settings.ntfyDigestDelayed),
             defaultKanbanBoardId: defaultBoardId,
+            googleTasksEnabled: bool(settings.googleTasksEnabled, def.settings.googleTasksEnabled),
+            googleTasksSyncOnStartup: bool(settings.googleTasksSyncOnStartup, def.settings.googleTasksSyncOnStartup),
+            googleTasksAccessToken: String(settings.googleTasksAccessToken || "").trim(),
+            googleTasksRefreshToken: String(settings.googleTasksRefreshToken || "").trim(),
+            googleTasksClientId: String(settings.googleTasksClientId || "").trim(),
+            googleTasksClientSecret: String(settings.googleTasksClientSecret || "").trim(),
+            googleTasksTokenExpiresAt: Math.max(0, num(settings.googleTasksTokenExpiresAt, 0)),
+            googleTasksApiBase: /^https?:\/\//i.test(String(settings.googleTasksApiBase || "").trim())
+                ? String(settings.googleTasksApiBase || "").trim().replace(/\/+$/, "").slice(0, 300)
+                : def.settings.googleTasksApiBase,
+            googleTasksTokenUrl: /^https?:\/\//i.test(String(settings.googleTasksTokenUrl || "").trim())
+                ? String(settings.googleTasksTokenUrl || "").trim().slice(0, 300)
+                : def.settings.googleTasksTokenUrl,
         },
     };
 }
@@ -1100,6 +1171,28 @@ export function getData(): PlannerData {
 
 export function getSettings(): PlannerSettings {
     return cached.settings;
+}
+
+export function getGoogleTasksSyncState(): GoogleTasksSyncState {
+    return cached.googleTasksSync;
+}
+
+/** 同步引擎批量落盘基线 / 映射 / 墓碑状态（内部做一次清洗） */
+export function replaceGoogleTasksSyncState(p: IPlannerPlugin, next: GoogleTasksSyncState): void {
+    mutate(() => {
+        cached.googleTasksSync = sanitizeGoogleTasksSync(next);
+    }, {kind: "google-tasks-sync"});
+}
+
+/** 仅更新关联键，避免覆盖任务其他字段（同步链接 / 拉取时用） */
+export function setTaskGoogleLink(p: IPlannerPlugin, taskId: string, googleId: string, googleList: string): void {
+    mutate(() => {
+        const t = cached.tasks.find(x => x.id === taskId);
+        if (!t) return;
+        t.googleId = googleId || undefined;
+        t.googleList = googleList || undefined;
+        if (googleId) t.googleOrphaned = undefined;
+    }, {kind: "task-google-link", id: taskId});
 }
 
 // ==== 通用：不 mutate 的直接读取 ====
@@ -1389,6 +1482,9 @@ export function addTask(p: IPlannerPlugin, input: Partial<Task>): Task {
         overtimeStart: input.isWorkTask && Number(input.overtimeStart) > 0 ? Number(input.overtimeStart) : undefined,
         overtimeMultiplier: input.isWorkTask && Number(input.overtimeMultiplier) > 1 ? Number(input.overtimeMultiplier) : undefined,
         kanbanColumnId: typeof input.kanbanColumnId === "string" && input.kanbanColumnId ? input.kanbanColumnId : undefined,
+        googleId: typeof input.googleId === "string" && input.googleId ? input.googleId : undefined,
+        googleList: typeof input.googleList === "string" && input.googleList ? input.googleList : undefined,
+        googleOrphaned: input.googleOrphaned || undefined,
         order: input.order !== undefined ? input.order : nextOrder(cached.tasks),
         createdAt: now,
         updatedAt: now,
@@ -1409,6 +1505,14 @@ export function updateTask(p: IPlannerPlugin, id: string, patch: Partial<Task>):
 
 export function deleteTask(p: IPlannerPlugin, id: string): void {
     mutate(() => {
+        const t = cached.tasks.find(x => x.id === id);
+        if (t?.googleId) {
+            // 本地删除但已关联 Google 的任务：留下墓碑，下次同步优先在 Google 删除，避免被远端复活。
+            const deletes = cached.googleTasksSync.pendingDeletes;
+            if (!deletes.some(d => d.id === t.googleId)) {
+                deletes.push({id: t.googleId, list: t.googleList || ""});
+            }
+        }
         cached.tasks = cached.tasks.filter(t => t.id !== id);
     }, {kind: "task", id});
 }
@@ -1502,6 +1606,10 @@ function spawnNextOccurrence(p: IPlannerPlugin, src: Task): void {
         spentSec: 0,
         donePomodoros: 0,
         subtasks: (src.subtasks || []).map(s => ({...s, done: false})),
+        // 下一次重复任务在 Google Tasks 里是新条目，不能复用上一次的同步键
+        googleId: undefined,
+        googleList: undefined,
+        googleOrphaned: undefined,
     });
 }
 
@@ -1593,6 +1701,13 @@ export function updateTaskList(p: IPlannerPlugin, id: string, patch: Partial<Tas
 export function deleteTaskList(p: IPlannerPlugin, id: string): void {
     if (id === INBOX_LIST_ID) return;
     mutate(() => {
+        const removed = cached.lists.find(l => l.id === id);
+        const mapped = cached.googleTasksSync.listMap[id];
+        if (removed && removed.name.trim()) {
+            const ig = cached.googleTasksSync.ignoredLists;
+            if (!ig.includes(removed.name.trim())) ig.push(removed.name.trim());
+        }
+        if (mapped) delete cached.googleTasksSync.listMap[id];
         cached.lists = normalizeOrder(cached.lists.filter(l => l.id !== id));
         for (const t of cached.tasks) {
             if (t.listId === id) t.listId = INBOX_LIST_ID;

@@ -8,8 +8,9 @@
 //    Dock / Tab / 顶栏 / 命令的注册由宿主 onload / onLayoutReady 完成(见宿主 index.ts)。
 // 所有业务逻辑都在 store / stats / timer / views 里,与独立插件版本保持一致,便于跟随上游。
 import {showMessage} from "siyuan";
-import {flushPlanner, loadPlanner, maybeCarryOverOverdue, PLANNER_CHANGED_EVENT} from "./store";
+import {flushPlanner, getSettings, loadPlanner, maybeCarryOverOverdue, PLANNER_CHANGED_EVENT} from "./store";
 import {loadPlannerGistConfig, savePlannerGistConfig, uploadPlannerBackup} from "./gist-sync";
+import {syncGoogleTasks} from "./google-tasks-sync";
 import {disposeTimer, initPlannerTimer} from "./timer";
 import {disposeReminders, initReminders} from "./remind";
 import {tryImportLegacy} from "./migrate";
@@ -19,6 +20,7 @@ let g_host: any = null;
 let g_active = false;
 let g_gistTimer: number | null = null;
 let g_gistHandler: (() => void) | null = null;
+let g_googleStartupTimer: number | null = null;
 
 function clearGistAutoSync(): void {
     if (g_gistTimer !== null) {
@@ -52,6 +54,31 @@ function initGistAutoSync(): void {
     window.addEventListener(PLANNER_CHANGED_EVENT, g_gistHandler);
 }
 
+/** Google Tasks 可选启动同步：只做安全写入，不触发删除核对与批量保护确认。 */
+function scheduleGoogleStartupSync(): void {
+    if (g_googleStartupTimer !== null) {
+        window.clearTimeout(g_googleStartupTimer);
+        g_googleStartupTimer = null;
+    }
+    const s = getSettings();
+    if (!s.googleTasksEnabled || !s.googleTasksSyncOnStartup) return;
+    if (!s.googleTasksAccessToken && !s.googleTasksRefreshToken) return;
+    g_googleStartupTimer = window.setTimeout(() => {
+        g_googleStartupTimer = null;
+        if (!g_active) return;
+        void syncGoogleTasks(g_host, {confirmed: false})
+            .then(res => {
+                if (res.errors.length) console.warn("[planner] Google Tasks 启动同步:", res.errors);
+            })
+            .catch(e => console.warn("[planner] Google Tasks 启动同步失败:", e));
+    }, 3000);
+}
+
+/** 设置保存后可由宿主重新触发一次启动同步判断（开关即时生效）。 */
+export function schedulePlannerGoogleStartupSync(): void {
+    if (g_active) scheduleGoogleStartupSync();
+}
+
 /**
  * 按总开关启用/停用本模块(幂等;宿主 onLayoutReady 与保存设置后调用)。
  * 启用 = 读档 + 启动计时引擎 + 首次空档迁移(从独立插件 siyuan-planner 的旧存档导入)。
@@ -76,6 +103,7 @@ export async function applyPlannerEnabled(host: any, enabled: boolean): Promise<
         initPlannerTimer(host);
         initReminders(host);
         initGistAutoSync();
+        scheduleGoogleStartupSync();
     } catch (e) {
         console.error("[planner] 加载数据失败:", e);
         return;
@@ -98,6 +126,10 @@ export function destroyPlanner(): void {
     }
     g_active = false;
     clearGistAutoSync();
+    if (g_googleStartupTimer !== null) {
+        window.clearTimeout(g_googleStartupTimer);
+        g_googleStartupTimer = null;
+    }
     try {
         disposeTimer();
         disposeReminders();

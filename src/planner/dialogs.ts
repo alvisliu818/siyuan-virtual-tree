@@ -31,6 +31,7 @@ import {
     deleteTask,
     deleteTaskList,
     getFitness,
+    getGoogleTasksSyncState,
     getGoals,
     getKanbanBoards,
     getLists,
@@ -57,6 +58,12 @@ import {refreshNtfySchedules, sendNtfyDigestNow, systemNotify, testNtfyImmediate
 import {normalizeAiChatStyle, type AiChatStyle} from "../api/ai-chat-styles";
 import {webSearchSourceLabel} from "./web-search";
 import {loadPlannerGistConfig, savePlannerGistConfig, testPlannerGistConnection, uploadPlannerBackup} from "./gist-sync";
+import {
+    formatGoogleTasksSyncResult,
+    syncGoogleTasks,
+    DEFAULT_GOOGLE_TASKS_API,
+    DEFAULT_GOOGLE_TASKS_TOKEN_URL,
+} from "./google-tasks-sync";
 import {
     colorSwatches,
     el,
@@ -1514,6 +1521,109 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
     calHourRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "px"));
     body.appendChild(formRow("日历时间网格", calHourRow));
 
+    // —— Google Tasks 双向同步（Momentum googletasks / gtSync 按功能并入） ——
+    const gtEnabledRow = checkboxRow("syfe-pl-gt-enabled", "启用 Google Tasks 双向同步（任务清单 ↔ Google Tasks）", s.googleTasksEnabled);
+    body.appendChild(formRow("Google Tasks", gtEnabledRow));
+    const gtStartupRow = checkboxRow("syfe-pl-gt-startup", "思源启动后自动同步一次（只做安全写入，不做批量删除）", s.googleTasksSyncOnStartup);
+    body.appendChild(formRow("启动同步", gtStartupRow));
+    const gtAccessInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    gtAccessInput.type = "password";
+    gtAccessInput.id = "syfe-pl-gt-access";
+    gtAccessInput.placeholder = "Access Token（可直接粘贴，或只填 Refresh Token 自动续期）";
+    gtAccessInput.autocomplete = "off";
+    gtAccessInput.value = s.googleTasksAccessToken || "";
+    body.appendChild(formRow("Access Token", gtAccessInput));
+    const gtRefreshInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    gtRefreshInput.type = "password";
+    gtRefreshInput.id = "syfe-pl-gt-refresh";
+    gtRefreshInput.placeholder = "Refresh Token（可选，过期时自动换新 Access Token）";
+    gtRefreshInput.autocomplete = "off";
+    gtRefreshInput.value = s.googleTasksRefreshToken || "";
+    body.appendChild(formRow("Refresh Token", gtRefreshInput));
+    const gtClientRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
+    const gtClientIdInput = el("input", "b3-text-field") as HTMLInputElement;
+    gtClientIdInput.id = "syfe-pl-gt-client-id";
+    gtClientIdInput.placeholder = "Client ID";
+    gtClientIdInput.value = s.googleTasksClientId || "";
+    const gtClientSecretInput = el("input", "b3-text-field") as HTMLInputElement;
+    gtClientSecretInput.type = "password";
+    gtClientSecretInput.id = "syfe-pl-gt-client-secret";
+    gtClientSecretInput.placeholder = "Client Secret";
+    gtClientSecretInput.autocomplete = "off";
+    gtClientSecretInput.value = s.googleTasksClientSecret || "";
+    gtClientRow.appendChild(gtClientIdInput);
+    gtClientRow.appendChild(gtClientSecretInput);
+    body.appendChild(formRow("OAuth 应用", gtClientRow));
+    const gtApiInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    gtApiInput.id = "syfe-pl-gt-api";
+    gtApiInput.placeholder = DEFAULT_GOOGLE_TASKS_API;
+    gtApiInput.value = s.googleTasksApiBase || DEFAULT_GOOGLE_TASKS_API;
+    body.appendChild(formRow("Tasks API", gtApiInput));
+    const gtTokenUrlInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    gtTokenUrlInput.id = "syfe-pl-gt-token-url";
+    gtTokenUrlInput.placeholder = DEFAULT_GOOGLE_TASKS_TOKEN_URL;
+    gtTokenUrlInput.value = s.googleTasksTokenUrl || DEFAULT_GOOGLE_TASKS_TOKEN_URL;
+    body.appendChild(formRow("Token 地址", gtTokenUrlInput));
+    const gtBtns = el("div", "syfe-pl__formctrl syfe-pl__inline");
+    const gtSyncBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "立即同步（手动确认）") as HTMLButtonElement;
+    gtSyncBtn.type = "button";
+    gtSyncBtn.id = "syfe-pl-gt-sync";
+    const gtStatus = el("span", "syfe-pl__formhint syfe-pl__inlinehint", "");
+    gtStatus.id = "syfe-pl-gt-status";
+    const gtState = getGoogleTasksSyncState();
+    if (gtState.lastSyncAt) {
+        const d = new Date(gtState.lastSyncAt);
+        const p = (n: number) => String(n).padStart(2, "0");
+        gtStatus.textContent = `上次同步 ${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}${gtState.lastSummary ? ` · ${gtState.lastSummary}` : ""}`;
+    } else {
+        gtStatus.textContent = "尚未同步";
+    }
+    gtBtns.appendChild(gtSyncBtn);
+    gtBtns.appendChild(gtStatus);
+    body.appendChild(formRow("同步", gtBtns));
+    body.appendChild(formRow("", el("div", "syfe-pl__formhint",
+        "清单按名称配对，内置「待办」对应 Google 默认清单；任务用稳定 Google ID 关联并做三方合并，本地删除会在下次同步同步到 Google。支持 Refresh Token 自动续期，Tasks API / Token 地址仅供高级或自建代理使用。")));
+    const gtPatchFromInputs = () => ({
+        googleTasksEnabled: !!(gtEnabledRow.querySelector("input") as HTMLInputElement | null)?.checked,
+        googleTasksSyncOnStartup: !!(gtStartupRow.querySelector("input") as HTMLInputElement | null)?.checked,
+        googleTasksAccessToken: gtAccessInput.value.trim(),
+        googleTasksRefreshToken: gtRefreshInput.value.trim(),
+        googleTasksClientId: gtClientIdInput.value.trim(),
+        googleTasksClientSecret: gtClientSecretInput.value.trim(),
+        googleTasksApiBase: gtApiInput.value.trim() || DEFAULT_GOOGLE_TASKS_API,
+        googleTasksTokenUrl: gtTokenUrlInput.value.trim() || DEFAULT_GOOGLE_TASKS_TOKEN_URL,
+    });
+    gtSyncBtn.addEventListener("click", async () => {
+        updatePlannerSettings(plugin, gtPatchFromInputs());
+        gtSyncBtn.disabled = true;
+        gtSyncBtn.textContent = "同步中…";
+        gtStatus.textContent = "正在连接 Google Tasks…";
+        try {
+            const res = await syncGoogleTasks(plugin, {
+                confirmed: true,
+                onProgress: (p) => {
+                    if (p.phase === "fetching" && p.total) gtStatus.textContent = `读取清单任务 ${p.done}/${p.total}…`;
+                    else if (p.phase === "applying" && p.total) gtStatus.textContent = `应用变更 ${p.done}/${p.total}…`;
+                },
+            });
+            const summary = formatGoogleTasksSyncResult(res);
+            gtStatus.textContent = `同步完成：${summary}${res.errors.length ? ` · ${res.errors[0]}` : ""}`;
+            showMessage(`Google Tasks 同步完成：${summary}`, 3000, res.errors.length ? "error" : "info");
+            onDone?.();
+        } catch (e) {
+            const msg = String((e as Error)?.message || e);
+            gtStatus.textContent = `同步失败：${msg}`;
+            showMessage(`Google Tasks 同步失败：${msg}`, 3200, "error");
+        } finally {
+            const latest = getSettings();
+            if (gtAccessInput.isConnected && latest.googleTasksAccessToken) gtAccessInput.value = latest.googleTasksAccessToken;
+            if (gtSyncBtn.isConnected) {
+                gtSyncBtn.disabled = false;
+                gtSyncBtn.textContent = "立即同步（手动确认）";
+            }
+        }
+    });
+
     const stat = el("div", "syfe-pl__formhint syfe-pl__statbox");
     const data = getData();
     stat.textContent = `当前存档:${data.habits.length} 个习惯 · ${data.tasks.length} 项任务 · `
@@ -1640,6 +1750,14 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
                 ntfyDailyDigestEnabled: checked(root, "syfe-pl-ntfy-digest"),
                 ntfyDigestTime: val(root, "syfe-pl-ntfy-digest-time") || "06:00",
                 ntfyDigestDelayed: checked(root, "syfe-pl-ntfy-digest-delayed"),
+                googleTasksEnabled: checked(root, "syfe-pl-gt-enabled"),
+                googleTasksSyncOnStartup: checked(root, "syfe-pl-gt-startup"),
+                googleTasksAccessToken: val(root, "syfe-pl-gt-access").trim(),
+                googleTasksRefreshToken: val(root, "syfe-pl-gt-refresh").trim(),
+                googleTasksClientId: val(root, "syfe-pl-gt-client-id").trim(),
+                googleTasksClientSecret: val(root, "syfe-pl-gt-client-secret").trim(),
+                googleTasksApiBase: val(root, "syfe-pl-gt-api").trim() || DEFAULT_GOOGLE_TASKS_API,
+                googleTasksTokenUrl: val(root, "syfe-pl-gt-token-url").trim() || DEFAULT_GOOGLE_TASKS_TOKEN_URL,
             });
             refreshNtfySchedules(plugin);
             onDone?.();

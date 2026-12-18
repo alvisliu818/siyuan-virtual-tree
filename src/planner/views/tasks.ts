@@ -56,6 +56,7 @@ import {KanbanBoard, KanbanColumnDef, Task, TaskStatus} from "../types";
 import {renderMdTasksView} from "./md-tasks";
 import {extractTasksFromText, parseQuickTasksLocal, type ParsedQuickTask} from "../planner-ai";
 import {findFreeSlot, fmtDuration, fmtHHMM, isTaskSlotOverdue, parseHHMM} from "../task-time";
+import {formatGoogleTasksSyncResult, syncGoogleTasks} from "../google-tasks-sync";
 
 export type TasksMode = "tasks" | "todo";
 
@@ -348,6 +349,7 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
             <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-lists">管理清单</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-projects">管理项目</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-carry-over"${overdueTodoCount ? "" : " disabled"} title="把所有未完成且已逾期的待办顺延到今天（保留原截止日；可在设置里开关每日自动顺延）">⏩ 顺延逾期${overdueTodoCount ? ` (${overdueTodoCount})` : ""}</button>
+            ${getSettings().googleTasksEnabled ? `<button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-google-sync" title="与 Google Tasks 双向同步（清单按名称配对，内置待办对应默认清单；手动同步允许删除核对与批量写入）">☁ 同步 Google Tasks</button>` : ""}
             <button class="b3-button b3-button--text" id="syfe-pl-newtask">+ 新建任务</button>`;
         container2.appendChild(bar);
         bar.addEventListener("change", () => {
@@ -372,6 +374,21 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
                 const moved = carryOverOverdueTasks(plugin, {manual: true});
                 showMessage(moved ? `已将 ${moved} 条逾期任务顺延到今天` : "没有需要顺延的逾期任务", 1800, "info");
                 renderTasks(ctx, mode);
+            } else if (t.id === "syfe-pl-google-sync") {
+                const btn = t as HTMLButtonElement;
+                btn.disabled = true;
+                btn.textContent = "☁ 同步中…";
+                void (async () => {
+                    try {
+                        const res = await syncGoogleTasks(plugin, {confirmed: true});
+                        const summary = formatGoogleTasksSyncResult(res);
+                        showMessage(`Google Tasks 同步完成：${summary}${res.errors.length ? `（${res.errors[0]}）` : ""}`, 3200, res.errors.length ? "error" : "info");
+                    } catch (e) {
+                        showMessage(`Google Tasks 同步失败：${String((e as Error)?.message || e)}`, 3200, "error");
+                    } finally {
+                        if (ctx && container2.isConnected) renderTasks(ctx, mode);
+                    }
+                })();
             }
         });
     }
@@ -764,6 +781,8 @@ function taskCardHTML(t: Task, mode: TasksMode): string {
                 ${t.recur ? `<span class="syfe-pl__metaitem" title="重复任务${t.recur.until ? `（至 ${escapeHTML(t.recur.until)}）` : ""}">↻</span>` : ""}
                 ${timing ? `<span class="syfe-pl__timing">⏱ 计时中 ${escapeHTML(fmtDuration((Date.now() - (active?.startedAt || Date.now())) / 1000))}</span>` : spent ? `<span class="syfe-pl__metaitem" title="已投入时长">⏱ ${escapeHTML(spent)}</span>` : ""}
                 ${t.goalId ? `<span class="syfe-pl__metaitem" title="已关联目标">🎯</span>` : ""}
+                ${t.googleId ? `<span class="syfe-pl__metaitem" title="已关联 Google Tasks（${escapeHTML(t.googleList || "")}）">☁</span>` : ""}
+                ${t.googleOrphaned ? `<span class="syfe-pl__metaitem" title="原 Google 任务已在远端删除，已归档并停止同步">☁✕</span>` : ""}
                 ${taskPayBadge(t)}
             </div>
             ${t.note ? `<div class="syfe-pl__cardnote">${escapeHTML(t.note)}</div>` : ""}
