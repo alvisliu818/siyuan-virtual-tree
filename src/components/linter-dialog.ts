@@ -39,7 +39,7 @@ export function openLinterDialog(plugin: any): void {
     const dialog = new Dialog({
         title: `笔记格式化（Linter） · ${basename(info.path)}`,
         content: `<div class="b3-dialog__content syfe-docclean syfe-linter">
-            <div class="syfe-docclean__hint">参考 Obsidian Linter 的规则化格式化：勾选规则后即时预览，点击「应用」才会写回并保存当前源码页签。规则偏好会自动保存；代码块内部不处理。</div>
+            <div class="syfe-docclean__hint">参考 Obsidian Linter 的规则化格式化：覆盖 YAML / 标题 / 列表 / 链接引用 / 脚注 / 空白共 ${LINTER_RULES.length} 条规则。勾选后即时预览，点击「应用」才会写回并保存当前源码页签；代码块内部不处理。</div>
             <div class="syfe-linter__rules" id="syfe-linter-rules"></div>
             <div class="syfe-linter__custom" data-role="custom-panel">
                 <div class="syfe-linter__custom-head">
@@ -52,6 +52,8 @@ export function openLinterDialog(plugin: any): void {
                 <span class="syfe-orphan__status" id="syfe-linter-status"></span>
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text" id="syfe-linter-copy">复制结果</button>
+                <button class="b3-button b3-button--text" id="syfe-linter-enable-all">全选</button>
+                <button class="b3-button b3-button--text" id="syfe-linter-disable-all">全不选</button>
                 <button class="b3-button b3-button--text" id="syfe-linter-reset">恢复默认</button>
                 <button class="b3-button" id="syfe-linter-apply">应用并保存</button>
             </div>
@@ -235,7 +237,7 @@ export function openLinterDialog(plugin: any): void {
     };
 
     const refresh = () => {
-        const result = lintMarkdown(original, cfg);
+        const result = lintMarkdown(original, cfg, {fileName: basename(info.path)});
         cleaned = result.text;
         beforeEl.textContent = previewText(original);
         afterEl.textContent = previewText(cleaned);
@@ -268,6 +270,16 @@ export function openLinterDialog(plugin: any): void {
         }
     })();
 
+    const setAllRules = (value: boolean) => {
+        for (const rule of LINTER_RULES) cfg[rule.id] = value;
+        rulesEl.querySelectorAll<HTMLInputElement>("input[data-rule]").forEach(input => {
+            input.checked = value;
+        });
+        persist();
+        refresh();
+    };
+    (dialog.element.querySelector("#syfe-linter-enable-all") as HTMLButtonElement).addEventListener("click", () => setAllRules(true));
+    (dialog.element.querySelector("#syfe-linter-disable-all") as HTMLButtonElement).addEventListener("click", () => setAllRules(false));
     (dialog.element.querySelector("#syfe-linter-reset") as HTMLButtonElement).addEventListener("click", () => {
         cfg = defaultLinterConfig();
         rulesEl.querySelectorAll<HTMLInputElement>("input[data-rule]").forEach(input => {

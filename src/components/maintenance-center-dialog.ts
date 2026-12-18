@@ -78,7 +78,7 @@ export function openMaintenanceCenterDialog(plugin: any): void {
         // 诊断与运行
         {title: "插件诊断", desc: "汇总思源版本、插件版本、工作空间、挂载树、索引与最近错误，生成报告", action: () => openDiagnosticsDialog(plugin)},
         {title: "后台服务（Daemon）", desc: "查看/启停后台守护进程（OCR 热工作进程等）运行状态与日志", action: () => openDaemonDialog()},
-        {title: "SQL 查询", desc: "直接只读查询思源内核数据库 blocks / refs / attributes / assets", action: () => openSqlConsoleDialog(plugin)},
+        {title: "SQL 查询", desc: "只读查询思源内核数据库，或注册库外 SQLite 文件做跨库查询、数据字典与 CSV 导出", action: () => openSqlConsoleDialog(plugin)},
         {title: "状态栏整理", desc: "隐藏/恢复/排序状态栏图标", action: () => openStatusOrganizerDialog(plugin)},
         // 语音与 AI
         {title: "语音功能（朗读/听写）", desc: "TTS 朗读选区/当前笔记/AI 概括后朗读，语速/音色/悬浮控制条；语音听写转文字", action: () => openVoiceDialog(plugin), accent: "voice"},
