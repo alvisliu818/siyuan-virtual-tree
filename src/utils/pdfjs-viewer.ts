@@ -7,13 +7,29 @@
 import {Dialog, showMessage} from "siyuan";
 import {PDFDocument, degrees} from "pdf-lib";
 import {PLUGIN_NAME} from "../constants";
-import {readBinaryFile, writeBinaryFile} from "../api/file";
+import {readBinaryFile, writeBinaryFile, writeFile} from "../api/file";
 import {openDictDialog} from "../components/dict-dialog";
 import {addWordbookEntry, findWordbookEntry} from "./wordbook";
 import {chatCompletion} from "../api/ai";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
-import {buildPdfCitation, normalizePdfCitationFormat, type PdfCitationFormat} from "./pdf-studio";
-import {insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
+import {
+    BUILT_IN_PDF_COLOR_PROFILES,
+    ZOTERO_DEFAULT_PROFILE,
+    buildPdfAnnotationsMarkdown,
+    buildPdfCitation,
+    buildPdfDeepLink,
+    clonePdfColorProfile,
+    ensureValidPdfColorProfile,
+    findTagForColor,
+    normalizeHexColor,
+    normalizePdfCitationFormat,
+    type PdfCitationFormat,
+    type PdfColorSchemeProfile,
+} from "./pdf-studio";
+import {openPdfCitationDialog} from "../components/pdf-citation-dialog";
+import {openPdfColorSchemeDialog} from "../components/pdf-color-scheme-dialog";
+import {insertMarkdownIntoVisibleTab, openMarkdownTab} from "../tabs/markdown-tab";
+import {basename, dirname, joinPath, normalizePath} from "./path";
 import {
     addAnnotationToPdf,
     createPdfAnnotation,
@@ -90,6 +106,14 @@ function loadReaderTheme(): PdfReaderTheme {
         return normalizeReaderTheme(localStorage.getItem("syfe-pdf-theme"));
     } catch {
         return "light";
+    }
+}
+
+function loadAutoSavePref(): boolean {
+    try {
+        return localStorage.getItem("syfe-pdf-autosave") !== "0";
+    } catch {
+        return true;
     }
 }
 const TOOL_DEFAULT_COLORS: Record<string, string> = {
@@ -305,6 +329,64 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     let currentBytes: Uint8Array | null = null;
     let readerTheme: PdfReaderTheme = loadReaderTheme();
     let undoBusy = false;
+    let autoSaveEnabled = loadAutoSavePref();
+    let autoSaveTimer = 0;
+    let customProfiles: PdfColorSchemeProfile[] = [];
+    let activeScheme: PdfColorSchemeProfile = ZOTERO_DEFAULT_PROFILE;
+    const PDF_PROFILES_STORAGE_KEY = "syfe-pdf-color-profiles";
+    const PDF_FILE_SCHEMES_STORAGE_KEY = "syfe-pdf-file-schemes";
+    const cloneSchemeProfile = (profile: PdfColorSchemeProfile, overrides: Partial<PdfColorSchemeProfile> = {}): PdfColorSchemeProfile => ({
+        id: profile.id,
+        name: profile.name,
+        description: profile.description,
+        isBuiltIn: profile.isBuiltIn,
+        modifiedAt: profile.modifiedAt,
+        colors: (profile.colors || []).map(color => ({
+            id: color.id,
+            hex: normalizeHexColor(color.hex),
+            name: color.name,
+            tag: color.tag,
+            rgb: color.rgb ? [color.rgb[0], color.rgb[1], color.rgb[2]] as [number, number, number] : hexToRgb(color.hex),
+        })),
+        ...overrides,
+    });
+    const loadCustomProfilesFromStorage = (): PdfColorSchemeProfile[] => {
+        try {
+            const raw = JSON.parse(localStorage.getItem(PDF_PROFILES_STORAGE_KEY) || "[]");
+            if (!Array.isArray(raw)) return [];
+            return raw
+                .filter(item => item && typeof item === "object")
+                .map((item, idx) => ensureValidPdfColorProfile(item, `custom-${idx}`))
+                .filter(profile => !BUILT_IN_PDF_COLOR_PROFILES.some(builtin => builtin.id === profile.id));
+        } catch {
+            return [];
+        }
+    };
+    const loadSchemeForPath = (): PdfColorSchemeProfile => {
+        try {
+            const map = JSON.parse(localStorage.getItem(PDF_FILE_SCHEMES_STORAGE_KEY) || "{}");
+            const raw = map && typeof map === "object" ? map[path] : null;
+            if (raw) return ensureValidPdfColorProfile(raw, `file_scheme_${Date.now()}`);
+        } catch { /* ignore */ }
+        return cloneSchemeProfile(ZOTERO_DEFAULT_PROFILE);
+    };
+    const persistCustomProfiles = () => {
+        try { localStorage.setItem(PDF_PROFILES_STORAGE_KEY, JSON.stringify(customProfiles)); } catch { /* ignore */ }
+    };
+    const persistSchemeForPath = (scheme: PdfColorSchemeProfile) => {
+        try {
+            const raw = JSON.parse(localStorage.getItem(PDF_FILE_SCHEMES_STORAGE_KEY) || "{}");
+            const map = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+            map[path] = scheme;
+            localStorage.setItem(PDF_FILE_SCHEMES_STORAGE_KEY, JSON.stringify(map));
+        } catch { /* ignore */ }
+    };
+    const allColorProfiles = (): PdfColorSchemeProfile[] => [...BUILT_IN_PDF_COLOR_PROFILES, ...customProfiles];
+    customProfiles = loadCustomProfilesFromStorage();
+    activeScheme = loadSchemeForPath();
+    if (!activeScheme.colors.some(color => normalizeHexColor(color.hex) === normalizeHexColor(currentColor))) {
+        currentColor = activeScheme.colors[0]?.hex || currentColor;
+    }
     type UndoAction =
         | {kind: "annot-add"; annot: PdfAnnotation}
         | {kind: "annot-delete"; annot: PdfAnnotation}
@@ -365,6 +447,16 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         if (colorInput && colorInput.value.toLowerCase() !== currentColor.toLowerCase()) colorInput.value = currentColor;
         const widthSelect = toolbarEl.querySelector("[data-pdf-width]") as HTMLSelectElement | null;
         if (widthSelect) widthSelect.value = String(currentWidth);
+        const schemeSelect = toolbarEl.querySelector("[data-pdf-scheme]") as HTMLSelectElement | null;
+        if (schemeSelect && schemeSelect.value !== activeScheme.id) schemeSelect.value = activeScheme.id;
+        toolbarEl.querySelectorAll<HTMLElement>("[data-pdf-swatch]").forEach(dot => {
+            dot.classList.toggle("is-active", normalizeHexColor(dot.dataset.pdfSwatch || "") === normalizeHexColor(currentColor));
+        });
+        const autoBtn = toolbarEl.querySelector("[data-pdf-action='autosave']") as HTMLElement | null;
+        if (autoBtn) {
+            autoBtn.textContent = `自动保存: ${autoSaveEnabled ? "开" : "关"}`;
+            autoBtn.classList.toggle("is-active", autoSaveEnabled);
+        }
         if (statusEl) {
             if (customStatus) {
                 statusEl.textContent = customStatus;
@@ -376,6 +468,61 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 statusEl.textContent = annotations.length ? `${annotations.length} 条标注` : "未保存修改";
             }
         }
+    };
+
+    const renderSchemeControls = () => {
+        if (!toolbarEl) return;
+        const profiles = allColorProfiles();
+        const schemeSelect = toolbarEl.querySelector("[data-pdf-scheme]") as HTMLSelectElement | null;
+        if (schemeSelect) {
+            const hasActive = profiles.some(profile => profile.id === activeScheme.id);
+            schemeSelect.innerHTML = profiles.map(profile => `<option value="${escapeHTML(profile.id)}">${escapeHTML(profile.name)}</option>`).join("")
+                + (hasActive ? "" : `<option value="${escapeHTML(activeScheme.id)}">${escapeHTML(activeScheme.name)}</option>`);
+            schemeSelect.value = activeScheme.id;
+        }
+        const swatchesEl = toolbarEl.querySelector("[data-pdf-swatches]") as HTMLElement | null;
+        if (swatchesEl) {
+            swatchesEl.innerHTML = activeScheme.colors.map(color => {
+                const active = normalizeHexColor(color.hex) === normalizeHexColor(currentColor) ? " is-active" : "";
+                const tip = `${color.name}${color.tag ? ` · ${color.tag}` : ""}`;
+                return `<button type="button" class="syfe-pdfview-swatch${active}" data-pdf-swatch="${escapeHTML(color.hex)}" title="${escapeHTML(tip)}" style="background:${escapeHTML(color.hex)}"></button>`;
+            }).join("");
+        }
+        updateToolbarState();
+    };
+
+    const setCurrentColor = (hex: string) => {
+        currentColor = normalizeHexColor(hex);
+        if (toolbarEl) {
+            toolbarEl.querySelectorAll<HTMLElement>("[data-pdf-swatch]").forEach(dot => {
+                dot.classList.toggle("is-active", normalizeHexColor(dot.dataset.pdfSwatch || "") === normalizeHexColor(currentColor));
+            });
+        }
+        updateToolbarState();
+    };
+
+    const applySchemeToCurrent = (scheme: PdfColorSchemeProfile, message?: string) => {
+        activeScheme = cloneSchemeProfile(scheme);
+        persistSchemeForPath(activeScheme);
+        if (!activeScheme.colors.some(color => normalizeHexColor(color.hex) === normalizeHexColor(currentColor))) {
+            currentColor = activeScheme.colors[0]?.hex || currentColor;
+        }
+        renderSchemeControls();
+        if (message) showMessage(message, 2000, "info");
+    };
+
+    const openSchemeEditor = () => {
+        openPdfColorSchemeDialog({
+            fileName: basename(path),
+            currentScheme: activeScheme,
+            availableProfiles: allColorProfiles(),
+            onApply: scheme => applySchemeToCurrent(scheme, `已应用配色方案：${scheme.name}`),
+            onSaveAsTemplate: profile => {
+                customProfiles = [...customProfiles.filter(item => item.id !== profile.id), profile];
+                persistCustomProfiles();
+                applySchemeToCurrent(profile, `已保存模板方案：${profile.name}`);
+            },
+        });
     };
 
     const closeAnnotEditor = () => {
@@ -641,6 +788,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         if (recordUndo) pushUndo({kind: "annot-add", annot: snapshot});
         refreshOverlayForPage(annot.pageIndex);
         updateToolbarState();
+        if (recordUndo) scheduleAutoSave();
         if (message) showMessage(message, 1600, "info");
     };
 
@@ -656,13 +804,14 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         pushUndo({kind: "annot-delete", annot: snapshot});
         refreshOverlayForPage(annot.pageIndex);
         updateToolbarState();
+        scheduleAutoSave();
         showMessage(message, 1600, "info");
     };
 
     const deleteSelectedAnnotation = () => {
         const annot = selectedAnnotation();
         if (!annot) return;
-        eraseAnnotation(annot, "已删除标注，点击「保存到 PDF」写回文件");
+        eraseAnnotation(annot, autoSaveEnabled ? "已删除标注" : "已删除标注，点击「保存到 PDF」写回文件");
     };
 
     const editSelectedAnnotation = () => {
@@ -686,27 +835,123 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             pushUndo({kind: "annot-modify", id: annot.id, beforeContents, afterContents: value});
             refreshOverlayForPage(annot.pageIndex);
             updateToolbarState();
+            scheduleAutoSave();
         });
     };
 
-    const saveAnnotations = async () => {
-        if (savingAnnotations) return;
-        if (!pdfLibAvailable || !pdfLibDoc) {
-            showMessage("当前 PDF 无法写入标注（可能已加密或损坏）", 2600, "error");
+    const scheduleAutoSave = (delay = 900) => {
+        if (!autoSaveEnabled || destroyed) return;
+        if (autoSaveTimer) window.clearTimeout(autoSaveTimer);
+        autoSaveTimer = window.setTimeout(() => {
+            autoSaveTimer = 0;
+            if (destroyed || !autoSaveEnabled) return;
+            void saveAnnotations(true);
+        }, delay);
+    };
+
+    const citationFileName = () => String(path || "").trim().replace(/\\/g, "/");
+    const documentTitle = (): string => {
+        try {
+            const title = pdfLibDoc?.getTitle?.();
+            if (title && String(title).trim()) return String(title).trim();
+        } catch { /* ignore */ }
+        return basename(path).replace(/\.pdf$/i, "");
+    };
+    const documentAuthor = (): string => {
+        try {
+            const author = pdfLibDoc?.getAuthor?.();
+            if (author && String(author).trim()) return String(author).trim();
+        } catch { /* ignore */ }
+        return "";
+    };
+    const documentYear = (): string => {
+        try {
+            const date = pdfLibDoc?.getCreationDate?.();
+            if (date instanceof Date && !Number.isNaN(date.getTime())) return String(date.getFullYear());
+        } catch { /* ignore */ }
+        return String(new Date().getFullYear());
+    };
+    const openAcademicCitationDialog = (quotedText = lastSelection.text, annotationId?: string) => {
+        void openPdfCitationDialog({
+            plugin: opts.plugin,
+            pdfPath: path,
+            pdfFileName: citationFileName(),
+            page: state.page || 1,
+            quotedText,
+            annotationId: annotationId || selectedAnnotationId || undefined,
+            title: documentTitle(),
+            author: documentAuthor(),
+            year: documentYear(),
+        });
+    };
+    const copyPageDeepLink = () => {
+        const link = buildPdfDeepLink({
+            pdfFileName: citationFileName(),
+            pageNumber: state.page || 1,
+            title: documentTitle(),
+        });
+        void navigator.clipboard.writeText(link).then(
+            () => showMessage("已复制页深链接", 1800, "info"),
+            () => showMessage("复制失败", 2200, "error"),
+        );
+    };
+    const exportAnnotationsNote = async () => {
+        if (!annotations.length) {
+            showMessage("当前 PDF 还没有标注可导出", 2200, "info");
             return;
         }
+        try {
+            const markdown = buildPdfAnnotationsMarkdown({
+                pdfFileName: citationFileName(),
+                docTitle: documentTitle(),
+                annotations,
+                totalPages: state.total || 0,
+                colorScheme: activeScheme,
+            });
+            const dir = dirname(path);
+            const fileName = `Annotations - ${basename(path).replace(/\.pdf$/i, "")}.md`;
+            const out = normalizePath(dir && dir !== "." ? joinPath(dir, fileName) : fileName);
+            await writeFile(out, markdown);
+            (opts.plugin as any)?.refreshFileTrees?.();
+            try { openMarkdownTab(opts.plugin, out); } catch { /* ignore */ }
+            showMessage(`已导出标注笔记：${fileName}`, 2600, "info");
+        } catch (err: any) {
+            showMessage(`导出标注笔记失败：${err?.message || String(err)}`, 3000, "error");
+        }
+    };
+    const toggleAutoSave = () => {
+        autoSaveEnabled = !autoSaveEnabled;
+        try { localStorage.setItem("syfe-pdf-autosave", autoSaveEnabled ? "1" : "0"); } catch { /* ignore */ }
+        if (!autoSaveEnabled && autoSaveTimer) {
+            window.clearTimeout(autoSaveTimer);
+            autoSaveTimer = 0;
+        }
+        updateToolbarState();
+        showMessage(autoSaveEnabled ? "已开启 PDF 自动保存" : "已关闭 PDF 自动保存", 1800, "info");
+    };
+
+    const saveAnnotations = async (silent = false) => {
+        if (savingAnnotations || undoBusy) return;
+        if (!pdfLibAvailable || !pdfLibDoc) {
+            if (!silent) showMessage("当前 PDF 无法写入标注（可能已加密或损坏）", 2600, "error");
+            return;
+        }
+        if (autoSaveTimer) {
+            window.clearTimeout(autoSaveTimer);
+            autoSaveTimer = 0;
+        }
         savingAnnotations = true;
-        updateToolbarState("正在保存…");
+        updateToolbarState(silent ? "自动保存中…" : "正在保存…");
         try {
             const bytes = await savePdfDocument(pdfLibDoc);
             await writeBinaryFile(path, bytes);
-            updateToolbarState(`已保存 ${annotations.length} 条标注`);
-            showMessage(`已保存 ${annotations.length} 条 PDF 标注`, 2200, "info");
-        } catch (err: any) {
-            updateToolbarState("保存失败");
-            showMessage(`保存 PDF 失败：${err?.message || String(err)}`, 3000, "error");
-        } finally {
             savingAnnotations = false;
+            updateToolbarState(`已保存 ${annotations.length} 条标注`);
+            if (!silent) showMessage(`已保存 ${annotations.length} 条 PDF 标注`, 2200, "info");
+        } catch (err: any) {
+            savingAnnotations = false;
+            updateToolbarState("保存失败");
+            showMessage(`${silent ? "自动保存失败" : "保存 PDF 失败"}：${err?.message || String(err)}`, 3000, "error");
         }
     };
 
@@ -796,6 +1041,11 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         if (!toolbarEl) return;
         toolbarEl.addEventListener("click", (e: MouseEvent) => {
             const target = e.target as HTMLElement | null;
+            const swatchBtn = target?.closest("[data-pdf-swatch]") as HTMLElement | null;
+            if (swatchBtn?.dataset.pdfSwatch) {
+                setCurrentColor(swatchBtn.dataset.pdfSwatch);
+                return;
+            }
             const toolBtn = target?.closest("[data-pdf-tool]") as HTMLElement | null;
             if (toolBtn?.dataset.pdfTool) {
                 setTool(toolBtn.dataset.pdfTool as PdfTool);
@@ -814,21 +1064,40 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             else if (act === "insert-page") void insertBlankPageAfterCurrent();
             else if (act === "delete-page") void deleteCurrentPage();
             else if (act === "fit-page") fitPage();
+            else if (act === "cite") openAcademicCitationDialog();
+            else if (act === "copy-deeplink") copyPageDeepLink();
+            else if (act === "export-note") void exportAnnotationsNote();
+            else if (act === "autosave") toggleAutoSave();
+            else if (act === "scheme-edit") openSchemeEditor();
         });
         toolbarEl.addEventListener("change", (e: Event) => {
             const target = e.target as HTMLInputElement | HTMLSelectElement | null;
             if (target?.matches?.("[data-pdf-theme]")) {
                 setReaderTheme(normalizeReaderTheme((target as HTMLSelectElement).value));
+            } else if (target?.matches?.("[data-pdf-scheme]")) {
+                const profile = allColorProfiles().find(item => item.id === (target as HTMLSelectElement).value);
+                if (profile) applySchemeToCurrent(profile, `已切换配色方案：${profile.name}`);
+            } else if (target?.matches?.("[data-pdf-zoom-preset]")) {
+                const select = target as HTMLSelectElement;
+                const value = select.value;
+                select.value = "";
+                if (value === "fit-width") fitWidth();
+                else if (value === "fit-page") fitPage();
+                else if (value) applyZoom(clamp(Number(value), MIN_ZOOM, MAX_ZOOM));
             }
         });
         toolbarEl.addEventListener("input", (e: Event) => {
             const target = e.target as HTMLInputElement | HTMLSelectElement | null;
             if (target?.matches?.("[data-pdf-color]")) {
-                currentColor = (target as HTMLInputElement).value || currentColor;
+                currentColor = normalizeHexColor((target as HTMLInputElement).value || currentColor);
+                toolbarEl?.querySelectorAll<HTMLElement>("[data-pdf-swatch]").forEach(dot => {
+                    dot.classList.toggle("is-active", normalizeHexColor(dot.dataset.pdfSwatch || "") === normalizeHexColor(currentColor));
+                });
             } else if (target?.matches?.("[data-pdf-width]")) {
                 currentWidth = Math.max(0.5, Number((target as HTMLSelectElement).value) || 2);
             }
         });
+        renderSchemeControls();
         updateToolbarState();
     };
 
@@ -1086,6 +1355,10 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         lastSelection = {page: state.page || 1, text: ""};
         hideSelectionBar();
         closeAnnotEditor();
+        if (autoSaveTimer) {
+            window.clearTimeout(autoSaveTimer);
+            autoSaveTimer = 0;
+        }
         activeDraw = null;
         pdfLibDoc = null;
         pdfLibAvailable = false;
@@ -1294,7 +1567,16 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 </select>
                 <button class="b3-button b3-button--text" data-sel-act="cite-copy" title="复制带页码与选区的 PDF 双向引用">复制引用</button>
                 <button class="b3-button b3-button--text" data-sel-act="cite-insert" title="把引用插入当前可见 Markdown 笔记光标处">插入引用</button>
+                <button class="b3-button b3-button--text" data-sel-act="cite-dialog" title="按 APA / MLA / Chicago / BibTeX / Markdown 生成学术引用">学术引用…</button>
                 <button class="b3-button b3-button--text" data-sel-act="copy">复制</button>
+            </div>
+            <div class="syfe-pdfview-selbar__row syfe-pdfview-selbar__colors">
+                <span class="syfe-pdfview-selbar__colors-label">标注颜色</span>
+                ${activeScheme.colors.map(color => {
+                    const active = normalizeHexColor(color.hex) === normalizeHexColor(currentColor) ? " is-active" : "";
+                    const tip = `${color.name}${color.tag ? ` · ${color.tag}` : ""}`;
+                    return `<button type="button" class="syfe-pdfview-selbar__color${active}" data-sel-color="${escapeHTML(color.hex)}" style="background:${escapeHTML(color.hex)}" title="${escapeHTML(tip)}"></button>`;
+                }).join("")}
             </div>`;
         // 阻止按钮点击时浏览器清除 PDF 文本选区；下拉框需要正常展开
         bar.addEventListener("mousedown", e => {
@@ -1308,7 +1590,16 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             try { localStorage.setItem("syfe-pdf-cite-format", citationFormat); } catch { /* ignore */ }
         });
         bar.addEventListener("click", (e: MouseEvent) => {
-            const btn = (e.target as HTMLElement | null)?.closest("[data-sel-act]") as HTMLElement | null;
+            const targetEl = e.target as HTMLElement | null;
+            const colorBtn = targetEl?.closest("[data-sel-color]") as HTMLElement | null;
+            if (colorBtn?.dataset.selColor) {
+                setCurrentColor(colorBtn.dataset.selColor);
+                bar.querySelectorAll<HTMLElement>("[data-sel-color]").forEach(dot => {
+                    dot.classList.toggle("is-active", normalizeHexColor(dot.dataset.selColor || "") === normalizeHexColor(currentColor));
+                });
+                return;
+            }
+            const btn = targetEl?.closest("[data-sel-act]") as HTMLElement | null;
             if (!btn) return;
             const act = btn.dataset.selAct;
             if (act === "lookup") {
@@ -1351,6 +1642,9 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                     hideSelectionBar();
                     try { sel.removeAllRanges(); } catch { /* ignore */ }
                 }
+            } else if (act === "cite-dialog") {
+                hideSelectionBar();
+                openAcademicCitationDialog(text, selectedAnnotationId || undefined);
             } else if (act === "cite-copy") {
                 const snippet = makeCitation(citationFormat);
                 void navigator.clipboard.writeText(snippet).then(
@@ -1531,7 +1825,10 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 <button class="b3-button b3-button--text" data-pdf-tool="circle" title="拖拽绘制椭圆">椭圆</button>
                 <button class="b3-button b3-button--text" data-pdf-tool="line" title="拖拽绘制直线">直线</button>
                 <span class="syfe-pdfview-toolbar__sep"></span>
+                <span class="syfe-pdfview-swatches" data-pdf-swatches title="语义配色方案色板"></span>
                 <input type="color" data-pdf-color value="#ffd400" title="标注颜色">
+                <select class="b3-select" data-pdf-scheme title="PDF 配色方案与语义标签"></select>
+                <button class="b3-button b3-button--outline" data-pdf-action="scheme-edit" title="编辑当前 PDF 的颜色方案与语义标签">配色</button>
                 <select class="b3-select" data-pdf-width title="线宽">
                     <option value="1">1</option>
                     <option value="2" selected>2</option>
@@ -1549,11 +1846,27 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 <button class="b3-button b3-button--outline" data-pdf-action="insert-page" title="在当前页后插入空白页">插空白页</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="delete-page" title="删除当前页">删当前页</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="fit-page" title="按窗口高度适配整页">适页</button>
+                <select class="b3-select" data-pdf-zoom-preset title="缩放预设">
+                    <option value="">缩放…</option>
+                    <option value="fit-width">适宽</option>
+                    <option value="fit-page">适页</option>
+                    <option value="0.5">50%</option>
+                    <option value="0.75">75%</option>
+                    <option value="1">100%</option>
+                    <option value="1.25">125%</option>
+                    <option value="1.5">150%</option>
+                    <option value="2">200%</option>
+                </select>
                 <select class="b3-select" data-pdf-theme title="阅读主题">
                     <option value="light">浅色</option>
                     <option value="sepia">护眼</option>
                     <option value="dark">夜间</option>
                 </select>
+                <span class="syfe-pdfview-toolbar__sep"></span>
+                <button class="b3-button b3-button--outline" data-pdf-action="cite" title="生成 APA / MLA / Chicago / BibTeX / Markdown 学术引用">引用</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="copy-deeplink" title="复制当前页深链接 [[file.pdf#page=N]]">本页深链</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="export-note" title="把当前 PDF 的所有标注导出为 Markdown 笔记">导出笔记</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="autosave" title="修改后自动写回 PDF">自动保存: 开</button>
                 <span class="syfe-pdfview-toolbar__sep"></span>
                 <button class="b3-button" data-pdf-action="save" title="把标注与页面修改写回原 PDF 文件">保存到 PDF</button>
                 <span class="syfe-pdfview-toolbar__status" data-pdf-status></span>
@@ -1773,7 +2086,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         busyText: string,
         mutate: (doc: PDFDocument) => Promise<{targetPage: number; label: string}>,
     ) => {
-        if (undoBusy) return;
+        if (undoBusy || savingAnnotations) return;
         if (!pdfLibAvailable || !pdfLibDoc) {
             showMessage("当前 PDF 无法修改页面（可能已加密或损坏）", 2800, "error");
             return;
@@ -1783,6 +2096,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         updateToolbarState(busyText);
         const beforePage = state.page;
         let beforeBytes: Uint8Array | null = null;
+        let changed = false;
         try {
             beforeBytes = new Uint8Array(await savePdfDocument(doc));
             const result = await mutate(doc);
@@ -1797,6 +2111,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             }];
             redoStack = [];
             await reloadFromBytes(afterBytes, result.targetPage);
+            changed = true;
             showMessage(result.label, 2200, "info");
         } catch (err: any) {
             if (beforeBytes) {
@@ -1808,6 +2123,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         } finally {
             undoBusy = false;
             updateToolbarState();
+            if (changed) scheduleAutoSave(600);
         }
     };
 
@@ -1863,8 +2179,10 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             undoBusy = true;
             redoStack.push(action);
             updateToolbarState("正在撤销…");
+            let changed = false;
             try {
                 await reloadFromBytes(action.before, action.beforePage);
+                changed = true;
                 showMessage(`已撤销：${action.label}`, 1800, "info");
             } catch (err: any) {
                 redoStack.pop();
@@ -1873,6 +2191,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             } finally {
                 undoBusy = false;
                 updateToolbarState();
+                if (changed) scheduleAutoSave(600);
             }
             return;
         }
@@ -1881,6 +2200,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         else if (action.kind === "annot-delete") restoreAnnotation(action.annot);
         else if (action.kind === "annot-modify") applyAnnotationContents(action.id, action.beforeContents);
         updateToolbarState();
+        scheduleAutoSave();
         showMessage("已撤销标注修改", 1400, "info");
     };
 
@@ -1895,8 +2215,10 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             undoBusy = true;
             undoStack.push(action);
             updateToolbarState("正在重做…");
+            let changed = false;
             try {
                 await reloadFromBytes(action.after, action.afterPage);
+                changed = true;
                 showMessage(`已重做：${action.label}`, 1800, "info");
             } catch (err: any) {
                 undoStack.pop();
@@ -1905,6 +2227,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             } finally {
                 undoBusy = false;
                 updateToolbarState();
+                if (changed) scheduleAutoSave(600);
             }
             return;
         }
@@ -1913,6 +2236,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         else if (action.kind === "annot-delete") removeAnnotationById(action.annot.id);
         else if (action.kind === "annot-modify") applyAnnotationContents(action.id, action.afterContents);
         updateToolbarState();
+        scheduleAutoSave();
         showMessage("已重做标注修改", 1400, "info");
     };
 
