@@ -254,6 +254,7 @@ function sanitizeTask(t: any): Task | null {
                     ? Array.from(new Set<number>(t.recur.weekdays.map(Number).filter((n: number) => Number.isInteger(n) && n >= 0 && n <= 6))).sort((a, b) => a - b)
                     : undefined,
                 from: t.recur.from === "done" ? "done" : "due",
+                until: typeof t.recur.until === "string" && isValidKey(t.recur.until) ? t.recur.until : undefined,
             }
             : undefined,
         dependsOn: Array.isArray(t.dependsOn)
@@ -1171,12 +1172,14 @@ function spawnNextOccurrence(p: IPlannerPlugin, src: Task): void {
     // from=due :按原截止日顺延(原任务逾期也不会让后续全部跟着漂移)
     // from=done:按实际完成日
     const base = src.recur.from === "done" ? todayKey() : src.due;
+    const nextDue = nextRecurDate(src.recur, base);
+    if (src.recur.until && nextDue > src.recur.until) return;
     addTask(p, {
         ...src,
         id: undefined as any,
         status: "todo",
         doneAt: undefined,
-        due: nextRecurDate(src.recur, base),
+        due: nextDue,
         order: src.order,
         spentSec: 0,
         donePomodoros: 0,

@@ -38,6 +38,8 @@ import {RecurringItem, SavingsBucket} from "../types";
 import {generateFinanceInsights, parseExpenseWithAi} from "../planner-ai";
 import {collectMonthWorkEarnings} from "../task-pay";
 import {buildFinanceWorkbook, financeWorkbookFileName} from "../finance-excel";
+import {buildFinanceMonthReportMarkdown} from "../finance-report";
+import {createDocWithMd, lsNotebooks, postJSON, querySQL} from "../../api/file";
 
 let currentMonth = yearMonthOf(todayKey());
 let financeInsights: {month: string; text: string; usedAi: boolean} | null = null;
@@ -324,6 +326,7 @@ export function renderFinance(ctx: ViewCtx): void {
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export>导出 CSV</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export-xls title="多工作表 Excel（总览/明细/分类/每日/预算与储蓄/周期模板/工作计费）">导出 Excel</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-copy>复制月报</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export-note title="把本月财务月报保存为思源笔记并打开（已有同名月报会覆盖更新）">保存为笔记</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-insights>✨ AI 分析</button>
         </div>
 
@@ -749,35 +752,56 @@ function bindFinanceEvents(ctx: ViewCtx): void {
         showMessage(`已导出财务 Excel 月报（7 个工作表）`, 1800, "info");
     });
 
-    // 复制月报
-    q("[data-fin-copy]")?.addEventListener("click", () => {
+    // 复制月报 / 保存为笔记（共用 Markdown 月报）
+    const buildReport = () => {
         const finance = getFinance();
-        const monthWork = collectMonthWorkEarnings(getTasks(), getTimeLogs(), currentMonth);
+        const work = collectMonthWorkEarnings(getTasks(), getTimeLogs(), currentMonth);
         const entries = finance.entries.filter(e => e.date.startsWith(currentMonth));
-        const income = entries.filter(e => e.kind === "income").reduce((s, e) => s + e.amount, 0);
-        const expense = entries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
-        const budget = finance.budgets[currentMonth] || 0;
-        const byCat = new Map<string, number>();
-        for (const e of entries) {
-            if (e.kind === "expense") byCat.set(e.category, (byCat.get(e.category) || 0) + e.amount);
-        }
-        const lines = [
-            `# ${monthTitle(currentMonth)} 财务月报`,
-            "",
-            `- 收入：${fmtMoney(income)}`,
-            `- 支出：${fmtMoney(expense)}`,
-            `- 结余：${fmtMoney(income - expense)}`,
-            budget > 0 ? `- 预算：${fmtMoney(budget)}（${Math.round((expense / budget) * 100)}%）` : "",
-            monthWork.total > 0 || monthWork.expectedOpen > 0
-                ? `- 工作计费收入：${fmtMoney(monthWork.total)}（已完成 ${monthWork.doneCount} 项${monthWork.openCount ? `，待完成预计 ${fmtMoney(monthWork.expectedOpen)}` : ""}）`
-                : "",
-            "",
-            "## 支出分类",
-            ...[...byCat.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => `- ${name}：${fmtMoney(value)}`),
-        ].filter(Boolean);
-        void navigator.clipboard.writeText(lines.join("\n"))
+        return buildFinanceMonthReportMarkdown({
+            monthKey: currentMonth,
+            monthLabel: monthTitle(currentMonth),
+            finance,
+            monthEntries: entries,
+            work,
+        });
+    };
+    q("[data-fin-copy]")?.addEventListener("click", () => {
+        const md = buildReport();
+        void navigator.clipboard.writeText(md)
             .then(() => showMessage("已复制本月财务月报（Markdown）", 1800, "info"))
             .catch(() => showMessage("复制失败", 2200, "error"));
+    });
+    q("[data-fin-export-note]")?.addEventListener("click", () => {
+        void (async () => {
+            try {
+                const notebooks = await lsNotebooks();
+                const opened = (notebooks || []).filter(n => n && !n.closed);
+                const notebook = opened[0] || (notebooks || [])[0];
+                if (!notebook) {
+                    showMessage("没有可用笔记本，无法保存月报", 2600, "error");
+                    return;
+                }
+                const title = `${currentMonth} 财务月报`;
+                const md = buildReport();
+                const safeTitle = title.replace(/'/g, "''");
+                let docId = "";
+                try {
+                    const rows = await querySQL(`select id from blocks where type='d' and box='${notebook.id}' and content='${safeTitle}' limit 1`);
+                    docId = rows?.[0]?.id || "";
+                } catch {
+                    docId = "";
+                }
+                if (docId) {
+                    await postJSON("/api/block/updateBlock", {id: docId, dataType: "markdown", data: md});
+                } else {
+                    docId = await createDocWithMd(notebook.id, `/财务月报/${title}`, md);
+                }
+                window.open(`siyuan://blocks/${docId}`, "_blank");
+                showMessage(`已保存到笔记：${title}`, 2400, "info");
+            } catch (e) {
+                showMessage(`保存月报失败：${(e as Error)?.message || e}`, 3200, "error");
+            }
+        })();
     });
 
     // 初始余额

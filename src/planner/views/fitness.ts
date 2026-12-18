@@ -26,6 +26,7 @@ import {addMonths, todayKey, yearMonthOf} from "../dates";
 import {emptyState, escapeHTML} from "../ui-common";
 import {ExerciseKind, FitnessExercise, WeightEntry, WorkoutSession} from "../types";
 import {lineChartSVG, ringProgressSVG} from "../../utils/charts";
+import {openWorkoutScheduleDialog} from "../dialogs";
 import {generateWorkoutPlan} from "../planner-ai";
 
 let fitSplit: string | null = null;
@@ -258,6 +259,7 @@ export function renderFitness(ctx: ViewCtx): void {
                 <option value="4">每周 4 天</option>
             </select>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" id="fit-ai-plan" title="按目标生成训练计划（配置 AI 模型后由 AI 生成，否则使用本地模板）">✨ 生成训练计划</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" id="fit-plan-tasks" title="把当前训练计划排入任务中心：每个训练日一条每周循环任务，动作作为子步骤，到计划结束日自动停止">📅 排入任务</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fit-seed>载入示例动作</button>
         </div>
 
@@ -408,6 +410,9 @@ function bindFitnessEvents(ctx: ViewCtx): void {
         const added = seedSampleFitnessExercises(plugin);
         showMessage(added ? `已载入 ${added} 个示例动作` : "示例动作已经存在", 2200, "info");
         refresh();
+    });
+    q("#fit-plan-tasks")?.addEventListener("click", () => {
+        openWorkoutScheduleDialog(plugin);
     });
     q("#fit-ai-plan")?.addEventListener("click", () => {
         const btn = q("#fit-ai-plan") as HTMLButtonElement | null;
