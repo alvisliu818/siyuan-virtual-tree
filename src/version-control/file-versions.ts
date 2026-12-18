@@ -166,5 +166,19 @@ export function clearVersions(path: string): void {
     }
 }
 
+// 删除某文件历史里指定时间戳的版本，返回删除条数
+export function deleteVersions(path: string, times: number[]): number {
+    const list = cached.files[path];
+    if (!list || list.length === 0) return 0;
+    const selected = new Set(times.map(Number));
+    const kept = list.filter(v => !selected.has(v.time));
+    const removed = list.length - kept.length;
+    if (removed <= 0) return 0;
+    if (kept.length > 0) cached.files[path] = kept;
+    else delete cached.files[path];
+    persist();
+    return removed;
+}
+
 // 供类型检查:与 Plugin 的 loadData/saveData 兼容
 export type FileVersionsPlugin = Pick<Plugin, "loadData" | "saveData">;

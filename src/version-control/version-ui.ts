@@ -9,13 +9,13 @@
 // 「当前内容」或另一个版本,并排/内联两种视图;需要长时间比对时点
 // 「在页签中打开」,同样的选择会带进独立的比较页签(tabs/diff-tab.ts)。
 
-import {Dialog, showMessage} from "siyuan";
+import {Dialog, confirm, showMessage} from "siyuan";
 import {basename, dirname, joinPath} from "../utils/path";
 import {readDir, readTextFile} from "../api/file";
 import {conflictInfo, type ConflictFile} from "../utils/conflicts";
 import {openConflictMergeDialog} from "../components/conflict-merge-dialog";
 import {getModel} from "../editor/model-manager";
-import {FileVersion, getVersions, getVersionedPaths, clearVersions} from "./file-versions";
+import {FileVersion, getVersions, getVersionedPaths, clearVersions, deleteVersions} from "./file-versions";
 import {
     computeDiff,
     renderDiff,
@@ -67,11 +67,19 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     let gitHistory: GitFileHistory | null = null;
     let selectedGit = "";
     let gitPreview = "";
+    let bulkMode = false;
+    const bulkSel = new Set<number>();
 
     const dlg = new Dialog({
         title: `本地版本历史 · ${basename(path)}`,
         content: `<div class="b3-dialog__content syfe-ver" style="display:flex;flex-direction:column;height:100%;gap:8px;padding:12px 16px;box-sizing:border-box;">
     <div class="syfe-ver__hint">每次保存时自动保留修改前的内容(最新 ${versions.length} 条)。恢复会写进编辑器但<b>不自动落盘</b>,确认无误后再保存；差异比较可在左/右下拉任选两个版本（或当前内容）。同目录冲突副本与 Git 历史也会列在左侧，可预览后合并 / 恢复。</div>
+    <div class="syfe-ver__bulkbar" id="syfe-ver-bulkbar" style="display:none;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span id="syfe-ver-bulkinfo">已选 0 条</span>
+        <button class="b3-button b3-button--text" id="syfe-ver-selectall" type="button">全选</button>
+        <button class="b3-button b3-button--text" id="syfe-ver-unselect" type="button">取消全选</button>
+        <button class="b3-button b3-button--outline" id="syfe-ver-bulkdel" type="button">删除所选</button>
+    </div>
     <div class="syfe-ver__body" style="display:flex;flex:1;min-height:0;gap:8px;">
         <div class="syfe-ver__left">
             <div id="syfe-ver-list" class="syfe-ver__list"></div>
@@ -102,6 +110,7 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     </div>
     <div class="syfe-ver__footer">
         <button class="b3-button b3-button--cancel" id="syfe-ver-close">关闭</button>
+        <button class="b3-button b3-button--text" id="syfe-ver-bulkbtn">批量删除…</button>
         <button class="b3-button b3-button--text" id="syfe-ver-clear">清空历史</button>
         <button class="b3-button b3-button--outline" id="syfe-ver-open-tab">在页签中打开比较</button>
         <button class="b3-button b3-button--outline" id="syfe-ver-restore">恢复所选版本</button>
@@ -123,6 +132,10 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     const modeBtn = dlg.element.querySelector("#syfe-ver-mode") as HTMLElement;
     const onlyChk = dlg.element.querySelector("#syfe-ver-only") as HTMLInputElement;
     const statsEl = dlg.element.querySelector("#syfe-ver-stats") as HTMLElement;
+    const bulkBarEl = dlg.element.querySelector("#syfe-ver-bulkbar") as HTMLElement;
+    const bulkInfoEl = dlg.element.querySelector("#syfe-ver-bulkinfo") as HTMLElement;
+    const bulkBtn = dlg.element.querySelector("#syfe-ver-bulkbtn") as HTMLButtonElement;
+    const bulkDelBtn = dlg.element.querySelector("#syfe-ver-bulkdel") as HTMLButtonElement;
 
     const renderConflictList = () => {
         if (!conflicts.length) {
@@ -159,18 +172,30 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
             </div>`).join("");
     };
 
+    const updateBulkBar = () => {
+        bulkBarEl.style.display = bulkMode ? "flex" : "none";
+        bulkBtn.textContent = bulkMode ? "退出批量" : "批量删除…";
+        bulkInfoEl.textContent = `已选 ${bulkSel.size} 条`;
+        bulkDelBtn.textContent = `删除所选${bulkSel.size ? `（${bulkSel.size}）` : ""}`;
+        (bulkDelBtn as HTMLButtonElement).disabled = bulkSel.size === 0;
+    };
+
     const renderList = () => {
         if (versions.length === 0) {
             listEl.innerHTML = `<div class="syfe-ver__empty">暂无历史版本。编辑并保存一次后,这里会出现修改前的内容。</div>`;
         } else {
             listEl.innerHTML = versions.map((v, i) => `
-            <div class="syfe-ver-item${i === selected && !selectedConflict && !selectedGit ? " syfe-ver-item--on" : ""}" data-idx="${i}">
-                <div>${fmtTime(v.time)}</div>
-                <div class="syfe-ver-item__size">${fmtSize(v.size)}</div>
+            <div class="syfe-ver-item${i === selected && !selectedConflict && !selectedGit && !bulkMode ? " syfe-ver-item--on" : ""}${bulkSel.has(v.time) ? " is-bulk-selected" : ""}" data-idx="${i}" data-time="${v.time}" style="display:flex;align-items:center;gap:8px;">
+                ${bulkMode ? `<input type="checkbox" class="syfe-ver__bulkchk" data-bulk-time="${v.time}"${bulkSel.has(v.time) ? " checked" : ""} />` : ""}
+                <div style="flex:1;min-width:0;">
+                    <div>${fmtTime(v.time)}</div>
+                    <div class="syfe-ver-item__size">${fmtSize(v.size)}</div>
+                </div>
             </div>`).join("");
         }
         renderConflictList();
         renderGitList();
+        updateBulkBar();
     };
 
     const renderPreview = () => {
@@ -247,6 +272,14 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     listEl.addEventListener("click", (e: MouseEvent) => {
         const item = (e.target as HTMLElement).closest(".syfe-ver-item") as HTMLElement | null;
         if (!item) return;
+        if (bulkMode) {
+            const time = Number(item.dataset.time);
+            if (!Number.isFinite(time)) return;
+            if (bulkSel.has(time)) bulkSel.delete(time);
+            else bulkSel.add(time);
+            renderList();
+            return;
+        }
         selected = parseInt(item.dataset.idx || "0", 10);
         selectedConflict = "";
         conflictText = "";
@@ -403,10 +436,53 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         openDiffTab(plugin, path, l, r, mode);
     });
 
+    (dlg.element.querySelector("#syfe-ver-bulkbtn") as HTMLButtonElement).addEventListener("click", () => {
+        bulkMode = !bulkMode;
+        bulkSel.clear();
+        renderList();
+    });
+    (dlg.element.querySelector("#syfe-ver-selectall") as HTMLButtonElement).addEventListener("click", () => {
+        for (const v of versions) bulkSel.add(v.time);
+        renderList();
+    });
+    (dlg.element.querySelector("#syfe-ver-unselect") as HTMLButtonElement).addEventListener("click", () => {
+        bulkSel.clear();
+        renderList();
+    });
+    bulkDelBtn.addEventListener("click", () => {
+        if (bulkSel.size === 0) {
+            showMessage("请先勾选要删除的历史版本", 2500, "info");
+            return;
+        }
+        const times = Array.from(bulkSel);
+        confirm("删除历史版本", `确定删除所选的 ${times.length} 条历史版本吗？操作不可恢复。`, () => {
+            const removed = deleteVersions(path, times);
+            versions = getVersions(path);
+            bulkSel.clear();
+            if (selected >= versions.length) selected = -1;
+            if (versions.length === 0) {
+                selected = -1;
+                bulkMode = false;
+                leftId = "current";
+                rightId = "current";
+            } else if (selected < 0) {
+                selected = 0;
+            }
+            diffToken = Symbol();
+            renderList();
+            renderPreview();
+            renderSelects();
+            if (view === "diff") void runDiff();
+            showMessage(`已删除 ${removed} 条历史版本`, 2500, "info");
+        });
+    });
+
     (dlg.element.querySelector("#syfe-ver-clear") as HTMLElement).addEventListener("click", () => {
         clearVersions(path);
         versions = [];
         selected = -1;
+        bulkSel.clear();
+        bulkMode = false;
         leftId = "current";
         rightId = "current";
         diffToken = Symbol();
@@ -521,71 +597,153 @@ export function openLocalVersionHistoryPanel(
         showVersionHistory(plugin, path, {initialView});
         return;
     }
-    const paths = getVersionedPaths(path, true);
-    if (paths.length === 0) {
+    const hasFolder = !!path;
+    const folderPaths = hasFolder ? getVersionedPaths(path, true) : [];
+    if (hasFolder && folderPaths.length === 0) {
         showMessage("该文件夹下暂无本地历史版本；编辑并保存文件后会自动生成。", 3500, "info");
         return;
     }
-    const folderName = basename(path) || path;
+    if (hasFolder && initialView === "diff" && folderPaths.length === 1) {
+        // 文件夹「比较本地版本」入口：只有一个有历史的文件时直接进比较
+        showVersionHistory(plugin, folderPaths[0], {initialView: "diff"});
+        return;
+    }
+    let scope: "folder" | "all" = hasFolder ? "folder" : "all";
     let keyword = "";
+    let bulkMode = false;
+    const selected = new Set<string>();
+    const folderName = basename(path) || path;
     const dlg = new Dialog({
-        title: `本地版本历史 · ${folderName}`,
+        title: hasFolder ? `本地版本历史 · ${folderName}` : "本地版本历史 · 全部文件",
         content: `<div class="b3-dialog__content syfe-ver" style="display:flex;flex-direction:column;gap:8px;padding:12px 16px;box-sizing:border-box;">
-            <div class="syfe-ver__hint">目录下共有 <b>${paths.length}</b> 个文件保留本地历史；点击行或「历史」查看单个文件版本，点「比较」可直接任选两个版本查看差异。</div>
-            <div style="display:flex;gap:8px;align-items:center;">
+            <div class="syfe-ver__hint" id="syfe-ver-panel-hint"></div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                ${hasFolder ? `<div class="syfe-ver__scope">
+                    <button class="b3-button b3-button--outline syfe-ver__scope-btn" data-scope="folder" type="button">当前文件夹</button>
+                    <button class="b3-button b3-button--outline syfe-ver__scope-btn" data-scope="all" type="button">全部文件</button>
+                </div>` : ""}
                 <input class="b3-text-field fn__flex-1" id="syfe-ver-folder-search" placeholder="按文件名/路径筛选…" />
-                <span class="syfe-ver__stats" id="syfe-ver-folder-count">${paths.length} 个文件</span>
+                <span class="syfe-ver__stats" id="syfe-ver-folder-count"></span>
+                <button class="b3-button b3-button--text" id="syfe-ver-folder-bulk" type="button">批量管理</button>
+            </div>
+            <div id="syfe-ver-folder-bulkbar" class="syfe-ver__bulkbar" style="display:none;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span id="syfe-ver-folder-bulkinfo">已选 0 个文件</span>
+                <button class="b3-button b3-button--text" id="syfe-ver-folder-selectall" type="button">全选当前</button>
+                <button class="b3-button b3-button--text" id="syfe-ver-folder-unselect" type="button">取消全选</button>
+                <button class="b3-button b3-button--outline" id="syfe-ver-folder-bulkdel" type="button">删除所选</button>
             </div>
             <div class="syfe-ver__list" id="syfe-ver-folder-list" style="max-height:52vh;overflow:auto;"></div>
         </div>`,
-        width: "720px",
-        height: "72vh",
+        width: "760px",
+        height: "74vh",
     });
+    const hintEl = dlg.element.querySelector("#syfe-ver-panel-hint") as HTMLElement;
     const listEl = dlg.element.querySelector("#syfe-ver-folder-list") as HTMLElement;
     const searchEl = dlg.element.querySelector("#syfe-ver-folder-search") as HTMLInputElement;
     const countEl = dlg.element.querySelector("#syfe-ver-folder-count") as HTMLElement;
-    const render = () => {
+    const bulkBtn = dlg.element.querySelector("#syfe-ver-folder-bulk") as HTMLButtonElement;
+    const bulkBar = dlg.element.querySelector("#syfe-ver-folder-bulkbar") as HTMLElement;
+    const bulkInfo = dlg.element.querySelector("#syfe-ver-folder-bulkinfo") as HTMLElement;
+    const bulkDel = dlg.element.querySelector("#syfe-ver-folder-bulkdel") as HTMLButtonElement;
+
+    const pathsForScope = (): string[] => scope === "all" ? getVersionedPaths() : getVersionedPaths(path, true);
+    const visibleRows = (): string[] => {
         const q = keyword.trim().toLowerCase();
-        const rows = paths.filter(p => !q || p.replace(/\\/g, "/").toLowerCase().includes(q));
-        countEl.textContent = `${rows.length} 个文件`;
+        return pathsForScope().filter(p => !q || p.replace(/\\/g, "/").toLowerCase().includes(q));
+    };
+    const render = () => {
+        const allPaths = pathsForScope();
+        const rows = visibleRows();
+        const totalVersions = rows.reduce((n, p) => n + getVersions(p).length, 0);
+        hintEl.innerHTML = scope === "folder"
+            ? `当前文件夹下共有 <b>${allPaths.length}</b> 个文件保留本地历史；点击行或「历史」查看单个文件版本，点「比较」可直接任选两个版本查看差异。`
+            : `全库共有 <b>${allPaths.length}</b> 个文件保留本地历史（当前筛选 ${rows.length} 个，<b>${totalVersions}</b> 条版本）；点击行或「历史」查看单个文件版本，或进入批量管理清空多个文件的历史。`;
+        countEl.textContent = `${rows.length} 个文件 · ${totalVersions} 条版本`;
+        dlg.element.querySelectorAll<HTMLElement>("[data-scope]").forEach(b => {
+            b.classList.toggle("is-on", b.dataset.scope === scope);
+        });
+        bulkBar.style.display = bulkMode ? "flex" : "none";
+        bulkBtn.textContent = bulkMode ? "退出批量" : "批量管理";
+        bulkInfo.textContent = `已选 ${selected.size} 个文件`;
+        bulkDel.textContent = `删除所选${selected.size ? `（${selected.size}）` : ""}`;
+        bulkDel.disabled = selected.size === 0;
         if (!rows.length) {
-            listEl.innerHTML = `<div class="syfe-ver__empty">没有匹配的文件</div>`;
+            listEl.innerHTML = `<div class="syfe-ver__empty">${allPaths.length ? "没有匹配的文件" : "全库暂无本地历史版本"}</div>`;
             return;
         }
         listEl.innerHTML = rows.map(p => {
             const vs = getVersions(p);
             const latest = vs[0]?.time || 0;
-            const rel = p.startsWith(path) ? p.slice(path.length).replace(/^[\\/]+/, "") : p;
-            return `<div class="syfe-ver-item" data-path="${escapeHTML(p)}" style="display:flex;align-items:center;gap:8px;cursor:default;">
+            const isUnderFolder = scope === "folder" && hasFolder && p.startsWith(path);
+            const rel = isUnderFolder ? p.slice(path.length).replace(/^[\\/]+/, "") : p;
+            return `<div class="syfe-ver-item${selected.has(p) ? " is-bulk-selected" : ""}" data-path="${escapeHTML(p)}" style="display:flex;align-items:center;gap:8px;cursor:${bulkMode ? "pointer" : "default"};">
+                ${bulkMode ? `<input type="checkbox" class="syfe-ver__bulkchk"${selected.has(p) ? " checked" : ""} />` : ""}
                 <div class="fn__flex-1" style="min-width:0;">
                     <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHTML(p)}">${escapeHTML(rel || basename(p))}</div>
                     <div class="syfe-ver-item__size">${vs.length} 个版本 · 最近 ${latest ? fmtTime(latest) : "—"}</div>
                 </div>
-                <button class="b3-button b3-button--outline" data-act="preview">历史</button>
-                <button class="b3-button b3-button--outline" data-act="diff">比较</button>
+                ${bulkMode ? "" : `<button class="b3-button b3-button--outline" data-act="preview" type="button">历史</button>
+                <button class="b3-button b3-button--outline" data-act="diff" type="button">比较</button>`}
             </div>`;
         }).join("");
     };
+
     searchEl.addEventListener("input", () => {
         keyword = searchEl.value;
         render();
+    });
+    dlg.element.querySelectorAll<HTMLElement>("[data-scope]").forEach(b => {
+        b.addEventListener("click", () => {
+            const next = b.dataset.scope === "all" ? "all" : "folder";
+            if (next === scope) return;
+            scope = next;
+            bulkMode = false;
+            selected.clear();
+            render();
+        });
+    });
+    bulkBtn.addEventListener("click", () => {
+        bulkMode = !bulkMode;
+        selected.clear();
+        render();
+    });
+    (dlg.element.querySelector("#syfe-ver-folder-selectall") as HTMLButtonElement).addEventListener("click", () => {
+        for (const p of visibleRows()) selected.add(p);
+        render();
+    });
+    (dlg.element.querySelector("#syfe-ver-folder-unselect") as HTMLButtonElement).addEventListener("click", () => {
+        selected.clear();
+        render();
+    });
+    bulkDel.addEventListener("click", () => {
+        if (selected.size === 0) {
+            showMessage("请先勾选要删除的文件", 2500, "info");
+            return;
+        }
+        const targets = Array.from(selected);
+        confirm("批量删除历史版本", `确定清空所选的 ${targets.length} 个文件的全部本地历史版本吗？操作不可恢复。`, () => {
+            for (const p of targets) clearVersions(p);
+            selected.clear();
+            bulkMode = false;
+            render();
+            showMessage(`已清空 ${targets.length} 个文件的历史版本`, 2500, "info");
+        });
     });
     listEl.addEventListener("click", (ev: MouseEvent) => {
         const row = (ev.target as HTMLElement).closest(".syfe-ver-item") as HTMLElement | null;
         if (!row?.dataset.path) return;
         const p = row.dataset.path;
+        if (bulkMode) {
+            ev.preventDefault();
+            if (selected.has(p)) selected.delete(p);
+            else selected.add(p);
+            render();
+            return;
+        }
         const btn = (ev.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
         const act = btn?.dataset.act || (initialView === "diff" ? "diff" : "preview");
         dlg.destroy();
         showVersionHistory(plugin, p, {initialView: act === "diff" ? "diff" : "preview"});
     });
-    if (initialView === "diff") {
-        // 文件夹「比较本地版本」入口：只有一个有历史的文件时直接进比较，多个则在上方列表选择
-        if (paths.length === 1) {
-            dlg.destroy();
-            showVersionHistory(plugin, paths[0], {initialView: "diff"});
-            return;
-        }
-    }
     render();
 }

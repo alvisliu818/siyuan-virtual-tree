@@ -22,6 +22,7 @@ import {renderNutrition} from "./views/nutrition";
 import {renderCockpit} from "./views/cockpit";
 import {renderStudies} from "./views/studies";
 import {disposeTimer} from "./timer";
+import {RECENTS_CHANGED_EVENT} from "../recent-files";
 
 export interface IPluginForPlannerTab extends IPlannerPlugin {
     app: any;
@@ -34,6 +35,7 @@ interface PlannerTabInstance {
     _bodyEl?: HTMLElement;
     _changedHandler?: () => void;
     _tickHandler?: () => void;
+    _recentsHandler?: () => void;
     _gotoHandler?: (e: Event) => void;
     _view?: ViewId;
 }
@@ -138,6 +140,15 @@ export function createPlannerTabConfig(plugin: IPluginForPlannerTab) {
             };
             window.addEventListener(TIMER_TICK_EVENT, this._tickHandler);
 
+            // 打开文件/文档后最近使用列表会更新；只刷新今日视图的「最近文件」区
+            this._recentsHandler = () => {
+                if (this._view !== "today" || !this._bodyEl) return;
+                requestAnimationFrame(() => {
+                    if (this._view === "today" && this._bodyEl) render(plugin, this._bodyEl, "today");
+                });
+            };
+            window.addEventListener(RECENTS_CHANGED_EVENT, this._recentsHandler);
+
             go(this._view);
         },
         resize() {
@@ -146,8 +157,10 @@ export function createPlannerTabConfig(plugin: IPluginForPlannerTab) {
         destroy(this: PlannerTabInstance) {
             if (this._changedHandler) window.removeEventListener(PLANNER_CHANGED_EVENT, this._changedHandler);
             if (this._tickHandler) window.removeEventListener(TIMER_TICK_EVENT, this._tickHandler);
+            if (this._recentsHandler) window.removeEventListener(RECENTS_CHANGED_EVENT, this._recentsHandler);
             this._changedHandler = undefined;
             this._tickHandler = undefined;
+            this._recentsHandler = undefined;
             this._bodyEl = undefined;
         },
     };

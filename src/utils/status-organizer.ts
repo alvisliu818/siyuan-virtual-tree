@@ -33,6 +33,7 @@ const KNOWN_LABELS: Record<string, string> = {
     counter: "字数统计",
     statusHelp: "帮助",
     syfeLanSync: "局域网同步",
+    syfeRuntime: "运行情况",
 };
 
 const SIDE_LABEL: Record<StatusSide, string> = {left: "左侧", right: "右侧"};
