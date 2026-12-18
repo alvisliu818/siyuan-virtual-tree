@@ -18,7 +18,28 @@ import {copyText} from "../components/file-tree";
 import {toPasteableUrl} from "../utils/system-path";
 import {buildFileRefMd, consumePendingRef, peekPendingRef, type FileRef} from "../utils/file-ref";
 import {loadMarks, upsertMark, removeMark, saveMarks, type MediaMark} from "../utils/media-marks";
-import {LoadedLyrics, loadLyricsForAudio, lyricsToVtt} from "../utils/lyrics";
+import {activeLyricIndex, LoadedLyrics, loadLyricsForAudio, lyricsToVtt} from "../utils/lyrics";
+import {parseAudioMetadata} from "../utils/audio-metadata";
+import {
+    adoptMediaOnClose,
+    floatMediaElement,
+    hasFloatingForTab,
+    hideFloatingController,
+    isMediaFloated,
+    isOwnedByFloating,
+    releaseFloatingForTab,
+    returnFloatingForTab,
+    showFloatingController,
+    consumeFloatingResume,
+    type FloatingOwner,
+} from "./media-floating";
+import {
+    loadMediaPrefs,
+    nextOrientation,
+    nextVideoRatio,
+    saveMediaPrefs,
+    type MediaPrefs,
+} from "../utils/media-prefs";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
@@ -56,6 +77,8 @@ interface MediaTabInstance {
     _disposables?: Array<() => void>;
     _backlink?: BacklinkPanel; // 反向链接面板(同目录切换时更新目标)
     _applyFileRef?: (ref: FileRef) => void; // 外部(链接点击)让已开的页签跳到某个时间点
+    _floatOwned?: boolean; // 当前 media 已移入悬浮播放器
+    _adoptForFloating?: () => boolean; // 关闭页签时若正在播放则交给悬浮播放器继续
 }
 
 // 可选倍速(循环切换)
@@ -159,6 +182,15 @@ export function createMediaTabConfig(plugin: IPluginForMediaTab) {
             player.load(path);
         },
         destroy(this: MediaTabInstance) {
+            // 播放中关闭页签：节点交给悬浮播放器继续播放，跳过 blob URL 释放
+            let adopted = false;
+            try {
+                adopted = this._adoptForFloating?.() === true;
+            } catch {
+                adopted = false;
+            }
+            this._adoptForFloating = undefined;
+            this._floatOwned = false;
             this._disposables?.forEach(d => {
                 try {
                     d();
@@ -167,7 +199,7 @@ export function createMediaTabConfig(plugin: IPluginForMediaTab) {
                 }
             });
             this._disposables = [];
-            releaseObjectUrl(this);
+            if (!adopted) releaseObjectUrl(this);
         },
     };
 }
@@ -207,9 +239,13 @@ interface PlayerDOM {
     abClearBtn: HTMLButtonElement;
     pipBtn: HTMLButtonElement;
     fullBtn: HTMLButtonElement;
+    floatBtn: HTMLButtonElement;
+    ratioBtn: HTMLButtonElement;
+    orientBtn: HTMLButtonElement;
     infoLabel: HTMLElement;
     viewport: HTMLElement;
     stage: HTMLElement;
+    lyricsEl: HTMLElement;
     prevBtn: HTMLButtonElement;
     nextBtn: HTMLButtonElement;
     marksEl: HTMLElement;
@@ -242,6 +278,9 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <button class="b3-button b3-button--text" data-action="ab-clear" title="清除 A-B 区间" disabled>×</button>
                 <button class="b3-button b3-button--text" data-action="pip" title="画中画 (P)">画中画</button>
                 <button class="b3-button b3-button--text" data-action="fullscreen" title="全屏 (F)">全屏</button>
+                <button class="b3-button b3-button--text" data-action="float" title="悬浮播放（切换/关闭页签不中断）">悬浮</button>
+                <button class="b3-button b3-button--text" data-action="ratio" title="视频画面比例（自动 / 4:3 / 16:9）">比例:自动</button>
+                <button class="b3-button b3-button--text" data-action="orient" title="视频画面方向（横屏 / 竖屏）">横屏</button>
                 <span class="syfe-media__sep"></span>
                 <button class="b3-button b3-button--text" data-action="copy" title="复制文件链接 (file://)">复制链接</button>
                 <button class="b3-button b3-button--text syfe-media__mark-add" data-action="mark">+ 时间戳</button>
@@ -254,6 +293,7 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
             <div class="syfe-media__viewport">
                 <div class="syfe-media__stage"><div class="syfe-media__hint">加载中...</div></div>
             </div>
+            <div class="syfe-media__lyrics" style="display:none"></div>
         </div>`;
 
     return {
@@ -269,9 +309,13 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
         abClearBtn: container.querySelector('[data-action="ab-clear"]') as HTMLButtonElement,
         pipBtn: container.querySelector('[data-action="pip"]') as HTMLButtonElement,
         fullBtn: container.querySelector('[data-action="fullscreen"]') as HTMLButtonElement,
+        floatBtn: container.querySelector('[data-action="float"]') as HTMLButtonElement,
+        ratioBtn: container.querySelector('[data-action="ratio"]') as HTMLButtonElement,
+        orientBtn: container.querySelector('[data-action="orient"]') as HTMLButtonElement,
         infoLabel: container.querySelector(".syfe-media__info") as HTMLElement,
         viewport: container.querySelector(".syfe-media__viewport") as HTMLElement,
         stage: container.querySelector(".syfe-media__stage") as HTMLElement,
+        lyricsEl: container.querySelector(".syfe-media__lyrics") as HTMLElement,
         prevBtn: container.querySelector('[data-action="prev"]') as HTMLButtonElement,
         nextBtn: container.querySelector('[data-action="next"]') as HTMLButtonElement,
         marksEl: container.querySelector(".syfe-media__marks") as HTMLElement,
@@ -300,13 +344,20 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     let loopA: number | null = null;
     let loopB: number | null = null;
     let abLoop = false;
-    // 同名字幕:转成 WebVTT 挂到 video 的原生字幕轨,全屏时也能显示
+    // 同名字幕:视频转 WebVTT 挂原生字幕轨；音频显示可滚动歌词面板
     let subtitleLyrics: LoadedLyrics | null = null;
     let subtitleOn = true;
     let subtitleTrack: TextTrack | null = null;
     let subtitleUrl = "";
+    let lyricsLines: LoadedLyrics["lines"] = [];
+    let activeLyricIdx = -1;
+    // 当前 media 元素(可能被移到悬浮播放器中)
+    let mediaEl: HTMLMediaElement | null = null;
+    // 播放偏好：结束行为 / 画面比例 / 画面方向
+    let prefs: MediaPrefs = loadMediaPrefs();
+    let floatPlaceholder: HTMLElement | null = null;
 
-    const currentMedia = () => dom.stage.querySelector("video, audio") as HTMLMediaElement | null;
+    const currentMedia = () => mediaEl;
 
     // ---- 自定义快捷键(设置面板「音视频播放器」可改) ----
     // 每次按键现读插件配置:设置保存后已打开的播放器无需重开即生效
@@ -338,6 +389,23 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         dom.infoLabel.textContent = parts.join(" · ");
     }
 
+    function applyVideoPrefs(): void {
+        const isVideo = kind === "video";
+        dom.ratioBtn.style.display = isVideo ? "" : "none";
+        dom.orientBtn.style.display = isVideo ? "" : "none";
+        dom.ratioBtn.textContent = `比例:${prefs.videoRatio === "auto" ? "自动" : prefs.videoRatio}`;
+        dom.orientBtn.textContent = prefs.orientation === "portrait" ? "竖屏" : "横屏";
+        dom.stage.classList.toggle("syfe-media__stage--portrait", isVideo && prefs.orientation === "portrait");
+        const media = mediaEl as HTMLVideoElement | null;
+        if (media && isVideo) {
+            media.style.aspectRatio = prefs.videoRatio === "auto" ? "" : prefs.videoRatio.replace(":", " / ");
+            media.style.objectFit = prefs.videoRatio === "auto" ? "" : "contain";
+            media.style.width = prefs.videoRatio === "auto" ? "" : "100%";
+            media.style.maxHeight = prefs.orientation === "portrait" ? "72vh" : "";
+            media.style.maxWidth = prefs.orientation === "portrait" && prefs.videoRatio !== "auto" ? "420px" : "";
+        }
+    }
+
     function syncToolbar(): void {
         const media = currentMedia();
         // 音频没有画面,画中画/全屏无意义
@@ -345,11 +413,17 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         dom.pipBtn.style.display = isVideo ? "" : "none";
         dom.fullBtn.style.display = isVideo ? "" : "none";
         dom.pipBtn.disabled = !isVideo || !(document as any).pictureInPictureEnabled;
+        const floated = !!tab._floatOwned || isMediaFloated(media);
+        dom.floatBtn.classList.toggle("syfe-media__btn--active", floated);
+        dom.floatBtn.textContent = floated ? "悬浮中" : "悬浮";
+        dom.floatBtn.title = floated ? "正在悬浮播放，点击页签内占位条可回到这里" : "悬浮播放（切换/关闭页签不中断）";
         if (media) {
             const rate = media.playbackRate || 1;
             dom.rateBtn.textContent = `${rate.toFixed(2).replace(/0$/, "").replace(/\.$/, "")}x`;
             dom.loopBtn.classList.toggle("syfe-media__btn--active", media.loop);
         }
+        dom.loopBtn.title = media?.loop ? "列表循环（点击改为播完暂停）" : "播完暂停（点击改为循环）";
+        applyVideoPrefs();
         dom.loopABtn.classList.toggle("syfe-media__btn--active", loopA !== null);
         dom.loopBBtn.classList.toggle("syfe-media__btn--active", loopB !== null);
         dom.loopABtn.title = loopA === null ? "把当前时间设为 A 点" : `A 点 ${formatDuration(loopA)}（点击重设）`;
@@ -364,17 +438,23 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     }
 
     function syncSubtitleButton(): void {
-        const has = kind === "video" && !!subtitleLyrics?.lines.length;
+        const has = !!subtitleLyrics?.lines.length;
         dom.subtitleBtn.disabled = !has;
         dom.subtitleBtn.classList.toggle("syfe-media__btn--active", has && subtitleOn);
+        const label = kind === "video" ? "字幕" : "歌词";
+        dom.subtitleBtn.textContent = label;
         dom.subtitleBtn.title = has
-            ? `${subtitleOn ? "隐藏" : "显示"}字幕（${subtitleLyrics!.format.toUpperCase()}）`
-            : kind === "video" ? "没有同名 .srt / .vtt / .lrc 字幕" : "音频字幕请在音乐库浮动播放器查看";
+            ? `${subtitleOn ? "隐藏" : "显示"}${label}（${subtitleLyrics!.format.toUpperCase()}${subtitleLyrics!.source === "embedded" ? " · 内嵌" : ""}）`
+            : kind === "video" ? "没有同名 .srt / .vtt / .lrc 字幕" : "没有同名 .lrc / .srt / .vtt 歌词，也未发现内嵌歌词";
     }
 
     function releaseSubtitle(): void {
         subtitleLyrics = null;
         subtitleTrack = null;
+        lyricsLines = [];
+        activeLyricIdx = -1;
+        dom.lyricsEl.style.display = "none";
+        dom.lyricsEl.innerHTML = "";
         if (subtitleUrl) {
             try {
                 URL.revokeObjectURL(subtitleUrl);
@@ -386,15 +466,70 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         syncSubtitleButton();
     }
 
-    async function loadSubtitle(media: HTMLVideoElement, target: string, loadSeq: number): Promise<void> {
+    function renderAudioLyrics(loaded: LoadedLyrics | null): void {
+        lyricsLines = loaded?.lines?.slice() || [];
+        activeLyricIdx = -1;
+        dom.lyricsEl.innerHTML = "";
+        if (!lyricsLines.length) {
+            dom.lyricsEl.style.display = "none";
+            dom.subtitleBtn.classList.remove("syfe-media__btn--active");
+            return;
+        }
+        const head = document.createElement("div");
+        head.className = "syfe-media__lyrics-head";
+        head.textContent = `歌词 · ${loaded!.format.toUpperCase()}${loaded!.source === "embedded" ? " · 内嵌" : ""} · ${lyricsLines.length} 句`;
+        const list = document.createElement("div");
+        list.className = "syfe-media__lyrics-list";
+        lyricsLines.forEach((line, i) => {
+            const row = document.createElement("button");
+            row.type = "button";
+            row.className = "syfe-media__lyrics-line";
+            row.dataset.index = String(i);
+            row.textContent = line.text || "♪";
+            row.addEventListener("click", () => seekTo(line.time, true));
+            list.appendChild(row);
+        });
+        dom.lyricsEl.append(head, list);
+        dom.lyricsEl.style.display = subtitleOn ? "" : "none";
+        syncSubtitleButton();
+    }
+
+    function updateLyricsHighlight(seconds: number): void {
+        if (!lyricsLines.length || kind !== "audio") return;
+        const idx = activeLyricIndex(lyricsLines, seconds);
+        if (idx === activeLyricIdx) return;
+        activeLyricIdx = idx;
+        const rows = dom.lyricsEl.querySelectorAll<HTMLElement>(".syfe-media__lyrics-line");
+        rows.forEach((row, i) => row.classList.toggle("is-active", i === idx));
+        if (idx >= 0 && subtitleOn) {
+            const active = rows[idx];
+            if (active) {
+                try {
+                    active.scrollIntoView({block: "nearest", behavior: "smooth"});
+                } catch {
+                    // 忽略
+                }
+            }
+        }
+    }
+
+    async function loadSubtitle(media: HTMLMediaElement, target: string, loadSeq: number, embeddedLyrics?: string): Promise<void> {
         let loaded: LoadedLyrics | null = null;
         try {
-            loaded = await loadLyricsForAudio(target);
+            loaded = await loadLyricsForAudio(target, embeddedLyrics);
         } catch {
             loaded = null;
         }
-        if (loadSeq !== loadEpoch || !loaded?.lines.length || kind !== "video") return;
+        if (loadSeq !== loadEpoch || !loaded?.lines.length) {
+            if (loadSeq === loadEpoch) syncSubtitleButton();
+            return;
+        }
         subtitleLyrics = loaded;
+        if (kind === "audio") {
+            renderAudioLyrics(loaded);
+            updateLyricsHighlight(media.currentTime || 0);
+            return;
+        }
         const vtt = lyricsToVtt(loaded.lines, Number.isFinite(media.duration) ? media.duration : 0);
         subtitleUrl = URL.createObjectURL(new Blob([vtt], {type: "text/vtt"}));
         const trackEl = document.createElement("track");
@@ -418,13 +553,116 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
 
     function toggleSubtitle(): void {
         if (!subtitleLyrics?.lines.length) {
-            showMessage(kind === "video" ? "没有同名 .srt / .vtt / .lrc 字幕" : "音频歌词请用右下角浮动播放器的「词」按钮", 3000, "info");
+            showMessage(kind === "video" ? "没有同名 .srt / .vtt / .lrc 字幕" : "没有同名 .lrc / .srt / .vtt 歌词，也未发现内嵌歌词", 3000, "info");
             return;
         }
         subtitleOn = !subtitleOn;
-        if (subtitleTrack) subtitleTrack.mode = subtitleOn ? "showing" : "hidden";
+        if (kind === "video" && subtitleTrack) subtitleTrack.mode = subtitleOn ? "showing" : "hidden";
+        if (kind === "audio") {
+            dom.lyricsEl.style.display = subtitleOn ? "" : "none";
+            if (subtitleOn && mediaEl) updateLyricsHighlight(mediaEl.currentTime || 0);
+        }
         syncSubtitleButton();
     }
+
+    // ---- 悬浮播放器 ----
+    function makeFloatOwner(): FloatingOwner {
+        const ownerPath = path;
+        return {
+            tab,
+            plugin,
+            path: ownerPath,
+            kind,
+            title: basename(ownerPath),
+            placeholderHost: dom.stage,
+            onRestored: () => {
+                tab._floatOwned = false;
+                if (floatPlaceholder) {
+                    try {
+                        floatPlaceholder.remove();
+                    } catch {
+                        // 忽略
+                    }
+                    floatPlaceholder = null;
+                }
+                dom.stage.querySelectorAll(".syfe-media__float-placeholder").forEach(el => el.remove());
+                dom.stage.classList.remove("syfe-media__stage--floating");
+                syncToolbar();
+                applyVideoPrefs();
+            },
+            onStop: () => {
+                tab._floatOwned = false;
+                if (tab._objectUrl) {
+                    try {
+                        URL.revokeObjectURL(tab._objectUrl);
+                    } catch {
+                        // 忽略
+                    }
+                    tab._objectUrl = undefined;
+                }
+            },
+            reopen: () => {
+                openMediaTab(plugin, ownerPath);
+            },
+        };
+    }
+
+    function startFloating(): void {
+        const media = currentMedia();
+        if (!media) {
+            showMessage("媒体尚未加载", 2000, "info");
+            return;
+        }
+        if (isMediaFloated(media) || tab._floatOwned) return;
+        const placeholder = document.createElement("div");
+        placeholder.className = "syfe-media__float-placeholder";
+        const title = document.createElement("div");
+        title.className = "syfe-media__float-placeholder__title";
+        title.textContent = `♪ 正在悬浮播放：${basename(path)}`;
+        const back = document.createElement("button");
+        back.type = "button";
+        back.className = "b3-button b3-button--outline";
+        back.textContent = "回到播放器";
+        back.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            returnFloatingForTab(tab);
+        });
+        placeholder.append(title, back);
+        dom.stage.appendChild(placeholder);
+        const ok = floatMediaElement(media, makeFloatOwner(), {placeholder});
+        if (ok) {
+            tab._floatOwned = true;
+            floatPlaceholder = placeholder;
+            dom.stage.classList.add("syfe-media__stage--floating");
+            syncToolbar();
+            showMessage("已切换为悬浮播放，切换或关闭页签不会中断", 2500, "info");
+        } else {
+            placeholder.remove();
+        }
+    }
+
+    // 关闭页签时把正在播放的媒体移入悬浮窗继续播放
+    tab._adoptForFloating = () => {
+        const media = mediaEl;
+        if (!media) return false;
+        if (isOwnedByFloating(media)) return true;
+        if (media.paused) return false;
+        return adoptMediaOnClose(media, makeFloatOwner());
+    };
+
+    // 页签切到后台且仍在播放时，右上角显示迷你控制条（回到页签自动收起）
+    const floatTimer = window.setInterval(() => {
+        const media = mediaEl;
+        if (!media || !media.isConnected) return;
+        if (tab._floatOwned || isMediaFloated(media)) return;
+        const visible = !!(dom.root.isConnected && dom.root.offsetParent !== null);
+        if (!visible && !media.paused) {
+            if (!hasFloatingForTab(tab)) showFloatingController(media, makeFloatOwner());
+        } else if (visible || media.paused) {
+            if (hasFloatingForTab(tab) && !isMediaFloated(media)) hideFloatingController(tab);
+        }
+    }, 500);
 
     // ---- 同目录切换 ----
     async function loadSiblings(target: string): Promise<void> {
@@ -469,6 +707,14 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     // ---- 加载媒体 ----
     async function load(target: string): Promise<void> {
         const loadSeq = ++loadEpoch;
+        // 切到别的文件前，先收掉属于本页签的悬浮窗（停止旧媒体并释放旧 URL）
+        if (hasFloatingForTab(tab)) {
+            releaseFloatingForTab(tab, {revoke: true});
+            tab._floatOwned = false;
+            floatPlaceholder = null;
+        }
+        dom.stage.classList.remove("syfe-media__stage--floating");
+        mediaEl = null;
         path = target;
         kind = getMediaKind(target) || "video";
         tab._path = target;
@@ -530,18 +776,60 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         loopA = null;
         loopB = null;
         abLoop = false;
+        // 音频内嵌歌词（ID3 USLT / FLAC LYRICS / MP4 ©lyr 等）；外部同名歌词优先
+        let embeddedLyrics: string | undefined;
+        if (kind === "audio") {
+            try {
+                const meta = parseAudioMetadata(new Uint8Array(buf));
+                if (meta.lyrics) embeddedLyrics = meta.lyrics;
+            } catch {
+                // 标签解析失败不影响播放
+            }
+        }
+        // 从悬浮播放器重新打开页签时恢复进度/倍速/音量
+        const resume = consumeFloatingResume(target);
 
         const media: HTMLMediaElement = document.createElement(kind === "audio" ? "audio" : "video");
         media.className = "syfe-media__el";
         media.controls = true;
         media.preload = "metadata";
-        media.playbackRate = PLAYBACK_RATES[rateIndex] ?? 1;
+        media.loop = prefs.endMode === "loop";
+        media.playbackRate = resume?.rate || (PLAYBACK_RATES[rateIndex] ?? 1);
+        if (resume) {
+            if (resume.volume !== undefined) media.volume = Math.max(0, Math.min(1, resume.volume));
+            media.muted = !!resume.muted;
+        }
         if (kind === "video") {
             (media as HTMLVideoElement).playsInline = true;
+        }
+        mediaEl = media;
+        if (resume) {
+            media.addEventListener("loadedmetadata", () => {
+                if (loadSeq !== loadEpoch) return;
+                try {
+                    if (resume.time > 0) media.currentTime = Math.max(0, Math.min(resume.time, Number.isFinite(media.duration) ? media.duration : resume.time));
+                } catch {
+                    // 忽略
+                }
+                media.playbackRate = resume.rate || 1;
+                media.volume = Math.max(0, Math.min(1, resume.volume));
+                media.muted = !!resume.muted;
+                if (!resume.paused) {
+                    void media.play().catch(() => {
+                        // 自动播放被拦截时保留暂停态
+                    });
+                }
+                updateLyricsHighlight(media.currentTime || 0);
+                syncToolbar();
+            }, {once: true});
         }
         media.addEventListener("loadedmetadata", () => {
             if (loadSeq !== loadEpoch) return;
             updateInfo();
+        });
+        media.addEventListener("timeupdate", () => {
+            if (loadSeq !== loadEpoch || kind !== "audio") return;
+            updateLyricsHighlight(media.currentTime || 0);
         });
         media.addEventListener("error", () => {
             if (loadSeq !== loadEpoch) return;
@@ -605,8 +893,8 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             dom.stage.appendChild(card);
         } else {
             dom.stage.appendChild(media);
-            void loadSubtitle(media as HTMLVideoElement, target, loadSeq);
         }
+        void loadSubtitle(media, target, loadSeq, embeddedLyrics);
         updateInfo();
         syncToolbar();
         refreshHotkeyTitles();
@@ -633,6 +921,20 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const media = currentMedia();
         if (!media) return;
         media.loop = !media.loop;
+        prefs.endMode = media.loop ? "loop" : "pause";
+        prefs = saveMediaPrefs(prefs);
+        syncToolbar();
+    }
+
+    function cycleRatio(): void {
+        prefs.videoRatio = nextVideoRatio(prefs.videoRatio);
+        prefs = saveMediaPrefs(prefs);
+        syncToolbar();
+    }
+
+    function cycleOrientation(): void {
+        prefs.orientation = nextOrientation(prefs.orientation);
+        prefs = saveMediaPrefs(prefs);
         syncToolbar();
     }
 
@@ -981,6 +1283,15 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             case "fullscreen":
                 toggleFullscreen();
                 break;
+            case "float":
+                startFloating();
+                break;
+            case "ratio":
+                cycleRatio();
+                break;
+            case "orient":
+                cycleOrientation();
+                break;
             case "copy":
                 void copyLink();
                 break;
@@ -1048,11 +1359,11 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 break;
             case "ArrowLeft":
                 e.preventDefault();
-                seek(-SEEK_STEP);
+                seek(-(e.shiftKey ? 1 : e.altKey ? 30 : SEEK_STEP));
                 break;
             case "ArrowRight":
                 e.preventDefault();
-                seek(SEEK_STEP);
+                seek(e.shiftKey ? 1 : e.altKey ? 30 : SEEK_STEP);
                 break;
             case "ArrowUp":
                 e.preventDefault();
@@ -1098,6 +1409,8 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     return {
         load,
         dispose() {
+            window.clearInterval(floatTimer);
+            hideFloatingController(tab);
             window.removeEventListener("keydown", onKeyDown, true);
             dom.toolbar.removeEventListener("click", onToolbarClick);
             dom.marksEl.removeEventListener("click", onMarksClick);

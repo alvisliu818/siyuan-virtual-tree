@@ -74,6 +74,8 @@ export interface Cm6MarkdownOptions {
      * 不传则图片语法只保留源码高亮。
      */
     resolveImageSrc?(src: string): Promise<string | null>;
+    /** 本地资源路径解析（相对笔记路径 → 工作空间真实路径），用于嵌入媒体同名歌词/字幕 */
+    resolveMediaPath?(src: string): string | null;
     /** 右键行号时复制该行链接(宿主用 buildFileRefMd 生成;与 Vditor 行号槽/Monaco 一致) */
     onCopyLine?(line: number): void;
     /** Ctrl/Cmd+Shift+L 插入双链:宿主弹文件选择器,选中后经 insertAtCursor 写入 */
@@ -1149,8 +1151,8 @@ export function createCm6MarkdownEditor(
             ...(opts.lmath ? [Prec.highest(cm6LmathPlots())] : []),
             // 媒体块只认 ```media / ```playlist，先于通用代码块接管
             ...(opts.mediaEmbed ? [
-                Prec.highest(cm6MediaPlaylist({resolveSrc: opts.resolveImageSrc})),
-                Prec.highest(cm6MediaEmbed({resolveSrc: opts.resolveImageSrc})),
+                Prec.highest(cm6MediaPlaylist({resolveSrc: opts.resolveImageSrc, resolvePath: opts.resolveMediaPath})),
+                Prec.highest(cm6MediaEmbed({resolveSrc: opts.resolveImageSrc, resolvePath: opts.resolveMediaPath})),
             ] : []),
             // Logseq 块标记/块引用：TODO 标记 + ((id)) 芯片 + {{embed ((id))}}
             ...(opts.logseqBlocks ? [Prec.highest(cm6LogseqBlocks({

@@ -13,6 +13,7 @@
 import {EditorState, StateField, type Extension, type Range} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
 import {parseMediaEmbedBlock, type MediaEmbedSpec} from "../utils/media-embed";
+import {attachMediaSubtitles, type MediaSubtitleHandle} from "../utils/media-subtitles";
 
 const OPEN_FENCE = /^\s*```\s*media\s*$/i;
 const CLOSE_FENCE = /^\s*```\s*$/;
@@ -73,10 +74,16 @@ function formatTime(seconds: number | undefined): string {
 interface MediaEmbedOptions {
     /** 本地媒体：把相对/绝对路径解析成可播放的 blob URL */
     resolveSrc?: (src: string) => Promise<string | null>;
+    /** 本地媒体：解析成工作空间真实路径（用于查找同名 .lrc/.srt/.vtt 字幕/歌词） */
+    resolvePath?: (src: string) => string | null;
 }
 
 class MediaEmbedWidget extends WidgetType {
-    constructor(readonly source: string, readonly resolveSrc?: MediaEmbedOptions["resolveSrc"]) {
+    constructor(
+        readonly source: string,
+        readonly resolveSrc?: MediaEmbedOptions["resolveSrc"],
+        readonly resolvePath?: MediaEmbedOptions["resolvePath"],
+    ) {
         super();
     }
 
@@ -151,6 +158,42 @@ class MediaEmbedWidget extends WidgetType {
         head.appendChild(open);
         wrap.appendChild(head);
 
+        let subtitleHandle: MediaSubtitleHandle | null = null;
+        let subtitleBtn: HTMLButtonElement | null = null;
+        const mountSubtitles = (media: HTMLMediaElement, target: string) => {
+            void attachMediaSubtitles(media, target, {captionHost: wrap}).then((handle) => {
+                if (!handle || !media.isConnected) return;
+                subtitleHandle = handle;
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "syfe-media-embed__subs";
+                btn.textContent = "字幕";
+                btn.title = `${handle.format.toUpperCase()}${handle.source === "embedded" ? " · 内嵌" : ""}（点击显隐）`;
+                btn.addEventListener("mousedown", (e) => e.preventDefault());
+                btn.addEventListener("click", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const on = subtitleHandle?.toggle();
+                    btn.classList.toggle("is-on", on !== false);
+                });
+                btn.classList.add("is-on");
+                subtitleBtn = btn;
+                head.insertBefore(btn, open);
+            });
+        };
+        const rangeEnded = (media: HTMLMediaElement) => {
+            if (spec.end === undefined || media.currentTime < spec.end) return;
+            if (spec.loop && spec.start !== undefined) {
+                try {
+                    media.currentTime = Math.min(spec.start, Math.max(0, (Number.isFinite(media.duration) ? media.duration : spec.start) - 0.05));
+                } catch {
+                    // 忽略
+                }
+                if (media.paused) void media.play().catch(() => {});
+            } else {
+                media.pause();
+            }
+        };
         const stage = document.createElement("div");
         stage.className = "syfe-media-embed__stage";
         stage.style.height = `${spec.kind === "audio" ? 64 : spec.kind === "link" ? 72 : spec.height}px`;
@@ -180,12 +223,12 @@ class MediaEmbedWidget extends WidgetType {
                     }
                 }
             });
-            video.addEventListener("timeupdate", () => {
-                if (spec.end !== undefined && video.currentTime >= spec.end) {
-                    video.pause();
-                }
-            });
+            video.addEventListener("timeupdate", () => rangeEnded(video));
             stage.appendChild(video);
+            if (spec.local) {
+                const target = this.resolvePath?.(spec.url) || spec.url;
+                mountSubtitles(video, target);
+            }
         } else if (spec.kind === "audio") {
             const audio = document.createElement("audio");
             audio.className = "syfe-media-embed__media";
@@ -201,12 +244,12 @@ class MediaEmbedWidget extends WidgetType {
                     }
                 }
             });
-            audio.addEventListener("timeupdate", () => {
-                if (spec.end !== undefined && audio.currentTime >= spec.end) {
-                    audio.pause();
-                }
-            });
+            audio.addEventListener("timeupdate", () => rangeEnded(audio));
             stage.appendChild(audio);
+            if (spec.local) {
+                const target = this.resolvePath?.(spec.url) || spec.url;
+                mountSubtitles(audio, target);
+            }
         } else {
             stage.classList.add("syfe-media-embed__stage--link");
             const link = document.createElement("a");
@@ -222,7 +265,6 @@ class MediaEmbedWidget extends WidgetType {
             stage.appendChild(link);
         }
         wrap.appendChild(stage);
-
         const meta = document.createElement("div");
         meta.className = "syfe-media-embed__meta";
         const range = spec.start !== undefined
@@ -230,14 +272,22 @@ class MediaEmbedWidget extends WidgetType {
             : "";
         meta.textContent = range ? `${range}  ·  ${spec.url}` : spec.url;
         wrap.appendChild(meta);
-        (wrap as any).__syfeMediaEmbed = {video: stage.querySelector("video, audio")};
+        (wrap as any).__syfeMediaEmbed = {
+            video: stage.querySelector("video, audio"),
+            get subtitle() { return subtitleHandle; },
+        };
         return wrap;
     }
 
     destroy(dom: HTMLElement): void {
-        const media = (dom as any).__syfeMediaEmbed?.video as HTMLMediaElement | undefined;
+        const info = (dom as any).__syfeMediaEmbed;
         try {
-            media?.pause();
+            info?.subtitle?.dispose?.();
+        } catch {
+            // 忽略
+        }
+        try {
+            info?.video?.pause?.();
         } catch {
             // 忽略
         }
@@ -252,7 +302,7 @@ function buildDecorations(state: EditorState, opts: MediaEmbedOptions = {}): Dec
     const ranges: Array<Range<Decoration>> = [];
     for (const block of scanBlocks(state)) {
         ranges.push(Decoration.replace({
-            widget: new MediaEmbedWidget(block.source, opts.resolveSrc),
+            widget: new MediaEmbedWidget(block.source, opts.resolveSrc, opts.resolvePath),
             block: true,
         }).range(block.from, block.to));
     }

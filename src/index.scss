@@ -26952,3 +26952,99 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 @media (max-width: 720px) {
     .syfe-musiclib__size { display: none; }
 }
+
+/* 0.6.165 audio-player 悬浮播放器 / 媒体歌词 / 画面偏好 */
+.syfe-media__stage { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.syfe-media__stage--portrait { padding: 8px 0; }
+.syfe-media__stage .syfe-media__el { max-width: 100%; }
+.syfe-media__float-placeholder {
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    padding: 24px 16px; border: 1px dashed var(--b3-border-color);
+    border-radius: 8px; color: var(--b3-theme-on-surface); background: var(--b3-theme-surface);
+}
+.syfe-media__float-placeholder__title { font-size: 13px; opacity: .85; }
+.syfe-media__stage--floating > :not(.syfe-media__float-placeholder) { display: none !important; }
+.syfe-media__lyrics {
+    margin: 8px 12px 12px; border: 1px solid var(--b3-border-color);
+    border-radius: 8px; background: var(--b3-theme-surface); overflow: hidden;
+}
+.syfe-media__lyrics-head {
+    padding: 6px 10px; font-size: 12px; opacity: .7;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+.syfe-media__lyrics-list {
+    max-height: 36vh; overflow-y: auto; padding: 6px 4px;
+    display: flex; flex-direction: column; gap: 2px;
+}
+.syfe-media__lyrics-line {
+    display: block; width: 100%; text-align: left; border: 0; background: transparent;
+    color: var(--b3-theme-on-surface); opacity: .65; cursor: pointer;
+    padding: 6px 10px; border-radius: 6px; font-size: 13px; line-height: 1.45;
+    transition: background .12s ease, opacity .12s ease, color .12s ease;
+}
+.syfe-media__lyrics-line:hover { background: var(--b3-theme-surface-lighter); opacity: 1; }
+.syfe-media__lyrics-line.is-active {
+    color: var(--b3-theme-primary); opacity: 1; font-weight: 600;
+    background: var(--b3-theme-primary-lightest, rgba(127,127,127,.12));
+}
+.syfe-media-float {
+    position: fixed; top: 64px; right: 24px; width: 340px; max-width: calc(100vw - 16px);
+    z-index: 2600; display: none; flex-direction: column;
+    background: var(--b3-theme-surface, #fff); color: var(--b3-theme-on-surface, #222);
+    border: 1px solid var(--b3-border-color, rgba(0,0,0,.15)); border-radius: 12px;
+    box-shadow: 0 10px 32px rgba(0,0,0,.28); overflow: hidden;
+    font-size: 12px;
+}
+.syfe-media-float.is-visible { display: flex; }
+.syfe-media-float__head {
+    display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+    background: var(--b3-theme-surface-lighter, rgba(127,127,127,.12));
+    cursor: move; user-select: none;
+}
+.syfe-media-float__icon { flex: none; width: 20px; text-align: center; }
+.syfe-media-float__title {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-weight: 600;
+}
+.syfe-media-float__hbtn, .syfe-media-float__btn {
+    flex: none; border: 0; background: transparent; color: inherit; cursor: pointer;
+    border-radius: 6px; padding: 3px 6px; line-height: 1.2; font-size: 12px;
+}
+.syfe-media-float__hbtn:hover, .syfe-media-float__btn:hover { background: var(--b3-theme-surface, rgba(127,127,127,.18)); }
+.syfe-media-float__stage {
+    display: flex; align-items: center; justify-content: center; min-height: 54px;
+    max-height: 240px; background: #111; overflow: hidden;
+}
+.syfe-media-float--controller .syfe-media-float__stage { min-height: 44px; background: var(--b3-theme-surface-lighter, rgba(127,127,127,.12)); }
+.syfe-media-float__badge { padding: 10px 14px; font-size: 13px; color: #eee; opacity: .9; }
+.syfe-media-float--controller .syfe-media-float__badge { color: var(--b3-theme-on-surface); }
+.syfe-media-float__media {
+    display: block; width: 100%; max-height: 240px; object-fit: contain; background: #000;
+}
+.syfe-media-float__controls {
+    display: flex; align-items: center; gap: 4px; padding: 6px 8px; flex-wrap: wrap;
+}
+.syfe-media-float__toggle { min-width: 30px; font-size: 14px; }
+.syfe-media-float__seek { flex: 1 1 100px; min-width: 70px; height: 16px; accent-color: var(--b3-theme-primary, #4a8af4); }
+.syfe-media-float__time { flex: none; font-variant-numeric: tabular-nums; opacity: .8; white-space: nowrap; }
+.syfe-media-float.is-playing .syfe-media-float__toggle { color: var(--b3-theme-primary, #4a8af4); font-weight: 700; }
+@media (max-width: 720px) {
+    .syfe-media-float { top: auto; right: 8px; bottom: 56px; width: calc(100vw - 16px); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .syfe-media__lyrics-line { transition: none; }
+}
+
+/* 0.6.165 media-extended 嵌入媒体字幕/歌词条 */
+.syfe-media-caption {
+    margin: 6px 10px 0; padding: 6px 10px; border-radius: 6px;
+    font-size: 13px; line-height: 1.45; text-align: center;
+    color: var(--b3-theme-on-surface); background: var(--b3-theme-surface-lighter, rgba(127,127,127,.12));
+}
+.syfe-media-caption[hidden] { display: none; }
+.syfe-media-embed__subs {
+    flex: none; border: 1px solid var(--b3-border-color); background: transparent;
+    color: var(--b3-theme-on-surface); border-radius: 5px; padding: 1px 7px;
+    font-size: 11px; cursor: pointer; opacity: .6;
+}
+.syfe-media-embed__subs.is-on { opacity: 1; color: var(--b3-theme-primary); border-color: var(--b3-theme-primary); }

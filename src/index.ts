@@ -6017,6 +6017,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const insertHotkey = makeHotkeyInput();
         this.mediaHotkeyInsertInput = insertHotkey.input;
         addRow("media", "时间戳插入笔记快捷键", "按此键把当前时间戳的 Markdown 链接插入旁边可见笔记页签的光标处(分屏记笔记),没有可编辑笔记页签时复制到剪贴板。带修饰键的组合在笔记里打字时也可用;纯字母键在编辑器里让位给打字", insertHotkey.wrap);
+        const mediaFloatInfo = document.createElement("span");
+        mediaFloatInfo.style.opacity = ".7";
+        mediaFloatInfo.textContent = "默认启用";
+        addRow("media", "悬浮播放 / 歌词字幕 / 画面偏好", "媒体页签工具栏「悬浮」可把正在播放的音频/视频放入右上角可拖动悬浮窗（切换或关闭页签继续播放、可回到播放器）；切到后台播放时自动显示迷你控制条。音频支持同名 .lrc/.srt/.vtt 与内嵌歌词滚动高亮面板，视频支持同名字幕原生字幕轨、画面比例（自动/4:3/16:9）、横竖屏方向；循环模式与画面偏好会持久化，Shift+←/→ 步进 1 秒、Alt+←/→ 步进 30 秒。```media 与 ```playlist 块自动为本地音视频加载同名歌词/字幕条，```media 支持 loop: true 区间循环", mediaFloatInfo);
 
         // ---------- 新标签页 ----------
         this.newTabReplacePlusInput = document.createElement("input");
