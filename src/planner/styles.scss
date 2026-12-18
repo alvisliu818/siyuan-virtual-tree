@@ -4245,6 +4245,45 @@
 .syfe-proj__dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .syfe-proj__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* 自定义看板（Momentum worklife KanbanBoard） */
+.syfe-pl__kanbanbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.syfe-pl__kanbanbar .b3-select { max-width: 220px; }
+.syfe-pl__kanbanlabel { font-size: 12px; font-weight: 600; opacity: 0.8; }
+.syfe-pl__boardwrap { overflow-x: auto; padding-bottom: 4px; }
+.syfe-pl__boardwrap .syfe-pl__board { min-width: max-content; align-items: stretch; }
+.syfe-pl__boardcol { border-top: 3px solid var(--colcolor, var(--b3-theme-primary)); min-height: 120px; transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease; }
+.syfe-pl__boardcol.is-dragover { background: color-mix(in srgb, var(--b3-theme-primary) 10%, var(--b3-theme-surface)); border-color: var(--b3-theme-primary); box-shadow: inset 0 0 0 1px var(--b3-theme-primary); }
+.syfe-pl__boardcolicon { font-size: 13px; line-height: 1; }
+.syfe-pl__boardcolname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pl__boardfree { font-size: 10px; padding: 0 5px; border-radius: 7px; border: 1px dashed var(--b3-border-color); opacity: 0.85; white-space: nowrap; }
+.syfe-pl__boardcard[draggable="true"] { cursor: grab; }
+.syfe-pl__boardcard[draggable="true"]:active { cursor: grabbing; }
+.syfe-pl__boardcard.is-dragging { opacity: 0.45; }
+.syfe-pl__boardbody--inline { flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.syfe-pl__boardbody--inline .syfe-pl__boardcard { flex: 1 1 220px; min-width: 200px; }
+.syfe-pl__boardunassigned { margin-top: 10px; padding: 10px; border: 1px dashed var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, 0.03)); }
+.syfe-kb__badge { font-size: 10px; padding: 1px 6px; border-radius: 8px; background: var(--b3-theme-primary-light, #e5eeff); color: var(--b3-theme-primary, #4285f4); white-space: nowrap; }
+
+/* 自定义看板管理 / 编辑对话框 */
+.syfe-kb__list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.syfe-kb__row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--b3-border-color); border-radius: 8px; font-size: 12px; }
+.syfe-kb__icon { font-size: 15px; flex: none; }
+.syfe-kb__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-kb__builtin { font-size: 10px; padding: 1px 6px; border-radius: 8px; background: var(--b3-list-hover); opacity: 0.8; white-space: nowrap; }
+.syfe-kb__meta { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.syfe-kb__iconinput { width: 52px; text-align: center; flex: none; }
+.syfe-kb__cols { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.syfe-kb__colrow { border: 1px solid var(--b3-border-color); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.syfe-kb__colhead { display: flex; align-items: center; gap: 6px; }
+.syfe-kb__colicon { width: 44px; text-align: center; flex: none; }
+.syfe-kb__colbody { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.syfe-kb__chip { font-size: 11px; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--b3-border-color); background: transparent; color: inherit; cursor: pointer; }
+.syfe-kb__chip.is-active { background: var(--b3-theme-primary); color: var(--b3-theme-on-primary, #fff); border-color: var(--b3-theme-primary); }
+.syfe-kb__colors { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; }
+.syfe-kb__color { display: inline-block; width: 14px; height: 14px; border-radius: 50%; cursor: pointer; opacity: 0.65; border: 2px solid transparent; box-sizing: border-box; }
+.syfe-kb__color.is-active { opacity: 1; border-color: var(--b3-theme-on-surface, #333); }
+.syfe-kb__timer { font-size: 11px; display: flex; align-items: center; gap: 5px; opacity: 0.86; }
+
 /* ===== 日历周日程 ===== */
 .syfe-pl__weekwrap { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; }
 .syfe-pl__weektimes { flex: none; width: 46px; }

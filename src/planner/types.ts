@@ -152,6 +152,8 @@ export interface Task {
     overtimeStart?: number;
     /** 加班倍率（如 1.5） */
     overtimeMultiplier?: number;
+    /** 停放在无状态自由看板列中的列 id（Momentum worklife 自定义看板） */
+    kanbanColumnId?: string;
     order: number;
     createdAt: number;
     updatedAt: number;
@@ -174,6 +176,36 @@ export interface Project {
     color: string;
     icon: string;
     archived: boolean;
+    order: number;
+    createdAt: number;
+}
+
+/** 看板列定义（Momentum worklife 自定义看板）：statuses 为空即自由列，靠 Task.kanbanColumnId 停放 */
+export interface KanbanColumnDef {
+    id: string;
+    title: string;
+    icon: string;
+    color: string;
+    statuses: TaskStatus[];
+    /** 列包含 doing 时，拖入是否自动开始任务计时（缺省 true） */
+    autoStartTimer?: boolean;
+}
+
+/** 自定义看板各自记住的任务筛选快照 */
+export interface KanbanBoardFilters {
+    listId?: string;
+    projectId?: string;
+    status?: "open" | "all" | "done";
+    priority?: number;
+    goalId?: string;
+}
+
+export interface KanbanBoard {
+    id: string;
+    name: string;
+    icon: string;
+    columns: KanbanColumnDef[];
+    filters?: KanbanBoardFilters;
     order: number;
     createdAt: number;
 }
@@ -320,6 +352,8 @@ export interface PlannerSettings {
     calEndHour: number;
     /** 日历时间块每小时像素高度（28–120） */
     calHourHeight: number;
+    /** 默认打开的任务看板 id（"default" 为内置看板） */
+    defaultKanbanBoardId: string;
 }
 
 export type FinanceKind = "income" | "expense";
@@ -585,6 +619,7 @@ export interface PlannerData {
     tasks: Task[];
     lists: TaskList[];
     projects: Project[];
+    kanbanBoards: KanbanBoard[];
     timeLogs: TimeLog[];
     activeTaskTimer: ActiveTaskTimer | null;
     weight: WeightData;
@@ -628,6 +663,7 @@ export const DEFAULT_SETTINGS: PlannerSettings = {
     calStartHour: 8,
     calEndHour: 22,
     calHourHeight: 46,
+    defaultKanbanBoardId: "default",
 };
 
 /** 内置 Inbox 清单 = 界面上的「待办」 */
@@ -642,6 +678,7 @@ export function createDefaultData(): PlannerData {
         tasks: [],
         lists: [{id: INBOX_LIST_ID, name: "待办", color: "#4c8bff", icon: "📥", builtin: true, order: 0}],
         projects: [],
+        kanbanBoards: [],
         timeLogs: [],
         activeTaskTimer: null,
         weight: createDefaultWeightData(),

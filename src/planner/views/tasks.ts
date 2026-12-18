@@ -15,13 +15,18 @@ import {
     getGoals,
     getLists,
     getProjects,
+    getKanbanBoards,
     getProject,
+    getSettings,
     getTasks,
     getTimeLogs,
+    IPlannerPlugin,
     INBOX_LIST_ID,
     listName,
     openTasks,
     reorderTask,
+    saveKanbanBoardFilters,
+    setTaskKanbanColumn,
     setTaskStatus,
     startTaskTimer,
     stopTaskTimer,
@@ -29,10 +34,22 @@ import {
 } from "../store";
 import {bucketTasksByDue, taskSubtaskProgress} from "../stats";
 import {openListDialog, openProjectManagerDialog, openTaskDialog} from "../dialogs";
+import {openKanbanBoardDialog, openKanbanBoardManagerDialog} from "../kanban-dialogs";
+import {
+    DEFAULT_KANBAN_BOARD_ID,
+    KanbanBoardView,
+    getDefaultKanbanBoardView,
+    kanbanBoardToView,
+    kanbanColumnIsFree,
+    kanbanColumnLabel,
+    resolveKanbanDrop,
+    taskMatchesKanbanColumn,
+    unassignedKanbanTasks,
+} from "../kanban";
 import {addDays, daysLabel, todayKey, yearMonthOf} from "../dates";
 import {calculateTaskEarnings, collectMonthWorkEarnings, expectedTaskEarnings, taskHasBilling} from "../task-pay";
 import {barHTML, emptyState, escapeHTML} from "../ui-common";
-import {Task, TaskStatus} from "../types";
+import {KanbanBoard, KanbanColumnDef, Task, TaskStatus} from "../types";
 import {renderMdTasksView} from "./md-tasks";
 import {parseTaskQuickText} from "../planner-ai";
 import {findFreeSlot, fmtDuration, fmtHHMM, isTaskSlotOverdue, parseHHMM} from "../task-time";
@@ -61,10 +78,86 @@ function readFilters(container: HTMLElement, mode: TasksMode): Filters {
     };
 }
 
+interface ActiveKanbanBoard {
+    view: KanbanBoardView;
+    record: KanbanBoard | null;
+}
+
+function resolveActiveKanbanBoard(container: HTMLElement, boards: KanbanBoard[]): ActiveKanbanBoard {
+    const pref = getSettings().defaultKanbanBoardId || DEFAULT_KANBAN_BOARD_ID;
+    let id = container.dataset.kanbanBoard || "";
+    if (!id) {
+        id = pref === DEFAULT_KANBAN_BOARD_ID || boards.some(b => b.id === pref) ? pref : DEFAULT_KANBAN_BOARD_ID;
+        container.dataset.kanbanBoard = id;
+        container.dataset.kanbanApply = "1";
+    }
+    let record = id === DEFAULT_KANBAN_BOARD_ID ? null : (boards.find(b => b.id === id) || null);
+    if (id !== DEFAULT_KANBAN_BOARD_ID && !record) {
+        const fallback = pref === DEFAULT_KANBAN_BOARD_ID ? null : (boards.find(b => b.id === pref) || null);
+        if (fallback) {
+            record = fallback;
+            container.dataset.kanbanBoard = fallback.id;
+            container.dataset.kanbanApply = "1";
+        } else {
+            container.dataset.kanbanBoard = DEFAULT_KANBAN_BOARD_ID;
+            container.dataset.kanbanApply = "1";
+        }
+    }
+    return {
+        view: record ? kanbanBoardToView(record) : getDefaultKanbanBoardView(),
+        record,
+    };
+}
+
+function filterSnapshot(filters: Filters): NonNullable<KanbanBoard["filters"]> {
+    return {
+        listId: filters.listId || "",
+        projectId: filters.projectId || "",
+        status: filters.status,
+        priority: filters.priority || 0,
+        goalId: filters.goalId || "",
+    };
+}
+
+function applyBoardFilterSnapshot(filters: Filters, record: KanbanBoard | null): void {
+    const f = record?.filters;
+    filters.listId = f?.listId || "";
+    filters.projectId = f?.projectId || "";
+    filters.status = f?.status || "open";
+    filters.priority = Number(f?.priority) || 0;
+    filters.goalId = f?.goalId || "";
+}
+
+function applyKanbanDrop(plugin: IPlannerPlugin, taskId: string, col: KanbanColumnDef): void {
+    const task = getTaskSafe(taskId);
+    if (!task) return;
+    const plan = resolveKanbanDrop(task, col);
+    if (!plan.changed) return;
+    if (plan.status === null) {
+        setTaskKanbanColumn(plugin, taskId, plan.kanbanColumnId);
+        showMessage(`已移入「${kanbanColumnLabel(col)}」`, 1400, "info");
+        return;
+    }
+    const patch: Partial<Task> = {status: plan.status, kanbanColumnId: undefined};
+    patch.doneAt = plan.status === "done" ? (task.doneAt || Date.now()) : undefined;
+    updateTask(plugin, taskId, patch);
+    if (plan.autoStartTimer && getActiveTaskTimer()?.taskId !== taskId) {
+        const started = startTaskTimer(plugin, taskId);
+        showMessage(started ? `已移入「${kanbanColumnLabel(col)}」并开始计时` : `已移入「${kanbanColumnLabel(col)}」`, 1500, "info");
+    }
+}
+
 export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
     const {plugin, container} = ctx;
     const today = todayKey();
     const filters = readFilters(container, mode);
+    const allBoards = getKanbanBoards();
+    const activeBoard = mode === "tasks" && filters.view === "board"
+        ? resolveActiveKanbanBoard(container, allBoards) : null;
+    if (activeBoard && container.dataset.kanbanApply === "1") {
+        applyBoardFilterSnapshot(filters, activeBoard.record);
+        container.dataset.kanbanApply = "0";
+    }
     const all = getTasks();
 
     let rows = all;
@@ -141,7 +234,13 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
             <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-projects">管理项目</button>
             <button class="b3-button b3-button--text" id="syfe-pl-newtask">+ 新建任务</button>`;
         container2.appendChild(bar);
-        bar.addEventListener("change", () => renderTasks(ctx, mode));
+        bar.addEventListener("change", () => {
+            if (mode === "tasks" && container2.dataset.view === "board") {
+                const active = resolveActiveKanbanBoard(container2, getKanbanBoards());
+                if (active.record) saveKanbanBoardFilters(plugin, active.record.id, filterSnapshot(readFilters(container2, mode)));
+            }
+            renderTasks(ctx, mode);
+        });
         bar.addEventListener("click", (ev) => {
             const t = ev.target as HTMLElement;
             if (t.dataset.view) {
@@ -224,7 +323,7 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
     quick.appendChild(aiQuick);
     container2.appendChild(quick);
 
-    if (rows.length === 0 && !(mode === "tasks" && (filters.view === "matrix" || filters.view === "analytics"))) {
+    if (rows.length === 0 && !(mode === "tasks" && (filters.view === "matrix" || filters.view === "analytics" || filters.view === "board"))) {
         // 同 habits:innerHTML += 会洗掉快速录入框/工具栏的监听
         container2.insertAdjacentHTML("beforeend", emptyState(
             openCount === 0 ? "清单是空的" : "当前筛选下没有任务",
@@ -235,8 +334,8 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
 
     const body = document.createElement("div");
     body.className = "syfe-pl__taskarea";
-    if (mode === "tasks" && filters.view === "board") {
-        body.innerHTML = renderBoard(rows);
+    if (mode === "tasks" && filters.view === "board" && activeBoard) {
+        body.innerHTML = renderBoard(rows, activeBoard, allBoards, today);
     } else if (mode === "tasks" && filters.view === "matrix") {
         body.innerHTML = renderMatrix(rows, today);
     } else if (mode === "tasks" && filters.view === "analytics") {
@@ -257,11 +356,33 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
             }
             return;
         }
+        if (target.closest("#syfe-pl-board-new")) {
+            openKanbanBoardDialog(plugin, null, (newId) => {
+                if (newId) {
+                    container2.dataset.kanbanBoard = newId;
+                    container2.dataset.kanbanApply = "1";
+                }
+                renderTasks(ctx, mode);
+            });
+            return;
+        }
+        if (target.closest("#syfe-pl-board-manage")) {
+            openKanbanBoardManagerDialog(plugin, () => renderTasks(ctx, mode));
+            return;
+        }
         const row = target.closest("[data-id]") as HTMLElement | null;
         const id = row?.dataset.id;
         if (!id) return;
         const act = target.dataset.act;
-        if (act === "timer") {
+        if (act === "movecol") {
+            const colId = target.dataset.colId || (target.closest("[data-col-id]") as HTMLElement | null)?.dataset.colId || "";
+            if (colId) {
+                const activeNow = resolveActiveKanbanBoard(container2, getKanbanBoards());
+                const col = activeNow.view.columns.find(c => c.id === colId);
+                if (col) applyKanbanDrop(plugin, id, col);
+            }
+            renderTasks(ctx, mode);
+        } else if (act === "timer") {
             const active = getActiveTaskTimer();
             if (active?.taskId === id) {
                 const log = stopTaskTimer(plugin);
@@ -295,6 +416,70 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
             openTaskDialog(plugin, getTaskSafe(id), () => renderTasks(ctx, mode));
         }
     });
+
+    if (mode === "tasks" && filters.view === "board") {
+        body.addEventListener("change", (ev) => {
+            const sel = (ev.target as HTMLElement).closest("#syfe-pl-board-select") as HTMLSelectElement | null;
+            if (!sel) return;
+            container2.dataset.kanbanBoard = sel.value;
+            container2.dataset.kanbanApply = "1";
+            renderTasks(ctx, mode);
+        });
+        let dragTaskId: string | null = null;
+        const clearDragOver = () => {
+            body.querySelectorAll(".syfe-pl__boardcol.is-dragover").forEach(x => x.classList.remove("is-dragover"));
+        };
+        body.addEventListener("dragstart", (ev) => {
+            if ((ev.target as HTMLElement).closest("[data-act]")) {
+                ev.preventDefault();
+                return;
+            }
+            const card = (ev.target as HTMLElement).closest(".syfe-pl__boardcard[data-id]") as HTMLElement | null;
+            if (!card) return;
+            dragTaskId = card.dataset.id || null;
+            card.classList.add("is-dragging");
+            if ((ev as DragEvent).dataTransfer) {
+                (ev as DragEvent).dataTransfer!.effectAllowed = "move";
+                (ev as DragEvent).dataTransfer!.setData("text/plain", dragTaskId || "");
+            }
+        });
+        body.addEventListener("dragend", (ev) => {
+            const card = (ev.target as HTMLElement).closest(".syfe-pl__boardcard") as HTMLElement | null;
+            card?.classList.remove("is-dragging");
+            clearDragOver();
+            dragTaskId = null;
+        });
+        body.addEventListener("dragover", (ev) => {
+            const col = (ev.target as HTMLElement).closest("[data-board-col]") as HTMLElement | null;
+            if (!col) return;
+            ev.preventDefault();
+            if ((ev as DragEvent).dataTransfer) (ev as DragEvent).dataTransfer!.dropEffect = "move";
+            body.querySelectorAll(".syfe-pl__boardcol.is-dragover").forEach(x => {
+                if (x !== col) x.classList.remove("is-dragover");
+            });
+            col.classList.add("is-dragover");
+        });
+        body.addEventListener("dragleave", (ev) => {
+            const col = (ev.target as HTMLElement).closest("[data-board-col]") as HTMLElement | null;
+            if (!col) return;
+            const related = (ev as DragEvent).relatedTarget as Node | null;
+            if (!related || !col.contains(related)) col.classList.remove("is-dragover");
+        });
+        body.addEventListener("drop", (ev) => {
+            const colEl = (ev.target as HTMLElement).closest("[data-board-col]") as HTMLElement | null;
+            if (!colEl) return;
+            ev.preventDefault();
+            const taskId = (ev as DragEvent).dataTransfer?.getData("text/plain") || dragTaskId || "";
+            const colId = colEl.dataset.boardCol || "";
+            if (taskId && colId) {
+                const activeNow = resolveActiveKanbanBoard(container2, getKanbanBoards());
+                const col = activeNow.view.columns.find(c => c.id === colId);
+                if (col) applyKanbanDrop(plugin, taskId, col);
+            }
+            dragTaskId = null;
+            renderTasks(ctx, mode);
+        });
+    }
 }
 
 function getTaskSafe(id: string): Task | undefined {
@@ -391,24 +576,53 @@ function taskCardHTML(t: Task, mode: TasksMode): string {
 
 // ==== 看板视图 ====
 
-function renderBoard(rows: Task[]): string {
-    const cols: {key: TaskStatus; label: string}[] = [
-        {key: "todo", label: "待开始"},
-        {key: "doing", label: "进行中"},
-        {key: "done", label: "已完成"},
-    ];
-    return `<div class="syfe-pl__board">${cols.map(c => {
-        const list = rows.filter(t => t.status === c.key);
-        return `<div class="syfe-pl__boardcol">
+function renderBoard(rows: Task[], active: ActiveKanbanBoard, boards: KanbanBoard[], _today: string): string {
+    const view = active.view;
+    const columns = view.columns;
+    const defaultId = getSettings().defaultKanbanBoardId || DEFAULT_KANBAN_BOARD_ID;
+    const selectOptions = [
+        `<option value="${DEFAULT_KANBAN_BOARD_ID}"${view.id === DEFAULT_KANBAN_BOARD_ID ? " selected" : ""}>🗂 默认看板${defaultId === DEFAULT_KANBAN_BOARD_ID ? " ★" : ""}</option>`,
+        ...boards.map(b => `<option value="${escapeHTML(b.id)}"${view.id === b.id ? " selected" : ""}>${escapeHTML(b.icon || "🗂")} ${escapeHTML(b.name)}${defaultId === b.id ? " ★" : ""}</option>`),
+    ].join("");
+    const columnsHtml = columns.map(col => {
+        const list = rows.filter(t => taskMatchesKanbanColumn(t, col));
+        return `<div class="syfe-pl__boardcol${kanbanColumnIsFree(col) ? " is-free" : ""}" data-board-col="${escapeHTML(col.id)}" style="--colcolor:${escapeHTML(col.color || "#4c8bff")}">
             <div class="syfe-pl__boardhead">
-                <span>${escapeHTML(c.label)}</span>
+                <span class="syfe-pl__boardcolicon">${escapeHTML(col.icon || "📋")}</span>
+                <span class="syfe-pl__boardcolname">${escapeHTML(kanbanColumnLabel(col))}</span>
+                ${kanbanColumnIsFree(col) ? `<span class="syfe-pl__boardfree">自由列</span>` : ""}
+                <span class="fn__flex-1"></span>
                 <span class="syfe-pl__bucketcount">${list.length}</span>
             </div>
             <div class="syfe-pl__boardbody">
-                ${list.map(t => boardCardHTML(t, cols)).join("") || `<div class="syfe-pl__hintline syfe-pl__hintline--tiny">空</div>`}
+                ${list.map(t => boardCardHTML(t, columns, col.id)).join("") || `<div class="syfe-pl__hintline syfe-pl__hintline--tiny">空</div>`}
             </div>
         </div>`;
-    }).join("")}</div>`;
+    }).join("");
+    const unassigned = unassignedKanbanTasks(rows, columns);
+    const unassignedHtml = unassigned.length ? `<div class="syfe-pl__boardunassigned">
+        <div class="syfe-pl__boardhead">
+            <span>📦 未归入当前看板</span>
+            <span class="syfe-pl__bucketcount">${unassigned.length}</span>
+            <span class="syfe-pl__small">拖到上方任意列，或点卡片底部箭头移动</span>
+        </div>
+        <div class="syfe-pl__boardbody syfe-pl__boardbody--inline">
+            ${unassigned.map(t => boardCardHTML(t, columns, null)).join("")}
+        </div>
+    </div>` : "";
+    return `<div class="syfe-pl__kanbanbar">
+        <span class="syfe-pl__kanbanlabel">看板</span>
+        <select class="b3-select" id="syfe-pl-board-select" title="切换看板">${selectOptions}</select>
+        ${view.custom ? `<span class="syfe-kb__badge">自定义</span>` : ""}
+        <span class="syfe-pl__small">${view.custom ? "拖拽卡片到其他列，或点卡片底部箭头移动 · 每个自定义看板独立记住筛选" : "拖拽卡片到其他列，或点卡片底部箭头移动"}</span>
+        <span class="fn__flex-1"></span>
+        <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-board-new" type="button">+ 新建看板</button>
+        <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-board-manage" type="button">管理看板</button>
+    </div>
+    <div class="syfe-pl__boardwrap">
+        <div class="syfe-pl__board" style="grid-template-columns:repeat(${Math.max(columns.length, 1)},minmax(210px,1fr))">${columnsHtml}</div>
+    </div>
+    ${unassignedHtml}`;
 }
 
 // ==== 四象限（艾森豪威尔矩阵）视图 ====
@@ -440,7 +654,7 @@ function renderMatrix(rows: Task[], today: string): string {
     ${done.length ? `<div class="syfe-pl__small syfe-pl__matrixdone">已完成 ${done.length} 项未显示在象限中，可切回「列表」或「看板」查看。</div>` : ""}`;
 }
 
-function boardCardHTML(t: Task, cols: {key: TaskStatus; label: string}[]): string {
+function boardCardHTML(t: Task, cols: KanbanColumnDef[], currentColId: string | null): string {
     const today = todayKey();
     const overdue = t.status !== "done" && ((!!t.due && t.due < today) || isTaskSlotOverdue(t));
     const dueText = t.due ? (t.due === today ? "今天" : daysLabel(t.due)) : "";
@@ -448,9 +662,9 @@ function boardCardHTML(t: Task, cols: {key: TaskStatus; label: string}[]): strin
     const active = getActiveTaskTimer();
     const timing = active?.taskId === t.id;
     const slotText = t.scheduledTime ? `${t.scheduledTime}${t.endTime ? `–${t.endTime}` : ""}` : "";
-    const others = cols.filter(c => c.key !== t.status)
-        .map(c => `<span class="syfe-pl__move" data-act="status" data-status="${c.key}">→ ${escapeHTML(c.label)}</span>`).join("");
-    return `<div class="syfe-pl__boardcard${overdue ? " is-overdue" : ""}" data-id="${escapeHTML(t.id)}">
+    const others = cols.filter(c => c.id !== currentColId)
+        .map(c => `<span class="syfe-pl__move" data-act="movecol" data-col-id="${escapeHTML(c.id)}" data-status="${escapeHTML(c.statuses[0] || "")}" title="移到 ${escapeHTML(kanbanColumnLabel(c))}">→ ${escapeHTML(c.icon || "📋")} ${escapeHTML(kanbanColumnLabel(c))}</span>`).join("");
+    return `<div class="syfe-pl__boardcard${overdue ? " is-overdue" : ""}" data-id="${escapeHTML(t.id)}"${currentColId ? ` data-col="${escapeHTML(currentColId)}"` : ""} draggable="true">
         <div class="syfe-pl__cardtitle">${escapeHTML(t.title)}</div>
         <div class="syfe-pl__taskmeta">
             ${dueText ? `<span class="syfe-pl__tone syfe-pl__tone--${overdue ? "overdue" : "normal"}">${escapeHTML(dueText)}</span>` : ""}
