@@ -8074,12 +8074,12 @@ button.syfe-editor__arrow--exp:hover {
     }
 }
 
-/* ===== CM6 同步嵌入块(sync-embeds 最小只读版) ===== */
+/* ===== CM6 同步嵌入块（sync-embeds：可编辑实时同步 / 标题段 / 动态日期 / Callout） ===== */
 .syfe-sync-embeds {
     border: 1px solid var(--b3-border-color);
     border-radius: 6px;
     background: var(--b3-theme-surface-lighter, var(--b3-theme-surface));
-    padding: 4px 10px;
+    padding: 4px 10px 8px;
     cursor: default;
     user-select: none;
 }
@@ -8087,6 +8087,7 @@ button.syfe-editor__arrow--exp:hover {
 .syfe-sync-embeds__head {
     display: flex;
     align-items: center;
+    gap: 8px;
     padding: 4px 0;
     border-bottom: 1px solid var(--b3-border-color);
     font-size: 12px;
@@ -8098,15 +8099,81 @@ button.syfe-editor__arrow--exp:hover {
     color: var(--b3-theme-on-surface);
 }
 
+.syfe-sync-embeds__refresh,
+.syfe-sync-embed__mode,
+.syfe-sync-embed__open,
+.syfe-sync-embed__refresh,
+.syfe-sync-embed__fold {
+    border: 0;
+    background: transparent;
+    padding: 0 2px;
+    color: var(--b3-theme-primary);
+    font-size: 12px;
+    line-height: 1.6;
+    cursor: pointer;
+
+    &:hover {
+        text-decoration: underline;
+    }
+}
+
+.syfe-sync-embeds__refresh {
+    margin-left: auto;
+    color: var(--b3-theme-on-surface-light);
+}
+
 .syfe-sync-embeds__body {
-    padding: 4px 0 2px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--syfe-sync-gap, 16px);
+    padding: 6px 0 2px;
 }
 
 .syfe-sync-embed {
-    padding: 4px 0 8px;
+    padding: 2px 0 4px;
+    min-width: 0;
 
     & + & {
         border-top: 1px dashed var(--b3-border-color);
+        padding-top: 8px;
+    }
+
+    &.is-callout-style {
+        border: 1px solid var(--b3-border-color);
+        border-left: 3px solid var(--b3-theme-primary);
+        border-radius: 6px;
+        background: var(--b3-theme-background);
+        padding: 6px 10px 8px;
+
+        & + & {
+            margin-top: 8px;
+            border-top: 1px solid var(--b3-border-color);
+            padding-top: 6px;
+        }
+
+        .syfe-sync-embed__head {
+            position: sticky;
+            top: 0;
+            z-index: 2;
+            margin: 0 -2px 4px;
+            padding: 4px 2px 6px;
+            border-bottom: 1px solid var(--b3-border-color);
+            background: var(--b3-theme-background);
+        }
+
+        .syfe-sync-embed__label {
+            cursor: pointer;
+        }
+    }
+
+    &.is-collapsed {
+        .syfe-sync-embed__body {
+            display: none;
+        }
+
+        .syfe-sync-embed__fold {
+            transform: rotate(-90deg);
+        }
     }
 }
 
@@ -8114,10 +8181,18 @@ button.syfe-editor__arrow--exp:hover {
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
     padding: 2px 0 4px;
 }
 
+.syfe-sync-embed__fold {
+    flex: none;
+    color: var(--b3-theme-on-surface-light);
+    transition: transform .12s ease;
+}
+
 .syfe-sync-embed__label {
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -8126,34 +8201,253 @@ button.syfe-editor__arrow--exp:hover {
     color: var(--b3-theme-on-surface-light);
 }
 
-.syfe-sync-embed__open {
+.syfe-sync-embed__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
     margin-left: auto;
-    border: 0;
-    background: transparent;
-    padding: 0;
-    color: var(--b3-theme-primary);
-    font-size: 12px;
-    cursor: pointer;
 }
 
-.syfe-sync-embed__content {
-    max-height: 360px;
-    overflow: auto;
-    padding: 0 2px;
-    font-size: 14px;
-    color: var(--b3-theme-on-surface);
-    user-select: text;
-    /* Vditor 预览 HTML 在块标签之间带换行;继承 break-spaces 会把换行渲染成空白行 */
-    white-space: normal;
+.syfe-sync-embed__status {
+    flex: none;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
 
-    pre {
-        white-space: pre-wrap;
+    &.is-ok {
+        color: var(--b3-theme-on-surface-light);
+    }
+
+    &.is-warn {
+        color: var(--b3-theme-warning, #b58b00);
     }
 
     &.is-error {
         color: var(--b3-theme-error);
-        font-size: 13px;
     }
+}
+
+.syfe-sync-embed__body {
+    min-width: 0;
+}
+
+.syfe-sync-embed__props {
+    margin: 0 0 6px;
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-size: 12px;
+    user-select: text;
+
+    summary {
+        cursor: pointer;
+        color: var(--b3-theme-on-surface-light);
+    }
+
+    pre {
+        margin: 4px 0 0;
+        max-height: 160px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-family: var(--b3-font-family-code, monospace);
+        font-size: 12px;
+        color: var(--b3-theme-on-surface);
+    }
+}
+
+.syfe-sync-embed__editor-wrap {
+    min-width: 0;
+
+    &.is-error,
+    .syfe-sync-embed__error {
+        color: var(--b3-theme-error);
+        font-size: 13px;
+        user-select: text;
+    }
+}
+
+.syfe-sync-embed__editor {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    height: var(--syfe-sync-height, auto);
+    min-height: 96px;
+    max-height: var(--syfe-sync-max-height, 360px);
+    overflow: auto;
+    resize: vertical;
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 5px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-background, var(--b3-theme-on-surface));
+    font-family: var(--b3-font-family-code, "SFMono-Regular", Consolas, monospace);
+    font-size: 13px;
+    line-height: 1.65;
+    white-space: pre;
+    tab-size: 4;
+    outline: none;
+    user-select: text;
+    cursor: text;
+
+    &:focus {
+        border-color: var(--b3-theme-primary);
+        box-shadow: 0 0 0 1px var(--b3-theme-primary-light, var(--b3-theme-primary));
+    }
+}
+
+.syfe-sync-embed__preview {
+    box-sizing: border-box;
+    max-height: var(--syfe-sync-max-height, 360px);
+    overflow: auto;
+    padding: 4px 2px;
+    font-size: 14px;
+    line-height: 1.65;
+    color: var(--b3-theme-on-surface);
+    user-select: text;
+    /* Vditor 预览 HTML 在块标签之间带换行；继承 break-spaces 会把换行渲染成空白行 */
+    white-space: normal;
+
+    img {
+        max-width: 100%;
+    }
+
+    pre {
+        white-space: pre-wrap;
+        word-break: break-word;
+    }
+}
+
+.syfe-sync-embed__conflict {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0;
+    padding: 5px 8px;
+    border: 1px solid var(--b3-theme-warning, #b58b00);
+    border-radius: 4px;
+    background: var(--b3-theme-surface-lighter, var(--b3-theme-surface));
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+
+    button {
+        border: 1px solid var(--b3-border-color);
+        border-radius: 4px;
+        background: var(--b3-theme-background);
+        color: var(--b3-theme-on-surface);
+        font-size: 12px;
+        padding: 1px 7px;
+        cursor: pointer;
+
+        &:hover {
+            border-color: var(--b3-theme-primary);
+            color: var(--b3-theme-primary);
+        }
+    }
+}
+
+/* ===== scrolling 剩余滚动辅助能力 ===== */
+.syfe-md-tab .cm-editor {
+    position: relative;
+}
+
+.syfe-scroll-buttons {
+    position: absolute;
+    right: 14px;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    opacity: .55;
+    transition: opacity .15s ease;
+
+    &:hover {
+        opacity: 1;
+    }
+
+    &.is-top {
+        top: 12px;
+    }
+
+    &.is-bottom {
+        bottom: 16px;
+    }
+}
+
+.syfe-scroll-buttons__btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 50%;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    font-size: 14px;
+    line-height: 26px;
+    text-align: center;
+    cursor: pointer;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, .12);
+
+    &:hover {
+        color: var(--b3-theme-primary);
+        border-color: var(--b3-theme-primary);
+    }
+}
+
+html.syfe-scroll-line-length .syfe-md-tab .syfe-md__content > .cm-editor .cm-scroller {
+    justify-content: center;
+}
+
+html.syfe-scroll-line-length .syfe-md-tab .syfe-md__content > .cm-editor .cm-content {
+    max-width: var(--syfe-scroll-line-width, 760px) !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+}
+
+html.syfe-scrollbar-hidden * {
+    scrollbar-width: none !important;
+}
+
+html.syfe-scrollbar-hidden *::-webkit-scrollbar {
+    width: 0 !important;
+    height: 0 !important;
+    display: none !important;
+}
+
+html.syfe-scrollbar-auto * {
+    scrollbar-color: transparent transparent;
+}
+
+html.syfe-scrollbar-auto *:hover {
+    scrollbar-color: var(--b3-scroll-color, rgba(127, 127, 127, .4)) transparent;
+}
+
+html.syfe-scrollbar-auto *::-webkit-scrollbar-thumb {
+    background: transparent !important;
+}
+
+html.syfe-scrollbar-auto *:hover::-webkit-scrollbar-thumb {
+    background: var(--b3-scroll-color, rgba(127, 127, 127, .4)) !important;
+}
+
+html.syfe-scroll-tree-horizontal .syfe-tree__scroll {
+    overflow-x: auto !important;
+}
+
+html.syfe-scroll-tree-horizontal .syfe-tree__row {
+    width: max-content;
+    min-width: 100%;
+}
+
+html.syfe-scroll-tree-horizontal .syfe-tree__label {
+    overflow: visible;
+    text-overflow: clip;
 }
 
 /* ===== CM6 / Vditor 的 Excalidraw 嵌入预览 ===== */

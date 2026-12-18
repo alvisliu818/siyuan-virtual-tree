@@ -38,7 +38,9 @@ import {createEditorTabConfig, openFileTab} from "./tabs/editor-tab";
 import {createImageTabConfig, openImageTab} from "./tabs/image-tab";
 import {createOfficeTabConfig, openOfficeTab} from "./tabs/office-tab";
 import {createDocxPreviewTabConfig, openDocxPreviewTab} from "./tabs/docx-preview-tab";
-import {createMarkdownTabConfig, openMarkdownTab, insertMarkdownIntoVisibleTab, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
+import {createMarkdownTabConfig, openMarkdownTab, insertMarkdownIntoVisibleTab, getVisibleMarkdownSelection, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
+import {buildSyncEmbedSnippet, requestSyncEmbedsRefresh} from "./editor/cm6-sync-embeds";
+import {applyScrollingPreferences} from "./utils/scrolling-prefs";
 import {syncCm6StyleVars, getActiveCm6View} from "./editor/cm6-markdown";
 import {setGitLineAuthoringEnabled, toggleGitLineAuthoring} from "./editor/cm6-git-blame";
 import {
@@ -784,6 +786,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private codeEmbedsInput?: HTMLInputElement;
     private tracetimeBlocksInput?: HTMLInputElement;
     private cm6CenteredCursorInput?: HTMLInputElement;
+    private syncEmbedsEditableInput?: HTMLInputElement;
+    private syncEmbedsShowTitleInput?: HTMLInputElement;
+    private syncEmbedsCalloutInput?: HTMLInputElement;
+    private syncEmbedsCollapsePropsInput?: HTMLInputElement;
+    private syncEmbedsMaxHeightInput?: HTMLInputElement;
+    private syncEmbedsGapInput?: HTMLInputElement;
+    private syncEmbedsAutoRefreshInput?: HTMLInputElement;
+    private scrollingButtonsSelect?: HTMLSelectElement;
+    private scrollingReadingKeysInput?: HTMLInputElement;
+    private scrollingLineLengthEnabledInput?: HTMLInputElement;
+    private scrollingLineLengthInput?: HTMLInputElement;
+    private scrollingScrollbarModeSelect?: HTMLSelectElement;
+    private scrollingFileTreeHorizontalInput?: HTMLInputElement;
     private cm6FormatToolbarInput?: HTMLInputElement;
     private cm6GutterOpacityInput?: HTMLInputElement;
     private cm6HighlightActiveLineInput?: HTMLInputElement;
@@ -1042,6 +1057,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.applyVersionControlSettings();
         setTrashMode(this.config.deleteMode || "plugin");
         syncCm6StyleVars(this.config);
+        applyScrollingPreferences(this.config);
 
         this.addDockOnce(createRecentDockConfig(this as any));
         this.addDockOnce(createTagDockConfig(this as any));
@@ -1390,6 +1406,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 删除方式:onload 里是 DEFAULT_CONFIG 的默认值,onLayoutReady 会按磁盘配置补一次
         setTrashMode(this.config.deleteMode || "plugin");
         syncCm6StyleVars(this.config);
+        applyScrollingPreferences(this.config);
         // 接管思源文档内打开文件(open-asset/open-link 事件,配置热读,卸载时注销)
         this._unregisterDocOpenTakeover = registerDocOpenTakeover(this as any, () => ({
             mode: this.config.docOpenTakeover || "off",
@@ -2258,6 +2275,36 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openLinter",
             hotkey: "",
             callback: () => openLinterDialog(this as any),
+        });
+        const insertSyncBlock = (kind: "single" | "multi" | "date") => {
+            const selection = getVisibleMarkdownSelection(this as any);
+            const snippet = "\n\n" + buildSyncEmbedSnippet(kind, selection) + "\n\n";
+            if (!insertMarkdownIntoVisibleTab(this as any, snippet)) {
+                showMessage("请先打开可编辑的 Markdown 页签", 3000, "info");
+            }
+        };
+        this.addCommand({
+            langKey: "insertSyncEmbed",
+            hotkey: "",
+            callback: () => insertSyncBlock("single"),
+        });
+        this.addCommand({
+            langKey: "insertMultiSyncEmbed",
+            hotkey: "",
+            callback: () => insertSyncBlock("multi"),
+        });
+        this.addCommand({
+            langKey: "insertSyncEmbedDate",
+            hotkey: "",
+            callback: () => insertSyncBlock("date"),
+        });
+        this.addCommand({
+            langKey: "refreshSyncEmbeds",
+            hotkey: "",
+            callback: () => {
+                const count = requestSyncEmbedsRefresh();
+                showMessage(count ? `已刷新 ${count} 个同步嵌入` : "当前没有同步嵌入卡片", 2500, "info");
+            },
         });
         this.addCommand({
             langKey: "openPropertyBrowser",
@@ -3199,6 +3246,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 删除方式同理:以磁盘配置为准
         setTrashMode(this.config.deleteMode || "plugin");
         syncCm6StyleVars(this.config);
+        applyScrollingPreferences(this.config);
         // 关闭未保存行为跟随磁盘配置生效
         setCloseUnsavedAction(this.config.closeUnsavedAction);
         // 文档面包屑与习惯目标都依赖桌面页签/Protyle 注入,移动端跳过
@@ -5009,6 +5057,85 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.cm6CenteredCursorInput.type = "checkbox";
         this.cm6CenteredCursorInput.className = "b3-switch";
         addRow("openFiles", "CM6 居中光标", "Markdown 编辑器 = cm6 时生效:光标接近视口上下 1/4 区域时自动滚回视口中央(打字机模式);默认关闭,避免与手动滚动抢控制", this.cm6CenteredCursorInput);
+
+        // sync-embeds：实时编辑同步与卡片显示设置
+        this.syncEmbedsEditableInput = document.createElement("input");
+        this.syncEmbedsEditableInput.type = "checkbox";
+        this.syncEmbedsEditableInput.className = "b3-switch";
+        addRow("openFiles", "同步嵌入实时编辑", "Markdown 里的 ```sync 同步嵌入块：卡片内直接编辑目标笔记正文并防抖写回；支持整篇、#标题（含多级 H2#H3）、#^块引用、动态日期路径、属性折叠与冲突保护；阅读态仍只读预览", this.syncEmbedsEditableInput);
+
+        this.syncEmbedsShowTitleInput = document.createElement("input");
+        this.syncEmbedsShowTitleInput.type = "checkbox";
+        this.syncEmbedsShowTitleInput.className = "b3-switch";
+        addRow("openFiles", "同步嵌入显示标题", "每个嵌入卡片顶部显示内联标题（别名 / 文件名 › 标题）；关闭后只留操作按钮", this.syncEmbedsShowTitleInput);
+
+        this.syncEmbedsCalloutInput = document.createElement("input");
+        this.syncEmbedsCalloutInput.type = "checkbox";
+        this.syncEmbedsCalloutInput.className = "b3-switch";
+        addRow("openFiles", "同步嵌入默认 Callout 样式", "嵌入以吸顶标题 + 折叠按钮的 Callout 卡片样式显示；单项可在语法末尾用 {callout:true/false} 覆盖", this.syncEmbedsCalloutInput);
+
+        this.syncEmbedsCollapsePropsInput = document.createElement("input");
+        this.syncEmbedsCollapsePropsInput.type = "checkbox";
+        this.syncEmbedsCollapsePropsInput.className = "b3-switch";
+        addRow("openFiles", "同步嵌入默认折叠属性", "整篇嵌入时把 YAML frontmatter 放进「属性」折叠区，正文仍可直接编辑并写回原文件", this.syncEmbedsCollapsePropsInput);
+
+        this.syncEmbedsMaxHeightInput = document.createElement("input");
+        this.syncEmbedsMaxHeightInput.type = "text";
+        this.syncEmbedsMaxHeightInput.className = "b3-text-field";
+        this.syncEmbedsMaxHeightInput.style.width = "110px";
+        this.syncEmbedsMaxHeightInput.placeholder = "360px";
+        addRow("openFiles", "同步嵌入最大高度", "卡片内容最大高度（如 360px / 70vh / none）；单项可用 {maxHeight:...} 覆盖", this.syncEmbedsMaxHeightInput);
+
+        this.syncEmbedsGapInput = document.createElement("input");
+        this.syncEmbedsGapInput.type = "text";
+        this.syncEmbedsGapInput.className = "b3-text-field";
+        this.syncEmbedsGapInput.style.width = "110px";
+        this.syncEmbedsGapInput.placeholder = "16px";
+        addRow("openFiles", "同步嵌入卡片间距", "同一 sync 块内多个嵌入之间的垂直间距（如 16px）", this.syncEmbedsGapInput);
+
+        this.syncEmbedsAutoRefreshInput = document.createElement("input");
+        this.syncEmbedsAutoRefreshInput.type = "checkbox";
+        this.syncEmbedsAutoRefreshInput.className = "b3-switch";
+        addRow("openFiles", "同步嵌入自动刷新", "每 3 秒检查目标文件是否被外部修改；未处于编辑/未保存状态时自动刷新卡片，编辑中不会覆盖当前输入", this.syncEmbedsAutoRefreshInput);
+
+        // scrolling 剩余辅助能力
+        this.scrollingButtonsSelect = document.createElement("select");
+        this.scrollingButtonsSelect.className = "b3-select";
+        this.scrollingButtonsSelect.innerHTML = `
+            <option value="off">关闭</option>
+            <option value="top">顶部</option>
+            <option value="bottom">底部</option>`;
+        addRow("openFiles", "Markdown 滚动按钮", "Obsidian scrolling：在 Markdown 编辑/阅读页内显示「↑ 回顶 / ↓ 到底」浮动按钮，可选贴顶部或贴底部", this.scrollingButtonsSelect);
+
+        this.scrollingReadingKeysInput = document.createElement("input");
+        this.scrollingReadingKeysInput.type = "checkbox";
+        this.scrollingReadingKeysInput.className = "b3-switch";
+        addRow("openFiles", "阅读模式滚动快捷键", "Markdown 阅读态支持 j/k 单行、d/u 半页、g/G 顶/底（Vim 风格；输入框内不触发）", this.scrollingReadingKeysInput);
+
+        this.scrollingLineLengthEnabledInput = document.createElement("input");
+        this.scrollingLineLengthEnabledInput.type = "checkbox";
+        this.scrollingLineLengthEnabledInput.className = "b3-switch";
+        addRow("openFiles", "可读行宽限制", "开启后 Markdown CM6 正文限制最大行宽并居中，减少长行阅读疲劳；关闭恢复通栏", this.scrollingLineLengthEnabledInput);
+
+        this.scrollingLineLengthInput = document.createElement("input");
+        this.scrollingLineLengthInput.type = "text";
+        this.scrollingLineLengthInput.className = "b3-text-field";
+        this.scrollingLineLengthInput.style.width = "110px";
+        this.scrollingLineLengthInput.placeholder = "760px";
+        addRow("openFiles", "可读行宽数值", "支持 px / ch / % / rem / em / vw，如 760px、50ch、60%；非法值回退 760px", this.scrollingLineLengthInput);
+
+        this.scrollingScrollbarModeSelect = document.createElement("select");
+        this.scrollingScrollbarModeSelect.className = "b3-select";
+        this.scrollingScrollbarModeSelect.innerHTML = `
+            <option value="default">默认</option>
+            <option value="auto">悬停显示</option>
+            <option value="hidden">总是隐藏</option>`;
+        addRow("openFiles", "滚动条外观", "Obsidian scrolling：默认 / 悬停显示（不悬停时滑块透明）/ 总是隐藏（仍可滚动）", this.scrollingScrollbarModeSelect);
+
+        this.scrollingFileTreeHorizontalInput = document.createElement("input");
+        this.scrollingFileTreeHorizontalInput.type = "checkbox";
+        this.scrollingFileTreeHorizontalInput.className = "b3-switch";
+        addRow("openFiles", "文件树横向滚动", "虚拟文档树过长文件名不折行，可横向滚动查看完整路径", this.scrollingFileTreeHorizontalInput);
 
         // CM6 顶部格式工具条(editing-toolbar 最小版)
         this.cm6FormatToolbarInput = document.createElement("input");
@@ -6884,6 +7011,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.codeEmbedsInput) this.codeEmbedsInput.checked = this.config.codeEmbeds !== false;
         if (this.tracetimeBlocksInput) this.tracetimeBlocksInput.checked = this.config.tracetimeBlocks !== false;
         if (this.cm6CenteredCursorInput) this.cm6CenteredCursorInput.checked = this.config.cm6CenteredCursor === true;
+        if (this.syncEmbedsEditableInput) this.syncEmbedsEditableInput.checked = this.config.syncEmbedsEditable !== false;
+        if (this.syncEmbedsShowTitleInput) this.syncEmbedsShowTitleInput.checked = this.config.syncEmbedsShowTitle !== false;
+        if (this.syncEmbedsCalloutInput) this.syncEmbedsCalloutInput.checked = this.config.syncEmbedsCallout === true;
+        if (this.syncEmbedsCollapsePropsInput) this.syncEmbedsCollapsePropsInput.checked = this.config.syncEmbedsCollapseProps !== false;
+        if (this.syncEmbedsMaxHeightInput) this.syncEmbedsMaxHeightInput.value = this.config.syncEmbedsMaxHeight || "360px";
+        if (this.syncEmbedsGapInput) this.syncEmbedsGapInput.value = this.config.syncEmbedsGap || "16px";
+        if (this.syncEmbedsAutoRefreshInput) this.syncEmbedsAutoRefreshInput.checked = this.config.syncEmbedsAutoRefresh !== false;
+        if (this.scrollingButtonsSelect) this.scrollingButtonsSelect.value = this.config.scrollingButtonsPosition || "off";
+        if (this.scrollingReadingKeysInput) this.scrollingReadingKeysInput.checked = this.config.scrollingReadingKeys === true;
+        if (this.scrollingLineLengthEnabledInput) this.scrollingLineLengthEnabledInput.checked = this.config.scrollingLineLengthEnabled === true;
+        if (this.scrollingLineLengthInput) this.scrollingLineLengthInput.value = this.config.scrollingLineLength || "760px";
+        if (this.scrollingScrollbarModeSelect) this.scrollingScrollbarModeSelect.value = this.config.scrollingScrollbarMode || "default";
+        if (this.scrollingFileTreeHorizontalInput) this.scrollingFileTreeHorizontalInput.checked = this.config.scrollingFileTreeHorizontal === true;
         if (this.cm6FormatToolbarInput) this.cm6FormatToolbarInput.checked = this.config.cm6FormatToolbar === true;
         if (this.cm6GutterOpacityInput) this.cm6GutterOpacityInput.value = String(this.config.cm6GutterOpacity ?? 0.4);
         if (this.cm6HighlightActiveLineInput) this.cm6HighlightActiveLineInput.checked = this.config.cm6HighlightActiveLine === true;
@@ -7396,6 +7536,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             codeEmbeds: this.codeEmbedsInput?.checked ?? true,
             tracetimeBlocks: this.tracetimeBlocksInput?.checked ?? true,
             cm6CenteredCursor: this.cm6CenteredCursorInput?.checked ?? false,
+            syncEmbedsEditable: this.syncEmbedsEditableInput?.checked ?? this.config?.syncEmbedsEditable ?? true,
+            syncEmbedsShowTitle: this.syncEmbedsShowTitleInput?.checked ?? this.config?.syncEmbedsShowTitle ?? true,
+            syncEmbedsCallout: this.syncEmbedsCalloutInput?.checked ?? this.config?.syncEmbedsCallout ?? false,
+            syncEmbedsCollapseProps: this.syncEmbedsCollapsePropsInput?.checked ?? this.config?.syncEmbedsCollapseProps ?? true,
+            syncEmbedsMaxHeight: (this.syncEmbedsMaxHeightInput?.value ?? this.config?.syncEmbedsMaxHeight ?? "360px").trim() || "360px",
+            syncEmbedsGap: (this.syncEmbedsGapInput?.value ?? this.config?.syncEmbedsGap ?? "16px").trim() || "16px",
+            syncEmbedsAutoRefresh: this.syncEmbedsAutoRefreshInput?.checked ?? this.config?.syncEmbedsAutoRefresh ?? true,
+            scrollingButtonsPosition: (() => {
+                const v = this.scrollingButtonsSelect?.value ?? this.config?.scrollingButtonsPosition ?? "off";
+                return v === "top" || v === "bottom" ? v : "off";
+            })(),
+            scrollingReadingKeys: this.scrollingReadingKeysInput?.checked ?? this.config?.scrollingReadingKeys ?? false,
+            scrollingLineLengthEnabled: this.scrollingLineLengthEnabledInput?.checked ?? this.config?.scrollingLineLengthEnabled ?? false,
+            scrollingLineLength: (this.scrollingLineLengthInput?.value ?? this.config?.scrollingLineLength ?? "760px").trim() || "760px",
+            scrollingScrollbarMode: (() => {
+                const v = this.scrollingScrollbarModeSelect?.value ?? this.config?.scrollingScrollbarMode ?? "default";
+                return v === "auto" || v === "hidden" ? v : "default";
+            })(),
+            scrollingFileTreeHorizontal: this.scrollingFileTreeHorizontalInput?.checked ?? this.config?.scrollingFileTreeHorizontal ?? false,
             cm6FormatToolbar: this.cm6FormatToolbarInput?.checked ?? false,
             // 这两项只在「代码编辑器 / settings.json」里配置,旧版面板无控件;
             // 保存时从生效值回写,避免整份 config 重建把它们抹回默认值
@@ -7695,6 +7854,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 删除方式跟随设置生效
         setTrashMode(this.config.deleteMode || "plugin");
         syncCm6StyleVars(this.config);
+        applyScrollingPreferences(this.config);
         // 双链:设置保存后全量失效反链/出链缓存(含文件名索引,扫描范围可能已变)
         clearBacklinkCache(true);
         // Markdown 引擎设置改完立即对已打开的页签生效(实时预览 / 阅读态各自
