@@ -38,6 +38,7 @@ import {cm6MediaTimestamps} from "./cm6-media-timestamps";
 import {cm6FormatToolbar} from "./cm6-format-toolbar";
 import {cm6SyncEmbeds} from "./cm6-sync-embeds";
 import {cm6DataviewBlocks} from "./cm6-dataview";
+import {cm6MetaBindInline} from "./cm6-metabind";
 import {cm6MystDirectives} from "./cm6-myst";
 import {cm6LmathPlots} from "./cm6-lmath";
 import {cm6MediaEmbed} from "./cm6-media-embed";
@@ -110,6 +111,8 @@ export interface Cm6MarkdownOptions {
     onOpenDataviewLink?: (path: string, line?: number) => void;
     /** Dataview 围栏块与内联表达式；需要 currentPath，缺省开启 */
     dataviewBlocks?: boolean;
+    /** Meta Bind 内联 INPUT/VIEW 实时控件，缺省开启 */
+    metaBindInline?: boolean;
     currentPath?: string;
     /** 链接悬停编辑悬浮窗（hover-editor 按功能实现）；需要 currentPath，缺省开启 */
     hoverEditor?: boolean;
@@ -1136,6 +1139,8 @@ export function createCm6MarkdownEditor(
                     onOpen: opts.onOpenDataviewLink ?? opts.onOpenEmbed,
                 }))]
                 : []),
+            // Meta Bind 内联 INPUT[...] / VIEW[...] 实时控件（写回 frontmatter）
+            ...(opts.metaBindInline !== false ? [Prec.high(cm6MetaBindInline())] : []),
             // Excalidraw 嵌入：只接管独占一行的 `![[*.excalidraw(.md)]]`
             ...(opts.excalidrawEmbeds !== false && opts.currentPath
                 ? [Prec.highest(cm6ExcalidrawEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]

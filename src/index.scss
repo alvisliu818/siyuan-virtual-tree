@@ -27048,3 +27048,61 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
     font-size: 11px; cursor: pointer; opacity: .6;
 }
 .syfe-media-embed__subs.is-on { opacity: 1; color: var(--b3-theme-primary); border-color: var(--b3-theme-primary); }
+
+/* 0.6.166 Templater 完整 API 弹窗 */
+.syfe-tpl-suggester__item.is-active { background: var(--b3-list-hover); }
+.syfe-tpl-suggester__item.is-selected { font-weight: 600; }
+.syfe-tpl-suggester__check { display: inline-block; width: 18px; margin-right: 4px; opacity: .8; }
+.syfe-tpl-suggester__actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+.syfe-tpl-suggester__count { margin-right: auto; font-size: 12px; opacity: .7; }
+.syfe-tpl-prompt__label { margin-bottom: 8px; white-space: normal; line-height: 1.5; }
+.syfe-tpl-prompt__input { width: 100%; box-sizing: border-box; resize: vertical; }
+.syfe-tpl-prompt__actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+
+/* 0.6.166 QuickAdd 格式变量弹窗 */
+.syfe-quickadd-modal__actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+.syfe-quickadd-choice__list { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow: auto; margin-bottom: 8px; }
+.syfe-quickadd-choice__item { display: flex; align-items: center; gap: 6px; text-align: left; border: none; background: transparent; padding: 7px 8px; border-radius: 5px; cursor: pointer; color: var(--b3-theme-on-background); font-size: 13px; }
+.syfe-quickadd-choice__item:hover { background: var(--b3-list-hover); }
+.syfe-quickadd-choice__item.is-active { background: var(--b3-theme-primary-lightest, rgba(74,138,244,.12)); color: var(--b3-theme-primary); font-weight: 600; }
+.syfe-quickadd-choice__custom { width: 100%; box-sizing: border-box; }
+.syfe-quickadd-date .b3-text-field { width: 100%; box-sizing: border-box; }
+
+/* 0.6.166 Meta Bind 内联 INPUT/VIEW 控件 */
+.syfe-mb-inline {
+    display: inline-flex; align-items: center; vertical-align: middle; gap: 4px;
+    padding: 0 2px; max-width: 100%; font-size: 13px;
+}
+.syfe-mb-inline__input,
+.syfe-mb-inline__select,
+.syfe-mb-inline__textarea {
+    height: 24px; line-height: 22px; padding: 0 6px; font-size: 12px; min-width: 64px;
+    max-width: 260px; box-sizing: border-box;
+    border: 1px solid var(--b3-border-color); border-radius: 5px;
+    background: var(--b3-theme-background); color: var(--b3-theme-on-background);
+}
+.syfe-mb-inline__textarea { height: auto; min-height: 46px; padding: 4px 6px; resize: vertical; }
+.syfe-mb-inline__select { padding: 0 4px; }
+.syfe-mb-inline__toggle { width: 15px; height: 15px; margin: 0; accent-color: var(--b3-theme-primary, #4a8af4); vertical-align: middle; }
+.syfe-mb-inline__range { width: 120px; height: 18px; accent-color: var(--b3-theme-primary, #4a8af4); }
+.syfe-mb-inline__slider-value { min-width: 24px; font-variant-numeric: tabular-nums; font-size: 12px; opacity: .8; }
+.syfe-mb-inline__checks { display: inline-flex; flex-wrap: wrap; gap: 4px 8px; }
+.syfe-mb-inline__check { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; cursor: pointer; }
+.syfe-mb-inline__check input { margin: 0; width: 13px; height: 13px; }
+.syfe-mb-inline__list { min-width: 150px; }
+.syfe-mb-view {
+    display: inline-flex; align-items: baseline; gap: 5px; vertical-align: middle;
+    padding: 1px 7px; border-radius: 5px; font-size: 12.5px;
+    background: var(--b3-theme-surface-lighter, rgba(127,127,127,.1));
+    border: 1px solid var(--b3-border-color);
+    max-width: 100%;
+}
+.syfe-mb-view__label { opacity: .7; }
+.syfe-mb-view__label::after { content: ":"; }
+.syfe-mb-view__value { font-weight: 600; color: var(--b3-theme-on-background); word-break: break-word; }
+.syfe-mb-view__value.is-empty { opacity: .45; font-weight: 400; }
+.syfe-mb-view__chip {
+    display: inline-block; padding: 0 5px; margin-right: 3px; border-radius: 8px; font-weight: 500;
+    background: var(--b3-theme-primary-lightest, rgba(74,138,244,.14));
+    color: var(--b3-theme-primary, #4a8af4);
+}

@@ -4,14 +4,16 @@ import {Dialog, showMessage, type Plugin} from "siyuan";
 import {mkdir, readTextFile, writeFile} from "../api/file";
 import {basename, dirname, joinPath, normalizePath} from "../utils/path";
 import {parseStoredData} from "../utils/stored-data";
-import {getVisibleMarkdownContent, openMarkdownTab} from "../tabs/markdown-tab";
+import {getVisibleMarkdownContent, getVisibleMarkdownSelection, insertMarkdownIntoVisibleTab, openMarkdownTab} from "../tabs/markdown-tab";
 import {sanitizeFilename} from "../utils/heading-tools";
 import {addTask, isLoaded as plannerLoaded} from "../planner/store";
-import {listTemplatesForQuickAdd, renderTemplateForQuickAdd} from "../extensions/templates";
+import {formatMomentDate, listTemplatesForQuickAdd, renderTemplateForQuickAdd} from "../extensions/templates";
+import {listPluginCommands, runPluginCommand} from "../utils/command-registry";
+import {walkFiles} from "../utils/wikilink";
 
 const STORAGE_KEY = "quickadd.json";
 
-export type QuickAddAction = "daily" | "note" | "new" | "template" | "task";
+export type QuickAddAction = "daily" | "note" | "new" | "template" | "task" | "selection" | "command" | "wait" | "macro";
 
 export interface QuickAddStep {
     id: string;
@@ -24,6 +26,9 @@ export interface QuickAddStep {
     templatePath?: string;
     due?: string;
     priority?: number;
+    command?: string;
+    delay?: number;
+    macroId?: string;
 }
 
 export interface QuickAddMacro {
@@ -62,6 +67,10 @@ const QUICKADD_ACTIONS: {id: QuickAddAction; label: string}[] = [
     {id: "new", label: "新建笔记"},
     {id: "template", label: "按模板新建笔记"},
     {id: "task", label: "加入待办收集箱"},
+    {id: "selection", label: "捕获当前选区到笔记/当前笔记"},
+    {id: "command", label: "执行插件命令"},
+    {id: "wait", label: "等待（毫秒）"},
+    {id: "macro", label: "执行已保存的宏"},
 ];
 
 function newId(prefix: string): string {
@@ -82,6 +91,9 @@ function normalizeStep(raw: any): QuickAddStep | null {
         templatePath: typeof raw.templatePath === "string" ? raw.templatePath : "",
         due: typeof raw.due === "string" ? raw.due : "",
         priority: Number(raw.priority) || 0,
+        command: typeof raw.command === "string" ? raw.command : "",
+        delay: Math.max(0, Number(raw.delay) || 0),
+        macroId: typeof raw.macroId === "string" ? raw.macroId : "",
     };
     return step;
 }
@@ -131,20 +143,7 @@ function timeKey(d = new Date()): string {
 }
 
 function formatDatePattern(d: Date, pattern: string): string {
-    const p = (n: number, w = 2) => String(n).padStart(w, "0");
-    const map: Record<string, string> = {
-        YYYY: String(d.getFullYear()),
-        YY: String(d.getFullYear()).slice(-2),
-        MM: p(d.getMonth() + 1),
-        M: String(d.getMonth() + 1),
-        DD: p(d.getDate()),
-        D: String(d.getDate()),
-        HH: p(d.getHours()),
-        H: String(d.getHours()),
-        mm: p(d.getMinutes()),
-        ss: p(d.getSeconds()),
-    };
-    return String(pattern || "").replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|ss/g, token => map[token] ?? token);
+    return formatMomentDate(pattern, d);
 }
 
 export function expandQuickAddVars(text: string, title = ""): string {
@@ -160,6 +159,573 @@ export function expandQuickAddVars(text: string, title = ""): string {
         .replace(/\{\{\s*yesterday\s*\}\}/gi, todayKey(yesterday))
         .replace(/\{\{\s*tomorrow\s*\}\}/gi, todayKey(tomorrow))
         .replace(/\{\{\s*title\s*\}\}/gi, title);
+}
+
+export interface QuickAddFormatContext {
+    plugin?: any;
+    title?: string;
+    activePath?: string;
+    activeText?: string;
+    selection?: string;
+    clipboard?: string | null;
+    variables?: Map<string, string>;
+    macros?: QuickAddMacro[];
+}
+
+function splitQuickAddModifiers(inner: string): string[] {
+    const parts: string[] = [];
+    let depth = 0;
+    let cur = "";
+    for (const ch of inner) {
+        if (ch === "(" || ch === "[") depth++;
+        else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+        if (ch === "|" && depth === 0) {
+            parts.push(cur);
+            cur = "";
+        } else {
+            cur += ch;
+        }
+    }
+    parts.push(cur);
+    return parts;
+}
+
+function splitTopLevelComma(text: string): string[] {
+    const parts: string[] = [];
+    let depth = 0;
+    let cur = "";
+    for (const ch of text) {
+        if (ch === "(" || ch === "[") depth++;
+        else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+        if (ch === "," && depth === 0) {
+            parts.push(cur);
+            cur = "";
+        } else cur += ch;
+    }
+    parts.push(cur);
+    return parts.map(x => x.trim()).filter(Boolean);
+}
+
+function applyQuickAddCase(value: string, mode: string): string {
+    const m = mode.toLowerCase();
+    if (m === "lower") return value.toLowerCase();
+    if (m === "upper") return value.toUpperCase();
+    if (m === "title") return value.replace(/\b\w/g, ch => ch.toUpperCase());
+    if (m === "kebab") return value.trim().replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/[\s_]+/g, "-").toLowerCase();
+    if (m === "snake") return value.trim().replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[\s-]+/g, "_").toLowerCase();
+    if (m === "camel") {
+        const words = value.trim().split(/[\s_\-]+/).filter(Boolean);
+        return words.map((w, i) => i === 0 ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)).join("");
+    }
+    return value;
+}
+
+function startOfQuickAddPeriod(d: Date, period: string): Date {
+    const out = new Date(d.getTime());
+    const p = period.toLowerCase();
+    if (p === "year") return new Date(out.getFullYear(), 0, 1, 0, 0, 0, 0);
+    if (p === "quarter") return new Date(out.getFullYear(), Math.floor(out.getMonth() / 3) * 3, 1, 0, 0, 0, 0);
+    if (p === "month") return new Date(out.getFullYear(), out.getMonth(), 1, 0, 0, 0, 0);
+    if (p === "week") {
+        const day = out.getDay() || 7;
+        out.setDate(out.getDate() - (day - 1));
+        out.setHours(0, 0, 0, 0);
+        return out;
+    }
+    out.setHours(0, 0, 0, 0);
+    return out;
+}
+
+function endOfQuickAddPeriod(d: Date, period: string): Date {
+    const start = startOfQuickAddPeriod(d, period);
+    const p = period.toLowerCase();
+    if (p === "year") return new Date(start.getFullYear(), 11, 31, 23, 59, 59, 999);
+    if (p === "quarter") return new Date(start.getFullYear(), start.getMonth() + 3, 0, 23, 59, 59, 999);
+    if (p === "month") return new Date(start.getFullYear(), start.getMonth() + 1, 0, 23, 59, 59, 999);
+    if (p === "week") return new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6, 23, 59, 59, 999);
+    return new Date(start.getFullYear(), start.getMonth(), start.getDate(), 23, 59, 59, 999);
+}
+
+function parseQuickAddDefaultDate(raw: string, now = new Date()): Date | null {
+    const s = raw.trim().toLowerCase();
+    if (!s || s === "today") return new Date(now.getTime());
+    if (s === "tomorrow") return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    if (s === "yesterday") return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const rel = /^(next|last)\s+(sun|mon|tue|wed|thu|fri|sat)[a-z]*$/i.exec(s);
+    if (rel) {
+        const map: Record<string, number> = {sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6};
+        const target = map[rel[2].toLowerCase().slice(0, 3)];
+        let diff = target - now.getDay();
+        if (rel[1].toLowerCase() === "next") {
+            if (diff <= 0) diff += 7;
+        } else if (diff >= 0) diff -= 7;
+        return new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff);
+    }
+    const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(s);
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return null;
+}
+
+function openQuickAddPromptModal(label: string, defaultValue = "", multiLine = false): Promise<string | null> {
+    return new Promise(resolve => {
+        let settled = false;
+        const dlg = new Dialog({
+            title: label || "输入",
+            width: "440px",
+            content: `<div class="b3-dialog__content syfe-quickadd-prompt">
+                ${multiLine
+                    ? `<textarea class="b3-text-field" id="syfe-qa-prompt-input" rows="5"></textarea>`
+                    : `<input class="b3-text-field" id="syfe-qa-prompt-input" type="text" autocomplete="off" />`}
+                <div class="syfe-quickadd-modal__actions">
+                    <button type="button" class="b3-button b3-button--outline" id="syfe-qa-prompt-cancel">取消</button>
+                    <button type="button" class="b3-button" id="syfe-qa-prompt-ok">确定</button>
+                </div>
+            </div>`,
+        });
+        const input = dlg.element.querySelector("#syfe-qa-prompt-input") as HTMLInputElement | HTMLTextAreaElement;
+        input.value = defaultValue;
+        const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            const v = input.value;
+            try { dlg.destroy(); } catch { /* ignore */ }
+            resolve(ok ? v : null);
+        };
+        dlg.element.querySelector("#syfe-qa-prompt-ok")?.addEventListener("click", () => finish(true));
+        dlg.element.querySelector("#syfe-qa-prompt-cancel")?.addEventListener("click", () => finish(false));
+        (input as HTMLElement).addEventListener("keydown", (ev) => {
+            const e = ev as KeyboardEvent;
+            if (e.key === "Escape") { e.preventDefault(); finish(false); }
+            else if (e.key === "Enter" && (!multiLine || e.ctrlKey || e.metaKey)) { e.preventDefault(); finish(true); }
+        });
+        const origDestroy = dlg.destroy?.bind(dlg);
+        if (origDestroy) {
+            (dlg as any).destroy = () => {
+                if (!settled) { settled = true; resolve(null); }
+                origDestroy();
+            };
+        }
+        window.setTimeout(() => { input.focus(); input.select?.(); }, 30);
+    });
+}
+
+function openQuickAddDateModal(label: string, defaultDate: Date | null, optional: boolean): Promise<Date | null> {
+    return new Promise(resolve => {
+        let settled = false;
+        const d = defaultDate || new Date();
+        const def = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        const dlg = new Dialog({
+            title: label || "选择日期",
+            width: "380px",
+            content: `<div class="b3-dialog__content syfe-quickadd-date">
+                <input class="b3-text-field" id="syfe-qa-date-input" type="date" value="${def}">
+                <div class="syfe-quickadd-modal__actions">
+                    ${optional ? `<button type="button" class="b3-button b3-button--outline" id="syfe-qa-date-clear">留空</button>` : ""}
+                    <button type="button" class="b3-button b3-button--outline" id="syfe-qa-date-cancel">取消</button>
+                    <button type="button" class="b3-button" id="syfe-qa-date-ok">确定</button>
+                </div>
+            </div>`,
+        });
+        const input = dlg.element.querySelector("#syfe-qa-date-input") as HTMLInputElement;
+        const finish = (ok: boolean, val: Date | null = null) => {
+            if (settled) return;
+            settled = true;
+            try { dlg.destroy(); } catch { /* ignore */ }
+            resolve(ok ? val : null);
+        };
+        const parseInput = (raw: string): Date | null => {
+            const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw || "");
+            if (!m) return null;
+            return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        };
+        dlg.element.querySelector("#syfe-qa-date-ok")?.addEventListener("click", () => {
+            if (optional && !input.value) finish(true, null);
+            else finish(true, parseInput(input.value));
+        });
+        dlg.element.querySelector("#syfe-qa-date-cancel")?.addEventListener("click", () => finish(false));
+        dlg.element.querySelector("#syfe-qa-date-clear")?.addEventListener("click", () => finish(true, null));
+        input.addEventListener("keydown", (ev) => {
+            if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+            else if (ev.key === "Enter") { ev.preventDefault(); finish(true, parseInput(input.value)); }
+        });
+        const origDestroy = dlg.destroy?.bind(dlg);
+        if (origDestroy) {
+            (dlg as any).destroy = () => {
+                if (!settled) { settled = true; resolve(null); }
+                origDestroy();
+            };
+        }
+        window.setTimeout(() => input.focus(), 30);
+    });
+}
+
+function openQuickAddChoiceModal(
+    label: string,
+    options: string[],
+    opts: {custom?: boolean; multi?: boolean; defaultValue?: string; placeholder?: string} = {},
+): Promise<string | string[] | null> {
+    return new Promise(resolve => {
+        let settled = false;
+        const selected = new Set<string>();
+        if (opts.defaultValue !== undefined && opts.defaultValue !== "" && !opts.multi) selected.add(opts.defaultValue);
+        const dlg = new Dialog({
+            title: label || "请选择",
+            width: "440px",
+            content: `<div class="b3-dialog__content syfe-quickadd-choice">
+                <div class="syfe-quickadd-choice__list" id="syfe-qa-choice-list"></div>
+                ${opts.custom ? `<input class="b3-text-field syfe-quickadd-choice__custom" id="syfe-qa-choice-custom" placeholder="${esc(opts.placeholder || "自定义输入（可留空）")}" autocomplete="off">` : ""}
+                <div class="syfe-quickadd-modal__actions">
+                    <button type="button" class="b3-button b3-button--outline" id="syfe-qa-choice-cancel">取消</button>
+                    <button type="button" class="b3-button" id="syfe-qa-choice-ok">确定</button>
+                </div>
+            </div>`,
+        });
+        const listEl = dlg.element.querySelector("#syfe-qa-choice-list") as HTMLElement;
+        const customEl = dlg.element.querySelector("#syfe-qa-choice-custom") as HTMLInputElement | null;
+        const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            let value: string | string[] | null = null;
+            if (ok) {
+                const chosen = options.filter(o => selected.has(o));
+                if (opts.multi) {
+                    const custom = customEl?.value.trim();
+                    if (custom) chosen.push(...custom.split(/\n|,/).map(x => x.trim()).filter(Boolean));
+                    value = chosen;
+                } else {
+                    value = customEl?.value.trim() || chosen[0] || options.find(o => o === opts.defaultValue) || "";
+                }
+            }
+            try { dlg.destroy(); } catch { /* ignore */ }
+            resolve(value);
+        };
+        const render = () => {
+            listEl.innerHTML = options.map((opt, i) =>
+                `<button type="button" class="syfe-quickadd-choice__item${selected.has(opt) ? " is-active" : ""}" data-i="${i}">
+                    ${opts.multi ? `<span>${selected.has(opt) ? "☑" : "☐"}</span>` : ""}${esc(opt)}
+                </button>`,
+            ).join("");
+            listEl.querySelectorAll<HTMLElement>("[data-i]").forEach(btn => {
+                btn.addEventListener("click", () => {
+                    const value = options[Number(btn.dataset.i)];
+                    if (opts.multi) {
+                        if (selected.has(value)) selected.delete(value);
+                        else selected.add(value);
+                        render();
+                    } else {
+                        selected.clear();
+                        selected.add(value);
+                        render();
+                    }
+                });
+            });
+        };
+        render();
+        dlg.element.querySelector("#syfe-qa-choice-ok")?.addEventListener("click", () => finish(true));
+        dlg.element.querySelector("#syfe-qa-choice-cancel")?.addEventListener("click", () => finish(false));
+        customEl?.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
+            else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+        });
+        const origDestroy = dlg.destroy?.bind(dlg);
+        if (origDestroy) {
+            (dlg as any).destroy = () => {
+                if (!settled) { settled = true; resolve(null); }
+                origDestroy();
+            };
+        }
+    });
+}
+
+function quickAddFrontmatterField(text: string, key: string): string {
+    const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(text || ""));
+    if (!m) return "";
+    const lineRe = new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:\\s*(.*)$`, "m");
+    const found = lineRe.exec(m[1]);
+    if (!found) return "";
+    let val = found[1].trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1);
+    if (val.startsWith("[") && val.endsWith("]")) {
+        return val.slice(1, -1).split(",").map(x => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean).join(", ");
+    }
+    return val;
+}
+
+/** QuickAdd 上游格式变量异步解析：支持 DATE/TIME/VDATE/VALUE/RANDOM/FIELD/SELECTION/CLIPBOARD/FILE 及修饰符。 */
+export async function expandQuickAddVarsAsync(text: string, ctx: QuickAddFormatContext = {}): Promise<string> {
+    const now = new Date();
+    const variables = ctx.variables || new Map<string, string>();
+    if (!ctx.variables) ctx.variables = variables;
+    const title = ctx.title ?? "";
+    const activePath = ctx.activePath || "";
+    const activeName = activePath ? basename(activePath) : "";
+    const activeTitle = activeName ? activeName.replace(/\.[^.]+$/, "") : "";
+    const rawText = ctx.activeText ?? "";
+    const selection = ctx.selection ?? (ctx.plugin ? getVisibleMarkdownSelection(ctx.plugin) : "");
+    let clipboard = ctx.clipboard;
+    const readClipboard = async () => {
+        if (clipboard !== undefined) return clipboard ?? "";
+        try { clipboard = await (navigator.clipboard?.readText?.() ?? ""); }
+        catch { clipboard = ""; }
+        return clipboard ?? "";
+    };
+    const resolveValueToken = async (spec: string, mods: Record<string, string>, flags: Set<string>): Promise<string> => {
+        const label = mods.label || spec || "输入值";
+        const optional = flags.has("optional");
+        const cacheKey = mods.name || spec || "";
+        if (cacheKey && !spec.includes(",") && variables.has(cacheKey)) {
+            return variables.get(cacheKey) || "";
+        }
+        let value: string | null = null;
+        if (spec.includes(",")) {
+            const options = splitTopLevelComma(spec);
+            const result = await openQuickAddChoiceModal(label, options, {
+                custom: flags.has("custom") || flags.has("other"),
+                multi: flags.has("multi"),
+                defaultValue: mods.default,
+                placeholder: mods.custom || "自定义输入（可留空）",
+            });
+            if (result == null) {
+                if (optional) value = "";
+                else throw new Error("用户取消了输入");
+            } else value = Array.isArray(result) ? result.join(mods.join || "\n") : result;
+        } else {
+            const inputValue = await openQuickAddPromptModal(label, mods.default || "", flags.has("multiline"));
+            if (inputValue == null) {
+                if (optional) value = "";
+                else throw new Error("用户取消了输入");
+            } else value = inputValue;
+        }
+        let v = String(value ?? "");
+        if (flags.has("trim")) v = v.trim();
+        if (mods.case) v = applyQuickAddCase(v, mods.case);
+        if (cacheKey && v !== "") variables.set(cacheKey, v);
+        return v;
+    };
+    const resolveFileToken = async (folderArg: string, mods: Record<string, string>, flags: Set<string>): Promise<string> => {
+        let folder = folderArg.trim();
+        if (!folder) folder = "/data";
+        else if (!folder.startsWith("/data/") && folder !== "/data") folder = joinPath("/data", folder.replace(/^\/+/, ""));
+        const out: {path: string; name: string; size: number; updated: string}[] = [];
+        try { await walkFiles(normalizePath(folder), out, {maxDirs: 200, maxFiles: 1200, exts: new Set(["md"])}); } catch { /* ignore */ }
+        const candidates = out.filter(f => !f.path.includes("/.siyuan/"));
+        const labels = candidates.map(f => f.path.replace(/^\/data\/?/, ""));
+        if (!labels.length) return "";
+        const picked: any = await openQuickAddChoiceModal("选择文件", labels, {
+            custom: flags.has("custom"),
+            multi: flags.has("multi"),
+            defaultValue: mods.default,
+            placeholder: "自定义路径",
+        });
+        if (picked == null) {
+            if (flags.has("optional")) return "";
+            throw new Error("用户取消了选择");
+        }
+        const list = Array.isArray(picked) ? picked : [picked];
+        const converted = list.map((p: string) => {
+            const norm = normalizePath(String(p).startsWith("/data/") ? String(p) : joinPath("/data", String(p)));
+            if (flags.has("link")) {
+                const name = basename(norm).replace(/\.md$/i, "");
+                return flags.has("alias") ? `[[${norm.replace(/^\/data\/?/, "")}|${name}]]` : `[[${norm.replace(/^\/data\/?/, "")}]]`;
+            }
+            if (flags.has("path")) return norm.replace(/^\/data\/?/, "");
+            return norm;
+        });
+        return converted.join(mods.join || (flags.has("multi") ? "\n" : ""));
+    };
+    const resolveToken = async (inner: string): Promise<string> => {
+        const chunks = splitQuickAddModifiers(inner);
+        const headRaw = (chunks.shift() || "").trim();
+        if (!headRaw) return "";
+        const colon = headRaw.indexOf(":");
+        const commandRaw = colon >= 0 ? headRaw.slice(0, colon).trim() : headRaw.trim();
+        let arg = colon >= 0 ? headRaw.slice(colon + 1) : "";
+        const command = commandRaw.toUpperCase();
+        const mods: Record<string, string> = {};
+        const flags = new Set<string>();
+        for (const mod of chunks) {
+            const t = mod.trim();
+            if (!t) continue;
+            const ci = t.indexOf(":");
+            if (ci >= 0) mods[t.slice(0, ci).trim().toLowerCase()] = t.slice(ci + 1).trim();
+            else flags.add(t.toLowerCase());
+        }
+        if (command === "DATE" || command === "TIME" || command === "NOW") {
+            let d = new Date(now.getTime());
+            if (flags.has("utc")) {
+                d = new Date(d.getTime() + d.getTimezoneOffset() * 60000);
+            } else if (flags.has("local")) {
+                // 本地时间（默认）
+            }
+            if (mods.startof) d = startOfQuickAddPeriod(d, mods.startof);
+            if (mods.endof) d = endOfQuickAddPeriod(d, mods.endof);
+            if (mods.offset) {
+                const om = /^([+-]?\d+(?:\.\d+)?)\s*(y|year|years|M|month|months|w|week|weeks|d|day|days|h|hour|hours|m|minute|minutes|s|second|seconds)?$/.exec(mods.offset.trim());
+                if (om) {
+                    const n = Number(om[1]);
+                    const unit = (om[2] || "d").toLowerCase();
+                    if (unit.startsWith("y")) d.setFullYear(d.getFullYear() + n);
+                    else if (unit.startsWith("mo") || unit === "m" && mods.offset.includes("month")) d.setMonth(d.getMonth() + n);
+                    else if (unit === "m") d.setMinutes(d.getMinutes() + n);
+                    else if (unit.startsWith("w")) d.setDate(d.getDate() + n * 7);
+                    else if (unit.startsWith("d")) d.setDate(d.getDate() + n);
+                    else if (unit.startsWith("h")) d.setHours(d.getHours() + n);
+                    else if (unit.startsWith("s")) d.setSeconds(d.getSeconds() + n);
+                }
+            }
+            const fmt = arg || (command === "TIME" ? "HH:mm" : "YYYY-MM-DD");
+            let value = formatMomentDate(fmt, d);
+            if (mods.case) value = applyQuickAddCase(value, mods.case);
+            return value;
+        }
+        if (command === "DAILY" || command === "WEEKLY" || command === "MONTHLY" || command === "QUARTERLY" || command === "YEARLY") {
+            const d = new Date(now.getTime());
+            const defaults: Record<string, string> = {
+                DAILY: "YYYY-MM-DD",
+                WEEKLY: "GGGG-[W]WW",
+                MONTHLY: "YYYY-MM",
+                QUARTERLY: "YYYY-[Q]Q",
+                YEARLY: "YYYY",
+            };
+            let value = formatMomentDate(arg || defaults[command], d);
+            if (mods.case) value = applyQuickAddCase(value, mods.case);
+            return value;
+        }
+        if (command === "YESTERDAY" || command === "TOMORROW") {
+            const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + (command === "TOMORROW" ? 1 : -1));
+            return formatMomentDate(arg || "YYYY-MM-DD", d);
+        }
+        if (command === "VALUE") {
+            if (arg.startsWith("date:") && !flags.has("text")) {
+                // QuickAdd 旧写法 {{VALUE:date:format}}
+                const fmt = arg.slice(5).trim() || "YYYY-MM-DD";
+                return formatMomentDate(fmt, now);
+            }
+            if (arg.startsWith("time:")) {
+                const fmt = arg.slice(5).trim() || "HH:mm";
+                return formatMomentDate(fmt, now);
+            }
+            // 无参数：直接弹输入；带值：变量名或选项列表，由 resolveValueToken 判断逗号
+            let spec = arg.trim();
+            if (!spec && !flags.has("label")) spec = "";
+            return resolveValueToken(spec, mods, flags);
+        }
+        if (command === "VDATE" || command === "DATE_VARIABLE") {
+            const comma = arg.indexOf(",");
+            const varName = (comma >= 0 ? arg.slice(0, comma) : arg).trim() || "date";
+            const fmt = (comma >= 0 ? arg.slice(comma + 1) : "").trim() || "YYYY-MM-DD";
+            const cacheKey = mods.name || varName;
+            if (variables.has(cacheKey)) return variables.get(cacheKey) || "";
+            let defaultDate: Date | null = null;
+            if (flags.has("today")) defaultDate = new Date(now.getTime());
+            else if (mods.default) defaultDate = parseQuickAddDefaultDate(mods.default, now) || new Date(now.getTime());
+            else defaultDate = new Date(now.getTime());
+            const picked = await openQuickAddDateModal(mods.label || varName, defaultDate, flags.has("optional"));
+            if (picked === null) {
+                if (flags.has("optional")) return "";
+                throw new Error("用户取消了日期选择");
+            }
+            let value = picked ? formatMomentDate(fmt, picked) : "";
+            if (mods.case) value = applyQuickAddCase(value, mods.case);
+            if (value) variables.set(cacheKey, value);
+            return value;
+        }
+        if (command === "RANDOM") {
+            const spec = arg.trim();
+            if (spec.includes(",")) {
+                const [a, b] = spec.split(",").map(x => Number(x.trim()));
+                const min = Number.isFinite(a) ? a : 0;
+                const max = Number.isFinite(b) && b >= min ? b : min + 100;
+                return String(Math.floor(Math.random() * (max - min + 1)) + min);
+            }
+            const digits = Math.max(1, Math.min(18, Number(spec) || 6));
+            let out = String(Math.floor(Math.random() * 9) + 1);
+            for (let i = 1; i < digits; i++) out += String(Math.floor(Math.random() * 10));
+            return out;
+        }
+        if (command === "FIELD") {
+            const key = (arg || mods.key || "").trim();
+            if (!key) return "";
+            let value = quickAddFrontmatterField(rawText, key);
+            if (flags.has("custom") && !value) {
+                value = await resolveValueToken("", {label: key, ...mods}, flags);
+            }
+            if (mods.case) value = applyQuickAddCase(value, mods.case);
+            return value;
+        }
+        if (command === "SELECTION" || command === "SELECTED") {
+            let value = selection;
+            if (flags.has("trim")) value = value.trim();
+            if (mods.case) value = applyQuickAddCase(value, mods.case);
+            return value;
+        }
+        if (command === "CLIPBOARD") {
+            let value = await readClipboard();
+            if (flags.has("trim")) value = value.trim();
+            if (mods.case) value = applyQuickAddCase(value, mods.case);
+            return value;
+        }
+        if (command === "TITLE") {
+            let value = title || activeTitle || "Untitled";
+            if (mods.case) value = applyQuickAddCase(value, mods.case);
+            return value;
+        }
+        if (command === "NAME") {
+            let value = title || activeTitle || "Untitled";
+            if (mods.case) value = applyQuickAddCase(value, mods.case);
+            return value;
+        }
+        if (command === "FILE" || command === "FILEPATH") {
+            if (command === "FILEPATH" && !arg.trim()) return activePath.replace(/^\/data\/?/, "");
+            return resolveFileToken(arg, mods, flags);
+        }
+        if (command === "FILENAMECURRENT" || command === "FILENAME") {
+            return activeName || title;
+        }
+        if (command === "FOLDERCURRENT" || command === "FOLDER") {
+            const folder = dirname(activePath || "");
+            return folder.replace(/^\/data\/?/, "");
+        }
+        if (command === "LINKCURRENT" || command === "LINK") {
+            const target = activePath ? activePath.replace(/^\/data\/?/, "") : (title || activeTitle);
+            const name = basename(target || "").replace(/\.md$/i, "");
+            return `[[${target || name}${name && target ? `|${name}` : ""}]]`;
+        }
+        if (command === "CURSOR") return "\uE000SYFE_CURSOR\uE000";
+        // 小写 date/time/datetime/title 兼容旧 quickadd 模板
+        if (command === "DATETIME") return `${todayKey(now)} ${timeKey(now)}`;
+        return `{{${inner}}}`;
+    };
+    const input = String(text || "");
+    const tokenRe = /\{\{\s*([^{}]+?)\s*\}\}/g;
+    let out = "";
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = tokenRe.exec(input))) {
+        out += input.slice(last, m.index);
+        const inner = m[1];
+        const head = (splitQuickAddModifiers(inner)[0] || "").trim();
+        const cmd = (head.includes(":") ? head.slice(0, head.indexOf(":")).trim() : head).toUpperCase();
+        if (cmd === "TITLE" && !head.includes(":")) {
+            out += title;
+        } else if (cmd === "DATE" && !head.includes(":")) {
+            out += todayKey(now);
+        } else if (cmd === "TIME" && !head.includes(":")) {
+            out += timeKey(now);
+        } else if (cmd === "DATETIME" && !head.includes(":")) {
+            out += `${todayKey(now)} ${timeKey(now)}`;
+        } else {
+            try {
+                out += await resolveToken(inner);
+            } catch (e) {
+                if ((e as Error)?.message?.includes("取消")) throw e;
+                out += m[0];
+            }
+        }
+        last = tokenRe.lastIndex;
+    }
+    out += input.slice(last);
+    return out;
 }
 
 async function loadPrefs(plugin: Plugin | any): Promise<QuickAddPrefs> {
@@ -219,15 +785,57 @@ export interface QuickAddRunResult {
     createdPath?: string;
 }
 
+interface QuickAddExecContext {
+    vars: Map<string, string>;
+    macroStack: string[];
+}
+
+function currentQuickAddFormatContext(
+    plugin: Plugin | any,
+    prefs: QuickAddPrefs,
+    exec: QuickAddExecContext,
+    titleOverride?: string,
+): QuickAddFormatContext {
+    let activePath = "";
+    let activeText = "";
+    try {
+        const visible = getVisibleMarkdownContent(plugin);
+        activePath = visible?.path || "";
+        activeText = visible?.text || "";
+    } catch { /* ignore */ }
+    const activeTitle = activePath ? basename(activePath).replace(/\.[^.]+$/, "") : "";
+    return {
+        plugin,
+        title: titleOverride !== undefined ? titleOverride : activeTitle,
+        activePath,
+        activeText,
+        selection: getVisibleMarkdownSelection(plugin),
+        variables: exec.vars,
+        macros: prefs.macros,
+    };
+}
+
 /** 执行一个快速添加动作（常规模式与宏步骤共用）。 */
 export async function runQuickAddStep(plugin: Plugin | any, step: QuickAddStep, prefs: QuickAddPrefs): Promise<QuickAddRunResult> {
+    return runQuickAddStepInternal(plugin, step, prefs, {vars: new Map(), macroStack: []});
+}
+
+async function runQuickAddStepInternal(
+    plugin: Plugin | any,
+    step: QuickAddStep,
+    prefs: QuickAddPrefs,
+    exec: QuickAddExecContext,
+): Promise<QuickAddRunResult> {
     const today = todayKey();
     const action = step.action;
     const rawTitle = String(step.title || "").trim();
-    const expandedTitle = rawTitle ? expandQuickAddVars(rawTitle, rawTitle) : "";
-    const stepContent = expandQuickAddVars(String(step.content || ""), expandedTitle || today);
+    const titleCtx = currentQuickAddFormatContext(plugin, prefs, exec);
+    const expandedTitle = rawTitle ? await expandQuickAddVarsAsync(rawTitle, titleCtx) : "";
+    const contentTitle = expandedTitle || today;
+    const fmtCtx = currentQuickAddFormatContext(plugin, prefs, exec, contentTitle);
+    const stepContent = await expandQuickAddVarsAsync(String(step.content || ""), fmtCtx);
     if (action === "task") {
-        const taskTitle = (expandedTitle || String(step.content || "").trim());
+        const taskTitle = (expandedTitle || stepContent.trim());
         if (!taskTitle) throw new Error("缺少任务标题");
         if (!plannerLoaded()) throw new Error("planner 尚未加载，请先打开一次计划面板或重启插件");
         let due = String(step.due || "").trim();
@@ -237,17 +845,79 @@ export async function runQuickAddStep(plugin: Plugin | any, step: QuickAddStep, 
             d.setDate(d.getDate() + 1);
             due = todayKey(d);
         } else if (due) {
-            due = expandQuickAddVars(due, taskTitle);
+            due = await expandQuickAddVarsAsync(due, currentQuickAddFormatContext(plugin, prefs, exec, taskTitle));
         }
         const priority = Number(step.priority) || 0;
         addTask(plugin, {title: taskTitle, due: due || undefined, priority: priority as any, tags: ["quickadd"]});
         return {summary: `已加入待办：${taskTitle}`};
     }
+    if (action === "wait") {
+        const delay = Math.max(0, Math.min(600000, Number(step.delay) || 500));
+        await new Promise<void>(resolve => window.setTimeout(resolve, delay));
+        return {summary: `已等待 ${delay} ms`};
+    }
+    if (action === "command") {
+        const rawCommand = String(step.command || "").trim();
+        if (!rawCommand) throw new Error("缺少要执行的命令");
+        const expandedCommand = (await expandQuickAddVarsAsync(rawCommand, fmtCtx)).trim();
+        const commands = listPluginCommands(plugin);
+        const info = commands.find(c => c.langKey === expandedCommand)
+            || commands.find(c => c.name === expandedCommand)
+            || commands.find(c => c.name.toLowerCase() === expandedCommand.toLowerCase());
+        const langKey = info?.langKey || expandedCommand;
+        if (!info) throw new Error(`未找到命令：${expandedCommand}`);
+        const ok = await runPluginCommand(plugin, langKey);
+        if (!ok) throw new Error(`命令执行失败：${info.name || expandedCommand}`);
+        return {summary: `已执行命令：${info.name || langKey}`};
+    }
+    if (action === "macro") {
+        const key = String(step.macroId || step.path || "").trim();
+        if (!key) throw new Error("缺少要执行的宏");
+        const macro = (prefs.macros || []).find(m => m.id === key || m.name === key);
+        if (!macro) throw new Error(`找不到宏：${key}`);
+        if (exec.macroStack.includes(macro.id)) throw new Error(`宏递归调用已阻止：${macro.name}`);
+        if (exec.macroStack.length >= 3) throw new Error("宏嵌套过深（最多 3 层）");
+        exec.macroStack.push(macro.id);
+        try {
+            const sub = await runQuickAddStepsInternal(plugin, macro.steps, prefs, undefined, exec);
+            if (!sub.ok) throw new Error(sub.error || "宏执行失败");
+            return {summary: `已执行宏「${macro.name}」${sub.summaries.length ? `：${sub.summaries.join("；")}` : ""}`, createdPath: sub.createdPath};
+        } finally {
+            exec.macroStack.pop();
+        }
+    }
+    if (action === "selection") {
+        const selection = getVisibleMarkdownSelection(plugin);
+        if (!selection.trim()) throw new Error("当前笔记没有选中的文本");
+        const selCtx = {...currentQuickAddFormatContext(plugin, prefs, exec, contentTitle), selection};
+        let content = String(step.content || "").trim();
+        if (!content) content = "> {{SELECTION}}";
+        content = await expandQuickAddVarsAsync(content, selCtx);
+        if (!content.trim()) content = selection;
+        const targetRaw = String(step.path || "").trim();
+        const prepend = step.prepend ?? prefs.appendMode === "prepend";
+        if (targetRaw) {
+            const path = normalizePath(await expandQuickAddVarsAsync(targetRaw, selCtx));
+            await appendContent(path, content, prepend);
+            return {summary: `已捕获选区到：${path}`};
+        }
+        if (insertMarkdownIntoVisibleTab(plugin, content)) {
+            return {summary: "已捕获选区到当前笔记"};
+        }
+        const visible = getVisibleMarkdownContent(plugin);
+        if (visible?.path) {
+            await appendContent(visible.path, content, prepend);
+            return {summary: `已捕获选区到当前笔记：${visible.path}`};
+        }
+        throw new Error("没有可见的当前笔记，请填写目标笔记路径");
+    }
     if (action === "template") {
-        const templatePath = String(step.templatePath || prefs.templatePath || "").trim();
-        if (!templatePath) throw new Error("没有选择模板（先在「模板」设置里配置模板文件夹）");
+        const rawTemplatePath = String(step.templatePath || prefs.templatePath || "").trim();
+        if (!rawTemplatePath) throw new Error("没有选择模板（先在「模板」设置里配置模板文件夹）");
+        const templatePath = await expandQuickAddVarsAsync(rawTemplatePath, fmtCtx);
         if (!expandedTitle) throw new Error("缺少笔记标题");
-        const folder = normalizePath(String(step.folder || prefs.templateFolder || prefs.newFolder || "inbox").trim() || "inbox");
+        const rawFolder = String(step.folder || prefs.templateFolder || prefs.newFolder || "inbox").trim() || "inbox";
+        const folder = normalizePath(await expandQuickAddVarsAsync(rawFolder, fmtCtx));
         if (/^\/data\//.test(folder)) await ensureFolder(folder);
         const path = joinPath(folder, `${sanitizeFilename(expandedTitle)}.md`);
         let text = "";
@@ -264,7 +934,8 @@ export async function runQuickAddStep(plugin: Plugin | any, step: QuickAddStep, 
     }
     if (action === "new") {
         if (!expandedTitle) throw new Error("缺少笔记标题");
-        const folder = normalizePath(String(step.folder || prefs.newFolder || "inbox").trim() || "inbox");
+        const rawFolder = String(step.folder || prefs.newFolder || "inbox").trim() || "inbox";
+        const folder = normalizePath(await expandQuickAddVarsAsync(rawFolder, fmtCtx));
         if (/^\/data\//.test(folder)) await ensureFolder(folder);
         const path = joinPath(folder, `${sanitizeFilename(expandedTitle)}.md`);
         const body = stepContent.trim() ? `${stepContent.trim()}\n` : `# ${expandedTitle}\n`;
@@ -273,15 +944,17 @@ export async function runQuickAddStep(plugin: Plugin | any, step: QuickAddStep, 
         return {summary: `已新建笔记：${path}`, createdPath: path};
     }
     if (action === "daily") {
-        const folder = normalizePath(String(step.folder || prefs.dailyFolder || "daily").trim() || "daily");
+        const rawFolder = String(step.folder || prefs.dailyFolder || "daily").trim() || "daily";
+        const folder = normalizePath(await expandQuickAddVarsAsync(rawFolder, fmtCtx));
         if (!stepContent.trim()) throw new Error("正文为空");
         const path = joinPath(folder, `${today}.md`);
         await appendContent(path, stepContent, false, `# ${today}\n\n`);
         return {summary: `已追加到今日笔记：${path}`, createdPath: path};
     }
     if (action === "note") {
-        const path = normalizePath(String(step.path || prefs.targetPath || "").trim());
-        if (!path) throw new Error("缺少目标笔记路径");
+        const rawPath = String(step.path || prefs.targetPath || "").trim();
+        if (!rawPath) throw new Error("缺少目标笔记路径");
+        const path = normalizePath(await expandQuickAddVarsAsync(rawPath, fmtCtx));
         if (!stepContent.trim()) throw new Error("正文为空");
         const prepend = step.prepend ?? prefs.appendMode === "prepend";
         await appendContent(path, stepContent, prepend);
@@ -297,19 +970,21 @@ export interface QuickAddRunAllResult {
     error?: string;
 }
 
-async function runQuickAddSteps(
+async function runQuickAddStepsInternal(
     plugin: Plugin | any,
     steps: QuickAddStep[],
     prefs: QuickAddPrefs,
     onProgress?: (message: string) => void,
+    sharedExec?: QuickAddExecContext,
 ): Promise<QuickAddRunAllResult> {
+    const exec = sharedExec || {vars: new Map(), macroStack: []};
     const summaries: string[] = [];
     let createdPath = "";
     for (let i = 0; i < steps.length; i++) {
         const label = QUICKADD_ACTIONS.find(a => a.id === steps[i].action)?.label || steps[i].action;
         onProgress?.(`正在执行 ${i + 1}/${steps.length}：${label}…`);
         try {
-            const res = await runQuickAddStep(plugin, steps[i], prefs);
+            const res = await runQuickAddStepInternal(plugin, steps[i], prefs, exec);
             summaries.push(res.summary);
             if (res.createdPath) createdPath = res.createdPath;
         } catch (e) {
@@ -322,6 +997,15 @@ async function runQuickAddSteps(
         }
     }
     return {ok: true, summaries, createdPath: createdPath || undefined};
+}
+
+async function runQuickAddSteps(
+    plugin: Plugin | any,
+    steps: QuickAddStep[],
+    prefs: QuickAddPrefs,
+    onProgress?: (message: string) => void,
+): Promise<QuickAddRunAllResult> {
+    return runQuickAddStepsInternal(plugin, steps, prefs, onProgress);
 }
 
 export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: QuickAddAction; title?: string}): Promise<void> {
@@ -340,6 +1024,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 <button class="b3-button b3-button--outline" data-mode="note">指定笔记</button>
                 <button class="b3-button b3-button--outline" data-mode="new">新建笔记</button>
                 <button class="b3-button b3-button--outline" data-mode="template">模板新建</button>
+                <button class="b3-button b3-button--outline" data-mode="selection">捕获选区</button>
                 <button class="b3-button b3-button--outline" data-mode="task">加入待办</button>
                 <button class="b3-button b3-button--outline" data-mode="macro">宏 / 组合选择</button>
             </div>
@@ -385,6 +1070,13 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 <div class="syfe-quickadd__hint">读取设置「模板」里配置的模板文件夹，按目标路径渲染 Templater 变量/用户脚本（<code>tp.file.title</code>、<code>tp.date.now()</code> 等）。</div>
             </div>
 
+            <div class="syfe-quickadd__panel" data-panel="selection" hidden>
+                <label class="syfe-quickadd__row"><span>目标笔记路径</span>
+                    <input class="b3-text-field fn__flex-1" data-role="sel-path" value="${esc(prefs.targetPath || "")}" placeholder="留空 = 插入当前笔记光标处" />
+                </label>
+                <div class="syfe-quickadd__hint">捕获当前笔记中选中的文本；下方内容即捕获模板，支持 <code>{{SELECTION}}</code>、<code>{{DATE}}</code>、<code>{{VALUE}}</code> 等变量，留空默认引用块 <code>&gt; {{SELECTION}}</code>。</div>
+            </div>
+
             <div class="syfe-quickadd__panel" data-panel="task" hidden>
                 <label class="syfe-quickadd__row"><span>任务标题</span>
                     <input class="b3-text-field fn__flex-1" data-role="task-title" placeholder="要做什么？" />
@@ -416,7 +1108,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
             </div>
 
             <div class="syfe-quickadd__content-wrap" data-role="content-wrap">
-                <div class="syfe-quickadd__label">内容（支持 {{date}} / {{time}} / {{datetime}} / {{yesterday}} / {{tomorrow}} / {{date:YYYY-MM-DD}} / {{title}}）</div>
+                <div class="syfe-quickadd__label">内容（支持 {{DATE}} / {{TIME}} / {{TITLE}} / {{VALUE}} / {{VALUE:选项1,选项2}} / {{VDATE:名称,YYYY-MM-DD}} / {{RANDOM:1,10}} / {{SELECTION}} / {{CLIPBOARD}} / {{FILE:文件夹}} / {{FIELD:字段}} 与 |case:lower 等修饰符）</div>
                 <textarea class="b3-text-field syfe-quickadd__textarea" data-role="content" placeholder="输入要添加的内容…"></textarea>
             </div>
             <div class="syfe-quickadd__actions">
@@ -506,7 +1198,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 }
                 const folder = normalizePath(tplFolderEl.value.trim() || "inbox");
                 if (/^\/data\//.test(folder)) await ensureFolder(folder);
-                const expandedTitle = expandQuickAddVars(titleValue, titleValue);
+                const expandedTitle = await expandQuickAddVarsAsync(titleValue, {plugin, title: titleValue});
                 const path = joinPath(folder, `${sanitizeFilename(expandedTitle)}.md`);
                 let text = "";
                 try {
@@ -550,8 +1242,57 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 showMessage(`已加入待办收集箱：${title}`, 3000, "info");
                 return;
             }
+            if (mode === "selection") {
+                const selection = getVisibleMarkdownSelection(plugin);
+                if (!selection.trim()) {
+                    showMessage("当前笔记没有选中的文本，请先在编辑器里选中内容", 3500, "info");
+                    statusEl.textContent = "";
+                    return;
+                }
+                const rawTemplate = contentEl.value.trim() || "> {{SELECTION}}";
+                const fmtCtx: QuickAddFormatContext = {
+                    plugin,
+                    selection,
+                    title: getVisibleMarkdownContent(plugin)?.path ? basename(getVisibleMarkdownContent(plugin)!.path).replace(/\.md$/i, "") : "",
+                    activePath: getVisibleMarkdownContent(plugin)?.path || "",
+                    activeText: getVisibleMarkdownContent(plugin)?.text || "",
+                };
+                let content = await expandQuickAddVarsAsync(rawTemplate, fmtCtx);
+                if (!content.trim()) content = selection;
+                const targetRaw = q<HTMLInputElement>('[data-role="sel-path"]').value.trim();
+                if (targetRaw) {
+                    const path = normalizePath(await expandQuickAddVarsAsync(targetRaw, fmtCtx));
+                    await appendContent(path, content, false);
+                    await savePrefs(plugin, {...prefs, mode: "selection", targetPath: targetRaw});
+                    dialog.destroy();
+                    showMessage(`已捕获选区到：${path}`, 3500, "info");
+                    return;
+                }
+                if (insertMarkdownIntoVisibleTab(plugin, content)) {
+                    await savePrefs(plugin, {...prefs, mode: "selection", targetPath: ""});
+                    dialog.destroy();
+                    showMessage("已捕获选区到当前笔记", 3000, "info");
+                    return;
+                }
+                const visible = getVisibleMarkdownContent(plugin);
+                if (visible?.path) {
+                    await appendContent(visible.path, content, false);
+                    await savePrefs(plugin, {...prefs, mode: "selection", targetPath: ""});
+                    dialog.destroy();
+                    showMessage(`已捕获选区到当前笔记：${visible.path}`, 3500, "info");
+                    return;
+                }
+                throw new Error("没有可见的当前笔记，请填写目标笔记路径");
+            }
             const title = mode === "new" ? newTitleEl.value.trim() : mode === "daily" ? today : "";
-            const content = expandQuickAddVars(contentEl.value, title || basename(notePathEl.value.trim()) || "笔记");
+            const visibleNow = getVisibleMarkdownContent(plugin);
+            const noteTitle = basename(notePathEl.value.trim()).replace(/\.[^.]+$/, "");
+            const content = await expandQuickAddVarsAsync(contentEl.value, {
+                plugin,
+                title: title || noteTitle || "笔记",
+                activePath: visibleNow?.path || "",
+                activeText: visibleNow?.text || "",
+            });
             if (!content.trim()) {
                 showMessage("先输入要添加的内容", 3000, "info");
                 statusEl.textContent = "";
@@ -589,7 +1330,8 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
             }
             const folder = normalizePath(newFolderEl.value.trim() || "inbox");
             if (/^\/data\//.test(folder)) await ensureFolder(folder);
-            const fileName = `${sanitizeFilename(expandQuickAddVars(titleValue, titleValue))}.md`;
+            const expandedNewTitle = await expandQuickAddVarsAsync(titleValue, {plugin, title: titleValue});
+            const fileName = `${sanitizeFilename(expandedNewTitle)}.md`;
             const path = joinPath(folder, fileName);
             await writeFile(path, `${content.trim()}\n`);
             await savePrefs(plugin, {...prefs, mode, newFolder: newFolderEl.value.trim() || "inbox"});
@@ -604,7 +1346,20 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
     });
     q<HTMLButtonElement>('[data-act="copy-preview"]').addEventListener("click", async () => {
         const title = mode === "new" ? newTitleEl.value.trim() : mode === "daily" ? todayKey() : "";
-        const text = expandQuickAddVars(contentEl.value, title);
+        const visibleNow = getVisibleMarkdownContent(plugin);
+        const noteTitle = mode === "note" ? basename(notePathEl.value.trim()).replace(/\.[^.]+$/, "") : "";
+        let text = "";
+        try {
+            text = await expandQuickAddVarsAsync(contentEl.value, {
+                plugin,
+                title: title || noteTitle || "笔记",
+                activePath: visibleNow?.path || "",
+                activeText: visibleNow?.text || "",
+            });
+        } catch (e) {
+            statusEl.textContent = `展开失败：${(e as Error)?.message || e}`;
+            return;
+        }
         if (!text.trim()) {
             showMessage("没有可复制的内容", 2500, "info");
             return;
@@ -669,7 +1424,28 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 </div>
                 <label class="syfe-quickadd__fieldblock"><span>笔记标题</span>
                     <input class="b3-text-field" data-field="title" value="${esc(step.title || "")}" placeholder="模板笔记标题" /></label>`;
-        } else {
+        } else if (step.action === "selection") {
+            body.innerHTML = `<label class="syfe-quickadd__fieldblock"><span>目标笔记路径（留空则插入当前笔记光标处）</span>
+                <input class="b3-text-field" data-field="path" value="${esc(step.path || "")}" placeholder="/data/笔记.md" /></label>
+                <label class="syfe-quickadd__fieldblock"><span>写入位置</span>
+                    <select class="b3-select" data-field="prepend">
+                        <option value="false" ${step.prepend ? "" : "selected"}>追加到文末</option>
+                        <option value="true" ${step.prepend ? "selected" : ""}>插入到正文开头</option>
+                    </select></label>
+                <label class="syfe-quickadd__fieldblock"><span>捕获模板（留空默认 &gt; {{SELECTION}}；支持 {{SELECTION}} / {{DATE}} / {{VALUE}} 等）</span>
+                <textarea class="b3-text-field" data-field="content" rows="2">${esc(step.content || "")}</textarea></label>`;
+        } else if (step.action === "command") {
+            body.innerHTML = `<label class="syfe-quickadd__fieldblock"><span>插件命令（langKey 或命令名，可在命令面板中查看）</span>
+                <input class="b3-text-field" data-field="command" value="${esc(step.command || "")}" placeholder="例如 openQuickAdd 或 打开快速添加" /></label>`;
+        } else if (step.action === "wait") {
+            body.innerHTML = `<label class="syfe-quickadd__fieldblock"><span>等待毫秒数（默认 500）</span>
+                <input class="b3-text-field" type="number" min="0" step="100" data-field="delay" value="${esc(String(step.delay ?? ""))}" placeholder="500" /></label>`;
+        } else if (step.action === "macro") {
+            const macroOptions = [`<option value="">（选择宏）</option>`]
+                .concat((prefs.macros || []).map(m => `<option value="${esc(m.id)}" ${m.id === step.macroId ? "selected" : ""}>${esc(m.name)}</option>`));
+            body.innerHTML = `<label class="syfe-quickadd__fieldblock"><span>要执行的宏（最多嵌套 3 层，禁止循环引用）</span>
+                <select class="b3-select" data-field="macroId">${macroOptions.join("")}</select></label>`;
+        } else if (step.action === "task") {
             body.innerHTML = `<div class="syfe-quickadd__stepgrid">
                     <label class="syfe-quickadd__fieldblock"><span>任务标题</span>
                         <input class="b3-text-field" data-field="title" value="${esc(step.title || "")}" placeholder="要做什么？" /></label>
@@ -683,6 +1459,9 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                             <option value="3" ${step.priority === 3 ? "selected" : ""}>高</option>
                         </select></label>
                 </div>`;
+        } else {
+            body.innerHTML = `<label class="syfe-quickadd__fieldblock"><span>备注内容（可选）</span>
+                <textarea class="b3-text-field" data-field="content" rows="2">${esc(step.content || "")}</textarea></label>`;
         }
         body.querySelectorAll<HTMLElement>("[data-field]").forEach(el => {
             const field = el.dataset.field as keyof QuickAddStep;
@@ -691,6 +1470,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 const input = el as HTMLInputElement;
                 let value: any = input.value;
                 if (field === "priority") value = Number(value) || 0;
+                if (field === "delay") value = Math.max(0, Number(value) || 0);
                 if (field === "prepend") value = value === "true";
                 (step as any)[field] = value;
                 scheduleMacroSave();
