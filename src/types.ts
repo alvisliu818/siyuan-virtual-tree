@@ -77,6 +77,8 @@ export interface EditorConfig {
     cm6CenteredCursor: boolean;
     // CM6 实时预览顶部常驻格式工具条(Obsidian editing-toolbar 最小版)
     cm6FormatToolbar: boolean;
+    /** CM6 Git 行作者信息(obsidian-git Line Authoring):行尾显示作者首字母与提交日期，点击复制提交哈希 */
+    gitLineAuthoring: boolean;
     // CM6 源码态:输入围栏标记后按 Enter 自动补出闭合围栏、光标落在中间空行
     // (Obsidian 同款);只对「尚未配对的开栅栏」生效,块内/闭栅栏行不拦 Enter
     cm6AutoCloseFence: boolean;
@@ -477,6 +479,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     cm6ChineseWordSelect: true,   // 双击中文按词选择默认开
     cm6CenteredCursor: false,     // 居中光标(打字机模式)默认关,避免抢滚动
     cm6FormatToolbar: false,      // CM6 顶部格式工具条默认关,避免占编辑高度
+    gitLineAuthoring: false,      // Git 行作者信息默认关,按需在设置/命令面板开启
     cm6AutoCloseFence: true,      // 围栏 + Enter 自动补闭合围栏(默认开)
     cm6CodeBlockExtraOptions: "", // 代码块内嵌 CM6 附加选项(默认空)
     cm6GutterOpacity: 0.4,

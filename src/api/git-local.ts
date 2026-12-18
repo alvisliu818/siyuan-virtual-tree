@@ -320,7 +320,7 @@ function gitLocalErrorMessage(err: any, stdout: string, stderr: string, args: st
  * - 不经过 shell，仓库 URL 里的字符不会被解释成命令
  */
 export async function cloneGitRepo(url: string, dest: string, timeout = 5 * 60_000): Promise<void> {
-    if (!/^(https?:\/\/|git@|ssh:\/\/)/i.test(url)) throw new Error(`不支持的仓库地址: ${url}`);
+    if (!/^(https?:\/\/|git:\/\/|ssh:\/\/|git@|file:\/\/)/i.test(url)) throw new Error(`不支持的仓库地址: ${url}`);
     const req = getNativeRequire();
     if (!req) throw new Error("克隆源码需要思源桌面端(移动端没有 Node)");
     const fs = req("fs");
@@ -716,4 +716,131 @@ export async function gitLocalRemotes(root: string): Promise<{name: string; url:
         if (m) map.set(m[1], m[2]);
     }
     return [...map.entries()].map(([name, url]) => ({name, url}));
+}
+
+function validateRemoteName(name: string): string {
+    const n = String(name || "").trim();
+    if (!/^[A-Za-z0-9._-]+$/.test(n)) throw new Error("远端名只能包含字母、数字、点、下划线和短横线");
+    return n;
+}
+
+function validateRemoteUrl(url: string): string {
+    const u = String(url || "").trim();
+    if (!u || u.startsWith("-")) throw new Error("远端地址不能为空或以 - 开头");
+    return u;
+}
+
+/** 新增远端：git remote add <name> <url> */
+export async function gitLocalAddRemote(root: string, name: string, url: string): Promise<void> {
+    const n = validateRemoteName(name);
+    const u = validateRemoteUrl(url);
+    await runGit(root, ["remote", "add", n, u], {timeout: 30000});
+}
+
+/** 修改已有远端的 URL：git remote set-url <name> <url> */
+export async function gitLocalSetRemoteUrl(root: string, name: string, url: string): Promise<void> {
+    const n = validateRemoteName(name);
+    const u = validateRemoteUrl(url);
+    await runGit(root, ["remote", "set-url", n, u], {timeout: 30000});
+}
+
+/** 删除远端：git remote remove <name> */
+export async function gitLocalRemoveRemote(root: string, name: string): Promise<void> {
+    const n = validateRemoteName(name);
+    await runGit(root, ["remote", "remove", n], {timeout: 30000});
+}
+
+/** 读取仓库根目录的 .gitignore；不存在返回空串 */
+export async function gitLocalReadGitignore(root: string): Promise<string> {
+    const req = getNativeRequire();
+    if (!req) throw new Error("编辑 .gitignore 需要思源桌面端(移动端没有 Node)");
+    const fs = req("fs");
+    const pathMod = req("path");
+    const file = pathMod.join(root, ".gitignore");
+    try {
+        return fs.existsSync(file) ? String(fs.readFileSync(file, "utf8")) : "";
+    } catch {
+        return "";
+    }
+}
+
+/** 覆盖写仓库根目录的 .gitignore */
+export async function gitLocalWriteGitignore(root: string, content: string): Promise<void> {
+    const req = getNativeRequire();
+    if (!req) throw new Error("编辑 .gitignore 需要思源桌面端(移动端没有 Node)");
+    const fs = req("fs");
+    const pathMod = req("path");
+    const file = pathMod.join(root, ".gitignore");
+    const body = String(content ?? "");
+    fs.writeFileSync(file, body && !body.endsWith("\n") ? body + "\n" : body, "utf8");
+}
+
+export interface GitBlameLine {
+    /** 1-based 行号（工作区文件当前行号） */
+    line: number;
+    /** 完整 commit hash；未提交的工作区行是空串 */
+    sha: string;
+    shortSha: string;
+    author: string;
+    /** author-time（毫秒）；未提交/未知为 0 */
+    timestamp: number;
+    /** 本地日期 YYYY-MM-DD；未提交/未知为空串 */
+    date: string;
+}
+
+/**
+ * 逐行 git blame（行作者信息）。filePath 必须是仓库内的本地文件路径。
+ * - 未提交的工作区行或仓库外文件返回对应行 sha=""（调用方显示 +++)
+ * - 文件未跟踪/尚无提交/blame 失败返回 null（不报错、不打扰编辑）
+ */
+export async function gitLocalBlame(filePath: string): Promise<GitBlameLine[] | null> {
+    try {
+        const root = await findRepoRoot(filePath);
+        if (!root) return null;
+        const normRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+        const normFile = String(filePath || "").replace(/\\/g, "/");
+        if (!normFile.toLowerCase().startsWith(normRoot.toLowerCase() + "/")) return null;
+        const relPath = normFile.slice(normRoot.length + 1);
+        if (!relPath) return null;
+        const out = await runGit(root, ["blame", "--line-porcelain", "--", relPath], {
+            readOnly: true, allowExit: [128], timeout: 30000,
+        });
+        const result: GitBlameLine[] = [];
+        let curSha = "";
+        let curLine = 0;
+        let curAuthor = "";
+        let curTime = 0;
+        const flush = (): void => {
+            if (!curLine) return;
+            const ts = curTime > 0 ? curTime * 1000 : 0;
+            const d = ts > 0 ? new Date(ts) : null;
+            const pad = (n: number): string => String(n).padStart(2, "0");
+            result.push({
+                line: curLine,
+                sha: curSha,
+                shortSha: curSha.slice(0, 7),
+                author: curAuthor,
+                timestamp: ts,
+                date: d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : "",
+            });
+        };
+        for (const raw of out.split(/\r?\n/)) {
+            if (/^[0-9a-f]{40}\s+\d+\s+\d+(\s+\d+)?$/.test(raw)) {
+                flush();
+                const parts = raw.split(/\s+/);
+                curSha = /^0+$/.test(parts[0]) ? "" : parts[0];
+                curLine = Number(parts[2]) || 0;
+                curAuthor = "";
+                curTime = 0;
+            } else if (raw.startsWith("author ")) {
+                curAuthor = raw.slice(7).trim();
+            } else if (raw.startsWith("author-time ")) {
+                curTime = Number(raw.slice(12).trim()) || 0;
+            }
+        }
+        flush();
+        return result;
+    } catch {
+        return null;
+    }
 }

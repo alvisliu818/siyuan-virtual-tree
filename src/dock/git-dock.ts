@@ -16,6 +16,8 @@ import {
     gitLocalStage, gitLocalUnstage, gitLocalCommit, gitLocalPushCurrent, gitLocalPull,
     gitLocalBranches, gitLocalCheckout, gitLocalLog, gitLocalShow, gitLocalMergeAbort,
     gitLocalDiscard, gitLocalFetch, gitLocalDeleteBranch, gitLocalAddIgnore, gitLocalInit,
+    gitLocalReadGitignore, gitLocalWriteGitignore, gitLocalRemotes,
+    gitLocalAddRemote, gitLocalSetRemoteUrl, gitLocalRemoveRemote, cloneGitRepo,
 } from "../api/git-local";
 
 export interface IPluginForGit {
@@ -384,6 +386,174 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 }, () => {});
             };
 
+            const editGitignore = () => {
+                if (!self._root) return;
+                const root = self._root;
+                void (async () => {
+                    let content = "";
+                    try {
+                        content = await gitLocalReadGitignore(root);
+                    } catch (e) {
+                        showMessage(String((e as Error)?.message || e), 5000, "error");
+                        return;
+                    }
+                    const d = new Dialog({
+                        title: "编辑 .gitignore",
+                        content: `<div class="b3-dialog__content" style="padding:12px;">
+                            <div class="b3-label__text" style="margin-bottom:8px;">每行一个忽略规则（相对仓库根目录），保存后立即生效。</div>
+                            <textarea class="b3-text-field fn__block syfe-git__gi-input" rows="12" spellcheck="false" placeholder="node_modules/&#10;*.log" style="font-family:var(--b3-font-family-code, monospace);resize:vertical;"></textarea>
+                            <div style="margin-top:12px;text-align:right;"><button class="b3-button syfe-git__gi-ok">保存</button></div>
+                        </div>`,
+                        width: "520px",
+                    });
+                    const ta = d.element.querySelector(".syfe-git__gi-input") as HTMLTextAreaElement;
+                    ta.value = content;
+                    ta.focus();
+                    d.element.querySelector(".syfe-git__gi-ok")!.addEventListener("click", () => {
+                        const body = ta.value;
+                        d.destroy();
+                        void (async () => {
+                            setBusy(true, "保存 .gitignore…");
+                            try {
+                                await gitLocalWriteGitignore(root, body);
+                                showMessage("已保存 .gitignore", 2500, "info");
+                                await reload(true);
+                            } catch (e) { fail(e); }
+                        })();
+                    });
+                })();
+            };
+
+            const manageRemotes = () => {
+                if (!self._root) return;
+                const root = self._root;
+                const d = new Dialog({
+                    title: "远端管理",
+                    content: `<div class="b3-dialog__content" style="padding:12px;">
+                        <div class="b3-label__text" style="margin-bottom:8px;">已配置的远端（可修改地址或删除）</div>
+                        <div class="syfe-git__rm-list"></div>
+                        <div class="b3-label__text" style="margin:12px 0 8px;">添加远端</div>
+                        <div class="syfe-git__rm-add">
+                            <input class="b3-text-field syfe-git__rm-name" placeholder="名称，如 origin" />
+                            <input class="b3-text-field fn__flex-1 syfe-git__rm-url" placeholder="https://... 或 git@..." />
+                        </div>
+                        <div style="margin-top:12px;text-align:right;"><button class="b3-button syfe-git__rm-add-btn">添加</button></div>
+                    </div>`,
+                    width: "560px",
+                });
+                const listEl = d.element.querySelector(".syfe-git__rm-list") as HTMLElement;
+                const nameInput = d.element.querySelector(".syfe-git__rm-name") as HTMLInputElement;
+                const urlInput = d.element.querySelector(".syfe-git__rm-url") as HTMLInputElement;
+                const renderList = (list: {name: string; url: string}[]) => {
+                    if (list.length === 0) {
+                        listEl.innerHTML = `<div class="syfe-git__hint">还没有配置远端</div>`;
+                        return;
+                    }
+                    listEl.innerHTML = list.map(r => `
+                        <div class="syfe-git__rm-row" data-remote="${esc(r.name)}">
+                            <span class="syfe-git__rm-label" title="${esc(r.name)}">${esc(r.name)}</span>
+                            <input class="b3-text-field fn__flex-1 syfe-git__rm-url-input" value="${esc(r.url)}" spellcheck="false" />
+                            <button class="b3-button b3-button--outline syfe-git__rm-save" title="保存地址">保存</button>
+                            <button class="b3-button b3-button--outline syfe-git__rm-del" title="删除远端">删除</button>
+                        </div>`).join("");
+                };
+                const refresh = async (): Promise<void> => {
+                    try {
+                        renderList(await gitLocalRemotes(root));
+                    } catch (e) {
+                        listEl.innerHTML = `<div class="syfe-git__hint syfe-git__hint--error">${esc(String((e as Error)?.message || e))}</div>`;
+                    }
+                };
+                d.element.querySelector(".syfe-git__rm-add-btn")!.addEventListener("click", () => {
+                    const name = nameInput.value.trim();
+                    const url = urlInput.value.trim();
+                    if (!name || !url) { showMessage("请填写远端名称和地址", 3000, "info"); return; }
+                    void (async () => {
+                        try {
+                            await gitLocalAddRemote(root, name, url);
+                            nameInput.value = "";
+                            urlInput.value = "";
+                            showMessage(`已添加远端 ${name}`, 2500, "info");
+                            await refresh();
+                            void reload();
+                        } catch (e) {
+                            showMessage(String((e as Error)?.message || e), 5000, "error");
+                        }
+                    })();
+                });
+                listEl.addEventListener("click", (ev: MouseEvent) => {
+                    const target = ev.target as HTMLElement;
+                    const btn = target.closest("button") as HTMLButtonElement | null;
+                    const row = target.closest(".syfe-git__rm-row") as HTMLElement | null;
+                    if (!btn || !row) return;
+                    const name = row.dataset.remote || "";
+                    if (!name) return;
+                    if (btn.classList.contains("syfe-git__rm-save")) {
+                        const input = row.querySelector(".syfe-git__rm-url-input") as HTMLInputElement | null;
+                        const url = input?.value.trim() || "";
+                        if (!url) { showMessage("远端地址不能为空", 3000, "info"); return; }
+                        void (async () => {
+                            try {
+                                await gitLocalSetRemoteUrl(root, name, url);
+                                showMessage(`已更新远端 ${name}`, 2500, "info");
+                                await refresh();
+                                void reload();
+                            } catch (e) {
+                                showMessage(String((e as Error)?.message || e), 5000, "error");
+                            }
+                        })();
+                    } else if (btn.classList.contains("syfe-git__rm-del")) {
+                        confirm("删除远端", `确定删除远端「${name}」吗？只会移除本地仓库里的远端配置，不影响远端服务器。`, () => {
+                            void (async () => {
+                                try {
+                                    await gitLocalRemoveRemote(root, name);
+                                    showMessage(`已删除远端 ${name}`, 2500, "info");
+                                    await refresh();
+                                    void reload();
+                                } catch (e) {
+                                    showMessage(String((e as Error)?.message || e), 5000, "error");
+                                }
+                            })();
+                        }, () => {});
+                    }
+                });
+                void refresh();
+            };
+
+            const cloneRepoDialog = () => {
+                const d = new Dialog({
+                    title: "克隆远端仓库",
+                    content: `<div class="b3-dialog__content" style="padding:12px;">
+                        <div class="b3-label__text" style="margin-bottom:8px;">仓库地址</div>
+                        <input class="b3-text-field fn__block syfe-git__clone-url" placeholder="https://github.com/owner/repo.git" spellcheck="false" />
+                        <div class="b3-label__text" style="margin:12px 0 8px;">目标目录（必须不存在，父目录自动创建）</div>
+                        <input class="b3-text-field fn__block syfe-git__clone-dest" placeholder="E:/path/to/new-repo" spellcheck="false" />
+                        <div class="syfe-git__hint" style="margin-top:8px;">支持 https / git / ssh / file 地址；浅克隆（--depth 1）。</div>
+                        <div style="margin-top:12px;text-align:right;"><button class="b3-button syfe-git__clone-ok">克隆</button></div>
+                    </div>`,
+                    width: "520px",
+                });
+                const urlEl = d.element.querySelector(".syfe-git__clone-url") as HTMLInputElement;
+                const destEl = d.element.querySelector(".syfe-git__clone-dest") as HTMLInputElement;
+                urlEl.focus();
+                const ok = () => {
+                    const url = urlEl.value.trim();
+                    const dest = destEl.value.trim();
+                    if (!url || !dest) { showMessage("请填写仓库地址和目标目录", 3000, "info"); return; }
+                    d.destroy();
+                    void (async () => {
+                        setBusy(true, "克隆远端仓库…");
+                        try {
+                            await cloneGitRepo(url, dest);
+                            showMessage("克隆完成", 2500, "info");
+                            await selectRepo(dest);
+                        } catch (e) { fail(e); }
+                    })();
+                };
+                d.element.querySelector(".syfe-git__clone-ok")!.addEventListener("click", ok);
+                destEl.addEventListener("keydown", (ev: KeyboardEvent) => { if (ev.key === "Enter") ok(); });
+            };
+
             const deleteBranch = () => {
                 if (!self._root) return;
                 const locals = (self._branches || []).filter(b => !b.remote && !b.current);
@@ -469,7 +639,10 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                     content: `<div class="b3-dialog__content" style="padding:12px;">
                         <div class="b3-label__text" style="margin-bottom:8px;">填写仓库内任意文件或文件夹的绝对路径</div>
                         <input class="b3-text-field fn__block syfe-git__path-input" placeholder="E:/path/to/repo" />
-                        <div style="margin-top:12px;text-align:right;"><button class="b3-button syfe-git__path-ok">打开</button></div>
+                        <div style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                            <span class="syfe-git__link syfe-git__pick-clone-link">克隆远端仓库…</span>
+                            <button class="b3-button syfe-git__path-ok">打开</button>
+                        </div>
                     </div>`,
                     width: "480px",
                 });
@@ -482,6 +655,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                     void selectRepo(v);
                 };
                 d.element.querySelector(".syfe-git__path-ok")!.addEventListener("click", ok);
+                d.element.querySelector(".syfe-git__pick-clone-link")!.addEventListener("click", () => { d.destroy(); cloneRepoDialog(); });
                 input.addEventListener("keydown", (ev: KeyboardEvent) => { if (ev.key === "Enter") ok(); });
             };
 
@@ -492,12 +666,17 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                     content: `<div class="b3-dialog__content" style="padding:12px;">
                         <div class="b3-label__text" style="margin-bottom:8px;">从当前 HEAD 新建并切换</div>
                         <input class="b3-text-field fn__block syfe-git__nb-input" placeholder="feature/xxx" />
-                        <div style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;">
-                            <span class="syfe-git__link syfe-git__delbranch-link">删除已有分支…</span>
+                        <div style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+                                <span class="syfe-git__link syfe-git__delbranch-link">删除已有分支…</span>
+                                <span class="syfe-git__link syfe-git__gitignore-link">编辑 .gitignore…</span>
+                                <span class="syfe-git__link syfe-git__remotes-link">远端管理…</span>
+                                <span class="syfe-git__link syfe-git__newclone-link">克隆仓库…</span>
+                            </div>
                             <button class="b3-button syfe-git__nb-ok">创建</button>
                         </div>
                     </div>`,
-                    width: "420px",
+                    width: "520px",
                 });
                 const input = d.element.querySelector(".syfe-git__nb-input") as HTMLInputElement;
                 input.focus();
@@ -516,6 +695,9 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 };
                 d.element.querySelector(".syfe-git__nb-ok")!.addEventListener("click", ok);
                 d.element.querySelector(".syfe-git__delbranch-link")!.addEventListener("click", () => { d.destroy(); deleteBranch(); });
+                d.element.querySelector(".syfe-git__gitignore-link")!.addEventListener("click", () => { d.destroy(); editGitignore(); });
+                d.element.querySelector(".syfe-git__remotes-link")!.addEventListener("click", () => { d.destroy(); manageRemotes(); });
+                d.element.querySelector(".syfe-git__newclone-link")!.addEventListener("click", () => { d.destroy(); cloneRepoDialog(); });
                 input.addEventListener("keydown", (ev: KeyboardEvent) => { if (ev.key === "Enter") ok(); });
             };
 
