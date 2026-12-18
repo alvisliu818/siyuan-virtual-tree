@@ -17,6 +17,7 @@ import {
 import "@excalidraw/excalidraw/index.css";
 import "./app.css";
 import {runExcalidrawScript} from "./script-runtime";
+import {buildPdfFromJpegPages, bytesToBase64, getPagePDFDimensions} from "./pdf-export";
 
 type Theme = "light" | "dark";
 
@@ -346,7 +347,7 @@ const App: React.FC = () => {
             }
             if (msg.type === "export-request") {
                 const requestId = msg.requestId;
-                const format = msg.format === "svg" ? "svg" : "png";
+                const format = msg.format === "svg" ? "svg" : msg.format === "pdf" ? "pdf" : "png";
                 void (async () => {
                     try {
                         const elements = apiRef.current?.getSceneElements?.() ?? latestRef.current?.elements ?? [];
@@ -362,6 +363,34 @@ const App: React.FC = () => {
                             });
                             const text = new XMLSerializer().serializeToString(svg);
                             post({type: "export-data", requestId, format: "svg", data: text});
+                        } else if (format === "pdf") {
+                            const blob = await exportToBlob({
+                                elements,
+                                appState,
+                                files,
+                                mimeType: "image/jpeg",
+                                quality: 0.92,
+                                exportPadding: 16,
+                                exportWithDarkMode: theme === "dark",
+                                exportBackground: true,
+                                exportScale: 2,
+                            });
+                            const buffer = await blob.arrayBuffer();
+                            const bmp: any = await createImageBitmap(new Blob([buffer], {type: "image/jpeg"}));
+                            const orientation = bmp.width >= bmp.height ? "landscape" : "portrait";
+                            const pageDimensions = getPagePDFDimensions(String(msg.pageSize || "A4"), orientation);
+                            const pdf = buildPdfFromJpegPages(
+                                [{jpeg: new Uint8Array(buffer), width: bmp.width, height: bmp.height}],
+                                {pageProps: {dimensions: pageDimensions, margin: msg.margin === undefined ? 36 : msg.margin, alignment: msg.alignment || "center"}},
+                            );
+                            bmp.close?.();
+                            post({
+                                type: "export-data",
+                                requestId,
+                                format: "pdf",
+                                data: bytesToBase64(pdf),
+                                mimeType: "application/pdf",
+                            });
                         } else {
                             const blob = await exportToBlob({
                                 elements,
