@@ -4741,15 +4741,33 @@ button.syfe-editor__arrow--exp:hover {
 
 .syfe-dash-query-bar {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
+}
+
+.syfe-dash-query-lang {
+    width: 104px;
+    height: 28px;
+    flex: none;
+    padding: 0 6px;
+    font-size: 12px;
 }
 
 .syfe-dash-query-input {
     flex: 1;
     min-width: 0;
     height: 28px;
+    min-height: 28px;
     font-size: 12px;
+    line-height: 18px;
+    padding: 4px 8px;
+    resize: vertical;
+    font-family: inherit;
+}
+
+.syfe-dash-query-input--js {
+    height: 66px;
+    font-family: var(--b3-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 }
 
 .syfe-dash-query-bar .b3-button {
@@ -4767,6 +4785,104 @@ button.syfe-editor__arrow--exp:hover {
 
 .syfe-dash-query-rows {
     margin-top: 2px;
+}
+
+.syfe-dash-query-tablewrap {
+    max-height: 260px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color, rgba(128, 128, 128, 0.25));
+    border-radius: 6px;
+}
+
+.syfe-dash-query-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+
+.syfe-dash-query-table.is-manual {
+    table-layout: fixed;
+    width: auto;
+    min-width: 0;
+}
+
+.syfe-dash-query-table th,
+.syfe-dash-query-table td {
+    padding: 4px 8px;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--b3-border-color, rgba(128, 128, 128, 0.2));
+    white-space: nowrap;
+}
+
+.syfe-dash-query-table th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding-right: 12px;
+    background: var(--b3-theme-surface, var(--b3-theme-background, #fff));
+    font-weight: 600;
+}
+
+.syfe-dash-query-table td {
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-dash-query-table tbody tr {
+    cursor: pointer;
+}
+
+.syfe-dash-query-table tbody tr:hover {
+    background: var(--b3-list-hover, rgba(128, 128, 128, 0.1));
+}
+
+.syfe-dash-query-th-text {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-dash-query-col-resizer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 7px;
+    height: 100%;
+    cursor: col-resize;
+    touch-action: none;
+}
+
+.syfe-dash-query-col-resizer:hover,
+.syfe-dash-query-col-resizer:active {
+    background: var(--b3-theme-primary, #3b82f6);
+    opacity: 0.45;
+}
+
+.syfe-dash-query-js {
+    max-height: 260px;
+    overflow: auto;
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.syfe-dash-query-logs {
+    margin-top: 4px;
+    font-size: 11px;
+    opacity: 0.85;
+}
+
+.syfe-dash-query-logs pre {
+    margin: 4px 0 0;
+    padding: 6px;
+    max-height: 140px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--b3-code-background, rgba(128, 128, 128, 0.1));
+    border-radius: 4px;
 }
 
 /* Hearth Markdown 便签卡 */
