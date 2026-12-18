@@ -15,6 +15,7 @@ import {renderTasks} from "./views/tasks";
 import {renderCountdowns} from "./views/countdowns";
 import {renderTimerView, patchTimerView} from "./views/timer";
 import {renderStatsView} from "./views/stats";
+import {renderFiles} from "./views/files";
 import {renderCalendar} from "./views/calendar";
 import {renderFinance} from "./views/finance";
 import {renderFitness} from "./views/fitness";
@@ -51,6 +52,7 @@ const VIEWS: {id: ViewId; label: string; icon: string}[] = [
     {id: "countdowns", label: "倒数日", icon: "📅"},
     {id: "calendar", label: "日历", icon: "🗓️"},
     {id: "stats", label: "统计", icon: "📊"},
+    {id: "files", label: "文件", icon: "📁"},
     {id: "finance", label: "财务", icon: "💰"},
     {id: "fitness", label: "健身", icon: "🏋️"},
     {id: "nutrition", label: "营养", icon: "🥗"},
@@ -140,11 +142,12 @@ export function createPlannerTabConfig(plugin: IPluginForPlannerTab) {
             };
             window.addEventListener(TIMER_TICK_EVENT, this._tickHandler);
 
-            // 打开文件/文档后最近使用列表会更新；只刷新今日视图的「最近文件」区
+            // 打开文件/文档后最近使用列表会更新；刷新今日与文件视图的最近打开区
             this._recentsHandler = () => {
-                if (this._view !== "today" || !this._bodyEl) return;
+                if ((this._view !== "today" && this._view !== "files") || !this._bodyEl) return;
+                const view = this._view;
                 requestAnimationFrame(() => {
-                    if (this._view === "today" && this._bodyEl) render(plugin, this._bodyEl, "today");
+                    if (this._view === view && this._bodyEl) render(plugin, this._bodyEl, view);
                 });
             };
             window.addEventListener(RECENTS_CHANGED_EVENT, this._recentsHandler);
@@ -192,6 +195,9 @@ function render(plugin: IPluginForPlannerTab, host: HTMLElement, view: ViewId): 
             break;
         case "stats":
             renderStatsView(ctx);
+            break;
+        case "files":
+            renderFiles(ctx);
             break;
         case "finance":
             renderFinance(ctx);
