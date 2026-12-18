@@ -66,6 +66,10 @@ export function showWebViewContextMenu(
     callbacks: {
         openInNewTab?: (url: string) => void;
         saveAs?: (url: string, suggestedName?: string) => void;
+        /** 保存完整页面为 MHTML 单文件（含样式/图片） */
+        savePageMhtml?: () => void;
+        /** 复制右键处元素为带内联样式的 HTML */
+        copyElement?: (x: number, y: number) => void;
         copyImage?: (src: string) => void;
         excerpt?: (mode: "article" | "part") => void;
         /** 标注到思源：有选区→选中文字，无选区→整页（右键菜单入口） */
@@ -142,6 +146,20 @@ export function showWebViewContextMenu(
             click: () => callbacks.saveAs?.(params.pageURL),
         });
     }
+    // 保存完整网页到本地（MHTML 单文件，离线保留样式/图片；参考 my obsidian 浏览器）
+    menu.addItem({
+        id: "savePageMhtml",
+        iconHTML: iconSave(),
+        label: i18n.savePageLocal || "保存网页到本地（MHTML）…",
+        click: () => callbacks.savePageMhtml?.(),
+    });
+    // 复制右键处元素为带内联样式的 HTML（参考 my obsidian 浏览器「复制元素」）
+    menu.addItem({
+        id: "copyElementHtml",
+        iconHTML: iconCode(),
+        label: i18n.copyElementHtml || "复制元素为带样式 HTML",
+        click: () => callbacks.copyElement?.(params.x, params.y),
+    });
 
     if (params.selectionText) {
         menu.addItem({

@@ -214,6 +214,8 @@
   "viewSource": "View Page Source",
   "inspect": "Inspect Element",
   "saveAs": "Save As...",
+  "savePageLocal": "Save Page to Local (MHTML)…",
+  "copyElementHtml": "Copy Element as Styled HTML",
   "copyLink": "Copy Link Address",
   "copyImage": "Copy Image",
   "findInPage": "Find in Page",

@@ -5,9 +5,54 @@ import { pickFavicon } from "../utils/favicon";
 import { parseEdgeInstallNavigation } from "../extensions/edgeStore";
 import { closeActiveBrowserMenu, showWebViewContextMenu } from "./contextMenu";
 import { persistExtLs } from "./ext-popup";
-import { remoteSession } from "../utils/electron";
+import { remoteSession, remoteWebContentsFromId } from "../utils/electron";
 import { BROWSER_PARTITION } from "../constants";
 import type { IContextMenuParams } from "../types";
+
+/** 复制元素：克隆右键点处元素并把关键计算样式写为内联 style（参考 my obsidian 浏览器「复制元素」） */
+const COPY_ELEMENT_SNIPPET = `(function(px, py) {
+    var el = document.elementFromPoint(px, py);
+    if (!el) return "";
+    var PROPS = ["color", "background-color", "background-image", "font-family", "font-size", "font-weight", "font-style", "line-height", "letter-spacing", "text-align", "text-decoration", "text-transform", "white-space", "padding-top", "padding-right", "padding-bottom", "padding-left", "margin-top", "margin-right", "margin-bottom", "margin-left", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width", "border-top-style", "border-right-style", "border-bottom-style", "border-left-style", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius", "display", "flex-direction", "justify-content", "align-items", "gap", "vertical-align", "width", "height", "max-width", "opacity", "box-shadow", "list-style-type"];
+    function cloneStyled(node, isRoot) {
+        if (node.nodeType === 3) return document.createTextNode(node.nodeValue || "");
+        if (node.nodeType !== 1) return null;
+        var tag = node.tagName;
+        if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK" || tag === "META" || tag === "NOSCRIPT") return null;
+        var out = document.createElement(tag);
+        for (var i = 0; i < node.attributes.length; i++) {
+            var a = node.attributes[i];
+            if (/^on/i.test(a.name)) continue;
+            try { out.setAttribute(a.name, a.value); } catch (e) {}
+        }
+        var cs = window.getComputedStyle(node);
+        var style = [];
+        for (var j = 0; j < PROPS.length; j++) {
+            var p = PROPS[j];
+            var v = cs.getPropertyValue(p);
+            if (v) style.push(p + ":" + v);
+        }
+        out.setAttribute("style", style.join(";"));
+        if (tag === "IMG") {
+            var src = node.currentSrc || node.src || node.getAttribute("src");
+            if (src) out.setAttribute("src", src);
+        }
+        if (tag === "INPUT" || tag === "TEXTAREA") {
+            try { out.setAttribute("value", node.value || ""); } catch (e) {}
+        }
+        if (!isRoot && node.children && node.children.length > 40) {
+            out.textContent = node.textContent || "";
+            return out;
+        }
+        for (var k = 0; k < node.childNodes.length; k++) {
+            var c = cloneStyled(node.childNodes[k], false);
+            if (c) out.appendChild(c);
+        }
+        return out;
+    }
+    var cloned = cloneStyled(el, true);
+    return cloned ? cloned.outerHTML : "";
+})`;
 
 /**
  * Webview 事件路由与状态同步。
@@ -27,6 +72,10 @@ export class WebviewController {
         onFaviconChange: (favicon: string) => void;
         onOpenNewTab: (url: string) => void;
         onSaveAs: (url: string, suggestedName?: string) => void;
+        /** 保存完整网页为单文件 MHTML（由宿主弹出路径确认框） */
+        onSavePageMhtml?: () => void;
+        /** 复制右键处元素为带内联样式的 HTML（坐标相对 guest 视口） */
+        onCopyElementHtml?: (x: number, y: number) => void;
         onToggleBookmark: () => void;
         onInspect: () => void;
         onFindResult?: (activeMatch: number, matches: number) => void;
@@ -423,6 +472,8 @@ export class WebviewController {
             showWebViewContextMenu(this.webview, params, this.i18n, {
                 openInNewTab: (url) => this.callbacks.onOpenNewTab(url),
                 saveAs: (url, name) => this.callbacks.onSaveAs(url, name),
+                savePageMhtml: () => this.callbacks.onSavePageMhtml?.(),
+                copyElement: (x, y) => this.callbacks.onCopyElementHtml?.(x, y),
                 copyImage: (src) => {
                     // 图片复制用 webview 内 clipboard API
                     this.webview.executeJavaScript(`fetch(${JSON.stringify(src)}).then(r=>r.blob()).then(b=>{const r=new FileReader();r.onload=()=>navigator.clipboard.write([new ClipboardItem({'image/png':b})]);r.readAsArrayBuffer(b);});`).catch(() => {});
@@ -915,6 +966,51 @@ export class WebviewController {
                     .catch(() => {});
             } catch {}
         }, 300);
+    }
+
+    /** 把当前页面完整保存为单文件 MHTML（含样式、图片、字体；离线可打开） */
+    async savePageMhtml(absPath: string): Promise<boolean> {
+        const fullPath = String(absPath || "").trim();
+        if (!fullPath) throw new Error("保存路径为空");
+        let wc: any = null;
+        try {
+            wc = await (this.webview as any).getWebContents?.();
+        } catch {}
+        if (!wc) {
+            try {
+                wc = remoteWebContentsFromId(this.webview.getWebContentsId?.() || 0);
+            } catch {}
+        }
+        if (!wc || typeof wc.savePage !== "function") {
+            throw new Error("当前环境不支持 webContents.savePage");
+        }
+        await new Promise<void>((resolve, reject) => {
+            let settled = false;
+            const finish = (err?: any) => {
+                if (settled) return;
+                settled = true;
+                if (err) reject(err instanceof Error ? err : new Error(String(err)));
+                else resolve();
+            };
+            try {
+                const ret = wc.savePage(fullPath, "MHTML", (err: any) => finish(err));
+                if (ret && typeof ret.then === "function") {
+                    ret.then(() => finish(), (err: any) => finish(err));
+                }
+            } catch (e) {
+                finish(e);
+            }
+        });
+        return true;
+    }
+
+    /** 取右键坐标处的元素，递归克隆并写入计算样式，返回带内联样式的 outerHTML */
+    async copyElementHtml(x: number, y: number): Promise<string> {
+        const px = Number.isFinite(Number(x)) ? Math.round(Number(x)) : 0;
+        const py = Number.isFinite(Number(y)) ? Math.round(Number(y)) : 0;
+        const script = `(${COPY_ELEMENT_SNIPPET})(${px},${py})`;
+        const html = await this.webview.executeJavaScript(script);
+        return String(html || "").trim();
     }
 
     private showLoadFailedPage(error: string, url: string): void {

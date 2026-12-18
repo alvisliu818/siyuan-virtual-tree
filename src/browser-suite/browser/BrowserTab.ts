@@ -2,7 +2,7 @@ import { Menu, showMessage } from "siyuan";
 import type { BrowserSettings, IWebviewTag } from "../types";
 import { Toolbar } from "./Toolbar";
 import { WebviewController } from "./WebviewController";
-import { el } from "../utils/dom";
+import { el, copyText } from "../utils/dom";
 import { normalizeUrl } from "../utils/url";
 import type { HistoryStore } from "../storage/historyStore";
 import type { BookmarksStore } from "../storage/bookmarksStore";
@@ -14,7 +14,7 @@ import { clipToSiYuan } from "./excerpt";
 import { EDGE_UA } from "../extensions/edgeStore";
 import { isEdgeAddonsSiteUrl } from "../extensions/edgeStoreHelper";
 import { BROWSER_PARTITION } from "../constants";
-import { remoteSession } from "../utils/electron";
+import { remoteSession, pickFolder } from "../utils/electron";
 import { closeExtensionPopupInPage, injectExtensionPageRuntime, POPUP_JS_PRELUDE, readExtLsSeed, persistExtLs } from "./ext-popup";
 import { ExtensionPopupOverlay } from "./PopupOverlay";
 import { dnrBlocker } from "./dnrEngine";
@@ -62,6 +62,8 @@ export interface BrowserTabDeps {
  * 由 SiYuan 自定义页签的 init() 创建，destroy() 销毁。
  */
 export class BrowserTab {
+    /** 上次保存 MHTML 的目录（跨页签复用，仅本次会话） */
+    private static lastSavePageDir = "";
     readonly element: HTMLElement;
     private toolbar: Toolbar;
     private webview: IWebviewTag;
@@ -189,6 +191,12 @@ export class BrowserTab {
                 onOpenNewTab: (url) => deps.openUrlInNewTab(url),
                 onSaveAs: (url, name) => {
                     deps.startDownload(url, name);
+                },
+                onSavePageMhtml: () => {
+                    this.showSavePageMhtmlDialog();
+                },
+                onCopyElementHtml: (x, y) => {
+                    void this.copyElementHtml(x, y);
                 },
                 onToggleBookmark: () => this.toggleBookmark(),
                 onInspect: () => {
@@ -972,6 +980,102 @@ export class BrowserTab {
     }
 
     /** 安装确认弹窗（宿主侧 DOM，对齐 TM ask.html 的确认语义） */
+    /** 保存网页为单文件 MHTML：弹出路径确认框，可手输或选目录（参考 my obsidian 浏览器「保存网页到本地」） */
+    private showSavePageMhtmlDialog(): void {
+        const esc = (s: string) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+        const title = String(this.controller.getCurrentTitle() || this.webview.getTitle?.() || "page").trim() || "page";
+        const safeName = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_").replace(/\s+/g, " ").trim().slice(0, 60) || "page";
+        const d = new Date();
+        const p2 = (n: number) => String(n).padStart(2, "0");
+        const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}`;
+        const fileName = `${safeName}-${stamp}.mhtml`;
+        const initial = BrowserTab.lastSavePageDir
+            ? `${BrowserTab.lastSavePageDir.replace(/[\\/]+$/, "")}/${fileName}`
+            : fileName;
+        const overlay = document.createElement("div");
+        overlay.className = "syfe-browser-savepage-overlay";
+        overlay.style.cssText = "position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;";
+        overlay.innerHTML =
+            '<div class="syfe-browser-savepage-card" style="background:#fff;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.3);width:520px;max-width:92vw;padding:18px 20px;font-size:13px;color:#333;">'
+            + '<div style="font-size:15px;font-weight:600;margin-bottom:8px;">保存网页到本地（MHTML）</div>'
+            + '<div style="color:#888;font-size:12px;line-height:1.5;margin-bottom:8px;">单文件保存完整渲染页（含样式、图片、字体），可离线打开；不会带回网页脚本执行。</div>'
+            + '<input id="syfe-browser-savepage-path" class="b3-text-field" style="width:100%;box-sizing:border-box;" value="' + esc(initial) + '" placeholder="输入完整保存路径，例如 C:\\Users\\me\\Downloads\\page.mhtml" />'
+            + '<div style="display:flex;gap:8px;align-items:center;margin-top:8px;">'
+            + '<button data-act="pick" type="button" style="padding:5px 12px;border-radius:6px;border:1px solid #ddd;background:#f5f5f5;cursor:pointer;">选择文件夹…</button>'
+            + '<span style="color:#888;font-size:12px;">选目录后自动拼接文件名</span>'
+            + "</div>"
+            + '<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px;">'
+            + '<button data-act="cancel" type="button" style="padding:6px 16px;border-radius:6px;border:1px solid #ddd;background:#f5f5f5;cursor:pointer;">取消</button>'
+            + '<button data-act="save" type="button" style="padding:6px 18px;border-radius:6px;border:none;background:#1a73e8;color:#fff;cursor:pointer;font-weight:600;">保存</button>'
+            + "</div></div>";
+        const close = () => { try { overlay.remove(); } catch {} };
+        const input = overlay.querySelector("#syfe-browser-savepage-path") as HTMLInputElement | null;
+        overlay.addEventListener("click", (ev) => {
+            const btn = (ev.target as HTMLElement).closest("button[data-act]") as HTMLElement | null;
+            if (!btn) {
+                if (ev.target === overlay) close();
+                return;
+            }
+            const act = btn.dataset.act;
+            if (act === "cancel") {
+                close();
+                return;
+            }
+            if (act === "pick") {
+                void pickFolder({ title: "选择 MHTML 保存目录", defaultPath: BrowserTab.lastSavePageDir || undefined })
+                    .then((dir) => {
+                        if (!dir || !input) return;
+                        BrowserTab.lastSavePageDir = dir;
+                        const sep = dir.includes("\\") ? "\\" : "/";
+                        input.value = `${dir.replace(/[\\/]+$/, "")}${sep}${fileName}`;
+                        input.focus();
+                    })
+                    .catch((e: any) => {
+                        showMessage(`无法打开文件夹选择器：${String(e?.message || e)}，请直接手输完整路径`, 3000, "error");
+                    });
+                return;
+            }
+            if (act === "save") {
+                let path = String(input?.value || "").trim().replace(/^"(.*)"$/, "$1");
+                if (!path) {
+                    showMessage("请输入保存路径", 2000, "error");
+                    if (input) input.focus();
+                    return;
+                }
+                if (!/\.(mhtml|mht)$/i.test(path)) path += ".mhtml";
+                const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+                if (slash > 0) BrowserTab.lastSavePageDir = path.slice(0, slash);
+                close();
+                showMessage("正在保存网页为 MHTML…", 1600, "info");
+                void this.controller.savePageMhtml(path)
+                    .then(() => showMessage(`网页已保存为 MHTML：${path}`, 3200, "info"))
+                    .catch((e: any) => showMessage(`保存失败：${String(e?.message || e)}`, 3600, "error"));
+            }
+        });
+        this.element.appendChild(overlay);
+        setTimeout(() => {
+            try {
+                input?.focus();
+                input?.select();
+            } catch {}
+        }, 0);
+    }
+
+    /** 复制右键处元素为带内联样式的 HTML */
+    private async copyElementHtml(x: number, y: number): Promise<void> {
+        try {
+            const html = await this.controller.copyElementHtml(x, y);
+            if (!html) {
+                showMessage("未找到可复制的元素", 2200, "error");
+                return;
+            }
+            await copyText(html);
+            showMessage(`已复制元素 HTML（含内联样式，${html.length} 字符）`, 2400, "info");
+        } catch (e: any) {
+            showMessage(`复制元素失败：${String(e?.message || e)}`, 3000, "error");
+        }
+    }
+
     private showInstallDialog(aid: string, info: { name: string; version: string; author: string; description: string; matches: string[]; from: string }): void {
         const esc = (s: string) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
         const overlay = document.createElement("div");

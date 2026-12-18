@@ -5,6 +5,7 @@
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {DEFAULT_AI_CONFIG, chatCompletionStreamDetailed, type AiConfig, type AiMessage} from "../api/ai";
+import {AI_CHAT_STYLE_OPTIONS, aiChatStylePrompt, normalizeAiChatStyle, type AiChatStyle} from "../api/ai-chat-styles";
 import {
     allModels,
     loadModelHub,
@@ -197,6 +198,9 @@ export function openAiChatDialog(plugin: Plugin): void {
                         <option value="read">Vault：只读</option>
                         <option value="all">Vault：可读写</option>
                     </select>
+                    <select class="b3-select syfe-ai__style-select" id="syfe-ai-style" title="对话风格（参考 Momentum AiAskChat）">
+                        ${AI_CHAT_STYLE_OPTIONS.map(o => `<option value="${o.value}">风格：${o.label}</option>`).join("")}
+                    </select>
                     <span class="syfe-orphan__status" id="syfe-ai-status"></span>
                     <button class="b3-button" id="syfe-ai-send">发送</button>
                 </div>
@@ -213,6 +217,20 @@ export function openAiChatDialog(plugin: Plugin): void {
     const contextEl = dialog.element.querySelector("#syfe-ai-context") as HTMLInputElement;
     const ragEl = dialog.element.querySelector("#syfe-ai-rag") as HTMLInputElement;
     const vaultSelect = dialog.element.querySelector("#syfe-ai-vault-mode") as HTMLSelectElement;
+    const styleEl = dialog.element.querySelector("#syfe-ai-style") as HTMLSelectElement;
+    const CHAT_STYLE_KEY = "syfe-ai-chat-style";
+    try {
+        styleEl.value = normalizeAiChatStyle(window.localStorage.getItem(CHAT_STYLE_KEY));
+        styleEl.addEventListener("change", () => {
+            try {
+                window.localStorage.setItem(CHAT_STYLE_KEY, normalizeAiChatStyle(styleEl.value));
+            } catch {
+                // ignore
+            }
+        });
+    } catch {
+        // ignore
+    }
     const statusEl = dialog.element.querySelector("#syfe-ai-status") as HTMLElement;
     const historyBtn = dialog.element.querySelector("#syfe-ai-history-btn") as HTMLButtonElement;
     const historyEl = dialog.element.querySelector("#syfe-ai-history") as HTMLElement;
@@ -696,6 +714,8 @@ export function openAiChatDialog(plugin: Plugin): void {
                 contextNote = [contextNote, "未找到相关笔记"].filter(Boolean).join("，");
             }
         }
+        const stylePrompt = aiChatStylePrompt(normalizeAiChatStyle(styleEl?.value) as AiChatStyle);
+        if (stylePrompt) systemContent = systemContent ? `${systemContent}\n\n${stylePrompt}` : stylePrompt;
         if (systemContent) request.push({role: "system", content: systemContent});
         for (const entry of history) {
             if (entry.content.trim()) request.push({role: entry.role, content: entry.content});

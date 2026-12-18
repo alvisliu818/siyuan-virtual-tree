@@ -133,6 +133,10 @@ export interface Task {
     scheduledTime?: string;
     /** 计划结束时间 HH:MM(留空按预计时长或 60 分钟计算) */
     endTime?: string;
+    /** 最晚截止日 DDL（Momentum TaskModal deadline：与计划日 due 独立，用于硬性截止提醒） */
+    deadline?: DateKey;
+    /** 最晚截止时刻 HH:MM（Momentum deadlineTime，缺省 09:00） */
+    deadlineTime?: string;
     /** 预计时长(分钟) */
     estimatedMinutes?: number;
     recur?: RecurRule;
@@ -356,6 +360,20 @@ export interface PlannerSettings {
     calEndHour: number;
     /** 日历时间块每小时像素高度（28–120） */
     calHourHeight: number;
+    /** Momentum ntfy.sh 推送通知（手机/其它设备即使思源关闭也能收到延时推送与每日摘要） */
+    ntfyEnabled: boolean;
+    /** ntfy 主题（相当于频道名；留空时开启开关自动生成） */
+    ntfyTopic: string;
+    /** ntfy 服务地址（默认 https://ntfy.sh，可换自建/代理地址） */
+    ntfyServer: string;
+    /** 计划任务前推送：按任务计划时间提前 reminderLeadMinutes 分钟投递延时推送 */
+    ntfyScheduledEnabled: boolean;
+    /** 每日摘要推送 */
+    ntfyDailyDigestEnabled: boolean;
+    /** 每日摘要发送时间 HH:MM */
+    ntfyDigestTime: string;
+    /** true=用 ntfy X-Delay 预排（关闭思源也能收到）；false=仅思源开着时本地定时发送 */
+    ntfyDigestDelayed: boolean;
     /** 默认打开的任务看板 id（"default" 为内置看板） */
     defaultKanbanBoardId: string;
 }
@@ -742,6 +760,13 @@ export const DEFAULT_SETTINGS: PlannerSettings = {
     calStartHour: 8,
     calEndHour: 22,
     calHourHeight: 46,
+    ntfyEnabled: false,
+    ntfyTopic: "",
+    ntfyServer: "https://ntfy.sh",
+    ntfyScheduledEnabled: false,
+    ntfyDailyDigestEnabled: false,
+    ntfyDigestTime: "06:00",
+    ntfyDigestDelayed: true,
     defaultKanbanBoardId: "default",
 };
 

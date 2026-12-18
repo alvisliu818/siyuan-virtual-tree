@@ -289,6 +289,8 @@ function sanitizeTask(t: any): Task | null {
         doneAt: Number.isFinite(Number(t.doneAt)) ? Number(t.doneAt) : undefined,
         due: isValidKey(t.due) ? t.due : undefined,
         dueTime: /^\d{2}:\d{2}$/.test(t.dueTime) ? t.dueTime : undefined,
+        deadline: isValidKey(t.deadline) ? t.deadline : undefined,
+        deadlineTime: /^\d{2}:\d{2}$/.test(t.deadlineTime) ? t.deadlineTime : undefined,
         priority: ([0, 1, 2, 3].includes(Number(t.priority)) ? Number(t.priority) : 0) as Task["priority"],
         listId: str(t.listId, INBOX_LIST_ID),
         goalId: typeof t.goalId === "string" ? t.goalId : undefined,
@@ -1017,6 +1019,15 @@ function sanitize(raw: any): PlannerData {
             calStartHour: Math.min(23, Math.max(0, Math.round(num(settings.calStartHour, def.settings.calStartHour)))),
             calEndHour: Math.min(24, Math.max(1, Math.round(num(settings.calEndHour, def.settings.calEndHour)))),
             calHourHeight: Math.min(120, Math.max(28, Math.round(num(settings.calHourHeight, def.settings.calHourHeight)))),
+            ntfyEnabled: bool(settings.ntfyEnabled, def.settings.ntfyEnabled),
+            ntfyTopic: String(settings.ntfyTopic || "").trim().slice(0, 80),
+            ntfyServer: /^https?:\/\//i.test(String(settings.ntfyServer || "").trim())
+                ? String(settings.ntfyServer || "").trim().replace(/\/+$/, "").slice(0, 200)
+                : def.settings.ntfyServer,
+            ntfyScheduledEnabled: bool(settings.ntfyScheduledEnabled, def.settings.ntfyScheduledEnabled),
+            ntfyDailyDigestEnabled: bool(settings.ntfyDailyDigestEnabled, def.settings.ntfyDailyDigestEnabled),
+            ntfyDigestTime: /^\d{1,2}:\d{2}$/.test(String(settings.ntfyDigestTime || "")) ? String(settings.ntfyDigestTime) : def.settings.ntfyDigestTime,
+            ntfyDigestDelayed: bool(settings.ntfyDigestDelayed, def.settings.ntfyDigestDelayed),
             defaultKanbanBoardId: defaultBoardId,
         },
     };
@@ -1353,6 +1364,8 @@ export function addTask(p: IPlannerPlugin, input: Partial<Task>): Task {
         status: input.status || "todo",
         due: input.due,
         dueTime: input.dueTime,
+        deadline: input.deadline && isValidKey(input.deadline) ? input.deadline : undefined,
+        deadlineTime: /^\d{2}:\d{2}$/.test(input.deadlineTime || "") ? input.deadlineTime : undefined,
         priority: input.priority || 0,
         listId: input.listId || INBOX_LIST_ID,
         goalId: input.goalId,

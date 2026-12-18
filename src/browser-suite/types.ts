@@ -156,6 +156,8 @@ export interface IWebviewTag extends HTMLElement {
     loadURL(url: string, options?: { userAgent?: string }): Promise<void>;
     getURL(): string;
     getTitle(): string;
+    getWebContentsId?(): number;
+    getWebContents?(): Promise<any>;
     canGoBack(): boolean;
     canGoForward(): boolean;
     goBack(): void;

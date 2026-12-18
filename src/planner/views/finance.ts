@@ -59,7 +59,7 @@ import {
     ringProgressSVG,
 } from "../../utils/charts";
 import {RecurringItem, SavingsBucket} from "../types";
-import {generateFinanceInsights, parseExpenseWithAi} from "../planner-ai";
+import {generateFinanceForecast, generateFinanceInsights, parseExpenseWithAi, suggestFinanceDistribution} from "../planner-ai";
 import {collectMonthWorkEarnings, calculateTaskEarnings, expectedTaskEarnings, taskEffectiveMinutes, taskHasBilling, taskWorkDate} from "../task-pay";
 import {
     describeMonthIncome,
@@ -73,6 +73,11 @@ import {createDocWithMd, lsNotebooks, postJSON, querySQL} from "../../api/file";
 let currentMonth = yearMonthOf(todayKey());
 let financeInsights: {month: string; text: string; usedAi: boolean} | null = null;
 let financeInsightsBusy = false;
+// 月末余额预测与收入/结余分配建议（Momentum financeAI forecastBalance / suggestDistribution）
+let financeForecast: {month: string; text: string; usedAi: boolean; projectedBalance: number; projectedExpense: number; risk: string; daysLeft: number} | null = null;
+let financeForecastBusy = false;
+let financeDistribution: {month: string; rules: string[]; categoryPercents: Array<{name: string; percent: number}>; explanation: string; usedAi: boolean} | null = null;
+let financeDistributionBusy = false;
 let currentKind: FinanceKind = "expense";
 let bucketAddOpen = false;
 // 工作收入分析（Momentum FinancialAnalytics 按功能并入）
@@ -677,6 +682,8 @@ export function renderFinance(ctx: ViewCtx): void {
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-copy>复制月报</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export-note title="把本月财务月报保存为思源笔记并打开（已有同名月报会覆盖更新）">保存为笔记</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-insights>✨ AI 分析</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-forecast title="按日均支出预测月末总支出与月末余额（Momentum forecastBalance）">📈 月末预测</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-distribution title="按必要支出/弹性消费/储蓄给出分配规则与分类占比（Momentum suggestDistribution）">🧭 分配建议</button>
         </div>
 
         <div class="syfe-fin__cards">
@@ -784,6 +791,22 @@ export function renderFinance(ctx: ViewCtx): void {
                 <button class="b3-button b3-button--text syfe-pl__minibtn" data-fin-insights-close>收起</button>
             </div>
             <pre class="syfe-fin__aitext">${escapeHTML(financeInsights.text)}</pre>
+        </div>` : ""}
+        ${financeForecast && financeForecast.month === currentMonth ? `<div class="syfe-fin__panel syfe-fin__ai syfe-fin__ai--forecast">
+            <div class="syfe-fin__panelhead">📈 月末余额预测 <span class="syfe-pl__small">${financeForecast.usedAi ? "AI 生成" : "本地规则生成（未配置 AI 模型）"} · 预计余额 ${escapeHTML(fmtMoney(financeForecast.projectedBalance))} · 风险 ${financeForecast.risk === "high" ? "偏高" : financeForecast.risk === "medium" ? "中等" : "较低"}</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text syfe-pl__minibtn" data-fin-forecast-close>收起</button>
+            </div>
+            <pre class="syfe-fin__aitext">${escapeHTML(financeForecast.text)}</pre>
+        </div>` : ""}
+        ${financeDistribution && financeDistribution.month === currentMonth ? `<div class="syfe-fin__panel syfe-fin__ai syfe-fin__ai--dist">
+            <div class="syfe-fin__panelhead">🧭 分配建议 <span class="syfe-pl__small">${financeDistribution.usedAi ? "AI 生成" : "本地规则生成（未配置 AI 模型）"}</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text syfe-pl__minibtn" data-fin-distribution-close>收起</button>
+            </div>
+            <div class="syfe-fin__distrules">${financeDistribution.rules.map(r => `<div class="syfe-fin__distrule">• ${escapeHTML(r)}</div>`).join("")}</div>
+            ${financeDistribution.categoryPercents.length ? `<div class="syfe-fin__distpcts">${financeDistribution.categoryPercents.map(c => `<span class="syfe-fin__distpct" title="${escapeHTML(c.name)} 占比">${escapeHTML(c.name)} <b>${c.percent}%</b></span>`).join("")}</div>` : ""}
+            <pre class="syfe-fin__aitext">${escapeHTML(financeDistribution.explanation)}</pre>
         </div>` : ""}
 
         <div class="syfe-fin__charts">
@@ -1099,6 +1122,90 @@ function bindFinanceEvents(ctx: ViewCtx): void {
             showMessage(`生成失败：${(e as Error)?.message || e}`, 2600, "error");
         }).finally(() => {
             financeInsightsBusy = false;
+        });
+    });
+
+    q("[data-fin-forecast-close]")?.addEventListener("click", () => {
+        financeForecast = null;
+        renderFinance(ctx);
+    });
+    q("[data-fin-forecast]")?.addEventListener("click", () => {
+        if (financeForecastBusy) return;
+        const fin = getFinance();
+        const mEntries = fin.entries.filter(e => e.date.startsWith(currentMonth));
+        const tasks = getTasks();
+        const logs = getTimeLogs();
+        const workNow = collectMonthWorkEarnings(tasks, logs, currentMonth);
+        const income = resolveMonthIncome(fin, currentMonth, workNow).total;
+        const expense = mEntries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
+        financeForecastBusy = true;
+        showMessage("正在预测月末余额…", 1500, "info");
+        void generateFinanceForecast(plugin, {
+            month: currentMonth,
+            income,
+            expense,
+            balance: Math.round((income - expense) * 100) / 100,
+            budget: fin.budgets[currentMonth] || 0,
+        }).then(res => {
+            financeForecast = {
+                month: currentMonth,
+                text: res.text,
+                usedAi: res.usedAi,
+                projectedBalance: res.projectedBalance,
+                projectedExpense: res.projectedExpense,
+                risk: res.risk,
+                daysLeft: res.daysLeft,
+            };
+            renderFinance(ctx);
+            showMessage(res.usedAi ? "月末余额预测已生成" : "已生成基础月末预测（可在设置中配置 AI 模型）", 2200, "info");
+        }).catch((e) => {
+            showMessage(`预测失败：${(e as Error)?.message || e}`, 2600, "error");
+        }).finally(() => {
+            financeForecastBusy = false;
+        });
+    });
+    q("[data-fin-distribution-close]")?.addEventListener("click", () => {
+        financeDistribution = null;
+        renderFinance(ctx);
+    });
+    q("[data-fin-distribution]")?.addEventListener("click", () => {
+        if (financeDistributionBusy) return;
+        const fin = getFinance();
+        const mEntries = fin.entries.filter(e => e.date.startsWith(currentMonth));
+        const catMap = new Map<string, number>();
+        for (const e of mEntries) {
+            if (e.kind === "expense") catMap.set(e.category, (catMap.get(e.category) || 0) + e.amount);
+        }
+        const categories = [...catMap.entries()].sort((a, b) => b[1] - a[1]).map(([name, amount]) => ({name, amount}));
+        const tasks = getTasks();
+        const logs = getTimeLogs();
+        const income = resolveMonthIncome(fin, currentMonth, collectMonthWorkEarnings(tasks, logs, currentMonth)).total;
+        const expense = mEntries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
+        const buckets = getSavingsBuckets().map(b => ({name: b.name, balance: savingsBalance(b), goal: b.goal || null}));
+        financeDistributionBusy = true;
+        showMessage("正在生成分配建议…", 1500, "info");
+        void suggestFinanceDistribution(plugin, {
+            month: currentMonth,
+            income,
+            expense,
+            balance: Math.round((income - expense) * 100) / 100,
+            budget: fin.budgets[currentMonth] || 0,
+            categories,
+            buckets,
+        }).then(res => {
+            financeDistribution = {
+                month: currentMonth,
+                rules: res.rules,
+                categoryPercents: res.categoryPercents,
+                explanation: res.explanation,
+                usedAi: res.usedAi,
+            };
+            renderFinance(ctx);
+            showMessage(res.usedAi ? "分配建议已生成" : "已生成基础分配建议（可在设置中配置 AI 模型）", 2200, "info");
+        }).catch((e) => {
+            showMessage(`生成失败：${(e as Error)?.message || e}`, 2600, "error");
+        }).finally(() => {
+            financeDistributionBusy = false;
         });
     });
 
