@@ -253,6 +253,14 @@ function miniCalendarHTML(): string {
         }
     }
     const cells: string[] = [];
+    const tasksByDay = new Map<string, number>();
+    try {
+        for (const t of openTasks()) {
+            const due = String(t.due || "");
+            if (!due) continue;
+            tasksByDay.set(due, (tasksByDay.get(due) || 0) + 1);
+        }
+    } catch { /* ignore */ }
     let dayNum = 1;
     for (let w = 0; w < totalWeeks; w++) {
         const rowStart = new Date(year, month - 1, 1 - lead + w * 7);
@@ -272,8 +280,9 @@ function miniCalendarHTML(): string {
             const score = count + editCount;
             const level = score === 0 ? 0 : score <= 1 ? 1 : score <= 3 ? 2 : 3;
             const icsList = icsByDay.get(dateKey) || [];
-            const tip = `${dateKey}${hasLog ? " · 已记录每日记录" : ""} · 新建 ${count} 篇 · 更新 ${editCount} 篇${icsList.length ? ` · 日程：${icsList.join("、")}` : ""} · 点击记录`;
-            cells.push(`<button type="button" class="syfe-minical__day syfe-minical__day--l${level}${dateKey === todayKey ? " is-today" : ""}${hasLog ? " has-log" : ""}${icsList.length ? " has-ics" : ""}" data-dash-action="minical-day" data-date="${dateKey}" title="${esc(tip)}"><span>${d}</span>${hasLog ? `<i class="syfe-minical__logdot"></i>` : ""}${icsList.length ? `<i class="syfe-minical__icsdot"></i>` : ""}</button>`);
+            const taskCount = tasksByDay.get(dateKey) || 0;
+            const tip = `${dateKey}${hasLog ? " · 已记录每日记录" : ""} · 新建 ${count} 篇 · 更新 ${editCount} 篇${icsList.length ? ` · 日程：${icsList.join("、")}` : ""}${taskCount ? ` · 到期任务 ${taskCount} 项` : ""} · 点击记录`;
+            cells.push(`<button type="button" class="syfe-minical__day syfe-minical__day--l${level}${dateKey === todayKey ? " is-today" : ""}${hasLog ? " has-log" : ""}${icsList.length ? " has-ics" : ""}${taskCount ? " has-task" : ""}" data-dash-action="minical-day" data-date="${dateKey}" title="${esc(tip)}"><span>${d}</span>${hasLog ? `<i class="syfe-minical__logdot"></i>` : ""}${icsList.length ? `<i class="syfe-minical__icsdot"></i>` : ""}${taskCount ? `<i class="syfe-minical__taskdot"></i>` : ""}</button>`);
         }
     }
     const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
@@ -326,7 +335,7 @@ function miniCalendarHTML(): string {
         </div>
         <div class="syfe-minical__week"><span class="syfe-minical__weeknum-head" title="ISO 周号">周</span>${weekdays.map(w => `<span>${w}</span>`).join("")}</div>
         <div class="syfe-minical__grid">${cells.join("")}</div>
-        <div class="syfe-minical__legend"><span><i class="syfe-minical__legend-dot syfe-minical__legend-dot--log"></i>每日记录</span><span><i class="syfe-minical__legend-dot syfe-minical__legend-dot--act"></i>新建 / 更新文档</span></div>
+        <div class="syfe-minical__legend"><span><i class="syfe-minical__legend-dot syfe-minical__legend-dot--log"></i>每日记录</span><span><i class="syfe-minical__legend-dot syfe-minical__legend-dot--act"></i>新建 / 更新文档</span><span><i class="syfe-minical__legend-dot syfe-minical__legend-dot--task"></i>到期任务</span></div>
         <div class="syfe-minical__agenda">
             <div class="syfe-minical__agenda-head"><b>近日日程</b><span>未来 7 天</span></div>
             ${agendaRows.length ? agendaRows.join("") : `<div class="syfe-minical__agenda-empty">未来 7 天没有到期任务或纪念日</div>`}
@@ -880,23 +889,50 @@ async function hydrateFavoriteIcons(): Promise<void> {
     }));
 }
 
+function favoritesViewMode(): "list" | "tiles" {
+    try {
+        return localStorage.getItem(FAV_VIEW_LS) === "tiles" ? "tiles" : "list";
+    } catch {
+        return "list";
+    }
+}
+
 function favoritesCardHTML(): string {
     const items = getFavorites();
+    const mode = favoritesViewMode();
+    const bar = `<div class="syfe-fav-viewbar"><span class="syfe-fav-viewbar__label">显示方式</span><span class="syfe-fav-viewbtns"><button type="button" class="syfe-fav-viewbtn${mode === "list" ? " is-active" : ""}" data-dash-action="fav-view" data-fav-view="list" title="列表视图（紧凑行）">☰ 列表</button><button type="button" class="syfe-fav-viewbtn${mode === "tiles" ? " is-active" : ""}" data-dash-action="fav-view" data-fav-view="tiles" title="平铺视图（磁贴）">▦ 平铺</button></span></div>`;
     if (!items.length) {
-        return `<div class="syfe-start__dash-empty">还没有收藏；在文件树右键文件或文档点「收藏」</div>`;
+        return `${bar}<div class="syfe-start__dash-empty">还没有收藏；在文件树右键文件或文档点「收藏」</div>`;
     }
-    return items.slice(0, 6).map((it, index) => {
+    const renderIcon = (it: any) => {
+        const key = favCacheKey(it);
+        const icon = favIconMap.get(key) || cachedNoteIcon(it.kind === "doc" ? "doc" : "file", String((it.kind === "doc" ? it.id : it.path) || ""));
+        const iconFallback = it.kind === "doc" ? "📄" : "📁";
+        return noteIconHTML(icon, iconFallback);
+    };
+    if (mode === "tiles") {
+        return `${bar}<div class="syfe-fav-tiles">${items.slice(0, 8).map((it, index) => {
+            const key = favCacheKey(it);
+            const fallback = it.title || it.path || it.id || "";
+            const label = favTitleMap.get(key) || fallback;
+            const sub = it.kind === "doc" ? "文档" : "文件";
+            return `<button type="button" class="syfe-fav-tile" data-dash-action="favorite-open" data-favorite-index="${index}" title="${esc(it.hpath || it.path || label)}">
+                <span class="syfe-fav-tile__icon">${renderIcon(it)}</span>
+                <span class="syfe-fav-tile__label">${esc(label)}</span>
+                <span class="syfe-fav-tile__sub">${sub}</span>
+            </button>`;
+        }).join("")}</div>`;
+    }
+    return `${bar}${items.slice(0, 6).map((it, index) => {
         const key = favCacheKey(it);
         const fallback = it.title || it.path || it.id || "";
         const label = favTitleMap.get(key) || fallback;
         const sub = it.kind === "doc" ? "文档" : "文件";
-        const icon = favIconMap.get(key) || cachedNoteIcon(it.kind === "doc" ? "doc" : "file", String((it.kind === "doc" ? it.id : it.path) || ""));
-        const iconFallback = it.kind === "doc" ? "📄" : "📁";
         return `<div class="syfe-start__dash-row" data-dash-action="favorite-open" data-favorite-index="${index}" title="${esc(it.hpath || it.path || label)}">
-            <span class="syfe-start__dash-doc">${noteIconHTML(icon, iconFallback)} ${esc(label)}</span>
+            <span class="syfe-start__dash-doc">${renderIcon(it)} ${esc(label)}</span>
             <span class="syfe-start__dash-time">${sub}</span>
         </div>`;
-    }).join("");
+    }).join("")}`;
 }
 
 async function refreshFavoritesList(): Promise<void> {
@@ -1595,6 +1631,55 @@ async function loadDashboardTasks(plugin: any): Promise<void> {
 const DASH_LAYOUT_STORAGE = "syfe-dashboard-layout-v1";
 const DASH_FREE_STORAGE = "syfe-dashboard-free-v1";
 const DASH_PANELS_STORAGE = "syfe-dashboard-panels-v1";
+const DASH_DEVICE_REMEMBER_LS = "syfe-dash-device-remember-v1";
+const DASH_DEVICE_ACTIVE_LS = "syfe-dash-device-active-id-v1";
+const DASH_DEVICE_VIEWS_LS = "syfe-dash-device-card-views-v1";
+const FAV_VIEW_LS = "syfe-dash-favorites-view-v1";
+let dashRenderedPanelId = "";
+const dashScrollMemory: Record<string, number> = {};
+
+function dashDeviceRememberEnabled(): boolean {
+    try {
+        return localStorage.getItem(DASH_DEVICE_REMEMBER_LS) === "1";
+    } catch {
+        return false;
+    }
+}
+
+function loadDashDeviceCardViews(): Record<string, string> {
+    try {
+        const raw = JSON.parse(localStorage.getItem(DASH_DEVICE_VIEWS_LS) || "{}");
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+        const out: Record<string, string> = {};
+        for (const k of Object.keys(raw)) {
+            if (typeof raw[k] === "string" && raw[k]) out[k] = raw[k];
+        }
+        return out;
+    } catch {
+        return {};
+    }
+}
+
+function saveDashDeviceCardViews(map: Record<string, string>): void {
+    try {
+        if (Object.keys(map).length) localStorage.setItem(DASH_DEVICE_VIEWS_LS, JSON.stringify(map));
+        else localStorage.removeItem(DASH_DEVICE_VIEWS_LS);
+    } catch { /* ignore */ }
+}
+
+function setDashDeviceRemember(enabled: boolean): void {
+    try {
+        if (enabled) {
+            localStorage.setItem(DASH_DEVICE_REMEMBER_LS, "1");
+            const id = activeDashPanel().id;
+            if (id) localStorage.setItem(DASH_DEVICE_ACTIVE_LS, id);
+        } else {
+            localStorage.removeItem(DASH_DEVICE_REMEMBER_LS);
+            localStorage.removeItem(DASH_DEVICE_ACTIVE_LS);
+            localStorage.removeItem(DASH_DEVICE_VIEWS_LS);
+        }
+    } catch { /* ignore */ }
+}
 const DASH_GLOBAL_SEARCH_LS = "syfe-dashboard-global-search-v1";
 const DASH_MOBILE_SETTINGS_LS = "syfe-dashboard-mobile-v1";
 
@@ -1949,7 +2034,10 @@ interface DashLayoutItem {
     activeView?: string;
     /** 多视图切换器位置 / 形态 / 自动轮换秒数 / 滑动切换 */
     viewSwitcher?: "header" | "corner" | "hidden";
-    viewStyle?: "tabs" | "dots" | "select";
+    viewStyle?: "tabs" | "icons" | "dots" | "select";
+    viewMeta?: Record<string, {label?: string; icon?: string}>;
+    viewLabelMode?: "both" | "label" | "icon";
+    viewHover?: boolean;
     viewRotate?: number;
     viewSwipe?: boolean;
     /** 窄屏（移动端）卡片覆写 */
@@ -2119,7 +2207,7 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {key: "bookmarks", title: "书签", hint: "网页书签快速打开", body: (p) => extraCardHTML("bookmarks", p)},
     {key: "search", title: "搜索", hint: "文档 / 附件 · #标签 · key:value · >命令", wide: true, body: (p) => extraCardHTML("search", p)},
     {key: "daily", title: "今日笔记", hint: "打开 / 创建今日日记", body: (p) => extraCardHTML("daily", p)},
-    {key: "periodic", title: "周期笔记", hint: "本周 / 本月笔记", body: (p) => extraCardHTML("periodic", p)},
+    {key: "periodic", title: "周期笔记", hint: "本周 / 本月 / 本季 / 本年笔记", body: (p) => extraCardHTML("periodic", p)},
     {key: "links", title: "双链", hint: "引用与反链统计", body: (p) => extraCardHTML("links", p)},
     {key: "goals", title: "目标", hint: "进行中目标进度", body: (p) => extraCardHTML("goals", p)},
     {key: "focus", title: "专注", hint: "番茄钟与专注时长", body: (p) => extraCardHTML("focus", p)},
@@ -2209,6 +2297,20 @@ function defaultDashLayout(): DashLayoutItem[] {
     return DASH_CARD_DEFS.map(def => ({key: def.key, hidden: false, wide: !!def.wide}));
 }
 
+function normalizeViewMeta(raw: any, views: string[]): Record<string, {label?: string; icon?: string}> | undefined {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const out: Record<string, {label?: string; icon?: string}> = {};
+    for (const key of views) {
+        const m = raw[key];
+        if (!m || typeof m !== "object") continue;
+        const label = String(m.label || "").trim().slice(0, 24);
+        const icon = String(m.icon || "").trim().slice(0, 8);
+        if (!label && !icon) continue;
+        out[key] = {...(label ? {label} : {}), ...(icon ? {icon} : {})};
+    }
+    return Object.keys(out).length ? out : undefined;
+}
+
 function normalizeLayoutItems(saved: any): DashLayoutItem[] {
     const list = Array.isArray(saved) ? saved : [];
     const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
@@ -2235,7 +2337,11 @@ function normalizeLayoutItems(saved: any): DashLayoutItem[] {
         if (activeView !== key) next.activeView = activeView;
         if (views.length > 1) {
             if (item?.viewSwitcher === "corner" || item?.viewSwitcher === "hidden") next.viewSwitcher = item.viewSwitcher;
-            if (item?.viewStyle === "dots" || item?.viewStyle === "select") next.viewStyle = item.viewStyle;
+            if (item?.viewStyle === "dots" || item?.viewStyle === "select" || item?.viewStyle === "icons") next.viewStyle = item.viewStyle;
+            if (item?.viewLabelMode === "label" || item?.viewLabelMode === "icon") next.viewLabelMode = item.viewLabelMode;
+            if (item?.viewHover === true) next.viewHover = true;
+            const vm = normalizeViewMeta(item?.viewMeta, views);
+            if (vm) next.viewMeta = vm;
             if (Number.isFinite(Number(item?.viewRotate)) && Number(item.viewRotate) >= 3) next.viewRotate = Math.min(120, Math.round(Number(item.viewRotate)));
             if (item?.viewSwipe === true) next.viewSwipe = true;
         }
@@ -2335,7 +2441,10 @@ interface SharedPinEntry {
     activeView?: string;
     wide?: boolean;
     viewSwitcher?: "header" | "corner" | "hidden";
-    viewStyle?: "tabs" | "dots" | "select";
+    viewStyle?: "tabs" | "icons" | "dots" | "select";
+    viewMeta?: Record<string, {label?: string; icon?: string}>;
+    viewLabelMode?: "both" | "label" | "icon";
+    viewHover?: boolean;
     viewRotate?: number;
     viewSwipe?: boolean;
     style?: DashCardStyle;
@@ -2372,7 +2481,11 @@ function normalizeSharedPins(raw: any): Record<string, SharedPinEntry> {
             const activeRaw = String(e.activeView || "");
             if (activeRaw && activeRaw !== key && views.includes(activeRaw)) entry.activeView = activeRaw;
             if (e.viewSwitcher === "corner" || e.viewSwitcher === "hidden") entry.viewSwitcher = e.viewSwitcher;
-            if (e.viewStyle === "dots" || e.viewStyle === "select") entry.viewStyle = e.viewStyle;
+            if (e.viewStyle === "dots" || e.viewStyle === "select" || e.viewStyle === "icons") entry.viewStyle = e.viewStyle;
+            if (e.viewLabelMode === "label" || e.viewLabelMode === "icon") entry.viewLabelMode = e.viewLabelMode;
+            if (e.viewHover === true) entry.viewHover = true;
+            const vm = normalizeViewMeta(e.viewMeta, views);
+            if (vm) entry.viewMeta = vm;
             if (Number.isFinite(Number(e.viewRotate)) && Number(e.viewRotate) >= 3) entry.viewRotate = Math.min(120, Math.round(Number(e.viewRotate)));
             if (e.viewSwipe === true) entry.viewSwipe = true;
         }
@@ -2395,6 +2508,9 @@ function sharedPinToLayoutItem(e: SharedPinEntry): DashLayoutItem {
     if (e.activeView) item.activeView = e.activeView;
     if (e.viewSwitcher) item.viewSwitcher = e.viewSwitcher;
     if (e.viewStyle) item.viewStyle = e.viewStyle;
+    if (e.viewMeta) item.viewMeta = {...e.viewMeta};
+    if (e.viewLabelMode) item.viewLabelMode = e.viewLabelMode;
+    if (e.viewHover) item.viewHover = true;
     if (e.viewRotate) item.viewRotate = e.viewRotate;
     if (e.viewSwipe) item.viewSwipe = true;
     return item;
@@ -2431,6 +2547,9 @@ function buildSharedPinEntry(st: DashPanelsState, key: string, cardEl?: HTMLElem
         if (activeKey !== key && views.includes(activeKey)) entry.activeView = activeKey;
         if (item?.viewSwitcher) entry.viewSwitcher = item.viewSwitcher;
         if (item?.viewStyle) entry.viewStyle = item.viewStyle;
+        if (item?.viewMeta) entry.viewMeta = {...item.viewMeta};
+        if (item?.viewLabelMode) entry.viewLabelMode = item.viewLabelMode;
+        if (item?.viewHover) entry.viewHover = true;
         if (item?.viewRotate) entry.viewRotate = item.viewRotate;
         if (item?.viewSwipe) entry.viewSwipe = true;
     }
@@ -2481,7 +2600,23 @@ function loadPanelsState(): DashPanelsState {
             }
         }
         if (panels.length) {
-            const activeId = panels.some(p => p.id === raw?.activeId) ? String(raw.activeId) : panels[0].id;
+            let activeId = panels.some(p => p.id === raw?.activeId) ? String(raw.activeId) : panels[0].id;
+            if (dashDeviceRememberEnabled()) {
+                try {
+                    const devActive = localStorage.getItem(DASH_DEVICE_ACTIVE_LS) || "";
+                    if (devActive && panels.some(p => p.id === devActive)) activeId = devActive;
+                } catch { /* ignore */ }
+                const devViews = loadDashDeviceCardViews();
+                for (const p of panels) {
+                    for (const card of p.cards) {
+                        if (!card.views || card.views.length <= 1) continue;
+                        const savedView = devViews[`${p.id}::${card.key}`];
+                        if (!savedView || !card.views.includes(savedView)) continue;
+                        if (savedView === card.key) delete card.activeView;
+                        else card.activeView = savedView;
+                    }
+                }
+            }
             const sharedPins = normalizeSharedPins(raw?.sharedPins);
             return {activeId, panels, ...(Object.keys(sharedPins).length ? {sharedPins} : {})};
         }
@@ -2503,7 +2638,60 @@ function loadPanelsState(): DashPanelsState {
 
 function savePanelsState(st: DashPanelsState): void {
     try {
-        localStorage.setItem(DASH_PANELS_STORAGE, JSON.stringify(st));
+        let toSave: DashPanelsState = st;
+        if (dashDeviceRememberEnabled()) {
+            const raw = JSON.parse(localStorage.getItem(DASH_PANELS_STORAGE) || "null");
+            const rawPanels: any[] = Array.isArray(raw?.panels) ? raw.panels : [];
+            const prevActive = rawPanels.some(p => p && p.id === raw?.activeId) ? String(raw.activeId) : "";
+            // 当前卡片视图写入本机映射，同步用的面板 JSON 保留旧 activeView，避免切换视图改写同步配置
+            const devViews = loadDashDeviceCardViews();
+            let viewsChanged = false;
+            for (const p of st.panels) {
+                const rawPanel = rawPanels.find(rp => rp && rp.id === p.id);
+                const rawCardMap = new Map<string, any>((Array.isArray(rawPanel?.cards) ? rawPanel.cards : []).map((c: any) => [String(c?.key || ""), c]));
+                for (const card of p.cards) {
+                    if (!card.views || card.views.length <= 1) continue;
+                    const devKey = `${p.id}::${card.key}`;
+                    const curView = card.activeView || card.key;
+                    const rawCard = rawCardMap.get(card.key);
+                    const prevView = rawCard ? (String(rawCard.activeView || "") || card.key) : "";
+                    const prevDevView = devViews[devKey] || prevView;
+                    if (!rawCard || prevDevView !== curView) {
+                        devViews[devKey] = curView;
+                        viewsChanged = true;
+                    }
+                }
+            }
+            if (viewsChanged) saveDashDeviceCardViews(devViews);
+            try {
+                localStorage.setItem(DASH_DEVICE_ACTIVE_LS, st.activeId);
+            } catch { /* ignore */ }
+            if (rawPanels.length) {
+                // 保持同步 JSON 里的 activeId 与卡片视图不变，仅写入新的卡片配置/布局
+                toSave = {
+                    ...st,
+                    activeId: prevActive && st.panels.some(p => p.id === prevActive) ? prevActive : st.activeId,
+                    panels: st.panels.map(p => {
+                        const rawPanel = rawPanels.find(rp => rp && rp.id === p.id);
+                        if (!rawPanel) return p;
+                        const rawCardMap = new Map<string, any>((Array.isArray(rawPanel.cards) ? rawPanel.cards : []).map((c: any) => [String(c?.key || ""), c]));
+                        return {
+                            ...p,
+                            cards: p.cards.map(card => {
+                                if (!card.views || card.views.length <= 1) return card;
+                                const rawCard = rawCardMap.get(card.key);
+                                if (!rawCard) return card;
+                                const cloned: DashLayoutItem = {...card};
+                                if (rawCard.activeView) cloned.activeView = String(rawCard.activeView);
+                                else delete cloned.activeView;
+                                return cloned;
+                            }),
+                        };
+                    }),
+                };
+            }
+        }
+        localStorage.setItem(DASH_PANELS_STORAGE, JSON.stringify(toSave));
     } catch {
         // localStorage 不可用时仅在当前页面生效
     }
@@ -2606,6 +2794,8 @@ function rerenderDashboardSection(plugin?: any): void {
         anc = anc.parentElement;
     }
     const winScroll = {x: window.scrollX, y: window.scrollY};
+    const prevPanelId = dashRenderedPanelId;
+    const prevScrollTop = scrollAncestors.length ? scrollAncestors[0].top : window.scrollY;
     const viewScrolls = new Map<string, number>();
     section.querySelectorAll<HTMLElement>(".syfe-start__dash-card").forEach(card => {
         const key = card.dataset.dashCard || "";
@@ -2640,11 +2830,24 @@ function rerenderDashboardSection(plugin?: any): void {
         });
     }
     syncDashNarrow(document);
-    for (const s of scrollAncestors) {
-        s.el.scrollTop = s.top;
-        s.el.scrollLeft = s.left;
+    const nextPanelId = activeDashPanel().id;
+    const switchedBoard = !!prevPanelId && prevPanelId !== nextPanelId;
+    if (switchedBoard) {
+        dashScrollMemory[prevPanelId] = prevScrollTop;
+        const restoreTop = dashScrollMemory[nextPanelId] ?? 0;
+        if (scrollAncestors.length) {
+            scrollAncestors[0].el.scrollTop = restoreTop;
+            scrollAncestors[0].el.scrollLeft = 0;
+        } else {
+            window.scrollTo(0, restoreTop);
+        }
+    } else {
+        for (const s of scrollAncestors) {
+            s.el.scrollTop = s.top;
+            s.el.scrollLeft = s.left;
+        }
+        if (window.scrollX !== winScroll.x || window.scrollY !== winScroll.y) window.scrollTo(winScroll.x, winScroll.y);
     }
-    if (window.scrollX !== winScroll.x || window.scrollY !== winScroll.y) window.scrollTo(winScroll.x, winScroll.y);
     void refreshHearthExtraCards(plugin);
 }
 
@@ -2831,9 +3034,11 @@ function saveDashLayoutFromDom(): void {
     // 单卡面板只渲染一张卡，不能把完整布局覆盖成这一张卡
     if (root.classList.contains("is-single")) return;
     const cards = Array.from(root.querySelectorAll<HTMLElement>("[data-dash-card]"));
+    const prevCards = new Map(activeDashPanel(loadPanelsState()).cards.map(c => [c.key, c]));
     const layout: DashLayoutItem[] = cards
         .map(card => {
             const key = card.dataset.dashCard || "";
+            const prev = prevCards.get(key);
             const views = (card.dataset.dashViews || "").split(",").map(s => s.trim()).filter(Boolean);
             const activeView = card.dataset.dashActiveView || "";
             const item: DashLayoutItem = {
@@ -2847,7 +3052,13 @@ function saveDashLayoutFromDom(): void {
                 const vsPos = card.dataset.viewSwitcher;
                 if (vsPos === "corner" || vsPos === "hidden") item.viewSwitcher = vsPos;
                 const vsStyle = card.dataset.viewStyle;
-                if (vsStyle === "dots" || vsStyle === "select") item.viewStyle = vsStyle;
+                if (vsStyle === "dots" || vsStyle === "select" || vsStyle === "icons") item.viewStyle = vsStyle;
+                if (prev?.viewMeta) {
+                    const vm = normalizeViewMeta(prev.viewMeta, views);
+                    if (vm) item.viewMeta = vm;
+                }
+                if (prev?.viewLabelMode) item.viewLabelMode = prev.viewLabelMode;
+                if (prev?.viewHover) item.viewHover = true;
                 const rot = Number(card.dataset.viewRotate || 0);
                 if (Number.isFinite(rot) && rot >= 3) item.viewRotate = Math.min(120, Math.round(rot));
                 if (card.dataset.viewSwipe === "true") item.viewSwipe = true;
@@ -2928,26 +3139,43 @@ function dashCardHTML(def: DashCardDef, item: DashLayoutItem, plugin?: any, card
     const styleAttr = styleBits.length ? ` style="${styleBits.join("")}"` : "";
     const viewExtra = attached.length > 1;
     const vsPos = item.viewSwitcher === "corner" || item.viewSwitcher === "hidden" ? item.viewSwitcher : "header";
-    const vsStyle = item.viewStyle === "dots" || item.viewStyle === "select" ? item.viewStyle : "tabs";
-    const viewsAttr = viewExtra ? ` data-dash-views="${esc(attached.join(","))}" data-view-switcher="${esc(vsPos)}" data-view-style="${esc(vsStyle)}"${item.viewRotate ? ` data-view-rotate="${item.viewRotate}"` : ""}${item.viewSwipe ? ` data-view-swipe="true"` : ""}` : "";
-    const viewBtnHTML = (k: string) => {
+    const vsStyle = item.viewStyle === "dots" || item.viewStyle === "select" || item.viewStyle === "icons" ? item.viewStyle : "tabs";
+    const viewLabelMode = item.viewLabelMode === "label" || item.viewLabelMode === "icon" ? item.viewLabelMode : "both";
+    const viewMetaMap = item.viewMeta || {};
+    const viewData = (k: string) => {
         const vd = byKey.get(k);
-        const label = esc(vd?.title || k);
+        const meta = viewMetaMap[k] || {};
+        const label = String(meta.label || vd?.title || k).trim() || k;
+        const icon = String(meta.icon || "").trim();
+        return {label, icon};
+    };
+    const viewsAttr = viewExtra ? ` data-dash-views="${esc(attached.join(","))}" data-view-switcher="${esc(vsPos)}" data-view-style="${esc(vsStyle)}"${viewLabelMode !== "both" ? ` data-view-label-mode="${esc(viewLabelMode)}"` : ""}${item.viewHover ? ' data-view-hover="true"' : ""}${item.viewRotate ? ` data-view-rotate="${item.viewRotate}"` : ""}${item.viewSwipe ? ` data-view-swipe="true"` : ""}` : "";
+    const viewBtnHTML = (k: string) => {
+        const {label: rawLabel, icon} = viewData(k);
+        const label = esc(rawLabel);
         const active = k === activeKey;
         if (vsStyle === "dots") {
             return `<button type="button" class="syfe-dash-viewdot${active ? " is-active" : ""}" data-dash-action="dash-card-view" data-view-key="${esc(k)}" title="切换到「${label}」" aria-label="${label}"></button>`;
         }
-        return `<button type="button" class="syfe-dash-viewtab${active ? " is-active" : ""}" data-dash-action="dash-card-view" data-view-key="${esc(k)}" title="切换到「${label}」">${label}</button>`;
+        const showIcon = viewLabelMode !== "label" && !!icon;
+        const showText = viewLabelMode !== "icon" || !icon;
+        const iconHtml = showIcon ? `<span class="syfe-dash-viewicon">${esc(icon)}</span>` : "";
+        if (vsStyle === "icons") {
+            const glyph = icon || rawLabel.slice(0, 1);
+            return `<button type="button" class="syfe-dash-viewiconbtn${active ? " is-active" : ""}" data-dash-action="dash-card-view" data-view-key="${esc(k)}" title="切换到「${label}」" aria-label="${label}">${esc(glyph)}</button>`;
+        }
+        return `<button type="button" class="syfe-dash-viewtab${active ? " is-active" : ""}" data-dash-action="dash-card-view" data-view-key="${esc(k)}" title="切换到「${label}」">${iconHtml}${showText ? `<span class="syfe-dash-viewlabel">${label}</span>` : ""}</button>`;
     };
     let switcher = "";
     if (viewExtra && vsPos !== "hidden") {
+        const hoverCls = item.viewHover ? " is-hover" : "";
         if (vsStyle === "select") {
-            switcher = `<div class="syfe-dash-card-views is-select${vsPos === "corner" ? " is-corner" : ""}"><select class="b3-select syfe-dash-viewselect" data-dash-view-select="${esc(def.key)}" title="切换卡片视图">${attached.map(k => {
-                const vd = byKey.get(k);
-                return `<option value="${esc(k)}"${k === activeKey ? " selected" : ""}>${esc(vd?.title || k)}</option>`;
+            switcher = `<div class="syfe-dash-card-views is-select${vsPos === "corner" ? " is-corner" : ""}${hoverCls}"><select class="b3-select syfe-dash-viewselect" data-dash-view-select="${esc(def.key)}" title="切换卡片视图">${attached.map(k => {
+                const {label} = viewData(k);
+                return `<option value="${esc(k)}"${k === activeKey ? " selected" : ""}>${esc(label)}</option>`;
             }).join("")}</select></div>`;
         } else {
-            switcher = `<div class="syfe-dash-card-views is-${vsStyle}${vsPos === "corner" ? " is-corner" : ""}" data-view-bar="${esc(vsPos)}">${attached.map(viewBtnHTML).join("")}</div>`;
+            switcher = `<div class="syfe-dash-card-views is-${vsStyle}${vsPos === "corner" ? " is-corner" : ""}${hoverCls}" data-view-bar="${esc(vsPos)}">${attached.map(viewBtnHTML).join("")}</div>`;
         }
     }
     const narrowCls = `${item.narrowHidden ? " is-narrow-hidden" : ""}${item.narrowCollapsed ? " is-narrow-collapsed" : ""}${item.narrowHeight !== undefined ? " has-narrow-height" : ""}`;
@@ -2999,6 +3227,7 @@ export function startDashboardSectionHTML(plugin?: any): string {
     const byKey = new Map(DASH_CARD_DEFS.map(def => [def.key, def]));
     const st = loadPanelsState();
     const activePanel = activeDashPanel(st);
+    dashRenderedPanelId = activePanel.id;
     const singleKeyRaw = activePanel.singleCard || "";
     const singleDef = singleKeyRaw ? byKey.get(singleKeyRaw) || null : null;
     const singleKey = singleDef ? singleKeyRaw : "";
@@ -3982,6 +4211,8 @@ function openDashAppearanceDialog(plugin: any): void {
             </select></label>
             <div class="syfe-clock-setting-hint">Quick switcher 按完整路径子序列模糊匹配文件名与目录，并支持 frontmatter 的 aliases / alias；不查询正文，适合按记忆中的路径或别名直接跳转。> 命令、# 标签、属性与网页搜索入口仍照常可用。</div>
             <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-disableexternal"${privacyCfg.disableExternalCalls ? " checked" : ""}><span>禁用外部网络调用（联网卡片、汇率、词典、网页嵌入与外链图片/图标全部停用；本地功能不受影响）</span></label>
+            <div class="syfe-dap-sep">本机行为</div>
+            <label class="syfe-clock-check"><input type="checkbox" id="syfe-dap-devicestate"${dashDeviceRememberEnabled() ? " checked" : ""}><span>在本机记住当前面板、卡片视图与滚动位置（不写入同步的面板配置，关闭后恢复全库同步）</span></label>
             <div class="syfe-dap-sep">网格布局</div>
             <label class="syfe-clock-setting"><span>网格列数</span><input type="number" class="b3-text-field" id="syfe-dap-columns" min="1" max="4" step="1" value="${cur.columns}" style="width:90px"><span>列（宽卡仍跨满整行）</span></label>
             <label class="syfe-clock-setting"><span>卡片间距</span><input type="number" class="b3-text-field" id="syfe-dap-gap" min="6" max="32" step="2" value="${cur.gap}" style="width:90px"><span>px</span></label>
@@ -4099,6 +4330,7 @@ function openDashAppearanceDialog(plugin: any): void {
             disableExternalCalls: (root.querySelector("#syfe-dap-disableexternal") as HTMLInputElement | null)?.checked === true,
         });
         saveStartSearchEngine(((root.querySelector("#syfe-dap-searchengine") as HTMLSelectElement | null)?.value as StartSearchEngine) || "index");
+        setDashDeviceRemember((root.querySelector("#syfe-dap-devicestate") as HTMLInputElement | null)?.checked === true);
         savePanelsState(st);
         dlg.destroy();
         rerenderDashboardSection(plugin);
@@ -4255,6 +4487,10 @@ function openDashCardViewsDialog(plugin: any, primaryKey: string): void {
                         <label class="syfe-dash-views-check"><input type="checkbox" ${isPrimary ? "checked disabled" : `checked data-dcv-remove="${esc(k)}"`}><span>${esc(def?.title || k)}${isPrimary ? " <em>主视图</em>" : ""}</span></label>
                         <label class="syfe-dash-views-active" title="设为默认显示的视图"><input type="radio" name="syfe-dcv-active" value="${esc(k)}"${isActive ? " checked" : ""}><span>默认</span></label>
                         ${isPrimary ? "" : `<span class="syfe-dash-views-moves"><button type="button" class="syfe-dash-views-move" data-dcv-move="up" title="上移">↑</button><button type="button" class="syfe-dash-views-move" data-dcv-move="down" title="下移">↓</button></span>`}
+                        <div class="syfe-dash-views-meta">
+                            <input type="text" class="b3-text-field syfe-dash-views-label" data-dcv-label="${esc(k)}" maxlength="24" placeholder="切换器标签（默认 ${esc(def?.title || k)}）" value="${esc(item.viewMeta?.[k]?.label || "")}">
+                            <input type="text" class="b3-text-field syfe-dash-views-icon" data-dcv-icon="${esc(k)}" maxlength="8" placeholder="图标（如 🗂）" value="${esc(item.viewMeta?.[k]?.icon || "")}">
+                        </div>
                     </div>`;
                 }).join("")}
             </div>
@@ -4273,11 +4509,18 @@ function openDashCardViewsDialog(plugin: any, primaryKey: string): void {
                 </select></label>
                 <label class="syfe-clock-setting"><span>形态</span><select class="b3-select" id="syfe-dcv-style">
                     <option value="tabs"${(item.viewStyle || "tabs") === "tabs" ? " selected" : ""}>文字标签 tabs</option>
+                    <option value="icons"${item.viewStyle === "icons" ? " selected" : ""}>图标按钮 icons</option>
                     <option value="dots"${item.viewStyle === "dots" ? " selected" : ""}>圆点 dots</option>
                     <option value="select"${item.viewStyle === "select" ? " selected" : ""}>下拉菜单 select</option>
                 </select></label>
+                <label class="syfe-clock-setting"><span>标签内容</span><select class="b3-select" id="syfe-dcv-labelmode">
+                    <option value="both"${(item.viewLabelMode || "both") === "both" ? " selected" : ""}>图标 + 文字</option>
+                    <option value="label"${item.viewLabelMode === "label" ? " selected" : ""}>仅文字</option>
+                    <option value="icon"${item.viewLabelMode === "icon" ? " selected" : ""}>仅图标</option>
+                </select></label>
                 <label class="syfe-clock-setting"><span>自动轮换</span><input type="number" class="b3-text-field" id="syfe-dcv-rotate" min="0" max="120" step="1" style="width:76px" value="${item.viewRotate || 0}"><span>秒（0=关闭）</span></label>
                 <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcv-swipe"${item.viewSwipe ? " checked" : ""}><span>支持左右滑动切换视图</span></label>
+                <label class="syfe-clock-check"><input type="checkbox" id="syfe-dcv-hover"${item.viewHover ? " checked" : ""}><span>切换器仅悬停 / 聚焦卡片时显示</span></label>
             </div>
             <div class="syfe-clock-setting-actions">
                 <button class="b3-button b3-button--text" id="syfe-dcv-save">保存</button>
@@ -4352,13 +4595,32 @@ function openDashCardViewsDialog(plugin: any, primaryKey: string): void {
         }
         const vsPos = (root.querySelector("#syfe-dcv-pos") as HTMLSelectElement | null)?.value || "header";
         const vsStyle = (root.querySelector("#syfe-dcv-style") as HTMLSelectElement | null)?.value || "tabs";
+        const vsLabelMode = (root.querySelector("#syfe-dcv-labelmode") as HTMLSelectElement | null)?.value || "both";
         const vsRotate = Number((root.querySelector("#syfe-dcv-rotate") as HTMLInputElement | null)?.value || 0);
         const vsSwipe = !!(root.querySelector("#syfe-dcv-swipe") as HTMLInputElement | null)?.checked;
+        const vsHover = !!(root.querySelector("#syfe-dcv-hover") as HTMLInputElement | null)?.checked;
+        const nextMeta: Record<string, {label?: string; icon?: string}> = {};
+        root.querySelectorAll<HTMLInputElement>("[data-dcv-label]").forEach(inp => {
+            const k = inp.dataset.dcvLabel || "";
+            const label = inp.value.trim().slice(0, 24);
+            if (!k || !label) return;
+            nextMeta[k] = {...(nextMeta[k] || {}), label};
+        });
+        root.querySelectorAll<HTMLInputElement>("[data-dcv-icon]").forEach(inp => {
+            const k = inp.dataset.dcvIcon || "";
+            const icon = inp.value.trim().slice(0, 8);
+            if (!k || !icon) return;
+            nextMeta[k] = {...(nextMeta[k] || {}), icon};
+        });
         const activeSel = root.querySelector<HTMLInputElement>('input[name="syfe-dcv-active"]:checked')?.value || primaryKey;
         if (views.length > 1) {
             target.views = views;
             if (vsPos === "corner" || vsPos === "hidden") target.viewSwitcher = vsPos; else delete target.viewSwitcher;
-            if (vsStyle === "dots" || vsStyle === "select") target.viewStyle = vsStyle; else delete target.viewStyle;
+            if (vsStyle === "dots" || vsStyle === "select" || vsStyle === "icons") target.viewStyle = vsStyle; else delete target.viewStyle;
+            if (vsLabelMode === "label" || vsLabelMode === "icon") target.viewLabelMode = vsLabelMode; else delete target.viewLabelMode;
+            const cleanMeta = normalizeViewMeta(nextMeta, views);
+            if (cleanMeta) target.viewMeta = cleanMeta; else delete target.viewMeta;
+            if (vsHover) target.viewHover = true; else delete target.viewHover;
             if (Number.isFinite(vsRotate) && vsRotate >= 3) target.viewRotate = Math.min(120, Math.round(vsRotate)); else delete target.viewRotate;
             if (vsSwipe) target.viewSwipe = true; else delete target.viewSwipe;
             if (activeSel && activeSel !== primaryKey && views.includes(activeSel)) target.activeView = activeSel;
@@ -4368,6 +4630,9 @@ function openDashCardViewsDialog(plugin: any, primaryKey: string): void {
             delete target.activeView;
             delete target.viewSwitcher;
             delete target.viewStyle;
+            delete target.viewMeta;
+            delete target.viewLabelMode;
+            delete target.viewHover;
             delete target.viewRotate;
             delete target.viewSwipe;
         }
@@ -5439,6 +5704,14 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             }
             copyTextToClipboard(text);
             showMessage(`已复制：${text}`, 1800, "info");
+            return true;
+        }
+        if (action === "fav-view") {
+            const view = actionEl.dataset.favView === "tiles" ? "tiles" : "list";
+            try {
+                localStorage.setItem(FAV_VIEW_LS, view);
+            } catch { /* ignore */ }
+            void refreshFavoritesList();
             return true;
         }
         if (action === "favorite-open") {

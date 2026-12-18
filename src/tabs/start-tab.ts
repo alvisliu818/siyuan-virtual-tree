@@ -36,6 +36,7 @@ import {rankCommands, listPluginCommands, runPluginCommand, fuzzyScore} from "..
 import {listAllTags, openOrCreateNativeTagPage} from "../utils/siyuan-tags";
 import {scanPropertyNotesCached} from "../utils/property-browser";
 import {loadStartSearchEngine} from "../utils/start-search-mode";
+import {openSearchTipsDialog} from "../utils/search-tips";
 
 // 新标签页所需的插件接口
 export interface IPluginForStartTab {
@@ -535,6 +536,7 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                             <button class="b3-button b3-button--text syfe-start__btn syfe-start__web-arrow" data-action="web-search-menu" title="为本次搜索临时指定网页搜索引擎（不修改默认）">▾</button>
                         </span>
                         <button class="b3-button b3-button--text syfe-start__btn syfe-start__custom-btn" data-action="dash-custom-search" title="本面板自定义搜索按钮" style="display:none;"></button>
+                        <button class="b3-button b3-button--text syfe-start__btn syfe-start__tips-btn" data-action="search-tips" title="搜索语法、过滤方式与即时答案提示">搜索提示</button>
                         <button class="b3-button b3-button--text syfe-start__btn" data-action="refresh" title="刷新列表与文件索引">刷新</button>
                     </div>
                     <div class="syfe-start__actionbar"></div>
@@ -748,6 +750,8 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                         ? chrome.btnUrl.split("{q}").join(encodeURIComponent(kw))
                         : `${chrome.btnUrl}${encodeURIComponent(kw)}`;
                     openWebSearch(url);
+                } else if (action === "search-tips") {
+                    openSearchTipsDialog();
                 } else if (action === "refresh") {
                     render();
                     void buildIndex();
