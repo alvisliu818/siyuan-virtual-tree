@@ -427,6 +427,14 @@ async function requestText(url: string, opts: {method?: string; headers?: Record
     }
 }
 
+/** 复用搜索的代理/直连通道发任意文本 HTTP 请求（ntfy 推送等外网请求共用） */
+export async function requestTextSmart(
+    url: string,
+    opts: {method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number} = {},
+): Promise<{status: number; text: string}> {
+    return requestText(url, opts);
+}
+
 function htmlHeaders(): Record<string, string> {
     return {
         "User-Agent": UA,

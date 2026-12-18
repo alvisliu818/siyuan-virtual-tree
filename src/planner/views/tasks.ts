@@ -54,7 +54,7 @@ import {buildProjectAnalytics, projectAnalyticsTableHTML} from "../analytics-rep
 import {barHTML, emptyState, escapeHTML} from "../ui-common";
 import {KanbanBoard, KanbanColumnDef, Task, TaskStatus} from "../types";
 import {renderMdTasksView} from "./md-tasks";
-import {parseTaskQuickText} from "../planner-ai";
+import {extractTasksFromText, parseQuickTasksLocal, type ParsedQuickTask} from "../planner-ai";
 import {findFreeSlot, fmtDuration, fmtHHMM, isTaskSlotOverdue, parseHHMM} from "../task-time";
 
 export type TasksMode = "tasks" | "todo";
@@ -148,6 +148,117 @@ function applyKanbanDrop(plugin: IPlannerPlugin, taskId: string, col: KanbanColu
         const started = startTaskTimer(plugin, taskId);
         showMessage(started ? `已移入「${kanbanColumnLabel(col)}」并开始计时` : `已移入「${kanbanColumnLabel(col)}」`, 1500, "info");
     }
+}
+
+interface QuickReviewState {
+    mode: TasksMode;
+    tasks: ParsedQuickTask[];
+    checked: Set<number>;
+    usedAi: boolean;
+    note?: string;
+}
+let quickReview: QuickReviewState | null = null;
+
+function resolveQuickProjectId(name?: string, fallbackId?: string): string | undefined {
+    const raw = String(name || "").trim().replace(/^@/, "");
+    if (raw) {
+        const norm = (s: string) => s.trim().toLowerCase();
+        const projects = getProjects(true).filter(p => !p.archived);
+        const hit = projects.find(p => norm(p.name) === norm(raw))
+            || projects.find(p => norm(p.name).includes(norm(raw)) || norm(raw).includes(norm(p.name)));
+        if (hit) return hit.id;
+    }
+    return fallbackId && fallbackId !== "__none__" ? fallbackId : undefined;
+}
+
+function newQuickSubtaskId(): string {
+    return "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+/** 把一条自然语言解析结果转成 addTask 参数；空闲时段按当前已排任务动态找空 */
+function buildQuickTaskInput(
+    parsed: ParsedQuickTask,
+    opts: {filters: Filters; today: string; mode: TasksMode; busy: Task[]},
+): Partial<Task> | null {
+    let title = String(parsed.title || "").trim();
+    if (!title) return null;
+    let scheduledTime = parsed.scheduledTime;
+    let endTime = parsed.endTime;
+    const est = parsed.estimatedMinutes;
+    const due = parsed.due || opts.today;
+    if (!scheduledTime && parsed.pickFreeSlot) {
+        title = title.replace(/空闲时段|空闲时间|找空(?:档)?|空闲安排/g, "").trim() || title;
+        const busy = opts.busy.filter(x => x.status !== "done" && x.due === due && x.scheduledTime);
+        const slot = findFreeSlot(busy, est || 60);
+        if (slot) {
+            scheduledTime = slot.scheduledTime;
+            endTime = slot.endTime;
+        }
+    }
+    const startMin = parseHHMM(scheduledTime);
+    if (startMin !== null && !endTime) endTime = fmtHHMM(startMin + (est || 60));
+    const projectId = resolveQuickProjectId(parsed.projectName, opts.filters.projectId);
+    return {
+        title,
+        note: parsed.note || "",
+        listId: opts.filters.listId || INBOX_LIST_ID,
+        due: opts.mode === "todo" && !parsed.explicitDue && !scheduledTime && !parsed.recur && !parsed.deadline ? undefined : due,
+        priority: (parsed.priority || 0) as Task["priority"],
+        scheduledTime,
+        endTime,
+        estimatedMinutes: est,
+        projectId,
+        tags: parsed.tags && parsed.tags.length ? parsed.tags : undefined,
+        subtasks: parsed.subtasks && parsed.subtasks.length
+            ? parsed.subtasks.map(t => ({id: newQuickSubtaskId(), title: t, done: false}))
+            : undefined,
+        recur: parsed.recur,
+        deadline: parsed.deadline,
+        deadlineTime: parsed.deadlineTime,
+        isWorkTask: parsed.isWorkTask,
+        paymentType: parsed.paymentType,
+        rate: parsed.rate,
+        overtimeStart: parsed.overtimeStart,
+        overtimeMultiplier: parsed.overtimeMultiplier,
+    };
+}
+
+function quickTaskMetaHTML(p: ParsedQuickTask): string {
+    const bits: string[] = [];
+    if (p.due) bits.push(`📅 ${escapeHTML(p.due)}${p.scheduledTime ? " " + escapeHTML(p.scheduledTime) : ""}`);
+    if (p.deadline) bits.push(`⏰ DDL ${escapeHTML(p.deadline)}${p.deadlineTime ? " " + escapeHTML(p.deadlineTime) : ""}`);
+    if (p.projectName) bits.push(`📁 @${escapeHTML(p.projectName)}`);
+    if (p.tags?.length) bits.push(p.tags.map(t => `#${escapeHTML(t)}`).join(" "));
+    if (p.priority) bits.push(p.priority === 3 ? "高优先级" : p.priority === 2 ? "中优先级" : "低优先级");
+    if (p.estimatedMinutes) bits.push(`${p.estimatedMinutes} 分钟`);
+    if (p.recur) bits.push(`↻ 每 ${p.recur.every}${p.recur.unit === "day" ? "天" : p.recur.unit === "week" ? "周" : p.recur.unit === "month" ? "月" : "年"}`);
+    if (p.subtasks?.length) bits.push(`子任务 ${p.subtasks.length} 项`);
+    if (p.pickFreeSlot) bits.push("找空闲时段");
+    if (p.isWorkTask && p.rate) bits.push(`计费 ${p.rate}/${p.paymentType === "day" ? "天" : "小时"}`);
+    return bits.join(" · ");
+}
+
+function quickReviewHTML(state: QuickReviewState): string {
+    const items = state.tasks.map((t, i) => {
+        const meta = quickTaskMetaHTML(t);
+        return `<label class="syfe-qrev__item">
+            <input type="checkbox" class="syfe-qrev-cb" data-idx="${i}"${state.checked.has(i) ? " checked" : ""}>
+            <span class="syfe-qrev__title">${escapeHTML(t.title)}</span>
+            ${meta ? `<span class="syfe-qrev__meta">${meta}</span>` : ""}
+        </label>`;
+    }).join("");
+    const note = state.note || (state.usedAi ? "由 AI 拆分，勾选确认后逐条添加" : "按本地多任务规则解析，勾选确认后逐条添加");
+    return `<div class="syfe-pl__quickreview">
+        <div class="syfe-qrev__head">
+            <span>🤖 快速添加预览（${state.checked.size}/${state.tasks.length}）· ${state.usedAi ? "AI" : "本地规则"}</span>
+            <span class="syfe-pl__small">${escapeHTML(note)}</span>
+        </div>
+        <div class="syfe-qrev__list">${items}</div>
+        <div class="syfe-qrev__acts">
+            <button type="button" class="b3-button syfe-pl__minibtn" id="syfe-pl-quick-confirm">添加选中</button>
+            <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-pl-quick-cancel">取消</button>
+        </div>
+    </div>`;
 }
 
 export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
@@ -265,12 +376,16 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
         });
     }
 
-    // —— 快速录入栏 ——
+    // —— 快速录入栏（本地多任务 + AI 快速添加预览，参考 Momentum QuickAdd / aiQuickAdd） ——
+    const quickWrap = document.createElement("div");
+    quickWrap.className = "syfe-pl__quickwrap";
     const quick = document.createElement("div");
     quick.className = "syfe-pl__quickadd";
     const input = document.createElement("input");
     input.className = "b3-text-field fn__block";
-    input.placeholder = mode === "todo" ? "想做点什么?回车加到「待办」" : "快速新建任务,回车加入今天";
+    input.placeholder = mode === "todo"
+        ? "想做点什么?回车加到「待办」；; 分隔多条，支持 @项目 #标签"
+        : "快速新建任务,回车加入今天；; 分隔多条，支持 @项目 #标签 子任务:… ddl:…";
     input.addEventListener("keydown", (ev) => {
         if ((ev as KeyboardEvent).key !== "Enter") return;
         const title = input.value.trim();
@@ -289,48 +404,122 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
     aiQuick.type = "button";
     aiQuick.id = "syfe-pl-quick-parse";
     aiQuick.className = "b3-button b3-button--outline syfe-pl__minibtn";
-    aiQuick.title = "自然语言解析：今天/明天/周五、下午3点、1小时、高优先级、空闲时段";
+    aiQuick.title = "本地自然语言解析（支持分号分隔多条）：日期、时间、时长、优先级、@项目、#标签、空闲时段、子任务:…、ddl:…、循环";
     aiQuick.textContent = "✨ 智能解析";
     aiQuick.addEventListener("click", () => {
         const raw = input.value.trim();
         if (!raw) return;
-        const parsed = parseTaskQuickText(raw, today);
-        let title = parsed.title;
-        let scheduledTime = parsed.scheduledTime;
-        let endTime = parsed.endTime;
-        let est = parsed.estimatedMinutes;
-        if (!scheduledTime && /空闲时段|空闲时间|找空/.test(raw)) {
-            title = title.replace(/空闲时段|空闲时间|找空|空闲/g, "").trim() || title;
-            const busy = getTasks().filter(x => x.status !== "done" && x.due === parsed.due && x.scheduledTime);
-            const slot = findFreeSlot(busy, est || 60);
-            if (slot) {
-                scheduledTime = slot.scheduledTime;
-                endTime = slot.endTime;
-            }
+        const parsedList = parseQuickTasksLocal(raw, today);
+        if (!parsedList.length) {
+            showMessage("没有识别到任务内容", 1800, "error");
+            return;
         }
-        const startMin = parseHHMM(scheduledTime);
-        if (startMin !== null && !endTime) endTime = fmtHHMM(startMin + (est || 60));
-        const projectId = filters.projectId && filters.projectId !== "__none__" ? filters.projectId : undefined;
-        addTask(plugin, {
-            title,
-            listId: filters.listId || INBOX_LIST_ID,
-            due: parsed.due,
-            priority: parsed.priority || 0,
-            scheduledTime,
-            endTime,
-            estimatedMinutes: est,
-            projectId,
-            isWorkTask: parsed.isWorkTask,
-            paymentType: parsed.paymentType,
-            rate: parsed.rate,
-            overtimeStart: parsed.overtimeStart,
-            overtimeMultiplier: parsed.overtimeMultiplier,
-        });
+        const busyNow = getTasks().slice();
+        let added = 0;
+        for (const parsed of parsedList) {
+            const payload = buildQuickTaskInput(parsed, {filters, today, mode, busy: busyNow});
+            if (!payload) continue;
+            const created = addTask(plugin, payload);
+            busyNow.push(created);
+            added++;
+        }
+        if (!added) {
+            showMessage("没有可添加的任务", 1800, "error");
+            return;
+        }
         input.value = "";
+        quickReview = null;
         renderTasks(ctx, mode);
+        if (added > 1) showMessage(`已按本地规则添加 ${added} 条任务`, 2000, "info");
     });
     quick.appendChild(aiQuick);
-    container2.appendChild(quick);
+    const aiAssist = document.createElement("button");
+    aiAssist.type = "button";
+    aiAssist.id = "syfe-pl-quick-ai";
+    aiAssist.className = "b3-button b3-button--outline syfe-pl__minibtn";
+    aiAssist.title = "AI 快速添加（未配置模型时用本地规则）：拆成多条并生成预览，可勾选确认；支持 @项目/#标签/子任务/DDL/循环/空闲时段";
+    aiAssist.textContent = "🤖 AI 快速添加";
+    aiAssist.addEventListener("click", async () => {
+        const raw = input.value.trim();
+        if (!raw) return;
+        aiAssist.disabled = true;
+        aiAssist.textContent = "解析中…";
+        try {
+            const projects = getProjects(true).filter(p => !p.archived).map(p => p.name);
+            const res = await extractTasksFromText(plugin, raw, today, {projects});
+            if (!res.tasks.length) {
+                showMessage("没有识别到可添加的任务", 2000, "error");
+                return;
+            }
+            quickReview = {
+                mode,
+                tasks: res.tasks,
+                checked: new Set(res.tasks.map((_, i) => i)),
+                usedAi: res.usedAi,
+                note: res.note,
+            };
+            renderTasks(ctx, mode);
+            showMessage(res.usedAi
+                ? `AI 已拆分为 ${res.tasks.length} 条任务，请勾选确认`
+                : `已按本地规则拆分 ${res.tasks.length} 条任务，请勾选确认`, 2400, "info");
+        } catch (e) {
+            showMessage(`快速解析失败：${(e as Error)?.message || e}`, 2800, "error");
+        } finally {
+            if (aiAssist.isConnected) {
+                aiAssist.disabled = false;
+                aiAssist.textContent = "🤖 AI 快速添加";
+            }
+        }
+    });
+    quick.appendChild(aiAssist);
+    quickWrap.appendChild(quick);
+    if (quickReview && quickReview.mode === mode) {
+        const reviewHost = document.createElement("div");
+        reviewHost.innerHTML = quickReviewHTML(quickReview);
+        const reviewEl = reviewHost.firstElementChild as HTMLElement | null;
+        if (reviewEl) quickWrap.appendChild(reviewEl);
+    }
+    quickWrap.addEventListener("change", (ev) => {
+        const cb = (ev.target as HTMLElement).closest(".syfe-qrev-cb") as HTMLInputElement | null;
+        if (!cb || !quickReview) return;
+        const idx = Number(cb.dataset.idx);
+        if (!Number.isInteger(idx)) return;
+        if (cb.checked) quickReview.checked.add(idx);
+        else quickReview.checked.delete(idx);
+        const head = quickWrap.querySelector(".syfe-qrev__head > span");
+        if (head) head.textContent = `🤖 快速添加预览（${quickReview.checked.size}/${quickReview.tasks.length}）· ${quickReview.usedAi ? "AI" : "本地规则"}`;
+    });
+    quickWrap.addEventListener("click", (ev) => {
+        const target = ev.target as HTMLElement;
+        if (target.closest("#syfe-pl-quick-cancel")) {
+            quickReview = null;
+            renderTasks(ctx, mode);
+            return;
+        }
+        if (target.closest("#syfe-pl-quick-confirm")) {
+            const state = quickReview;
+            if (!state || state.mode !== mode) return;
+            const busyNow = getTasks().slice();
+            let added = 0;
+            for (let i = 0; i < state.tasks.length; i++) {
+                if (!state.checked.has(i)) continue;
+                const payload = buildQuickTaskInput(state.tasks[i], {filters, today, mode, busy: busyNow});
+                if (!payload) continue;
+                const created = addTask(plugin, payload);
+                busyNow.push(created);
+                added++;
+            }
+            if (!added) {
+                showMessage("请至少勾选一条任务", 1800, "error");
+                return;
+            }
+            quickReview = null;
+            input.value = "";
+            renderTasks(ctx, mode);
+            showMessage(`已添加 ${added} 条任务`, 2000, "info");
+        }
+    });
+    container2.appendChild(quickWrap);
 
     if (rows.length === 0 && !(mode === "tasks" && (filters.view === "matrix" || filters.view === "analytics" || filters.view === "board"))) {
         // 同 habits:innerHTML += 会洗掉快速录入框/工具栏的监听
@@ -565,6 +754,7 @@ function taskCardHTML(t: Task, mode: TasksMode): string {
             <div class="syfe-pl__cardtitle${t.status === "done" ? " is-strike" : ""}">${escapeHTML(t.title)}</div>
             <div class="syfe-pl__taskmeta">
                 ${dueText ? `<span class="syfe-pl__tone syfe-pl__tone--${overdue ? "overdue" : "normal"}">${escapeHTML(dueText)}${t.dueTime ? " " + escapeHTML(t.dueTime) : ""}</span>` : ""}
+                ${t.deadline ? `<span class="syfe-pl__tone syfe-pl__tone--ddl${t.status !== "done" && t.deadline < today ? " is-overdue" : ""}" title="最晚截止 DDL ${escapeHTML(t.deadline)}${t.deadlineTime ? " " + escapeHTML(t.deadlineTime) : ""}">⏰ DDL ${escapeHTML(t.deadline.slice(5))}${t.deadlineTime ? " " + escapeHTML(t.deadlineTime) : ""}</span>` : ""}
                 ${t.carriedOverFrom ? `<span class="syfe-pl__tone syfe-pl__tone--carry" title="原截止 ${escapeHTML(t.carriedOverFrom)}，已顺延到今天">⏩ 顺延自 ${escapeHTML(t.carriedOverFrom.slice(5))}${t.due ? `（原 ${escapeHTML(t.carriedOverFrom)}）` : ""}</span>` : ""}
                 ${slotText ? `<span class="syfe-pl__tone syfe-pl__tone--slot">🕒 ${escapeHTML(slotText)}</span>` : ""}
                 ${proj ? `<span class="syfe-pl__projbadge" style="--proj:${escapeHTML(proj.color)}" title="所属项目">${escapeHTML(proj.icon)} ${escapeHTML(proj.name)}</span>` : ""}
@@ -685,6 +875,7 @@ function boardCardHTML(t: Task, cols: KanbanColumnDef[], currentColId: string | 
         <div class="syfe-pl__cardtitle">${escapeHTML(t.title)}</div>
         <div class="syfe-pl__taskmeta">
             ${dueText ? `<span class="syfe-pl__tone syfe-pl__tone--${overdue ? "overdue" : "normal"}">${escapeHTML(dueText)}</span>` : ""}
+            ${t.deadline ? `<span class="syfe-pl__tone syfe-pl__tone--ddl${t.status !== "done" && t.deadline < today ? " is-overdue" : ""}" title="最晚截止 DDL ${escapeHTML(t.deadline)}${t.deadlineTime ? " " + escapeHTML(t.deadlineTime) : ""}">⏰ DDL ${escapeHTML(t.deadline.slice(5))}${t.deadlineTime ? " " + escapeHTML(t.deadlineTime) : ""}</span>` : ""}
             ${t.carriedOverFrom ? `<span class="syfe-pl__tone syfe-pl__tone--carry" title="原截止 ${escapeHTML(t.carriedOverFrom)}">⏩ 顺延自 ${escapeHTML(t.carriedOverFrom.slice(5))}</span>` : ""}
             ${slotText ? `<span class="syfe-pl__tone syfe-pl__tone--slot">🕒 ${escapeHTML(slotText)}</span>` : ""}
             ${proj ? `<span class="syfe-pl__projbadge" style="--proj:${escapeHTML(proj.color)}">${escapeHTML(proj.icon)} ${escapeHTML(proj.name)}</span>` : ""}

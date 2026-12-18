@@ -52,8 +52,9 @@ import {
     updateTaskList,
 } from "./store";
 import {fmtHHMM, findFreeSlot, parseHHMM} from "./task-time";
-import {applyScheduleOps, askPlannerAi, describeScheduleOp, extractTasksFromText, planScheduleOps, suggestSubtasks, type PlannerAskMessage, type PlannerScheduleOp} from "./planner-ai";
-import {systemNotify} from "./remind";
+import {applyScheduleOps, askPlannerAi, describeScheduleOp, extractTasksFromText, generateTaskDescription, planScheduleOps, suggestSubtasks, type PlannerAskMessage, type PlannerScheduleOp} from "./planner-ai";
+import {refreshNtfySchedules, sendNtfyDigestNow, systemNotify, testNtfyImmediate} from "./remind";
+import {normalizeAiChatStyle, type AiChatStyle} from "../api/ai-chat-styles";
 import {webSearchSourceLabel} from "./web-search";
 import {loadPlannerGistConfig, savePlannerGistConfig, testPlannerGistConnection, uploadPlannerBackup} from "./gist-sync";
 import {
@@ -536,6 +537,20 @@ export function openTaskDialog(
     dueRow.appendChild(tomorrowBtn);
     body.appendChild(formRow("截止", dueRow));
 
+    // 最晚截止 DDL（Momentum TaskModal deadline / deadlineTime：与计划日独立，用于硬性截止提醒）
+    const ddlRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
+    const ddlInput = el("input", "b3-text-field") as HTMLInputElement;
+    ddlInput.type = "date";
+    ddlInput.id = "syfe-task-deadline";
+    ddlInput.value = t.deadline || "";
+    ddlRow.appendChild(ddlInput);
+    const ddlTimeInput = el("input", "b3-text-field") as HTMLInputElement;
+    ddlTimeInput.type = "time";
+    ddlTimeInput.id = "syfe-task-deadline-time";
+    ddlTimeInput.value = t.deadlineTime || "";
+    ddlRow.appendChild(ddlTimeInput);
+    body.appendChild(formRow("最晚截止 DDL", ddlRow, "硬性最晚完成时间（可选）；与计划截止分开保存，通知服务会按此提醒"));
+
     // 计划时段（日程/周视图与空闲时段自动安排使用）
     const slotRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
     const startInput = el("input", "b3-text-field") as HTMLInputElement;
@@ -786,7 +801,39 @@ export function openTaskDialog(
     note.id = "syfe-task-note";
     note.rows = 4;
     note.value = t.note;
-    body.appendChild(formRow("备注", note));
+    const noteWrap = el("div", "syfe-pl__formctrl");
+    const noteBtns = el("div", "syfe-pl__inline");
+    const noteAiBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "✨ AI 生成描述") as HTMLButtonElement;
+    noteAiBtn.type = "button";
+    noteAiBtn.id = "syfe-task-note-ai";
+    noteAiBtn.addEventListener("click", async () => {
+        const rootEl = body.closest(".syfe-pl__form") || body;
+        const title = (rootEl.querySelector("#syfe-task-title") as HTMLInputElement | null)?.value.trim() || "";
+        if (!title) {
+            showMessage("先填写任务标题", 1800, "error");
+            return;
+        }
+        noteAiBtn.disabled = true;
+        noteAiBtn.textContent = "生成中…";
+        try {
+            const res = await generateTaskDescription(plugin, title, note.value);
+            if (res.text) {
+                note.value = res.text;
+                showMessage(res.usedAi ? "AI 已生成任务描述" : "已生成任务描述模板（可在设置中配置 AI 模型）", 2200, "info");
+            }
+        } catch (e) {
+            showMessage(`生成失败：${(e as Error)?.message || e}`, 2600, "error");
+        } finally {
+            if (noteAiBtn.isConnected) {
+                noteAiBtn.disabled = false;
+                noteAiBtn.textContent = "✨ AI 生成描述";
+            }
+        }
+    });
+    noteBtns.appendChild(noteAiBtn);
+    noteWrap.appendChild(noteBtns);
+    noteWrap.appendChild(note);
+    body.appendChild(formRow("备注", noteWrap));
 
     formDialog({
         title: isNew ? "新建任务" : "编辑任务",
@@ -825,6 +872,8 @@ export function openTaskDialog(
                 listId: val(root, "syfe-task-list") || INBOX_LIST_ID,
                 due: isValidKey(dueRaw) ? dueRaw : undefined,
                 dueTime: /^\d{2}:\d{2}$/.test(timeRaw) ? timeRaw : undefined,
+                deadline: isValidKey(val(root, "syfe-task-deadline")) ? val(root, "syfe-task-deadline") : undefined,
+                deadlineTime: /^\d{2}:\d{2}$/.test(val(root, "syfe-task-deadline-time")) ? val(root, "syfe-task-deadline-time") : undefined,
                 remindAt: /^\d{2}:\d{2}$/.test(val(root, "syfe-task-remind")) ? val(root, "syfe-task-remind") : undefined,
                 priority: Number(val(root, "syfe-task-priority")) as Task["priority"],
                 projectId: val(root, "syfe-task-project") || undefined,
@@ -1334,6 +1383,116 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
     leadRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "分钟 · 计划时段开始前提前提醒（0 = 不提前）"));
     body.appendChild(formRow("提前提醒", leadRow));
 
+    // —— ntfy.sh 推送通知（Momentum NotificationService：延时推送 / 每日摘要，关闭思源也能送达） ——
+    const ntfyEnableRow = checkboxRow("syfe-pl-ntfy-enabled", "启用 ntfy.sh 推送（手机等设备即使思源关闭也可收到）", s.ntfyEnabled);
+    const ntfyTopicInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    ntfyTopicInput.id = "syfe-pl-ntfy-topic";
+    ntfyTopicInput.placeholder = "ntfy 主题（频道名，开启时若为空自动生成）";
+    ntfyTopicInput.value = s.ntfyTopic || "";
+    const ntfyGenBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "生成随机主题") as HTMLButtonElement;
+    ntfyGenBtn.type = "button";
+    ntfyGenBtn.id = "syfe-pl-ntfy-gen";
+    ntfyGenBtn.addEventListener("click", () => {
+        const rnd = Math.random().toString(36).slice(2, 8);
+        ntfyTopicInput.value = `siyuan-${Date.now().toString(36)}-${rnd}`;
+    });
+    ntfyEnableRow.querySelector("input")?.addEventListener("change", () => {
+        const on = !!(ntfyEnableRow.querySelector("input") as HTMLInputElement | null)?.checked;
+        if (on && !ntfyTopicInput.value.trim()) ntfyGenBtn.click();
+    });
+    const ntfyTopicWrap = el("div", "syfe-pl__formctrl");
+    const ntfyTopicLine = el("div", "syfe-pl__inline syfe-pl__formctrl");
+    ntfyTopicLine.appendChild(ntfyTopicInput);
+    ntfyTopicLine.appendChild(ntfyGenBtn);
+    ntfyTopicWrap.appendChild(ntfyTopicLine);
+    const ntfyServerInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    ntfyServerInput.id = "syfe-pl-ntfy-server";
+    ntfyServerInput.placeholder = "https://ntfy.sh（可填自建/代理地址）";
+    ntfyServerInput.value = s.ntfyServer || "https://ntfy.sh";
+    ntfyTopicWrap.appendChild(el("div", "syfe-pl__formhint", "主题相当于接收频道，手机安装 ntfy 后订阅同一主题；服务地址默认 ntfy.sh，可换自建地址。"));
+    body.appendChild(formRow("ntfy 推送", ntfyEnableRow));
+    body.appendChild(formRow("ntfy 主题", ntfyTopicWrap));
+    body.appendChild(formRow("ntfy 服务地址", ntfyServerInput));
+    body.appendChild(formRow("计划任务推送", checkboxRow("syfe-pl-ntfy-scheduled", "任务计划开始前用 X-Delay 预排 ntfy 推送（需开启 ntfy）", s.ntfyScheduledEnabled)));
+    body.appendChild(formRow("每日摘要", checkboxRow("syfe-pl-ntfy-digest", "每天推送今日任务 / 习惯摘要（需开启 ntfy）", s.ntfyDailyDigestEnabled)));
+    const ntfyDigestRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
+    const ntfyDigestTimeInput = el("input", "b3-text-field") as HTMLInputElement;
+    ntfyDigestTimeInput.type = "time";
+    ntfyDigestTimeInput.id = "syfe-pl-ntfy-digest-time";
+    ntfyDigestTimeInput.value = s.ntfyDigestTime || "06:00";
+    ntfyDigestRow.appendChild(ntfyDigestTimeInput);
+    ntfyDigestRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "摘要发送时间"));
+    body.appendChild(formRow("摘要时间", ntfyDigestRow));
+    body.appendChild(formRow("摘要投递方式", checkboxRow("syfe-pl-ntfy-digest-delayed", "用 X-Delay 预排（关闭思源也能收到；取消勾选则仅思源打开时本地定时发送）", s.ntfyDigestDelayed !== false)));
+    const ntfyBtns = el("div", "syfe-pl__formctrl syfe-pl__inline");
+    const ntfyTestBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "发送测试推送") as HTMLButtonElement;
+    ntfyTestBtn.type = "button";
+    ntfyTestBtn.id = "syfe-pl-ntfy-test";
+    const ntfyDigestNowBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "立即发送今日摘要") as HTMLButtonElement;
+    ntfyDigestNowBtn.type = "button";
+    ntfyDigestNowBtn.id = "syfe-pl-ntfy-digest-now";
+    const ntfyStatus = el("span", "syfe-pl__formhint syfe-pl__inlinehint", "");
+    ntfyStatus.id = "syfe-pl-ntfy-status";
+    ntfyBtns.appendChild(ntfyTestBtn);
+    ntfyBtns.appendChild(ntfyDigestNowBtn);
+    ntfyBtns.appendChild(ntfyStatus);
+    body.appendChild(formRow("ntfy 测试", ntfyBtns));
+    const ntfyOverride = () => ({
+        topic: ntfyTopicInput.value.trim(),
+        server: ntfyServerInput.value.trim() || "https://ntfy.sh",
+        digestTime: ntfyDigestTimeInput.value || "06:00",
+    });
+    ntfyTestBtn.addEventListener("click", async () => {
+        const ov = ntfyOverride();
+        if (!ov.topic) {
+            showMessage("请先填写 ntfy 主题", 2000, "error");
+            ntfyTopicInput.focus();
+            return;
+        }
+        ntfyTestBtn.disabled = true;
+        ntfyTestBtn.textContent = "发送中…";
+        ntfyStatus.textContent = "正在发送测试推送…";
+        try {
+            const res = await testNtfyImmediate(plugin, ov);
+            ntfyStatus.textContent = res.ok ? `已发送到 ${ov.server}/${ov.topic}` : `失败：${res.error || "未知错误"}`;
+            showMessage(res.ok ? "ntfy 测试推送已发送" : `ntfy 测试失败：${res.error || "未知错误"}`, 2600, res.ok ? "info" : "error");
+        } catch (e) {
+            const msg = String((e as Error)?.message || e);
+            ntfyStatus.textContent = `失败：${msg}`;
+            showMessage(`ntfy 测试失败：${msg}`, 2600, "error");
+        } finally {
+            if (ntfyTestBtn.isConnected) {
+                ntfyTestBtn.disabled = false;
+                ntfyTestBtn.textContent = "发送测试推送";
+            }
+        }
+    });
+    ntfyDigestNowBtn.addEventListener("click", async () => {
+        const ov = ntfyOverride();
+        if (!ov.topic) {
+            showMessage("请先填写 ntfy 主题", 2000, "error");
+            ntfyTopicInput.focus();
+            return;
+        }
+        ntfyDigestNowBtn.disabled = true;
+        ntfyDigestNowBtn.textContent = "发送中…";
+        ntfyStatus.textContent = "正在生成并发送今日摘要…";
+        try {
+            const res = await sendNtfyDigestNow(plugin, ov);
+            ntfyStatus.textContent = res.ok ? `今日摘要已发送（${res.chars || 0} 字符）` : `失败：${res.error || "未知错误"}`;
+            showMessage(res.ok ? "今日摘要已发送到 ntfy" : `摘要发送失败：${res.error || "未知错误"}`, 2800, res.ok ? "info" : "error");
+        } catch (e) {
+            const msg = String((e as Error)?.message || e);
+            ntfyStatus.textContent = `失败：${msg}`;
+            showMessage(`摘要发送失败：${msg}`, 2600, "error");
+        } finally {
+            if (ntfyDigestNowBtn.isConnected) {
+                ntfyDigestNowBtn.disabled = false;
+                ntfyDigestNowBtn.textContent = "立即发送今日摘要";
+            }
+        }
+    });
+
     body.appendChild(formRow("一周起始于", selectField("syfe-pl-weekstart", [
         {value: "1", label: "周一"},
         {value: "0", label: "周日"},
@@ -1474,7 +1633,15 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
                 calStartHour: Math.min(23, Math.max(0, Number(val(root, "syfe-pl-calstarthour")) || 0)),
                 calEndHour: Math.min(24, Math.max(1, Number(val(root, "syfe-pl-calendhour")) || 24)),
                 calHourHeight: Math.min(120, Math.max(28, Number(val(root, "syfe-pl-calhourheight")) || 46)),
+                ntfyEnabled: checked(root, "syfe-pl-ntfy-enabled"),
+                ntfyTopic: val(root, "syfe-pl-ntfy-topic").trim().slice(0, 80),
+                ntfyServer: val(root, "syfe-pl-ntfy-server").trim() || "https://ntfy.sh",
+                ntfyScheduledEnabled: checked(root, "syfe-pl-ntfy-scheduled"),
+                ntfyDailyDigestEnabled: checked(root, "syfe-pl-ntfy-digest"),
+                ntfyDigestTime: val(root, "syfe-pl-ntfy-digest-time") || "06:00",
+                ntfyDigestDelayed: checked(root, "syfe-pl-ntfy-digest-delayed"),
             });
+            refreshNtfySchedules(plugin);
             onDone?.();
         },
     });
@@ -1526,6 +1693,11 @@ export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
                     <input class="b3-text-field fn__flex-1" id="syfe-pl-ask-input" placeholder="输入问题，回车发送…" autocomplete="off">
                     <button class="b3-button b3-button--outline" id="syfe-pl-ask-send">发送</button>
                 </div>
+                <select class="b3-select syfe-pl__styleel" id="syfe-pl-ask-style" title="对话风格（参考 Momentum AiAskChat）">
+                        <option value="open">风格：开放对话</option>
+                        <option value="brainstorm">风格：头脑风暴</option>
+                        <option value="advisor">风格：决策顾问</option>
+                    </select>
                 <label class="syfe-pl-ask__webrow">
                     <input type="checkbox" id="syfe-pl-ask-web">
                     <span>🌐 联网搜索（DuckDuckGo / Wikipedia）</span>
@@ -1578,6 +1750,20 @@ export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
     const sendBtn = q<HTMLButtonElement>("#syfe-pl-ask-send")!;
     const status = q("#syfe-pl-ask-status")!;
     const webBox = q<HTMLInputElement>("#syfe-pl-ask-web")!;
+    const styleSel = q<HTMLSelectElement>("#syfe-pl-ask-style")!;
+    const ASK_STYLE_KEY = "planner-ai-chat-style";
+    try {
+        styleSel.value = normalizeAiChatStyle(localStorage.getItem(ASK_STYLE_KEY));
+        styleSel.addEventListener("change", () => {
+            try {
+                localStorage.setItem(ASK_STYLE_KEY, normalizeAiChatStyle(styleSel.value));
+            } catch {
+                // ignore
+            }
+        });
+    } catch {
+        // ignore
+    }
     const WEB_SEARCH_KEY = "planner-ai-websearch";
     try {
         webBox.checked = localStorage.getItem(WEB_SEARCH_KEY) === "1";
@@ -1633,9 +1819,11 @@ export function openPlannerAskDialog(plugin: IPlannerPlugin): void {
         sendBtn.disabled = true;
         input.disabled = true;
         const useWeb = webBox.checked === true;
-        status.textContent = useWeb ? "正在联网搜索并请求 AI 模型…" : "正在请求 AI 模型…";
+        const chatStyle = normalizeAiChatStyle(styleSel.value) as AiChatStyle;
+        const styleLabel = chatStyle === "brainstorm" ? "头脑风暴" : chatStyle === "advisor" ? "决策顾问" : "开放对话";
+        status.textContent = (useWeb ? "正在联网搜索并请求 AI 模型…" : "正在请求 AI 模型…") + `（风格：${styleLabel}）`;
         try {
-            const res = await askPlannerAi(plugin, question, history.slice(), {webSearch: useWeb});
+            const res = await askPlannerAi(plugin, question, history.slice(), {webSearch: useWeb, style: chatStyle});
             pending.classList.remove("is-pending");
             pending.textContent = res.text || "（AI 没有返回内容）";
             if (res.usedAi) {

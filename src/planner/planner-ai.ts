@@ -1,6 +1,7 @@
 // 规划器内置 AI 助手：自然语言快速记一笔/建任务、AI 子步骤拆分、日/周/月总结。
 // 复用「AI 模型管理」中的默认对话模型；未配置模型时自动降级为本地规则解析或统计摘要。
 import {chatCompletion, type AiConfig} from "../api/ai";
+import {aiChatStylePrompt, normalizeAiChatStyle, type AiChatStyle} from "../api/ai-chat-styles";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {
     addTask,
@@ -59,6 +60,17 @@ export interface ParsedQuickTask {
     recur?: RecurRule;
     /** #标签 */
     tags?: string[];
+    /** @项目名（Momentum QuickAddModal，添加时按名称匹配已有项目） */
+    projectName?: string;
+    /** 子任务/步骤（子任务: a; b） */
+    subtasks?: string[];
+    /** 最晚截止日 DDL（ddl:2026-12-25 18:00） */
+    deadline?: string;
+    deadlineTime?: string;
+    /** 是否请求找空闲时段再排（空闲时段 / free slot） */
+    pickFreeSlot?: boolean;
+    /** 任务备注/描述 */
+    note?: string;
     /** 计费任务：时薪/日薪识别（如「时薪50」「50/h」「日薪500」「500/天」） */
     isWorkTask?: boolean;
     paymentType?: "hour" | "day";
@@ -172,6 +184,38 @@ function nextWeekdayDate(base: string, targetDow: number, nextWeek: boolean): st
 export function parseTaskQuickText(text: string, baseDate: string = todayKey()): ParsedQuickTask {
     let rest = String(text || "").trim();
     let due = baseDate;
+    // 结构化片段（备注/子任务/DDL/@项目/找空闲）先提取，避免内部日期/符号干扰标题
+    let note: string | undefined;
+    const noteM = /(?:备注|描述|note|desc(?:ription)?)\s*[:：]\s*(.+?)(?=(?:\s*[;；|，,]\s*)?(?:ddl\b|deadline\b|最晚|子任务|子步骤|subtasks?\b|步骤|@|空闲|free\s*slot)|$)/i.exec(rest);
+    if (noteM) {
+        note = noteM[1].trim().slice(0, 500);
+        rest = rest.replace(noteM[0], " ");
+    }
+    let subtasks: string[] | undefined;
+    const subM = /(?:子任务|子步骤|subtasks?|步骤)\s*[:：]\s*(.+?)(?=(?:\s*[;；|，,]\s*)?(?:ddl\b|deadline\b|最晚|@|空闲|free\s*slot|备注|描述|note\b|desc(?:ription)?\b)|$)/i.exec(rest);
+    if (subM) {
+        const list = subM[1].split(/[;；|]|,\s*|，/).map(s => s.replace(/^[\s+\-•*]+/, "").trim()).filter(Boolean).slice(0, 12);
+        if (list.length) subtasks = list.map(s => s.slice(0, 60));
+        rest = rest.replace(subM[0], " ");
+    }
+    let deadline: string | undefined;
+    let deadlineTime: string | undefined;
+    const ddlM = /(?:ddl|deadline|最晚|截止日期|截止)\s*[:：]?\s*(\d{4}-\d{2}-\d{2})(?:\s+([01]?\d|2[0-3])[:：](\d{2}))?/i.exec(rest);
+    if (ddlM) {
+        deadline = ddlM[1];
+        if (ddlM[2] !== undefined) deadlineTime = `${String(Number(ddlM[2])).padStart(2, "0")}:${ddlM[3]}`;
+        rest = rest.replace(ddlM[0], " ");
+    }
+    let projectName: string | undefined;
+    rest = rest.replace(/(^|[\s;；|，,])@([^\s@]+)/g, (_m, pre: string, name: string) => {
+        if (!projectName && name) projectName = name.slice(0, 60);
+        return pre + " ";
+    });
+    let pickFreeSlot = false;
+    if (/空闲时段|空闲时间|找空(?:档)?|空闲安排|free\s*slot/i.test(rest)) {
+        pickFreeSlot = true;
+        rest = rest.replace(/空闲时段|空闲时间|找空(?:档)?|空闲安排|free\s*slot/gi, " ");
+    }
     // 循环短语先于日期解析，避免「每周一」被当成普通的下周一
     const recurParsed = parseQuickRecur(rest);
     const recur = recurParsed.recur;
@@ -300,12 +344,39 @@ export function parseTaskQuickText(text: string, baseDate: string = todayKey()):
         endTime: clock.time && estimatedMinutes ? undefined : undefined,
         recur,
         tags: tags.length ? tags : undefined,
+        projectName,
+        subtasks,
+        deadline,
+        deadlineTime,
+        pickFreeSlot: pickFreeSlot || undefined,
+        note,
         isWorkTask: rate ? true : undefined,
         paymentType: rate ? payType : undefined,
         rate,
         overtimeStart,
         overtimeMultiplier,
     };
+}
+
+/** 把多任务快速输入拆成单条（换行、分号、或「 + 」分隔；参考 Momentum splitTaskLines） */
+export function splitQuickTaskLines(text: string): string[] {
+    return String(text || "")
+        .split(/\r?\n+|;|；|\s+\+\s+/)
+        .map(line => line.trim()
+            .replace(/^[-*•]\s*/, "")
+            .replace(/^\d+[.、)]\s*/, "")
+            .replace(/^\[[ xX]\]\s*/, ""))
+        .filter(Boolean);
+}
+
+/** 本地多任务快速解析：按 splitQuickTaskLines 拆分后逐条使用 parseTaskQuickText */
+export function parseQuickTasksLocal(text: string, baseDate: string = todayKey()): ParsedQuickTask[] {
+    const out: ParsedQuickTask[] = [];
+    for (const line of splitQuickTaskLines(text)) {
+        const parsed = parseTaskQuickText(line, baseDate);
+        if (parsed.title) out.push(parsed);
+    }
+    return out;
 }
 
 // ==== 自然语言记账 ====
@@ -763,6 +834,189 @@ export async function generateFinanceInsights(
     return {text: fallback, usedAi: false};
 }
 
+export interface FinanceForecastInput {
+    month: string;
+    income: number;
+    expense: number;
+    /** 当前结余（收入 - 支出，可含初始余额） */
+    balance: number;
+    budget: number;
+}
+
+export interface FinanceForecastResult {
+    text: string;
+    usedAi: boolean;
+    projectedExpense: number;
+    projectedBalance: number;
+    dailyPace: number;
+    daysLeft: number;
+    risk: "low" | "medium" | "high";
+}
+
+/** 月末余额预测（参考 Momentum financeAI.forecastBalance：按日均支出推演月末结余与风险） */
+export async function generateFinanceForecast(
+    plugin: IPlannerPlugin,
+    input: FinanceForecastInput,
+): Promise<FinanceForecastResult> {
+    const today = todayKey();
+    const [y, m] = String(input.month || today.slice(0, 7)).split("-").map(Number);
+    const year = Number.isFinite(y) && y > 1970 ? y : Number(today.slice(0, 4));
+    const mon = Number.isFinite(m) && m >= 1 && m <= 12 ? m : Number(today.slice(5, 7));
+    const daysInMonth = new Date(year, mon, 0).getDate();
+    const isCurrentMonth = `${year}-${String(mon).padStart(2, "0")}` === today.slice(0, 7);
+    const dayOfMonth = isCurrentMonth ? Math.max(1, Number(today.slice(8, 10)) || 1) : daysInMonth;
+    const daysLeft = Math.max(0, daysInMonth - dayOfMonth);
+    const income = Math.max(0, Number(input.income) || 0);
+    const expense = Math.max(0, Number(input.expense) || 0);
+    const balance = Number(input.balance) || 0;
+    const budget = Math.max(0, Number(input.budget) || 0);
+    const dailyPace = expense / Math.max(1, dayOfMonth);
+    const projectedExpense = Math.round((expense + dailyPace * daysLeft) * 100) / 100;
+    const projectedBalance = Math.round((balance - dailyPace * daysLeft) * 100) / 100;
+    let risk: FinanceForecastResult["risk"] = "low";
+    if (projectedBalance < 0 || (budget > 0 && projectedExpense > budget * 1.15)) risk = "high";
+    else if ((budget > 0 && projectedExpense > budget) || (income > 0 && projectedBalance < income * 0.1)) risk = "medium";
+    const riskLabel = risk === "high" ? "偏高" : risk === "medium" ? "中等" : "较低";
+    const fallbackLines = [
+        `## ${year}-${String(mon).padStart(2, "0")} 月末余额预测`,
+        "",
+        `- 已支出 ${expense.toFixed(2)}，日均 ${dailyPace.toFixed(2)}；剩余 ${daysLeft} 天预计再支出 ${(projectedExpense - expense).toFixed(2)}`,
+        `- 预计月末总支出 ${projectedExpense.toFixed(2)}，预计月末余额 ${projectedBalance.toFixed(2)}（当前结余 ${balance.toFixed(2)}）`,
+        budget > 0
+            ? `- 月预算 ${budget.toFixed(2)}，预计${projectedExpense > budget ? `超出 ${(projectedExpense - budget).toFixed(2)}` : `结余 ${(budget - projectedExpense).toFixed(2)}`}`
+            : "- 尚未设置月预算，建议设定后对照预测控制节奏",
+        `- 月末超支/吃紧风险：**${riskLabel}**`,
+    ];
+    const tips: string[] = [];
+    if (risk === "high") tips.push(`未来 ${daysLeft} 天建议把日均支出压到 ${daysLeft > 0 ? Math.max(0, (Math.max(budget || expense, 0) - expense) / daysLeft).toFixed(2) : "0.00"} 元以内`);
+    if (budget > 0 && projectedExpense > budget) tips.push("优先检查弹性消费分类，暂停非必要订阅与大额冲动消费");
+    if (risk === "low") tips.push("当前节奏可控，可把预计结余的一部分转入储蓄桶或应急基金");
+    if (!tips.length) tips.push("保持当前支出节奏，每 3-5 天回看一次日均支出");
+    fallbackLines.push("", "### 建议", ...tips.map(t => `- ${t}`));
+    const fallback = fallbackLines.join("\n");
+
+    const cfg = await getPlannerAiConfig(plugin);
+    if (!cfg) return {text: fallback, usedAi: false, projectedExpense, projectedBalance, dailyPace, daysLeft, risk};
+    try {
+        const raw = await chatCompletion(cfg, [
+            {
+                role: "system",
+                content: "你是个人财务预测助手。根据给定月度数据写中文月末预测（Markdown），必须包含：日均支出、剩余天数、预计月末总支出、预计月末余额、预算对比、风险等级（低/中/高）与 2-3 条可执行建议。只使用给定数字，不要编造；不要代码块。",
+            },
+            {role: "user", content: JSON.stringify({month: `${year}-${String(mon).padStart(2, "0")}`, dayOfMonth, daysLeft, daysInMonth, income, expense, balance, budget, dailyPace, projectedExpense, projectedBalance, risk})},
+        ], {temperature: 0.3});
+        const text = String(raw || "").trim();
+        if (text) return {text, usedAi: true, projectedExpense, projectedBalance, dailyPace, daysLeft, risk};
+    } catch {
+        // fallback
+    }
+    return {text: fallback, usedAi: false, projectedExpense, projectedBalance, dailyPace, daysLeft, risk};
+}
+
+export interface FinanceDistributionInput {
+    month: string;
+    income: number;
+    expense: number;
+    balance: number;
+    budget: number;
+    categories: Array<{name: string; amount: number}>;
+    buckets: Array<{name: string; balance: number; goal?: number | null}>;
+}
+
+export interface FinanceDistributionResult {
+    rules: string[];
+    categoryPercents: Array<{name: string; percent: number}>;
+    explanation: string;
+    usedAi: boolean;
+}
+
+/** 收入/结余分配建议（参考 Momentum financeAI.suggestDistribution + 类目占比） */
+export async function suggestFinanceDistribution(
+    plugin: IPlannerPlugin,
+    input: FinanceDistributionInput,
+): Promise<FinanceDistributionResult> {
+    const income = Math.max(0, Number(input.income) || 0);
+    const expense = Math.max(0, Number(input.expense) || 0);
+    const balance = Number(input.balance) || 0;
+    const budget = Math.max(0, Number(input.budget) || 0);
+    const cats = Array.isArray(input.categories) ? input.categories.filter(c => c && c.amount > 0).sort((a, b) => b.amount - a.amount) : [];
+    const categoryPercents: Array<{name: string; percent: number}> = [];
+    if (expense > 0) {
+        const top = cats.slice(0, 5);
+        let used = 0;
+        for (const c of top) {
+            const pct = Math.round((c.amount / expense) * 100);
+            categoryPercents.push({name: c.name, percent: pct});
+            used += pct;
+        }
+        if (used < 100 && expense > 0) categoryPercents.push({name: "其他", percent: Math.max(0, 100 - used)});
+    }
+    const expenseRatio = income > 0 ? expense / income : (budget > 0 ? expense / budget : 0.5);
+    const needsPct = expenseRatio > 0.7 ? 60 : 50;
+    const wantsPct = expenseRatio > 0.7 ? 20 : 30;
+    const savingPct = Math.max(10, 100 - needsPct - wantsPct);
+    const savingsAmount = Math.round(Math.max(0, balance) * savingPct / 100 * 100) / 100;
+    const topCat = categoryPercents[0];
+    const rules: string[] = [
+        `必要支出 ${needsPct}%：房租/餐饮/交通等刚性开销${expense > 0 ? `（本月已支出 ${expense.toFixed(2)}，占收入 ${income > 0 ? Math.round(expense / income * 100) : "—"}%）` : ""}`,
+        `弹性消费 ${wantsPct}%：娱乐、购物与非必要订阅${topCat ? `；当前最大分类「${topCat.name}」占支出 ${topCat.percent}%` : ""}`,
+        `储蓄/还债 ${savingPct}%：建议把当前结余中的 ${savingsAmount.toFixed(2)} 元先存起来或还高息负债`,
+    ];
+    const gaps = (input.buckets || [])
+        .filter(b => b && b.goal && Number(b.goal) > 0 && Number(b.goal) > Number(b.balance || 0))
+        .map(b => ({name: b.name, gap: Number(b.goal) - Number(b.balance || 0)}))
+        .sort((a, b) => b.gap - a.gap);
+    if (gaps.length && savingsAmount > 0) {
+        const totalGap = gaps.reduce((s, g) => s + g.gap, 0);
+        const parts = gaps.slice(0, 3).map(g => {
+            const amt = Math.round(savingsAmount * (g.gap / totalGap) * 100) / 100;
+            return `${g.name} ${amt.toFixed(2)}（还差 ${g.gap.toFixed(2)}）`;
+        });
+        rules.push(`储蓄桶优先分配：${parts.join("、")}`);
+    }
+    if (budget > 0) rules.push(expense > budget ? `本月已超出预算 ${(expense - budget).toFixed(2)}，下月请先锁定刚性支出上限` : `预算剩余 ${(budget - expense).toFixed(2)}，其中 ${(Math.max(0, budget - expense) * 0.5).toFixed(2)} 可转入储蓄`);
+    const fallbackExplain = [`## ${input.month || "本月"} 分配建议`, "", ...rules.map(r => `- ${r}`)].join("\n");
+
+    const cfg = await getPlannerAiConfig(plugin);
+    if (!cfg) return {rules, categoryPercents, explanation: fallbackExplain, usedAi: false};
+    try {
+        const raw = await chatCompletion(cfg, [
+            {
+                role: "system",
+                content: "你是个人预算分配顾问。根据给定收支、类目占比、预算和储蓄桶数据，给出中文分配建议。只输出 JSON 对象，不要解释、不要代码块：{\"rules\":[\"规则1\",\"规则2\",\"规则3\"],\"categoryPercents\":[{\"name\":\"分类\",\"percent\":30}],\"explanation\":\"Markdown 说明\"}。rules 3-5 条，必须含具体金额/百分比；categoryPercents 总和不超过 100；explanation 用 Markdown，不要编造数字。",
+            },
+            {role: "user", content: JSON.stringify({...input, localRules: rules, localCategoryPercents: categoryPercents})},
+        ], {temperature: 0.3});
+        const parsed = tryParseJson(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const aiRules = Array.isArray(parsed.rules)
+                ? parsed.rules.map((r: any) => String(r || "").trim()).filter(Boolean).slice(0, 6) as string[]
+                : [];
+            const aiCats: Array<{name: string; percent: number}> = [];
+            if (Array.isArray(parsed.categoryPercents)) {
+                for (const c of parsed.categoryPercents.slice(0, 8)) {
+                    if (!c || typeof c !== "object") continue;
+                    const name = String(c.name || "").trim();
+                    const pct = Math.max(0, Math.min(100, Math.round(Number(c.percent) || 0)));
+                    if (name) aiCats.push({name, percent: pct});
+                }
+            }
+            const explanation = String(parsed.explanation || "").trim();
+            if (aiRules.length || explanation) {
+                return {
+                    rules: aiRules.length ? aiRules : rules,
+                    categoryPercents: aiCats.length ? aiCats : categoryPercents,
+                    explanation: explanation || fallbackExplain,
+                    usedAi: true,
+                };
+            }
+        }
+    } catch {
+        // fallback
+    }
+    return {rules, categoryPercents, explanation: fallbackExplain, usedAi: false};
+}
+
 // ==== 规划器数据多轮问答（Momentum AiAskChat 类功能） ====
 
 export interface PlannerAskMessage {
@@ -816,6 +1070,8 @@ export function buildPlannerAskContext(): string {
 export interface PlannerAskOptions {
     /** 是否在回答前联网搜索（DuckDuckGo / Wikipedia），结果注入系统提示并随回复返回 */
     webSearch?: boolean;
+    /** 对话风格（参考 Momentum AiAskChat：open 开放 / brainstorm 头脑风暴 / advisor 决策顾问） */
+    style?: AiChatStyle;
 }
 
 export interface PlannerAskResult {
@@ -876,11 +1132,13 @@ export async function askPlannerAi(
             searchBlock = `\n[联网搜索未取得结果：${response.error || "无结果"}。请仅根据规划器数据回答，并说明未能联网获取相关信息。]`;
         }
     }
+    const stylePrompt = aiChatStylePrompt(normalizeAiChatStyle(opts.style));
     const system = [
         opts.webSearch
             ? "你是个人效率助手，可结合下面提供的用户规划器真实数据与实时联网搜索结果回答问题。"
             : "你是个人效率助手，只根据下面提供的用户规划器真实数据回答问题。",
         "用中文简洁回答，必要时给出可执行的 1-3 条建议；数据里没有的信息要明确说明不知道，不要编造。",
+        stylePrompt,
         "当前规划器数据：",
         context,
         searchBlock,
@@ -1194,13 +1452,20 @@ export function applyScheduleOps(plugin: IPlannerPlugin, ops: PlannerScheduleOp[
 
 // ==== AI 提取任务：从一段文字 / 当前笔记中拆出可添加的待办 ====
 
+export interface ExtractTasksOptions {
+    /** 已有项目名列表，供 AI 用 @项目 匹配（只传名称，避免无意义 ID 泄漏给模型） */
+    projects?: string[];
+}
+
 export async function extractTasksFromText(
     plugin: IPlannerPlugin,
     text: string,
     baseDate: string = todayKey(),
+    opts: ExtractTasksOptions = {},
 ): Promise<{tasks: ParsedQuickTask[]; usedAi: boolean; note?: string}> {
     const source = String(text || "").trim();
     if (!source) return {tasks: [], usedAi: false};
+    const projects = Array.from(new Set((opts.projects || []).map(p => String(p || "").trim()).filter(Boolean)));
     const cfg = await getPlannerAiConfig(plugin);
     if (cfg) {
         try {
@@ -1208,9 +1473,12 @@ export async function extractTasksFromText(
                 {
                     role: "system",
                     content: [
-                        "从用户给出的文字中提取可执行的待办任务，忽略闲聊和已完成事项。",
-                        "只输出 JSON 数组，不要解释：每个元素 {\"title\":\"任务标题\",\"due\":\"YYYY-MM-DD或null\",\"dueTime\":\"HH:MM或null\",\"priority\":0,\"estimatedMinutes\":null}。",
-                        `今天是 ${baseDate}，相对日期请换算成 YYYY-MM-DD。标题简洁，去掉日期时间和优先级标记。`,
+                        "从用户给出的文字中提取可执行的待办任务（参考 Momentum AI Quick Add），忽略闲聊和已完成事项。",
+                        "只输出 JSON 数组，不要解释、不要代码块。每个元素字段：",
+                        '{"title":"任务标题","due":"YYYY-MM-DD或null","scheduledTime":"HH:MM或null","endTime":"HH:MM或null","deadline":"YYYY-MM-DD或null","deadlineTime":"HH:MM或null","priority":0,"estimatedMinutes":null,"projectName":"从给定项目列表匹配或null","tags":["tag"],"subtasks":["子步骤"],"recur":{"every":1,"unit":"day|week|month|year","weekdays":[],"until":null}或null,"description":"补充说明","pickFreeSlot":false}',
+                        `今天是 ${baseDate}，相对日期请换算成 YYYY-MM-DD；priority 用 3=高、2=中、1=低、0=无；due 是计划/截止日，deadline 是硬性最晚截止日（DDL），只有原文明确提到最晚/DDL 才填。`,
+                        projects.length ? `已有项目（projectName 只能从这里选，匹配不到填 null；原文里 @xxx 也可匹配）：${projects.join("、")}` : "当前没有已有项目，projectName 填 null。",
+                        "只有原文明确要求「找空闲时段/空闲时间」时才把 pickFreeSlot 设为 true。标题简洁，去掉日期时间、标签、@项目、DDL 等标记。",
                     ].join("\n"),
                 },
                 {role: "user", content: source.slice(0, 12000)},
@@ -1219,21 +1487,76 @@ export async function extractTasksFromText(
             const list = Array.isArray(raw) ? raw : Array.isArray(raw?.tasks) ? raw.tasks : [];
             const tasks: ParsedQuickTask[] = [];
             for (const item of list) {
-                const title = String(item?.title || "").trim();
+                if (!item || typeof item !== "object") continue;
+                const title = String(item.title || "").trim();
                 if (!title) continue;
-                const dueRaw = String(item?.due || "");
+                const dueRaw = String(item.due || "");
                 const hasDue = /^\d{4}-\d{2}-\d{2}$/.test(dueRaw);
-                const timeRaw = String(item?.dueTime || item?.time || "");
-                const hasTime = /^\d{2}:\d{2}$/.test(timeRaw);
-                const prio = Number(item?.priority);
-                const mins = Number(item?.estimatedMinutes);
+                const schedRaw = String(item.scheduledTime || item.dueTime || item.time || "");
+                const hasSched = /^([01]\d|2[0-3]):[0-5]\d$/.test(schedRaw);
+                const endRaw = String(item.endTime || "");
+                const hasEnd = /^([01]\d|2[0-3]):[0-5]\d$/.test(endRaw);
+                const dlRaw = String(item.deadline || "");
+                const hasDl = /^\d{4}-\d{2}-\d{2}$/.test(dlRaw);
+                const dlTimeRaw = String(item.deadlineTime || "");
+                const hasDlTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(dlTimeRaw);
+                const prio = Number(item.priority);
+                const mins = Number(item.estimatedMinutes);
+                let projectName = String(item.projectName || "").trim();
+                if (projectName) {
+                    const hit = projects.find(p => p.toLowerCase() === projectName.toLowerCase())
+                        || projects.find(p => p.toLowerCase().includes(projectName.toLowerCase()));
+                    projectName = hit || (projects.length && !projects.includes(projectName) ? "" : projectName);
+                }
+                const tags = Array.isArray(item.tags)
+                    ? Array.from(new Set<string>(item.tags.map((t: any) => String(t || "").replace(/^#/, "").trim().slice(0, 40)).filter(Boolean))).slice(0, 12)
+                    : undefined;
+                const subtasks = Array.isArray(item.subtasks)
+                    ? item.subtasks.map((s: any) => typeof s === "string" ? s : String(s?.title || s?.text || ""))
+                        .map((s: string) => s.trim().slice(0, 60)).filter(Boolean).slice(0, 12)
+                    : Array.isArray(item.checklist)
+                        ? item.checklist.map((s: any) => String(s || "").trim().slice(0, 60)).filter(Boolean).slice(0, 12)
+                        : undefined;
+                let recur: RecurRule | undefined;
+                if (item.recur && typeof item.recur === "object") {
+                    const every = Math.max(1, Math.round(Number(item.recur.every) || 1));
+                    const unit = ["day", "week", "month", "year"].includes(item.recur.unit) ? item.recur.unit as RecurRule["unit"] : null;
+                    if (unit) {
+                        recur = {every, unit, from: item.recur.from === "done" ? "done" : "due"};
+                        if (Array.isArray(item.recur.weekdays)) {
+                            const wds = Array.from(new Set<number>(item.recur.weekdays.map(Number).filter((n: number) => Number.isInteger(n) && n >= 0 && n <= 6))).sort((a, b) => a - b);
+                            if (wds.length) recur.weekdays = wds;
+                        }
+                        if (/^\d{4}-\d{2}-\d{2}$/.test(String(item.recur.until || ""))) recur.until = String(item.recur.until);
+                    }
+                }
+                const note = String(item.description || item.note || "").trim().slice(0, 500) || undefined;
+                const isWorkTask = !!item.isWorkTask;
+                const payType = item.paymentType === "day" ? "day" : (item.paymentType === "hour" ? "hour" : undefined);
+                const rate = isWorkTask && Number(item.rate) > 0 ? Number(item.rate) : undefined;
+                const overtimeStart = isWorkTask && Number(item.overtimeStart) > 0 ? Number(item.overtimeStart) : undefined;
+                const overtimeMultiplier = isWorkTask && Number(item.overtimeMultiplier) > 1 ? Number(item.overtimeMultiplier) : undefined;
                 tasks.push({
-                    title,
+                    title: title.slice(0, 200),
                     due: hasDue ? dueRaw : baseDate,
                     explicitDue: hasDue,
-                    scheduledTime: hasTime ? timeRaw : undefined,
+                    scheduledTime: hasSched ? schedRaw : undefined,
+                    endTime: hasEnd ? endRaw : undefined,
+                    deadline: hasDl ? dlRaw : undefined,
+                    deadlineTime: hasDlTime ? dlTimeRaw : undefined,
                     priority: prio === 1 || prio === 2 || prio === 3 ? prio as 1 | 2 | 3 : undefined,
                     estimatedMinutes: Number.isFinite(mins) && mins > 0 ? Math.round(mins) : undefined,
+                    recur,
+                    tags: tags && tags.length ? tags : undefined,
+                    projectName: projectName || undefined,
+                    subtasks: subtasks && subtasks.length ? subtasks : undefined,
+                    pickFreeSlot: item.pickFreeSlot === true ? true : undefined,
+                    note,
+                    isWorkTask: isWorkTask || undefined,
+                    paymentType: isWorkTask ? payType : undefined,
+                    rate,
+                    overtimeStart,
+                    overtimeMultiplier,
                 });
             }
             if (tasks.length) return {tasks, usedAi: true};
@@ -1241,12 +1564,38 @@ export async function extractTasksFromText(
             // fallback local below
         }
     }
-    const tasks: ParsedQuickTask[] = [];
-    for (const rawLine of source.split(/\r?\n/)) {
-        const line = rawLine.trim().replace(/^[-*•]\s*/, "").replace(/^\d+[.、)]\s*/, "").replace(/^\[[ xX]\]\s*/, "");
-        if (!line) continue;
-        const parsed = parseTaskQuickText(line, baseDate);
-        if (parsed.title) tasks.push(parsed);
+    const tasks = parseQuickTasksLocal(source, baseDate);
+    return {tasks, usedAi: false, note: cfg ? "AI 未返回有效结果，已改用本地多任务规则解析" : "未配置 AI 模型，已用本地多任务规则解析"};
+}
+
+/** 为任务生成描述（参考 Momentum aiQuickAdd.generateTaskDescription；无模型时给可执行模板） */
+export async function generateTaskDescription(
+    plugin: IPlannerPlugin,
+    title: string,
+    hint: string = "",
+): Promise<{text: string; usedAi: boolean}> {
+    const name = String(title || "").trim();
+    const extra = String(hint || "").trim();
+    if (!name) return {text: "", usedAi: false};
+    const fallback = [
+        `目标：完成「${name}」，先明确可验收的交付物。`,
+        "步骤：1) 列出 2-3 个关键小步并估时；2) 先处理最不确定的部分；3) 收尾检查并记录结果。",
+        extra ? `补充：${extra}` : "",
+    ].filter(Boolean).join("\n");
+    const cfg = await getPlannerAiConfig(plugin);
+    if (!cfg) return {text: fallback, usedAi: false};
+    try {
+        const raw = await chatCompletion(cfg, [
+            {
+                role: "system",
+                content: "你是任务规划助手。为任务写 2-4 句简洁中文描述，包含目标、关键步骤、完成标准；具体可执行，不要空话套话，只输出描述正文，不要标题和代码块。",
+            },
+            {role: "user", content: `任务标题：${name}${extra ? `\n已有备注/补充：${extra}` : ""}`},
+        ], {temperature: 0.4});
+        const text = String(raw || "").trim().slice(0, 800);
+        if (text) return {text, usedAi: true};
+    } catch {
+        // fallback
     }
-    return {tasks, usedAi: false, note: cfg ? "AI 未返回有效结果，已改用本地逐行解析" : "未配置 AI 模型，已用本地逐行规则解析"};
+    return {text: fallback, usedAi: false};
 }

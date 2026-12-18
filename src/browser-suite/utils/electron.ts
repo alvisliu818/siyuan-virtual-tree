@@ -19,6 +19,17 @@ export function remoteSession(partition: string = BROWSER_PARTITION): any | null
     }
 }
 
+/** 通过 webContents id 取 guest 的 webContents（MHTML 保存等需要主进程侧 API） */
+export function remoteWebContentsFromId(id: number): any | null {
+    if (!Number.isFinite(id) || id <= 0) return null;
+    try {
+        const remote = (window as any).require?.("@electron/remote");
+        return remote?.webContents?.fromId?.(id) || null;
+    } catch {
+        return null;
+    }
+}
+
 /** 取 Electron userData 路径（扩展 storage / IndexedDB 所在分区的父目录） */
 export function electronUserData(): string | null {
     try {

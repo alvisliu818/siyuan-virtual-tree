@@ -4818,3 +4818,52 @@
 .syfe-pl__notifdetail { color: var(--b3-theme-error, #d9534f); font-size: 11px; margin-top: 1px; }
 .syfe-pl__notiftime { flex: none; opacity: 0.6; font-size: 11px; white-space: nowrap; }
 .syfe-pl__notifbtns { gap: 6px; margin-top: 2px; flex-wrap: wrap; }
+
+/* ==== 0.6.184：AI 快速添加预览 / DDL / 对话风格 / 财务预测分配 ==== */
+.syfe-pl__quickwrap { display: flex; flex-direction: column; gap: 6px; }
+.syfe-pl__quickreview {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    padding: 8px 10px;
+    background: var(--b3-theme-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.syfe-qrev__head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; font-weight: 600; }
+.syfe-qrev__head .syfe-pl__small { font-weight: 400; opacity: .75; }
+.syfe-qrev__list { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; }
+.syfe-qrev__item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 4px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+}
+.syfe-qrev__item:hover { background: var(--b3-theme-background); }
+.syfe-qrev__title { font-weight: 500; }
+.syfe-qrev__meta { font-size: 11px; opacity: .72; }
+.syfe-qrev__acts { display: flex; gap: 8px; align-items: center; }
+.syfe-pl__tone--ddl {
+    color: #b35c00;
+    border-color: color-mix(in srgb, #f08c00 45%, transparent);
+    background: color-mix(in srgb, #f08c00 12%, transparent);
+}
+.syfe-pl__tone--ddl.is-overdue { color: #c92a2a; border-color: #e03131; background: color-mix(in srgb, #e03131 12%, transparent); }
+.syfe-pl-ask__styleel { align-self: flex-start; font-size: 12px; padding: 2px 6px; }
+.syfe-ai__style-select { max-width: 150px; }
+.syfe-fin__distrules { display: flex; flex-direction: column; gap: 4px; font-size: 13px; line-height: 1.55; }
+.syfe-fin__distpcts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.syfe-fin__distpct {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    border: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-background);
+}

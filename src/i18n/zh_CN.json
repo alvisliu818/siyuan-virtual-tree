@@ -237,6 +237,8 @@
   "viewSource": "查看网页源代码",
   "inspect": "检查元素",
   "saveAs": "另存为...",
+  "savePageLocal": "保存网页到本地（MHTML）…",
+  "copyElementHtml": "复制元素为带样式 HTML",
   "copyLink": "复制链接地址",
   "copyImage": "复制图片",
   "findInPage": "在页内查找",
