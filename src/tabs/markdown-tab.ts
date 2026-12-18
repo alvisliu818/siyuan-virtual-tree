@@ -1756,6 +1756,8 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     lmath: true,
                     mediaEmbed: true,
                     excalidrawEmbeds: plugin.config.excalidrawEmbeds !== false,
+                    codeEmbeds: plugin.config.codeEmbeds !== false,
+                    tracetimeBlocks: plugin.config.tracetimeBlocks !== false,
                     logseqBlocks: true,
                     onOpenLogseqBlock: (p: string, line: number) => {
                         setPendingRef(p, {path: p, line});
@@ -1875,6 +1877,8 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     lmath: true,
                     mediaEmbed: true,
                     excalidrawEmbeds: plugin.config.excalidrawEmbeds !== false,
+                    codeEmbeds: plugin.config.codeEmbeds !== false,
+                    tracetimeBlocks: plugin.config.tracetimeBlocks !== false,
                     logseqBlocks: true,
                     onOpenLogseqBlock: (p: string, line: number) => {
                         setPendingRef(p, {path: p, line});

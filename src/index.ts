@@ -218,7 +218,7 @@ import {initLibraryStore} from "./api/library";
 import {openGitRepoDialog} from "./components/git-repo-dialog";
 import {createOnlyOfficeSettingsForm, openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
-import {initCssSnippets, openCssSnippetsDialog} from "./extensions/css-snippets";
+import {initCssSnippets, openCssSnippetsDialog, openCssSnippetSwitcher, createCssSnippet} from "./extensions/css-snippets";
 import {initTemplates, openTemplatesDialog} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
@@ -295,6 +295,7 @@ import {
 import {organizeMarkdownAttachments} from "./utils/attachment-organize";
 import {organizeActiveMarkdown} from "./utils/attachment-organize-runner";
 import {initTracetime, stopTracetime, flushTracetime as flushTracetimeData, getTracetimeStats as readTracetimeStats, clearTracetime as clearTracetimeData} from "./utils/tracetime";
+import {initTracetimeBlocks, flushTracetimeBlocks} from "./utils/tracetime-blocks";
 import {openTracetimeDialog} from "./components/tracetime-dialog";
 import {scanDuplicateAttachments as scanDuplicateAttachmentsData} from "./utils/attachment-duplicates";
 import {openDuplicateAttachmentsDialog} from "./components/duplicate-attachments-dialog";
@@ -780,6 +781,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private gitAutoPullStartupInput?: HTMLInputElement;
     private hoverEditorInput?: HTMLInputElement;
     private cm6ChineseWordSelectInput?: HTMLInputElement;
+    private codeEmbedsInput?: HTMLInputElement;
+    private tracetimeBlocksInput?: HTMLInputElement;
     private cm6CenteredCursorInput?: HTMLInputElement;
     private cm6FormatToolbarInput?: HTMLInputElement;
     private cm6GutterOpacityInput?: HTMLInputElement;
@@ -1360,6 +1363,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             await initCurrentViewRules(this);
             await initAttachmentLocation(this);
             await initTracetime(this);
+        await initTracetimeBlocks(this);
             await initMessageCenter(this);
             await initWordbook(this);
             initDiagnostics();
@@ -1887,6 +1891,20 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openCssSnippets",
             hotkey: "",
             callback: () => openCssSnippetsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "cssSnippetSwitcher",
+            hotkey: "",
+            callback: () => openCssSnippetSwitcher(this as any),
+        });
+        this.addCommand({
+            langKey: "newCssSnippet",
+            hotkey: "",
+            callback: () => {
+                void createCssSnippet(this as any)
+                    .then(item => openCssSnippetsDialog(this as any, item.id))
+                    .catch((e: any) => showMessage(`新建 CSS 片段失败：${e?.message || e}`, 4000, "error"));
+            },
         });
         this.addCommand({
             langKey: "openEmptyDirs",
@@ -3453,6 +3471,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 文件用时统计:先把未落盘的秒数写回,再停轮询/监听
         try {
             void flushTracetimeData();
+            void flushTracetimeBlocks();
             stopTracetime();
         } catch {
             // ignore
@@ -4903,6 +4922,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.cm6ChineseWordSelectInput.type = "checkbox";
         this.cm6ChineseWordSelectInput.className = "b3-switch";
         addRow("openFiles", "CM6 双击中文分词选择", "Markdown 编辑器 = cm6 时生效:双击中文按词语选择(Intl.Segmenter),而不是按字/整段;单击、三击、拖拽保持原行为。默认开启", this.cm6ChineseWordSelectInput);
+
+        this.codeEmbedsInput = document.createElement("input");
+        this.codeEmbedsInput.type = "checkbox";
+        this.codeEmbedsInput.className = "b3-switch";
+        addRow("openFiles", "代码文件嵌入预览", "Markdown 里独占一行的 ![[demo.ts]] 渲染为只读代码卡片；支持 #Symbol 按符号收块、#L12 行窗口与 #L12-L30 行区间，带行号/复制/打开。默认开启", this.codeEmbedsInput);
+
+        this.tracetimeBlocksInput = document.createElement("input");
+        this.tracetimeBlocksInput.type = "checkbox";
+        this.tracetimeBlocksInput.className = "b3-switch";
+        addRow("openFiles", "块级最后编辑时间", "按块记录最后修改时间并显示在编辑器右侧（tracetime 移植）；格式为「刚刚 → 分钟 → 小时 → 今天/昨天 → 完整日期」阶梯，可在「文件用时统计」对话框里调位置/字号/紧凑与回滚。默认开启", this.tracetimeBlocksInput);
 
         // 居中光标(打字机模式):光标接近视口上下边缘时滚回中间
         this.cm6CenteredCursorInput = document.createElement("input");
@@ -6781,6 +6810,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.gitAutoPullStartupInput) this.gitAutoPullStartupInput.checked = this.config.gitAutoPullStartup === true;
         if (this.hoverEditorInput) this.hoverEditorInput.checked = this.config.hoverEditor !== false;
         if (this.cm6ChineseWordSelectInput) this.cm6ChineseWordSelectInput.checked = this.config.cm6ChineseWordSelect !== false;
+        if (this.codeEmbedsInput) this.codeEmbedsInput.checked = this.config.codeEmbeds !== false;
+        if (this.tracetimeBlocksInput) this.tracetimeBlocksInput.checked = this.config.tracetimeBlocks !== false;
         if (this.cm6CenteredCursorInput) this.cm6CenteredCursorInput.checked = this.config.cm6CenteredCursor === true;
         if (this.cm6FormatToolbarInput) this.cm6FormatToolbarInput.checked = this.config.cm6FormatToolbar === true;
         if (this.cm6GutterOpacityInput) this.cm6GutterOpacityInput.value = String(this.config.cm6GutterOpacity ?? 0.4);
@@ -7291,6 +7322,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             gitAutoPullStartup: this.gitAutoPullStartupInput?.checked ?? this.config?.gitAutoPullStartup ?? false,
             hoverEditor: this.hoverEditorInput?.checked ?? true,
             cm6ChineseWordSelect: this.cm6ChineseWordSelectInput?.checked ?? true,
+            codeEmbeds: this.codeEmbedsInput?.checked ?? true,
+            tracetimeBlocks: this.tracetimeBlocksInput?.checked ?? true,
             cm6CenteredCursor: this.cm6CenteredCursorInput?.checked ?? false,
             cm6FormatToolbar: this.cm6FormatToolbarInput?.checked ?? false,
             // 这两项只在「代码编辑器 / settings.json」里配置,旧版面板无控件;

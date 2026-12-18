@@ -59,6 +59,29 @@ export async function saveCssSnippets(plugin: Plugin, next: CssSnippet[]): Promi
     applyCssSnippets();
 }
 
+/** 新建一个空片段并落盘，返回片段本体（供快速切换器 Shift+Enter 使用）。 */
+export async function createCssSnippet(plugin: Plugin, name = "未命名片段"): Promise<CssSnippet> {
+    const item: CssSnippet = {id: newId(), name, code: "", enabled: true, updatedAt: Date.now()};
+    await saveCssSnippets(plugin, [...getCssSnippets(), item]);
+    return item;
+}
+
+export async function toggleCssSnippet(plugin: Plugin, id: string): Promise<boolean | null> {
+    const list = getCssSnippets();
+    const item = list.find(s => s.id === id);
+    if (!item) return null;
+    item.enabled = !item.enabled;
+    await saveCssSnippets(plugin, list);
+    return item.enabled;
+}
+
+export async function deleteCssSnippet(plugin: Plugin, id: string): Promise<boolean> {
+    const list = getCssSnippets();
+    if (!list.some(s => s.id === id)) return false;
+    await saveCssSnippets(plugin, list.filter(s => s.id !== id));
+    return true;
+}
+
 /** 重新注入所有启用片段；删除旧节点，避免切换开关后残留。 */
 export function applyCssSnippets(): void {
     document.querySelectorAll("style[data-syfe-css-snippet]").forEach(el => el.remove());
@@ -76,9 +99,9 @@ function esc(s: string): string {
     return (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-export function openCssSnippetsDialog(plugin: Plugin): void {
+export function openCssSnippetsDialog(plugin: Plugin, focusId?: string): void {
     let list = getCssSnippets();
-    let current: CssSnippet | null = list[0] || null;
+    let current: CssSnippet | null = (focusId && list.find(s => s.id === focusId)) || list[0] || null;
     const dialog = new Dialog({
         title: "CSS 片段",
         content: `<div class="b3-dialog__content syfe-cssdlg">
@@ -193,4 +216,117 @@ export function openCssSnippetsDialog(plugin: Plugin): void {
     });
     dialog.element.querySelector("#syfe-css-cancel")?.addEventListener("click", () => dialog.destroy());
     renderList();
+}
+
+
+// ===== 快速切换器（css-editor 的 quick switcher 移植）=====
+// ↑↓ 选择、Enter 编辑、Shift+Enter 新建、Tab 启用/停用、Ctrl/Cmd+Delete 删除、Esc 关闭。
+export function openCssSnippetSwitcher(plugin: Plugin): void {
+    let list = getCssSnippets();
+    let query = "";
+    let active = 0;
+
+    const dialog = new Dialog({
+        title: "CSS 片段快速切换",
+        content: `<div class="b3-dialog__content syfe-csssw">
+            <input class="b3-text-field syfe-csssw__search" id="syfe-csssw-search" placeholder="搜索片段名称或内容…" />
+            <div class="syfe-csssw__list" id="syfe-csssw-list"></div>
+            <div class="syfe-csssw__hint">↑↓ 选择 · Enter 编辑 · Shift+Enter 新建 · Tab 启用/停用 · Ctrl+Delete 删除 · Esc 关闭</div>
+        </div>`,
+        width: "640px",
+        height: "520px",
+    });
+    const searchEl = dialog.element.querySelector("#syfe-csssw-search") as HTMLInputElement;
+    const listEl = dialog.element.querySelector("#syfe-csssw-list") as HTMLElement;
+
+    const filtered = () => {
+        const q = query.trim().toLowerCase();
+        if (!q) return list;
+        return list.filter(s => s.name.toLowerCase().includes(q) || s.code.toLowerCase().includes(q));
+    };
+
+    const openEditor = (id: string) => {
+        dialog.destroy();
+        openCssSnippetsDialog(plugin, id);
+    };
+
+    const render = () => {
+        const items = filtered();
+        active = Math.max(0, Math.min(items.length - 1, active));
+        listEl.innerHTML = "";
+        if (!items.length) {
+            listEl.innerHTML = `<div class="syfe-csssw__empty">${list.length ? "没有匹配的片段" : "还没有片段，按 Shift+Enter 新建"}</div>`;
+            return;
+        }
+        items.forEach((s, i) => {
+            const row = document.createElement("div");
+            row.className = "syfe-csssw__row" + (i === active ? " is-active" : "");
+            row.dataset.id = s.id;
+            row.innerHTML = `<span class="syfe-csssw__dot ${s.enabled ? "is-on" : ""}"></span>
+                <span class="syfe-csssw__name">${esc(s.name)}</span>
+                <span class="syfe-csssw__meta">${s.code.trim() ? `${s.code.split(/\r?\n/).length} 行` : "空"}</span>`;
+            row.addEventListener("mouseenter", () => {
+                active = i;
+                render();
+            });
+            row.addEventListener("click", () => openEditor(s.id));
+            listEl.appendChild(row);
+        });
+    };
+
+    searchEl.addEventListener("input", () => {
+        query = searchEl.value;
+        active = 0;
+        render();
+    });
+
+    dialog.element.addEventListener("keydown", (e: KeyboardEvent) => {
+        const items = filtered();
+        if (e.key === "ArrowDown") {
+            e.preventDefault();
+            active = Math.min(items.length - 1, active + 1);
+            render();
+            return;
+        }
+        if (e.key === "ArrowUp") {
+            e.preventDefault();
+            active = Math.max(0, active - 1);
+            render();
+            return;
+        }
+        if (e.key === "Enter" && e.shiftKey) {
+            e.preventDefault();
+            void createCssSnippet(plugin).then(item => openEditor(item.id));
+            return;
+        }
+        if (e.key === "Enter") {
+            e.preventDefault();
+            const item = items[active];
+            if (item) openEditor(item.id);
+            return;
+        }
+        if (e.key === "Tab") {
+            e.preventDefault();
+            const item = items[active];
+            if (!item) return;
+            void toggleCssSnippet(plugin, item.id).then(() => {
+                list = getCssSnippets();
+                render();
+            });
+            return;
+        }
+        if (e.key === "Delete" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            const item = items[active];
+            if (!item) return;
+            if (!window.confirm(`删除 CSS 片段「${item.name}」？`)) return;
+            void deleteCssSnippet(plugin, item.id).then(() => {
+                list = getCssSnippets();
+                render();
+            });
+        }
+    });
+
+    render();
+    window.setTimeout(() => searchEl.focus(), 30);
 }
