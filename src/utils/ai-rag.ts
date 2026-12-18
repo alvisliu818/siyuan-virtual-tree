@@ -1,16 +1,29 @@
-// AI 对话的本地笔记检索(llm-hub RAG 的最小版)。
+// AI 对话的本地笔记检索(llm-hub RAG 按功能并入)。
 //
-// 不引入向量库:按查询词在 Markdown 正文里的出现次数打分,取前几篇的
-// 片段拼进 system 消息。用户勾选「引用相关笔记」才会扫描与发送。
-// 限制:只扫 Markdown、单文件 512KB、最多 600 个文件、最多返回 3 篇;
-// 不解析思源原生文档,不建立持久索引。
+// 不依赖外部向量库：在本地把 Markdown 读进内存，按查询词做词频/IDF 关键词打分，
+// 叠加 vector-search 的本地特征哈希向量余弦相似度，再按分数排序返回片段。
+// 用户勾选「引用相关笔记」、Vault 工具调用或 RAG 搜索面板时才会扫描。
+// 限制：只扫 Markdown、单文件 512KB、默认最多 600 个文件；不解析思源原生 .sy 文档。
 import {readDir, readTextFile} from "../api/file";
-import {collectScanRoots} from "./wikilink";
+import {isNativeFsAvailable, nativeReadDir} from "../api/native-fs";
+import {getWorkspacePath, toSystemPath} from "./system-path";
+import {vectorizeText, vectorQueryTerms, VECTOR_DIM} from "./vector-search";
 
 export interface RagHit {
     path: string;
     score: number;
     snippet: string;
+}
+
+export interface RagSearchOptions {
+    maxFiles?: number;
+    limit?: number;
+    /** 最低分；0 表示只要命中关键词或向量分就返回 */
+    minScore?: number;
+    /** 结果后过滤：路径或正文包含该关键词 */
+    keywordFilter?: string;
+    /** 只保留路径包含该前缀的结果 */
+    pathPrefix?: string;
 }
 
 const MAX_FILES = 600;
@@ -28,16 +41,17 @@ const SKIP_DIRS = new Set([
 const NATIVE_NOTEBOOK_RE = /^\d{14}-[a-z0-9]{7}$/;
 
 // 同一会话的追问通常只换几个词:把读过的正文缓存 60 秒,避免每次重新拉 600 个文件。
-// 最多缓存 600 个文本;只缓存能读且未超限的 Markdown。
 const textCache = new Map<string, string>();
+const vectorCache = new Map<string, Float32Array>();
 let cacheAt = 0;
+let cachedPaths: string[] = [];
 const CACHE_TTL = 60_000;
 
 function isMarkdown(path: string): boolean {
     return /\.(md|markdown)$/i.test(path);
 }
 
-function termsOf(query: string): string[] {
+export function termsOf(query: string): string[] {
     const lower = query.toLowerCase();
     const out = new Set<string>();
     for (const t of lower.replace(/[^\p{L}\p{N}]+/gu, " ").split(/\s+/)) {
@@ -69,6 +83,7 @@ function snippetAround(text: string, needles: string[]): string {
     const lower = text.toLowerCase();
     let at = -1;
     for (const n of needles) {
+        if (!n) continue;
         const i = lower.indexOf(n);
         if (i >= 0 && (at < 0 || i < at)) at = i;
     }
@@ -81,80 +96,188 @@ function snippetAround(text: string, needles: string[]): string {
 }
 
 async function rootsToScan(): Promise<string[]> {
-    const roots = ["/data", ...collectScanRoots()];
-    return [...new Set(roots)].filter(r => r && !(r.startsWith("/data/") && r !== "/data"));
+    // 只扫工作空间 /data：外挂/同步根可能包含大量非 Markdown 目录，
+    // 递归遍历会把单次检索拖到几十秒；笔记检索与 @ 引用都基于 /data 即可。
+    return ["/data"];
 }
 
-export async function retrieveRelevantNotes(query: string, maxFiles = MAX_FILES): Promise<RagHit[]> {
-    const terms = termsOf(query);
-    if (!terms.length) return [];
-    const queryLower = query.trim().toLowerCase();
-    const roots = await rootsToScan();
-    if (Date.now() - cacheAt > CACHE_TTL) {
+function resetCacheIfStale(): void {
+    if (cacheAt && Date.now() - cacheAt > CACHE_TTL) {
         textCache.clear();
-        cacheAt = Date.now();
+        vectorCache.clear();
+        cachedPaths = [];
+        cacheAt = 0;
     }
-    let seen = 0;
-    const hits: RagHit[] = [];
+}
 
-    const readOne = async (path: string): Promise<void> => {
-        try {
-            let text = textCache.get(path);
-            if (text === undefined) {
-                text = await readTextFile(path);
-                if (!text || text.length > MAX_FILE_BYTES) return;
-                textCache.set(path, text);
+/** 扫描并列出库内可检索的 Markdown 文件（60 秒内复用路径缓存）。 */
+export async function listMarkdownFiles(maxFiles = MAX_FILES, force = false): Promise<string[]> {
+    resetCacheIfStale();
+    if (!force && cachedPaths.length) return cachedPaths.slice(0, maxFiles);
+    if (!force && cacheAt > 0 && cachedPaths.length === 0) return [];
+    const paths: string[] = [];
+    const seen = {done: 0};
+    const ws = getWorkspacePath();
+
+    // 桌面端直接走原生 fs 递归：思源内核 /api/file/readDir 每个目录一次 HTTP，
+    // 测试库/大库几千个目录时会拖到几十秒；原生 fs 遍历整个 /data 通常在 1s 内。
+    if (ws && isNativeFsAvailable()) {
+        const walkNative = async (kernelDir: string, sysDir: string, depth: number): Promise<void> => {
+            if (seen.done >= maxFiles || depth > 8) return;
+            let entries: Awaited<ReturnType<typeof nativeReadDir>>;
+            try {
+                entries = await nativeReadDir(sysDir);
+            } catch {
+                return;
             }
-            if (!text) return;
-            const lower = text.toLowerCase();
-            let score = 0;
-            if (queryLower.length >= 2) score += countOf(lower, queryLower) * 8;
-            for (const t of terms) score += Math.min(4, countOf(lower, t)) * Math.max(1, Math.min(3, t.length));
-            if (score <= 0) return;
-            hits.push({path, score, snippet: snippetAround(text, terms)});
-        } catch {
-            // 单个文件读失败不影响整体
-        }
-    };
+            for (const ent of entries) {
+                if (seen.done >= maxFiles) break;
+                const full = `${kernelDir.replace(/\/$/, "")}/${ent.name}`;
+                if (ent.isDir) {
+                    const name = ent.name.toLowerCase();
+                    if (SKIP_DIRS.has(name) || ent.name.startsWith(".") || NATIVE_NOTEBOOK_RE.test(ent.name)) continue;
+                    await walkNative(full, `${sysDir}/${ent.name}`, depth + 1);
+                } else if (isMarkdown(full)) {
+                    seen.done++;
+                    paths.push(full);
+                }
+            }
+        };
+        await walkNative("/data", toSystemPath("/data", ws), 0);
+        cachedPaths = paths.sort((a, b) => a.localeCompare(b));
+        cacheAt = Date.now();
+        return cachedPaths.slice(0, maxFiles);
+    }
 
     const walk = async (dir: string, depth: number): Promise<void> => {
-        if (seen >= maxFiles || depth > 8) return;
+        if (seen.done >= maxFiles || depth > 8) return;
         let entries: Awaited<ReturnType<typeof readDir>>;
         try {
             entries = await readDir(dir);
         } catch {
             return;
         }
-        const files: string[] = [];
         for (const ent of entries) {
-            if (seen >= maxFiles) break;
+            if (seen.done >= maxFiles) break;
             const full = `${dir.replace(/\/$/, "")}/${ent.name}`;
             if (ent.isDir) {
                 const name = ent.name.toLowerCase();
                 if (SKIP_DIRS.has(name) || ent.name.startsWith(".") || NATIVE_NOTEBOOK_RE.test(ent.name)) continue;
                 await walk(full, depth + 1);
             } else if (isMarkdown(full)) {
-                seen++;
-                files.push(full);
+                seen.done++;
+                paths.push(full);
             }
-        }
-        // 控制并发:8 个一批
-        for (let i = 0; i < files.length; i += 8) {
-            await Promise.all(files.slice(i, i + 8).map(readOne));
         }
     };
 
-    for (const root of roots) {
-        if (seen >= maxFiles) break;
-        await walk(root, 0);
-        // /data 是主库,通常最先扫;已经找到 2 篇强相关就不再遍历外挂根,
-        // 避免为了凑第 3 篇去读一个上万文件的外部目录(实测 5s+ → 1s 内)。
-        if (hits.length >= 2) break;
+    await walk("/data", 0);
+    cachedPaths = paths.sort((a, b) => a.localeCompare(b));
+    cacheAt = Date.now();
+    return cachedPaths.slice(0, maxFiles);
+}
+
+/** 读取带缓存的 Markdown 正文；读取失败、空文件或超限返回 null。 */
+export async function readCachedNote(path: string): Promise<string | null> {
+    resetCacheIfStale();
+    try {
+        let text = textCache.get(path);
+        if (text === undefined) {
+            text = await readTextFile(path);
+            if (!text || text.length > MAX_FILE_BYTES) return null;
+            textCache.set(path, text);
+        }
+        return text || null;
+    } catch {
+        return null;
+    }
+}
+
+function vectorOf(path: string, text: string): Float32Array {
+    let vec = vectorCache.get(path);
+    if (!vec) {
+        vec = vectorizeText(text);
+        vectorCache.set(path, vec);
+    }
+    return vec;
+}
+
+function dot(vec: Float32Array, q: Float32Array): number {
+    let sum = 0;
+    for (let i = 0; i < VECTOR_DIM; i++) sum += vec[i] * q[i];
+    return sum;
+}
+
+/** 混合检索：关键词词频/IDF + 本地特征哈希向量余弦；返回命中的片段。 */
+export async function searchNotes(query: string, options: RagSearchOptions = {}): Promise<RagHit[]> {
+    const terms = termsOf(query);
+    const queryTerms = [...new Set([...terms, ...vectorQueryTerms(query)])].filter(t => t.length >= 2);
+    if (!terms.length && !queryTerms.length) return [];
+    const maxFiles = Math.max(1, options.maxFiles || MAX_FILES);
+    const limit = Math.max(1, options.limit || MAX_HITS);
+    const minScore = options.minScore ?? 4;
+    const queryLower = query.trim().toLowerCase();
+    const paths = await listMarkdownFiles(maxFiles);
+    const qVec = vectorizeText(query);
+    const docs: Array<{path: string; text: string; tf: Map<string, number>}> = [];
+    let seen = 0;
+
+    const readOne = async (path: string): Promise<void> => {
+        const text = await readCachedNote(path);
+        if (!text) return;
+        const lower = text.toLowerCase();
+        const tf = new Map<string, number>();
+        let matched = 0;
+        for (const t of queryTerms) {
+            const n = Math.min(8, countOf(lower, t));
+            if (n > 0) {
+                tf.set(t, n);
+                matched++;
+            }
+        }
+        const phrase = queryLower.length >= 2 ? Math.min(6, countOf(lower, queryLower)) : 0;
+        const vecScore = Math.max(0, dot(vectorOf(path, text), qVec));
+        if (matched === 0 && phrase === 0 && vecScore < 0.08) return;
+        docs.push({path, text, tf});
+        seen++;
+    };
+
+    for (let i = 0; i < paths.length; i += 8) {
+        await Promise.all(paths.slice(i, i + 8).map(readOne));
+    }
+
+    const n = Math.max(1, seen);
+    const df = new Map<string, number>();
+    for (const t of queryTerms) {
+        let count = 0;
+        for (const d of docs) if (d.tf.has(t)) count++;
+        df.set(t, count);
+    }
+    const filter = (options.keywordFilter || "").trim().toLowerCase();
+    const prefix = (options.pathPrefix || "").trim();
+    const hits: RagHit[] = [];
+    for (const d of docs) {
+        const lower = d.text.toLowerCase();
+        let score = 0;
+        if (queryLower.length >= 2) score += countOf(lower, queryLower) * 8;
+        for (const [t, tf] of d.tf) {
+            const idf = Math.log(1 + n / Math.max(1, df.get(t) || 1));
+            score += tf * Math.max(1, Math.min(3, t.length)) * (1 + idf * 0.35);
+        }
+        const vecScore = Math.max(0, dot(vectorOf(d.path, d.text), qVec));
+        score += vecScore * 12;
+        if (score < minScore) continue;
+        if (prefix && !d.path.startsWith(prefix)) continue;
+        if (filter && !d.path.toLowerCase().includes(filter) && !lower.includes(filter)) continue;
+        hits.push({path: d.path, score: Number(score.toFixed(3)), snippet: snippetAround(d.text, [...terms, queryLower])});
     }
     return hits
-        .sort((a, b) => b.score - a.score)
-        .filter(h => h.score >= 4)
-        .slice(0, MAX_HITS);
+        .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
+        .slice(0, limit);
+}
+
+export async function retrieveRelevantNotes(query: string, maxFiles = MAX_FILES): Promise<RagHit[]> {
+    return searchNotes(query, {maxFiles, limit: MAX_HITS, minScore: 4});
 }
 
 export function buildRagContext(hits: RagHit[]): string {
@@ -163,4 +286,12 @@ export function buildRagContext(hits: RagHit[]): string {
         `### 笔记 ${i + 1}: ${h.path}\n${h.snippet}`,
     );
     return `以下是用户笔记库中与问题相关的片段，仅作参考；如果片段与问题无关就不要引用，也不要编造片段里没有的内容。\n\n${parts.join("\n\n")}`;
+}
+
+/** 清理检索缓存（RAG 索引重建 / 测试用）。 */
+export function clearRagCache(): void {
+    textCache.clear();
+    vectorCache.clear();
+    cachedPaths = [];
+    cacheAt = 0;
 }

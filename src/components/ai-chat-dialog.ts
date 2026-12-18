@@ -1,9 +1,10 @@
 // AI 对话对话框（llm-hub 按功能并入现有对话面板）。
-// OpenAI 兼容 Chat Completions：流式输出/停止、会话历史、提示词回放、保存为 Markdown 笔记。
+// OpenAI 兼容 Chat Completions：流式输出/停止、会话历史、提示词回放、保存为 Markdown 笔记；
+// 并集成 Slash 提示模板、@ 笔记引用、Vault 工具调用（只读/读写确认）、AI 工作流入口。
 // 请求走 api/http 的 Node/内核代理，模型来自「AI 模型管理」v2。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {DEFAULT_AI_CONFIG, chatCompletionStream, type AiConfig, type AiMessage} from "../api/ai";
+import {DEFAULT_AI_CONFIG, chatCompletionStreamDetailed, type AiConfig, type AiMessage} from "../api/ai";
 import {
     allModels,
     loadModelHub,
@@ -17,8 +18,28 @@ import {
 } from "../api/model-hub";
 import {mkdir, writeFile} from "../api/file";
 import {openModelManagerDialog} from "./model-manager-dialog";
-import {buildContextMessage, collectActiveTabContext} from "../utils/ai-context";
+import {openAiWorkflowDialog} from "./ai-workflow-dialog";
+import {openAiSlashManagerDialog} from "./ai-slash-manager-dialog";
+import {aiConfirm} from "./ai-ui";
+import {buildContextMessage, collectActiveSelection, collectActiveTabContext} from "../utils/ai-context";
 import {buildRagContext, retrieveRelevantNotes, type RagHit} from "../utils/ai-rag";
+import {
+    buildReferencesContext,
+    emptyAiSlashStore,
+    expandPromptVariables,
+    extractWikiRefs,
+    filterSlashCommands,
+    findMentionTrigger,
+    findSlashTrigger,
+    loadAiSlashStore,
+    matchingMentionNotes,
+    readReferencedNotes,
+    vaultRelative,
+    type AiSlashCommand,
+    type AiSlashStore,
+    type TriggerMatch,
+} from "../utils/ai-slash";
+import {executeVaultTool, vaultToolDefinitions, type VaultToolMode} from "../utils/ai-vault-tools";
 import {
     createAiChatSession,
     deleteAiChatSession,
@@ -116,6 +137,33 @@ function promptText(title: string, initial = "", placeholder = ""): Promise<stri
     });
 }
 
+interface SuggestionItem {
+    label: string;
+    hint: string;
+    insert: string;
+    command?: AiSlashCommand;
+}
+
+const VAULT_MODE_KEY = "syfe-ai-vault-mode";
+
+function readVaultMode(): VaultToolMode {
+    try {
+        const saved = window.localStorage.getItem(VAULT_MODE_KEY);
+        if (saved === "read" || saved === "all" || saved === "off") return saved;
+    } catch {
+        // 忽略本地存储不可用
+    }
+    return "off";
+}
+
+function writeVaultMode(mode: VaultToolMode): void {
+    try {
+        window.localStorage.setItem(VAULT_MODE_KEY, mode);
+    } catch {
+        // 忽略
+    }
+}
+
 export function openAiChatDialog(plugin: Plugin): void {
     const dialog = new Dialog({
         title: "AI 对话",
@@ -123,6 +171,8 @@ export function openAiChatDialog(plugin: Plugin): void {
             <div class="syfe-ai__bar">
                 <select class="b3-select syfe-ai__model-select" id="syfe-ai-model-select"></select>
                 <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text" id="syfe-ai-workflow-btn">工作流</button>
+                <button class="b3-button b3-button--text" id="syfe-ai-slash-btn">指令</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-history-btn">历史 (0)</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-new">新对话</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-save-note">保存为笔记</button>
@@ -133,14 +183,20 @@ export function openAiChatDialog(plugin: Plugin): void {
                 <div class="syfe-ai__empty">在「模型管理」里建立一个 Provider、拉取并勾选模型后开始对话，支持 OpenAI、Ollama、LM Studio、vLLM 等。</div>
             </div>
             <div class="syfe-ai__compose">
-                <textarea class="b3-text-field" id="syfe-ai-input" rows="3" placeholder="输入问题，Enter 发送，Shift+Enter 换行；↑↓ 可回放历史提问"></textarea>
+                <div class="syfe-ai__suggest" id="syfe-ai-suggest" hidden></div>
+                <textarea class="b3-text-field" id="syfe-ai-input" rows="3" placeholder="输入问题，Enter 发送，Shift+Enter 换行；/ 选择提示模板，@ 引用笔记或变量，↑↓ 回放历史提问"></textarea>
                 <div class="syfe-ai__sendrow">
                     <label class="syfe-ai__context" title="只读取当前可见的插件 Markdown/代码页签，不读取思源原生文档">
                         <input type="checkbox" id="syfe-ai-context"> 附带当前页签正文
                     </label>
-                    <label class="syfe-ai__context" title="按关键词扫描 /data 下的 Markdown，把最相关的 3 篇片段发给模型；不是向量检索，勾选后才会读取并发送">
+                    <label class="syfe-ai__context" title="本地关键词 + 特征向量混合检索 /data 下的 Markdown，把最相关片段发给模型；勾选后才会读取并发送">
                         <input type="checkbox" id="syfe-ai-rag"> 引用相关笔记
                     </label>
+                    <select class="b3-select syfe-ai__vault-select" id="syfe-ai-vault-mode" title="允许 AI 使用 Vault 工具读写笔记；写操作每次都会先弹出确认">
+                        <option value="off">Vault：关闭</option>
+                        <option value="read">Vault：只读</option>
+                        <option value="all">Vault：可读写</option>
+                    </select>
                     <span class="syfe-orphan__status" id="syfe-ai-status"></span>
                     <button class="b3-button" id="syfe-ai-send">发送</button>
                 </div>
@@ -156,11 +212,13 @@ export function openAiChatDialog(plugin: Plugin): void {
     const sendBtn = dialog.element.querySelector("#syfe-ai-send") as HTMLButtonElement;
     const contextEl = dialog.element.querySelector("#syfe-ai-context") as HTMLInputElement;
     const ragEl = dialog.element.querySelector("#syfe-ai-rag") as HTMLInputElement;
+    const vaultSelect = dialog.element.querySelector("#syfe-ai-vault-mode") as HTMLSelectElement;
     const statusEl = dialog.element.querySelector("#syfe-ai-status") as HTMLElement;
     const historyBtn = dialog.element.querySelector("#syfe-ai-history-btn") as HTMLButtonElement;
     const historyEl = dialog.element.querySelector("#syfe-ai-history") as HTMLElement;
     const newBtn = dialog.element.querySelector("#syfe-ai-new") as HTMLButtonElement;
     const saveNoteBtn = dialog.element.querySelector("#syfe-ai-save-note") as HTMLButtonElement;
+    const suggestEl = dialog.element.querySelector("#syfe-ai-suggest") as HTMLElement;
 
     let hub: ModelHubState | null = null;
     let models: ResolvedModel[] = [];
@@ -174,7 +232,151 @@ export function openAiChatDialog(plugin: Plugin): void {
     let showHistory = false;
     let promptIdx = -1;
     let promptDraft = "";
+    let slashStore: AiSlashStore = emptyAiSlashStore();
+    let pendingSlash: AiSlashCommand | null = null;
+    let vaultMode: VaultToolMode = readVaultMode();
+    vaultSelect.value = vaultMode;
 
+    // ---- 输入框 / @ 提示 ----
+    let suggestOpen = false;
+    let suggestMode: "slash" | "mention" | null = null;
+    let suggestTrigger: TriggerMatch | null = null;
+    let suggestItems: SuggestionItem[] = [];
+    let suggestIndex = 0;
+    let mentionSeq = 0;
+
+    const hideSuggest = () => {
+        suggestOpen = false;
+        suggestMode = null;
+        suggestTrigger = null;
+        suggestItems = [];
+        suggestIndex = 0;
+        suggestEl.hidden = true;
+        suggestEl.innerHTML = "";
+        mentionSeq++;
+    };
+
+    const renderSuggest = () => {
+        if (!suggestOpen || !suggestItems.length) {
+            suggestEl.hidden = true;
+            suggestEl.innerHTML = "";
+            return;
+        }
+        suggestEl.hidden = false;
+        suggestEl.innerHTML = "";
+        suggestItems.forEach((item, idx) => {
+            const row = document.createElement("div");
+            row.className = `syfe-ai__suggest-row${idx === suggestIndex ? " is-active" : ""}`;
+            row.dataset.idx = String(idx);
+            const label = document.createElement("div");
+            label.className = "syfe-ai__suggest-label";
+            label.textContent = item.label;
+            const hint = document.createElement("div");
+            hint.className = "syfe-ai__suggest-hint";
+            hint.textContent = item.hint;
+            row.append(label, hint);
+            row.addEventListener("mousedown", e => {
+                e.preventDefault();
+                applySuggestion(item);
+            });
+            suggestEl.appendChild(row);
+        });
+    };
+
+    const openSuggest = (mode: "slash" | "mention", trigger: TriggerMatch, items: SuggestionItem[]) => {
+        suggestMode = mode;
+        suggestTrigger = trigger;
+        suggestItems = items;
+        suggestIndex = Math.min(suggestIndex, Math.max(0, items.length - 1));
+        suggestOpen = items.length > 0;
+        renderSuggest();
+    };
+
+    const applySuggestion = (item: SuggestionItem) => {
+        const trigger = suggestTrigger;
+        if (!trigger) return;
+        const value = inputEl.value;
+        let insert = item.insert;
+        let caretInInsert = insert.length;
+        if (item.command) {
+            const idx = insert.indexOf("{input}");
+            if (idx >= 0) {
+                insert = insert.slice(0, idx) + insert.slice(idx + "{input}".length);
+                caretInInsert = idx;
+            }
+            pendingSlash = item.command;
+        }
+        const before = value.slice(0, trigger.start);
+        const after = value.slice(trigger.end);
+        inputEl.value = before + insert + after;
+        const caret = before.length + caretInInsert;
+        try {
+            inputEl.focus();
+            inputEl.setSelectionRange(caret, caret);
+        } catch { /* ignore */ }
+        hideSuggest();
+        statusEl.textContent = "";
+    };
+
+    const updateSuggest = () => {
+        if (busy) {
+            hideSuggest();
+            return;
+        }
+        const caret = inputEl.selectionStart ?? inputEl.value.length;
+        const slash = findSlashTrigger(inputEl.value, caret);
+        if (slash) {
+            const matched = filterSlashCommands(slashStore.commands, slash.query);
+            suggestIndex = 0;
+            openSuggest("slash", slash, matched.map(cmd => ({
+                label: `/${cmd.name}`,
+                hint: [cmd.description || "（无说明）", cmd.model ? `模型：${cmd.model}` : "", cmd.rag === "off" ? "不检索" : (cmd.rag === "on" ? "强制检索" : "")].filter(Boolean).join(" · "),
+                insert: cmd.template,
+                command: cmd,
+            })));
+            return;
+        }
+        const mention = findMentionTrigger(inputEl.value, caret);
+        if (mention) {
+            const seq = ++mentionSeq;
+            const q = mention.query.toLowerCase();
+            const items: SuggestionItem[] = [];
+            if (!q || "content".includes(q)) {
+                items.push({
+                    label: "{content}",
+                    hint: "当前页签正文（发送时展开）",
+                    insert: "{content}",
+                });
+            }
+            const selection = collectActiveSelection(plugin as any);
+            if (selection && (!q || "selection".includes(q))) {
+                items.push({
+                    label: "{selection}",
+                    hint: `当前选中文本（${selection.length} 字，发送时展开）`,
+                    insert: "{selection}",
+                });
+            }
+            suggestIndex = 0;
+            openSuggest("mention", mention, items);
+            void matchingMentionNotes(mention.query, 10).then(notes => {
+                if (seq !== mentionSeq || busy) return;
+                const still = findMentionTrigger(inputEl.value, inputEl.selectionStart ?? inputEl.value.length);
+                if (!still || still.query !== mention.query) return;
+                const merged = items.concat(notes.map(rel => ({
+                    label: `[[${rel}]]`,
+                    hint: "引用笔记（发送时附带正文）",
+                    insert: `[[${rel}]] `,
+                })));
+                openSuggest("mention", still, merged);
+            }).catch(() => {
+                // 列笔记失败时保留变量项
+            });
+            return;
+        }
+        hideSuggest();
+    };
+
+    // ---- 模型 / 会话 ----
     const setCurrent = (r: ResolvedModel | null) => {
         current = r;
         cfg = r ? toAiConfig(r) : {...DEFAULT_AI_CONFIG};
@@ -226,14 +428,16 @@ export function openAiChatDialog(plugin: Plugin): void {
         applySessionModel();
     };
 
-    const renderMessages = () => {
+    const renderMessages = (preserveToolLogs = false) => {
+        const logsHtml = preserveToolLogs ? (messagesEl.querySelector(".syfe-ai__toollogs")?.outerHTML || "") : "";
         if (!history.length) {
             messagesEl.innerHTML = current
-                ? `<div class="syfe-ai__empty">当前模型：${escapeHTML(current.provider.name)} / ${escapeHTML(current.model)}。输入问题开始对话。</div>`
+                ? `<div class="syfe-ai__empty">当前模型：${escapeHTML(current.provider.name)} / ${escapeHTML(current.model)}。输入问题开始对话，支持 / 提示模板、@ 引用笔记与 Vault 工具。</div>`
                 : `<div class="syfe-ai__empty">在「模型管理」里建立一个 Provider、拉取并勾选模型后开始对话，支持 OpenAI、Ollama、LM Studio、vLLM 等。</div>`;
             return;
         }
         messagesEl.innerHTML = history.map((m, idx) => bubbleHTML(m.role, m.content, idx)).join("");
+        if (logsHtml) messagesEl.insertAdjacentHTML("beforeend", logsHtml);
         messagesEl.scrollTop = messagesEl.scrollHeight;
     };
 
@@ -249,6 +453,25 @@ export function openAiChatDialog(plugin: Plugin): void {
 
     const appendError = (message: string) => {
         messagesEl.insertAdjacentHTML("beforeend", bubbleHTML("error", message));
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+    };
+
+    const toolLogEl = (): HTMLElement => {
+        let el = messagesEl.querySelector(".syfe-ai__toollogs") as HTMLElement | null;
+        if (!el) {
+            el = document.createElement("div");
+            el.className = "syfe-ai__toollogs";
+            messagesEl.appendChild(el);
+        }
+        return el;
+    };
+
+    const appendToolLog = (name: string, text: string, level: "info" | "ok" | "error" = "info") => {
+        const box = toolLogEl();
+        const row = document.createElement("div");
+        row.className = `syfe-ai__toolrow syfe-ai__toolrow--${level}`;
+        row.textContent = `${name}：${text}`;
+        box.appendChild(row);
         messagesEl.scrollTop = messagesEl.scrollHeight;
     };
 
@@ -290,6 +513,7 @@ export function openAiChatDialog(plugin: Plugin): void {
         history = target.messages;
         store.activeId = target.id;
         showHistory = false;
+        pendingSlash = null;
         applySessionModel();
         renderHistoryPanel();
         renderMessages();
@@ -308,6 +532,8 @@ export function openAiChatDialog(plugin: Plugin): void {
         showHistory = false;
         promptIdx = -1;
         promptDraft = "";
+        pendingSlash = null;
+        hideSuggest();
         renderHistoryPanel();
         renderMessages();
         statusEl.textContent = "";
@@ -346,14 +572,60 @@ export function openAiChatDialog(plugin: Plugin): void {
         }
     };
 
+    const resolveSlashModel = (command: AiSlashCommand | null): ResolvedModel | null => {
+        if (!command?.model || !hub) return null;
+        const spec = command.model.trim();
+        if (!spec) return null;
+        const ref = spec.includes("::") ? parseRefKey(spec) : null;
+        if (ref) {
+            const resolved = resolveModel(hub, ref);
+            if (resolved) return resolved;
+        }
+        return models.find(m => m.model === spec || refKey({providerId: m.provider.id, model: m.model}) === spec) || null;
+    };
+
     const send = async () => {
         if (busy) return;
-        const text = inputEl.value.trim();
-        if (!text) return;
+        const rawText = inputEl.value.trim();
+        if (!rawText) return;
         if (!current || !cfg.baseUrl || !cfg.model) {
             statusEl.textContent = "先打开「模型管理」建立 Provider 并勾选模型";
             return;
         }
+        hideSuggest();
+        const activeSlash = pendingSlash;
+        pendingSlash = null;
+        const pluginAny = plugin as any;
+
+        // 展开 {content}/{selection} 变量：发送的消息里直接显示展开后的内容，历史更可读
+        const activeCtx = collectActiveTabContext(pluginAny);
+        const selectedText = collectActiveSelection(pluginAny);
+        let displayText = expandPromptVariables(rawText, {
+            content: activeCtx?.text || "",
+            selection: selectedText || "",
+        });
+        if (!displayText) {
+            displayText = rawText.replace(/\{selection\}|\{content\}|\{input\}/g, "").trim();
+            if (!displayText) {
+                statusEl.textContent = "模板变量没有可展开的内容：请先打开对应页签或选中文本";
+                return;
+            }
+        }
+
+        let requestModel = current;
+        let requestCfg = cfg;
+        let contextNote = "";
+        if (activeSlash) {
+            const override = resolveSlashModel(activeSlash);
+            if (override) {
+                requestModel = override;
+                requestCfg = toAiConfig(override);
+                contextNote = `模板 /${activeSlash.name} 使用模型 ${override.model}`;
+            } else if (activeSlash.model) {
+                contextNote = `模板指定模型不可用，沿用 ${current.model}`;
+            }
+        }
+
         busy = true;
         abortController = new AbortController();
         const controller = abortController;
@@ -369,40 +641,57 @@ export function openAiChatDialog(plugin: Plugin): void {
             store.sessions.unshift(session);
             store.activeId = session.id;
         }
-        if (!history.some(m => m.role === "user")) session.title = titleFromPrompt(text);
+        if (!history.some(m => m.role === "user")) session.title = titleFromPrompt(displayText);
         if (current) session.model = refKey({providerId: current.provider.id, model: current.model});
         session.messages = history;
-        history.push({role: "user", content: text, at: Date.now()});
-        rememberAiPrompt(store, text);
+        history.push({role: "user", content: displayText, at: Date.now()});
+        rememberAiPrompt(store, rawText.length <= 800 ? rawText : displayText.slice(0, 800));
         await persistStore();
         renderHistoryCount();
         renderMessages();
 
         const request: AiMessage[] = [];
-        let systemContent = cfg.systemPrompt.trim();
-        let contextNote = "";
+        let systemContent = requestCfg.systemPrompt.trim();
         if (contextEl.checked) {
-            const ctx = collectActiveTabContext(plugin as any);
-            if (ctx) {
-                const context = buildContextMessage(ctx);
+            if (activeCtx) {
+                const context = buildContextMessage(activeCtx);
                 systemContent = systemContent ? `${systemContent}\n\n${context}` : context;
-                contextNote = `已附带 ${ctx.path}`;
+                contextNote = [contextNote, `已附带 ${activeCtx.path}`].filter(Boolean).join("，");
             } else {
-                contextNote = "未找到可附带的页签";
+                contextNote = [contextNote, "未找到可附带的页签"].filter(Boolean).join("，");
             }
         }
-        if (ragEl.checked) {
-            statusEl.textContent = "检索相关笔记…";
-            let hits: RagHit[] = [];
+        // [[笔记路径]] 引用：发送时解析并附带正文
+        const refs = extractWikiRefs(displayText);
+        if (refs.length) {
+            statusEl.textContent = "读取引用笔记…";
             try {
-                hits = await retrieveRelevantNotes(text);
+                const referenced = await readReferencedNotes(refs);
+                const refCtx = buildReferencesContext(referenced);
+                if (refCtx) {
+                    systemContent = systemContent ? `${systemContent}\n\n${refCtx}` : refCtx;
+                    contextNote = [contextNote, `引用 ${referenced.sections.length} 篇笔记`].filter(Boolean).join("，");
+                }
+                if (referenced.missing.length) {
+                    contextNote = [contextNote, `未找到：${referenced.missing.slice(0, 3).join("、")}`].filter(Boolean).join("，");
+                }
             } catch {
-                hits = [];
+                contextNote = [contextNote, "引用笔记读取失败"].filter(Boolean).join("，");
             }
-            if (hits.length) {
-                const rag = buildRagContext(hits);
+        }
+        const useRag = activeSlash?.rag === "on" ? true : (activeSlash?.rag === "off" ? false : ragEl.checked);
+        let ragHits: RagHit[] = [];
+        if (useRag) {
+            statusEl.textContent = "检索相关笔记…";
+            try {
+                ragHits = await retrieveRelevantNotes(displayText);
+            } catch {
+                ragHits = [];
+            }
+            if (ragHits.length) {
+                const rag = buildRagContext(ragHits);
                 systemContent = systemContent ? `${systemContent}\n\n${rag}` : rag;
-                contextNote = [contextNote, `已引用 ${hits.length} 篇笔记`].filter(Boolean).join("，");
+                contextNote = [contextNote, `已引用 ${ragHits.length} 篇笔记`].filter(Boolean).join("，");
             } else {
                 contextNote = [contextNote, "未找到相关笔记"].filter(Boolean).join("，");
             }
@@ -411,25 +700,73 @@ export function openAiChatDialog(plugin: Plugin): void {
         for (const entry of history) {
             if (entry.content.trim()) request.push({role: entry.role, content: entry.content});
         }
+
         // 流式占位气泡
         history.push({role: "assistant", content: "", at: Date.now()});
         const placeholderIdx = history.length - 1;
         renderMessages();
-        statusEl.textContent = "生成中…";
+        statusEl.textContent = contextNote ? `生成中…（${contextNote}）` : "生成中…";
         try {
-            const reply = await chatCompletionStream(cfg, request, {
-                signal: controller.signal,
-                onDelta: (_delta, full) => {
-                    if (!history[placeholderIdx]) return;
-                    history[placeholderIdx].content = full;
-                    updateStreamingBubble(placeholderIdx, full);
-                },
-            });
-            history[placeholderIdx].content = reply;
+            const tools = vaultMode === "off" ? undefined : vaultToolDefinitions(vaultMode);
+            const conversation: AiMessage[] = [...request];
+            let finalText = "";
+            const maxRounds = tools ? 6 : 1;
+            for (let round = 0; round < maxRounds; round++) {
+                const base = finalText;
+                const result = await chatCompletionStreamDetailed(requestCfg, conversation, {
+                    signal: controller.signal,
+                    tools,
+                    toolChoice: tools ? "auto" : undefined,
+                    onDelta: (_delta, full) => {
+                        if (!history[placeholderIdx]) return;
+                        history[placeholderIdx].content = base + full;
+                        updateStreamingBubble(placeholderIdx, base + full);
+                    },
+                });
+                finalText = base + result.content;
+                if (history[placeholderIdx]) history[placeholderIdx].content = finalText;
+                if (!result.toolCalls.length) {
+                    if (!finalText.trim()) throw new Error("接口没有返回 content");
+                    break;
+                }
+                conversation.push({role: "assistant", content: result.content || null, tool_calls: result.toolCalls});
+                for (const call of result.toolCalls) {
+                    const toolName = call.function.name;
+                    appendToolLog(toolName, "调用中…", "info");
+                    const out = await executeVaultTool(toolName, call.function.arguments, {
+                        plugin: pluginAny,
+                        mode: vaultMode,
+                        activeInfo: () => {
+                            const ctx = collectActiveTabContext(pluginAny);
+                            return ctx ? {path: ctx.path, text: ctx.text} : null;
+                        },
+                        confirm: req => aiConfirm({
+                            title: req.title,
+                            path: req.path,
+                            detail: req.detail,
+                            okText: /删除/.test(req.title) ? "确认删除" : "应用",
+                            danger: /删除/.test(req.title),
+                        }),
+                        openPath: async (path: string) => {
+                            if (typeof pluginAny.openMarkdown === "function") await pluginAny.openMarkdown(path);
+                            else if (typeof pluginAny.openFile === "function") await pluginAny.openFile(path);
+                        },
+                    });
+                    appendToolLog(toolName, out.slice(0, 260).replace(/\n/g, " "), out.startsWith("错误") || out.includes("取消了") ? "error" : "ok");
+                    conversation.push({role: "tool", tool_call_id: call.id, content: out});
+                }
+                if (round === maxRounds - 1) {
+                    if (!finalText.trim()) finalText = "（工具调用轮次已达到上限）";
+                    break;
+                }
+                statusEl.textContent = `AI 调用工具中（第 ${round + 1} 轮）…`;
+            }
+            history[placeholderIdx].content = finalText;
             history[placeholderIdx].at = Date.now();
             session.messages = history;
+            upsertAiChatSession(store, session);
             await persistStore();
-            renderMessages();
+            renderMessages(true);
             renderHistoryPanel();
             statusEl.textContent = contextNote ? `完成，${contextNote}` : "完成";
         } catch (e) {
@@ -445,7 +782,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                 }
                 session.messages = history;
                 await persistStore();
-                renderMessages();
+                renderMessages(true);
                 renderHistoryPanel();
                 statusEl.textContent = "已停止";
             } else {
@@ -459,7 +796,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                 session.messages = history;
                 const msg = err?.message || String(e);
                 await persistStore();
-                renderMessages();
+                renderMessages(true);
                 renderHistoryPanel();
                 statusEl.textContent = `失败：${msg}`;
                 appendError(msg);
@@ -491,8 +828,23 @@ export function openAiChatDialog(plugin: Plugin): void {
     });
     dialog.element.querySelector("#syfe-ai-settings")!.addEventListener("click", () => {
         void openModelManagerDialog(plugin, () => {
-            void reloadModels().then(renderMessages);
+            void reloadModels().then(() => renderMessages());
         });
+    });
+    dialog.element.querySelector("#syfe-ai-workflow-btn")?.addEventListener("click", () => {
+        openAiWorkflowDialog(plugin);
+    });
+    dialog.element.querySelector("#syfe-ai-slash-btn")?.addEventListener("click", () => {
+        openAiSlashManagerDialog(updated => {
+            slashStore = updated;
+            updateSuggest();
+        });
+    });
+    vaultSelect.addEventListener("change", () => {
+        const val = vaultSelect.value;
+        vaultMode = val === "read" || val === "all" ? val : "off";
+        writeVaultMode(vaultMode);
+        statusEl.textContent = vaultMode === "off" ? "Vault 工具已关闭" : (vaultMode === "read" ? "Vault 工具：只读" : "Vault 工具：可读写（写操作需确认）");
     });
     historyBtn.addEventListener("click", () => {
         showHistory = !showHistory;
@@ -544,7 +896,44 @@ export function openAiChatDialog(plugin: Plugin): void {
         }
         void send();
     });
+    inputEl.addEventListener("input", () => {
+        if (!inputEl.value.trim()) pendingSlash = null;
+        updateSuggest();
+    });
+    inputEl.addEventListener("click", () => updateSuggest());
+    inputEl.addEventListener("keyup", e => {
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") updateSuggest();
+    });
+    inputEl.addEventListener("blur", () => {
+        setTimeout(() => {
+            if (document.activeElement !== inputEl) hideSuggest();
+        }, 120);
+    });
     inputEl.addEventListener("keydown", e => {
+        if (suggestOpen && suggestItems.length) {
+            if (e.key === "ArrowDown") {
+                e.preventDefault();
+                suggestIndex = (suggestIndex + 1) % suggestItems.length;
+                renderSuggest();
+                return;
+            }
+            if (e.key === "ArrowUp") {
+                e.preventDefault();
+                suggestIndex = (suggestIndex - 1 + suggestItems.length) % suggestItems.length;
+                renderSuggest();
+                return;
+            }
+            if (e.key === "Enter" || e.key === "Tab") {
+                e.preventDefault();
+                applySuggestion(suggestItems[suggestIndex] || suggestItems[0]);
+                return;
+            }
+            if (e.key === "Escape") {
+                e.preventDefault();
+                hideSuggest();
+                return;
+            }
+        }
         if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
             e.preventDefault();
             void send();
@@ -565,6 +954,7 @@ export function openAiChatDialog(plugin: Plugin): void {
             }
             inputEl.value = prompts[promptIdx] || "";
             inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
+            updateSuggest();
         } else if (e.key === "ArrowDown" && promptIdx >= 0 && atEnd) {
             e.preventDefault();
             if (promptIdx < prompts.length - 1) {
@@ -575,11 +965,13 @@ export function openAiChatDialog(plugin: Plugin): void {
                 inputEl.value = promptDraft;
             }
             inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
+            updateSuggest();
         }
     });
 
     void (async () => {
         store = await loadAiChatStore();
+        slashStore = await loadAiSlashStore();
         await reloadModels();
         const initial = store.activeId
             ? store.sessions.find(item => item.id === store.activeId)

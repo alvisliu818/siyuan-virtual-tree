@@ -1,6 +1,6 @@
 {
   "name": "siyuan-virtual-tree",
-  "version": "0.6.160",
+  "version": "0.6.161",
   "description": "VSCode-like file editor & Obsidian-like file manager for SiYuan, powered by Monaco Editor.",
   "main": "index.js",
   "scripts": {
@@ -92,6 +92,7 @@
     "vscode-textmate": "^9.3.2",
     "x-data-spreadsheet": "^1.1.9",
     "xlsx": "^0.18.5",
+    "yaml": "^2.9.1",
     "zeromq": "^6.8.0"
   },
   "dependenciesMeta": {
@@ -116,4 +117,3 @@
   },
   "packageManager": "pnpm@11.17.0"
 }
-

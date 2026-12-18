@@ -104,6 +104,7 @@
   "canvasSettings": "画布：打开画布设置",
   "openAiChat": "AI 对话",
   "openModelManager": "AI 模型管理",
+  "openWorkflowManager": "AI 工作流",
   "openVaultLog": "库变更日志",
   "openCodeSymbols": "代码符号搜索",
   "saveAllOpenFiles": "保存所有打开的文件",

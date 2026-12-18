@@ -104,6 +104,7 @@
   "canvasSettings": "Canvas: Open canvas settings",
   "openAiChat": "AI chat",
   "openModelManager": "AI model manager",
+  "openWorkflowManager": "AI workflows",
   "openVaultLog": "Vault change log",
   "openCodeSymbols": "Code symbol search",
   "saveAllOpenFiles": "Save all open files",

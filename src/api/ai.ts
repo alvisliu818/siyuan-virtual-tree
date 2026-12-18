@@ -21,9 +21,32 @@ export interface AiImagePart {
 
 export type AiContentPart = AiTextPart | AiImagePart;
 
+export interface AiToolCall {
+    id: string;
+    type: "function";
+    function: {
+        name: string;
+        arguments: string;
+    };
+}
+
+export interface AiToolDef {
+    type: "function";
+    function: {
+        name: string;
+        description: string;
+        parameters: Record<string, any>;
+    };
+}
+
 export interface AiMessage {
-    role: "system" | "user" | "assistant";
-    content: string | AiContentPart[];
+    role: "system" | "user" | "assistant" | "tool";
+    content: string | AiContentPart[] | null;
+    /** assistant 消息携带的工具调用 */
+    tool_calls?: AiToolCall[];
+    /** role=tool 时对应的调用 ID */
+    tool_call_id?: string;
+    name?: string;
 }
 
 export const DEFAULT_AI_CONFIG: AiConfig = {
@@ -91,6 +114,15 @@ export interface ChatStreamOptions {
     signal?: AbortSignal;
     /** 每次收到新的文本增量时回调；full 为截至目前的完整文本。 */
     onDelta?: (delta: string, full: string) => void;
+    /** OpenAI 兼容 function calling 工具定义 */
+    tools?: AiToolDef[];
+    toolChoice?: "auto" | "none" | "required";
+}
+
+export interface ChatStreamResult {
+    content: string;
+    toolCalls: AiToolCall[];
+    finishReason: string;
 }
 
 function deltaContentOf(json: any): string {
@@ -108,24 +140,29 @@ function errorMessageOfJson(json: any, rawText: string): string {
 }
 
 /**
- * 流式 Chat Completions（SSE）。
+ * 流式 Chat Completions（SSE），同时收集 OpenAI 兼容的 tool_calls 增量。
  * 兼容 OpenAI / Ollama / LM Studio / vLLM 等 data: {...} 增量格式；
  * 若服务端忽略 stream:true 直接返回普通 JSON，则退化为一次性返回。
  */
-export async function chatCompletionStream(
+export async function chatCompletionStreamDetailed(
     cfg: AiConfig,
     messages: AiMessage[],
     options: ChatStreamOptions = {},
-): Promise<string> {
+): Promise<ChatStreamResult> {
     const url = endpointOf(cfg.baseUrl);
     const headers: Record<string, string> = {"Content-Type": "application/json", Accept: "text/event-stream, application/json"};
     if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
-    const body = JSON.stringify({
+    const payload: Record<string, any> = {
         model: cfg.model,
         messages,
         temperature: options.temperature ?? 0.7,
         stream: true,
-    });
+    };
+    if (options.tools?.length) {
+        payload.tools = options.tools;
+        payload.tool_choice = options.toolChoice || "auto";
+    }
+    const body = JSON.stringify(payload);
 
     const decoder = new TextDecoder();
     let rawText = "";
@@ -133,6 +170,39 @@ export async function chatCompletionStream(
     let content = "";
     let sawSse = false;
     let streamError: any = null;
+    let finishReason = "";
+    const toolAcc = new Map<number, AiToolCall>();
+    let jsonToolCalls: AiToolCall[] | null = null;
+
+    const consumeToolCalls = (list: any[]): void => {
+        for (let i = 0; i < list.length; i++) {
+            const tc = list[i] || {};
+            const idx = Number.isFinite(Number(tc.index)) ? Number(tc.index) : i;
+            let cur = toolAcc.get(idx);
+            if (!cur) {
+                cur = {id: "", type: "function", function: {name: "", arguments: ""}};
+                toolAcc.set(idx, cur);
+            }
+            if (typeof tc.id === "string" && tc.id) cur.id = tc.id;
+            if (typeof tc.function?.name === "string") cur.function.name += tc.function.name;
+            if (typeof tc.function?.arguments === "string") cur.function.arguments += tc.function.arguments;
+            else if (tc.function?.arguments && typeof tc.function.arguments === "object") {
+                cur.function.arguments += JSON.stringify(tc.function.arguments);
+            }
+        }
+    };
+
+    const readToolCalls = (): AiToolCall[] => {
+        if (jsonToolCalls?.length) return jsonToolCalls;
+        return [...toolAcc.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([idx, call]) => ({
+                id: call.id || `call_${idx}`,
+                type: "function" as const,
+                function: {name: call.function.name, arguments: call.function.arguments || "{}"},
+            }))
+            .filter(call => !!call.function.name);
+    };
 
     const consumeLine = (line: string): void => {
         const trimmed = line.trim();
@@ -150,11 +220,15 @@ export async function chatCompletionStream(
             streamError = json.error;
             return;
         }
+        const choice = json?.choices?.[0];
+        if (choice?.finish_reason) finishReason = String(choice.finish_reason);
         const delta = deltaContentOf(json);
         if (delta) {
             content += delta;
             options.onDelta?.(delta, content);
         }
+        if (Array.isArray(choice?.delta?.tool_calls)) consumeToolCalls(choice.delta.tool_calls);
+        if (Array.isArray(choice?.message?.tool_calls)) consumeToolCalls(choice.message.tool_calls);
     };
 
     const resp = await httpStreamRequest(url, {
@@ -204,13 +278,40 @@ export async function chatCompletionStream(
         if (json) {
             const once = contentOf(json);
             if (once) {
+                content = once;
                 options.onDelta?.(once, once);
-                return once;
             }
+            const msg = json?.choices?.[0]?.message;
+            if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length) {
+                jsonToolCalls = [];
+                for (let i = 0; i < msg.tool_calls.length; i++) {
+                    const tc = msg.tool_calls[i] || {};
+                    const fn = tc.function || {};
+                    let args = fn.arguments;
+                    if (args && typeof args === "object") args = JSON.stringify(args);
+                    jsonToolCalls.push({
+                        id: String(tc.id || `call_${i}`),
+                        type: "function",
+                        function: {name: String(fn.name || ""), arguments: String(args ?? "{}")},
+                    });
+                }
+                jsonToolCalls = jsonToolCalls.filter(call => !!call.function.name);
+            }
+            const fr = json?.choices?.[0]?.finish_reason;
+            if (fr) finishReason = String(fr);
         }
     }
     if (streamError) throw new Error(streamError.message || "接口返回错误");
-    const finalText = content.trim();
-    if (!finalText) throw new Error("接口没有返回 content");
-    return finalText;
+    return {content: content.trim(), toolCalls: readToolCalls(), finishReason};
+}
+
+/** 普通对话流式调用（不含工具时沿用返回字符串的接口）。 */
+export async function chatCompletionStream(
+    cfg: AiConfig,
+    messages: AiMessage[],
+    options: ChatStreamOptions = {},
+): Promise<string> {
+    const result = await chatCompletionStreamDetailed(cfg, messages, options);
+    if (!result.content && !result.toolCalls.length) throw new Error("接口没有返回 content");
+    return result.content;
 }
