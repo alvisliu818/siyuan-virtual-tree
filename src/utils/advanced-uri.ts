@@ -11,14 +11,20 @@
 //   filepath / filename 定位；mode=overwrite|append|prepend|new 写入；
 //   heading / block / line 定位插入与打开；search / searchregex + replace；
 //   exists、reveal、commandname / commandid、clipboard、openmode/newpane、
+//   daily=true（按思源日记配置定位/创建今日日记并打开或追加）、
+//   frontmatterkey（读写 YAML frontmatter，支持 [key1,key2,0] 嵌套路径）、
 //   data + separator。Obsidian 专属的 workspace / canvas / settingid /
-//   updateplugins / frontmatterkey 等宿主能力不在这里硬编，遇到时给出明确提示。
+//   updateplugins 等宿主能力不在这里硬编，遇到时给出明确提示。
 import {Dialog, showMessage} from "siyuan";
-import {readDir, readTextFile, writeFile, mkdir} from "../api/file";
+import {postJSON, readDir, readTextFile, writeFile, mkdir} from "../api/file";
 import {openFileTab, type OpenTabOptions} from "../tabs/editor-tab";
 import {setPendingRef} from "./file-ref";
 import {basename, dirname, normalizePath} from "./path";
 import {revealInFileTree} from "../components/file-tree";
+import {openSiyuanDoc} from "../components/entry-menu";
+import {localDateKey, resolveJournalTarget, findJournalDoc, ensureJournalDoc} from "../journals/core";
+import {parseYamlSubset, stringifyYamlSubset} from "./nested-yaml";
+import {splitFrontmatter} from "./property-parse";
 
 export interface AdvancedUriParams {
     [key: string]: string;
@@ -51,7 +57,7 @@ function queryOf(raw: string): string {
     }
     if (s.startsWith("?")) return s.slice(1);
     // 允许直接粘贴 filepath=...&mode=append&data=...
-    if (/(^|&)(filepath|filename|daily|exists|reveal|commandname|commandid)=/.test(s)) return s;
+    if (/(^|&)(filepath|filename|daily|frontmatterkey|exists|reveal|commandname|commandid)=/.test(s)) return s;
     return "";
 }
 
@@ -289,12 +295,201 @@ function openPath(plugin: any, path: string, params: AdvancedUriParams): void {
     openFileTab(plugin, path, openOptions(params));
 }
 
+// ===== frontmatterkey：嵌套 YAML 读写 =====
+
+function parseKeyPath(raw: string): Array<string | number> {
+    const s = decodeMaybe(String(raw || "").trim());
+    if (!s) throw new Error("frontmatterkey 不能为空");
+    if (!s.startsWith("[")) return [s];
+    if (!s.endsWith("]")) throw new Error(`frontmatterkey 路径格式无效: ${raw}`);
+    const inner = s.slice(1, -1);
+    const tokens: string[] = [];
+    let cur = "";
+    let quote = "";
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (quote) {
+            if (ch === "\\" && i + 1 < inner.length) {
+                cur += inner[++i];
+            } else if (ch === quote) {
+                quote = "";
+            } else {
+                cur += ch;
+            }
+        } else if (ch === "\"" || ch === "'") {
+            quote = ch;
+        } else if (ch === ",") {
+            tokens.push(cur.trim());
+            cur = "";
+        } else {
+            cur += ch;
+        }
+    }
+    if (quote) throw new Error(`frontmatterkey 引号未闭合: ${raw}`);
+    tokens.push(cur.trim());
+    if (!tokens.length || tokens.some(t => !t)) throw new Error(`frontmatterkey 路径包含空段: ${raw}`);
+    return tokens.map(t => /^-?\d+$/.test(t) ? Number(t) : t);
+}
+
+function getNestedValue(root: unknown, path: Array<string | number>): unknown {
+    let cur: any = root;
+    for (const key of path) {
+        if (Array.isArray(cur) && typeof key === "number") cur = cur[key];
+        else if (cur && typeof cur === "object" && typeof key === "string") cur = (cur as any)[key];
+        else return undefined;
+    }
+    return cur;
+}
+
+function setNestedValue(root: unknown, path: Array<string | number>, value: unknown, index = 0): unknown {
+    if (index >= path.length) return value;
+    const key = path[index];
+    const last = index === path.length - 1;
+    if (Array.isArray(root)) {
+        if (typeof key !== "number") throw new Error(`路径父级是数组，需要数字索引: ${String(key)}`);
+        const copy = root.slice();
+        if (last) {
+            if (key === -1) {
+                copy.unshift(value);
+            } else if (key < -1 || key > copy.length) {
+                throw new Error(`数组索引越界: ${key}`);
+            } else if (key === copy.length) {
+                copy.push(value);
+            } else {
+                copy[key] = value;
+            }
+            return copy;
+        }
+        if (key < 0 || key >= copy.length) throw new Error(`路径索引不存在: ${key}`);
+        copy[key] = setNestedValue(copy[key], path, value, index + 1);
+        return copy;
+    }
+    if (root !== undefined && (root === null || typeof root !== "object")) {
+        throw new Error(`路径 ${String(path[index - 1])} 的值不是对象或数组，无法继续下钻`);
+    }
+    if (typeof key !== "string") throw new Error(`对象路径需要字符串键: ${String(key)}`);
+    const obj = root && typeof root === "object" ? root as Record<string, unknown> : {};
+    const copy: Record<string, unknown> = {...obj};
+    if (last) {
+        copy[key] = value;
+        return copy;
+    }
+    const nextKey = path[index + 1];
+    const existing = copy[key];
+    if (typeof nextKey === "number") {
+        if (existing !== undefined && !Array.isArray(existing)) {
+            throw new Error(`路径 ${key} 的值不是数组`);
+        }
+        copy[key] = setNestedValue(existing ?? [], path, value, index + 1);
+    } else {
+        if (existing !== undefined && (existing === null || typeof existing !== "object" || Array.isArray(existing))) {
+            throw new Error(`路径 ${key} 的值不是对象`);
+        }
+        copy[key] = setNestedValue(existing ?? {}, path, value, index + 1);
+    }
+    return copy;
+}
+
+function parseFrontmatterData(raw: string): unknown {
+    try {
+        return JSON.parse(raw);
+    } catch {
+        // 裸字符串按字面值保存
+        return raw;
+    }
+}
+
+async function runFrontmatterKey(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+    let path = "";
+    if (params.filepath) path = normalizeTargetPath(params.filepath);
+    else if (params.filename) path = await findFileByName(params.filename) || "";
+    else path = activePath();
+    if (!path) throw new Error("frontmatterkey 需要 filepath/filename 或当前打开的文件");
+    if (!(await pathExists(path))) throw new Error(`文件不存在: ${path}`);
+    const keyPath = parseKeyPath(params.frontmatterkey);
+    const oldText = await readTextFile(path);
+    const split = splitFrontmatter(oldText);
+    const rawYaml = split ? split.raw : "";
+    const parsed = parseYamlSubset(rawYaml);
+    if (!parsed.ok) throw new Error(`frontmatter 解析失败: ${parsed.error}`);
+    let root: Record<string, any> = parsed.value;
+    const hasData = params.data !== undefined && params.data !== "";
+    if (hasData) {
+        const value = parseFrontmatterData(params.data);
+        root = setNestedValue(root, keyPath, value) as Record<string, any>;
+        const yaml = stringifyYamlSubset(root);
+        const body = split ? split.body : oldText.replace(/^\uFEFF/, "");
+        const next = yaml ? `---\n${yaml}\n---\n${body}` : body;
+        await writeTarget(path, next);
+        if (params.openmode !== "silent") {
+            if (params.line) params.__line = String(Math.max(1, Number(params.line) || 1));
+            openPath(plugin, path, params);
+        }
+        return {action: "frontmatter", message: `已写入 ${path} 的 ${Array.isArray(keyPath) ? JSON.stringify(keyPath) : keyPath}`, path};
+    }
+    const fieldValue = getNestedValue(root, keyPath);
+    const clipboardValue = typeof fieldValue === "string" || typeof fieldValue === "number" || typeof fieldValue === "boolean"
+        ? String(fieldValue)
+        : JSON.stringify(fieldValue ?? "");
+    try {
+        await navigator.clipboard.writeText(clipboardValue);
+    } catch (e) {
+        throw new Error(`复制 frontmatter 字段失败: ${(e as Error)?.message || e}`);
+    }
+    if (params.openmode !== "silent") {
+        if (params.line) params.__line = String(Math.max(1, Number(params.line) || 1));
+        openPath(plugin, path, params);
+    }
+    return {action: "frontmatter", message: `已复制 ${path} 的 ${Array.isArray(keyPath) ? JSON.stringify(keyPath) : keyPath}: ${clipboardValue}`, path};
+}
+
+// ===== daily=true：按思源日记配置定位/创建日记文档 =====
+
+async function runDailyUri(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+    const config = plugin?.config || {};
+    const target = await resolveJournalTarget(config);
+    if (!target) throw new Error("daily=true 找不到可用的笔记本，请先在思源中创建/打开笔记本");
+    const dateKey = localDateKey();
+    let doc = await findJournalDoc(target, dateKey);
+    if (params.exists === "true") {
+        return {action: "exists", message: `${doc ? "true" : "false"} ${doc?.hpath || `${target.notebook}:${target.subPath}`}`, path: doc?.hpath || ""};
+    }
+    const created = !doc;
+    if (!doc) doc = await ensureJournalDoc(target, dateKey);
+    const hasData = params.data !== undefined && params.data !== "";
+    const mode = String(params.mode || "").toLowerCase();
+    if (hasData) {
+        if (mode === "new") throw new Error("daily=true 已定位到今日日记，mode=new 不适用");
+        if (!mode && !created) {
+            if (params.openmode !== "silent") await openSiyuanDoc(doc.id, plugin?.app);
+            return {action: "open", message: `今日日记已存在，未写入（需要覆盖/追加请加 mode）: ${doc.hpath}`, path: doc.hpath};
+        }
+        const data = params.data;
+        if (mode === "overwrite") {
+            const children = await postJSON<any[]>("/api/block/getChildBlocks", {id: doc.id}) || [];
+            for (const child of children as any[]) {
+                if (child?.id) await postJSON("/api/block/deleteBlock", {id: String(child.id)});
+            }
+            await postJSON("/api/block/appendBlock", {dataType: "markdown", data, parentID: doc.id});
+        } else if (mode === "prepend") {
+            await postJSON("/api/block/prependBlock", {dataType: "markdown", data, parentID: doc.id});
+        } else {
+            // mode=append，或刚创建的今日日记未指定 mode：直接写入
+            await postJSON("/api/block/appendBlock", {dataType: "markdown", data, parentID: doc.id});
+        }
+        if (params.openmode !== "silent") await openSiyuanDoc(doc.id, plugin?.app);
+        return {action: "daily", message: `已写入今日日记 ${doc.hpath}（${mode || "append"}）`, path: doc.hpath};
+    }
+    if (params.openmode !== "silent") await openSiyuanDoc(doc.id, plugin?.app);
+    return {action: "daily", message: `${created ? "已创建并打开" : "已打开"}今日日记 ${doc.hpath}`, path: doc.hpath};
+}
+
 /** 执行一个 URI。params 里的 __line 是内部字段，不来自 URI。 */
 export async function runAdvancedUri(plugin: any, raw: string): Promise<AdvancedUriResult> {
     const params = parseAdvancedUri(raw);
     if (!params) throw new Error("不是 advanced-uri：需要 obsidian://advanced-uri?… 或 filepath=…&…");
 
-    const unsupported = ["workspace", "saveworkspace", "canvasnodes", "canvasviewport", "settingid", "updateplugins", "frontmatterkey", "bookmark", "uid", "eval"];
+    const unsupported = ["workspace", "saveworkspace", "canvasnodes", "canvasviewport", "settingid", "updateplugins", "bookmark", "uid", "eval"];
     const hit = unsupported.find(k => params[k] !== undefined);
     if (hit) {
         throw new Error(`参数 ${hit} 是 Obsidian 宿主专属能力，思源侧未迁移；请使用对应思源功能`);
@@ -307,10 +502,16 @@ export async function runAdvancedUri(plugin: any, raw: string): Promise<Advanced
         return {action: "command", message: `已执行命令: ${command.name || command.langKey || params.commandname || params.commandid}`};
     }
 
+    if (params.frontmatterkey !== undefined) {
+        return await runFrontmatterKey(plugin, params);
+    }
+    if (params.daily === "true") {
+        return await runDailyUri(plugin, params);
+    }
+
     let path = "";
     if (params.filepath) path = normalizeTargetPath(params.filepath);
     else if (params.filename) path = await findFileByName(params.filename) || "";
-    else if (params.daily === "true") throw new Error("daily=true 需要思源日记配置；请先在思源里打开/创建今日日记，或改用 filepath");
     else path = activePath();
 
     if (params.exists === "true") {
@@ -461,7 +662,9 @@ export function installAdvancedUriLinkHandler(plugin: any): () => void {
         const destructive = !!params && (
             params.mode === "overwrite" || params.mode === "new" ||
             params.replace !== undefined || params.commandname !== undefined ||
-            params.commandid !== undefined
+            params.commandid !== undefined ||
+            (params.frontmatterkey !== undefined && params.data !== undefined && params.data !== "") ||
+            (params.daily === "true" && params.data !== undefined && params.data !== "")
         );
         if (!destructive) {
             void run();
@@ -508,18 +711,20 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
                 支持 <code>obsidian://advanced-uri?…</code> 与 <code>obsidian://adv-uri?…</code>，也可直接粘贴
                 <code>filepath=…&amp;mode=append&amp;data=…</code>。路径相对思源 /data；
                 动作：打开、写入（append/prepend/overwrite/new）、按 heading/block/line 插入、
-                搜索替换、exists、reveal、执行插件命令。写操作会立即落盘。
+                搜索替换、exists、reveal、执行插件命令、daily=true 按日记配置定位/创建今日日记、
+                frontmatterkey 读写 YAML 字段（支持 [key1,key2,0] 嵌套路径）。写操作会立即落盘。
             </div>
             <textarea class="b3-text-field syfe-advuri__input" id="syfe-advuri-input" spellcheck="false" placeholder="${escapeHtml(sample)}"></textarea>
             <div class="fn__flex syfe-advuri__actions">
                 <button class="b3-button b3-button--text" id="syfe-advuri-run">执行</button>
                 <button class="b3-button b3-button--outline" id="syfe-advuri-copy">复制当前文件 URI</button>
+                <button class="b3-button b3-button--outline" id="syfe-advuri-copy-daily">复制今日日记 URI</button>
                 <button class="b3-button b3-button--cancel" id="syfe-advuri-example">填入示例</button>
             </div>
             <pre class="syfe-advuri__result" id="syfe-advuri-result"></pre>
             <div class="syfe-advuri__hint">
                 未迁移的 Obsidian 宿主能力：workspace / canvas / settingid / updateplugins /
-                frontmatterkey / bookmark / uid / eval；这些会直接报错，不会静默改文件。
+                bookmark / uid / eval；这些会直接报错，不会静默改文件。
             </div>
         </div>`,
     });
@@ -563,5 +768,9 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
             return;
         }
         void copyText(buildAdvancedUri(current));
+    });
+    dialog.element.querySelector("#syfe-advuri-copy-daily")?.addEventListener("click", () => {
+        const q = new URLSearchParams({vault: "siyuan", daily: "true"});
+        void copyText(`obsidian://advanced-uri?${q.toString()}`);
     });
 }

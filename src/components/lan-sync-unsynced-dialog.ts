@@ -2,7 +2,7 @@
 //
 // 同步面板里每个任务各有一份计划，任务多了要逐个展开看。这里把各任务的
 // 预览结果聚到一张表，按方向筛选，并可勾选一批文件直接按默认策略执行。
-import {Dialog, showMessage} from "siyuan";
+import {confirm, Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {
     LanSyncTask,
@@ -92,6 +92,12 @@ export function openLanUnsyncedDialog(
             <option value="delete">删除类</option>
             <option value="skip">跳过</option>
         </select>
+        <select class="b3-select" id="syfe-unsynced-strategy" title="批量处理策略">
+            <option value="keepBoth">保留两者（冲突留副本）</option>
+            <option value="keepLocal">本机版本覆盖对端</option>
+            <option value="keepRemote">对端版本覆盖本机</option>
+            <option value="skip">跳过</option>
+        </select>
         <input class="b3-text-field fn__flex-1" id="syfe-unsynced-search" placeholder="搜索路径或任务名" />
         <button class="b3-button b3-button--outline" id="syfe-unsynced-refresh">重新扫描</button>
     </div>
@@ -111,6 +117,7 @@ export function openLanUnsyncedDialog(
     <span class="syfe-unsynced__selcount" id="syfe-unsynced-selcount"></span>
     <span class="fn__flex-1"></span>
     <button class="b3-button b3-button--cancel" id="syfe-unsynced-close">关闭</button>
+    <button class="b3-button b3-button--outline" id="syfe-unsynced-apply">批量处理</button>
     <button class="b3-button b3-button--text" id="syfe-unsynced-run" disabled>同步选中</button>
 </div>`,
     });
@@ -124,6 +131,9 @@ export function openLanUnsyncedDialog(
     const allEl = q<HTMLInputElement>("#syfe-unsynced-all");
     const selCountEl = q<HTMLElement>("#syfe-unsynced-selcount");
     const runBtn = q<HTMLButtonElement>("#syfe-unsynced-run");
+    const strategyEl = q<HTMLSelectElement>("#syfe-unsynced-strategy");
+    const applyBtn = q<HTMLButtonElement>("#syfe-unsynced-apply");
+    type BatchStrategy = "keepLocal" | "keepRemote" | "keepBoth" | "skip";
 
     const matchFilter = (it: UnsyncedItem): boolean => {
         if (keyword && !`${it.taskName} ${it.path}`.toLowerCase().includes(keyword.toLowerCase())) return false;
@@ -173,6 +183,8 @@ export function openLanUnsyncedDialog(
         allEl.indeterminate = visibleSelectable.some(i => selected.has(keyOf(i))) && !allEl.checked;
         selCountEl.textContent = selected.size ? `已选 ${selected.size} 项` : "";
         runBtn.disabled = busy || selected.size === 0 || !allTasks().length;
+        applyBtn.disabled = busy || visibleSelectable.length === 0 || !allTasks().length;
+        applyBtn.textContent = busy ? "处理中…" : selected.size ? `批量处理选中 (${selected.size})` : `批量处理全部 (${visibleSelectable.length})`;
         const errList = errors.slice(0, 10);
         errorsEl.innerHTML = errList.length
             ? `<div class="syfe-unsynced__errhead">以下任务扫描失败:</div>${errList.map(e => `<div>${esc(e)}</div>`).join("")}${errors.length > 10 ? `<div>… 共 ${errors.length} 条</div>` : ""}`
@@ -268,12 +280,12 @@ export function openLanUnsyncedDialog(
         dialog.destroy();
     };
 
-    const runSelected = async (): Promise<void> => {
-        if (busy || !selected.size) return;
+    const runKeys = async (keys: string[], strategy?: BatchStrategy): Promise<void> => {
+        if (busy || !keys.length) return;
         busy = true;
         render();
         const groups = new Map<string, {engine: "lan" | "od"; taskId: string; paths: Set<string>}>();
-        for (const key of selected) {
+        for (const key of keys) {
             const [engine, taskId, path] = key.split("\u0000");
             if (!taskId || !path || (engine !== "lan" && engine !== "od")) continue;
             const groupKey = `${engine}:${taskId}`;
@@ -286,6 +298,7 @@ export function openLanUnsyncedDialog(
         try {
             for (const group of groups.values()) {
                 const {engine, taskId, paths} = group;
+                if (strategy === "skip") continue;
                 if (engine === "lan") {
                     const task = lanTasks.find(t => t.id === taskId);
                     if (!task) continue;
@@ -293,6 +306,7 @@ export function openLanUnsyncedDialog(
                     const choices: Record<string, SyncPlanChoice> = {};
                     for (const it of planItems) {
                         if (!paths.has(it.path)) choices[it.path] = "skip";
+                        else if (strategy) choices[it.path] = strategy;
                     }
                     statusEl.innerHTML = `<span>正在同步局域网: ${esc(task.name || task.id)}</span>`;
                     try {
@@ -316,9 +330,11 @@ export function openLanUnsyncedDialog(
                 if (!task) continue;
                 statusEl.innerHTML = `<span>正在同步 OneDrive: ${esc(task.name || task.id)}</span>`;
                 try {
+                    const odChoices: Record<string, SyncPlanChoice> = {};
+                    if (strategy) for (const p of paths) odChoices[p] = strategy;
                     const report = await runOdSyncTask(plugin as any, task, false, msg => {
                         statusEl.innerHTML = `<span>正在同步 OneDrive: ${esc(task.name || task.id)} · ${esc(msg)}</span>`;
-                    }, {onlyPaths: Array.from(paths)});
+                    }, {onlyPaths: Array.from(paths), ...(strategy ? {choices: odChoices} : {})});
                     sentTotal += report.pushed.length;
                     pulledTotal += report.pulled.length;
                     if (!report.cancelled) {
@@ -336,6 +352,8 @@ export function openLanUnsyncedDialog(
             if (errorsDuringRun.length) {
                 errors = [...errors, ...errorsDuringRun];
                 showMessage(`部分任务同步失败:${errorsDuringRun[0]}`, 6000, "error");
+            } else if (strategy === "skip") {
+                showMessage("已跳过所选文件，未改动任何内容", 3500, "info");
             } else {
                 showMessage(`同步完成:推送 ${sentTotal} · 拉取 ${pulledTotal}`, 4500, "info");
             }
@@ -363,7 +381,18 @@ export function openLanUnsyncedDialog(
         }
         dialog.destroy();
     });
-    runBtn.addEventListener("click", () => void runSelected());
+    runBtn.addEventListener("click", () => void runKeys(Array.from(selected)));
+    applyBtn.addEventListener("click", () => {
+        const keys = selected.size
+            ? Array.from(selected)
+            : visibleItems().filter(i => i.kind !== "skip").map(keyOf);
+        if (!keys.length || busy) return;
+        const strategy = strategyEl.value as BatchStrategy;
+        const label = strategyEl.selectedOptions[0]?.textContent || strategy;
+        confirm("批量处理未同步文件", `将对 ${keys.length} 项应用策略「${label}」，继续？`, () => {
+            void runKeys(keys, strategy);
+        });
+    });
     allEl.addEventListener("change", () => {
         const list = visibleItems().filter(i => i.kind !== "skip");
         for (const it of list) {

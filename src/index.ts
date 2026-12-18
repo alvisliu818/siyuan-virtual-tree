@@ -5222,7 +5222,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         advUriBtn.className = "b3-button b3-button--outline";
         advUriBtn.textContent = "执行高级 URI…";
         advUriBtn.addEventListener("click", () => openAdvancedUriDialog(this as any));
-        addRow("tools", "高级 URI", "从 Obsidian advanced-uri 迁移的思源等价版：命令面板或本行打开执行框，支持 obsidian://advanced-uri?… 与 adv-uri；可按 filepath/filename 打开，append/prepend/overwrite/new 写入，heading/block/line 定位插入，search/searchregex 替换，exists/reveal，执行插件命令；文档内的高级 URI 链接点击也会被插件捕获（写操作/命令先确认）；Obsidian 专属 workspace/canvas 等明确报错", advUriBtn);
+        addRow("tools", "高级 URI", "从 Obsidian advanced-uri 迁移的思源等价版：命令面板或本行打开执行框，支持 obsidian://advanced-uri?… 与 adv-uri；可按 filepath/filename 打开，append/prepend/overwrite/new 写入，heading/block/line 定位插入，search/searchregex 替换，exists/reveal，执行插件命令，daily=true 按日记配置定位/创建今日日记，frontmatterkey 读/写 YAML 字段并支持 [key1,key2,0] 嵌套路径；文档内的高级 URI 链接点击也会被插件捕获（写操作/命令先确认）；Obsidian 专属 workspace/canvas 等明确报错", advUriBtn);
 
         const occBtn = document.createElement("button");
         occBtn.className = "b3-button b3-button--outline";
