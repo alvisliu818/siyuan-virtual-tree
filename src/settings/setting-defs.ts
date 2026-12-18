@@ -1201,13 +1201,13 @@ export const PLUGIN_DEFS: SettingDef[] = [
         kind: "enum",
         group: G_EXCALIDRAW,
         title: "保存时自动导出",
-        description: "每次保存 .excalidraw / .excalidraw.md 后，按设置在同目录生成同名 SVG/PNG；" +
-            "对应 Obsidian Excalidraw 的 Auto-export。none = 关闭，svg/png = 只导一种，both = 两种都导",
+        description: "每次保存 .excalidraw / .excalidraw.md 后，按设置在同目录生成同名 SVG/PNG/PDF；" +
+            "对应 Obsidian Excalidraw 的 Auto-export。none = 关闭，svg/png/pdf = 只导一种，both = SVG+PNG，all = SVG+PNG+PDF",
         default: "none",
-        enum: ["none", "svg", "png", "both"],
-        enumLabels: {none: "关闭", svg: "SVG", png: "PNG", both: "SVG + PNG"},
+        enum: ["none", "svg", "png", "pdf", "both", "all"],
+        enumLabels: {none: "关闭", svg: "SVG", png: "PNG", pdf: "PDF", both: "SVG + PNG", all: "SVG + PNG + PDF"},
         get: (c) => c.excalidrawAutoExport || "none",
-        set: (c, v) => { c.excalidrawAutoExport = v === "svg" || v === "png" || v === "both" ? v : "none"; },
+        set: (c, v) => { c.excalidrawAutoExport = v === "svg" || v === "png" || v === "pdf" || v === "both" || v === "all" ? v : "none"; },
     },
     {
         key: "excalidraw.newFolder",

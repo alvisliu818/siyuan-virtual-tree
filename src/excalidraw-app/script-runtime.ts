@@ -6,6 +6,7 @@
 //   拷进工作台；addElementsToView() 把工作台合并回场景。脚本结束若忘记 addElementsToView 会自动提交。
 import {exportToBlob, exportToSvg} from "@excalidraw/excalidraw";
 import LZString from "lz-string";
+import {base64ToBytes, buildPdfFromJpegPages, getPagePDFDimensions} from "./pdf-export";
 
 export interface ScriptRuntimeArgs {
     api: any;
@@ -77,6 +78,119 @@ function fileToDataURL(blob: Blob): Promise<string> {
         reader.onerror = () => reject(reader.error || new Error("导出失败"));
         reader.readAsDataURL(blob);
     });
+}
+
+function escapeXmlText(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function utf8ToBase64(str: string): string {
+    const bytes = new TextEncoder().encode(String(str ?? ""));
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+}
+
+let mathJaxPromise: Promise<any> | null = null;
+
+/** 加载 MathJax 3 的 tex-svg 组件（用于 ea.tex2dataURL），单次会话只加载一次。 */
+function loadMathJax(): Promise<any> {
+    const win: any = window as any;
+    if (win.MathJax?.tex2svgPromise) return Promise.resolve(win.MathJax);
+    if (win.MathJax?.startup?.promise) {
+        return win.MathJax.startup.promise.then(() => win.MathJax);
+    }
+    if (mathJaxPromise) return mathJaxPromise;
+    mathJaxPromise = new Promise((resolve, reject) => {
+        const prior = win.MathJax;
+        win.MathJax = prior && typeof prior === "object" ? prior : {};
+        win.MathJax.startup = {
+            ...(win.MathJax.startup || {}),
+            ready: () => {
+                try { win.MathJax.startup.defaultReady?.(); } catch { /* ignore */ }
+                resolve(win.MathJax);
+            },
+        };
+        const script = document.createElement("script");
+        script.src = "https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js";
+        script.async = true;
+        const timer = window.setTimeout(() => {
+            mathJaxPromise = null;
+            reject(new Error("MathJax 加载超时"));
+        }, 8000);
+        script.onload = () => {
+            window.clearTimeout(timer);
+            if (win.MathJax?.startup?.promise) win.MathJax.startup.promise.then(() => resolve(win.MathJax));
+            else if (win.MathJax?.tex2svgPromise) resolve(win.MathJax);
+            else reject(new Error("MathJax 加载后不可用"));
+        };
+        script.onerror = () => {
+            window.clearTimeout(timer);
+            mathJaxPromise = null;
+            reject(new Error("MathJax 加载失败"));
+        };
+        document.head.appendChild(script);
+    });
+    mathJaxPromise.catch(() => { mathJaxPromise = null; });
+    return mathJaxPromise;
+}
+
+function texFallbackSVG(tex: string, fontSize = 24): {svg: string; width: number; height: number} {
+    const lines = String(tex ?? "").split(/\r?\n/);
+    const widths = lines.map(l => Math.max(1, l.length) * fontSize * 0.62);
+    const width = Math.max(fontSize * 2, ...widths);
+    const height = Math.max(fontSize * 1.5, lines.length * fontSize * 1.45);
+    const tspans = lines.map((l, i) => `<text x="0" y="${fontSize + i * fontSize * 1.35}" font-family="Mulish, Segoe UI, sans-serif" font-size="${fontSize}" fill="#1e1e1e">${escapeXmlText(l)}</text>`).join("");
+    return {
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(width)}" height="${Math.ceil(height)}" viewBox="0 0 ${Math.ceil(width)} ${Math.ceil(height)}">${tspans}</svg>`,
+        width,
+        height,
+    };
+}
+
+/** 元素旋转后的世界坐标多边形顶点；椭圆用 48 边近似，菱形取四边中点。 */
+function elementOutlinePoints(el: any, gap = 0): Array<[number, number]> {
+    const w = Math.max(0, Number(el?.width) || 0) + gap * 2;
+    const h = Math.max(0, Number(el?.height) || 0) + gap * 2;
+    const cx = (Number(el?.x) || 0) + (Number(el?.width) || 0) / 2;
+    const cy = (Number(el?.y) || 0) + (Number(el?.height) || 0) / 2;
+    const angle = Number(el?.angle) || 0;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const local: Array<[number, number]> = [];
+    if (el?.type === "ellipse") {
+        for (let i = 0; i < 48; i++) {
+            const t = (i / 48) * Math.PI * 2;
+            local.push([Math.cos(t) * w / 2, Math.sin(t) * h / 2]);
+        }
+    } else if (el?.type === "diamond") {
+        local.push([0, -h / 2], [w / 2, 0], [0, h / 2], [-w / 2, 0]);
+    } else {
+        local.push([-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]);
+    }
+    return local.map(([x, y]) => [cx + x * cos - y * sin, cy + x * sin + y * cos]);
+}
+
+/** 线段 a-b 与元素轮廓（含 gap 外扩）的交点，按离 a 的距离升序返回。 */
+function intersectElementWithLineGeometry(el: any, a: [number, number], b: [number, number], gap = 0): Array<[number, number]> {
+    const pts = elementOutlinePoints(el, Math.max(0, Number(gap) || 0));
+    if (pts.length < 3) return [];
+    const [ax, ay] = [Number(a?.[0]) || 0, Number(a?.[1]) || 0];
+    const [bx, by] = [Number(b?.[0]) || 0, Number(b?.[1]) || 0];
+    const dx = bx - ax, dy = by - ay;
+    const hits: Array<{t: number; p: [number, number]}> = [];
+    for (let i = 0; i < pts.length; i++) {
+        const [x1, y1] = pts[i];
+        const [x2, y2] = pts[(i + 1) % pts.length];
+        const ex = x2 - x1, ey = y2 - y1;
+        const den = dx * ey - dy * ex;
+        if (Math.abs(den) < 1e-9) continue;
+        const t = ((x1 - ax) * ey - (y1 - ay) * ex) / den;
+        const u = ((x1 - ax) * dy - (y1 - ay) * dx) / den;
+        if (t < -1e-6 || t > 1 + 1e-6 || u < -1e-6 || u > 1 + 1e-6) continue;
+        const p: [number, number] = [ax + dx * t, ay + dy * t];
+        if (!hits.some(h => Math.hypot(h.p[0] - p[0], h.p[1] - p[1]) < 1e-4)) hits.push({t, p});
+    }
+    return hits.sort((m, n) => m.t - n.t).map(h => h.p);
 }
 
 export async function runExcalidrawScript(args: ScriptRuntimeArgs): Promise<ScriptRuntimeResult> {
@@ -1042,7 +1156,20 @@ export async function runExcalidrawScript(args: ScriptRuntimeArgs): Promise<Scri
             }
         },
         addLaTex: async (topX: number, topY: number, tex: string, scaleX = 1, scaleY = 1) => {
-            logs.push("[info] addLaTex：当前环境未加载 MathJax，已按公式文本插入");
+            try {
+                const rendered = await ea.tex2dataURL(String(tex ?? ""), 4);
+                if (rendered && rendered.dataURL) {
+                    const fileId = rendered.fileId || genId("tex");
+                    filesDict[fileId] = {id: fileId, mimeType: rendered.mimeType || "image/svg+xml", dataURL: rendered.dataURL, created: rendered.created || Date.now()};
+                    try {
+                        await api.addFiles?.([{id: fileId, mimeType: rendered.mimeType || "image/svg+xml", dataURL: rendered.dataURL, created: rendered.created || Date.now(), lastRetrieved: Date.now(), version: 1}]);
+                    } catch { /* filesDict 仍随场景保存 */ }
+                    const w = Math.max(8, (rendered.size?.width || 120) * (Number(scaleX) || 1));
+                    const h = Math.max(8, (rendered.size?.height || 40) * (Number(scaleY) || 1));
+                    return addBox("image", topX, topY, w, h, {fileId, scale: [1, 1], status: "saved"});
+                }
+            } catch { /* 回退文本 */ }
+            logs.push("[warn] addLaTex：公式渲染失败，已按公式文本插入");
             return addTextInternal(topX, topY, `$$${tex}$$`, {fontSize: 20 * (Number(scaleX) || 1)});
         },
         addMermaid: async (diagram: string, groupElements = true) => {
@@ -1855,6 +1982,204 @@ export async function runExcalidrawScript(args: ScriptRuntimeArgs): Promise<Scri
                 },
             };
             return cm;
+        },
+        getPagePDFDimensions: (pageSize: string, orientation: "portrait" | "landscape" = "portrait") => getPagePDFDimensions(pageSize || "A4", orientation),
+        createPDF: async (opts: any = {}) => {
+            const scaleOpts = opts.scale || {};
+            const pageProps = opts.pageProps || undefined;
+            const zoom = Math.max(0.25, Math.min(4, Number(scaleOpts.zoom) || 1));
+            const rasterize = async (svgInput: any): Promise<{jpeg: Uint8Array; width: number; height: number}> => {
+                let svgText = "";
+                let wAttr = 0, hAttr = 0;
+                if (typeof svgInput === "string") {
+                    svgText = svgInput;
+                    const mw = /width="([\d.]+)/i.exec(svgText), mh = /height="([\d.]+)/i.exec(svgText);
+                    wAttr = mw ? Number(mw[1]) : 0;
+                    hAttr = mh ? Number(mh[1]) : 0;
+                } else if (svgInput && typeof svgInput === "object") {
+                    svgText = new XMLSerializer().serializeToString(svgInput);
+                    wAttr = parseFloat(svgInput.getAttribute?.("width") || "") || svgInput.viewBox?.baseVal?.width || 0;
+                    hAttr = parseFloat(svgInput.getAttribute?.("height") || "") || svgInput.viewBox?.baseVal?.height || 0;
+                }
+                if (!svgText) throw new Error("createPDF: 无效的 SVG 元素");
+                if (!wAttr || !hAttr) {
+                    const vb = /viewBox="([\d.\s-]+)"/i.exec(svgText);
+                    if (vb) {
+                        const parts = vb[1].trim().split(/\s+/).map(Number);
+                        wAttr = wAttr || parts[2] || 800;
+                        hAttr = hAttr || parts[3] || 600;
+                    }
+                }
+                const width = Math.max(1, Math.round((wAttr || 800) * zoom));
+                const height = Math.max(1, Math.round((hAttr || 600) * zoom));
+                const blob = new Blob([svgText], {type: "image/svg+xml;charset=utf-8"});
+                const url = URL.createObjectURL(blob);
+                try {
+                    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+                        const im = new Image();
+                        im.onload = () => resolve(im);
+                        im.onerror = () => reject(new Error("createPDF: SVG 光栅化失败"));
+                        im.src = url;
+                    });
+                    const canvas = document.createElement("canvas");
+                    canvas.width = width;
+                    canvas.height = height;
+                    const ctx = canvas.getContext("2d");
+                    if (!ctx) throw new Error("createPDF: 画布不可用");
+                    ctx.fillStyle = String(pageProps?.backgroundColor || "#ffffff");
+                    ctx.fillRect(0, 0, width, height);
+                    ctx.drawImage(img, 0, 0, width, height);
+                    return {jpeg: base64ToBytes(canvas.toDataURL("image/jpeg", 0.92)), width, height};
+                } finally {
+                    URL.revokeObjectURL(url);
+                }
+            };
+            let pages: Array<{jpeg: Uint8Array; width: number; height: number}> = [];
+            const svgList = Array.isArray(opts.SVG) ? opts.SVG : opts.SVG ? [opts.SVG] : [];
+            if (svgList.length) {
+                for (const svg of svgList) pages.push(await rasterize(svg));
+            } else {
+                const blob = await pngBlobFromElements(opts);
+                const bmp: any = await createImageBitmap(blob);
+                const canvas = document.createElement("canvas");
+                canvas.width = bmp.width;
+                canvas.height = bmp.height;
+                const ctx = canvas.getContext("2d");
+                if (!ctx) throw new Error("createPDF: 画布不可用");
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(0, 0, bmp.width, bmp.height);
+                ctx.drawImage(bmp, 0, 0);
+                bmp.close?.();
+                pages = [{jpeg: base64ToBytes(canvas.toDataURL("image/jpeg", 0.92)), width: canvas.width, height: canvas.height}];
+            }
+            const props = pageProps && pageProps.dimensions
+                ? pageProps
+                : {
+                    ...(pageProps || {}),
+                    dimensions: getPagePDFDimensions("A4", pages[0].width >= pages[0].height ? "landscape" : "portrait"),
+                };
+            const pdf = buildPdfFromJpegPages(pages, {pageProps: props});
+            const filename = String(opts.filename || "drawing.pdf").toLowerCase().endsWith(".pdf")
+                ? String(opts.filename || "drawing.pdf")
+                : `${String(opts.filename || "drawing")}.pdf`;
+            try {
+                const url = URL.createObjectURL(new Blob([pdf as any], {type: "application/pdf"}));
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+            } catch { /* 无下载权限时仍返回 PDF 字节 */ }
+            logs.push(`[info] createPDF：已生成 ${pages.length} 页 PDF（${filename}，${pdf.length} 字节）`);
+            return pdf.buffer.slice(pdf.byteOffset, pdf.byteOffset + pdf.byteLength);
+        },
+        intersectElementWithLine: (element: any, a: [number, number], b: [number, number], gap = 0) =>
+            intersectElementWithLineGeometry(element, a, b, gap) as Array<[number, number]>,
+        tex2dataURL: async (tex: string, scale = 4) => {
+            const source = String(tex ?? "");
+            let svg = "";
+            let width = 0, height = 0;
+            try {
+                const mj = await loadMathJax();
+                const node = await mj.tex2svgPromise(source, {display: true});
+                const svgEl = node?.querySelector?.("svg") || node;
+                svg = new XMLSerializer().serializeToString(svgEl);
+                const vb = /viewBox="([\d.\s-]+)"/i.exec(svg);
+                const parts = vb ? vb[1].trim().split(/\s+/).map(Number) : [];
+                const toPx = (raw: string | null | undefined, fallback: number): number => {
+                    const m = /^\s*([\d.]+)\s*(ex|em|pt|px)?/i.exec(String(raw || ""));
+                    const v = m ? Number(m[1]) : 0;
+                    if (!v) return fallback;
+                    const unit = (m?.[2] || "px").toLowerCase();
+                    const factor = unit === "ex" ? 8 : unit === "em" ? 16 : unit === "pt" ? 4 / 3 : 1;
+                    return v * factor;
+                };
+                const vbW = parts[2] ? parts[2] * 0.016 : 0;
+                const vbH = parts[3] ? parts[3] * 0.016 : 0;
+                const rawW = toPx(svgEl?.getAttribute?.("width"), vbW || 20);
+                const rawH = toPx(svgEl?.getAttribute?.("height"), vbH || 20);
+                const k = Math.max(0.25, Math.min(8, Number(scale) || 4)) / 2;
+                width = Math.max(1, Math.round(rawW * k));
+                height = Math.max(1, Math.round(rawH * k));
+                svg = svg.replace(/\swidth="[^"]*"/, ` width="${width}"`).replace(/\sheight="[^"]*"/, ` height="${height}"`);
+            } catch {
+                const fb = texFallbackSVG(source);
+                svg = fb.svg;
+                width = fb.width;
+                height = fb.height;
+            }
+            const dataURL = `data:image/svg+xml;base64,${utf8ToBase64(svg)}`;
+            return {
+                mimeType: "image/svg+xml",
+                fileId: genId("tex"),
+                dataURL,
+                created: Date.now(),
+                size: {width, height},
+            };
+        },
+        updateViewSVGImageColorMap: async (elements: any, colors: any) => {
+            const elementArray = Array.isArray(elements) ? elements : elements ? [elements] : [];
+            const colorArray = Array.isArray(colors) ? colors : colors ? [colors] : [];
+            if (!elementArray.length || colorArray.length !== elementArray.length) {
+                logs.push("[warn] updateViewSVGImageColorMap：elements 与 colors 数组长度必须一致");
+                return;
+            }
+            const normalizeMap = (input: any): Record<string, string> => {
+                const out: Record<string, string> = {};
+                if (!input) return out;
+                if (input instanceof Map) {
+                    input.forEach((v: any, k: any) => {
+                        const to = typeof v === "string" ? v : (v?.mappedTo ?? v?.mapped_to ?? v?.mapped ?? "");
+                        if (k && to) out[String(k)] = String(to);
+                    });
+                } else if (typeof input === "object") {
+                    for (const [k, v] of Object.entries(input)) {
+                        const to = typeof v === "string" ? v : (v as any)?.mappedTo;
+                        if (k && to) out[String(k)] = String(to);
+                    }
+                }
+                return out;
+            };
+            const decodeSvg = (url: string): string | null => {
+                const m = /^data:([^;,]+)?((?:;[^,]*)*),([\s\S]*)$/.exec(String(url || ""));
+                if (!m) return null;
+                if (/;base64/i.test(m[2] || "")) {
+                    try { return new TextDecoder().decode(base64ToBytes(m[3] || "")); } catch { return null; }
+                }
+                try { return decodeURIComponent(m[3] || ""); } catch { return m[3] || ""; }
+            };
+            const files = {...(api.getFiles?.() || latestRef.current?.files || {}), ...filesDict};
+            let updated = 0;
+            for (let i = 0; i < elementArray.length; i++) {
+                const el = elementArray[i];
+                if (!el || el.type !== "image" || !el.fileId) continue;
+                const existing = files[el.fileId];
+                const svgText = existing ? decodeSvg(existing.dataURL || "") : null;
+                if (!existing || !svgText) continue;
+                const map = normalizeMap(colorArray[i]);
+                let nextSvg = svgText;
+                for (const [from, to] of Object.entries(map)) {
+                    if (!from || !to || from.toLowerCase() === to.toLowerCase()) continue;
+                    if ((from === "fill" && to === "black") || (from === "stroke" && to === "none")) continue;
+                    const re = new RegExp(from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+                    nextSvg = nextSvg.replace(re, to);
+                }
+                const dataURL = `data:image/svg+xml;base64,${utf8ToBase64(nextSvg)}`;
+                const nextFile = {...existing, dataURL, mimeType: "image/svg+xml", colorMap: map};
+                filesDict[el.fileId] = nextFile;
+                try { api.addFiles?.([nextFile]); } catch { /* ignore */ }
+                updated++;
+            }
+            if (updated) {
+                latestRef.current = {...(latestRef.current || {}), files: {...(latestRef.current?.files || {}), ...filesDict}};
+                changed = true;
+                logs.push(`[info] updateViewSVGImageColorMap：已更新 ${updated} 个 SVG 图片元素配色`);
+            } else {
+                logs.push("[warn] updateViewSVGImageColorMap：未找到可更新的 SVG 图片元素");
+            }
+            return undefined;
         },
         convertLineToFreedraw: (id: string, options: any = {}) => {
             const key = normId(id);

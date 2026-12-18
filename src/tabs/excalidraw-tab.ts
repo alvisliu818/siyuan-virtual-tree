@@ -562,6 +562,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
         <button class="b3-button b3-button--text" data-excalidraw-action="save" title="保存 (Ctrl+S)">保存</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="export-png" title="导出 PNG 到同目录">PNG</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="export-svg" title="导出 SVG 到同目录">SVG</button>
+        <button class="b3-button b3-button--text" data-excalidraw-action="export-pdf" title="导出 PDF 到同目录（A4 自动横竖版）">PDF</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="library" title="打开 / 收起素材库面板">素材库</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="import-library" title="从 .excalidrawlib / .json 文件导入素材库（合并到现有素材）">导入库</button>
         <button class="b3-button b3-button--text" data-excalidraw-action="url-library" title="从公开链接（.excalidrawlib / .json）导入在线素材库">链接导入</button>
@@ -596,6 +597,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             const saveButton = this.element.querySelector('[data-excalidraw-action="save"]') as HTMLButtonElement;
             const pngButton = this.element.querySelector('[data-excalidraw-action="export-png"]') as HTMLButtonElement;
             const svgButton = this.element.querySelector('[data-excalidraw-action="export-svg"]') as HTMLButtonElement;
+            const pdfButton = this.element.querySelector('[data-excalidraw-action="export-pdf"]') as HTMLButtonElement;
             const libraryButton = this.element.querySelector('[data-excalidraw-action="library"]') as HTMLButtonElement;
             const importLibraryButton = this.element.querySelector('[data-excalidraw-action="import-library"]') as HTMLButtonElement;
             const urlLibraryButton = this.element.querySelector('[data-excalidraw-action="url-library"]') as HTMLButtonElement;
@@ -688,7 +690,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 const content = await requestScene();
                 await writeScene(content, true);
             };
-            const exportDrawing = async (format: "png" | "svg", silent = false) => {
+            const exportDrawing = async (format: "png" | "svg" | "pdf", silent = false) => {
                 if (!ready) {
                     if (!silent) showMessage("Excalidraw 还没有加载完成", 3000, "error");
                     return;
@@ -700,7 +702,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     if (format === "svg") {
                         await writeFile(`${outBase}.svg`, String(response.data || ""));
                     } else {
-                        await writeBinaryFile(`${outBase}.png`, base64ToBytes(String(response.data || "")));
+                        await writeBinaryFile(`${outBase}.${format}`, base64ToBytes(String(response.data || "")));
                     }
                     setStatus("");
                     if (!silent) showMessage(`已导出 ${basename(outBase)}.${format}`, 2200, "info");
@@ -717,8 +719,9 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             maybeAutoExport = () => {
                 if (viewMode) return;
                 const mode = String(plugin.config?.excalidrawAutoExport || "none");
-                if (mode === "svg" || mode === "both") void exportDrawing("svg", true);
-                if (mode === "png" || mode === "both") void exportDrawing("png", true);
+                if (mode === "svg" || mode === "both" || mode === "all") void exportDrawing("svg", true);
+                if (mode === "png" || mode === "both" || mode === "all") void exportDrawing("png", true);
+                if (mode === "pdf" || mode === "all") void exportDrawing("pdf", true);
             };
 
             // 打开绘图后的脚本自动化：启动脚本（每会话一次）→ 自动运行脚本（每次）→ 文件内 excalidraw-onload-script（需在脚本控制台显式允许）。
@@ -858,6 +861,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
             saveButton.addEventListener("click", () => void saveExplicit());
             pngButton.addEventListener("click", () => void exportDrawing("png"));
             svgButton.addEventListener("click", () => void exportDrawing("svg"));
+            pdfButton.addEventListener("click", () => void exportDrawing("pdf"));
             libraryButton.addEventListener("click", () => {
                 if (!ready) {
                     showMessage("Excalidraw 还没有加载完成", 3000, "error");
@@ -1179,7 +1183,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     title: "Excalidraw 脚本控制台",
                     width: "820px",
                     content: `<div class="b3-dialog__content syfe-ex-script">
-                        <div class="syfe-ex-script__hint">脚本在画布 iframe 内运行，可 <code>await</code>；通过 <code>ea</code> 读写画布与工作台：<code>reset()</code> / <code>setStyle()</code> / <code>addRect()</code> / <code>addText()</code> / <code>addArrow()</code> / <code>addStickyNote()</code> / <code>connectObjects()</code> / <code>connectObjectWithViewSelectedElement()</code> / <code>addLabelToLine()</code> / <code>copyViewElementsToEAforEditing()</code> / <code>addElementsToView()</code> / <code>updateElements()</code> / <code>alignElements()</code> / <code>distributeElements()</code> / <code>createSVG()</code> / <code>createPNG()</code> / <code>importSVG()</code> / <code>addMermaid()</code> / <code>zoomToFit()</code> 等。也兼容旧版直接改画布写法；可用 <code>ea</code>、<code>console</code>、<code>Notice</code>、<code>app</code>（只读占位）。修改会自动标记为未保存并触发自动保存。</div>
+                        <div class="syfe-ex-script__hint">脚本在画布 iframe 内运行，可 <code>await</code>；通过 <code>ea</code> 读写画布与工作台：<code>reset()</code> / <code>setStyle()</code> / <code>addRect()</code> / <code>addText()</code> / <code>addArrow()</code> / <code>addStickyNote()</code> / <code>connectObjects()</code> / <code>connectObjectWithViewSelectedElement()</code> / <code>addLabelToLine()</code> / <code>copyViewElementsToEAforEditing()</code> / <code>addElementsToView()</code> / <code>updateElements()</code> / <code>alignElements()</code> / <code>distributeElements()</code> / <code>createSVG()</code> / <code>createPNG()</code> / <code>createPDF()</code> / <code>getPagePDFDimensions()</code> / <code>tex2dataURL()</code> / <code>importSVG()</code> / <code>addMermaid()</code> / <code>zoomToFit()</code> 等。也兼容旧版直接改画布写法；可用 <code>ea</code>、<code>console</code>、<code>Notice</code>、<code>app</code>（只读占位）。修改会自动标记为未保存并触发自动保存。</div>
                         <div class="syfe-ex-script__samples">
                             <span>示例</span>
                             <select class="b3-select" data-script-sample-select>
@@ -1471,6 +1475,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 saveButton.hidden = false;
                 pngButton.hidden = false;
                 svgButton.hidden = false;
+                pdfButton.hidden = false;
                 libraryButton.hidden = false;
                 importLibraryButton.hidden = false;
                 urlLibraryButton.hidden = false;
@@ -1484,6 +1489,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 saveButton.hidden = true;
                 pngButton.hidden = true;
                 svgButton.hidden = true;
+                pdfButton.hidden = true;
                 libraryButton.hidden = true;
                 importLibraryButton.hidden = true;
                 urlLibraryButton.hidden = true;

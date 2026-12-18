@@ -67,7 +67,7 @@ export interface EditorConfig {
     markdownReadingEngine: "vditor" | "cm6" | "structured";
     // Excalidraw 集成：Markdown 嵌入预览、保存后自动导出、新建绘图默认子目录
     excalidrawEmbeds: boolean;
-    excalidrawAutoExport: "none" | "svg" | "png" | "both";
+    excalidrawAutoExport: "none" | "svg" | "png" | "pdf" | "both" | "all";
     excalidrawNewFolder: string;
     cm6FoldAnywhere: boolean;
     /** 链接悬停编辑悬浮窗（hover-editor 按功能实现） */
