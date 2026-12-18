@@ -4,10 +4,11 @@
 //  - todo  = 快速清单:一行一个,勾掉就完事,重点是低摩擦录入
 //  - tasks = 完整管理:筛选、清单、看板、优先级、子步骤、目标关联
 // 共用 renderer,靠 mode 切换"露出多少",避免两份实现各自漂移。
-import {showMessage} from "siyuan";
+import {confirm, showMessage} from "siyuan";
 import {ViewCtx} from "../context";
 import {
     addTask,
+    clearTimeLogs,
     completeTask,
     deleteTask,
     deleteTimeLog,
@@ -347,6 +348,13 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
 
     body.addEventListener("click", (ev) => {
         const target = ev.target as HTMLElement;
+        if (target.closest("[data-log-clear]")) {
+            confirm("清空时间日志", "确定清空全部时间日志？任务已累计的投入时长（spentSec）不受影响。", () => {
+                clearTimeLogs(plugin);
+                renderTasks(ctx, mode);
+            });
+            return;
+        }
         const logDel = target.closest("[data-log-del]") as HTMLElement | null;
         if (logDel) {
             const lid = logDel.dataset.logDel || "";
@@ -717,17 +725,42 @@ function renderTaskAnalytics(rows: Task[]): string {
         </div>`;
     }).join("");
     const ids = new Set(rows.map(t => t.id));
-    const logs = getTimeLogs().filter(l => ids.has(l.taskId)).sort((a, b) => b.endTime - a.endTime).slice(0, 40);
-    const logRows = logs.map(l => {
-        const pr = getProject(l.projectId);
-        return `<div class="syfe-pl__logrow">
-            <span class="syfe-pl__small">${escapeHTML(l.date)} ${new Date(l.startTime).toTimeString().slice(0, 5)}–${new Date(l.endTime).toTimeString().slice(0, 5)}</span>
-            <b class="fn__flex-1">${escapeHTML(l.taskTitle)}</b>
-            ${pr ? `<span class="syfe-pl__projbadge" style="--proj:${escapeHTML(pr.color)}">${escapeHTML(pr.icon)} ${escapeHTML(pr.name)}</span>` : ""}
-            <span>${escapeHTML(fmtDuration(l.duration))}</span>
-            <button class="syfe-pl__cardact syfe-pl__danger" data-log-del="${escapeHTML(l.id)}" title="删除时间日志">🗑</button>
-        </div>`;
-    }).join("");
+    const allLogs = getTimeLogs().filter(l => ids.has(l.taskId));
+    const logs = allLogs.slice().sort((a, b) => b.endTime - a.endTime).slice(0, 40);
+    const logTotal = allLogs.reduce((s, l) => s + l.duration, 0);
+    const dayTotals = new Map<string, number>();
+    for (const l of allLogs) dayTotals.set(l.date, (dayTotals.get(l.date) || 0) + l.duration);
+    const daySeries = Array.from(dayTotals.entries()).sort((a, b) => a[0].localeCompare(b[0])).slice(-14);
+    const maxDayDur = Math.max(1, ...daySeries.map(([, dur]) => dur));
+    const logChartHTML = daySeries.length ? `<div class="syfe-pl__logchart">
+        <div class="syfe-pl__logchart-head"><span>每日投入</span><span class="syfe-pl__small">近 ${daySeries.length} 天 · 单日最高 ${escapeHTML(fmtDuration(maxDayDur))}</span></div>
+        <div class="syfe-pl__logchart-bars">${daySeries.map(([date, dur]) => `<div class="syfe-pl__logbar" title="${escapeHTML(date)} · ${escapeHTML(fmtDuration(dur))}">
+            <div class="syfe-pl__logbar-fill" style="height:${Math.max(3, Math.round((dur / maxDayDur) * 100))}%"></div>
+        </div>`).join("")}</div>
+        <div class="syfe-pl__logchart-axis">${daySeries.map(([date]) => `<span>${escapeHTML(date.slice(5))}</span>`).join("")}</div>
+    </div>` : "";
+    const logGroups = new Map<string, typeof logs>();
+    for (const l of logs) {
+        const list = logGroups.get(l.date);
+        if (list) list.push(l);
+        else logGroups.set(l.date, [l]);
+    }
+    const todayKeyStr = todayKey();
+    const yesterdayKeyStr = addDays(todayKeyStr, -1);
+    const logDateLabel = (date: string) => date === todayKeyStr ? "今天" : date === yesterdayKeyStr ? "昨天" : date;
+    const logRows = Array.from(logGroups.entries()).map(([date, list]) => `<div class="syfe-pl__logday" data-log-day="${escapeHTML(date)}">
+        <div class="syfe-pl__logday-head"><b>${escapeHTML(logDateLabel(date))}</b><span class="syfe-pl__small">${date === todayKeyStr || date === yesterdayKeyStr ? escapeHTML(date) + " · " : ""}${list.length} 条 · ${escapeHTML(fmtDuration(dayTotals.get(date) || 0))}</span></div>
+        ${list.map(l => {
+            const pr = getProject(l.projectId);
+            return `<div class="syfe-pl__logrow">
+                <span class="syfe-pl__small">${new Date(l.startTime).toTimeString().slice(0, 5)}–${new Date(l.endTime).toTimeString().slice(0, 5)}</span>
+                <b class="fn__flex-1">${escapeHTML(l.taskTitle)}</b>
+                ${pr ? `<span class="syfe-pl__projbadge" style="--proj:${escapeHTML(pr.color)}">${escapeHTML(pr.icon)} ${escapeHTML(pr.name)}</span>` : ""}
+                <span>${escapeHTML(fmtDuration(l.duration))}</span>
+                <button class="syfe-pl__cardact syfe-pl__danger" data-log-del="${escapeHTML(l.id)}" title="删除时间日志">🗑</button>
+            </div>`;
+        }).join("")}
+    </div>`).join("");
     const monthWork = collectMonthWorkEarnings(getTasks(), getTimeLogs(), yearMonthOf(todayKey()));
     const hasBilling = getTasks().some(taskHasBilling);
     const workRows = monthWork.rows.slice(0, 8).map(r => `<div class="syfe-pl__logrow">
@@ -748,7 +781,11 @@ function renderTaskAnalytics(rows: Task[]): string {
             <div class="syfe-pl__anagrid">${cards}</div>
         </div>
         <div class="syfe-pl__analogs">
-            <div class="syfe-pl__panelhead">时间日志 <span class="syfe-pl__small">${logs.length} 条${logs.length ? ` · 共 ${logs.reduce((s, l) => s + l.duration, 0) > 0 ? escapeHTML(fmtDuration(logs.reduce((s, l) => s + l.duration, 0))) : ""}` : ""}</span></div>
+            <div class="syfe-pl__panelhead">时间日志 <span class="syfe-pl__small">${allLogs.length} 条${allLogs.length && logTotal > 0 ? ` · 共 ${escapeHTML(fmtDuration(logTotal))}` : ""}</span>
+                <span class="fn__flex-1"></span>
+                ${allLogs.length ? `<button class="b3-button b3-button--outline syfe-pl__minibtn syfe-pl__danger" data-log-clear title="清空全部时间日志">清空全部</button>` : ""}
+            </div>
+            ${logChartHTML}
             ${logs.length ? `<div class="syfe-pl__loglist">${logRows}</div>` : `<div class="syfe-pl__hintline syfe-pl__hintline--tiny">点击任务上的 ▶ 开始计时，停止后在这里显示时间日志</div>`}
         </div>
     </div>`;

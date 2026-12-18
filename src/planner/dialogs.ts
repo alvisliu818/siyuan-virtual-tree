@@ -460,13 +460,26 @@ export function openGoalProgressDialog(plugin: IPlannerPlugin, goal: Goal, onDon
 
 // ==== 任务 ====
 
-export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () => void): void {
+export function openTaskDialog(
+    plugin: IPlannerPlugin,
+    task?: Task,
+    onDone?: () => void,
+    prefill?: Partial<Pick<Task, "due" | "dueTime" | "scheduledTime" | "endTime" | "estimatedMinutes">>,
+): void {
     const isNew = !task;
-    const t = task || {
+    const base: Task = {
         id: "", title: "", note: "", status: "todo" as const, due: todayKey(), dueTime: undefined,
         priority: 0 as Task["priority"], listId: INBOX_LIST_ID, goalId: undefined, habitId: undefined,
         tags: [], subtasks: [], spentSec: 0, recur: undefined, order: 0, createdAt: 0, updatedAt: 0,
     };
+    const t: Task = task || (prefill ? {
+        ...base,
+        due: prefill.due ?? base.due,
+        dueTime: prefill.dueTime ?? base.dueTime,
+        scheduledTime: prefill.scheduledTime,
+        endTime: prefill.endTime,
+        estimatedMinutes: prefill.estimatedMinutes,
+    } : base);
     const body = el("div", "syfe-pl__formbody");
     body.appendChild(formRow("标题", textField("syfe-task-title", t.title, "要做什么?")));
 
