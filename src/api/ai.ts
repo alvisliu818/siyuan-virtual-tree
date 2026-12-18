@@ -2,11 +2,22 @@
 // 支持普通与流式对话；模型配置由 api/model-hub.ts 提供。
 import {httpRequest, httpStreamRequest} from "./http";
 
+export type AiProtocol = "openai" | "anthropic" | "gemini";
+
 export interface AiConfig {
     baseUrl: string;
     apiKey: string;
     model: string;
     systemPrompt: string;
+    /** 接口协议：openai=OpenAI 兼容 Chat Completions（默认），anthropic=Messages API，gemini=generateContent */
+    protocol?: AiProtocol | string;
+}
+
+export function normalizeAiProtocol(raw: unknown): AiProtocol {
+    const value = String(raw || "").trim().toLowerCase();
+    if (value === "anthropic" || value === "claude" || value === "messages") return "anthropic";
+    if (value === "gemini" || value === "google") return "gemini";
+    return "openai";
 }
 
 export interface AiTextPart {
@@ -62,6 +73,7 @@ export function normalizeAiConfig(raw: any): AiConfig {
         apiKey: String(raw?.apiKey || "").trim(),
         model: String(raw?.model || DEFAULT_AI_CONFIG.model).trim(),
         systemPrompt: typeof raw?.systemPrompt === "string" ? raw.systemPrompt : DEFAULT_AI_CONFIG.systemPrompt,
+        protocol: normalizeAiProtocol(raw?.protocol),
     };
 }
 
@@ -82,6 +94,12 @@ function contentOf(json: any): string {
 }
 
 export async function chatCompletion(cfg: AiConfig, messages: AiMessage[], options: {temperature?: number} = {}): Promise<string> {
+    const protocol = normalizeAiProtocol(cfg.protocol);
+    if (protocol !== "openai") {
+        const result = await chatCompletionStreamDetailed(cfg, messages, {temperature: options.temperature});
+        if (!result.content.trim()) throw new Error("接口没有返回 content");
+        return result.content.trim();
+    }
     const url = endpointOf(cfg.baseUrl);
     const headers: Record<string, string> = {"Content-Type": "application/json"};
     if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
@@ -144,7 +162,7 @@ function errorMessageOfJson(json: any, rawText: string): string {
  * 兼容 OpenAI / Ollama / LM Studio / vLLM 等 data: {...} 增量格式；
  * 若服务端忽略 stream:true 直接返回普通 JSON，则退化为一次性返回。
  */
-export async function chatCompletionStreamDetailed(
+async function openaiStreamDetailed(
     cfg: AiConfig,
     messages: AiMessage[],
     options: ChatStreamOptions = {},
@@ -314,4 +332,469 @@ export async function chatCompletionStream(
     const result = await chatCompletionStreamDetailed(cfg, messages, options);
     if (!result.content && !result.toolCalls.length) throw new Error("接口没有返回 content");
     return result.content;
+}
+
+// ==== Anthropic Messages API / Google Gemini generateContent 协议（llm-hub 多厂商按功能并入） ====
+
+function contentText(content: AiMessage["content"]): string {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    return content.map(part => part?.type === "text" ? String(part.text || "") : "").join("");
+}
+
+function parseArgsObject(raw: string): Record<string, any> {
+    const text = String(raw || "").trim();
+    if (!text) return {};
+    try {
+        const parsed = JSON.parse(text);
+        return parsed && typeof parsed === "object" ? parsed : {value: parsed};
+    } catch {
+        return {raw: text};
+    }
+}
+
+function parseImageDataUrl(url: string): {mimeType: string; data: string} | null {
+    const m = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(String(url || ""));
+    if (!m) return null;
+    return {mimeType: m[1] || "image/jpeg", data: m[2]};
+}
+
+function anthropicEndpointOf(baseUrl: string): string {
+    const base = baseUrl.trim().replace(/\/+$/, "");
+    if (!base) throw new Error("请填写 API 地址");
+    if (/\/messages$/i.test(base)) return base;
+    if (/\/v1$/i.test(base)) return `${base}/messages`;
+    return `${base}/v1/messages`;
+}
+
+function anthropicPayload(cfg: AiConfig, messages: AiMessage[], options: ChatStreamOptions): Record<string, any> {
+    const systemParts: string[] = [];
+    const converted: Array<{role: "user" | "assistant"; content: any[]}> = [];
+    const pushBlocks = (role: "user" | "assistant", blocks: any[]) => {
+        if (!blocks.length) return;
+        const last = converted[converted.length - 1];
+        if (last && last.role === role) last.content.push(...blocks);
+        else converted.push({role, content: [...blocks]});
+    };
+    for (const m of messages) {
+        if (m.role === "system") {
+            const text = contentText(m.content);
+            if (text.trim()) systemParts.push(text);
+            continue;
+        }
+        if (m.role === "assistant") {
+            const blocks: any[] = [];
+            const text = contentText(m.content);
+            if (text) blocks.push({type: "text", text});
+            for (const call of m.tool_calls || []) {
+                blocks.push({
+                    type: "tool_use",
+                    id: call.id || `toolu_${Math.random().toString(36).slice(2, 8)}`,
+                    name: call.function?.name || "tool",
+                    input: parseArgsObject(call.function?.arguments || "{}"),
+                });
+            }
+            pushBlocks("assistant", blocks);
+            continue;
+        }
+        if (m.role === "tool") {
+            pushBlocks("user", [{
+                type: "tool_result",
+                tool_use_id: m.tool_call_id || "",
+                content: contentText(m.content),
+            }]);
+            continue;
+        }
+        if (Array.isArray(m.content)) {
+            const blocks: any[] = [];
+            for (const part of m.content) {
+                if (part.type === "text") {
+                    blocks.push({type: "text", text: part.text});
+                } else if (part.type === "image_url") {
+                    const url = String(part.image_url?.url || "");
+                    const data = parseImageDataUrl(url);
+                    if (data) {
+                        blocks.push({
+                            type: "image",
+                            source: {type: "base64", media_type: data.mimeType, data: data.data},
+                        });
+                    } else if (/^https?:\/\//i.test(url)) {
+                        blocks.push({type: "image", source: {type: "url", url}});
+                    }
+                }
+            }
+            pushBlocks("user", blocks);
+        } else {
+            pushBlocks("user", [{type: "text", text: contentText(m.content)}]);
+        }
+    }
+    const payload: Record<string, any> = {
+        model: cfg.model,
+        max_tokens: 4096,
+        ...(systemParts.length ? {system: systemParts.join("\n\n")} : {}),
+        messages: converted,
+        stream: true,
+    };
+    if (options.temperature !== undefined) payload.temperature = options.temperature;
+    if (options.tools?.length) {
+        payload.tools = options.tools.map(t => ({
+            name: t.function.name,
+            description: t.function.description || "",
+            input_schema: t.function.parameters || {type: "object", properties: {}},
+        }));
+        const mode = options.toolChoice === "none" ? "none" : (options.toolChoice === "required" ? "any" : "auto");
+        payload.tool_choice = {type: mode};
+    }
+    return payload;
+}
+
+function anthropicStopReason(reason: string): string {
+    if (reason === "tool_use") return "tool_calls";
+    if (reason === "max_tokens") return "length";
+    if (reason === "end_turn" || reason === "stop_sequence") return "stop";
+    return reason || "";
+}
+
+async function anthropicStreamDetailed(
+    cfg: AiConfig,
+    messages: AiMessage[],
+    options: ChatStreamOptions = {},
+): Promise<ChatStreamResult> {
+    const url = anthropicEndpointOf(cfg.baseUrl);
+    const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream, application/json",
+        "anthropic-version": "2023-06-01",
+    };
+    if (cfg.apiKey) headers["x-api-key"] = cfg.apiKey;
+    const body = JSON.stringify(anthropicPayload(cfg, messages, options));
+    const decoder = new TextDecoder();
+    let rawText = "";
+    let lineBuf = "";
+    let eventName = "";
+    let sawSse = false;
+    let content = "";
+    let finishReason = "";
+    let streamError: any = null;
+    const toolAcc = new Map<number, {id: string; name: string; args: string}>();
+    let jsonResult: {content: string; toolCalls: AiToolCall[]; finishReason: string} | null = null;
+
+    const handleEvent = (json: any, eventType: string) => {
+        if (!json || typeof json !== "object") return;
+        if (json.error) {
+            streamError = json.error;
+            return;
+        }
+        const type = json.type || eventType;
+        if (type === "content_block_start") {
+            const idx = Number.isFinite(Number(json.index)) ? Number(json.index) : toolAcc.size;
+            const block = json.content_block || {};
+            if (block.type === "tool_use") {
+                toolAcc.set(idx, {id: String(block.id || `toolu_${idx}`), name: String(block.name || ""), args: ""});
+            } else if (block.type === "text" && typeof block.text === "string" && block.text) {
+                content += block.text;
+                options.onDelta?.(block.text, content);
+            }
+        } else if (type === "content_block_delta") {
+            const idx = Number.isFinite(Number(json.index)) ? Number(json.index) : 0;
+            const delta = json.delta || {};
+            if (delta.type === "text_delta" && typeof delta.text === "string") {
+                content += delta.text;
+                options.onDelta?.(delta.text, content);
+            } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+                const cur = toolAcc.get(idx) || {id: `toolu_${idx}`, name: "", args: ""};
+                cur.args += delta.partial_json;
+                toolAcc.set(idx, cur);
+            }
+        } else if (type === "message_delta") {
+            const reason = json.delta?.stop_reason;
+            if (reason) finishReason = anthropicStopReason(String(reason));
+        }
+    };
+
+    const consumeLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        if (trimmed.startsWith("event:")) {
+            eventName = trimmed.slice(6).trim();
+            return;
+        }
+        if (!trimmed.startsWith("data:")) return;
+        sawSse = true;
+        const data = trimmed.slice(5).trim();
+        if (!data || data === "[DONE]") return;
+        try {
+            handleEvent(JSON.parse(data), eventName);
+        } catch {
+            // 忽略无法解析的数据行
+        }
+    };
+
+    const resp = await httpStreamRequest(url, {method: "POST", headers, body, signal: options.signal}, chunk => {
+        const text = decoder.decode(chunk, {stream: true});
+        if (!text) return;
+        rawText += text;
+        lineBuf += text;
+        let nl = lineBuf.indexOf("\n");
+        while (nl >= 0) {
+            const line = lineBuf.slice(0, nl).replace(/\r$/, "");
+            lineBuf = lineBuf.slice(nl + 1);
+            consumeLine(line);
+            nl = lineBuf.indexOf("\n");
+        }
+    });
+    const tail = decoder.decode();
+    if (tail) {
+        rawText += tail;
+        lineBuf += tail;
+    }
+    if (lineBuf.trim()) consumeLine(lineBuf.trim());
+
+    if (resp.status < 200 || resp.status >= 300) {
+        let json: any = null;
+        try { json = JSON.parse(rawText); } catch { /* ignore */ }
+        throw new Error(`HTTP ${resp.status}: ${errorMessageOfJson(json, rawText)}`);
+    }
+    if (!sawSse) {
+        let json: any = null;
+        try { json = JSON.parse(rawText); } catch { /* ignore */ }
+        if (json?.error) throw new Error(errorMessageOfJson(json, rawText));
+        if (json) {
+            const blocks: any[] = Array.isArray(json.content) ? json.content : [];
+            let text = "";
+            const calls: AiToolCall[] = [];
+            for (let i = 0; i < blocks.length; i++) {
+                const block = blocks[i] || {};
+                if (block.type === "text" && typeof block.text === "string") text += block.text;
+                else if (block.type === "tool_use") {
+                    calls.push({
+                        id: String(block.id || `toolu_${i}`),
+                        type: "function",
+                        function: {name: String(block.name || ""), arguments: JSON.stringify(block.input ?? {})},
+                    });
+                }
+            }
+            jsonResult = {content: text, toolCalls: calls.filter(c => !!c.function.name), finishReason: anthropicStopReason(String(json.stop_reason || ""))};
+        }
+    }
+    if (streamError) throw new Error(streamError.message || "接口返回错误");
+    if (jsonResult) {
+        if (jsonResult.content) options.onDelta?.(jsonResult.content, jsonResult.content);
+        return {content: jsonResult.content.trim(), toolCalls: jsonResult.toolCalls, finishReason: jsonResult.finishReason};
+    }
+    const toolCalls: AiToolCall[] = [...toolAcc.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([idx, cur]) => ({
+            id: cur.id || `toolu_${idx}`,
+            type: "function" as const,
+            function: {name: cur.name, arguments: cur.args || "{}"},
+        }))
+        .filter(call => !!call.function.name);
+    return {content: content.trim(), toolCalls, finishReason};
+}
+
+function geminiBaseOf(baseUrl: string): string {
+    const base = baseUrl.trim().replace(/\/+$/, "");
+    if (!base) throw new Error("请填写 API 地址");
+    if (/\/v1(beta)?$/i.test(base)) return base;
+    return `${base}/v1beta`;
+}
+
+function geminiEndpointOf(cfg: AiConfig): string {
+    const base = geminiBaseOf(cfg.baseUrl);
+    const model = cfg.model.trim().replace(/^models\//, "");
+    const url = `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+    return cfg.apiKey ? `${url}&key=${encodeURIComponent(cfg.apiKey)}` : url;
+}
+
+function geminiPayload(cfg: AiConfig, messages: AiMessage[], options: ChatStreamOptions): Record<string, any> {
+    const systemParts: string[] = [];
+    const contents: Array<{role: "user" | "model"; parts: any[]}> = [];
+    const toolNames = new Map<string, string>();
+    const pushParts = (role: "user" | "model", parts: any[]) => {
+        if (!parts.length) return;
+        const last = contents[contents.length - 1];
+        if (last && last.role === role) last.parts.push(...parts);
+        else contents.push({role, parts: [...parts]});
+    };
+    const imagePart = (url: string): any => {
+        const data = parseImageDataUrl(url);
+        if (data) return {inlineData: {mimeType: data.mimeType, data: data.data}};
+        const mime = /\.png(\?|$)/i.test(url) ? "image/png" : (/\.webp(\?|$)/i.test(url) ? "image/webp" : "image/jpeg");
+        return {fileData: {mimeType: mime, fileUri: url}};
+    };
+    for (const m of messages) {
+        if (m.role === "system") {
+            const text = contentText(m.content);
+            if (text.trim()) systemParts.push(text);
+            continue;
+        }
+        if (m.role === "assistant") {
+            const parts: any[] = [];
+            const text = contentText(m.content);
+            if (text) parts.push({text});
+            for (const call of m.tool_calls || []) {
+                const name = call.function?.name || "tool";
+                if (call.id) toolNames.set(call.id, name);
+                parts.push({functionCall: {name, args: parseArgsObject(call.function?.arguments || "{}")}});
+            }
+            pushParts("model", parts);
+            continue;
+        }
+        if (m.role === "tool") {
+            const name = (m.tool_call_id && toolNames.get(m.tool_call_id)) || m.name || "tool";
+            pushParts("user", [{
+                functionResponse: {name, response: {result: contentText(m.content)}},
+            }]);
+            continue;
+        }
+        if (Array.isArray(m.content)) {
+            const parts: any[] = [];
+            for (const part of m.content) {
+                if (part.type === "text") parts.push({text: part.text});
+                else if (part.type === "image_url") parts.push(imagePart(String(part.image_url?.url || "")));
+            }
+            pushParts("user", parts);
+        } else {
+            pushParts("user", [{text: contentText(m.content)}]);
+        }
+    }
+    const payload: Record<string, any> = {contents};
+    if (systemParts.length) payload.systemInstruction = {parts: [{text: systemParts.join("\n\n")}]};
+    if (options.temperature !== undefined) payload.generationConfig = {temperature: options.temperature};
+    if (options.tools?.length) {
+        payload.tools = [{
+            functionDeclarations: options.tools.map(t => ({
+                name: t.function.name,
+                description: t.function.description || "",
+                parameters: t.function.parameters || {type: "object", properties: {}},
+            })),
+        }];
+        const mode = options.toolChoice === "none" ? "NONE" : (options.toolChoice === "required" ? "ANY" : "AUTO");
+        payload.toolConfig = {functionCallingConfig: {mode}};
+    }
+    return payload;
+}
+
+function geminiFinishReason(reason: string): string {
+    if (reason === "STOP") return "stop";
+    if (reason === "MAX_TOKENS") return "length";
+    return reason ? reason.toLowerCase() : "";
+}
+
+async function geminiStreamDetailed(
+    cfg: AiConfig,
+    messages: AiMessage[],
+    options: ChatStreamOptions = {},
+): Promise<ChatStreamResult> {
+    const url = geminiEndpointOf(cfg);
+    const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream, application/json",
+    };
+    if (cfg.apiKey) headers["x-goog-api-key"] = cfg.apiKey;
+    const body = JSON.stringify(geminiPayload(cfg, messages, options));
+    const decoder = new TextDecoder();
+    let rawText = "";
+    let lineBuf = "";
+    let sawSse = false;
+    let content = "";
+    let finishReason = "";
+    let streamError: any = null;
+    const toolAcc: AiToolCall[] = [];
+    let nonStreamHandled = false;
+
+    const handleJson = (json: any) => {
+        if (!json || typeof json !== "object") return;
+        if (json.error) {
+            streamError = json.error;
+            return;
+        }
+        if (json.promptFeedback?.blockReason) {
+            streamError = {message: `内容被拦截：${json.promptFeedback.blockReason}`};
+            return;
+        }
+        const candidate = Array.isArray(json.candidates) ? json.candidates[0] : null;
+        if (!candidate) return;
+        if (candidate.finishReason) finishReason = geminiFinishReason(String(candidate.finishReason));
+        const parts = candidate.content?.parts;
+        if (Array.isArray(parts)) {
+            for (const part of parts) {
+                if (typeof part?.text === "string" && part.text) {
+                    content += part.text;
+                    options.onDelta?.(part.text, content);
+                }
+                if (part?.functionCall && typeof part.functionCall.name === "string") {
+                    toolAcc.push({
+                        id: `call_${toolAcc.length}`,
+                        type: "function",
+                        function: {
+                            name: part.functionCall.name,
+                            arguments: JSON.stringify(part.functionCall.args ?? {}),
+                        },
+                    });
+                }
+            }
+        }
+    };
+
+    const consumeLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) return;
+        sawSse = true;
+        const data = trimmed.slice(5).trim();
+        if (!data || data === "[DONE]") return;
+        try { handleJson(JSON.parse(data)); } catch { /* ignore */ }
+    };
+
+    const resp = await httpStreamRequest(url, {method: "POST", headers, body, signal: options.signal}, chunk => {
+        const text = decoder.decode(chunk, {stream: true});
+        if (!text) return;
+        rawText += text;
+        lineBuf += text;
+        let nl = lineBuf.indexOf("\n");
+        while (nl >= 0) {
+            const line = lineBuf.slice(0, nl).replace(/\r$/, "");
+            lineBuf = lineBuf.slice(nl + 1);
+            consumeLine(line);
+            nl = lineBuf.indexOf("\n");
+        }
+    });
+    const tail = decoder.decode();
+    if (tail) {
+        rawText += tail;
+        lineBuf += tail;
+    }
+    if (lineBuf.trim()) consumeLine(lineBuf.trim());
+
+    if (resp.status < 200 || resp.status >= 300) {
+        let json: any = null;
+        try { json = JSON.parse(rawText); } catch { /* ignore */ }
+        throw new Error(`HTTP ${resp.status}: ${errorMessageOfJson(json, rawText)}`);
+    }
+    if (!sawSse) {
+        let json: any = null;
+        try { json = JSON.parse(rawText); } catch { /* ignore */ }
+        if (Array.isArray(json)) {
+            for (const item of json) handleJson(item);
+        } else {
+            if (json?.error) throw new Error(errorMessageOfJson(json, rawText));
+            handleJson(json);
+        }
+        nonStreamHandled = true;
+    }
+    void nonStreamHandled;
+    if (streamError) throw new Error(streamError.message || "接口返回错误");
+    return {content: content.trim(), toolCalls: toolAcc, finishReason};
+}
+
+export async function chatCompletionStreamDetailed(
+    cfg: AiConfig,
+    messages: AiMessage[],
+    options: ChatStreamOptions = {},
+): Promise<ChatStreamResult> {
+    const protocol = normalizeAiProtocol(cfg.protocol);
+    if (protocol === "anthropic") return anthropicStreamDetailed(cfg, messages, options);
+    if (protocol === "gemini") return geminiStreamDetailed(cfg, messages, options);
+    return openaiStreamDetailed(cfg, messages, options);
 }

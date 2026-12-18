@@ -15,12 +15,22 @@ export interface ActiveNoteInfo {
     text: string;
 }
 
+export interface VaultToolEditEvent {
+    source: "create" | "edit" | "delete" | "rename";
+    path: string;
+    newPath?: string;
+    before: string | null;
+    after: string | null;
+}
+
 export interface VaultToolContext {
     plugin: any;
     mode: VaultToolMode;
     activeInfo?: () => ActiveNoteInfo | null;
     confirm: (req: {title: string; path: string; detail: string}) => Promise<boolean>;
     openPath?: (path: string) => Promise<void> | void;
+    /** 写工具成功落盘后回调（AI 编辑历史记录） */
+    onEdit?: (edit: VaultToolEditEvent) => void | Promise<void>;
 }
 
 const MAX_READ_CHARS = 20000;
@@ -323,9 +333,11 @@ export async function executeVaultTool(name: string, rawArgs: any, ctx: VaultToo
                     detail: previewText(content, 1200),
                 });
                 if (!ok) return "用户取消了写入，文件未修改。";
+                const before = existed ? await readVaultText(path).catch(() => null) : null;
                 const dir = path.slice(0, path.lastIndexOf("/")) || "/data";
                 await mkdir(dir).catch(() => undefined);
                 await writeFile(path, content);
+                await ctx.onEdit?.({source: "create", path, before, after: content});
                 return `已写入 ${path}（${content.length} 字）`;
             }
             case "propose_edit": {
@@ -354,6 +366,7 @@ export async function executeVaultTool(name: string, rawArgs: any, ctx: VaultToo
                 });
                 if (!ok) return "用户取消了编辑，文件未修改。";
                 await writeFile(path, next);
+                await ctx.onEdit?.({source: "edit", path, before: text, after: next});
                 return `已更新 ${path}`;
             }
             case "propose_delete": {
@@ -366,7 +379,9 @@ export async function executeVaultTool(name: string, rawArgs: any, ctx: VaultToo
                     detail: "此操作会删除该文件，请确认是否继续。",
                 });
                 if (!ok) return "用户取消了删除，文件未修改。";
+                const beforeDelete = await readVaultText(path).catch(() => null);
                 await removeFile(path);
+                await ctx.onEdit?.({source: "delete", path, before: beforeDelete, after: null});
                 return `已删除 ${path}`;
             }
             case "rename_note": {
@@ -382,9 +397,11 @@ export async function executeVaultTool(name: string, rawArgs: any, ctx: VaultToo
                     detail: `→ ${newPath}`,
                 });
                 if (!ok) return "用户取消了重命名，文件未修改。";
+                const beforeRename = await readVaultText(path).catch(() => null);
                 const dir = newPath.slice(0, newPath.lastIndexOf("/")) || "/data";
                 await mkdir(dir).catch(() => undefined);
                 await renameFile(path, newPath);
+                await ctx.onEdit?.({source: "rename", path, newPath, before: beforeRename, after: beforeRename});
                 return `已重命名为 ${newPath}`;
             }
             default:

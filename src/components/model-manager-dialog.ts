@@ -4,6 +4,7 @@
 import {Dialog, confirm, openTab, openWindow, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {isDetachedSiYuanWindow} from "../utils/window-role";
+import {normalizeAiProtocol, type AiProtocol} from "../api/ai";
 import {
     catalogModels,
     chatModel,
@@ -21,6 +22,18 @@ import {
 function escapeHTML(s: string): string {
     return String(s || "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
 }
+
+const PROTOCOL_LABELS: Record<AiProtocol, string> = {
+    openai: "OpenAI 兼容",
+    anthropic: "Anthropic (Claude)",
+    gemini: "Google Gemini",
+};
+
+const PROTOCOL_PLACEHOLDERS: Record<AiProtocol, string> = {
+    openai: "https://api.openai.com/v1 或 http://127.0.0.1:11434/v1",
+    anthropic: "https://api.anthropic.com/v1（Messages API）",
+    gemini: "https://generativelanguage.googleapis.com/v1beta",
+};
 
 function hostOf(baseUrl: string): string {
     try {
@@ -221,7 +234,7 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
             const marks = `${state.chat?.providerId === p.id ? badge("chat") : ""}${state.vision?.providerId === p.id ? badge("vision") : ""}`;
             return `<div class="syfe-mm__item${p.id === selectedProviderId ? " syfe-mm__item--active" : ""}${p.enabled ? "" : " syfe-mm__item--disabled"}" data-id="${escapeHTML(p.id)}">
                 <div class="syfe-mm__item-name">${escapeHTML(p.name || hostOf(p.baseUrl) || "Provider")}${marks}</div>
-                <div class="syfe-mm__item-sub">${p.enabledModels.length} 个模型 · ${escapeHTML(p.baseUrl || "未填写地址")}</div>
+                <div class="syfe-mm__item-sub">${p.enabledModels.length} 个模型 · ${escapeHTML(PROTOCOL_LABELS[normalizeAiProtocol(p.protocol)])} · ${escapeHTML(p.baseUrl || "未填写地址")}</div>
             </div>`;
         }).join("");
         listEl.querySelectorAll<HTMLElement>(".syfe-mm__item").forEach(el => {
@@ -255,6 +268,8 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
         p.baseUrl = baseUrl;
         p.apiKey = apiKey;
         p.systemPrompt = systemPrompt;
+        const protocolEl = mainEl.querySelector("#syfe-mm-protocol") as HTMLSelectElement | null;
+        if (protocolEl) p.protocol = normalizeAiProtocol(protocolEl.value);
         p.enabled = enabled;
         return true;
     };
@@ -360,10 +375,16 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
         ensureSelectedModel(p);
         const cat = catalogModels(p);
         const enabledCount = p.enabledModels.length;
+        const protocol = normalizeAiProtocol(p.protocol);
         mainEl.innerHTML = `
             <div class="syfe-mm__form">
-                <label class="syfe-mm__field">Provider 名称<input class="b3-text-field fn__block" id="syfe-mm-name" value="${escapeHTML(p.name)}" placeholder="例如:OpenAI / Ollama / 公司网关" /></label>
-                <label class="syfe-mm__field">API 地址<input class="b3-text-field fn__block" id="syfe-mm-base" value="${escapeHTML(p.baseUrl)}" placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1" /></label>
+                <label class="syfe-mm__field">Provider 名称<input class="b3-text-field fn__block" id="syfe-mm-name" value="${escapeHTML(p.name)}" placeholder="例如:OpenAI / Anthropic / Gemini / Ollama" /></label>
+                <label class="syfe-mm__field">接口协议
+                    <select class="b3-select fn__block" id="syfe-mm-protocol" title="选择上游 API 协议；对话、识图、工具调用与模型目录都会按该协议适配">
+                        ${(["openai", "anthropic", "gemini"] as AiProtocol[]).map(k => `<option value="${k}"${protocol === k ? " selected" : ""}>${PROTOCOL_LABELS[k]}</option>`).join("")}
+                    </select>
+                </label>
+                <label class="syfe-mm__field">API 地址<input class="b3-text-field fn__block" id="syfe-mm-base" value="${escapeHTML(p.baseUrl)}" placeholder="${escapeHTML(PROTOCOL_PLACEHOLDERS[protocol])}" /></label>
                 <label class="syfe-mm__field">API Key<input class="b3-text-field fn__block" id="syfe-mm-key" type="password" value="${escapeHTML(p.apiKey)}" placeholder="本地模型可留空" /></label>
                 <label class="syfe-mm__check"><input type="checkbox" id="syfe-mm-enabled" ${p.enabled ? "checked" : ""} /> 启用该 Provider</label>
                 <label class="syfe-mm__field">默认系统提示词(模型未单独设置时使用)<textarea class="b3-text-field fn__block" id="syfe-mm-system" rows="3">${escapeHTML(p.systemPrompt)}</textarea></label>
@@ -392,8 +413,25 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                     <button class="b3-button" id="syfe-mm-save">保存</button>
                 </div>
                 <div class="syfe-mm__status" id="syfe-mm-status">${escapeHTML(statusText)}</div>
-                <div class="syfe-mm__hint">每个模型可点「提示词」单独覆盖；留空继承 Provider 默认提示词。对话和识图共用 OpenAI 兼容接口；Key 只保存在本机插件数据里，不会上传到其它地方。当前对话：${escapeHTML(chatModel(state)?.model || "未配置")}${visionModel(state) ? ` · 识图：${escapeHTML(visionModel(state)!.model)}` : " · 未配置识图"}。</div>
+                <div class="syfe-mm__hint">每个模型可点「提示词」单独覆盖；留空继承 Provider 默认提示词。对话、识图与 Vault 工具调用共用所选接口协议（OpenAI 兼容 / Anthropic Messages / Google Gemini）；Key 只保存在本机插件数据里，不会上传到其它地方。当前对话：${escapeHTML(chatModel(state)?.model || "未配置")}${visionModel(state) ? ` · 识图：${escapeHTML(visionModel(state)!.model)}` : " · 未配置识图"}。</div>
             </div>`;
+
+        // 切换协议时更新地址占位符;地址为空时填入对应官方默认地址方便直接修改
+        const protocolSelect = mainEl.querySelector("#syfe-mm-protocol") as HTMLSelectElement | null;
+        protocolSelect?.addEventListener("change", () => {
+            const next = normalizeAiProtocol(protocolSelect.value);
+            p.protocol = next;
+            const baseInput = mainEl.querySelector("#syfe-mm-base") as HTMLInputElement | null;
+            if (baseInput) {
+                baseInput.placeholder = PROTOCOL_PLACEHOLDERS[next];
+                if (!baseInput.value.trim()) {
+                    baseInput.value = next === "anthropic" ? "https://api.anthropic.com/v1"
+                        : next === "gemini" ? "https://generativelanguage.googleapis.com/v1beta"
+                        : "https://api.openai.com/v1";
+                }
+            }
+            renderList();
+        });
 
         const setStatus = (text: string) => {
             statusText = text;
