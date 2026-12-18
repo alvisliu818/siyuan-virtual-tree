@@ -1,14 +1,22 @@
-// CM6 Meta Bind 内联实时控件：把正文里的 INPUT[...] / VIEW[...] 直接渲染为控件，
-// 修改后立即写回 frontmatter（只替换 frontmatter 变更区间，尽量保持正文光标位置）。
+// CM6 Meta Bind 内联实时控件：把正文里的 INPUT[...] / VIEW[...] / BUTTON[...] 与
+// ```meta-bind-button 声明块渲染为控件；修改后立即写回 frontmatter 或执行按钮动作。
 import {StateField, type Extension} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
+import {showMessage} from "siyuan";
+import {mkdir, readTextFile, writeFile} from "../api/file";
+import {getCommandHost} from "../utils/command-registry";
+import {basename, joinPath, normalizePath} from "../utils/path";
 import {
     defaultValueForField,
     getMetaBindValue,
+    normalizeMetaBindKey,
+    parseMetaBindButtonConfig,
     parseMetaBindDisplays,
     parseMetaBindFields,
     readMetaBindFrontmatter,
     setMetaBindValueInText,
+    type MetaBindButtonAction,
+    type MetaBindButtonConfig,
     type MetaBindDisplay,
     type MetaBindField,
 } from "../utils/meta-bind";
@@ -16,14 +24,23 @@ import {
 const ANY_FENCE = /^\s*(`{3,}|~{3,})/;
 const CLOSE_FENCE = /^\s*(`{3,}|~{3,})\s*$/;
 const INLINE_RE = /INPUT\[[^\]]+\]|VIEW\[[^\]]+\](?:\[[^\]]*\])?/g;
+const BUTTON_INLINE_RE = /`?BUTTON\[([^\]]+)\]`?/g;
+
+export interface MetaBindInlineOptions {
+    path?: string;
+}
 
 interface InlineMetaItem {
     from: number;
     to: number;
-    kind: "input" | "view";
+    kind: "input" | "view" | "button" | "button-block";
     field?: MetaBindField;
     display?: MetaBindDisplay;
-    value: any;
+    value?: any;
+    button?: MetaBindButtonConfig;
+    buttons?: {id: string; config: MetaBindButtonConfig | null}[];
+    blockLineStart?: number;
+    blockLineEnd?: number;
 }
 
 function insideInlineCode(text: string, pos: number): boolean {
@@ -48,22 +65,99 @@ function scanInlineMetaFields(state: EditorView["state"]): InlineMetaItem[] {
         }
     }
     const root = readMetaBindFrontmatter(doc.toString());
+    const defs = new Map<string, MetaBindButtonConfig>();
+    const blockDefs: {fromLine: number; toLine: number; config: MetaBindButtonConfig}[] = [];
+    const fencedLines = new Set<number>();
     let fenceMarker = "";
+    let fenceStart = 0;
+    let fenceInfo = "";
+    let fenceContent: string[] = [];
+
+    // 第一遍：解析代码围栏；meta-bind-button 代码块作为按钮声明并渲染为块按钮
     for (let n = fmEnd + 1; n <= doc.lines; n++) {
         const line = doc.line(n);
         const text = line.text;
         const fence = ANY_FENCE.exec(text);
         if (fence) {
             const ch = fence[1][0];
-            if (!fenceMarker) fenceMarker = ch;
-            else if (fenceMarker === ch && CLOSE_FENCE.test(text)) fenceMarker = "";
+            if (!fenceMarker) {
+                fenceMarker = ch;
+                fenceStart = n;
+                fenceInfo = text.slice(fence[0].length).trim().split(/\s+/)[0]?.toLowerCase() || "";
+                fenceContent = [];
+                fencedLines.add(n);
+                continue;
+            }
+            if (fenceMarker === ch && CLOSE_FENCE.test(text)) {
+                fencedLines.add(n);
+                if (fenceInfo === "meta-bind-button" || fenceInfo.startsWith("meta-bind-button")) {
+                    const config = parseMetaBindButtonConfig(fenceContent.join("\n"));
+                    if (config) {
+                        if (config.id) defs.set(config.id, config);
+                        blockDefs.push({fromLine: fenceStart, toLine: n, config});
+                    }
+                }
+                fenceMarker = "";
+                fenceStart = 0;
+                fenceInfo = "";
+                fenceContent = [];
+                continue;
+            }
+        }
+        if (fenceMarker) {
+            fencedLines.add(n);
+            fenceContent.push(text);
+        }
+    }
+    const inButtonBlock = (n: number) => blockDefs.some(b => n >= b.fromLine && n <= b.toLine);
+
+    // 第二遍：块按钮 + 内联 INPUT / VIEW / BUTTON
+    const emittedBlocks = new Set<number>();
+    for (let n = fmEnd + 1; n <= doc.lines; n++) {
+        const line = doc.line(n);
+        const text = line.text;
+        if (fencedLines.has(n)) {
+            if (!inButtonBlock(n)) continue;
+            const block = blockDefs.find(b => b.fromLine === n);
+            if (!block) continue;
+            if (emittedBlocks.has(block.fromLine)) continue;
+            emittedBlocks.add(block.fromLine);
+            if (!block.config.hidden) {
+                out.push({
+                    from: doc.line(block.fromLine).from,
+                    to: doc.line(block.toLine).to,
+                    kind: "button-block",
+                    button: block.config,
+                    blockLineStart: block.fromLine,
+                    blockLineEnd: block.toLine,
+                });
+            }
             continue;
         }
         if (fenceMarker) continue;
+        // 内联 BUTTON[group]
+        BUTTON_INLINE_RE.lastIndex = 0;
+        let bm: RegExpExecArray | null;
+        const occupied: Array<{from: number; to: number}> = [];
+        while ((bm = BUTTON_INLINE_RE.exec(text))) {
+            const ids = bm[1].split(/[,，]/).map(s => s.trim()).filter(Boolean);
+            if (!ids.length) continue;
+            const from = line.from + bm.index;
+            const to = from + bm[0].length;
+            occupied.push({from: from - line.from, to: to - line.from});
+            out.push({
+                from,
+                to,
+                kind: "button",
+                buttons: ids.map(id => ({id, config: defs.get(id) || null})),
+            });
+        }
         INLINE_RE.lastIndex = 0;
         let m: RegExpExecArray | null;
         while ((m = INLINE_RE.exec(text))) {
-            if (insideInlineCode(text, m.index)) continue;
+            const at = m.index;
+            if (occupied.some(r => at >= r.from && at < r.to)) continue;
+            if (insideInlineCode(text, at)) continue;
             const raw = m[0];
             const from = line.from + m.index;
             const to = from + raw.length;
@@ -79,6 +173,8 @@ function scanInlineMetaFields(state: EditorView["state"]): InlineMetaItem[] {
             }
         }
     }
+    // 兜底：没有闭合围栏的 meta-bind-button 不渲染
+    out.sort((a, b) => a.from - b.from);
     return out;
 }
 
@@ -408,8 +504,425 @@ class MetaBindViewWidget extends WidgetType {
     }
 }
 
-function buildMetaBindDecorations(state: EditorView["state"]): DecorationSet {
+type MetaBindHostReply = {ok: boolean; error?: string; text?: string};
+
+function callMetaBindHost(action: string, payload: Record<string, any> = {}): Promise<MetaBindHostReply> {
+    return new Promise(resolve => {
+        const id = `mb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        const timer = window.setTimeout(() => {
+            window.removeEventListener("syfe-metabind-host-reply", onReply);
+            resolve({ok: false, error: "宿主操作超时"});
+        }, 30000);
+        const onReply = (ev: Event) => {
+            const detail = (ev as CustomEvent).detail;
+            if (!detail || detail.id !== id) return;
+            window.removeEventListener("syfe-metabind-host-reply", onReply);
+            window.clearTimeout(timer);
+            resolve(detail.result || {ok: false, error: "宿主未返回结果"});
+        };
+        window.addEventListener("syfe-metabind-host-reply", onReply);
+        window.dispatchEvent(new CustomEvent("syfe-metabind-host", {detail: {id, action, ...payload}}));
+    });
+}
+
+function metaBindFileExists(path: string): Promise<boolean> {
+    return readTextFile(path).then(raw => !/^\s*\{\s*"code"\s*:\s*404\b/.test(raw)).catch(() => false);
+}
+
+async function ensureMetaBindFolder(path: string): Promise<void> {
+    if (!path || path === "/data" || path === "/" || !/^\/data\//.test(path)) return;
+    try { await mkdir(path); } catch { /* 已存在 */ }
+}
+
+function resolveMetaBindLine(raw: any, cursorLine: number, totalLines: number): number {
+    if (typeof raw === "number" && Number.isFinite(raw)) return Math.trunc(raw);
+    const text = String(raw ?? "").trim();
+    if (!text) return 0;
+    const rel = /^([+-])\s*(\d+)$/.exec(text);
+    if (rel) return rel[1] === "+" ? cursorLine + Number(rel[2]) : cursorLine - Number(rel[2]);
+    const m = /^(-?\d+)/.exec(text);
+    if (m) return Number(m[1]);
+    if (/^end$/i.test(text)) return totalLines + 1;
+    return 0;
+}
+
+function dispatchMetaBindChange(view: EditorView, from: number, to: number, insert: string, selectOffset?: number): void {
+    const len = view.state.doc.length;
+    const safeFrom = Math.max(0, Math.min(from, len));
+    const safeTo = Math.max(safeFrom, Math.min(to, len));
+    const selection = selectOffset !== undefined
+        ? {anchor: Math.min(len, safeFrom + selectOffset)}
+        : view.state.selection;
+    view.dispatch({
+        changes: {from: safeFrom, to: safeTo, insert},
+        selection,
+        userEvent: "input.metabind",
+    });
+}
+
+function extractBindTarget(raw: any): string {
+    if (typeof raw === "string") return normalizeMetaBindKey(raw);
+    if (raw && typeof raw === "object") {
+        if (typeof raw.bindTarget === "string") return normalizeMetaBindKey(raw.bindTarget);
+        if (typeof raw.key === "string") return normalizeMetaBindKey(raw.key);
+        if (Array.isArray(raw.prop)) {
+            const parts = raw.prop.map((p: any) => (p && typeof p === "object" ? p.value ?? p.name ?? "" : p)).filter((x: any) => x !== "");
+            return parts.map((x: any) => String(x)).join(".");
+        }
+    }
+    return "";
+}
+
+async function createMetaBindNote(
+    view: EditorView,
+    action: MetaBindButtonAction,
+    opts: {template?: boolean} = {},
+): Promise<void> {
+    const folderRaw = String(action.folderPath ?? "").trim();
+    const folder = !folderRaw || folderRaw === "/" ? "/data" : normalizePath(folderRaw);
+    const templateFile = String(action.templateFile ?? "").trim();
+    let fileName = String(action.fileName ?? "").trim();
+    if (!fileName && templateFile) fileName = basename(templateFile).replace(/\.[^.]+$/, "");
+    fileName = fileName || "Untitled";
+    if (!/\.(md|markdown)$/i.test(fileName)) fileName += ".md";
+    const path = joinPath(folder, fileName);
+    const exists = await metaBindFileExists(path);
+    if (exists) {
+        if (action.openIfAlreadyExists === true) {
+            const res = await callMetaBindHost("open", {path});
+            if (!res.ok) throw new Error(res.error || `无法打开：${path}`);
+            return;
+        }
+        throw new Error(`笔记已存在：${path}`);
+    }
+    let content = "";
+    if (opts.template) {
+        const templatePath = normalizePath(templateFile);
+        if (!templateFile) throw new Error("缺少 templateFile");
+        const res = await callMetaBindHost("renderTemplate", {templatePath, targetPath: path});
+        if (!res.ok) throw new Error(res.error || "模板渲染失败");
+        content = String(res.text || "");
+    }
+    await ensureMetaBindFolder(folder);
+    await writeFile(path, content.endsWith("\n") || content === "" ? content : `${content}\n`);
+    getCommandHost()?.refreshFileTrees?.();
+    if (action.openNote === true || opts.template && action.openNote !== false) {
+        const res = await callMetaBindHost("open", {path});
+        if (!res.ok) throw new Error(res.error || `无法打开：${path}`);
+    }
+}
+
+async function runMetaBindJs(
+    view: EditorView,
+    def: MetaBindButtonConfig,
+    ctx: {isBlock: boolean; from: number; to: number; lineStart?: number; lineEnd?: number; path?: string},
+    code: string,
+    args: any,
+): Promise<void> {
+    const root = readMetaBindFrontmatter(view.state.doc.toString());
+    const api = {
+        x: root,
+        getMetadata: (key: string) => getMetaBindValue(root, normalizeMetaBindKey(key)),
+        setMetadata: (key: string, value: any) => applyMetaBindUpdate(view, normalizeMetaBindKey(key), value),
+        open: (path: string) => callMetaBindHost("open", {path: normalizePath(String(path || ""))}),
+        showMessage,
+    };
+    const buttonConfig = def;
+    const buttonContext = {
+        isInline: !ctx.isBlock,
+        filePath: ctx.path || "",
+        position: {lineStart: (ctx.lineStart || 0) - 1, lineEnd: (ctx.lineEnd || 0) - 1},
+    };
+    // 与上游 inlineJS / js 一致：按钮点击后在当前笔记上下文执行用户声明的脚本。
+    // 同时把常用 API（x / getMetadata / setMetadata / open / showMessage）暴露为全局变量。
+    const fn = new Function(
+        "args", "buttonConfig", "buttonContext", "ctx",
+        "x", "getMetadata", "setMetadata", "open", "showMessage",
+        `return (async () => {\n${code}\n})();`,
+    );
+    await fn(
+        args ?? {}, buttonConfig, buttonContext, api,
+        api.x, api.getMetadata, api.setMetadata, api.open, showMessage,
+    );
+}
+
+async function executeMetaBindButtonAction(
+    view: EditorView,
+    def: MetaBindButtonConfig,
+    action: MetaBindButtonAction,
+    ctx: {isBlock: boolean; from: number; to: number; lineStart?: number; lineEnd?: number; path?: string},
+): Promise<void> {
+    const type = String(action.type || "").trim();
+    const doc = view.state.doc;
+    if (type === "command") {
+        const command = String(action.command ?? "").trim();
+        if (!command) throw new Error("缺少命令 ID");
+        const res = await callMetaBindHost("runCommand", {command});
+        if (!res.ok) throw new Error(res.error || `命令执行失败：${command}`);
+        return;
+    }
+    if (type === "updateMetadata") {
+        const key = extractBindTarget(action.bindTarget);
+        if (!key) throw new Error("缺少 bindTarget");
+        let value = action.value;
+        if (action.evaluate === true || action.evaluate === "true") {
+            const root = readMetaBindFrontmatter(doc.toString());
+            try {
+                value = new Function("x", "getMetadata", `"use strict"; return (${String(action.value ?? "undefined")});`)(
+                    root,
+                    (target: string) => getMetaBindValue(root, normalizeMetaBindKey(target)),
+                );
+            } catch (e) {
+                throw new Error(`value 表达式求值失败：${(e as Error)?.message || e}`);
+            }
+        }
+        applyMetaBindUpdate(view, key, value);
+        return;
+    }
+    if (type === "createNote") {
+        await createMetaBindNote(view, action);
+        return;
+    }
+    if (type === "templaterCreateNote") {
+        await createMetaBindNote(view, action, {template: true});
+        return;
+    }
+    if (type === "insertIntoNote") {
+        const value = String(action.value ?? "");
+        if (!value) return;
+        const cursorLine = doc.lineAt(view.state.selection.main.head).number;
+        let lineNo = resolveMetaBindLine(action.line, cursorLine, doc.lines);
+        if (!Number.isFinite(lineNo) || lineNo < 1) lineNo = doc.lines + 1;
+        lineNo = Math.min(lineNo, doc.lines + 1);
+        if (lineNo <= doc.lines) {
+            dispatchMetaBindChange(view, doc.line(lineNo).from, doc.line(lineNo).from, `${value}\n`);
+        } else {
+            dispatchMetaBindChange(view, doc.length, doc.length, `${doc.length && !doc.toString().endsWith("\n") ? "\n" : ""}${value}`);
+        }
+        return;
+    }
+    if (type === "replaceInNote") {
+        const cursorLine = doc.lineAt(view.state.selection.main.head).number;
+        const fromLine = resolveMetaBindLine(action.fromLine, cursorLine, doc.lines);
+        const toLine = resolveMetaBindLine(action.toLine, cursorLine, doc.lines);
+        if (!Number.isFinite(fromLine) || !Number.isFinite(toLine) || fromLine < 1 || toLine > doc.lines || fromLine > toLine) {
+            throw new Error(`行号超出范围：${fromLine}-${toLine}`);
+        }
+        dispatchMetaBindChange(view, doc.line(fromLine).from, doc.line(toLine).to, String(action.replacement ?? ""));
+        return;
+    }
+    if (type === "regexpReplaceInNote") {
+        const pattern = String(action.regexp ?? "");
+        if (!pattern) throw new Error("regexp 不能为空");
+        const flags = String(action.regexpFlags ?? "g");
+        const re = new RegExp(pattern, flags.includes("g") ? flags : `${flags}g`);
+        const old = doc.toString();
+        const next = old.replace(re, String(action.replacement ?? ""));
+        if (next !== old) dispatchMetaBindChange(view, 0, doc.length, next);
+        return;
+    }
+    if (type === "replaceSelf") {
+        const replacement = String(action.replacement ?? "");
+        if (ctx.isBlock && ctx.lineStart && ctx.lineEnd) {
+            dispatchMetaBindChange(view, doc.line(ctx.lineStart).from, doc.line(ctx.lineEnd).to, replacement);
+        } else {
+            dispatchMetaBindChange(view, ctx.from, ctx.to, replacement);
+        }
+        return;
+    }
+    if (type === "open") {
+        let link = String(action.link ?? "").trim();
+        if (!link) throw new Error("link 不能为空");
+        if (/^obsidian:\/\/open\?/i.test(link)) {
+            try {
+                const params = new URLSearchParams(link.slice(link.indexOf("?") + 1));
+                const file = params.get("file");
+                if (file) link = decodeURIComponent(file);
+            } catch { /* 保持原链接 */ }
+        }
+        if (/^(https?:|mailto:|tel:)/i.test(link)) {
+            window.open(link, "_blank");
+            return;
+        }
+        let target = link.replace(/^\[\[|\]\]$/g, "").split("|")[0].trim();
+        if (target && !/^\/data\//.test(target) && !/^[A-Za-z]:[\\/]/.test(target)) target = normalizePath(target);
+        if (!target) throw new Error("link 不能为空");
+        const res = await callMetaBindHost("open", {path: target});
+        if (!res.ok) throw new Error(res.error || `无法打开：${target}`);
+        return;
+    }
+    if (type === "sleep") {
+        const ms = Math.max(0, Math.min(60000, Number(action.ms) || 0));
+        await new Promise<void>(resolve => window.setTimeout(resolve, ms));
+        return;
+    }
+    if (type === "input") {
+        const str = String(action.str ?? "");
+        const sel = view.state.selection.main;
+        dispatchMetaBindChange(view, sel.from, sel.to, str, str.length);
+        return;
+    }
+    if (type === "inlineJS") {
+        await runMetaBindJs(view, def, ctx, String(action.code ?? ""), action.args);
+        return;
+    }
+    if (type === "js") {
+        const file = String(action.file ?? "").trim();
+        if (!file) throw new Error("缺少脚本文件路径");
+        const path = normalizePath(file);
+        const code = await readTextFile(path);
+        await runMetaBindJs(view, def, ctx, code, action.args);
+        return;
+    }
+    if (type === "runTemplaterFile") {
+        const file = String(action.templateFile ?? "").trim();
+        if (!file) throw new Error("缺少 templateFile");
+        const templatePath = normalizePath(file);
+        const targetPath = ctx.path ? normalizePath(ctx.path) : "";
+        if (!targetPath) throw new Error("无法确定当前笔记路径");
+        const res = await callMetaBindHost("renderTemplate", {templatePath, targetPath});
+        if (!res.ok) throw new Error(res.error || "模板渲染失败");
+        const text = String(res.text || "");
+        if (!text) return;
+        const sel = view.state.selection.main;
+        dispatchMetaBindChange(view, sel.from, sel.to, text, text.length);
+        return;
+    }
+    throw new Error(`不支持的按钮动作：${type}`);
+}
+
+const META_BIND_ICON_MAP: Record<string, string> = {
+    play: "▶", pause: "⏸", plus: "＋", minus: "－", trash: "🗑", "trash-2": "🗑",
+    settings: "⚙", file: "📄", "file-plus": "📄", check: "✓", x: "✕", star: "★",
+    heart: "♥", edit: "✎", "edit-3": "✎", link: "🔗", copy: "⧉", download: "⬇",
+    upload: "⬆", refresh: "↻", "refresh-cw": "↻", clock: "◷", calendar: "▦",
+    folder: "📁", search: "🔍", save: "💾", home: "🏠", book: "📖", zap: "⚡",
+    send: "➤", external: "↗", "external-link": "↗", clipboard: "📋", list: "☰",
+};
+
+function metaBindIconText(icon: string): string {
+    const raw = String(icon || "").trim();
+    if (!raw) return "";
+    const key = raw.toLowerCase().replace(/^lucide[-:/]/, "").replace(/^lucide-/, "");
+    if (META_BIND_ICON_MAP[key]) return META_BIND_ICON_MAP[key];
+    if (raw.length <= 2 && !/^[a-z-]+$/i.test(raw)) return raw;
+    return "◆";
+}
+
+class MetaBindButtonWidget extends WidgetType {
+    constructor(
+        readonly buttons: {id: string; config: MetaBindButtonConfig | null}[],
+        readonly ctx: {isBlock: boolean; from: number; to: number; lineStart?: number; lineEnd?: number},
+        readonly path?: string,
+    ) {
+        super();
+    }
+
+    eq(other: MetaBindButtonWidget): boolean {
+        return JSON.stringify(this.buttons) === JSON.stringify(other.buttons)
+            && JSON.stringify(this.ctx) === JSON.stringify(other.ctx)
+            && this.path === other.path;
+    }
+
+    ignoreEvent(): boolean {
+        return false;
+    }
+
+    private buildButton(view: EditorView, entry: {id: string; config: MetaBindButtonConfig | null}): HTMLElement {
+        const config = entry.config;
+        if (!config) {
+            const missing = document.createElement("span");
+            missing.className = "syfe-mb-button syfe-mb-button--missing";
+            missing.textContent = `⚠ 按钮定义缺失：${entry.id || "未命名"}`;
+            missing.title = "请添加 id 匹配的 ```meta-bind-button 代码块";
+            return missing;
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "syfe-mb-button";
+        if (config.style === "primary") btn.classList.add("b3-button", "syfe-mb-button--primary");
+        else if (config.style === "destructive") btn.classList.add("b3-button", "syfe-mb-button--destructive");
+        else if (config.style === "plain") btn.classList.add("b3-button", "b3-button--text", "syfe-mb-button--plain");
+        else btn.classList.add("b3-button", "b3-button--outline");
+        if (config.className) {
+            for (const cls of config.className.split(/\s+/).filter(Boolean)) btn.classList.add(cls);
+        }
+        if (config.cssStyle) btn.setAttribute("style", config.cssStyle);
+        if (config.backgroundImage) {
+            btn.style.backgroundImage = /^url\(/i.test(config.backgroundImage) ? config.backgroundImage : `url("${config.backgroundImage}")`;
+            btn.style.backgroundSize = "cover";
+            btn.style.backgroundPosition = "center";
+        }
+        if (config.tooltip) btn.title = config.tooltip;
+        btn.dataset.mbButtonId = config.id || entry.id;
+        const iconText = metaBindIconText(config.icon || "");
+        if (iconText) {
+            const ic = document.createElement("span");
+            ic.className = "syfe-mb-button__icon";
+            ic.textContent = iconText;
+            btn.appendChild(ic);
+        }
+        if (config.label || !iconText) {
+            const text = document.createElement("span");
+            text.className = "syfe-mb-button__label";
+            text.textContent = config.label || config.id || entry.id || "Button";
+            btn.appendChild(text);
+        }
+        btn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            void this.runActions(view, btn, config);
+        });
+        return btn;
+    }
+
+    private async runActions(view: EditorView, btn: HTMLButtonElement, config: MetaBindButtonConfig): Promise<void> {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        btn.classList.add("is-running");
+        try {
+            for (const action of config.actions) {
+                await executeMetaBindButtonAction(view, config, action, {...this.ctx, path: this.path});
+            }
+        } catch (e) {
+            const msg = (e as Error)?.message || String(e);
+            console.warn("[syfe-metabind] 按钮动作执行失败:", e);
+            showMessage(`按钮「${config.label || config.id}」执行失败：${msg}`, 4500, "error");
+        } finally {
+            if (btn.isConnected) {
+                btn.disabled = false;
+                btn.classList.remove("is-running");
+            }
+        }
+    }
+
+    toDOM(view: EditorView): HTMLElement {
+        const wrap = document.createElement(this.ctx.isBlock ? "div" : "span");
+        wrap.className = `syfe-mb-btn-group${this.ctx.isBlock ? " syfe-mb-btn-group--block" : ""}`;
+        wrap.contentEditable = "false";
+        stopEditorEvents(wrap);
+        for (const entry of this.buttons) {
+            wrap.appendChild(this.buildButton(view, entry));
+        }
+        return wrap;
+    }
+}
+
+function buildMetaBindDecorations(state: EditorView["state"], path?: string): DecorationSet {
     const decos = scanInlineMetaFields(state).map(item => {
+        if (item.kind === "button" || item.kind === "button-block") {
+            const buttons = item.kind === "button-block"
+                ? [{id: item.button?.id || "", config: item.button || null}]
+                : (item.buttons || []);
+            const widget = new MetaBindButtonWidget(buttons, {
+                isBlock: item.kind === "button-block",
+                from: item.from,
+                to: item.to,
+                lineStart: item.blockLineStart,
+                lineEnd: item.blockLineEnd,
+            }, path);
+            return Decoration.replace({widget, block: item.kind === "button-block"}).range(item.from, item.to);
+        }
         const widget = item.kind === "input"
             ? new MetaBindInputWidget(item.field!, item.value)
             : new MetaBindViewWidget(item.display!, item.value);
@@ -418,11 +931,12 @@ function buildMetaBindDecorations(state: EditorView["state"]): DecorationSet {
     return Decoration.set(decos, true);
 }
 
-export function cm6MetaBindInline(): Extension {
+export function cm6MetaBindInline(opts: MetaBindInlineOptions = {}): Extension {
+    const path = opts.path;
     const field = StateField.define<DecorationSet>({
-        create: state => buildMetaBindDecorations(state),
+        create: state => buildMetaBindDecorations(state, path),
         update(value, tr) {
-            if (tr.docChanged) return buildMetaBindDecorations(tr.state);
+            if (tr.docChanged) return buildMetaBindDecorations(tr.state, path);
             return value.map(tr.changes);
         },
         provide: f => EditorView.decorations.from(f),

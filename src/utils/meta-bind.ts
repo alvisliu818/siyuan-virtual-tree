@@ -325,6 +325,173 @@ export function buildMetaBindInput(options: MetaBindBuildOptions): string {
     return `INPUT[${type}:${key}]`;
 }
 
+export type MetaBindButtonStyle = "default" | "primary" | "destructive" | "plain";
+
+export interface MetaBindButtonAction {
+    type: string;
+    [key: string]: any;
+}
+
+export interface MetaBindButtonConfig {
+    id: string;
+    label: string;
+    icon?: string;
+    style: MetaBindButtonStyle;
+    className?: string;
+    cssStyle?: string;
+    backgroundImage?: string;
+    tooltip?: string;
+    hidden: boolean;
+    actions: MetaBindButtonAction[];
+}
+
+/** 把 YAML 块标量（code: | / |- / >）折叠成单行 JSON 字符串，供 parseYamlSubset 解析。 */
+function foldMetaBindBlockScalars(text: string): string {
+    const lines = text.split(/\r?\n/);
+    const out: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+        const m = /^(\s*(?:-\s+)?[A-Za-z0-9_.-]+):\s*([|>])[-+]?\s*$/.exec(lines[i]);
+        if (!m) { out.push(lines[i]); continue; }
+        const baseIndent = (lines[i].match(/^ */) || [""])[0].length;
+        const block: string[] = [];
+        let minIndent = Infinity;
+        let j = i + 1;
+        while (j < lines.length) {
+            const raw = lines[j];
+            if (!raw.trim()) { block.push(raw); j++; continue; }
+            const ind = (raw.match(/^ */) || [""])[0].length;
+            if (ind <= baseIndent) break;
+            minIndent = Math.min(minIndent, ind);
+            block.push(raw);
+            j++;
+        }
+        while (block.length && !block[block.length - 1].trim()) block.pop();
+        const content = block.map(line => line.slice(Math.min(minIndent === Infinity ? 0 : minIndent, line.length))).join("\n");
+        out.push(`${m[1]}: ${JSON.stringify(content)}`);
+        i = j - 1;
+    }
+    return out.join("\n");
+}
+
+/** 解析 ```meta-bind-button 代码块里的 YAML 按钮声明。 */
+export function parseMetaBindButtonConfig(yamlText: string): MetaBindButtonConfig | null {
+    const text = String(yamlText ?? "").trim();
+    if (!text) return null;
+    let raw: any;
+    try {
+        const parsed = parseYamlSubset(foldMetaBindBlockScalars(text));
+        if (!parsed.ok) return null;
+        raw = parsed.value;
+    } catch {
+        return null;
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const rawActions: any[] = [];
+    if (raw.action && typeof raw.action === "object") rawActions.push(raw.action);
+    if (Array.isArray(raw.actions)) {
+        for (const action of raw.actions) {
+            if (action && typeof action === "object") rawActions.push(action);
+        }
+    }
+    const actions: MetaBindButtonAction[] = rawActions
+        .map(action => ({...action, type: String(action.type ?? "").trim()}))
+        .filter(action => !!action.type);
+    const styleRaw = String(raw.style ?? "default").toLowerCase();
+    const style: MetaBindButtonStyle = styleRaw === "primary" || styleRaw === "destructive" || styleRaw === "plain"
+        ? styleRaw
+        : "default";
+    return {
+        id: String(raw.id ?? "").trim(),
+        label: String(raw.label ?? "Button"),
+        icon: raw.icon != null ? String(raw.icon) : "",
+        style,
+        className: raw.class != null ? String(raw.class) : "",
+        cssStyle: raw.cssStyle != null ? String(raw.cssStyle) : "",
+        backgroundImage: raw.backgroundImage != null ? String(raw.backgroundImage) : "",
+        tooltip: raw.tooltip != null ? String(raw.tooltip) : "",
+        hidden: raw.hidden === true || raw.hidden === "true",
+        actions,
+    };
+}
+
+export interface MetaBindButtonBuildOptions {
+    id: string;
+    label?: string;
+    style?: MetaBindButtonStyle;
+    action?: string;
+    arg?: string;
+    value?: string;
+    folderPath?: string;
+    fileName?: string;
+}
+
+/** 生成可直接粘进笔记的 ```meta-bind-button 声明块。 */
+export function buildMetaBindButtonYaml(options: MetaBindButtonBuildOptions): string {
+    const id = String(options.id || "").trim().replace(/[\[\],\s]/g, "-") || "my-button";
+    const label = String(options.label || "").trim() || "按钮";
+    const style = options.style || "default";
+    const q = (v: any) => JSON.stringify(String(v ?? ""));
+    const lines = [
+        "```meta-bind-button",
+        `id: ${q(id)}`,
+        `label: ${q(label)}`,
+        `style: ${q(style)}`,
+        "actions:",
+    ];
+    const action = String(options.action || "command").trim() || "command";
+    const arg = String(options.arg ?? "").trim();
+    const value = String(options.value ?? "");
+    if (action === "command") {
+        lines.push("  - type: command", `    command: ${q(arg || "openQuickAdd")}`);
+    } else if (action === "updateMetadata") {
+        const bindTarget = arg ? (arg.startsWith("{") ? arg : `{${arg}}`) : "{status}";
+        let parsedValue: any = value;
+        const trimmed = value.trim();
+        if (/^(true|false)$/i.test(trimmed)) parsedValue = trimmed.toLowerCase() === "true";
+        else if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) parsedValue = Number(trimmed);
+        else if (/^[\[{].*[\]}]$/.test(trimmed)) {
+            try { parsedValue = JSON.parse(trimmed); } catch { parsedValue = value; }
+        }
+        lines.push(
+            "  - type: updateMetadata",
+            `    bindTarget: ${q(bindTarget)}`,
+            "    evaluate: false",
+            `    value: ${typeof parsedValue === "string" ? q(parsedValue) : JSON.stringify(parsedValue)}`,
+        );
+    } else if (action === "insertIntoNote") {
+        const lineNo = Number(arg) || 0;
+        lines.push("  - type: insertIntoNote", `    line: ${lineNo}`, `    value: ${q(value || "追加的文本")}`);
+    } else if (action === "replaceInNote") {
+        const [fromRaw, toRaw] = arg.split(/[,，]/).map(s => Number(s.trim()));
+        lines.push(
+            "  - type: replaceInNote",
+            `    fromLine: ${Number.isFinite(fromRaw) ? fromRaw : 1}`,
+            `    toLine: ${Number.isFinite(toRaw) ? toRaw : (Number.isFinite(fromRaw) ? fromRaw : 1)}`,
+            `    replacement: ${q(value || "替换文本")}`,
+        );
+    } else if (action === "open") {
+        lines.push("  - type: open", `    link: ${q(arg || "https://example.com")}`);
+    } else if (action === "createNote") {
+        const fileName = arg || "Untitled";
+        lines.push(
+            "  - type: createNote",
+            `    folderPath: ${q(options.folderPath || "/")}`,
+            `    fileName: ${q(fileName)}`,
+            "    openNote: true",
+            "    openIfAlreadyExists: false",
+        );
+    } else if (action === "replaceSelf") {
+        lines.push("  - type: replaceSelf", `    replacement: ${q(arg || value || "已执行")}`);
+    } else if (action === "inlineJS") {
+        lines.push("  - type: inlineJS", `    code: ${q(value || "console.log('Hello')")}`);
+    } else {
+        lines.push(`  - type: ${q(action)}`);
+        if (value) lines.push(`    value: ${q(value)}`);
+    }
+    lines.push("```", "", `\`BUTTON[${id}]\``);
+    return lines.join("\n");
+}
+
 function normalizeStringList(raw: any): string[] {
     if (Array.isArray(raw)) return raw.map(item => String(item ?? "").trim()).filter(Boolean);
     if (typeof raw === "string") {

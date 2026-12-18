@@ -1162,7 +1162,7 @@ export function createCm6MarkdownEditor(
                 }))]
                 : []),
             // Meta Bind 内联 INPUT[...] / VIEW[...] 实时控件（写回 frontmatter）
-            ...(opts.metaBindInline !== false ? [Prec.high(cm6MetaBindInline())] : []),
+            ...(opts.metaBindInline !== false ? [Prec.high(cm6MetaBindInline({path: opts.currentPath}))] : []),
             // Excalidraw 嵌入：只接管独占一行的 `![[*.excalidraw(.md)]]`
             ...(opts.excalidrawEmbeds !== false && opts.currentPath
                 ? [Prec.highest(cm6ExcalidrawEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
