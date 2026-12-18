@@ -385,6 +385,21 @@ export function tableEnterCommand(view: EditorView): boolean {
     return appendRow(view, state, tb, cur.col);
 }
 
+/** 命令面板显式导航：下一单元格（与 Tab 一致）。 */
+export function tableNextCellCommand(view: EditorView): boolean {
+    return tableTabCommand(view);
+}
+
+/** 命令面板显式导航：上一单元格（与 Shift+Tab 一致）。 */
+export function tablePreviousCellCommand(view: EditorView): boolean {
+    return tableShiftTabCommand(view);
+}
+
+/** 命令面板显式导航：同列下一行（与 Enter 一致）。 */
+export function tableNextRowCommand(view: EditorView): boolean {
+    return tableEnterCommand(view);
+}
+
 /** 表尾追加空行,光标落到第 col 格内容起点 */
 function appendRow(view: EditorView, state: EditorState, tb: TableBlock, col: number): boolean {
     const model = parseTableModel(linesOf(state, tb));

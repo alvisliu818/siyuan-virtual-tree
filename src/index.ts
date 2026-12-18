@@ -123,7 +123,7 @@ import {
 // 自定义快捷键:录入(hotkeyFromEvent)+ 规范化/显示
 import {normalizeHotkeyText, formatHotkey, hotkeyFromEvent} from "./utils/hotkey";
 import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile, createDocWithMd, mkdir} from "./api/file";
-import {basename} from "./utils/path";
+import {basename, normalizePath} from "./utils/path";
 import {isMobileFrontend} from "./utils/platform";
 import {disposeScreenAwake, getScreenAwakeMode, initScreenAwake, setManualScreenAwake} from "./utils/screen-awake";
 import {isDetachedSiYuanWindow} from "./utils/window-role";
@@ -221,7 +221,7 @@ import {openGitRepoDialog} from "./components/git-repo-dialog";
 import {createOnlyOfficeSettingsForm, openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {initCssSnippets, openCssSnippetsDialog, openCssSnippetSwitcher, createCssSnippet} from "./extensions/css-snippets";
-import {initTemplates, openTemplatesDialog} from "./extensions/templates";
+import {initTemplates, openTemplatesDialog, renderTemplateForQuickAdd} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
 import {initStyleSettings} from "./utils/style-settings";
@@ -241,7 +241,7 @@ import {openCommandPalette} from "./components/command-palette";
 import {openCustomMenuEditor} from "./components/custom-menu-dialog";
 import {openMacroManagerDialog} from "./components/macro-manager-dialog";
 import {openDailyLogDialog} from "./components/daily-log-dialog";
-import {setCommandHost} from "./utils/command-registry";
+import {listPluginCommands, runPluginCommand, setCommandHost} from "./utils/command-registry";
 import {installCommandHotkeys, uninstallCommandHotkeys} from "./utils/command-hotkeys";
 import {runStartupMacros, syncMacroCommands} from "./utils/commander-macros";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
@@ -371,6 +371,9 @@ import {
     tableMoveColumnRight,
     tableMoveRowDown,
     tableMoveRowUp,
+    tableNextCellCommand,
+    tableNextRowCommand,
+    tablePreviousCellCommand,
     tableSortCommand,
     tableToCSV,
     tableTransposeCommand,
@@ -1263,6 +1266,50 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 全局插件引用:局域网同步的服务端共享根/客户端令牌兜底都从这里读
         (window as any).syfePlugin = this;
+        // Meta Bind 按钮动作宿主桥：打开笔记、执行插件命令、渲染模板统一走插件真实入口
+        const onMetaBindHost = async (ev: Event) => {
+            const detail = (ev as CustomEvent)?.detail;
+            if (!detail?.id) return;
+            const reply = (result: any) => window.dispatchEvent(new CustomEvent("syfe-metabind-host-reply", {detail: {id: detail.id, result}}));
+            try {
+                if (detail.action === "open") {
+                    const path = normalizePath(String(detail.path || "").trim());
+                    if (!path) throw new Error("打开路径不能为空");
+                    openMarkdownTab(this as any, path);
+                    reply({ok: true, path});
+                    return;
+                }
+                if (detail.action === "runCommand") {
+                    const query = String(detail.command || "").trim();
+                    if (!query) throw new Error("命令 ID 不能为空");
+                    const commands = listPluginCommands(this);
+                    const lower = query.toLowerCase();
+                    const found = commands.find(c => c.langKey === query)
+                        || commands.find(c => c.langKey.toLowerCase() === lower)
+                        || commands.find(c => c.name === query)
+                        || commands.find(c => c.name.toLowerCase() === lower);
+                    if (!found) throw new Error(`未找到命令：${query}`);
+                    const ok = await runPluginCommand(this, found.langKey);
+                    if (!ok) throw new Error(`命令执行失败：${query}`);
+                    reply({ok: true});
+                    return;
+                }
+                if (detail.action === "renderTemplate") {
+                    const templatePath = normalizePath(String(detail.templatePath || "").trim());
+                    const targetPath = normalizePath(String(detail.targetPath || "").trim());
+                    if (!templatePath) throw new Error("模板路径不能为空");
+                    if (!targetPath) throw new Error("目标笔记路径不能为空");
+                    const text = await renderTemplateForQuickAdd(templatePath, this, targetPath);
+                    reply({ok: true, text});
+                    return;
+                }
+                throw new Error(`未知按钮宿主操作：${detail.action}`);
+            } catch (e) {
+                reply({ok: false, error: (e as Error)?.message || String(e)});
+            }
+        };
+        window.addEventListener("syfe-metabind-host", onMetaBindHost as EventListener);
+        onDispose(() => window.removeEventListener("syfe-metabind-host", onMetaBindHost as EventListener));
         // OneDrive 凭据/任务配置在移动端同样要读:移动端的 onloadMobile 分支
         // 不会走下面的桌面初始化;错过这一步，移动端会一直显示“未授权”。
         try {
@@ -2553,6 +2600,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "tableEscape",
             hotkey: "",
             callback: () => runTableCommand(view => tableEscapeCommand(view)),
+        });
+        this.addCommand({
+            langKey: "tableNextCell",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableNextCellCommand(view)),
+        });
+        this.addCommand({
+            langKey: "tablePreviousCell",
+            hotkey: "",
+            callback: () => runTableCommand(view => tablePreviousCellCommand(view)),
+        });
+        this.addCommand({
+            langKey: "tableNextRow",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableNextRowCommand(view)),
         });
         this.addCommand({
             langKey: "tableInsertColLeft",

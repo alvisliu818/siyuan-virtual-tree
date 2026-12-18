@@ -9,11 +9,13 @@ import {sanitizeFilename} from "../utils/heading-tools";
 import {addTask, isLoaded as plannerLoaded} from "../planner/store";
 import {formatMomentDate, listTemplatesForQuickAdd, renderTemplateForQuickAdd} from "../extensions/templates";
 import {listPluginCommands, runPluginCommand} from "../utils/command-registry";
+import {chatCompletion} from "../api/ai";
+import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {walkFiles} from "../utils/wikilink";
 
 const STORAGE_KEY = "quickadd.json";
 
-export type QuickAddAction = "daily" | "note" | "new" | "template" | "task" | "selection" | "command" | "wait" | "macro";
+export type QuickAddAction = "daily" | "note" | "new" | "template" | "task" | "selection" | "command" | "wait" | "macro" | "ai";
 
 export interface QuickAddStep {
     id: string;
@@ -29,6 +31,9 @@ export interface QuickAddStep {
     command?: string;
     delay?: number;
     macroId?: string;
+    systemPrompt?: string;
+    aiOutput?: "append" | "new" | "clipboard" | "insert";
+    aiAction?: "generate" | "summarize" | "rewrite" | "continue" | "custom";
 }
 
 export interface QuickAddMacro {
@@ -71,6 +76,7 @@ const QUICKADD_ACTIONS: {id: QuickAddAction; label: string}[] = [
     {id: "command", label: "执行插件命令"},
     {id: "wait", label: "等待（毫秒）"},
     {id: "macro", label: "执行已保存的宏"},
+    {id: "ai", label: "AI 助手（默认对话模型）"},
 ];
 
 function newId(prefix: string): string {
@@ -94,6 +100,9 @@ function normalizeStep(raw: any): QuickAddStep | null {
         command: typeof raw.command === "string" ? raw.command : "",
         delay: Math.max(0, Number(raw.delay) || 0),
         macroId: typeof raw.macroId === "string" ? raw.macroId : "",
+        systemPrompt: typeof raw.systemPrompt === "string" ? raw.systemPrompt : "",
+        aiOutput: raw.aiOutput === "new" || raw.aiOutput === "clipboard" || raw.aiOutput === "insert" ? raw.aiOutput : "append",
+        aiAction: raw.aiAction === "summarize" || raw.aiAction === "rewrite" || raw.aiAction === "continue" || raw.aiAction === "custom" ? raw.aiAction : "generate",
     };
     return step;
 }
@@ -834,6 +843,84 @@ async function runQuickAddStepInternal(
     const contentTitle = expandedTitle || today;
     const fmtCtx = currentQuickAddFormatContext(plugin, prefs, exec, contentTitle);
     const stepContent = await expandQuickAddVarsAsync(String(step.content || ""), fmtCtx);
+    if (action === "ai") {
+        const aiAction = step.aiAction || "generate";
+        const selection = String(fmtCtx.selection || "").trim();
+        const visible = getVisibleMarkdownContent(plugin);
+        const visibleText = String(visible?.text || fmtCtx.activeText || "").trim();
+        let userPrompt = stepContent.trim();
+        if (aiAction === "summarize") {
+            const source = selection || visibleText || userPrompt;
+            if (!source) throw new Error("没有可总结的内容（请填写提示词或打开/选中笔记）");
+            userPrompt = `${userPrompt ? `${userPrompt}\n\n` : ""}请总结以下内容：\n\n${source}`;
+        } else if (aiAction === "rewrite") {
+            const source = selection || userPrompt;
+            if (!source) throw new Error("没有可改写的内容（请填写提示词或选中文本）");
+            userPrompt = `${selection && userPrompt ? `${userPrompt}\n\n` : ""}请改写以下内容：\n\n${source}`;
+        } else if (aiAction === "continue") {
+            if (!visibleText && !userPrompt) throw new Error("没有可续写的内容（请打开笔记或填写提示词）");
+            if (visibleText) userPrompt = `${userPrompt ? `${userPrompt}\n\n` : ""}请续写以下内容：\n\n${visibleText.slice(-6000)}`;
+        }
+        if (!userPrompt) throw new Error("AI 提示词为空");
+        const systemRaw = String(step.systemPrompt || "").trim();
+        const systemPrompt = systemRaw
+            ? await expandQuickAddVarsAsync(systemRaw, fmtCtx)
+            : "你是笔记助手，请直接输出可粘贴到笔记中的 Markdown 内容，不要附加解释。";
+        const state = await loadModelHub(plugin);
+        const model = chatModel(state);
+        if (!model) throw new Error("未配置可用的对话模型，请先在模型管理中配置");
+        const cfg = toAiConfig(model);
+        const messages: {role: "system" | "user"; content: string}[] = [];
+        if (systemPrompt.trim()) messages.push({role: "system", content: systemPrompt.trim()});
+        messages.push({role: "user", content: userPrompt});
+        let output = "";
+        try {
+            output = (await chatCompletion(cfg, messages, {temperature: 0.7})).trim();
+        } catch (e) {
+            throw new Error(`AI 请求失败：${(e as Error)?.message || e}`);
+        }
+        if (!output) throw new Error("模型没有返回内容");
+        const outputMode = step.aiOutput === "new" || step.aiOutput === "clipboard" || step.aiOutput === "insert"
+            ? step.aiOutput
+            : "append";
+        if (outputMode === "clipboard") {
+            try {
+                await navigator.clipboard.writeText(output);
+            } catch {
+                const ta = document.createElement("textarea");
+                ta.value = output;
+                ta.style.position = "fixed";
+                ta.style.opacity = "0";
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand("copy");
+                ta.remove();
+            }
+            return {summary: `AI 已生成并复制到剪贴板（${output.length} 字）`};
+        }
+        if (outputMode === "insert") {
+            if (!insertMarkdownIntoVisibleTab(plugin, output)) throw new Error("没有可见的编辑区可插入 AI 内容");
+            return {summary: `AI 内容已插入当前笔记（${output.length} 字）`};
+        }
+        if (outputMode === "new") {
+            const rawFolder = String(step.folder || prefs.newFolder || "inbox").trim() || "inbox";
+            const folder = normalizePath(await expandQuickAddVarsAsync(rawFolder, fmtCtx));
+            if (/^\/data\//.test(folder)) await ensureFolder(folder);
+            const firstLine = userPrompt.split(/\r?\n/).find(x => x.trim()) || "AI 生成";
+            const title = expandedTitle || `${firstLine.slice(0, 24).replace(/[\\/:*?"<>|]/g, "")} - AI`;
+            const path = joinPath(folder, `${sanitizeFilename(title)}.md`);
+            const body = `# ${title}\n\n${output}\n`;
+            await writeFile(path, body);
+            plugin.refreshFileTrees?.();
+            return {summary: `AI 已生成新笔记：${path}`, createdPath: path};
+        }
+        const rawPath = String(step.path || prefs.targetPath || (visible?.path || "")).trim();
+        if (!rawPath) throw new Error("缺少目标笔记路径（请打开笔记或在 AI 模式填写目标路径）");
+        const path = normalizePath(await expandQuickAddVarsAsync(rawPath, fmtCtx));
+        const prepend = step.prepend ?? prefs.appendMode === "prepend";
+        await appendContent(path, output, prepend);
+        return {summary: `AI 内容已${prepend ? "前置" : "追加"}到：${path}`};
+    }
     if (action === "task") {
         const taskTitle = (expandedTitle || stepContent.trim());
         if (!taskTitle) throw new Error("缺少任务标题");
@@ -1026,6 +1113,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 <button class="b3-button b3-button--outline" data-mode="template">模板新建</button>
                 <button class="b3-button b3-button--outline" data-mode="selection">捕获选区</button>
                 <button class="b3-button b3-button--outline" data-mode="task">加入待办</button>
+                <button class="b3-button b3-button--outline" data-mode="ai">AI 助手</button>
                 <button class="b3-button b3-button--outline" data-mode="macro">宏 / 组合选择</button>
             </div>
 
@@ -1092,6 +1180,50 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 </div>
             </div>
 
+            <div class="syfe-quickadd__panel" data-panel="ai" hidden>
+                <div class="syfe-quickadd__grid">
+                    <label class="syfe-quickadd__field"><span>AI 动作</span>
+                        <select class="b3-select" data-role="ai-action">
+                            <option value="generate">自定义提示词生成</option>
+                            <option value="summarize">总结当前笔记 / 选区</option>
+                            <option value="rewrite">改写当前选区 / 提示词</option>
+                            <option value="continue">续写当前笔记</option>
+                        </select>
+                    </label>
+                    <label class="syfe-quickadd__field"><span>输出方式</span>
+                        <select class="b3-select" data-role="ai-output">
+                            <option value="append">追加 / 前置到目标笔记</option>
+                            <option value="insert">插入当前笔记光标处</option>
+                            <option value="new">生成新笔记</option>
+                            <option value="clipboard">仅复制到剪贴板</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="syfe-quickadd__grid">
+                    <label class="syfe-quickadd__field"><span>目标笔记路径（追加时）</span>
+                        <input class="b3-text-field" data-role="ai-path" value="${esc(visiblePath || prefs.targetPath || "")}" placeholder="/data/笔记.md，留空=当前笔记" />
+                    </label>
+                    <label class="syfe-quickadd__field"><span>新建目录 / 标题（新建时）</span>
+                        <input class="b3-text-field" data-role="ai-folder" value="${esc(prefs.newFolder || dirname(visiblePath) || "inbox")}" placeholder="inbox" />
+                    </label>
+                </div>
+                <div class="syfe-quickadd__grid">
+                    <label class="syfe-quickadd__field"><span>新建笔记标题（可选）</span>
+                        <input class="b3-text-field" data-role="ai-title" placeholder="留空按提示词自动命名" />
+                    </label>
+                    <label class="syfe-quickadd__field"><span>写入位置（追加时）</span>
+                        <select class="b3-select" data-role="ai-append-mode">
+                            <option value="append" ${prefs.appendMode !== "prepend" ? "selected" : ""}>追加到文末</option>
+                            <option value="prepend" ${prefs.appendMode === "prepend" ? "selected" : ""}>插入到正文开头</option>
+                        </select>
+                    </label>
+                </div>
+                <label class="syfe-quickadd__row"><span>系统提示词（可选）</span>
+                    <input class="b3-text-field fn__flex-1" data-role="ai-system" placeholder="留空使用默认笔记助手提示词，支持 {{DATE}} 等变量" />
+                </label>
+                <div class="syfe-quickadd__hint">使用模型管理里配置的默认对话模型；下方「内容」即提示词，支持 {{DATE}} / {{SELECTION}} / {{VALUE}} 等变量。总结/改写/续写会自动读取当前选区或笔记内容。</div>
+            </div>
+
             <div class="syfe-quickadd__panel" data-panel="macro" hidden>
                 <div class="syfe-quickadd__macrobar">
                     <label class="syfe-quickadd__row"><span>已保存</span>
@@ -1133,6 +1265,13 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
     const tplTitleEl = q<HTMLInputElement>('[data-role="tpl-title"]');
     const contentWrap = q<HTMLElement>('[data-role="content-wrap"]');
     const contentEl = q<HTMLTextAreaElement>('[data-role="content"]');
+    const aiActionEl = q<HTMLSelectElement>('[data-role="ai-action"]');
+    const aiOutputEl = q<HTMLSelectElement>('[data-role="ai-output"]');
+    const aiPathEl = q<HTMLInputElement>('[data-role="ai-path"]');
+    const aiFolderEl = q<HTMLInputElement>('[data-role="ai-folder"]');
+    const aiTitleEl = q<HTMLInputElement>('[data-role="ai-title"]');
+    const aiSystemEl = q<HTMLInputElement>('[data-role="ai-system"]');
+    const aiAppendModeEl = q<HTMLSelectElement>('[data-role="ai-append-mode"]');
     const statusEl = q<HTMLElement>('[data-role="status"]');
     const copyPreviewBtn = q<HTMLButtonElement>('[data-act="copy-preview"]');
 
@@ -1166,6 +1305,12 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
         });
         contentWrap.hidden = mode === "task" || mode === "template" || mode === "macro";
         copyPreviewBtn.hidden = mode === "task" || mode === "template" || mode === "macro";
+        const contentLabel = contentWrap.querySelector(".syfe-quickadd__label");
+        if (contentLabel) {
+            contentLabel.textContent = mode === "ai"
+                ? "AI 提示词（支持 {{DATE}} / {{TITLE}} / {{SELECTION}} / {{VALUE}} 等变量）"
+                : "内容（支持 {{DATE}} / {{TIME}} / {{TITLE}} / {{VALUE}} / {{VALUE:选项1,选项2}} / {{VDATE:名称,YYYY-MM-DD}} / {{RANDOM:1,10}} / {{SELECTION}} / {{CLIPBOARD}} / {{FILE:文件夹}} / {{FIELD:字段}} 与 |case:lower 等修饰符）";
+        }
     };
     root.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach(btn => {
         btn.addEventListener("click", () => {
@@ -1183,6 +1328,38 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
         statusEl.textContent = "处理中…";
         try {
             const today = todayKey();
+            if (mode === "ai") {
+                const aiAction = aiActionEl.value as QuickAddStep["aiAction"];
+                if (!contentEl.value.trim() && aiAction === "generate") {
+                    showMessage("先输入 AI 提示词", 3000, "info");
+                    statusEl.textContent = "";
+                    return;
+                }
+                const step: QuickAddStep = {
+                    id: newId("ai"),
+                    action: "ai",
+                    content: contentEl.value,
+                    systemPrompt: aiSystemEl.value.trim(),
+                    aiAction,
+                    aiOutput: aiOutputEl.value as QuickAddStep["aiOutput"],
+                    path: aiPathEl.value.trim(),
+                    folder: aiFolderEl.value.trim(),
+                    title: aiTitleEl.value.trim(),
+                    prepend: aiAppendModeEl.value === "prepend",
+                };
+                const res = await runQuickAddStep(plugin, step, prefs);
+                await savePrefs(plugin, {
+                    ...prefs,
+                    mode,
+                    targetPath: step.path || prefs.targetPath,
+                    newFolder: step.folder || prefs.newFolder,
+                    appendMode: step.prepend ? "prepend" : "append",
+                });
+                if (res.createdPath) openMarkdownTab(plugin, res.createdPath);
+                dialog.destroy();
+                showMessage(res.summary, 3500, "info");
+                return;
+            }
             if (mode === "template") {
                 const templatePath = tplSelectEl.value.trim();
                 const titleValue = tplTitleEl.value.trim();
@@ -1445,6 +1622,40 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 .concat((prefs.macros || []).map(m => `<option value="${esc(m.id)}" ${m.id === step.macroId ? "selected" : ""}>${esc(m.name)}</option>`));
             body.innerHTML = `<label class="syfe-quickadd__fieldblock"><span>要执行的宏（最多嵌套 3 层，禁止循环引用）</span>
                 <select class="b3-select" data-field="macroId">${macroOptions.join("")}</select></label>`;
+        } else if (step.action === "ai") {
+            body.innerHTML = `<label class="syfe-quickadd__fieldblock"><span>AI 动作</span>
+                    <select class="b3-select" data-field="aiAction">
+                        <option value="generate" ${step.aiAction === "generate" || !step.aiAction ? "selected" : ""}>自定义提示词生成</option>
+                        <option value="summarize" ${step.aiAction === "summarize" ? "selected" : ""}>总结当前笔记 / 选区</option>
+                        <option value="rewrite" ${step.aiAction === "rewrite" ? "selected" : ""}>改写当前选区 / 提示词</option>
+                        <option value="continue" ${step.aiAction === "continue" ? "selected" : ""}>续写当前笔记</option>
+                    </select></label>
+                <div class="syfe-quickadd__stepgrid">
+                    <label class="syfe-quickadd__fieldblock"><span>输出方式</span>
+                        <select class="b3-select" data-field="aiOutput">
+                            <option value="append" ${step.aiOutput === "append" || !step.aiOutput ? "selected" : ""}>追加 / 前置到目标笔记</option>
+                            <option value="insert" ${step.aiOutput === "insert" ? "selected" : ""}>插入当前笔记光标处</option>
+                            <option value="new" ${step.aiOutput === "new" ? "selected" : ""}>生成新笔记</option>
+                            <option value="clipboard" ${step.aiOutput === "clipboard" ? "selected" : ""}>仅复制到剪贴板</option>
+                        </select></label>
+                    <label class="syfe-quickadd__fieldblock"><span>写入位置（追加时）</span>
+                        <select class="b3-select" data-field="prepend">
+                            <option value="false" ${step.prepend ? "" : "selected"}>追加到文末</option>
+                            <option value="true" ${step.prepend ? "selected" : ""}>插入到正文开头</option>
+                        </select></label>
+                </div>
+                <div class="syfe-quickadd__stepgrid">
+                    <label class="syfe-quickadd__fieldblock"><span>目标笔记路径（追加时）</span>
+                        <input class="b3-text-field" data-field="path" value="${esc(step.path || "")}" placeholder="留空 = 当前笔记" /></label>
+                    <label class="syfe-quickadd__fieldblock"><span>新建目录 / 标题（新建时）</span>
+                        <input class="b3-text-field" data-field="folder" value="${esc(step.folder || "")}" placeholder="inbox" /></label>
+                </div>
+                <label class="syfe-quickadd__fieldblock"><span>新建笔记标题（可选）</span>
+                    <input class="b3-text-field" data-field="title" value="${esc(step.title || "")}" placeholder="留空按提示词自动命名" /></label>
+                <label class="syfe-quickadd__fieldblock"><span>系统提示词（可选）</span>
+                    <input class="b3-text-field" data-field="systemPrompt" value="${esc(step.systemPrompt || "")}" placeholder="留空使用默认笔记助手提示词" /></label>
+                <label class="syfe-quickadd__fieldblock"><span>提示词（支持 {{date}} / {{selection}} 等变量）</span>
+                    <textarea class="b3-text-field" data-field="content" rows="2">${esc(step.content || "")}</textarea></label>`;
         } else if (step.action === "task") {
             body.innerHTML = `<div class="syfe-quickadd__stepgrid">
                     <label class="syfe-quickadd__fieldblock"><span>任务标题</span>

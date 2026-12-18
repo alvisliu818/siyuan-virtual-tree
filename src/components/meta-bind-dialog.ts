@@ -8,6 +8,7 @@ import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab} from "../tabs/m
 import {splitFrontmatter} from "../utils/heading-tools";
 import {parseYamlSubset, stringifyYamlSubset, setAtPath} from "../utils/nested-yaml";
 import {
+    buildMetaBindButtonYaml,
     buildMetaBindInput,
     buildMetaBindView,
     coerceFieldValue,
@@ -70,6 +71,34 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
                     <button class="b3-button b3-button--outline" data-act="copy-snippet">复制声明</button>
                     <button class="b3-button" data-act="insert-snippet">插入到当前笔记</button>
                     <span class="syfe-metabind__status" data-role="buildstatus"></span>
+                </div>
+            </div>
+        <div class="syfe-metabind__builder">
+                <div class="syfe-metabind__label">新增按钮声明（meta-bind-button + 内联 BUTTON[id]）</div>
+                <div class="syfe-metabind__grid">
+                    <label class="syfe-metabind__field"><span>按钮 ID</span><input class="b3-text-field" data-role="btn-id" value="my-button" placeholder="my-button" /></label>
+                    <label class="syfe-metabind__field"><span>按钮文字</span><input class="b3-text-field" data-role="btn-label" value="执行" placeholder="执行" /></label>
+                    <label class="syfe-metabind__field"><span>样式</span><select class="b3-select" data-role="btn-style">
+                        <option value="default">default</option><option value="primary">primary</option>
+                        <option value="destructive">destructive</option><option value="plain">plain</option>
+                    </select></label>
+                    <label class="syfe-metabind__field"><span>动作类型</span><select class="b3-select" data-role="btn-action">
+                        <option value="command">执行命令 command</option>
+                        <option value="updateMetadata">更新属性 updateMetadata</option>
+                        <option value="insertIntoNote">插入到笔记 insertIntoNote</option>
+                        <option value="replaceInNote">替换行 replaceInNote</option>
+                        <option value="open">打开链接 open</option>
+                        <option value="createNote">新建笔记 createNote</option>
+                        <option value="replaceSelf">替换自身 replaceSelf</option>
+                        <option value="inlineJS">执行 JS inlineJS</option>
+                    </select></label>
+                    <label class="syfe-metabind__field"><span data-role="btn-arg-label">命令 ID</span><input class="b3-text-field" data-role="btn-arg" placeholder="命令 langKey / 名称" /></label>
+                    <label class="syfe-metabind__field"><span data-role="btn-val-label">值</span><input class="b3-text-field" data-role="btn-val" placeholder="" /></label>
+                </div>
+                <div class="syfe-metabind__actions">
+                    <button class="b3-button b3-button--outline" data-act="copy-button-snippet">复制按钮声明</button>
+                    <button class="b3-button" data-act="insert-button-snippet">插入按钮到当前笔记</button>
+                    <span class="syfe-metabind__status" data-role="buttonstatus"></span>
                 </div>
             </div>
         </div>`,
@@ -491,6 +520,73 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
             }
         } catch (e) {
             buildStatusEl.textContent = (e as Error)?.message || String(e);
+        }
+    });
+
+    // ===== 按钮声明生成器 =====
+    const btnIdEl = q<HTMLInputElement>('[data-role="btn-id"]');
+    const btnLabelEl = q<HTMLInputElement>('[data-role="btn-label"]');
+    const btnStyleEl = q<HTMLSelectElement>('[data-role="btn-style"]');
+    const btnActionEl = q<HTMLSelectElement>('[data-role="btn-action"]');
+    const btnArgLabel = q<HTMLElement>('[data-role="btn-arg-label"]');
+    const btnArgEl = q<HTMLInputElement>('[data-role="btn-arg"]');
+    const btnValLabel = q<HTMLElement>('[data-role="btn-val-label"]');
+    const btnValEl = q<HTMLInputElement>('[data-role="btn-val"]');
+    const btnStatusEl = q<HTMLElement>('[data-role="buttonstatus"]');
+    const refreshButtonAction = () => {
+        const action = btnActionEl.value;
+        const configs: Record<string, [string, string, boolean, string, string, boolean]> = {
+            command: ["命令 ID", "命令 langKey / 名称", true, "值", "", false],
+            updateMetadata: ["属性名 / bindTarget", "status 或 {status}", true, "写入值", "true / 文本 / JSON", true],
+            insertIntoNote: ["插入行号（0=末尾）", "0", true, "插入内容", "要插入的文本", true],
+            replaceInNote: ["起止行 from,to", "1,1", true, "替换内容", "替换文本", true],
+            open: ["链接 / 笔记路径", "https://... 或 /data/笔记.md", true, "值", "", false],
+            createNote: ["文件名", "新笔记名", true, "保存目录（可选）", "inbox", true],
+            replaceSelf: ["替换文本", "替换按钮的文本", true, "值", "", false],
+            inlineJS: ["参数 JSON（可选）", "{}", true, "JS 代码", "return 1", true],
+        };
+        const cfg = configs[action] || configs.command;
+        btnArgLabel.textContent = cfg[0];
+        btnArgEl.placeholder = cfg[1];
+        btnArgEl.disabled = !cfg[2];
+        btnValLabel.textContent = cfg[3];
+        btnValEl.placeholder = cfg[4];
+        btnValEl.disabled = !cfg[5];
+    };
+    btnActionEl.addEventListener("change", refreshButtonAction);
+    refreshButtonAction();
+    const buildButtonSnippet = (): string => buildMetaBindButtonYaml({
+        id: btnIdEl.value.trim(),
+        label: btnLabelEl.value.trim(),
+        style: btnStyleEl.value as any,
+        action: btnActionEl.value,
+        arg: btnArgEl.value.trim(),
+        value: btnValEl.value,
+        folderPath: btnActionEl.value === "createNote" ? btnValEl.value.trim() : undefined,
+    });
+    q<HTMLButtonElement>('[data-act="copy-button-snippet"]').addEventListener("click", async () => {
+        try {
+            const snippet = buildButtonSnippet();
+            await navigator.clipboard.writeText(snippet);
+            btnStatusEl.textContent = `已复制按钮声明（含 BUTTON[${btnIdEl.value.trim() || "my-button"}]）`;
+        } catch (e) {
+            btnStatusEl.textContent = (e as Error)?.message || String(e);
+        }
+    });
+    q<HTMLButtonElement>('[data-act="insert-button-snippet"]').addEventListener("click", () => {
+        try {
+            const snippet = buildButtonSnippet();
+            if (insertMarkdownIntoVisibleTab(plugin, `${snippet}\n`)) {
+                btnStatusEl.textContent = "已插入按钮声明与内联按钮";
+                const latest = getVisibleMarkdownContent(plugin);
+                if (latest?.text) loadText(latest.text);
+            } else {
+                void navigator.clipboard.writeText(snippet).then(() => {
+                    btnStatusEl.textContent = "没有可见 Markdown 页签，已复制按钮声明";
+                });
+            }
+        } catch (e) {
+            btnStatusEl.textContent = (e as Error)?.message || String(e);
         }
     });
 
