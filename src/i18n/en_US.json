@@ -342,6 +342,7 @@
   "annotationReanchorNone": "Only text annotations can be re-anchored (use Re-capture for regions)",
   "openDaemonPanel": "Background service",
   "openAttachmentManager": "Attachment Manager",
+  "organizeMarkdownAttachments": "Organize Current Markdown Attachments",
   "dialogToTab": "Move current dialog to a tab",
   "dialogToWindow": "Open current dialog in a window",
   "openMaintenanceCenter": "Maintenance Center",
