@@ -1,71 +1,388 @@
-// 未链接文件：扫描挂载根下没有被任何 Markdown 链接/wikilink 引用到的文件。
-// 行为对齐 Obsidian find-unlinked-files 的核心用途，结果可直接点开。
+// find-unlinked-files 完整面板：未链接文件 / 失效链接 / 空文件 / 空目录 / 忽略与输出设置。
+// 扫描复用统一遍历，不依赖 Obsidian；可打开、创建缺失文件、写报告、删除到回收站、归档保留原路径。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {findUnlinkedFiles, type UnlinkedFile} from "../utils/backlink";
 import {openFileTab} from "../tabs/editor-tab";
+import {
+    archiveOrphanPaths,
+    createMissingFileFromLink,
+    deleteOrphanPaths,
+    formatSize,
+    loadOrphanSettings,
+    saveOrphanSettings,
+    scanOrphanFiles,
+    writeOrphanReport,
+    type BrokenLinkItem,
+    type EmptyFolderItem,
+    type OrphanFileItem,
+    type OrphanScanResult,
+    type OrphanSettings,
+} from "../utils/unlinked-files";
 
-export function openUnlinkedFilesDialog(plugin: Plugin): void {
+export type UnlinkedFilesTab = "orphan" | "broken" | "emptyFiles" | "emptyFolders" | "settings";
+type SelectTab = Exclude<UnlinkedFilesTab, "settings">;
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: UnlinkedFilesTab; roots?: string[]}): void {
+    let settings: OrphanSettings = loadOrphanSettings();
+    let result: OrphanScanResult | null = null;
+    let activeTab: UnlinkedFilesTab = opts?.initialTab || "orphan";
+    let scanning = false;
+    const selected: Record<SelectTab, Set<string>> = {
+        orphan: new Set<string>(),
+        broken: new Set<string>(),
+        emptyFiles: new Set<string>(),
+        emptyFolders: new Set<string>(),
+    };
+
     const dialog = new Dialog({
-        title: "未链接文件",
+        title: "未链接文件与清理",
         content: `<div class="b3-dialog__content syfe-orphan">
-            <div class="syfe-orphan__hint">扫描挂载根下的 Markdown，列出没有被其他文件用 wikilink/相对链接引用过的文件。扫描上限 5000 个文件；可在设置里调整反向链接扫描范围。</div>
-            <div class="syfe-orphan__actions">
-                <button class="b3-button b3-button--text" id="syfe-orphan-scan">重新扫描</button>
-                <span class="syfe-orphan__status" id="syfe-orphan-status"></span>
+            <div class="syfe-orphan__tabs" id="syfe-orphan-tabs">
+                <button class="b3-button b3-button--text syfe-orphan__tab" data-tab="orphan">未链接文件</button>
+                <button class="b3-button b3-button--text syfe-orphan__tab" data-tab="broken">失效链接</button>
+                <button class="b3-button b3-button--text syfe-orphan__tab" data-tab="emptyFiles">空文件</button>
+                <button class="b3-button b3-button--text syfe-orphan__tab" data-tab="emptyFolders">空目录</button>
+                <button class="b3-button b3-button--text syfe-orphan__tab" data-tab="settings">设置</button>
             </div>
+            <div class="syfe-orphan__hint" id="syfe-orphan-hint">扫描挂载根下没有被其他文件引用的文件、失效链接、空文件与空目录。可在「设置」配置忽略规则、输出文件名、归档目录与按类型删除/归档白名单。</div>
+            <div class="syfe-orphan__actions" id="syfe-orphan-actions"></div>
             <div class="syfe-orphan__list" id="syfe-orphan-list"></div>
+            <div class="syfe-orphan__settings" id="syfe-orphan-settings" style="display:none"></div>
         </div>`,
-        width: "720px",
-        height: "560px",
+        width: "860px",
+        height: "660px",
     });
-    const listEl = dialog.element.querySelector("#syfe-orphan-list") as HTMLElement;
-    const statusEl = dialog.element.querySelector("#syfe-orphan-status") as HTMLElement;
-    const scanBtn = dialog.element.querySelector("#syfe-orphan-scan") as HTMLButtonElement;
 
-    const render = (items: UnlinkedFile[]) => {
-        listEl.innerHTML = "";
-        if (!items.length) {
-            listEl.innerHTML = `<div class="syfe-orphan__empty">没有未链接文件（或挂载根为空）</div>`;
+    const tabsEl = dialog.element.querySelector("#syfe-orphan-tabs") as HTMLElement;
+    const actionsEl = dialog.element.querySelector("#syfe-orphan-actions") as HTMLElement;
+    const listEl = dialog.element.querySelector("#syfe-orphan-list") as HTMLElement;
+    const settingsEl = dialog.element.querySelector("#syfe-orphan-settings") as HTMLElement;
+    const hintEl = dialog.element.querySelector("#syfe-orphan-hint") as HTMLElement;
+
+    const updateTabButtons = () => {
+        const r = result;
+        const labels: Record<UnlinkedFilesTab, string> = {
+            orphan: `未链接文件${r ? ` (${r.files.length})` : ""}`,
+            broken: `失效链接${r ? ` (${r.broken.length})` : ""}`,
+            emptyFiles: `空文件${r ? ` (${r.emptyFiles.length})` : ""}`,
+            emptyFolders: `空目录${r ? ` (${r.emptyFolders.length})` : ""}`,
+            settings: "设置",
+        };
+        tabsEl.querySelectorAll<HTMLButtonElement>(".syfe-orphan__tab").forEach(btn => {
+            const id = btn.dataset.tab as UnlinkedFilesTab;
+            btn.textContent = labels[id];
+            btn.classList.toggle("is-active", id === activeTab);
+        });
+    };
+
+    const button = (id: string, label: string, cls = "b3-button b3-button--outline"): HTMLButtonElement => {
+        const btn = document.createElement("button");
+        btn.id = id;
+        btn.className = cls;
+        btn.textContent = label;
+        return btn;
+    };
+
+    const renderSettings = () => {
+        const s = settings;
+        settingsEl.innerHTML = `
+            <div class="syfe-orphan__settings-grid">
+                <label class="syfe-orphan__field"><span>输出文件名（相对首个扫描根；或以 / 开头）</span>
+                    <input class="b3-text-field" id="syfe-orphan-set-output" value="${esc(s.outputFile)}"></label>
+                <label class="syfe-orphan__field"><span>未链接排序</span>
+                    <select class="b3-select" id="syfe-orphan-set-sort">
+                        <option value="name"${s.sortBy === "name" ? " selected" : ""}>按路径字母</option>
+                        <option value="size"${s.sortBy === "size" ? " selected" : ""}>按文件大小（大→小）</option>
+                    </select></label>
+                <label class="syfe-orphan__field syfe-orphan__field--wide"><span>忽略文件（每行/逗号一条，支持路径片段、* 通配、/正则/）</span>
+                    <textarea class="b3-text-field fn__block" id="syfe-orphan-set-files" rows="2" spellcheck="false">${esc(s.ignoreFiles)}</textarea></label>
+                <label class="syfe-orphan__field syfe-orphan__field--wide"><span>忽略目录（每行/逗号一条，支持相对路径、* 通配、/正则/）</span>
+                    <textarea class="b3-text-field fn__block" id="syfe-orphan-set-dirs" rows="2" spellcheck="false">${esc(s.ignoreDirs)}</textarea></label>
+                <label class="syfe-orphan__field"><span>忽略标签（逗号/换行分隔；含任一标签的文件不列入未链接）</span>
+                    <textarea class="b3-text-field fn__block" id="syfe-orphan-set-tags" rows="2" spellcheck="false">${esc(s.ignoreTags)}</textarea></label>
+                <label class="syfe-orphan__field"><span>忽略链接到这些文件（每行一个文件名/路径；链接到它们的文件不计入未链接）</span>
+                    <textarea class="b3-text-field fn__block" id="syfe-orphan-set-linkedto" rows="2" spellcheck="false">${esc(s.ignoreLinkedTo)}</textarea></label>
+                <label class="syfe-orphan__field"><span>忽略文件类型（扩展名，每行/逗号一个，如 .pdf）</span>
+                    <input class="b3-text-field" id="syfe-orphan-set-exts" value="${esc(s.ignoreExts)}"></label>
+                <label class="syfe-orphan__field"><span>归档目录（相对首个扫描根；保留原相对路径）</span>
+                    <input class="b3-text-field" id="syfe-orphan-set-archive" value="${esc(s.archiveFolder)}"></label>
+                <label class="syfe-orphan__field"><span>允许删除的扩展名（留空=全部；每行/逗号一个）</span>
+                    <input class="b3-text-field" id="syfe-orphan-set-delete-exts" value="${esc(s.deleteExts)}"></label>
+                <label class="syfe-orphan__field"><span>允许归档的扩展名（留空=全部；每行/逗号一个）</span>
+                    <input class="b3-text-field" id="syfe-orphan-set-archive-exts" value="${esc(s.archiveExts)}"></label>
+            </div>
+            <div class="syfe-orphan__actions">
+                <button class="b3-button" id="syfe-orphan-settings-save">保存设置并重新扫描</button>
+                <span class="syfe-orphan__status" id="syfe-orphan-settings-status"></span>
+            </div>`;
+        settingsEl.querySelector("#syfe-orphan-settings-save")?.addEventListener("click", () => {
+            const val = (id: string) => (settingsEl.querySelector(`#${id}`) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement)?.value || "";
+            settings = saveOrphanSettings({
+                ...settings,
+                outputFile: val("syfe-orphan-set-output"),
+                sortBy: (val("syfe-orphan-set-sort") === "size" ? "size" : "name"),
+                ignoreFiles: val("syfe-orphan-set-files"),
+                ignoreDirs: val("syfe-orphan-set-dirs"),
+                ignoreTags: val("syfe-orphan-set-tags"),
+                ignoreLinkedTo: val("syfe-orphan-set-linkedto"),
+                ignoreExts: val("syfe-orphan-set-exts"),
+                archiveFolder: val("syfe-orphan-set-archive"),
+                deleteExts: val("syfe-orphan-set-delete-exts"),
+                archiveExts: val("syfe-orphan-set-archive-exts"),
+            });
+            showMessage("未链接文件设置已保存", 2000, "info");
+            void scan();
+        });
+    };
+
+    const renderList = () => {
+        updateTabButtons();
+        if (activeTab === "settings") {
+            settingsEl.style.display = "";
+            listEl.style.display = "none";
+            actionsEl.innerHTML = "";
+            actionsEl.style.display = "none";
+            hintEl.textContent = "设置保存在本机浏览器 localStorage；输出文件、归档目录与按类型删除/归档白名单同样生效。";
             return;
         }
+        settingsEl.style.display = "none";
+        listEl.style.display = "";
+        actionsEl.style.display = "";
+        hintEl.textContent = "扫描挂载根下没有被其他文件用 wikilink/相对链接引用过的文件、失效链接、空文件与空目录；结果可直接勾选后处理。";
+
+        actionsEl.innerHTML = "";
+        const scanBtn = button("syfe-orphan-scan", scanning ? "扫描中…" : "重新扫描");
+        scanBtn.disabled = scanning;
+        scanBtn.addEventListener("click", () => void scan());
+        actionsEl.appendChild(scanBtn);
+
+        const status = document.createElement("span");
+        status.className = "syfe-orphan__status";
+        status.id = "syfe-orphan-status";
+        if (!result) status.textContent = scanning ? "扫描中…" : "";
+        else status.textContent = `扫描 ${result.scannedFiles} 文件 / ${result.scannedDirs} 目录${result.truncated ? "（已截断）" : ""}`;
+        actionsEl.appendChild(status);
+
+        if (activeTab === "orphan") {
+            const reportBtn = button("syfe-orphan-report", "写入报告文件");
+            reportBtn.disabled = !result;
+            reportBtn.addEventListener("click", () => void writeReport());
+            const archiveBtn = button("syfe-orphan-archive", "归档所选");
+            archiveBtn.disabled = !result || selected.orphan.size === 0;
+            archiveBtn.addEventListener("click", () => void archiveSelected());
+            const delBtn = button("syfe-orphan-delete", "删除所选", "b3-button b3-button--error");
+            delBtn.disabled = !result || selected.orphan.size === 0;
+            delBtn.addEventListener("click", () => void deleteSelected("orphan"));
+            actionsEl.append(reportBtn, archiveBtn, delBtn);
+        } else if (activeTab === "broken") {
+            const createBtn = button("syfe-orphan-create", "创建所选缺失文件");
+            createBtn.disabled = !result || selected.broken.size === 0;
+            createBtn.addEventListener("click", () => void createSelectedBroken());
+            actionsEl.append(createBtn);
+        } else if (activeTab === "emptyFiles") {
+            const delBtn = button("syfe-orphan-delete-empty", "删除所选空文件", "b3-button b3-button--error");
+            delBtn.disabled = !result || selected.emptyFiles.size === 0;
+            delBtn.addEventListener("click", () => void deleteSelected("emptyFiles"));
+            actionsEl.append(delBtn);
+        } else if (activeTab === "emptyFolders") {
+            const delBtn = button("syfe-orphan-delete-empty-dirs", "删除所选空目录", "b3-button b3-button--error");
+            delBtn.disabled = !result || selected.emptyFolders.size === 0;
+            delBtn.addEventListener("click", () => void deleteSelected("emptyFolders"));
+            actionsEl.append(delBtn);
+        }
+
+        listEl.innerHTML = "";
+        if (!result) {
+            listEl.innerHTML = `<div class="syfe-orphan__empty">${scanning ? "正在扫描挂载根…" : "点击「重新扫描」开始检查"}</div>`;
+            return;
+        }
+        const items = itemsForTab(activeTab as SelectTab);
+        const tab = activeTab as SelectTab;
+        if (!items.length) {
+            listEl.innerHTML = `<div class="syfe-orphan__empty">当前分类没有条目</div>`;
+            return;
+        }
+        const selectAll = document.createElement("label");
+        selectAll.className = "syfe-orphan__selectall";
+        const selectAllCb = document.createElement("input");
+        selectAllCb.type = "checkbox";
+        selectAllCb.checked = items.every(it => selected[tab].has(it.key));
+        selectAllCb.addEventListener("change", () => {
+            if (selectAllCb.checked) items.forEach(it => selected[tab].add(it.key));
+            else selected[tab].clear();
+            renderList();
+        });
+        selectAll.append(selectAllCb, document.createTextNode(" 全选本页"));
+        listEl.appendChild(selectAll);
+
         for (const item of items) {
             const row = document.createElement("div");
             row.className = "syfe-orphan__item";
-            row.title = item.path;
+            row.dataset.key = item.key;
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.checked = selected[tab].has(item.key);
+            cb.addEventListener("change", () => {
+                if (cb.checked) selected[tab].add(item.key);
+                else selected[tab].delete(item.key);
+                renderList();
+            });
+            row.appendChild(cb);
             const name = document.createElement("span");
             name.className = "syfe-orphan__name";
-            name.textContent = item.name;
+            name.textContent = item.title;
+            name.title = item.title;
             const path = document.createElement("span");
             path.className = "syfe-orphan__path";
-            path.textContent = item.path;
-            const open = document.createElement("button");
-            open.className = "b3-button b3-button--text";
-            open.textContent = "打开";
-            open.addEventListener("click", () => {
-                openFileTab(plugin as any, item.path);
-                dialog.destroy();
-            });
-            row.append(name, path, open);
+            path.textContent = item.meta;
+            path.title = item.meta;
+            row.append(name, path);
+            for (const action of item.actions || []) {
+                const btn = document.createElement("button");
+                btn.className = "b3-button b3-button--text";
+                btn.textContent = action.label;
+                btn.addEventListener("click", action.run);
+                row.appendChild(btn);
+            }
             listEl.appendChild(row);
         }
     };
-    const scan = async () => {
-        scanBtn.disabled = true;
-        statusEl.textContent = "扫描中…";
-        listEl.innerHTML = `<div class="syfe-orphan__empty">正在扫描挂载根…</div>`;
+
+    type TabItem = {
+        key: string;
+        title: string;
+        meta: string;
+        actions?: {label: string; run: () => void}[];
+    };
+
+    const itemsForTab = (tab: UnlinkedFilesTab): TabItem[] => {
+        if (!result) return [];
+        if (tab === "orphan") {
+            return result.files.map((f: OrphanFileItem) => ({
+                key: f.path,
+                title: f.name,
+                meta: `${f.path} · ${formatSize(f.size)}`,
+                actions: [{label: "打开", run: () => { openFileTab(plugin as any, f.path); dialog.destroy(); }}],
+            }));
+        }
+        if (tab === "broken") {
+            return result.broken.map((b: BrokenLinkItem) => ({
+                key: b.id,
+                title: `${b.kind === "wiki" ? "[[双链]]" : "Markdown 链接"} → ${b.target}`,
+                meta: `${b.sourcePath}:${b.line} · 将创建 ${b.resolvedPath}`,
+                actions: [{label: "打开来源", run: () => { openFileTab(plugin as any, b.sourcePath); dialog.destroy(); }}],
+            }));
+        }
+        if (tab === "emptyFiles") {
+            return result.emptyFiles.map((f: OrphanFileItem) => ({
+                key: f.path,
+                title: f.name,
+                meta: `${f.path} · ${formatSize(f.size)}`,
+                actions: [{label: "打开", run: () => { openFileTab(plugin as any, f.path); dialog.destroy(); }}],
+            }));
+        }
+        if (tab === "emptyFolders") {
+            return result.emptyFolders.map((d: EmptyFolderItem) => ({
+                key: d.path,
+                title: d.name,
+                meta: d.path,
+            }));
+        }
+        return [];
+    };
+
+    const writeReport = async () => {
+        if (!result) return;
         try {
-            const items = await findUnlinkedFiles();
-            statusEl.textContent = `共 ${items.length} 个未链接文件`;
-            render(items);
+            const target = await writeOrphanReport(result, settings);
+            showMessage(`报告已写入：${target}`, 3000, "info");
         } catch (e) {
-            statusEl.textContent = `扫描失败：${(e as Error)?.message || e}`;
-            listEl.innerHTML = "";
-            showMessage(statusEl.textContent, 4000, "error");
-        } finally {
-            scanBtn.disabled = false;
+            showMessage(`写入报告失败：${(e as Error)?.message || e}`, 4000, "error");
         }
     };
-    scanBtn.addEventListener("click", () => void scan());
+
+    const scan = async () => {
+        if (scanning) return;
+        scanning = true;
+        selected.orphan.clear();
+        selected.broken.clear();
+        selected.emptyFiles.clear();
+        selected.emptyFolders.clear();
+        renderList();
+        try {
+            result = await scanOrphanFiles({
+                roots: opts?.roots,
+                settings,
+                maxFiles: opts?.roots ? 2000 : 5000,
+            });
+            scanning = false;
+            renderList();
+        } catch (e) {
+            scanning = false;
+            renderList();
+            const status = dialog.element.querySelector("#syfe-orphan-status") as HTMLElement | null;
+            if (status) status.textContent = `扫描失败：${(e as Error)?.message || e}`;
+            showMessage((e as Error)?.message || String(e), 4000, "error");
+        }
+    };
+
+    const archiveSelected = async () => {
+        if (!result || !selected.orphan.size) return;
+        if (!window.confirm(`确定归档所选 ${selected.orphan.size} 个文件到「${settings.archiveFolder}」？`)) return;
+        const items = result.files.filter(f => selected.orphan.has(f.path)).map(f => ({path: f.path, isDir: false}));
+        const res = await archiveOrphanPaths(items, settings, result.roots);
+        if (res.failed.length) showMessage(`已归档 ${res.archived.length} 个，失败 ${res.failed.length} 个：${res.failed[0].error}`, 5000, "error");
+        else showMessage(`已归档 ${res.archived.length} 个文件`, 2500, "info");
+        await scan();
+    };
+
+    const deleteSelected = async (tab: "orphan" | "emptyFiles" | "emptyFolders") => {
+        if (!result) return;
+        const keys = selected[tab];
+        if (!keys.size) return;
+        if (!window.confirm(`确定把所选 ${keys.size} 项移入回收站？`)) return;
+        let items: {path: string; isDir?: boolean}[] = [];
+        if (tab === "orphan") items = result.files.filter(f => keys.has(f.path)).map(f => ({path: f.path, isDir: false}));
+        else if (tab === "emptyFiles") items = result.emptyFiles.filter(f => keys.has(f.path)).map(f => ({path: f.path, isDir: false}));
+        else items = result.emptyFolders.filter(d => keys.has(d.path)).map(d => ({path: d.path, isDir: true}));
+        const res = await deleteOrphanPaths(items, settings);
+        if (res.failed.length) showMessage(`已删除 ${res.deleted.length} 项，失败 ${res.failed.length} 项：${res.failed[0].error}`, 5000, "error");
+        else showMessage(`已移入回收站 ${res.deleted.length} 项`, 2500, "info");
+        await scan();
+    };
+
+    const createSelectedBroken = async () => {
+        if (!result) return;
+        const items = result.broken.filter(b => selected.broken.has(b.id));
+        if (!items.length) return;
+        if (!window.confirm(`确定为 ${items.length} 条失效链接创建缺失文件？`)) return;
+        let ok = 0;
+        const fails: string[] = [];
+        for (const item of items) {
+            try {
+                await createMissingFileFromLink(item);
+                ok++;
+            } catch (e) {
+                fails.push(`${item.target}: ${(e as Error)?.message || e}`);
+            }
+        }
+        if (fails.length) showMessage(`已创建 ${ok} 个，失败 ${fails.length} 个：${fails[0]}`, 5000, "error");
+        else showMessage(`已创建 ${ok} 个缺失文件`, 2500, "info");
+        await scan();
+    };
+
+    tabsEl.querySelectorAll<HTMLButtonElement>(".syfe-orphan__tab").forEach(btn => {
+        btn.addEventListener("click", () => {
+            activeTab = (btn.dataset.tab as UnlinkedFilesTab) || "orphan";
+            renderList();
+        });
+    });
+
+    renderSettings();
+    renderList();
     void scan();
 }

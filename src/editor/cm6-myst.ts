@@ -12,6 +12,24 @@ import {ensureVditorCSS, VDITOR_CDN} from "../utils/vditor-assets";
 const OPENING = /^ {0,3}(`{3,}|:{3,})\{([a-zA-Z][\w-]*)\}(?:[ \t]+(.*))?[ \t]*$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
+let rawResizeInstalled = false;
+function ensureRawFrameResizeListener(): void {
+    if (rawResizeInstalled || typeof window === "undefined") return;
+    rawResizeInstalled = true;
+    window.addEventListener("message", (event: MessageEvent) => {
+        const data = event.data;
+        if (!data || typeof data !== "object" || data.type !== "syfe-myst-raw-height") return;
+        const height = Number(data.height);
+        if (!Number.isFinite(height) || height <= 0) return;
+        const frames = document.querySelectorAll<HTMLIFrameElement>("iframe.syfe-myst-raw-frame[data-syfe-myst-raw='1']");
+        for (const frame of Array.from(frames)) {
+            if (frame.contentWindow !== event.source) continue;
+            frame.style.height = `${Math.min(900, Math.max(60, Math.ceil(height) + 2))}px`;
+            break;
+        }
+    });
+}
+
 interface MystBlockRange {
     from: number;
     to: number;
@@ -106,6 +124,7 @@ class MystDirectiveWidget extends WidgetType {
     }
 
     toDOM(view: EditorView): HTMLElement {
+        ensureRawFrameResizeListener();
         const wrap = document.createElement("div");
         wrap.className = "syfe-myst";
         wrap.contentEditable = "false";

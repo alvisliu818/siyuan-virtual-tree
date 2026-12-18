@@ -120,7 +120,7 @@ import {
 } from "./tabs/dialog-host-tab";
 // 自定义快捷键:录入(hotkeyFromEvent)+ 规范化/显示
 import {normalizeHotkeyText, formatHotkey, hotkeyFromEvent} from "./utils/hotkey";
-import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile, createDocWithMd} from "./api/file";
+import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile, createDocWithMd, mkdir} from "./api/file";
 import {basename} from "./utils/path";
 import {isMobileFrontend} from "./utils/platform";
 import {disposeScreenAwake, getScreenAwakeMode, initScreenAwake, setManualScreenAwake} from "./utils/screen-awake";
@@ -245,13 +245,16 @@ import {runStartupMacros, syncMacroCommands} from "./utils/commander-macros";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openDevicePushDialog} from "./components/device-push-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
+import {scanOrphanFiles, type OrphanSettings} from "./utils/unlinked-files";
+import {parseStyleSettingsCss} from "./utils/style-settings-scan";
 import {openUnusedAttachmentsDialog} from "./components/unused-attachments-dialog";
 import {openSafeRenameDialog} from "./components/safe-rename-dialog";
 import {openEmptyDirsDialog} from "./components/empty-dirs-dialog";
 import {openVaultLintDialog} from "./components/vault-lint-dialog";
 import {openTriageDialog} from "./components/triage-dialog";
 import {openLinkConvertDialog} from "./components/link-convert-dialog";
-import {openDrawioDialog} from "./components/drawio-dialog";
+import {openDrawioDialog, openDrawioFilePreview} from "./components/drawio-dialog";
+import {EMPTY_DRAWIO_XML, exportDrawioPng, exportDrawioSvg} from "./utils/drawio";
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
 import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
@@ -394,7 +397,7 @@ import {stopPythonLanguageServer, maybeRestartForInterpreterChange} from "./util
 // vditor 会用自己的 lute 覆写 window.Lute,使思源之后新建的文档编辑器全部失效。
 // 必须在任何 vditor 实例被创建之前装好守卫 —— 所以放在顶层 import 里(模块求值顺序)。
 import {installLuteGuard} from "./utils/lute-guard";
-import {refreshAllExpanded} from "./components/file-tree";
+import {refreshAllExpanded, promptDialog} from "./components/file-tree";
 import {refreshAllTabIcons} from "./utils/tab-icon";
 import {destroyCodeRender, initCodeRender, buildCodeRenderSettingPages} from "./code-render";
 import {applyFakeDocBreadcrumb, destroyFakeDocBreadcrumb, getFakeDocBreadcrumbDefaultSettings, getFakeDocBreadcrumbSettings, saveFakeDocBreadcrumbSettings} from "./fake-doc-breadcrumb";
@@ -1707,6 +1710,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openUnlinkedFiles",
             hotkey: "",
             callback: () => openUnlinkedFilesDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openUnlinkedFilesBroken",
+            hotkey: "",
+            callback: () => openUnlinkedFilesDialog(this as any, {initialTab: "broken"}),
+        });
+        this.addCommand({
+            langKey: "openUnlinkedFilesEmpty",
+            hotkey: "",
+            callback: () => openUnlinkedFilesDialog(this as any, {initialTab: "emptyFiles"}),
+        });
+        this.addCommand({
+            langKey: "openUnlinkedFilesEmptyDirs",
+            hotkey: "",
+            callback: () => openUnlinkedFilesDialog(this as any, {initialTab: "emptyFolders"}),
+        });
+        this.addCommand({
+            langKey: "createDrawioDiagram",
+            hotkey: "",
+            callback: () => void this.createDrawioDiagram(),
         });
         this.addCommand({
             langKey: "openUnusedAttachments",
@@ -3863,8 +3886,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openCssSnippetsDialog(this as any);
     }
 
-    openUnlinkedFiles(): void {
-        openUnlinkedFilesDialog(this as any);
+    openUnlinkedFiles(opts?: {initialTab?: "orphan" | "broken" | "emptyFiles" | "emptyFolders" | "settings"; roots?: string[]}): void {
+        openUnlinkedFilesDialog(this as any, opts);
+    }
+
+    scanUnlinkedFiles(opts?: {roots?: string[]; maxFiles?: number; maxDirs?: number; settings?: OrphanSettings}) {
+        return scanOrphanFiles(opts);
+    }
+
+    parseCssStyleSettings(css: string, sourceName = "测试片段") {
+        return parseStyleSettingsCss(css, sourceName);
     }
 
     openBrokenLinks(): void {
@@ -4201,6 +4232,49 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 文件树/脚本用:用 Draw.io 打开 .drawio/.dio
     openDrawio(path: string): void {
         openDrawioDialog(path);
+    }
+
+    // 文件树/脚本用:离线交互预览 Draw.io（支持 #Page-Name 锚点）
+    openDrawioPreview(path: string, pageAnchor?: string): void {
+        openDrawioFilePreview(path, pageAnchor);
+    }
+
+    // 脚本/命令用:导出 .drawio 为 SVG/PNG，返回生成的文件路径
+    exportDrawioSvg(path: string, pageIndex?: number): Promise<string[]> {
+        return exportDrawioSvg(path, pageIndex);
+    }
+
+    exportDrawioPng(path: string, pageIndex?: number): Promise<string[]> {
+        return exportDrawioPng(path, pageIndex);
+    }
+
+    // 命令用:在 data 根目录新建 .drawio 并打开在线编辑器
+    async createDrawioDiagram(rawName?: string): Promise<string | null> {
+        let raw = rawName;
+        if (raw === undefined) {
+            raw = await promptDialog("新建 Draw.io 图表（文件名或相对路径）", "diagram.drawio") ?? undefined;
+        }
+        if (raw === undefined || raw === null) return null;
+        let name = String(raw || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!name) name = "diagram.drawio";
+        if (!/\.(drawio|dio)$/i.test(name)) name += ".drawio";
+        const path = `/data/${name}`;
+        const dir = path.slice(0, path.lastIndexOf("/"));
+        if (dir) {
+            try {
+                await mkdir(dir);
+            } catch {
+                // 目录已存在
+            }
+        }
+        await writeFile(path, EMPTY_DRAWIO_XML);
+        try {
+            window.dispatchEvent(new CustomEvent("syfe-files-changed"));
+        } catch {
+            // ignore
+        }
+        openDrawioDialog(path);
+        return path;
     }
 
     // 命令/脚本用:打开内置网页浏览器,可带起始网址

@@ -1,23 +1,69 @@
-// Draw.io 集成(drawio 模块的最小可用版)
-// 通过 embed.diagrams.net 的 postMessage 协议打开/回写 .drawio XML,不打包 drawio 本体。
-// 保存仍写原文件;网络不可用时只显示加载失败提示,不影响文件。
+// Draw.io 集成：
+// 1) 在线编辑器（embed.diagrams.net postMessage）打开/写回 .drawio，也支持编辑代码块内联 XML；
+// 2) 离线交互预览：多页切换、缩放、平移、适应窗口、全屏、导出 SVG/PNG。
 import {Dialog, showMessage} from "siyuan";
 import {readTextFile, writeFile} from "../api/file";
 import {basename} from "../utils/path";
+import {
+    EMPTY_DRAWIO_XML,
+    exportDrawioPng,
+    exportDrawioSvg,
+    findDrawioPageIndex,
+    parseDrawioXml,
+    renderDrawioPageSVG,
+    type DrawioSvgResult,
+} from "../utils/drawio";
 
 const EMBED_URL = "https://embed.diagrams.net/?embed=1&proto=json&spin=1&libraries=1&noSaveBtn=0&noExitBtn=1&lang=zh";
 const ALLOWED_ORIGINS = new Set(["https://embed.diagrams.net", "https://www.drawio.com", "https://app.diagrams.net"]);
 
-function emptyXml(): string {
-    return `<mxfile host="siyuan-virtual-tree"><diagram id="page-1" name="Page-1"><mxGraphModel dx="800" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="827" pageHeight="1169" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel></diagram></mxfile>`;
+function esc(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+/** 在线 Draw.io 编辑器：写回指定文件。 */
 export function openDrawioDialog(path: string): void {
-    const dialog = new Dialog({
+    openDrawioEditor({
         title: `Draw.io：${basename(path)}`,
+        load: async () => {
+            let xml = "";
+            try {
+                xml = await readTextFile(path);
+            } catch {
+                xml = "";
+            }
+            return xml.trim() ? xml : EMPTY_DRAWIO_XML;
+        },
+        save: async (xml) => {
+            await writeFile(path, xml);
+            showMessage(`Draw.io 已保存：${path}`, 2500, "info");
+        },
+        fileName: basename(path),
+    });
+}
+
+/** 用在线 Draw.io 编辑器编辑任意 XML（用于代码块内容写回）。 */
+export function openDrawioInlineEditor(xml: string, title: string, onSave: (xml: string) => Promise<void> | void): void {
+    openDrawioEditor({
+        title: `Draw.io：${title}`,
+        load: async () => xml || EMPTY_DRAWIO_XML,
+        save: onSave,
+        fileName: title,
+    });
+}
+
+function openDrawioEditor(opts: {
+    title: string;
+    load: () => Promise<string>;
+    save: (xml: string) => Promise<void> | void;
+    fileName: string;
+}): void {
+    const dialog = new Dialog({
+        title: opts.title,
         content: `<div class="b3-dialog__content syfe-drawio">
-            <div class="syfe-orphan__actions">
+            <div class="syfe-drawio__toolbar">
                 <span class="syfe-orphan__status" id="syfe-drawio-status">正在加载 Draw.io…</span>
+                <button class="b3-button b3-button--text" id="syfe-drawio-preview">离线预览</button>
                 <button class="b3-button b3-button--text" id="syfe-drawio-save">保存</button>
                 <button class="b3-button b3-button--text" id="syfe-drawio-close">关闭</button>
             </div>
@@ -30,7 +76,7 @@ export function openDrawioDialog(path: string): void {
 
     const frame = dialog.element.querySelector("#syfe-drawio-frame") as HTMLIFrameElement;
     const statusEl = dialog.element.querySelector("#syfe-drawio-status") as HTMLElement;
-    let xml = emptyXml();
+    let xml = EMPTY_DRAWIO_XML;
     let loaded = false;
 
     const post = (payload: unknown) => {
@@ -38,6 +84,17 @@ export function openDrawioDialog(path: string): void {
             frame.contentWindow?.postMessage(JSON.stringify(payload), "*");
         } catch {
             // 跨域失败时忽略
+        }
+    };
+
+    const persist = async () => {
+        try {
+            statusEl.textContent = "正在写回…";
+            await opts.save(xml);
+            statusEl.textContent = `已保存 · ${new Date().toLocaleTimeString()}`;
+        } catch (e) {
+            statusEl.textContent = `保存失败：${(e as Error)?.message || e}`;
+            showMessage(statusEl.textContent, 5000, "error");
         }
     };
 
@@ -55,7 +112,7 @@ export function openDrawioDialog(path: string): void {
         if (msg.event === "init") {
             await ready;
             loaded = true;
-            post({action: "load", xml, autosave: 1, title: basename(path)});
+            post({action: "load", xml, autosave: 1, title: opts.fileName});
             statusEl.textContent = "已加载 · 编辑后点保存";
         } else if (msg.event === "autosave" || msg.event === "save") {
             if (typeof msg.xml === "string" && msg.xml.trim()) {
@@ -68,23 +125,11 @@ export function openDrawioDialog(path: string): void {
         }
     };
 
-    const persist = async () => {
-        try {
-            await writeFile(path, xml);
-            statusEl.textContent = `已保存 · ${new Date().toLocaleTimeString()}`;
-            showMessage(`Draw.io 已保存：${path}`, 2500, "info");
-        } catch (e) {
-            statusEl.textContent = `保存失败：${(e as Error)?.message || e}`;
-            showMessage(statusEl.textContent, 5000, "error");
-        }
-    };
-
     const ready = (async () => {
         try {
-            xml = await readTextFile(path);
-            if (!xml.trim()) xml = emptyXml();
+            xml = (await opts.load()) || EMPTY_DRAWIO_XML;
         } catch {
-            xml = emptyXml();
+            xml = EMPTY_DRAWIO_XML;
         }
     })();
 
@@ -96,5 +141,242 @@ export function openDrawioDialog(path: string): void {
             return;
         }
         post({action: "save"});
+    });
+    dialog.element.querySelector("#syfe-drawio-preview")?.addEventListener("click", () => {
+        openDrawioPreviewDialog({xml: () => xml, title: opts.fileName});
+    });
+}
+
+export interface DrawioPreviewOptions {
+    path?: string;
+    xml?: string | (() => string);
+    title?: string;
+    pageName?: string;
+    onEdit?: () => void;
+    maxHeight?: boolean;
+}
+
+/** 离线交互预览：分页、缩放、拖拽平移、适应、全屏、导出。 */
+export function openDrawioPreviewDialog(opts: DrawioPreviewOptions): void {
+    const title = opts.title || (opts.path ? basename(opts.path) : "Draw.io 预览");
+    let resizeHandler: (() => void) | null = null;
+    const dialog = new Dialog({
+        title: `Draw.io 预览：${title}`,
+        destroyCallback: () => {
+            if (resizeHandler) window.removeEventListener("resize", resizeHandler);
+        },
+        content: `<div class="b3-dialog__content syfe-drawio-viewer">
+            <div class="syfe-drawio__toolbar">
+                <button class="b3-button b3-button--outline" id="syfe-drawio-page-prev" title="上一页">‹</button>
+                <select class="b3-select syfe-drawio__pages" id="syfe-drawio-page-select"></select>
+                <button class="b3-button b3-button--outline" id="syfe-drawio-page-next" title="下一页">›</button>
+                <span class="syfe-orphan__status" id="syfe-drawio-view-status">加载中…</span>
+                <span class="syfe-drawio__spacer"></span>
+                <button class="b3-button b3-button--outline" id="syfe-drawio-zoom-out" title="缩小">−</button>
+                <span class="syfe-drawio__zoom" id="syfe-drawio-zoom-label">100%</span>
+                <button class="b3-button b3-button--outline" id="syfe-drawio-zoom-in" title="放大">+</button>
+                <button class="b3-button b3-button--outline" id="syfe-drawio-zoom-fit">适应</button>
+                <button class="b3-button b3-button--outline" id="syfe-drawio-zoom-reset">100%</button>
+                <button class="b3-button b3-button--outline" id="syfe-drawio-fullscreen">全屏</button>
+                ${opts.onEdit ? `<button class="b3-button b3-button--text" id="syfe-drawio-view-edit">编辑</button>` : ""}
+                ${opts.path ? `<button class="b3-button b3-button--text" id="syfe-drawio-export-svg">导出 SVG</button>
+                <button class="b3-button b3-button--text" id="syfe-drawio-export-png">导出 PNG</button>` : ""}
+            </div>
+            <div class="syfe-drawio-viewer__stage" id="syfe-drawio-viewer-stage">
+                <div class="syfe-drawio-viewer__canvas" id="syfe-drawio-viewer-canvas"></div>
+            </div>
+        </div>`,
+        width: "min(1080px, 94vw)",
+        height: "min(760px, 88vh)",
+    });
+
+    const stage = dialog.element.querySelector("#syfe-drawio-viewer-stage") as HTMLElement;
+    const canvas = dialog.element.querySelector("#syfe-drawio-viewer-canvas") as HTMLElement;
+    const pageSelect = dialog.element.querySelector("#syfe-drawio-page-select") as HTMLSelectElement;
+    const statusEl = dialog.element.querySelector("#syfe-drawio-view-status") as HTMLElement;
+    const zoomLabel = dialog.element.querySelector("#syfe-drawio-zoom-label") as HTMLElement;
+    const prevBtn = dialog.element.querySelector("#syfe-drawio-page-prev") as HTMLButtonElement;
+    const nextBtn = dialog.element.querySelector("#syfe-drawio-page-next") as HTMLButtonElement;
+
+    let scrollXml = "";
+    let pages: {name: string; xml: string}[] = [];
+    let currentIndex = 0;
+    let current: DrawioSvgResult | null = null;
+    let zoom = 1;
+    let panX = 0;
+    let panY = 0;
+    let dragging = false;
+    let dragStart = {x: 0, y: 0, panX: 0, panY: 0};
+
+    const applyTransform = () => {
+        canvas.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+        zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+    };
+
+    const fit = () => {
+        if (!current) return;
+        const rect = stage.getBoundingClientRect();
+        const sw = Math.max(100, rect.width - 24);
+        const sh = Math.max(100, rect.height - 24);
+        zoom = Math.min(1.6, Math.max(0.1, Math.min(sw / current.width, sh / current.height)));
+        panX = (rect.width - current.width * zoom) / 2;
+        panY = (rect.height - current.height * zoom) / 2;
+        applyTransform();
+    };
+
+    const renderCurrent = () => {
+        if (!pages.length) return;
+        const page = pages[currentIndex];
+        current = renderDrawioPageSVG(page.xml, page.name, currentIndex, pages.length);
+        canvas.innerHTML = current.svg;
+        pageSelect.value = String(currentIndex);
+        statusEl.textContent = `第 ${currentIndex + 1}/${pages.length} 页 · ${current.width}×${current.height}`;
+        prevBtn.disabled = pages.length <= 1;
+        nextBtn.disabled = pages.length <= 1;
+        fit();
+    };
+
+    const setZoom = (next: number, clientX?: number, clientY?: number) => {
+        if (!current) return;
+        const clamped = Math.min(8, Math.max(0.1, next));
+        if (clientX !== undefined && clientY !== undefined) {
+            const rect = stage.getBoundingClientRect();
+            const x = clientX - rect.left;
+            const y = clientY - rect.top;
+            const ratio = clamped / zoom;
+            panX = x - (x - panX) * ratio;
+            panY = y - (y - panY) * ratio;
+        }
+        zoom = clamped;
+        applyTransform();
+    };
+
+    const load = async () => {
+        try {
+            const raw = typeof opts.xml === "function" ? opts.xml() : opts.xml;
+            scrollXml = raw ?? (opts.path ? await readTextFile(opts.path) : "");
+            const diagram = await parseDrawioXml(scrollXml);
+            pages = diagram.pages.map(p => ({name: p.name, xml: p.xml}));
+            pageSelect.innerHTML = "";
+            pages.forEach((p, i) => {
+                const option = document.createElement("option");
+                option.value = String(i);
+                option.textContent = `${i + 1}. ${p.name}`;
+                pageSelect.appendChild(option);
+            });
+            currentIndex = opts.pageName ? await findDrawioPageIndex(scrollXml, opts.pageName) : 0;
+            renderCurrent();
+        } catch (e) {
+            statusEl.textContent = `解析失败：${(e as Error)?.message || e}`;
+            canvas.innerHTML = `<div class="syfe-orphan__empty">无法渲染 Draw.io 图形</div>`;
+        }
+    };
+
+    pageSelect.addEventListener("change", () => {
+        currentIndex = Math.max(0, Math.min(pages.length - 1, Number(pageSelect.value) || 0));
+        renderCurrent();
+    });
+    prevBtn.addEventListener("click", () => {
+        if (pages.length <= 1) return;
+        currentIndex = (currentIndex - 1 + pages.length) % pages.length;
+        renderCurrent();
+    });
+    nextBtn.addEventListener("click", () => {
+        if (pages.length <= 1) return;
+        currentIndex = (currentIndex + 1) % pages.length;
+        renderCurrent();
+    });
+    dialog.element.querySelector("#syfe-drawio-zoom-in")?.addEventListener("click", () => setZoom(zoom * 1.2));
+    dialog.element.querySelector("#syfe-drawio-zoom-out")?.addEventListener("click", () => setZoom(zoom / 1.2));
+    dialog.element.querySelector("#syfe-drawio-zoom-fit")?.addEventListener("click", fit);
+    dialog.element.querySelector("#syfe-drawio-zoom-reset")?.addEventListener("click", () => {
+        if (!current) return;
+        const rect = stage.getBoundingClientRect();
+        zoom = 1;
+        panX = Math.max(0, (rect.width - current.width) / 2);
+        panY = Math.max(0, (rect.height - current.height) / 2);
+        applyTransform();
+    });
+    dialog.element.querySelector("#syfe-drawio-fullscreen")?.addEventListener("click", () => {
+        dialog.element.classList.toggle("syfe-drawio-viewer--fullscreen");
+        window.setTimeout(fit, 60);
+    });
+    dialog.element.querySelector("#syfe-drawio-view-edit")?.addEventListener("click", () => {
+        opts.onEdit?.();
+    });
+
+    dialog.element.querySelector("#syfe-drawio-export-svg")?.addEventListener("click", async () => {
+        if (!opts.path) return;
+        try {
+            const files = await exportDrawioSvg(opts.path, pages.length > 1 || currentIndex > 0 ? currentIndex : undefined);
+            showMessage(`已导出 SVG：${files.join("、")}`, 3500, "info");
+        } catch (e) {
+            showMessage(`导出 SVG 失败：${(e as Error)?.message || e}`, 4500, "error");
+        }
+    });
+    dialog.element.querySelector("#syfe-drawio-export-png")?.addEventListener("click", async () => {
+        if (!opts.path || !current) return;
+        try {
+            const files = await exportDrawioPng(opts.path, currentIndex);
+            showMessage(`已导出 PNG：${files.join("、")}`, 3500, "info");
+        } catch (e) {
+            showMessage(`导出 PNG 失败：${(e as Error)?.message || e}`, 4500, "error");
+        }
+    });
+
+    stage.addEventListener("wheel", (event) => {
+        if (!current) return;
+        event.preventDefault();
+        const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+        setZoom(zoom * factor, event.clientX, event.clientY);
+    }, {passive: false});
+    stage.addEventListener("pointerdown", (event) => {
+        if ((event.target as HTMLElement).closest("button,select,a")) return;
+        dragging = true;
+        dragStart = {x: event.clientX, y: event.clientY, panX, panY};
+        stage.classList.add("is-dragging");
+        stage.setPointerCapture?.(event.pointerId);
+    });
+    stage.addEventListener("pointermove", (event) => {
+        if (!dragging) return;
+        panX = dragStart.panX + (event.clientX - dragStart.x);
+        panY = dragStart.panY + (event.clientY - dragStart.y);
+        applyTransform();
+    });
+    const endDrag = (event: PointerEvent) => {
+        if (!dragging) return;
+        dragging = false;
+        stage.classList.remove("is-dragging");
+        try {
+            stage.releasePointerCapture?.(event.pointerId);
+        } catch {
+            // ignore
+        }
+    };
+    stage.addEventListener("pointerup", endDrag);
+    stage.addEventListener("pointercancel", endDrag);
+    stage.addEventListener("dblclick", fit);
+    resizeHandler = fit;
+    window.addEventListener("resize", resizeHandler);
+
+    void load();
+}
+
+/** 打开文件预览：支持 #Page-Name 锚点。 */
+export function openDrawioFilePreview(path: string, pageAnchor?: string): void {
+    let decoded = pageAnchor || "";
+    if (decoded) {
+        try {
+            decoded = decodeURIComponent(decoded);
+        } catch {
+            // 非法转义锚点按原始文本处理
+        }
+    }
+    const pageName = decoded.replace(/^#/, "");
+    openDrawioPreviewDialog({
+        path,
+        title: basename(path),
+        pageName,
+        onEdit: () => openDrawioDialog(path),
     });
 }

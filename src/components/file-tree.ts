@@ -4,7 +4,8 @@ import {openSafeRenameDialog} from "./safe-rename-dialog";
 import {collectNoteAttachments} from "../utils/delete-cleanup";
 import {maybeOfferDeleteCleanup} from "./delete-cleanup-dialog";
 import {openLinkConvertDialog} from "./link-convert-dialog";
-import {openDrawioDialog} from "./drawio-dialog";
+import {openDrawioDialog, openDrawioFilePreview} from "./drawio-dialog";
+import {exportDrawioPng, exportDrawioSvg} from "../utils/drawio";
 import {isAttachmentFile} from "../extensions/attachment-sidecar";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
 import {isImportMdSourceAssetEnabled, isDeleteCleanupEnabled} from "../utils/config";
@@ -1311,8 +1312,37 @@ export function showFileTreeMenu(
         if (!isDir && /\.(drawio|dio)$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path)) {
             menu.addItem({
                 icon: "iconDraw",
-                label: "用 Draw.io 打开…",
+                label: "预览 Draw.io…",
+                click: () => openDrawioFilePreview(path),
+            });
+            menu.addItem({
+                icon: "iconEdit",
+                label: "用 Draw.io 编辑…",
                 click: () => openDrawioDialog(path),
+            });
+            menu.addItem({
+                icon: "iconDownload",
+                label: "导出为 SVG",
+                click: async () => {
+                    try {
+                        const files = await exportDrawioSvg(path);
+                        showMessage(`已导出 SVG：${files.join("、")}`, 3500, "info");
+                    } catch (e) {
+                        showMessage(`导出 SVG 失败：${(e as Error)?.message || e}`, 4500, "error");
+                    }
+                },
+            });
+            menu.addItem({
+                icon: "iconDownload",
+                label: "导出为 PNG",
+                click: async () => {
+                    try {
+                        const files = await exportDrawioPng(path);
+                        showMessage(`已导出 PNG：${files.join("、")}`, 3500, "info");
+                    } catch (e) {
+                        showMessage(`导出 PNG 失败：${(e as Error)?.message || e}`, 4500, "error");
+                    }
+                },
             });
         }
         if (!isDir && isMarkdownFile(path) && !isRemotePath(path) && !isVirtualPath(path)) {
