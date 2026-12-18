@@ -15,6 +15,7 @@ import {
     isGitLocalAvailable, findRepoRoot, gitLocalStatus, gitLocalDiff,
     gitLocalStage, gitLocalUnstage, gitLocalCommit, gitLocalPushCurrent, gitLocalPull,
     gitLocalBranches, gitLocalCheckout, gitLocalLog, gitLocalShow, gitLocalMergeAbort,
+    gitLocalDiscard, gitLocalFetch, gitLocalDeleteBranch, gitLocalAddIgnore, gitLocalInit,
 } from "../api/git-local";
 
 export interface IPluginForGit {
@@ -31,6 +32,7 @@ interface GitDockInstance {
     _openHandler?: (ev: Event) => void;
     _candidates?: string[];
     _root?: string | null;
+    _pendingPath?: string | null;
     _status?: GitStatus | null;
     _log?: GitLogEntry[];
     _branches?: GitBranch[];
@@ -119,6 +121,9 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                     <span class="block__icon ariaLabel" data-action="new-branch" aria-label="新建分支" data-position="north">
                         <svg><use xlink:href="#iconAdd"></use></svg>
                     </span>
+                    <span class="block__icon ariaLabel" data-action="fetch" aria-label="获取远端更新" data-position="north">
+                        <svg><use xlink:href="#iconCloud"></use></svg>
+                    </span>
                     <span class="block__icon ariaLabel" data-action="pull" aria-label="拉取" data-position="north">
                         <svg><use xlink:href="#iconDownload"></use></svg>
                     </span>
@@ -134,8 +139,13 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                     <div class="syfe-git__body"></div>
                 </div>
                 <div class="syfe-git__commitbar">
-                    <textarea class="b3-text-field syfe-git__msg" rows="2" placeholder="提交信息(必填)"></textarea>
-                    <button class="b3-button b3-button--text syfe-git__commit">提交</button>
+                    <textarea class="b3-text-field syfe-git__msg" rows="2" placeholder="提交信息(必填；修正时留空沿用原信息)"></textarea>
+                    <div class="syfe-git__commit-actions">
+                        <label class="syfe-git__amend" title="把暂存改动并入上一次提交；留空则沿用原提交信息"><input type="checkbox" class="syfe-git__amend-box" />修正上次</label>
+                        <span class="fn__flex-1"></span>
+                        <button class="b3-button b3-button--outline syfe-git__commit-sync" title="提交 → 变基拉取 → 推送">提交并同步</button>
+                        <button class="b3-button b3-button--text syfe-git__commit">提交</button>
+                    </div>
                 </div>`;
 
             const self = this;
@@ -145,6 +155,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
             const abEl = this.element.querySelector(".syfe-git__aheadbehind") as HTMLElement;
             const msgEl = this.element.querySelector(".syfe-git__msg") as HTMLTextAreaElement;
             const commitBar = this.element.querySelector(".syfe-git__commitbar") as HTMLElement;
+            const amendBox = this.element.querySelector(".syfe-git__amend-box") as HTMLInputElement;
             self._tab = "changes";
             self._log = [];
             self._branches = [];
@@ -174,6 +185,10 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 const st = self._status;
                 const cur = st?.detached ? `(detached ${st.head})` : (st?.branch || "");
                 const locals = self._branches!.filter(b => !b.remote);
+                // 空仓库还没有 commit,for-each-ref 里没有分支;仍把当前未出生分支显示出来
+                if (cur && !st?.detached && !locals.some(b => b.name === cur)) {
+                    locals.unshift({name: cur, current: true, remote: false, short: ""});
+                }
                 const remotes = self._branches!.filter(b => b.remote);
                 branchSel.innerHTML =
                     (st?.detached ? `<option value="" selected>${esc(cur)}</option>` : "")
@@ -199,6 +214,8 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                             <span class="syfe-git__path">${esc(e.path)}${e.origPath ? `<span class="syfe-git__orig"> ← ${esc(e.origPath)}</span>` : ""}</span>
                             ${canUnstage ? `<span class="syfe-git__mini" data-mini="unstage" title="取消暂存">−</span>` : ""}
                             ${canStage ? `<span class="syfe-git__mini" data-mini="stage" title="暂存">+</span>` : ""}
+                            ${kind === "untracked" ? `<span class="syfe-git__mini" data-mini="ignore" title="加入 .gitignore">⊘</span>` : ""}
+                            ${kind !== "conflict" ? `<span class="syfe-git__mini syfe-git__mini--danger" data-mini="discard" title="${kind === "untracked" ? "删除未跟踪文件" : "丢弃暂存与工作区改动"}">↺</span>` : ""}
                         </div>`;
                     }).join("");
             };
@@ -223,6 +240,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                     + `<div class="syfe-git__group-actions">
                          <span class="syfe-git__link" data-action="stage-all">全部暂存</span>
                          <span class="syfe-git__link" data-action="unstage-all">全部取消暂存</span>
+                         ${st.entries.some(e => !e.conflicted) ? `<span class="syfe-git__link syfe-git__link--danger" data-action="discard-all">全部丢弃</span>` : ""}
                        </div>`;
             };
 
@@ -247,7 +265,10 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 commitBar.style.display = self._tab === "changes" && !!self._root ? "" : "none";
                 renderBranches();
                 if (!self._root) {
-                    bodyEl.innerHTML = `<div class="syfe-git__hint">所选目录不在 Git 仓库里。换一个目录,或点右上角文件夹图标手动指定。</div>`;
+                    bodyEl.innerHTML = self._pendingPath
+                        ? `<div class="syfe-git__hint">所选目录不在 Git 仓库里。可在该目录初始化一个新仓库，或换一个目录 / 点右上角文件夹图标手动指定。
+                            <div class="syfe-git__group-actions"><span class="syfe-git__link" data-action="init-repo">在此初始化 Git 仓库</span></div></div>`
+                        : `<div class="syfe-git__hint">所选目录不在 Git 仓库里。换一个目录,或点右上角文件夹图标手动指定。</div>`;
                     return;
                 }
                 if (self._tab === "changes") renderChanges();
@@ -279,6 +300,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 setBusy(true, "定位仓库…");
                 const root = await findRepoRoot(path);
                 self._root = root;
+                self._pendingPath = root ? null : path;
                 self._status = null;
                 self._log = [];
                 repoSel.title = root || path;
@@ -298,22 +320,108 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 }
             });
 
-            const doCommit = async () => {
+            const commitNow = async (withSync: boolean) => {
                 if (!self._root || self._busy) return;
                 const msg = msgEl.value.trim();
-                if (!msg) { showMessage("请填写提交信息", 3000, "info"); return; }
+                const amend = amendBox.checked;
+                if (!msg && !amend) { showMessage("请填写提交信息", 3000, "info"); return; }
                 const st = self._status;
-                if (!st || !st.entries.some(e => e.staged)) {
+                const hasStaged = !!st && st.entries.some(e => e.staged);
+                if (!hasStaged && (!amend || !msg)) {
                     showMessage("没有已暂存的改动。先点行末 + 暂存,或「全部暂存」", 4000, "info");
                     return;
                 }
-                setBusy(true, "提交中…");
+                setBusy(true, withSync ? "提交并同步中…" : "提交中…");
                 try {
-                    await gitLocalCommit(self._root, msg);
+                    await gitLocalCommit(self._root, msg, {amend});
                     msgEl.value = "";
-                    showMessage("已提交", 2000, "info");
+                    amendBox.checked = false;
+                    if (withSync) {
+                        // 提交完成后的拉取/推送失败不能把已提交说成没提交
+                        try {
+                            await gitLocalPull(self._root, {rebase: true});
+                            await gitLocalPushCurrent(self._root);
+                        } catch (syncErr) {
+                            showMessage(`已提交，但同步未完成：${String((syncErr as Error)?.message || syncErr)}`, 6000, "error");
+                            await reload(true).catch(() => {});
+                            return;
+                        }
+                        showMessage("已提交并同步", 2500, "info");
+                    } else {
+                        showMessage(amend ? "已修正上次提交" : "已提交", 2000, "info");
+                    }
                     await reload(true);
                 } catch (e) { fail(e); }
+            };
+
+            const doCommit = () => commitNow(false);
+
+            const doFetch = async () => {
+                if (!self._root || self._busy) return;
+                setBusy(true, "获取远端更新…");
+                try {
+                    await gitLocalFetch(self._root);
+                    showMessage("已获取远端更新", 2500, "info");
+                    await reload(true);
+                } catch (e) { fail(e); }
+            };
+
+            const discardEntries = (entries: GitStatusEntry[], title: string, detail: string) => {
+                if (!self._root || entries.length === 0) return;
+                confirm(title, detail, () => {
+                    void (async () => {
+                        const root = self._root!;
+                        const tracked = entries.filter(e => !e.untracked).map(e => e.path);
+                        const untracked = entries.filter(e => e.untracked).map(e => e.path);
+                        setBusy(true, "丢弃改动中…");
+                        try {
+                            if (tracked.length) await gitLocalDiscard(root, tracked, false);
+                            if (untracked.length) await gitLocalDiscard(root, untracked, true);
+                            showMessage("已丢弃改动", 2500, "info");
+                            await reload(true);
+                        } catch (e) { fail(e); }
+                    })();
+                }, () => {});
+            };
+
+            const deleteBranch = () => {
+                if (!self._root) return;
+                const locals = (self._branches || []).filter(b => !b.remote && !b.current);
+                if (locals.length === 0) { showMessage("没有可删除的其他本地分支", 3000, "info"); return; }
+                const d = new Dialog({
+                    title: "删除本地分支",
+                    content: `<div class="b3-dialog__content" style="padding:12px;">
+                        <div class="b3-label__text" style="margin-bottom:8px;">选择要删除的本地分支(当前分支不能删除)</div>
+                        <select class="b3-select fn__block syfe-git__db-select">${locals.map(b => `<option value="${esc(b.name)}">${esc(b.name)}</option>`).join("")}</select>
+                        <div style="margin-top:12px;text-align:right;"><button class="b3-button syfe-git__db-ok">删除</button></div>
+                    </div>`,
+                    width: "420px",
+                });
+                const sel = d.element.querySelector(".syfe-git__db-select") as HTMLSelectElement;
+                d.element.querySelector(".syfe-git__db-ok")!.addEventListener("click", () => {
+                    const name = sel.value;
+                    if (!name) return;
+                    d.destroy();
+                    const run = (force: boolean) => {
+                        void (async () => {
+                            setBusy(true, `删除分支 ${name}…`);
+                            try {
+                                await gitLocalDeleteBranch(self._root!, name, force);
+                                showMessage(`已删除分支 ${name}`, 2500, "info");
+                                await reload(true);
+                            } catch (e) {
+                                const msg = String((e as Error)?.message || e);
+                                if (!force && /not fully merged/i.test(msg)) {
+                                    confirm("分支尚未合并", `分支「${name}」还有未合并的提交，强制删除会丢失这些提交。仍要删除吗?`, () => run(true), () => { void reload(true); });
+                                } else {
+                                    await reload(true).catch(() => {});
+                                    fail(e);
+                                }
+                            }
+                        })();
+                    };
+                    confirm("删除分支", `确定删除本地分支「${name}」吗?`, () => run(false), () => {});
+                });
             };
 
             const doPush = async () => {
@@ -384,7 +492,10 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                     content: `<div class="b3-dialog__content" style="padding:12px;">
                         <div class="b3-label__text" style="margin-bottom:8px;">从当前 HEAD 新建并切换</div>
                         <input class="b3-text-field fn__block syfe-git__nb-input" placeholder="feature/xxx" />
-                        <div style="margin-top:12px;text-align:right;"><button class="b3-button syfe-git__nb-ok">创建</button></div>
+                        <div style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;">
+                            <span class="syfe-git__link syfe-git__delbranch-link">删除已有分支…</span>
+                            <button class="b3-button syfe-git__nb-ok">创建</button>
+                        </div>
                     </div>`,
                     width: "420px",
                 });
@@ -404,6 +515,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                     })();
                 };
                 d.element.querySelector(".syfe-git__nb-ok")!.addEventListener("click", ok);
+                d.element.querySelector(".syfe-git__delbranch-link")!.addEventListener("click", () => { d.destroy(); deleteBranch(); });
                 input.addEventListener("keydown", (ev: KeyboardEvent) => { if (ev.key === "Enter") ok(); });
             };
 
@@ -414,10 +526,28 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                     const row = mini.closest(".syfe-git__row") as HTMLElement | null;
                     const entry = self._status?.entries[Number(row?.dataset.idx)];
                     if (!entry) return;
+                    const miniAction = mini.dataset.mini;
+                    if (miniAction === "discard") {
+                        discardEntries([entry], "丢弃改动", entry.untracked
+                            ? `确定删除未跟踪文件「${entry.path}」吗？此操作不可恢复。`
+                            : `确定丢弃「${entry.path}」的暂存区与工作区改动，还原到上次提交吗？此操作不可恢复。`);
+                        return;
+                    }
+                    if (miniAction === "ignore") {
+                        void (async () => {
+                            setBusy(true, "写入 .gitignore…");
+                            try {
+                                const added = await gitLocalAddIgnore(self._root!, entry.path);
+                                showMessage(added ? `已把 ${entry.path} 加入 .gitignore` : `${entry.path} 已在 .gitignore 中`, 2500, "info");
+                                await reload();
+                            } catch (err) { fail(err); }
+                        })();
+                        return;
+                    }
                     void (async () => {
-                        setBusy(true, mini.dataset.mini === "stage" ? "暂存中…" : "取消暂存…");
+                        setBusy(true, miniAction === "stage" ? "暂存中…" : "取消暂存…");
                         try {
-                            if (mini.dataset.mini === "stage") await gitLocalStage(self._root!, [entry.path]);
+                            if (miniAction === "stage") await gitLocalStage(self._root!, [entry.path]);
                             else await gitLocalUnstage(self._root!, [entry.path]);
                             await reload();
                         } catch (err) { fail(err); }
@@ -478,7 +608,29 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 else if (action === "pick-path") openPathPicker();
                 else if (action === "push") void doPush();
                 else if (action === "pull") void doPull();
+                else if (action === "fetch") void doFetch();
                 else if (action === "new-branch") newBranch();
+                else if (action === "init-repo" && self._pendingPath && !self._busy) {
+                    const target = self._pendingPath;
+                    void (async () => {
+                        setBusy(true, "初始化 Git 仓库…");
+                        try {
+                            await gitLocalInit(target);
+                            showMessage("已初始化 Git 仓库", 2500, "info");
+                            await selectRepo(target);
+                        } catch (err) { fail(err); }
+                    })();
+                }
+                else if (action === "discard-all" && self._root && self._status) {
+                    const walkable = self._status.entries.filter(e => !e.conflicted);
+                    const conflicts = self._status.entries.length - walkable.length;
+                    if (walkable.length === 0) return;
+                    const trackedCount = walkable.filter(e => !e.untracked).length;
+                    const untrackedCount = walkable.length - trackedCount;
+                    discardEntries(walkable, "丢弃全部改动",
+                        `将丢弃 ${trackedCount} 个已跟踪文件的暂存与工作区改动${untrackedCount ? `，并删除 ${untrackedCount} 个未跟踪文件` : ""}。此操作不可恢复。`
+                        + (conflicts ? ` 另有 ${conflicts} 个冲突文件不会处理，请先中止合并。` : ""));
+                }
                 else if (action === "merge-abort") doMergeAbort();
                 else if (action === "commit") void doCommit();
                 else if (action === "stage-all" && self._root) {
@@ -500,9 +652,11 @@ export function createGitDockConfig(plugin: IPluginForGit) {
             this._clickHandler = clickHandler;
             this.element.addEventListener("click", clickHandler);
 
-            // 提交按钮没有 data-action(它在 commitbar 里),单独挂
+            // 提交 / 提交并同步按钮没有 data-action(它们在 commitbar 里),单独挂
             const commitBtn = this.element.querySelector(".syfe-git__commit") as HTMLElement;
             commitBtn.addEventListener("click", () => void doCommit());
+            const commitSyncBtn = this.element.querySelector(".syfe-git__commit-sync") as HTMLElement | null;
+            if (commitSyncBtn) commitSyncBtn.addEventListener("click", () => void commitNow(true));
 
             const changeHandler = (e: Event) => {
                 const el = e.target as HTMLElement;
@@ -574,6 +728,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
             this._openHandler = undefined;
             this._candidates = undefined;
             this._root = undefined;
+            this._pendingPath = undefined;
             this._status = undefined;
             this._log = undefined;
             this._branches = undefined;

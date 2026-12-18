@@ -455,11 +455,19 @@ export async function gitLocalDiff(root: string, opts: {staged?: boolean; path?:
     return await runGit(root, args, {readOnly: true});
 }
 
-/** 丢弃工作区改动:untracked=true 删除未跟踪文件,否则 checkout 还原已跟踪文件 */
+/** 丢弃改动:untracked=true 删除未跟踪文件;已跟踪文件同时撤销暂存区与工作区改动回到 HEAD */
 export async function gitLocalDiscard(root: string, paths: string[], untracked = false): Promise<void> {
     if (paths.length === 0) return;
-    if (untracked) await runGit(root, ["clean", "-f", "--", ...paths]);
-    else await runGit(root, ["checkout", "--", ...paths]);
+    if (untracked) {
+        await runGit(root, ["clean", "-fd", "--", ...paths]);
+        return;
+    }
+    try {
+        await runGit(root, ["restore", "--source=HEAD", "--staged", "--worktree", "--", ...paths]);
+    } catch {
+        // 老版本 git 或空仓库没有 HEAD 时退回 checkout
+        await runGit(root, ["checkout", "--", ...paths]);
+    }
 }
 
 /** 同步:先尝试 pull --rebase,再推送当前分支(无上游自动建立跟踪) */
@@ -494,11 +502,56 @@ export async function gitLocalUnstage(root: string, paths: string[]): Promise<vo
     else await runGit(root, ["rm", "--cached", "-q", "--", ...paths]);
 }
 
-export async function gitLocalCommit(root: string, message: string): Promise<string> {
+export async function gitLocalCommit(root: string, message: string, opts: {amend?: boolean} = {}): Promise<string> {
     const msg = (message || "").trim();
+    if (opts.amend) {
+        const args = ["commit", "--amend"];
+        args.push(msg ? "-m" : "--no-edit");
+        if (msg) args.push(msg);
+        const out = await runGit(root, args, {timeout: 60000});
+        return out.trim();
+    }
     if (!msg) throw new Error("提交信息不能为空");
     const out = await runGit(root, ["commit", "-m", msg], {timeout: 60000});
     return out.trim();
+}
+
+/** 获取远端更新(不合并工作区):fetch --all --prune */
+export async function gitLocalFetch(root: string, remote?: string): Promise<string> {
+    const args = remote ? ["fetch", remote, "--prune"] : ["fetch", "--all", "--prune"];
+    const out = await runGit(root, args, {timeout: 180000});
+    return out.trim();
+}
+
+/** 删除本地分支;未合并时 force=false 会失败,由调用方确认后 force=true 重试 */
+export async function gitLocalDeleteBranch(root: string, branch: string, force = false): Promise<void> {
+    const name = (branch || "").trim();
+    if (!name) throw new Error("分支名不能为空");
+    await runGit(root, ["branch", force ? "-D" : "-d", "--", name], {timeout: 60000});
+}
+
+/** 初始化新仓库 */
+export async function gitLocalInit(root: string): Promise<void> {
+    await runGit(root, ["init"], {timeout: 60000});
+}
+
+/** 把仓库内相对路径追加进 .gitignore(已存在则跳过) */
+export async function gitLocalAddIgnore(root: string, relPath: string): Promise<boolean> {
+    const rel = String(relPath || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!rel) return false;
+    const req = getNativeRequire()!;
+    const fs = req("fs") as typeof import("fs");
+    const pathMod = req("path") as typeof import("path");
+    const file = pathMod.join(root, ".gitignore");
+    const entry = `/${rel}`;
+    let current = "";
+    try { current = await fs.promises.readFile(file, "utf8"); } catch { /* 还没有 .gitignore */ }
+    const lines = current.split(/\r?\n/).map(l => l.trim());
+    const norm = (s: string) => s.replace(/^\/+|\/+$/g, "");
+    if (lines.some(l => l && norm(l) === rel)) return false;
+    const prefix = current && !/\n$/.test(current) ? "\n" : "";
+    await fs.promises.writeFile(file, `${current}${prefix}${entry}\n`, "utf8");
+    return true;
 }
 
 export async function gitLocalPush(root: string, opts: {remote?: string; branch?: string; setUpstream?: boolean} = {}): Promise<string> {
@@ -553,8 +606,29 @@ export async function gitLocalBranches(root: string): Promise<GitBranch[]> {
 }
 
 export async function gitLocalCheckout(root: string, branch: string, create = false): Promise<void> {
-    const args = create ? ["checkout", "-b", branch] : ["checkout", branch];
-    await runGit(root, args, {timeout: 60000});
+    if (create) {
+        await runGit(root, ["checkout", "-b", branch], {timeout: 60000});
+        return;
+    }
+    // 远端分支(origin/feature/x):切到同名本地跟踪分支,而不是 detached HEAD
+    if (branch.includes("/")) {
+        const exists = async (ref: string): Promise<boolean> => {
+            try {
+                await runGit(root, ["rev-parse", "--verify", ref], {timeout: 10000, readOnly: true});
+                return true;
+            } catch { return false; }
+        };
+        if (!(await exists(`refs/heads/${branch}`)) && await exists(`refs/remotes/${branch}`)) {
+            const local = branch.slice(branch.indexOf("/") + 1);
+            if (await exists(`refs/heads/${local}`)) {
+                await runGit(root, ["checkout", local], {timeout: 60000});
+            } else {
+                await runGit(root, ["checkout", "-b", local, "--track", branch], {timeout: 60000});
+            }
+            return;
+        }
+    }
+    await runGit(root, ["checkout", branch], {timeout: 60000});
 }
 
 export async function gitLocalLog(root: string, opts: {limit?: number; path?: string} = {}): Promise<GitLogEntry[]> {

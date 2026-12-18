@@ -9975,6 +9975,10 @@ span.syfe-cm-properties__star {
     }
 }
 
+.syfe-git__link--danger {
+    color: var(--b3-card-error-color);
+}
+
 .syfe-git__row {
     display: flex;
     align-items: center;
@@ -10045,6 +10049,11 @@ span.syfe-cm-properties__star {
     }
 }
 
+.syfe-git__mini--danger:hover {
+    background: var(--b3-card-error-color);
+    color: #fff;
+}
+
 .syfe-git__commit-row {
     display: flex;
     flex-direction: column;
@@ -10097,6 +10106,34 @@ span.syfe-cm-properties__star {
     .syfe-git__commit {
         align-self: flex-end;
     }
+}
+
+.syfe-git__commit-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.syfe-git__amend {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    opacity: .75;
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:hover {
+        opacity: 1;
+    }
+}
+
+.syfe-git__commit-sync {
+    padding: 2px 8px;
+    font-size: 12px;
+    height: auto;
+    white-space: nowrap;
 }
 
 /* ===== Git diff 查看器 ===== */
