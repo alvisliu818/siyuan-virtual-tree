@@ -25235,3 +25235,27 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-card-pop .syfe-start__dash { display: block !important; padding: 0 !important; margin: 0 !important; min-height: 0 !important; background: transparent !important; }
 .syfe-card-pop .syfe-start__dash-card { margin: 0 !important; box-shadow: none !important; border: 0 !important; padding: 0 !important; background: transparent !important; }
 .syfe-dash-embed .syfe-start__dash-hint { margin-left: 6px; font-weight: normal; opacity: 0.55; font-size: 11px; }
+
+/* 虚拟文档树统一自绘提示框(替代原生 title,同步圆点提示不再与文件名叠加) */
+.syfe-tree-tooltip {
+    position: fixed;
+    z-index: 99999;
+    max-width: min(420px, calc(100vw - 24px));
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: var(--b3-tooltips-background, rgba(28, 30, 36, 0.94));
+    color: var(--b3-tooltips-color, #fff);
+    font-size: 12px;
+    line-height: 1.45;
+    white-space: pre-line;
+    word-break: break-word;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(2px);
+    transition: opacity 0.1s ease, transform 0.1s ease;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+.syfe-tree-tooltip.is-visible {
+    opacity: 1;
+    transform: none;
+}

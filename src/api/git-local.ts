@@ -50,11 +50,195 @@ export interface GitBranch {
 const CONFLICT_CODES = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 
 let available: boolean | null = null;
+// 解析一次后缓存:优先 PATH 里的 git;Windows 桌面/快捷方式启动时进程 PATH 可能过期,
+// 再按注册表 PATH、Git for Windows 安装记录、常见目录与各盘符查找(参考 obsidian-git)。
+let resolvedGitExe: string | null | undefined;
+let resolvingGit: Promise<string | null> | null = null;
 
 function cp(): any {
     const req = getNativeRequire();
     if (!req) throw new Error("本地 Git 操作需要思源桌面端(移动端没有 Node)");
     return req("child_process");
+}
+
+function isWindowsPlatform(): boolean {
+    const platform = String((process as any)?.platform || "");
+    if (platform) return platform === "win32";
+    return /win/i.test(String((globalThis as any)?.navigator?.platform || ""));
+}
+
+function expandWindowsEnv(value: string): string {
+    return String(value || "").replace(/%([^%]+)%/g, (whole, name: string) => {
+        const env = (process as any)?.env || {};
+        const key = Object.keys(env).find(k => k.toLowerCase() === String(name).toLowerCase());
+        return key ? String(env[key] ?? whole) : whole;
+    });
+}
+
+function parseRegStringValue(stdout: string): string | null {
+    const m = /REG_(?:EXPAND_)?SZ\s+(.+?)\s*$/m.exec(String(stdout || ""));
+    return m ? m[1].trim() : null;
+}
+
+function queryWindowsRegistry(cpMod: any, key: string, value: string): Promise<string | null> {
+    return new Promise((resolve) => {
+        try {
+            const req = getNativeRequire();
+            const pathMod = req?.("path");
+            const regExe = pathMod?.join
+                ? pathMod.join((process as any)?.env?.SystemRoot || "C:\\Windows", "System32", "reg.exe")
+                : "reg.exe";
+            cpMod.execFile(regExe, ["query", key, "/v", value], {
+                encoding: "utf8",
+                timeout: 3000,
+                windowsHide: true,
+                maxBuffer: 2 * 1024 * 1024,
+            }, (err: any, stdout: string) => {
+                if (err) { resolve(null); return; }
+                resolve(parseRegStringValue(stdout));
+            });
+        } catch {
+            resolve(null);
+        }
+    });
+}
+
+async function collectWindowsGitCandidates(cpMod: any): Promise<string[]> {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const req = getNativeRequire();
+    const fsMod = req?.("fs");
+    const pathMod = req?.("path");
+    const join = (...parts: string[]): string => pathMod?.join ? pathMod.join(...parts) : parts.join("\\");
+    const add = (raw: string | null | undefined): void => {
+        if (!raw) return;
+        const expanded = expandWindowsEnv(raw).trim().replace(/^"|"$/g, "");
+        if (!expanded) return;
+        const key = expanded.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(expanded);
+    };
+    const env = (process as any)?.env || {};
+
+    // 1) 注册表环境 PATH(进程 PATH 过期时这里通常是最新值)
+    const regPaths = await Promise.all([
+        queryWindowsRegistry(cpMod, "HKCU\\Environment", "Path"),
+        queryWindowsRegistry(cpMod, "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", "Path"),
+    ]);
+    const pathSources: string[] = [
+        String(env.PATH || env.Path || ""),
+        ...regPaths.map(v => expandWindowsEnv(v || "")),
+    ];
+    for (const source of pathSources) {
+        for (const dir of String(source || "").split(";")) {
+            const trimmed = dir.trim().replace(/^"|"$/g, "");
+            if (!trimmed || !/git/i.test(trimmed)) continue;
+            add(join(trimmed, "git.exe"));
+        }
+    }
+
+    // 2) Git for Windows 安装器写入的 InstallPath(覆盖自定义目录如 D:\programs\Git)
+    const installKeys = [
+        "HKLM\\SOFTWARE\\GitForWindows",
+        "HKCU\\SOFTWARE\\GitForWindows",
+        "HKLM\\SOFTWARE\\WOW6432Node\\GitForWindows",
+    ];
+    const installRoots = await Promise.all(installKeys.map(k => queryWindowsRegistry(cpMod, k, "InstallPath")));
+    for (const raw of installRoots) {
+        if (!raw) continue;
+        const root = expandWindowsEnv(raw).replace(/^"|"$/g, "");
+        add(join(root, "cmd", "git.exe"));
+        add(join(root, "bin", "git.exe"));
+    }
+
+    // 3) 环境变量与常见包管理器位置
+    for (const key of ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "LOCALAPPDATA"]) {
+        const root = env[key];
+        if (!root) continue;
+        add(join(root, "Git", "cmd", "git.exe"));
+        add(join(root, "Git", "bin", "git.exe"));
+    }
+    if (env.LOCALAPPDATA) {
+        add(join(env.LOCALAPPDATA, "Programs", "Git", "cmd", "git.exe"));
+        add(join(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links", "git.exe"));
+    }
+    if (env.USERPROFILE) {
+        add(join(env.USERPROFILE, "scoop", "apps", "git", "current", "cmd", "git.exe"));
+    }
+    if (env.ProgramData) {
+        add(join(env.ProgramData, "chocolatey", "bin", "git.exe"));
+    }
+
+    // 4) 各盘符常见安装位置(自定义目录/便携版)
+    const commonSubdirs: string[][] = [
+        ["Program Files", "Git", "cmd", "git.exe"],
+        ["Program Files (x86)", "Git", "cmd", "git.exe"],
+        ["Program Files", "Git", "bin", "git.exe"],
+        ["Git", "cmd", "git.exe"],
+        ["programs", "Git", "cmd", "git.exe"],
+        ["Programs", "Git", "cmd", "git.exe"],
+        ["programs", "Git", "bin", "git.exe"],
+        ["Programs", "Git", "bin", "git.exe"],
+        ["tools", "Git", "cmd", "git.exe"],
+        ["Software", "Git", "cmd", "git.exe"],
+        ["PortableGit", "cmd", "git.exe"],
+    ];
+    if (fsMod?.existsSync) {
+        const drives: string[] = [];
+        for (let code = 67; code <= 89; code++) { // C: .. Y:
+            const drive = `${String.fromCharCode(code)}:\\`;
+            try {
+                if (fsMod.existsSync(drive)) drives.push(drive);
+            } catch { /* 个别盘符不可访问时跳过 */ }
+        }
+        for (const drive of drives) {
+            for (const parts of commonSubdirs) add(join(drive, ...parts));
+        }
+    }
+    return out;
+}
+
+function probeGitExecutable(cpMod: any, exe: string): Promise<boolean> {
+    return new Promise((resolve) => {
+        try {
+            cpMod.execFile(exe, ["--version"], {
+                encoding: "utf8",
+                timeout: 6000,
+                windowsHide: true,
+            }, (err: any, stdout: string) => {
+                resolve(!err && /git version/i.test(String(stdout || "")));
+            });
+        } catch {
+            resolve(false);
+        }
+    });
+}
+
+async function resolveGitExecutable(): Promise<string | null> {
+    if (resolvedGitExe !== undefined) return resolvedGitExe;
+    if (resolvingGit) return resolvingGit;
+    resolvingGit = (async (): Promise<string | null> => {
+        const req = getNativeRequire();
+        if (!req) return null;
+        const cpMod = req("child_process");
+        if (await probeGitExecutable(cpMod, "git")) return "git";
+        if (!isWindowsPlatform()) return null;
+        const candidates = await collectWindowsGitCandidates(cpMod);
+        for (const candidate of candidates) {
+            if (await probeGitExecutable(cpMod, candidate)) return candidate;
+        }
+        return null;
+    })().then((exe) => {
+        resolvedGitExe = exe;
+        return exe;
+    }).catch(() => {
+        resolvedGitExe = null;
+        return null;
+    }).finally(() => {
+        resolvingGit = null;
+    });
+    return resolvingGit;
 }
 
 interface RunOpts {
@@ -64,10 +248,15 @@ interface RunOpts {
     allowExit?: number[];
 }
 
-function runGit(cwd: string, args: string[], opts: RunOpts = {}): Promise<string> {
+async function runGit(cwd: string, args: string[], opts: RunOpts = {}): Promise<string> {
+    if (!getNativeRequire()) throw new Error("本地 Git 操作需要思源桌面端(移动端没有 Node)");
+    const gitExe = await resolveGitExecutable();
+    if (!gitExe) {
+        throw new Error("找不到 git 命令,请确认已安装 Git 并加入 PATH(Windows 也可直接安装 Git for Windows)");
+    }
     return new Promise((resolve, reject) => {
         try {
-            cp().execFile("git", ["-c", "core.quotepath=false", ...args], {
+            cp().execFile(gitExe, ["-c", "core.quotepath=false", ...args], {
                 cwd,
                 encoding: "utf8",
                 timeout: opts.timeout ?? 30000,
@@ -159,8 +348,7 @@ export async function isGitLocalAvailable(): Promise<boolean> {
         return false;
     }
     try {
-        await runGit(process.env.HOME || process.cwd(), ["--version"], {timeout: 10000, readOnly: true});
-        available = true;
+        available = !!(await resolveGitExecutable());
     } catch {
         available = false;
     }

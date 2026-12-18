@@ -58,6 +58,7 @@ import {mountPayload, promptMountPathDialog, pickBlockDialog, showMountTargetMen
 import {openMergeMountDialog} from "../components/merge-mount-dialog";
 import {isMergePath} from "../utils/merge-mount";
 import {collectSyncBadgeTargets, syncBadgeKindsForPath, syncDotsHTML, SyncBadgeTarget} from "../utils/sync-badges";
+import {TreeTooltip} from "../utils/tree-tooltip";
 import {
     getRoots,
     findMountItem,
@@ -456,6 +457,8 @@ export interface MountTreeDockInstance {
     _previewRO?: ResizeObserver;
     // 悬停预览清理函数(移除浮层与监听,防止面板销毁后残留)
     _previewCleanup?: () => void;
+    // 树统一自绘提示框(替代原生 title,避免同步圆点与行提示叠加)
+    _treeTooltip?: TreeTooltip;
 }
 
 // 预取子项以判断箭头显隐的并发数与数量上限(超过上限不预取,避免大目录树把面板拖慢)
@@ -532,6 +535,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             const scrollEl = self.element.querySelector(".syfe-mtree__scroll") as HTMLElement;
             self._listEl = listEl;
             self._scrollEl = scrollEl;
+            self._treeTooltip = new TreeTooltip(self.element);
             self._rows = [];
             self._expanded = new Set<string>();
             self._cache = new Map<string, DirEntry[] | BlockNode[]>();
@@ -4072,6 +4076,10 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
 }
 
 export function mountTreePanelDestroy(self: MountTreeDockInstance): void {
+          if (self._treeTooltip) {
+                self._treeTooltip.destroy();
+                self._treeTooltip = undefined;
+            }
           if (self._scrollEl && self._clickHandler) {
                 self._scrollEl.removeEventListener("click", self._clickHandler);
             }

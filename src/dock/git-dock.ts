@@ -553,7 +553,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
             renderRepoOptions();
             void (async () => {
                 if (!(await isGitLocalAvailable())) {
-                    bodyEl.innerHTML = `<div class="syfe-git__hint syfe-git__hint--error">找不到 git 命令。请确认已安装 Git 并加入 PATH。</div>`;
+                    bodyEl.innerHTML = `<div class="syfe-git__hint syfe-git__hint--error">找不到 git 命令。请确认已安装 Git(Windows 安装 Git for Windows 即可，会自动从 PATH、注册表和常见安装目录查找)。</div>`;
                     return;
                 }
                 const first = self._candidates?.[0];

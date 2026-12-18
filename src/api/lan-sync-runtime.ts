@@ -31,6 +31,8 @@ import {isMobileFrontend} from "../utils/platform";
 import {recordLanSyncRun} from "./lan-diagnostics";
 import type {LanSyncRunTrigger} from "./lan-diagnostics";
 import {recordLanSyncEvent} from "./lan-sync-events";
+import {applySwitchedAddressToLinks} from "../utils/lan-auto-switch";
+import {detailLog} from "../utils/lan-detail-log";
 // 局域网同步不写内容版本(见 runLanSync 内 contentHooks 注释)
 import {notifyAgentSynced} from "./lan-sync-agent";
 import {clearDetailLog, detailEntries} from "../utils/lan-detail-log";
@@ -277,6 +279,7 @@ interface DaemonRunState {
     done?: boolean;
     error?: string;
     report?: unknown;
+    switchedUrl?: string;
 }
 
 async function daemonCall(info: {port: number; token: string}, route: string, init: RequestInit, timeoutMs = 15000): Promise<Response> {
@@ -312,7 +315,31 @@ async function canRunInDaemon(plugin: PluginWithConfig): Promise<{port: number; 
     }
 }
 
+// daemon 换了地址(换热点/换 Wi-Fi 后自动切网)时,渲染层负责回写任务地址、链路地址与事件
+async function applyDaemonSwitchedUrl(plugin: PluginWithConfig, task: LanSyncTask, switchedUrl: string): Promise<void> {
+    const oldUrl = String(task.remoteUrl || "").trim();
+    const newUrl = String(switchedUrl || "").trim().replace(/\/+$/, "");
+    if (!newUrl || newUrl === oldUrl.replace(/\/+$/, "")) return;
+    applySwitchedAddressToLinks(plugin.config, oldUrl, newUrl);
+    const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    const hit = fresh.find(t => t.id === task.id);
+    if (hit) hit.remoteUrl = newUrl;
+    await saveLanSyncTasks(plugin, fresh);
+    task.remoteUrl = newUrl;
+    let ipPort = newUrl.replace(/^https?:\/\//i, "");
+    recordLanSyncEvent({
+        source: "client",
+        kind: "run",
+        taskId: task.id,
+        taskName: task.name,
+        message: `地址不可达，已自动切换到 ${ipPort}`,
+        detail: {旧地址: oldUrl, 新地址: newUrl},
+    });
+    detailLog(task.id, "info", "lan-auto-switch", `换网自动切换地址:${oldUrl} → ${newUrl}`, {data: {旧地址: oldUrl, 新地址: newUrl}});
+}
+
 async function runLanSyncInDaemon(
+    plugin: PluginWithConfig,
     task: LanSyncTask,
     preview: boolean,
     onProgress: LanSyncProgress | undefined,
@@ -330,6 +357,8 @@ async function runLanSyncInDaemon(
         trigger: options?.trigger,
         kernelBase: kernelApiBase(),
         token: String((window as any)?.siyuan?.config?.api?.token || ""),
+        lanSyncToken: String(plugin.config?.lanSyncToken || ""),
+        lanSyncAutoSwitch: plugin.config?.lanSyncAutoSwitch !== false,
     });
     const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 20000);
     const startJson = await started.json().catch(() => null);
@@ -359,6 +388,7 @@ async function runLanSyncInDaemon(
             onProgress?.(lastProgress);
         }
         if (job?.done) {
+            if (job.switchedUrl) await applyDaemonSwitchedUrl(plugin, task, job.switchedUrl);
             if (job.error) throw new Error(job.error);
             return (job.report || {
                 pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [],
@@ -408,7 +438,7 @@ export async function runLanSync(
             preview,
         }, true);
         try {
-            const report = await runLanSyncInDaemon(task, preview, onProgress, options, daemonHost, controller.signal);
+            const report = await runLanSyncInDaemon(plugin, task, preview, onProgress, options, daemonHost, controller.signal);
             // 后台跑完必须把「完成」写回本地状态:以前只镜像 daemon 的瞬时状态,
             // 轮询恰好在 done 前结束,localStorage 就永远停在 running,下次打开思源
             // 被 markStaleLanRunning 判成「上次同步已中断」——明明同步成功了却显示失败。
@@ -623,6 +653,8 @@ export async function previewLanSync(plugin: PluginWithConfig, task: LanSyncTask
 
 let autoTimer: ReturnType<typeof setInterval> | null = null;
 const autoLastTry = new Map<string, number>();
+// 自动同步失败原因去重:同一错误每轮都打 console.error 会刷屏,只在变化时打一条
+const autoErrLast = new Map<string, string>();
 
 const AUTO_LOCK_PREFIX = "syfe-lan-autosync-lock:";
 const AUTO_LOCK_TTL = 15 * 60_000;
@@ -781,8 +813,15 @@ async function lanAutoTick(plugin: PluginWithConfig): Promise<void> {
                 }
             }
             console.log("[siyuan-file-editor] 局域网自动同步完成:", formatLanSyncReport(report));
+            autoErrLast.delete(task.id);
         } catch (e) {
-            console.error("[siyuan-file-editor] 局域网自动同步失败:", task.name || task.id, e);
+            const msg = String((e as Error)?.message || e);
+            if (autoErrLast.get(task.id) !== msg) {
+                autoErrLast.set(task.id, msg);
+                console.error("[siyuan-file-editor] 局域网自动同步失败:", task.name || task.id, e);
+            } else {
+                console.debug("[siyuan-file-editor] 局域网自动同步重试仍失败:", task.name || task.id, msg);
+            }
         } finally {
             releaseAutoLock(task.id, lock);
         }
