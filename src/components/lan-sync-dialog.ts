@@ -31,6 +31,7 @@ import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileI
 import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
 import {lanEncryptionSupported} from "../api/lan-sync-crypto";
+import {scanLanSyncServer} from "../utils/lan-auto-switch";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -78,6 +79,7 @@ export function openLanSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__field">
                                 <span>发现设备</span>
                                 <button class="b3-button b3-button--outline" id="syfe-ls-scan">扫描同网段设备</button>
+                                <button class="b3-button b3-button--outline" id="syfe-ls-autoswitch" title="旧地址连不上时，在当前网段搜索同一令牌的同步服务并填入新地址">自动搜索地址</button>
                                 <span class="syfe-lansync__hint" id="syfe-ls-scan-state"></span>
                             </div>
                             <div class="syfe-gitrepo__field"><span>对端令牌</span><input class="b3-text-field" id="syfe-ls-token" placeholder="空 = 用本机令牌" /></div>
@@ -456,6 +458,53 @@ export function openLanSyncDialog(plugin: any): void {
         }, 1000);
     };
     q("#syfe-ls-scan").addEventListener("click", () => scanPeers());
+    q("#syfe-ls-autoswitch").addEventListener("click", () => {
+        const urlInput = inputOf("#syfe-ls-url");
+        const oldUrl = urlInput.value.trim();
+        if (!oldUrl) {
+            showMessage("请先填写对端地址（至少包含端口），再自动搜索同网段地址", 3200, "info");
+            return;
+        }
+        const token = inputOf("#syfe-ls-token").value.trim() || String((plugin as any)?.config?.lanSyncToken || "").trim();
+        if (!token) {
+            showMessage("缺少对端令牌：请先填写对端令牌，或在设置页生成/复制连接串", 3500, "error");
+            return;
+        }
+        const btn = q("#syfe-ls-autoswitch") as HTMLButtonElement;
+        if (btn.disabled) return;
+        btn.disabled = true;
+        scanStateEl.textContent = "正在搜索同网段同步服务…";
+        void (async () => {
+            try {
+                const oldRoot = remoteRootSel.value || "";
+                const res = await scanLanSyncServer({
+                    urls: [oldUrl],
+                    token,
+                    expectedRootId: oldRoot || undefined,
+                });
+                if (!res) {
+                    scanStateEl.textContent = "未找到同一令牌的同步服务";
+                    showMessage("当前网段没有找到同一令牌的同步服务，请确认对端已开启同步服务端、两端在同一网络", 4500, "error");
+                    return;
+                }
+                urlInput.value = res.url;
+                if (res.roots.length) {
+                    const keep = oldRoot && res.roots.some(r => r.id === oldRoot) ? oldRoot : res.roots[0].id;
+                    remoteRootSel.innerHTML = res.roots
+                        .map(root => `<option value="${esc(root.id)}">${esc(root.name || root.id)}（${esc(root.id)}）</option>`)
+                        .join("");
+                    remoteRootSel.value = keep;
+                }
+                scanStateEl.textContent = `已切换到 ${res.ip}:${res.port}（${res.device}）`;
+                showMessage(`已找到同步服务 ${res.device}，地址已填入，点「保存任务」生效`, 3200, "info");
+            } catch (e) {
+                scanStateEl.textContent = "搜索失败";
+                showMessage(`搜索失败：${(e as Error)?.message || e}`, 4000, "error");
+            } finally {
+                btn.disabled = false;
+            }
+        })();
+    });
     peersEl.addEventListener("click", (e: MouseEvent) => {
         const btn = (e.target as HTMLElement).closest("[data-peer-use]") as HTMLElement | null;
         if (!btn) return;

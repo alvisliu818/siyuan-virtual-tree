@@ -605,6 +605,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncTokenInput?: HTMLInputElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
     private lanSyncAutoMinutesInput?: HTMLInputElement;
+    private lanSyncAutoSwitchInput?: HTMLInputElement;
     private lanSyncMobileMaxInput?: HTMLSelectElement;
     private syncIgnorePathInput?: HTMLInputElement;
     private lanSyncAgentEnabledInput?: HTMLInputElement;
@@ -5601,6 +5602,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncAutoMinutesInput.style.width = "90px";
         addRow("lanSync", "自动同步间隔(分钟)", "默认每 1 分钟自动运行未暂停的局域网同步任务;0 = 关闭自动同步。任务里单独填了自动同步分钟数的优先用任务设置", this.lanSyncAutoMinutesInput);
 
+        this.lanSyncAutoSwitchInput = document.createElement("input");
+        this.lanSyncAutoSwitchInput.type = "checkbox";
+        this.lanSyncAutoSwitchInput.className = "b3-switch";
+        addRow("lanSync", "换网自动切换地址", "换热点/换 Wi-Fi 或电脑 IP 变化后，旧地址连不上时按当前网段探测同一令牌的同步服务并自动更新任务地址与接入地址（只在连接失败时触发，约 3~6 秒；任务对话框里也可手动「自动搜索地址」）", this.lanSyncAutoSwitchInput);
+
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
         for (const mb of [20, 50, 100]) {
@@ -5908,6 +5914,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.renderLanSyncInfo();
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
         if (this.lanSyncAutoMinutesInput) this.lanSyncAutoMinutesInput.value = String(this.config.lanSyncAutoMinutes ?? 1);
+        if (this.lanSyncAutoSwitchInput) this.lanSyncAutoSwitchInput.checked = this.config.lanSyncAutoSwitch !== false;
         if (this.lanSyncMobileMaxInput) this.lanSyncMobileMaxInput.value = String(this.config.lanSyncMobileMaxMb || 20);
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
@@ -6432,6 +6439,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
             lanSyncAutoMinutes: (this.lanSyncAutoMinutesInput && this.lanSyncAutoMinutesInput.value.trim() !== "")
                 ? Math.max(0, Math.floor(Number(this.lanSyncAutoMinutesInput.value) || 0)) : 1,
+            lanSyncAutoSwitch: this.lanSyncAutoSwitchInput?.checked ?? true,
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
             lanSyncTasks: this.config.lanSyncTasks || "",
             // 独立共享根由「共享根管理」对话框维护

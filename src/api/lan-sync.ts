@@ -45,6 +45,7 @@ import {recordLanSyncEvent} from "./lan-sync-events";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
+import {autoSwitchLanSyncTask} from "../utils/lan-auto-switch";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
@@ -1219,8 +1220,8 @@ async function withRetry<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise
     throw lastErr;
 }
 
-export async function lanPing(task: LanSyncTask): Promise<LanPingResult> {
-    return await remoteJson(task, "/api/lan-sync/ping", "GET") as LanPingResult;
+export async function lanPing(task: LanSyncTask, timeoutMs = 8000): Promise<LanPingResult> {
+    return await remoteJson(task, "/api/lan-sync/ping", "GET", undefined, timeoutMs) as LanPingResult;
 }
 
 export interface LanRemoteRevision {
@@ -4301,7 +4302,48 @@ export async function runLanSyncTask(
 
     try {
         onProgress?.("连接对端...");
-        const ping = await withRetry(() => lanPing(task), options?.signal);
+        let ping: LanPingResult;
+        const pingOnce = (): Promise<LanPingResult> => lanPing(task, 6000);
+        try {
+            ping = await pingOnce();
+        } catch (pingErr) {
+            // 换热点/换 Wi-Fi/DHCP 换 IP 后旧地址会一直连不上:按当前网段扫同一令牌的服务,
+            // 找到后写回任务地址并重试一轮。预演不落盘,直接按原错误返回。
+            const status = Number((pingErr as any)?.status) || 0;
+            const aborted = !!options?.signal?.aborted;
+            const fatalHttp = status >= 400 && status < 500;
+            const transientHttp = status >= 500 && status <= 599;
+            if (preview || aborted || fatalHttp) throw pingErr;
+            if (plugin.config.lanSyncAutoSwitch === false || transientHttp) {
+                // 用户关了换网自动切换,或对端明确返回 5xx:按原来的瞬时错误退避重试
+                ping = await withRetry(pingOnce, options?.signal);
+            } else {
+                onProgress?.("地址不可达，正在搜索同网段新地址...");
+                const switched = await autoSwitchLanSyncTask(plugin, task);
+                if (!switched) {
+                    ping = await withRetry(pingOnce, options?.signal);
+                } else {
+                    const oldUrl = task.remoteUrl || "";
+                    task.remoteUrl = switched.url;
+                    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+                    const stored = tasks.find(t => t.id === task.id);
+                    if (stored) stored.remoteUrl = switched.url;
+                    await saveLanSyncTasks(plugin, tasks);
+                    recordLanSyncEvent({
+                        source: "client",
+                        kind: "run",
+                        taskId: task.id,
+                        taskName: task.name,
+                        message: `地址不可达，已自动切换到 ${switched.ip}:${switched.port}（${switched.device}）`,
+                        detail: {旧地址: oldUrl, 新地址: switched.url},
+                    });
+                    detailLog(task.id, "info", "lan-auto-switch",
+                        `换网自动切换地址:${oldUrl} → ${switched.url}(${switched.device})`,
+                        {data: {旧地址: oldUrl, 新地址: switched.url, 设备: switched.device}});
+                    ping = await withRetry(() => lanPing(task, 8000), options?.signal);
+                }
+            }
+        }
         let remoteRoot = ping.roots.find(r => r.id === task.remoteRootId);
         if (!remoteRoot) {
             const wantedAgent = task.remoteRootId.startsWith("agent:");

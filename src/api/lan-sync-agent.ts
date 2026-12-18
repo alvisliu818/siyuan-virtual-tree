@@ -15,6 +15,8 @@
 // 心跳:server 30s 发 ping 帧(浏览器 WebSocket 自动回 pong),90s 无响应断开。
 import {getNativeRequire} from "../utils/native-require";
 import {effectiveAgentConfig, localAgentLink, parseLanLinks, serializeLanLinks} from "../utils/lan-links";
+import {autoSwitchLanSyncAgent} from "../utils/lan-auto-switch";
+import {recordLanSyncEvent} from "./lan-sync-events";
 import type {Plugin} from "siyuan";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
@@ -428,6 +430,37 @@ let agentLastError = "";
 let agentCandidates: string[] = [];
 let agentCandidateIdx = 0;
 let agentAttempted = 0;
+let agentAutoSwitchBusy = false;
+
+// 候选地址全部失败后,在后台按当前网段扫同一令牌的服务端;切网/DHCP 换 IP 时能自己找回来。
+function tryAgentAutoSwitch(plugin: PluginWithConfig, cfg: LanSyncAgentConfig): void {
+    if (agentAutoSwitchBusy || !cfg.token || agentCandidates.length === 0) return;
+    agentAutoSwitchBusy = true;
+    const urls = agentCandidates.slice();
+    void autoSwitchLanSyncAgent(plugin, urls, cfg.token).then((res) => {
+        if (!res) return;
+        if (!agentConfigNow(plugin).enabled) return;
+        // 扫描期间可能已经连上或已被用户停用
+        if (agentState === "connected" || agentState === "off") return;
+        const old = agentCandidates[agentCandidateIdx] || agentCandidates[0] || "";
+        rememberAgentAddress(plugin, res.url);
+        if (agentReconnectTimer) {
+            clearTimeout(agentReconnectTimer);
+            agentReconnectTimer = null;
+        }
+        recordLanSyncEvent({
+            source: "agent",
+            kind: "ws",
+            message: `旧地址不可达，已自动切换到 ${res.ip}:${res.port} 并重连`,
+            detail: {旧地址: old, 新地址: res.url, 服务端: res.device},
+        });
+        agentConnect(plugin, true);
+    }).catch(() => {
+        // 自动切网失败不打断原有重连节奏
+    }).finally(() => {
+        agentAutoSwitchBusy = false;
+    });
+}
 
 export function lanSyncAgentStatus(): {state: string; error: string} {
     return {state: agentState, error: agentLastError};
@@ -576,6 +609,7 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
         } else {
             agentState = "error";
             agentLastError = message || "连接失败(检查服务端地址/令牌/防火墙)";
+            tryAgentAutoSwitch(plugin, cfg);
             scheduleReconnect(plugin);
         }
     };
@@ -651,6 +685,7 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
         if (agentAttempted < agentCandidates.length) agentConnect(plugin);
         else {
             agentState = "error";
+            tryAgentAutoSwitch(plugin, cfg);
             scheduleReconnect(plugin);
         }
     }

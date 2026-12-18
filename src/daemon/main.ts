@@ -145,6 +145,8 @@ interface LanJob {
     report?: any;
     /** 本轮日志起点(seq),用来统计「这轮已经同步了哪些文件」 */
     logFrom?: number;
+    /** 换网自动切换后的任务地址(由渲染层回写配置并记事件) */
+    switchedUrl?: string;
 }
 const lanJobs = new Map<string, LanJob>();
 
@@ -859,10 +861,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             });
             // 假插件:引擎只用到 config(任务清单)与 loadData/saveData(旧数据迁移兜底)
             const plugin: any = {
-                config: {lanSyncTasks: JSON.stringify([task])},
+                config: {
+                    lanSyncTasks: JSON.stringify([task]),
+                    lanSyncToken: String(body?.lanSyncToken || ""),
+                    lanSyncAutoSwitch: body?.lanSyncAutoSwitch !== false,
+                },
                 loadData: async () => null,
                 saveData: async () => undefined,
             };
+            const originalRemoteUrl = String(task.remoteUrl || "").trim().replace(/\/+$/, "");
             void (async () => {
                 try {
                     const report = await runLanSync(plugin, task, body?.preview === true, (msg: string) => {
@@ -879,6 +886,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                 } catch (e) {
                     job.error = String((e as Error)?.message || e);
                 } finally {
+                    const finalRemoteUrl = String(task.remoteUrl || "").trim().replace(/\/+$/, "");
+                    if (finalRemoteUrl && finalRemoteUrl !== originalRemoteUrl) job.switchedUrl = finalRemoteUrl;
                     job.done = true;
                     jobs.delete(`lan:${task.id}`);
                     log(`lan-sync ${task.id} ${job.error ? "error: " + job.error : "done"} in ${Date.now() - job.startedAt}ms`);
@@ -932,7 +941,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             return send(res, 200, {
                 ok: true,
                 job: job
-                    ? {progress: job.progress, done: job.done, error: job.error, report: job.report, startedAt: job.startedAt, items}
+                    ? {progress: job.progress, done: job.done, error: job.error, report: job.report, switchedUrl: job.switchedUrl, startedAt: job.startedAt, items}
                     : null,
                 state: state || null,
             });
