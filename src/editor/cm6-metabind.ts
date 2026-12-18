@@ -3,6 +3,7 @@
 import {StateField, type Extension} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
 import {
+    defaultValueForField,
     getMetaBindValue,
     parseMetaBindDisplays,
     parseMetaBindFields,
@@ -69,7 +70,8 @@ function scanInlineMetaFields(state: EditorView["state"]): InlineMetaItem[] {
             if (raw.startsWith("INPUT[")) {
                 const field = parseMetaBindFields(raw)[0];
                 if (!field || field.type === "unknown") continue;
-                out.push({from, to, kind: "input", field, value: getMetaBindValue(root, field.key)});
+                const value = getMetaBindValue(root, field.key);
+                out.push({from, to, kind: "input", field, value: value === undefined || value === null || value === "" ? defaultValueForField(field) : value});
             } else {
                 const display = parseMetaBindDisplays(raw)[0];
                 if (!display) continue;
@@ -148,7 +150,7 @@ class MetaBindInputWidget extends WidgetType {
         wrap.className = `syfe-mb-inline syfe-mb-inline--${field.type}`;
         wrap.dataset.mbKey = field.key;
         wrap.dataset.mbType = field.type;
-        wrap.title = `${field.key} · ${field.type}`;
+        wrap.title = `${field.title ? `${field.title} · ` : ""}${field.key} · ${field.type}`;
         wrap.contentEditable = "false";
         stopEditorEvents(wrap);
         const commit = (value: any) => applyMetaBindUpdate(view, field.key, value);
@@ -225,6 +227,35 @@ class MetaBindInputWidget extends WidgetType {
                 range.addEventListener("input", () => { shown.textContent = range.value; });
                 range.addEventListener("change", () => commit(Number(range.value)));
                 wrap.append(range, shown);
+                break;
+            }
+            case "progressbar": {
+                const min = field.min ?? 0;
+                const max = field.max ?? 100;
+                const step = field.step ?? 1;
+                const span = Math.max(1e-9, max - min);
+                const numeric = Number.isFinite(Number(val)) ? Number(val) : min;
+                const clampVal = Math.min(Math.max(numeric, Math.min(min, max)), Math.max(min, max));
+                const bar = document.createElement("progress");
+                bar.className = "syfe-mb-inline__progress";
+                bar.max = 100;
+                bar.value = Math.min(100, Math.max(0, ((clampVal - min) / span) * 100));
+                const range = makeInput("range", String(clampVal), "", false);
+                range.min = String(min);
+                range.max = String(max);
+                range.step = String(step);
+                range.classList.add("syfe-mb-inline__range");
+                const shown = document.createElement("span");
+                shown.className = "syfe-mb-inline__slider-value";
+                shown.textContent = String(clampVal);
+                const sync = () => {
+                    const cur = Number(range.value);
+                    shown.textContent = String(cur);
+                    bar.value = Math.min(100, Math.max(0, ((cur - min) / span) * 100));
+                };
+                range.addEventListener("input", sync);
+                range.addEventListener("change", () => commit(Number(range.value)));
+                wrap.append(bar, range, shown);
                 break;
             }
             case "date": {

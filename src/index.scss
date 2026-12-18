@@ -28103,6 +28103,8 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-mb-inline__select { padding: 0 4px; }
 .syfe-mb-inline__toggle { width: 15px; height: 15px; margin: 0; accent-color: var(--b3-theme-primary, #4a8af4); vertical-align: middle; }
 .syfe-mb-inline__range { width: 120px; height: 18px; accent-color: var(--b3-theme-primary, #4a8af4); }
+.syfe-mb-inline__progress, .syfe-metabind__progress { width: 120px; height: 12px; accent-color: var(--b3-theme-primary, #4a8af4); }
+.syfe-metabind__slider { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .syfe-mb-inline__slider-value { min-width: 24px; font-variant-numeric: tabular-nums; font-size: 12px; opacity: .8; }
 .syfe-mb-inline__checks { display: inline-flex; flex-wrap: wrap; gap: 4px 8px; }
 .syfe-mb-inline__check { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; cursor: pointer; }

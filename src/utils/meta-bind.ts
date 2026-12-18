@@ -17,6 +17,7 @@ export type MetaBindInputType =
     | "multiselect"
     | "suggester"
     | "slider"
+    | "progressbar"
     | "list"
     | "url"
     | "email"
@@ -25,8 +26,24 @@ export type MetaBindInputType =
 
 const SIMPLE_INPUT_TYPES: MetaBindInputType[] = [
     "text", "textarea", "number", "toggle", "date", "time", "datetime", "select", "multiselect",
-    "suggester", "slider", "list", "url", "email", "password",
+    "suggester", "slider", "progressbar", "list", "url", "email", "password",
 ];
+
+/** 上游 meta-bind 输入类型（含 camelCase / 内联变体）归一化到本实现的规范类型。 */
+const INPUT_TYPE_ALIASES: Record<string, MetaBindInputType> = {
+    textarea: "textarea",
+    datepicker: "date",
+    datetime: "datetime",
+    inlineselect: "select",
+    editor: "textarea",
+    imagesuggester: "suggester",
+    listsuggester: "suggester",
+    inlinelistsuggester: "suggester",
+    imagelistsuggester: "suggester",
+    inlinelist: "list",
+    multiselect: "multiselect",
+    progressbar: "progressbar",
+};
 
 export interface MetaBindField {
     raw: string;
@@ -37,6 +54,8 @@ export interface MetaBindField {
     max?: number;
     step?: number;
     placeholder?: string;
+    title?: string;
+    defaultValue?: any;
     line: number;
     index: number;
 }
@@ -76,9 +95,81 @@ function parseSelectOptions(inner: string): string[] {
     if (cur.trim()) parts.push(cur);
     return parts.map(part => {
         const trimmed = part.trim();
-        const m = /^option\((.*)\)$/.exec(trimmed);
+        if (/^optionquery\s*\(/i.test(trimmed)) return "";
+        const m = /^option\((.*)\)$/i.exec(trimmed);
         return unquote(m ? m[1] : trimmed);
     }).filter(Boolean);
+}
+
+function splitMetaArgs(inner: string): string[] {
+    const parts: string[] = [];
+    let cur = "";
+    let depth = 0;
+    let quote = "";
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (quote) {
+            cur += ch;
+            if (ch === quote && inner[i - 1] !== "\\") quote = "";
+            continue;
+        }
+        if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+        if (ch === "(") depth++;
+        else if (ch === ")") depth = Math.max(0, depth - 1);
+        if (ch === "," && depth === 0) {
+            parts.push(cur.trim());
+            cur = "";
+        } else {
+            cur += ch;
+        }
+    }
+    if (cur.trim()) parts.push(cur.trim());
+    return parts.filter(Boolean);
+}
+
+interface ParsedMetaArgs {
+    positional: string[];
+    named: Record<string, string>;
+}
+
+function parseMetaArgs(inner: string): ParsedMetaArgs {
+    const positional: string[] = [];
+    const named: Record<string, string> = {};
+    for (const part of splitMetaArgs(inner)) {
+        const m = /^([A-Za-z_][\w-]*)\s*\(([\s\S]*)\)$/.exec(part);
+        if (m) named[m[1].toLowerCase()] = m[2].trim();
+        else positional.push(part);
+    }
+    return {positional, named};
+}
+
+function argNumber(parts: ParsedMetaArgs, names: string[], posIndex: number): number | undefined {
+    for (const name of names) {
+        const raw = parts.named[name.toLowerCase()];
+        if (raw !== undefined) {
+            const n = Number(unquote(raw));
+            if (Number.isFinite(n)) return n;
+        }
+    }
+    const pos = parts.positional[posIndex];
+    if (pos !== undefined) {
+        const n = Number(unquote(pos));
+        if (Number.isFinite(n)) return n;
+    }
+    return undefined;
+}
+
+function parseFieldDefault(type: MetaBindInputType, raw: string): any {
+    const text = unquote(raw);
+    if (type === "toggle") return text === "true" || text === "1";
+    if (type === "number" || type === "slider" || type === "progressbar") {
+        const n = Number(text);
+        return Number.isFinite(n) ? n : undefined;
+    }
+    if (type === "list" || type === "multiselect") {
+        return parseSelectOptions(raw);
+    }
+    return text;
 }
 
 export function parseMetaBindFields(text: string): MetaBindField[] {
@@ -103,12 +194,15 @@ export function parseMetaBindFields(text: string): MetaBindField[] {
             const left = body.slice(0, colon).trim();
             const key = normalizeMetaBindKey(body.slice(colon + 1));
             if (!key) continue;
-            const typeMatch = /^([A-Za-z]+)(?:\((.*)\))?$/.exec(left);
+            const typeMatch = /^([A-Za-z][A-Za-z0-9_-]*)(?:\(([\s\S]*)\))?$/.exec(left);
             const rawType = (typeMatch?.[1] || "text").toLowerCase();
             const argsRaw = typeMatch?.[2] ?? "";
+            const mappedType = INPUT_TYPE_ALIASES[rawType];
             let type: MetaBindInputType = "unknown";
             if (SIMPLE_INPUT_TYPES.includes(rawType as MetaBindInputType)) {
                 type = rawType as MetaBindInputType;
+            } else if (mappedType) {
+                type = mappedType;
             }
             const field: MetaBindField = {
                 raw: m[0],
@@ -118,18 +212,27 @@ export function parseMetaBindFields(text: string): MetaBindField[] {
                 line: i + 1,
                 index: out.length,
             };
+            const parsedArgs = parseMetaArgs(argsRaw);
             if (type === "select" || type === "multiselect" || type === "suggester") {
                 field.options = parseSelectOptions(argsRaw);
-            } else if (type === "slider") {
-                const args = argsRaw.split(",").map(a => Number(a.trim()));
-                field.min = Number.isFinite(args[0]) ? args[0] : 0;
-                field.max = Number.isFinite(args[1]) ? args[1] : 100;
-                field.step = Number.isFinite(args[2]) && args[2] > 0 ? args[2] : 1;
+            } else if (type === "slider" || type === "progressbar") {
+                const min = argNumber(parsedArgs, ["minValue", "min"], 0);
+                const max = argNumber(parsedArgs, ["maxValue", "max"], 1);
+                const step = argNumber(parsedArgs, ["stepSize", "step"], 2);
+                field.min = min !== undefined ? min : 0;
+                field.max = max !== undefined ? max : 100;
+                field.step = step !== undefined && step > 0 ? step : 1;
             }
             if (type === "text" || type === "textarea") {
-                const ph = /placeholder\(([^)]*)\)/.exec(argsRaw);
-                if (ph) field.placeholder = unquote(ph[1]);
-                else if (argsRaw.trim()) field.placeholder = unquote(argsRaw);
+                const phRaw = parsedArgs.named["placeholder"] ?? parsedArgs.positional[0];
+                if (phRaw !== undefined) field.placeholder = unquote(phRaw);
+            }
+            const titleRaw = parsedArgs.named["title"];
+            if (titleRaw !== undefined) field.title = unquote(titleRaw);
+            const defaultRaw = parsedArgs.named["defaultvalue"];
+            if (defaultRaw !== undefined) {
+                const parsedDefault = parseFieldDefault(type, defaultRaw);
+                if (parsedDefault !== undefined) field.defaultValue = parsedDefault;
             }
             out.push(field);
         }
@@ -153,6 +256,8 @@ export interface MetaBindBuildOptions {
     max?: number;
     step?: number;
     placeholder?: string;
+    title?: string;
+    defaultValue?: any;
 }
 
 export function buildMetaBindView(key: string, label?: string): string {
@@ -206,6 +311,12 @@ export function buildMetaBindInput(options: MetaBindBuildOptions): string {
         const step = Number.isFinite(options.step) && (options.step as number) > 0 ? options.step : 1;
         return `INPUT[slider(${min}, ${max}, ${step}):${key}]`;
     }
+    if (options.type === "progressbar") {
+        const min = Number.isFinite(options.min) ? options.min : 0;
+        const max = Number.isFinite(options.max) ? options.max : 100;
+        const step = Number.isFinite(options.step) && (options.step as number) > 0 ? options.step : 1;
+        return `INPUT[progressBar(minValue(${min}), maxValue(${max}), stepSize(${step})):${key}]`;
+    }
     const ph = options.placeholder ? String(options.placeholder).replace(/[()]/g, "") : "";
     if ((options.type === "text" || options.type === "textarea") && ph) {
         return `INPUT[${options.type}(placeholder(${ph})):${key}]`;
@@ -228,10 +339,23 @@ function normalizeStringList(raw: any): string[] {
 }
 
 export function defaultValueForField(field: MetaBindField): any {
+    if (field.defaultValue !== undefined && field.defaultValue !== null && field.defaultValue !== "") {
+        if (field.type === "multiselect") {
+            const allowed = new Set(field.options);
+            return normalizeStringList(field.defaultValue).filter(item => allowed.has(item));
+        }
+        if (field.type === "list") return normalizeStringList(field.defaultValue);
+        if (field.type === "toggle") return field.defaultValue === true || field.defaultValue === "true";
+        if (field.type === "slider" || field.type === "progressbar") {
+            return clampRange(Number(field.defaultValue), field, field.min ?? 0);
+        }
+        return field.defaultValue;
+    }
     switch (field.type) {
         case "toggle": return false;
         case "number":
-        case "slider": return field.type === "slider" ? (field.min ?? 0) : 0;
+        case "progressbar": return field.min ?? 0;
+        case "slider": return field.min ?? 0;
         case "date": return "";
         case "time": return "";
         case "datetime": return "";
@@ -242,11 +366,24 @@ export function defaultValueForField(field: MetaBindField): any {
     }
 }
 
+function clampRange(n: number, field: MetaBindField, fallback: any): number {
+    let value = Number.isFinite(n) ? n : Number(fallback);
+    if (!Number.isFinite(value)) value = field.min ?? 0;
+    const min = field.min ?? 0;
+    const max = field.max ?? 100;
+    const lo = Math.min(min, max);
+    const hi = Math.max(min, max);
+    return Math.min(hi, Math.max(lo, value));
+}
+
 export function coerceFieldValue(field: MetaBindField, raw: any): any {
     if (field.type === "toggle") return raw === true || raw === "true";
-    if (field.type === "number" || field.type === "slider") {
+    if (field.type === "number") {
         const n = Number(raw);
         return Number.isFinite(n) ? n : defaultValueForField(field);
+    }
+    if (field.type === "slider" || field.type === "progressbar") {
+        return clampRange(Number(raw), field, defaultValueForField(field));
     }
     if (field.type === "select") return field.options.includes(String(raw)) ? String(raw) : (field.options[0] ?? "");
     if (field.type === "suggester" || field.type === "url" || field.type === "email" || field.type === "password") {

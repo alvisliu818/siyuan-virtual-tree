@@ -276,6 +276,12 @@ import {
     stopMaintenanceOpsScheduler,
     verifyMaintenanceSnapshot,
 } from "./utils/maintenance-ops";
+import {
+    cleanupScannedSyncConflicts,
+    cleanupSyncConflictTargets,
+    defaultSyncConflictTargets,
+    scanSyncConflictTargets,
+} from "./utils/sync-conflicts";
 import {openVoiceDialog} from "./components/voice-dialog";
 import {
     speakCurrentNote as voiceSpeakCurrentNote,
@@ -353,6 +359,8 @@ import {
     tableAlignColumnCommand,
     tableDeleteColumn,
     tableDeleteRow,
+    tableEscapeCommand,
+    tableEvaluateFormulas,
     tableFormatAllCommand,
     tableFormatCommand,
     tableInsertColumnLeft,
@@ -502,6 +510,38 @@ function runTableCommand(run: (view: any) => boolean): void {
         return;
     }
     if (!run(view)) showMessage("当前光标不在 Markdown 表格内", 2800, "info");
+}
+
+function runTableFormulaCommand(): void {
+    const view = getActiveCm6View();
+    if (!view) {
+        showMessage("请先在 Markdown 编辑器中打开一篇笔记", 3000, "info");
+        return;
+    }
+    const res = tableEvaluateFormulas(view);
+    showMessage(res.message, res.ok ? 2400 : 4800, res.ok ? "info" : "error");
+}
+
+async function cleanupSyncConflictsFromCommand(pluginName?: string): Promise<void> {
+    try {
+        const targets = await defaultSyncConflictTargets(pluginName);
+        const scan = await scanSyncConflictTargets(targets);
+        if (!scan.totalConflicts) {
+            showMessage("未发现 Syncthing 同步冲突副本（.sync-conflict-*）", 3500, "info");
+            return;
+        }
+        const preview = scan.groups.slice(0, 5).map(g => `${g.canonicalPath}（${g.removable.length} 个副本）`).join("；");
+        const ok = window.confirm(`发现 ${scan.totalConflicts} 个同步冲突副本，涉及 ${scan.groups.length} 组：\n${preview}${scan.groups.length > 5 ? "\n…" : ""}\n\n确定按修改时间保留最新版本并清理其余冲突副本？`);
+        if (!ok) return;
+        const {result} = await cleanupScannedSyncConflicts(scan);
+        showMessage(
+            `已清理 ${result.removed} 个冲突副本，写回 ${result.restored} 个规范文件${result.skipped ? `，跳过 ${result.skipped} 组` : ""}${result.failed ? `，失败 ${result.failed} 项` : ""}`,
+            result.failed ? 6500 : 4800,
+            result.failed ? "error" : "info",
+        );
+    } catch (err) {
+        showMessage(`清理同步冲突副本失败：${err instanceof Error ? err.message : String(err)}`, 5500, "error");
+    }
 }
 
 function copyTableCsvCommand(): void {
@@ -2155,6 +2195,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openMaintenanceCenterDialog(this as any),
         });
         this.addCommand({
+            langKey: "cleanupSyncConflicts",
+            hotkey: "",
+            callback: () => void cleanupSyncConflictsFromCommand((this as any).name),
+        });
+        this.addCommand({
             langKey: "maintenanceBackupNow",
             hotkey: "",
             callback: () => void this.maintenanceBackupNow(),
@@ -2498,6 +2543,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "tableTranspose",
             hotkey: "",
             callback: () => runTableCommand(view => tableTransposeCommand(view)),
+        });
+        this.addCommand({
+            langKey: "tableEvaluateFormulas",
+            hotkey: "",
+            callback: () => runTableFormulaCommand(),
+        });
+        this.addCommand({
+            langKey: "tableEscape",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableEscapeCommand(view)),
         });
         this.addCommand({
             langKey: "tableInsertColLeft",
@@ -4564,6 +4619,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openVoiceDialog(this as any);
     }
 
+    openMetaBindFields(): void {
+        void openMetaBindDialog(this as any);
+    }
+
     // 维护运营中心(库记录/快照/巡检/诊断/语音统一入口)
     openMaintenanceCenter(): void {
         openMaintenanceCenterDialog(this as any);
@@ -4571,6 +4630,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     openMaintenanceOps(tab: MaintenanceOpsTab = "backup"): void {
         openMaintenanceOpsDialog(this as any, tab);
+    }
+
+    evaluateTableFormulasInEditor(): any {
+        const view = getActiveCm6View();
+        if (!view) return {found: false, ok: false, applied: 0, errors: ["未找到 Markdown 编辑器"], message: "未找到 Markdown 编辑器"};
+        return tableEvaluateFormulas(view);
+    }
+
+    async scanSyncConflictCopies(dirs?: string[]): Promise<any> {
+        const targets = dirs && dirs.length
+            ? dirs.map(dir => ({dir, recursive: true, maxDepth: 3}))
+            : await defaultSyncConflictTargets((this as any).name);
+        return scanSyncConflictTargets(targets);
+    }
+
+    async cleanupSyncConflictCopies(dirs?: string[]): Promise<any> {
+        const targets = dirs && dirs.length
+            ? dirs.map(dir => ({dir, recursive: true, maxDepth: 3}))
+            : await defaultSyncConflictTargets((this as any).name);
+        return cleanupSyncConflictTargets(targets);
     }
 
     async maintenanceBackupNow(): Promise<any> {
