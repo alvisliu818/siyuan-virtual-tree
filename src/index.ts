@@ -133,7 +133,10 @@ import {openTagManagerDialog} from "./tags/tag-ui";
 import {loadOpenWithData} from "./open-with/open-with-store";
 import {openOpenWithManagerDialog} from "./open-with/open-with-ui";
 import {registerDocOpenTakeover} from "./open-takeover/doc-open-takeover";
-import {initFileVersions, setVersionKeepCount} from "./version-control/file-versions";
+import {initFileVersions, setVersionKeepCount, setVersionAllowedExtensions, setVersionSnapshotOnClose, getVersions as getFileVersionList} from "./version-control/file-versions";
+import {configureVersionAutoSave, stopVersionAutoSave, runVersionAutoSaveTick} from "./version-control/version-autosave";
+import {saveActiveVersionNow, saveActiveVersionWithLabel, restoreLastPreRestoreVersion, findActiveEditorPath} from "./version-control/version-actions";
+import {openLocalVersionHistoryPanel} from "./version-control/version-ui";
 import {setTrashMode, configureTrashStorage} from "./utils/trash";
 import {configureLocalStateStorage} from "./utils/local-state";
 import {openTrashDialog} from "./components/trash-dialog";
@@ -724,6 +727,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private mobileDefaultReadOnlyInput?: HTMLInputElement;
     // 版本控制:每文件保留的历史版本条数
     private versionKeepCountInput?: HTMLInputElement;
+    private versionAutoSaveMinutesInput?: HTMLInputElement;
+    private versionAllowedExtensionsInput?: HTMLInputElement;
+    private versionSnapshotOnCloseInput?: HTMLInputElement;
     // 删除方式:插件回收站 / 系统回收站(没有"直接删除"选项)
     private deleteModeSelect?: HTMLSelectElement;
     // 音视频播放器自定义快捷键(点击输入框后按键录入)
@@ -873,7 +879,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.pruneStalePluginDocks();
         // 保存快照与删除方式:移动端编辑同样要落历史版本、同样受删除方式约束
         void initFileVersions(this);
-        setVersionKeepCount(this.config.versionKeepCount ?? 10);
+        this.applyVersionControlSettings();
         setTrashMode(this.config.deleteMode || "plugin");
         syncCm6StyleVars(this.config);
 
@@ -1219,7 +1225,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 版本控制:接入独立存储(file-versions.json)并应用保留条数。
         // 必须在任何保存动作发生前完成(保存快照走 saveModel → recordVersion)
         void initFileVersions(this);
-        setVersionKeepCount(this.config.versionKeepCount ?? 10);
+        this.applyVersionControlSettings();
         // 删除方式:onload 里是 DEFAULT_CONFIG 的默认值,onLayoutReady 会按磁盘配置补一次
         setTrashMode(this.config.deleteMode || "plugin");
         syncCm6StyleVars(this.config);
@@ -1594,6 +1600,43 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openIndexManager",
             hotkey: "",
             callback: () => openDiagnosticsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "saveVersionNow",
+            hotkey: "",
+            callback: () => {
+                void saveActiveVersionNow(this as any);
+            },
+        });
+        this.addCommand({
+            langKey: "saveVersionWithLabel",
+            hotkey: "",
+            callback: () => {
+                void saveActiveVersionWithLabel(this as any);
+            },
+        });
+        this.addCommand({
+            langKey: "openCurrentFileVersionHistory",
+            hotkey: "",
+            callback: () => {
+                const p = findActiveEditorPath(this as any);
+                if (!p) {
+                    showMessage("当前没有打开的文本文件", 2500, "info");
+                    return;
+                }
+                if (isVirtualPath(p)) {
+                    showMessage("虚拟文档暂无本地历史版本，请先转换为本地文件", 3000, "info");
+                    return;
+                }
+                openLocalVersionHistoryPanel(this as any, p, false);
+            },
+        });
+        this.addCommand({
+            langKey: "restoreLastPreRestoreVersion",
+            hotkey: "",
+            callback: () => {
+                void restoreLastPreRestoreVersion(this as any);
+            },
         });
         this.addCommand({
             langKey: "indexCurrentFile",
@@ -2679,7 +2722,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         registerSettingsChangedHandler(() => this.applyMarketTopBarIcon());
         // 版本控制保留条数以**磁盘配置**为准 —— onload 里那次跑在 loadConfig 之前,
         // 拿到的是 DEFAULT_CONFIG 的值,改设置后不重启也不会生效,必须在这里补一次
-        setVersionKeepCount(this.config.versionKeepCount ?? 10);
+        this.applyVersionControlSettings();
         // 删除方式同理:以磁盘配置为准
         setTrashMode(this.config.deleteMode || "plugin");
         syncCm6StyleVars(this.config);
@@ -2977,6 +3020,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 自动快照的定时器由插件自己持有,停用时必须显式清掉
         this.stopSnapshotScheduler();
+        try { stopVersionAutoSave(); } catch { /* ignore */ }
         // 后台自动识图:停轮询，避免插件重载后旧队列继续请求接口
         try {
             stopImageAutoIndexer();
@@ -3372,9 +3416,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return saved;
     }
 
-    // 文件用时统计:读当前统计、强制落盘、清空(供设置面板/脚本调用)
+    // 脚本/测试用:读取当前统计、强制落盘、清空(供设置面板/脚本调用)
     getTracetimeStats(): ReturnType<typeof readTracetimeStats> {
         return readTracetimeStats();
+    }
+
+    // 版本历史脚本/测试接口
+    getFileVersions(path: string): ReturnType<typeof getFileVersionList> {
+        return getFileVersionList(path);
+    }
+
+    saveCurrentFileVersion(label = "手动保存"): Promise<boolean> {
+        return saveActiveVersionNow(this as any, label);
+    }
+
+    restoreLastPreRestore(): Promise<boolean> {
+        return restoreLastPreRestoreVersion(this as any);
+    }
+
+    snapshotDirtyEditorsNow(): number {
+        return runVersionAutoSaveTick();
     }
 
     flushTracetime(): Promise<void> {
@@ -3471,6 +3532,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     openSqlConsole(): void {
         openSqlConsoleDialog(this as any);
+    }
+
+    // 版本控制配置统一生效入口:保留条数、自动记录扩展名、关闭页签快照与定时自动快照
+    private applyVersionControlSettings(): void {
+        setVersionKeepCount(this.config.versionKeepCount ?? 10);
+        setVersionAllowedExtensions(this.config.versionAllowedExtensions || "");
+        setVersionSnapshotOnClose(this.config.versionSnapshotOnClose === true);
+        configureVersionAutoSave(this as any);
     }
 
     openDiagnostics(): void {
@@ -4930,6 +4999,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.versionKeepCountInput.placeholder = "10";
         addRow("openFiles", "版本控制:保留版本数", "每次保存时自动把修改前的内容存为历史版本(文本文件通用,含代码文件),页签顶部「历史版本」可查看与恢复;0 = 关闭版本控制", this.versionKeepCountInput);
 
+        // 版本控制:定时自动快照(分钟)
+        this.versionAutoSaveMinutesInput = document.createElement("input");
+        this.versionAutoSaveMinutesInput.className = "b3-text-field";
+        this.versionAutoSaveMinutesInput.type = "number";
+        this.versionAutoSaveMinutesInput.min = "0";
+        this.versionAutoSaveMinutesInput.max = "1440";
+        this.versionAutoSaveMinutesInput.placeholder = "0（关闭）";
+        addRow("openFiles", "版本控制:定时自动快照(分钟)", "每隔 N 分钟把仍处于未保存状态的编辑器内容存为一条「自动快照」版本；0 = 关闭。与历史版本数配合使用", this.versionAutoSaveMinutesInput);
+
+        // 版本控制:自动记录版本的文件类型
+        this.versionAllowedExtensionsInput = document.createElement("input");
+        this.versionAllowedExtensionsInput.className = "b3-text-field";
+        this.versionAllowedExtensionsInput.placeholder = "留空=全部（如 md,txt,js）";
+        addRow("openFiles", "版本控制:自动记录的文件类型", "逗号分隔扩展名（如 md,txt,js）；留空 = 所有文本文件；.md 始终自动记录。手动保存与恢复前备份不受此限制", this.versionAllowedExtensionsInput);
+
+        // 版本控制:关闭页签时快照
+        this.versionSnapshotOnCloseInput = document.createElement("input");
+        this.versionSnapshotOnCloseInput.type = "checkbox";
+        this.versionSnapshotOnCloseInput.className = "b3-switch";
+        addRow("openFiles", "版本控制:关闭页签时快照", "关闭文本页签时把当前内容自动存为一条历史版本，避免关掉页签后丢失未落盘改动（与上一条相同会跳过）", this.versionSnapshotOnCloseInput);
+
         // ---------- 虚拟文档树 ----------
         // 后台服务（虚拟文档树“内核”）是否随思源启动：与「后台服务」面板共用 daemon-prefs.json
         this.daemonAutoStartInput = document.createElement("input");
@@ -6206,6 +6296,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.globalReadingModeInput) this.globalReadingModeInput.checked = this.config.globalReadingMode !== false;
         if (this.mobileDefaultReadOnlyInput) this.mobileDefaultReadOnlyInput.checked = this.config.mobileDefaultReadOnly === true;
         if (this.versionKeepCountInput) this.versionKeepCountInput.value = String(this.config.versionKeepCount ?? 10);
+        if (this.versionAutoSaveMinutesInput) this.versionAutoSaveMinutesInput.value = String(this.config.versionAutoSaveMinutes ?? 0);
+        if (this.versionAllowedExtensionsInput) this.versionAllowedExtensionsInput.value = this.config.versionAllowedExtensions || "";
+        if (this.versionSnapshotOnCloseInput) this.versionSnapshotOnCloseInput.checked = this.config.versionSnapshotOnClose === true;
         if (this.deleteModeSelect) this.deleteModeSelect.value = this.config.deleteMode || "plugin";
         // 音视频快捷键:显示规范化串(空 = 禁用)
         if (this.mediaHotkeyMarkInput) this.mediaHotkeyMarkInput.value = formatHotkey(this.config.mediaHotkeyMark);
@@ -6717,6 +6810,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             globalReadingMode: this.globalReadingModeInput?.checked ?? true,
             mobileDefaultReadOnly: this.mobileDefaultReadOnlyInput?.checked ?? true,
             versionKeepCount: Math.max(0, parseInt(this.versionKeepCountInput?.value || "10", 10) || 0),
+            versionAutoSaveMinutes: Math.max(0, Math.min(1440, parseInt(this.versionAutoSaveMinutesInput?.value || "0", 10) || 0)),
+            versionAllowedExtensions: (this.versionAllowedExtensionsInput?.value || "").trim(),
+            versionSnapshotOnClose: this.versionSnapshotOnCloseInput?.checked === true,
             deleteMode: ((this.deleteModeSelect?.value || "plugin") as "plugin" | "system"),
             filesBacklinkScanAllText: this.backlinkScanAllTextInput?.checked ?? true,
             docWikilinkHint: this.docWikilinkHintInput?.checked ?? true,
@@ -6999,7 +7095,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // CM6 代码块渲染开关跟随生效(关时退出编辑态 + 全部活跃视图重建)
         notifyCm6RenderConfigChanged();
         // 版本控制保留条数跟随设置生效(0=关闭并清空历史)
-        setVersionKeepCount(this.config.versionKeepCount ?? 10);
+        this.applyVersionControlSettings();
         // 删除方式跟随设置生效
         setTrashMode(this.config.deleteMode || "plugin");
         syncCm6StyleVars(this.config);

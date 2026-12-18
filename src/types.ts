@@ -208,6 +208,12 @@ export interface EditorConfig {
     // 版本控制:每次保存时把修改前的内容存为历史版本,保留的条数;0 = 关闭版本控制。
     // 文本文件通用(含代码文件);历史存独立的 file-versions.json,不放配置里
     versionKeepCount: number;
+    // 定时自动快照间隔(分钟);0 = 关闭
+    versionAutoSaveMinutes: number;
+    // 自动记录版本的文件扩展名白名单(逗号分隔);空 = 全部文本文件
+    versionAllowedExtensions: string;
+    // 关闭文本页签时是否把当前内容存为一条快照
+    versionSnapshotOnClose: boolean;
     // 删除方式(没有"直接删除"选项 —— 删除必须可恢复):
     //   plugin = 移入插件回收站(工作空间 .siyuan/virtual-tree-trash,按原路径镜像,可一键恢复,默认)
     //   system = 移入操作系统回收站
@@ -585,6 +591,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     mobileDefaultReadOnly: true,
     // 默认保留最近 10 个修改前版本
     versionKeepCount: 10,
+    versionAutoSaveMinutes: 0,
+    versionAllowedExtensions: "",
+    versionSnapshotOnClose: false,
     // 删除默认走插件回收站(可一键恢复)
     deleteMode: "plugin",
     // 双链扫描默认包含所有文本文件(关=仅 Markdown)
