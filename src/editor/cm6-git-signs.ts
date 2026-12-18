@@ -28,6 +28,7 @@ interface HunkRange {
 
 interface GitSignsController {
     readonly view: EditorView;
+    readonly filePath: string;
     readonly hunks: GitDiffHunk[];
     readonly ranges: HunkRange[];
     refreshNow(): Promise<void>;
@@ -71,6 +72,12 @@ export function toggleGitSigns(): boolean {
 
 export function refreshGitSignsViews(): void {
     refreshViews();
+}
+
+/** 当前聚焦/最近聚焦的 CM6 编辑区对应的本地文件绝对路径；没有打开编辑器时返回 null */
+export function getActiveGitFilePath(): string | null {
+    const controller = getActiveController();
+    return controller?.filePath || null;
 }
 
 function getActiveController(): GitSignsController | null {
@@ -237,6 +244,7 @@ export function cm6GitSigns(opts: {filePath: string; modelPath?: string}): Exten
     const modelPath = opts.modelPath || opts.filePath;
     return ViewPlugin.fromClass(class GitSignsViewPlugin implements GitSignsController {
         decorations: DecorationSet = Decoration.none;
+        readonly filePath = filePath;
         hunks: GitDiffHunk[] = [];
         ranges: HunkRange[] = [];
         private timer: number | null = null;

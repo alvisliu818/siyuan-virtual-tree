@@ -56,6 +56,23 @@ import {
     runGitAutoBackup,
     toggleGitAutoPaused,
 } from "./api/git-auto";
+import {
+    openGitCommitMessageDialog,
+    gitActionOpenPanel,
+    gitActionOpenHistory,
+    gitActionOpenDiff,
+    gitActionOpenGithub,
+    gitActionPull,
+    gitActionFetch,
+    gitActionPush,
+    gitActionStageCurrentFile,
+    gitActionUnstageCurrentFile,
+    gitActionSetUpstream,
+    gitActionCommitAll,
+    gitActionCommitStaged,
+    gitActionBackupAndClose,
+    gitActionListChangedFiles,
+} from "./api/git-actions";
 import {createMediaTabConfig, openMediaTab} from "./tabs/media-tab";
 import {createPdfTabConfig, openPdfTab} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
@@ -1378,31 +1395,110 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "gitCommitAndSyncMessage",
             hotkey: "",
             callback: () => {
-                const dialog = new Dialog({
+                openGitCommitMessageDialog({
                     title: "Git: 提交并同步（指定消息）",
-                    width: "480px",
-                    content: `<div class="b3-dialog__content">
-                        <textarea id="syfe-git-commit-msg" class="b3-text-field fn__block" rows="4" placeholder="输入提交信息"></textarea>
-                    </div>
-                    <div class="b3-dialog__action">
-                        <button class="b3-button b3-button--cancel" id="syfe-git-commit-msg-cancel">取消</button>
-                        <div class="fn__space"></div>
-                        <button class="b3-button b3-button--text" id="syfe-git-commit-msg-ok">提交并同步</button>
-                    </div>`,
+                    confirmLabel: "提交并同步",
+                    onConfirm: (msg) => runGitAutoBackup(this as any, {message: msg, respectPause: false}),
                 });
-                const ta = dialog.element.querySelector("#syfe-git-commit-msg") as HTMLTextAreaElement | null;
-                dialog.element.querySelector("#syfe-git-commit-msg-cancel")?.addEventListener("click", () => dialog.destroy());
-                dialog.element.querySelector("#syfe-git-commit-msg-ok")?.addEventListener("click", () => {
-                    const msg = (ta?.value || "").trim();
-                    if (!msg) {
-                        showMessage("提交信息不能为空", 2500, "error");
-                        return;
-                    }
-                    dialog.destroy();
-                    void runGitAutoBackup(this as any, {message: msg, respectPause: false});
-                });
-                setTimeout(() => ta?.focus(), 30);
             },
+        });
+        // Git 命令面板补齐（obsidian-git 常用命令）
+        this.addCommand({
+            langKey: "gitOpenPanel",
+            hotkey: "",
+            callback: () => { void gitActionOpenPanel(this as any); },
+        });
+        this.addCommand({
+            langKey: "gitOpenHistory",
+            hotkey: "",
+            callback: () => { void gitActionOpenHistory(this as any); },
+        });
+        this.addCommand({
+            langKey: "gitOpenDiff",
+            hotkey: "",
+            callback: () => { void gitActionOpenDiff(this as any); },
+        });
+        this.addCommand({
+            langKey: "gitListChangedFiles",
+            hotkey: "",
+            callback: () => { void gitActionListChangedFiles(this as any); },
+        });
+        this.addCommand({
+            langKey: "gitPull",
+            hotkey: "",
+            callback: () => { void gitActionPull(this as any); },
+        });
+        this.addCommand({
+            langKey: "gitFetch",
+            hotkey: "",
+            callback: () => { void gitActionFetch(this as any); },
+        });
+        this.addCommand({
+            langKey: "gitPush",
+            hotkey: "",
+            callback: () => { void gitActionPush(this as any); },
+        });
+        this.addCommand({
+            langKey: "gitStageCurrentFile",
+            hotkey: "",
+            callback: () => { void gitActionStageCurrentFile(); },
+        });
+        this.addCommand({
+            langKey: "gitUnstageCurrentFile",
+            hotkey: "",
+            callback: () => { void gitActionUnstageCurrentFile(); },
+        });
+        this.addCommand({
+            langKey: "gitSetUpstream",
+            hotkey: "",
+            callback: () => { void gitActionSetUpstream(this as any); },
+        });
+        this.addCommand({
+            langKey: "gitOpenGithubFile",
+            hotkey: "",
+            callback: () => { void gitActionOpenGithub("file"); },
+        });
+        this.addCommand({
+            langKey: "gitOpenGithubHistory",
+            hotkey: "",
+            callback: () => { void gitActionOpenGithub("history"); },
+        });
+        this.addCommand({
+            langKey: "gitCommitAll",
+            hotkey: "",
+            callback: () => { void gitActionCommitAll(this as any); },
+        });
+        this.addCommand({
+            langKey: "gitCommitAllMessage",
+            hotkey: "",
+            callback: () => {
+                openGitCommitMessageDialog({
+                    title: "Git: 提交全部改动（指定消息）",
+                    confirmLabel: "提交全部",
+                    onConfirm: (msg) => gitActionCommitAll(this as any, msg),
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "gitCommitStaged",
+            hotkey: "",
+            callback: () => { void gitActionCommitStaged(this as any); },
+        });
+        this.addCommand({
+            langKey: "gitCommitStagedMessage",
+            hotkey: "",
+            callback: () => {
+                openGitCommitMessageDialog({
+                    title: "Git: 提交已暂存改动（指定消息）",
+                    confirmLabel: "提交已暂存",
+                    onConfirm: (msg) => gitActionCommitStaged(this as any, msg),
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "gitBackupAndClose",
+            hotkey: "",
+            callback: () => { void gitActionBackupAndClose(this as any); },
         });
 
         // 命令:文档层级导航(快捷键同 hierarchyNavigate:Ctrl+Alt+方向键)
@@ -5351,7 +5447,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.gitAutoBackupMessageInput.className = "b3-text-field";
         this.gitAutoBackupMessageInput.style.width = "360px";
         this.gitAutoBackupMessageInput.placeholder = "vault backup: {{date}} {{time}}";
-        addRow("gitRepo", "自动备份提交信息", "提交信息模板，支持 {{date}}（YYYY-MM-DD）、{{time}}（HH:mm:ss）、{{datetime}}；留空使用默认模板", this.gitAutoBackupMessageInput);
+        addRow("gitRepo", "自动备份提交信息", "提交信息模板，支持 {{date}}（YYYY-MM-DD）、{{time}}（HH:mm:ss）、{{datetime}}、{{hostname}}（本机主机名）、{{numFiles}}（变更文件数）、{{files}}（变更文件路径列表）；留空使用默认模板", this.gitAutoBackupMessageInput);
 
         this.gitAutoPullStartupInput = document.createElement("input");
         this.gitAutoPullStartupInput.type = "checkbox";
