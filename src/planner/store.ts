@@ -34,6 +34,9 @@ import {
     Goal,
     Habit,
     INBOX_LIST_ID,
+    KanbanBoard,
+    KanbanBoardFilters,
+    KanbanColumnDef,
     MealItem,
     MealLog,
     newId,
@@ -263,6 +266,12 @@ function sanitizeTask(t: any): Task | null {
             : undefined,
         remindAt: /^\d{2}:\d{2}$/.test(t.remindAt) ? t.remindAt : undefined,
         remindBefore: Number.isFinite(Number(t.remindBefore)) && Number(t.remindBefore) > 0 ? Math.min(7 * 24 * 60, Math.round(Number(t.remindBefore))) : undefined,
+        isWorkTask: bool(t.isWorkTask) || undefined,
+        paymentType: bool(t.isWorkTask) ? (t.paymentType === "day" ? "day" : "hour") : undefined,
+        rate: bool(t.isWorkTask) && Number.isFinite(Number(t.rate)) && Number(t.rate) > 0 ? Number(t.rate) : undefined,
+        overtimeStart: bool(t.isWorkTask) && Number.isFinite(Number(t.overtimeStart)) && Number(t.overtimeStart) > 0 ? Number(t.overtimeStart) : undefined,
+        overtimeMultiplier: bool(t.isWorkTask) && Number.isFinite(Number(t.overtimeMultiplier)) && Number(t.overtimeMultiplier) > 1 ? Number(t.overtimeMultiplier) : undefined,
+        kanbanColumnId: typeof t.kanbanColumnId === "string" && t.kanbanColumnId ? t.kanbanColumnId : undefined,
         order: num(t.order, 0),
         createdAt: num(t.createdAt, Date.now()),
         updatedAt: num(t.updatedAt, Number(t.createdAt) || Date.now()),
@@ -282,6 +291,66 @@ function sanitizeProject(p: any): Project | null {
         order: num(p.order, 0),
         createdAt: num(p.createdAt, Date.now()),
     };
+}
+
+function sanitizeKanbanBoard(raw: any): KanbanBoard | null {
+    if (!raw || typeof raw !== "object") return null;
+    const id = str(raw.id);
+    if (!id || id === "default") return null;
+    const seenCols = new Set<string>();
+    const columns: KanbanColumnDef[] = [];
+    if (Array.isArray(raw.columns)) {
+        for (const c of raw.columns) {
+            if (!c || typeof c !== "object") continue;
+            let cid = str(c.id);
+            if (!cid || seenCols.has(cid)) cid = newId("kcol");
+            seenCols.add(cid);
+            const statuses = Array.isArray(c.statuses)
+                ? Array.from(new Set<string>(c.statuses.filter((x: any) => ["todo", "doing", "done"].includes(x)))) as TaskStatus[]
+                : [];
+            columns.push({
+                id: cid,
+                title: str(c.title).slice(0, 40),
+                icon: str(c.icon, "📋").slice(0, 8) || "📋",
+                color: str(c.color, "#4c8bff"),
+                statuses,
+                autoStartTimer: c.autoStartTimer !== false,
+            });
+        }
+    }
+    if (!columns.length) return null;
+    let filters: KanbanBoardFilters | undefined;
+    if (raw.filters && typeof raw.filters === "object") {
+        const f = raw.filters;
+        filters = {};
+        if (typeof f.listId === "string") filters.listId = f.listId;
+        if (typeof f.projectId === "string") filters.projectId = f.projectId;
+        if (["open", "all", "done"].includes(f.status)) filters.status = f.status;
+        if ([0, 2, 3].includes(Number(f.priority))) filters.priority = Number(f.priority);
+        if (typeof f.goalId === "string" && f.goalId) filters.goalId = f.goalId;
+    }
+    return {
+        id,
+        name: str(raw.name, "自定义看板").slice(0, 40) || "自定义看板",
+        icon: str(raw.icon, "🗂").slice(0, 8) || "🗂",
+        columns,
+        filters,
+        order: num(raw.order, 0),
+        createdAt: num(raw.createdAt, Date.now()),
+    };
+}
+
+function sanitizeKanbanBoards(raw: any): KanbanBoard[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: KanbanBoard[] = [];
+    for (const b of raw) {
+        const board = sanitizeKanbanBoard(b);
+        if (!board || seen.has(board.id)) continue;
+        seen.add(board.id);
+        out.push(board);
+    }
+    return normalizeOrder(out);
 }
 
 function sanitizeTimeLog(l: any): TimeLog | null {
@@ -723,6 +792,10 @@ function sanitize(raw: any): PlannerData {
     }
 
     const habits = Array.isArray(raw.habits) ? raw.habits.map(sanitizeHabit).filter(Boolean) as Habit[] : [];
+    const kanbanBoards = sanitizeKanbanBoards(raw.kanbanBoards);
+    const boardIds = new Set(["default", ...kanbanBoards.map(b => b.id)]);
+    const defaultBoardId = typeof settings.defaultKanbanBoardId === "string" && boardIds.has(settings.defaultKanbanBoardId)
+        ? settings.defaultKanbanBoardId : "default";
 
     return {
         version: 1,
@@ -732,6 +805,7 @@ function sanitize(raw: any): PlannerData {
         tasks: Array.isArray(raw.tasks) ? raw.tasks.map(sanitizeTask).filter(Boolean) as Task[] : [],
         lists: normalizeOrder(lists),
         projects: normalizeOrder(Array.isArray(raw.projects) ? raw.projects.map(sanitizeProject).filter(Boolean) as Project[] : []),
+        kanbanBoards,
         timeLogs: Array.isArray(raw.timeLogs) ? raw.timeLogs.map(sanitizeTimeLog).filter(Boolean) as TimeLog[] : [],
         activeTaskTimer: sanitizeActiveTaskTimer(raw.activeTaskTimer),
         weight: sanitizeWeightData(raw.weight),
@@ -778,6 +852,7 @@ function sanitize(raw: any): PlannerData {
             calStartHour: Math.min(23, Math.max(0, Math.round(num(settings.calStartHour, def.settings.calStartHour)))),
             calEndHour: Math.min(24, Math.max(1, Math.round(num(settings.calEndHour, def.settings.calEndHour)))),
             calHourHeight: Math.min(120, Math.max(28, Math.round(num(settings.calHourHeight, def.settings.calHourHeight)))),
+            defaultKanbanBoardId: defaultBoardId,
         },
     };
 }
@@ -822,6 +897,7 @@ export function hasAnyData(): boolean {
         || (cached.weight?.entries?.length || 0) > 0
         || cached.timeLogs.length > 0
         || cached.projects.length > 0
+        || cached.kanbanBoards.length > 0
         || cached.sessions.length > 0
         || Object.keys(cached.checkins).length > 0;
 }
@@ -1089,6 +1165,7 @@ export function addTask(p: IPlannerPlugin, input: Partial<Task>): Task {
         rate: input.isWorkTask && Number(input.rate) > 0 ? Number(input.rate) : undefined,
         overtimeStart: input.isWorkTask && Number(input.overtimeStart) > 0 ? Number(input.overtimeStart) : undefined,
         overtimeMultiplier: input.isWorkTask && Number(input.overtimeMultiplier) > 1 ? Number(input.overtimeMultiplier) : undefined,
+        kanbanColumnId: typeof input.kanbanColumnId === "string" && input.kanbanColumnId ? input.kanbanColumnId : undefined,
         order: input.order !== undefined ? input.order : nextOrder(cached.tasks),
         createdAt: now,
         updatedAt: now,
@@ -1352,6 +1429,101 @@ export function deleteProject(p: IPlannerPlugin, id: string): void {
         for (const t of cached.tasks) if (t.projectId === id) delete t.projectId;
         for (const l of cached.timeLogs) if (l.projectId === id) delete l.projectId;
     }, {kind: "project-delete", id});
+}
+
+// ==== 自定义任务看板（Momentum worklife KanbanBoard / KanbanBoardModal 按功能并入） ====
+
+export function getKanbanBoards(): KanbanBoard[] {
+    return cached.kanbanBoards.slice().sort((a, b) => a.order - b.order);
+}
+
+export function getKanbanBoard(id: string): KanbanBoard | undefined {
+    return cached.kanbanBoards.find(b => b.id === id);
+}
+
+export function addKanbanBoard(
+    p: IPlannerPlugin,
+    input: {name: string; icon?: string; columns: KanbanColumnDef[]; filters?: KanbanBoardFilters},
+): KanbanBoard {
+    const board: KanbanBoard = {
+        id: newId("kb"),
+        name: (input.name || "").trim().slice(0, 40) || "自定义看板",
+        icon: (input.icon || "🗂").slice(0, 8) || "🗂",
+        columns: input.columns.map(c => ({
+            id: c.id || newId("kcol"),
+            title: (c.title || "").trim().slice(0, 40),
+            icon: (c.icon || "📋").slice(0, 8) || "📋",
+            color: c.color || "#4c8bff",
+            statuses: Array.from(new Set(c.statuses.filter(s => ["todo", "doing", "done"].includes(s)))),
+            autoStartTimer: c.autoStartTimer !== false,
+        })),
+        filters: input.filters ? {...input.filters} : undefined,
+        order: nextOrder(cached.kanbanBoards),
+        createdAt: Date.now(),
+    };
+    mutate(() => {
+        cached.kanbanBoards.push(board);
+    }, {kind: "kanban-board", id: board.id});
+    return board;
+}
+
+export function updateKanbanBoard(p: IPlannerPlugin, id: string, patch: Partial<KanbanBoard>): void {
+    mutate(() => {
+        const b = cached.kanbanBoards.find(x => x.id === id);
+        if (!b) return;
+        if (patch.name !== undefined) b.name = String(patch.name || "").trim().slice(0, 40) || b.name;
+        if (patch.icon !== undefined) b.icon = String(patch.icon || b.icon).slice(0, 8) || b.icon;
+        if (patch.columns !== undefined && Array.isArray(patch.columns)) {
+            const oldColIds = new Set(b.columns.map(c => c.id));
+            b.columns = patch.columns.map(c => ({
+                id: c.id || newId("kcol"),
+                title: String(c.title || "").trim().slice(0, 40),
+                icon: String(c.icon || "📋").slice(0, 8) || "📋",
+                color: String(c.color || "#4c8bff"),
+                statuses: Array.from(new Set((c.statuses || []).filter(s => ["todo", "doing", "done"].includes(s)))) as TaskStatus[],
+                autoStartTimer: c.autoStartTimer !== false,
+            }));
+            // 被删掉的自由列里的任务回到状态列，避免失踪（只清理本看板旧列，不影响其他看板）
+            const colIds = new Set(b.columns.map(c => c.id));
+            for (const t of cached.tasks) {
+                if (t.kanbanColumnId && oldColIds.has(t.kanbanColumnId) && !colIds.has(t.kanbanColumnId)) {
+                    delete t.kanbanColumnId;
+                }
+            }
+        }
+        if (patch.filters !== undefined) b.filters = patch.filters ? {...patch.filters} : undefined;
+        if (patch.order !== undefined) b.order = Number(patch.order) || 0;
+    }, {kind: "kanban-board-update", id});
+}
+
+export function deleteKanbanBoard(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const board = cached.kanbanBoards.find(b => b.id === id);
+        const colIds = new Set((board?.columns || []).map(c => c.id));
+        cached.kanbanBoards = cached.kanbanBoards.filter(b => b.id !== id);
+        for (const t of cached.tasks) {
+            if (t.kanbanColumnId && colIds.has(t.kanbanColumnId)) delete t.kanbanColumnId;
+        }
+        if (cached.settings.defaultKanbanBoardId === id) cached.settings.defaultKanbanBoardId = "default";
+    }, {kind: "kanban-board-delete", id});
+}
+
+export function saveKanbanBoardFilters(p: IPlannerPlugin, id: string, filters: KanbanBoardFilters): void {
+    mutate(() => {
+        const b = cached.kanbanBoards.find(x => x.id === id);
+        if (!b) return;
+        b.filters = {...filters};
+    }, {kind: "kanban-board-filters", id});
+}
+
+export function setTaskKanbanColumn(p: IPlannerPlugin, taskId: string, columnId: string | null): void {
+    mutate(() => {
+        const t = cached.tasks.find(x => x.id === taskId);
+        if (!t) return;
+        if (columnId) t.kanbanColumnId = columnId;
+        else delete t.kanbanColumnId;
+        t.updatedAt = Date.now();
+    }, {kind: "task-kanban-column", id: taskId});
 }
 
 export function getTimeLogs(): TimeLog[] {

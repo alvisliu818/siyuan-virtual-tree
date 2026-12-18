@@ -155,6 +155,8 @@ export function renderFitness(ctx: ViewCtx): void {
     const wDelta = latestWeight && prevWeight ? Math.round((latestWeight.weight - prevWeight.weight) * 100) / 100 : null;
     const last7W = collapsed.slice(-7);
     const ma7 = last7W.length ? Math.round((last7W.reduce((s, e) => s + e.weight, 0) / last7W.length) * 100) / 100 : null;
+    const last30W = collapsed.slice(-30);
+    const ma30 = last30W.length ? Math.round((last30W.reduce((s, e) => s + e.weight, 0) / last30W.length) * 100) / 100 : null;
     const wPoints = collapsed.slice(-30).map(e => ({label: e.date.slice(5), value: e.weight}));
     const wGoalStart = weight.goal.startWeight ?? (collapsed.length ? collapsed[0].weight : null);
     const wGoalTarget = weight.goal.targetWeight;
@@ -168,7 +170,7 @@ export function renderFitness(ctx: ViewCtx): void {
     }
     const wRemaining = latestWeight && wGoalTarget !== null ? Math.round((latestWeight.weight - wGoalTarget) * 100) / 100 : null;
     const weightPanelHTML = `<div class="syfe-fit__panel syfe-fit__weight">
-        <div class="syfe-fit__panelhead"><span>体重管理</span><span class="syfe-pl__small">${latestWeight ? `最新 ${latestWeight.weight} kg${wDelta !== null ? ` · 较上次 ${wDelta > 0 ? "+" : ""}${wDelta} kg` : ""}${ma7 !== null ? ` · 7 次均值 ${ma7} kg` : ""}` : "还没有体重记录"}</span></div>
+        <div class="syfe-fit__panelhead"><span>体重管理</span><span class="syfe-pl__small">${latestWeight ? `最新 ${latestWeight.weight} kg${wDelta !== null ? ` · 较上次 ${wDelta > 0 ? "+" : ""}${wDelta} kg` : ""}${ma7 !== null ? ` · 7 次均值 ${ma7} kg` : ""}${ma30 !== null ? ` · 30 次均值 ${ma30} kg` : ""}` : "还没有体重记录"}</span></div>
         <div class="syfe-fit__wgrid">
             <div class="syfe-fit__wchart">
                 ${wPoints.length >= 2

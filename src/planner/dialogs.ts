@@ -31,6 +31,7 @@ import {
     deleteTaskList,
     getFitness,
     getGoals,
+    getKanbanBoards,
     getLists,
     getProjects,
     getSettings,
@@ -476,6 +477,18 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
         [{value: "", label: "（不归属项目）"}].concat(getProjects().filter(pr => !pr.archived || pr.id === t.projectId).map(pr => ({value: pr.id, label: `${pr.icon} ${pr.name}`}))),
         t.projectId || "")));
 
+    const freeKanbanCols = getKanbanBoards().flatMap(b =>
+        b.columns.filter(c => c.statuses.length === 0).map(c => ({
+            value: c.id,
+            label: `${b.icon} ${b.name} / ${c.icon} ${c.title || "自由列"}`,
+        })));
+    if (freeKanbanCols.length) {
+        body.appendChild(formRow("自由看板列", selectField("syfe-task-kanbancol",
+            [{value: "", label: "（跟随任务状态）"}].concat(freeKanbanCols),
+            freeKanbanCols.some(c => c.value === t.kanbanColumnId) ? (t.kanbanColumnId || "") : ""),
+        "停放在看板的自由列后不参与状态列显示；选「跟随任务状态」即移出自由列"));
+    }
+
     body.appendChild(formRow("状态", selectField<Task["status"]>("syfe-task-status", [
         {value: "todo", label: "待开始"},
         {value: "doing", label: "进行中"},
@@ -824,6 +837,8 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
                     ? Number(val(root, "syfe-task-otstart")) : undefined,
                 overtimeMultiplier: checked(root, "syfe-task-work") && val(root, "syfe-task-paytype") !== "day" && Number(val(root, "syfe-task-otmult")) > 1
                     ? Number(val(root, "syfe-task-otmult")) : undefined,
+                kanbanColumnId: root.querySelector("#syfe-task-kanbancol")
+                    ? (val(root, "syfe-task-kanbancol") || undefined) : t.kanbanColumnId,
             } as Partial<Task>;
             if (isNew) {
                 addTask(plugin, patch);
