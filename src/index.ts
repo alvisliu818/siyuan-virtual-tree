@@ -39,7 +39,7 @@ import {createImageTabConfig, openImageTab} from "./tabs/image-tab";
 import {createOfficeTabConfig, openOfficeTab} from "./tabs/office-tab";
 import {createDocxPreviewTabConfig, openDocxPreviewTab} from "./tabs/docx-preview-tab";
 import {createMarkdownTabConfig, openMarkdownTab, insertMarkdownIntoVisibleTab, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
-import {syncCm6StyleVars} from "./editor/cm6-markdown";
+import {syncCm6StyleVars, getActiveCm6View} from "./editor/cm6-markdown";
 import {setGitLineAuthoringEnabled, toggleGitLineAuthoring} from "./editor/cm6-git-blame";
 import {
     setGitSignsEnabled,
@@ -328,9 +328,27 @@ import {openLinkFromEditor} from "./utils/wikilink";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {applyBrokenLinkRepair, scanBrokenLinkRepairs, type BrokenLinkRepair} from "./utils/broken-link-repair";
 import {openFilePropsDialog} from "./components/file-props-dialog";
-import {openHeadingToolsDialog} from "./components/heading-tools-dialog";
+import {openHeadingToolsDialog, mergeActiveFolderQuick, expandActiveHeadingLinksQuick} from "./components/heading-tools-dialog";
 import {openNoteInsightsDialog} from "./components/note-insights-dialog";
-import {openRelatedNotesDialog} from "./components/related-notes-dialog";
+import {openRelatedNotesDialog, openRandomRelatedNote} from "./components/related-notes-dialog";
+import {
+    tableAlignColumnCommand,
+    tableDeleteColumn,
+    tableDeleteRow,
+    tableFormatAllCommand,
+    tableFormatCommand,
+    tableInsertColumnLeft,
+    tableInsertColumnRight,
+    tableInsertRowAbove,
+    tableInsertRowBelow,
+    tableMoveColumnLeft,
+    tableMoveColumnRight,
+    tableMoveRowDown,
+    tableMoveRowUp,
+    tableSortCommand,
+    tableToCSV,
+    tableTransposeCommand,
+} from "./editor/cm6-table";
 import {openNativeTagCenterDialog} from "./components/native-tag-center-dialog";
 import {openQuickAddDialog} from "./components/quickadd-dialog";
 import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
@@ -457,6 +475,31 @@ function deferredTabConfig(plugin: any, group: DeferredTabGroup, cfg: any): any 
         }
     }
     return wrapped;
+}
+
+function runTableCommand(run: (view: any) => boolean): void {
+    const view = getActiveCm6View();
+    if (!view) {
+        showMessage("请先在 Markdown 编辑器中打开一篇笔记", 3000, "info");
+        return;
+    }
+    if (!run(view)) showMessage("当前光标不在 Markdown 表格内", 2800, "info");
+}
+
+function copyTableCsvCommand(): void {
+    const view = getActiveCm6View();
+    if (!view) {
+        showMessage("请先在 Markdown 编辑器中打开一篇笔记", 3000, "info");
+        return;
+    }
+    const csv = tableToCSV(view);
+    if (!csv) {
+        showMessage("当前光标不在 Markdown 表格内", 2800, "info");
+        return;
+    }
+    void navigator.clipboard.writeText(csv)
+        .then(() => showMessage("已复制当前表格为 CSV", 2200, "info"))
+        .catch((e) => showMessage(`复制失败：${(e as Error)?.message || e}`, 3200, "error"));
 }
 
 function activePdfTabOrToast(plugin: any): ReturnType<typeof getActivePdfTab> {
@@ -2214,14 +2257,144 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openHeadingToolsDialog(this as any),
         });
         this.addCommand({
+            langKey: "openHeadingToolsSplit",
+            hotkey: "",
+            callback: () => openHeadingToolsDialog(this as any, "split"),
+        });
+        this.addCommand({
+            langKey: "openHeadingToolsMerge",
+            hotkey: "",
+            callback: () => openHeadingToolsDialog(this as any, "merge"),
+        });
+        this.addCommand({
+            langKey: "headingMergeFolder",
+            hotkey: "",
+            callback: () => void mergeActiveFolderQuick(this as any),
+        });
+        this.addCommand({
+            langKey: "headingExpandLinks",
+            hotkey: "",
+            callback: () => void expandActiveHeadingLinksQuick(this as any),
+        });
+        this.addCommand({
             langKey: "openNoteInsights",
             hotkey: "",
             callback: () => openNoteInsightsDialog(this as any),
         });
         this.addCommand({
+            langKey: "openNoteInsightsCurrent",
+            hotkey: "",
+            callback: () => openNoteInsightsDialog(this as any, "current"),
+        });
+        this.addCommand({
             langKey: "openRelatedNotes",
             hotkey: "",
             callback: () => openRelatedNotesDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openRandomRelatedNote",
+            hotkey: "",
+            callback: () => void openRandomRelatedNote(this as any),
+        });
+        this.addCommand({
+            langKey: "tableFormat",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableFormatCommand(view)),
+        });
+        this.addCommand({
+            langKey: "tableFormatAll",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableFormatAllCommand(view)),
+        });
+        this.addCommand({
+            langKey: "tableSortAsc",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableSortCommand(view, 1)),
+        });
+        this.addCommand({
+            langKey: "tableSortDesc",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableSortCommand(view, -1)),
+        });
+        this.addCommand({
+            langKey: "tableTranspose",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableTransposeCommand(view)),
+        });
+        this.addCommand({
+            langKey: "tableInsertColLeft",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableInsertColumnLeft(view)),
+        });
+        this.addCommand({
+            langKey: "tableInsertColRight",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableInsertColumnRight(view)),
+        });
+        this.addCommand({
+            langKey: "tableDeleteCol",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableDeleteColumn(view)),
+        });
+        this.addCommand({
+            langKey: "tableMoveColLeft",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableMoveColumnLeft(view)),
+        });
+        this.addCommand({
+            langKey: "tableMoveColRight",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableMoveColumnRight(view)),
+        });
+        this.addCommand({
+            langKey: "tableInsertRowAbove",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableInsertRowAbove(view)),
+        });
+        this.addCommand({
+            langKey: "tableInsertRowBelow",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableInsertRowBelow(view)),
+        });
+        this.addCommand({
+            langKey: "tableDeleteRow",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableDeleteRow(view)),
+        });
+        this.addCommand({
+            langKey: "tableMoveRowUp",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableMoveRowUp(view)),
+        });
+        this.addCommand({
+            langKey: "tableMoveRowDown",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableMoveRowDown(view)),
+        });
+        this.addCommand({
+            langKey: "tableAlignLeft",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableAlignColumnCommand(view, "left")),
+        });
+        this.addCommand({
+            langKey: "tableAlignCenter",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableAlignColumnCommand(view, "center")),
+        });
+        this.addCommand({
+            langKey: "tableAlignRight",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableAlignColumnCommand(view, "right")),
+        });
+        this.addCommand({
+            langKey: "tableAlignClear",
+            hotkey: "",
+            callback: () => runTableCommand(view => tableAlignColumnCommand(view, null)),
+        });
+        this.addCommand({
+            langKey: "tableCopyCsv",
+            hotkey: "",
+            callback: () => copyTableCsvCommand(),
         });
         this.addCommand({
             langKey: "openNativeTagCenter",
@@ -4561,7 +4734,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         relatedNotesBtn.className = "b3-button b3-button--outline";
         relatedNotesBtn.textContent = "相关笔记…";
         relatedNotesBtn.addEventListener("click", () => openRelatedNotesDialog(this as any));
-        addRow("openFiles", "相关笔记", "用当前笔记或手动关键词，在全库 Markdown 中按本地 TF-IDF 相似度找相关笔记，显示相关度、片段与共同词；不联网、不建向量库", relatedNotesBtn);
+        addRow("openFiles", "相关笔记", "用当前笔记或手动关键词，在全库 Markdown 中按本地 TF-IDF 相似度找相关笔记，显示相关度、片段与共同词，并支持命令面板随机打开一条相关笔记；不联网、不建向量库", relatedNotesBtn);
 
         const quickAddBtn = document.createElement("button");
         quickAddBtn.className = "b3-button b3-button--outline";
@@ -4585,7 +4758,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         pdfCenterBtn.className = "b3-button b3-button--outline";
         pdfCenterBtn.textContent = "PDF 标注与引用…";
         pdfCenterBtn.addEventListener("click", () => openPdfAnnotationDialog(this as any));
-        addRow("openFiles", "PDF 标注与引用", "合并 pdf-plus / pdf-studio：解析 Markdown 中的 PDF 页链接与选区引用，按 PDF 聚合、插入引用、导出 Markdown 报告，支持扫描设置（扫描上限、是否解析嵌入写法、报告路径与默认颜色并持久化）；命令面板可直接复制当前选区引用/页链接、提取文本（可选按页分节）、导出或插入原生批注、生成全库或当前 PDF 报告；PDF 页签也可从剪贴板查词", pdfCenterBtn);
+        addRow("openFiles", "PDF 标注与引用", "合并 pdf-plus / pdf-studio：解析 Markdown 中的 PDF 页链接与选区引用，按 PDF 聚合、插入引用、导出 Markdown 报告，支持扫描设置（扫描篇数上限、批注条数上限、是否解析嵌入写法、提取文本按页分节、选区高亮开关、报告路径与默认颜色并持久化）；命令面板可直接复制当前选区引用/页链接、提取文本（可选按页分节）、导出或插入原生批注、生成全库或当前 PDF 报告；PDF 页签也可从剪贴板查词", pdfCenterBtn);
 
         const configProfilesBtn = document.createElement("button");
         configProfilesBtn.className = "b3-button b3-button--outline";

@@ -278,6 +278,14 @@ export interface PlannerSettings {
     notify: boolean;
     /** 任务到期 / 习惯打卡提醒(系统通知);总开关,关掉后 remindAt 一律不发 */
     remindersEnabled: boolean;
+    /** Momentum 通知服务：计划时段超时未完成时提醒 */
+    notifyOverdue: boolean;
+    /** Momentum 通知服务：任务累计计时超过预计时长时提醒 */
+    notifyEstimateExceeded: boolean;
+    /** Momentum 通知服务：倒数日 / 截止日当天、提前一天与过期提醒 */
+    notifyDeadlines: boolean;
+    /** 计划开始前提前多少分钟提醒（0 = 到点提醒，配合 due + scheduledTime 使用） */
+    reminderLeadMinutes: number;
     /** 结束是否响铃(WebAudio 合成音,不带资源文件) */
     sound: boolean;
     /** 一周的第一天:0=周日 1=周一 */
@@ -585,6 +593,10 @@ export const DEFAULT_SETTINGS: PlannerSettings = {
     defaultCountdownMin: 25,
     notify: true,
     remindersEnabled: true,
+    notifyOverdue: true,
+    notifyEstimateExceeded: true,
+    notifyDeadlines: true,
+    reminderLeadMinutes: 0,
     sound: true,
     weekStart: 1,
     heatmapWeeks: 15,

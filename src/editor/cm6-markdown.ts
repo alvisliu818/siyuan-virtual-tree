@@ -1399,3 +1399,20 @@ export function createCm6MarkdownEditor(
         isReadOnly: () => readOnly,
     };
 }
+
+/** 命令面板动作使用：取当前聚焦或首个可见的 Markdown CM6 编辑器实例 */
+export function getActiveCm6View(): EditorView | null {
+    const activeEl = document.activeElement as HTMLElement | null;
+    const focusedHost = activeEl?.closest?.(".cm-editor") as HTMLElement | null;
+    if (focusedHost) {
+        const view = EditorView.findFromDOM(focusedHost);
+        if (view && !view.state.readOnly) return view;
+    }
+    const hosts = Array.from(document.querySelectorAll<HTMLElement>(".syfe-md-tab .cm-editor"));
+    for (const host of hosts) {
+        if (host.offsetParent === null) continue;
+        const view = EditorView.findFromDOM(host);
+        if (view && !view.state.readOnly) return view;
+    }
+    return null;
+}

@@ -393,7 +393,9 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         clearRevealTimers();
         clearPdfTextHighlight();
         goToPage(target);
-        if (!clean) return;
+        let allowHighlight = true;
+        try { allowHighlight = localStorage.getItem("syfe-pdf-restore-selection") !== "0"; } catch { /* default on */ }
+        if (!clean || !allowHighlight) return;
         let attempts = 0;
         const tryApply = () => {
             if (destroyed) return;

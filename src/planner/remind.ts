@@ -6,9 +6,10 @@
 //  - 习惯:当天被排程(isHabitScheduled)且当天计数未达标时,到点提醒。
 // 去重:每个 remindKey(实体+日期)一天只发一次,状态记在 planner.json 的 notified
 // 段 —— 重启后也不会对同一天的同一实体重发。
-import {getCheckin, getHabits, getSettings, markNotified, openTasks} from "./store";
+import {getCheckin, getCountdowns, getData, getHabits, getSettings, markNotified, openTasks} from "./store";
 import {isHabitScheduled} from "./stats";
-import {todayKey} from "./dates";
+import {diffDays, todayKey} from "./dates";
+import {isTaskSlotOverdue, parseHHMM} from "./task-time";
 import {openPlannerTab} from "./tab";
 
 /** 轮询间隔:分钟级提醒精度下 30s 足够,且几乎无开销 */
@@ -36,17 +37,86 @@ function nowHM(): string {
     return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
 }
 
+function notifiedOn(key: string, day: string): boolean {
+    return getData().notified?.[key] === day;
+}
+
 function tick(): void {
     try {
-        if (!getSettings().remindersEnabled) return;
+        const settings = getSettings();
+        if (!settings.remindersEnabled) return;
         const day = todayKey();
         const hm = nowHM();
+        const now = Date.now();
+        const activeTimer = getData().activeTaskTimer;
         for (const t of openTasks()) {
-            if (!t.remindAt || hm < t.remindAt) continue;
-            // 设了截止日 → 只在截止当天提醒;没设 → 每天提醒直到完成
-            if (t.due && t.due !== day) continue;
-            fireOnce(`task:${t.id}:${t.due ?? day}`, "任务提醒", `⏰ ${t.title}${t.due ? "(今天截止)" : ""}`);
+            if (t.remindAt && hm >= t.remindAt) {
+                // 设了截止日 → 只在截止当天提醒;没设 → 每天提醒直到完成
+                if (!t.due || t.due === day) {
+                    fireOnce(`task:${t.id}:${t.due ?? day}`, "任务提醒", `⏰ ${t.title}${t.due ? "(今天截止)" : ""}`);
+                }
+            }
+
+            // 计划时段开始前提醒（Momentum NotificationService remindBefore）
+            const lead = Math.max(0, Number(settings.reminderLeadMinutes) || 0);
+            if (lead > 0 && t.due && t.scheduledTime) {
+                const startMin = parseHHMM(t.scheduledTime);
+                if (startMin !== null) {
+                    const startMs = new Date(`${t.due}T00:00:00`).getTime() + startMin * 60_000;
+                    if (now >= startMs - lead * 60_000 && now < startMs) {
+                        fireOnce(`task-lead:${t.id}:${t.due}:${t.scheduledTime}`, "任务提醒",
+                            `⏰ ${t.title} 将于 ${t.scheduledTime} 开始（提前 ${lead} 分钟）`);
+                    }
+                }
+            }
+
+            // 计划时段结束仍未完成（Momentum NotificationService overdue）
+            if (settings.notifyOverdue && isTaskSlotOverdue(t, now)) {
+                const slot = `${t.due || day}:${t.scheduledTime || ""}`;
+                fireOnce(`task-overdue:${t.id}:${slot}`, "任务已超时",
+                    `⚠️ ${t.title} 已超过计划时段${t.scheduledTime ? `（${t.scheduledTime}${t.endTime ? `–${t.endTime}` : ""}）` : ""}`);
+            }
+
+            // 累计计时超过预计时长（Momentum NotificationService estimate-exceeded）
+            if (settings.notifyEstimateExceeded && t.estimatedMinutes && t.estimatedMinutes > 0) {
+                let spentSec = Math.max(0, Number(t.spentSec) || 0);
+                if (activeTimer?.taskId === t.id && activeTimer.startedAt) {
+                    spentSec += Math.max(0, (now - activeTimer.startedAt) / 1000);
+                }
+                if (spentSec > t.estimatedMinutes * 60) {
+                    const actualMin = Math.round(spentSec / 60);
+                    fireOnce(`task-est:${t.id}:${t.estimatedMinutes}`, "任务超出预计时长",
+                        `⏱ ${t.title} 已投入 ${actualMin} 分钟，超过预计 ${t.estimatedMinutes} 分钟`);
+                }
+            }
         }
+
+        // 倒数日 / 截止日提醒（Momentum NotificationService deadlines）
+        if (settings.notifyDeadlines) {
+            for (const c of getCountdowns()) {
+                if (c.kind !== "until" || !c.date) continue;
+                const diff = diffDays(day, c.date);
+                const timeStr = c.time ? ` ${c.time}` : "";
+                if (diff === 1) {
+                    fireOnce(`countdown-tomorrow:${c.id}:${c.date}`, "倒数日提醒",
+                        `📅 明天是「${c.title}」${timeStr}`);
+                } else if (diff === 0) {
+                    if (new Date().getHours() >= 9) {
+                        fireOnce(`countdown-today:${c.id}:${c.date}`, "倒数日提醒",
+                            `📅 今天就是「${c.title}」${timeStr}`);
+                    }
+                    if (c.time) {
+                        const at = parseHHMM(c.time);
+                        const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+                        if (at !== null && nowMin >= at) {
+                            fireOnce(`countdown-expired:${c.id}:${c.date}:${c.time}`, "倒数日已过",
+                                `⌛「${c.title}」已到时间${timeStr}`);
+                        }
+                    }
+                }
+            }
+        }
+
         for (const h of getHabits()) {
             if (h.archived || h.kind === "quit" || !h.remindAt || hm < h.remindAt) continue;
             if (!isHabitScheduled(h, day)) continue;
@@ -63,6 +133,7 @@ function fireOnce(key: string, title: string, body: string): void {
     const day = todayKey();
     const settings = getSettings();
     if (!settings.remindersEnabled) return;
+    if (notifiedOn(key, day)) return;
     markNotified(key, day);
     systemNotify(title, body, settings.sound);
 }

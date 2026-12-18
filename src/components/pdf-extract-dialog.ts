@@ -47,6 +47,13 @@ export function openPdfExtractDialog(plugin: any, path: string, mode: "text" | "
     } catch { /* ignore */ }
     pageHeadingsEl?.addEventListener("change", () => {
         try { localStorage.setItem(PAGE_HEADINGS_KEY, pageHeadingsEl.checked ? "1" : "0"); } catch { /* ignore */ }
+        void (async () => {
+            try {
+                const raw = await plugin?.loadData?.("pdf-center-settings.json");
+                const cur = raw && typeof raw === "object" ? raw : {};
+                await plugin?.saveData?.("pdf-center-settings.json", {...cur, includePageHeadings: pageHeadingsEl.checked});
+            } catch { /* ignore */ }
+        })();
         if (ran) void run();
     });
     let lastTitle = `${basename(path).replace(/\.[^.]+$/, "")} · ${mode === "text" ? "文本提取" : "原生批注"}`;
