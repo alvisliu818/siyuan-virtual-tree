@@ -396,17 +396,35 @@ export const FUNCTIONS: Record<string, Fn> = {
         else d = new Date(toText(raw).trim().replace(" ", "T"));
         if (Number.isNaN(d.getTime())) return toText(raw);
         const p2 = (n: number) => String(n).padStart(2, "0");
+        const p3 = (n: number) => String(n).padStart(3, "0");
         const fmt = toText(a[1]) || "YYYY-MM-DD";
-        return fmt
-            .replace(/YYYY/g, String(d.getFullYear()))
-            .replace(/YY/g, String(d.getFullYear()).slice(-2))
-            .replace(/MM/g, p2(d.getMonth() + 1))
-            .replace(/\bM\b/g, String(d.getMonth() + 1))
-            .replace(/DD/g, p2(d.getDate()))
-            .replace(/\bD\b/g, String(d.getDate()))
-            .replace(/HH/g, p2(d.getHours()))
-            .replace(/mm/g, p2(d.getMinutes()))
-            .replace(/ss/g, p2(d.getSeconds()));
+        const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        const monthsShort = months.map(m => m.slice(0, 3));
+        const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        const daysShort = days.map(m => m.slice(0, 3));
+        const hour12 = d.getHours() % 12 || 12;
+        const tokens: Record<string, string> = {
+            YYYY: String(d.getFullYear()), yyyy: String(d.getFullYear()),
+            YY: p2(d.getFullYear() % 100), yy: p2(d.getFullYear() % 100),
+            MMMM: months[d.getMonth()], MMM: monthsShort[d.getMonth()],
+            MM: p2(d.getMonth() + 1), M: String(d.getMonth() + 1),
+            DD: p2(d.getDate()), dd: p2(d.getDate()), D: String(d.getDate()), d: String(d.getDate()),
+            HH: p2(d.getHours()), H: String(d.getHours()),
+            hh: p2(hour12), h: String(hour12),
+            mm: p2(d.getMinutes()), m: String(d.getMinutes()),
+            ss: p2(d.getSeconds()), s: String(d.getSeconds()),
+            SSS: p3(d.getMilliseconds()),
+            a: d.getHours() < 12 ? "AM" : "PM",
+            EEEE: days[d.getDay()], cccc: days[d.getDay()],
+            EEE: daysShort[d.getDay()], ccc: daysShort[d.getDay()],
+            Q: String(Math.floor(d.getMonth() / 3) + 1), q: String(Math.floor(d.getMonth() / 3) + 1),
+        };
+        // Luxon 风格（yyyy-MM-dd / HH:mm）与旧的 Moment 大写（YYYY-MM-DD）同时兼容；
+        // 单引号包裹的片段按 Luxon 规则原样输出。
+        return fmt.replace(/'(?:[^']*)'|YYYY|yyyy|YY|yy|MMMM|MMM|MM|M|DD|dd|D|d|HH|H|hh|h|mm|m|ss|s|SSS|a|EEEE|EEE|cccc|ccc|Q|q/g, tok => {
+            if (tok.startsWith("'") && tok.endsWith("'")) return tok.slice(1, -1);
+            return tokens[tok] ?? tok;
+        });
     },
     all: (a) => {
         const items = a.length >= 2 && !Array.isArray(a[0]) ? a : toList(a[0]);

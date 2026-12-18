@@ -1931,6 +1931,9 @@ export async function runDataviewJs(
         clone: (value: any) => cloneDvValue(value),
         parse: (value: string) => parseDvLiteral(value),
         literal: (value: any) => value,
+        load: (path: any, originFile?: string) => dv.io.load(path && path.__dvLink ? path.path : path, originFile),
+        csv: (path: any, originFile?: string) => dv.io.csv(path && path.__dvLink ? path.path : path, originFile),
+        normalize: (path: any, originFile?: string) => dv.io.normalize(path && path.__dvLink ? path.path : path, originFile),
         version: (() => {
             // 与上游 dataview 对齐的版本号（0.5.70）+ compare/satisfies（对应 compare-versions 包）。
             const current = "0.5.70";
@@ -2437,7 +2440,7 @@ export async function runDataviewJs(
                     if (part === "..") out.pop();
                     else out.push(part);
                 }
-                return out.join("/");
+                return (raw.startsWith("/") ? "/" : "") + out.join("/");
             },
             csv: async (path: string, originFile?: string) => {
                 try {
@@ -2625,6 +2628,9 @@ export async function runDataviewJs(
         luxon: dv.luxon,
         func: dv.func,
         io: dv.io,
+        load: (path: any, originFile?: string) => dv.io.load(path && path.__dvLink ? path.path : path, originFile),
+        csv: (path: any, originFile?: string) => dv.io.csv(path && path.__dvLink ? path.path : path, originFile),
+        normalize: (path: any, originFile?: string) => dv.io.normalize(path && path.__dvLink ? path.path : path, originFile),
         version: dv.version,
         array: (raw: any) => dv.array(raw),
         isArray: (raw: any) => dv.isArray(raw),
