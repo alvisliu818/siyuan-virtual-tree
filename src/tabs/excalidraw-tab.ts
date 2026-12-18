@@ -19,6 +19,13 @@ import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {openSiyuanDocById} from "../components/siyuan-new-doc";
 import {resolveWikilink} from "../utils/wikilink";
 import {builtinExcalidrawLibraryItems} from "../utils/excalidraw-builtin-library";
+import {
+    buildExcalidrawAiSettings,
+    handleExcalidrawAiRequest,
+    openExcalidrawAiUsageDialog,
+    type ExcalidrawAiRequest,
+    type ExcalidrawAiUsage,
+} from "../utils/excalidraw-ai";
 
 export interface IPluginForExcalidrawTab {
     app: any;
@@ -639,6 +646,15 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     iframe.contentWindow?.postMessage({...payload, requestId}, "*");
                 });
             };
+            const runScriptViaIframe = async (script: string): Promise<any> => {
+                let aiSettings: any = null;
+                try {
+                    aiSettings = await buildExcalidrawAiSettings(plugin as any);
+                } catch {
+                    aiSettings = null;
+                }
+                return await pendingRequest({type: "run-script", script, aiSettings}, 180000);
+            };
             const setDirty = (value: boolean) => {
                 dirty = value;
                 setStatus(value ? "未保存" : "");
@@ -730,7 +746,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 if (!script.trim()) return;
                 try {
                     setStatus(`自动运行：${label}`);
-                    await pendingRequest({type: "run-script", script}, 30000);
+                    await runScriptViaIframe(script);
                 } catch (e) {
                     showMessage(`自动脚本「${label}」执行失败：${(e as Error)?.message || e}`, 4200, "error");
                 } finally {
@@ -791,6 +807,36 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     editButton.hidden = !viewMode;
                     if (readyTimer) window.clearTimeout(readyTimer);
                     void runReadyAutomation();
+                    return;
+                }
+                if (msg.type === "ai-request") {
+                    const requestId = String(msg.requestId || "");
+                    void (async () => {
+                        try {
+                            const result = await handleExcalidrawAiRequest(
+                                plugin as any,
+                                String(msg.action || ""),
+                                (msg.request || {}) as ExcalidrawAiRequest,
+                            );
+                            iframe.contentWindow?.postMessage({type: "ai-response", requestId, ok: true, result}, "*");
+                        } catch (e) {
+                            iframe.contentWindow?.postMessage({type: "ai-response", requestId, ok: false, error: String((e as Error)?.message || e)}, "*");
+                        }
+                    })();
+                    return;
+                }
+                if (msg.type === "ai-usage-modal") {
+                    try {
+                        openExcalidrawAiUsageDialog((msg.usage || {
+                            textModels: {},
+                            imageModels: {},
+                            totalInputTokens: 0,
+                            totalOutputTokens: 0,
+                            totalImageGenerations: 0,
+                        }) as ExcalidrawAiUsage);
+                    } catch (e) {
+                        showMessage(`打开 AI 用量失败：${(e as Error)?.message || e}`, 3200, "error");
+                    }
                     return;
                 }
                 if (msg.type === "change") {
@@ -1412,7 +1458,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     outputEl.classList.remove("is-error");
                     void (async () => {
                         try {
-                            const response = await pendingRequest({type: "run-script", script: inputEl.value}, 30000);
+                            const response = await runScriptViaIframe(inputEl.value);
                             const logs = Array.isArray(response?.logs) ? response.logs : [];
                             const parts: string[] = [];
                             if (logs.length) parts.push(logs.join("\n"));

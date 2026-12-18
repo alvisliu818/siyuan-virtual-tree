@@ -36,6 +36,11 @@ export interface PdfAnnotation {
     contents: string;
     author?: string;
     createdAt?: string;
+    modifiedAt?: string;
+    /** 高亮/下划线关联的原文摘录（与用户评论 contents 分开保存） */
+    highlightedText?: string;
+    /** 双向链接的 Markdown 笔记路径（PDF /ObsidianNote 自定义键） */
+    linkedNote?: string;
     quadPoints?: number[];
     /** 自由画笔：每条路径为 [x,y] 点列（PDF 用户空间） */
     paths?: number[][][];
@@ -136,6 +141,9 @@ export function createPdfAnnotation(input: {
     color?: PdfRgb | string;
     opacity?: number;
     contents?: string;
+    author?: string;
+    highlightedText?: string;
+    linkedNote?: string;
     quadPoints?: number[];
     paths?: number[][][];
     strokeWidth?: number;
@@ -153,12 +161,16 @@ export function createPdfAnnotation(input: {
         color: [color[0], color[1], color[2]],
         opacity: input.opacity ?? (input.type === "highlight" ? 0.42 : 1),
         contents: input.contents || "",
+        author: input.author || "Syfe PDF",
+        highlightedText: input.highlightedText,
+        linkedNote: input.linkedNote,
         quadPoints: input.quadPoints,
         paths: input.paths,
         strokeWidth: input.strokeWidth,
         linePoints: input.linePoints,
         fontSize: input.fontSize,
         createdAt: new Date().toISOString(),
+        modifiedAt: new Date().toISOString(),
     };
 }
 
@@ -283,7 +295,13 @@ function parseAnnotationDict(
     const ca = readPdfNumber(doc, dict.get(PDFName.of("CA")));
     const opacity = ca !== undefined ? Math.max(0, Math.min(1, ca)) : (type === "highlight" ? 0.5 : 1);
 
-    let contents = readPdfText(doc, dict.get(PDFName.of("Contents")));
+    const rawContents = readPdfText(doc, dict.get(PDFName.of("Contents")));
+    const isTextMark = type === "highlight" || type === "underline";
+    const storedHighlight = isTextMark ? readPdfText(doc, dict.get(PDFName.of("ObsidianHighlight"))) : "";
+    // 旧的/外部 PDF 高亮把选中原文放在 /Contents；新格式同时写 /ObsidianHighlight 以区分用户评论
+    const highlightedText = isTextMark ? (storedHighlight || rawContents || undefined) : undefined;
+    let contents = rawContents;
+    if (isTextMark && !storedHighlight) contents = "";
     if (!contents && (type === "note" || type === "freetext")) contents = "";
 
     let fontSize: number | undefined;
@@ -306,6 +324,9 @@ function parseAnnotationDict(
         contents,
         author: readPdfText(doc, dict.get(PDFName.of("T"))) || undefined,
         createdAt: readPdfText(doc, dict.get(PDFName.of("M"))) || undefined,
+        modifiedAt: readPdfText(doc, dict.get(PDFName.of("M"))) || undefined,
+        highlightedText,
+        linkedNote: readPdfText(doc, dict.get(PDFName.of("ObsidianNote"))) || undefined,
         quadPoints,
         paths,
         strokeWidth: strokeWidth ?? (type === "ink" || type === "underline" || type === "square" || type === "circle" || type === "line" ? 2 : undefined),
@@ -376,12 +397,19 @@ function buildAnnotationDict(doc: PDFDocument, annot: PdfAnnotation, page: any):
     dict.set(PDFName.of("Rect"), context.obj(rect.map(v => Math.round(v * 100) / 100)));
     dict.set(PDFName.of("F"), PDFNumber.of(annot.type === "note" ? 28 : 4));
     dict.set(PDFName.of("T"), pdfText(annot.author || "Syfe PDF"));
-    dict.set(PDFName.of("M"), PDFString.of(formatPdfDate(new Date(annot.createdAt || Date.now()))));
+    const modified = annot.modifiedAt ? new Date(annot.modifiedAt) : null;
+    const dateForPdf = modified && !Number.isNaN(modified.getTime()) ? modified : new Date(annot.createdAt || Date.now());
+    dict.set(PDFName.of("M"), PDFString.of(formatPdfDate(dateForPdf)));
     if (page?.ref) dict.set(PDFName.of("P"), page.ref);
     dict.set(PDFName.of("C"), pdfColor(context, annot.color));
     const opacity = Math.max(0, Math.min(1, annot.opacity ?? 1));
     dict.set(PDFName.of("CA"), PDFNumber.of(opacity));
     if (annot.contents) dict.set(PDFName.of("Contents"), pdfText(annot.contents));
+    else if ((annot.type === "highlight" || annot.type === "underline") && annot.highlightedText) {
+        dict.set(PDFName.of("Contents"), pdfText(annot.highlightedText));
+    }
+    if (annot.highlightedText) dict.set(PDFName.of("ObsidianHighlight"), pdfText(annot.highlightedText));
+    if (annot.linkedNote) dict.set(PDFName.of("ObsidianNote"), pdfText(annot.linkedNote));
 
     if (annot.type === "highlight" || annot.type === "underline") {
         dict.set(PDFName.of("Subj"), PDFString.of(annot.type === "highlight" ? "Highlight" : "Underline"));

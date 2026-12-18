@@ -319,7 +319,7 @@ const App: React.FC = () => {
                     try {
                         const api = apiRef.current;
                         if (!api) throw new Error("Excalidraw 还没有加载完成");
-                        const outcome = await runExcalidrawScript({api, latestRef, scriptText});
+                        const outcome = await runExcalidrawScript({api, latestRef, scriptText, aiSettings: msg.aiSettings});
                         if (outcome.changed) {
                             try {
                                 const elements = api.getSceneElements?.() || latestRef.current?.elements || [];

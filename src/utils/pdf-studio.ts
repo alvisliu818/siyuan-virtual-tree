@@ -705,6 +705,8 @@ export function buildPdfAnnotationsMarkdown(options: BuildPdfAnnotationsMarkdown
             const taggedColor = colorScheme ? findTagForColor(colorScheme, annot.color) : undefined;
             const tagLabel = taggedColor?.tag ? ` [${taggedColor.tag}]` : "";
             const contents = String(annot.contents || "").trim();
+            const quote = String(annot.highlightedText || ((annot.type === "highlight" || annot.type === "underline") ? annot.contents : "") || "").trim();
+            const comment = annot.highlightedText ? contents : ((annot.type === "highlight" || annot.type === "underline") ? "" : contents);
             const pushTag = () => {
                 if (!taggedColor?.tag) return;
                 lines.push(`> **Tag:** \`${taggedColor.tag}\` (${taggedColor.name})`);
@@ -714,30 +716,36 @@ export function buildPdfAnnotationsMarkdown(options: BuildPdfAnnotationsMarkdown
                 const kindLabel = annot.type === "highlight" ? "Highlight" : "Underline";
                 lines.push(`> [!quote] ${kindLabel}${tagLabel} (${link})`);
                 pushTag();
-                if (contents) lines.push(`> "${contents}"`);
+                if (quote) lines.push(`> "${quote}"`);
+                if (comment) lines.push(`> **Note:** ${comment}`);
                 lines.push("");
             } else if (annot.type === "note") {
                 lines.push(`> [!note] Sticky Note${tagLabel} (${link})`);
                 pushTag();
                 lines.push(`> **Author:** ${annot.author || "User"}`);
+                if (annot.highlightedText && annot.highlightedText !== contents) lines.push(`> **Quote:** "${annot.highlightedText}"`);
                 if (contents) {
                     lines.push("> ", `> ${contents}`);
                 }
+                if (annot.linkedNote) lines.push(`> **Linked note:** [[${annot.linkedNote}|${annot.linkedNote.split("/").pop() || annot.linkedNote}]]`);
                 lines.push("");
             } else if (annot.type === "freetext") {
                 lines.push(`> [!example] Text Box${tagLabel} (${link})`);
                 if (taggedColor?.tag) lines.push(`> **Tag:** \`${taggedColor.tag}\``);
                 if (contents) lines.push(`> "${contents}"`);
+                if (annot.linkedNote) lines.push(`> **Linked note:** [[${annot.linkedNote}|${annot.linkedNote.split("/").pop() || annot.linkedNote}]]`);
                 lines.push("");
             } else if (annot.type === "ink") {
                 lines.push(`- ✏️ **Drawing${tagLabel}** on ${link}`);
                 if (taggedColor?.tag) lines.push(`  - Tag: \`${taggedColor.tag}\``);
                 if (contents) lines.push(`  - Note: ${contents}`);
+                if (annot.linkedNote) lines.push(`  - Linked note: [[${annot.linkedNote}|${annot.linkedNote.split("/").pop() || annot.linkedNote}]]`);
                 lines.push("");
             } else {
                 lines.push(`- 🔷 **${String(annot.type).toUpperCase()} Shape${tagLabel}** on ${link}`);
                 if (taggedColor?.tag) lines.push(`  - Tag: \`${taggedColor.tag}\``);
                 if (contents) lines.push(`  - Note: ${contents}`);
+                if (annot.linkedNote) lines.push(`  - Linked note: [[${annot.linkedNote}|${annot.linkedNote.split("/").pop() || annot.linkedNote}]]`);
                 lines.push("");
             }
         }
