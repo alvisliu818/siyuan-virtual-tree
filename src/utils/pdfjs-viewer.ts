@@ -5,7 +5,7 @@
 // textLayer 文本层：选中文本后弹浮条，直接查词 / 加入生词本 / AI 翻译 / 复制。
 // 页面按可视区域懒渲染，缩放后只重绘附近页面，避免长文档一次占满内存。
 import {Dialog, showMessage} from "siyuan";
-import {PDFDocument} from "pdf-lib";
+import {PDFDocument, degrees} from "pdf-lib";
 import {PLUGIN_NAME} from "../constants";
 import {readBinaryFile, writeBinaryFile} from "../api/file";
 import {openDictDialog} from "../components/dict-dialog";
@@ -75,10 +75,23 @@ interface PageSlot {
     errorEl?: HTMLElement;
 }
 
-type PdfTool = "select" | PdfAnnotationType;
+type PdfTool = "select" | "eraser" | PdfAnnotationType;
+type PdfReaderTheme = "light" | "sepia" | "dark";
 
 const DRAW_TOOLS = new Set<PdfTool>(["ink", "note", "freetext", "square", "circle", "line"]);
 const TEXT_MARK_TOOLS = new Set<PdfTool>(["highlight", "underline"]);
+
+function normalizeReaderTheme(raw: any): PdfReaderTheme {
+    return raw === "sepia" || raw === "dark" ? raw : "light";
+}
+
+function loadReaderTheme(): PdfReaderTheme {
+    try {
+        return normalizeReaderTheme(localStorage.getItem("syfe-pdf-theme"));
+    } catch {
+        return "light";
+    }
+}
 const TOOL_DEFAULT_COLORS: Record<string, string> = {
     highlight: "#ffd400",
     underline: "#2ea8e5",
@@ -289,6 +302,16 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     let statusEl: HTMLElement | null = null;
     let savingAnnotations = false;
     let annotEditorEl: HTMLElement | null = null;
+    let currentBytes: Uint8Array | null = null;
+    let readerTheme: PdfReaderTheme = loadReaderTheme();
+    let undoBusy = false;
+    type UndoAction =
+        | {kind: "annot-add"; annot: PdfAnnotation}
+        | {kind: "annot-delete"; annot: PdfAnnotation}
+        | {kind: "annot-modify"; id: string; beforeContents: string; afterContents: string}
+        | {kind: "pages"; before: Uint8Array; after: Uint8Array; beforePage: number; afterPage: number; label: string};
+    let undoStack: UndoAction[] = [];
+    let redoStack: UndoAction[] = [];
     let activeDraw: {
         tool: PdfTool;
         slot: PageSlot;
@@ -299,6 +322,23 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         lastY: number;
         points: Array<{x: number; y: number}>;
     } | null = null;
+
+    const cloneAnnotation = (annot: PdfAnnotation): PdfAnnotation => ({
+        ...annot,
+        color: [...annot.color] as [number, number, number],
+        rect: [...annot.rect] as [number, number, number, number],
+        quadPoints: annot.quadPoints ? [...annot.quadPoints] : undefined,
+        paths: annot.paths ? annot.paths.map(stroke => stroke.map(pt => [pt[0], pt[1]] as [number, number])) : undefined,
+        linePoints: annot.linePoints ? [...annot.linePoints] as unknown as [number, number, number, number] : undefined,
+        ref: undefined,
+    });
+
+    const pushUndo = (action: UndoAction) => {
+        undoStack.push(action);
+        redoStack = [];
+        if (undoStack.length > 80) undoStack.shift();
+        updateToolbarState();
+    };
 
     const selectedAnnotation = (): PdfAnnotation | null => {
         if (!selectedAnnotationId) return null;
@@ -315,6 +355,12 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         const hasSel = !!selectedAnnotation();
         if (editBtn) editBtn.disabled = !hasSel;
         if (delBtn) delBtn.disabled = !hasSel;
+        const undoBtn = toolbarEl.querySelector("[data-pdf-action='undo']") as HTMLButtonElement | null;
+        const redoBtn = toolbarEl.querySelector("[data-pdf-action='redo']") as HTMLButtonElement | null;
+        if (undoBtn) undoBtn.disabled = undoBusy || !undoStack.length;
+        if (redoBtn) redoBtn.disabled = undoBusy || !redoStack.length;
+        const themeSelect = toolbarEl.querySelector("[data-pdf-theme]") as HTMLSelectElement | null;
+        if (themeSelect && themeSelect.value !== readerTheme) themeSelect.value = readerTheme;
         const colorInput = toolbarEl.querySelector("[data-pdf-color]") as HTMLInputElement | null;
         if (colorInput && colorInput.value.toLowerCase() !== currentColor.toLowerCase()) colorInput.value = currentColor;
         const widthSelect = toolbarEl.querySelector("[data-pdf-width]") as HTMLSelectElement | null;
@@ -581,7 +627,8 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         for (const slot of slots) renderAnnotationsForSlot(slot);
     };
 
-    const pushAnnotation = (annot: PdfAnnotation, message?: string) => {
+    const pushAnnotation = (annot: PdfAnnotation, message?: string, recordUndo = true) => {
+        const snapshot = cloneAnnotation(annot);
         if (pdfLibAvailable && pdfLibDoc) {
             try {
                 addAnnotationToPdf(pdfLibDoc, annot);
@@ -591,24 +638,31 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         }
         annotations.push(annot);
         selectedAnnotationId = annot.id;
+        if (recordUndo) pushUndo({kind: "annot-add", annot: snapshot});
         refreshOverlayForPage(annot.pageIndex);
         updateToolbarState();
         if (message) showMessage(message, 1600, "info");
     };
 
-    const deleteSelectedAnnotation = () => {
-        const annot = selectedAnnotation();
-        if (!annot) return;
+    const eraseAnnotation = (annot: PdfAnnotation, message = "已擦除标注") => {
+        const snapshot = cloneAnnotation(annot);
         if (pdfLibAvailable && pdfLibDoc) {
             try {
                 removeAnnotationFromPdf(pdfLibDoc, annot);
             } catch { /* ignore */ }
         }
         annotations = annotations.filter(a => a.id !== annot.id);
-        selectedAnnotationId = null;
+        if (selectedAnnotationId === annot.id) selectedAnnotationId = null;
+        pushUndo({kind: "annot-delete", annot: snapshot});
         refreshOverlayForPage(annot.pageIndex);
         updateToolbarState();
-        showMessage("已删除标注，点击「保存到 PDF」写回文件", 2000, "info");
+        showMessage(message, 1600, "info");
+    };
+
+    const deleteSelectedAnnotation = () => {
+        const annot = selectedAnnotation();
+        if (!annot) return;
+        eraseAnnotation(annot, "已删除标注，点击「保存到 PDF」写回文件");
     };
 
     const editSelectedAnnotation = () => {
@@ -620,13 +674,16 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         const anchor = r
             ? {left: r.left, top: r.top, bottom: r.bottom}
             : {left: window.innerWidth / 2 - 120, top: 140, bottom: 140};
-        openAnnotEditor(anchor, annot.contents || "", "输入批注文字…", value => {
+        const beforeContents = annot.contents || "";
+        openAnnotEditor(anchor, beforeContents, "输入批注文字…", value => {
+            if (value === beforeContents) return;
             annot.contents = value;
             if (pdfLibAvailable && pdfLibDoc) {
                 try {
                     updateAnnotationInPdf(pdfLibDoc, annot);
                 } catch { /* ignore */ }
             }
+            pushUndo({kind: "annot-modify", id: annot.id, beforeContents, afterContents: value});
             refreshOverlayForPage(annot.pageIndex);
             updateToolbarState();
         });
@@ -727,8 +784,9 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         }
         for (const slot of slots) {
             slot.annotLayer.classList.toggle("is-draw", isDrawTool(tool));
+            slot.annotLayer.classList.toggle("is-eraser", tool === "eraser");
             slot.shell.classList.toggle("syfe-pdf-text-tool", isTextMarkTool(tool));
-            slot.annotLayer.classList.toggle("is-select-tool", tool === "select");
+            slot.annotLayer.classList.toggle("is-select-tool", tool === "select" || tool === "eraser");
         }
         refreshAllOverlays();
         updateToolbarState();
@@ -749,6 +807,19 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             if (act === "edit") editSelectedAnnotation();
             else if (act === "delete") deleteSelectedAnnotation();
             else if (act === "save") void saveAnnotations();
+            else if (act === "undo") void undoPdfAction();
+            else if (act === "redo") void redoPdfAction();
+            else if (act === "rotate") void rotateCurrentPage();
+            else if (act === "duplicate-page") void duplicateCurrentPage();
+            else if (act === "insert-page") void insertBlankPageAfterCurrent();
+            else if (act === "delete-page") void deleteCurrentPage();
+            else if (act === "fit-page") fitPage();
+        });
+        toolbarEl.addEventListener("change", (e: Event) => {
+            const target = e.target as HTMLInputElement | HTMLSelectElement | null;
+            if (target?.matches?.("[data-pdf-theme]")) {
+                setReaderTheme(normalizeReaderTheme((target as HTMLSelectElement).value));
+            }
         });
         toolbarEl.addEventListener("input", (e: Event) => {
             const target = e.target as HTMLInputElement | HTMLSelectElement | null;
@@ -762,9 +833,16 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     };
 
     const onPagesOverlayClick = (e: MouseEvent) => {
-        if (currentTool !== "select") return;
         const target = e.target as HTMLElement | null;
         const hit = target?.closest("[data-annot-id]") as HTMLElement | null;
+        if (currentTool === "eraser") {
+            if (!hit) return;
+            const id = hit.dataset.annotId || "";
+            const annot = annotations.find(a => a.id === id);
+            if (annot) eraseAnnotation(annot);
+            return;
+        }
+        if (currentTool !== "select") return;
         if (!hit) return;
         const id = hit.dataset.annotId || "";
         if (!annotations.some(a => a.id === id)) return;
@@ -1338,7 +1416,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             }
             return;
         }
-        if (isDrawTool(currentTool)) {
+        if (isDrawTool(currentTool) || currentTool === "eraser") {
             hideSelectionBar();
             return;
         }
@@ -1405,17 +1483,48 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         emitState();
     };
 
-    const setupDocument = async (doc: any, token: number) => {
+    const fitPage = () => {
+        if (!viewerEl || !slots.length) return;
+        const availableH = Math.max(180, viewerEl.clientHeight - 36);
+        const baseH = Math.max(1, slots[0].baseHeight * BASE_SCALE);
+        applyZoom(availableH / baseH);
+        viewerEl.scrollTop = 0;
+        state.page = 1;
+        emitState();
+    };
+
+    const applyReaderThemeClass = () => {
+        const shell = container.querySelector(".syfe-pdfview-shell") as HTMLElement | null;
+        if (!shell) return;
+        shell.classList.remove("syfe-pdf-theme-light", "syfe-pdf-theme-sepia", "syfe-pdf-theme-dark");
+        shell.classList.add(`syfe-pdf-theme-${readerTheme}`);
+        shell.setAttribute("data-reader-theme", readerTheme);
+    };
+
+    const setReaderTheme = (theme: PdfReaderTheme) => {
+        readerTheme = normalizeReaderTheme(theme);
+        try { localStorage.setItem("syfe-pdf-theme", readerTheme); } catch { /* ignore */ }
+        applyReaderThemeClass();
+        updateToolbarState();
+    };
+
+    const setupDocument = async (
+        doc: any,
+        token: number,
+        setupOpts: {initialPage?: number; preserveZoom?: boolean} = {},
+    ) => {
         if (token !== loadToken || destroyed || !pdfjs) return;
         pdfDoc = doc;
         const total = doc.numPages || 0;
-        state = {page: 1, total, zoom: state.zoom || 1};
+        const previousZoom = state.zoom || 1;
+        state = {page: 1, total, zoom: setupOpts.preserveZoom ? previousZoom : previousZoom};
         container.innerHTML = `<div class="syfe-pdfview-shell">
-            <div class="syfe-pdfview-toolbar" role="toolbar" aria-label="PDF 标注工具">
+            <div class="syfe-pdfview-toolbar" role="toolbar" aria-label="PDF 标注与页面工具">
                 <button class="b3-button b3-button--text is-active" data-pdf-tool="select" title="选择/阅读：点选标注，选中文本弹出查词与引用">选择</button>
                 <button class="b3-button b3-button--text" data-pdf-tool="highlight" title="选中文本后添加高亮标注">高亮</button>
                 <button class="b3-button b3-button--text" data-pdf-tool="underline" title="选中文本后添加下划线标注">下划线</button>
                 <button class="b3-button b3-button--text" data-pdf-tool="ink" title="按住鼠标自由绘制">画笔</button>
+                <button class="b3-button b3-button--text" data-pdf-tool="eraser" title="点击标注即可擦除">橡皮</button>
                 <button class="b3-button b3-button--text" data-pdf-tool="note" title="点击页面添加便签">便签</button>
                 <button class="b3-button b3-button--text" data-pdf-tool="freetext" title="拖拽或点击创建文本框">文本</button>
                 <button class="b3-button b3-button--text" data-pdf-tool="square" title="拖拽绘制矩形">矩形</button>
@@ -1432,7 +1541,21 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 <button class="b3-button b3-button--outline" data-pdf-action="edit" disabled title="编辑选中标注的文字">编辑文字</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="delete" disabled title="删除选中标注">删除</button>
                 <span class="syfe-pdfview-toolbar__sep"></span>
-                <button class="b3-button" data-pdf-action="save" title="把标注写回原 PDF 文件">保存到 PDF</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="undo" disabled title="撤销上一步标注或页面修改">撤销</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="redo" disabled title="重做已撤销的操作">重做</button>
+                <span class="syfe-pdfview-toolbar__sep"></span>
+                <button class="b3-button b3-button--outline" data-pdf-action="rotate" title="顺时针旋转当前页 90°">旋转</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="duplicate-page" title="复制当前页并插入到其后">复制页</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="insert-page" title="在当前页后插入空白页">插空白页</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="delete-page" title="删除当前页">删当前页</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="fit-page" title="按窗口高度适配整页">适页</button>
+                <select class="b3-select" data-pdf-theme title="阅读主题">
+                    <option value="light">浅色</option>
+                    <option value="sepia">护眼</option>
+                    <option value="dark">夜间</option>
+                </select>
+                <span class="syfe-pdfview-toolbar__sep"></span>
+                <button class="b3-button" data-pdf-action="save" title="把标注与页面修改写回原 PDF 文件">保存到 PDF</button>
                 <span class="syfe-pdfview-toolbar__status" data-pdf-status></span>
             </div>
             <div class="syfe-pdfview" tabindex="0"><div class="syfe-pdfview__pages"></div></div>
@@ -1485,19 +1608,23 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         for (const slot of slots) {
             pagesEl.appendChild(slot.shell);
             slot.annotLayer.classList.toggle("is-draw", isDrawTool(currentTool));
+            slot.annotLayer.classList.toggle("is-eraser", currentTool === "eraser");
             slot.shell.classList.toggle("syfe-pdf-text-tool", isTextMarkTool(currentTool));
-            slot.annotLayer.classList.toggle("is-select-tool", currentTool === "select");
+            slot.annotLayer.classList.toggle("is-select-tool", currentTool === "select" || currentTool === "eraser");
         }
         pagesEl.addEventListener("click", onPagesOverlayClick);
         pagesEl.addEventListener("pointerdown", onPagesPointerDown);
         bindPdfToolbar();
+        applyReaderThemeClass();
         updateToolbarState();
 
         viewerEl.addEventListener("scroll", onViewerScroll, {passive: true});
-        // 首次打开优先铺满可用宽度
-        const available = Math.max(240, viewerEl.clientWidth - 32);
-        const baseW = Math.max(1, slots[0].baseWidth * BASE_SCALE);
-        state.zoom = clamp(available / baseW, MIN_ZOOM, 2.2);
+        // 首次打开优先铺满可用宽度；页面操作或撤销重做后保留当前缩放
+        if (!setupOpts.preserveZoom) {
+            const available = Math.max(240, viewerEl.clientWidth - 32);
+            const baseW = Math.max(1, slots[0].baseWidth * BASE_SCALE);
+            state.zoom = clamp(available / baseW, MIN_ZOOM, 2.2);
+        }
         if (Math.abs(state.zoom - 1) > 0.01) {
             // 用 applyZoom 同步每页 shell 尺寸，但不提前触发重绘
             for (const slot of slots) {
@@ -1516,10 +1643,68 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             observer.observe(viewerEl);
         }
         ensureVisiblePages();
-        const initPage = clamp(Math.round(opts.initialPage || 1), 1, total || 1);
+        const initPage = clamp(Math.round(setupOpts.initialPage || opts.initialPage || 1), 1, total || 1);
         if (initPage > 1) goToPage(initPage);
         if (opts.initialSelection && opts.initialSelection.trim()) {
             revealSelection(initPage, opts.initialSelection);
+        }
+    };
+
+    const openPdfBytes = async (
+        rawBytes: Uint8Array,
+        token: number,
+        setupOpts: {initialPage?: number; preserveZoom?: boolean} = {},
+    ) => {
+        const bytes = new Uint8Array(rawBytes);
+        currentBytes = new Uint8Array(bytes);
+        try {
+            const libDoc = await PDFDocument.load(new Uint8Array(bytes), {ignoreEncryption: true, updateMetadata: false});
+            if (token !== loadToken || destroyed) return;
+            pdfLibDoc = libDoc;
+            annotations = readPdfAnnotations(libDoc).annotations;
+            pdfLibAvailable = true;
+        } catch {
+            if (token !== loadToken || destroyed) return;
+            pdfLibDoc = null;
+            pdfLibAvailable = false;
+            annotations = [];
+        }
+        if (!pdfjs) {
+            const mod: any = await import("pdfjs-dist");
+            pdfjs = mod?.getDocument ? mod : (mod?.default || mod);
+            pdfjsBaseUrl = new URL(`/plugins/${PLUGIN_NAME}/pdfjs/`, window.location.origin).toString();
+            pdfjs.GlobalWorkerOptions.workerSrc = `${pdfjsBaseUrl}pdf.worker.min.js`;
+        }
+        const baseUrl = pdfjsBaseUrl;
+        const task = pdfjs.getDocument({
+            data: new Uint8Array(bytes),
+            cMapUrl: `${baseUrl}cmaps/`,
+            cMapPacked: true,
+            standardFontDataUrl: `${baseUrl}standard_fonts/`,
+        });
+        loadingTask = task;
+        const doc = await task.promise;
+        if (token !== loadToken || destroyed) {
+            try {
+                void doc.destroy?.();
+            } catch { /* ignore */ }
+            return;
+        }
+        await setupDocument(doc, token, setupOpts);
+    };
+
+    const reloadFromBytes = async (bytes: Uint8Array, targetPage: number) => {
+        if (destroyed) return;
+        const token = ++loadToken;
+        cleanupDoc();
+        cancelLoading();
+        container.innerHTML = `<div class="syfe-pdf__loading">正在应用页面修改…</div>`;
+        try {
+            await openPdfBytes(bytes, token, {initialPage: targetPage, preserveZoom: true});
+        } catch (err: any) {
+            if (token !== loadToken || destroyed) return;
+            container.innerHTML = `<div class="syfe-pdf__error">加载失败：${escapeHTML(err?.message || String(err))}</div>`;
+            throw err;
         }
     };
 
@@ -1528,47 +1713,207 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         const token = ++loadToken;
         cleanupDoc();
         cancelLoading();
+        undoStack = [];
+        redoStack = [];
+        undoBusy = false;
+        currentBytes = null;
         container.innerHTML = `<div class="syfe-pdf__loading">正在加载 PDF…</div>`;
         try {
-            const data = await readBinaryFile(path);
+            const raw = await readBinaryFile(path);
             if (token !== loadToken || destroyed) return;
-            try {
-                const libDoc = await PDFDocument.load(data, {ignoreEncryption: true, updateMetadata: false});
-                if (token !== loadToken || destroyed) return;
-                pdfLibDoc = libDoc;
-                annotations = readPdfAnnotations(libDoc).annotations;
-                pdfLibAvailable = true;
-            } catch {
-                pdfLibDoc = null;
-                pdfLibAvailable = false;
-                annotations = [];
-            }
-            if (!pdfjs) {
-                const mod: any = await import("pdfjs-dist");
-                pdfjs = mod?.getDocument ? mod : (mod?.default || mod);
-                pdfjsBaseUrl = new URL(`/plugins/${PLUGIN_NAME}/pdfjs/`, window.location.origin).toString();
-                pdfjs.GlobalWorkerOptions.workerSrc = `${pdfjsBaseUrl}pdf.worker.min.js`;
-            }
-            const baseUrl = pdfjsBaseUrl;
-            const task = pdfjs.getDocument({
-                data,
-                cMapUrl: `${baseUrl}cmaps/`,
-                cMapPacked: true,
-                standardFontDataUrl: `${baseUrl}standard_fonts/`,
-            });
-            loadingTask = task;
-            const doc = await task.promise;
-            if (token !== loadToken || destroyed) {
-                try {
-                    void doc.destroy?.();
-                } catch { /* ignore */ }
-                return;
-            }
-            await setupDocument(doc, token);
+            const data = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer);
+            await openPdfBytes(data, token);
         } catch (err: any) {
             if (token !== loadToken || destroyed) return;
             container.innerHTML = `<div class="syfe-pdf__error">加载失败：${escapeHTML(err?.message || String(err))}</div>`;
         }
+    };
+
+    const restoreAnnotation = (snapshot: PdfAnnotation) => {
+        const annot = cloneAnnotation(snapshot);
+        if (pdfLibAvailable && pdfLibDoc) {
+            try {
+                addAnnotationToPdf(pdfLibDoc, annot);
+            } catch { /* ignore */ }
+        }
+        if (!annotations.some(a => a.id === annot.id)) annotations.push(annot);
+        selectedAnnotationId = annot.id;
+        refreshOverlayForPage(annot.pageIndex);
+        updateToolbarState();
+    };
+
+    const removeAnnotationById = (id: string) => {
+        const annot = annotations.find(a => a.id === id);
+        if (!annot) return;
+        if (pdfLibAvailable && pdfLibDoc) {
+            try {
+                removeAnnotationFromPdf(pdfLibDoc, annot);
+            } catch { /* ignore */ }
+        }
+        annotations = annotations.filter(a => a.id !== id);
+        if (selectedAnnotationId === id) selectedAnnotationId = null;
+        refreshOverlayForPage(annot.pageIndex);
+        updateToolbarState();
+    };
+
+    const applyAnnotationContents = (id: string, contents: string) => {
+        const annot = annotations.find(a => a.id === id);
+        if (!annot) return;
+        annot.contents = contents;
+        if (pdfLibAvailable && pdfLibDoc) {
+            try {
+                updateAnnotationInPdf(pdfLibDoc, annot);
+            } catch { /* ignore */ }
+        }
+        refreshOverlayForPage(annot.pageIndex);
+        updateToolbarState();
+    };
+
+    const runPageMutation = async (
+        busyText: string,
+        mutate: (doc: PDFDocument) => Promise<{targetPage: number; label: string}>,
+    ) => {
+        if (undoBusy) return;
+        if (!pdfLibAvailable || !pdfLibDoc) {
+            showMessage("当前 PDF 无法修改页面（可能已加密或损坏）", 2800, "error");
+            return;
+        }
+        const doc = pdfLibDoc;
+        undoBusy = true;
+        updateToolbarState(busyText);
+        const beforePage = state.page;
+        let beforeBytes: Uint8Array | null = null;
+        try {
+            beforeBytes = new Uint8Array(await savePdfDocument(doc));
+            const result = await mutate(doc);
+            const afterBytes = new Uint8Array(await savePdfDocument(doc));
+            undoStack = [{
+                kind: "pages",
+                before: beforeBytes,
+                after: afterBytes,
+                beforePage,
+                afterPage: result.targetPage,
+                label: result.label,
+            }];
+            redoStack = [];
+            await reloadFromBytes(afterBytes, result.targetPage);
+            showMessage(result.label, 2200, "info");
+        } catch (err: any) {
+            if (beforeBytes) {
+                try {
+                    await reloadFromBytes(beforeBytes, beforePage);
+                } catch { /* ignore */ }
+            }
+            showMessage(`页面操作失败：${err?.message || String(err)}`, 3400, "error");
+        } finally {
+            undoBusy = false;
+            updateToolbarState();
+        }
+    };
+
+    const rotateCurrentPage = () => runPageMutation("正在旋转页面…", async doc => {
+        const pageIndex = clamp(state.page - 1, 0, Math.max(0, doc.getPageCount() - 1));
+        const page = doc.getPage(pageIndex);
+        const current = page.getRotation().angle || 0;
+        page.setRotation(degrees((((current + 90) % 360) + 360) % 360));
+        return {targetPage: pageIndex + 1, label: `已将第 ${pageIndex + 1} 页顺时针旋转 90°`};
+    });
+
+    const duplicateCurrentPage = () => runPageMutation("正在复制页面…", async doc => {
+        const pageIndex = clamp(state.page - 1, 0, Math.max(0, doc.getPageCount() - 1));
+        const [copied] = await doc.copyPages(doc, [pageIndex]);
+        const insertAt = pageIndex + 1;
+        doc.insertPage(insertAt, copied);
+        return {targetPage: insertAt + 1, label: `已复制第 ${pageIndex + 1} 页`};
+    });
+
+    const insertBlankPageAfterCurrent = () => runPageMutation("正在插入空白页…", async doc => {
+        const pageIndex = clamp(state.page - 1, 0, Math.max(0, doc.getPageCount() - 1));
+        const page = doc.getPage(pageIndex);
+        const width = page.getWidth();
+        const height = page.getHeight();
+        const insertAt = pageIndex + 1;
+        doc.insertPage(insertAt, [width, height]);
+        return {targetPage: insertAt + 1, label: `已在第 ${pageIndex + 1} 页后插入空白页`};
+    });
+
+    const deleteCurrentPage = () => {
+        if (pdfLibDoc && pdfLibDoc.getPageCount() <= 1) {
+            showMessage("至少保留一页，不能删除唯一页面", 2400, "info");
+            return;
+        }
+        return runPageMutation("正在删除页面…", async doc => {
+            const count = doc.getPageCount();
+            const pageIndex = clamp(state.page - 1, 0, count - 1);
+            doc.removePage(pageIndex);
+            const remaining = count - 1;
+            const targetPage = clamp(state.page, 1, remaining);
+            return {targetPage, label: `已删除第 ${pageIndex + 1} 页`};
+        });
+    };
+
+    const undoPdfAction = async () => {
+        if (undoBusy) return;
+        const action = undoStack.pop();
+        if (!action) {
+            updateToolbarState();
+            return;
+        }
+        if (action.kind === "pages") {
+            undoBusy = true;
+            redoStack.push(action);
+            updateToolbarState("正在撤销…");
+            try {
+                await reloadFromBytes(action.before, action.beforePage);
+                showMessage(`已撤销：${action.label}`, 1800, "info");
+            } catch (err: any) {
+                redoStack.pop();
+                undoStack.push(action);
+                showMessage(`撤销失败：${err?.message || String(err)}`, 3000, "error");
+            } finally {
+                undoBusy = false;
+                updateToolbarState();
+            }
+            return;
+        }
+        redoStack.push(action);
+        if (action.kind === "annot-add") removeAnnotationById(action.annot.id);
+        else if (action.kind === "annot-delete") restoreAnnotation(action.annot);
+        else if (action.kind === "annot-modify") applyAnnotationContents(action.id, action.beforeContents);
+        updateToolbarState();
+        showMessage("已撤销标注修改", 1400, "info");
+    };
+
+    const redoPdfAction = async () => {
+        if (undoBusy) return;
+        const action = redoStack.pop();
+        if (!action) {
+            updateToolbarState();
+            return;
+        }
+        if (action.kind === "pages") {
+            undoBusy = true;
+            undoStack.push(action);
+            updateToolbarState("正在重做…");
+            try {
+                await reloadFromBytes(action.after, action.afterPage);
+                showMessage(`已重做：${action.label}`, 1800, "info");
+            } catch (err: any) {
+                undoStack.pop();
+                redoStack.push(action);
+                showMessage(`重做失败：${err?.message || String(err)}`, 3000, "error");
+            } finally {
+                undoBusy = false;
+                updateToolbarState();
+            }
+            return;
+        }
+        undoStack.push(action);
+        if (action.kind === "annot-add") restoreAnnotation(action.annot);
+        else if (action.kind === "annot-delete") removeAnnotationById(action.annot.id);
+        else if (action.kind === "annot-modify") applyAnnotationContents(action.id, action.afterContents);
+        updateToolbarState();
+        showMessage("已重做标注修改", 1400, "info");
     };
 
     const handle: PdfViewerHandle = {

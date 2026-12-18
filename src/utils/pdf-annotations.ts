@@ -318,6 +318,7 @@ function parseAnnotationDict(
 /** 读取 PDF 内已有标准标注（Highlight / Underline / Ink / Text / FreeText / Square / Circle / Line）。 */
 export function readPdfAnnotations(doc: PDFDocument): ParsedPdfAnnotations {
     const annotations: PdfAnnotation[] = [];
+    const usedIds = new Set<string>();
     const pages = doc.getPages();
     pages.forEach((page, pageIndex) => {
         const annots = page.node.Annots();
@@ -326,7 +327,16 @@ export function readPdfAnnotations(doc: PDFDocument): ParsedPdfAnnotations {
         for (let i = 0; i < annots.size(); i++) {
             const entry = annots.get(i) as any;
             const parsed = parseAnnotationDict(doc, pageIndex, entry, i, pageHeight);
-            if (parsed) annotations.push(parsed);
+            if (!parsed) continue;
+            // 复制页面后同一 /NM 可能出现在多页，界面内必须保证唯一 id
+            let uniqueId = parsed.id;
+            let suffix = 1;
+            while (usedIds.has(uniqueId)) {
+                uniqueId = `${parsed.id}-${pageIndex + 1}-${suffix++}`;
+            }
+            parsed.id = uniqueId;
+            usedIds.add(uniqueId);
+            annotations.push(parsed);
         }
     });
     return {annotations, pages: pages.length};
