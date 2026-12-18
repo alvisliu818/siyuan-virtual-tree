@@ -7,6 +7,8 @@ import {
     getHabits,
     getTask,
     getTasks,
+    getProjects,
+    getActiveTaskTimer,
     addTask,
     completeTask,
     INBOX_LIST_ID,
@@ -23,7 +25,7 @@ import {
 import {countdownCardHTML} from "./countdowns";
 import {openCountdownDialog, openHabitDialog, openTaskDialog} from "../dialogs";
 import {bindTimerTarget, setTimerMode, startTimer} from "../timer";
-import {daysLabel, formatCN, formatHumanDuration, todayKey, weekdayCN} from "../dates";
+import {addDays, dateKey, daysLabel, formatCN, formatHumanDuration, todayKey, weekdayCN} from "../dates";
 import {emptyState, escapeHTML, ringHTML, sectionShell, setSectionBody} from "../ui-common";
 import {Habit, Task} from "../types";
 import {getRecentEntries, type RecentEntry} from "../../recent-files";
@@ -65,12 +67,190 @@ export function renderToday(ctx: ViewCtx): void {
             </div>
         </div>`;
     container.appendChild(hero);
+    container.appendChild(buildDailyOverview(ctx, today));
 
     container.appendChild(buildHabitSection(ctx, today, summary));
     container.appendChild(buildTaskSection(ctx, today));
     container.appendChild(buildCountdownSection(ctx));
     container.appendChild(buildQuickTimerSection(ctx));
     container.appendChild(buildRecentFilesSection(ctx));
+}
+
+// ==== 今日执行概览（对齐 Momentum DailyOverview） ====
+// 四项统计（逾期 / 今日任务 / 今明截止 / 今日完成）、计划 vs 实际分钟进度条，
+// 以及「现在」/逾期/今明截止/未排时间四宫格和活跃项目汇总。今日截止任务过了计划时段
+// （endTime 或 scheduledTime + estimatedMinutes，缺省 60 分钟）才计逾期，不会刚到点就标红。
+
+function buildDailyOverview(ctx: ViewCtx, today: string): HTMLElement {
+    const {plugin} = ctx;
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const nowTime = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    const tomorrow = addDays(today, 1);
+    const sec = sectionShell("", "今日执行概览", "");
+
+    const tasks = getTasks();
+    const activeTasks = tasks.filter(t => t.status !== "done");
+    const sortTasks = (list: Task[]) => list.slice().sort((a, b) => {
+        const at = a.scheduledTime || "99:99";
+        const bt = b.scheduledTime || "99:99";
+        if (at !== bt) return at.localeCompare(bt);
+        return (a.priority || 0) === (b.priority || 0) ? 0 : (b.priority || 0) - (a.priority || 0);
+    });
+    const slotOverdue = (t: Task): boolean => {
+        if (t.status !== "todo" || !t.scheduledTime) return false;
+        // 还没到计划开始时间（含跨午夜时段）不能算逾期
+        if (t.scheduledTime > nowTime) return false;
+        let end = t.endTime || "";
+        if (!end) {
+            const [sh, sm] = t.scheduledTime.split(":").map(Number);
+            if (!Number.isFinite(sh) || !Number.isFinite(sm)) return false;
+            const extra = t.estimatedMinutes && t.estimatedMinutes > 0 ? t.estimatedMinutes : 60;
+            const total = sh * 60 + sm + extra;
+            end = `${pad(Math.floor(total / 60) % 24)}:${pad(total % 60)}`;
+        }
+        return end <= nowTime;
+    };
+    const isTaskOverdue = (t: Task): boolean => {
+        if (t.status === "done" || !t.due) return false;
+        if (t.due < today) return true;
+        return t.due === today && slotOverdue(t);
+    };
+    const todayTasks = sortTasks(activeTasks.filter(t => t.due === today));
+    const inProgressTasks = sortTasks(activeTasks.filter(t => t.status === "doing"));
+    const overdueTasks = sortTasks(activeTasks.filter(isTaskOverdue));
+    const deadlineToday = sortTasks(activeTasks.filter(t => t.deadline === today));
+    const deadlineTomorrow = sortTasks(activeTasks.filter(t => t.deadline === tomorrow));
+    const unscheduledToday = todayTasks.filter(t => !t.scheduledTime);
+    const upcomingToday = todayTasks.filter(t => !!t.scheduledTime && t.scheduledTime >= nowTime);
+    const completedToday = tasks.filter(t => t.status === "done"
+        && (t.due === today || (!!t.doneAt && dateKey(t.doneAt) === today))).length;
+
+    const plannedMinutes = (t: Task): number => {
+        if (t.estimatedMinutes && t.estimatedMinutes > 0) return t.estimatedMinutes;
+        if (t.scheduledTime && t.endTime) {
+            const [sh, sm] = t.scheduledTime.split(":").map(Number);
+            const [eh, em] = t.endTime.split(":").map(Number);
+            const diff = (eh * 60 + em) - (sh * 60 + sm);
+            return Number.isFinite(diff) && diff > 0 ? diff : 0;
+        }
+        return 0;
+    };
+    const activeTimer = getActiveTaskTimer();
+    const actualMinutes = (t: Task): number => {
+        const activeMs = activeTimer && activeTimer.taskId === t.id && t.status === "doing"
+            ? Math.max(0, Date.now() - activeTimer.startedAt) : 0;
+        return Math.round(((Math.max(0, Number(t.spentSec) || 0) * 1000) + activeMs) / 60_000);
+    };
+    const fmtMinutes = (m: number): string => {
+        if (m <= 0) return "0 分";
+        const h = Math.floor(m / 60);
+        const min = m % 60;
+        if (h <= 0) return `${min} 分`;
+        return min > 0 ? `${h} 小时 ${min} 分` : `${h} 小时`;
+    };
+    const plannedToday = todayTasks.reduce((sum, t) => sum + plannedMinutes(t), 0);
+    const actualToday = todayTasks.reduce((sum, t) => sum + actualMinutes(t), 0);
+    const planPercent = plannedToday > 0 ? Math.min(100, Math.round((actualToday / plannedToday) * 100)) : 0;
+
+    const projectMap = new Map(getProjects().map(p => [p.id, p] as const));
+    const projectAgg = new Map<string, {project: ReturnType<typeof getProjects>[number] | null; active: number; today: number; overdue: number}>();
+    for (const t of activeTasks) {
+        const key = t.projectId || "__none__";
+        let row = projectAgg.get(key);
+        if (!row) {
+            row = {project: t.projectId ? (projectMap.get(t.projectId) || null) : null, active: 0, today: 0, overdue: 0};
+            projectAgg.set(key, row);
+        }
+        row.active += 1;
+        if (t.due === today) row.today += 1;
+        if (isTaskOverdue(t)) row.overdue += 1;
+    }
+    const projectRows = [...projectAgg.values()]
+        .sort((a, b) => b.today - a.today || b.overdue - a.overdue || b.active - a.active)
+        .slice(0, 6);
+
+    const statusLabel = (t: Task): string => t.status === "doing" ? "进行中" : t.status === "done" ? "已完成" : "待办";
+    const taskRow = (t: Task, timeLabel: string, tone = ""): string => `
+        <div class="syfe-pl__do-task${tone ? " is-" + tone : ""}" data-do-task="${escapeHTML(t.id)}" title="点击编辑任务">
+            <span class="syfe-pl__do-time">${escapeHTML(timeLabel)}</span>
+            <span class="syfe-pl__do-title">${escapeHTML(t.title)}</span>
+            <span class="syfe-pl__do-status">${escapeHTML(statusLabel(t))}</span>
+        </div>`;
+    const panel = (key: string, title: string, rows: Task[], labelOf: (t: Task) => string, empty: string, tone = ""): string => `
+        <section class="syfe-pl__do-panel" data-do-panel="${key}">
+            <div class="syfe-pl__do-panelhead"><h4>${escapeHTML(title)}</h4><span>${rows.length}</span></div>
+            ${rows.length
+                ? `<div class="syfe-pl__do-list">${rows.slice(0, 5).map(t => taskRow(t, labelOf(t), tone)).join("")}</div>`
+                : `<div class="syfe-pl__do-empty">${escapeHTML(empty)}</div>`}
+        </section>`;
+
+    const nowRows = [...inProgressTasks, ...upcomingToday].filter((t, i, arr) => arr.findIndex(x => x.id === t.id) === i);
+    const deadlineRows = [...deadlineToday, ...deadlineTomorrow];
+    const projectHTML = projectRows.length ? `
+        <section class="syfe-pl__do-projects" data-do-panel="projects">
+            <div class="syfe-pl__do-panelhead"><h4>活跃项目</h4><span>${projectRows.length}</span></div>
+            <div class="syfe-pl__do-projectlist">
+                ${projectRows.map(row => {
+                    const p = row.project;
+                    const color = p?.color || "var(--b3-theme-primary, #4285f4)";
+                    const name = p ? `${p.icon ? p.icon + " " : ""}${p.name}` : "未归属项目";
+                    return `<div class="syfe-pl__do-project">
+                        <span class="syfe-pl__do-dot" style="background:${escapeHTML(color)}"></span>
+                        <span class="syfe-pl__do-projectname">${escapeHTML(name)}</span>
+                        <span class="syfe-pl__do-projectcount">今日 ${row.today}</span>
+                        ${row.overdue > 0 ? `<span class="syfe-pl__do-projectoverdue">逾期 ${row.overdue}</span>` : ""}
+                    </div>`;
+                }).join("")}
+            </div>
+        </section>` : "";
+
+    setSectionBody(sec, `
+        <div class="syfe-pl__do" data-do-root="1">
+            <div class="syfe-pl__do-stats">
+                <div class="syfe-pl__do-stat is-danger" data-do-stat="overdue"><b>${overdueTasks.length}</b><span>逾期</span></div>
+                <div class="syfe-pl__do-stat" data-do-stat="today"><b>${todayTasks.length}</b><span>今日任务</span></div>
+                <div class="syfe-pl__do-stat is-warn" data-do-stat="deadlines"><b>${deadlineToday.length}</b><span>今日截止</span></div>
+                <div class="syfe-pl__do-stat is-ok" data-do-stat="done"><b>${completedToday}</b><span>今日完成</span></div>
+            </div>
+            <div class="syfe-pl__do-plan">
+                <div class="syfe-pl__do-plantop"><span>计划 vs 实际</span><strong data-do-planfact="1">${escapeHTML(fmtMinutes(actualToday))} / ${escapeHTML(fmtMinutes(plannedToday))}</strong></div>
+                <div class="syfe-pl__do-progress"><span style="width:${planPercent}%" data-do-percent="${planPercent}"></span></div>
+            </div>
+            <div class="syfe-pl__do-grid">
+                ${panel("now", "现在", nowRows, t => t.scheduledTime || "现在", "当前没有进行中或即将开始的任务")}
+                ${panel("overdue", "逾期", overdueTasks, t => t.scheduledTime || t.due || "—", "没有逾期任务，保持节奏", "danger")}
+                ${panel("deadlines", "今明截止", deadlineRows,
+                    t => t.deadline === today ? `今天${t.deadlineTime ? " " + t.deadlineTime : ""}` : `明天${t.deadlineTime ? " " + t.deadlineTime : ""}`,
+                    "今明两天没有硬性截止", "warn")}
+                ${panel("unscheduled", "未排时间", unscheduledToday, () => "—", "今日任务都排好时间了")}
+            </div>
+            ${projectHTML}
+        </div>`);
+
+    const head = sec.querySelector(".syfe-pl__sechead") as HTMLElement | null;
+    if (head) {
+        const actions = document.createElement("div");
+        actions.className = "syfe-pl__do-actions";
+        actions.innerHTML = `
+            <button class="b3-button b3-button--text" data-do-go="calendar">打开日程</button>
+            <button class="b3-button b3-button--outline" data-do-go="tasks">打开待办</button>`;
+        actions.addEventListener("click", (ev) => {
+            const btn = (ev.target as HTMLElement).closest("[data-do-go]") as HTMLElement | null;
+            if (!btn?.dataset.doGo) return;
+            ctx.container.dispatchEvent(new CustomEvent("syfe-pl:goto-timer", {bubbles: true, detail: {view: btn.dataset.doGo}}));
+        });
+        head.appendChild(actions);
+    }
+
+    sec.querySelector(".syfe-pl__secbody")?.addEventListener("click", (ev) => {
+        const row = (ev.target as HTMLElement).closest("[data-do-task]") as HTMLElement | null;
+        const id = row?.dataset.doTask;
+        if (!id) return;
+        const task = getTask(id);
+        if (task) openTaskDialog(plugin, task, () => renderToday(ctx));
+    });
+    return sec;
 }
 
 // ==== 今日打卡 ====

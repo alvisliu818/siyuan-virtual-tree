@@ -55,6 +55,15 @@ export function openGdriveSyncDialog(plugin: any): void {
                                     <option value="pull">仅拉取</option>
                                 </select>
                             </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>冲突策略</span>
+                                <select class="b3-select" id="syfe-gd-conflict">
+                                    <option value="keep-both">保留两者（冲突留副本）</option>
+                                    <option value="local-wins">本机优先（远端旧版留副本）</option>
+                                    <option value="remote-wins">云端优先（本机旧版留副本）</option>
+                                    <option value="newer-wins">较新者优先（按修改时间）</option>
+                                </select>
+                            </div>
                             <div class="syfe-gitrepo__field"><span>自动同步</span><input class="b3-text-field" id="syfe-gd-auto" type="number" min="0" step="1" placeholder="0 = 关闭；单位分钟" /></div>
                         </div>
                         <div class="syfe-gitrepo__sec">
@@ -64,6 +73,9 @@ export function openGdriveSyncDialog(plugin: any): void {
                                 白/黑名单为正则表达式，每行一条，匹配任务范围内的相对路径（目录分隔符用 /）。<br />
                                 使用 Drive v3：files.list / files.get / files.create / files.update / files.delete；
                                 文件夹按需自动创建，Google 原生文档（Docs/Sheets/Slides）不下载、不同步。<br />
+                                已并入 Momentum Drive 同步增强：429/5xx 自动退避重试；上传写 appProperties.momentumPath
+                                使 Drive 侧改名/移动后仍识别为同一文件；Changes API 游标在无远端变化时跳过全量扫描；
+                                同步期间写 .momentum-drive-sync.lock 远端锁避免多设备并发；冲突可按策略优先本机/云端/较新者或保留两者。<br />
                                 令牌与 Client Secret 明文保存在插件配置里，建议使用只允许目标目录的专用 OAuth 应用；
                                 复用同一套三方基线：绝不自动删除本地文件，冲突自动留副本，自动同步按分钟轮询。<br />
                                 <b>桌面端</b>可用；长期使用建议填 Refresh Token + Client ID/Secret，避免短期令牌过期。
@@ -112,6 +124,7 @@ export function openGdriveSyncDialog(plugin: any): void {
         inputOf("#syfe-gd-client").value = t?.clientId || "";
         inputOf("#syfe-gd-secret").value = t?.clientSecret || "";
         (q("#syfe-gd-dir") as HTMLSelectElement).value = t?.direction || "both";
+        (q("#syfe-gd-conflict") as HTMLSelectElement).value = t?.conflictStrategy || "keep-both";
         inputOf("#syfe-gd-auto").value = t ? String(t.autoMinutes || 0) : "";
         taOf("#syfe-gd-include").value = t?.includeRules || "";
         taOf("#syfe-gd-exclude").value = t?.excludeRules || "";
@@ -133,6 +146,7 @@ export function openGdriveSyncDialog(plugin: any): void {
             clientId: inputOf("#syfe-gd-client").value.trim() || undefined,
             clientSecret: inputOf("#syfe-gd-secret").value.trim() || undefined,
             direction: ((q("#syfe-gd-dir") as HTMLSelectElement).value || "both") as GdriveSyncTask["direction"],
+            conflictStrategy: ((q("#syfe-gd-conflict") as HTMLSelectElement).value || "keep-both") as GdriveSyncTask["conflictStrategy"],
             includeRules: taOf("#syfe-gd-include").value,
             excludeRules: taOf("#syfe-gd-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-gd-auto").value) || 0)),
@@ -223,6 +237,7 @@ export function openGdriveSyncDialog(plugin: any): void {
             clientId: "",
             clientSecret: "",
             direction: "both",
+            conflictStrategy: "keep-both",
             includeRules: "",
             excludeRules: "",
         };
