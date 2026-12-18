@@ -12490,6 +12490,43 @@ span.syfe-cm-properties__star {
     pointer-events: none !important;
 }
 
+.syfe-pdf-annot-layer.is-eraser {
+    pointer-events: auto;
+    cursor: not-allowed;
+}
+
+.syfe-pdf-annot-layer.is-eraser .syfe-pdf-annot,
+.syfe-pdf-annot-layer.is-eraser .syfe-pdf-annot-hit,
+.syfe-pdf-annot-layer.is-eraser .syfe-pdf-annot-vector {
+    pointer-events: auto !important;
+    cursor: pointer;
+}
+
+.syfe-pdfview-shell.syfe-pdf-theme-sepia .syfe-pdf-page {
+    background: #f4ecd8;
+}
+
+.syfe-pdfview-shell.syfe-pdf-theme-sepia .syfe-pdf-page__canvas {
+    filter: sepia(0.32) brightness(0.97) contrast(0.98);
+}
+
+.syfe-pdfview-shell.syfe-pdf-theme-dark {
+    background: #1b1c1f;
+}
+
+.syfe-pdfview-shell.syfe-pdf-theme-dark .syfe-pdfview {
+    background: #1b1c1f;
+}
+
+.syfe-pdfview-shell.syfe-pdf-theme-dark .syfe-pdf-page {
+    background: #222327;
+    box-shadow: none;
+}
+
+.syfe-pdfview-shell.syfe-pdf-theme-dark .syfe-pdf-page__canvas {
+    filter: invert(0.9) hue-rotate(180deg) brightness(0.92) contrast(0.95);
+}
+
 .syfe-pdf-text-tool .syfe-pdf-annot,
 .syfe-pdf-text-tool .syfe-pdf-annot-group {
     pointer-events: none !important;
