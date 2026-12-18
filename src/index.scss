@@ -25465,6 +25465,46 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .cm-editor .syfe-dv-inline { display: inline; padding: 0 2px; border-radius: 3px; background: var(--b3-theme-surface); color: var(--b3-theme-on-background); }
 .cm-editor .syfe-dv-inline.is-loading { opacity: 0.5; }
 .cm-editor .syfe-dv-inline.is-empty { opacity: 0.5; }
+.cm-editor .syfe-tq-block { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-background); font-size: 13px; line-height: 1.6; overflow-x: auto; user-select: text; }
+.cm-editor .syfe-tq-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px dashed var(--b3-border-color); font-size: 11px; color: var(--b3-theme-on-surface); }
+.cm-editor .syfe-tq-badge-label { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; background: var(--b3-theme-primary); color: var(--b3-theme-on-primary, #fff); font-weight: 600; letter-spacing: 0.3px; }
+.cm-editor .syfe-tq-srcsum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.75; font-family: var(--b3-font-family-code, monospace); }
+.cm-editor .syfe-tq-body { min-height: 20px; }
+.cm-editor .syfe-tq-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.cm-editor .syfe-tq-row { display: flex; align-items: flex-start; gap: 7px; padding: 4px 5px; border-radius: 6px; }
+.cm-editor .syfe-tq-row:hover { background: var(--b3-theme-surface); }
+.cm-editor .syfe-tq-check { flex: 0 0 auto; width: 18px; height: 18px; margin-top: 2px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--b3-border-color); border-radius: 4px; background: var(--b3-theme-background); color: var(--b3-theme-on-background); font-size: 12px; line-height: 1; cursor: pointer; }
+.cm-editor .syfe-tq-check.is-done { border-color: var(--b3-theme-primary); background: var(--b3-theme-primary); color: var(--b3-theme-on-primary, #fff); }
+.cm-editor .syfe-tq-check.is-doing { border-color: var(--b3-theme-primary); color: var(--b3-theme-primary); }
+.cm-editor .syfe-tq-check.is-cancelled { opacity: 0.55; }
+.cm-editor .syfe-tq-main { flex: 1 1 auto; min-width: 0; }
+.cm-editor .syfe-tq-title { cursor: pointer; word-break: break-word; }
+.cm-editor .syfe-tq-title:hover { color: var(--b3-theme-primary); text-decoration: underline; }
+.cm-editor .syfe-tq-title.is-strike { text-decoration: line-through; opacity: 0.62; }
+.cm-editor .syfe-tq-desc { margin-top: 1px; font-size: 11px; opacity: 0.68; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-editor .syfe-tq-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 2px; font-size: 11px; opacity: 0.85; }
+.cm-editor .syfe-tq-badge { padding: 0 5px; border-radius: 4px; background: var(--b3-theme-surface); color: var(--b3-theme-on-surface); white-space: nowrap; }
+.cm-editor .syfe-tq-badge.syfe-tq-due.is-overdue { color: var(--b3-card-error-color, #d64545); font-weight: 600; }
+.cm-editor .syfe-tq-badge.syfe-tq-tag { color: var(--b3-theme-primary); }
+.cm-editor .syfe-tq-badge.is-blocked { color: var(--b3-card-error-color, #d64545); }
+.cm-editor .syfe-tq-src { opacity: 0.62; font-family: var(--b3-font-family-code, monospace); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+.cm-editor .syfe-tq-group { margin-top: 5px; }
+.cm-editor .syfe-tq-group:first-child { margin-top: 0; }
+.cm-editor .syfe-tq-grouphead { display: flex; align-items: center; gap: 6px; padding: 3px 5px; margin-bottom: 2px; border-radius: 5px; background: var(--b3-theme-surface); font-weight: 600; font-size: 12px; }
+.cm-editor .syfe-tq-grouphead em { margin-left: auto; font-style: normal; font-weight: 400; opacity: 0.65; }
+.cm-editor .syfe-tq-tablewrap { overflow-x: auto; }
+.cm-editor .syfe-tq-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.cm-editor .syfe-tq-table th, .cm-editor .syfe-tq-table td { padding: 4px 8px; border: 1px solid var(--b3-border-color); text-align: left; vertical-align: top; }
+.cm-editor .syfe-tq-table th { background: var(--b3-theme-surface); font-weight: 600; white-space: nowrap; }
+.cm-editor .syfe-tq-trow { cursor: pointer; }
+.cm-editor .syfe-tq-trow:hover { background: var(--b3-theme-surface); }
+.cm-editor .syfe-tq-trow.is-done { opacity: 0.65; }
+.cm-editor .syfe-tq-empty { padding: 4px 0; opacity: 0.7; font-size: 12px; }
+.cm-editor .syfe-tq-errors { margin-bottom: 5px; }
+.cm-editor .syfe-tq-error { color: var(--b3-card-error-color, #d64545); font-size: 12px; }
+.cm-editor .syfe-tq-explain { margin-bottom: 5px; font-size: 11px; opacity: 0.78; }
+.cm-editor .syfe-tq-explain pre { margin: 4px 0 0; padding: 5px 7px; border-radius: 5px; background: var(--b3-theme-surface); white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
+.cm-editor .syfe-tq-foot { margin-top: 5px; font-size: 11px; opacity: 0.6; }
 .syfe-extra-ics-row .syfe-start__dash-doc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* GitHub Gist ICS 发布对话框 */

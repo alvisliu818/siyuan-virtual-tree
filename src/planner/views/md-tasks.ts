@@ -13,10 +13,15 @@ import {
     appendMdTask,
     cycleMdTaskPriority,
     DEFAULT_MD_TASK_SETTINGS,
+    formatCustomStatusLines,
+    formatQueryPresetLines,
+    loadMdTaskSettings,
     mdTaskOverdue,
     mdTaskSourceLabel,
     normalizeMdTaskSettings,
+    parseCustomStatusLines,
     parseMdTaskLine,
+    parseQueryPresetLines,
     scanMdTasks,
     setMdTaskDescription,
     setMdTaskDue,
@@ -254,11 +259,7 @@ async function createNoteFromTask(task: MdTask, plugin: any): Promise<void> {
 }
 
 async function loadSettings(plugin: any): Promise<MdTaskSettings> {
-    try {
-        return normalizeMdTaskSettings(await plugin?.loadData?.(STORAGE_KEY));
-    } catch {
-        return {...DEFAULT_MD_TASK_SETTINGS};
-    }
+    return loadMdTaskSettings(plugin);
 }
 
 async function refresh(ctx: ViewCtx): Promise<void> {
@@ -653,6 +654,13 @@ function openSettingsDialog(ctx: ViewCtx): void {
             <div class="b3-form__label" style="display:block;margin:10px 0 4px;">笔记模板（可选，.md 路径；支持 {{title}} / Templater 变量，留空=默认正文）</div>
             <input class="b3-text-field fn__block" id="syfe-md-note-template" value="${escapeHTML(s.convertNoteTemplate || "")}" placeholder="/data/模板/任务笔记.md" />
             <div class="syfe-pl__hintline syfe-pl__hintline--tiny">任务右键「从任务新建笔记」会在目标目录创建笔记并按模板渲染（模板渲染失败时回退默认正文）。</div>
+            <div class="b3-form__label" style="display:block;margin:12px 0 4px;">自定义任务状态（每行「符号|类型|名称」，类型 todo / doing / done / cancelled）</div>
+            <textarea class="b3-text-field fn__block" id="syfe-md-statuses" rows="3" placeholder="?|todo|待确认&#10;!|doing|重要进行中">${escapeHTML(formatCustomStatusLines(s.customStatuses))}</textarea>
+            <div class="b3-form__label" style="display:block;margin:10px 0 4px;">全局查询（追加到每个 tasks 查询块，每行一条，如 path does not include 模板）</div>
+            <textarea class="b3-text-field fn__block" id="syfe-md-globalq" rows="3" placeholder="path does not include 模板">${escapeHTML(s.globalQuery || "")}</textarea>
+            <div class="b3-form__label" style="display:block;margin:10px 0 4px;">查询预设（每行「名称|查询内容」，tasks 块首行写 preset: 名称 即可复用）</div>
+            <textarea class="b3-text-field fn__block" id="syfe-md-presets" rows="3" placeholder="本周到期|due this week&#10;未完成|not done">${escapeHTML(formatQueryPresetLines(s.queryPresets))}</textarea>
+            <div class="syfe-pl__hintline syfe-pl__hintline--tiny">Markdown 里写围栏块（语言标 tasks）即可直接渲染查询结果，支持 not done / due before / folder includes / priority is high / sort by due / group by path / limit 10 / layout: table / short mode / hide task count / explain 等指令；块内可勾选并回写源文件。</div>
         </div>
         <div class="b3-dialog__action">
             <button class="b3-button b3-button--cancel" data-md-act="cancel">取消</button>
@@ -673,6 +681,9 @@ function openSettingsDialog(ctx: ViewCtx): void {
         const reminderHour = Number.isFinite(reminderHourRaw) ? Math.max(0, Math.min(23, Math.round(reminderHourRaw))) : DEFAULT_MD_TASK_SETTINGS.reminderHour;
         const convertNoteFolder = (dialog.element.querySelector("#syfe-md-note-folder") as HTMLInputElement).value.trim();
         const convertNoteTemplate = (dialog.element.querySelector("#syfe-md-note-template") as HTMLInputElement).value.trim();
+        const customStatuses = parseCustomStatusLines((dialog.element.querySelector("#syfe-md-statuses") as HTMLTextAreaElement).value);
+        const globalQuery = (dialog.element.querySelector("#syfe-md-globalq") as HTMLTextAreaElement).value.trim();
+        const queryPresets = parseQueryPresetLines((dialog.element.querySelector("#syfe-md-presets") as HTMLTextAreaElement).value);
         state.settings = normalizeMdTaskSettings({
             inboxPath: inbox,
             folders,
@@ -683,6 +694,9 @@ function openSettingsDialog(ctx: ViewCtx): void {
             lastReminderDate: state.settings.lastReminderDate || "",
             convertNoteFolder,
             convertNoteTemplate,
+            customStatuses,
+            globalQuery,
+            queryPresets,
         });
         try {
             await plugin.saveData(STORAGE_KEY, state.settings);
@@ -1040,7 +1054,7 @@ export function renderMdTasksView(ctx: ViewCtx): void {
             // 局部更新，避免整库重扫闪烁
             const idx = state.tasks.findIndex(t => t.id === task.id);
             if (idx >= 0) {
-                const parsed = parseMdTaskLine(res.raw, task.path, task.line, task.heading);
+                const parsed = parseMdTaskLine(res.raw, task.path, task.line, task.heading, state.settings.customStatuses);
                 if (parsed) {
                     parsed.description = (task.description || []).slice();
                     state.tasks[idx] = parsed;
@@ -1050,7 +1064,7 @@ export function renderMdTasksView(ctx: ViewCtx): void {
                 for (const other of state.tasks) {
                     if (other.path === task.path && other.line > task.line) other.line += 1;
                 }
-                const spawned = parseMdTaskLine(res.spawnedLine, task.path, task.line + 1, task.heading);
+                const spawned = parseMdTaskLine(res.spawnedLine, task.path, task.line + 1, task.heading, state.settings.customStatuses);
                 if (spawned) state.tasks.splice(idx + 1, 0, spawned);
             }
             if (okMsg) showMessage(res.spawnedLine ? `${okMsg} · 已生成下一次重复任务` : okMsg, 1800, "info");
@@ -1307,7 +1321,8 @@ export async function runMdTaskLineCommand(
     }
     const line = cm.currentLine();
     const raw = cm.getCaret?.()?.text ?? "";
-    const task = parseMdTaskLine(raw, info.path, line);
+    const taskSettings = await loadMdTaskSettings(plugin);
+    const task = parseMdTaskLine(raw, info.path, line, "", taskSettings.customStatuses);
     if (!task) {
         showMessage("当前行不是 Markdown 任务（需形如 - [ ] 标题）", 2800, "info");
         return;

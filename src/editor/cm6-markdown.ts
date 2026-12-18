@@ -39,6 +39,8 @@ import {cm6MediaTimestamps} from "./cm6-media-timestamps";
 import {cm6FormatToolbar} from "./cm6-format-toolbar";
 import {cm6SyncEmbeds, type SyncEmbedSettings} from "./cm6-sync-embeds";
 import {cm6DataviewBlocks} from "./cm6-dataview";
+import {cm6TasksQueryBlocks} from "./cm6-tasks-query";
+import type {MdTaskSettings} from "../planner/md-tasks";
 import {cm6MetaBindInline} from "./cm6-metabind";
 import {cm6MystDirectives} from "./cm6-myst";
 import {cm6LmathPlots} from "./cm6-lmath";
@@ -127,6 +129,10 @@ export interface Cm6MarkdownOptions {
     onOpenDataviewLink?: (path: string, line?: number) => void;
     /** Dataview 围栏块与内联表达式；需要 currentPath，缺省开启 */
     dataviewBlocks?: boolean;
+    /** Obsidian Tasks 查询围栏块（```tasks / ```task）；需要 currentPath，缺省开启 */
+    tasksQueryBlocks?: boolean;
+    /** 读取 md-tasks.json 设置（自定义状态 / 全局查询 / 预设） */
+    loadTasksSettings?: () => Promise<MdTaskSettings>;
     /** Meta Bind 内联 INPUT/VIEW 实时控件，缺省开启 */
     metaBindInline?: boolean;
     currentPath?: string;
@@ -1158,6 +1164,14 @@ export function createCm6MarkdownEditor(
             ...(opts.dataviewBlocks !== false && opts.currentPath
                 ? [Prec.highest(cm6DataviewBlocks({
                     currentPath: opts.currentPath,
+                    onOpen: opts.onOpenDataviewLink ?? opts.onOpenEmbed,
+                }))]
+                : []),
+            // Obsidian Tasks 查询块（```tasks / ```task），复用任务扫描与勾选写回
+            ...(opts.tasksQueryBlocks !== false && opts.currentPath
+                ? [Prec.highest(cm6TasksQueryBlocks({
+                    currentPath: opts.currentPath,
+                    loadSettings: opts.loadTasksSettings,
                     onOpen: opts.onOpenDataviewLink ?? opts.onOpenEmbed,
                 }))]
                 : []),

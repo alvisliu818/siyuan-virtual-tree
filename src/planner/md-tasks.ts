@@ -8,6 +8,19 @@ import {readTextFile, writeFile} from "../api/file";
 import {listMarkdownFiles} from "../utils/markdown-files";
 import {basename} from "../utils/path";
 
+export const MD_TASK_STORAGE_KEY = "md-tasks.json";
+
+export interface MdTaskStatusDef {
+    symbol: string;
+    name: string;
+    type: MdTaskStatus;
+}
+
+export interface TasksQueryPreset {
+    name: string;
+    query: string;
+}
+
 export interface MdTaskSettings {
     inboxPath: string;
     folders: string[];
@@ -20,6 +33,12 @@ export interface MdTaskSettings {
     convertNoteFolder?: string;
     /** 「从任务新建笔记」使用的 Markdown 模板路径（支持 {{title}}/Templater 变量）；留空 = 默认正文。 */
     convertNoteTemplate?: string;
+    /** Obsidian Tasks 自定义状态（符号 / 名称 / 类型）。 */
+    customStatuses: MdTaskStatusDef[];
+    /** 附加到所有 tasks 查询块末尾的全局查询行。 */
+    globalQuery: string;
+    /** tasks 查询块可用的预设（首行 `preset: 名称`）。 */
+    queryPresets: TasksQueryPreset[];
 }
 
 export const DEFAULT_MD_TASK_SETTINGS: MdTaskSettings = {
@@ -31,7 +50,130 @@ export const DEFAULT_MD_TASK_SETTINGS: MdTaskSettings = {
     reminderHour: 9,
     convertNoteFolder: "",
     convertNoteTemplate: "",
+    customStatuses: [],
+    globalQuery: "",
+    queryPresets: [],
 };
+
+const STATUS_TYPE_ALIASES: Record<string, MdTaskStatus> = {
+    todo: "todo",
+    "not started": "todo",
+    "in-progress": "doing",
+    "in_progress": "doing",
+    "in progress": "doing",
+    doing: "doing",
+    started: "doing",
+    done: "done",
+    complete: "done",
+    completed: "done",
+    cancelled: "cancelled",
+    canceled: "cancelled",
+    cancel: "cancelled",
+};
+
+export function normalizeMdTaskStatusType(raw: any): MdTaskStatus {
+    const key = String(raw || "").trim().toLowerCase();
+    return STATUS_TYPE_ALIASES[key] || "todo";
+}
+
+const STATUS_TYPE_LABEL: Record<MdTaskStatus, string> = {
+    todo: "待办",
+    doing: "进行中",
+    done: "完成",
+    cancelled: "已取消",
+};
+
+export function normalizeCustomStatuses(raw: any): MdTaskStatusDef[] {
+    const out: MdTaskStatusDef[] = [];
+    const seen = new Set<string>();
+    const list = Array.isArray(raw) ? raw : [];
+    for (const item of list) {
+        if (!item) continue;
+        const symbol = typeof item === "string" ? "" : String(item.symbol ?? item.char ?? "").slice(0, 1);
+        if (!symbol || /\s/.test(symbol) || symbol === "]" || symbol === "[") continue;
+        if (seen.has(symbol)) continue;
+        seen.add(symbol);
+        const type = normalizeMdTaskStatusType(item.type ?? item.statusType);
+        const name = String(item.name || item.label || "").trim() || STATUS_TYPE_LABEL[type];
+        out.push({symbol, name, type});
+    }
+    return out.slice(0, 32);
+}
+
+/** 设置页文本域格式：每行 `符号|类型|名称`（类型 todo/doing/done/cancelled）。 */
+export function parseCustomStatusLines(text: string): MdTaskStatusDef[] {
+    const out: MdTaskStatusDef[] = [];
+    for (const rawLine of String(text || "").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const parts = line.split(/[|｜]/).map(x => x.trim());
+        if (!parts[0]) continue;
+        const symbol = Array.from(parts[0])[0];
+        const type = normalizeMdTaskStatusType(parts[1] || "todo");
+        const name = parts[2] || STATUS_TYPE_LABEL[type];
+        out.push({symbol, type, name});
+    }
+    return normalizeCustomStatuses(out);
+}
+
+export function formatCustomStatusLines(defs: MdTaskStatusDef[]): string {
+    return normalizeCustomStatuses(defs).map(d => `${d.symbol}|${d.type}|${d.name}`).join("\n");
+}
+
+export function parseQueryPresetLines(text: string): TasksQueryPreset[] {
+    const out: TasksQueryPreset[] = [];
+    const seen = new Set<string>();
+    for (const rawLine of String(text || "").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const m = /^(.+?)\s*(?:\||｜|=|:)\s*(.+)$/.exec(line);
+        if (!m) continue;
+        const name = m[1].trim();
+        if (!name || seen.has(name.toLowerCase())) continue;
+        seen.add(name.toLowerCase());
+        out.push({name, query: m[2].trim()});
+    }
+    return out;
+}
+
+export function formatQueryPresetLines(presets: TasksQueryPreset[]): string {
+    return (Array.isArray(presets) ? presets : [])
+        .filter(p => p && p.name && p.query)
+        .map(p => `${p.name}|${String(p.query).replace(/\r?\n/g, " ")}`)
+        .join("\n");
+}
+
+function normalizeQueryPresets(raw: any): TasksQueryPreset[] {
+    const out: TasksQueryPreset[] = [];
+    const seen = new Set<string>();
+    if (Array.isArray(raw)) {
+        for (const item of raw) {
+            if (!item) continue;
+            const name = String(item.name || "").trim();
+            const query = String(item.query || "").replace(/\r\n/g, "\n").trim();
+            if (!name || !query || seen.has(name.toLowerCase())) continue;
+            seen.add(name.toLowerCase());
+            out.push({name, query});
+        }
+    } else if (raw && typeof raw === "object") {
+        for (const [name, query] of Object.entries(raw)) {
+            const n = String(name || "").trim();
+            const q = String(query || "").trim();
+            if (!n || !q || seen.has(n.toLowerCase())) continue;
+            seen.add(n.toLowerCase());
+            out.push({name: n, query: q});
+        }
+    }
+    return out.slice(0, 40);
+}
+
+export async function loadMdTaskSettings(plugin: any): Promise<MdTaskSettings> {
+    try {
+        return normalizeMdTaskSettings(await plugin?.loadData?.(MD_TASK_STORAGE_KEY));
+    } catch {
+        return {...DEFAULT_MD_TASK_SETTINGS};
+    }
+}
 
 export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
     const src = raw && typeof raw === "object" ? raw : {};
@@ -62,6 +204,9 @@ export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
         lastReminderDate: typeof src.lastReminderDate === "string" ? src.lastReminderDate : "",
         convertNoteFolder: normNotePath(src.convertNoteFolder, true),
         convertNoteTemplate: normNotePath(src.convertNoteTemplate, false),
+        customStatuses: normalizeCustomStatuses(src.customStatuses),
+        globalQuery: String(src.globalQuery || "").replace(/\r\n/g, "\n").trim(),
+        queryPresets: normalizeQueryPresets(src.queryPresets),
     };
 }
 
@@ -77,6 +222,8 @@ export interface MdTask {
     bullet: string;
     statusChar: string;
     status: MdTaskStatus;
+    /** 状态显示名（自定义状态名；未配置时用内置中文标签）。 */
+    statusName: string;
     title: string;
     due?: string;
     scheduled?: string;
@@ -128,19 +275,30 @@ function escapeRe(s: string): string {
     return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function statusOfChar(ch: string): MdTaskStatus {
-    const c = String(ch || " ").toLowerCase();
-    if (c === "x" || c === "X") return "done";
-    if (c === "-") return "cancelled";
-    if (c === "/" || c === ">" || c === "<") return "doing";
-    return "todo";
+function statusOfChar(ch: string, customStatuses: MdTaskStatusDef[] = []): {status: MdTaskStatus; name: string} {
+    const raw = String(ch || " ");
+    for (const def of customStatuses) {
+        if (def.symbol === raw) return {status: def.type, name: def.name};
+    }
+    const c = raw.toLowerCase();
+    if (c === "x") return {status: "done", name: "完成"};
+    if (c === "-") return {status: "cancelled", name: "已取消"};
+    if (c === "/" || c === ">" || c === "<") return {status: "doing", name: "进行中"};
+    return {status: "todo", name: "待办"};
 }
 
-export function parseMdTaskLine(rawLine: string, path: string, line: number, heading = ""): MdTask | null {
+export function parseMdTaskLine(
+    rawLine: string,
+    path: string,
+    line: number,
+    heading = "",
+    customStatuses: MdTaskStatusDef[] = [],
+): MdTask | null {
     const m = RE_TASK_LINE.exec(rawLine);
     if (!m) return null;
     const [, indent, bullet, statusChar, body] = m;
-    const status = statusOfChar(statusChar);
+    const st = statusOfChar(statusChar, customStatuses);
+    const status = st.status;
     const takeDate = (emoji: string): string | undefined => {
         const re = new RegExp(`${escapeRe(emoji)}\\s*(\\d{4}-\\d{2}-\\d{2})`, "u");
         return re.exec(body)?.[1];
@@ -192,6 +350,7 @@ export function parseMdTaskLine(rawLine: string, path: string, line: number, hea
         bullet,
         statusChar,
         status,
+        statusName: st.name,
         title,
         due,
         scheduled,
@@ -228,7 +387,7 @@ function stripTaskMetadata(body: string): string {
 }
 
 /** 解析一份 Markdown 文本里的全部任务（跳过 fenced code）。 */
-export function parseMdTasksInText(text: string, path: string): MdTask[] {
+export function parseMdTasksInText(text: string, path: string, customStatuses: MdTaskStatusDef[] = []): MdTask[] {
     const out: MdTask[] = [];
     const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
     let fence = "";
@@ -248,7 +407,7 @@ export function parseMdTasksInText(text: string, path: string): MdTask[] {
             heading = hm[2].trim();
             continue;
         }
-        const task = parseMdTaskLine(line, path, i + 1, heading);
+        const task = parseMdTaskLine(line, path, i + 1, heading, customStatuses);
         if (task) {
             const desc: string[] = [];
             for (let j = i + 1; j < lines.length; j++) {
@@ -307,12 +466,24 @@ export interface MdTaskScanResult {
     truncated: boolean;
 }
 
-export async function scanMdTasks(opts: MdTaskSettings, signal?: AbortSignal): Promise<MdTaskScanResult> {
+export async function scanMdTasks(
+    opts: MdTaskSettings,
+    signal?: AbortSignal,
+    overrides?: Record<string, string>,
+): Promise<MdTaskScanResult> {
     const settings = normalizeMdTaskSettings(opts);
     const roots = settings.folders.length ? settings.folders : undefined;
     const files = await listMarkdownFiles({maxFiles: settings.maxFiles, roots});
     const truncated = files.length >= settings.maxFiles;
     const tasks: MdTask[] = [];
+    const normOverride: Record<string, string> = {};
+    const normKey = (p: string) => {
+        const s = String(p || "").replace(/\\/g, "/");
+        return s.startsWith("/") ? s : "/" + s.replace(/^\.?\/*/, "");
+    };
+    if (overrides) {
+        for (const [k, v] of Object.entries(overrides)) normOverride[normKey(k)] = String(v);
+    }
     const CONCURRENCY = 8;
     let next = 0;
     const worker = async () => {
@@ -322,8 +493,11 @@ export async function scanMdTasks(opts: MdTaskSettings, signal?: AbortSignal): P
             if (idx >= files.length) return;
             const file = files[idx];
             try {
-                const text = await readTextFile(file.path);
-                const parsed = parseMdTasksInText(text, file.path);
+                const normPath = normKey(file.path);
+                const text = Object.prototype.hasOwnProperty.call(normOverride, normPath)
+                    ? normOverride[normPath]
+                    : await readTextFile(file.path);
+                const parsed = parseMdTasksInText(text, file.path, settings.customStatuses);
                 const filter = settings.globalFilter.toLowerCase();
                 tasks.push(...(filter ? parsed.filter(t => t.raw.toLowerCase().includes(filter)) : parsed));
             } catch {
