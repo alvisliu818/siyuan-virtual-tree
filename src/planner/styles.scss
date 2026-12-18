@@ -4926,3 +4926,61 @@
 @media (max-width: 520px) {
     .syfe-pl__do-stats, .syfe-pl__do-grid { grid-template-columns: 1fr; }
 }
+// ===== Google Drive 浏览器（Momentum driveBrowser 并入文件管理视图） =====
+.syfe-fm__drivehead { gap: 6px; flex-wrap: wrap; }
+.syfe-fm__drivetasks { display: inline-flex; align-items: center; min-width: 0; }
+.syfe-fm__drivetaskname { font-size: 12px; opacity: .72; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-fm__driveselect { height: 26px; font-size: 12px; padding: 0 6px; max-width: 220px; }
+.syfe-fm__drivebody { display: flex; flex-direction: column; gap: 10px; }
+.syfe-fm__driveempty { padding: 14px 6px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; opacity: .78; line-height: 1.55; }
+.syfe-fm__driveerr { padding: 8px 10px; border-radius: 6px; font-size: 12px; color: var(--b3-font-color5, #f06565); background: color-mix(in srgb, #f06565 10%, transparent); white-space: pre-wrap; word-break: break-word; }
+.syfe-fm__drivestatus { font-size: 12px; opacity: .72; }
+.syfe-fm__drivedash { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(300px, 1.5fr); gap: 12px; align-items: center; }
+.syfe-fm__drivechart { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.syfe-fm__drivecards { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+.syfe-fm__drivecard { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--b3-border-color); background: var(--b3-theme-surface, var(--b3-theme-background)); color: inherit; cursor: pointer; font: inherit; transition: border-color .15s, background .15s; }
+.syfe-fm__drivecard:hover { border-color: var(--drive-color, var(--b3-theme-primary)); }
+.syfe-fm__drivecard.is-active { border-color: var(--drive-color, var(--b3-theme-primary)); background: color-mix(in srgb, var(--drive-color, #4c8bff) 12%, transparent); }
+.syfe-fm__drivecardicon { font-size: 12px; line-height: 1; }
+.syfe-fm__drivecardnum { font-size: 18px; font-weight: 700; line-height: 1.1; }
+.syfe-fm__drivecardlabel { font-size: 11px; opacity: .68; }
+.syfe-fm__drivetoolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.syfe-fm__drivesearch { width: 190px; max-width: 100%; height: 28px; font-size: 12px; }
+.syfe-fm__drivechips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.syfe-fm__drivechip { border: 1px solid var(--b3-border-color); background: transparent; color: inherit; border-radius: 999px; padding: 2px 8px; font-size: 11px; cursor: pointer; font-family: inherit; opacity: .8; }
+.syfe-fm__drivechip:hover { border-color: var(--drive-color, var(--b3-theme-primary)); opacity: 1; }
+.syfe-fm__drivechip.is-active { border-color: var(--drive-color, var(--b3-theme-primary)); background: color-mix(in srgb, var(--drive-color, #4c8bff) 14%, transparent); opacity: 1; }
+.syfe-fm__driveonly { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.syfe-fm__drivecount { font-size: 11px; opacity: .65; white-space: nowrap; }
+.syfe-fm__drivetable { border: 1px solid var(--b3-border-color); border-radius: 8px; overflow: hidden; }
+.syfe-fm__drivethead, .syfe-fm__driverow { display: grid; grid-template-columns: minmax(180px, 2.2fr) 108px 76px 110px 78px; gap: 8px; align-items: center; padding: 5px 9px; }
+.syfe-fm__drivethead { background: var(--b3-theme-surface, rgba(128, 128, 128, .08)); border-bottom: 1px solid var(--b3-border-color); font-size: 11px; opacity: .8; }
+.syfe-fm__drivethead button { border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: 0; }
+.syfe-fm__drivethead button:hover { text-decoration: underline; }
+.syfe-fm__driverows { max-height: 420px; overflow: auto; }
+.syfe-fm__driverow { border-bottom: 1px solid color-mix(in srgb, var(--b3-border-color) 55%, transparent); font-size: 12px; }
+.syfe-fm__driverow:last-child { border-bottom: 0; }
+.syfe-fm__driverow:hover { background: var(--b3-list-hover, rgba(128, 128, 128, .08)); }
+.syfe-fm__drivecell { min-width: 0; display: flex; align-items: center; gap: 4px; }
+.syfe-fm__drivefile { flex-wrap: wrap; }
+.syfe-fm__drivelink { border: 0; background: transparent; color: inherit; font: inherit; padding: 0; cursor: pointer; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.syfe-fm__drivelink:hover { color: var(--b3-theme-primary); text-decoration: underline; }
+.syfe-fm__driveext { opacity: .55; font-size: 11px; }
+.syfe-fm__drivenative { width: 100%; font-size: 10px; opacity: .55; }
+.syfe-fm__drivebadge { display: inline-flex; align-items: center; gap: 3px; border: 1px solid; border-radius: 999px; padding: 1px 7px; font-size: 10.5px; white-space: nowrap; }
+.syfe-fm__drivesize, .syfe-fm__drivetime { font-size: 11px; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.syfe-fm__driveacts { justify-content: flex-end; gap: 2px; }
+.syfe-fm__drivebtn { width: 24px; height: 24px; border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; font-size: 13px; line-height: 24px; padding: 0; opacity: .65; }
+.syfe-fm__drivebtn:hover { opacity: 1; background: var(--b3-list-hover, rgba(128, 128, 128, .14)); }
+.syfe-fm__drivebtn:disabled { opacity: .3; cursor: default; }
+.syfe-fm__drivelocalcell { grid-column: 1 / -1; font-size: 11px; opacity: .68; padding: 0 0 2px 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-fm__drivereport { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; font-size: 11px; line-height: 1.5; border-radius: 6px; background: var(--b3-theme-surface, rgba(128, 128, 128, .08)); white-space: pre-wrap; word-break: break-word; }
+.syfe-fm__dash { opacity: .4; }
+@media (max-width: 820px) {
+    .syfe-fm__drivedash { grid-template-columns: 1fr; }
+    .syfe-fm__drivethead { display: none; }
+    .syfe-fm__driverow { grid-template-columns: minmax(0, 1fr) auto; }
+    .syfe-fm__drivesize, .syfe-fm__drivetime { display: none; }
+    .syfe-fm__driveacts { justify-content: flex-start; }
+    .syfe-fm__drivelocalcell { grid-column: 1 / -1; }
+}

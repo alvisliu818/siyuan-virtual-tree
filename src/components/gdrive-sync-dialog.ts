@@ -2,7 +2,10 @@
 // 支持 Access Token，或 Refresh Token + Client ID/Secret 自动续期。
 import {Dialog, showMessage} from "siyuan";
 import {
+    createGdriveFolder,
+    GdriveBrowserEntry,
     GdriveSyncTask,
+    listGdriveFolders,
     parseGdriveSyncTasks,
     previewGdriveSyncTask,
     runGdriveSyncTask,
@@ -42,7 +45,13 @@ export function openGdriveSyncDialog(plugin: any): void {
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field" id="syfe-gd-name" /></div>
                             <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-gd-root" placeholder="/data/笔记 或 E:\\Notes" /></div>
-                            <div class="syfe-gitrepo__field"><span>Folder ID</span><input class="b3-text-field" id="syfe-gd-folder" placeholder="root 或 Drive 文件夹 ID" /></div>
+                            <div class="syfe-gitrepo__field">
+                                <span>Folder ID</span>
+                                <div style="display:flex;gap:6px;flex:1;min-width:0">
+                                    <input class="b3-text-field" id="syfe-gd-folder" style="flex:1;min-width:0" placeholder="root 或 Drive 文件夹 ID" />
+                                    <button class="b3-button b3-button--outline" id="syfe-gd-pick-folder" type="button" title="浏览 Google Drive 文件夹">浏览…</button>
+                                </div>
+                            </div>
                             <div class="syfe-gitrepo__field"><span>Access Token</span><input class="b3-text-field" id="syfe-gd-token" type="password" autocomplete="off" /></div>
                             <div class="syfe-gitrepo__field"><span>Refresh Token</span><input class="b3-text-field" id="syfe-gd-refresh" type="password" autocomplete="off" placeholder="可选；与 Client ID/Secret 一起自动续期" /></div>
                             <div class="syfe-gitrepo__field"><span>Client ID</span><input class="b3-text-field" id="syfe-gd-client" autocomplete="off" /></div>
@@ -78,6 +87,7 @@ export function openGdriveSyncDialog(plugin: any): void {
                                 同步期间写 .momentum-drive-sync.lock 远端锁避免多设备并发；冲突可按策略优先本机/云端/较新者或保留两者。<br />
                                 令牌与 Client Secret 明文保存在插件配置里，建议使用只允许目标目录的专用 OAuth 应用；
                                 复用同一套三方基线：绝不自动删除本地文件，冲突自动留副本，自动同步按分钟轮询。<br />
+                                「浏览…」可在 Google Drive 里直接选择目标文件夹并新建子文件夹；文件视图内并入 Drive 浏览器，可对比状态、下载/导出、上传与立即同步。<br />
                                 <b>桌面端</b>可用；长期使用建议填 Refresh Token + Client ID/Secret，避免短期令牌过期。
                             </div>
                         </div>
@@ -259,6 +269,23 @@ export function openGdriveSyncDialog(plugin: any): void {
 
     q("#syfe-gd-save").addEventListener("click", () => void saveCurrent());
 
+    q("#syfe-gd-pick-folder").addEventListener("click", () => {
+        const draft = collectEditor();
+        if (!draft.accessToken && !draft.refreshToken) {
+            showMessage("请先填写 Access Token 或 Refresh Token", 3000, "error");
+            return;
+        }
+        if (draft.refreshToken && (!draft.clientId || !draft.clientSecret)) {
+            showMessage("使用 Refresh Token 时还需要填写 Client ID / Client Secret", 3000, "error");
+            return;
+        }
+        openGdriveFolderPicker(draft, (choice) => {
+            inputOf("#syfe-gd-folder").value = choice.id;
+            inputOf("#syfe-gd-folder").title = choice.name;
+            statusEl.textContent = `已选择文件夹：${choice.name}`;
+        });
+    });
+
     q("#syfe-gd-preview").addEventListener("click", withTask(async (t) => {
         statusEl.textContent = "比对中...";
         const report = await previewGdriveSyncTask(plugin, t, (msg) => (statusEl.textContent = msg));
@@ -296,4 +323,103 @@ export function openGdriveSyncDialog(plugin: any): void {
 
     renderTasks();
     fillEditor();
+}
+
+/** Momentum driveFolderPicker：浏览 Google Drive 文件夹并选择/新建目标文件夹 */
+function openGdriveFolderPicker(task: GdriveSyncTask, onPick: (choice: {id: string; name: string}) => void): void {
+    const stack: {id: string; name: string}[] = [{id: "root", name: "我的云端硬盘"}];
+    const dialog = new Dialog({
+        title: "选择 Google Drive 文件夹",
+        width: "480px",
+        height: "560px",
+        content: `
+            <div class="b3-dialog__content syfe-gdrive-picker" style="display:flex;flex-direction:column;gap:8px;min-height:0">
+                <div id="syfe-gd-pick-crumb" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;font-size:12px"></div>
+                <div style="display:flex;gap:6px">
+                    <input class="b3-text-field" id="syfe-gd-pick-new" style="flex:1;min-width:0" placeholder="在当前文件夹下新建…" />
+                    <button class="b3-button b3-button--outline" id="syfe-gd-pick-create" type="button">新建文件夹</button>
+                </div>
+                <div id="syfe-gd-pick-list" style="flex:1;min-height:120px;overflow:auto;border:1px solid var(--b3-border-color);border-radius:6px;padding:4px"></div>
+                <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center">
+                    <button class="b3-button b3-button--text" id="syfe-gd-pick-up" type="button">上一级</button>
+                    <span style="flex:1"></span>
+                    <button class="b3-button b3-button--text" id="syfe-gd-pick-cancel" type="button">取消</button>
+                    <button class="b3-button b3-button--outline" id="syfe-gd-pick-use" type="button">使用当前文件夹</button>
+                </div>
+            </div>`,
+    });
+    const $ = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
+    const crumbEl = $("#syfe-gd-pick-crumb");
+    const listEl = $("#syfe-gd-pick-list");
+    const upBtn = $("#syfe-gd-pick-up") as HTMLButtonElement;
+    const newInput = $("#syfe-gd-pick-new") as HTMLInputElement;
+    const cur = () => stack[stack.length - 1];
+
+    const renderCrumb = (): void => {
+        crumbEl.innerHTML = stack.map((s, i) => `
+            <button type="button" class="b3-button b3-button--text" data-idx="${i}" style="padding:2px 5px;font-size:12px">${esc(s.name)}</button>`).join(`<span style="opacity:.5">/</span>`);
+        upBtn.disabled = stack.length <= 1;
+    };
+
+    const load = async (): Promise<void> => {
+        renderCrumb();
+        listEl.innerHTML = `<div style="padding:14px;text-align:center;opacity:.65;font-size:12px">加载中…</div>`;
+        try {
+            const folders = await listGdriveFolders(task, cur().id);
+            if (!folders.length) {
+                listEl.innerHTML = `<div style="padding:14px;text-align:center;opacity:.65;font-size:12px">此文件夹下没有子文件夹</div>`;
+                return;
+            }
+            listEl.innerHTML = folders.map((f: GdriveBrowserEntry) => `
+                <button type="button" class="syfe-gd-pick-item" data-id="${esc(f.id)}" data-name="${esc(f.name)}"
+                    style="display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border:0;background:transparent;color:inherit;text-align:left;border-radius:5px;cursor:pointer;font:inherit">
+                    <span>📁</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.name)}</span><span style="opacity:.45">›</span>
+                </button>`).join("");
+        } catch (e) {
+            listEl.innerHTML = `<div style="padding:14px;color:var(--b3-font-color5);font-size:12px">加载失败：${esc((e as Error)?.message || String(e))}</div>`;
+        }
+    };
+
+    crumbEl.addEventListener("click", (ev) => {
+        const btn = (ev.target as HTMLElement).closest("[data-idx]") as HTMLElement | null;
+        if (!btn) return;
+        const idx = Number(btn.dataset.idx);
+        if (!Number.isFinite(idx) || idx < 0 || idx >= stack.length) return;
+        stack.splice(idx + 1);
+        void load();
+    });
+    upBtn.addEventListener("click", () => {
+        if (stack.length <= 1) return;
+        stack.pop();
+        void load();
+    });
+    listEl.addEventListener("click", (ev) => {
+        const item = (ev.target as HTMLElement).closest(".syfe-gd-pick-item") as HTMLElement | null;
+        if (!item?.dataset.id) return;
+        stack.push({id: item.dataset.id, name: item.dataset.name || item.dataset.id});
+        void load();
+    });
+    $("#syfe-gd-pick-create").addEventListener("click", async () => {
+        const name = newInput.value.trim();
+        if (!name) {
+            showMessage("请输入新建文件夹名称", 2500, "error");
+            return;
+        }
+        try {
+            const created = await createGdriveFolder(task, name, cur().id === "root" ? undefined : cur().id);
+            newInput.value = "";
+            stack.push({id: created.id, name: created.name});
+            showMessage(`已新建文件夹：${created.name}`, 2500, "info");
+            void load();
+        } catch (e) {
+            showMessage(`新建文件夹失败：${(e as Error)?.message || e}`, 5000, "error");
+        }
+    });
+    $("#syfe-gd-pick-use").addEventListener("click", () => {
+        const c = cur();
+        onPick({id: c.id || "root", name: c.name});
+        dialog.destroy();
+    });
+    $("#syfe-gd-pick-cancel").addEventListener("click", () => dialog.destroy());
+    void load();
 }

@@ -2642,6 +2642,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openGdriveSyncDialog(this),
         });
 
+        // 命令:打开 Google Drive 浏览器（习惯与目标 → 文件视图内嵌 Drive 浏览器）
+        this.addCommand({
+            langKey: "gdriveBrowser",
+            hotkey: "",
+            callback: () => {
+                if (!isPlannerActive()) {
+                    showMessage("「习惯与目标」已在设置中停用", 3000, "info");
+                    return;
+                }
+                openPlannerTab(this as any, {view: "files"});
+                setTimeout(() => {
+                    document.querySelector("#syfe-fm-drive")?.scrollIntoView({block: "start", behavior: "smooth"});
+                }, 260);
+            },
+        });
+
         // 命令:立即把 .sylink 双击记录的位置写回块属性(平时由定时器自动跑)
         this.addCommand({
             langKey: "importDocLinkPlacements",
@@ -6044,7 +6060,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         gdSyncBtn.className = "b3-button b3-button--text";
         gdSyncBtn.textContent = "Google Drive 同步任务…";
         gdSyncBtn.addEventListener("click", () => openGdriveSyncDialog(this));
-        addRow("onedrive", "Google Drive 同步", "把本端目录与 Google Drive 指定文件夹双向/仅推送/仅拉取同步;支持 Access Token,或 Refresh Token + Client ID/Secret 自动续期;使用 Drive v3 files.list/get/create/update/delete,文件夹按需创建,Google 原生文档不同步;支持白/黑名单正则与按分钟自动同步,复用同一套三方基线与冲突副本策略;桌面端可用", gdSyncBtn);
+        addRow("onedrive", "Google Drive 同步", "把本端目录与 Google Drive 指定文件夹双向/仅推送/仅拉取同步;支持 Access Token,或 Refresh Token + Client ID/Secret 自动续期;使用 Drive v3 files.list/get/create/update/delete,文件夹按需创建,Google 原生文档不同步;支持白/黑名单正则与按分钟自动同步,复用同一套三方基线与冲突副本策略;内置文件夹选择器（浏览/新建子文件夹）、429/5xx 重试、appProperties 稳定路径、Changes 游标与远端锁;「文件」视图内嵌 Google Drive 浏览器可对比状态/下载导出/上传/立即同步;桌面端可用", gdSyncBtn);
 
         // ---------- Outlook 邮箱 ----------
         const omBtn = document.createElement("button");
