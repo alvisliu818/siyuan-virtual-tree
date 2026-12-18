@@ -253,8 +253,9 @@ export interface PdfScanResult {
     truncated: boolean;
 }
 
-export async function scanPdfLinks(scope: {type: "folder" | "vault" | "file"; path?: string}, opts: {maxFiles?: number; includeEmbeds?: boolean; onProgress?: (done: number, total: number) => void} = {}): Promise<PdfScanResult> {
+export async function scanPdfLinks(scope: {type: "folder" | "vault" | "file"; path?: string}, opts: {maxFiles?: number; maxAnnotations?: number; includeEmbeds?: boolean; onProgress?: (done: number, total: number) => void} = {}): Promise<PdfScanResult> {
     const maxFiles = opts.maxFiles ?? 300;
+    const maxAnnotations = Math.max(100, Math.min(50000, Math.round(Number(opts.maxAnnotations) || 5000)));
     let files: MarkdownFileInfo[] = [];
     if (scope.type === "file" && scope.path) {
         files = [{path: normalizePath(scope.path), name: basename(scope.path), size: 0, updated: ""}];
@@ -265,7 +266,8 @@ export async function scanPdfLinks(scope: {type: "folder" | "vault" | "file"; pa
     }
     const refs: PdfLinkRef[] = [];
     let done = 0;
-    for (let i = 0; i < files.length; i += 8) {
+    let capped = false;
+    for (let i = 0; i < files.length && !capped; i += 8) {
         const chunk = files.slice(i, i + 8);
         const contents = await Promise.all(chunk.map(async file => {
             try {
@@ -275,7 +277,16 @@ export async function scanPdfLinks(scope: {type: "folder" | "vault" | "file"; pa
             }
         }));
         chunk.forEach((file, idx) => {
-            if (contents[idx]) refs.push(...parsePdfLinksFromMarkdown(contents[idx], {sourcePath: file.path, includeEmbeds: opts.includeEmbeds}));
+            if (capped || !contents[idx]) return;
+            const parsed = parsePdfLinksFromMarkdown(contents[idx], {sourcePath: file.path, includeEmbeds: opts.includeEmbeds});
+            if (!parsed.length) return;
+            const remain = maxAnnotations - refs.length;
+            if (parsed.length >= remain) {
+                refs.push(...parsed.slice(0, remain));
+                capped = true;
+            } else {
+                refs.push(...parsed);
+            }
         });
         done = Math.min(files.length, i + chunk.length);
         opts.onProgress?.(done, files.length);
@@ -283,8 +294,8 @@ export async function scanPdfLinks(scope: {type: "folder" | "vault" | "file"; pa
     return {
         groups: groupPdfLinks(refs),
         totalLinks: refs.length,
-        scannedFiles: files.length,
-        truncated: files.length >= maxFiles,
+        scannedFiles: done,
+        truncated: files.length >= maxFiles || capped,
     };
 }
 

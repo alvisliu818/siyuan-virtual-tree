@@ -100,7 +100,7 @@ async function collectFolderTree(dir: string, depth = 0): Promise<MergeFolderNod
     return node;
 }
 
-export function openHeadingToolsDialog(plugin: any): void {
+export function openHeadingToolsDialog(plugin: any, initialTab: TabKey = "split"): void {
     const visible = getVisibleMarkdownContent(plugin);
     const initialPath = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
 
@@ -214,7 +214,7 @@ export function openHeadingToolsDialog(plugin: any): void {
         });
     };
     tabButtons.forEach(btn => btn.addEventListener("click", () => setTab(btn.dataset.tab as TabKey)));
-    setTab("split");
+    setTab(initialTab);
 
     // ---------- 拆分 ----------
     const splitPathEl = q<HTMLInputElement>('[data-role="split-path"]');
@@ -472,4 +472,89 @@ export function openHeadingToolsDialog(plugin: any): void {
     q<HTMLButtonElement>('[data-act="expand-preview"]').addEventListener("click", () => void runExpand(false));
     q<HTMLButtonElement>('[data-act="expand-run"]').addEventListener("click", () => void runExpand(true));
     if (!basename(initialPath)) splitStatusEl.textContent = "先选择或填写要拆分的 Markdown 文件";
+}
+
+// ===== 命令面板快捷动作（对应 heading-tools mergeActiveFolder / expandActiveLinks）=====
+
+export async function mergeActiveFolderQuick(plugin: any): Promise<void> {
+    const visible = getVisibleMarkdownContent(plugin);
+    const path = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? normalizePath(visible.path) : "";
+    if (!path) {
+        showMessage("请先打开一篇 Markdown 笔记（合并它所在的文件夹）", 3200, "info");
+        return;
+    }
+    const folder = normalizePath(dirname(path));
+    if (!folder || folder === ".") {
+        showMessage("无法确定当前笔记所在文件夹", 3000, "error");
+        return;
+    }
+    try {
+        const tree = await collectFolderTree(folder);
+        if (!tree.files.length && !tree.children.length) {
+            showMessage("这个文件夹里没有 Markdown 笔记", 3000, "info");
+            return;
+        }
+        const content = mergeFolderTree(tree, DEFAULT_MERGE_OPTIONS);
+        const parent = normalizePath(dirname(folder)) || "/data";
+        const outPath = joinPath(parent, `${basename(folder)}-merged-${Date.now().toString(36)}.md`);
+        await writeFile(outPath, content);
+        plugin.refreshFileTrees?.();
+        showMessage(`已把 ${basename(folder)} 合并为 ${outPath}`, 4000, "info");
+    } catch (e) {
+        showMessage(`合并当前文件夹失败：${(e as Error)?.message || e}`, 5000, "error");
+    }
+}
+
+export async function expandActiveHeadingLinksQuick(plugin: any): Promise<void> {
+    const visible = getVisibleMarkdownContent(plugin);
+    const sourcePath = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? normalizePath(visible.path) : "";
+    if (!sourcePath) {
+        showMessage("请先打开一篇 Markdown 笔记", 3200, "info");
+        return;
+    }
+    try {
+        const text = await readTextFile(sourcePath);
+        const dir = dirname(sourcePath);
+        const fileTokens = Array.from(new Set(
+            Array.from(text.matchAll(/\[\[([^\]|#]+)#[^\]|]+\]\]/g)).map(m => m[1].trim()),
+        ));
+        const cache = new Map<string, string>();
+        const candidatesOf = (file: string): string[] => {
+            const clean = file.replace(/\\/g, "/").replace(/^\.\//, "");
+            const withExt = /\.md$/i.test(clean) ? clean : `${clean}.md`;
+            return clean.startsWith("/")
+                ? [normalizePath(clean)]
+                : [joinPath(dir, withExt), normalizePath(withExt)];
+        };
+        for (const file of fileTokens) {
+            for (const candidate of candidatesOf(file)) {
+                if (cache.has(candidate)) break;
+                try {
+                    cache.set(candidate, await readTextFile(candidate));
+                    break;
+                } catch {
+                    // 尝试下一个候选路径
+                }
+            }
+        }
+        const result = expandHeadingLinks(text, (file, heading) => {
+            if (!heading) return null;
+            for (const candidate of candidatesOf(file)) {
+                const targetText = cache.get(candidate);
+                if (targetText === undefined) continue;
+                const section = extractSection(targetText, heading);
+                if (section) return section;
+            }
+            return null;
+        });
+        if (!result.expanded) {
+            showMessage(result.missing.length ? `有 ${result.missing.length} 条标题链接无法展开` : "当前笔记里没有可展开的标题链接", 3500, "info");
+            return;
+        }
+        await writeFile(sourcePath, result.content);
+        plugin.refreshFileTrees?.();
+        showMessage(`已展开 ${result.expanded} 条标题链接${result.missing.length ? `，${result.missing.length} 条保留` : ""}`, 4000, "info");
+    } catch (e) {
+        showMessage(`展开标题链接失败：${(e as Error)?.message || e}`, 5000, "error");
+    }
 }

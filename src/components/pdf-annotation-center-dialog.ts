@@ -26,16 +26,25 @@ const PDF_CENTER_SETTINGS_KEY = "pdf-center-settings.json";
 
 interface PdfCenterSettings {
     maxFiles: number;
+    maxAnnotations: number;
     includeEmbeds: boolean;
+    includePageHeadings: boolean;
+    restoreSelection: boolean;
     reportPath: string;
     selectionColor: string;
 }
+
+const PDF_PAGE_HEADINGS_KEY = "syfe-pdf-include-page-headings";
+const PDF_RESTORE_SELECTION_KEY = "syfe-pdf-restore-selection";
 
 function normalizePdfCenterSettings(raw: any): PdfCenterSettings {
     const obj = raw && typeof raw === "object" ? raw : {};
     let maxFiles = Number(obj.maxFiles);
     if (!Number.isFinite(maxFiles)) maxFiles = 300;
     maxFiles = Math.min(20000, Math.max(20, Math.round(maxFiles)));
+    let maxAnnotations = Number(obj.maxAnnotations);
+    if (!Number.isFinite(maxAnnotations)) maxAnnotations = 5000;
+    maxAnnotations = Math.min(50000, Math.max(100, Math.round(maxAnnotations)));
     const colors = ["yellow", "green", "blue", "pink", ""];
     const selectionColor = colors.includes(String(obj.selectionColor)) ? String(obj.selectionColor) : "yellow";
     const reportPath = typeof obj.reportPath === "string" && obj.reportPath.trim()
@@ -43,10 +52,20 @@ function normalizePdfCenterSettings(raw: any): PdfCenterSettings {
         : "/data/pdf-annotations-report.md";
     return {
         maxFiles,
+        maxAnnotations,
         includeEmbeds: obj.includeEmbeds !== false,
+        includePageHeadings: obj.includePageHeadings !== false,
+        restoreSelection: obj.restoreSelection !== false,
         reportPath,
         selectionColor,
     };
+}
+
+function syncPdfCenterLocalMirror(settings: PdfCenterSettings): void {
+    try {
+        localStorage.setItem(PDF_PAGE_HEADINGS_KEY, settings.includePageHeadings ? "1" : "0");
+        localStorage.setItem(PDF_RESTORE_SELECTION_KEY, settings.restoreSelection ? "1" : "0");
+    } catch { /* ignore */ }
 }
 
 /** 直接扫描并写出 PDF 标注报告；pdfPath 有值时只统计该 PDF。 */
@@ -58,6 +77,7 @@ export async function generatePdfAnnotationReport(plugin: any, pdfPath?: string)
     } catch { /* 使用默认设置 */ }
     const result = await scanPdfLinks({type: "vault"}, {
         maxFiles: settings.maxFiles,
+        maxAnnotations: settings.maxAnnotations,
         includeEmbeds: settings.includeEmbeds,
     });
     let groups = result.groups;
@@ -116,7 +136,10 @@ export function openPdfAnnotationDialog(plugin: any): void {
             </div>
             <div class="syfe-pdfcenter__settings" data-role="settings-panel" hidden>
                 <label class="syfe-pdfcenter__field"><span>扫描上限（篇，20–20000）</span><input type="number" min="20" max="20000" class="b3-text-field" data-setting="maxFiles" value="300" /></label>
+                <label class="syfe-pdfcenter__field"><span>收录批注上限（条，100–50000）</span><input type="number" min="100" max="50000" class="b3-text-field" data-setting="maxAnnotations" value="5000" /></label>
                 <label class="syfe-pdfcenter__check"><input type="checkbox" data-setting="includeEmbeds" checked /><span>解析 ![[paper.pdf]] 嵌入写法</span></label>
+                <label class="syfe-pdfcenter__check"><input type="checkbox" data-setting="includePageHeadings" checked /><span>PDF 文本提取按页分节（## 第 N 页）</span></label>
+                <label class="syfe-pdfcenter__check"><input type="checkbox" data-setting="restoreSelection" checked /><span>打开带 selection= 的 PDF 链接时高亮恢复选区</span></label>
                 <span class="syfe-pdfcenter__settings-hint">设置保存在 pdf-center-settings.json；修改后自动重新扫描。</span>
             </div>
             <div class="syfe-pdfcenter__status" data-role="status"></div>
@@ -171,11 +194,15 @@ export function openPdfAnnotationDialog(plugin: any): void {
     const scopeBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-scope]"));
     const settingsPanel = q<HTMLElement>('[data-role="settings-panel"]');
     const maxFilesInput = q<HTMLInputElement>('[data-setting="maxFiles"]');
+    const maxAnnotationsInput = q<HTMLInputElement>('[data-setting="maxAnnotations"]');
     const includeEmbedsInput = q<HTMLInputElement>('[data-setting="includeEmbeds"]');
+    const includePageHeadingsInput = q<HTMLInputElement>('[data-setting="includePageHeadings"]');
+    const restoreSelectionInput = q<HTMLInputElement>('[data-setting="restoreSelection"]');
     const addColorEl = q<HTMLSelectElement>('[data-role="add-color"]');
     const reportPathEl = q<HTMLInputElement>('[data-role="report-path"]');
 
     const persistSettings = () => {
+        syncPdfCenterLocalMirror(settings);
         try {
             void plugin?.saveData?.(PDF_CENTER_SETTINGS_KEY, settings);
         } catch {
@@ -184,7 +211,10 @@ export function openPdfAnnotationDialog(plugin: any): void {
     };
     const applySettingsUi = () => {
         maxFilesInput.value = String(settings.maxFiles);
+        maxAnnotationsInput.value = String(settings.maxAnnotations);
         includeEmbedsInput.checked = settings.includeEmbeds;
+        includePageHeadingsInput.checked = settings.includePageHeadings;
+        restoreSelectionInput.checked = settings.restoreSelection;
         reportPathEl.value = settings.reportPath;
         addColorEl.value = settings.selectionColor;
     };
@@ -195,6 +225,7 @@ export function openPdfAnnotationDialog(plugin: any): void {
         } catch {
             settings = normalizePdfCenterSettings(null);
         }
+        syncPdfCenterLocalMirror(settings);
         applySettingsUi();
     };
     q<HTMLButtonElement>('[data-act="toggle-settings"]').addEventListener("click", () => {
@@ -207,11 +238,28 @@ export function openPdfAnnotationDialog(plugin: any): void {
         persistSettings();
         void scan();
     });
+    maxAnnotationsInput.addEventListener("change", () => {
+        const next = normalizePdfCenterSettings({...settings, maxAnnotations: Number(maxAnnotationsInput.value)});
+        settings = next;
+        applySettingsUi();
+        persistSettings();
+        void scan();
+    });
     includeEmbedsInput.addEventListener("change", () => {
         settings = normalizePdfCenterSettings({...settings, includeEmbeds: includeEmbedsInput.checked});
         applySettingsUi();
         persistSettings();
         void scan();
+    });
+    includePageHeadingsInput.addEventListener("change", () => {
+        settings = normalizePdfCenterSettings({...settings, includePageHeadings: includePageHeadingsInput.checked});
+        applySettingsUi();
+        persistSettings();
+    });
+    restoreSelectionInput.addEventListener("change", () => {
+        settings = normalizePdfCenterSettings({...settings, restoreSelection: restoreSelectionInput.checked});
+        applySettingsUi();
+        persistSettings();
     });
     addColorEl.addEventListener("change", () => {
         settings = normalizePdfCenterSettings({...settings, selectionColor: addColorEl.value});
@@ -240,7 +288,7 @@ export function openPdfAnnotationDialog(plugin: any): void {
     const render = () => {
         refreshScopeUi();
         const label = scope === "current" ? "当前笔记" : scope === "folder" ? "当前文件夹" : "全库";
-        statusEl.textContent = busy ? statusEl.textContent : `范围：${label} · 扫描 ${scannedFiles} 篇 · ${totalLinks} 条引用 / ${groups.length} 个 PDF${truncated ? `（达到扫描上限 ${settings.maxFiles}）` : ""}`;
+        statusEl.textContent = busy ? statusEl.textContent : `范围：${label} · 扫描 ${scannedFiles} 篇 · ${totalLinks} 条引用 / ${groups.length} 个 PDF${truncated ? `（达到上限：${settings.maxFiles} 篇 / ${settings.maxAnnotations} 条）` : ""}`;
         listEl.innerHTML = "";
         if (!groups.length) {
             listEl.innerHTML = `<div class="syfe-pdfcenter__empty">${busy ? "正在扫描…" : "还没有 PDF 引用；可在下方填写 PDF 路径、页码和引用原文来生成链接，或使用 [[文件.pdf#page=3]] 语法。"}</div>`;
@@ -334,12 +382,13 @@ export function openPdfAnnotationDialog(plugin: any): void {
                     render();
                     return;
                 }
-                const refs = parsePdfLinksFromMarkdown(latest?.text || "", {sourcePath: path, includeEmbeds: settings.includeEmbeds});
+                const refs = parsePdfLinksFromMarkdown(latest?.text || "", {sourcePath: path, includeEmbeds: settings.includeEmbeds}).slice(0, settings.maxAnnotations);
                 result = {groups: groupPdfLinks(refs), totalLinks: refs.length, scannedFiles: 1, truncated: false};
             } else if (scope === "folder") {
                 const folder = dirname(visiblePath);
                 result = await scanPdfLinks({type: "folder", path: folder}, {
                     maxFiles: settings.maxFiles,
+                    maxAnnotations: settings.maxAnnotations,
                     includeEmbeds: settings.includeEmbeds,
                     onProgress: (done, total) => {
                         if (busy) statusEl.textContent = `正在扫描当前文件夹 ${done}/${total}…`;
@@ -349,6 +398,7 @@ export function openPdfAnnotationDialog(plugin: any): void {
             } else {
                 result = await scanPdfLinks({type: "vault"}, {
                     maxFiles: settings.maxFiles,
+                    maxAnnotations: settings.maxAnnotations,
                     includeEmbeds: settings.includeEmbeds,
                     onProgress: (done, total) => {
                         if (busy) statusEl.textContent = `正在扫描全库 ${done}/${total}…`;

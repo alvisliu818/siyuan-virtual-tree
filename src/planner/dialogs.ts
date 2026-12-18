@@ -1014,6 +1014,14 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
 
     body.appendChild(formRow("提醒", checkboxRow("syfe-pl-notify", "阶段结束时显示提示", s.notify)));
     body.appendChild(formRow("", checkboxRow("syfe-pl-sound", "阶段结束时播放提示音", s.sound)));
+    body.appendChild(formRow("系统通知", checkboxRow("syfe-pl-reminders", "开启任务 / 习惯 / 倒数日系统通知", s.remindersEnabled)));
+    body.appendChild(formRow("", checkboxRow("syfe-pl-overdue", "任务超过计划时段仍未完成时提醒", s.notifyOverdue)));
+    body.appendChild(formRow("", checkboxRow("syfe-pl-estimate", "任务累计计时超过预计时长时提醒", s.notifyEstimateExceeded)));
+    body.appendChild(formRow("", checkboxRow("syfe-pl-deadlines", "倒数日提前一天 / 当天 / 到点提醒", s.notifyDeadlines)));
+    const leadRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
+    leadRow.appendChild(numberField("syfe-pl-lead", s.reminderLeadMinutes, 0, 120));
+    leadRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "分钟 · 计划时段开始前提前提醒（0 = 不提前）"));
+    body.appendChild(formRow("提前提醒", leadRow));
 
     body.appendChild(formRow("一周起始于", selectField("syfe-pl-weekstart", [
         {value: "1", label: "周一"},
@@ -1081,6 +1089,11 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
                 defaultCountdownMin: Math.max(1, Number(val(root, "syfe-pl-cdmin")) || 25),
                 notify: checked(root, "syfe-pl-notify"),
                 sound: checked(root, "syfe-pl-sound"),
+                remindersEnabled: checked(root, "syfe-pl-reminders"),
+                notifyOverdue: checked(root, "syfe-pl-overdue"),
+                notifyEstimateExceeded: checked(root, "syfe-pl-estimate"),
+                notifyDeadlines: checked(root, "syfe-pl-deadlines"),
+                reminderLeadMinutes: Math.min(120, Math.max(0, Number(val(root, "syfe-pl-lead")) || 0)),
                 weekStart: val(root, "syfe-pl-weekstart") === "0" ? 0 : 1,
                 heatmapWeeks: Math.min(53, Math.max(4, Number(val(root, "syfe-pl-heat")) || 15)),
                 calShowWeekNumbers: checked(root, "syfe-pl-calweeknum"),

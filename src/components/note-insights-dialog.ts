@@ -46,7 +46,7 @@ async function loadInsightsSettings(plugin: any): Promise<NoteInsightsSettings> 
     }
 }
 
-export function openNoteInsightsDialog(plugin: any): void {
+export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void {
     const firstVisible = getVisibleMarkdownContent(plugin);
     let visiblePath = firstVisible?.path && !/^[a-z]+:\/\//i.test(firstVisible.path) ? firstVisible.path : "";
     let settings: NoteInsightsSettings = defaultNoteInsightsSettings();
@@ -444,7 +444,9 @@ export function openNoteInsightsDialog(plugin: any): void {
         settings = await loadInsightsSettings(plugin);
         const latest = getVisibleMarkdownContent(plugin);
         visiblePath = latest?.path && !/^[a-z]+:\/\//i.test(latest.path) ? latest.path : visiblePath;
-        if (settings.defaultScope === "vault") scope = "vault";
+        if (initialScope) {
+            scope = initialScope === "vault" ? "vault" : visiblePath ? initialScope : "vault";
+        } else if (settings.defaultScope === "vault") scope = "vault";
         else if (settings.defaultScope === "folder") scope = visiblePath ? "folder" : "vault";
         else scope = visiblePath ? "current" : "vault";
         kind = settings.defaultKind;

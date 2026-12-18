@@ -725,6 +725,10 @@ function sanitize(raw: any): PlannerData {
         },
         settings: {
             remindersEnabled: settings.remindersEnabled !== false,
+            notifyOverdue: bool(settings.notifyOverdue, def.settings.notifyOverdue),
+            notifyEstimateExceeded: bool(settings.notifyEstimateExceeded, def.settings.notifyEstimateExceeded),
+            notifyDeadlines: bool(settings.notifyDeadlines, def.settings.notifyDeadlines),
+            reminderLeadMinutes: Math.min(120, Math.max(0, Math.round(num(settings.reminderLeadMinutes, def.settings.reminderLeadMinutes)))),
             pomodoro: {
                 focus: Math.max(1, Math.round(num(pom.focus, def.settings.pomodoro.focus))),
                 short: Math.max(1, Math.round(num(pom.short, def.settings.pomodoro.short))),

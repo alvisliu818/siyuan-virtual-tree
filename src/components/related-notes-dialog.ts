@@ -337,3 +337,26 @@ export function openRelatedNotesDialog(plugin: any): void {
     });
     renderChat();
 }
+
+/** smart-connections「Open random connection」按功能实现：随机打开一条当前笔记的关联笔记。 */
+export async function openRandomRelatedNote(plugin: any): Promise<void> {
+    const visible = getVisibleMarkdownContent(plugin);
+    const path = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
+    if (!path || !visible?.text?.trim()) {
+        showMessage("请先打开一篇有内容的 Markdown 笔记", 3200, "info");
+        return;
+    }
+    try {
+        const result = await findRelatedNotes(path, visible.text);
+        const pool = result.hits.slice(0, 10).filter(hit => hit.path !== path);
+        if (!pool.length) {
+            showMessage("没有找到可跳转的相关笔记", 3000, "info");
+            return;
+        }
+        const choice = pool[Math.floor(Math.random() * pool.length)];
+        openMarkdownTab(plugin, choice.path);
+        showMessage(`随机打开相关笔记：${choice.title}（相关度 ${choice.score.toFixed(2)}）`, 3200, "info");
+    } catch (e) {
+        showMessage(`打开随机相关笔记失败：${(e as Error)?.message || e}`, 4500, "error");
+    }
+}
