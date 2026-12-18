@@ -11,6 +11,8 @@
 import {
     ActiveTaskTimer,
     ActiveWorkoutTimer,
+    BudgetPlanCategory,
+    BudgetPlanSavings,
     Checkin,
     Countdown,
     createDefaultData,
@@ -20,12 +22,14 @@ import {
     createDefaultStudiesData,
     createDefaultWeightData,
     DEFAULT_MEAL_PLANS,
+    DEFAULT_INCOME_CATEGORIES,
     EMERGENCY_FUND_ID,
     DEFAULT_NUTRITION_TARGETS,
     ExerciseKind,
     FinanceData,
     FinanceEntry,
     FinanceIncomeMode,
+    FinanceIncomeSource,
     FinanceKind,
     FitnessData,
     FitnessExercise,
@@ -39,6 +43,7 @@ import {
     KanbanColumnDef,
     MealItem,
     MealLog,
+    MonthBudgetPlan,
     newId,
     NutritionData,
     NutritionTargets,
@@ -480,10 +485,62 @@ function sanitizeCheckins(raw: any): PlannerData["checkins"] {
 }
 
 /** 把磁盘数据洗成可信结构;任何坏字段都退回默认而不是抛错(损坏文件也要能加载) */
+function sanitizeBudgetPlan(raw: any): MonthBudgetPlan {
+    const plan: MonthBudgetPlan = {income: 0, categories: [], savings: [], rules: [], updatedAt: 0};
+    if (!raw || typeof raw !== "object") return plan;
+    plan.income = Math.round(Math.max(0, num(raw.income, 0)) * 100) / 100;
+    const seenCat = new Set<string>();
+    if (Array.isArray(raw.categories)) {
+        for (const c of raw.categories) {
+            if (!c || typeof c !== "object") continue;
+            let id = typeof c.id === "string" && c.id ? c.id.slice(0, 60) : newId("bpc");
+            if (seenCat.has(id)) id = newId("bpc");
+            seenCat.add(id);
+            const name = String(c.name || "").trim().slice(0, 40) || "未命名分类";
+            const amount = Math.round(Math.max(0, num(c.amount, 0)) * 100) / 100;
+            plan.categories.push({
+                id, name,
+                icon: String(c.icon || "📦").trim().slice(0, 8) || "📦",
+                amount,
+                order: plan.categories.length,
+            });
+            if (plan.categories.length >= 60) break;
+        }
+    }
+    const seenSav = new Set<string>();
+    if (Array.isArray(raw.savings)) {
+        for (const s of raw.savings) {
+            if (!s || typeof s !== "object") continue;
+            let id = typeof s.id === "string" && s.id ? s.id.slice(0, 60) : newId("bps");
+            if (seenSav.has(id)) id = newId("bps");
+            seenSav.add(id);
+            plan.savings.push({
+                id,
+                name: String(s.name || "").trim().slice(0, 40) || "未命名储蓄",
+                icon: String(s.icon || "🏦").trim().slice(0, 8) || "🏦",
+                amount: Math.round(Math.max(0, num(s.amount, 0)) * 100) / 100,
+                percent: Math.min(100, Math.max(0, Math.round(num(s.percent, 0) * 100) / 100)),
+                order: plan.savings.length,
+            });
+            if (plan.savings.length >= 30) break;
+        }
+    }
+    if (Array.isArray(raw.rules)) {
+        for (const r of raw.rules) {
+            const text = String(r || "").trim().slice(0, 160);
+            if (text) plan.rules.push(text);
+            if (plan.rules.length >= 20) break;
+        }
+    }
+    plan.updatedAt = num(raw.updatedAt, 0);
+    return plan;
+}
+
 function sanitizeFinance(raw: any): FinanceData {
     const out: FinanceData = {
         version: 1, entries: [], budgets: {}, startingBalance: 0,
         buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
+        manualIncomeSources: [], incomeCategories: [], budgetPlans: {},
     };
     if (!raw || typeof raw !== "object") return out;
     const entries: FinanceEntry[] = [];
@@ -579,6 +636,43 @@ function sanitizeFinance(raw: any): FinanceData {
             if (!/^\d{4}-\d{2}$/.test(k)) continue;
             const v = num(raw.manualIncome[k], NaN);
             if (Number.isFinite(v) && v >= 0) out.manualIncome[k] = Math.round(v * 100) / 100;
+        }
+    }
+    const seenSource = new Set<string>();
+    if (Array.isArray(raw.manualIncomeSources)) {
+        for (const s of raw.manualIncomeSources) {
+            if (!s || typeof s !== "object") continue;
+            let id = typeof s.id === "string" && s.id ? s.id.slice(0, 60) : newId("fis");
+            if (seenSource.has(id)) id = newId("fis");
+            seenSource.add(id);
+            const amount = Math.round(Math.abs(num(s.amount, 0)) * 100) / 100;
+            if (!(amount > 0)) continue;
+            const name = String(s.name || "").trim().slice(0, 60);
+            if (!name) continue;
+            out.manualIncomeSources.push({
+                id, name, amount,
+                date: isValidKey(s.date) ? s.date : todayKey(),
+                category: String(s.category || "").trim().slice(0, 30) || "其他",
+                createdAt: num(s.createdAt, Date.now()),
+            });
+            if (out.manualIncomeSources.length >= 500) break;
+        }
+    }
+    const hasIncomeCategories = Array.isArray(raw.incomeCategories);
+    const cats: string[] = [];
+    if (hasIncomeCategories) {
+        for (const c of raw.incomeCategories) {
+            const name = String(c || "").trim().slice(0, 30);
+            if (name && !cats.includes(name)) cats.push(name);
+            if (cats.length >= 30) break;
+        }
+    }
+    // 旧数据缺字段 / 空数组时补默认分类；用户删空后刷新也会回到默认集合，与界面兜底一致
+    out.incomeCategories = cats.length ? cats : DEFAULT_INCOME_CATEGORIES.slice();
+    if (raw.budgetPlans && typeof raw.budgetPlans === "object") {
+        for (const k of Object.keys(raw.budgetPlans)) {
+            if (!/^\d{4}-\d{2}$/.test(k)) continue;
+            out.budgetPlans[k] = sanitizeBudgetPlan(raw.budgetPlans[k]);
         }
     }
     return out;
@@ -1767,6 +1861,7 @@ export function getFinance(): FinanceData {
         cached.finance = {
             version: 1, entries: [], budgets: {}, startingBalance: 0,
             buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
+            manualIncomeSources: [], incomeCategories: DEFAULT_INCOME_CATEGORIES.slice(), budgetPlans: {},
         };
     }
     if (!Array.isArray(cached.finance.buckets)) cached.finance.buckets = createDefaultSavingsBuckets();
@@ -1777,6 +1872,9 @@ export function getFinance(): FinanceData {
     if (typeof cached.finance.startingBalance !== "number") cached.finance.startingBalance = 0;
     if (!cached.finance.incomeModes || typeof cached.finance.incomeModes !== "object") cached.finance.incomeModes = {};
     if (!cached.finance.manualIncome || typeof cached.finance.manualIncome !== "object") cached.finance.manualIncome = {};
+    if (!Array.isArray(cached.finance.manualIncomeSources)) cached.finance.manualIncomeSources = [];
+    if (!Array.isArray(cached.finance.incomeCategories)) cached.finance.incomeCategories = [];
+    if (!cached.finance.budgetPlans || typeof cached.finance.budgetPlans !== "object") cached.finance.budgetPlans = {};
     return cached.finance;
 }
 
@@ -1861,6 +1959,302 @@ export function setFinanceManualIncome(p: IPlannerPlugin, monthKey: string, amou
         const v = Math.round(Math.max(0, Number(amount)) * 100) / 100;
         f.manualIncome[monthKey] = v;
     }, {kind: "finance-manual-income", month: monthKey});
+}
+
+// ==== 工作收入分析（额外收入来源与收入分类）====
+
+export function addFinanceIncomeSource(
+    p: IPlannerPlugin,
+    input: {name: string; amount: number; date?: string; category?: string},
+): FinanceIncomeSource | null {
+    const name = String(input.name || "").trim().slice(0, 60);
+    const amount = Math.round(Math.abs(Number(input.amount) || 0) * 100) / 100;
+    if (!name || !(amount > 0)) return null;
+    const category = String(input.category || "").trim().slice(0, 30) || "其他";
+    const source: FinanceIncomeSource = {
+        id: newId("fis"),
+        name,
+        amount,
+        date: input.date && isValidKey(input.date) ? input.date : todayKey(),
+        category,
+        createdAt: Date.now(),
+    };
+    mutate(() => {
+        const f = getFinance();
+        if (!f.incomeCategories.length) f.incomeCategories = DEFAULT_INCOME_CATEGORIES.slice();
+        f.manualIncomeSources.push(source);
+        if (!f.incomeCategories.includes(category)) f.incomeCategories.push(category);
+    }, {kind: "finance-income-source-add", id: source.id});
+    return source;
+}
+
+export function updateFinanceIncomeSource(
+    p: IPlannerPlugin,
+    id: string,
+    patch: Partial<Pick<FinanceIncomeSource, "name" | "amount" | "date" | "category">>,
+): void {
+    mutate(() => {
+        const f = getFinance();
+        const src = f.manualIncomeSources.find(s => s.id === id);
+        if (!src) return;
+        if (patch.name !== undefined) {
+            const name = String(patch.name || "").trim().slice(0, 60);
+            if (name) src.name = name;
+        }
+        if (patch.amount !== undefined) {
+            const amount = Math.round(Math.abs(Number(patch.amount) || 0) * 100) / 100;
+            if (amount > 0) src.amount = Math.round(amount * 100) / 100;
+        }
+        if (patch.date !== undefined && isValidKey(patch.date)) src.date = String(patch.date);
+        if (patch.category !== undefined) {
+            src.category = String(patch.category || "").trim().slice(0, 30) || "其他";
+            if (!f.incomeCategories.includes(src.category)) f.incomeCategories.push(src.category);
+        }
+    }, {kind: "finance-income-source-update", id});
+}
+
+export function deleteFinanceIncomeSource(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const f = getFinance();
+        f.manualIncomeSources = f.manualIncomeSources.filter(s => s.id !== id);
+    }, {kind: "finance-income-source-delete", id});
+}
+
+export function addFinanceIncomeCategory(p: IPlannerPlugin, name: string): boolean {
+    const clean = String(name || "").trim().slice(0, 30);
+    if (!clean) return false;
+    const f = getFinance();
+    if (f.incomeCategories.includes(clean)) return false;
+    mutate(() => {
+        const finance = getFinance();
+        if (!finance.incomeCategories.length) finance.incomeCategories = DEFAULT_INCOME_CATEGORIES.slice();
+        if (!finance.incomeCategories.includes(clean)) finance.incomeCategories.push(clean);
+    }, {kind: "finance-income-category-add", id: clean});
+    return true;
+}
+
+export function deleteFinanceIncomeCategory(p: IPlannerPlugin, name: string): void {
+    mutate(() => {
+        const f = getFinance();
+        f.incomeCategories = f.incomeCategories.filter(c => c !== name);
+    }, {kind: "finance-income-category-delete", id: name});
+}
+
+// ==== 月度预算分配计划（Momentum FinanceTracker Budget tab 按功能并入）====
+
+export function emptyBudgetPlan(): MonthBudgetPlan {
+    return {income: 0, categories: [], savings: [], rules: [], updatedAt: 0};
+}
+
+/** 预算结余 = 计划收入 - 支出分类额度合计 */
+export function budgetPlanBalance(plan: MonthBudgetPlan): number {
+    const spent = plan.categories.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+    return Math.round(((Number(plan.income) || 0) - spent) * 100) / 100;
+}
+
+/** 待分配金额 = 预算结余 - 储蓄分配合计 */
+export function budgetPlanUnallocated(plan: MonthBudgetPlan): number {
+    const saved = plan.savings.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+    return Math.round((budgetPlanBalance(plan) - saved) * 100) / 100;
+}
+
+export function getBudgetPlan(monthKey: string): MonthBudgetPlan {
+    return getFinance().budgetPlans[monthKey] || emptyBudgetPlan();
+}
+
+function ensureBudgetPlan(monthKey: string): MonthBudgetPlan {
+    const f = getFinance();
+    if (!f.budgetPlans[monthKey]) f.budgetPlans[monthKey] = emptyBudgetPlan();
+    return f.budgetPlans[monthKey];
+}
+
+function prevMonthKey(monthKey: string): string {
+    const [y, m] = monthKey.split("-").map(Number);
+    const d = new Date(y, m - 2, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+export function setBudgetPlanIncome(p: IPlannerPlugin, monthKey: string, income: number): void {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
+    mutate(() => {
+        const plan = ensureBudgetPlan(monthKey);
+        const v = Math.round(Math.max(0, Number(income) || 0) * 100) / 100;
+        plan.income = v;
+        // 与参考实现的 reactive 自动重算一致：按百分比分配且尚未填金额（或复制后为 0）的储蓄项随收入重算
+        const balance = budgetPlanBalance(plan);
+        for (const s of plan.savings) {
+            if (s.percent > 0 && (s.amount === 0 || s.amount === undefined)) {
+                s.amount = Math.round(Math.max(0, balance) * s.percent) / 100;
+            }
+        }
+        plan.updatedAt = Date.now();
+    }, {kind: "finance-budget-plan", month: monthKey});
+}
+
+export function addBudgetPlanCategory(
+    p: IPlannerPlugin,
+    monthKey: string,
+    input?: {name?: string; icon?: string; amount?: number},
+): BudgetPlanCategory | null {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return null;
+    const cat: BudgetPlanCategory = {
+        id: newId("bpc"),
+        name: String(input?.name || "").trim().slice(0, 40) || "新分类",
+        icon: String(input?.icon || "").trim().slice(0, 8) || "📦",
+        amount: Math.round(Math.max(0, Number(input?.amount) || 0) * 100) / 100,
+        order: 0,
+    };
+    mutate(() => {
+        const plan = ensureBudgetPlan(monthKey);
+        cat.order = plan.categories.length;
+        plan.categories.push(cat);
+        plan.updatedAt = Date.now();
+    }, {kind: "finance-budget-plan", month: monthKey});
+    return cat;
+}
+
+export function updateBudgetPlanCategory(
+    p: IPlannerPlugin,
+    monthKey: string,
+    id: string,
+    patch: Partial<Pick<BudgetPlanCategory, "name" | "icon" | "amount">>,
+): void {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
+    mutate(() => {
+        const plan = ensureBudgetPlan(monthKey);
+        const cat = plan.categories.find(c => c.id === id);
+        if (!cat) return;
+        if (patch.name !== undefined) {
+            const name = String(patch.name || "").trim().slice(0, 40);
+            if (name) cat.name = name;
+        }
+        if (patch.icon !== undefined) cat.icon = String(patch.icon || "").trim().slice(0, 8) || "📦";
+        if (patch.amount !== undefined) {
+            cat.amount = Math.round(Math.max(0, Number(patch.amount) || 0) * 100) / 100;
+        }
+        plan.updatedAt = Date.now();
+    }, {kind: "finance-budget-plan", month: monthKey});
+}
+
+export function deleteBudgetPlanCategory(p: IPlannerPlugin, monthKey: string, id: string): void {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
+    mutate(() => {
+        const plan = ensureBudgetPlan(monthKey);
+        plan.categories = plan.categories.filter(c => c.id !== id).map((c, i) => ({...c, order: i}));
+        plan.updatedAt = Date.now();
+    }, {kind: "finance-budget-plan", month: monthKey});
+}
+
+export function addBudgetPlanSavings(
+    p: IPlannerPlugin,
+    monthKey: string,
+    input?: {name?: string; icon?: string; percent?: number; amount?: number},
+): BudgetPlanSavings | null {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return null;
+    const item: BudgetPlanSavings = {
+        id: newId("bps"),
+        name: String(input?.name || "").trim().slice(0, 40) || "新储蓄",
+        icon: String(input?.icon || "").trim().slice(0, 8) || "🏦",
+        amount: 0,
+        percent: 0,
+        order: 0,
+    };
+    mutate(() => {
+        const plan = ensureBudgetPlan(monthKey);
+        const balance = budgetPlanBalance(plan);
+        if (input?.percent !== undefined) {
+            item.percent = Math.min(100, Math.max(0, Math.round(Number(input.percent) * 100) / 100));
+            item.amount = Math.round(Math.max(0, balance) * item.percent) / 100;
+        } else if (input?.amount !== undefined) {
+            item.amount = Math.round(Math.max(0, Number(input.amount) || 0) * 100) / 100;
+            item.percent = balance > 0 ? Math.round((item.amount / balance) * 10000) / 100 : 0;
+        } else {
+            item.percent = 10;
+            item.amount = Math.round(Math.max(0, balance) * 10) / 100;
+        }
+        item.order = plan.savings.length;
+        plan.savings.push(item);
+        plan.updatedAt = Date.now();
+    }, {kind: "finance-budget-plan", month: monthKey});
+    return item;
+}
+
+export function updateBudgetPlanSavings(
+    p: IPlannerPlugin,
+    monthKey: string,
+    id: string,
+    patch: Partial<Pick<BudgetPlanSavings, "name" | "icon" | "amount" | "percent">>,
+): void {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
+    mutate(() => {
+        const plan = ensureBudgetPlan(monthKey);
+        const item = plan.savings.find(s => s.id === id);
+        if (!item) return;
+        if (patch.name !== undefined) {
+            const name = String(patch.name || "").trim().slice(0, 40);
+            if (name) item.name = name;
+        }
+        if (patch.icon !== undefined) item.icon = String(patch.icon || "").trim().slice(0, 8) || "🏦";
+        const balance = Math.max(0, budgetPlanBalance(plan));
+        if (patch.percent !== undefined && patch.amount === undefined) {
+            item.percent = Math.min(100, Math.max(0, Math.round(Number(patch.percent) * 100) / 100));
+            item.amount = Math.round(balance * item.percent) / 100;
+        } else if (patch.amount !== undefined && patch.percent === undefined) {
+            item.amount = Math.round(Math.max(0, Number(patch.amount) || 0) * 100) / 100;
+            item.percent = balance > 0 ? Math.min(100, Math.round((item.amount / balance) * 10000) / 100) : 0;
+        } else if (patch.amount !== undefined && patch.percent !== undefined) {
+            item.amount = Math.round(Math.max(0, Number(patch.amount) || 0) * 100) / 100;
+            item.percent = Math.min(100, Math.max(0, Math.round(Number(patch.percent) * 100) / 100));
+        }
+        plan.updatedAt = Date.now();
+    }, {kind: "finance-budget-plan", month: monthKey});
+}
+
+export function deleteBudgetPlanSavings(p: IPlannerPlugin, monthKey: string, id: string): void {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
+    mutate(() => {
+        const plan = ensureBudgetPlan(monthKey);
+        plan.savings = plan.savings.filter(s => s.id !== id).map((s, i) => ({...s, order: i}));
+        plan.updatedAt = Date.now();
+    }, {kind: "finance-budget-plan", month: monthKey});
+}
+
+export function setBudgetPlanRules(p: IPlannerPlugin, monthKey: string, rules: string[]): void {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
+    const clean = (Array.isArray(rules) ? rules : [])
+        .map(r => String(r || "").trim().slice(0, 160))
+        .filter(Boolean)
+        .slice(0, 20);
+    mutate(() => {
+        const plan = ensureBudgetPlan(monthKey);
+        plan.rules = clean;
+        plan.updatedAt = Date.now();
+    }, {kind: "finance-budget-plan", month: monthKey});
+}
+
+/** 复制上月分配计划：支出分类额度 / 储蓄百分比（按新结余自动重算）/ 规则；不复制计划收入 */
+export function copyPreviousBudgetPlan(p: IPlannerPlugin, monthKey: string): boolean {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return false;
+    const prevKey = prevMonthKey(monthKey);
+    const prev = getFinance().budgetPlans[prevKey];
+    if (!prev) return false;
+    mutate(() => {
+        const plan = ensureBudgetPlan(monthKey);
+        plan.categories = prev.categories.map((c, i) => ({
+            id: newId("bpc"), name: c.name, icon: c.icon, amount: c.amount, order: i,
+        }));
+        const balance = Math.max(0, budgetPlanBalance(plan));
+        plan.savings = prev.savings.map((s, i) => {
+            const percent = s.percent > 0 ? s.percent : 0;
+            const amount = percent > 0
+                ? Math.round(balance * percent) / 100
+                : Math.round(Math.max(0, s.amount) * 100) / 100;
+            return {id: newId("bps"), name: s.name, icon: s.icon, amount, percent, order: i};
+        });
+        plan.rules = prev.rules.slice();
+        plan.updatedAt = Date.now();
+    }, {kind: "finance-budget-plan", month: monthKey});
+    return true;
 }
 
 // ==== 储蓄桶 ====

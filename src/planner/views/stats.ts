@@ -2,7 +2,7 @@
 // 图表不用第三方库 —— 柱状图就是一堆带高度的 div,热力图就是 grid。
 // 引 Chart.js 之类会让打包体积和 CSP 都变复杂,而这些图形的表达需求其实只到"柱子"为止。
 import {ViewCtx} from "../context";
-import {getData, getGoals, getHabits, getSettings, getTasks} from "../store";
+import {getData, getFinance, getGoals, getHabits, getProjects, getSettings, getTasks, getTimeLogs} from "../store";
 import {
     dailyStats,
     goalProgress,
@@ -12,13 +12,235 @@ import {
     habitTotalCheckins,
     weekFocusSec,
 } from "../stats";
-import {addDays, formatCN, formatDuration, formatHumanDuration, todayKey} from "../dates";
+import {addDays, formatCN, formatDuration, formatHumanDuration, todayKey, yearMonthOf} from "../dates";
 import {escapeHTML, ringHTML} from "../ui-common";
+import {
+    buildPeriodEarningsAnalytics,
+    buildTaskStatusByProject,
+    buildTimeAnalytics,
+    fmtYuan,
+    projectAnalyticsTableHTML,
+} from "../analytics-report";
 import {barChartSVG, clockProgressSVG, donutChartSVG, donutLegendHTML, horizontalBarsSVG, lineChartSVG, radarChartSVG, ringProgressSVG, scatterChartSVG, treemapHTML} from "../../utils/charts";
 import {CHECKIN_QUESTIONS, dailyLogStreak, listDailyLogs, summarizeLogs, type DailyLogEntry} from "../../utils/daily-log";
 
 let statsLogs: DailyLogEntry[] | null = null;
 let statsLogsLoading = false;
+
+// 综合复盘（Momentum HabitAnalytics 按功能并入统计页：任务 / 时间 / 收支三页签）
+let uniTab: "tasks" | "time" | "earnings" = "tasks";
+let uniStart = "";
+let uniEnd = "";
+let uniEarnPeriod: "month" | "year" = "month";
+
+const UNI_EXPENSE_ICONS: Record<string, string> = {
+    "餐饮": "🍔", "交通": "🚕", "购物": "🛍️", "居住": "🏠", "娱乐": "🎬",
+    "医疗": "💊", "学习": "📚", "人情": "🎁", "通讯": "📱", "其他": "📦",
+};
+const UNI_MONTHS = ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"];
+
+function uniPeriodInputs(): string {
+    return `<span class="syfe-pl__uniperiod">
+        <input class="b3-text-field syfe-pl__unidate" type="date" data-uni-start value="${escapeHTML(uniStart)}">
+        <span class="syfe-pl__small">—</span>
+        <input class="b3-text-field syfe-pl__unidate" type="date" data-uni-end value="${escapeHTML(uniEnd)}">
+        <button class="b3-button b3-button--outline syfe-pl__minibtn" data-uni-this-month>本月</button>
+    </span>`;
+}
+
+function uniShortDuration(sec: number): string {
+    const s = Math.max(0, Math.round(sec));
+    if (s < 60) return `${s}秒`;
+    if (s < 3600) return `${Math.round(s / 60)}分`;
+    const h = s / 3600;
+    return `${h >= 10 ? Math.round(h) : Math.round(h * 10) / 10}小时`;
+}
+
+function uniTasksHTML(): string {
+    const today = todayKey();
+    const tasks = getTasks().filter(t => !!t.due && t.due >= uniStart && t.due <= uniEnd);
+    const header = `<div class="syfe-pl__unihead"><h4>任务完成情况</h4>${uniPeriodInputs()}</div>`;
+    if (!tasks.length) {
+        return `${header}<div class="syfe-pl__hintline">该时间段内没有任务（按任务截止日归属，可调整起止日期）</div>`;
+    }
+    const done = tasks.filter(t => t.status === "done").length;
+    const doing = tasks.filter(t => t.status === "doing").length;
+    const todo = tasks.filter(t => t.status === "todo").length;
+    const total = tasks.length;
+    const donePct = Math.round((done / total) * 100);
+    const doingPct = Math.round((doing / total) * 100);
+    const todoPct = Math.max(0, 100 - donePct - doingPct);
+    const overdue = tasks.filter(t => t.status !== "done" && !!t.due && t.due < today).length;
+    const segments = [
+        {label: "已完成", value: done, color: "#3d9a6c"},
+        {label: "进行中", value: doing, color: "#5b8def"},
+        {label: "待办", value: todo, color: "#8a93a0"},
+    ].filter(s => s.value > 0);
+    const projectRows = buildTaskStatusByProject(tasks, getProjects());
+    const table = `<div class="syfe-pl__unitasktable">
+        <div class="syfe-pl__unitrow syfe-pl__unithead">
+            <span class="syfe-pl__uniname">项目</span>
+            <span class="syfe-pl__uninum">已完成</span>
+            <span class="syfe-pl__uninum">进行中</span>
+            <span class="syfe-pl__uninum">待办</span>
+            <span class="syfe-pl__uninum">逾期</span>
+            <span class="syfe-pl__uninum">完成率</span>
+        </div>
+        ${projectRows.map(p => `<div class="syfe-pl__unitrow" data-uni-project="${escapeHTML(p.key)}">
+            <span class="syfe-pl__uniname"><i class="syfe-pl__ptdot" style="background:${escapeHTML(p.color)}"></i>${escapeHTML(p.name)}</span>
+            <span class="syfe-pl__uninum syfe-pl__unidone">${p.done}</span>
+            <span class="syfe-pl__uninum syfe-pl__unidoing">${p.doing}</span>
+            <span class="syfe-pl__uninum">${p.todo}</span>
+            <span class="syfe-pl__uninum${p.overdue ? " syfe-pl__uniover" : ""}">${p.overdue}</span>
+            <span class="syfe-pl__uninum"><b>${p.rate}%</b></span>
+        </div>`).join("")}
+    </div>`;
+    return `${header}
+        <div class="syfe-pl__unikpis">
+            <div class="syfe-pl__unikpi"><b>${donePct}%</b><span>已完成 · ${done}</span></div>
+            <div class="syfe-pl__unikpi"><b>${doingPct}%</b><span>进行中 · ${doing}</span></div>
+            <div class="syfe-pl__unikpi"><b>${todoPct}%</b><span>待办 · ${todo}</span></div>
+            <div class="syfe-pl__unikpi is-main"><b>${donePct}%</b><span>完成率 · ${done}/${total}</span></div>
+        </div>
+        <div class="syfe-pl__unidonutrow">
+            <div class="syfe-pl__donutrow syfe-pl__unidonutinner">
+                <div class="syfe-pl__donutchart">${donutChartSVG(segments, {size: 148, thickness: 20, centerLabel: `${donePct}%`, centerSub: "完成率"})}</div>
+                <div class="syfe-pl__donutside">
+                    ${donutLegendHTML(segments)}
+                    <div class="syfe-pl__small">共 ${total} 项任务 · 已完成 ${done} · 进行中 ${doing} · 待办 ${todo}${overdue ? ` · <span class="syfe-pl__uniover">逾期 ${overdue}</span>` : ""}</div>
+                    <div class="syfe-pl__unibar" aria-hidden="true">
+                        <i style="width:${donePct}%;background:#3d9a6c"></i><i style="width:${doingPct}%;background:#5b8def"></i><i style="width:${todoPct}%;background:#8a93a0"></i>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <h4 class="syfe-pl__unisub">按项目完成统计</h4>
+        ${table}`;
+}
+
+function uniTimeHTML(): string {
+    const tasks = getTasks();
+    const logs = getTimeLogs();
+    const projects = getProjects();
+    const data = buildTimeAnalytics(tasks, logs, projects, uniStart, uniEnd);
+    const header = `<div class="syfe-pl__unihead"><h4>时间与项目</h4>${uniPeriodInputs()}</div>`;
+    if (!data.hasData) {
+        return `${header}<div class="syfe-pl__hintline">该时间段内没有时间日志或带预估/计时的已完成任务</div>`;
+    }
+    const maxDaily = Math.max(1, ...data.daily.map(d => d.sec));
+    const dailyBars = data.daily.map(d => `<div class="syfe-pl__unidaybar" title="${escapeHTML(d.date)} · ${escapeHTML(formatDuration(d.sec))}">
+        <div class="syfe-pl__unidaybarwrap"><i style="height:${d.sec > 0 ? Math.max(4, Math.round((d.sec / maxDaily) * 100)) : 0}%"></i></div>
+        <span>${escapeHTML(d.date.slice(8))}</span>
+    </div>`).join("");
+    return `${header}
+        <div class="syfe-pl__unikpis">
+            <div class="syfe-pl__unikpi is-main"><b>${escapeHTML(formatDuration(data.totalSec))}</b><span>总投入时长</span></div>
+            <div class="syfe-pl__unikpi"><b>${data.activeDays}</b><span>有投入天数</span></div>
+            <div class="syfe-pl__unikpi"><b>${escapeHTML(formatDuration(data.avgSecPerDay))}</b><span>日均投入</span></div>
+        </div>
+        <div class="syfe-pl__unidaychart">
+            <div class="syfe-pl__minicharthead">每日投入分布 <span class="syfe-pl__small">日志 ${escapeHTML(formatDuration(data.logSec))} + 任务实际/预估 ${escapeHTML(formatDuration(data.declaredSec))}</span></div>
+            <div class="syfe-pl__unidaybars">${dailyBars}</div>
+        </div>
+        <div class="syfe-pl__unitwocol">
+            <div class="syfe-pl__uniprojectdonut">
+                <h4 class="syfe-pl__unisub">时间分布</h4>
+                ${data.donut.length ? `<div class="syfe-pl__donutrow">
+                    <div class="syfe-pl__donutchart">${donutChartSVG(data.donut, {size: 140, thickness: 20, centerLabel: uniShortDuration(data.totalSec), centerSub: "总投入"})}</div>
+                    <div class="syfe-pl__donutside">${donutLegendHTML(data.donut.slice(0, 8))}</div>
+                </div>` : `<div class="syfe-pl__hintline">暂无项目时间分布</div>`}
+            </div>
+            <div class="syfe-pl__uniprojecttable">
+                <h4 class="syfe-pl__unisub">项目统计</h4>
+                ${projectAnalyticsTableHTML(data.projectRows, {showEmpty: true})}
+            </div>
+        </div>`;
+}
+
+function uniEarningsHTML(): string {
+    const today = todayKey();
+    const year = Number(today.slice(0, 4));
+    const month = Number(today.slice(5, 7));
+    const finance = getFinance();
+    const data = buildPeriodEarningsAnalytics(
+        finance, getTasks(), getTimeLogs(), finance.manualIncomeSources, year, uniEarnPeriod === "month" ? month : undefined,
+    );
+    const maxMonthly = Math.max(1, ...data.monthlyChart.map(m => m.amount));
+    const maxCat = Math.max(1, ...data.byCategory.map(c => c.amount));
+    const flowTotal = Math.max(1, data.income + data.expenses);
+    const incomeW = Math.round((data.income / flowTotal) * 100);
+    const expenseW = Math.round((data.expenses / flowTotal) * 100);
+    const deltaLabel = uniEarnPeriod === "month" ? "较上月" : "较去年";
+    const deltaHTML = data.delta !== 0
+        ? `<span class="syfe-pl__unidelta ${data.delta > 0 ? "is-up" : "is-down"}">${data.delta > 0 ? "+" : ""}${escapeHTML(fmtYuan(data.delta))} ${deltaLabel}</span>`
+        : "";
+    const catHTML = data.byCategory.length
+        ? data.byCategory.map(c => `<div class="syfe-pl__unicatrow">
+            <span class="syfe-pl__unicaticon">${UNI_EXPENSE_ICONS[c.name] || "💸"}</span>
+            <span class="syfe-pl__unicatname">${escapeHTML(c.name)}</span>
+            <div class="syfe-pl__unicatbar"><i style="width:${Math.max(2, Math.round((c.amount / maxCat) * 100))}%"></i></div>
+            <span class="syfe-pl__unicatamt">${escapeHTML(fmtYuan(c.amount))}</span>
+        </div>`).join("")
+        : `<div class="syfe-pl__hintline syfe-pl__hintline--tiny">${uniEarnPeriod === "month" ? "本月" : "今年"}还没有支出记录</div>`;
+    const monthBars = data.monthlyChart.map(m => `<div class="syfe-pl__unimonthbar" title="${escapeHTML(UNI_MONTHS[m.month - 1])} · ${escapeHTML(fmtYuan(m.amount))}">
+        <div class="syfe-pl__unimonthbarwrap"><i style="height:${m.amount > 0 ? Math.max(4, Math.round((m.amount / maxMonthly) * 100)) : 0}%"></i></div>
+        <span>${m.month}</span>
+    </div>`).join("");
+    return `<div class="syfe-pl__unihead">
+            <h4>收支分析（${year} 年${uniEarnPeriod === "month" ? ` ${month} 月` : "全年"}）</h4>
+            <span class="syfe-pl__seg">
+                <span class="syfe-pl__segitem${uniEarnPeriod === "month" ? " is-active" : ""}" data-uni-earn-period="month">本月</span>
+                <span class="syfe-pl__segitem${uniEarnPeriod === "year" ? " is-active" : ""}" data-uni-earn-period="year">全年</span>
+            </span>
+            <span class="fn__flex-1"></span>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-uni-goto-finance>查看财务明细 →</button>
+        </div>
+        <div class="syfe-pl__unifincards">
+            <div class="syfe-pl__unifincard is-income"><span>收入</span><b>${escapeHTML(fmtYuan(data.income))}</b>${deltaHTML}<small>任务 ${escapeHTML(fmtYuan(data.taskIncome))} + 额外 ${escapeHTML(fmtYuan(data.manualIncome))}</small></div>
+            <div class="syfe-pl__unifincard is-expense"><span>支出</span><b>${escapeHTML(fmtYuan(data.expenses))}</b><small>账本 ${escapeHTML(fmtYuan(data.ledgerExpense))}${data.goalDeposits > 0 ? ` + 储蓄存入 ${escapeHTML(fmtYuan(data.goalDeposits))}` : ""}</small></div>
+            <div class="syfe-pl__unifincard is-balance"><span>结余</span><b class="${data.balance < 0 ? "is-neg" : "is-pos"}">${escapeHTML(fmtYuan(data.balance))}</b><small>收入 − 支出</small>
+                <div class="syfe-pl__uniflowbar"><i style="width:${incomeW}%;background:#2f9e44"></i><i style="width:${expenseW}%;background:#e8590c"></i></div>
+            </div>
+        </div>
+        <div class="syfe-pl__unitwocol">
+            <div>
+                <h4 class="syfe-pl__unisub">支出分类</h4>
+                <div class="syfe-pl__unicatlist">${catHTML}</div>
+            </div>
+            <div>
+                <h4 class="syfe-pl__unisub">${year} 年月度收入（任务 + 额外）</h4>
+                <div class="syfe-pl__unimonthbars">${monthBars}</div>
+            </div>
+        </div>
+        <div class="syfe-pl__small syfe-pl__uninote">统计口径：收入 = 已完成工作计费任务报酬 + 额外收入来源；支出 = 账本支出${data.goalDeposits > 0 ? " + 储蓄桶存入" : ""}；“额外收入来源”仅用于收入分析，不自动写入账本。</div>`;
+}
+
+function unifiedAnalyticsHTML(): string {
+    const today = todayKey();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(uniStart)) uniStart = `${yearMonthOf(today)}-01`;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(uniEnd)) uniEnd = today;
+    if (uniEnd < uniStart) {
+        const tmp = uniStart;
+        uniStart = uniEnd;
+        uniEnd = tmp;
+    }
+    const tabs: Array<["tasks" | "time" | "earnings", string]> = [
+        ["tasks", "任务分析"], ["time", "时间投入"], ["earnings", "收支分析"],
+    ];
+    let body = "";
+    if (uniTab === "tasks") body = uniTasksHTML();
+    else if (uniTab === "time") body = uniTimeHTML();
+    else body = uniEarningsHTML();
+    return `<div class="syfe-pl__panel syfe-pl__unified" id="syfe-pl__unified">
+        <div class="syfe-pl__panelhead">综合复盘 <span class="syfe-pl__small">Momentum 统一分析：任务 / 时间 / 收支</span>
+            <span class="fn__flex-1"></span>
+            <span class="syfe-pl__seg syfe-pl__unitabs">
+                ${tabs.map(([id, label]) => `<span class="syfe-pl__segitem${uniTab === id ? " is-active" : ""}" data-uni-tab="${id}">${label}</span>`).join("")}
+            </span>
+        </div>
+        ${body}
+    </div>`;
+}
 
 function domainScores(logs: DailyLogEntry[]): Array<{label: string; value: number; note: string; color: string}> {
     const today = todayKey();
@@ -240,6 +462,8 @@ export function renderStatsView(ctx: ViewCtx): void {
             ${taskStatusHTML()}
         </div>
 
+        ${unifiedAnalyticsHTML()}
+
         <div class="syfe-pl__panel" id="syfe-pl__daily-charts">
             <div class="syfe-pl__panelhead">每日记录多域趋势（图表库）</div>
             ${dailyLogChartsHTML(statsLogs, days)}
@@ -260,10 +484,52 @@ export function renderStatsView(ctx: ViewCtx): void {
     root.addEventListener("click", (ev) => {
         const target = ev.target as HTMLElement;
         const d = target.dataset.days;
-        if (!d) return;
-        // 跨度记在常驻容器上 —— root 每次重建会被丢弃,存它那里等于白点
-        container.dataset.days = d;
-        renderStatsView(ctx);
+        if (d) {
+            // 跨度记在常驻容器上 —— root 每次重建会被丢弃,存它那里等于白点
+            container.dataset.days = d;
+            renderStatsView(ctx);
+            return;
+        }
+        const uniTabBtn = target.closest("[data-uni-tab]") as HTMLElement | null;
+        if (uniTabBtn) {
+            const tab = uniTabBtn.dataset.uniTab;
+            if (tab === "tasks" || tab === "time" || tab === "earnings") {
+                uniTab = tab;
+                renderStatsView(ctx);
+            }
+            return;
+        }
+        const earnBtn = target.closest("[data-uni-earn-period]") as HTMLElement | null;
+        if (earnBtn) {
+            const p = earnBtn.dataset.uniEarnPeriod;
+            if (p === "month" || p === "year") {
+                uniEarnPeriod = p;
+                renderStatsView(ctx);
+            }
+            return;
+        }
+        if (target.closest("[data-uni-this-month]")) {
+            const today = todayKey();
+            uniStart = `${yearMonthOf(today)}-01`;
+            uniEnd = today;
+            renderStatsView(ctx);
+            return;
+        }
+        if (target.closest("[data-uni-goto-finance]")) {
+            const shell = container.closest(".syfe-pl") || document;
+            (shell.querySelector('.syfe-pl__navitem[data-view="finance"]') as HTMLElement | null)?.click();
+            return;
+        }
+    });
+    root.addEventListener("change", (ev) => {
+        const input = ev.target as HTMLInputElement;
+        if (input.matches("[data-uni-start]")) {
+            if (/^\d{4}-\d{2}-\d{2}$/.test(input.value)) uniStart = input.value;
+            renderStatsView(ctx);
+        } else if (input.matches("[data-uni-end]")) {
+            if (/^\d{4}-\d{2}-\d{2}$/.test(input.value)) uniEnd = input.value;
+            renderStatsView(ctx);
+        }
     });
 }
 

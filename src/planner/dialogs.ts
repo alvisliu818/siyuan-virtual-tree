@@ -1091,27 +1091,65 @@ export function openListDialog(plugin: IPlannerPlugin, list?: TaskList, onDone?:
 
 // ==== 项目 =====
 
+const RECENT_PROJECT_ICONS_KEY = "calendar-recent-icons";
+
+function loadRecentProjectIcons(): string[] {
+    try {
+        const raw = localStorage.getItem(RECENT_PROJECT_ICONS_KEY);
+        const arr = raw ? JSON.parse(raw) : [];
+        if (!Array.isArray(arr)) return [];
+        return arr.filter((x): x is string => typeof x === "string" && !!x).slice(0, 10);
+    } catch {
+        return [];
+    }
+}
+
+function rememberProjectIcon(icon: string): void {
+    try {
+        const next = [icon, ...loadRecentProjectIcons().filter(x => x !== icon)].slice(0, 10);
+        localStorage.setItem(RECENT_PROJECT_ICONS_KEY, JSON.stringify(next));
+    } catch {
+        /* localStorage 不可用时忽略 */
+    }
+}
+
+function safeHexColor(color: string, fallback = "#4c8bff"): string {
+    return /^#[0-9a-fA-F]{6}$/.test(color) ? color : fallback;
+}
+
 export function openProjectDialog(plugin: IPlannerPlugin, project?: Project, onDone?: () => void): void {
     const isNew = !project;
     const pr = project || {
         id: "", name: "", color: "#4c8bff", icon: "📁", archived: false, order: 0, createdAt: 0,
     } as Project;
     const body = el("div", "syfe-pl__formbody");
-    body.appendChild(formRow("项目名称", textField("syfe-proj-name", pr.name, "如：产品开发 / 个人成长")));
+    const nameInput = textField("syfe-proj-name", pr.name, "如：产品开发 / 个人成长");
+    body.appendChild(formRow("项目名称", nameInput));
     const iconRow = el("div", "syfe-pl__formctrl");
-    iconRow.appendChild(hiddenValue("icon", pr.icon));
-    iconRow.appendChild(elHTML("div", "syfe-pl__gridwrap", emojiPicker(pr.icon, "icon")));
+    iconRow.appendChild(hiddenValue("icon", pr.icon || "📁"));
+    const recent = loadRecentProjectIcons();
+    if (recent.length) {
+        iconRow.appendChild(elHTML("div", "syfe-pl__recentwrap", `<div class="syfe-pl__small">最近使用</div>
+            <div class="syfe-pl__emojis">${recent.map(e => `<span class="syfe-pl__emoji${e === pr.icon ? " is-active" : ""}" data-name="icon" data-value="${escapeHTML(e)}" title="最近使用">${escapeHTML(e)}</span>`).join("")}</div>`));
+    }
+    iconRow.appendChild(elHTML("div", "syfe-pl__gridwrap", emojiPicker(pr.icon || "📁", "icon")));
     body.appendChild(formRow("图标", iconRow));
     const colorRow = el("div", "syfe-pl__formctrl");
-    colorRow.appendChild(hiddenValue("color", pr.color));
+    colorRow.appendChild(hiddenValue("color", safeHexColor(pr.color)));
     colorRow.appendChild(elHTML("div", "syfe-pl__gridwrap", colorSwatches(GOAL_COLORS, pr.color, "color")));
+    const customColor = el("div", "syfe-pl__colorcustom");
+    customColor.innerHTML = `<label class="syfe-pl__small">自定义颜色 <input type="color" id="syfe-proj-color-pick" value="${safeHexColor(pr.color)}"></label>
+        <input class="b3-text-field syfe-pl__hexinput" id="syfe-proj-color-hex" type="text" maxlength="7" value="${escapeHTML(safeHexColor(pr.color))}" placeholder="#4c8bff" title="十六进制颜色，如 #4c8bff">`;
+    colorRow.appendChild(customColor);
     body.appendChild(formRow("颜色", colorRow));
+    const preview = el("div", "syfe-proj__preview");
+    body.appendChild(formRow("预览", preview));
     if (!isNew) {
         body.appendChild(formRow("归档", checkboxRow("syfe-proj-archived", "归档后不出现在筛选/新建默认列表", pr.archived)));
     }
-    formDialog({
+    const dialog = formDialog({
         title: isNew ? "新建项目" : "编辑项目",
-        width: "460px",
+        width: "480px",
         body,
         extraButtons: isNew ? [] : [{
             id: "syfe-pl-delete",
@@ -1128,16 +1166,61 @@ export function openProjectDialog(plugin: IPlannerPlugin, project?: Project, onD
                 showMessage("项目名称不能为空");
                 return false;
             }
+            const icon = hiddenVal(root, "icon") || "📁";
             const patch = {
                 name,
-                icon: hiddenVal(root, "icon") || "📁",
-                color: hiddenVal(root, "color") || "#4c8bff",
+                icon,
+                color: safeHexColor(hiddenVal(root, "color"), "#4c8bff"),
                 archived: checked(root, "syfe-proj-archived"),
             };
+            rememberProjectIcon(icon);
             if (isNew) addProject(plugin, patch);
             else updateProject(plugin, pr.id, patch);
             onDone?.();
         },
+    });
+
+    // 实时预览卡 + 自定义颜色同步（原生 color picker <-> hex 文本 <-> 色板）
+    const rootEl = dialog.element as HTMLElement;
+    const colorHidden = rootEl.querySelector('input[name="color"]') as HTMLInputElement | null;
+    const iconHidden = rootEl.querySelector('input[name="icon"]') as HTMLInputElement | null;
+    const pickEl = rootEl.querySelector("#syfe-proj-color-pick") as HTMLInputElement | null;
+    const hexEl = rootEl.querySelector("#syfe-proj-color-hex") as HTMLInputElement | null;
+    const renderPreview = () => {
+        const color = safeHexColor(colorHidden?.value || "", "#4c8bff");
+        const icon = iconHidden?.value || "📁";
+        const name = ((rootEl.querySelector("#syfe-proj-name") as HTMLInputElement | null)?.value || "").trim() || "项目名称";
+        preview.style.borderColor = color;
+        preview.innerHTML = `<span class="syfe-proj__previewicon" style="background:${color}22;border-color:${color};color:${color}">${escapeHTML(icon)}</span>
+            <div class="syfe-proj__previewbody"><b style="color:${color}">${escapeHTML(name)}</b><span class="syfe-pl__small">项目卡片实时预览</span></div>`;
+    };
+    const syncSwatches = (color: string) => {
+        rootEl.querySelectorAll('.syfe-pl__swatches .syfe-pl__swatch[data-name="color"]').forEach(x => {
+            x.classList.toggle("is-active", (x as HTMLElement).dataset.value === color);
+        });
+    };
+    const pushColor = (color: string, syncText = true, syncPicker = true) => {
+        if (!colorHidden) return;
+        const next = safeHexColor(color, colorHidden.value || "#4c8bff");
+        colorHidden.value = next;
+        if (syncText && hexEl) hexEl.value = next;
+        if (syncPicker && pickEl) pickEl.value = next;
+        syncSwatches(next);
+        renderPreview();
+    };
+    renderPreview();
+    (nameInput as HTMLInputElement).addEventListener("input", renderPreview);
+    pickEl?.addEventListener("input", () => pushColor(pickEl.value, true, false));
+    pickEl?.addEventListener("change", () => pushColor(pickEl.value, true, false));
+    hexEl?.addEventListener("input", () => {
+        if (/^#[0-9a-fA-F]{6}$/.test(hexEl.value.trim())) pushColor(hexEl.value.trim(), false, true);
+    });
+    hexEl?.addEventListener("change", () => pushColor(hexEl.value.trim(), true, true));
+    rootEl.addEventListener("click", (ev) => {
+        const picker = (ev.target as HTMLElement).closest("[data-name][data-value]") as HTMLElement | null;
+        if (!picker) return;
+        if (picker.dataset.name === "color") pushColor(picker.dataset.value || "", true, true);
+        else if (picker.dataset.name === "icon") renderPreview();
     });
 }
 
