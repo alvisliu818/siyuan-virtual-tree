@@ -10,6 +10,28 @@ import {hotkeyMatches, normalizeHotkeyText, parseHotkey, type HotkeyDef} from ".
 
 export const PALETTE_PREFS_FILE = "command-palette.json";
 export const MAX_RECENT = 12;
+export const MAX_MACROS = 30;
+export const MAX_MACRO_STEPS = 30;
+export const MACRO_COMMAND_PREFIX = "macro:";
+
+export interface MacroCommandStep {
+    type: "command";
+    langKey: string;
+}
+
+export interface MacroDelayStep {
+    type: "delay";
+    ms: number;
+}
+
+export type MacroStep = MacroCommandStep | MacroDelayStep;
+
+export interface MacroDef {
+    id: string;
+    name: string;
+    startup: boolean;
+    steps: MacroStep[];
+}
 
 export interface PalettePrefs {
     pinned: string[];
@@ -17,6 +39,7 @@ export interface PalettePrefs {
     hidden: string[];
     hotkeys: Record<string, string>;
     aliases: Record<string, string>;
+    macros: MacroDef[];
 }
 
 export function uniqueStrings(value: unknown, limit = 200): string[] {
@@ -59,8 +82,55 @@ export function sanitizeAliasMap(raw: unknown): Record<string, string> {
     return out;
 }
 
+export function sanitizeMacroSteps(raw: unknown): MacroStep[] {
+    if (!Array.isArray(raw)) return [];
+    const out: MacroStep[] = [];
+    for (const item of raw) {
+        if (out.length >= MAX_MACRO_STEPS) break;
+        if (!item || typeof item !== "object") continue;
+        const step = item as Record<string, unknown>;
+        const kind = String(step.type ?? step.action ?? "").trim().toLowerCase();
+        if (kind === "delay") {
+            const n = Number(step.ms ?? step.delay ?? 250);
+            out.push({type: "delay", ms: Math.max(0, Math.min(60_000, Math.round(Number.isFinite(n) ? n : 250)))});
+            continue;
+        }
+        if (kind === "command") {
+            const langKey = String(step.langKey ?? step.commandId ?? "").trim();
+            if (langKey && langKey.length <= 160) out.push({type: "command", langKey});
+        }
+    }
+    return out;
+}
+
+export function sanitizeMacros(raw: unknown): MacroDef[] {
+    if (!Array.isArray(raw)) return [];
+    const out: MacroDef[] = [];
+    const ids = new Set<string>();
+    for (let i = 0; i < raw.length && out.length < MAX_MACROS; i++) {
+        const item = raw[i];
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        let id = String(rec.id ?? "").trim().slice(0, 80);
+        if (!id || ids.has(id)) {
+            let n = i + 1;
+            while (ids.has(`macro-${n}`)) n++;
+            id = `macro-${n}`;
+        }
+        ids.add(id);
+        const rawName = String(rec.name ?? "").replace(/\s+/g, " ").trim();
+        out.push({
+            id,
+            name: (rawName || `宏 ${out.length + 1}`).slice(0, 80),
+            startup: rec.startup === true,
+            steps: sanitizeMacroSteps(rec.steps ?? rec.macro),
+        });
+    }
+    return out;
+}
+
 export function emptyPalettePrefs(): PalettePrefs {
-    return {pinned: [], recent: [], hidden: [], hotkeys: {}, aliases: {}};
+    return {pinned: [], recent: [], hidden: [], hotkeys: {}, aliases: {}, macros: []};
 }
 
 export async function loadPalettePrefs(): Promise<PalettePrefs> {
@@ -72,6 +142,7 @@ export async function loadPalettePrefs(): Promise<PalettePrefs> {
             hidden: uniqueStrings(raw?.hidden),
             hotkeys: sanitizeHotkeyMap(raw?.hotkeys),
             aliases: sanitizeAliasMap(raw?.aliases),
+            macros: sanitizeMacros(raw?.macros),
         };
     } catch {
         return emptyPalettePrefs();
@@ -85,6 +156,7 @@ export function savePalettePrefs(prefs: PalettePrefs): Promise<void> {
         hidden: prefs.hidden,
         hotkeys: sanitizeHotkeyMap(prefs.hotkeys),
         aliases: sanitizeAliasMap(prefs.aliases),
+        macros: sanitizeMacros(prefs.macros),
     }).catch(() => {
         // 偏好记录是便利功能，写失败不影响命令执行
     });

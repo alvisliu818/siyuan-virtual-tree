@@ -237,9 +237,11 @@ import {openVaultSnapshotDialog} from "./components/vault-snapshot-dialog";
 import {createSnapshotIfChanged, listSnapshots, planAutoSnapshot} from "./utils/vault-snapshot";
 import {openCommandPalette} from "./components/command-palette";
 import {openCustomMenuEditor} from "./components/custom-menu-dialog";
+import {openMacroManagerDialog} from "./components/macro-manager-dialog";
 import {openDailyLogDialog} from "./components/daily-log-dialog";
 import {setCommandHost} from "./utils/command-registry";
 import {installCommandHotkeys, uninstallCommandHotkeys} from "./utils/command-hotkeys";
+import {runStartupMacros, syncMacroCommands} from "./utils/commander-macros";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openDevicePushDialog} from "./components/device-push-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
@@ -1684,6 +1686,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openCustomMenuEditor(this),
         });
         this.addCommand({
+            langKey: "openMacroManager",
+            hotkey: "",
+            callback: () => void openMacroManagerDialog(this),
+        });
+        this.addCommand({
             langKey: "openDailyLog",
             hotkey: "",
             callback: () => openDailyLogDialog(this),
@@ -2628,10 +2635,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async onLayoutReady(): Promise<void> {
         try {
+            // 先注册持久化的宏命令，快捷键监听与启动宏都能看到最新命令清单
+            await syncMacroCommands(this);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 初始化宏命令失败:", e);
+        }
+        try {
             installCommandHotkeys(this);
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 初始化命令面板快捷键失败:", e);
         }
+        // 标记了「启动时自动运行」的宏在布局就绪后异步执行，不阻塞启动
+        void runStartupMacros(this);
         // 布局恢复出来的「同步详细日志」页签可能在插件模型注册前就被初始化,
         // 会停在「此页签的插件暂不可用」。等模型都注册完再自动重建一次。
         window.setTimeout(() => repairOrphanLanLogTabs(this as any), 800);

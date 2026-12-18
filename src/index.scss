@@ -12327,7 +12327,65 @@ span.syfe-cm-properties__star {
 .syfe-ai__bar {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.syfe-ai__history {
+    flex: 0 0 auto;
+    max-height: 190px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+    background: var(--b3-theme-background);
+}
+
+.syfe-ai__hempty {
+    padding: 14px 10px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-ai__hrow {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--b3-border-color);
+    cursor: pointer;
+
+    &:last-child {
+        border-bottom: 0;
+    }
+
+    &:hover {
+        background: var(--b3-list-hover);
+    }
+
+    &.is-active {
+        background: var(--b3-theme-primary-lightest, var(--b3-list-hover));
+    }
+}
+
+.syfe-ai__hinfo {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.syfe-ai__htitle {
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-ai__hmeta {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
 }
 
 .syfe-ai__model {
@@ -17126,6 +17184,164 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     color: var(--b3-theme-on-surface-light);
     font-size: 12px;
     text-align: center;
+}
+
+.syfe-palette__macros-btn {
+    margin-left: auto;
+}
+
+// === Commander 宏 ===
+.syfe-macro {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 72vh;
+}
+
+.syfe-macro__hint {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.syfe-macro__fieldrow {
+    display: flex;
+    align-items: flex-end;
+    gap: 14px;
+    flex-wrap: wrap;
+}
+
+.syfe-macro__namefield {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    min-width: 220px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+
+    input {
+        width: 100%;
+    }
+}
+
+.syfe-macro__check {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    padding-bottom: 6px;
+    cursor: pointer;
+}
+
+.syfe-macro__steps-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.syfe-macro__list,
+.syfe-macro__steps {
+    flex: 1;
+    min-height: 100px;
+    max-height: 40vh;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+}
+
+.syfe-macro__empty {
+    padding: 20px 12px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    text-align: center;
+}
+
+.syfe-macro__row,
+.syfe-macro__step {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 12px;
+
+    &:last-child {
+        border-bottom: 0;
+    }
+}
+
+.syfe-macro__info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.syfe-macro__title {
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-macro__meta {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+
+.syfe-macro__addrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.syfe-macro__cmdselect {
+    flex: 1;
+    min-width: 180px;
+}
+
+.syfe-macro__delay {
+    width: 88px;
+    flex: none;
+}
+
+.syfe-macro__stepno {
+    flex: 0 0 18px;
+    color: var(--b3-theme-on-surface-light);
+    text-align: right;
+    font-family: var(--b3-font-family-code, monospace);
+}
+
+.syfe-macro__steplabel {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &.is-missing {
+        color: var(--b3-card-error-color, #c0392b);
+    }
+}
+
+.syfe-macro__stepdelay {
+    width: 90px;
+    flex: none;
+}
+
+.syfe-macro__unit {
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-macro__foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
 }
 
 // === 自定义右键菜单编辑器 ===
