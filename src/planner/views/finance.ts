@@ -3,15 +3,28 @@
 import {confirm, showMessage} from "siyuan";
 import {ViewCtx} from "../context";
 import {
+    addBudgetPlanCategory,
+    addBudgetPlanSavings,
     addFinanceEntry,
+    addFinanceIncomeCategory,
+    addFinanceIncomeSource,
     addRecurringItem,
     addSavingsBucket,
     addSavingsContribution,
     applyRecurringToMonth,
+    budgetPlanBalance,
+    budgetPlanUnallocated,
+    copyPreviousBudgetPlan,
+    deleteBudgetPlanCategory,
+    deleteBudgetPlanSavings,
     deleteFinanceEntry,
+    deleteFinanceIncomeCategory,
+    deleteFinanceIncomeSource,
     deleteRecurringItem,
     deleteSavingsBucket,
+    getBudgetPlan,
     getFinance,
+    getProjects,
     getSavingsBuckets,
     getTasks,
     getTimeLogs,
@@ -19,16 +32,22 @@ import {
     recurringMonthlyEquivalent,
     savingsBalance,
     seedRecurringTemplate,
+    setBudgetPlanIncome,
+    setBudgetPlanRules,
     setFinanceBudget,
     setFinanceIncomeMode,
     setFinanceManualIncome,
     setFinanceStartingBalance,
+    updateBudgetPlanCategory,
+    updateBudgetPlanSavings,
+    updateFinanceIncomeSource,
     updateRecurringItem,
     updateSavingsBucket,
 } from "../store";
 import {addMonths, formatCNFull, todayKey, yearMonthOf} from "../dates";
 import {emptyState, escapeHTML} from "../ui-common";
-import {FinanceEntry, FinanceIncomeMode, FinanceKind} from "../types";
+import {DEFAULT_INCOME_CATEGORIES, FinanceData, FinanceEntry, FinanceIncomeMode, FinanceKind} from "../types";
+import {fmtDuration} from "../task-time";
 import {
     donutChartSVG,
     donutLegendHTML,
@@ -38,7 +57,7 @@ import {
 } from "../../utils/charts";
 import {RecurringItem, SavingsBucket} from "../types";
 import {generateFinanceInsights, parseExpenseWithAi} from "../planner-ai";
-import {collectMonthWorkEarnings} from "../task-pay";
+import {collectMonthWorkEarnings, calculateTaskEarnings, expectedTaskEarnings, taskEffectiveMinutes, taskHasBilling, taskWorkDate} from "../task-pay";
 import {
     describeMonthIncome,
     incomeModeShortLabel,
@@ -53,6 +72,15 @@ let financeInsights: {month: string; text: string; usedAi: boolean} | null = nul
 let financeInsightsBusy = false;
 let currentKind: FinanceKind = "expense";
 let bucketAddOpen = false;
+// 工作收入分析（Momentum FinancialAnalytics 按功能并入）
+let finWorkFilter: "all" | "done" | "todo" = "all";
+let finWorkOpen = new Set<string>();
+let finWorkCatFilter = "all";
+let finSourceAddOpen = false;
+let finSourceEditId: string | null = null;
+let finCatManageOpen = false;
+// 月度预算分配计划（Momentum FinanceTracker Budget tab 按功能并入）
+let finRulesEditing = false;
 let bucketEditId: string | null = null;
 let bucketContribId: string | null = null;
 let recurringForm: {id: string | null} | null = null;
@@ -132,6 +160,230 @@ function monthTitle(key: string): string {
 function changeMonth(ctx: ViewCtx, delta: number): void {
     currentMonth = addMonths(`${currentMonth}-01`, delta).slice(0, 7);
     renderFinance(ctx);
+}
+
+// ==== 月度预算分配计划（Momentum FinanceTracker Budget tab）====
+
+function budgetPlanHTML(month: string, finance: FinanceData, actualIncome: number, byCat: Map<string, number>): string {
+    const plan = getBudgetPlan(month);
+    const balance = budgetPlanBalance(plan);
+    const unallocated = budgetPlanUnallocated(plan);
+    const prevMonth = addMonths(`${month}-01`, -1).slice(0, 7);
+    const hasPrev = !!(finance.budgetPlans && finance.budgetPlans[prevMonth]);
+    const catTotal = Math.round(plan.categories.reduce((s, c) => s + c.amount, 0) * 100) / 100;
+    const savTotal = Math.round(plan.savings.reduce((s, x) => s + x.amount, 0) * 100) / 100;
+    const catsHTML = plan.categories.length ? plan.categories.map(c => {
+        const actual = byCat.get(c.name) || 0;
+        return `<div class="syfe-fin__bprow" data-bp-cat="${escapeHTML(c.id)}">
+            <input class="b3-text-field syfe-fin__bpicon" data-bp-cat-icon value="${escapeHTML(c.icon)}" maxlength="4" title="图标">
+            <input class="b3-text-field syfe-fin__bpname" data-bp-cat-name value="${escapeHTML(c.name)}" placeholder="分类名称" title="分类名称">
+            <input class="b3-text-field syfe-fin__bpamt" data-bp-cat-amount type="number" min="0" step="0.01" value="${c.amount}" title="计划额度">
+            <span class="syfe-fin__bpactual${actual > 0 ? "" : " is-empty"}" title="本月账本实际支出">${actual > 0 ? `实际 ${escapeHTML(fmtMoney(actual))}` : "实际 —"}</span>
+            <button class="b3-button b3-button--text syfe-pl__minibtn syfe-pl__danger" data-bp-cat-del title="删除分类">🗑</button>
+        </div>`;
+    }).join("") : `<div class="syfe-fin__bpempty">还没有支出分类额度，点击「+ 添加分类」开始分配</div>`;
+    const savingsHTML = plan.savings.length ? plan.savings.map(s => `<div class="syfe-fin__bprow" data-bp-sav="${escapeHTML(s.id)}">
+            <input class="b3-text-field syfe-fin__bpicon" data-bp-sav-icon value="${escapeHTML(s.icon)}" maxlength="4" title="图标">
+            <input class="b3-text-field syfe-fin__bpname" data-bp-sav-name value="${escapeHTML(s.name)}" placeholder="储蓄项名称" title="储蓄项名称">
+            <input class="b3-text-field syfe-fin__bppct" data-bp-sav-percent type="number" min="0" max="100" step="1" value="${s.percent}" title="占预算结余百分比（修改后自动算金额）">
+            <span class="syfe-fin__bppctsign">%</span>
+            <input class="b3-text-field syfe-fin__bpamt" data-bp-sav-amount type="number" min="0" step="0.01" value="${s.amount}" title="分配金额（修改后自动反推百分比）">
+            <button class="b3-button b3-button--text syfe-pl__minibtn syfe-pl__danger" data-bp-sav-del title="删除储蓄项">🗑</button>
+        </div>`).join("") : `<div class="syfe-fin__bpempty">还没有储蓄分配，可按结余百分比自动计算</div>`;
+    const rulesList = plan.rules.length
+        ? `<ul class="syfe-fin__bpruleslist">${plan.rules.map(r => `<li>${escapeHTML(r)}</li>`).join("")}</ul>`
+        : `<div class="syfe-pl__small">还没有分配规则（如：收入到账先存 20%，剩余按 5:3:2 分配）</div>`;
+    return `<div class="syfe-fin__panel syfe-fin__budgetplan">
+        <div class="syfe-fin__panelhead">月度预算分配计划 <span class="syfe-pl__small">${escapeHTML(monthTitle(month))} · 仅用于计划分配，不影响账本实际收支</span>
+            <span class="fn__flex-1"></span>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-bp-copy ${hasPrev ? "" : "disabled"} title="${hasPrev ? `复制 ${escapeHTML(prevMonth)} 的支出分类 / 储蓄比例 / 规则（不复制计划收入）` : "上月还没有预算计划"}">复制上月计划</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-bp-rules-toggle>${finRulesEditing ? "收起规则" : "编辑规则"}</button>
+        </div>
+        <div class="syfe-fin__bpsummary">
+            <label class="syfe-fin__bpincomelabel">计划月收入
+                <input class="b3-text-field syfe-fin__bpincome" data-bp-income type="number" min="0" step="0.01" value="${plan.income > 0 ? plan.income : ""}" placeholder="本月实际口径 ${escapeHTML(fmtMoney(actualIncome))}" title="计划用于分配的月收入，失焦或回车保存">
+            </label>
+            <span>支出分类 <b>${escapeHTML(fmtMoney(catTotal))}</b></span>
+            <span>预算结余 <b class="${balance < 0 ? "syfe-pl__danger" : ""}">${escapeHTML(fmtMoney(balance))}</b></span>
+            <span>储蓄分配 <b>${escapeHTML(fmtMoney(savTotal))}</b></span>
+            <span>待分配 <b class="${unallocated < 0 ? "syfe-pl__danger" : ""}">${escapeHTML(fmtMoney(unallocated))}</b></span>
+        </div>
+        ${balance < 0 ? `<div class="syfe-fin__bpwarn">⚠ 支出分类额度已超过计划收入 ${escapeHTML(fmtMoney(-balance))}</div>` : ""}
+        <div class="syfe-fin__bpcols">
+            <div class="syfe-fin__bpcol">
+                <div class="syfe-fin__bpcolhead"><b>支出分类额度</b><span class="fn__flex-1"></span><button class="b3-button b3-button--outline syfe-pl__minibtn" data-bp-cat-add>+ 添加分类</button></div>
+                ${catsHTML}
+            </div>
+            <div class="syfe-fin__bpcol">
+                <div class="syfe-fin__bpcolhead"><b>储蓄分配</b><span class="fn__flex-1"></span><button class="b3-button b3-button--outline syfe-pl__minibtn" data-bp-sav-add>+ 添加储蓄项</button></div>
+                ${savingsHTML}
+                <div class="syfe-pl__small syfe-fin__bphint">百分比按预算结余（计划收入 − 支出分类）自动计算；填固定金额时百分比会同步反推。</div>
+            </div>
+        </div>
+        <div class="syfe-fin__bprules">
+            <b>自由分配规则</b>
+            ${finRulesEditing
+        ? `<textarea class="b3-text-field syfe-fin__bprulestext" id="syfe-bp-rules" rows="3" placeholder="每行一条规则，如：收入到账先存 20%">${escapeHTML(plan.rules.join("\n"))}</textarea>
+                <div class="syfe-fin__inlineform"><button class="b3-button b3-button--outline syfe-pl__minibtn" data-bp-rules-save>保存规则</button><button class="b3-button b3-button--text syfe-pl__minibtn" data-bp-rules-cancel>取消</button></div>`
+        : rulesList}
+        </div>
+    </div>`;
+}
+
+// ==== 工作收入分析（Momentum FinancialAnalytics 按功能并入）====
+
+function workAnalyticsHTML(month: string, finance: FinanceData, tasks: ReturnType<typeof getTasks>, logs: ReturnType<typeof getTimeLogs>): string {
+    const logSecByTask = new Map<string, number>();
+    for (const l of logs) {
+        if (l?.taskId) logSecByTask.set(l.taskId, (logSecByTask.get(l.taskId) || 0) + Math.max(0, Number(l.duration) || 0));
+    }
+    const logSecOf = (id: string) => logSecByTask.get(id) || 0;
+    const workTasks = tasks.filter(t => t.isWorkTask && taskWorkDate(t).startsWith(month));
+    const taskIncome = Math.round(workTasks
+        .filter(t => t.status === "done")
+        .reduce((s, t) => s + calculateTaskEarnings(t, logSecOf(t.id)), 0) * 100) / 100;
+    const allSources = finance.manualIncomeSources
+        .filter(s => s.date.startsWith(month))
+        .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+    const manualTotal = Math.round(allSources.reduce((s, x) => s + x.amount, 0) * 100) / 100;
+    const totalIncome = Math.round((taskIncome + manualTotal) * 100) / 100;
+    const cats = finance.incomeCategories.length ? finance.incomeCategories.slice() : DEFAULT_INCOME_CATEGORIES.slice();
+    for (const s of allSources) {
+        if (s.category && !cats.includes(s.category)) cats.push(s.category);
+    }
+    if (finWorkCatFilter !== "all" && !cats.includes(finWorkCatFilter)) finWorkCatFilter = "all";
+    const sources = allSources.filter(s => finWorkCatFilter === "all" || s.category === finWorkCatFilter);
+    const filteredTasks = workTasks.filter(t =>
+        finWorkFilter === "all" ? true : finWorkFilter === "done" ? t.status === "done" : t.status !== "done");
+    const projects = getProjects();
+    const projById = new Map(projects.map(p => [p.id, p]));
+    const groups = new Map<string, {key: string; name: string; icon: string; color: string; tasks: typeof filteredTasks; earnTotal: number; doneCount: number}>();
+    for (const t of filteredTasks) {
+        const key = t.projectId && projById.has(t.projectId) ? t.projectId : "__none__";
+        const pr = key === "__none__" ? null : projById.get(key);
+        let g = groups.get(key);
+        if (!g) {
+            g = {key, name: pr?.name || "未归属项目", icon: pr?.icon || "📥", color: pr?.color || "#647177", tasks: [], earnTotal: 0, doneCount: 0};
+            groups.set(key, g);
+        }
+        g.tasks.push(t);
+        if (t.status === "done") {
+            g.doneCount += 1;
+            g.earnTotal += calculateTaskEarnings(t, logSecOf(t.id));
+        }
+    }
+    const groupList = Array.from(groups.values()).sort((a, b) => b.earnTotal - a.earnTotal || b.tasks.length - a.tasks.length || a.name.localeCompare(b.name, "zh-CN"));
+    for (const g of groupList) g.tasks.sort((a, b) => taskWorkDate(b).localeCompare(taskWorkDate(a)) || calculateTaskEarnings(b, logSecOf(b.id)) - calculateTaskEarnings(a, logSecOf(a.id)));
+    const catChips = `<span class="syfe-fin__fwchip${finWorkCatFilter === "all" ? " is-active" : ""}" data-fw-cat="all">全部</span>`
+        + cats.map(c => `<span class="syfe-fin__fwchip${finWorkCatFilter === c ? " is-active" : ""}" data-fw-cat="${escapeHTML(c)}">${escapeHTML(c)}</span>`).join("");
+    const groupsHTML = groupList.length ? groupList.map(g => {
+        const open = finWorkOpen.has(g.key);
+        const rows = open ? g.tasks.map(t => {
+            const ls = logSecOf(t.id);
+            const mins = taskEffectiveMinutes(t, ls);
+            const done = t.status === "done";
+            const amount = done ? calculateTaskEarnings(t, ls) : expectedTaskEarnings(t, ls);
+            const statusLabel = done ? "已完成" : t.status === "doing" ? "进行中" : "待办";
+            const statusCls = done ? "is-done" : t.status === "doing" ? "is-doing" : "is-todo";
+            const payText = t.paymentType === "day" ? `按天 ${fmtMoney(Number(t.rate) || 0)}/天` : `按小时 ${fmtMoney(Number(t.rate) || 0)}/h`;
+            return `<div class="syfe-fin__fwtaskrow" data-fw-task="${escapeHTML(t.id)}">
+                <span class="syfe-fin__fwdate">${escapeHTML(taskWorkDate(t) || "—")}</span>
+                <span class="syfe-fin__fwstatus ${statusCls}">${statusLabel}</span>
+                <b class="syfe-fin__fwtasktitle">${escapeHTML(t.title)}</b>
+                <span class="syfe-pl__small">${mins > 0 ? escapeHTML(fmtDuration(Math.round(mins * 60))) : "—"}</span>
+                <span class="syfe-pl__small">${escapeHTML(payText)}</span>
+                <span class="syfe-fin__fwtaskearn${done ? "" : " is-est"}">${amount > 0 ? (done ? escapeHTML(fmtMoney(amount)) : `预计 ${escapeHTML(fmtMoney(amount))}`) : "—"}</span>
+            </div>`;
+        }).join("") : "";
+        return `<div class="syfe-fin__fwgroup">
+            <div class="syfe-fin__fwgrouphead" data-fw-group="${escapeHTML(g.key)}">
+                <span class="syfe-fin__fwar">${open ? "▾" : "▸"}</span>
+                <span class="syfe-fin__catdot" style="background:${escapeHTML(g.color)}"></span>
+                <b>${escapeHTML(g.icon)} ${escapeHTML(g.name)}</b>
+                <span class="syfe-pl__small">${g.tasks.length} 项 · 已完成 ${g.doneCount}</span>
+                <span class="fn__flex-1"></span>
+                <b class="syfe-fin__fwgearn">${escapeHTML(fmtMoney(g.earnTotal))}</b>
+            </div>
+            ${open ? `<div class="syfe-fin__fwgrouplist">${rows}</div>` : ""}
+        </div>`;
+    }).join("") : `<div class="syfe-fin__empty">${workTasks.length ? "当前状态下没有工作计费任务" : "本月还没有工作计费任务。在任务编辑里勾选「工作计费」并设置时薪/日薪后，会在这里按项目统计收入。"}</div>`;
+
+    const sourcesHTML = sources.length ? sources.map(s => {
+        const editing = finSourceEditId === s.id;
+        if (editing) {
+            const catOpts = (cats.includes(s.category) ? cats : [...cats, s.category]).map(c => `<option value="${escapeHTML(c)}"${c === s.category ? " selected" : ""}>${escapeHTML(c)}</option>`).join("");
+            return `<div class="syfe-fin__fwsource is-editing" data-fw-source="${escapeHTML(s.id)}">
+                <div class="syfe-fin__inlineform">
+                    <input class="b3-text-field" id="syfe-fs-edit-name" placeholder="名称" value="${escapeHTML(s.name)}">
+                    <input class="b3-text-field syfe-fin__w110" id="syfe-fs-edit-amount" type="number" min="0" step="0.01" value="${s.amount}">
+                    <select class="b3-select" id="syfe-fs-edit-cat">${catOpts}</select>
+                    <input class="b3-text-field syfe-fin__date" id="syfe-fs-edit-date" type="date" value="${escapeHTML(s.date)}">
+                    <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fs-edit-save="${escapeHTML(s.id)}">保存</button>
+                    <button class="b3-button b3-button--text syfe-pl__minibtn" data-fs-edit-cancel>取消</button>
+                </div>
+            </div>`;
+        }
+        return `<div class="syfe-fin__fwsource" data-fw-source="${escapeHTML(s.id)}">
+            <span class="syfe-fin__fwdate">${escapeHTML(s.date)}</span>
+            <span class="syfe-fin__fwtag">${escapeHTML(s.category)}</span>
+            <b class="fn__flex-1">${escapeHTML(s.name)}</b>
+            <span class="syfe-fin__fwsourceamt">+${escapeHTML(fmtMoney(s.amount))}</span>
+            <button class="b3-button b3-button--text syfe-pl__minibtn" data-fs-edit="${escapeHTML(s.id)}" title="编辑额外收入">✎</button>
+            <button class="b3-button b3-button--text syfe-pl__minibtn syfe-pl__danger" data-fs-del="${escapeHTML(s.id)}" title="删除额外收入">🗑</button>
+        </div>`;
+    }).join("") : `<div class="syfe-fin__bpempty">${allSources.length ? "该分类本月没有额外收入" : "还没有额外收入来源（如兼职、外包、副业、利息等）"}</div>`;
+
+    const addCatOpts = cats.map(c => `<option value="${escapeHTML(c)}">${escapeHTML(c)}</option>`).join("");
+    const defaultDate = month === yearMonthOf(todayKey()) ? todayKey() : `${month}-01`;
+    const addFormHTML = finSourceAddOpen ? `<div class="syfe-fin__fwsourceadd">
+        <div class="syfe-fin__inlineform">
+            <input class="b3-text-field" id="syfe-fs-name" placeholder="收入名称，如 外包项目尾款">
+            <input class="b3-text-field syfe-fin__w110" id="syfe-fs-amount" type="number" min="0" step="0.01" placeholder="金额">
+            <select class="b3-select" id="syfe-fs-cat">${addCatOpts}</select>
+            <input class="b3-text-field syfe-fin__date" id="syfe-fs-date" type="date" value="${defaultDate}">
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-fs-save">添加</button>
+            <button class="b3-button b3-button--text syfe-pl__minibtn" id="syfe-fs-cancel">取消</button>
+        </div>
+        <div class="syfe-pl__small">额外收入仅用于工作收入分析口径，不自动写入财务账本；可在下方分类管理中维护收入分类。</div>
+    </div>` : "";
+    const catManageHTML = finCatManageOpen ? `<div class="syfe-fin__fwcatmanage">
+        <div class="syfe-fin__fwcatlist">${cats.map(c => `<span class="syfe-fin__fwtag">${escapeHTML(c)}<button class="syfe-fin__fwtagdel" data-fc-del="${escapeHTML(c)}" title="删除分类">×</button></span>`).join("")}</div>
+        <div class="syfe-fin__inlineform">
+            <input class="b3-text-field" id="syfe-fc-new" placeholder="新收入分类名称">
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-fc-add">添加分类</button>
+        </div>
+    </div>` : "";
+
+    return `<div class="syfe-fin__panel syfe-fin__workana">
+        <div class="syfe-fin__panelhead">工作收入分析 <span class="syfe-pl__small">${escapeHTML(monthTitle(month))} · 任务报酬按完成日期归属 · 额外收入独立于账本</span>
+            <span class="fn__flex-1"></span>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-fw-cat-manage">${finCatManageOpen ? "收起分类管理" : "管理收入分类"}</button>
+        </div>
+        <div class="syfe-fin__fwkpis">
+            <div class="syfe-fin__fwcard"><span>任务收入</span><b>${escapeHTML(fmtMoney(taskIncome))}</b><small>已完成 ${workTasks.filter(t => t.status === "done").length} 项 · 本月共 ${workTasks.length} 项</small></div>
+            <div class="syfe-fin__fwcard"><span>额外收入</span><b>${escapeHTML(fmtMoney(manualTotal))}</b><small>${allSources.length} 笔手动来源</small></div>
+            <div class="syfe-fin__fwcard is-total"><span>工作总收入</span><b>${escapeHTML(fmtMoney(totalIncome))}</b><small>任务收入 + 额外收入</small></div>
+        </div>
+        ${catManageHTML}
+        <div class="syfe-fin__fwtaskhead">
+            <b>任务收入（按项目）</b>
+            <span class="syfe-fin__fwfilters">
+                ${([["all", "全部"], ["done", "已完成"], ["todo", "待办"]] as Array<["all" | "done" | "todo", string]>).map(([id, label]) =>
+                    `<span class="syfe-fin__fwchip${finWorkFilter === id ? " is-active" : ""}" data-fw-filter="${id}">${label}</span>`).join("")}
+            </span>
+            <span class="fn__flex-1"></span>
+            <span class="syfe-pl__small">共 ${filteredTasks.length} 项 · 点击项目展开明细</span>
+        </div>
+        <div class="syfe-fin__fwgroups">${groupsHTML}</div>
+        <div class="syfe-fin__fwsourceshead">
+            <b>额外收入来源</b>
+            <span class="syfe-fin__fwfilters">${catChips}</span>
+            <span class="fn__flex-1"></span>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-fs-add-toggle">${finSourceAddOpen ? "收起" : "+ 添加额外收入"}</button>
+        </div>
+        ${addFormHTML}
+        <div class="syfe-fin__fwsources">${sourcesHTML}</div>
+    </div>`;
 }
 
 export function renderFinance(ctx: ViewCtx): void {
@@ -433,6 +685,8 @@ export function renderFinance(ctx: ViewCtx): void {
             <span class="syfe-pl__small">${incomeBreakdown.mode === "manual" ? "当前为手动收入口径，任务报酬未计入本月收入" : `已按「${escapeHTML(incomeModeShortLabel(incomeBreakdown.mode))}」口径计入本月收入`}${monthWork.rows.length ? ` · 最近：${escapeHTML(monthWork.rows[0].title)} ${escapeHTML(fmtMoney(monthWork.rows[0].amount))}` : ""}</span>
         </div>
 
+        ${budgetPlanHTML(currentMonth, finance, income, byCat)}
+
         <div class="syfe-fin__panel syfe-fin__nw">
             <div class="syfe-fin__panelhead">净资产 <span class="syfe-pl__small">初始余额 + 累计收入 − 累计支出</span></div>
             <div class="syfe-fin__nwrow">
@@ -503,6 +757,8 @@ export function renderFinance(ctx: ViewCtx): void {
                 ${lineChartSVG(labels.map((label, i) => ({label, value: monthExpense[i]})), {width: 260, height: 130, color: "#e8590c", unit: " 元"})}
             </div>
         </div>
+
+        ${workAnalyticsHTML(currentMonth, finance, tasks, logs)}
 
         <div class="syfe-fin__panel syfe-fin__savings">
             <div class="syfe-fin__panelhead">储蓄桶 <span class="syfe-pl__small">总计 ${escapeHTML(fmtMoney(savingsTotal))}</span>
@@ -1123,6 +1379,255 @@ function bindFinanceEvents(ctx: ViewCtx): void {
                 renderFinance(ctx);
                 showMessage("已删除周期项", 1600, "info");
             });
+        }
+    });
+
+    // ==== 月度预算分配计划事件 ====
+    const bpRoot = container.querySelector(".syfe-fin__budgetplan");
+    bpRoot?.addEventListener("click", (ev) => {
+        const t = ev.target as HTMLElement;
+        if (t.closest("[data-bp-copy]")) {
+            if ((t.closest("[data-bp-copy]") as HTMLButtonElement).disabled) return;
+            const ok = copyPreviousBudgetPlan(plugin, currentMonth);
+            renderFinance(ctx);
+            showMessage(ok ? "已复制上月分配计划（储蓄百分比按本月结余重算）" : "上月还没有预算计划", 2200, "info");
+            return;
+        }
+        if (t.closest("[data-bp-rules-toggle]")) {
+            finRulesEditing = !finRulesEditing;
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("[data-bp-rules-save]")) {
+            const ta = container.querySelector("#syfe-bp-rules") as HTMLTextAreaElement | null;
+            setBudgetPlanRules(plugin, currentMonth, (ta?.value || "").split(/\r?\n/));
+            finRulesEditing = false;
+            renderFinance(ctx);
+            showMessage("分配规则已保存", 1600, "info");
+            return;
+        }
+        if (t.closest("[data-bp-rules-cancel]")) {
+            finRulesEditing = false;
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("[data-bp-cat-add]")) {
+            addBudgetPlanCategory(plugin, currentMonth, {name: "新分类", icon: "📦", amount: 0});
+            renderFinance(ctx);
+            const nameInputs = container.querySelectorAll("[data-bp-cat-name]") as NodeListOf<HTMLInputElement>;
+            const last = nameInputs[nameInputs.length - 1];
+            if (last) { last.focus(); last.select(); }
+            return;
+        }
+        const catDel = t.closest("[data-bp-cat-del]") as HTMLElement | null;
+        if (catDel) {
+            const row = catDel.closest("[data-bp-cat]") as HTMLElement | null;
+            if (!row) return;
+            deleteBudgetPlanCategory(plugin, currentMonth, row.dataset.bpCat || "");
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("[data-bp-sav-add]")) {
+            addBudgetPlanSavings(plugin, currentMonth, {name: "新储蓄", icon: "🏦", percent: 10});
+            renderFinance(ctx);
+            const nameInputs = container.querySelectorAll("[data-bp-sav-name]") as NodeListOf<HTMLInputElement>;
+            const last = nameInputs[nameInputs.length - 1];
+            if (last) { last.focus(); last.select(); }
+            return;
+        }
+        const savDel = t.closest("[data-bp-sav-del]") as HTMLElement | null;
+        if (savDel) {
+            const row = savDel.closest("[data-bp-sav]") as HTMLElement | null;
+            if (!row) return;
+            deleteBudgetPlanSavings(plugin, currentMonth, row.dataset.bpSav || "");
+            renderFinance(ctx);
+        }
+    });
+    bpRoot?.addEventListener("change", (ev) => {
+        const target = ev.target as HTMLInputElement;
+        if (target.matches("[data-bp-income]")) {
+            setBudgetPlanIncome(plugin, currentMonth, Number(target.value) || 0);
+            renderFinance(ctx);
+            return;
+        }
+        const catRow = target.closest("[data-bp-cat]") as HTMLElement | null;
+        if (catRow) {
+            const id = catRow.dataset.bpCat || "";
+            const icon = (catRow.querySelector("[data-bp-cat-icon]") as HTMLInputElement | null)?.value || "📦";
+            const name = (catRow.querySelector("[data-bp-cat-name]") as HTMLInputElement | null)?.value || "";
+            const amount = Number((catRow.querySelector("[data-bp-cat-amount]") as HTMLInputElement | null)?.value || 0);
+            updateBudgetPlanCategory(plugin, currentMonth, id, {icon, name, amount});
+            renderFinance(ctx);
+            return;
+        }
+        const savRow = target.closest("[data-bp-sav]") as HTMLElement | null;
+        if (savRow) {
+            const id = savRow.dataset.bpSav || "";
+            const icon = (savRow.querySelector("[data-bp-sav-icon]") as HTMLInputElement | null)?.value || "🏦";
+            const name = (savRow.querySelector("[data-bp-sav-name]") as HTMLInputElement | null)?.value || "";
+            if (target.matches("[data-bp-sav-percent]")) {
+                updateBudgetPlanSavings(plugin, currentMonth, id, {percent: Number(target.value) || 0});
+            } else if (target.matches("[data-bp-sav-amount]")) {
+                updateBudgetPlanSavings(plugin, currentMonth, id, {amount: Number(target.value) || 0});
+            } else {
+                updateBudgetPlanSavings(plugin, currentMonth, id, {icon, name});
+            }
+            renderFinance(ctx);
+        }
+    });
+    bpRoot?.addEventListener("keydown", (ev) => {
+        const ke = ev as KeyboardEvent;
+        if (ke.key === "Enter" && (ev.target as HTMLElement).tagName === "INPUT") {
+            ke.preventDefault();
+            (ev.target as HTMLInputElement).blur();
+        }
+    });
+
+    // ==== 工作收入分析事件 ====
+    const fwRoot = container.querySelector(".syfe-fin__workana");
+    fwRoot?.addEventListener("click", (ev) => {
+        const t = ev.target as HTMLElement;
+        const filterBtn = t.closest("[data-fw-filter]") as HTMLElement | null;
+        if (filterBtn) {
+            const v = filterBtn.dataset.fwFilter;
+            finWorkFilter = v === "done" || v === "todo" ? v : "all";
+            renderFinance(ctx);
+            return;
+        }
+        const groupHead = t.closest("[data-fw-group]") as HTMLElement | null;
+        if (groupHead) {
+            const key = groupHead.dataset.fwGroup || "__none__";
+            if (finWorkOpen.has(key)) finWorkOpen.delete(key);
+            else finWorkOpen.add(key);
+            renderFinance(ctx);
+            return;
+        }
+        const catChip = t.closest("[data-fw-cat]") as HTMLElement | null;
+        if (catChip) {
+            finWorkCatFilter = catChip.dataset.fwCat || "all";
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("#syfe-fw-cat-manage")) {
+            finCatManageOpen = !finCatManageOpen;
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("#syfe-fc-add")) {
+            const input = container.querySelector("#syfe-fc-new") as HTMLInputElement | null;
+            const name = input?.value.trim() || "";
+            if (!name) {
+                showMessage("请输入分类名称", 1800, "error");
+                return;
+            }
+            if (!addFinanceIncomeCategory(plugin, name)) {
+                showMessage("分类为空或已存在", 1800, "error");
+                return;
+            }
+            renderFinance(ctx);
+            showMessage(`已添加收入分类「${name}」`, 1600, "info");
+            return;
+        }
+        const fcDel = t.closest("[data-fc-del]") as HTMLElement | null;
+        if (fcDel) {
+            const name = fcDel.dataset.fcDel || "";
+            confirm("删除收入分类", `确定删除收入分类“${name}”？已有额外收入来源保留原分类文字。`, () => {
+                deleteFinanceIncomeCategory(plugin, name);
+                if (finWorkCatFilter === name) finWorkCatFilter = "all";
+                renderFinance(ctx);
+            });
+            return;
+        }
+        if (t.closest("#syfe-fs-add-toggle")) {
+            finSourceAddOpen = !finSourceAddOpen;
+            finSourceEditId = null;
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("#syfe-fs-cancel")) {
+            finSourceAddOpen = false;
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("#syfe-fs-save")) {
+            const name = (container.querySelector("#syfe-fs-name") as HTMLInputElement | null)?.value.trim() || "";
+            const amount = Number((container.querySelector("#syfe-fs-amount") as HTMLInputElement | null)?.value || 0);
+            const category = (container.querySelector("#syfe-fs-cat") as HTMLSelectElement | null)?.value || "其他";
+            const date = (container.querySelector("#syfe-fs-date") as HTMLInputElement | null)?.value || "";
+            if (!name) {
+                showMessage("请输入收入名称", 1800, "error");
+                return;
+            }
+            if (!Number.isFinite(amount) || amount <= 0) {
+                showMessage("请输入大于 0 的金额", 1800, "error");
+                return;
+            }
+            const created = addFinanceIncomeSource(plugin, {name, amount, date, category});
+            if (!created) {
+                showMessage("添加失败：请检查名称、金额与日期", 2000, "error");
+                return;
+            }
+            finSourceAddOpen = false;
+            renderFinance(ctx);
+            showMessage(`已添加额外收入：${name} +${fmtMoney(amount)}`, 1800, "info");
+            return;
+        }
+        const fsEdit = t.closest("[data-fs-edit]") as HTMLElement | null;
+        if (fsEdit) {
+            finSourceEditId = fsEdit.dataset.fsEdit || null;
+            finSourceAddOpen = false;
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("[data-fs-edit-cancel]")) {
+            finSourceEditId = null;
+            renderFinance(ctx);
+            return;
+        }
+        const fsSave = t.closest("[data-fs-edit-save]") as HTMLElement | null;
+        if (fsSave) {
+            const id = fsSave.dataset.fsEditSave || "";
+            const name = (container.querySelector("#syfe-fs-edit-name") as HTMLInputElement | null)?.value.trim() || "";
+            const amount = Number((container.querySelector("#syfe-fs-edit-amount") as HTMLInputElement | null)?.value || 0);
+            const category = (container.querySelector("#syfe-fs-edit-cat") as HTMLSelectElement | null)?.value || "其他";
+            const date = (container.querySelector("#syfe-fs-edit-date") as HTMLInputElement | null)?.value || "";
+            if (!name || !Number.isFinite(amount) || amount <= 0) {
+                showMessage("请填写名称与大于 0 的金额", 1800, "error");
+                return;
+            }
+            updateFinanceIncomeSource(plugin, id, {name, amount, category, date});
+            finSourceEditId = null;
+            renderFinance(ctx);
+            showMessage("已更新额外收入", 1600, "info");
+            return;
+        }
+        const fsDel = t.closest("[data-fs-del]") as HTMLElement | null;
+        if (fsDel) {
+            const id = fsDel.dataset.fsDel || "";
+            const src = getFinance().manualIncomeSources.find(s => s.id === id);
+            if (!src) return;
+            confirm("删除额外收入", `确定删除“${src.name}”${fmtMoney(src.amount)}？仅影响工作收入分析。`, () => {
+                deleteFinanceIncomeSource(plugin, id);
+                if (finSourceEditId === id) finSourceEditId = null;
+                renderFinance(ctx);
+                showMessage("已删除额外收入", 1600, "info");
+            });
+        }
+    });
+    fwRoot?.addEventListener("keydown", (ev) => {
+        const ke = ev as KeyboardEvent;
+        if (ke.key !== "Enter" || (ev.target as HTMLElement).tagName !== "INPUT") return;
+        const target = ev.target as HTMLInputElement;
+        if (target.id === "syfe-fc-new") {
+            ke.preventDefault();
+            (container.querySelector("#syfe-fc-add") as HTMLElement | null)?.click();
+        } else if (target.closest(".syfe-fin__fwsourceadd")) {
+            ke.preventDefault();
+            (container.querySelector("#syfe-fs-save") as HTMLElement | null)?.click();
+        } else if (target.closest(".syfe-fin__fwsource.is-editing")) {
+            ke.preventDefault();
+            const row = target.closest(".syfe-fin__fwsource") as HTMLElement | null;
+            (row?.querySelector("[data-fs-edit-save]") as HTMLElement | null)?.click();
         }
     });
 }

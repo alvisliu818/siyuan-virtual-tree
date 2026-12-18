@@ -49,6 +49,7 @@ import {
 } from "../kanban";
 import {addDays, daysLabel, todayKey, yearMonthOf} from "../dates";
 import {calculateTaskEarnings, collectMonthWorkEarnings, expectedTaskEarnings, taskHasBilling} from "../task-pay";
+import {buildProjectAnalytics, projectAnalyticsTableHTML} from "../analytics-report";
 import {barHTML, emptyState, escapeHTML} from "../ui-common";
 import {KanbanBoard, KanbanColumnDef, Task, TaskStatus} from "../types";
 import {renderMdTasksView} from "./md-tasks";
@@ -726,6 +727,10 @@ function renderTaskAnalytics(rows: Task[]): string {
     }).join("");
     const ids = new Set(rows.map(t => t.id));
     const allLogs = getTimeLogs().filter(l => ids.has(l.taskId));
+    const projectStatsHTML = projectAnalyticsTableHTML(
+        buildProjectAnalytics(getTasks(), projects, getTimeLogs()),
+        {showEmpty: true},
+    );
     const logs = allLogs.slice().sort((a, b) => b.endTime - a.endTime).slice(0, 40);
     const logTotal = allLogs.reduce((s, l) => s + l.duration, 0);
     const dayTotals = new Map<string, number>();
@@ -780,6 +785,10 @@ function renderTaskAnalytics(rows: Task[]): string {
             <div class="syfe-pl__panelhead">项目进度 <span class="syfe-pl__small">${groups.length} 个项目</span></div>
             <div class="syfe-pl__anagrid">${cards}</div>
         </div>
+        ${projectStatsHTML ? `<div class="syfe-pl__analogs">
+            <div class="syfe-pl__panelhead">项目统计 <span class="syfe-pl__small">全部任务 · 时间（实际计时 &gt; 预估 &gt; 时间日志） · 收入（已完成计费任务） · 占比</span></div>
+            ${projectStatsHTML}
+        </div>` : ""}
         <div class="syfe-pl__analogs">
             <div class="syfe-pl__panelhead">时间日志 <span class="syfe-pl__small">${allLogs.length} 条${allLogs.length && logTotal > 0 ? ` · 共 ${escapeHTML(fmtDuration(logTotal))}` : ""}</span>
                 <span class="fn__flex-1"></span>

@@ -359,6 +359,9 @@ export interface PlannerSettings {
 export type FinanceKind = "income" | "expense";
 export type FinanceIncomeMode = "plan" | "fact" | "manual";
 
+/** 工作收入分析的默认收入分类（用户可在分析面板里增删） */
+export const DEFAULT_INCOME_CATEGORIES = ["工资", "奖金", "兼职", "理财", "红包", "其他"];
+
 /** 一笔收支记录（Momentum Finances 按功能并入规划器） */
 export interface FinanceEntry {
     id: string;
@@ -396,6 +399,46 @@ export interface RecurringItem {
     weekday?: number;
 }
 
+/** 工作收入分析里的额外收入来源（Momentum FinancialAnalytics 按功能并入）；独立于账本，仅用于收入分析口径 */
+export interface FinanceIncomeSource {
+    id: string;
+    name: string;
+    amount: number;
+    date: DateKey;
+    category: string;
+    createdAt: number;
+}
+
+/** 月度预算分配计划 —— 支出分类额度 */
+export interface BudgetPlanCategory {
+    id: string;
+    name: string;
+    icon: string;
+    amount: number;
+    order: number;
+}
+
+/** 月度预算分配计划 —— 储蓄分配（按结余百分比自动重算） */
+export interface BudgetPlanSavings {
+    id: string;
+    name: string;
+    icon: string;
+    amount: number;
+    /** 占预算结余百分比（0 表示固定金额） */
+    percent: number;
+    order: number;
+}
+
+export interface MonthBudgetPlan {
+    /** 计划月收入（仅用于计划分配，不影响账本实际收支） */
+    income: number;
+    categories: BudgetPlanCategory[];
+    savings: BudgetPlanSavings[];
+    /** 自由分配规则文本 */
+    rules: string[];
+    updatedAt: number;
+}
+
 export interface FinanceData {
     version: 1;
     entries: FinanceEntry[];
@@ -409,6 +452,11 @@ export interface FinanceData {
     incomeModes: Record<string, FinanceIncomeMode>;
     /** YYYY-MM -> manual 口径下的手动月收入覆盖（键不存在则回退账本手动进账） */
     manualIncome: Record<string, number>;
+    /** 工作收入分析：手动额外收入来源与收入分类（Momentum FinancialAnalytics） */
+    manualIncomeSources: FinanceIncomeSource[];
+    incomeCategories: string[];
+    /** YYYY-MM -> 月度预算分配计划（Momentum FinanceTracker Budget tab） */
+    budgetPlans: Record<string, MonthBudgetPlan>;
 }
 
 export function createDefaultSavingsBuckets(): SavingsBucket[] {
@@ -687,6 +735,7 @@ export function createDefaultData(): PlannerData {
         finance: {
             version: 1, entries: [], budgets: {}, startingBalance: 0,
             buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
+            manualIncomeSources: [], incomeCategories: DEFAULT_INCOME_CATEGORIES.slice(), budgetPlans: {},
         },
         fitness: createDefaultFitnessData(),
         nutrition: createDefaultNutritionData(),
