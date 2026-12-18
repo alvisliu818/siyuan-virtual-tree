@@ -12,12 +12,82 @@ export interface ScriptRuntimeArgs {
     api: any;
     latestRef: {current: any};
     scriptText: string;
+    aiSettings?: any;
 }
 
 export interface ScriptRuntimeResult {
     logs: string[];
     result: string;
     changed: boolean;
+}
+
+// Excalidraw 脚本会话级 AI 用量（仅在当前 iframe 会话内累计，不持久化）。
+const exAiTextUsage: Record<string, {inputTokens: number; outputTokens: number}> = {};
+const exAiImageUsage: Record<string, {generations: number}> = {};
+
+function exCloneUsageEntry(entry: any): any {
+    return entry && typeof entry === "object" ? {...entry} : entry;
+}
+
+function exAiUsageSnapshot(): any {
+    const textModels: Record<string, {inputTokens: number; outputTokens: number}> = {};
+    const imageModels: Record<string, {generations: number}> = {};
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let totalImageGenerations = 0;
+    for (const [model, entry] of Object.entries(exAiTextUsage)) {
+        textModels[model] = exCloneUsageEntry(entry);
+        totalInputTokens += entry.inputTokens || 0;
+        totalOutputTokens += entry.outputTokens || 0;
+    }
+    for (const [model, entry] of Object.entries(exAiImageUsage)) {
+        imageModels[model] = exCloneUsageEntry(entry);
+        totalImageGenerations += entry.generations || 0;
+    }
+    return {textModels, imageModels, totalInputTokens, totalOutputTokens, totalImageGenerations};
+}
+
+function exRecordAiTextUsage(model: string, inputTokens: number, outputTokens: number): void {
+    const id = String(model || "").trim();
+    const input = Number(inputTokens) || 0;
+    const output = Number(outputTokens) || 0;
+    if (!id || (!input && !output)) return;
+    const existing = exAiTextUsage[id];
+    if (existing) {
+        existing.inputTokens += input;
+        existing.outputTokens += output;
+    } else {
+        exAiTextUsage[id] = {inputTokens: input, outputTokens: output};
+    }
+}
+
+function exRecordAiImageUsage(model: string, count = 1): void {
+    const id = String(model || "").trim();
+    const n = Number(count) || 0;
+    if (!id || n <= 0) return;
+    const existing = exAiImageUsage[id];
+    if (existing) existing.generations += n;
+    else exAiImageUsage[id] = {generations: n};
+}
+
+function exResetAiUsage(): void {
+    for (const key of Object.keys(exAiTextUsage)) delete exAiTextUsage[key];
+    for (const key of Object.keys(exAiImageUsage)) delete exAiImageUsage[key];
+}
+
+function exFormatAiUsageLabel(usage?: any): string {
+    const data = usage || exAiUsageSnapshot();
+    const fmt = (n: number): string => {
+        if (!n) return "0";
+        if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+        if (n >= 1_000) return `${Math.round(n / 1000)}k`;
+        return String(n);
+    };
+    const tokenPart = `${fmt(data.totalInputTokens || 0)}/${fmt(data.totalOutputTokens || 0)}`;
+    const imgPart = data.totalImageGenerations > 0
+        ? ` + ${data.totalImageGenerations} img${data.totalImageGenerations !== 1 ? "s" : ""}`
+        : "";
+    return `AI Usage: ${tokenPart}${imgPart}`;
 }
 
 function clone<T>(v: T): T {
@@ -200,6 +270,60 @@ export async function runExcalidrawScript(args: ScriptRuntimeArgs): Promise<Scri
     let lastPointerPos = {x: 0, y: 0};
     const cleanups: Array<() => void> = [];
     let cleanupAutostart: (() => void) | null = null;
+    const hostAiSettings = args.aiSettings ?? null;
+    const hostPending = new Map<string, {resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout>}>();
+    let hostRequestSeq = 0;
+    const onHostAiResponse = (event: MessageEvent) => {
+        if (window.parent !== window && event.source !== window.parent) return;
+        const msg = event.data;
+        if (!msg || typeof msg !== "object" || msg.type !== "ai-response") return;
+        const item = hostPending.get(String(msg.requestId || ""));
+        if (!item) return;
+        hostPending.delete(String(msg.requestId || ""));
+        clearTimeout(item.timer);
+        if (msg.ok === false) item.reject(new Error(String(msg.error || "AI 请求失败")));
+        else item.resolve(msg.result);
+    };
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("message", onHostAiResponse);
+    }
+    const askHostAi = (action: string, request: any): Promise<any> => new Promise((resolve, reject) => {
+        if (typeof window === "undefined" || !window.parent || window.parent === window) {
+            reject(new Error("Excalidraw AI 桥接不可用：当前脚本不在画布 iframe 内运行"));
+            return;
+        }
+        const requestId = `exai-${Date.now().toString(36)}-${++hostRequestSeq}`;
+        const timer = setTimeout(() => {
+            hostPending.delete(requestId);
+            reject(new Error(`Excalidraw AI 请求超时：${action}`));
+        }, 170000);
+        hostPending.set(requestId, {resolve, reject, timer});
+        try {
+            window.parent.postMessage({type: "ai-request", requestId, action, request: request || {}}, "*");
+        } catch (e) {
+            hostPending.delete(requestId);
+            clearTimeout(timer);
+            reject(new Error(String((e as Error)?.message || e)));
+        }
+    });
+    const recordExAiText = (result: any): any => {
+        try {
+            const model = String(result?.json?.model || result?.response?.model || "");
+            const usage = result?.json?.usage || {};
+            const input = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;
+            const output = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;
+            exRecordAiTextUsage(model, input, output);
+        } catch { /* ignore */ }
+        return result;
+    };
+    const recordExAiImage = (result: any, request: any): any => {
+        try {
+            const count = Array.isArray(result?.images) ? result.images.length : 0;
+            const model = String(result?.json?.model || request?.imageModelId || request?.model || "image");
+            exRecordAiImageUsage(model, count);
+        } catch { /* ignore */ }
+        return result;
+    };
 
     const sceneElements = (): any[] => api.getSceneElements?.() ?? latestRef.current?.elements ?? [];
     const getAppState = (): any => api.getAppState?.() ?? latestRef.current?.appState ?? {};
@@ -1011,6 +1135,50 @@ export async function runExcalidrawScript(args: ScriptRuntimeArgs): Promise<Scri
         },
         getExcalidrawAPI: () => api,
         verifyMinimumPluginVersion: () => true,
+        getAISettings: () => (hostAiSettings ? clone(hostAiSettings) : null),
+        postAI: async (request: any) => await askHostAi("postAI", request || {}),
+        postOpenAI: async (request: any) => await askHostAi("postOpenAI", request || {}),
+        generateAIText: async (request: any) => recordExAiText(await askHostAi("generateAIText", request || {})),
+        analyzeAIImage: async (request: any) => recordExAiText(await askHostAi("analyzeAIImage", request || {})),
+        generateAIImage: async (request: any) => recordExAiImage(await askHostAi("generateAIImage", request || {}), request),
+        transformAIImage: async (request: any) => recordExAiImage(await askHostAi("transformAIImage", request || {}), request),
+        maskEditAIImage: async (request: any) => recordExAiImage(await askHostAi("maskEditAIImage", request || {}), request),
+        createAIChatSession: (initialRequest: any = {}) => {
+            const messages: any[] = [];
+            return {
+                getMessages: () => messages.map(clone),
+                reset: () => {
+                    messages.length = 0;
+                },
+                send: async (message: any, requestOverrides: any = {}) => {
+                    const nextMessage = typeof message === "string"
+                        ? {role: "user", content: message}
+                        : Array.isArray(message)
+                            ? {role: "user", content: message}
+                            : (message || {role: "user", content: ""});
+                    messages.push(clone(nextMessage));
+                    const result = await ea.generateAIText({
+                        ...(initialRequest || {}),
+                        ...(requestOverrides || {}),
+                        messages: messages.map(clone),
+                    });
+                    if (typeof result?.content === "string" && result.content.trim()) {
+                        messages.push({role: "assistant", content: result.content});
+                    }
+                    return result;
+                },
+            };
+        },
+        getAIUsage: () => exAiUsageSnapshot(),
+        resetAIUsage: () => exResetAiUsage(),
+        showAIUsageModal: () => {
+            try {
+                if (typeof window !== "undefined" && window.parent && window.parent !== window) {
+                    window.parent.postMessage({type: "ai-usage-modal", usage: exAiUsageSnapshot()}, "*");
+                }
+            } catch { /* ignore */ }
+        },
+        formatAIUsageLabel: (usage?: any) => exFormatAiUsageLabel(usage),
         getScriptSettings: () => {
             try { return JSON.parse(localStorage.getItem("syfe-ex-script-settings-v1") || "{}"); } catch { return {}; }
         },
@@ -2269,6 +2437,13 @@ export async function runExcalidrawScript(args: ScriptRuntimeArgs): Promise<Scri
             await ea.addElementsToView(false, true, false);
         }
     } finally {
+        if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+            window.removeEventListener("message", onHostAiResponse);
+        }
+        for (const [id, item] of Array.from(hostPending.entries())) {
+            hostPending.delete(id);
+            clearTimeout(item.timer);
+        }
         if (previousWindowEa === undefined) delete win.ea; else win.ea = previousWindowEa;
         if (previousWindowNotice === undefined) delete win.Notice; else win.Notice = previousWindowNotice;
         // 运行脚本通过 ea.registerCleanup 登记的清理函数（单次运行环境在结束时释放）。

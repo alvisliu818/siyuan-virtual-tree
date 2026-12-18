@@ -7,7 +7,7 @@
 import {Dialog, showMessage} from "siyuan";
 import {PDFDocument, degrees} from "pdf-lib";
 import {PLUGIN_NAME} from "../constants";
-import {readBinaryFile, writeBinaryFile, writeFile} from "../api/file";
+import {mkdir, readBinaryFile, readTextFile, writeBinaryFile, writeFile} from "../api/file";
 import {openDictDialog} from "../components/dict-dialog";
 import {addWordbookEntry, findWordbookEntry} from "./wordbook";
 import {chatCompletion} from "../api/ai";
@@ -326,6 +326,9 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     let statusEl: HTMLElement | null = null;
     let savingAnnotations = false;
     let annotEditorEl: HTMLElement | null = null;
+    let annotPopoverEl: HTMLElement | null = null;
+    let annotPopoverAnnotId: string | null = null;
+    let annotPopoverAnchorEl: HTMLElement | null = null;
     let currentBytes: Uint8Array | null = null;
     let readerTheme: PdfReaderTheme = loadReaderTheme();
     let undoBusy = false;
@@ -390,7 +393,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     type UndoAction =
         | {kind: "annot-add"; annot: PdfAnnotation}
         | {kind: "annot-delete"; annot: PdfAnnotation}
-        | {kind: "annot-modify"; id: string; beforeContents: string; afterContents: string}
+        | {kind: "annot-modify"; id: string; beforeContents: string; afterContents: string; beforeColor?: [number, number, number]; afterColor?: [number, number, number]}
         | {kind: "pages"; before: Uint8Array; after: Uint8Array; beforePage: number; afterPage: number; label: string};
     let undoStack: UndoAction[] = [];
     let redoStack: UndoAction[] = [];
@@ -793,6 +796,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     };
 
     const eraseAnnotation = (annot: PdfAnnotation, message = "已擦除标注") => {
+        if (annotPopoverAnnotId === annot.id) closeAnnotPopover();
         const snapshot = cloneAnnotation(annot);
         if (pdfLibAvailable && pdfLibDoc) {
             try {
@@ -837,6 +841,273 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             updateToolbarState();
             scheduleAutoSave();
         });
+    };
+
+    const findAnnotElementById = (id: string): HTMLElement | null => {
+        return Array.from(pagesEl?.querySelectorAll<HTMLElement>("[data-annot-id]") || [])
+            .find(item => item.dataset.annotId === id) || null;
+    };
+
+    const formatAnnotDate = (value?: string): string => {
+        if (!value) return "刚刚";
+        const direct = new Date(value);
+        if (!Number.isNaN(direct.getTime())) {
+            return direct.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+        }
+        const pdfDate = /^D:(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?/.exec(value);
+        if (pdfDate) return `${pdfDate[3]}-${pdfDate[2]} ${pdfDate[4] || "00"}:${pdfDate[5] || "00"}`;
+        return value.slice(0, 16);
+    };
+
+    const annotTypeTitle = (annot: PdfAnnotation): string => {
+        if (annot.type === "highlight") return "高亮批注";
+        if (annot.type === "underline") return "下划线圈注";
+        if (annot.type === "note") return "便签";
+        if (annot.type === "freetext") return "文本框";
+        if (annot.type === "ink") return "手绘标注";
+        return "形状标注";
+    };
+
+    const updateAnnotPopoverPosition = () => {
+        if (!annotPopoverEl) return;
+        const anchorEl = annotPopoverAnchorEl && annotPopoverAnchorEl.isConnected
+            ? annotPopoverAnchorEl
+            : findAnnotElementById(annotPopoverAnnotId || "");
+        if (!anchorEl) return;
+        const r = anchorEl.getBoundingClientRect();
+        const pw = annotPopoverEl.offsetWidth || 320;
+        const ph = annotPopoverEl.offsetHeight || 260;
+        const margin = 16;
+        let left = r.right + 12;
+        if (left + pw > window.innerWidth - margin) left = r.left - pw - 12;
+        if (left < margin) left = Math.max(margin, window.innerWidth - pw - margin);
+        let top = r.top - 12;
+        if (top + ph > window.innerHeight - margin) top = window.innerHeight - ph - margin;
+        if (top < margin) top = margin;
+        annotPopoverEl.style.left = `${Math.round(left)}px`;
+        annotPopoverEl.style.top = `${Math.round(top)}px`;
+    };
+
+    const onAnnotPopoverKeyDown = (e: KeyboardEvent) => {
+        if (e.key === "Escape" && annotPopoverEl) {
+            e.preventDefault();
+            closeAnnotPopover();
+        }
+    };
+
+    function closeAnnotPopover() {
+        if (annotPopoverEl) {
+            annotPopoverEl.remove();
+            annotPopoverEl = null;
+        }
+        annotPopoverAnnotId = null;
+        annotPopoverAnchorEl = null;
+        window.removeEventListener("keydown", onAnnotPopoverKeyDown, true);
+        window.removeEventListener("scroll", updateAnnotPopoverPosition, true);
+        window.removeEventListener("resize", updateAnnotPopoverPosition);
+    }
+
+    const openAnnotPopover = (annot: PdfAnnotation, anchorEl?: HTMLElement | null) => {
+        closeAnnotPopover();
+        selectedAnnotationId = annot.id;
+        annotPopoverAnnotId = annot.id;
+        annotPopoverAnchorEl = anchorEl || findAnnotElementById(annot.id);
+
+        // 兼容旧标注：此前高亮/下划线把原文放在 contents 中，这里迁移到 highlightedText
+        const isMark = annot.type === "highlight" || annot.type === "underline";
+        if (isMark && !annot.highlightedText && annot.contents) {
+            annot.highlightedText = annot.contents;
+            annot.contents = "";
+            if (pdfLibAvailable && pdfLibDoc) {
+                try { updateAnnotationInPdf(pdfLibDoc, annot); } catch { /* ignore */ }
+            }
+        }
+        const quote = isMark ? String(annot.highlightedText || "") : "";
+        const tagged = findTagForColor(activeScheme, annot.color);
+        const activeHex = normalizeHexColor(rgbToHex(annot.color));
+        const panel = document.createElement("div");
+        panel.className = "syfe-pdf-popover";
+        panel.dataset.pdfPopover = "1";
+        panel.dataset.annotIdPopover = annot.id;
+        panel.innerHTML = `
+            <div class="syfe-pdf-popover__head">
+                <span class="syfe-pdf-popover__dot" data-pop-dot style="background:${escapeHTML(activeHex)}"></span>
+                <span class="syfe-pdf-popover__type">${escapeHTML(annotTypeTitle(annot))}</span>
+                <span class="syfe-pdf-popover__tag${tagged?.tag ? "" : " is-hidden"}" data-pop-tag style="color:${escapeHTML(tagged?.hex || activeHex)};border-color:${escapeHTML(tagged?.hex || activeHex)}">${escapeHTML(tagged?.tag || "")}</span>
+                <span class="syfe-pdf-popover__meta">${escapeHTML(annot.author || "User")} · ${escapeHTML(formatAnnotDate(annot.modifiedAt || annot.createdAt))}</span>
+                <button type="button" class="syfe-pdf-popover__close" data-pop-close title="关闭 (Esc)">✕</button>
+            </div>
+            ${quote ? `<div class="syfe-pdf-popover__quote-wrap">
+                <div class="syfe-pdf-popover__quote">“${escapeHTML(quote)}”</div>
+                <button type="button" class="syfe-pdf-popover__btn syfe-pdf-popover__copy" data-pop-copy-quote>复制原文</button>
+            </div>` : ""}
+            <div class="syfe-pdf-popover__body">
+                <textarea class="b3-text-field syfe-pdf-popover__textarea" data-pop-text rows="3" placeholder="添加批注或评论…"></textarea>
+                <div class="syfe-pdf-popover__colors" data-pop-colors>
+                    ${activeScheme.colors.map(color => {
+                        const hex = normalizeHexColor(color.hex);
+                        const tip = `${color.name}${color.tag ? ` · ${color.tag}` : ""}`;
+                        return `<button type="button" class="syfe-pdf-popover__swatch${hex === activeHex ? " is-selected" : ""}" data-pop-color="${escapeHTML(hex)}" title="${escapeHTML(tip)}" style="background:${escapeHTML(hex)}"></button>`;
+                    }).join("")}
+                </div>
+                <div class="syfe-pdf-popover__link-section">
+                    <div class="syfe-pdf-popover__link-label">关联笔记</div>
+                    <div class="syfe-pdf-popover__link-row">
+                        <input class="b3-text-field syfe-pdf-popover__link-input" data-pop-link-input type="text" spellcheck="false" placeholder="例如 /data/Notes/Summary.md" value="${escapeHTML(annot.linkedNote || "")}">
+                        <button type="button" class="b3-button b3-button--outline syfe-pdf-popover__btn" data-pop-link-action>${annot.linkedNote ? "打开笔记" : "创建笔记"}</button>
+                    </div>
+                </div>
+                <div class="syfe-pdf-popover__footer">
+                    <button type="button" class="syfe-pdf-popover__delete" data-pop-delete>删除标注</button>
+                </div>
+            </div>`;
+        document.body.appendChild(panel);
+        annotPopoverEl = panel;
+        const textarea = panel.querySelector("[data-pop-text]") as HTMLTextAreaElement;
+        const dotEl = panel.querySelector("[data-pop-dot]") as HTMLElement;
+        const tagEl = panel.querySelector("[data-pop-tag]") as HTMLElement;
+        const linkInput = panel.querySelector("[data-pop-link-input]") as HTMLInputElement;
+        const linkBtn = panel.querySelector("[data-pop-link-action]") as HTMLButtonElement;
+        let lastContents = annot.contents;
+        textarea.value = annot.contents;
+        const persistAnnotation = () => {
+            annot.modifiedAt = new Date().toISOString();
+            if (pdfLibAvailable && pdfLibDoc) {
+                try { updateAnnotationInPdf(pdfLibDoc, annot); } catch { /* ignore */ }
+            }
+            scheduleAutoSave();
+        };
+        panel.addEventListener("mousedown", e => e.stopPropagation());
+        panel.addEventListener("pointerdown", e => e.stopPropagation());
+        panel.querySelector("[data-pop-close]")?.addEventListener("click", e => {
+            e.stopPropagation();
+            closeAnnotPopover();
+        });
+        panel.querySelector("[data-pop-copy-quote]")?.addEventListener("click", e => {
+            e.stopPropagation();
+            const done = () => showMessage("已复制原文", 1600, "info");
+            const fail = () => showMessage("复制原文失败", 2200, "error");
+            try {
+                if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(quote).then(done, fail);
+                else fail();
+            } catch {
+                fail();
+            }
+        });
+        textarea.addEventListener("input", () => {
+            annot.contents = textarea.value;
+            persistAnnotation();
+        });
+        textarea.addEventListener("change", () => {
+            if (annot.contents !== lastContents) {
+                pushUndo({kind: "annot-modify", id: annot.id, beforeContents: lastContents, afterContents: annot.contents});
+                lastContents = annot.contents;
+            }
+        });
+        panel.querySelectorAll<HTMLElement>("[data-pop-color]").forEach(swatch => {
+            swatch.addEventListener("click", e => {
+                e.stopPropagation();
+                const hex = normalizeHexColor(swatch.dataset.popColor || "");
+                const beforeColor = [...annot.color] as [number, number, number];
+                const nextColor = hexToRgb(hex);
+                if (normalizeHexColor(rgbToHex(beforeColor)) === normalizeHexColor(rgbToHex(nextColor))) return;
+                annot.color = nextColor;
+                annot.modifiedAt = new Date().toISOString();
+                if (pdfLibAvailable && pdfLibDoc) {
+                    try { updateAnnotationInPdf(pdfLibDoc, annot); } catch { /* ignore */ }
+                }
+                pushUndo({
+                    kind: "annot-modify",
+                    id: annot.id,
+                    beforeContents: annot.contents,
+                    afterContents: annot.contents,
+                    beforeColor,
+                    afterColor: [...annot.color] as [number, number, number],
+                });
+                panel.querySelectorAll<HTMLElement>("[data-pop-color]").forEach(s => {
+                    s.classList.toggle("is-selected", s === swatch);
+                });
+                if (dotEl) dotEl.style.background = hex;
+                const nextTag = findTagForColor(activeScheme, nextColor);
+                if (tagEl) {
+                    tagEl.textContent = nextTag?.tag || "";
+                    tagEl.classList.toggle("is-hidden", !nextTag?.tag);
+                    tagEl.style.color = nextTag?.hex || hex;
+                    tagEl.style.borderColor = nextTag?.hex || hex;
+                }
+                refreshOverlayForPage(annot.pageIndex);
+                annotPopoverAnchorEl = findAnnotElementById(annot.id);
+                updateAnnotPopoverPosition();
+                updateToolbarState();
+                scheduleAutoSave();
+            });
+        });
+        linkInput.addEventListener("change", () => {
+            const val = linkInput.value.trim();
+            annot.linkedNote = val || undefined;
+            if (linkBtn) linkBtn.textContent = annot.linkedNote ? "打开笔记" : "创建笔记";
+            persistAnnotation();
+        });
+        linkBtn.addEventListener("click", async e => {
+            e.stopPropagation();
+            const linked = annot.linkedNote || linkInput.value.trim() || "";
+            if (linked) {
+                openMarkdownTab(plugin, linked);
+                closeAnnotPopover();
+                return;
+            }
+            try {
+                const pageNum = Math.max(1, Number(annot.pageIndex || 0) + 1);
+                const folder = joinPath(dirname(path), "Annotation Notes");
+                const suffix = String(annot.id || "annot").replace(/[^A-Za-z0-9]/g, "").slice(-6) || "annot";
+                const notePath = joinPath(folder, `Annotation - p${pageNum} ${suffix}.md`);
+                try { await mkdir(folder); } catch { /* 目录已存在时忽略 */ }
+                let exists = false;
+                try { await readTextFile(notePath); exists = true; } catch { exists = false; }
+                if (!exists) {
+                    const comment = String(annot.contents || "").trim();
+                    const lines = [
+                        "---",
+                        `page: ${pageNum}`,
+                        `annotation_id: "${String(annot.id).replace(/"/g, "\\\"")}"`,
+                        `date: ${new Date().toISOString()}`,
+                        "tags:",
+                        "  - pdf-note",
+                        `source: "${String(path).replace(/"/g, "\\\"")}"`,
+                        "---",
+                        "",
+                        `# Notes on Page ${pageNum}`,
+                        "",
+                        quote ? `> "${quote}"` : "",
+                        "",
+                        "## User Notes",
+                        "",
+                        comment,
+                        "",
+                    ];
+                    await writeFile(notePath, lines.join("\n"));
+                }
+                annot.linkedNote = notePath;
+                linkInput.value = notePath;
+                if (linkBtn) linkBtn.textContent = "打开笔记";
+                persistAnnotation();
+                try { (plugin as any)?.refreshFileTrees?.(); } catch { /* ignore */ }
+                showMessage(exists ? `已关联已有笔记：${basename(notePath)}` : `已创建关联笔记：${basename(notePath)}`, 2400, "info");
+                openMarkdownTab(plugin, notePath);
+                closeAnnotPopover();
+            } catch (err: any) {
+                showMessage(`创建关联笔记失败：${err?.message || String(err)}`, 3000, "error");
+            }
+        });
+        panel.querySelector("[data-pop-delete]")?.addEventListener("click", e => {
+            e.stopPropagation();
+            closeAnnotPopover();
+            eraseAnnotation(annot, autoSaveEnabled ? "已删除标注" : "已删除标注，点击「保存到 PDF」写回文件");
+        });
+        window.addEventListener("keydown", onAnnotPopoverKeyDown, true);
+        window.addEventListener("scroll", updateAnnotPopoverPosition, true);
+        window.addEventListener("resize", updateAnnotPopoverPosition);
+        updateAnnotPopoverPosition();
     };
 
     const scheduleAutoSave = (delay = 900) => {
@@ -1006,7 +1277,8 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             rect: [minX, minY, maxX, maxY],
             color: hexToRgb(colorHex),
             opacity: type === "highlight" ? 0.42 : 1,
-            contents: text,
+            contents: "",
+            highlightedText: text,
             quadPoints,
             strokeWidth: 1.5,
         });
@@ -1020,6 +1292,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             // 保留当前选中项，便于直接编辑/删除
         } else {
             selectedAnnotationId = null;
+            closeAnnotPopover();
             hideSelectionBar();
             try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
         }
@@ -1114,10 +1387,13 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         if (currentTool !== "select") return;
         if (!hit) return;
         const id = hit.dataset.annotId || "";
-        if (!annotations.some(a => a.id === id)) return;
+        const annot = annotations.find(a => a.id === id);
+        if (!annot) return;
         selectedAnnotationId = selectedAnnotationId === id ? null : id;
         refreshAllOverlays();
         updateToolbarState();
+        if (selectedAnnotationId === id) openAnnotPopover(annot, findAnnotElementById(id) || hit);
+        else closeAnnotPopover();
     };
 
     const finishDraw = (clientX: number, clientY: number) => {
@@ -1347,6 +1623,10 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     const onDocMouseDown = (e: MouseEvent) => {
         const target = e.target as Node | null;
         if (selectionBar && target && selectionBar.contains(target)) return;
+        if (annotPopoverEl && target && !annotPopoverEl.contains(target)
+            && !(target as HTMLElement)?.closest?.("[data-annot-id]")) {
+            closeAnnotPopover();
+        }
         hideSelectionBar();
     };
     document.addEventListener("mousedown", onDocMouseDown, true);
@@ -1355,6 +1635,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         lastSelection = {page: state.page || 1, text: ""};
         hideSelectionBar();
         closeAnnotEditor();
+        closeAnnotPopover();
         if (autoSaveTimer) {
             window.clearTimeout(autoSaveTimer);
             autoSaveTimer = 0;
@@ -2056,6 +2337,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     };
 
     const removeAnnotationById = (id: string) => {
+        if (annotPopoverAnnotId === id) closeAnnotPopover();
         const annot = annotations.find(a => a.id === id);
         if (!annot) return;
         if (pdfLibAvailable && pdfLibDoc) {
@@ -2069,10 +2351,12 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         updateToolbarState();
     };
 
-    const applyAnnotationContents = (id: string, contents: string) => {
+    const applyAnnotationState = (id: string, contents: string, color?: [number, number, number]) => {
         const annot = annotations.find(a => a.id === id);
         if (!annot) return;
         annot.contents = contents;
+        if (color) annot.color = [color[0], color[1], color[2]];
+        annot.modifiedAt = new Date().toISOString();
         if (pdfLibAvailable && pdfLibDoc) {
             try {
                 updateAnnotationInPdf(pdfLibDoc, annot);
@@ -2198,7 +2482,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         redoStack.push(action);
         if (action.kind === "annot-add") removeAnnotationById(action.annot.id);
         else if (action.kind === "annot-delete") restoreAnnotation(action.annot);
-        else if (action.kind === "annot-modify") applyAnnotationContents(action.id, action.beforeContents);
+        else if (action.kind === "annot-modify") applyAnnotationState(action.id, action.beforeContents, action.beforeColor);
         updateToolbarState();
         scheduleAutoSave();
         showMessage("已撤销标注修改", 1400, "info");
@@ -2234,7 +2518,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         undoStack.push(action);
         if (action.kind === "annot-add") restoreAnnotation(action.annot);
         else if (action.kind === "annot-delete") removeAnnotationById(action.annot.id);
-        else if (action.kind === "annot-modify") applyAnnotationContents(action.id, action.afterContents);
+        else if (action.kind === "annot-modify") applyAnnotationState(action.id, action.afterContents, action.afterColor);
         updateToolbarState();
         scheduleAutoSave();
         showMessage("已重做标注修改", 1400, "info");
