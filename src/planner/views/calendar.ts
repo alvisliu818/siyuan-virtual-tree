@@ -5,7 +5,7 @@
 // 月份/选中日的浏览状态存模块级变量 —— 同一会话内切走再切回来不丢位置。
 import {Dialog, showMessage} from "siyuan";
 import {ViewCtx} from "../context";
-import {getData, getHabits, getTasks, completeTask, getCheckin, getProject} from "../store";
+import {getData, getHabits, getTasks, completeTask, getCheckin, getProject, updateTask} from "../store";
 import {Countdown, DateKey, Task} from "../types";
 import {
     addDays,
@@ -19,7 +19,17 @@ import {
     weekdayOf,
 } from "../dates";
 import {escapeHTML} from "../ui-common";
-import {buildPlannerIcs, fmtHHMM, parseHHMM, taskSlotEnd, taskSlotStart} from "../task-time";
+import {
+    buildPlannerIcs,
+    buildTaskReschedulePatch,
+    buildTaskResizePatch,
+    fmtHHMM,
+    parseHHMM,
+    snapSlotMinute,
+    taskDropSlot,
+    taskSlotEnd,
+    taskSlotStart,
+} from "../task-time";
 import {openTaskDialog} from "../dialogs";
 import {defaultGistFilename, loadGistConfig, publishIcsToGist, saveGistConfig, verifyGistToken, type GistIcsConfig} from "../../utils/gist-ics";
 
@@ -107,11 +117,260 @@ function timeBlocksHTML(dayTasks: Task[], cfg: {HOUR_START: number; HOUR_END: nu
         const endLabel = t.endTime || formatMinuteOfDay(origE);
         const widthPct = 100 / cols;
         const leftPct = col * widthPct;
-        return `<div class="syfe-pl__wblock${t.status === "done" ? " is-done" : ""}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${leftPct.toFixed(3)}% + 2px);width:calc(${widthPct.toFixed(3)}% - 4px);right:auto;--blk:${escapeHTML(color)}" data-week-task="${escapeHTML(t.id)}" data-block-cols="${cols}" data-block-col="${col}" title="${escapeHTML(t.title)} ${escapeHTML(startLabel)}–${escapeHTML(endLabel)}">
+        return `<div class="syfe-pl__wblock${t.status === "done" ? " is-done" : ""}" draggable="true" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${leftPct.toFixed(3)}% + 2px);width:calc(${widthPct.toFixed(3)}% - 4px);right:auto;--blk:${escapeHTML(color)}" data-week-task="${escapeHTML(t.id)}" data-week-duration="${Math.max(15, Math.round(origE - origS))}" data-block-cols="${cols}" data-block-col="${col}" title="${escapeHTML(t.title)} ${escapeHTML(startLabel)}–${escapeHTML(endLabel)}（拖动改期，拖底边调整时长）">
             <span class="syfe-pl__wblk-time">${escapeHTML(startLabel)}–${escapeHTML(endLabel)}</span>
             <span class="syfe-pl__wblk-title">${escapeHTML(t.title)}</span>
+            <div class="syfe-pl__wresize" draggable="false" data-week-resize="${escapeHTML(t.id)}" title="拖动调整结束时间"></div>
         </div>`;
     }).join("");
+}
+
+interface WeekDragState {
+    taskId: string;
+    grabOffsetMin: number;
+    durationMin: number;
+}
+
+let weekDragState: WeekDragState | null = null;
+let suppressTimeGridClickUntil = 0;
+
+function clearWeekDropUI(root: ParentNode): void {
+    root.querySelectorAll(".syfe-pl__weeklane.is-drop-target").forEach(el => el.classList.remove("is-drop-target"));
+    root.querySelectorAll(".syfe-pl__wdroppreview").forEach(el => el.remove());
+    root.querySelectorAll(".syfe-pl__wblock.is-dragging, .syfe-pl__wchip.is-dragging").forEach(el => el.classList.remove("is-dragging"));
+}
+
+/** 点击时间网格空白处：按吸附后的时间预填并打开新建任务对话框 */
+function openSlotTaskDialog(ctx: ViewCtx, day: string, rawMinute: number): void {
+    const cfg = calConfig();
+    const step = 15;
+    const dayStart = cfg.HOUR_START * 60;
+    const dayEnd = cfg.HOUR_END * 60;
+    const maxStart = Math.max(dayStart, dayEnd - step);
+    let start = snapSlotMinute(rawMinute, step);
+    start = Math.max(dayStart, Math.min(maxStart, start));
+    const end = Math.min(dayEnd, start + 60);
+    openTaskDialog(ctx.plugin, undefined, () => renderCalendar(ctx), {
+        due: day,
+        scheduledTime: fmtHHMM(start),
+        endTime: fmtHHMM(end),
+        estimatedMinutes: Math.max(5, end - start),
+    });
+}
+
+/** 周/日视图共用：时间网格拖拽改期、拖底边调时长、点击空档新建、全天任务拖入安排时段 */
+function attachTimeGridInteractions(ctx: ViewCtx, section: HTMLElement): void {
+    // 拖拽缩放手柄不应触发打开任务对话框
+    section.addEventListener("click", (ev) => {
+        const target = ev.target as HTMLElement;
+        if (target?.closest?.("[data-week-resize]")) {
+            ev.preventDefault();
+            ev.stopPropagation();
+        }
+    }, true);
+
+    const hitLane = (target: HTMLElement): {lane: HTMLElement; day: string} | null => {
+        const lane = target?.closest?.(".syfe-pl__weeklane") as HTMLElement | null;
+        if (!lane) return null;
+        const col = lane.closest("[data-week-col-day]") as HTMLElement | null;
+        const day = col?.dataset.weekColDay;
+        return day ? {lane, day} : null;
+    };
+
+    section.addEventListener("click", (ev) => {
+        if (Date.now() < suppressTimeGridClickUntil) return;
+        const target = ev.target as HTMLElement;
+        if (!target || target.closest("[data-week-task]") || target.closest("[data-cal-act]") || target.closest("[data-cal-mode]")) return;
+        const hit = hitLane(target);
+        if (!hit) return;
+        const cfg = calConfig();
+        const rect = hit.lane.getBoundingClientRect();
+        const rawMinute = cfg.HOUR_START * 60 + ((ev.clientY - rect.top) / cfg.PX_PER_HOUR) * 60;
+        openSlotTaskDialog(ctx, hit.day, rawMinute);
+    });
+
+    section.addEventListener("dragstart", (ev) => {
+        const target = ev.target as HTMLElement;
+        if (!target || target.closest("[data-week-resize]")) {
+            ev.preventDefault();
+            return;
+        }
+        const taskEl = target.closest("[data-week-task]") as HTMLElement | null;
+        const taskId = taskEl?.dataset.weekTask;
+        if (!taskEl || !taskId) return;
+        const task = getTasks().find(t => t.id === taskId);
+        if (!task) {
+            ev.preventDefault();
+            return;
+        }
+        const cfg = calConfig();
+        let grabOffsetMin = 0;
+        let durationMin = task.estimatedMinutes && task.estimatedMinutes > 0 ? task.estimatedMinutes : 60;
+        if (taskEl.classList.contains("syfe-pl__wblock")) {
+            const rect = taskEl.getBoundingClientRect();
+            const y = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+            grabOffsetMin = (y / cfg.PX_PER_HOUR) * 60;
+            const s = taskSlotStart(task);
+            const e = taskSlotEnd(task);
+            if (s !== null && e !== null && e > s) durationMin = e - s;
+        }
+        weekDragState = {taskId, grabOffsetMin, durationMin};
+        taskEl.classList.add("is-dragging");
+        if (ev.dataTransfer) {
+            ev.dataTransfer.effectAllowed = "move";
+            try {
+                ev.dataTransfer.setData("text/plain", taskId);
+            } catch {
+                // 部分环境不允许写 DataTransfer，状态已保存在 weekDragState
+            }
+        }
+    });
+
+    section.addEventListener("dragover", (ev) => {
+        if (!weekDragState) return;
+        const hit = hitLane(ev.target as HTMLElement);
+        if (!hit) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+        const cfg = calConfig();
+        const rect = hit.lane.getBoundingClientRect();
+        const rawMinute = cfg.HOUR_START * 60 + ((ev.clientY - rect.top) / cfg.PX_PER_HOUR) * 60;
+        const slot = taskDropSlot({estimatedMinutes: weekDragState.durationMin}, rawMinute, {
+            dayStartMin: cfg.HOUR_START * 60,
+            dayEndMin: cfg.HOUR_END * 60,
+            durationMin: weekDragState.durationMin,
+            grabOffsetMin: weekDragState.grabOffsetMin,
+            step: 15,
+        });
+        section.querySelectorAll(".syfe-pl__weeklane.is-drop-target").forEach(l => {
+            if (l !== hit.lane) l.classList.remove("is-drop-target");
+        });
+        section.querySelectorAll(".syfe-pl__wdroppreview").forEach(el => {
+            if (el.parentElement !== hit.lane) el.remove();
+        });
+        hit.lane.classList.add("is-drop-target");
+        let preview = hit.lane.querySelector(".syfe-pl__wdroppreview") as HTMLElement | null;
+        if (!preview) {
+            preview = document.createElement("div");
+            preview.className = "syfe-pl__wdroppreview";
+            hit.lane.appendChild(preview);
+        }
+        preview.style.top = `${((slot.startMin - cfg.HOUR_START * 60) / 60 * cfg.PX_PER_HOUR).toFixed(1)}px`;
+        preview.style.height = `${Math.max(18, ((slot.endMin - slot.startMin) / 60 * cfg.PX_PER_HOUR)).toFixed(1)}px`;
+        preview.textContent = `${fmtHHMM(slot.startMin)}–${fmtHHMM(slot.endMin)}`;
+        preview.dataset.dropDay = hit.day;
+        preview.dataset.dropStart = fmtHHMM(slot.startMin);
+        preview.dataset.dropEnd = fmtHHMM(slot.endMin);
+    });
+
+    section.addEventListener("dragleave", (ev) => {
+        if (!weekDragState) return;
+        const target = ev.target as HTMLElement;
+        const lane = target?.closest?.(".syfe-pl__weeklane") as HTMLElement | null;
+        if (!lane) return;
+        const rel = ev.relatedTarget as Node | null;
+        if (rel && lane.contains(rel)) return;
+        lane.classList.remove("is-drop-target");
+        lane.querySelectorAll(".syfe-pl__wdroppreview").forEach(el => el.remove());
+    });
+
+    section.addEventListener("drop", (ev) => {
+        if (!weekDragState) return;
+        const hit = hitLane(ev.target as HTMLElement);
+        if (!hit) return;
+        ev.preventDefault();
+        const drag = weekDragState;
+        weekDragState = null;
+        clearWeekDropUI(section);
+        const task = getTasks().find(t => t.id === drag.taskId);
+        if (!task) return;
+        const cfg = calConfig();
+        const rect = hit.lane.getBoundingClientRect();
+        const rawMinute = cfg.HOUR_START * 60 + ((ev.clientY - rect.top) / cfg.PX_PER_HOUR) * 60;
+        const slot = taskDropSlot(task, rawMinute, {
+            dayStartMin: cfg.HOUR_START * 60,
+            dayEndMin: cfg.HOUR_END * 60,
+            durationMin: drag.durationMin,
+            grabOffsetMin: drag.grabOffsetMin,
+            step: 15,
+        });
+        suppressTimeGridClickUntil = Date.now() + 300;
+        updateTask(ctx.plugin, task.id, buildTaskReschedulePatch(task, hit.day, slot.startMin, slot.endMin));
+        renderCalendar(ctx);
+    });
+
+    section.addEventListener("dragend", () => {
+        weekDragState = null;
+        clearWeekDropUI(section);
+        suppressTimeGridClickUntil = Date.now() + 250;
+    });
+
+    section.addEventListener("pointerdown", (ev) => {
+        const target = ev.target as HTMLElement;
+        const handle = target?.closest?.("[data-week-resize]") as HTMLElement | null;
+        if (!handle) return;
+        const block = handle.closest("[data-week-task]") as HTMLElement | null;
+        const taskId = block?.dataset.weekTask;
+        if (!block || !taskId) return;
+        const task = getTasks().find(t => t.id === taskId);
+        const startMin = task ? taskSlotStart(task) : null;
+        if (!task || startMin === null) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        suppressTimeGridClickUntil = Date.now() + 400;
+        const cfg = calConfig();
+        const visualStart = Math.max(startMin, cfg.HOUR_START * 60);
+        const origEndRaw = taskSlotEnd(task) ?? startMin + 60;
+        const origEnd = Math.max(visualStart + 15, Math.min(cfg.HOUR_END * 60, origEndRaw));
+        const startY = ev.clientY;
+        const timeEl = block.querySelector(".syfe-pl__wblk-time") as HTMLElement | null;
+        let curEnd = origEnd;
+        block.classList.add("is-resizing");
+        try {
+            handle.setPointerCapture(ev.pointerId);
+        } catch {
+            // 合成 PointerEvent 可能没有活动指针，window 监听仍可完成缩放
+        }
+        const onMove = (me: PointerEvent) => {
+            const deltaMin = ((me.clientY - startY) / cfg.PX_PER_HOUR) * 60;
+            let end = snapSlotMinute(origEnd + deltaMin, 15);
+            end = Math.max(visualStart + 15, Math.min(cfg.HOUR_END * 60, end));
+            curEnd = end;
+            const visualHeight = Math.max(24, ((end - visualStart) / 60) * cfg.PX_PER_HOUR);
+            block.style.height = `${visualHeight.toFixed(1)}px`;
+            if (timeEl) timeEl.textContent = `${fmtHHMM(startMin)}–${fmtHHMM(end)}`;
+        };
+        const onUp = () => finish(true);
+        const onCancel = () => finish(false);
+        const finish = (commit: boolean) => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onCancel);
+            block.classList.remove("is-resizing");
+            try {
+                handle.releasePointerCapture(ev.pointerId);
+            } catch {
+                // 忽略未捕获的合成指针
+            }
+            if (commit && curEnd !== origEnd) {
+                suppressTimeGridClickUntil = Date.now() + 300;
+                const patch = buildTaskResizePatch(startMin, curEnd, 15);
+                if (patch) {
+                    updateTask(ctx.plugin, task.id, patch);
+                    renderCalendar(ctx);
+                }
+            } else {
+                const e = taskSlotEnd(task) ?? startMin + 60;
+                const visualEnd = Math.max(visualStart + 15, Math.min(cfg.HOUR_END * 60, e));
+                const visualHeight = Math.max(24, ((visualEnd - visualStart) / 60) * cfg.PX_PER_HOUR);
+                block.style.height = `${visualHeight.toFixed(1)}px`;
+                if (timeEl) timeEl.textContent = `${task.scheduledTime || fmtHHMM(startMin)}–${task.endTime || fmtHHMM(e)}`;
+            }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onCancel);
+    });
 }
 
 export function renderCalendar(ctx: ViewCtx): void {
@@ -370,9 +629,9 @@ function renderWeekView(ctx: ViewCtx, weekStart: number): void {
         const cds = countdowns.filter(cd => cd.date === day
             || (cd.repeatYearly && parseKey(cd.date).getMonth() === parseKey(day).getMonth() && parseKey(cd.date).getDate() === parseKey(day).getDate()));
         const allDay = `${cds.map(cd => `<div class="syfe-pl__wchip is-cd" title="${escapeHTML(cd.title)}">📌 ${escapeHTML(cd.title)}</div>`).join("")}
-            ${untimed.slice(0, 4).map(t => `<div class="syfe-pl__wchip${t.status === "done" ? " is-done" : ""}" data-week-task="${escapeHTML(t.id)}">${escapeHTML(t.title)}</div>`).join("")}
+            ${untimed.slice(0, 4).map(t => `<div class="syfe-pl__wchip${t.status === "done" ? " is-done" : ""}" draggable="true" data-week-untimed="1" data-week-task="${escapeHTML(t.id)}" title="${escapeHTML(t.title)}（拖到时间网格安排时段）">${escapeHTML(t.title)}</div>`).join("")}
             ${untimed.length > 4 ? `<div class="syfe-pl__small">+${untimed.length - 4} 项</div>` : ""}`;
-        return `<div class="syfe-pl__weekcol${isToday(day) ? " is-today" : ""}${day === selectedDay ? " is-selected" : ""}">
+        return `<div class="syfe-pl__weekcol${isToday(day) ? " is-today" : ""}${day === selectedDay ? " is-selected" : ""}" data-week-col-day="${day}">
             <div class="syfe-pl__weekhead" data-week-day="${day}">
                 <span>${WEEKDAY_LABELS_SUN_FIRST[weekdayOf(day)]}</span><b>${Number(day.slice(8, 10))}</b>
             </div>
@@ -405,11 +664,12 @@ function renderWeekView(ctx: ViewCtx, weekStart: number): void {
                 </div>
                 <div class="syfe-pl__weekcols" data-week-cols="${days.length}" style="grid-template-columns:repeat(${days.length}, minmax(112px, 1fr));min-width:${days.length * 113}px">${colsHTML}</div>
             </div>
-            <div class="syfe-pl__small syfe-pl__weekhint">点击时间块编辑任务；重叠日程自动分列并排显示；没有计划时段的任务显示在日期下方；显示 ${String(HOUR_START).padStart(2, "0")}:00–${String(HOUR_END).padStart(2, "0")}:00 时段。</div>
+            <div class="syfe-pl__small syfe-pl__weekhint">点击空白时段按该时间新建任务；拖动时间块改期，拖动块底边调整时长，拖动全天任务到时间网格安排时段；点击时间块编辑任务；重叠日程自动分列并排显示；没有计划时段的任务显示在日期下方；显示 ${String(HOUR_START).padStart(2, "0")}:00–${String(HOUR_END).padStart(2, "0")}:00 时段。</div>
         </div>`;
 
     const section = container.querySelector("#syfe-pl-calendar") as HTMLElement;
     section.addEventListener("click", (ev) => {
+        if (Date.now() < suppressTimeGridClickUntil) return;
         const target = ev.target as HTMLElement;
         const act = (target.closest("[data-cal-act]") as HTMLElement | null)?.dataset.calAct;
         if (act === "prev" || act === "next") {
@@ -454,6 +714,7 @@ function renderWeekView(ctx: ViewCtx, weekStart: number): void {
             renderCalendar(ctx);
         }
     });
+    attachTimeGridInteractions(ctx, section);
 }
 
 // ==== 日视图（单日时间块） ====
@@ -473,7 +734,7 @@ function renderDayView(ctx: ViewCtx): void {
     const blocks = timeBlocksHTML(timed, cfg);
 
     const allDay = `${cds.map(cd => `<div class="syfe-pl__wchip is-cd" title="${escapeHTML(cd.title)}">📌 ${escapeHTML(cd.title)}</div>`).join("")}
-        ${untimed.slice(0, 6).map(t => `<div class="syfe-pl__wchip${t.status === "done" ? " is-done" : ""}" data-week-task="${escapeHTML(t.id)}">${escapeHTML(t.title)}</div>`).join("")}
+        ${untimed.slice(0, 6).map(t => `<div class="syfe-pl__wchip${t.status === "done" ? " is-done" : ""}" draggable="true" data-week-untimed="1" data-week-task="${escapeHTML(t.id)}" title="${escapeHTML(t.title)}（拖到时间网格安排时段）">${escapeHTML(t.title)}</div>`).join("")}
         ${untimed.length > 6 ? `<div class="syfe-pl__small">+${untimed.length - 6} 项</div>` : ""}`;
     const timeLabels = Array.from({length: hours + 1}, (_, i) => `<div class="syfe-pl__weekhour" style="height:${PX_PER_HOUR}px">${String(HOUR_START + i).padStart(2, "0")}:00</div>`).join("");
 
@@ -498,7 +759,7 @@ function renderDayView(ctx: ViewCtx): void {
                     ${timeLabels}
                 </div>
                 <div class="syfe-pl__weekcols syfe-pl__weekcols--day">
-                    <div class="syfe-pl__weekcol${isToday(day) ? " is-today" : ""}">
+                    <div class="syfe-pl__weekcol${isToday(day) ? " is-today" : ""}" data-week-col-day="${day}">
                         <div class="syfe-pl__weekhead">
                             <span>周${WEEKDAY_LABELS_SUN_FIRST[weekdayOf(day)]}</span><b>${Number(day.slice(8, 10))}</b>
                         </div>
@@ -508,11 +769,12 @@ function renderDayView(ctx: ViewCtx): void {
                 </div>
             </div>
             <div class="syfe-pl__cal-detail" id="syfe-pl-cal-detail"></div>
-            <div class="syfe-pl__small syfe-pl__weekhint">点击时间块编辑任务；重叠日程自动分列并排显示；下方汇总当天习惯打卡与专注时长。显示 ${String(HOUR_START).padStart(2, "0")}:00–${String(HOUR_END).padStart(2, "0")}:00 时段。</div>
+            <div class="syfe-pl__small syfe-pl__weekhint">点击空白时段按该时间新建任务；拖动时间块改期，拖动块底边调整时长，拖动全天任务到时间网格安排时段；点击时间块编辑任务；重叠日程自动分列并排显示；下方汇总当天习惯打卡与专注时长。显示 ${String(HOUR_START).padStart(2, "0")}:00–${String(HOUR_END).padStart(2, "0")}:00 时段。</div>
         </div>`;
 
     const section = container.querySelector("#syfe-pl-calendar") as HTMLElement;
     section.addEventListener("click", (ev) => {
+        if (Date.now() < suppressTimeGridClickUntil) return;
         const target = ev.target as HTMLElement;
         const act = (target.closest("[data-cal-act]") as HTMLElement | null)?.dataset.calAct;
         if (act === "prev" || act === "next") {
@@ -551,6 +813,7 @@ function renderDayView(ctx: ViewCtx): void {
             if (task) openTaskDialog(plugin, task, () => renderCalendar(ctx));
         }
     });
+    attachTimeGridInteractions(ctx, section);
     renderDayDetail(plugin, section.querySelector("#syfe-pl-cal-detail") as HTMLElement, day);
 }
 

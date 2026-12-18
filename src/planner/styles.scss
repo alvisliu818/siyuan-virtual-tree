@@ -4238,6 +4238,19 @@
 .syfe-pl__loglist { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto; }
 .syfe-pl__logrow { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-bottom: 1px solid var(--b3-border-color); font-size: 12px; }
 .syfe-pl__logrow:last-child { border-bottom: none; }
+/* 0.6.180 时间日志每日柱状图与按日分组（Momentum TimeLogsModal / BarChart） */
+.syfe-pl__logchart { display: flex; flex-direction: column; gap: 6px; padding: 4px 2px 8px; }
+.syfe-pl__logchart-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 12px; font-weight: 600; }
+.syfe-pl__logchart-bars { display: flex; align-items: flex-end; gap: 4px; height: 84px; padding: 6px 4px 0; border-bottom: 1px solid var(--b3-border-color); box-sizing: border-box; }
+.syfe-pl__logbar { flex: 1 1 0; min-width: 6px; max-width: 34px; height: 100%; display: flex; align-items: flex-end; }
+.syfe-pl__logbar-fill { width: 100%; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 72%, transparent); transition: height 0.18s ease; }
+.syfe-pl__logbar:hover .syfe-pl__logbar-fill { background: var(--b3-theme-primary, #4c8bff); }
+.syfe-pl__logchart-axis { display: flex; gap: 4px; padding: 0 4px; font-size: 9px; opacity: 0.6; font-variant-numeric: tabular-nums; }
+.syfe-pl__logchart-axis span { flex: 1 1 0; min-width: 6px; max-width: 34px; text-align: center; overflow: hidden; white-space: nowrap; }
+.syfe-pl__logday { display: flex; flex-direction: column; }
+.syfe-pl__logday + .syfe-pl__logday { border-top: 1px solid var(--b3-border-color); margin-top: 2px; padding-top: 2px; }
+.syfe-pl__logday-head { display: flex; align-items: baseline; gap: 8px; padding: 4px 6px 2px; font-size: 12px; }
+.syfe-pl__logday-head .syfe-pl__small { opacity: 0.65; font-weight: 400; }
 
 /* 项目管理对话框 */
 .syfe-proj__list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
@@ -4322,6 +4335,21 @@
 .syfe-pl__wblk-time { opacity: 0.7; font-variant-numeric: tabular-nums; }
 .syfe-pl__wblk-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .syfe-pl__weekhint { margin-top: 6px; opacity: 0.65; }
+
+/* 0.6.180 日历时间网格拖拽改期 / 拖底边调整时长 / 点击空档新建 */
+.syfe-pl__weeklane { cursor: copy; }
+.syfe-pl__wblock { user-select: none; touch-action: none; }
+.syfe-pl__wblock[draggable="true"] { cursor: grab; }
+.syfe-pl__wblock.is-dragging,
+.syfe-pl__wchip.is-dragging { opacity: 0.4; }
+.syfe-pl__wchip[draggable="true"] { cursor: grab; }
+.syfe-pl__wresize { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; cursor: ns-resize; touch-action: none; }
+.syfe-pl__wresize::after { content: ""; position: absolute; left: 50%; bottom: 2px; width: 20px; height: 2px; margin-left: -10px; border-radius: 1px; background: var(--blk, #4c8bff); opacity: 0; transition: opacity 0.12s; }
+.syfe-pl__wblock:hover .syfe-pl__wresize::after,
+.syfe-pl__wblock.is-resizing .syfe-pl__wresize::after { opacity: 0.65; }
+.syfe-pl__wblock.is-resizing { z-index: 5; opacity: 0.92; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18); }
+.syfe-pl__weeklane.is-drop-target { background: color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 6%, transparent); border-radius: 4px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 35%, transparent); }
+.syfe-pl__wdroppreview { position: absolute; left: 3px; right: 3px; box-sizing: border-box; border: 1px dashed var(--b3-theme-primary, #4c8bff); border-radius: 4px; background: color-mix(in srgb, var(--b3-theme-primary, #4c8bff) 15%, transparent); color: var(--b3-theme-primary, #4c8bff); font-size: 10px; font-weight: 600; padding: 1px 4px; pointer-events: none; z-index: 4; overflow: hidden; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* 日视图与日程列表（Hearth Calendar day/list） */
 .syfe-pl__weekcols--day { grid-template-columns: minmax(240px, 1fr); min-width: 0; }

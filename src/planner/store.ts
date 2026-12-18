@@ -1561,6 +1561,13 @@ export function deleteTimeLog(p: IPlannerPlugin, id: string): void {
     }, {kind: "time-log-delete", id});
 }
 
+export function clearTimeLogs(p: IPlannerPlugin): void {
+    if (!cached.timeLogs.length) return;
+    mutate(() => {
+        cached.timeLogs = [];
+    }, {kind: "time-log-clear", id: "all"});
+}
+
 export function getActiveTaskTimer(): ActiveTaskTimer | null {
     return cached.activeTaskTimer;
 }
