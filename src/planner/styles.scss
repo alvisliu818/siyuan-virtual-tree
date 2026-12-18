@@ -4867,3 +4867,62 @@
     border: 1px solid var(--b3-border-color);
     background: var(--b3-theme-background);
 }
+
+/* 今日执行概览（Momentum DailyOverview 按功能并入） */
+.syfe-pl__do { display: flex; flex-direction: column; gap: 10px; }
+.syfe-pl__do-actions { display: flex; gap: 6px; align-items: center; }
+.syfe-pl__do-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.syfe-pl__do-stat {
+    display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--b3-border-color); background: var(--b3-theme-background); min-width: 0;
+}
+.syfe-pl__do-stat b { font-size: 20px; line-height: 1.1; font-weight: 700; }
+.syfe-pl__do-stat span { font-size: 11px; opacity: .72; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.syfe-pl__do-stat.is-danger b { color: var(--b3-theme-error, #f06565); }
+.syfe-pl__do-stat.is-warn b { color: #d98200; }
+.syfe-pl__do-stat.is-ok b { color: var(--b3-font-color4, #3dd68c); }
+.syfe-pl__do-plan {
+    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-background);
+}
+.syfe-pl__do-plantop { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; opacity: .82; margin-bottom: 6px; }
+.syfe-pl__do-plantop strong { color: var(--b3-theme-on-background); font-weight: 600; }
+.syfe-pl__do-progress { height: 6px; border-radius: 999px; overflow: hidden; background: var(--b3-border-color); }
+.syfe-pl__do-progress span { display: block; height: 100%; border-radius: inherit; background: var(--b3-theme-primary, #4285f4); transition: width .2s ease; }
+.syfe-pl__do-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.syfe-pl__do-panel, .syfe-pl__do-projects {
+    border: 1px solid var(--b3-border-color); border-radius: 8px; padding: 8px 10px;
+    background: var(--b3-theme-background); min-width: 0;
+}
+.syfe-pl__do-panelhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.syfe-pl__do-panelhead h4 { margin: 0; font-size: 12px; line-height: 1.2; font-weight: 600; }
+.syfe-pl__do-panelhead span {
+    font-size: 11px; opacity: .75; border: 1px solid var(--b3-border-color); border-radius: 999px; padding: 1px 7px;
+}
+.syfe-pl__do-list, .syfe-pl__do-projectlist { display: flex; flex-direction: column; gap: 4px; }
+.syfe-pl__do-task {
+    display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; align-items: center; gap: 8px;
+    padding: 5px 7px; border-radius: 6px; border: 1px solid transparent; background: var(--b3-theme-surface, var(--b3-theme-background)); cursor: pointer;
+}
+.syfe-pl__do-task:hover { border-color: var(--b3-border-color); }
+.syfe-pl__do-task.is-danger { border-color: color-mix(in srgb, #f06565 35%, transparent); }
+.syfe-pl__do-task.is-warn { border-color: color-mix(in srgb, #f5a623 35%, transparent); }
+.syfe-pl__do-time { font-size: 11px; opacity: .68; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.syfe-pl__do-title { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.syfe-pl__do-status { font-size: 11px; opacity: .68; white-space: nowrap; }
+.syfe-pl__do-empty { min-height: 30px; display: flex; align-items: center; font-size: 12px; opacity: .62; }
+.syfe-pl__do-projects { margin-top: 2px; }
+.syfe-pl__do-project {
+    display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto; align-items: center; gap: 8px;
+    padding: 5px 7px; border-radius: 6px; background: var(--b3-theme-surface, var(--b3-theme-background));
+}
+.syfe-pl__do-dot { width: 8px; height: 8px; border-radius: 50%; }
+.syfe-pl__do-projectname { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.syfe-pl__do-projectcount, .syfe-pl__do-projectoverdue { font-size: 11px; opacity: .72; white-space: nowrap; }
+.syfe-pl__do-projectoverdue { color: var(--b3-theme-error, #f06565); opacity: .95; }
+@media (max-width: 760px) {
+    .syfe-pl__do-stats, .syfe-pl__do-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 520px) {
+    .syfe-pl__do-stats, .syfe-pl__do-grid { grid-template-columns: 1fr; }
+}

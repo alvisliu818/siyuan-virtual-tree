@@ -2884,6 +2884,13 @@ export interface ThreeWaySyncOptions {
     maxFileBytes?: number;
     /** 计划预览后用户对冲突/云端已删除文件的逐项选择(path → choice) */
     choices?: Record<string, SyncPlanChoice>;
+    /**
+     * 任务级冲突策略（Google Drive 同步等使用；逐项 choices 优先）：
+     * keep-both = 保留两者（双侧旧版留副本，默认）；local-wins = 本机胜；
+     * remote-wins = 云端胜；newer-wins = mtime 较新一侧胜。无论胜负，输的一侧仍会留冲突副本。
+     * 两侧改到不同行时仍先尝试自动三方合并，失败后才按策略裁决。
+     */
+    conflictStrategy?: "keep-both" | "local-wins" | "remote-wins" | "newer-wins";
     /** 取消信号:每个条目开始前检查,已开始的单个文件传输会跑完 */
     signal?: AbortSignal;
     /** 云端删除成功后回调(rel, 远端对象 id):OneDrive 用来记录回收站恢复线索 */
@@ -4082,7 +4089,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             continue;
         }
         // 两侧都改(或改的一侧不允许该方向)
-        const conflictChoice = choices?.[rel];
+        const explicitChoice = choices?.[rel];
+        const strategy = opts.conflictStrategy || "keep-both";
+        const strategyChoice: SyncPlanChoice | undefined = explicitChoice
+            ? undefined
+            : strategy === "local-wins" ? "keepLocal"
+                : strategy === "remote-wins" ? "keepRemote"
+                    : strategy === "newer-wins" ? ((l.mtimeMs || 0) >= (r.mtimeMs || 0) ? "keepLocal" : "keepRemote")
+                        : undefined;
+        const conflictChoice = explicitChoice ?? strategyChoice;
         // 首次同步(没有基线)且两侧都有这个文件:先证一遍是不是同一份内容。
         // 能证明一致就只补基线、不搬文件也不报冲突——真实场景里绝大多数是
         // 「以前同步过但基线丢了」(换设备、清理过基线),不该被当成冲突。
@@ -4145,8 +4160,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 ...(l.hash ? {localHash: l.hash} : {}), ...(r.hash ? {remoteHash: r.hash} : {})});
             continue;
         }
-        // 两侧都改:先尝试非重叠文本自动合并;失败再走人工冲突。
-        if (!conflictChoice) {
+        // 两侧都改:先尝试非重叠文本自动合并;失败再按逐项选择/任务级冲突策略裁决。
+        if (!explicitChoice) {
             try {
                 if (await tryAutoMerge(rel, l, r)) continue;
             } catch (e) {
