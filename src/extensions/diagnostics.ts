@@ -11,6 +11,12 @@ import {getRoots} from "../mount-tree";
 import {getLinkIndex} from "../utils/wikilink";
 import {getVersionStats} from "../version-control/file-versions";
 import {getRecentEntries} from "../recent-files";
+import {
+    getUnifiedIndexStatus,
+    rebuildUnifiedIndex,
+    syncUnifiedIndex,
+    indexCurrentEditorFile,
+} from "../utils/index-manager";
 
 interface LogEntry {
     time: number;
@@ -339,6 +345,14 @@ export async function collectDiagnostics(plugin: Plugin): Promise<string> {
     return lines.join("\n");
 }
 
+function escapeHtml(s: unknown): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function escapeAttr(s: unknown): string {
+    return escapeHtml(s).replace(/'/g, "&#39;");
+}
+
 function renderRuntimeCards(host: HTMLElement, snap: RuntimeSnapshot): void {
     const mem = snap.memory;
     const pct = mem.usedBytes && mem.limitBytes ? mem.usedBytes / mem.limitBytes : 0;
@@ -399,8 +413,17 @@ export function openDiagnosticsDialog(plugin: Plugin): void {
     const dialog = new Dialog({
         title: "运行情况 · 插件诊断",
         content: `<div class="b3-dialog__content syfe-diag">
-            <div class="syfe-diag__hint">汇总运行时长、内存、错误/警告、挂载树、双链索引、本地版本与最近使用；可复制运行摘要或完整 Markdown 报告反馈问题。只读，不写任何数据。</div>
+            <div class="syfe-diag__hint">汇总运行时长、内存、错误/警告、挂载树、双链索引、本地版本与最近使用；下方可管理统一搜索索引（状态、增量补索引、重建、索引当前文件）。可复制运行摘要或完整 Markdown 报告反馈问题。</div>
             <div class="syfe-diag__rtgrid" id="syfe-diag-rtgrid"></div>
+            <div class="syfe-diag__section-title">统一搜索索引管理</div>
+            <div class="syfe-diag__rtgrid" id="syfe-diag-idxgrid"></div>
+            <div class="syfe-diag__actions">
+                <button class="b3-button b3-button--outline" id="syfe-idx-refresh">刷新索引状态</button>
+                <button class="b3-button b3-button--outline" id="syfe-idx-sync">增量补索引</button>
+                <button class="b3-button b3-button--outline" id="syfe-idx-rebuild">重建索引</button>
+                <button class="b3-button b3-button--outline" id="syfe-idx-current">索引当前文件</button>
+                <span class="syfe-diag__status" id="syfe-diag-idxstatus"></span>
+            </div>
             <div class="syfe-diag__actions">
                 <button class="b3-button b3-button--outline" id="syfe-diag-refresh">刷新状态</button>
                 <button class="b3-button b3-button--text" id="syfe-diag-summary">复制运行摘要</button>
@@ -411,11 +434,86 @@ export function openDiagnosticsDialog(plugin: Plugin): void {
             <textarea class="b3-text-field syfe-diag__text" id="syfe-diag-text" spellcheck="false" readonly></textarea>
         </div>`,
         width: "900px",
-        height: "680px",
+        height: "760px",
     });
     const gridEl = dialog.element.querySelector("#syfe-diag-rtgrid") as HTMLElement;
+    const idxGridEl = dialog.element.querySelector("#syfe-diag-idxgrid") as HTMLElement;
+    const idxStatusEl = dialog.element.querySelector("#syfe-diag-idxstatus") as HTMLElement;
     const textEl = dialog.element.querySelector("#syfe-diag-text") as HTMLTextAreaElement;
     const statusEl = dialog.element.querySelector("#syfe-diag-status") as HTMLElement;
+    let idxPollTimer: number | undefined;
+    const dialogAlive = (): boolean => {
+        try { return !!dialog.element && dialog.element.isConnected; } catch { return false; }
+    };
+    const renderIndexStatus = (st: any) => {
+        if (!st) {
+            idxGridEl.innerHTML = `<div class="syfe-diag__rtcard is-warn"><div class="syfe-diag__rtlabel">统一搜索索引</div><div class="syfe-diag__rtvalue">—</div><div class="syfe-diag__rtmeta">暂无状态</div></div>`;
+            return;
+        }
+        const ok = st.ok !== false && st.supported !== false;
+        const cards: Array<{label: string; value: string; meta: string; level?: "ok" | "warn" | "bad"}> = [
+            {
+                label: "SQLite FTS5",
+                value: st.supported === false ? "不可用" : (st.building ? "构建中" : "可用"),
+                meta: st.supported === false ? "当前环境无 node:sqlite" : (st.building ? `阶段：${st.phase || "处理中"}` : `阶段：${st.phase || "idle"}`),
+                level: st.supported === false || st.error ? "bad" : (st.building ? "warn" : "ok"),
+            },
+            {
+                label: "构建进度",
+                value: `${Number(st.indexed) || 0} / ${Number(st.total) || 0}`,
+                meta: st.truncated ? "已达扫描上限，结果已截断" : "已处理 / 本次扫描文件",
+                level: st.truncated ? "warn" : "ok",
+            },
+            {
+                label: "已索引文件",
+                value: `${Number(st.filesCount) || 0} 个`,
+                meta: "files 表元数据条目",
+            },
+            {
+                label: "已提取正文",
+                value: `${Number(st.docsCount) || 0} 个`,
+                meta: `可读文件 ${Number(st.readableCount) || 0} 个`,
+            },
+            {
+                label: "文件标签",
+                value: `${Number(st.tagsCount) || 0} 个`,
+                meta: "来自 frontmatter tags 与 #标签",
+            },
+            {
+                label: "最近同步",
+                value: st.lastSync ? fmtTime(Number(st.lastSync)) : "尚未同步",
+                meta: st.error ? `错误：${st.error}` : `${Array.isArray(st.roots) ? st.roots.length : 0} 个扫描根`,
+                level: st.error ? "bad" : "ok",
+            },
+        ];
+        idxGridEl.innerHTML = cards.map(c => `
+            <div class="syfe-diag__rtcard is-${c.level || "ok"}">
+                <div class="syfe-diag__rtlabel">${escapeHtml(c.label)}</div>
+                <div class="syfe-diag__rtvalue">${escapeHtml(c.value)}</div>
+                <div class="syfe-diag__rtmeta">${escapeHtml(c.meta)}</div>
+            </div>`).join("")
+            + (st.dbPath ? `<div class="syfe-diag__idxpath" title="${escapeAttr(st.dbPath)}">数据库：${escapeHtml(String(st.dbPath))}</div>` : "");
+        if (!ok) idxStatusEl.textContent = `索引不可用：${st.error || "当前运行环境不支持 node:sqlite"}`;
+        else if (st.building) idxStatusEl.textContent = `后台索引中：${st.phase || "处理中"} ${Number(st.indexed) || 0}/${Number(st.total) || 0}`;
+        else idxStatusEl.textContent = st.lastSync ? `索引就绪 · 最近同步 ${fmtTime(Number(st.lastSync))}` : "索引就绪";
+    };
+    const refreshIndexStatus = async (): Promise<void> => {
+        if (!dialogAlive()) return;
+        idxStatusEl.textContent = "读取索引状态…";
+        try {
+            const st = await getUnifiedIndexStatus(plugin);
+            if (!dialogAlive()) return;
+            renderIndexStatus(st);
+            if (st?.building) {
+                if (idxPollTimer) window.clearTimeout(idxPollTimer);
+                idxPollTimer = window.setTimeout(() => { void refreshIndexStatus(); }, 1200);
+            }
+        } catch (e) {
+            if (!dialogAlive()) return;
+            idxGridEl.innerHTML = `<div class="syfe-diag__rtcard is-warn"><div class="syfe-diag__rtlabel">统一搜索索引</div><div class="syfe-diag__rtvalue">状态不可用</div><div class="syfe-diag__rtmeta">${escapeHtml((e as Error)?.message || String(e))}</div></div>`;
+            idxStatusEl.textContent = `读取索引状态失败：${(e as Error)?.message || e}`;
+        }
+    };
     const collect = async (includeReport = true) => {
         statusEl.textContent = "收集中…";
         try {
@@ -441,7 +539,42 @@ export function openDiagnosticsDialog(plugin: Plugin): void {
             showMessage(ok ? "诊断报告已复制" : "复制失败", ok ? 2000 : 3000, ok ? "info" : "error");
         });
     });
+    (dialog.element.querySelector("#syfe-idx-refresh") as HTMLButtonElement).addEventListener("click", () => void refreshIndexStatus());
+    (dialog.element.querySelector("#syfe-idx-sync") as HTMLButtonElement).addEventListener("click", async () => {
+        idxStatusEl.textContent = "正在启动增量补索引…";
+        try {
+            const res = await syncUnifiedIndex(plugin);
+            if (!res?.ok) throw new Error(res?.error || "后台服务不支持 SQLite 索引");
+            await refreshIndexStatus();
+        } catch (e) {
+            idxStatusEl.textContent = `增量补索引失败：${(e as Error)?.message || e}`;
+        }
+    });
+    (dialog.element.querySelector("#syfe-idx-rebuild") as HTMLButtonElement).addEventListener("click", async () => {
+        idxStatusEl.textContent = "正在重建索引…";
+        try {
+            const res = await rebuildUnifiedIndex(plugin);
+            if (!res?.ok) throw new Error(res?.error || "后台服务不支持 SQLite 索引");
+            await refreshIndexStatus();
+        } catch (e) {
+            idxStatusEl.textContent = `重建索引失败：${(e as Error)?.message || e}`;
+        }
+    });
+    (dialog.element.querySelector("#syfe-idx-current") as HTMLButtonElement).addEventListener("click", async () => {
+        idxStatusEl.textContent = "正在索引当前文件…";
+        try {
+            const res = await indexCurrentEditorFile(plugin);
+            if (!res?.ok) throw new Error(res?.error || "补索引失败");
+            const n = Number(res.filesIndexed ?? res.indexed ?? 0) || 0;
+            showMessage(n > 0 ? `当前文件已加入索引（${n} 个）` : "当前文件索引已是最新", 2500, "info");
+            await refreshIndexStatus();
+        } catch (e) {
+            idxStatusEl.textContent = `索引当前文件失败：${(e as Error)?.message || e}`;
+            showMessage(`索引当前文件失败：${(e as Error)?.message || e}`, 3200, "error");
+        }
+    });
     void collect(true);
+    void refreshIndexStatus();
 }
 
 function updateRuntimeStatus(): void {

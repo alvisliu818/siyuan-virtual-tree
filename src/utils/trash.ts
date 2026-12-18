@@ -1,9 +1,11 @@
 // 回收站:删除文件的两种可恢复通道
 //
 // 两种模式(设置面板「删除方式」,无"直接删除"选项 —— 删除必须可恢复):
-//   plugin   移入插件回收站:物理移动到 <工作空间>/.siyuan/virtual-tree-trash/ 下,
-//            **按原路径镜像**保留目录结构(data/ 内文件镜像其相对路径,外部文件镜像
-//            其绝对路径),index.json 记录原始路径与删除时间,可一键恢复;
+//   plugin   移入插件回收站:桌面端默认移到全局库外根
+//            <外部存储根>/<工作空间名>/.vt/ 下(旧版位于 <工作空间>/.siyuan/virtual-tree-trash,
+//            首次使用自动迁移),**按原路径镜像**保留目录结构(data/ 内文件镜像其相对路径,
+//            外部文件镜像其绝对路径),index.json 记录原始路径与删除时间,可一键恢复;
+//            移动端仍走内核 /.siyuan/virtual-tree-trash;
 //   system   移入操作系统回收站:Windows 走 PowerShell(VirtualBasic FileIO),
 //            macOS 走 Finder,Linux 走 gio trash。
 //
@@ -13,7 +15,7 @@
 // 两端都不支持时**中止删除并报错**,文件保持原样。唯一例外是百度网盘:数据在云端,
 // 走网盘删除接口,由网盘自己的回收站兜底。
 //
-// 为什么插件回收站放 <工作空间>/.siyuan/ 而不是 data/ 内:
+// 为什么插件回收站不放 data/ 内:
 //   1) data/ 会被思源同步/搜索/文件树感知,回收站内容不该出现在这些地方;
 //   2) 桌面端全走原生 fs,与"外部文件也能进回收站"的实现统一;
 //   3) 插件目录(data/plugins/…)部署时会被清空重建,绝不能当存储用。
@@ -30,6 +32,7 @@ import {isLibraryEntryRoot, libraryEntryNameOf} from "./library-path";
 import {removeLibraryEntry} from "../api/library";
 import {removeFile, readDir, readTextFile, writeFile, mkdir, renameFile} from "../api/file";
 import {revealInSystemExplorer} from "./external-app";
+import {EXTERNAL_FOLDER_TRASH, workspaceRuntimeFolder} from "./external-storage";
 
 export type TrashMode = "plugin" | "system";
 
@@ -73,18 +76,135 @@ export function isNativeAvailable(): boolean {
 
 // ===== 插件回收站 =====
 
-// 内核路径形式的回收站根(移动端 API 用;桌面端转系统路径)
+// 内核路径形式的回收站根(移动端 API 用)
 export const KERNEL_TRASH_ROOT = "/.siyuan/virtual-tree-trash";
 
-// 插件回收站物理根(系统路径,桌面端原生 fs 用)
-export function pluginTrashRoot(): string {
+let trashPluginRef: {config?: {externalStorageRoot?: string}} | null = null;
+let lastTrashConfigRoot: string | null = null;
+
+/** 主插件加载或保存配置后登记一次；回收站默认根目录实时跟随全局外部存储根。 */
+export function configureTrashStorage(plugin: any): void {
+    trashPluginRef = plugin || null;
+    const root = String(plugin?.config?.externalStorageRoot || "");
+    if (lastTrashConfigRoot !== null && lastTrashConfigRoot !== root) {
+        // 用户在设置里改了外部存储根：允许从旧位置重新迁移并重读新根索引
+        trashMigrationDone = false;
+        indexCache = null;
+    }
+    lastTrashConfigRoot = root;
+}
+
+function legacyPluginTrashRoot(): string {
     const ws = getWorkspacePath();
     if (!ws) throw new Error("无法获取思源工作空间路径");
     return ws.replace(/[\\/]+$/, "") + "/.siyuan/virtual-tree-trash";
 }
 
-function sysOf(kernelPath: string): string {
-    return toSystemPath(kernelPath, getWorkspacePath());
+// 插件回收站物理根(系统路径,桌面端原生 fs 用):
+// 跟随全局库外存储根 <根>/<工作空间>/.vt，不同工作空间隔离。
+export function pluginTrashRoot(): string {
+    const ws = getWorkspacePath();
+    if (!ws) throw new Error("无法获取思源工作空间路径");
+    const root = trashPluginRef?.config?.externalStorageRoot ?? "";
+    return workspaceRuntimeFolder(EXTERNAL_FOLDER_TRASH, root, ws);
+}
+
+function sameFsPath(a: string, b: string): boolean {
+    return a.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === b.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+let trashMigrationDone = false;
+
+/** 旧版工作空间 .siyuan/virtual-tree-trash → 新库外 <外部根>/<工作空间>/.vt 一次性迁移。 */
+function ensureLegacyTrashMigrated(): void {
+    if (trashMigrationDone || !isNativeAvailable()) return;
+    trashMigrationDone = true;
+    try {
+        const ws = getWorkspacePath();
+        if (!ws) return;
+        const oldRoot = legacyPluginTrashRoot().replace(/\\/g, "/");
+        const newRoot = pluginTrashRoot().replace(/\\/g, "/");
+        if (sameFsPath(oldRoot, newRoot)) return;
+        const f = getFs();
+        if (!f.existsSync(oldRoot)) return;
+        // 先读出旧 index（若后续整目录 rename，它也会跟着搬过去）
+        let oldEntries: any[] = [];
+        try {
+            const oldIdxFile = `${oldRoot}/${INDEX_FILE}`;
+            if (f.existsSync(oldIdxFile)) {
+                const rawOld = JSON.parse(f.readFileSync(oldIdxFile, "utf-8"));
+                if (rawOld && Array.isArray(rawOld.entries)) oldEntries = rawOld.entries;
+            }
+        } catch { /* 旧 index 损坏则跳过合并 */ }
+        if (!f.existsSync(newRoot)) {
+            f.mkdirSync(getPathMod().dirname(newRoot), {recursive: true});
+            try {
+                f.renameSync(oldRoot, newRoot);
+            } catch (e: any) {
+                if (e?.code !== "EXDEV") throw e;
+                f.cpSync(oldRoot, newRoot, {recursive: true});
+                f.rmSync(oldRoot, {recursive: true, force: true});
+            }
+        } else {
+            // 新目录已存在：把旧目录中不重名的条目并入新目录
+            const oldEntries = f.readdirSync(oldRoot, {withFileTypes: true}) as any[];
+            for (const d of oldEntries) {
+                if (d.name === INDEX_FILE) continue; // 索引单独合并，旧 index 在合并后删除
+                const src = `${oldRoot}/${d.name}`;
+                const dst = `${newRoot}/${d.name}`;
+                if (f.existsSync(dst)) continue;
+                try {
+                    f.renameSync(src, dst);
+                } catch {
+                    f.cpSync(src, dst, {recursive: true});
+                    f.rmSync(src, {recursive: true, force: true});
+                }
+            }
+            // 清理已空的旧目录
+            try { if (f.readdirSync(oldRoot).length === 0) f.rmdirSync(oldRoot); } catch { /* 忽略 */ }
+        }
+        // 合并旧索引条目并改写 trashPath 前缀到新根
+        const idxFile = `${newRoot}/${INDEX_FILE}`;
+        try {
+            let cur: any = {version: 1, entries: []};
+            if (f.existsSync(idxFile)) {
+                try {
+                    const raw = JSON.parse(f.readFileSync(idxFile, "utf-8"));
+                    if (raw && Array.isArray(raw.entries)) cur = {version: 1, entries: raw.entries};
+                } catch { /* 新 index 损坏则用旧条目重建 */ }
+            }
+            const seen = new Set(cur.entries.map((e: any) => e?.id).filter(Boolean));
+            for (const e of oldEntries) {
+                if (e && e.id && !seen.has(e.id)) {
+                    cur.entries.push(e);
+                    seen.add(e.id);
+                }
+            }
+            let changed = false;
+            for (const e of cur.entries) {
+                if (typeof e?.trashPath !== "string") continue;
+                const norm = e.trashPath.replace(/\\/g, "/");
+                if (norm.toLowerCase().startsWith(oldRoot.toLowerCase() + "/")) {
+                    e.trashPath = newRoot + norm.slice(oldRoot.length);
+                    changed = true;
+                }
+            }
+            if (changed || oldEntries.length) {
+                f.mkdirSync(newRoot, {recursive: true});
+                f.writeFileSync(idxFile, JSON.stringify(cur, null, 2), "utf-8");
+            }
+        } catch {
+            // index 损坏时留给 loadIndex 兜底为空
+        }
+        // 合并完成后清理旧索引文件与已空的旧目录
+        try {
+            const oldIdxFile = `${oldRoot}/${INDEX_FILE}`;
+            if (f.existsSync(oldIdxFile)) f.rmSync(oldIdxFile, {force: true});
+            if (f.existsSync(oldRoot) && f.readdirSync(oldRoot).length === 0) f.rmdirSync(oldRoot);
+        } catch { /* 忽略清理失败 */ }
+    } catch (e) {
+        console.warn("[trash] 回收站迁移到库外根目录失败:", e);
+    }
 }
 
 const INDEX_FILE = "index.json";
@@ -106,6 +226,7 @@ let indexCache: TrashIndex | null = null;
 
 async function loadIndex(): Promise<TrashIndex> {
     if (indexCache) return indexCache;
+    if (isNativeAvailable()) ensureLegacyTrashMigrated();
     try {
         let raw: string;
         if (isNativeAvailable()) {
@@ -138,24 +259,26 @@ async function saveIndex(): Promise<void> {
     }
 }
 
-// 把插件内部路径映射为回收站内的镜像路径(内核路径形式):
+// 把插件内部路径映射为回收站内的镜像路径:
 //   /data/a/b.md        → <trash>/data/a/b.md(data 内镜像相对路径)
 //   E:\HOME\X\a.md      → <trash>/external/E/HOME/X/a.md(绝对路径镜像,冒号丢弃)
 //   /home/u/a.md        → <trash>/external/home/u/a.md
+// 桌面端 <trash> 为库外根 .vt 的系统绝对路径；移动端为 KERNEL_TRASH_ROOT。
 function mirrorPath(origin: string): string {
     const ws = getWorkspacePath();
     if (!ws) throw new Error("无法获取思源工作空间路径");
+    const base = isNativeAvailable() ? pluginTrashRoot() : KERNEL_TRASH_ROOT;
     let sys = origin;
     if (isKernelPath(origin)) {
         sys = toSystemPath(origin, ws).replace(/\\/g, "/");
         const dataRoot = (ws.replace(/[\\/]+$/, "") + "/data").replace(/\\/g, "/");
         if (sys.toLowerCase().startsWith(dataRoot.toLowerCase())) {
-            return KERNEL_TRASH_ROOT + "/data" + sys.slice(dataRoot.length);
+            return base + "/data" + sys.slice(dataRoot.length);
         }
     }
     // 外部路径:统一正斜杠,丢掉盘符冒号与开头斜杠,挂到 external/ 下
     const flat = sys.replace(/\\/g, "/").replace(/^([A-Za-z]):/, "$1").replace(/^\/+/, "");
-    return KERNEL_TRASH_ROOT + "/external/" + flat;
+    return base + "/external/" + flat;
 }
 
 // 移动文件/目录:原生优先 rename(同盘瞬时),跨盘 EXDEV 降级 cp+rm;内核走 renameFile
@@ -354,11 +477,11 @@ export async function deleteToTrash(path: string, isDir: boolean, opts?: DeleteO
     if (!(await pathExists(kernel ? path : sysPath, kernel))) {
         throw new Error(`文件不存在: ${kernel ? path : sysPath}`);
     }
-    const targetKernel = await resolveCollision(mirrorPath(path), kernel);
-    const target = kernel ? targetKernel : sysOf(targetKernel);
+    const mirror = await resolveCollision(mirrorPath(path), kernel);
+    const target = mirror;
     if (kernel) {
         // 内核 renameFile 自动创建目标父目录,支持文件与目录
-        await movePath(path, targetKernel, true);
+        await movePath(path, target, true);
     } else {
         const f = getFs();
         const pth = getPathMod();
@@ -474,6 +597,7 @@ export async function purgeTrashItem(id: string): Promise<void> {
 // 清空插件回收站:删除整个回收站目录内容并重置 index
 export async function emptyPluginTrash(): Promise<void> {
     if (isNativeAvailable()) {
+        ensureLegacyTrashMigrated();
         const f = getFs();
         const root = pluginTrashRoot();
         if (f.existsSync(root)) {
@@ -492,6 +616,7 @@ export async function emptyPluginTrash(): Promise<void> {
 
 // 在系统文件管理器中打开回收站目录(找起来直观;仅桌面端)
 export function revealPluginTrash(): void {
+    ensureLegacyTrashMigrated();
     const f = getFs();
     const root = pluginTrashRoot();
     f.mkdirSync(root, {recursive: true});

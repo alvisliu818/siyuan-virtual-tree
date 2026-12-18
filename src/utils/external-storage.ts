@@ -3,6 +3,17 @@
 // 设置留空回退默认 E:/HOME/Runtime/SiYuan（独立于 Obsidian 的 E:/HOME/Runtime，避免冲突）；
 export const DEFAULT_EXTERNAL_STORAGE_ROOT = "E:/HOME/Runtime/SiYuan";
 
+/** 各模块在 <外部根>/<工作空间>/ 下的标准子目录（对齐 my obsidian 全局库外存储布局）。 */
+export const EXTERNAL_FOLDER_UNIFIED_INDEX = "unified-index";
+export const EXTERNAL_FOLDER_SAVE_CONTROL = "save-control-versions";
+export const EXTERNAL_FOLDER_SCROLLING = "scrolling";
+export const EXTERNAL_FOLDER_EXTENSIONS = "extensions";
+export const EXTERNAL_FOLDER_LAN_SYNC = "lan-vault-sync";
+export const EXTERNAL_FOLDER_ONEDRIVE = "onedrive-sync";
+export const EXTERNAL_FOLDER_COMMAND_PALETTE = "command-palette";
+export const EXTERNAL_FOLDER_RUNTIME = "runtime-state";
+export const EXTERNAL_FOLDER_TRASH = ".vt";
+
 /** 规整外部存储根：只接受绝对路径（盘符 / Unix / UNC），非法或留空返回 ""。 */
 export function normalizeExternalRoot(raw?: string): string {
     const value = String(raw ?? "").trim().replace(/\\/g, "/");

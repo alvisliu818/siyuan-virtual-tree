@@ -134,7 +134,8 @@ import {loadOpenWithData} from "./open-with/open-with-store";
 import {openOpenWithManagerDialog} from "./open-with/open-with-ui";
 import {registerDocOpenTakeover} from "./open-takeover/doc-open-takeover";
 import {initFileVersions, setVersionKeepCount} from "./version-control/file-versions";
-import {setTrashMode} from "./utils/trash";
+import {setTrashMode, configureTrashStorage} from "./utils/trash";
+import {configureLocalStateStorage} from "./utils/local-state";
 import {openTrashDialog} from "./components/trash-dialog";
 import {openDockOrganizerDialog} from "./components/dock-organizer-dialog";
 import {disposeDockOrganizer, initDockOrganizer} from "./utils/dock-organizer";
@@ -228,6 +229,7 @@ import {openObsidianCommunityDialog} from "./components/obsidian-community-dialo
 import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog, copyRuntimeSummary, initRuntimeStatus, disposeRuntimeStatus} from "./extensions/diagnostics";
+import {indexCurrentEditorFile} from "./utils/index-manager";
 import {openVaultSnapshotDialog} from "./components/vault-snapshot-dialog";
 import {createSnapshotIfChanged, listSnapshots, planAutoSnapshot} from "./utils/vault-snapshot";
 import {openCommandPalette} from "./components/command-palette";
@@ -998,6 +1000,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             this.config = {...DEFAULT_CONFIG};
         }
+        // 全局库外存储根目录接入运行态数据、版本历史、滚动位置与插件回收站
+        configureLocalStateStorage(this);
+        configureTrashStorage(this);
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
         // 托盘命令信箱尽早挂上：冷启动期间点击托盘写入的命令会留在持久化队列里，
@@ -1584,6 +1589,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openDiagnostics",
             hotkey: "",
             callback: () => openDiagnosticsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openIndexManager",
+            hotkey: "",
+            callback: () => openDiagnosticsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "indexCurrentFile",
+            hotkey: "",
+            callback: () => {
+                void (async () => {
+                    try {
+                        const res = await indexCurrentEditorFile(this as any);
+                        if (!res?.ok) throw new Error(res?.error || "后台服务不支持 SQLite 索引");
+                        const n = Number(res.filesIndexed ?? res.indexed ?? 0) || 0;
+                        showMessage(n > 0 ? `已加入搜索索引：${n} 个文件` : "当前文件索引已是最新", 2500, "info");
+                    } catch (e) {
+                        showMessage(`补索引失败：${(e as Error)?.message || e}`, 3500, "error");
+                    }
+                })();
+            },
         });
         this.addCommand({
             langKey: "copyRuntimeSummary",
@@ -2600,6 +2626,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             window.setTimeout(() => this.promptBrowserConflict(), 4000);
         }
         this.config = await loadConfig(this);
+        configureLocalStateStorage(this);
+        configureTrashStorage(this);
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
         // Git 自动备份(定时 commit-and-sync)与启动自动拉取(配置就位后再起表)
@@ -5567,7 +5595,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             addRow(
                 "fileTree",
                 "外部存储根目录",
-                `统一搜索索引等库外数据的统一根目录；实际路径为 <此目录>/<工作空间名>/<功能文件夹>。桌面端统一搜索索引用 SQLite FTS5 存放在 unified-index/index.sqlite（增量更新、中文 2-gram/BM25、库外存储）；移动端或环境不支持时回退插件存储/旧 JSON 缓存。留空 = ${DEFAULT_EXTERNAL_STORAGE_ROOT}；不同工作空间隔离，删除该文件或点「重建索引」即可重建`,
+                `所有库外运行态数据与缓存统一存放在 <此目录>/<工作空间名>/<功能文件夹>,不同工作空间隔离:unified-index(统一搜索 SQLite FTS5 索引)、save-control-versions(本地版本历史)、scrolling(阅读位置)、extensions(浏览器扩展)、lan-vault-sync / onedrive-sync(同步运行态与历史快照)、command-palette、runtime-state、.vt(插件回收站);桌面端自动把旧位置数据迁移过来。留空 = ${DEFAULT_EXTERNAL_STORAGE_ROOT};删除 unified-index 或点「重建索引」即可重建`,
                 wrap,
             );
         }
@@ -5585,7 +5613,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.deleteModeSelect.innerHTML = `
             <option value="plugin">插件回收站(推荐,可一键恢复)</option>
             <option value="system">系统回收站</option>`;
-        addRow("fileTree", "删除方式", "文件/文件夹删除时移入对应回收站:插件回收站按原路径镜像存放(工作空间 .siyuan/virtual-tree-trash),可随时恢复;系统回收站由操作系统管理。百度网盘文件始终走网盘删除(由网盘回收站兜底)", this.deleteModeSelect);
+        addRow("fileTree", "删除方式", "文件/文件夹删除时移入对应回收站:插件回收站按原路径镜像存放(桌面端默认 <外部存储根目录>/<工作空间名>/.vt,旧版 .siyuan/virtual-tree-trash 自动迁移;移动端仍在工作空间内),可随时恢复;系统回收站由操作系统管理。百度网盘文件始终走网盘删除(由网盘回收站兜底)", this.deleteModeSelect);
 
         // 回收站管理入口:查看/恢复/彻底删除/清空
         const trashManageBtn = document.createElement("button");
@@ -6864,6 +6892,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 解析失败保留原默认
         }
         await saveConfig(this, this.config);
+        configureLocalStateStorage(this as any);
+        configureTrashStorage(this as any);
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
         startGitAutoSync(this as any);

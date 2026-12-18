@@ -172,6 +172,20 @@ export class UnifiedIndexService {
     }
 
     public status(): any {
+        let filesCount = 0;
+        let docsCount = 0;
+        let tagsCount = 0;
+        let readableCount = 0;
+        if (this.db) {
+            try {
+                filesCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM files").get() as any)?.n) || 0;
+                docsCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM docs").get() as any)?.n) || 0;
+                tagsCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM file_tags").get() as any)?.n) || 0;
+                readableCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM files WHERE readable = 1").get() as any)?.n) || 0;
+            } catch {
+                // 统计失败不影响状态返回
+            }
+        }
         return {
             ok: true,
             supported: this.supported(),
@@ -182,8 +196,198 @@ export class UnifiedIndexService {
             lastSync: this.lastSync,
             dbPath: this.dbPath,
             truncated: this.truncated,
+            filesCount,
+            docsCount,
+            tagsCount,
+            readableCount,
             error: this.lastError || undefined,
         };
+    }
+
+    /** 索引管理面板：按当前配置打开数据库并触发增量对账，返回完整状态与计数。 */
+    public async inspect(req: any): Promise<any> {
+        if (!this.sqlite) return {ok: false, supported: false, ...this.status(), error: "当前运行环境不支持 node:sqlite"};
+        if (!this.ensureOpen(req)) return {ok: false, supported: false, ...this.status(), error: "索引数据库打开失败"};
+        const cfg = this.buildConfig(req);
+        if (cfg) {
+            this.ensureConfig(cfg, false);
+            if (this.building) await Promise.race([this.syncPromise || Promise.resolve(), sleep(500)]);
+        }
+        return {
+            ...this.status(),
+            configured: !!cfg,
+            roots: cfg?.roots.map(r => r.virtual) || [],
+            maxFiles: cfg?.maxFiles,
+        };
+    }
+
+    /** 增量补索引：保留已有索引，按当前配置重新扫描并补齐缺失/过期的文件与正文。 */
+    public async syncAll(req: any): Promise<any> {
+        if (!this.sqlite) return {ok: false, supported: false, error: "当前运行环境不支持 node:sqlite"};
+        if (!this.ensureOpen(req)) return {ok: false, supported: false, error: "索引数据库打开失败"};
+        const cfg = this.buildConfig(req);
+        if (!cfg) return {ok: false, error: "没有可扫描的根目录"};
+        this.activeConfig = cfg;
+        if (this.building) {
+            this.pendingSync = true;
+            this.pendingConfig = cfg;
+        } else {
+            this.startSync(false, cfg);
+        }
+        return {ok: true, ...this.status()};
+    }
+
+    /** 把给定路径（文件或文件夹）补进统一索引，不影响索引中其他文件。 */
+    public async indexPaths(req: any): Promise<any> {
+        if (!this.sqlite) return {ok: false, supported: false, error: "当前运行环境不支持 node:sqlite"};
+        if (!this.ensureOpen(req)) return {ok: false, supported: false, error: "索引数据库打开失败"};
+        const db = this.db!;
+        const cfg = this.buildConfig(req);
+        if (!cfg) return {ok: false, error: "没有可扫描的根目录"};
+        if (this.building) {
+            await Promise.race([this.syncPromise || Promise.resolve(), sleep(1500)]);
+            if (this.building) return {ok: false, error: "索引正在构建中，请稍后再补索引", ...this.status()};
+        }
+        const rawTargets: any[] = Array.isArray(req?.targets) ? req.targets : [];
+        if (!rawTargets.length) return {ok: false, error: "没有要补索引的路径"};
+        const filter = compileFilter(cfg.filter.white, cfg.filter.black);
+        const files: WalkedFile[] = [];
+        const seen = new Set<string>();
+        let skipped = 0;
+        for (const raw of rawTargets) {
+            const input = String(typeof raw === "string" ? raw : raw?.path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+            if (!input) { skipped++; continue; }
+            const mapped = this.resolveTargetPath(input, cfg.roots);
+            if (!mapped) { skipped++; continue; }
+            let st: fs.Stats;
+            try {
+                st = await fs.promises.stat(mapped.fsPath);
+            } catch {
+                skipped++;
+                continue;
+            }
+            if (st.isFile()) {
+                if (!isPathIndexable(mapped.virtual, false, filter)) { skipped++; continue; }
+                if (files.length >= cfg.maxFiles || seen.has(mapped.virtual)) continue;
+                seen.add(mapped.virtual);
+                files.push({
+                    fsPath: mapped.fsPath,
+                    virtual: mapped.virtual,
+                    name: path.basename(mapped.fsPath),
+                    ext: path.posix.extname(mapped.fsPath).toLowerCase(),
+                    size: st.size,
+                    mtimeMs: Math.round(st.mtimeMs),
+                });
+            } else if (st.isDirectory()) {
+                if (!isPathIndexable(mapped.virtual, true, filter)) { skipped++; continue; }
+                const limit = Math.max(1, cfg.maxFiles - files.length);
+                const walk = await this.walkRoots([{fs: mapped.fsPath, virtual: mapped.virtual}], filter, limit);
+                for (const file of walk.files) {
+                    if (seen.has(file.virtual)) continue;
+                    seen.add(file.virtual);
+                    files.push(file);
+                }
+            } else {
+                skipped++;
+            }
+            if (files.length >= cfg.maxFiles) break;
+        }
+        if (!files.length) {
+            return {ok: true, indexed: 0, filesIndexed: 0, skipped, total: rawTargets.length, ...this.status()};
+        }
+        this.lastError = "";
+        this.phase = "补索引";
+        this.total = files.length;
+        this.indexed = 0;
+        const contentJobs: ContentJob[] = [];
+        let filesIndexed = 0;
+        try {
+            this.withTransaction(db, () => {
+                const getRow = db.prepare("SELECT id, size, mtime_ms, content_indexed FROM files WHERE path = ?");
+                const delFts = db.prepare("DELETE FROM search_fts WHERE rowid = ?");
+                const delDoc = db.prepare("DELETE FROM docs WHERE path = ?");
+                const delTags = db.prepare("DELETE FROM file_tags WHERE path = ?");
+                const insFile = db.prepare("INSERT INTO files(path, name, ext, size, mtime_ms, readable, content_indexed) VALUES (?,?,?,?,?,0,0)");
+                const updMeta = db.prepare("UPDATE files SET name = ?, ext = ?, size = ?, mtime_ms = ?, readable = 0, content_indexed = 0 WHERE id = ?");
+                const updContentFlag = db.prepare("UPDATE files SET content_indexed = ?, readable = ? WHERE id = ?");
+                const insFts = db.prepare("INSERT INTO search_fts(rowid, path, name_tokens, path_tokens, content_tokens) VALUES (?,?,?,?,?)");
+                const updFts = db.prepare("UPDATE search_fts SET path = ?, name_tokens = ?, path_tokens = ?, content_tokens = '' WHERE rowid = ?");
+                for (const file of files) {
+                    const prev = getRow.get(file.virtual) as any;
+                    const nameTokens = tokenizeIndexText(file.name);
+                    const pathTokens = tokenizeIndexText(file.virtual);
+                    const needContent = isPotentialTextFile(file.virtual) && file.size <= cfg.maxBytes;
+                    if (!prev) {
+                        const info = insFile.run(file.virtual, file.name, file.ext, file.size, Math.round(file.mtimeMs));
+                        const id = Number(info.lastInsertRowid);
+                        insFts.run(id, file.virtual, nameTokens, pathTokens, "");
+                        if (needContent) contentJobs.push({id, fsPath: file.fsPath, path: file.virtual, name: file.name, size: file.size});
+                        else updContentFlag.run(1, 0, id);
+                        filesIndexed++;
+                    } else if (Number(prev.size) !== file.size || Number(prev.mtime_ms) !== Math.round(file.mtimeMs) || !Number(prev.content_indexed)) {
+                        const id = Number(prev.id);
+                        delDoc.run(file.virtual);
+                        delTags.run(file.virtual);
+                        updMeta.run(file.name, file.ext, file.size, Math.round(file.mtimeMs), id);
+                        updFts.run(file.virtual, nameTokens, pathTokens, id);
+                        if (needContent) contentJobs.push({id, fsPath: file.fsPath, path: file.virtual, name: file.name, size: file.size});
+                        else updContentFlag.run(1, 0, id);
+                        filesIndexed++;
+                    } else if (!needContent) {
+                        updContentFlag.run(1, 0, Number(prev.id));
+                    }
+                }
+            });
+            this.indexed = Math.max(0, filesIndexed - contentJobs.length);
+            if (contentJobs.length) {
+                let cursor = 0;
+                let done = 0;
+                const worker = async (): Promise<void> => {
+                    for (;;) {
+                        if (this.closed) return;
+                        const idx = cursor++;
+                        if (idx >= contentJobs.length) return;
+                        await this.indexFile(contentJobs[idx], cfg.maxBytes);
+                        done++;
+                        this.indexed = Math.min(this.total, Math.max(0, filesIndexed - contentJobs.length) + done);
+                        if (done % 25 === 0) await sleep(0);
+                    }
+                };
+                await Promise.all(Array.from({length: Math.min(EXTRACT_CONCURRENCY, contentJobs.length)}, () => worker()));
+            }
+            this.indexed = filesIndexed;
+            this.phase = this.building ? this.phase : "done";
+            this.lastSync = Date.now();
+            try {
+                db.prepare("INSERT INTO meta(key, value) VALUES('last_sync', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(this.lastSync));
+            } catch { /* ignore */ }
+            if (this.storedSignature === cfg.signature && !this.building) this.activeConfig = cfg;
+            return {ok: true, indexed: filesIndexed, filesIndexed, skipped, total: rawTargets.length, ...this.status()};
+        } catch (e) {
+            this.lastError = String((e as Error)?.message || e);
+            this.phase = this.building ? this.phase : "error";
+            return {ok: false, error: this.lastError, ...this.status()};
+        }
+    }
+
+    private resolveTargetPath(virtual: string, roots: UnifiedIndexRoot[]): {fsPath: string; virtual: string} | null {
+        const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+        const v = norm(virtual);
+        const lower = v.toLowerCase();
+        let best: {root: UnifiedIndexRoot; len: number} | null = null;
+        for (const root of roots) {
+            const rv = norm(root.virtual);
+            const rl = rv.toLowerCase();
+            if (lower === rl || lower.startsWith(rl + "/")) {
+                if (!best || rv.length > best.len) best = {root, len: rv.length};
+            }
+        }
+        if (!best) return null;
+        const rv = norm(best.root.virtual);
+        const rel = v.length > rv.length ? v.slice(rv.length) : "";
+        const base = norm(best.root.fs);
+        const fsPath = rel ? path.join(base, ...rel.replace(/^\/+/, "").split("/")) : base;
+        return {fsPath, virtual: v};
     }
 
     public async rebuild(req: any): Promise<any> {
