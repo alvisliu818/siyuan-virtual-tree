@@ -717,6 +717,563 @@ export function tableFormatAllCommand(view: EditorView): boolean {
     return true;
 }
 
+// ===== TBLFM 公式求值（Advanced Tables 公式行按功能并入） =====
+
+export interface TableFormulaResult {
+    found: boolean;
+    ok: boolean;
+    applied: number;
+    errors: string[];
+    message: string;
+}
+
+const TBLFM_LINE_RE = /^\s{0,3}<!--\s*TBLFM:\s*(.+?)\s*-->\s*$/i;
+
+interface CellRefSpec {
+    rowSpec?: string;
+    colSpec?: string;
+}
+
+function parseCellRefToken(text: string): CellRefSpec {
+    const s = text.trim();
+    if (!s) throw new Error("空单元格引用");
+    let i = 0;
+    let rowSpec: string | undefined;
+    let colSpec: string | undefined;
+    if (s[i] === "@") {
+        i++;
+        const start = i;
+        while (i < s.length && s[i] !== "$") i++;
+        rowSpec = s.slice(start, i);
+        if (!/^(I|<|>|[+-]?\d+)$/.test(rowSpec)) throw new Error(`无效行引用 @${rowSpec}`);
+    }
+    if (i < s.length && s[i] === "$") {
+        i++;
+        colSpec = s.slice(i);
+        if (!/^(<|>|[+-]?\d+)$/.test(colSpec)) throw new Error(`无效列引用 $${colSpec}`);
+        i = s.length;
+    }
+    if (i !== s.length || (!rowSpec && !colSpec)) throw new Error(`无效单元格引用：${s}`);
+    return {rowSpec, colSpec};
+}
+
+function resolveRowSpec(spec: string | undefined, ctxRow: number, height: number): number {
+    let row: number;
+    if (spec === undefined) row = ctxRow;
+    else if (spec === "I") row = Math.min(1, height - 1);
+    else if (spec === "<") row = 0;
+    else if (spec === ">") row = height - 1;
+    else if (spec.startsWith("+") || spec.startsWith("-")) row = ctxRow + Number(spec);
+    else row = Number(spec) - 1;
+    if (!Number.isInteger(row) || row < 0 || row >= height) throw new Error(`行引用越界：${spec ?? String(ctxRow + 1)}`);
+    return row;
+}
+
+function resolveColSpec(spec: string | undefined, ctxCol: number, width: number): number {
+    let col: number;
+    if (spec === undefined) col = ctxCol;
+    else if (spec === "<") col = 0;
+    else if (spec === ">") col = width - 1;
+    else if (spec.startsWith("+") || spec.startsWith("-")) col = ctxCol + Number(spec);
+    else col = Number(spec) - 1;
+    if (!Number.isInteger(col) || col < 0 || col >= width) throw new Error(`列引用越界：${spec ?? String(ctxCol + 1)}`);
+    return col;
+}
+
+function resolveCellRef(spec: CellRefSpec, ctxRow: number, ctxCol: number, model: TableModel): {row: number; col: number} {
+    return {
+        row: resolveRowSpec(spec.rowSpec, ctxRow, model.rows.length),
+        col: resolveColSpec(spec.colSpec, ctxCol, model.aligns.length),
+    };
+}
+
+/** 按顶层分隔符切分（忽略括号与引号内的分隔符） */
+function splitTopLevelStr(text: string, sep: string): string[] {
+    const out: string[] = [];
+    let cur = "";
+    let depth = 0;
+    let quote = "";
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (quote) {
+            cur += ch;
+            if (ch === quote && text[i - 1] !== "\\") quote = "";
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+            cur += ch;
+            continue;
+        }
+        if (ch === "(" || ch === "[") depth++;
+        else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+        if (depth === 0 && text.startsWith(sep, i)) {
+            if (sep === "=") {
+                const prev = text[i - 1] || "";
+                const next = text[i + 1] || "";
+                if (prev === ">" || prev === "<" || prev === "!" || prev === "=" || next === "=") {
+                    cur += ch;
+                    continue;
+                }
+            }
+            out.push(cur);
+            cur = "";
+            i += sep.length - 1;
+            continue;
+        }
+        cur += ch;
+    }
+    out.push(cur);
+    return out.map((s) => s.trim()).filter((s) => s.length > 0);
+}
+
+interface FormulaSpec {
+    destStart: CellRefSpec;
+    destEnd?: CellRefSpec;
+    expr: string;
+    directive: string;
+}
+
+function parseFormulaSpec(raw: string): FormulaSpec {
+    const eq = splitTopLevelStr(raw, "=");
+    if (eq.length < 2) throw new Error("公式缺少 =");
+    const lhs = eq[0].trim();
+    const rhs = eq.slice(1).join("=").trim();
+    const semi = splitTopLevelStr(rhs, ";");
+    const expr = (semi[0] || "").trim();
+    const directive = semi.slice(1).join(";").trim();
+    if (!expr) throw new Error("公式缺少表达式");
+    const destParts = lhs.split("..").map((p) => p.trim());
+    if (destParts.length > 2 || destParts.some((p) => !p)) throw new Error(`无效目标范围：${lhs}`);
+    const destStart = parseCellRefToken(destParts[0]);
+    const destEnd = destParts[1] ? parseCellRefToken(destParts[1]) : undefined;
+    return {destStart, destEnd, expr, directive};
+}
+
+type FormulaScalar = number | string | boolean;
+type FormulaVal = {kind: "scalar"; value: FormulaScalar} | {kind: "range"; values: FormulaScalar[]};
+
+interface FormulaToken {
+    type: "num" | "str" | "ref" | "id" | "op" | "lparen" | "rparen" | "comma" | "range";
+    text: string;
+}
+
+function tokenizeFormula(expr: string): FormulaToken[] {
+    const out: FormulaToken[] = [];
+    let i = 0;
+    while (i < expr.length) {
+        const ch = expr[i];
+        if (/\s/.test(ch)) { i++; continue; }
+        if (ch === "(") { out.push({type: "lparen", text: ch}); i++; continue; }
+        if (ch === ")") { out.push({type: "rparen", text: ch}); i++; continue; }
+        if (ch === ",") { out.push({type: "comma", text: ch}); i++; continue; }
+        if (ch === '"' || ch === "'") {
+            const quote = ch;
+            let j = i + 1;
+            let text = "";
+            let closed = false;
+            while (j < expr.length) {
+                const c = expr[j];
+                if (c === "\\" && j + 1 < expr.length) { text += expr[j + 1]; j += 2; continue; }
+                if (c === quote) { closed = true; j++; break; }
+                text += c;
+                j++;
+            }
+            if (!closed) throw new Error("字符串缺少结束引号");
+            out.push({type: "str", text});
+            i = j;
+            continue;
+        }
+        if (expr.startsWith("..", i)) { out.push({type: "range", text: ".."}); i += 2; continue; }
+        if (ch === "@" || ch === "$") {
+            const m = ch === "@"
+                ? /^@(?:(?:I|<|>|[+-]?\d+)(?:\$(?:<|>|[+-]?\d+))?|\$(?:<|>|[+-]?\d+))/.exec(expr.slice(i))
+                : /^\$(?:<|>|[+-]?\d+)/.exec(expr.slice(i));
+            if (!m) throw new Error(`无效引用：${expr.slice(i, i + 12)}`);
+            out.push({type: "ref", text: m[0]});
+            i += m[0].length;
+            continue;
+        }
+        if (/[0-9.]/.test(ch)) {
+            const m = /^(?:\d+\.\d+|\d+|\.\d+)/.exec(expr.slice(i));
+            if (!m) throw new Error(`无效数字：${expr.slice(i, i + 8)}`);
+            out.push({type: "num", text: m[0]});
+            i += m[0].length;
+            continue;
+        }
+        if (/[A-Za-z_]/.test(ch)) {
+            const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(expr.slice(i));
+            if (!m) throw new Error(`无效函数名：${expr.slice(i, i + 8)}`);
+            out.push({type: "id", text: m[0].toLowerCase()});
+            i += m[0].length;
+            continue;
+        }
+        const two = expr.slice(i, i + 2);
+        if ([">=", "<=", "==", "!="].includes(two)) {
+            out.push({type: "op", text: two});
+            i += 2;
+            continue;
+        }
+        if ("+-*/><".includes(ch)) {
+            out.push({type: "op", text: ch});
+            i++;
+            continue;
+        }
+        throw new Error(`无法识别的字符：${ch}`);
+    }
+    return out;
+}
+
+function formulaNum(v: FormulaScalar): number {
+    if (typeof v === "number") return v;
+    if (typeof v === "boolean") return v ? 1 : 0;
+    const s = String(v ?? "").trim().replace(/[,\s，]/g, "");
+    if (!s) return 0;
+    const n = Number(s);
+    if (!Number.isFinite(n)) throw new Error(`「${String(v)}」不是数字`);
+    return n;
+}
+
+function scalarAsText(v: FormulaScalar): string {
+    if (typeof v === "number") {
+        if (!Number.isFinite(v)) throw new Error("计算结果不是有限数字");
+        return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(6)));
+    }
+    if (typeof v === "boolean") return v ? "true" : "false";
+    return String(v ?? "");
+}
+
+function applyFormulaDirective(value: FormulaScalar, directive: string): string {
+    if (!directive) return scalarAsText(value);
+    if (directive.startsWith("%.")) {
+        const m = /^%\.(\d+)f$/.exec(directive);
+        if (m) return formulaNum(value).toFixed(Math.min(12, Math.max(0, Number(m[1]))));
+    }
+    if (directive === "hm") {
+        if (typeof value === "number") {
+            const total = Math.max(0, Math.round(value));
+            return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+        }
+        const d = new Date(String(value));
+        if (!Number.isNaN(d.getTime())) return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    }
+    if (directive === "dt") {
+        const d = typeof value === "number" ? new Date(value < 1e12 ? value * 1000 : value) : new Date(String(value));
+        if (!Number.isNaN(d.getTime())) {
+            const pad = (n: number) => String(n).padStart(2, "0");
+            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        }
+    }
+    throw new Error(`无效格式指令：${directive}`);
+}
+
+class FormulaExprParser {
+    private tokens: FormulaToken[];
+    private pos = 0;
+
+    constructor(expr: string, private ctxRow: number, private ctxCol: number, private model: TableModel) {
+        this.tokens = tokenizeFormula(expr);
+    }
+
+    parse(): FormulaVal {
+        if (!this.tokens.length) throw new Error("公式缺少表达式");
+        const val = this.parseComparison();
+        if (this.pos < this.tokens.length) throw new Error(`无法解析：${this.tokens[this.pos].text}`);
+        if (val.kind === "range") throw new Error("范围只能用于 sum()/mean()");
+        return val;
+    }
+
+    private peek(): FormulaToken | undefined {
+        return this.tokens[this.pos];
+    }
+
+    private next(): FormulaToken | undefined {
+        return this.tokens[this.pos++];
+    }
+
+    private expect(text: string): void {
+        const tok = this.next();
+        if (!tok || tok.text !== text) throw new Error(`缺少 ${text}`);
+    }
+
+    private parseComparison(): FormulaVal {
+        const left = this.parseAdd();
+        const tok = this.peek();
+        if (tok && tok.type === "op" && [">", "<", ">=", "<=", "==", "!="].includes(tok.text)) {
+            this.next();
+            const right = this.parseAdd();
+            if (left.kind !== "scalar" || right.kind !== "scalar") throw new Error("比较运算两侧必须是单值");
+            const a = left.value;
+            const b = right.value;
+            let eq = false;
+            try {
+                const na = formulaNum(a);
+                const nb = formulaNum(b);
+                eq = na === nb;
+                switch (tok.text) {
+                    case ">": return {kind: "scalar", value: na > nb};
+                    case "<": return {kind: "scalar", value: na < nb};
+                    case ">=": return {kind: "scalar", value: na >= nb};
+                    case "<=": return {kind: "scalar", value: na <= nb};
+                    case "==": return {kind: "scalar", value: eq};
+                    case "!=": return {kind: "scalar", value: !eq};
+                }
+            } catch {
+                const sa = scalarAsText(a);
+                const sb = scalarAsText(b);
+                switch (tok.text) {
+                    case "==": return {kind: "scalar", value: sa === sb};
+                    case "!=": return {kind: "scalar", value: sa !== sb};
+                    case ">": return {kind: "scalar", value: sa > sb};
+                    case "<": return {kind: "scalar", value: sa < sb};
+                    case ">=": return {kind: "scalar", value: sa >= sb};
+                    case "<=": return {kind: "scalar", value: sa <= sb};
+                }
+            }
+        }
+        return left;
+    }
+
+    private parseAdd(): FormulaVal {
+        let left = this.parseMul();
+        while (this.peek()?.type === "op" && (this.peek()!.text === "+" || this.peek()!.text === "-")) {
+            const op = this.next()!.text;
+            const right = this.parseMul();
+            if (left.kind !== "scalar" || right.kind !== "scalar") throw new Error("算术运算两侧必须是单值");
+            const a = formulaNum(left.value);
+            const b = formulaNum(right.value);
+            left = {kind: "scalar", value: op === "+" ? a + b : a - b};
+        }
+        return left;
+    }
+
+    private parseMul(): FormulaVal {
+        let left = this.parseUnary();
+        while (this.peek()?.type === "op" && (this.peek()!.text === "*" || this.peek()!.text === "/")) {
+            const op = this.next()!.text;
+            const right = this.parseUnary();
+            if (left.kind !== "scalar" || right.kind !== "scalar") throw new Error("算术运算两侧必须是单值");
+            const a = formulaNum(left.value);
+            const b = formulaNum(right.value);
+            if (op === "/" && b === 0) throw new Error("除数为 0");
+            left = {kind: "scalar", value: op === "*" ? a * b : a / b};
+        }
+        return left;
+    }
+
+    private parseUnary(): FormulaVal {
+        const tok = this.peek();
+        if (tok?.type === "op" && (tok.text === "-" || tok.text === "+")) {
+            this.next();
+            const val = this.parseUnary();
+            if (val.kind !== "scalar") throw new Error("一元运算必须是单值");
+            const n = formulaNum(val.value);
+            return {kind: "scalar", value: tok.text === "-" ? -n : n};
+        }
+        return this.parsePrimary();
+    }
+
+    private resolveRef(tok: string, forRange = false): {row: number; col: number} {
+        const spec = parseCellRefToken(tok);
+        const pos = resolveCellRef(spec, this.ctxRow, this.ctxCol, this.model);
+        if (!Number.isInteger(pos.row) || !Number.isInteger(pos.col)) throw new Error(`无效引用：${tok}`);
+        return pos;
+    }
+
+    private readCell(row: number, col: number): string {
+        return String(this.model.rows[row]?.[col] ?? "").trim();
+    }
+
+    private parsePrimary(): FormulaVal {
+        const tok = this.next();
+        if (!tok) throw new Error("表达式不完整");
+        if (tok.type === "num") return {kind: "scalar", value: Number(tok.text)};
+        if (tok.type === "str") return {kind: "scalar", value: tok.text};
+        if (tok.type === "ref") {
+            const start = this.resolveRef(tok.text);
+            if (this.peek()?.type === "range") {
+                this.next();
+                const endTok = this.next();
+                if (!endTok || endTok.type !== "ref") throw new Error("范围缺少结束引用");
+                const end = this.resolveRef(endTok.text);
+                const r0 = Math.min(start.row, end.row);
+                const r1 = Math.max(start.row, end.row);
+                const c0 = Math.min(start.col, end.col);
+                const c1 = Math.max(start.col, end.col);
+                const values: FormulaScalar[] = [];
+                for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) values.push(this.readCell(r, c));
+                return {kind: "range", values};
+            }
+            return {kind: "scalar", value: this.readCell(start.row, start.col)};
+        }
+        if (tok.type === "lparen") {
+            const val = this.parseComparison();
+            this.expect(")");
+            return val;
+        }
+        if (tok.type === "id") {
+            const fn = tok.text;
+            if (fn === "sum" || fn === "mean") {
+                this.expect("(");
+                const val = this.parseComparison();
+                this.expect(")");
+                const items = val.kind === "range" ? val.values : [val.value];
+                const nums = items.filter((v) => String(v).trim() !== "").map((v) => formulaNum(v));
+                if (!nums.length) return {kind: "scalar", value: 0};
+                const total = nums.reduce((a, b) => a + b, 0);
+                return {kind: "scalar", value: fn === "sum" ? total : total / nums.length};
+            }
+            if (fn === "if") {
+                this.expect("(");
+                const cond = this.parseComparison();
+                this.expect(",");
+                const a = this.parseComparison();
+                this.expect(",");
+                const b = this.parseComparison();
+                this.expect(")");
+                if (cond.kind !== "scalar") throw new Error("if 条件必须是单值");
+                const truth = typeof cond.value === "boolean" ? cond.value : Boolean(formulaNum(cond.value));
+                return truth ? a : b;
+            }
+            throw new Error(`未知函数：${fn}`);
+        }
+        throw new Error(`无法解析：${tok.text}`);
+    }
+}
+
+function evaluateFormulaCell(spec: FormulaSpec, row: number, col: number, model: TableModel): string {
+    const parser = new FormulaExprParser(spec.expr, row, col, model);
+    const val = parser.parse();
+    if (val.kind !== "scalar") throw new Error("表达式结果是范围");
+    return applyFormulaDirective(val.value, spec.directive);
+}
+
+interface TableWithFormula {
+    tb: TableBlock;
+    formulaLines: Array<{lineNo: number; expr: string}>;
+    endLine: number;
+}
+
+function tableWithFormulaBlock(state: EditorState, pos: number): TableWithFormula | null {
+    let tb = tableAt(state, pos);
+    if (!tb) {
+        const ln = state.doc.lineAt(pos);
+        if (!TBLFM_LINE_RE.test(ln.text)) return null;
+        // 允许表格与 TBLFM 公式行之间隔空行，但仍要求上方最近的非空内容就是表格
+        let n = ln.number - 1;
+        while (n >= 1) {
+            const text = state.doc.line(n).text;
+            if (!text.trim() || TBLFM_LINE_RE.test(text)) {
+                n--;
+                continue;
+            }
+            break;
+        }
+        if (n < 1 || !RE_TABLE_ROW.test(state.doc.line(n).text)) return null;
+        tb = tableAt(state, state.doc.line(n).from);
+        if (!tb) return null;
+    }
+    const formulaLines: Array<{lineNo: number; expr: string}> = [];
+    let formulaEnd = tb.toLine;
+    let n = tb.toLine + 1;
+    while (n <= state.doc.lines) {
+        const line = state.doc.line(n);
+        const m = TBLFM_LINE_RE.exec(line.text);
+        if (m) {
+            const formulas = splitTopLevelStr(m[1], "::");
+            for (const f of formulas) formulaLines.push({lineNo: n, expr: f});
+            formulaEnd = n;
+            n++;
+            continue;
+        }
+        if (!line.text.trim()) {
+            n++;
+            continue;
+        }
+        break;
+    }
+    return {tb, formulaLines, endLine: formulaEnd};
+}
+
+/** 计算当前表格下方 `<!-- TBLFM: ... -->` 公式行并写回表格。 */
+export function tableEvaluateFormulas(view: EditorView, at?: number): TableFormulaResult {
+    const state = view.state;
+    const pos = cmdPos(state, at);
+    const info = tableWithFormulaBlock(state, pos);
+    if (!info) {
+        return {found: false, ok: false, applied: 0, errors: [], message: "当前光标不在 Markdown 表格或 TBLFM 公式行内"};
+    }
+    if (!info.formulaLines.length) {
+        return {
+            found: true,
+            ok: false,
+            applied: 0,
+            errors: [],
+            message: "未找到 TBLFM 公式行（在表格下方写 <!-- TBLFM: @2$3 = (@2$1 * @2$2) -->）",
+        };
+    }
+    const tb = info.tb;
+    const model = parseTableModel(linesOf(state, tb));
+    if (!model) return {found: true, ok: false, applied: 0, errors: ["表格解析失败"], message: "表格解析失败"};
+    const errors: string[] = [];
+    let applied = 0;
+    for (const item of info.formulaLines) {
+        try {
+            const spec = parseFormulaSpec(item.expr);
+            const start = resolveCellRef(spec.destStart, 0, 0, model);
+            const end = spec.destEnd ? resolveCellRef(spec.destEnd, 0, 0, model) : start;
+            const r0 = Math.min(start.row, end.row);
+            const r1 = Math.max(start.row, end.row);
+            const c0 = Math.min(start.col, end.col);
+            const c1 = Math.max(start.col, end.col);
+            for (let r = r0; r <= r1; r++) {
+                for (let c = c0; c <= c1; c++) {
+                    const value = evaluateFormulaCell(spec, r, c, model);
+                    model.rows[r][c] = value;
+                    applied++;
+                }
+            }
+        } catch (err) {
+            errors.push(`${item.expr}：${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+    if (errors.length) {
+        return {
+            found: true,
+            ok: false,
+            applied: 0,
+            errors,
+            message: `表格公式计算失败：${errors[0]}${errors.length > 1 ? `（共 ${errors.length} 处）` : ""}`,
+        };
+    }
+    const cursorLine = state.doc.lineAt(pos).number;
+    const target = cursorLine >= tb.fromLine && cursorLine <= tb.toLine ? locateCell(state, tb, pos) : undefined;
+    replaceTable(view, tb, model, true, target ? {row: target.row, col: target.col} : undefined);
+    return {found: true, ok: true, applied, errors: [], message: `已计算 ${applied} 个公式`};
+}
+
+/** 把光标移出当前表格（含紧随其后的 TBLFM 公式行）。 */
+export function tableEscapeCommand(view: EditorView): boolean {
+    const state = view.state;
+    const pos = state.selection.main.head;
+    const info = tableWithFormulaBlock(state, pos);
+    if (!info) return false;
+    if (!tableAt(state, pos) && !info.formulaLines.length) return false;
+    const endLine = info.endLine;
+    if (endLine < state.doc.lines) {
+        moveCursor(view, state.doc.line(endLine + 1).from);
+        return true;
+    }
+    const to = state.doc.line(endLine).to;
+    view.dispatch({
+        changes: {from: to, insert: "\n\n"},
+        selection: EditorSelection.single(to + 1),
+        scrollIntoView: true,
+        userEvent: "input",
+    });
+    return true;
+}
+
 /** 插入表格骨架。at = 行号时插在该行后;否则插在光标处。光标落表头首格 */
 export function tableInsertCommand(view: EditorView, at?: number): boolean {
     const state = view.state;

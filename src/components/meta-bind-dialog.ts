@@ -38,7 +38,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
         width: "780px",
         height: "680px",
         content: `<div class="b3-dialog__content syfe-metabind">
-            <div class="syfe-metabind__hint">把笔记里的 <code>INPUT[type:字段名]</code> / <code>VIEW[{字段名}][标签]</code> 渲染成表单并写回 frontmatter（编辑器内也会实时渲染内联控件）；支持 text / textarea / number / toggle / date / time / datetime / select(...) / multiselect(...) / suggester(...) / slider(min,max,step) / list / url / email / password。</div>
+            <div class="syfe-metabind__hint">把笔记里的 <code>INPUT[type:字段名]</code> / <code>VIEW[{字段名}][标签]</code> 渲染成表单并写回 frontmatter（编辑器内也会实时渲染内联控件）；支持 text / textarea / number / toggle / date / time / datetime / select(...) / multiselect(...) / suggester(...) / slider(min,max,step) / progressBar(minValue,maxValue,stepSize) / list / url / email / password；同时兼容 datePicker / dateTime / inlineSelect / editor / imageSuggester / listSuggester / inlineList / inlineListSuggester / imageListSuggester 等上游别名。</div>
             <div class="syfe-metabind__bar">
                 <input class="b3-text-field fn__flex-1" data-role="path" value="${esc(path)}" placeholder="Markdown 文件路径" />
                 <button class="b3-button b3-button--outline" data-act="load">读取</button>
@@ -58,6 +58,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
                         <option value="datetime">日期时间 datetime</option><option value="select">下拉 select</option>
                         <option value="multiselect">多选 multiselect</option><option value="suggester">输入建议 suggester</option>
                         <option value="slider">滑块 slider</option>
+                        <option value="progressbar">进度条 progressBar</option>
                         <option value="list">数组列表 list</option>
                         <option value="url">链接 url</option><option value="email">邮箱 email</option><option value="password">密码 password</option>
                         <option value="view">只读展示 VIEW[...]</option>
@@ -86,7 +87,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
 
     const refreshBuilder = () => {
         optionsWrap.hidden = typeEl.value !== "select" && typeEl.value !== "multiselect" && typeEl.value !== "suggester";
-        sliderWrap.hidden = typeEl.value !== "slider";
+        sliderWrap.hidden = typeEl.value !== "slider" && typeEl.value !== "progressbar";
     };
     typeEl.addEventListener("change", refreshBuilder);
     refreshBuilder();
@@ -300,15 +301,17 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
                 wrap.className = "syfe-metabind__suggester";
                 wrap.append(input, dl);
                 control = wrap;
-            } else if (field.type === "slider") {
+            } else if (field.type === "slider" || field.type === "progressbar") {
                 const wrap = document.createElement("span");
                 wrap.className = "syfe-metabind__slider";
+                const min = field.min ?? 0;
+                const max = field.max ?? 100;
                 const range = document.createElement("input");
                 range.type = "range";
-                range.min = String(field.min ?? 0);
-                range.max = String(field.max ?? 100);
+                range.min = String(min);
+                range.max = String(max);
                 range.step = String(field.step ?? 1);
-                range.value = String(Number(val) || 0);
+                range.value = String(Number(val) || min);
                 const num = document.createElement("input");
                 num.type = "number";
                 num.className = "b3-text-field";
@@ -316,15 +319,32 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
                 num.max = range.max;
                 num.step = range.step;
                 num.value = range.value;
-                range.addEventListener("input", () => {
-                    num.value = range.value;
-                    values[field.key] = Number(range.value);
-                });
+                let progressEl: HTMLProgressElement | null = null;
+                if (field.type === "progressbar") {
+                    progressEl = document.createElement("progress");
+                    progressEl.className = "syfe-metabind__progress";
+                    const span = Math.max(1e-9, max - min);
+                    progressEl.max = 100;
+                    progressEl.value = Math.min(100, Math.max(0, ((Number(range.value) - min) / span) * 100));
+                }
+                const sync = (next: number) => {
+                    num.value = String(next);
+                    values[field.key] = next;
+                    if (progressEl) {
+                        const span = Math.max(1e-9, max - min);
+                        progressEl.value = Math.min(100, Math.max(0, ((next - min) / span) * 100));
+                    }
+                };
+                range.addEventListener("input", () => sync(Number(range.value)));
                 num.addEventListener("change", () => {
-                    range.value = num.value;
-                    values[field.key] = Number(num.value);
+                    const next = Number(num.value);
+                    if (Number.isFinite(next)) {
+                        range.value = String(next);
+                        sync(next);
+                    }
                 });
-                wrap.append(range, num);
+                if (progressEl) wrap.append(progressEl, range, num);
+                else wrap.append(range, num);
                 control = wrap;
             } else {
                 const input = document.createElement("input");
@@ -440,9 +460,9 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
             snippet = buildMetaBindView(key);
         } else if (rawType === "select" || rawType === "multiselect" || rawType === "suggester") {
             snippet = buildMetaBindInput({type: rawType as MetaBindInputType, key, options: optionsRaw.split(/[,，]/).map(s => s.trim())});
-        } else if (rawType === "slider") {
+        } else if (rawType === "slider" || rawType === "progressbar") {
             const parts = sliderRaw.split(/[,，\s]+/).map(Number);
-            snippet = buildMetaBindInput({type: "slider", key, min: parts[0] ?? 0, max: parts[1] ?? 100, step: parts[2] ?? 1});
+            snippet = buildMetaBindInput({type: rawType as MetaBindInputType, key, min: parts[0] ?? 0, max: parts[1] ?? 100, step: parts[2] ?? 1});
         } else {
             snippet = buildMetaBindInput({type: rawType as MetaBindInputType, key});
         }

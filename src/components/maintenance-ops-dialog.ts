@@ -37,6 +37,12 @@ import {
     updateMaintenanceOps,
     verifyMaintenanceSnapshot,
 } from "../utils/maintenance-ops";
+import {
+    cleanupScannedSyncConflicts,
+    defaultSyncConflictTargets,
+    scanSyncConflictTargets,
+    type SyncConflictScanResult,
+} from "../utils/sync-conflicts";
 
 export type MaintenanceOpsTab = "backup" | "space" | "dedupe" | "health" | "plan";
 
@@ -86,6 +92,8 @@ export function openMaintenanceOpsDialog(plugin: any, initialTab: MaintenanceOps
     let actionHandler: ((act: string, el: HTMLElement) => void | Promise<void>) | null = null;
     let spaceReport: MaintenanceSpaceReport | null = null;
     let healthReport: {mounts: MountHealth[]; sync: SyncHealth[]} | null = null;
+    let conflictScan: SyncConflictScanResult | null = null;
+    let conflictExtraDirs = "";
     let dedupeReport: DedupeReport | null = null;
     let dedupeToken: DedupeCancelToken | null = null;
     let dedupeRunning = false;
@@ -497,8 +505,13 @@ export function openMaintenanceOpsDialog(plugin: any, initialTab: MaintenanceOps
             body.innerHTML = `<div class="syfe-mops__empty">挂载体检需要思源桌面端（检查本地路径是否存在）。</div>`;
             return;
         }
+        const conflictTargets = async () => {
+            const extra = conflictExtraDirs.split(/[\n,，;；]+/).map((s) => s.trim()).filter(Boolean);
+            return defaultSyncConflictTargets(plugin?.name, extra);
+        };
         const draw = () => {
             const r = healthReport;
+            const c = conflictScan;
             body.innerHTML = `
                 <div class="syfe-mops__hint">检查虚拟文档树挂载路径是否仍可访问、合并挂载各来源是否齐全；并汇总局域网同步 / OneDrive 同步任务的上次运行状态与待处理冲突。</div>
                 <div class="syfe-mops__actions">
@@ -514,17 +527,82 @@ export function openMaintenanceOpsDialog(plugin: any, initialTab: MaintenanceOps
                     <table class="syfe-mops__table" data-role="sync-table"><thead><tr><th>任务</th><th>状态</th><th>上次运行</th><th>详情</th></tr></thead><tbody>
                         ${r.sync.length ? r.sync.map((s) => `<tr><td>${esc(s.name)}</td><td><span class="syfe-mops__pill syfe-mops__pill--${s.state === "warn" ? "missing" : s.state === "ok" ? "ok" : "off"}">${esc(syncStateLabel(s.state))}</span></td><td>${esc(formatTime(s.lastSync))}</td><td>${esc(s.detail)}</td></tr>`).join("") : `<tr><td colspan="4">还没有局域网 / OneDrive 同步任务</td></tr>`}
                     </tbody></table>
-                ` : ""}`;
+                ` : ""}
+                <div class="syfe-mops__section">Syncthing / 第三方同步冲突副本（.sync-conflict-*）</div>
+                <div class="syfe-mops__hint">递归扫描工作空间 /data 与插件数据目录（默认跳过 assets/history 等），也可填写额外目录（每行或逗号分隔）。清理时按修改时间保留最新版本并写回规范文件，删除其余冲突副本。</div>
+                <div class="syfe-mops__actions">
+                    <input class="b3-text-field fn__flex-1" data-role="conflicts-extra" value="${esc(conflictExtraDirs)}" placeholder="额外扫描目录，例如 /data/notebook-id 或 E:/sync/vault" />
+                    <button class="b3-button b3-button--outline" data-act="conflicts-scan">扫描冲突副本</button>
+                    <button class="b3-button" data-act="conflicts-clean" ${c && c.totalConflicts ? "" : "disabled"}>清理冲突副本</button>
+                    <span class="syfe-mops__status" data-role="conflicts-status">${c ? `发现 ${c.totalConflicts} 个冲突副本（${c.groups.length} 组）${c.errors.length ? ` · ${c.errors.length} 个目录读取失败` : ""}` : "尚未扫描"}</span>
+                </div>
+                ${c ? (c.groups.length ? `
+                    <table class="syfe-mops__table" data-role="conflicts-table"><thead><tr><th>目录</th><th>规范文件</th><th>保留版本</th><th>冲突副本</th><th>处理</th></tr></thead><tbody>
+                        ${c.groups.slice(0, 80).map((g) => `<tr>
+                            <td><span class="syfe-mops__mono" title="${esc(g.dir)}">${esc(g.dir)}</span></td>
+                            <td><span class="syfe-mops__mono" title="${esc(g.canonicalPath)}">${esc(g.base)}</span>${g.canonicalExists ? "" : `<div class="syfe-mops__muted">规范文件不存在，将新建</div>`}</td>
+                            <td><span class="syfe-mops__mono" title="${esc(g.winnerPath)}">${esc(g.winnerName)}</span><div class="syfe-mops__muted">${esc(g.needsRestore ? "较新，清理时写回规范文件" : "规范文件本身最新，仅删除副本")}</div></td>
+                            <td>${g.removable.length} 个</td>
+                            <td>${g.skippedReason ? `<span class="syfe-mops__muted">${esc(g.skippedReason)}</span>` : esc(formatTime(Math.max(...g.entries.map((e) => e.ms), 0)))}</td>
+                        </tr>`).join("")}
+                    </tbody></table>
+                    ${c.groups.length > 80 ? `<div class="syfe-mops__muted">仅显示前 80 组，共 ${c.groups.length} 组</div>` : ""}
+                ` : `<div class="syfe-mops__muted">未发现 .sync-conflict-* 冲突副本。</div>`) : ""}
+                ${c && c.errors.length ? `<div class="syfe-mops__muted">部分目录读取失败：${esc(c.errors.slice(0, 3).join("；"))}${c.errors.length > 3 ? "…" : ""}</div>` : ""}
+            `;
         };
         draw();
         actionHandler = async (act, el) => {
-            if (act !== "health-scan") return;
+            if (act !== "health-scan" && act !== "conflicts-scan" && act !== "conflicts-clean") return;
+            if (act === "health-scan") {
+                el.setAttribute("disabled", "true");
+                try {
+                    healthReport = await scanMaintenanceHealth(plugin);
+                    if (my === seq) draw();
+                } catch (err) {
+                    fail("挂载与同步体检失败", err);
+                    if (my === seq) draw();
+                }
+                return;
+            }
+            const extraEl = body.querySelector('[data-role="conflicts-extra"]') as HTMLInputElement | null;
+            if (extraEl) conflictExtraDirs = extraEl.value;
+            if (act === "conflicts-scan") {
+                el.setAttribute("disabled", "true");
+                const st = body.querySelector('[data-role="conflicts-status"]') as HTMLElement | null;
+                if (st) st.textContent = "正在扫描冲突副本…";
+                try {
+                    const targets = await conflictTargets();
+                    conflictScan = await scanSyncConflictTargets(targets);
+                    if (my === seq) draw();
+                } catch (err) {
+                    fail("扫描同步冲突副本失败", err);
+                    if (my === seq) draw();
+                }
+                return;
+            }
+            let planScan = conflictScan;
+            if (!planScan) {
+                const targets = await conflictTargets();
+                planScan = await scanSyncConflictTargets(targets);
+            }
+            if (!planScan.totalConflicts) {
+                showMessage("未发现可清理的同步冲突副本", 3000, "info");
+                conflictScan = planScan;
+                if (my === seq) draw();
+                return;
+            }
+            if (!askConfirm(`确定清理 ${planScan.totalConflicts} 个冲突副本？将按修改时间把最新版本写回规范文件，然后删除冲突副本（非文本文件若较新会跳过）。`)) return;
             el.setAttribute("disabled", "true");
+            const cleanSt = body.querySelector('[data-role="conflicts-status"]') as HTMLElement | null;
+            if (cleanSt) cleanSt.textContent = "正在清理冲突副本…";
             try {
-                healthReport = await scanMaintenanceHealth(plugin);
+                const {scan: afterScan, result} = await cleanupScannedSyncConflicts(planScan);
+                conflictScan = afterScan;
+                showMessage(`已清理 ${result.removed} 个冲突副本，写回 ${result.restored} 个规范文件${result.skipped ? `，跳过 ${result.skipped} 组` : ""}${result.failed ? `，失败 ${result.failed} 项` : ""}`, result.failed ? 6000 : 4500, result.failed ? "error" : "info");
                 if (my === seq) draw();
             } catch (err) {
-                fail("挂载与同步体检失败", err);
+                fail("清理同步冲突副本失败", err);
                 if (my === seq) draw();
             }
         };

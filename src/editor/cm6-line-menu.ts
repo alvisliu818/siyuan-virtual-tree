@@ -26,7 +26,7 @@ import {syntaxTree} from "@codemirror/language";
 import type {SyntaxNode} from "@lezer/common";
 import {Menu, showMessage} from "siyuan";
 import {beginCodeEdit, fencedCodeInfosOfState} from "./cm6-render";
-import {tableAlignColumnCommand, tableAt, type TableBlock, tableDeleteColumn, tableDeleteRow, tableFormatAllCommand, tableFormatCommand, tableInsertColumnLeft, tableInsertColumnRight, tableInsertCommand, tableInsertRowAbove, tableInsertRowBelow, tableMoveColumnLeft, tableMoveColumnRight, tableMoveRowDown, tableMoveRowUp, tableSortCommand, tableToCSV, tableTransposeCommand} from "./cm6-table";
+import {tableAlignColumnCommand, tableAt, type TableBlock, tableDeleteColumn, tableDeleteRow, tableEscapeCommand, tableEvaluateFormulas, tableFormatAllCommand, tableFormatCommand, tableInsertColumnLeft, tableInsertColumnRight, tableInsertCommand, tableInsertRowAbove, tableInsertRowBelow, tableMoveColumnLeft, tableMoveColumnRight, tableMoveRowDown, tableMoveRowUp, tableSortCommand, tableToCSV, tableTransposeCommand} from "./cm6-table";
 
 // ===== 1. 行上下文(SB lineTextStart / lineContexts 行级用法) =====
 
@@ -651,6 +651,11 @@ function tableMenuEntries(tb: TableBlock): LineMenuEntry[] {
         {label: "按当前列升序", icon: ICONS.up, run: run((view, at) => tableSortCommand(view, 1, at))},
         {label: "按当前列降序", icon: ICONS.down, run: run((view, at) => tableSortCommand(view, -1, at))},
         {label: "转置表格", icon: ICONS.list, run: run(tableTransposeCommand)},
+        {label: "计算表格公式", icon: ICONS.text, run: (view, n) => {
+            const res = tableEvaluateFormulas(view, state0(view, n));
+            showMessage(res.message, res.ok ? 2400 : 4600, res.ok ? "info" : "error");
+        }},
+        {label: "光标移出表格", icon: ICONS.down, run: (view) => { tableEscapeCommand(view); }},
         {label: "格式化表格", icon: ICONS.text, run: run(tableFormatCommand)},
         {label: "当前列左对齐", icon: ICONS.outdent, run: run((view, at) => tableAlignColumnCommand(view, "left", at))},
         {label: "当前列居中", icon: ICONS.text, run: run((view, at) => tableAlignColumnCommand(view, "center", at))},
