@@ -79,6 +79,16 @@ export interface EditorConfig {
     cm6FormatToolbar: boolean;
     /** CM6 Git 行作者信息(obsidian-git Line Authoring):行尾显示作者首字母与提交日期，点击复制提交哈希 */
     gitLineAuthoring: boolean;
+    /** CM6 Git 编辑区变更标记（obsidian-git Signs in the Editor）：行级 +/~/− 标记，点击暂存 Hunk */
+    gitEditorSigns: boolean;
+    /** Git 自动备份间隔（分钟，0=关闭） */
+    gitAutoBackupMinutes: number;
+    /** Git 自动备份仓库路径（留空=当前思源工作空间） */
+    gitAutoBackupRoot: string;
+    /** 自动备份提交信息模板，支持 {{date}} {{time}} {{datetime}} */
+    gitAutoBackupMessage: string;
+    /** 启动后自动 pull（--rebase） */
+    gitAutoPullStartup: boolean;
     // CM6 源码态:输入围栏标记后按 Enter 自动补出闭合围栏、光标落在中间空行
     // (Obsidian 同款);只对「尚未配对的开栅栏」生效,块内/闭栅栏行不拦 Enter
     cm6AutoCloseFence: boolean;
@@ -480,6 +490,11 @@ export const DEFAULT_CONFIG: EditorConfig = {
     cm6CenteredCursor: false,     // 居中光标(打字机模式)默认关,避免抢滚动
     cm6FormatToolbar: false,      // CM6 顶部格式工具条默认关,避免占编辑高度
     gitLineAuthoring: false,      // Git 行作者信息默认关,按需在设置/命令面板开启
+    gitEditorSigns: false,        // Git 编辑区变更标记默认关,按需开启
+    gitAutoBackupMinutes: 0,      // Git 自动备份默认关闭(单位分钟)
+    gitAutoBackupRoot: "",        // 留空=当前思源工作空间
+    gitAutoBackupMessage: "vault backup: {{date}} {{time}}",
+    gitAutoPullStartup: false,    // 启动自动拉取默认关
     cm6AutoCloseFence: true,      // 围栏 + Enter 自动补闭合围栏(默认开)
     cm6CodeBlockExtraOptions: "", // 代码块内嵌 CM6 附加选项(默认空)
     cm6GutterOpacity: 0.4,

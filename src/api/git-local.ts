@@ -844,3 +844,156 @@ export async function gitLocalBlame(filePath: string): Promise<GitBlameLine[] | 
         return null;
     }
 }
+
+export interface GitDiffHunk {
+    /** 第几个 hunk（0-based） */
+    index: number;
+    /** hunk 头行 `@@ -a,b +c,d @@ ...` */
+    header: string;
+    oldStart: number;
+    oldLines: number;
+    newStart: number;
+    newLines: number;
+    /** 可用于 `git apply` 的完整补丁（文件头 + 该 hunk） */
+    patch: string;
+}
+
+export interface GitFileDiff {
+    root: string;
+    relPath: string;
+    /** git diff 的完整输出 */
+    patch: string;
+    hunks: GitDiffHunk[];
+}
+
+/** 解析 `git diff -U0` 输出：保留每个 hunk 的文件头和完整补丁，供 stage/reset 单独 apply */
+export function parseGitDiffHunks(patch: string): GitDiffHunk[] {
+    const rawLines = String(patch || "").replace(/\r\n/g, "\n").split("\n");
+    if (rawLines.length && rawLines[rawLines.length - 1] === "") rawLines.pop();
+    const fileHeader: string[] = [];
+    const hunks: GitDiffHunk[] = [];
+    let current: {header: string; oldStart: number; oldLines: number; newStart: number; newLines: number; body: string[]} | null = null;
+
+    const pushCurrent = (): void => {
+        if (!current) return;
+        // 去掉 hunk 尾部空行（split 产生的空串），但保留 `\ No newline at end of file`
+        while (current.body.length > 1 && current.body[current.body.length - 1] === "") current.body.pop();
+        const text = [...fileHeader, ...current.body].join("\n").replace(/\n+$/, "") + "\n";
+        hunks.push({
+            index: hunks.length,
+            header: current.header,
+            oldStart: current.oldStart,
+            oldLines: current.oldLines,
+            newStart: current.newStart,
+            newLines: current.newLines,
+            patch: text,
+        });
+        current = null;
+    };
+
+    for (const line of rawLines) {
+        if (line.startsWith("@@ ")) {
+            pushCurrent();
+            const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+            if (!m) continue;
+            current = {
+                header: line,
+                oldStart: Number(m[1]) || 0,
+                oldLines: m[2] === undefined ? 1 : Number(m[2]) || 0,
+                newStart: Number(m[3]) || 0,
+                newLines: m[4] === undefined ? 1 : Number(m[4]) || 0,
+                body: [line],
+            };
+        } else if (current) {
+            // 单路径 diff 只有一组文件头；遇到下一个文件头时收尾（防御性处理）
+            if (line.startsWith("diff --git ")) {
+                pushCurrent();
+                continue;
+            }
+            current.body.push(line);
+        } else {
+            fileHeader.push(line);
+        }
+    }
+    pushCurrent();
+    return hunks;
+}
+
+async function resolveRepoRelPath(filePath: string): Promise<{root: string; relPath: string} | null> {
+    const root = await findRepoRoot(filePath);
+    if (!root) return null;
+    const normRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+    const normFile = String(filePath || "").replace(/\\/g, "/");
+    if (!normFile.toLowerCase().startsWith(normRoot.toLowerCase() + "/")) return null;
+    const relPath = normFile.slice(normRoot.length + 1);
+    if (!relPath) return null;
+    return {root, relPath};
+}
+
+/**
+ * 读取单个文件的「工作区 vs 暂存区」逐 hunk diff（-U0）。
+ * 编辑区变更标记 / 暂存 hunk / 还原 hunk 使用此 diff，stage/reset 可直接作用于该补丁。
+ */
+export async function gitLocalFileDiff(filePath: string): Promise<GitFileDiff | null> {
+    try {
+        const info = await resolveRepoRelPath(filePath);
+        if (!info) return null;
+        const patch = await runGit(info.root, [
+            "diff", "--no-color", "--no-ext-diff", "--unified=0", "--", info.relPath,
+        ], {readOnly: true, timeout: 30000});
+        return {root: info.root, relPath: info.relPath, patch, hunks: parseGitDiffHunks(patch)};
+    } catch {
+        return null;
+    }
+}
+
+async function applyGitPatchText(root: string, patch: string, args: string[]): Promise<void> {
+    const text = String(patch || "");
+    if (!text.trim()) throw new Error("补丁为空");
+    const req = getNativeRequire();
+    if (!req) throw new Error("操作 Git Hunk 需要思源桌面端(移动端没有 Node)");
+    const fs = req("fs");
+    const os = req("os");
+    const pathMod = req("path");
+    const dir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-git-hunk-"));
+    try {
+        const file = pathMod.join(dir, "hunk.patch");
+        fs.writeFileSync(file, text.endsWith("\n") ? text : text + "\n", "utf8");
+        await runGit(root, [...args, file], {timeout: 30000});
+    } finally {
+        try { fs.rmSync(dir, {recursive: true, force: true}); } catch { /* 临时目录清理失败忽略 */ }
+    }
+}
+
+/** 暂存单个 hunk：把工作区→暂存区的补丁写入 index（不改工作区文件） */
+export async function gitLocalStageHunk(filePath: string, patch: string): Promise<void> {
+    const info = await resolveRepoRelPath(filePath);
+    if (!info) throw new Error("该文件不在 Git 仓库里");
+    await applyGitPatchText(info.root, patch, [
+        "apply", "--cached", "--unidiff-zero", "--recount", "--whitespace=nowarn",
+    ]);
+}
+
+/** 还原（丢弃）单个 hunk 的工作区改动：反向应用补丁到工作区文件（不动暂存区） */
+export async function gitLocalResetHunk(filePath: string, patch: string): Promise<void> {
+    const info = await resolveRepoRelPath(filePath);
+    if (!info) throw new Error("该文件不在 Git 仓库里");
+    await applyGitPatchText(info.root, patch, [
+        "apply", "--reverse", "--unidiff-zero", "--recount", "--whitespace=nowarn",
+    ]);
+}
+
+/** 暂存整个仓库的全部改动（含未跟踪文件与删除） */
+export async function gitLocalStageAll(root: string): Promise<void> {
+    await runGit(root, ["add", "-A", "--", "."], {timeout: 120000});
+}
+
+/** 自动备份：暂存全部改动并提交；没有可提交内容时返回 committed=false（不报错） */
+export async function gitLocalCommitAll(root: string, message: string): Promise<{committed: boolean; output: string}> {
+    await gitLocalStageAll(root);
+    const st = await gitLocalStatus(root);
+    const hasStaged = st.entries.some(e => e.staged || e.conflicted);
+    if (!hasStaged) return {committed: false, output: ""};
+    const output = await gitLocalCommit(root, message);
+    return {committed: true, output};
+}
