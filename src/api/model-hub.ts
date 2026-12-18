@@ -6,7 +6,7 @@
 // - 旧 ai-hub.json 单配置迁移成一个 Provider + 一个模型。
 // AI 请求本身仍走 api/ai.ts,这里只负责目录、选择与测活。
 import type {Plugin} from "siyuan";
-import {DEFAULT_AI_CONFIG, chatCompletion, type AiConfig} from "./ai";
+import {DEFAULT_AI_CONFIG, chatCompletion, normalizeAiProtocol, type AiConfig, type AiProtocol} from "./ai";
 import {httpRequest} from "./http";
 
 export const STORAGE_MODEL_HUB = "ai-models.json";
@@ -14,6 +14,8 @@ export const STORAGE_MODEL_HUB = "ai-models.json";
 export interface ModelProvider {
     id: string;
     name: string;
+    /** 接口协议：openai=OpenAI 兼容，anthropic=Claude Messages，gemini=Google Gemini */
+    protocol: AiProtocol;
     baseUrl: string;
     apiKey: string;
     /** Provider 级系统提示词,该 Provider 下所有模型共用 */
@@ -87,6 +89,7 @@ export function createProvider(): ModelProvider {
     return {
         id: newId("pv"),
         name: "新 Provider",
+        protocol: "openai",
         baseUrl: "",
         apiKey: "",
         systemPrompt: DEFAULT_AI_CONFIG.systemPrompt,
@@ -146,6 +149,7 @@ export function normalizeProvider(raw: any): ModelProvider | null {
     return {
         id: str(raw.id) || newId("pv"),
         name: name || baseUrl || "Provider",
+        protocol: normalizeAiProtocol(raw.protocol),
         baseUrl,
         apiKey: str(raw.apiKey),
         systemPrompt: typeof raw.systemPrompt === "string" ? raw.systemPrompt : DEFAULT_AI_CONFIG.systemPrompt,
@@ -182,6 +186,7 @@ function migrateV1(raw: any): ModelHubState {
         const provider: ModelProvider = {
             id: newId("pv"),
             name: str(item?.name) || model,
+            protocol: "openai",
             baseUrl: str(item?.baseUrl),
             apiKey: str(item?.apiKey),
             systemPrompt: typeof item?.systemPrompt === "string"
@@ -230,6 +235,7 @@ async function loadLegacyProvider(plugin: Plugin): Promise<ModelProvider | null>
         return {
             id: "pv-legacy",
             name: "默认模型",
+            protocol: "openai",
             baseUrl,
             apiKey: str(cfg.apiKey),
             systemPrompt: typeof cfg.systemPrompt === "string" ? cfg.systemPrompt : DEFAULT_AI_CONFIG.systemPrompt,
@@ -297,6 +303,7 @@ export async function saveModelHub(plugin: Plugin, state: ModelHubState): Promis
         providers: state.providers.map(p => ({
             id: p.id,
             name: p.name,
+            protocol: normalizeAiProtocol(p.protocol),
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             systemPrompt: p.systemPrompt,
@@ -370,6 +377,7 @@ export function toAiConfig(resolved: ResolvedModel): AiConfig {
         apiKey: resolved.provider.apiKey,
         model: resolved.model,
         systemPrompt: custom && custom.trim() ? custom : resolved.provider.systemPrompt,
+        protocol: normalizeAiProtocol(resolved.provider.protocol),
     };
 }
 
@@ -380,10 +388,54 @@ function modelsEndpoint(baseUrl: string): {url: string; ollama: boolean} {
     return {url: `${base}/v1/models`, ollama: false};
 }
 
-/** 拉取模型目录:优先 OpenAI 兼容 /models;失败再试 Ollama /api/tags。 */
-export async function fetchProviderModels(provider: Pick<ModelProvider, "baseUrl" | "apiKey">): Promise<string[]> {
+/** 拉取模型目录：OpenAI 兼容 /models、Ollama /api/tags、Anthropic /models 或 Gemini /models。 */
+export async function fetchProviderModels(provider: Pick<ModelProvider, "baseUrl" | "apiKey"> & {protocol?: AiProtocol | string}): Promise<string[]> {
     const baseUrl = str(provider.baseUrl);
     if (!baseUrl) throw new Error("请先填写 API 地址");
+    const protocol = normalizeAiProtocol(provider.protocol);
+    if (protocol === "anthropic") {
+        const base = baseUrl.replace(/\/+$/, "").replace(/\/messages$/i, "");
+        const url = /\/v1$/i.test(base) ? `${base}/models` : `${base}/v1/models`;
+        const headers: Record<string, string> = {"Accept": "application/json", "anthropic-version": "2023-06-01"};
+        if (provider.apiKey) headers["x-api-key"] = provider.apiKey;
+        const resp = await httpRequest(url, {method: "GET", headers});
+        const text = new TextDecoder().decode(resp.bytes);
+        let json: any = null;
+        try { json = JSON.parse(text); } catch { /* 非 JSON */ }
+        if (resp.status < 200 || resp.status >= 300) {
+            throw new Error(json?.error?.message || json?.message || `HTTP ${resp.status}`);
+        }
+        const list = Array.isArray(json?.data) ? json.data.map((x: any) => str(x?.id)).filter(Boolean) : [];
+        if (!list.length) throw new Error("接口返回的模型列表为空");
+        return uniq(list).sort((a, b) => a.localeCompare(b));
+    }
+    if (protocol === "gemini") {
+        const base = /\/v1(beta)?$/i.test(baseUrl.trim()) ? baseUrl.trim().replace(/\/+$/, "") : `${baseUrl.trim().replace(/\/+$/, "")}/v1beta`;
+        const url = `${base}/models?pageSize=1000` + (provider.apiKey ? `&key=${encodeURIComponent(provider.apiKey)}` : "");
+        const headers: Record<string, string> = {"Accept": "application/json"};
+        if (provider.apiKey) headers["x-goog-api-key"] = provider.apiKey;
+        const resp = await httpRequest(url, {method: "GET", headers});
+        const text = new TextDecoder().decode(resp.bytes);
+        let json: any = null;
+        try { json = JSON.parse(text); } catch { /* 非 JSON */ }
+        if (resp.status < 200 || resp.status >= 300) {
+            throw new Error(json?.error?.message || json?.message || `HTTP ${resp.status}`);
+        }
+        const list = Array.isArray(json?.models)
+            ? json.models
+                .map((x: any) => {
+                    const id = str(x?.name || x?.model).replace(/^models\//, "");
+                    const methods = Array.isArray(x?.supportedGenerationMethods) ? x.supportedGenerationMethods.join(" ") : "";
+                    if (!id) return "";
+                    if (methods && !/generateContent/i.test(methods)) return "";
+                    if (!methods && !/gemini/i.test(id)) return "";
+                    return id;
+                })
+                .filter((id: string) => !!id)
+            : [];
+        if (!list.length) throw new Error("接口返回的模型列表为空");
+        return uniq(list).sort((a, b) => a.localeCompare(b));
+    }
     const headers: Record<string, string> = {"Accept": "application/json"};
     if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
     const attempts: string[] = [];

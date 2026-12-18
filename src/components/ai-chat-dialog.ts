@@ -41,6 +41,9 @@ import {
     type TriggerMatch,
 } from "../utils/ai-slash";
 import {executeVaultTool, vaultToolDefinitions, type VaultToolMode} from "../utils/ai-vault-tools";
+import {buildSearchQuery, formatSearchContext, searchWeb, webSearchSourceLabel, type WebSearchResult} from "../planner/web-search";
+import {loadAiEditStore, recordAiEdit} from "../utils/ai-edit-history";
+import {openAiEditHistoryDialog} from "./ai-edit-history-dialog";
 import {
     createAiChatSession,
     deleteAiChatSession,
@@ -174,6 +177,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text" id="syfe-ai-workflow-btn">工作流</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-slash-btn">指令</button>
+                <button class="b3-button b3-button--text" id="syfe-ai-edits-btn" title="查看 AI 写入笔记的修改历史、差异并撤销/重做">编辑历史 (0)</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-history-btn">历史 (0)</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-new">新对话</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-save-note">保存为笔记</button>
@@ -192,6 +196,9 @@ export function openAiChatDialog(plugin: Plugin): void {
                     </label>
                     <label class="syfe-ai__context" title="本地关键词 + 特征向量混合检索 /data 下的 Markdown，把最相关片段发给模型；勾选后才会读取并发送">
                         <input type="checkbox" id="syfe-ai-rag"> 引用相关笔记
+                    </label>
+                    <label class="syfe-ai__context" title="回答前用 DuckDuckGo / Wikipedia 实时联网搜索，把结果作为当前事实来源发给模型，并在回答末尾附上参考来源">
+                        <input type="checkbox" id="syfe-ai-web"> 联网搜索
                     </label>
                     <select class="b3-select syfe-ai__vault-select" id="syfe-ai-vault-mode" title="允许 AI 使用 Vault 工具读写笔记；写操作每次都会先弹出确认">
                         <option value="off">Vault：关闭</option>
@@ -216,6 +223,28 @@ export function openAiChatDialog(plugin: Plugin): void {
     const sendBtn = dialog.element.querySelector("#syfe-ai-send") as HTMLButtonElement;
     const contextEl = dialog.element.querySelector("#syfe-ai-context") as HTMLInputElement;
     const ragEl = dialog.element.querySelector("#syfe-ai-rag") as HTMLInputElement;
+    const webEl = dialog.element.querySelector("#syfe-ai-web") as HTMLInputElement;
+    const editsBtn = dialog.element.querySelector("#syfe-ai-edits-btn") as HTMLButtonElement;
+    const WEB_SEARCH_KEY = "syfe-ai-websearch";
+    try {
+        const savedWeb = window.localStorage.getItem(WEB_SEARCH_KEY);
+        if (savedWeb === "1" || savedWeb === "0") webEl.checked = savedWeb === "1";
+    } catch {
+        // ignore
+    }
+    webEl.addEventListener("change", () => {
+        try { window.localStorage.setItem(WEB_SEARCH_KEY, webEl.checked ? "1" : "0"); } catch { /* ignore */ }
+    });
+    const refreshEditCount = async () => {
+        try {
+            const editStore = await loadAiEditStore(plugin);
+            editsBtn.textContent = `编辑历史 (${editStore.entries.length})`;
+        } catch {
+            // ignore
+        }
+    };
+    void refreshEditCount();
+    editsBtn.addEventListener("click", () => openAiEditHistoryDialog(plugin, () => void refreshEditCount()));
     const vaultSelect = dialog.element.querySelector("#syfe-ai-vault-mode") as HTMLSelectElement;
     const styleEl = dialog.element.querySelector("#syfe-ai-style") as HTMLSelectElement;
     const CHAT_STYLE_KEY = "syfe-ai-chat-style";
@@ -716,6 +745,24 @@ export function openAiChatDialog(plugin: Plugin): void {
         }
         const stylePrompt = aiChatStylePrompt(normalizeAiChatStyle(styleEl?.value) as AiChatStyle);
         if (stylePrompt) systemContent = systemContent ? `${systemContent}\n\n${stylePrompt}` : stylePrompt;
+        let webSearchInfo: {query: string; results: WebSearchResult[]} | null = null;
+        if (webEl.checked) {
+            statusEl.textContent = "联网搜索…";
+            try {
+                const query = buildSearchQuery(displayText, activeCtx?.text?.slice(0, 500));
+                const response = await searchWeb(query);
+                if (response.ok && response.results.length) {
+                    const webCtx = formatSearchContext(response.results, query);
+                    systemContent = systemContent ? `${systemContent}\n\n${webCtx}` : webCtx;
+                    contextNote = [contextNote, `联网 ${webSearchSourceLabel(response.source)} ${response.results.length} 条`].filter(Boolean).join("，");
+                    webSearchInfo = {query, results: response.results};
+                } else {
+                    contextNote = [contextNote, `联网搜索无结果${response.error ? `：${response.error.slice(0, 80)}` : ""}`].filter(Boolean).join("，");
+                }
+            } catch (e) {
+                contextNote = [contextNote, `联网搜索失败：${(e as Error)?.message || e}`].filter(Boolean).join("，");
+            }
+        }
         if (systemContent) request.push({role: "system", content: systemContent});
         for (const entry of history) {
             if (entry.content.trim()) request.push({role: entry.role, content: entry.content});
@@ -771,6 +818,18 @@ export function openAiChatDialog(plugin: Plugin): void {
                             if (typeof pluginAny.openMarkdown === "function") await pluginAny.openMarkdown(path);
                             else if (typeof pluginAny.openFile === "function") await pluginAny.openFile(path);
                         },
+                        onEdit: async edit => {
+                            try {
+                                await recordAiEdit(plugin, {
+                                    ...edit,
+                                    model: requestModel?.model,
+                                    sessionTitle: session?.title,
+                                });
+                            } catch {
+                                // 编辑历史记录失败不阻断工具调用结果返回
+                            }
+                            void refreshEditCount();
+                        },
                     });
                     appendToolLog(toolName, out.slice(0, 260).replace(/\n/g, " "), out.startsWith("错误") || out.includes("取消了") ? "error" : "ok");
                     conversation.push({role: "tool", tool_call_id: call.id, content: out});
@@ -780,6 +839,10 @@ export function openAiChatDialog(plugin: Plugin): void {
                     break;
                 }
                 statusEl.textContent = `AI 调用工具中（第 ${round + 1} 轮）…`;
+            }
+            if (webSearchInfo?.results.length) {
+                const footer = `\n\n参考来源\n${webSearchInfo.results.map((r, i) => `${i + 1}. [${r.title}](${r.url})`).join("\n")}`;
+                if (!finalText.includes("参考来源")) finalText = `${finalText.trimEnd()}${footer}`;
             }
             history[placeholderIdx].content = finalText;
             history[placeholderIdx].at = Date.now();
