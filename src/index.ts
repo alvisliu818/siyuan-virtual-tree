@@ -265,6 +265,17 @@ import {openAiWorkflowDialog} from "./components/ai-workflow-dialog";
 import {createModelManagerTabConfig, openModelManagerDialog} from "./components/model-manager-dialog";
 import {openVaultLogDialog} from "./components/vault-log-dialog";
 import {openMaintenanceCenterDialog} from "./components/maintenance-center-dialog";
+import {openMaintenanceOpsDialog, type MaintenanceOpsTab} from "./components/maintenance-ops-dialog";
+import {
+    createMaintenanceSnapshot,
+    formatBytes,
+    listMaintenanceSnapshots,
+    rollbackLatestMaintenanceSnapshot,
+    runMaintenancePlan,
+    startMaintenanceOpsScheduler,
+    stopMaintenanceOpsScheduler,
+    verifyMaintenanceSnapshot,
+} from "./utils/maintenance-ops";
 import {openVoiceDialog} from "./components/voice-dialog";
 import {
     speakCurrentNote as voiceSpeakCurrentNote,
@@ -2144,6 +2155,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openMaintenanceCenterDialog(this as any),
         });
         this.addCommand({
+            langKey: "maintenanceBackupNow",
+            hotkey: "",
+            callback: () => void this.maintenanceBackupNow(),
+        });
+        this.addCommand({
+            langKey: "maintenanceVerifyLatest",
+            hotkey: "",
+            callback: () => void this.maintenanceVerifyLatest(),
+        });
+        this.addCommand({
+            langKey: "maintenanceRunPlan",
+            hotkey: "",
+            callback: () => void this.maintenanceRunPlanNow(),
+        });
+        this.addCommand({
+            langKey: "maintenanceFindDuplicates",
+            hotkey: "",
+            callback: () => this.openMaintenanceOps("dedupe"),
+        });
+        this.addCommand({
+            langKey: "maintenanceRollbackLatest",
+            hotkey: "",
+            callback: () => void this.maintenanceRollbackLatest(true),
+        });
+        this.addCommand({
             langKey: "openVoicePanel",
             hotkey: "",
             callback: () => this.openVoicePanel(),
@@ -3251,6 +3287,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         startGdriveAutoSync(this as any);
         // 自动快照(桌面端 + 开关打开时才有定时器;启动 45s 后首查)
         this.startSnapshotScheduler();
+        // 维护中心运维调度:自动基线快照 + 定期保养计划(桌面端)
+        try {
+            startMaintenanceOpsScheduler(this as any);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 启动维护中心运维调度失败:", e);
+        }
         const mobile = isMobileFrontend();
         // settings.json(VS Code 风格用户设置):优先级高于 config.json。
         // 读完后把值回写进 config,这样所有读 plugin.config 的既有代码都自动拿到最终值,
@@ -3588,6 +3630,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 自动快照的定时器由插件自己持有,停用时必须显式清掉
         this.stopSnapshotScheduler();
+        try { stopMaintenanceOpsScheduler(); } catch { /* ignore */ }
         try { stopVersionAutoSave(); } catch { /* ignore */ }
         // 后台自动识图:停轮询，避免插件重载后旧队列继续请求接口
         try {
@@ -4524,6 +4567,72 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 维护运营中心(库记录/快照/巡检/诊断/语音统一入口)
     openMaintenanceCenter(): void {
         openMaintenanceCenterDialog(this as any);
+    }
+
+    openMaintenanceOps(tab: MaintenanceOpsTab = "backup"): void {
+        openMaintenanceOpsDialog(this as any, tab);
+    }
+
+    async maintenanceBackupNow(): Promise<any> {
+        try {
+            const snap = await createMaintenanceSnapshot(this as any, "手动快照");
+            showMessage(`配置快照已创建：${snap.name}（${formatBytes(snap.bytes)}，${snap.entries.length} 个文件）`, 4000, "info");
+            return snap;
+        } catch (e) {
+            showMessage(`创建配置快照失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
+            return null;
+        }
+    }
+
+    async maintenanceVerifyLatest(): Promise<any> {
+        try {
+            const snaps = await listMaintenanceSnapshots(this as any);
+            if (!snaps.length) {
+                showMessage("还没有可校验的配置快照", 3000, "info");
+                return null;
+            }
+            const res = await verifyMaintenanceSnapshot(snaps[0]);
+            const ok = !res.missing && !res.mismatch;
+            showMessage(ok
+                ? `配置快照校验通过（${res.checked} 个文件）`
+                : `配置快照校验失败：缺失 ${res.missing}，哈希不符 ${res.mismatch}`, ok ? 3500 : 5500, ok ? "info" : "error");
+            return res;
+        } catch (e) {
+            showMessage(`校验配置快照失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
+            return null;
+        }
+    }
+
+    async maintenanceRollbackLatest(confirmFirst = true): Promise<any> {
+        try {
+            const snaps = await listMaintenanceSnapshots(this as any);
+            if (!snaps.length) {
+                showMessage("还没有可回滚的配置快照", 3000, "info");
+                return null;
+            }
+            if (confirmFirst && typeof window.confirm === "function" && !window.confirm(`确定回滚到配置快照「${snaps[0].name}」？将先自动备份当前配置。`)) {
+                return null;
+            }
+            const snap = await rollbackLatestMaintenanceSnapshot(this as any);
+            showMessage(snap ? `已回滚到 ${snap.name}；请重启思源使配置完全生效` : "没有可回滚的配置快照", 4500, "info");
+            return snap;
+        } catch (e) {
+            showMessage(`回滚配置快照失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
+            return null;
+        }
+    }
+
+    async maintenanceRunPlanNow(): Promise<any> {
+        try {
+            const res = await runMaintenancePlan(this as any, true);
+            const failed = res.failures.length > 0;
+            showMessage(failed ? `保养完成，${res.failures.length} 项失败：${res.failures.join("；")}` : `保养完成：${res.result}`,
+                failed ? 6000 : 4500, failed ? "error" : "info");
+            return res;
+        } catch (e) {
+            showMessage(`执行保养失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
+            return null;
+        }
     }
 
     // 命令/脚本用:语音朗读当前笔记/选区/摘要
