@@ -38,7 +38,7 @@ import {createEditorTabConfig, openFileTab} from "./tabs/editor-tab";
 import {createImageTabConfig, openImageTab} from "./tabs/image-tab";
 import {createOfficeTabConfig, openOfficeTab} from "./tabs/office-tab";
 import {createDocxPreviewTabConfig, openDocxPreviewTab} from "./tabs/docx-preview-tab";
-import {createMarkdownTabConfig, openMarkdownTab, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
+import {createMarkdownTabConfig, openMarkdownTab, insertMarkdownIntoVisibleTab, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
 import {syncCm6StyleVars} from "./editor/cm6-markdown";
 import {setGitLineAuthoringEnabled, toggleGitLineAuthoring} from "./editor/cm6-git-blame";
 import {
@@ -74,7 +74,7 @@ import {
     gitActionListChangedFiles,
 } from "./api/git-actions";
 import {createMediaTabConfig, openMediaTab} from "./tabs/media-tab";
-import {createPdfTabConfig, openPdfTab} from "./tabs/pdf-tab";
+import {createPdfTabConfig, openPdfTab, getActivePdfTab, pdfPageLinkMarkdown} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
 import {createExcalidrawTabConfig, createNewExcalidraw} from "./tabs/excalidraw-tab";
 import {createCanvasTabConfig, createNewCanvas, runActiveCanvasCommand} from "./tabs/canvas-tab";
@@ -120,7 +120,7 @@ import {
 } from "./tabs/dialog-host-tab";
 // 自定义快捷键:录入(hotkeyFromEvent)+ 规范化/显示
 import {normalizeHotkeyText, formatHotkey, hotkeyFromEvent} from "./utils/hotkey";
-import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile} from "./api/file";
+import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile, createDocWithMd} from "./api/file";
 import {basename} from "./utils/path";
 import {isMobileFrontend} from "./utils/platform";
 import {disposeScreenAwake, getScreenAwakeMode, initScreenAwake, setManualScreenAwake} from "./utils/screen-awake";
@@ -335,7 +335,10 @@ import {openNativeTagCenterDialog} from "./components/native-tag-center-dialog";
 import {openQuickAddDialog} from "./components/quickadd-dialog";
 import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
 import {openNestedPropertiesDialog} from "./components/nested-properties-dialog";
-import {openPdfAnnotationDialog} from "./components/pdf-annotation-center-dialog";
+import {openPdfAnnotationDialog, generatePdfAnnotationReport} from "./components/pdf-annotation-center-dialog";
+import {openPdfExtractDialog} from "./components/pdf-extract-dialog";
+import {extractPdfNativeAnnotations, renderPdfNativeAnnotationBlock} from "./utils/pdf-extract";
+import {buildPdfCitation, normalizePdfCitationFormat} from "./utils/pdf-studio";
 import {openMetaBindDialog} from "./components/meta-bind-dialog";
 import {openKanbanBoardDialog} from "./components/kanban-board-dialog";
 import {openUnifiedSearchDialog} from "./components/unified-search-dialog";
@@ -454,6 +457,94 @@ function deferredTabConfig(plugin: any, group: DeferredTabGroup, cfg: any): any 
         }
     }
     return wrapped;
+}
+
+function activePdfTabOrToast(plugin: any): ReturnType<typeof getActivePdfTab> {
+    const info = getActivePdfTab(plugin);
+    if (!info) showMessage("请先打开一个 PDF 页签", 3000, "info");
+    return info;
+}
+
+function currentPdfCitationFormat(): ReturnType<typeof normalizePdfCitationFormat> {
+    try {
+        return normalizePdfCitationFormat(localStorage.getItem("syfe-pdf-cite-format"));
+    } catch {
+        return "link";
+    }
+}
+
+async function copyActivePdfSelectionCitation(plugin: any): Promise<void> {
+    const info = activePdfTabOrToast(plugin);
+    if (!info) return;
+    if (!info.selection) {
+        showMessage("请先在 PDF 中选中要引用的文字", 3000, "info");
+        return;
+    }
+    const text = buildPdfCitation(info.path, {
+        page: info.page,
+        selection: info.selection,
+        format: currentPdfCitationFormat(),
+    });
+    try {
+        await navigator.clipboard.writeText(text);
+        showMessage(`已复制第 ${info.page} 页选区引用`, 2500, "info");
+    } catch (e) {
+        showMessage(`复制失败：${(e as Error)?.message || e}`, 3000, "error");
+    }
+}
+
+async function copyActivePdfPageLink(plugin: any): Promise<void> {
+    const info = activePdfTabOrToast(plugin);
+    if (!info) return;
+    try {
+        await navigator.clipboard.writeText(pdfPageLinkMarkdown(info.path, info.page));
+        showMessage(`已复制第 ${info.page} 页链接`, 2500, "info");
+    } catch (e) {
+        showMessage(`复制失败：${(e as Error)?.message || e}`, 3000, "error");
+    }
+}
+
+async function insertPdfNativeAnnotationsIntoNote(plugin: any): Promise<void> {
+    const info = activePdfTabOrToast(plugin);
+    if (!info) return;
+    try {
+        showMessage("正在读取 PDF 原生批注…", 2000, "info");
+        const result = await extractPdfNativeAnnotations(info.path);
+        const block = renderPdfNativeAnnotationBlock(info.path, result);
+        if (!block) {
+            showMessage("当前 PDF 没有可写入的原生批注", 3000, "info");
+            return;
+        }
+        if (insertMarkdownIntoVisibleTab(plugin, `\n\n${block}`)) {
+            showMessage(`已把 ${result.annotations.length} 条原生批注插入当前笔记`, 3000, "info");
+            return;
+        }
+        const notebooks = (await lsNotebooks()) || [];
+        const notebook = notebooks.find((n: any) => !n.closed) || notebooks[0];
+        if (!notebook?.id) throw new Error("没有可用笔记本，无法创建批注笔记");
+        const title = `PDF 批注 · ${basename(info.path).replace(/\.[^.]+$/, "")}`;
+        const docId = await createDocWithMd(notebook.id, `/${title}-${Date.now().toString(36)}`, block);
+        plugin?.refreshFileTrees?.();
+        showMessage(`已创建批注笔记（文档 ID：${docId}）`, 3500, "info");
+    } catch (e) {
+        showMessage(`插入原生批注失败：${(e as Error)?.message || e}`, 5000, "error");
+    }
+}
+
+async function runPdfAnnotationReport(plugin: any, currentOnly = false): Promise<void> {
+    let pdfPath: string | undefined;
+    if (currentOnly) {
+        const info = activePdfTabOrToast(plugin);
+        if (!info) return;
+        pdfPath = info.path;
+    }
+    try {
+        showMessage("正在生成 PDF 标注报告…", 2000, "info");
+        const result = await generatePdfAnnotationReport(plugin, pdfPath);
+        showMessage(`PDF 标注报告已生成：${result.path}（${result.groups} 个 PDF / ${result.links} 条引用）`, 4500, "info");
+    } catch (e) {
+        showMessage(`生成 PDF 报告失败：${(e as Error)?.message || e}`, 5000, "error");
+    }
 }
 
 export default class FileEditorPlugin extends BrowserFeaturePlugin {
@@ -2156,6 +2247,47 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openPdfCenter",
             hotkey: "",
             callback: () => openPdfAnnotationDialog(this),
+        });
+        this.addCommand({
+            langKey: "pdfCopySelectionRef",
+            hotkey: "",
+            callback: () => void copyActivePdfSelectionCitation(this),
+        });
+        this.addCommand({
+            langKey: "pdfCopyPageLink",
+            hotkey: "",
+            callback: () => void copyActivePdfPageLink(this),
+        });
+        this.addCommand({
+            langKey: "pdfExtractActive",
+            hotkey: "",
+            callback: () => {
+                const info = activePdfTabOrToast(this);
+                if (info) openPdfExtractDialog(this as any, info.path, "text", info.page);
+            },
+        });
+        this.addCommand({
+            langKey: "pdfNativeAnnotations",
+            hotkey: "",
+            callback: () => {
+                const info = activePdfTabOrToast(this);
+                if (info) openPdfExtractDialog(this as any, info.path, "native-annotations", info.page);
+            },
+        });
+        this.addCommand({
+            langKey: "pdfInsertNativeAnnotations",
+            hotkey: "",
+            callback: () => void insertPdfNativeAnnotationsIntoNote(this),
+        });
+        this.addCommand({
+            langKey: "pdfReport",
+            hotkey: "",
+            callback: () => void runPdfAnnotationReport(this, false),
+        });
+        this.addCommand({
+            langKey: "pdfReportActive",
+            hotkey: "",
+            callback: () => void runPdfAnnotationReport(this, true),
         });
         this.addCommand({
             langKey: "openMetaBind",
@@ -4417,13 +4549,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         headingToolsBtn.className = "b3-button b3-button--outline";
         headingToolsBtn.textContent = "标题拆分 / 合并…";
         headingToolsBtn.addEventListener("click", () => openHeadingToolsDialog(this as any));
-        addRow("openFiles", "标题工具", "按 H1~H6 拆分当前笔记（继承 frontmatter、可生成索引）、按文件或文件夹合并、展开 [[笔记#标题]] 章节正文", headingToolsBtn);
+        addRow("openFiles", "标题工具", "按 H1~H6 拆分当前笔记（继承 frontmatter、可生成索引）、按文件/同名标题/文件夹合并、展开 [[笔记#标题]] 章节正文", headingToolsBtn);
 
         const noteInsightsBtn = document.createElement("button");
         noteInsightsBtn.className = "b3-button b3-button--outline";
         noteInsightsBtn.textContent = "笔记速览…";
         noteInsightsBtn.addEventListener("click", () => openNoteInsightsDialog(this as any));
-        addRow("openFiles", "笔记速览", "在当前笔记 / 当前文件夹 / 全库中扫描高亮、加粗、代码、引述、标签五类内容；支持自动跟随当前笔记、frontmatter 属性标签、子目录递归、代码预览行数与扫描上限设置（note-insights.json）", noteInsightsBtn);
+        addRow("openFiles", "笔记速览", "在当前笔记 / 当前文件夹 / 全库中扫描高亮、加粗、代码、引述、标签五类内容；全部类型时按类别分组显示，支持默认范围/默认分类、自动跟随当前笔记、frontmatter 属性标签、子目录递归、代码预览行数与扫描上限设置（note-insights.json）", noteInsightsBtn);
 
         const relatedNotesBtn = document.createElement("button");
         relatedNotesBtn.className = "b3-button b3-button--outline";
@@ -4453,7 +4585,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         pdfCenterBtn.className = "b3-button b3-button--outline";
         pdfCenterBtn.textContent = "PDF 标注与引用…";
         pdfCenterBtn.addEventListener("click", () => openPdfAnnotationDialog(this as any));
-        addRow("openFiles", "PDF 标注与引用", "合并 pdf-plus / pdf-studio：解析 Markdown 中的 PDF 页链接与选区引用，按 PDF 聚合、插入引用、导出 Markdown 报告，支持扫描设置（扫描上限、是否解析嵌入写法、报告路径与默认颜色并持久化），PDF 页签也可从剪贴板查词", pdfCenterBtn);
+        addRow("openFiles", "PDF 标注与引用", "合并 pdf-plus / pdf-studio：解析 Markdown 中的 PDF 页链接与选区引用，按 PDF 聚合、插入引用、导出 Markdown 报告，支持扫描设置（扫描上限、是否解析嵌入写法、报告路径与默认颜色并持久化）；命令面板可直接复制当前选区引用/页链接、提取文本（可选按页分节）、导出或插入原生批注、生成全库或当前 PDF 报告；PDF 页签也可从剪贴板查词", pdfCenterBtn);
 
         const configProfilesBtn = document.createElement("button");
         configProfilesBtn.className = "b3-button b3-button--outline";
@@ -4652,7 +4784,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         voicePanelBtn.className = "b3-button b3-button--outline";
         voicePanelBtn.textContent = "打开语音功能…";
         voicePanelBtn.addEventListener("click", () => openVoiceDialog(this as any));
-        addRow("openFiles", "语音功能（朗读/听写）", "参考 Obsidian TTS / edge-tts / voice-notes：系统语音朗读当前笔记或选区、按句分段、悬浮播放条、语速/音调/音色/语言、清洗 Markdown、AI 概括后朗读；语音听写转文字并插入当前笔记；语音笔记录制入口", voicePanelBtn);
+        addRow("openFiles", "语音功能（朗读/听写）", "参考 Obsidian TTS / edge-tts / voice-notes：系统语音朗读当前笔记或选区、按句分段、悬浮播放条、语速/音调/音色/语言、清洗 Markdown、AI 概括后朗读（可选 1%–50% 摘要比例）；语音听写转文字并插入当前笔记；语音笔记录制入口", voicePanelBtn);
 
         // 外观变量并入「外观」子页；不再另开设置对话框
         const stylePanel = createStyleSettingsPanel();

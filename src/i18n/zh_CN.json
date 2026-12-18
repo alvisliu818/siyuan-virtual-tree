@@ -359,6 +359,13 @@
   "openConfigProfiles": "配置方案",
   "openNestedProperties": "嵌套属性编辑",
   "openPdfCenter": "PDF 标注与引用",
+  "pdfCopySelectionRef": "PDF：复制当前选区引用",
+  "pdfCopyPageLink": "PDF：复制当前页面链接",
+  "pdfExtractActive": "PDF：提取当前 PDF 文本",
+  "pdfNativeAnnotations": "PDF：导出当前 PDF 原生批注",
+  "pdfInsertNativeAnnotations": "PDF：把原生批注插入当前笔记",
+  "pdfReport": "PDF：生成全库标注报告",
+  "pdfReportActive": "PDF：生成当前 PDF 标注报告",
   "openMetaBind": "元数据绑定（内联字段表单）",
   "openKanbanBoard": "Kanban 看板（泳道/卡片/归档）",
   "openUnifiedSearch": "统一搜索（多源融合）"

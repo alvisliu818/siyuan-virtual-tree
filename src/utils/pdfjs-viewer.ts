@@ -38,6 +38,8 @@ export interface PdfViewerHandle {
     fitWidth(): void;
     revealSelection(page: number, selection: string): void;
     getState(): PdfViewerState;
+    /** 最近一次在 PDF 文本层中选中的内容与页码，供命令面板复制引用。 */
+    getSelection(): {page: number; text: string};
 }
 
 interface PageSlot {
@@ -214,6 +216,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     let viewerEl: HTMLElement | null = null;
     let pagesEl: HTMLElement | null = null;
     let citationFormat: PdfCitationFormat = loadCitationFormat();
+    let lastSelection: {page: number; text: string} = {page: 1, text: ""};
     const revealTimers: number[] = [];
     const clearRevealTimers = () => {
         for (const id of revealTimers.splice(0)) {
@@ -240,6 +243,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     document.addEventListener("mousedown", onDocMouseDown, true);
 
     const cleanupDoc = () => {
+        lastSelection = {page: state.page || 1, text: ""};
         hideSelectionBar();
         clearRevealTimers();
         clearPdfTextHighlight();
@@ -416,6 +420,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     };
 
     const showSelectionBar = (text: string, context: string, rect: DOMRect, page = 1) => {
+        lastSelection = {page: page || state.page || 1, text};
         hideSelectionBar();
         document.querySelectorAll(".syfe-pdfview-selbar").forEach(el => el.remove());
         const bar = document.createElement("div");
@@ -731,6 +736,16 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         },
         getState() {
             return {...state};
+        },
+        getSelection() {
+            if (lastSelection.text) return {...lastSelection};
+            try {
+                const sel = window.getSelection?.()?.toString().trim() || "";
+                if (sel && viewerEl?.contains(window.getSelection()?.anchorNode || null)) {
+                    return {page: state.page || 1, text: sel};
+                }
+            } catch { /* ignore */ }
+            return {page: state.page || 1, text: ""};
         },
     };
 

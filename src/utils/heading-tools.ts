@@ -351,6 +351,58 @@ export function mergeNotesByFile(sources: MergeSource[], options: MergeOptions):
     return `${parts.filter(Boolean).join("\n\n")}\n`;
 }
 
+export interface HeadingGroup {
+    heading: string;
+    level: number;
+    blocks: Array<{source: string; body: string}>;
+}
+
+/** 按同名标题合并：每个标题只出现一次，下面按来源顺序拼内容。 */
+export function mergeNotesByHeading(sources: MergeSource[], level = 2, options: MergeOptions): string {
+    const groups = new Map<string, HeadingGroup>();
+    const intros: Array<{source: string; body: string}> = [];
+    for (const source of sources) {
+        const body = sourceBody(source.content);
+        const result = splitMarkdownByHeadings(body, level);
+        if (result.intro.trim()) intros.push({source: source.name, body: result.intro.trim()});
+        for (const section of result.sections) {
+            const key = section.heading.trim().toLocaleLowerCase();
+            let group = groups.get(key);
+            if (!group) {
+                group = {heading: section.heading, level: section.level, blocks: []};
+                groups.set(key, group);
+            }
+            const content = section.body.replace(/^#{1,6}\s+.*(?:\r?\n)?/, "").trim();
+            if (content) group.blocks.push({source: source.name, body: content});
+        }
+    }
+    const parts: string[] = [];
+    const names = sources.map(s => s.name);
+    parts.push(
+        [
+            "---",
+            "merged-from:",
+            ...names.map(name => `  - ${JSON.stringify(name)}`),
+            `merged-at: ${JSON.stringify(new Date().toISOString())}`,
+            "---",
+        ].join("\n"),
+    );
+    if (intros.length) {
+        parts.push("## 前言");
+        for (const intro of intros) {
+            parts.push(`### ${intro.source}`, intro.body);
+        }
+    }
+    for (const group of groups.values()) {
+        parts.push(`${"#".repeat(Math.max(2, level))} ${group.heading}`);
+        for (const block of group.blocks) {
+            if (options.addSourceLink) parts.push(`> 来源：[[${block.source}]]`);
+            parts.push(block.body);
+        }
+    }
+    return `${parts.filter(Boolean).join("\n\n")}\n`;
+}
+
 export interface MergeFolderNode {
     name: string;
     files: Array<{name: string; content: string}>;

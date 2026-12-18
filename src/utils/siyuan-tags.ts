@@ -227,12 +227,17 @@ export async function removeDocTag(rootId: string, tag: string): Promise<void> {
     tagTreeCache = null;
 }
 
-// 某个原生标签关联的文档（按 content 中 `#标签#` 精确匹配，去重）
-export async function listDocsForNativeTag(tag: string): Promise<NativeTagDoc[]> {
+// 某个原生标签关联的文档（按 content 中 `#标签#` 匹配，去重）
+// includeChildren=true 时把层级子标签 `#标签/子标签#` 的文档也一并收录（对齐 tag-pages 默认行为）
+export async function listDocsForNativeTag(tag: string, includeChildren = true): Promise<NativeTagDoc[]> {
     const name = normalizeTag(tag);
     if (!name) return [];
+    const exactLike = `'%#${likeEsc(name)}#%'`;
+    const where = includeChildren
+        ? `(content LIKE ${exactLike} ESCAPE '\\' OR content LIKE '%#${likeEsc(name)}/%#%' ESCAPE '\\')`
+        : `content LIKE ${exactLike} ESCAPE '\\'`;
     const rows = await querySQL(
-        `SELECT root_id FROM blocks WHERE content LIKE '%#${likeEsc(name)}#%' ESCAPE '\\' LIMIT 5000`);
+        `SELECT root_id FROM blocks WHERE ${where} LIMIT 5000`);
     const ids = Array.from(new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.root_id || "")).filter(Boolean)));
     if (ids.length === 0) return [];
     const inList = ids.map(id => `'${esc(id)}'`).join(",");

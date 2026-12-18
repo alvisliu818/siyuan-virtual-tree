@@ -49,6 +49,40 @@ function normalizePdfCenterSettings(raw: any): PdfCenterSettings {
     };
 }
 
+/** 直接扫描并写出 PDF 标注报告；pdfPath 有值时只统计该 PDF。 */
+export async function generatePdfAnnotationReport(plugin: any, pdfPath?: string): Promise<{path: string; groups: number; links: number; scanned: number}> {
+    let settings = normalizePdfCenterSettings(null);
+    try {
+        const raw = await plugin?.loadData?.(PDF_CENTER_SETTINGS_KEY);
+        if (raw && typeof raw === "object") settings = normalizePdfCenterSettings(raw);
+    } catch { /* 使用默认设置 */ }
+    const result = await scanPdfLinks({type: "vault"}, {
+        maxFiles: settings.maxFiles,
+        includeEmbeds: settings.includeEmbeds,
+    });
+    let groups = result.groups;
+    if (pdfPath) {
+        const want = normalizePath(pdfPath).toLowerCase();
+        const name = basename(pdfPath).toLowerCase();
+        groups = groups.filter(group => {
+            const target = normalizePath(group.target).toLowerCase();
+            if (target === want || target.endsWith(`/${name}`)) return true;
+            return group.refs.some(ref => normalizePath(resolvePdfPath(ref.sourcePath, group.target)).toLowerCase() === want);
+        });
+    }
+    const title = pdfPath ? `PDF 标注报告 · ${basename(pdfPath)}` : "PDF 引用与批注报告";
+    const report = buildPdfAnnotationReport(groups, title);
+    const out = normalizePath(settings.reportPath || "/data/pdf-annotations-report.md");
+    await writeFile(out, report);
+    plugin?.refreshFileTrees?.();
+    return {
+        path: out,
+        groups: groups.length,
+        links: groups.reduce((sum, g) => sum + g.refs.length, 0),
+        scanned: result.scannedFiles,
+    };
+}
+
 function esc(s: string): string {
     return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
 }

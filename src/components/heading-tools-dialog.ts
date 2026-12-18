@@ -15,6 +15,7 @@ import {
     extractSection,
     mergeFolderTree,
     mergeNotesByFile,
+    mergeNotesByHeading,
     sanitizeFilename,
     sourceDisplayName,
     splitFrontmatter,
@@ -143,10 +144,11 @@ export function openHeadingToolsDialog(plugin: any): void {
             </div>
 
             <div class="syfe-headingtools__panel" data-panel="merge" hidden>
-                <div class="syfe-headingtools__hint">把多篇笔记或一个文件夹按文件名合并成一篇，自动生成 merged-from / merged-at 来源信息。</div>
+                <div class="syfe-headingtools__hint" data-role="merge-hint">把多篇笔记或一个文件夹按文件名合并成一篇，自动生成 merged-from / merged-at 来源信息。</div>
                 <div class="syfe-headingtools__grid">
                     <label class="syfe-headingtools__field"><span>合并方式</span><select class="b3-select" data-role="merge-mode">
                         <option value="files">文件列表</option>
+                        <option value="heading">按同名标题合并</option>
                         <option value="folder">整个文件夹</option>
                     </select></label>
                     <label class="syfe-headingtools__field"><span>标题级别</span><select class="b3-select" data-role="merge-level">
@@ -295,10 +297,16 @@ export function openHeadingToolsDialog(plugin: any): void {
         mergeFilesEl.value = initialPath;
         mergeOutputEl.placeholder = joinPath(dirname(initialPath), `merged-${Date.now().toString(36)}.md`);
     }
+    const mergeHintEl = q<HTMLElement>('[data-role="merge-hint"]');
     const refreshMergeMode = () => {
         const isFolder = mergeModeEl.value === "folder";
         mergeFilesWrap.hidden = isFolder;
         mergeFolderWrap.hidden = !isFolder;
+        if (mergeHintEl) {
+            mergeHintEl.textContent = mergeModeEl.value === "heading"
+                ? "把多篇笔记里同名标题下的内容合并到同一个标题下，按来源顺序拼接；前言部分汇总为「前言」。"
+                : "把多篇笔记或一个文件夹按文件名合并成一篇，自动生成 merged-from / merged-at 来源信息。";
+        }
     };
     mergeModeEl.addEventListener("change", refreshMergeMode);
     refreshMergeMode();
@@ -356,9 +364,12 @@ export function openHeadingToolsDialog(plugin: any): void {
                     return;
                 }
                 const sources = await readSources(paths);
-                content = mergeNotesByFile(sources, options);
+                const mode = mergeModeEl.value;
+                content = mode === "heading"
+                    ? mergeNotesByHeading(sources, Math.max(2, options.headingLevel), options)
+                    : mergeNotesByFile(sources, options);
                 sourcePaths = sources.map(s => s.path);
-                defaultOut = joinPath(dirname(paths[0]), `merged-${Date.now().toString(36)}.md`);
+                defaultOut = joinPath(dirname(paths[0]), `${mode === "heading" ? "merged-heading" : "merged"}-${Date.now().toString(36)}.md`);
             }
             const outPath = normalizePath(mergeOutputEl.value.trim() || defaultOut);
             if (!outPath) {

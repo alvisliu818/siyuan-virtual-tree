@@ -2,6 +2,7 @@
 // 用 pdfjs-dist 逐页读取文本层 / 原生批注，输出 Markdown，可复制或保存为思源笔记。
 import {PLUGIN_NAME} from "../constants";
 import {readBinaryFile} from "../api/file";
+import {basename} from "./path";
 
 let g_pdfjs: any = null;
 
@@ -59,7 +60,7 @@ export interface PdfTextResult {
     markdown: string;
 }
 
-export async function extractPdfText(path: string, opts?: {fromPage?: number; toPage?: number; onProgress?: (done: number, total: number) => void}): Promise<PdfTextResult> {
+export async function extractPdfText(path: string, opts?: {fromPage?: number; toPage?: number; includePageHeadings?: boolean; onProgress?: (done: number, total: number) => void}): Promise<PdfTextResult> {
     const {doc} = await openPdf(path);
     try {
         const total = Number(doc?.numPages || 0);
@@ -73,11 +74,28 @@ export async function extractPdfText(path: string, opts?: {fromPage?: number; to
             pages.push({page: p, text});
             opts?.onProgress?.(p - from + 1, Math.max(1, to - from + 1));
         }
-        const markdown = pages.map(pg => `## 第 ${pg.page} 页\n\n${pg.text || "（本页无可提取文本）"}`).join("\n\n---\n\n");
+        const includeHeadings = opts?.includePageHeadings !== false;
+        const markdown = includeHeadings
+            ? pages.map(pg => `## 第 ${pg.page} 页\n\n${pg.text || "（本页无可提取文本）"}`).join("\n\n---\n\n")
+            : pages.map(pg => pg.text).filter(Boolean).join("\n\n");
         return {pageCount: total, pages, markdown};
     } finally {
         try { void doc?.destroy?.(); } catch { /* ignore */ }
     }
+}
+
+export function renderPdfNativeAnnotationBlock(path: string, result: {pageCount: number; annotations: PdfNativeAnnotation[]; markdown: string}): string {
+    const name = basename(path);
+    const count = result.annotations.length;
+    if (!count) return "";
+    const lines = [
+        `## PDF 批注 · ${name}`,
+        "",
+        `> 共 ${count} 条原生批注，共 ${result.pageCount} 页。来源：[${name}](${path})`,
+        "",
+        result.markdown,
+    ];
+    return `${lines.join("\n").trim()}\n`;
 }
 
 export interface PdfNativeAnnotation {

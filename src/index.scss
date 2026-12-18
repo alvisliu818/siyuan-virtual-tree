@@ -24814,6 +24814,8 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .syfe-pdf-extract__range { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 13px; }
 .syfe-pdf-extract__range input { width: 90px; }
 .syfe-pdf-extract__hint { color: var(--b3-theme-on-surface-variant, #807a75); font-size: 12px; }
+.syfe-pdf-extract__check { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
+.syfe-pdf-extract__check input { width: auto; }
 .syfe-pdf-extract__out { width: 100%; min-height: 240px; resize: vertical; font-family: var(--b3-font-family-code, monospace); font-size: 12px; line-height: 1.5; }
 .syfe-astro-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .syfe-astro-svg { display: block; border-radius: 12px; }

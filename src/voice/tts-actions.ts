@@ -128,17 +128,30 @@ export async function speakFile(plugin: any, path: string): Promise<void> {
     }
 }
 
-export async function summarizeTextForSpeech(plugin: any, text: string): Promise<string> {
+function summaryRatioGuide(ratio: number): string {
+    if (ratio <= 1) return "只保留一句核心结论";
+    if (ratio <= 5) return "极简要点，只留结论和关键数字";
+    if (ratio <= 10) return "提炼核心论点与关键数据";
+    if (ratio <= 20) return "提炼核心内容、关键论据与结论，忽略章节标题";
+    if (ratio <= 30) return "保留核心内容和关键细节";
+    if (ratio <= 40) return "较完整地保留主要内容和脉络";
+    return "接近半文摘，保留主要细节";
+}
+
+export async function summarizeTextForSpeech(plugin: any, text: string, ratioOverride?: number): Promise<string> {
     const source = String(text || "").trim();
     if (!source) throw new Error("没有可概括的文本");
     const hub = await loadModelHub(plugin);
     const model = chatModel(hub);
     if (!model) throw new Error("还没有配置默认对话模型，请先在「AI 模型管理」里设置");
     const cfg = toAiConfig(model);
+    const settings = await loadVoiceSettings(plugin);
+    const ratio = Math.max(1, Math.min(50, Number(ratioOverride ?? settings.summaryRatio) || 20));
+    const targetChars = Math.max(30, Math.round(source.length * ratio / 100));
     const summary = await chatCompletion(cfg, [
         {
             role: "system",
-            content: "你是语音朗读助手。把用户给出的内容整理成适合直接朗读的口语化摘要：先一句话给出核心结论，再列出关键要点；去掉 Markdown 标记、链接、代码和表格格式；用自然口语，300 字以内，只输出摘要正文。",
+            content: `你是语音朗读助手。你的输出会被直接送进语音合成引擎朗读。请把用户提供的笔记概括为约 ${targetChars} 字以内的摘要（${summaryRatioGuide(ratio)}）。使用与原文相同的语言，只输出摘要正文，不要标题、列表符号、Markdown、思考过程或“以下是摘要”之类的引导语；保留关键结论、数据和必要背景，语气自然、适合口播，像同事当面讲重点。`,
         },
         {role: "user", content: source.slice(0, 12000)},
     ], {temperature: 0.3});
