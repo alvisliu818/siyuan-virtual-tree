@@ -34,9 +34,10 @@ import {cm6LineMenu, listBackspaceCommand, listIndentCommand, moveBlockCommand} 
 import {cm6BlockPreview} from "./cm6-block-preview";
 import {cm6FoldAnywhere} from "./cm6-fold";
 import {cm6CenteredCursor} from "./cm6-centered-cursor";
+import {cm6ScrollButtons, cm6ReadingScrollShortcuts, type ScrollButtonsPosition} from "./cm6-scrolling";
 import {cm6MediaTimestamps} from "./cm6-media-timestamps";
 import {cm6FormatToolbar} from "./cm6-format-toolbar";
-import {cm6SyncEmbeds} from "./cm6-sync-embeds";
+import {cm6SyncEmbeds, type SyncEmbedSettings} from "./cm6-sync-embeds";
 import {cm6DataviewBlocks} from "./cm6-dataview";
 import {cm6MetaBindInline} from "./cm6-metabind";
 import {cm6MystDirectives} from "./cm6-myst";
@@ -88,12 +89,18 @@ export interface Cm6MarkdownOptions {
     /** 标题/列表/围栏代码任意位置折叠(obsidian fold-anywhere);缺省关闭 */
     foldAnywhere?: boolean;
     centeredCursor?: boolean;
+    /** Obsidian scrolling：页内回顶/回底滚动按钮（top/bottom；不传关闭） */
+    scrollingButtons?: ScrollButtonsPosition;
+    /** Obsidian scrolling：阅读模式 j/k/d/u/g/G 快捷键 */
+    readingScrollKeys?: boolean;
     /** 双击中文按词语选择(cm-chs-patch 最小版);缺省关闭 */
     chineseWordSelect?: boolean;
     /** 顶部格式工具条(editing-toolbar 最小版);只读态不挂 */
     formatToolbar?: boolean;
-    /** 同步嵌入块(sync-embeds 最小只读版);需要 currentPath 解析相对链接 */
+    /** 同步嵌入块（sync-embeds 按功能实现：可编辑实时同步/标题段/动态日期/选项） */
     syncEmbeds?: boolean;
+    /** 同步嵌入显示与编辑设置（不传用内置默认值） */
+    syncEmbedSettings?: Partial<SyncEmbedSettings>;
     /** MyST 指令块(myst-reader 有界子集);需要 currentPath */
     mystDirectives?: boolean;
     /** LMath 最小函数图(_graph/_system/_derivate)；只覆盖 CM6 编辑/阅读态 */
@@ -1116,6 +1123,8 @@ export function createCm6MarkdownEditor(
             ...(opts.formatToolbar && !readOnly ? [cm6FormatToolbar()] : []),
             ...(opts.showMediaTimestamps && opts.onOpenMediaTime ? [cm6MediaTimestamps(opts.onOpenMediaTime, opts.onOpenMediaLoop)] : []),
             ...(opts.centeredCursor && !readOnly ? [cm6CenteredCursor()] : []),
+            ...(opts.scrollingButtons ? [cm6ScrollButtons(opts.scrollingButtons)] : []),
+            ...(opts.readingScrollKeys ? [cm6ReadingScrollShortcuts()] : []),
             // 只读阅读态 = **完全相同的 CM6 编辑器**(所有扩展两态一致),只额外
             // 加 3 个 facet 禁止编辑。「禁止点击进入编辑」由富渲染层按
             // state.readOnly 早退实现(cm6-render / cm6-inline),不再另起一套精简
@@ -1139,7 +1148,11 @@ export function createCm6MarkdownEditor(
             // 用更高优先级接管各自语法范围,页面属性/选中气泡/行菜单同栈挂载。
             // sync 围栏必须先于 conql 通用代码块渲染接管，否则先被画成代码卡片
             ...(opts.syncEmbeds && opts.currentPath
-                ? [Prec.highest(cm6SyncEmbeds({currentPath: opts.currentPath, onOpenEmbed: opts.onOpenEmbed}))]
+                ? [Prec.highest(cm6SyncEmbeds({
+                    currentPath: opts.currentPath,
+                    settings: opts.syncEmbedSettings,
+                    onOpenEmbed: opts.onOpenEmbed,
+                }))]
                 : []),
             // Dataview 围栏块 / 内联表达式同样先于通用代码块渲染接管
             ...(opts.dataviewBlocks !== false && opts.currentPath

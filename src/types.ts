@@ -79,6 +79,21 @@ export interface EditorConfig {
     /** 块级最后编辑时间标签（tracetime 按功能实现） */
     tracetimeBlocks: boolean;
     cm6CenteredCursor: boolean;
+    /** sync-embeds 按功能移植：卡片内实时编辑写回、标题/块区间、动态日期与显示选项 */
+    syncEmbedsEditable: boolean;
+    syncEmbedsShowTitle: boolean;
+    syncEmbedsCallout: boolean;
+    syncEmbedsCollapseProps: boolean;
+    syncEmbedsMaxHeight: string;
+    syncEmbedsGap: string;
+    syncEmbedsAutoRefresh: boolean;
+    /** scrolling 剩余辅助：滚动按钮 / 阅读快捷键 / 可读行宽 / 滚动条 / 文件树横向滚动 */
+    scrollingButtonsPosition: "off" | "top" | "bottom";
+    scrollingReadingKeys: boolean;
+    scrollingLineLengthEnabled: boolean;
+    scrollingLineLength: string;
+    scrollingScrollbarMode: "default" | "auto" | "hidden";
+    scrollingFileTreeHorizontal: boolean;
     // CM6 实时预览顶部常驻格式工具条(Obsidian editing-toolbar 最小版)
     cm6FormatToolbar: boolean;
     /** CM6 Git 行作者信息(obsidian-git Line Authoring):行尾显示作者首字母与提交日期，点击复制提交哈希 */
@@ -500,6 +515,19 @@ export const DEFAULT_CONFIG: EditorConfig = {
     codeEmbeds: true,             // 代码文件嵌入预览默认开
     tracetimeBlocks: true,        // 块级编辑时间标签默认开
     cm6CenteredCursor: false,     // 居中光标(打字机模式)默认关,避免抢滚动
+    syncEmbedsEditable: true,
+    syncEmbedsShowTitle: true,
+    syncEmbedsCallout: false,
+    syncEmbedsCollapseProps: true,
+    syncEmbedsMaxHeight: "360px",
+    syncEmbedsGap: "16px",
+    syncEmbedsAutoRefresh: true,
+    scrollingButtonsPosition: "off",
+    scrollingReadingKeys: false,
+    scrollingLineLengthEnabled: false,
+    scrollingLineLength: "760px",
+    scrollingScrollbarMode: "default",
+    scrollingFileTreeHorizontal: false,
     cm6FormatToolbar: false,      // CM6 顶部格式工具条默认关,避免占编辑高度
     gitLineAuthoring: false,      // Git 行作者信息默认关,按需在设置/命令面板开启
     gitEditorSigns: false,        // Git 编辑区变更标记默认关,按需开启

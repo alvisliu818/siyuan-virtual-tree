@@ -1752,6 +1752,19 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     centeredCursor: plugin.config.cm6CenteredCursor === true,
                     formatToolbar: plugin.config.cm6FormatToolbar === true,
                     syncEmbeds: true,
+                    syncEmbedSettings: {
+                        editable: plugin.config.syncEmbedsEditable !== false,
+                        showTitle: plugin.config.syncEmbedsShowTitle !== false,
+                        callout: plugin.config.syncEmbedsCallout === true,
+                        collapseProperties: plugin.config.syncEmbedsCollapseProps !== false,
+                        maxHeight: plugin.config.syncEmbedsMaxHeight || "360px",
+                        gap: plugin.config.syncEmbedsGap || "16px",
+                        autoRefresh: plugin.config.syncEmbedsAutoRefresh !== false,
+                    },
+                    scrollingButtons: plugin.config.scrollingButtonsPosition === "top" || plugin.config.scrollingButtonsPosition === "bottom"
+                        ? plugin.config.scrollingButtonsPosition
+                        : undefined,
+                    readingScrollKeys: plugin.config.scrollingReadingKeys === true,
                     mystDirectives: true,
                     lmath: true,
                     mediaEmbed: true,
@@ -1873,6 +1886,19 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     value: self._model?.getValue() ?? "",
                     readOnly: true,                     // 阅读态 3 facet 禁止进入编辑
                     syncEmbeds: true,
+                    syncEmbedSettings: {
+                        editable: plugin.config.syncEmbedsEditable !== false,
+                        showTitle: plugin.config.syncEmbedsShowTitle !== false,
+                        callout: plugin.config.syncEmbedsCallout === true,
+                        collapseProperties: plugin.config.syncEmbedsCollapseProps !== false,
+                        maxHeight: plugin.config.syncEmbedsMaxHeight || "360px",
+                        gap: plugin.config.syncEmbedsGap || "16px",
+                        autoRefresh: plugin.config.syncEmbedsAutoRefresh !== false,
+                    },
+                    scrollingButtons: plugin.config.scrollingButtonsPosition === "top" || plugin.config.scrollingButtonsPosition === "bottom"
+                        ? plugin.config.scrollingButtonsPosition
+                        : undefined,
+                    readingScrollKeys: plugin.config.scrollingReadingKeys === true,
                     mystDirectives: true,
                     lmath: true,
                     mediaEmbed: true,
