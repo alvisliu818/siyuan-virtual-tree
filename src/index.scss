@@ -12472,6 +12472,35 @@ span.syfe-cm-properties__star {
     white-space: nowrap;
 }
 
+/* PDF 语义配色方案色板与自动保存开关 */
+.syfe-pdfview-swatches {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.syfe-pdfview-swatch {
+    width: 15px;
+    height: 15px;
+    padding: 0;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    box-shadow: 0 0 0 1px var(--b3-border-color);
+    cursor: pointer;
+    flex: none;
+}
+
+.syfe-pdfview-swatch.is-active {
+    border-color: var(--b3-theme-on-background);
+    box-shadow: 0 0 0 1px var(--b3-theme-on-background);
+}
+
+.syfe-pdfview-toolbar [data-pdf-action="autosave"].is-active {
+    color: var(--b3-theme-primary);
+    border-color: var(--b3-theme-primary);
+    background: transparent;
+}
+
 .syfe-pdf-annot-layer {
     position: absolute;
     inset: 0;
@@ -12710,6 +12739,262 @@ span.syfe-cm-properties__star {
     margin: 0 2px;
     font-size: 12px;
     max-width: 92px;
+}
+
+.syfe-pdfview-selbar__colors {
+    gap: 4px;
+    padding: 2px 5px 1px;
+    border-top: 1px solid var(--b3-border-color);
+    margin-top: 2px;
+}
+
+.syfe-pdfview-selbar__colors-label {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.72;
+    margin-right: 2px;
+}
+
+.syfe-pdfview-selbar__color {
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    box-shadow: 0 0 0 1px var(--b3-border-color);
+    cursor: pointer;
+}
+
+.syfe-pdfview-selbar__color.is-active {
+    border-color: var(--b3-theme-on-background);
+    box-shadow: 0 0 0 1px var(--b3-theme-on-background);
+}
+
+/* PDF 学术引用对话框 */
+.syfe-pdfcite {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    box-sizing: border-box;
+    overflow: auto;
+}
+
+.syfe-pdfcite__hint,
+.syfe-pdfscheme__hint {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.82;
+    line-height: 1.5;
+}
+
+.syfe-pdfcite__meta {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-pdfcite__field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: 1 1 170px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-pdfcite__field--short {
+    flex: 0 0 90px;
+}
+
+.syfe-pdfcite__field--block {
+    flex: none;
+    width: 100%;
+}
+
+.syfe-pdfcite__deeplink {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    font-size: 12px;
+}
+
+.syfe-pdfcite__deeplink code {
+    flex: 1 1 200px;
+    min-width: 0;
+    word-break: break-all;
+    font-family: var(--b3-font-family-code);
+}
+
+.syfe-pdfcite__label {
+    font-weight: 600;
+}
+
+.syfe-pdfcite__list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.syfe-pdfcite__item {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    padding: 8px;
+    background: var(--b3-theme-background);
+}
+
+.syfe-pdfcite__item-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    margin-bottom: 4px;
+}
+
+.syfe-pdfcite__item-head span {
+    color: var(--b3-theme-on-surface);
+    opacity: 0.72;
+    font-size: 11px;
+}
+
+.syfe-pdfcite__item pre {
+    margin: 0;
+    padding: 6px 8px;
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+}
+
+.syfe-pdfcite__item-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 4px;
+    margin-top: 4px;
+}
+
+.syfe-pdfcite__status,
+.syfe-pdfscheme__status {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.78;
+    min-height: 18px;
+}
+
+/* PDF 配色方案与语义标签编辑对话框 */
+.syfe-pdfscheme {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    box-sizing: border-box;
+    overflow: auto;
+}
+
+.syfe-pdfscheme__bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12px;
+}
+
+.syfe-pdfscheme__bar select {
+    min-width: 180px;
+    height: 26px;
+    font-size: 12px;
+}
+
+.syfe-pdfscheme__head,
+.syfe-pdfscheme__row {
+    display: grid;
+    grid-template-columns: 42px minmax(110px, 1fr) minmax(180px, 1.6fr) 48px;
+    align-items: center;
+    gap: 6px;
+}
+
+.syfe-pdfscheme__head {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.72;
+    padding: 0 2px;
+}
+
+.syfe-pdfscheme__list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    flex: 1 1 auto;
+    min-height: 80px;
+    overflow: auto;
+}
+
+.syfe-pdfscheme__color {
+    width: 34px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: none;
+    cursor: pointer;
+}
+
+.syfe-pdfscheme__row input[type="text"],
+.syfe-pdfscheme__row .b3-text-field {
+    height: 26px;
+    font-size: 12px;
+}
+
+.syfe-pdfscheme__row .b3-button {
+    padding: 2px 4px;
+    font-size: 12px;
+    color: var(--b3-theme-error);
+}
+
+.syfe-pdfscheme__tools {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.syfe-pdfscheme__name {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-pdfscheme__footer {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-top: 6px;
+    border-top: 1px solid var(--b3-border-color);
+}
+
+.syfe-pdfscheme__footer input {
+    flex: 1 1 170px;
+    height: 26px;
+    font-size: 12px;
+}
+
+.syfe-pdfscheme__empty {
+    padding: 14px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.72;
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 4px;
 }
 
 ::highlight(syfe-pdf-selection) {

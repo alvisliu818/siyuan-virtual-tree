@@ -4,6 +4,7 @@
 import {readTextFile} from "../api/file";
 import {basename, dirname, joinPath, normalizePath} from "./path";
 import {listMarkdownFiles, listMarkdownInFolder, type MarkdownFileInfo} from "./markdown-files";
+import {hexToRgb, rgbToHex, type PdfAnnotation} from "./pdf-annotations";
 
 export type PdfAnnotationKind = "highlight" | "underline" | "note" | "link";
 export type PdfCitationFormat = "link" | "quote" | "callout";
@@ -301,4 +302,445 @@ export async function scanPdfLinks(scope: {type: "folder" | "vault" | "file"; pa
 
 export function normalizePdfTargetForDisplay(target: string): string {
     return normalizePath(target) || target;
+}
+
+// ============================================================================
+// 学术引用（合并 office-suite domain/pdf/models/citation.ts 的 CitationBuilder）
+// ============================================================================
+
+export type PdfAcademicCitationStyle = "markdown" | "apa" | "mla" | "chicago" | "bibtex";
+
+export interface PdfCitationMetadata {
+    title?: string;
+    author?: string;
+    year?: string | number;
+    publisher?: string;
+    pdfFileName: string;
+    pageNumber: number;
+    quotedText?: string;
+    annotationId?: string;
+}
+
+export interface PdfAcademicCitationStyleInfo {
+    id: PdfAcademicCitationStyle;
+    label: string;
+    description: string;
+}
+
+export const PDF_ACADEMIC_CITATION_STYLES: PdfAcademicCitationStyleInfo[] = [
+    {id: "apa", label: "APA 7th Edition", description: "Author (Year). *Title* (p. N)."},
+    {id: "mla", label: "MLA 9th Edition", description: "Author. \"Title.\" Year, p. N."},
+    {id: "chicago", label: "Chicago 17th (Author-Date)", description: "Author. Year. \"Title\", p. N."},
+    {id: "bibtex", label: "BibTeX", description: "@misc{authorYear_pN, ...}"},
+    {id: "markdown", label: "Obsidian Markdown Quote", description: "> \"quote\" + 页深链接"},
+];
+
+export function normalizePdfAcademicCitationStyle(raw: any): PdfAcademicCitationStyle {
+    return raw === "markdown" || raw === "mla" || raw === "chicago" || raw === "bibtex" || raw === "apa"
+        ? raw
+        : "markdown";
+}
+
+/** 生成 Obsidian 页/标注深链接：[[file.pdf#page=3&annot=id|display]] */
+export function buildPdfDeepLink(metadata: PdfCitationMetadata, customDisplayText?: string): string {
+    const file = String(metadata.pdfFileName || "").trim().replace(/\\/g, "/");
+    const page = Math.max(1, Math.floor(Number(metadata.pageNumber) || 1));
+    const pageParam = `page=${page}`;
+    const annotParam = metadata.annotationId ? `&annot=${metadata.annotationId}` : "";
+    const displaySource = customDisplayText || `${metadata.title || file}, p. ${page}`;
+    const display = displaySource.replace(/\|/g, "｜").replace(/\]/g, "）").replace(/\r?\n/g, " ");
+    return `[[${file}#${pageParam}${annotParam}|${display}]]`;
+}
+
+/** Markdown 引用块 + 深链接，与 CitationBuilder.buildMarkdownQuote 对齐。 */
+export function buildPdfMarkdownQuote(metadata: PdfCitationMetadata): string {
+    const quote = metadata.quotedText ? metadata.quotedText.trim() : "";
+    const link = buildPdfDeepLink(metadata);
+    if (!quote) return link;
+    return `> "${quote}"\n> — ${link}`;
+}
+
+export function buildPdfApaCitation(metadata: PdfCitationMetadata): string {
+    const author = metadata.author || "Unknown Author";
+    const year = metadata.year ? `(${metadata.year})` : "(n.d.)";
+    const title = metadata.title ? `*${metadata.title}*` : `*${metadata.pdfFileName}*`;
+    const page = `p. ${Math.max(1, Math.floor(Number(metadata.pageNumber) || 1))}`;
+    return `${author} ${year}. ${title} (${page}).`;
+}
+
+export function buildPdfMlaCitation(metadata: PdfCitationMetadata): string {
+    const author = metadata.author ? `${metadata.author}. ` : "";
+    const title = metadata.title ? `"${metadata.title}." ` : `"${metadata.pdfFileName}." `;
+    const year = metadata.year ? `${metadata.year}, ` : "";
+    const page = `p. ${Math.max(1, Math.floor(Number(metadata.pageNumber) || 1))}.`;
+    return `${author}${title}${year}${page}`;
+}
+
+export function buildPdfChicagoCitation(metadata: PdfCitationMetadata): string {
+    const author = metadata.author || "Unknown Author";
+    const year = metadata.year || "n.d.";
+    const title = metadata.title ? `"${metadata.title}"` : `"${metadata.pdfFileName}"`;
+    return `${author}. ${year}. ${title}, p. ${Math.max(1, Math.floor(Number(metadata.pageNumber) || 1))}.`;
+}
+
+export function buildPdfBibtexCitation(metadata: PdfCitationMetadata): string {
+    const page = Math.max(1, Math.floor(Number(metadata.pageNumber) || 1));
+    const key = (metadata.author ? metadata.author.split(" ")[0].toLowerCase() : "pdf")
+        + (metadata.year || new Date().getFullYear())
+        + `_p${page}`;
+    const author = metadata.author || "Unknown";
+    const title = metadata.title || String(metadata.pdfFileName || "").replace(/\.pdf$/i, "");
+    const year = metadata.year || new Date().getFullYear();
+    return `@misc{${key},\n`
+        + `  author = {${author}},\n`
+        + `  title = {${title}},\n`
+        + `  year = {${year}},\n`
+        + `  note = {Page ${page}}\n`
+        + `}`;
+}
+
+export function buildPdfAcademicCitation(style: PdfAcademicCitationStyle, metadata: PdfCitationMetadata): string {
+    switch (normalizePdfAcademicCitationStyle(style)) {
+        case "apa": return buildPdfApaCitation(metadata);
+        case "mla": return buildPdfMlaCitation(metadata);
+        case "chicago": return buildPdfChicagoCitation(metadata);
+        case "bibtex": return buildPdfBibtexCitation(metadata);
+        case "markdown":
+        default:
+            return buildPdfMarkdownQuote(metadata);
+    }
+}
+
+export function buildPdfCitationOptions(metadata: PdfCitationMetadata): {style: PdfAcademicCitationStyle; label: string; description: string; text: string}[] {
+    return PDF_ACADEMIC_CITATION_STYLES.map(info => ({
+        style: info.id,
+        label: info.label,
+        description: info.description,
+        text: buildPdfAcademicCitation(info.id, metadata),
+    }));
+}
+
+// ============================================================================
+// 配色方案与语义标签（合并 office-suite domain/pdf/models/pdf-color-scheme.ts）
+// ============================================================================
+
+export interface PdfTaggedColor {
+    id: string;
+    hex: string;
+    name: string;
+    tag: string;
+    rgb: [number, number, number];
+}
+
+export interface PdfColorSchemeProfile {
+    id: string;
+    name: string;
+    description?: string;
+    colors: PdfTaggedColor[];
+    isBuiltIn?: boolean;
+    modifiedAt?: number;
+}
+
+export const ZOTERO_HEX_PALETTE = {
+    yellow: "#ffd400",
+    red: "#ff6666",
+    green: "#5fb236",
+    blue: "#2ea8e5",
+    purple: "#a28ae5",
+    magenta: "#e56eee",
+    orange: "#f19837",
+    gray: "#aaaaaa",
+} as const;
+
+function taggedColors(entries: {id: string; name: string; tag: string}[]): PdfTaggedColor[] {
+    const palette: Record<string, string> = ZOTERO_HEX_PALETTE;
+    return entries.map(entry => {
+        const hex = palette[entry.id] || "#aaaaaa";
+        return {id: entry.id, hex, name: entry.name, tag: entry.tag, rgb: hexToRgb(hex)};
+    });
+}
+
+export const ZOTERO_DEFAULT_PROFILE: PdfColorSchemeProfile = {
+    id: "zotero-default",
+    name: "Zotero Standard",
+    description: "Zotero 标准配色与通用学术语义标签",
+    isBuiltIn: true,
+    colors: taggedColors([
+        {id: "green", name: "Green", tag: "New Info"},
+        {id: "red", name: "Red", tag: "Important Points"},
+        {id: "yellow", name: "Yellow", tag: "Processes"},
+        {id: "blue", name: "Blue", tag: "Definitions & Questions"},
+        {id: "purple", name: "Purple", tag: "Theories & Claims"},
+        {id: "magenta", name: "Magenta", tag: "Methodology & Proofs"},
+        {id: "orange", name: "Orange", tag: "Caveats & Objections"},
+        {id: "gray", name: "Gray", tag: "References & Context"},
+    ]),
+};
+
+export const ACADEMIC_RESEARCH_PROFILE: PdfColorSchemeProfile = {
+    id: "academic-research",
+    name: "Academic Research",
+    description: "适合文献综述、实验分析与论文写作",
+    isBuiltIn: true,
+    colors: taggedColors([
+        {id: "red", name: "Red", tag: "Core Thesis / Claim"},
+        {id: "green", name: "Green", tag: "Key Evidence / Finding"},
+        {id: "yellow", name: "Yellow", tag: "Methodology & Setup"},
+        {id: "blue", name: "Blue", tag: "Related Literature"},
+        {id: "purple", name: "Purple", tag: "Theoretical Framework"},
+        {id: "orange", name: "Orange", tag: "Limitation / Counterargument"},
+        {id: "magenta", name: "Magenta", tag: "Novel Contribution"},
+        {id: "gray", name: "Gray", tag: "Future Work & Citation"},
+    ]),
+};
+
+export const LITERATURE_REVIEW_PROFILE: PdfColorSchemeProfile = {
+    id: "literature-review",
+    name: "Literature & Book Review",
+    description: "适合小说、散文与人文文本精读",
+    isBuiltIn: true,
+    colors: taggedColors([
+        {id: "yellow", name: "Yellow", tag: "Memorable Quote"},
+        {id: "green", name: "Green", tag: "Theme & Symbolism"},
+        {id: "red", name: "Red", tag: "Plot Climax & Conflict"},
+        {id: "blue", name: "Blue", tag: "Character Development"},
+        {id: "purple", name: "Purple", tag: "Historical Context"},
+        {id: "orange", name: "Orange", tag: "Author Tone & Voice"},
+        {id: "magenta", name: "Magenta", tag: "Rhetoric & Style"},
+        {id: "gray", name: "Gray", tag: "Personal Reflection"},
+    ]),
+};
+
+export const LEGAL_ANALYSIS_PROFILE: PdfColorSchemeProfile = {
+    id: "legal-analysis",
+    name: "Legal & Case Brief",
+    description: "适合判例法、法规与法学案例摘要",
+    isBuiltIn: true,
+    colors: taggedColors([
+        {id: "red", name: "Red", tag: "Holding / Court Ruling"},
+        {id: "green", name: "Green", tag: "Legal Rule & Statute"},
+        {id: "yellow", name: "Yellow", tag: "Procedural History"},
+        {id: "blue", name: "Blue", tag: "Material Facts"},
+        {id: "purple", name: "Purple", tag: "Ratio Decidendi"},
+        {id: "orange", name: "Orange", tag: "Dissenting Opinion"},
+        {id: "magenta", name: "Magenta", tag: "Statutory Interpretation"},
+        {id: "gray", name: "Gray", tag: "Precedent & Citations"},
+    ]),
+};
+
+export const BUILT_IN_PDF_COLOR_PROFILES: PdfColorSchemeProfile[] = [
+    ZOTERO_DEFAULT_PROFILE,
+    ACADEMIC_RESEARCH_PROFILE,
+    LITERATURE_REVIEW_PROFILE,
+    LEGAL_ANALYSIS_PROFILE,
+];
+
+/** 规范化为小写 #rrggbb */
+export function normalizeHexColor(hex: string): string {
+    if (!hex) return "#ffd400";
+    let clean = String(hex).trim().toLowerCase();
+    if (!clean.startsWith("#")) clean = `#${clean}`;
+    if (/^#[0-9a-f]{3}$/.test(clean)) {
+        clean = `#${clean[1]}${clean[1]}${clean[2]}${clean[2]}${clean[3]}${clean[3]}`;
+    }
+    return /^#[0-9a-f]{6}$/.test(clean) ? clean : "#ffd400";
+}
+
+export function pdfColorDistance(c1: [number, number, number], c2: [number, number, number]): number {
+    const dr = (c1[0] ?? 0) - (c2[0] ?? 0);
+    const dg = (c1[1] ?? 0) - (c2[1] ?? 0);
+    const db = (c1[2] ?? 0) - (c2[2] ?? 0);
+    return Math.sqrt(dr * dr + dg * dg + db * db);
+}
+
+/** 按十六进制或 RGB 精确/近似匹配语义标签（阈值 0.15） */
+export function findTagForColor(
+    scheme: PdfColorSchemeProfile | undefined | null,
+    color: [number, number, number] | string | undefined | null,
+): PdfTaggedColor | undefined {
+    if (!scheme || !scheme.colors?.length || color === undefined || color === null) return undefined;
+    let targetHex: string;
+    let targetRgb: [number, number, number];
+    if (typeof color === "string") {
+        targetHex = normalizeHexColor(color);
+        targetRgb = hexToRgb(targetHex);
+    } else {
+        targetHex = normalizeHexColor(rgbToHex(color));
+        targetRgb = color;
+    }
+    for (const item of scheme.colors) {
+        if (normalizeHexColor(item.hex) === targetHex) return item;
+    }
+    let best: PdfTaggedColor | undefined;
+    let minDistance = 0.15;
+    for (const item of scheme.colors) {
+        const itemRgb = item.rgb || hexToRgb(item.hex);
+        const distance = pdfColorDistance(targetRgb, itemRgb);
+        if (distance < minDistance) {
+            minDistance = distance;
+            best = item;
+        }
+    }
+    return best;
+}
+
+export function clonePdfColorProfile(profile: PdfColorSchemeProfile, newId?: string, newName?: string): PdfColorSchemeProfile {
+    return {
+        id: newId || `profile_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        name: newName || `${profile.name} (Copy)`,
+        description: profile.description,
+        isBuiltIn: false,
+        modifiedAt: Date.now(),
+        colors: (profile.colors || []).map(color => ({
+            id: color.id,
+            hex: normalizeHexColor(color.hex),
+            name: color.name,
+            tag: color.tag,
+            rgb: color.rgb ? [color.rgb[0], color.rgb[1], color.rgb[2]] : hexToRgb(color.hex),
+        })),
+    };
+}
+
+/** 校验并规范化来自 localStorage 的方案对象；无有效颜色时回退 Zotero 默认。 */
+export function ensureValidPdfColorProfile(raw: any, fallbackId = "zotero-default"): PdfColorSchemeProfile {
+    if (!raw || typeof raw !== "object") return clonePdfColorProfile(ZOTERO_DEFAULT_PROFILE, fallbackId);
+    const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : fallbackId;
+    const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "Custom Color Scheme";
+    const description = typeof raw.description === "string" ? raw.description : undefined;
+    const isBuiltIn = Boolean(raw.isBuiltIn);
+    const modifiedAt = typeof raw.modifiedAt === "number" ? raw.modifiedAt : Date.now();
+    const colors: PdfTaggedColor[] = [];
+    if (Array.isArray(raw.colors)) {
+        for (const color of raw.colors) {
+            if (!color || typeof color !== "object" || typeof color.hex !== "string") continue;
+            const hex = normalizeHexColor(color.hex);
+            colors.push({
+                id: typeof color.id === "string" && color.id.trim() ? color.id.trim() : hex.replace("#", ""),
+                hex,
+                name: typeof color.name === "string" && color.name.trim() ? color.name.trim() : "Color",
+                tag: typeof color.tag === "string" ? color.tag.trim() : "",
+                rgb: Array.isArray(color.rgb) && color.rgb.length === 3
+                    ? [Number(color.rgb[0]) || 0, Number(color.rgb[1]) || 0, Number(color.rgb[2]) || 0]
+                    : hexToRgb(hex),
+            });
+        }
+    }
+    if (!colors.length) return clonePdfColorProfile(ZOTERO_DEFAULT_PROFILE, id, name);
+    return {id, name, description, isBuiltIn, modifiedAt, colors};
+}
+
+export function buildPdfTaggedColor(hex: string, name = "Color", tag = "", id?: string): PdfTaggedColor {
+    const cleanHex = normalizeHexColor(hex);
+    return {
+        id: id || `custom_${cleanHex.replace("#", "")}_${Date.now().toString(36)}`,
+        hex: cleanHex,
+        name: name.trim() || "Color",
+        tag: tag.trim(),
+        rgb: hexToRgb(cleanHex),
+    };
+}
+
+// ============================================================================
+// 标注导出为 Markdown 笔记（合并 office-suite CitationService.exportAnnotationsToMarkdown）
+// ============================================================================
+
+export interface BuildPdfAnnotationsMarkdownOptions {
+    pdfFileName: string;
+    docTitle?: string;
+    annotations: PdfAnnotation[];
+    totalPages: number;
+    colorScheme?: PdfColorSchemeProfile;
+}
+
+export function buildPdfAnnotationsMarkdown(options: BuildPdfAnnotationsMarkdownOptions): string {
+    const {pdfFileName, docTitle, annotations, totalPages, colorScheme} = options;
+    const title = docTitle || String(pdfFileName || "").replace(/\.pdf$/i, "");
+    const dateStr = new Date().toISOString().split("T")[0];
+    const lines: string[] = [
+        "---",
+        `title: "Annotations: ${title}"`,
+        `source: "[[${pdfFileName}]]"`,
+        `date: ${dateStr}`,
+        `total_annotations: ${annotations.length}`,
+        `color_scheme: "${colorScheme?.name || "Default"}"`,
+        "tags:",
+        "  - pdf-annotations",
+        "---",
+        "",
+        `# Annotations for [[${pdfFileName}|${title}]]`,
+        "",
+        `*Generated on ${new Date().toLocaleString()} — ${annotations.length} annotation(s) across ${totalPages} page(s).*`,
+        "",
+    ];
+    if (colorScheme?.colors?.length) {
+        lines.push(`### Color Scheme: ${colorScheme.name}`);
+        lines.push("| Color | Name | Tag / Meaning |");
+        lines.push("| :---: | :--- | :--- |");
+        for (const col of colorScheme.colors) {
+            lines.push(`| <span style="color:${col.hex}">■</span> | **${col.name}** | \`${col.tag || "Untagged"}\` |`);
+        }
+        lines.push("");
+    }
+    lines.push("---", "");
+    if (!annotations.length) {
+        lines.push("*No annotations found in this document.*");
+        return `${lines.join("\n")}\n`;
+    }
+    const pageMap = new Map<number, PdfAnnotation[]>();
+    for (const annot of annotations) {
+        const pageNum = Math.max(1, (annot.pageIndex || 0) + 1);
+        const list = pageMap.get(pageNum) || [];
+        list.push(annot);
+        pageMap.set(pageNum, list);
+    }
+    const sortedPages = Array.from(pageMap.keys()).sort((a, b) => a - b);
+    if (sortedPages.length > 1) {
+        lines.push(`**Jump to:** ${sortedPages.map(p => `[[#Page ${p}|Page ${p}]]`).join(" • ")}`);
+        lines.push("");
+    }
+    for (const pageNum of sortedPages) {
+        lines.push(`## Page ${pageNum}`, "");
+        for (const annot of pageMap.get(pageNum) || []) {
+            const link = buildPdfDeepLink({pdfFileName, title, pageNumber: pageNum, annotationId: annot.id}, `Page ${pageNum}`);
+            const taggedColor = colorScheme ? findTagForColor(colorScheme, annot.color) : undefined;
+            const tagLabel = taggedColor?.tag ? ` [${taggedColor.tag}]` : "";
+            const contents = String(annot.contents || "").trim();
+            const pushTag = () => {
+                if (!taggedColor?.tag) return;
+                lines.push(`> **Tag:** \`${taggedColor.tag}\` (${taggedColor.name})`);
+                lines.push("> ");
+            };
+            if (annot.type === "highlight" || annot.type === "underline") {
+                const kindLabel = annot.type === "highlight" ? "Highlight" : "Underline";
+                lines.push(`> [!quote] ${kindLabel}${tagLabel} (${link})`);
+                pushTag();
+                if (contents) lines.push(`> "${contents}"`);
+                lines.push("");
+            } else if (annot.type === "note") {
+                lines.push(`> [!note] Sticky Note${tagLabel} (${link})`);
+                pushTag();
+                lines.push(`> **Author:** ${annot.author || "User"}`);
+                if (contents) {
+                    lines.push("> ", `> ${contents}`);
+                }
+                lines.push("");
+            } else if (annot.type === "freetext") {
+                lines.push(`> [!example] Text Box${tagLabel} (${link})`);
+                if (taggedColor?.tag) lines.push(`> **Tag:** \`${taggedColor.tag}\``);
+                if (contents) lines.push(`> "${contents}"`);
+                lines.push("");
+            } else if (annot.type === "ink") {
+                lines.push(`- ✏️ **Drawing${tagLabel}** on ${link}`);
+                if (taggedColor?.tag) lines.push(`  - Tag: \`${taggedColor.tag}\``);
+                if (contents) lines.push(`  - Note: ${contents}`);
+                lines.push("");
+            } else {
+                lines.push(`- 🔷 **${String(annot.type).toUpperCase()} Shape${tagLabel}** on ${link}`);
+                if (taggedColor?.tag) lines.push(`  - Tag: \`${taggedColor.tag}\``);
+                if (contents) lines.push(`  - Note: ${contents}`);
+                lines.push("");
+            }
+        }
+    }
+    return lines.join("\n");
 }
