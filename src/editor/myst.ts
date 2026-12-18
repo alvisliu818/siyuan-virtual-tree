@@ -5,6 +5,8 @@
 // 不执行 notebook、不解析 Sphinx 域、不做跨文档编号；未知指令保留源码。
 import Vditor from "vditor";
 import {VDITOR_CDN} from "../utils/vditor-assets";
+import {readTextFile} from "../api/file";
+import {dirname, joinPath} from "../utils/path";
 
 export interface MystDirective {
     kind: "directive";
@@ -248,6 +250,72 @@ function anchorHTML(options: Record<string, string>): string {
     return label && /^[\w:.-]+$/.test(label) ? `<span class="syfe-myst-anchor" id="${escapeAttr(label)}"></span>` : "";
 }
 
+const RAW_FRAME_SCRIPT = `<script>(function(){var last=-1;function send(){try{var b=document.body;if(!b)return;var r=b.getBoundingClientRect?b.getBoundingClientRect().height:0;var h=Math.ceil(Math.max(b.scrollHeight||0,b.offsetHeight||0,r||0));if(h===last)return;last=h;parent.postMessage({type:"syfe-myst-raw-height",height:h},"*");}catch(e){}}window.addEventListener("load",send);window.addEventListener("resize",send);if(window.ResizeObserver&&document.body){try{new ResizeObserver(send).observe(document.body);}catch(e){}}setTimeout(send,50);setTimeout(send,250);setTimeout(send,700);})();</script>`;
+
+export function rawHtmlSrcdoc(html: string): string {
+    const source = String(html ?? "");
+    const needsMathJax = /\bMathJax\b|\\\(|\\\[|\$\$/.test(source)
+        && !/<script[^>]+(?:src=["'][^"']*mathjax|<[^>]*type=["']text\/x-mathjax-config)/i.test(source);
+    const mathJax = needsMathJax
+        ? `<script>window.MathJax={tex:{inlineMath:[["\\\\(","\\\\)"]],displayMath:[["\\\\[","\\\\]"]]}};</script>`
+            + `<script async src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js"></script>`
+        : "";
+    const script = `${RAW_FRAME_SCRIPT}`;
+    if (/<html[\s>]/i.test(source)) {
+        let doc = source;
+        if (mathJax) {
+            if (/<\/head>/i.test(doc)) doc = doc.replace(/<\/head>/i, `${mathJax}</head>`);
+            else doc = mathJax + doc;
+        }
+        if (/<\/body>/i.test(doc)) return doc.replace(/<\/body>/i, `${script}</body>`);
+        return doc + script;
+    }
+    return `<!doctype html><html><head><meta charset="utf-8">${mathJax}<meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:8px;background:transparent;color:inherit">${source}${script}</body></html>`;
+}
+
+export function rawHtmlFrameHTML(srcdoc: string, title = "MyST raw HTML"): string {
+    return `<iframe class="syfe-myst-raw-frame" data-syfe-myst-raw="1" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="${escapeAttr(title)}" style="width:100%;min-height:120px;border:0" srcdoc="${escapeAttr(srcdoc)}"></iframe>`;
+}
+
+/** 解析 :file: 相对 HTML 路径；禁止越出当前笔记所在根目录、非 html/htm 或绝对路径。 */
+export function resolveMystRawFile(currentPath: string, file: string): string | null {
+    const raw = String(file || "").trim().replace(/\\/g, "/");
+    if (!raw || raw.startsWith("/") || /^[A-Za-z]:/.test(raw) || raw.startsWith("//")) return null;
+    const parts = raw.split("/");
+    if (parts.some((part) => part === "..")) return null;
+    if (!/\.html?$/i.test(raw)) return null;
+    const base = currentPath ? dirname(currentPath) : "";
+    if (!base) return null;
+    const resolved = joinPath(base, raw).replace(/\\/g, "/");
+    const normRoot = base.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (resolved === normRoot || !resolved.startsWith(normRoot + "/")) return null;
+    return resolved;
+}
+
+async function renderRawDirective(block: MystDirective, opts: MystRenderOptions): Promise<string> {
+    const format = block.argument.trim().toLowerCase();
+    if (format && format !== "html") return codeBlockHTML(block.raw, "text");
+    const file = block.options.file?.trim();
+    let source = block.body;
+    if (file) {
+        if (!opts.currentPath) {
+            return `<div class="syfe-myst-raw-error">MyST raw HTML 缺少当前笔记路径，无法读取 ${escapeHTML(file)}</div>`;
+        }
+        const target = resolveMystRawFile(opts.currentPath, file);
+        if (!target) {
+            return `<div class="syfe-myst-raw-error">MyST raw HTML 文件路径无效：${escapeHTML(file)}（仅支持当前笔记目录下的 .html/.htm 相对路径）</div>`;
+        }
+        try {
+            source = await readTextFile(target);
+        } catch {
+            return `<div class="syfe-myst-raw-error">找不到 MyST raw HTML 文件：${escapeHTML(file)}</div>`;
+        }
+        if (!source.trim()) source = `<!doctype html><html><body><p>空 HTML 文件：${escapeHTML(file)}</p></body></html>`;
+    }
+    if (!source.trim()) return `<div class="syfe-myst-raw-error">MyST raw HTML 指令内容为空</div>`;
+    return rawHtmlFrameHTML(rawHtmlSrcdoc(source), file ? `MyST raw: ${file}` : "MyST raw HTML");
+}
+
 async function renderDirective(block: MystDirective, opts: MystRenderOptions, depth: number): Promise<string> {
     if (depth > 32) return codeBlockHTML(block.raw, "text");
     const {name, argument, options, body} = block;
@@ -270,6 +338,7 @@ async function renderDirective(block: MystDirective, opts: MystRenderOptions, de
             + `<div class="syfe-myst-callout__title">${escapeHTML(title)}</div>`
             + `<div class="syfe-myst-callout__body">${bodyHTML}</div></div>`;
     }
+    if (name === "raw") return anchor + await renderRawDirective(block, opts);
     if (name === "math") return anchor + `<div class="syfe-myst-math">${mathHTML(body.trim())}</div>`;
     if (name === "code-block" || name === "code" || name === "code-cell") return codeBlockHTML(body, argument);
     if (name === "figure" || name === "image") {
@@ -309,12 +378,29 @@ export async function renderMyst(source: string, opts: MystRenderOptions = {}, d
     return out.join("\n");
 }
 
-/** 去掉脚本/事件属性，避免指令里的 raw HTML 在 CM6 主文档上下文执行。 */
+function isSafeMystRawFrame(el: Element): el is HTMLIFrameElement {
+    if (el.tagName !== "IFRAME") return false;
+    if (el.getAttribute("data-syfe-myst-raw") !== "1") return false;
+    return (el.getAttribute("sandbox") || "").trim() === "allow-scripts";
+}
+
+/** 去掉脚本/事件属性，避免指令里的 raw HTML 在 CM6 主文档上下文执行。
+ *  仅保留插件自己生成的 sandbox="allow-scripts" MyST raw iframe（srcdoc 内脚本与父页面隔离）。 */
 export function sanitizeMystHTML(html: string): string {
     const template = document.createElement("template");
     template.innerHTML = html;
-    template.content.querySelectorAll("script,iframe,object,embed,link,style,form").forEach((el) => el.remove());
+    template.content.querySelectorAll("script,iframe,object,embed,link,style,form").forEach((el) => {
+        if (isSafeMystRawFrame(el)) return;
+        el.remove();
+    });
     template.content.querySelectorAll("*").forEach((el) => {
+        if (isSafeMystRawFrame(el)) {
+            const keep = new Set(["class", "data-syfe-myst-raw", "sandbox", "referrerpolicy", "loading", "title", "style", "srcdoc"]);
+            for (const attr of Array.from(el.attributes)) {
+                if (!keep.has(attr.name)) el.removeAttribute(attr.name);
+            }
+            return;
+        }
         for (const attr of Array.from(el.attributes)) {
             if (/^on/i.test(attr.name)) el.removeAttribute(attr.name);
             if ((attr.name === "href" || attr.name === "src") && /^\s*javascript:/i.test(attr.value)) {

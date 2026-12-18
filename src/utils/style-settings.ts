@@ -1,7 +1,18 @@
-// 外观变量(style-settings 的最小可用版)
-// 不做主题 CSS 里的 @settings 解析,只提供一组常用思源 CSS 变量的可视化覆盖:
-// 改动实时写到 documentElement 的内联样式,并持久化到 style-settings.json。
+// 外观变量(style-settings 完整版)
+// 1) 常用思源 CSS 变量的可视化覆盖 + 自定义变量；
+// 2) 解析已启用 CSS 片段里的 /* @settings ... */ 注释，渲染表单并实时应用
+//    到 body class / CSS 变量；全部持久化到 style-settings.json。
 import type {Plugin} from "siyuan";
+import {
+    applyStyleSettingValues,
+    collectStyleSettingSources,
+    resolveStyleSettingValue,
+    scanStyleSettingSources,
+    settingSlotKey,
+    type StyleSettingDef,
+    type StyleSettingSection,
+    type StyleSettingSource,
+} from "./style-settings-scan";
 
 const STORAGE_KEY = "style-settings.json";
 
@@ -35,6 +46,13 @@ let applied = new Set<string>();
 let saver: ((data: any) => Promise<void>) | null = null;
 let saveTimer: number | undefined;
 
+// ===== CSS 片段 @settings =====
+let cssValues: Record<string, string | boolean> = {};
+let cssSections: StyleSettingSection[] = [];
+let cssErrors: string[] = [];
+let cssSourceNames: string[] = [];
+let cssApplyState: {classes: Set<string>; vars: Set<string>} = {classes: new Set(), vars: new Set()};
+
 function applyOne(key: string, value: string): void {
     const root = document.documentElement;
     if (value) {
@@ -49,6 +67,67 @@ function applyOne(key: string, value: string): void {
 export function applyStyleSettings(): void {
     for (const def of STYLE_VARS) applyOne(def.key, values[def.key] || "");
     for (const [key, value] of Object.entries(customVars)) applyOne(key, value);
+    applyCssStyleSettings();
+}
+
+/** 把当前 @settings 表单值应用到 body class / CSS 变量。 */
+export function applyCssStyleSettings(): void {
+    const next = applyStyleSettingValues(cssSections, cssValues, cssApplyState);
+    cssApplyState = next;
+}
+
+export async function refreshCssStyleSettings(extraSources: StyleSettingSource[] = []): Promise<StyleSettingSection[]> {
+    try {
+        const sources = await collectStyleSettingSources(extraSources);
+        const result = scanStyleSettingSources(sources);
+        cssSections = result.sections;
+        cssErrors = result.errors;
+        cssSourceNames = result.sources;
+    } catch (e) {
+        cssSections = [];
+        cssErrors = [`扫描 @settings 失败：${(e as Error)?.message || e}`];
+        cssSourceNames = [];
+    }
+    applyCssStyleSettings();
+    return cssSections;
+}
+
+export function getCssStyleSettingSections(): StyleSettingSection[] {
+    return cssSections;
+}
+
+export function getCssStyleSettingMeta(): {errors: string[]; sources: string[]} {
+    return {errors: [...cssErrors], sources: [...cssSourceNames]};
+}
+
+export function getCssStyleSettingValue(def: StyleSettingDef): string | boolean {
+    return resolveStyleSettingValue(def, cssValues);
+}
+
+export function setCssStyleSettingValue(def: StyleSettingDef, value: string | boolean): void {
+    const key = settingSlotKey(def);
+    if (def.type === "class-toggle") {
+        cssValues[key] = value === true;
+    } else {
+        cssValues[key] = String(value ?? "");
+    }
+    applyCssStyleSettings();
+    scheduleSave();
+}
+
+export function resetCssStyleSettingSection(sectionId: string): void {
+    const prefix = `${sectionId}::`;
+    for (const key of Object.keys(cssValues)) {
+        if (key.startsWith(prefix)) delete cssValues[key];
+    }
+    applyCssStyleSettings();
+    scheduleSave();
+}
+
+export function resetCssStyleSettings(): void {
+    cssValues = {};
+    applyCssStyleSettings();
+    scheduleSave();
 }
 
 export function getStyleValue(key: string): string {
@@ -91,7 +170,9 @@ export function setCustomStyleVars(next: Record<string, string>): {applied: numb
 export function resetStyleSettings(): void {
     values = {};
     customVars = {};
+    cssValues = {};
     for (const key of [...applied]) applyOne(key, "");
+    applyCssStyleSettings();
     scheduleSave();
 }
 
@@ -100,7 +181,7 @@ function scheduleSave(): void {
     if (saveTimer !== undefined) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => {
         saveTimer = undefined;
-        void saver?.({version: 1, values, custom: customVars});
+        void saver?.({version: 2, values, custom: customVars, cssSettings: cssValues});
     }, 400);
 }
 
@@ -108,6 +189,7 @@ export async function initStyleSettings(plugin: Plugin): Promise<void> {
     saver = (data: any) => plugin.saveData(STORAGE_KEY, data);
     values = {};
     customVars = {};
+    cssValues = {};
     try {
         const raw = await plugin.loadData(STORAGE_KEY);
         const src = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -124,9 +206,19 @@ export async function initStyleSettings(plugin: Plugin): Promise<void> {
                 }
             }
         }
+        if (src?.cssSettings && typeof src.cssSettings === "object") {
+            for (const [key, value] of Object.entries(src.cssSettings)) {
+                if (typeof key !== "string" || !key) continue;
+                if (typeof value === "boolean") cssValues[key] = value;
+                else if (typeof value === "string") cssValues[key] = value;
+                else if (typeof value === "number") cssValues[key] = String(value);
+            }
+        }
     } catch {
         values = {};
         customVars = {};
+        cssValues = {};
     }
     applyStyleSettings();
+    await refreshCssStyleSettings();
 }

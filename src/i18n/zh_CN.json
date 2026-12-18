@@ -394,5 +394,9 @@
   "pdfReportActive": "PDF：生成当前 PDF 标注报告",
   "openMetaBind": "元数据绑定（内联字段表单）",
   "openKanbanBoard": "Kanban 看板（泳道/卡片/归档）",
-  "openUnifiedSearch": "统一搜索（多源融合）"
+  "openUnifiedSearch": "统一搜索（多源融合）",
+  "openUnlinkedFilesBroken": "未链接文件：失效链接",
+  "openUnlinkedFilesEmpty": "未链接文件：空文件",
+  "openUnlinkedFilesEmptyDirs": "未链接文件：空目录",
+  "createDrawioDiagram": "Draw.io：新建图表"
 }

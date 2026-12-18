@@ -394,5 +394,9 @@
   "pdfReportActive": "PDF: Generate Current PDF Annotation Report",
   "openMetaBind": "Metadata Bind (Inline Field Form)",
   "openKanbanBoard": "Kanban Board (lanes / cards / archive)",
-  "openUnifiedSearch": "Unified Search (Multi-source)"
+  "openUnifiedSearch": "Unified Search (Multi-source)",
+  "openUnlinkedFilesBroken": "Unlinked Files: Broken Links",
+  "openUnlinkedFilesEmpty": "Unlinked Files: Empty Files",
+  "openUnlinkedFilesEmptyDirs": "Unlinked Files: Empty Folders",
+  "createDrawioDiagram": "Draw.io: New Diagram"
 }
