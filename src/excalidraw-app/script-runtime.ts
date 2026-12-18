@@ -5,6 +5,7 @@
 // - 上游脚本：reset() 后进入工作台模式；add* 写入缓冲区；copyViewElementsToEAforEditing 把场景元素
 //   拷进工作台；addElementsToView() 把工作台合并回场景。脚本结束若忘记 addElementsToView 会自动提交。
 import {exportToBlob, exportToSvg} from "@excalidraw/excalidraw";
+import LZString from "lz-string";
 
 export interface ScriptRuntimeArgs {
     api: any;
@@ -82,6 +83,9 @@ export async function runExcalidrawScript(args: ScriptRuntimeArgs): Promise<Scri
     const {api, latestRef, scriptText} = args;
     const logs: string[] = [];
     let changed = false;
+    let lastPointerPos = {x: 0, y: 0};
+    const cleanups: Array<() => void> = [];
+    let cleanupAutostart: (() => void) | null = null;
 
     const sceneElements = (): any[] => api.getSceneElements?.() ?? latestRef.current?.elements ?? [];
     const getAppState = (): any => api.getAppState?.() ?? latestRef.current?.appState ?? {};
@@ -1483,7 +1487,425 @@ export async function runExcalidrawScript(args: ScriptRuntimeArgs): Promise<Scri
         },
         isExcalidrawView: (view: any) => !!view,
         clearCanvasSelection: () => ea.clearSelection(),
+
+        // ===== 0.6.174：补齐上游 ExcalidrawAutomate 其余公共 API（脚本生态） =====
+        getAPI: (_view?: any) => ea,
+        getViewCenterPosition: () => {
+            const st = getAppState() || {};
+            const zoom = Number(st.zoom?.value) || 1;
+            return {x: -(Number(st.scrollX) || 0) + (Number(st.width) || 0) / 2 / zoom, y: -(Number(st.scrollY) || 0) + (Number(st.height) || 0) / 2 / zoom};
+        },
+        getViewLastPointerPosition: () => clone(lastPointerPos),
+        getViewColorPalette: () => (ea.colorPalette || {}),
+        getBoundTextElement: (element: any) => {
+            const id = normId(element?.id ?? element);
+            if (!id) return null;
+            const pool = [...getElements(), ...(clone(sceneElements()) || [])];
+            return pool.find((el: any) => el?.type === "text" && String(el.containerId || "") === id) || null;
+        },
+        getElementsInTheSameGroupWithElement: (element: any, elements?: any[], includeFrameElements = false) => {
+            const target = element && typeof element === "object" ? element : ea.getElement(element);
+            const gids = new Set<string>(Array.isArray(target?.groupIds) ? target.groupIds : []);
+            const list = Array.isArray(elements) ? elements : getElements();
+            if (!gids.size) return [];
+            return list.filter((el: any) => {
+                if (!includeFrameElements && el?.type === "frame") return false;
+                return (Array.isArray(el?.groupIds) ? el.groupIds : []).some((g: string) => gids.has(g));
+            });
+        },
+        getElementsInArea: (area: any, options: any = {}) => {
+            const margin = Number(options?.margin) || 0;
+            const ax = Number(area?.x) || 0, ay = Number(area?.y) || 0;
+            const aw = Number(area?.width) || 0, ah = Number(area?.height) || 0;
+            return (clone(sceneElements()) || []).filter((el: any) => {
+                const x = Number(el.x) || 0, y = Number(el.y) || 0, w = Number(el.width) || 0, h = Number(el.height) || 0;
+                return x + w >= ax - margin && x <= ax + aw + margin && y + h >= ay - margin && y <= ay + ah + margin;
+            });
+        },
+        getElementsIntersectionArea: (elementsA: any[], elementsB?: any[]) => {
+            const listA = Array.isArray(elementsA) ? elementsA : [];
+            const listB = Array.isArray(elementsB) ? elementsB : (clone(sceneElements()) || []);
+            const rect = (el: any) => {
+                const x = Number(el?.x) || 0, y = Number(el?.y) || 0;
+                return {x1: x, y1: y, x2: x + (Number(el?.width) || 0), y2: y + (Number(el?.height) || 0)};
+            };
+            const out: any[] = [];
+            for (const a of listA) {
+                const ra = rect(a);
+                for (const b of listB) {
+                    if (a === b || (a?.id && a.id === b?.id)) continue;
+                    const rb = rect(b);
+                    if (ra.x1 <= rb.x2 && ra.x2 >= rb.x1 && ra.y1 <= rb.y2 && ra.y2 >= rb.y1) {
+                        if (!out.includes(b)) out.push(b);
+                    }
+                }
+            }
+            return out;
+        },
+        getOriginalImageSize: async (source: any) => {
+            const src = typeof source === "string" ? source : String(source?.dataURL || source?.url || "");
+            if (!src) return {width: 0, height: 0};
+            return await new Promise<{width: number; height: number}>((resolve) => {
+                const im = new Image();
+                im.onload = () => resolve({width: im.naturalWidth || 0, height: im.naturalHeight || 0});
+                im.onerror = () => resolve({width: 0, height: 0});
+                im.src = src;
+            });
+        },
+        convertStringToDataURL: (str: string, mime = "text/plain") => `data:${mime};charset=utf-8,${encodeURIComponent(String(str ?? ""))}`,
+        addAppendUpdateCustomData: (element: any, customData: any) => {
+            const id = normId(element?.id ?? element);
+            const list = getElements();
+            const target = list.find((el: any) => el.id === id) || (clone(sceneElements()) || []).find((el: any) => el.id === id);
+            if (!target) return null;
+            if (!id) return null;
+            target.customData = {...(target.customData || {}), ...(customData || {})};
+            if (workbenchMode && workbench.has(id)) workbench.set(id, target);
+            else {
+                const scene = clone(sceneElements()) || [];
+                const idx = scene.findIndex((el: any) => el.id === id);
+                if (idx >= 0) { scene[idx] = target; commitScene(scene); }
+            }
+            return target;
+        },
+        parseText: async (text: string) => {
+            let s = String(text ?? "");
+            s = s.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1");
+            s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, "$1").replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1");
+            s = s.replace(/[*_`~]+/g, "").replace(/^#+\s*/gm, "").replace(/^\s*[-*+]\s+/gm, "");
+            return s.trim();
+        },
+        setView: (scene: any = {}, restore = false) => ea.viewUpdateScene(scene, restore),
+        toggleViewMode: async () => {
+            const st = getAppState() || {};
+            api.updateScene?.({appState: {...st, viewModeEnabled: !st.viewModeEnabled}});
+            return null;
+        },
+        clearViewDirty: () => ({clearDirty: () => undefined}),
+        registerThisAsViewEA: () => true,
+        deregisterThisAsViewEA: () => true,
+        registerViewLinkClickHook: (_hook: any) => () => undefined,
+        registerCleanup: (cleanup: () => void) => {
+            if (typeof cleanup !== "function") return () => undefined;
+            cleanups.push(cleanup);
+            return () => {
+                const idx = cleanups.indexOf(cleanup);
+                if (idx >= 0) cleanups.splice(idx, 1);
+            };
+        },
+        registerAutostart: async (message?: string) => {
+            try {
+                const list = JSON.parse(localStorage.getItem("syfe-ex-autostart-requests-v1") || "[]");
+                if (!list.some((x: any) => x && x.message === (message || ""))) {
+                    list.push({message: message || "", at: Date.now()});
+                    localStorage.setItem("syfe-ex-autostart-requests-v1", JSON.stringify(list.slice(-50)));
+                }
+            } catch { /* ignore */ }
+            logs.push(`[autostart] 脚本请求自动运行${message ? `：${message}` : ""}（可在脚本控制台把保存的脚本设为「打开绘图时自动运行」）`);
+            return "pending" as const;
+        },
+        registerElementActionProvider: (getActions: any) => {
+            if (typeof getActions !== "function") return null;
+            const win: any = window as any;
+            const list: any[] = Array.isArray(win.__syfeExElementActions) ? win.__syfeExElementActions : [];
+            const entry = {getActions};
+            list.push(entry);
+            win.__syfeExElementActions = list;
+            logs.push("[info] registerElementActionProvider：已登记元素操作（当前画布右键菜单尚未挂接，将在后续版本生效）");
+            return () => {
+                const idx = list.indexOf(entry);
+                if (idx >= 0) list.splice(idx, 1);
+            };
+        },
+        setScriptSettingValue: (key: string, value: any) => {
+            const settings = ea.getScriptSettings();
+            settings[key] = value;
+            ea.setScriptSettings(settings);
+        },
+        getScriptSettingValue: (key: string, defaultValue: any) => {
+            const settings = ea.getScriptSettings();
+            return settings && key in settings ? settings[key] : defaultValue;
+        },
+        saveScriptSettings: async () => true,
+        getListOfTemplateFiles: () => null,
+        getDrawingFilePath: (filename: string, foldername = "") => {
+            const fn = String(filename || "").trim();
+            if (!fn || /[\\/]/.test(fn)) throw new Error("Drawing filename must be a non-empty filename stem");
+            const ext = /\.(excalidraw\.md|excalidraw)$/i.test(fn) ? "" : ".excalidraw.md";
+            const cleanFolder = String(foldername || "").replace(/^\/+|\/+$/g, "");
+            return `data/${cleanFolder ? `${cleanFolder}/` : ""}${fn}${ext}`;
+        },
+        getNewUniqueFilepath: (filename: string, folderpath = "") => {
+            const cleanFolder = String(folderpath || "").replace(/^\/+|\/+$/g, "");
+            return `data/${cleanFolder ? `${cleanFolder}/` : ""}${String(filename || "未命名")}`;
+        },
+        checkAndCreateFolder: async (folderpath: string) => {
+            // 画布 iframe 无文件系统权限：仅返回规范化后的相对目录，供脚本继续拼接路径。
+            return {path: String(folderpath || "").replace(/^\/+|\/+$/g, "")};
+        },
+        getAttachmentFilepath: async (filename: string) => `data/assets/${String(filename || "attachment")}`,
+        getEmbeddedImagesFiletree: () => [],
+        getEmbeddedFilesLoader: () => ({files: {}, images: {}}),
+        getViewFileForImageElement: () => null,
+        getPathForImageFileId: () => null,
+        getColorMapForImageElement: () => ({}),
+        getSVGColorInfoForImgElement: () => new Map(),
+        getColosFromExcalidrawFile: () => null,
+        resetImageAspectRatio: async () => false,
+        getElementsInTheSameGroup: (element: any, elements?: any[]) => ea.getElementsInTheSameGroupWithElement(element, elements),
+        isExcalidrawFile: (file: any) => /\.excalidraw(\.md|\.json)?$/i.test(String(typeof file === "string" ? file : file?.path || file?.name || "")),
+        isExcalidrawMaskFile: (file: any) => /\.mask$/i.test(String(typeof file === "string" ? file : file?.path || file?.name || "")),
+        getElementsInTheSameGroupWithElementId: (id: string) => ea.getElementsInTheSameGroupWithElement(id),
+        getLeaf: () => null,
+        getSidepanelLeaf: () => null,
+        toggleSidepanelView: () => undefined,
+        persistSidepanelTab: () => null,
+        skipSidepanelScriptRestore: () => false,
+        openFileInNewOrAdjacentLeaf: async () => null,
+        newFilePrompt: async () => null,
+        createSidepanelTab: () => null,
+        checkForActiveSidepanelTabForScript: () => null,
+        addBackOfTheCardNoteToView: (_card?: any, _note?: string) => null,
+        getActiveEmbeddableViewOrEditor: () => null,
+        attachInlineLinkSuggester: () => () => undefined,
+        showColorPicker: async () => null,
+        executeCLI: async () => ({ok: false, error: "当前环境不支持 Excalidraw CLI"}),
+        getMathEditorExtensions: () => [],
+        getPolyBool: () => null,
+        getCM6: () => null,
+        printStartupBreakdown: () => logs.push("[info] printStartupBreakdown：当前为脚本控制台单次运行环境"),
+        printURLsInCodebase: () => logs.push("[info] printURLsInCodebase：当前为思源助手内嵌 Excalidraw 环境"),
+        getReleaseNotes: () => ({}),
+        help: (target?: any) => {
+            if (target) return {name: typeof target === "function" ? (target.name || "anonymous") : String(target)};
+            return "ExcalidrawAutomate 帮助：访问 https://zsviczian.github.io/obsidian-excalidraw-plugin/ 查看完整文档";
+        },
+        destroy: () => {
+            while (cleanups.length) {
+                const fn = cleanups.pop();
+                try { fn?.(); } catch { /* ignore */ }
+            }
+            return undefined;
+        },
+        splitFolderAndFilename: (filepath: string) => {
+            const p = String(filepath || "").replace(/\\/g, "/");
+            const idx = p.lastIndexOf("/");
+            const filename = idx >= 0 ? p.slice(idx + 1) : p;
+            const folder = idx >= 0 ? p.slice(0, idx) : "";
+            const dot = filename.lastIndexOf(".");
+            return {folder, filename, basename: dot > 0 ? filename.slice(0, dot) : filename, extension: dot > 0 ? filename.slice(dot + 1) : ""};
+        },
+        templateFilePath: (path: string) => String(path || ""),
+        extractCodeBlocks: (markdown: string) => {
+            const out: Array<{lang: string; code: string}> = [];
+            const re = /```([^\s`]*)[ \t]*\r?\n([\s\S]*?)```/g;
+            let m: RegExpExecArray | null;
+            while ((m = re.exec(String(markdown || "")))) out.push({lang: m[1] || "", code: m[2] || ""});
+            return out;
+        },
+        compressToBase64: (str: string) => LZString.compressToBase64(String(str ?? "")),
+        decompressFromBase64: (data: string) => LZString.decompressFromBase64(String(data ?? "").replace(/[\r\n]/g, "")) || "",
+        hexStringToRgb: (color: string) => {
+            const raw = String(color || "").trim().replace(/^#/, "");
+            const hex = raw.length === 3 ? raw.split("").map(c => c + c).join("") : raw;
+            const m = /^([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+            return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [0, 0, 0];
+        },
+        rgbToHexString: (color: number[]) => "#" + [0, 1, 2].map(i => Math.max(0, Math.min(255, Math.round(Number(color?.[i]) || 0))).toString(16).padStart(2, "0")).join(""),
+        colorNameToHex: (color: string) => {
+            const raw = String(color || "").trim();
+            if (!raw || raw.startsWith("#") || /^(rgb|hsl)a?\(/i.test(raw) || raw.includes("(")) return raw;
+            try {
+                const ctx = document.createElement("canvas").getContext("2d");
+                if (ctx) {
+                    ctx.fillStyle = "#000000";
+                    ctx.fillStyle = raw;
+                    const v = String(ctx.fillStyle || "");
+                    if (/^#[0-9a-f]{6}$/i.test(v)) return v;
+                }
+            } catch { /* ignore */ }
+            return raw.toLowerCase();
+        },
+        hslToRgb: (color: number[]) => {
+            const h = (((Number(color?.[0]) || 0) % 360) + 360) % 360 / 360;
+            const s = Math.max(0, Math.min(100, Number(color?.[1]) || 0)) / 100;
+            const l = Math.max(0, Math.min(100, Number(color?.[2]) || 0)) / 100;
+            if (s === 0) { const v = Math.round(l * 255); return [v, v, v]; }
+            const hue2rgb = (p: number, q: number, t: number) => {
+                let tt = t;
+                if (tt < 0) tt += 1;
+                if (tt > 1) tt -= 1;
+                if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+                if (tt < 1 / 2) return q;
+                if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+                return p;
+            };
+            const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+            const p = 2 * l - q;
+            return [Math.round(hue2rgb(p, q, h + 1 / 3) * 255), Math.round(hue2rgb(p, q, h) * 255), Math.round(hue2rgb(p, q, h - 1 / 3) * 255)];
+        },
+        rgbToHsl: (color: number[]) => {
+            const r = Math.max(0, Math.min(255, Number(color?.[0]) || 0)) / 255;
+            const g = Math.max(0, Math.min(255, Number(color?.[1]) || 0)) / 255;
+            const b = Math.max(0, Math.min(255, Number(color?.[2]) || 0)) / 255;
+            const max = Math.max(r, g, b), min = Math.min(r, g, b);
+            const l = (max + min) / 2;
+            let h = 0, s = 0;
+            if (max !== min) {
+                const d = max - min;
+                s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+                if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+                else if (max === g) h = (b - r) / d + 2;
+                else h = (r - g) / d + 4;
+                h *= 60;
+            }
+            return [Math.round(h), Math.round(s * 100), Math.round(l * 100)];
+        },
+        getColorsFromSVGString: (svgString: string) => {
+            const map = new Map<string, {mappedTo: string; fill: boolean; stroke: boolean}>();
+            if (!svgString) return map;
+            try {
+                const doc = new DOMParser().parseFromString(svgString, "image/svg+xml");
+                doc.querySelectorAll("*").forEach(el => {
+                    const fill = el.getAttribute("fill");
+                    const stroke = el.getAttribute("stroke");
+                    for (const [c, isFill] of [[fill, true], [stroke, false]] as Array<[string | null, boolean]>) {
+                        if (!c || c === "none" || c === "transparent" || c.startsWith("url(")) continue;
+                        const key = ea.colorNameToHex(c);
+                        const prev = map.get(key) || {mappedTo: key, fill: false, stroke: false};
+                        if (isFill) prev.fill = true; else prev.stroke = true;
+                        map.set(key, prev);
+                    }
+                });
+            } catch { /* ignore */ }
+            return map;
+        },
+        getCM: (input: any) => {
+            const parseAlpha = (s: string) => {
+                const m = /rgba?\([^)]*?,\s*([\d.]+)\s*\)/i.exec(s) || /hsla?\([^)]*?,\s*([\d.]+)\s*\)/i.exec(s);
+                return m ? Number(m[1]) : 1;
+            };
+            let r = 0, g = 0, b = 0, a = 1;
+            if (typeof input === "string") {
+                const raw = ea.colorNameToHex(input);
+                if (raw.startsWith("#")) {
+                    const hex = raw.slice(1);
+                    [r, g, b] = ea.hexStringToRgb("#" + hex.slice(0, 6));
+                    if (hex.length === 8) a = parseInt(hex.slice(6, 8), 16) / 255;
+                } else if (/^rgba?\(/i.test(raw)) {
+                    const nums = raw.replace(/rgba?\(|\)/g, "").split(",").map((v: string) => parseFloat(v));
+                    [r, g, b] = [nums[0] || 0, nums[1] || 0, nums[2] || 0];
+                    a = nums.length > 3 ? nums[3] : 1;
+                } else if (/^hsla?\(/i.test(raw)) {
+                    const nums = raw.replace(/hsla?\(|\)/g, "").split(",").map((v: string) => parseFloat(v));
+                    [r, g, b] = ea.hslToRgb([nums[0] || 0, nums[1] || 0, nums[2] || 0]);
+                    a = nums.length > 3 ? nums[3] : 1;
+                }
+            } else if (Array.isArray(input)) {
+                if (input.length === 3 || input.length === 4) {
+                    if (String(input[0]).includes("%") || Number(input[1]) > 1 && Number(input[2]) > 1 && !input.every((v: any) => v <= 255)) {
+                        [r, g, b] = ea.hslToRgb([Number(input[0]) || 0, parseFloat(String(input[1])) || 0, parseFloat(String(input[2])) || 0]);
+                    } else {
+                        [r, g, b] = [Number(input[0]) || 0, Number(input[1]) || 0, Number(input[2]) || 0];
+                    }
+                    a = input.length === 4 ? Number(input[3]) : 1;
+                }
+            } else if (input && typeof input === "object") {
+                if ("r" in input || "g" in input || "b" in input) { r = Number(input.r) || 0; g = Number(input.g) || 0; b = Number(input.b) || 0; a = input.a == null ? 1 : Number(input.a); }
+                else if ("h" in input || "s" in input || "l" in input) { [r, g, b] = ea.hslToRgb([Number(input.h) || 0, Number(input.s) || 0, Number(input.l) || 0]); a = input.a == null ? 1 : Number(input.a); }
+            }
+            const clamp = (v: number, lo = 0, hi = 255) => Math.max(lo, Math.min(hi, v));
+            const cm: any = {
+                get r() { return Math.round(clamp(r)); },
+                get g() { return Math.round(clamp(g)); },
+                get b() { return Math.round(clamp(b)); },
+                get red() { return Math.round(clamp(r)); },
+                get green() { return Math.round(clamp(g)); },
+                get blue() { return Math.round(clamp(b)); },
+                get opacity() { return Math.max(0, Math.min(1, a)); },
+                get hue() { return ea.rgbToHsl([r, g, b])[0]; },
+                get saturation() { return ea.rgbToHsl([r, g, b])[1]; },
+                get lightness() { return ea.rgbToHsl([r, g, b])[2]; },
+                get rgb() { return [Math.round(clamp(r)), Math.round(clamp(g)), Math.round(clamp(b))]; },
+                get rgba() { return [...cm.rgb, Math.max(0, Math.min(1, a))]; },
+                get hsl() { return ea.rgbToHsl([r, g, b]); },
+                get hex() { return ea.rgbToHexString([r, g, b]); },
+                stringHEX: (opts: any = {}) => {
+                    const base = ea.rgbToHexString([r, g, b]);
+                    if (opts?.alpha && a < 1) return base + Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, "0");
+                    return base;
+                },
+                formatHex: () => ea.rgbToHexString([r, g, b]),
+                stringRGB: () => `rgb(${Math.round(clamp(r))}, ${Math.round(clamp(g))}, ${Math.round(clamp(b))})`,
+                stringRGBA: () => `rgba(${Math.round(clamp(r))}, ${Math.round(clamp(g))}, ${Math.round(clamp(b))}, ${Math.max(0, Math.min(1, a))})`,
+                stringHSL: () => { const [h, s, l] = ea.rgbToHsl([r, g, b]); return `hsl(${h}, ${s}%, ${l}%)`; },
+                alpha(v?: number) { if (v === undefined) return Math.max(0, Math.min(1, a)); a = Number(v); return cm; },
+                fade(p: number) { a = Math.max(0, Math.min(1, a * (1 - Number(p)))); return cm; },
+                lighten(p: number) { const [h, s, l] = ea.rgbToHsl([r, g, b]); [r, g, b] = ea.hslToRgb([h, s, Math.min(100, l + Number(p))]); return cm; },
+                darken(p: number) { const [h, s, l] = ea.rgbToHsl([r, g, b]); [r, g, b] = ea.hslToRgb([h, s, Math.max(0, l - Number(p))]); return cm; },
+                saturate(p: number) { const [h, s, l] = ea.rgbToHsl([r, g, b]); [r, g, b] = ea.hslToRgb([h, Math.min(100, s + Number(p)), l]); return cm; },
+                desaturate(p: number) { const [h, s, l] = ea.rgbToHsl([r, g, b]); [r, g, b] = ea.hslToRgb([h, Math.max(0, s - Number(p)), l]); return cm; },
+                rotate(deg: number) { const [h, s, l] = ea.rgbToHsl([r, g, b]); [r, g, b] = ea.hslToRgb([(h + Number(deg)) % 360, s, l]); return cm; },
+                invert() { [r, g, b] = [255 - r, 255 - g, 255 - b]; return cm; },
+                mix(other: any, weight = 0.5) {
+                    const o = ea.getCM(other);
+                    const w = Math.max(0, Math.min(1, Number(weight)));
+                    [r, g, b] = [r * (1 - w) + o.r * w, g * (1 - w) + o.g * w, b * (1 - w) + o.b * w];
+                    return cm;
+                },
+            };
+            return cm;
+        },
+        convertLineToFreedraw: (id: string, options: any = {}) => {
+            const key = normId(id);
+            if (!key) return {success: false, id: ""};
+            const el = key ? (workbench.get(key) || (clone(sceneElements()) || []).find((e: any) => e.id === key)) : null;
+            if (!el || !Array.isArray(el.points) || el.type === "freedraw") return {success: false, id: key || ""};
+            const next = {...el, type: "freedraw", pressures: el.points.map(() => 0.5), simulatePressure: options?.simulatePressure !== false};
+            if (workbench.has(key)) workbench.set(key, next); else { const sc = clone(sceneElements()) || []; const i = sc.findIndex((e: any) => e.id === key); if (i >= 0) { sc[i] = next; commitScene(sc); } }
+            return {success: true, id: key, element: next};
+        },
+        convertFreedrawToLine: (id: string, options: any = {}) => {
+            const key = normId(id);
+            if (!key) return {success: false, id: ""};
+            const el = key ? (workbench.get(key) || (clone(sceneElements()) || []).find((e: any) => e.id === key)) : null;
+            if (!el || el.type !== "freedraw") return {success: false, id: key || ""};
+            const next = {...el, type: "line", pressures: undefined, simulatePressure: undefined, strokeWidth: Number(options?.strokeWidth) || el.strokeWidth || 1};
+            if (workbench.has(key)) workbench.set(key, next); else { const sc = clone(sceneElements()) || []; const i = sc.findIndex((e: any) => e.id === key); if (i >= 0) { sc[i] = next; commitScene(sc); } }
+            return {success: true, id: key, element: next};
+        },
+        concatenateLines: (ids: string[], options: any = {}) => {
+            const keys = (Array.isArray(ids) ? ids : [ids]).map((v: any) => normId(v)).filter(Boolean) as string[];
+            const pool = [...workbench.values(), ...(clone(sceneElements()) || [])];
+            const els = keys.map(k => pool.find((e: any) => e.id === k)).filter((e: any) => e && Array.isArray(e.points) && e.points.length);
+            if (els.length < 2) return {success: false, ids: keys};
+            let points: any[] = [];
+            for (const el of els) {
+                const local = el.points.map((p: any) => [Number(el.x) + Number(p[0]), Number(el.y) + Number(p[1])]);
+                points = points.concat(points.length ? local.slice(1) : local);
+            }
+            const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+            const x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs) - x, h = Math.max(...ys) - y;
+            const base = {...els[0], x, y, width: Math.max(w, 1), height: Math.max(h, 1), points: points.map(p => [p[0] - x, p[1] - y])};
+            for (const k of keys) workbench.delete(k);
+            workbench.set(base.id, base);
+            workbenchMode = true;
+            return {success: true, id: base.id, ids: [base.id]};
+        },
     };
+
+    // 最近指针位置（场景坐标），供 getViewLastPointerPosition 使用；只注册一次。
+    const winAny: any = window as any;
+    if (!winAny.__syfeExPointerBound) {
+        winAny.__syfeExPointerBound = true;
+        try {
+            window.addEventListener("pointermove", (ev: PointerEvent) => {
+                const st = (api.getAppState?.() || latestRef.current?.appState || {});
+                const zoom = Number(st.zoom?.value) || 1;
+                lastPointerPos = {x: (Number(ev.clientX) || 0) / zoom - (Number(st.scrollX) || 0), y: (Number(ev.clientY) || 0) / zoom - (Number(st.scrollY) || 0)};
+            }, true);
+        } catch { /* ignore */ }
+    }
 
     const consoleProxy = {
         log: (...items: any[]) => logs.push(items.map(fmt).join(" ")),
@@ -1524,6 +1946,11 @@ export async function runExcalidrawScript(args: ScriptRuntimeArgs): Promise<Scri
     } finally {
         if (previousWindowEa === undefined) delete win.ea; else win.ea = previousWindowEa;
         if (previousWindowNotice === undefined) delete win.Notice; else win.Notice = previousWindowNotice;
+        // 运行脚本通过 ea.registerCleanup 登记的清理函数（单次运行环境在结束时释放）。
+        while (cleanups.length) {
+            const fn = cleanups.pop();
+            try { fn?.(); } catch { /* ignore cleanup errors */ }
+        }
     }
     return {
         logs,

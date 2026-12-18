@@ -27836,3 +27836,13 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-pet-house__badge small { font-size: 10px; opacity: 0.6; }
 .syfe-pet-house__badge .syfe-extra-progress { width: 100%; margin: 3px 0; }
 .syfe-pl__daychip { display: inline-flex; align-items: center; gap: 3px; margin-right: 8px; font-size: 12px; white-space: nowrap; }
+
+/* —— 0.6.174：Hearth Dataview / 插件视图卡片 + Excalidraw 脚本自动化 —— */
+.syfe-dvw-result { min-height: 42px; }
+.syfe-dwg-logs { margin-top: 6px; font-size: 12px; }
+.syfe-dwg-logs summary { cursor: pointer; opacity: 0.75; }
+.syfe-pview-card { display: flex; flex-direction: column; gap: 8px; }
+.syfe-pview-host { min-height: 80px; max-height: 520px; overflow: auto; border: 1px solid var(--b3-border-color); border-radius: 8px; padding: 6px; }
+.syfe-pview-embed { font-size: 13px; }
+.syfe-pview-embed .syfe-extra-inline { flex-wrap: wrap; }
+.syfe-ex-script__onload { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; opacity: 0.85; white-space: nowrap; }

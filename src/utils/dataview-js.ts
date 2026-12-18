@@ -1346,7 +1346,7 @@ function filterPages(pages: any[], source?: string): any[] {
     return pages.filter(p => matchSourceExpr(p, raw, pages, resolver));
 }
 
-function queryResultHTML(res: any): string {
+export function queryResultHTML(res: any): string {
     const kind = String(res?.query?.kind || "table");
     const headers: string[] = Array.isArray(res?.headers) ? res.headers : [];
     const rows: any[] = Array.isArray(res?.rows) ? res.rows : [];
@@ -1866,8 +1866,15 @@ export async function runDataviewJs(
     const logs: string[] = [];
     const container = document.createElement("div");
     container.className = "syfe-dvjs-root";
+    let activeTarget: HTMLElement = container;
     const push = (html: string) => {
-        if (html) container.insertAdjacentHTML("beforeend", html);
+        if (html) activeTarget.insertAdjacentHTML("beforeend", html);
+    };
+    const renderInto = (target: any, fn: () => any) => {
+        if (!(target instanceof HTMLElement)) return fn();
+        const prev = activeTarget;
+        activeTarget = target;
+        try { return fn(); } finally { activeTarget = prev; }
     };
     const components: any[] = [];
     const makeComponent = () => {
@@ -1891,10 +1898,18 @@ export async function runDataviewJs(
         currentFilePath: options.currentPath || "",
         settings: {defaultDateFormat: "yyyy-MM-dd", defaultDateTimeFormat: "yyyy-MM-dd HH:mm"},
         pages: (source?: string) => DvArray.from(filterPages(pages, source)),
-        page: (target: any) => {
+        page: (target: any, originFile?: string) => {
             if (target && target.__dvLink) return resolvePage(pages, String(target.path || ""));
             if (target && target.file?.path) return target;
-            return resolvePage(pages, target == null ? "" : String(target));
+            const found = resolvePage(pages, target == null ? "" : String(target));
+            if (found || !originFile || target == null) return found;
+            // 相对路径按来源文件目录再试一次（上游 dv.page(path, originFile) 语义）。
+            const raw = String(target).replace(/\\/g, "/");
+            if (!raw.startsWith("/") && !raw.startsWith(".")) {
+                const rel = `${dirname(String(originFile).replace(/\\/g, "/"))}/${raw}`.replace(/^\/+/, "");
+                return resolvePage(pages, rel);
+            }
+            return undefined;
         },
         current: () => (options.currentPath ? resolvePage(pages, options.currentPath) : undefined),
         pagePaths: (source?: string) => DvArray.from(filterPages(pages, source).map(p => String(p.file?.path || p.path || ""))),
@@ -1916,11 +1931,61 @@ export async function runDataviewJs(
         clone: (value: any) => cloneDvValue(value),
         parse: (value: string) => parseDvLiteral(value),
         literal: (value: any) => value,
-        version: {current: "0.6.150", major: 0, minor: 6, patch: 150},
+        version: (() => {
+            // 与上游 dataview 对齐的版本号（0.5.70）+ compare/satisfies（对应 compare-versions 包）。
+            const current = "0.5.70";
+            const currentParts = current.split(".").map(n => parseInt(n, 10) || 0);
+            const parse = (v: string) => String(v || "").trim().replace(/^v/i, "").split(/[-+]/)[0]
+                .split(".").map(n => parseInt(n, 10) || 0);
+            const cmp = (a: number[], b: number[]) => {
+                for (let i = 0; i < Math.max(a.length, b.length); i++) {
+                    const d = (a[i] || 0) - (b[i] || 0);
+                    if (d !== 0) return d > 0 ? 1 : -1;
+                }
+                return 0;
+            };
+            const compare = (op: string, ver: string) => {
+                const c = cmp(currentParts, parse(ver));
+                switch (String(op || "").trim()) {
+                    case "<": return c < 0;
+                    case "<=": return c <= 0;
+                    case ">": return c > 0;
+                    case ">=": return c >= 0;
+                    case "=": case "==": case "===": return c === 0;
+                    case "!=": case "!==": return c !== 0;
+                    default: return false;
+                }
+            };
+            const satisfiesClause = (clause: string) => {
+                const tokens = clause.trim().replace(/\s+/g, " ").split(" ").filter(Boolean);
+                for (const raw of tokens) {
+                    const tok = raw.trim();
+                    if (!tok || tok === "*" || tok.toLowerCase() === "x") continue;
+                    const m = /^(\^|~|>=|<=|>|<|=)?\s*(.+)$/.exec(tok);
+                    if (!m) continue;
+                    const op = m[1] || "=";
+                    const ver = parse(m[2]);
+                    if (op === "^" || op === "~") {
+                        if (cmp(currentParts, ver) < 0) return false;
+                        const upper = ver.slice();
+                        upper[op === "^" ? 0 : 1] = (upper[op === "^" ? 0 : 1] || 0) + 1;
+                        for (let i = (op === "^" ? 1 : 2); i < upper.length; i++) upper[i] = 0;
+                        if (cmp(currentParts, upper) >= 0) return false;
+                    } else if (!compare(op, m[2])) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            const satisfies = (range: string) => String(range || "").split("||").some(part => satisfiesClause(part));
+            return {current, major: currentParts[0], minor: currentParts[1], patch: currentParts[2], compare, satisfies};
+        })(),
         func: makeDvFuncs(),
         evaluate: (expression: string, context?: any, originFile?: string) => {
             const expr = String(expression || "");
-            const ctx = context || (originFile ? resolvePage(pages, originFile) : {}) || {};
+            const curPath = originFile || options.currentPath || "";
+            const curPage = curPath ? resolvePage(pages, curPath) || {} : {};
+            const ctx = Object.assign({}, curPage, context || {});
             try {
                 const value = evalExpression(expr, {
                     field: (name: string): ExprValue => {
@@ -2030,6 +2095,7 @@ export async function runDataviewJs(
             const safeTag = /^[a-z][a-z0-9-]*$/i.test(String(tag || "")) ? String(tag).toLowerCase() : "div";
             let el: HTMLElement;
             try { el = document.createElement(safeTag); } catch { el = document.createElement("div"); }
+            const target: HTMLElement = opts && opts.container instanceof HTMLElement ? opts.container : container;
             const cls = opts?.cls ?? opts?.class;
             if (cls) el.className = Array.isArray(cls) ? cls.join(" ") : String(cls);
             if (opts?.attr && typeof opts.attr === "object") {
@@ -2059,7 +2125,7 @@ export async function runDataviewJs(
                     el.innerHTML = renderValue(text);
                 }
             }
-            container.appendChild(el);
+            target.appendChild(el);
             return el;
         },
         date: (input?: any) => {
@@ -2068,7 +2134,15 @@ export async function runDataviewJs(
             return d.isValid ? d : null;
         },
         duration: (input?: any) => makeDvDuration(input),
-        renderValue: (value: any, target?: HTMLElement | string) => renderValue(value),
+        renderValue: (value: any, target?: HTMLElement | string, _component?: any, _filePath?: string, inline?: boolean) => {
+            const html = renderValue(value);
+            if (target instanceof HTMLElement) {
+                if (inline) target.insertAdjacentHTML("beforeend", html);
+                else target.insertAdjacentHTML("beforeend", `<div class="syfe-dvjs-p">${html}</div>`);
+                return {__dvHtml: true, value: html, toString: () => html};
+            }
+            return html;
+        },
         markdownTable: (headers: any[], rows: any[][]) => {
             const cell = (v: any) => String(v == null ? "" : typeof v === "object" && v.__dvLink ? `[[${v.path}|${v.display || basename(v.path)}]]` : Array.isArray(v) ? v.join(", ") : v)
                 .replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
@@ -2083,19 +2157,18 @@ export async function runDataviewJs(
                     : toList(row);
                 lines.push(`| ${rowList.map(cell).join(" | ")} |`);
             }
-            return {__dvMarkdown: true, value: lines.join("\n"), toString: () => lines.join("\n")};
+            // 上游 dv.markdownTable / markdownList / markdownTaskList 返回纯 Markdown 字符串。
+            return lines.join("\n");
         },
         markdownList: (items: any[]) => {
-            const value = toList(items).map(item => `- ${String(item == null ? "" : item).replace(/\r?\n/g, " ")}`).join("\n");
-            return {__dvMarkdown: true, value, toString: () => value};
+            return toList(items).map(item => `- ${String(item == null ? "" : item).replace(/\r?\n/g, " ")}`).join("\n");
         },
         markdownTaskList: (tasks: any[]) => {
-            const value = toList(tasks).map((task: any) => {
+            return toList(tasks).map((task: any) => {
                 const done = typeof task === "string" ? /^\[[xX]\]/.test(task) : !!task?.done;
                 const text = typeof task === "string" ? task.replace(/^\[[ xX]\]\s*/, "") : String(task?.text ?? task ?? "");
                 return `- [${done ? "x" : " "}] ${text.replace(/\r?\n/g, " ")}`;
             }).join("\n");
-            return {__dvMarkdown: true, value, toString: () => value};
         },
         markdownCode: (lang: string, code: any) => {
             const fence = String(code ?? "").includes("```") ? "````" : "```";
@@ -2162,8 +2235,17 @@ export async function runDataviewJs(
                 return {__dvMarkdown: true, value: `JS 执行失败：${esc((e as Error)?.message || e)}`, toString: () => ""};
             }
         },
-        sectionLink: (path: string, section: string, display?: string) => makeDvLink(String(path || ""), String(display || section || basename(String(path || ""))), {subpath: `#${String(section || "").replace(/^#/, "")}`, type: "header"}),
-        blockLink: (path: string, block: string, display?: string) => makeDvLink(String(path || ""), String(display || block || basename(String(path || ""))), {subpath: `#^${String(block || "").replace(/^#?\^?/, "")}`, type: "block"}),
+        // 上游签名: sectionLink(path, section, embed=false, display?)，兼容旧的第三参为 display 的写法。
+        sectionLink: (path: string, section: string, embedOrDisplay?: boolean | string, display2?: string) => {
+            const embed = typeof embedOrDisplay === "boolean" ? embedOrDisplay : false;
+            const display = typeof embedOrDisplay === "string" ? embedOrDisplay : display2;
+            return makeDvLink(String(path || ""), String(display || section || basename(String(path || ""))), {subpath: `#${String(section || "").replace(/^#/, "")}`, type: "header", embed});
+        },
+        blockLink: (path: string, block: string, embedOrDisplay?: boolean | string, display2?: string) => {
+            const embed = typeof embedOrDisplay === "boolean" ? embedOrDisplay : false;
+            const display = typeof embedOrDisplay === "string" ? embedOrDisplay : display2;
+            return makeDvLink(String(path || ""), String(display || block || basename(String(path || ""))), {subpath: `#^${String(block || "").replace(/^#?\^?/, "")}`, type: "block", embed});
+        },
         value: {
             isNull: (v: any) => v === null || v === undefined,
             isNumber: (v: any) => typeof v === "number" && Number.isFinite(v),
@@ -2325,30 +2407,41 @@ export async function runDataviewJs(
         })(),
         fileLink: (path: string, embed?: boolean, display?: string) => makeDvLink(String(path || ""), display, {embed: !!embed}),
         io: {
-            load: async (path: string) => {
+            load: async (path: string, originFile?: string) => {
                 try {
-                    return await readTextFile(resolveIoPath(path));
+                    return await readTextFile(resolveIoPath(dv.io.normalize(path, originFile)));
                 } catch {
                     return "";
                 }
             },
-            exists: async (path: string) => {
+            exists: async (path: string, originFile?: string) => {
                 try {
-                    await readTextFile(resolveIoPath(path));
+                    await readTextFile(resolveIoPath(dv.io.normalize(path, originFile)));
                     return true;
                 } catch {
                     return false;
                 }
             },
             normalize: (path: string, originFile?: string) => {
-                const raw = String(path || "").replace(/\\/g, "/").trim();
+                let raw = String(path || "").replace(/\\/g, "/").trim();
                 if (!raw) return "";
-                if (originFile && !raw.startsWith("/") && !/^[A-Za-z]:\//.test(raw) && !raw.startsWith(".")) return raw;
-                return raw.replace(/^\/+/, "");
+                if (raw.startsWith("/") || /^[A-Za-z]:\//.test(raw)) return raw;
+                // 相对路径按来源文件所在目录解析（上游 normalizePath(path, originFile) 语义）。
+                if (originFile && (raw.startsWith("./") || raw.startsWith("../"))) {
+                    const base = dirname(String(originFile).replace(/\\/g, "/"));
+                    raw = `${base}/${raw}`;
+                }
+                const out: string[] = [];
+                for (const part of raw.split("/")) {
+                    if (!part || part === ".") continue;
+                    if (part === "..") out.pop();
+                    else out.push(part);
+                }
+                return out.join("/");
             },
-            csv: async (path: string, _originFile?: string) => {
+            csv: async (path: string, originFile?: string) => {
                 try {
-                    const text = await readTextFile(resolveIoPath(path));
+                    const text = await readTextFile(resolveIoPath(dv.io.normalize(path, originFile)));
                     const rows = parseCsvText(text);
                     if (!rows.length) return DvArray.from([]);
                     const headers = rows[0].map(h => h.trim());
@@ -2364,9 +2457,9 @@ export async function runDataviewJs(
                     return DvArray.from([]);
                 }
             },
-            json: async (path: string) => {
+            json: async (path: string, originFile?: string) => {
                 try {
-                    return JSON.parse(await readTextFile(resolveIoPath(path)));
+                    return JSON.parse(await readTextFile(resolveIoPath(dv.io.normalize(path, originFile))));
                 } catch {
                     return null;
                 }
@@ -2503,7 +2596,7 @@ export async function runDataviewJs(
                 }
             }
             const AsyncViewFn = (new Function("return (async function(){}).constructor")()) as FunctionConstructor;
-            const ret = await new AsyncViewFn("dv", "input", "console", "app", "Notice", String(code).replace(/^\s*```(?:js|javascript)?\s*\n?|\n?```\s*$/g, ""))(dv, input, consoleProxy, appShim, DvNotice);
+            const ret = await new AsyncViewFn("dv", "dataview", "input", "console", "app", "Notice", String(code).replace(/^\s*```(?:js|javascript)?\s*\n?|\n?```\s*$/g, "")).call(dv, dv, dv, input, consoleProxy, appShim, DvNotice);
             // 视图可以直接渲染；有返回值时按 renderValue 语义补渲染。
             if (ret !== undefined && ret !== null) {
                 if (typeof ret === "string") {
@@ -2521,6 +2614,65 @@ export async function runDataviewJs(
         }
     };
 
+    // 上游 DataviewInlineApi.api（插件级 API）与 evaluationContext 的最小完整实现，
+    // 让调用 dv.api.page(...)、dv.api.execute(..., container)、dv.evaluationContext 的脚本可直接运行。
+    dv.api = {
+        app: dv.app,
+        settings: dv.settings,
+        index: dv.index,
+        value: dv.value,
+        widget: dv.widget,
+        luxon: dv.luxon,
+        func: dv.func,
+        io: dv.io,
+        version: dv.version,
+        array: (raw: any) => dv.array(raw),
+        isArray: (raw: any) => dv.isArray(raw),
+        isDataArray: (raw: any) => dv.isDataArray(raw),
+        fileLink: (path: string, embed?: boolean, display?: string) => dv.fileLink(path, embed, display),
+        sectionLink: (path: string, section: string, embed?: boolean, display?: string) => dv.sectionLink(path, section, embed, display),
+        blockLink: (path: string, blockId: string, embed?: boolean, display?: string) => dv.blockLink(path, blockId, embed, display),
+        date: (input?: any) => dv.date(input),
+        duration: (input?: any) => dv.duration(input),
+        parse: (value: string) => dv.parse(value),
+        literal: (value: any) => dv.literal(value),
+        clone: (value: any) => dv.clone(value),
+        compare: (a: any, b: any) => dv.compare(a, b),
+        equal: (a: any, b: any) => dv.equal(a, b),
+        page: (path: any, originFile?: string) => dv.page(path, originFile),
+        pages: (query?: string, _originFile?: string) => dv.pages(query),
+        pagePaths: (query?: string, _originFile?: string) => dv.pagePaths(query),
+        query: (source: string, origin?: string, settings?: any) => dv.query(source, origin, settings),
+        tryQuery: (source: string, origin?: string, settings?: any) => dv.tryQuery(source, origin, settings),
+        queryMarkdown: (source: string, origin?: string, settings?: any) => dv.queryMarkdown(source, origin, settings),
+        tryQueryMarkdown: (source: string, origin?: string, settings?: any) => dv.tryQueryMarkdown(source, origin, settings),
+        evaluate: (expression: string, context?: any, originFile?: string) => dv.evaluate(expression, context, originFile),
+        tryEvaluate: (expression: string, context?: any, originFile?: string) => dv.tryEvaluate(expression, context, originFile),
+        evaluateInline: (expression: string, origin: string) => dv.evaluateInline(expression, origin),
+        execute: (source: string, target?: HTMLElement, _component?: any, filePath?: string) =>
+            renderInto(target, () => dv.execute(source, filePath)),
+        executeJs: (code: string, target?: HTMLElement, _component?: any, filePath?: string) =>
+            renderInto(target, () => dv.executeJs(code, filePath)),
+        list: (values: any[], target?: HTMLElement) => renderInto(target, () => dv.list(values)),
+        table: (headers: any[], values?: any[], target?: HTMLElement) => renderInto(target, () => dv.table(headers, values as any[]) || []),
+        taskList: (tasks: any, groupByFile: boolean = true, target?: HTMLElement) =>
+            renderInto(target, () => dv.taskList(tasks, groupByFile)),
+        renderValue: (value: any, target?: HTMLElement, _component?: any, _filePath?: string, inline?: boolean) =>
+            dv.renderValue(value, target, _component, _filePath, inline),
+        markdownTable: (headers: any[], values?: any[], settings?: any) => dv.markdownTable(headers, values as any[], settings),
+        markdownList: (values?: any[], settings?: any) => dv.markdownList(values || [], settings),
+        markdownTaskList: (values?: any[], settings?: any) => dv.markdownTaskList(values || [], settings),
+    };
+    dv.evaluationContext = {
+        settings: dv.settings,
+        linkHandler: {
+            resolve: (link: any) => dv.page(link),
+            normalize: (link: any, origin?: string) => dv.io.normalize(typeof link === "string" ? link : String(link?.path || ""), origin || dv.currentFilePath),
+        },
+        evaluate: (expr: string, ctx?: any) => dv.evaluate(expr, ctx),
+        data: () => dv.current(),
+    };
+
     const consoleProxy = {
         log: (...args: any[]) => logs.push(args.map(a => typeof a === "string" ? a : renderValue(a).replace(/<[^>]+>/g, "")).join(" ")),
         info: (...args: any[]) => logs.push(args.map(a => typeof a === "string" ? a : String(a)).join(" ")),
@@ -2534,9 +2686,10 @@ export async function runDataviewJs(
     const timeoutMs = Math.max(1000, Number(options.timeoutMs) || 8000);
     let timer: number | undefined;
     try {
-        const fn = new AsyncFunction("dv", "console", "app", "Notice", String(script || "").replace(/^\s*```(?:js|javascript)?\s*\n?|\n?```\s*$/g, ""));
+        const fn = new AsyncFunction("dv", "dataview", "console", "app", "Notice", String(script || "").replace(/^\s*```(?:js|javascript)?\s*\n?|\n?```\s*$/g, ""));
+        // 上游 preamble: const dataview = this; const dv = this; —— 这里同时提供 dataview 别名并绑定 this = dv。
         const ret = await Promise.race([
-            fn(dv, consoleProxy, appShim, DvNotice),
+            fn.call(dv, dv, dv, consoleProxy, appShim, DvNotice),
             new Promise((_, reject) => {
                 timer = window.setTimeout(() => reject(new Error(`脚本执行超时（${Math.round(timeoutMs / 1000)} 秒）`)), timeoutMs);
             }),
