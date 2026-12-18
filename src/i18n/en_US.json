@@ -47,6 +47,7 @@
   "s3Sync": "S3 Sync",
   "dropboxSync": "Dropbox Sync",
   "gdriveSync": "Google Drive Sync",
+  "gdriveBrowser": "Google Drive Browser",
   "openUnlinkedFiles": "Unlinked Files",
   "openUnusedAttachments": "Unused Attachments",
   "openBrokenLinks": "Check Broken Links",

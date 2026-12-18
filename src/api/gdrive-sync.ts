@@ -51,6 +51,26 @@ export interface GdriveSyncTask {
     tokenUrl?: string;
 }
 
+export interface GdriveBrowserEntry {
+    id: string;
+    name: string;
+    /** 稳定逻辑路径（优先 appProperties.momentumPath，否则 Drive 相对路径） */
+    path: string;
+    mimeType: string;
+    size: number;
+    modifiedTime: string;
+    md5Checksum?: string;
+    isGoogleNative: boolean;
+    isFolder?: boolean;
+}
+
+export const GDRIVE_EXPORT_MIME: Record<string, {mime: string; ext: string}> = {
+    "application/vnd.google-apps.document": {mime: "text/markdown", ext: "md"},
+    "application/vnd.google-apps.spreadsheet": {mime: "text/csv", ext: "csv"},
+    "application/vnd.google-apps.presentation": {mime: "text/plain", ext: "txt"},
+    "application/vnd.google-apps.drawing": {mime: "image/png", ext: "png"},
+};
+
 const CONFIG_KEY = "gdriveSyncTasks";
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const DEFAULT_API = "https://www.googleapis.com/drive/v3";
@@ -283,6 +303,11 @@ function metaFromItem(item: DriveItem): CachedMeta {
 interface GdriveRemoteFs extends RemoteFs {
     acquireRemoteLock(deviceId: string): Promise<{ok: boolean; holder?: string}>;
     releaseRemoteLock(deviceId: string): Promise<void>;
+    browserTree(): Promise<GdriveBrowserEntry[]>;
+    browserFolders(parentId?: string): Promise<GdriveBrowserEntry[]>;
+    browserCreateFolder(name: string, parentId?: string): Promise<GdriveBrowserEntry>;
+    browserDownload(entry: GdriveBrowserEntry): Promise<{bytes: Uint8Array; ext: string}>;
+    browserUpload(rel: string, dataBase64: string, existingId?: string): Promise<GdriveBrowserEntry>;
 }
 
 function gdriveRemoteFs(task: GdriveSyncTask): GdriveRemoteFs {
@@ -561,7 +586,110 @@ function gdriveRemoteFs(task: GdriveSyncTask): GdriveRemoteFs {
         return (res.json?.files?.[0] as DriveItem) || null;
     };
 
+    const browserEntryOf = (item: DriveItem, path: string, folder = false): GdriveBrowserEntry => {
+        const mime = String(item.mimeType || "");
+        return {
+            id: item.id,
+            name: item.name,
+            path,
+            mimeType: mime,
+            size: Number(item.size) || 0,
+            modifiedTime: String(item.modifiedTime || ""),
+            ...(item.md5Checksum ? {md5Checksum: item.md5Checksum} : {}),
+            isGoogleNative: mime.startsWith("application/vnd.google-apps.") && mime !== FOLDER_MIME,
+            ...(folder ? {isFolder: true} : {}),
+        };
+    };
+
+    const browserWalk = async (folderId: string, prefix: string, out: Map<string, GdriveBrowserEntry>): Promise<void> => {
+        const children = await listChildren(folderId);
+        for (const item of children) {
+            if (item.trashed || item.name === GDRIVE_LOCK_NAME) continue;
+            const rel = prefix ? `${prefix}/${item.name}` : item.name;
+            if (item.mimeType === FOLDER_MIME) {
+                await browserWalk(item.id, rel, out);
+                continue;
+            }
+            const logical = normalizeLogical(item.appProperties?.[MOMENTUM_PATH_KEY]) || rel;
+            const entry = browserEntryOf(item, logical);
+            const existing = out.get(logical);
+            if (!existing || Date.parse(entry.modifiedTime || "") >= Date.parse(existing.modifiedTime || "")) {
+                out.set(logical, entry);
+            }
+        }
+    };
+
     return {
+        async browserTree() {
+            const out = new Map<string, GdriveBrowserEntry>();
+            await browserWalk(rootId, "", out);
+            return [...out.values()].sort((a, b) => a.path.localeCompare(b.path));
+        },
+        async browserFolders(parentId?: string) {
+            const pid = (parentId || "").trim() || rootId;
+            const children = await listChildren(pid);
+            return children
+                .filter((item) => item.mimeType === FOLDER_MIME && !item.trashed && item.name !== GDRIVE_LOCK_NAME)
+                .map((item) => browserEntryOf(item, item.name, true))
+                .sort((a, b) => a.name.localeCompare(b.name));
+        },
+        async browserCreateFolder(name: string, parentId?: string) {
+            const clean = name.trim();
+            if (!clean) throw new Error("文件夹名不能为空");
+            const pid = (parentId || "").trim() || rootId;
+            const res = await api("/files", "POST", {
+                name: clean,
+                mimeType: FOLDER_MIME,
+                parents: [pid],
+            });
+            if (res.status >= 400 || !res.json?.id) {
+                throw new Error(`Google Drive 创建文件夹失败（HTTP ${res.status}）: ${res.json?.error?.message || res.text.slice(0, 200)}`);
+            }
+            const item = {id: String(res.json.id), name: clean, mimeType: FOLDER_MIME, modifiedTime: res.json.modifiedTime} as DriveItem;
+            return browserEntryOf(item, clean, true);
+        },
+        async browserDownload(entry: GdriveBrowserEntry) {
+            if (entry.isGoogleNative) {
+                const exp = GDRIVE_EXPORT_MIME[entry.mimeType];
+                if (!exp) {
+                    throw new Error(`暂不支持导出该 Google 文档类型（${entry.mimeType || "未知"}）`);
+                }
+                const res = await requestAuth(
+                    `${API}/files/${encodeURIComponent(entry.id)}/export?mimeType=${encodeURIComponent(exp.mime)}`,
+                    {},
+                    `Google Drive 导出 ${entry.name}`,
+                );
+                if (res.status >= 400) {
+                    throw new Error(`Google Drive 导出失败 ${entry.name}（HTTP ${res.status}）: ${textOf(res).slice(0, 200)}`);
+                }
+                return {bytes: new Uint8Array(res.bytes), ext: exp.ext};
+            }
+            const res = await downloadItem(entry.id, `Google Drive 下载 ${entry.name}`);
+            if (res.status >= 400) {
+                throw new Error(`Google Drive 下载失败 ${entry.name}（HTTP ${res.status}）`);
+            }
+            const idx = entry.name.lastIndexOf(".");
+            return {bytes: new Uint8Array(res.bytes), ext: idx > 0 ? entry.name.slice(idx + 1) : ""};
+        },
+        async browserUpload(rel: string, dataBase64: string, existingId?: string) {
+            const bytes = base64ToBytes(dataBase64);
+            const parentId = await ensureParent(rel);
+            let existing = existingId ? {id: existingId, size: 0, mtimeMs: 0} : metaByRel.get(rel);
+            if (!existing) {
+                const found = await findChild(parentId, basename(rel), false);
+                if (found) existing = metaFromItem(found);
+            }
+            const saved = await uploadFile(rel, parentId, existing, bytes, true);
+            return {
+                id: saved.id,
+                name: basename(rel),
+                path: rel,
+                mimeType: "application/octet-stream",
+                size: saved.size,
+                modifiedTime: new Date(saved.mtimeMs).toISOString(),
+                isGoogleNative: false,
+            };
+        },
         async list() {
             metaByRel.clear();
             folderByRel.clear();
@@ -696,6 +824,36 @@ function gdriveRemoteFs(task: GdriveSyncTask): GdriveRemoteFs {
             }
         },
     };
+}
+
+// ===== Drive 浏览器 / 文件夹选择器（并入 Momentum driveBrowser + driveFolderPicker） =====
+
+export async function listGdriveBrowserTree(task: GdriveSyncTask): Promise<GdriveBrowserEntry[]> {
+    return await gdriveRemoteFs(task).browserTree();
+}
+
+export async function listGdriveFolders(task: GdriveSyncTask, parentId?: string): Promise<GdriveBrowserEntry[]> {
+    return await gdriveRemoteFs(task).browserFolders(parentId);
+}
+
+export async function createGdriveFolder(task: GdriveSyncTask, name: string, parentId?: string): Promise<GdriveBrowserEntry> {
+    return await gdriveRemoteFs(task).browserCreateFolder(name, parentId);
+}
+
+export async function downloadGdriveBrowserEntry(
+    task: GdriveSyncTask,
+    entry: GdriveBrowserEntry,
+): Promise<{bytes: Uint8Array; ext: string}> {
+    return await gdriveRemoteFs(task).browserDownload(entry);
+}
+
+export async function uploadGdriveBrowserFile(
+    task: GdriveSyncTask,
+    rel: string,
+    dataBase64: string,
+    existingId?: string,
+): Promise<GdriveBrowserEntry> {
+    return await gdriveRemoteFs(task).browserUpload(rel, dataBase64, existingId);
 }
 
 const runningTasks = new Set<string>();
