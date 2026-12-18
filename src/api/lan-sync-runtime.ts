@@ -22,6 +22,7 @@ import {
     lanRevisionWsUrl,
     lanRemoteIdentity,
     formatLanSyncReport,
+    SyncContentHooks,
 } from "./lan-sync";
 import {applyLanLinkAddressToTasks, applyLinksToConfig, parseLanLinks, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
 import {getNativeRequire} from "../utils/native-require";
@@ -30,6 +31,13 @@ import {deviceLocalRoot} from "../utils/sync-root";
 import {isMobileFrontend} from "../utils/platform";
 import {recordLanSyncRun} from "./lan-diagnostics";
 import type {LanSyncRunTrigger} from "./lan-diagnostics";
+import {
+    createLanHistoryCollector,
+    newLanHistoryRunId,
+    saveLanHistoryDocLocal,
+    type LanHistoryCollector,
+    type LanHistoryDoc,
+} from "../utils/lan-history";
 import {recordLanSyncEvent} from "./lan-sync-events";
 import {applySwitchedAddressToLinks} from "../utils/lan-auto-switch";
 import {detailLog} from "../utils/lan-detail-log";
@@ -248,6 +256,34 @@ export interface LanSyncRunOptions {
     onlyPaths?: string[];
     /** 强制同步这些路径:绕过规则、单文件上限与墓碑 */
     forcePaths?: string[];
+    /** 本轮同步记录/内容快照 ID(daemon 路径由渲染层生成,保证两边写同一份) */
+    historyRunId?: string;
+    /** 内容快照落盘回调(daemon 内直接写工作区 external 目录);缺省写本机运行态目录 */
+    onHistoryDoc?: (doc: LanHistoryDoc) => Promise<void> | void;
+}
+
+function makeLanHistoryHooks(collector: LanHistoryCollector): SyncContentHooks {
+    return {
+        canCaptureHistory: (rel, size) => collector.canCapture(rel, size),
+        onFileHistory: entry => collector.record(entry),
+    };
+}
+
+async function persistLanHistoryDoc(
+    plugin: PluginWithConfig,
+    runId: string,
+    taskId: string,
+    collector: LanHistoryCollector,
+    options?: LanSyncRunOptions,
+): Promise<void> {
+    const doc = collector.doc(runId, taskId);
+    if (!doc) return;
+    try {
+        if (options?.onHistoryDoc) await options.onHistoryDoc(doc);
+        else await saveLanHistoryDocLocal(doc);
+    } catch (e) {
+        console.warn("[siyuan-file-editor] 写入局域网同步历史快照失败:", e);
+    }
 }
 
 // ===== 进程隔离:引擎跑在 daemon 里 =====
@@ -346,6 +382,7 @@ async function runLanSyncInDaemon(
     options: LanSyncRunOptions | undefined,
     daemon: {port: number; token: string},
     signal: AbortSignal,
+    historyRunId: string,
 ): Promise<LanSyncReport> {
     const body = JSON.stringify({
         task,
@@ -355,6 +392,7 @@ async function runLanSyncInDaemon(
         forcePaths: options?.forcePaths,
         budgetMs: options?.budgetMs ?? (task.remoteRootId.startsWith("agent:") ? 8 * 60_000 : 0),
         trigger: options?.trigger,
+        historyRunId,
         kernelBase: kernelApiBase(),
         token: String((window as any)?.siyuan?.config?.api?.token || ""),
         lanSyncToken: String(plugin.config?.lanSyncToken || ""),
@@ -406,6 +444,7 @@ export async function runLanSync(
     onProgress?: LanSyncProgress,
     options?: LanSyncRunOptions,
 ): Promise<LanSyncReport> {
+    const historyRunId = options?.historyRunId || newLanHistoryRunId();
     // 每轮都按当前连接方式解析地址:切换链路/换网后即使配置里的旧任务还没刷新,
     // 自动/手动/实时同步也不会继续请求旧地址。
     task = resolveLanSyncTask(plugin?.config, task);
@@ -438,7 +477,7 @@ export async function runLanSync(
             preview,
         }, true);
         try {
-            const report = await runLanSyncInDaemon(plugin, task, preview, onProgress, options, daemonHost, controller.signal);
+            const report = await runLanSyncInDaemon(plugin, task, preview, onProgress, options, daemonHost, controller.signal, historyRunId);
             // 后台跑完必须把「完成」写回本地状态:以前只镜像 daemon 的瞬时状态,
             // 轮询恰好在 done 前结束,localStorage 就永远停在 running,下次打开思源
             // 被 markStaleLanRunning 判成「上次同步已中断」——明明同步成功了却显示失败。
@@ -472,6 +511,7 @@ export async function runLanSync(
             publishLanState(doneState, true);
             try {
                 await recordLanSyncRun(plugin, task, {
+                    id: historyRunId,
                     startedAt, preview, trigger: options?.trigger, report,
                     phase: cancelled ? "cancelled" : "done",
                     message: doneState.message,
@@ -538,6 +578,7 @@ export async function runLanSync(
         preview,
     };
     publishLanState(state, true);
+    const historyCollector = preview ? null : createLanHistoryCollector();
     try {
         const report = await runLanSyncTask(plugin, task, preview, (msg: string) => {
             state = {...state, message: msg};
@@ -548,10 +589,9 @@ export async function runLanSync(
             onlyPaths: options?.onlyPaths,
             forcePaths: options?.forcePaths,
             signal: controller.signal,
-            // 局域网同步不写「内容版本」:批量首同步会给每个文件补一条记录,
-            // 而版本库是单份 JSON、每次 flush 整份重写(实测已到 80MB+),
-            // 会把渲染进程主线程卡死。需要版本留档时用 OneDrive 同步侧。
-            contentHooks: undefined,
+            // 局域网同步不写「内容版本」版本库(单份 JSON 每次整份重写,批量首同步会卡死);
+            // 这里只在内存收集少量小文本改动,整轮结束写一个独立的 per-run 快照文件供同步历史查看。
+            contentHooks: historyCollector ? makeLanHistoryHooks(historyCollector) : undefined,
             budgetMs: options?.budgetMs
                 ?? (task.remoteRootId.startsWith("agent:") ? 8 * 60_000 : 0),
         });
@@ -583,6 +623,7 @@ export async function runLanSync(
             },
         };
         publishLanState(state, true);
+        if (historyCollector) await persistLanHistoryDoc(plugin, historyRunId, task.id, historyCollector, options);
         try {
             const noop = !report.pushed.length && !report.pulled.length
                 && !report.deletedRemote.length && !report.deletedLocal.length
@@ -592,6 +633,7 @@ export async function runLanSync(
             // 实时同步由文件监听触发,无变更的重复扫描不写入历史,避免刷屏。
             if (!(options?.trigger === "live" && noop)) {
                 await recordLanSyncRun(plugin, task, {
+                    id: historyRunId,
                     startedAt,
                     preview,
                     trigger: options?.trigger,
@@ -612,7 +654,8 @@ export async function runLanSync(
         if (partial && !continued) {
             continued = true;
             setTimeout(() => {
-                void runLanSync(plugin, task, false, onProgress, options).catch(e => {
+                const nextOptions = options ? {...options, historyRunId: undefined} : undefined;
+                void runLanSync(plugin, task, false, onProgress, nextOptions).catch(e => {
                     console.warn("[siyuan-file-editor] 局域网同步续跑失败:", e);
                 });
             }, 2000);
@@ -622,8 +665,10 @@ export async function runLanSync(
         const msg = String((e as Error)?.message || e);
         state = {...state, phase: "error", message: msg, error: msg, finishedAt: Date.now()};
         publishLanState(state, true);
+        if (historyCollector) await persistLanHistoryDoc(plugin, historyRunId, task.id, historyCollector, options);
         try {
             await recordLanSyncRun(plugin, task, {
+                id: historyRunId,
                 startedAt,
                 preview,
                 trigger: options?.trigger,
