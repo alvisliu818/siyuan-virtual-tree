@@ -1,6 +1,7 @@
 {
   "compareFiles": "比较两个文件…",
   "globalSearch": "全局搜索",
+  "gitBlameLineAuthoringToggle": "Git: 切换行作者信息",
   "openJournals": "日志流",
   "openFileManager": "文件管理器",
   "openTerminal": "打开终端",

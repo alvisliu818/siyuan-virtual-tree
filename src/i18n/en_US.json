@@ -1,6 +1,7 @@
 {
   "compareFiles": "Compare Files...",
   "globalSearch": "Global Search",
+  "gitBlameLineAuthoringToggle": "Git: Toggle line author information",
   "openJournals": "Journals",
   "openFileManager": "File Manager",
   "openTerminal": "Open Terminal",

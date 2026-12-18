@@ -52,6 +52,8 @@ import {readTextFile} from "../api/file";
 import {searchBlocksForRef} from "../utils/backlink";
 import {getBoolSetting} from "../settings/user-settings";
 import {attachHoverEditor} from "./cm6-hover-editor";
+import {cm6GitLineAuthoring} from "./cm6-git-blame";
+import {toSystemPath} from "../utils/system-path";
 
 export interface Cm6MarkdownOptions {
     /** 初始内容(Markdown 全文) */
@@ -1046,6 +1048,7 @@ export function createCm6MarkdownEditor(
     const readOnlySlot = new Compartment();
     const fontSlot = new Compartment();
     const wrapSlot = new Compartment();
+    const gitBlamePath = opts.currentPath ? toSystemPath(opts.currentPath) : "";
     const state = EditorState.create({
         doc: opts.value,
         extensions: [
@@ -1092,6 +1095,7 @@ export function createCm6MarkdownEditor(
                 },
             }),
             ...(opts.foldAnywhere ? [cm6FoldAnywhere()] : []),
+            ...(!readOnly && gitBlamePath ? [cm6GitLineAuthoring(gitBlamePath)] : []),
             ...(opts.chineseWordSelect ? [cm6ChineseWordSelect()] : []),
             ...(opts.formatToolbar && !readOnly ? [cm6FormatToolbar()] : []),
             ...(opts.showMediaTimestamps && opts.onOpenMediaTime ? [cm6MediaTimestamps(opts.onOpenMediaTime, opts.onOpenMediaLoop)] : []),

@@ -25464,3 +25464,82 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+/* Git 行作者信息（obsidian-git Line Authoring 等价） */
+.syfe-git-blame {
+    display: inline-block;
+    margin-left: 14px;
+    padding: 0 6px;
+    border-radius: 4px;
+    font-family: var(--b3-font-family-code, monospace);
+    font-size: 11px;
+    line-height: 1.6;
+    vertical-align: middle;
+    white-space: nowrap;
+    color: #64748b;
+    background: rgba(100, 116, 139, 0.12);
+    opacity: 0.8;
+    cursor: pointer;
+    user-select: none;
+}
+
+.syfe-git-blame:hover {
+    opacity: 1;
+}
+
+.syfe-git-blame--uncommitted {
+    color: #d97706;
+    background: rgba(217, 119, 6, 0.14);
+    cursor: default;
+}
+
+.syfe-git-blame--age-0 {
+    color: #16a34a;
+    background: rgba(22, 163, 74, 0.12);
+}
+
+.syfe-git-blame--age-1 {
+    color: #2563eb;
+    background: rgba(37, 99, 235, 0.12);
+}
+
+.syfe-git-blame--age-2 {
+    color: #b45309;
+    background: rgba(180, 83, 9, 0.12);
+}
+
+.b3-theme-dark .syfe-git-blame--age-0 { color: #4ade80; }
+.b3-theme-dark .syfe-git-blame--age-1 { color: #60a5fa; }
+.b3-theme-dark .syfe-git-blame--age-2 { color: #fbbf24; }
+.b3-theme-dark .syfe-git-blame--age-3 { color: #94a3b8; }
+.b3-theme-dark .syfe-git-blame--uncommitted { color: #fbbf24; }
+
+/* Git 远端管理对话框 */
+.syfe-git__rm-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+
+.syfe-git__rm-label {
+    flex: 0 0 64px;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-git__rm-add {
+    display: flex;
+    gap: 6px;
+}
+
+.syfe-git__rm-name {
+    flex: 0 0 130px;
+}
+
+.syfe-git__rm-row .b3-button {
+    flex: 0 0 auto;
+    padding: 4px 8px;
+}

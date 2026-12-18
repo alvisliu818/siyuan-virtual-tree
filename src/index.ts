@@ -40,6 +40,7 @@ import {createOfficeTabConfig, openOfficeTab} from "./tabs/office-tab";
 import {createDocxPreviewTabConfig, openDocxPreviewTab} from "./tabs/docx-preview-tab";
 import {createMarkdownTabConfig, openMarkdownTab, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
 import {syncCm6StyleVars} from "./editor/cm6-markdown";
+import {setGitLineAuthoringEnabled, toggleGitLineAuthoring} from "./editor/cm6-git-blame";
 import {createMediaTabConfig, openMediaTab} from "./tabs/media-tab";
 import {createPdfTabConfig, openPdfTab} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
@@ -584,6 +585,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private markdownEditorSelect?: HTMLSelectElement;
     private markdownReadingEngineSelect?: HTMLSelectElement;
     private cm6FoldAnywhereInput?: HTMLInputElement;
+    private gitLineAuthoringInput?: HTMLInputElement;
     private hoverEditorInput?: HTMLInputElement;
     private cm6ChineseWordSelectInput?: HTMLInputElement;
     private cm6CenteredCursorInput?: HTMLInputElement;
@@ -959,6 +961,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             this.config = {...DEFAULT_CONFIG};
         }
+        setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         // 托盘命令信箱尽早挂上：冷启动期间点击托盘写入的命令会留在持久化队列里，
         // 等 onLayoutReady 后按游标只消费一次；若原生 require / 工作区尚未就绪，
         // attachDaemonUiCommands 会每秒重试，直到信箱真正挂上。
@@ -1282,6 +1285,20 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "globalSearch",
             hotkey: "⇧⌘F",
             callback: () => this.openSearch(WORKSPACE_ROOT),
+        });
+        // Git 行作者信息(obsidian-git Line Authoring):命令面板随时开关，即时刷新已打开编辑器
+        this.addCommand({
+            langKey: "gitBlameLineAuthoringToggle",
+            hotkey: "",
+            callback: () => {
+                const next = toggleGitLineAuthoring();
+                this.config.gitLineAuthoring = next;
+                if (this.gitLineAuthoringInput) this.gitLineAuthoringInput.checked = next;
+                showMessage(next ? "已开启 Git 行作者信息" : "已关闭 Git 行作者信息", 2500, "info");
+                void saveConfig(this, this.config).catch((e) => {
+                    console.warn("[siyuan-virtual-tree] 保存 Git 行作者信息设置失败:", e);
+                });
+            },
         });
 
         // 命令:文档层级导航(快捷键同 hierarchyNavigate:Ctrl+Alt+方向键)
@@ -2383,6 +2400,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             window.setTimeout(() => this.promptBrowserConflict(), 4000);
         }
         this.config = await loadConfig(this);
+        setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         // OneDrive 自动同步:按任务的 autoMinutes 轮询(启动 20s 后首查;配置就位后再起表)
         startOdAutoSync(this as any);
         startLanSyncAutoSync(this as any);
@@ -4069,6 +4087,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.cm6FoldAnywhereInput.type = "checkbox";
         this.cm6FoldAnywhereInput.className = "b3-switch";
         addRow("openFiles", "CM6 任意位置折叠", "Markdown 编辑器 = cm6 时生效:标题折到下一个同级标题、列表按缩进折子树、围栏代码折到收围栏、frontmatter 折到结尾;折叠槽可点击,快捷键 Ctrl-Shift-[ / ]  与 foldKeymap 一致", this.cm6FoldAnywhereInput);
+
+        // Git 行作者信息(obsidian-git Line Authoring 等价):行尾显示作者首字母 + 提交日期，点击复制提交 hash
+        this.gitLineAuthoringInput = document.createElement("input");
+        this.gitLineAuthoringInput.type = "checkbox";
+        this.gitLineAuthoringInput.className = "b3-switch";
+        addRow("openFiles", "Git 行作者信息", "Markdown 编辑器 = cm6 的实时编辑/源码态生效:仓库内的本地文件每行末尾显示「作者首字母 · 提交日期」，按提交年龄着色，未提交行显示 +++，点击可复制完整提交哈希；也可在命令面板用「Git: 切换行作者信息」随时开关", this.gitLineAuthoringInput);
 
         this.hoverEditorInput = document.createElement("input");
         this.hoverEditorInput.type = "checkbox";
@@ -5887,6 +5911,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.markdownEditorSelect) this.markdownEditorSelect.value = "cm6";
         if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = "cm6";
                 if (this.cm6FoldAnywhereInput) this.cm6FoldAnywhereInput.checked = this.config.cm6FoldAnywhere !== false;
+                if (this.gitLineAuthoringInput) this.gitLineAuthoringInput.checked = this.config.gitLineAuthoring === true;
         if (this.hoverEditorInput) this.hoverEditorInput.checked = this.config.hoverEditor !== false;
         if (this.cm6ChineseWordSelectInput) this.cm6ChineseWordSelectInput.checked = this.config.cm6ChineseWordSelect !== false;
         if (this.cm6CenteredCursorInput) this.cm6CenteredCursorInput.checked = this.config.cm6CenteredCursor === true;
@@ -6388,6 +6413,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             excalidrawAutoExport: this.config?.excalidrawAutoExport || "none",
             excalidrawNewFolder: this.config?.excalidrawNewFolder || "",
             cm6FoldAnywhere: this.cm6FoldAnywhereInput?.checked ?? true,
+            gitLineAuthoring: this.gitLineAuthoringInput?.checked ?? this.config?.gitLineAuthoring ?? false,
             hoverEditor: this.hoverEditorInput?.checked ?? true,
             cm6ChineseWordSelect: this.cm6ChineseWordSelectInput?.checked ?? true,
             cm6CenteredCursor: this.cm6CenteredCursorInput?.checked ?? false,
@@ -6576,6 +6602,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 解析失败保留原默认
         }
         await saveConfig(this, this.config);
+        setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         try {
             updateStartTabTitles(this as any);
         } catch {
