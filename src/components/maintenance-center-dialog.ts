@@ -24,6 +24,7 @@ import {openStatusOrganizerDialog} from "./status-organizer-dialog";
 import {openVoiceDialog} from "./voice-dialog";
 import {openMediaRecorderDialog} from "./media-recorder-dialog";
 import {openModelManagerDialog} from "./model-manager-dialog";
+import {openMaintenanceOpsDialog} from "./maintenance-ops-dialog";
 
 interface ToolItem {
     title: string;
@@ -60,6 +61,8 @@ function toolCard(t: ToolItem): string {
 
 export function openMaintenanceCenterDialog(plugin: any): void {
     const tools: ToolItem[] = [
+        // 运维面板（对齐 my obsidian maintenance 模块）
+        {title: "运维面板（配置快照/空间/去重/体检/保养）", desc: "工作空间配置快照校验与回滚、库空间体检、重复文件清理、挂载与同步体检、定期保养计划", action: () => openMaintenanceOpsDialog(plugin, "backup")},
         // 记录与版本
         {title: "库变更日志", desc: "全库文件新增/修改/删除/重命名时间线，支持搜索、类型筛选、导出 JSON/Markdown", action: () => void openVaultLogDialog(plugin)},
         {title: "库快照", desc: "手动/自动给全库拍文件清单，对比任意两份快照或当前状态，找回删除项", action: () => openVaultSnapshotDialog(plugin)},
@@ -95,6 +98,7 @@ export function openMaintenanceCenterDialog(plugin: any): void {
                     <div class="syfe-maint__sub" id="syfe-maint-updated">正在读取统计…</div>
                 </div>
                 <div class="syfe-maint__quick">
+                    <button class="b3-button" id="syfe-maint-ops">运维面板</button>
                     <button class="b3-button" id="syfe-maint-record">立即记录库变更</button>
                     <button class="b3-button b3-button--outline" id="syfe-maint-snapshot">新建库快照</button>
                     <button class="b3-button b3-button--outline" id="syfe-maint-refresh">刷新统计</button>
@@ -108,14 +112,16 @@ export function openMaintenanceCenterDialog(plugin: any): void {
                 ${statCard("库快照", "…", "time-machine", "snapshots")}
                 ${statCard("本地版本历史", "…", "文件版本缓存", "versions")}
             </div>
+            <div class="syfe-maint__section-title">运维与更新保险</div>
+            <div class="syfe-maint__tools" data-group="ops">${tools.slice(0, 1).map(toolCard).join("")}</div>
             <div class="syfe-maint__section-title">记录与版本</div>
-            <div class="syfe-maint__tools" data-group="record">${tools.slice(0, 3).map(toolCard).join("")}</div>
+            <div class="syfe-maint__tools" data-group="record">${tools.slice(1, 4).map(toolCard).join("")}</div>
             <div class="syfe-maint__section-title">巡检与清理</div>
-            <div class="syfe-maint__tools" data-group="clean">${tools.slice(3, 13).map(toolCard).join("")}</div>
+            <div class="syfe-maint__tools" data-group="clean">${tools.slice(4, 14).map(toolCard).join("")}</div>
             <div class="syfe-maint__section-title">诊断与运行</div>
-            <div class="syfe-maint__tools" data-group="diag">${tools.slice(13, 17).map(toolCard).join("")}</div>
+            <div class="syfe-maint__tools" data-group="diag">${tools.slice(14, 18).map(toolCard).join("")}</div>
             <div class="syfe-maint__section-title">语音与 AI</div>
-            <div class="syfe-maint__tools" data-group="voice">${tools.slice(17).map(toolCard).join("")}</div>
+            <div class="syfe-maint__tools" data-group="voice">${tools.slice(18).map(toolCard).join("")}</div>
         </div>`,
         width: "860px",
         height: "84vh",
@@ -170,6 +176,10 @@ export function openMaintenanceCenterDialog(plugin: any): void {
                     showMessage(`${title} 打开失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
                 }
             }
+            return;
+        }
+        if ((ev.target as HTMLElement).closest("#syfe-maint-ops")) {
+            openMaintenanceOpsDialog(plugin, "backup");
             return;
         }
         if ((ev.target as HTMLElement).closest("#syfe-maint-refresh")) {

@@ -12,6 +12,7 @@ export const EXTERNAL_FOLDER_LAN_SYNC = "lan-vault-sync";
 export const EXTERNAL_FOLDER_ONEDRIVE = "onedrive-sync";
 export const EXTERNAL_FOLDER_COMMAND_PALETTE = "command-palette";
 export const EXTERNAL_FOLDER_RUNTIME = "runtime-state";
+export const EXTERNAL_FOLDER_MAINTENANCE = "maintenance-backups";
 export const EXTERNAL_FOLDER_TRASH = ".vt";
 
 /** 规整外部存储根：只接受绝对路径（盘符 / Unix / UNC），非法或留空返回 ""。 */
