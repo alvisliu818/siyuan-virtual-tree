@@ -279,13 +279,39 @@ export function extractInlineFields(body: string): {fields: Record<string, strin
     return {fields, lists};
 }
 
-function readTags(fields: Record<string, string>, lists: Record<string, string[]>): string[] {
+/** 收集正文标签（Dataview `file.tags` 语义）：跳过代码块/行内代码，排除标题与纯数字。 */
+function extractBodyTags(source: string): string[] {
+    const out: string[] = [];
+    let fenced = false;
+    for (const rawLine of String(source || "").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (/^(`{3,}|~{3,})/.test(line)) {
+            fenced = !fenced;
+            continue;
+        }
+        if (fenced) continue;
+        const clean = rawLine.replace(/`[^`]*`/g, " ");
+        for (const m of clean.matchAll(/(?:^|[\s(（【])#([^\s#\[\](){}<>，,。；;：:]+)/g)) {
+            const tag = m[1].replace(/[，,。.；;:：]+$/, "");
+            if (tag && !/^\d+$/.test(tag)) out.push(tag);
+        }
+    }
+    return out;
+}
+
+function readTags(fields: Record<string, string>, lists: Record<string, string[]>, body = ""): string[] {
+    const merged: string[] = [];
+    const add = (arr: string[]) => {
+        for (const t of arr) {
+            const v = String(t || "").replace(/^#+/, "").trim();
+            if (v && !merged.some(x => x.toLowerCase() === v.toLowerCase())) merged.push(v);
+        }
+    };
     const raw = lists.tags || lists.tag || [];
-    if (raw.length) return raw.map(t => t.replace(/^#+/, "").trim()).filter(Boolean);
-    return String(fields.tags || fields.tag || "")
-        .split(/[,，;；\s]+/)
-        .map(t => t.replace(/^#+/, "").trim())
-        .filter(Boolean);
+    if (raw.length) add(raw);
+    else add(String(fields.tags || fields.tag || "").split(/[,，;；\s]+/));
+    if (body) add(extractBodyTags(body));
+    return merged;
 }
 
 export function updatedTimeMs(updated: string): number {
@@ -532,7 +558,7 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
             title: String(inline.fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path),
             fields: inline.fields,
             lists: inline.lists,
-            tags: readTags(inline.fields, inline.lists),
+            tags: readTags(inline.fields, inline.lists, source),
             cover: pickCover(path, inline.fields, source),
             excerpt: excerptOf(source),
             tasks,
@@ -558,7 +584,7 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
         title,
         fields,
         lists,
-        tags: readTags(fields, lists),
+        tags: readTags(fields, lists, body),
         cover: pickCover(path, fields, body),
         excerpt: excerptOf(body),
         tasks,
