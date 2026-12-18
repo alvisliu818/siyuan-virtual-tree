@@ -300,26 +300,29 @@ export function exportWordbookMarkdown(now = Date.now()): string {
     return lines.join("\n");
 }
 
-/** SM-2 简化版:quality 0-5;1=忘记 3=模糊 5=记得。 */
+/** SM-2:quality 0-5;1=忘记 3=模糊 5=记得。首次 1 天、第二次 6 天，之后按 ease 递增。 */
 export function reviewWordbookEntry(word: string, quality: number): WordbookEntry | null {
     const entry = findWordbookEntry(word);
     if (!entry) return null;
     const q = Math.max(0, Math.min(5, Math.round(quality)));
     const now = Date.now();
     entry.lastReviewed = now;
+    const easeDelta = 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02);
     if (q < 3) {
         entry.reps = 0;
         entry.lapses += 1;
         entry.interval = 0;
+        // 失败后 10 分钟重学，避免同一会话里立刻重复出现。
         entry.due = now + 10 * 60 * 1000;
     } else {
         entry.reps += 1;
         if (entry.reps === 1) entry.interval = 1;
-        else if (entry.reps === 2) entry.interval = 3;
+        else if (entry.reps === 2) entry.interval = 6;
         else entry.interval = Math.max(1, Math.round((entry.interval || 1) * entry.ease));
-        entry.ease = clampEase(entry.ease + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02)));
         entry.due = now + entry.interval * 86400000;
     }
+    // SM-2 要求无论成功或失败都按 quality 调整 ease。
+    entry.ease = clampEase(entry.ease + easeDelta);
     scheduleSave();
     notifyWordbookChange();
     return entry;

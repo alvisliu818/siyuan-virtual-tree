@@ -75,7 +75,7 @@ export function openWordbookDialog(plugin?: Plugin): void {
     </div>
     <div class="syfe-wordbook__body" id="syfe-wordbook-body"></div>
     <div class="syfe-wordbook__foot">
-        <span>SM-2 简化复习；忘记的词 10 分钟后再次出现。</span>
+        <span>SM-2 间隔复习（首次 1 天、第二次 6 天，之后按熟练度递增）；忘记的词 10 分钟后再次出现。</span>
         <button class="b3-button b3-button--text" id="syfe-wordbook-clear">清空生词本</button>
     </div>
 </div>`,
