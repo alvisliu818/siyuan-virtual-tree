@@ -33,6 +33,7 @@ import {
     getLists,
     getProjects,
     getSettings,
+    getTasks,
     getData,
     IPlannerPlugin,
     seedSamples,
@@ -644,22 +645,65 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
     const recurEnabled = checkboxRow("syfe-task-recur", "设置重复", !!t.recur);
     const recurHost = el("div", "syfe-pl__formctrl syfe-pl__inline");
     recurHost.appendChild(numberField("syfe-task-recur-every", t.recur?.every || 1, 1, 365));
-    recurHost.appendChild(selectField("syfe-task-recur-unit", [
+    const recurUnitSel = selectField("syfe-task-recur-unit", [
         {value: "day", label: "天"},
         {value: "week", label: "周"},
         {value: "month", label: "月"},
-    ], t.recur?.unit || "day"));
+        {value: "year", label: "年"},
+    ], t.recur?.unit || "day");
+    recurHost.appendChild(recurUnitSel);
     recurHost.appendChild(selectField("syfe-task-recur-from", [
         {value: "due", label: "按截止日顺延"},
         {value: "done", label: "按完成日顺延"},
     ], t.recur?.from || "due"));
     const recurRow = formRow("重复", recurHost, "完成后自动生成下一次;截止日为空时该项不生效");
-    recurEnabled.querySelector("input")?.addEventListener("change", (ev) => {
-        recurRow.style.display = (ev.target as HTMLInputElement).checked ? "" : "none";
-    });
-    recurRow.style.display = t.recur ? "" : "none";
+    const wdWrap = el("div", "syfe-pl__formctrl syfe-pl__inline");
+    const wdOpts: Array<[number, string]> = [[1, "一"], [2, "二"], [3, "三"], [4, "四"], [5, "五"], [6, "六"], [0, "日"]];
+    const curWds = new Set<number>(Array.isArray(t.recur?.weekdays) ? t.recur!.weekdays! : []);
+    for (const [num, label] of wdOpts) {
+        const lb = el("label", "syfe-pl__daychip");
+        const cb = el("input") as HTMLInputElement;
+        cb.type = "checkbox";
+        cb.className = "syfe-task-recur-wd";
+        cb.value = String(num);
+        cb.checked = curWds.has(num);
+        lb.appendChild(cb);
+        lb.appendChild(el("span", undefined, "周" + label));
+        wdWrap.appendChild(lb);
+    }
+    const wdRow = formRow("每周几", wdWrap, "留空 = 每 N 周的同一星期几；勾选后在这些星期几重复");
+    const syncRecurUi = () => {
+        const on = !!(recurEnabled.querySelector("input") as HTMLInputElement | null)?.checked;
+        recurRow.style.display = on ? "" : "none";
+        const unit = (recurUnitSel as HTMLSelectElement).value;
+        wdRow.style.display = on && unit === "week" ? "" : "none";
+    };
+    recurUnitSel.addEventListener("change", syncRecurUi);
+    recurEnabled.querySelector("input")?.addEventListener("change", syncRecurUi);
+    syncRecurUi();
     body.appendChild(formRow("重复", recurEnabled));
     body.appendChild(recurRow);
+    body.appendChild(wdRow);
+
+    const depWrap = el("div", "syfe-pl__formctrl");
+    const depSel = el("select", "b3-select fn__block") as HTMLSelectElement;
+    depSel.id = "syfe-task-depends";
+    depSel.multiple = true;
+    depSel.size = 4;
+    const otherTasks = getTasks().filter(x => x.id !== t.id && x.status !== "done");
+    const depSet = new Set(t.dependsOn || []);
+    for (const x of otherTasks.slice(0, 80)) {
+        const opt = el("option", undefined, x.title || "未命名任务");
+        opt.value = x.id;
+        opt.selected = depSet.has(x.id);
+        depSel.appendChild(opt);
+    }
+    depWrap.appendChild(depSel);
+    if (!otherTasks.length) depWrap.appendChild(el("div", "syfe-pl__formhint", "暂无其他未完成任务可选"));
+    body.appendChild(formRow("依赖任务", depWrap, "Ctrl/⌘ 多选；被依赖任务未完成时本任务标记为「阻塞」"));
+
+    const remindBeforeInput = numberField("syfe-task-remind-before", t.remindBefore || 0, 0, 10080);
+    body.appendChild(formRow("提前提醒（分钟）", remindBeforeInput, "相对截止时间（无截止时刻按 09:00）提前 N 分钟提醒一次；0 表示关闭"));
 
     const note = el("textarea", "b3-text-field fn__block") as HTMLTextAreaElement;
     note.id = "syfe-task-note";
@@ -688,6 +732,12 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
             const dueRaw = val(root, "syfe-task-due");
             const timeRaw = val(root, "syfe-task-time");
             const recurOn = checked(root, "syfe-task-recur");
+            const recurUnit = val<"day" | "week" | "month" | "year">(root, "syfe-task-recur-unit");
+            const recurWeekdays = Array.from(root.querySelectorAll(".syfe-task-recur-wd") as NodeListOf<HTMLInputElement>)
+                .filter(cb => cb.checked).map(cb => Number(cb.value))
+                .filter(n => Number.isInteger(n) && n >= 0 && n <= 6).sort((a, b) => a - b);
+            const depSel = root.querySelector("#syfe-task-depends") as HTMLSelectElement | null;
+            const dependsOn = depSel ? Array.from(depSel.selectedOptions).map(o => o.value).filter(Boolean) : [];
             const tags = val(root, "syfe-task-tags")
                 .split(/[,，]/).map(x => x.trim()).filter(Boolean);
             const patch = {
@@ -708,9 +758,12 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
                 subtasks: draftSubtasks.filter(s => s.title.trim()),
                 recur: recurOn && isValidKey(dueRaw) ? {
                     every: Math.max(1, Number(val(root, "syfe-task-recur-every")) || 1),
-                    unit: val<"day" | "week" | "month">(root, "syfe-task-recur-unit"),
+                    unit: recurUnit,
+                    weekdays: recurUnit === "week" && recurWeekdays.length ? recurWeekdays : undefined,
                     from: val<"due" | "done">(root, "syfe-task-recur-from"),
                 } : undefined,
+                dependsOn: dependsOn.length ? dependsOn : undefined,
+                remindBefore: Math.max(0, Number(val(root, "syfe-task-remind-before")) || 0) || undefined,
             } as Partial<Task>;
             if (isNew) {
                 addTask(plugin, patch);

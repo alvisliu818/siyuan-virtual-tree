@@ -41,6 +41,7 @@ import {
     PlannerData,
     PlannerSettings,
     Project,
+    RecurRule,
     RecurringItem,
     SavingsBucket,
     StudiesData,
@@ -245,10 +246,21 @@ function sanitizeTask(t: any): Task | null {
         scheduledTime: /^\d{2}:\d{2}$/.test(t.scheduledTime) ? t.scheduledTime : undefined,
         endTime: /^\d{2}:\d{2}$/.test(t.endTime) ? t.endTime : undefined,
         estimatedMinutes: Number.isFinite(Number(t.estimatedMinutes)) && Number(t.estimatedMinutes) > 0 ? Math.round(Number(t.estimatedMinutes)) : undefined,
-        recur: t.recur && Number.isFinite(Number(t.recur.every)) && ["day", "week", "month"].includes(t.recur.unit)
-            ? {every: Math.max(1, Math.round(Number(t.recur.every))), unit: t.recur.unit, from: t.recur.from === "done" ? "done" : "due"}
+        recur: t.recur && Number.isFinite(Number(t.recur.every)) && ["day", "week", "month", "year"].includes(t.recur.unit)
+            ? {
+                every: Math.max(1, Math.round(Number(t.recur.every))),
+                unit: t.recur.unit,
+                weekdays: Array.isArray(t.recur.weekdays)
+                    ? Array.from(new Set<number>(t.recur.weekdays.map(Number).filter((n: number) => Number.isInteger(n) && n >= 0 && n <= 6))).sort((a, b) => a - b)
+                    : undefined,
+                from: t.recur.from === "done" ? "done" : "due",
+            }
+            : undefined,
+        dependsOn: Array.isArray(t.dependsOn)
+            ? Array.from(new Set<string>(t.dependsOn.filter((x: any) => typeof x === "string" && x))).filter((x: string) => x !== id)
             : undefined,
         remindAt: /^\d{2}:\d{2}$/.test(t.remindAt) ? t.remindAt : undefined,
+        remindBefore: Number.isFinite(Number(t.remindBefore)) && Number(t.remindBefore) > 0 ? Math.min(7 * 24 * 60, Math.round(Number(t.remindBefore))) : undefined,
         order: num(t.order, 0),
         createdAt: num(t.createdAt, Date.now()),
         updatedAt: num(t.updatedAt, Number(t.createdAt) || Date.now()),
@@ -1046,10 +1058,13 @@ export function addTask(p: IPlannerPlugin, input: Partial<Task>): Task {
         donePomodoros: input.donePomodoros || 0,
         spentSec: input.spentSec || 0,
         recur: input.recur,
+        dependsOn: input.dependsOn,
         projectId: input.projectId,
         scheduledTime: /^\d{2}:\d{2}$/.test(input.scheduledTime || "") ? input.scheduledTime : undefined,
         endTime: /^\d{2}:\d{2}$/.test(input.endTime || "") ? input.endTime : undefined,
         estimatedMinutes: input.estimatedMinutes && input.estimatedMinutes > 0 ? Math.round(input.estimatedMinutes) : undefined,
+        remindAt: /^\d{2}:\d{2}$/.test(input.remindAt || "") ? input.remindAt : undefined,
+        remindBefore: Number.isFinite(Number(input.remindBefore)) && Number(input.remindBefore) > 0 ? Math.round(Number(input.remindBefore)) : undefined,
         order: input.order !== undefined ? input.order : nextOrder(cached.tasks),
         createdAt: now,
         updatedAt: now,
@@ -1106,12 +1121,48 @@ export function completeTask(p: IPlannerPlugin, id: string, done: boolean): Task
     return getTask(id);
 }
 
+/** 计算下一次重复日期（支持天/周(可指定星期几)/月/年，对应 Operon 循环规则）。 */
+export function nextRecurDate(rule: RecurRule, baseKey: string): string {
+    const every = Math.max(1, Math.round(Number(rule.every) || 1));
+    if (rule.unit === "day") return addDays(baseKey, every);
+    if (rule.unit === "week") {
+        const wds = Array.isArray(rule.weekdays) ? rule.weekdays.filter(n => Number.isInteger(n) && n >= 0 && n <= 6) : [];
+        if (!wds.length) return addDays(baseKey, every * 7);
+        // 本周内 base 之后（严格晚于 base）的最近星期几；没有则跳到 every 周后的第一个星期几
+        const baseDate = new Date(`${baseKey}T00:00:00`);
+        const baseWd = baseDate.getDay();
+        const later = wds.slice().sort((a, b) => a - b).find(wd => wd > baseWd);
+        if (later !== undefined) return addDays(baseKey, later - baseWd);
+        const firstWd = wds.slice().sort((a, b) => a - b)[0];
+        const toNextCycle = (7 - baseWd) + (every - 1) * 7 + firstWd;
+        return addDays(baseKey, toNextCycle);
+    }
+    if (rule.unit === "year") return addYearsSafe(baseKey, every);
+    return addMonthsSafe(baseKey, every);
+}
+
+function addYearsSafe(key: string, n: number): string {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+    if (!m) return key;
+    const y = Number(m[1]) + n;
+    const mo = Number(m[2]);
+    const day = Math.min(Number(m[3]), new Date(y, mo, 0).getDate());
+    const p2 = (x: number) => (x < 10 ? "0" + x : String(x));
+    return `${y}-${p2(mo)}-${p2(day)}`;
+}
+
+/** 判定任务是否被依赖阻塞（存在未完成的 dependsOn 任务）。 */
+export function isTaskBlockedOf(task: Task, allTasks: Task[] = cached.tasks): boolean {
+    if (!task.dependsOn || !task.dependsOn.length) return false;
+    return task.dependsOn.some(id => {
+        const dep = allTasks.find(t => t.id === id);
+        return !!dep && dep.status !== "done";
+    });
+}
+
 /** 按重复规则生成下一次 occurrence */
 function spawnNextOccurrence(p: IPlannerPlugin, src: Task): void {
     if (!src.recur || !src.due) return;
-    const stepFn = src.recur.unit === "day" ? addDays
-        : src.recur.unit === "week" ? (k: string, n: number) => addDays(k, n * 7)
-            : (k: string, n: number) => addMonthsSafe(k, n);
     // from=due :按原截止日顺延(原任务逾期也不会让后续全部跟着漂移)
     // from=done:按实际完成日
     const base = src.recur.from === "done" ? todayKey() : src.due;
@@ -1120,7 +1171,7 @@ function spawnNextOccurrence(p: IPlannerPlugin, src: Task): void {
         id: undefined as any,
         status: "todo",
         doneAt: undefined,
-        due: stepFn(base, src.recur.every),
+        due: nextRecurDate(src.recur, base),
         order: src.order,
         spentSec: 0,
         donePomodoros: 0,

@@ -57,6 +57,22 @@ function tick(): void {
                 }
             }
 
+            // Operon 提醒偏移：提前 remindBefore 分钟，相对 due (+dueTime，缺省 09:00) 触发一次
+            if (t.remindBefore && t.remindBefore > 0 && t.due) {
+                const hhmm = t.dueTime || "09:00";
+                const at = parseHHMM(hhmm);
+                if (at !== null) {
+                    const dueMs = new Date(`${t.due}T00:00:00`).getTime() + at * 60_000;
+                    const fireMs = dueMs - t.remindBefore * 60_000;
+                    if (now >= fireMs && now < dueMs) {
+                        const mins = Math.round(t.remindBefore);
+                        const lead = mins >= 1440 ? `${Math.round(mins / 1440 * 10) / 10} 天` : mins >= 60 ? `${Math.round(mins / 60 * 10) / 10} 小时` : `${mins} 分钟`;
+                        fireOnce(`task-before:${t.id}:${t.due}:${hhmm}:${mins}`, "任务提醒",
+                            `⏰ ${t.title} 将在 ${t.due} ${hhmm} 到期（提前 ${lead}）`);
+                    }
+                }
+            }
+
             // 计划时段开始前提醒（Momentum NotificationService remindBefore）
             const lead = Math.max(0, Number(settings.reminderLeadMinutes) || 0);
             if (lead > 0 && t.due && t.scheduledTime) {
