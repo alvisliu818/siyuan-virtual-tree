@@ -1590,6 +1590,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openSpacedRepetitionDialog(this as any),
         });
         this.addCommand({
+            langKey: "srsCramAll",
+            hotkey: "",
+            callback: () => openSpacedRepetitionDialog(this as any, {cram: true}),
+        });
+        this.addCommand({
+            langKey: "srsReviewNotes",
+            hotkey: "",
+            callback: () => openSpacedRepetitionDialog(this as any, {notesOnly: true}),
+        });
+        this.addCommand({
+            langKey: "srsStats",
+            hotkey: "",
+            callback: () => openSpacedRepetitionDialog(this as any, {showStats: true}),
+        });
+        this.addCommand({
+            langKey: "srsSettings",
+            hotkey: "",
+            callback: () => openSpacedRepetitionDialog(this as any, {showSettings: true}),
+        });
+        this.addCommand({
             langKey: "openSqlConsole",
             hotkey: "",
             callback: () => openSqlConsoleDialog(this as any),
@@ -4760,7 +4780,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         srsBtn.className = "b3-button b3-button--outline";
         srsBtn.textContent = "开始复习…";
         srsBtn.addEventListener("click", () => openSpacedRepetitionDialog(this as any));
-        addRow("openFiles", "间隔重复", "从 Obsidian spaced-repetition 迁移：扫描 Markdown 里的 #flashcard 卡片（支持 问题::答案 #flashcard 与多行块），按 Again/Hard/Good/Easy 调度；卡片进度保存在 srs.json", srsBtn);
+        addRow("openFiles", "间隔重复", "从 Obsidian spaced-repetition 按功能迁移：支持标签/文件夹牌组、单行双向/多行/cloze 挖空与自定义分隔符、#review 笔记复习；SM-2（可配掌握度/间隔/负载均衡）与 FSRS（ts-fsrs，目标保留率）双算法，含 Cram、跳过/延后/重置/撤销、间隔预览、统计预测与复习提醒；数据保存在 srs.json", srsBtn);
 
         const sqlBtn = document.createElement("button");
         sqlBtn.className = "b3-button b3-button--outline";
