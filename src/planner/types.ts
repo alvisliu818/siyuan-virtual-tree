@@ -140,6 +140,16 @@ export interface Task {
     remindAt?: string;
     /** 提前提醒分钟数：相对 due(+dueTime，缺省 09:00) 提前 N 分钟再提醒一次（Operon 提醒偏移） */
     remindBefore?: number;
+    /** 工作计费任务（完成后按计费方式计入工作收入，对应 Momentum worklife task-tracker） */
+    isWorkTask?: boolean;
+    /** 计费方式：hour=按小时，day=按天 */
+    paymentType?: "hour" | "day";
+    /** 单价（元/小时 或 元/天） */
+    rate?: number;
+    /** 加班起算小时数（超过部分适用 overtimeMultiplier，仅按小时计费） */
+    overtimeStart?: number;
+    /** 加班倍率（如 1.5） */
+    overtimeMultiplier?: number;
     order: number;
     createdAt: number;
     updatedAt: number;

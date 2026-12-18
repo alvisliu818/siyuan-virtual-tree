@@ -58,6 +58,12 @@ export interface ParsedQuickTask {
     recur?: RecurRule;
     /** #标签 */
     tags?: string[];
+    /** 计费任务：时薪/日薪识别（如「时薪50」「50/h」「日薪500」「500/天」） */
+    isWorkTask?: boolean;
+    paymentType?: "hour" | "day";
+    rate?: number;
+    overtimeStart?: number;
+    overtimeMultiplier?: number;
 }
 
 function quickLooseNum(s: string): number {
@@ -252,6 +258,31 @@ export function parseTaskQuickText(text: string, baseDate: string = todayKey()):
     }
     const clock = parseClock(rest);
     rest = clock.rest;
+    // 工作计费短语：时薪/日薪（先于标签与标题清理）
+    let payType: "hour" | "day" | undefined;
+    let rate: number | undefined;
+    let overtimeStart: number | undefined;
+    let overtimeMultiplier: number | undefined;
+    const hourPay = /(?:时薪|每小时|hourly)\s*[:：]?\s*(\d+(?:\.\d+)?)/i.exec(rest)
+        || /(\d+(?:\.\d+)?)\s*(?:元|块)?\s*\/\s*(?:小时|时|h|hr)\b/i.exec(rest);
+    const dayPay = hourPay ? null : (/(?:日薪|daily)\s*[:：]?\s*(\d+(?:\.\d+)?)/i.exec(rest)
+        || /(\d+(?:\.\d+)?)\s*(?:元|块)?\s*\/\s*(?:天|日|day)\b/i.exec(rest));
+    const payMatch = hourPay || dayPay;
+    if (payMatch) {
+        payType = hourPay ? "hour" : "day";
+        rate = Number(payMatch[1]) || undefined;
+        rest = rest.replace(payMatch[0], " ");
+        if (rate) {
+            const ot = /加班\s*(\d+(?:\.\d+)?)\s*(?:小时|h)?\s*[x×*]?\s*(\d+(?:\.\d+)?)?/i.exec(rest);
+            if (ot && payType === "hour") {
+                overtimeStart = Number(ot[1]) || undefined;
+                if (ot[2]) overtimeMultiplier = Number(ot[2]) || undefined;
+                rest = rest.replace(ot[0], " ");
+            }
+        } else {
+            payType = undefined;
+        }
+    }
     const tags: string[] = [];
     rest = rest.replace(/(^|\s)#([\p{L}\p{N}_\/-]+)/gu, (_m, pre: string, tag: string) => {
         if (tag && !tags.includes(tag)) tags.push(tag);
@@ -268,6 +299,11 @@ export function parseTaskQuickText(text: string, baseDate: string = todayKey()):
         endTime: clock.time && estimatedMinutes ? undefined : undefined,
         recur,
         tags: tags.length ? tags : undefined,
+        isWorkTask: rate ? true : undefined,
+        paymentType: rate ? payType : undefined,
+        rate,
+        overtimeStart,
+        overtimeMultiplier,
     };
 }
 

@@ -29,7 +29,8 @@ import {
 } from "../store";
 import {bucketTasksByDue, taskSubtaskProgress} from "../stats";
 import {openListDialog, openProjectManagerDialog, openTaskDialog} from "../dialogs";
-import {addDays, daysLabel, todayKey} from "../dates";
+import {addDays, daysLabel, todayKey, yearMonthOf} from "../dates";
+import {calculateTaskEarnings, collectMonthWorkEarnings, expectedTaskEarnings, taskHasBilling} from "../task-pay";
 import {barHTML, emptyState, escapeHTML} from "../ui-common";
 import {Task, TaskStatus} from "../types";
 import {renderMdTasksView} from "./md-tasks";
@@ -211,6 +212,11 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
             endTime,
             estimatedMinutes: est,
             projectId,
+            isWorkTask: parsed.isWorkTask,
+            paymentType: parsed.paymentType,
+            rate: parsed.rate,
+            overtimeStart: parsed.overtimeStart,
+            overtimeMultiplier: parsed.overtimeMultiplier,
         });
         input.value = "";
         renderTasks(ctx, mode);
@@ -321,6 +327,26 @@ function renderBuckets(rows: Task[], mode: TasksMode): string {
     return `<div class="syfe-pl__buckets">${html}${doneHtml}</div>`;
 }
 
+function fmtPay(amount: number): string {
+    return `¥${Math.round(amount).toLocaleString("zh-CN")}`;
+}
+
+function taskPayBadge(t: Task): string {
+    if (!taskHasBilling(t)) return "";
+    const logs = getTimeLogs();
+    const logSeconds = logs.filter(l => l.taskId === t.id).reduce((s, l) => s + (l.duration || 0), 0);
+    const typeLabel = t.paymentType === "day" ? "日薪" : "时薪";
+    const rateLabel = `${typeLabel} ${fmtPay(t.rate || 0)}${t.paymentType === "day" ? "/天" : "/小时"}`;
+    if (t.status === "done") {
+        const amount = calculateTaskEarnings(t, logSeconds);
+        if (amount <= 0) return "";
+        return `<span class="syfe-pl__metaitem syfe-pl__pay" title="工作计费收入（${escapeHTML(rateLabel)}）">💰 ${escapeHTML(fmtPay(amount))}</span>`;
+    }
+    const expected = expectedTaskEarnings(t, logSeconds);
+    if (expected <= 0) return "";
+    return `<span class="syfe-pl__metaitem syfe-pl__pay" title="预计工作收入（${escapeHTML(rateLabel)}）">💰 预计 ${escapeHTML(fmtPay(expected))}</span>`;
+}
+
 function taskCardHTML(t: Task, mode: TasksMode): string {
     const today = todayKey();
     const sub = taskSubtaskProgress(t);
@@ -346,6 +372,7 @@ function taskCardHTML(t: Task, mode: TasksMode): string {
                 ${t.recur ? `<span class="syfe-pl__metaitem" title="重复任务">↻</span>` : ""}
                 ${timing ? `<span class="syfe-pl__timing">⏱ 计时中 ${escapeHTML(fmtDuration((Date.now() - (active?.startedAt || Date.now())) / 1000))}</span>` : spent ? `<span class="syfe-pl__metaitem" title="已投入时长">⏱ ${escapeHTML(spent)}</span>` : ""}
                 ${t.goalId ? `<span class="syfe-pl__metaitem" title="已关联目标">🎯</span>` : ""}
+                ${taskPayBadge(t)}
             </div>
             ${t.note ? `<div class="syfe-pl__cardnote">${escapeHTML(t.note)}</div>` : ""}
             ${sub.total && mode === "tasks" ? `<div class="syfe-pl__sublist">${(t.subtasks || []).map(s =>
@@ -430,6 +457,7 @@ function boardCardHTML(t: Task, cols: {key: TaskStatus; label: string}[]): strin
             ${slotText ? `<span class="syfe-pl__tone syfe-pl__tone--slot">🕒 ${escapeHTML(slotText)}</span>` : ""}
             ${proj ? `<span class="syfe-pl__projbadge" style="--proj:${escapeHTML(proj.color)}">${escapeHTML(proj.icon)} ${escapeHTML(proj.name)}</span>` : ""}
             ${t.priority >= 2 ? `<span class="syfe-pl__pri syfe-pl__pri--${t.priority}">${t.priority === 3 ? "高" : "中"}</span>` : ""}
+            ${taskPayBadge(t)}
         </div>
         <div class="syfe-pl__boardacts">${others}
             <span class="syfe-pl__cardact${timing ? " is-active" : " syfe-pl__timerbtn"}" data-act="timer" title="${timing ? "停止计时" : "开始计时"}">${timing ? "⏹" : "▶"}</span>
@@ -486,7 +514,21 @@ function renderTaskAnalytics(rows: Task[]): string {
             <button class="syfe-pl__cardact syfe-pl__danger" data-log-del="${escapeHTML(l.id)}" title="删除时间日志">🗑</button>
         </div>`;
     }).join("");
+    const monthWork = collectMonthWorkEarnings(getTasks(), getTimeLogs(), yearMonthOf(todayKey()));
+    const hasBilling = getTasks().some(taskHasBilling);
+    const workRows = monthWork.rows.slice(0, 8).map(r => `<div class="syfe-pl__logrow">
+        <span class="syfe-pl__small">${escapeHTML(r.date)}</span>
+        <b class="fn__flex-1">${escapeHTML(r.title)}</b>
+        <span class="syfe-pl__small">${r.paymentType === "day" ? "按天" : `按小时 ${r.hours}h`}</span>
+        <span class="syfe-pl__pay">${escapeHTML(fmtPay(r.amount))}</span>
+    </div>`).join("");
+    const workPanel = hasBilling ? `<div class="syfe-pl__analogs syfe-pl__paypanel">
+        <div class="syfe-pl__panelhead">工作计费收入 <span class="syfe-pl__small">本月已完成 ${monthWork.doneCount} 项${monthWork.openCount ? ` · 待完成 ${monthWork.openCount} 项预计 ${escapeHTML(fmtPay(monthWork.expectedOpen))}` : ""}</span></div>
+        <div class="syfe-pl__paytotal"><span>本月工作收入</span><b>${escapeHTML(fmtPay(monthWork.total))}</b><span class="syfe-pl__small">只统计勾选「工作计费」且已完成的任务</span></div>
+        ${workRows ? `<div class="syfe-pl__loglist">${workRows}</div>` : `<div class="syfe-pl__hintline syfe-pl__hintline--tiny">本月还没有已完成的工作计费任务</div>`}
+    </div>` : "";
     return `<div class="syfe-pl__analytics">
+        ${workPanel}
         <div class="syfe-pl__anasummary">
             <div class="syfe-pl__panelhead">项目进度 <span class="syfe-pl__small">${groups.length} 个项目</span></div>
             <div class="syfe-pl__anagrid">${cards}</div>
