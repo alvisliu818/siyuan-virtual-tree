@@ -5,14 +5,31 @@
 // textLayer 文本层：选中文本后弹浮条，直接查词 / 加入生词本 / AI 翻译 / 复制。
 // 页面按可视区域懒渲染，缩放后只重绘附近页面，避免长文档一次占满内存。
 import {Dialog, showMessage} from "siyuan";
+import {PDFDocument} from "pdf-lib";
 import {PLUGIN_NAME} from "../constants";
-import {readBinaryFile} from "../api/file";
+import {readBinaryFile, writeBinaryFile} from "../api/file";
 import {openDictDialog} from "../components/dict-dialog";
 import {addWordbookEntry, findWordbookEntry} from "./wordbook";
 import {chatCompletion} from "../api/ai";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {buildPdfCitation, normalizePdfCitationFormat, type PdfCitationFormat} from "./pdf-studio";
 import {insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
+import {
+    addAnnotationToPdf,
+    createPdfAnnotation,
+    hexToRgb,
+    normalizePdfRect,
+    readPdfAnnotations,
+    rectFromPoints,
+    removeAnnotationFromPdf,
+    rgbaCss,
+    rgbToHex,
+    savePdfDocument,
+    updateAnnotationInPdf,
+    type PdfAnnotation,
+    type PdfAnnotationType,
+    type PdfRectTuple,
+} from "./pdf-annotations";
 
 export interface PdfViewerState {
     page: number;
@@ -47,6 +64,8 @@ interface PageSlot {
     shell: HTMLElement;
     canvas: HTMLCanvasElement;
     textLayer: HTMLElement;
+    annotLayer: HTMLElement;
+    viewport?: any;
     baseWidth: number;
     baseHeight: number;
     token: number;
@@ -54,6 +73,29 @@ interface PageSlot {
     rendering: boolean;
     task?: any;
     errorEl?: HTMLElement;
+}
+
+type PdfTool = "select" | PdfAnnotationType;
+
+const DRAW_TOOLS = new Set<PdfTool>(["ink", "note", "freetext", "square", "circle", "line"]);
+const TEXT_MARK_TOOLS = new Set<PdfTool>(["highlight", "underline"]);
+const TOOL_DEFAULT_COLORS: Record<string, string> = {
+    highlight: "#ffd400",
+    underline: "#2ea8e5",
+    ink: "#e5383b",
+    note: "#ffc933",
+    freetext: "#1f6fd0",
+    square: "#2ea8e5",
+    circle: "#2ea8e5",
+    line: "#2ea8e5",
+};
+
+function isDrawTool(tool: PdfTool): boolean {
+    return DRAW_TOOLS.has(tool);
+}
+
+function isTextMarkTool(tool: PdfTool): boolean {
+    return TEXT_MARK_TOOLS.has(tool);
 }
 
 const BASE_SCALE = 1.25;
@@ -235,6 +277,726 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         }
     };
 
+    // ==================== PDF 标注编辑（office-suite 按功能并入） ====================
+    let pdfLibDoc: PDFDocument | null = null;
+    let pdfLibAvailable = false;
+    let annotations: PdfAnnotation[] = [];
+    let selectedAnnotationId: string | null = null;
+    let currentTool: PdfTool = "select";
+    let currentColor = "#ffd400";
+    let currentWidth = 2;
+    let toolbarEl: HTMLElement | null = null;
+    let statusEl: HTMLElement | null = null;
+    let savingAnnotations = false;
+    let annotEditorEl: HTMLElement | null = null;
+    let activeDraw: {
+        tool: PdfTool;
+        slot: PageSlot;
+        pointerId: number;
+        startX: number;
+        startY: number;
+        lastX: number;
+        lastY: number;
+        points: Array<{x: number; y: number}>;
+    } | null = null;
+
+    const selectedAnnotation = (): PdfAnnotation | null => {
+        if (!selectedAnnotationId) return null;
+        return annotations.find(a => a.id === selectedAnnotationId) || null;
+    };
+
+    const updateToolbarState = (customStatus?: string) => {
+        if (!toolbarEl) return;
+        toolbarEl.querySelectorAll<HTMLElement>("[data-pdf-tool]").forEach(btn => {
+            btn.classList.toggle("is-active", btn.dataset.pdfTool === currentTool);
+        });
+        const editBtn = toolbarEl.querySelector("[data-pdf-action='edit']") as HTMLButtonElement | null;
+        const delBtn = toolbarEl.querySelector("[data-pdf-action='delete']") as HTMLButtonElement | null;
+        const hasSel = !!selectedAnnotation();
+        if (editBtn) editBtn.disabled = !hasSel;
+        if (delBtn) delBtn.disabled = !hasSel;
+        const colorInput = toolbarEl.querySelector("[data-pdf-color]") as HTMLInputElement | null;
+        if (colorInput && colorInput.value.toLowerCase() !== currentColor.toLowerCase()) colorInput.value = currentColor;
+        const widthSelect = toolbarEl.querySelector("[data-pdf-width]") as HTMLSelectElement | null;
+        if (widthSelect) widthSelect.value = String(currentWidth);
+        if (statusEl) {
+            if (customStatus) {
+                statusEl.textContent = customStatus;
+            } else if (!pdfLibAvailable) {
+                statusEl.textContent = "只读预览（PDF 写入不可用）";
+            } else if (savingAnnotations) {
+                statusEl.textContent = "正在保存…";
+            } else {
+                statusEl.textContent = annotations.length ? `${annotations.length} 条标注` : "未保存修改";
+            }
+        }
+    };
+
+    const closeAnnotEditor = () => {
+        if (annotEditorEl) {
+            annotEditorEl.remove();
+            annotEditorEl = null;
+        }
+    };
+
+    const openAnnotEditor = (
+        anchor: {left: number; top: number; bottom: number},
+        initial: string,
+        placeholder: string,
+        onSave: (value: string) => void,
+    ) => {
+        closeAnnotEditor();
+        const panel = document.createElement("div");
+        panel.className = "syfe-pdf-annot-editor";
+        panel.innerHTML = `<textarea class="b3-text-field syfe-pdf-annot-editor__input" placeholder="${escapeHTML(placeholder)}"></textarea>
+            <div class="syfe-pdf-annot-editor__foot">
+                <button class="b3-button b3-button--outline" data-editor-cancel>取消</button>
+                <button class="b3-button" data-editor-save>确定</button>
+            </div>`;
+        document.body.appendChild(panel);
+        annotEditorEl = panel;
+        const textarea = panel.querySelector("textarea") as HTMLTextAreaElement;
+        textarea.value = initial || "";
+        const left = clamp(anchor.left, 8, Math.max(8, window.innerWidth - 280));
+        let top = anchor.bottom + 6;
+        if (top > window.innerHeight - 190) top = Math.max(8, anchor.top - 176);
+        panel.style.left = `${Math.round(left)}px`;
+        panel.style.top = `${Math.round(top)}px`;
+        const commit = () => {
+            const value = textarea.value.trim();
+            if (!value) {
+                showMessage("批注文字不能为空", 1800, "error");
+                textarea.focus();
+                return;
+            }
+            closeAnnotEditor();
+            onSave(value);
+        };
+        panel.addEventListener("mousedown", e => e.stopPropagation());
+        panel.addEventListener("pointerdown", e => e.stopPropagation());
+        panel.querySelector("[data-editor-cancel]")?.addEventListener("click", closeAnnotEditor);
+        panel.querySelector("[data-editor-save]")?.addEventListener("click", commit);
+        textarea.addEventListener("keydown", e => {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                closeAnnotEditor();
+            } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                commit();
+            }
+        });
+        window.setTimeout(() => textarea.focus(), 0);
+    };
+
+    const pdfRectToViewportBox = (viewport: any, rect: PdfRectTuple) => {
+        const [llx, lly, urx, ury] = normalizePdfRect(rect);
+        const pts = [
+            viewport.convertToViewportPoint(llx, lly),
+            viewport.convertToViewportPoint(urx, ury),
+            viewport.convertToViewportPoint(llx, ury),
+            viewport.convertToViewportPoint(urx, lly),
+        ];
+        const xs = pts.map(p => Number(p[0]) || 0);
+        const ys = pts.map(p => Number(p[1]) || 0);
+        const left = Math.min(...xs);
+        const top = Math.min(...ys);
+        return {left, top, width: Math.max(1, Math.max(...xs) - left), height: Math.max(1, Math.max(...ys) - top)};
+    };
+
+    const quadToViewportBox = (viewport: any, quad: number[]) => {
+        const xs: number[] = [];
+        const ys: number[] = [];
+        for (let i = 0; i + 1 < quad.length; i += 2) {
+            const p = viewport.convertToViewportPoint(quad[i], quad[i + 1]);
+            xs.push(Number(p[0]) || 0);
+            ys.push(Number(p[1]) || 0);
+        }
+        if (!xs.length) return {left: 0, top: 0, width: 1, height: 1};
+        const left = Math.min(...xs);
+        const top = Math.min(...ys);
+        return {left, top, width: Math.max(1, Math.max(...xs) - left), height: Math.max(1, Math.max(...ys) - top)};
+    };
+
+    const markSelectedElement = (el: HTMLElement, annot: PdfAnnotation) => {
+        el.classList.toggle("is-selected", annot.id === selectedAnnotationId);
+        el.dataset.annotId = annot.id;
+        el.classList.add("syfe-pdf-annot");
+    };
+
+    const renderAnnotationsForSlot = (slot: PageSlot | undefined) => {
+        if (!slot) return;
+        const layer = slot.annotLayer;
+        layer.innerHTML = "";
+        const viewport = slot.viewport;
+        if (!viewport) return;
+        const pageAnnotations = annotations.filter(a => a.pageIndex === slot.index - 1);
+        for (const annot of pageAnnotations) {
+            if (annot.type === "ink") {
+                const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+                svg.setAttribute("class", "syfe-pdf-annot-vector");
+                const paths = annot.paths || [];
+                for (const stroke of paths) {
+                    if (stroke.length < 1) continue;
+                    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+                    poly.setAttribute("points", stroke.map(([x, y]) => {
+                        const p = viewport.convertToViewportPoint(x, y);
+                        return `${Number(p[0]).toFixed(2)},${Number(p[1]).toFixed(2)}`;
+                    }).join(" "));
+                    poly.setAttribute("fill", "none");
+                    poly.setAttribute("stroke", rgbToHex(annot.color));
+                    poly.setAttribute("stroke-width", String(Math.max(0.8, (annot.strokeWidth || 2) * (viewport.scale || 1))));
+                    poly.setAttribute("stroke-linecap", "round");
+                    poly.setAttribute("stroke-linejoin", "round");
+                    poly.setAttribute("opacity", String(annot.opacity ?? 1));
+                    svg.appendChild(poly);
+                }
+                layer.appendChild(svg);
+                const box = pdfRectToViewportBox(viewport, annot.rect);
+                const hit = document.createElement("div");
+                hit.className = "syfe-pdf-annot-hit";
+                markSelectedElement(hit, annot);
+                hit.title = annot.contents || "手绘标注";
+                hit.style.cssText = `position:absolute;left:${box.left}px;top:${box.top}px;width:${Math.max(8, box.width)}px;height:${Math.max(8, box.height)}px;pointer-events:auto;`;
+                layer.appendChild(hit);
+                continue;
+            }
+            if (annot.type === "highlight" || annot.type === "underline") {
+                const group = document.createElement("div");
+                group.className = "syfe-pdf-annot-group";
+                const quad = annot.quadPoints && annot.quadPoints.length >= 8
+                    ? annot.quadPoints
+                    : (() => {
+                        const [llx, lly, urx, ury] = normalizePdfRect(annot.rect);
+                        return [llx, ury, urx, ury, llx, lly, urx, lly];
+                    })();
+                for (let i = 0; i + 7 < quad.length; i += 8) {
+                    const box = quadToViewportBox(viewport, quad.slice(i, i + 8));
+                    const qel = document.createElement("div");
+                    markSelectedElement(qel, annot);
+                    qel.title = annot.contents || (annot.type === "highlight" ? "高亮" : "下划线");
+                    if (annot.type === "highlight") {
+                        qel.classList.add("syfe-pdf-annot--highlight");
+                        qel.style.cssText = `position:absolute;left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px;background:${rgbaCss(annot.color, annot.opacity ?? 0.42)};mix-blend-mode:multiply;border-radius:2px;pointer-events:auto;`;
+                    } else {
+                        qel.classList.add("syfe-pdf-annot--underline");
+                        qel.style.cssText = `position:absolute;left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px;border-bottom:${Math.max(1.5, (annot.strokeWidth || 1.5) * (viewport.scale || 1))}px solid ${rgbToHex(annot.color)};box-sizing:border-box;pointer-events:auto;`;
+                    }
+                    group.appendChild(qel);
+                }
+                layer.appendChild(group);
+                continue;
+            }
+            if (annot.type === "note") {
+                const box = pdfRectToViewportBox(viewport, annot.rect);
+                const el = document.createElement("div");
+                markSelectedElement(el, annot);
+                el.classList.add("syfe-pdf-annot--note");
+                el.title = annot.contents || "便签";
+                const w = Math.max(20, Math.min(34, box.width));
+                const h = Math.max(20, Math.min(34, box.height));
+                el.style.cssText = `position:absolute;left:${box.left}px;top:${box.top}px;width:${w}px;height:${h}px;background:${rgbToHex(annot.color)};border:1px solid rgba(0,0,0,.35);border-radius:4px;box-shadow:0 1px 3px rgba(0,0,0,.3);display:flex;align-items:center;justify-content:center;font-size:13px;line-height:1;cursor:pointer;pointer-events:auto;user-select:none;`;
+                el.textContent = "📝";
+                layer.appendChild(el);
+                continue;
+            }
+            if (annot.type === "freetext") {
+                const box = pdfRectToViewportBox(viewport, annot.rect);
+                const el = document.createElement("div");
+                markSelectedElement(el, annot);
+                el.classList.add("syfe-pdf-annot--freetext");
+                el.title = annot.contents || "文本";
+                const fontSize = Math.max(9, (annot.fontSize || 12) * (viewport.scale || 1));
+                el.style.cssText = `position:absolute;left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px;color:${rgbToHex(annot.color)};font-size:${fontSize}px;line-height:1.25;white-space:pre-wrap;word-break:break-word;overflow:hidden;background:rgba(255,255,255,.82);border:1px solid ${rgbToHex(annot.color)};border-radius:2px;padding:1px 3px;box-sizing:border-box;cursor:pointer;pointer-events:auto;`;
+                el.textContent = annot.contents || "";
+                layer.appendChild(el);
+                continue;
+            }
+            // square / circle / line 矢量形状
+            const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+            svg.setAttribute("class", "syfe-pdf-annot-vector");
+            const stroke = rgbToHex(annot.color);
+            const sw = Math.max(0.8, (annot.strokeWidth || 2) * (viewport.scale || 1));
+            let hitBox: {left: number; top: number; width: number; height: number};
+            if (annot.type === "line") {
+                const lp = annot.linePoints || [annot.rect[0], annot.rect[1], annot.rect[2], annot.rect[3]];
+                const p1 = viewport.convertToViewportPoint(lp[0], lp[1]);
+                const p2 = viewport.convertToViewportPoint(lp[2], lp[3]);
+                const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+                line.setAttribute("x1", String(p1[0]));
+                line.setAttribute("y1", String(p1[1]));
+                line.setAttribute("x2", String(p2[0]));
+                line.setAttribute("y2", String(p2[1]));
+                line.setAttribute("stroke", stroke);
+                line.setAttribute("stroke-width", String(sw));
+                line.setAttribute("stroke-linecap", "round");
+                svg.appendChild(line);
+                const minX = Math.min(Number(p1[0]), Number(p2[0]));
+                const minY = Math.min(Number(p1[1]), Number(p2[1]));
+                hitBox = {
+                    left: minX - 5,
+                    top: minY - 5,
+                    width: Math.abs(Number(p2[0]) - Number(p1[0])) + 10,
+                    height: Math.abs(Number(p2[1]) - Number(p1[1])) + 10,
+                };
+            } else {
+                const box = pdfRectToViewportBox(viewport, annot.rect);
+                if (annot.type === "square") {
+                    const rectEl = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+                    rectEl.setAttribute("x", String(box.left));
+                    rectEl.setAttribute("y", String(box.top));
+                    rectEl.setAttribute("width", String(box.width));
+                    rectEl.setAttribute("height", String(box.height));
+                    rectEl.setAttribute("fill", "none");
+                    rectEl.setAttribute("stroke", stroke);
+                    rectEl.setAttribute("stroke-width", String(sw));
+                    svg.appendChild(rectEl);
+                } else {
+                    const ellipse = document.createElementNS("http://www.w3.org/2000/svg", "ellipse");
+                    ellipse.setAttribute("cx", String(box.left + box.width / 2));
+                    ellipse.setAttribute("cy", String(box.top + box.height / 2));
+                    ellipse.setAttribute("rx", String(box.width / 2));
+                    ellipse.setAttribute("ry", String(box.height / 2));
+                    ellipse.setAttribute("fill", "none");
+                    ellipse.setAttribute("stroke", stroke);
+                    ellipse.setAttribute("stroke-width", String(sw));
+                    svg.appendChild(ellipse);
+                }
+                hitBox = box;
+            }
+            layer.appendChild(svg);
+            const hit = document.createElement("div");
+            hit.className = "syfe-pdf-annot-hit";
+            markSelectedElement(hit, annot);
+            hit.title = annot.contents || ({square: "矩形", circle: "椭圆", line: "直线"} as Record<string, string>)[annot.type] || "形状";
+            hit.style.cssText = `position:absolute;left:${hitBox.left}px;top:${hitBox.top}px;width:${Math.max(8, hitBox.width)}px;height:${Math.max(8, hitBox.height)}px;pointer-events:auto;`;
+            layer.appendChild(hit);
+        }
+    };
+
+    const refreshOverlayForPage = (pageIndex: number) => {
+        renderAnnotationsForSlot(slots[pageIndex]);
+    };
+
+    const refreshAllOverlays = () => {
+        for (const slot of slots) renderAnnotationsForSlot(slot);
+    };
+
+    const pushAnnotation = (annot: PdfAnnotation, message?: string) => {
+        if (pdfLibAvailable && pdfLibDoc) {
+            try {
+                addAnnotationToPdf(pdfLibDoc, annot);
+            } catch (err: any) {
+                showMessage(`标注写入 PDF 文档失败：${err?.message || String(err)}`, 2600, "error");
+            }
+        }
+        annotations.push(annot);
+        selectedAnnotationId = annot.id;
+        refreshOverlayForPage(annot.pageIndex);
+        updateToolbarState();
+        if (message) showMessage(message, 1600, "info");
+    };
+
+    const deleteSelectedAnnotation = () => {
+        const annot = selectedAnnotation();
+        if (!annot) return;
+        if (pdfLibAvailable && pdfLibDoc) {
+            try {
+                removeAnnotationFromPdf(pdfLibDoc, annot);
+            } catch { /* ignore */ }
+        }
+        annotations = annotations.filter(a => a.id !== annot.id);
+        selectedAnnotationId = null;
+        refreshOverlayForPage(annot.pageIndex);
+        updateToolbarState();
+        showMessage("已删除标注，点击「保存到 PDF」写回文件", 2000, "info");
+    };
+
+    const editSelectedAnnotation = () => {
+        const annot = selectedAnnotation();
+        if (!annot) return;
+        const el = Array.from(pagesEl?.querySelectorAll<HTMLElement>("[data-annot-id]") || [])
+            .find(item => item.dataset.annotId === annot.id) || null;
+        const r = el?.getBoundingClientRect();
+        const anchor = r
+            ? {left: r.left, top: r.top, bottom: r.bottom}
+            : {left: window.innerWidth / 2 - 120, top: 140, bottom: 140};
+        openAnnotEditor(anchor, annot.contents || "", "输入批注文字…", value => {
+            annot.contents = value;
+            if (pdfLibAvailable && pdfLibDoc) {
+                try {
+                    updateAnnotationInPdf(pdfLibDoc, annot);
+                } catch { /* ignore */ }
+            }
+            refreshOverlayForPage(annot.pageIndex);
+            updateToolbarState();
+        });
+    };
+
+    const saveAnnotations = async () => {
+        if (savingAnnotations) return;
+        if (!pdfLibAvailable || !pdfLibDoc) {
+            showMessage("当前 PDF 无法写入标注（可能已加密或损坏）", 2600, "error");
+            return;
+        }
+        savingAnnotations = true;
+        updateToolbarState("正在保存…");
+        try {
+            const bytes = await savePdfDocument(pdfLibDoc);
+            await writeBinaryFile(path, bytes);
+            updateToolbarState(`已保存 ${annotations.length} 条标注`);
+            showMessage(`已保存 ${annotations.length} 条 PDF 标注`, 2200, "info");
+        } catch (err: any) {
+            updateToolbarState("保存失败");
+            showMessage(`保存 PDF 失败：${err?.message || String(err)}`, 3000, "error");
+        } finally {
+            savingAnnotations = false;
+        }
+    };
+
+    const createTextMarkFromRange = (
+        type: "highlight" | "underline",
+        range: Range,
+        slot: PageSlot,
+        colorHex = currentColor,
+    ): boolean => {
+        const viewport = slot.viewport;
+        if (!viewport) return false;
+        const shellRect = slot.shell.getBoundingClientRect();
+        const quadPoints: number[] = [];
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        const addPoint = (p: number[]) => {
+            const x = Number(p[0]) || 0;
+            const y = Number(p[1]) || 0;
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+        };
+        const rects = Array.from(range.getClientRects()).filter(r => r.width > 1 && r.height > 1);
+        for (const r of rects) {
+            const left = Math.max(r.left, shellRect.left);
+            const right = Math.min(r.right, shellRect.right);
+            const top = Math.max(r.top, shellRect.top);
+            const bottom = Math.min(r.bottom, shellRect.bottom);
+            if (right - left < 1 || bottom - top < 1) continue;
+            const lx = left - shellRect.left;
+            const rx = right - shellRect.left;
+            const ty = top - shellRect.top;
+            const by = bottom - shellRect.top;
+            const ul = viewport.convertToPdfPoint(lx, ty);
+            const ur = viewport.convertToPdfPoint(rx, ty);
+            const ll = viewport.convertToPdfPoint(lx, by);
+            const lr = viewport.convertToPdfPoint(rx, by);
+            quadPoints.push(ul[0], ul[1], ur[0], ur[1], ll[0], ll[1], lr[0], lr[1]);
+            addPoint(ul);
+            addPoint(ur);
+            addPoint(ll);
+            addPoint(lr);
+        }
+        if (!quadPoints.length) return false;
+        const text = range.toString().replace(/\s+/g, " ").trim().slice(0, 1500);
+        const annot = createPdfAnnotation({
+            type,
+            pageIndex: slot.index - 1,
+            rect: [minX, minY, maxX, maxY],
+            color: hexToRgb(colorHex),
+            opacity: type === "highlight" ? 0.42 : 1,
+            contents: text,
+            quadPoints,
+            strokeWidth: 1.5,
+        });
+        pushAnnotation(annot, type === "highlight" ? "已添加高亮标注" : "已添加下划线标注");
+        return true;
+    };
+
+    const setTool = (tool: PdfTool) => {
+        currentTool = tool;
+        if (tool === "select") {
+            // 保留当前选中项，便于直接编辑/删除
+        } else {
+            selectedAnnotationId = null;
+            hideSelectionBar();
+            try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+        }
+        if (TOOL_DEFAULT_COLORS[tool] && tool !== "select") {
+            const isOldDefault = Object.values(TOOL_DEFAULT_COLORS).includes(currentColor.toLowerCase());
+            if (isOldDefault) currentColor = TOOL_DEFAULT_COLORS[tool];
+        }
+        for (const slot of slots) {
+            slot.annotLayer.classList.toggle("is-draw", isDrawTool(tool));
+            slot.shell.classList.toggle("syfe-pdf-text-tool", isTextMarkTool(tool));
+            slot.annotLayer.classList.toggle("is-select-tool", tool === "select");
+        }
+        refreshAllOverlays();
+        updateToolbarState();
+    };
+
+    const bindPdfToolbar = () => {
+        if (!toolbarEl) return;
+        toolbarEl.addEventListener("click", (e: MouseEvent) => {
+            const target = e.target as HTMLElement | null;
+            const toolBtn = target?.closest("[data-pdf-tool]") as HTMLElement | null;
+            if (toolBtn?.dataset.pdfTool) {
+                setTool(toolBtn.dataset.pdfTool as PdfTool);
+                return;
+            }
+            const actBtn = target?.closest("[data-pdf-action]") as HTMLElement | null;
+            if (!actBtn) return;
+            const act = actBtn.dataset.pdfAction;
+            if (act === "edit") editSelectedAnnotation();
+            else if (act === "delete") deleteSelectedAnnotation();
+            else if (act === "save") void saveAnnotations();
+        });
+        toolbarEl.addEventListener("input", (e: Event) => {
+            const target = e.target as HTMLInputElement | HTMLSelectElement | null;
+            if (target?.matches?.("[data-pdf-color]")) {
+                currentColor = (target as HTMLInputElement).value || currentColor;
+            } else if (target?.matches?.("[data-pdf-width]")) {
+                currentWidth = Math.max(0.5, Number((target as HTMLSelectElement).value) || 2);
+            }
+        });
+        updateToolbarState();
+    };
+
+    const onPagesOverlayClick = (e: MouseEvent) => {
+        if (currentTool !== "select") return;
+        const target = e.target as HTMLElement | null;
+        const hit = target?.closest("[data-annot-id]") as HTMLElement | null;
+        if (!hit) return;
+        const id = hit.dataset.annotId || "";
+        if (!annotations.some(a => a.id === id)) return;
+        selectedAnnotationId = selectedAnnotationId === id ? null : id;
+        refreshAllOverlays();
+        updateToolbarState();
+    };
+
+    const finishDraw = (clientX: number, clientY: number) => {
+        const draw = activeDraw;
+        activeDraw = null;
+        if (!draw) return;
+        const {slot, tool} = draw;
+        const viewport = slot.viewport;
+        const preview = slot.annotLayer.querySelector(".syfe-pdf-draw-preview");
+        preview?.remove();
+        if (!viewport) return;
+        const shellRect = slot.shell.getBoundingClientRect();
+        const endX = clamp(clientX - shellRect.left, 0, shellRect.width);
+        const endY = clamp(clientY - shellRect.top, 0, shellRect.height);
+        const startX = draw.startX;
+        const startY = draw.startY;
+        const moveDist = Math.hypot(endX - startX, endY - startY);
+
+        if (tool === "note") {
+            const p = viewport.convertToPdfPoint(startX, startY);
+            const anchor = {left: shellRect.left + startX, top: shellRect.top + startY, bottom: shellRect.top + startY};
+            openAnnotEditor(anchor, "", "输入便签内容…", value => {
+                const annot = createPdfAnnotation({
+                    type: "note",
+                    pageIndex: slot.index - 1,
+                    rect: [p[0] - 12, p[1] - 12, p[0] + 12, p[1] + 12],
+                    color: hexToRgb(currentColor),
+                    contents: value,
+                });
+                pushAnnotation(annot, "已添加便签");
+            });
+            return;
+        }
+
+        if (tool === "freetext") {
+            const left = Math.min(startX, endX);
+            const right = Math.max(startX, endX);
+            const top = Math.min(startY, endY);
+            const bottom = Math.max(startY, endY);
+            const boxW = Math.max(120, right - left);
+            const boxH = Math.max(28, bottom - top);
+            const lx = moveDist < 5 ? startX : left;
+            const ty = moveDist < 5 ? startY : top;
+            const p1 = viewport.convertToPdfPoint(lx, ty);
+            const p2 = viewport.convertToPdfPoint(lx + boxW, ty + boxH);
+            const anchor = {left: shellRect.left + lx, top: shellRect.top + ty, bottom: shellRect.top + ty + boxH};
+            openAnnotEditor(anchor, "", "输入文本框内容…", value => {
+                const annot = createPdfAnnotation({
+                    type: "freetext",
+                    pageIndex: slot.index - 1,
+                    rect: rectFromPoints([[p1[0], p1[1]], [p2[0], p2[1]]]),
+                    color: hexToRgb(currentColor),
+                    contents: value,
+                    fontSize: 12,
+                });
+                pushAnnotation(annot, "已添加文本框");
+            });
+            return;
+        }
+
+        if (tool === "ink") {
+            if (draw.points.length < 2) return;
+            const pdfPoints = draw.points.map(pt => {
+                const p = viewport.convertToPdfPoint(pt.x, pt.y);
+                return [Number(p[0]) || 0, Number(p[1]) || 0] as [number, number];
+            });
+            const annot = createPdfAnnotation({
+                type: "ink",
+                pageIndex: slot.index - 1,
+                rect: rectFromPoints(pdfPoints),
+                color: hexToRgb(currentColor),
+                opacity: 1,
+                contents: "",
+                paths: [pdfPoints],
+                strokeWidth: currentWidth,
+            });
+            pushAnnotation(annot, "已添加手绘标注");
+            return;
+        }
+
+        if (tool === "line") {
+            if (moveDist < 3) return;
+            const p1 = viewport.convertToPdfPoint(startX, startY);
+            const p2 = viewport.convertToPdfPoint(endX, endY);
+            const pt1: [number, number] = [Number(p1[0]) || 0, Number(p1[1]) || 0];
+            const pt2: [number, number] = [Number(p2[0]) || 0, Number(p2[1]) || 0];
+            const annot = createPdfAnnotation({
+                type: "line",
+                pageIndex: slot.index - 1,
+                rect: rectFromPoints([pt1, pt2]),
+                color: hexToRgb(currentColor),
+                opacity: 1,
+                strokeWidth: currentWidth,
+                linePoints: [pt1[0], pt1[1], pt2[0], pt2[1]],
+            });
+            pushAnnotation(annot, "已添加直线标注");
+            return;
+        }
+
+        if (tool === "square" || tool === "circle") {
+            if (moveDist < 4) return;
+            const p1 = viewport.convertToPdfPoint(Math.min(startX, endX), Math.min(startY, endY));
+            const p2 = viewport.convertToPdfPoint(Math.max(startX, endX), Math.max(startY, endY));
+            const annot = createPdfAnnotation({
+                type: tool,
+                pageIndex: slot.index - 1,
+                rect: rectFromPoints([
+                    [Number(p1[0]) || 0, Number(p1[1]) || 0],
+                    [Number(p2[0]) || 0, Number(p2[1]) || 0],
+                ]),
+                color: hexToRgb(currentColor),
+                opacity: 1,
+                strokeWidth: currentWidth,
+            });
+            pushAnnotation(annot, tool === "square" ? "已添加矩形标注" : "已添加椭圆标注");
+        }
+    };
+
+    const updateDrawPreview = (draw: NonNullable<typeof activeDraw>) => {
+        const {slot, tool} = draw;
+        const layer = slot.annotLayer;
+        let preview = layer.querySelector(".syfe-pdf-draw-preview") as HTMLElement | SVGSVGElement | null;
+        if (tool === "ink") {
+            if (!preview) {
+                const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+                svg.setAttribute("class", "syfe-pdf-draw-preview syfe-pdf-annot-vector");
+                const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+                poly.setAttribute("fill", "none");
+                poly.setAttribute("stroke", currentColor);
+                poly.setAttribute("stroke-width", String(Math.max(1, currentWidth)));
+                poly.setAttribute("stroke-linecap", "round");
+                poly.setAttribute("stroke-linejoin", "round");
+                svg.appendChild(poly);
+                layer.appendChild(svg);
+                preview = svg;
+            }
+            const poly = preview.querySelector("polyline");
+            poly?.setAttribute("points", draw.points.map(pt => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(" "));
+            return;
+        }
+        if (tool === "square" || tool === "circle" || tool === "freetext") {
+            if (!preview) {
+                preview = document.createElement("div");
+                preview.className = "syfe-pdf-draw-preview";
+                layer.appendChild(preview);
+            }
+            const left = Math.min(draw.startX, draw.lastX);
+            const top = Math.min(draw.startY, draw.lastY);
+            const width = Math.max(1, Math.abs(draw.lastX - draw.startX));
+            const height = Math.max(1, Math.abs(draw.lastY - draw.startY));
+            const radius = tool === "circle" ? "50%" : "2px";
+            preview.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;border:1.5px dashed ${currentColor};border-radius:${radius};pointer-events:none;box-sizing:border-box;`;
+            return;
+        }
+        if (tool === "line") {
+            if (!preview) {
+                const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+                svg.setAttribute("class", "syfe-pdf-draw-preview syfe-pdf-annot-vector");
+                const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+                line.setAttribute("stroke", currentColor);
+                line.setAttribute("stroke-width", String(Math.max(1, currentWidth)));
+                line.setAttribute("stroke-linecap", "round");
+                svg.appendChild(line);
+                layer.appendChild(svg);
+                preview = svg;
+            }
+            const line = preview.querySelector("line");
+            line?.setAttribute("x1", String(draw.startX));
+            line?.setAttribute("y1", String(draw.startY));
+            line?.setAttribute("x2", String(draw.lastX));
+            line?.setAttribute("y2", String(draw.lastY));
+        }
+    };
+
+    const onPagesPointerDown = (e: PointerEvent) => {
+        if (e.button !== 0 || !pagesEl || !isDrawTool(currentTool)) return;
+        const target = e.target as HTMLElement | null;
+        const pageEl = target?.closest(".syfe-pdf-page") as HTMLElement | null;
+        if (!pageEl) return;
+        const slot = slots.find(s => s.shell === pageEl);
+        if (!slot || !slot.viewport) return;
+        const rect = slot.shell.getBoundingClientRect();
+        const x = clamp(e.clientX - rect.left, 0, rect.width);
+        const y = clamp(e.clientY - rect.top, 0, rect.height);
+        e.preventDefault();
+        hideSelectionBar();
+        try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+        activeDraw = {
+            tool: currentTool,
+            slot,
+            pointerId: e.pointerId,
+            startX: x,
+            startY: y,
+            lastX: x,
+            lastY: y,
+            points: [{x, y}],
+        };
+        try { slot.annotLayer.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+        updateDrawPreview(activeDraw);
+    };
+
+    const onDocPointerMove = (e: PointerEvent) => {
+        const draw = activeDraw;
+        if (!draw || e.pointerId !== draw.pointerId) return;
+        const rect = draw.slot.shell.getBoundingClientRect();
+        const x = clamp(e.clientX - rect.left, 0, rect.width);
+        const y = clamp(e.clientY - rect.top, 0, rect.height);
+        draw.lastX = x;
+        draw.lastY = y;
+        if (draw.tool === "ink") {
+            const last = draw.points[draw.points.length - 1];
+            if (!last || Math.hypot(x - last.x, y - last.y) >= 1.2) draw.points.push({x, y});
+        }
+        updateDrawPreview(draw);
+    };
+
+    const onDocPointerUp = (e: PointerEvent) => {
+        const draw = activeDraw;
+        if (!draw || e.pointerId !== draw.pointerId) return;
+        finishDraw(e.clientX, e.clientY);
+    };
+
+    document.addEventListener("pointermove", onDocPointerMove, true);
+    document.addEventListener("pointerup", onDocPointerUp, true);
+    document.addEventListener("pointercancel", onDocPointerUp, true);
+
     const onDocMouseDown = (e: MouseEvent) => {
         const target = e.target as Node | null;
         if (selectionBar && target && selectionBar.contains(target)) return;
@@ -245,6 +1007,14 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     const cleanupDoc = () => {
         lastSelection = {page: state.page || 1, text: ""};
         hideSelectionBar();
+        closeAnnotEditor();
+        activeDraw = null;
+        pdfLibDoc = null;
+        pdfLibAvailable = false;
+        annotations = [];
+        selectedAnnotationId = null;
+        toolbarEl = null;
+        statusEl = null;
         clearRevealTimers();
         clearPdfTextHighlight();
         if (scrollTimer) {
@@ -368,10 +1138,12 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             });
             await textTask.promise;
             if (slot.token !== pageToken || destroyed) return;
+            slot.viewport = viewport;
             slot.renderedZoom = state.zoom;
             slot.errorEl?.remove();
             slot.errorEl = undefined;
             slot.shell.classList.remove("is-error");
+            renderAnnotationsForSlot(slot);
         } catch (err: any) {
             if (slot.token !== pageToken || destroyed) return;
             if (err?.name === "RenderingCancelledException") return;
@@ -435,6 +1207,8 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 ${word ? `<button class="b3-button b3-button--text" data-sel-act="lookup">查词</button>` : ""}
                 <button class="b3-button b3-button--text" data-sel-act="translate">AI 翻译</button>
                 ${canWordbook ? `<button class="b3-button b3-button--text" data-sel-act="wordbook">${word ? "生词本" : "加入生词本"}</button>` : ""}
+                <button class="b3-button b3-button--text" data-sel-act="highlight" title="用当前颜色高亮选中文本并写入 PDF 标注">高亮</button>
+                <button class="b3-button b3-button--text" data-sel-act="underline" title="给选中文本加下划线并写入 PDF 标注">下划线</button>
                 <select class="b3-select syfe-pdfview-selbar__format" data-sel-format title="引用格式">
                     <option value="link" ${citationFormat === "link" ? "selected" : ""}>引用链接</option>
                     <option value="quote" ${citationFormat === "quote" ? "selected" : ""}>引用块</option>
@@ -480,6 +1254,25 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                     showMessage(added ? `已加入生词本「${added.word}」` : "加入生词本失败", 2200, added ? "info" : "error");
                 }
                 hideSelectionBar();
+            } else if (act === "highlight" || act === "underline") {
+                const sel = window.getSelection();
+                if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+                    showMessage("请先选中 PDF 文本", 1800, "error");
+                    return;
+                }
+                const range = sel.getRangeAt(0);
+                const containerNode = range.commonAncestorContainer;
+                const el = containerNode.nodeType === 3 ? containerNode.parentElement : containerNode as HTMLElement;
+                const pageEl = el?.closest?.(".syfe-pdf-page") as HTMLElement | null;
+                const slot = slots.find(s => s.shell === pageEl);
+                if (!slot || !slot.viewport) {
+                    showMessage("无法定位 PDF 页面", 1800, "error");
+                    return;
+                }
+                if (createTextMarkFromRange(act as "highlight" | "underline", range, slot)) {
+                    hideSelectionBar();
+                    try { sel.removeAllRanges(); } catch { /* ignore */ }
+                }
             } else if (act === "cite-copy") {
                 const snippet = makeCitation(citationFormat);
                 void navigator.clipboard.writeText(snippet).then(
@@ -537,6 +1330,18 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             return;
         }
         const pageEl = el.closest(".syfe-pdf-page") as HTMLElement | null;
+        if (currentTool === "highlight" || currentTool === "underline") {
+            const slot = slots.find(s => s.shell === pageEl);
+            if (slot && createTextMarkFromRange(currentTool, range, slot)) {
+                hideSelectionBar();
+                try { sel.removeAllRanges(); } catch { /* ignore */ }
+            }
+            return;
+        }
+        if (isDrawTool(currentTool)) {
+            hideSelectionBar();
+            return;
+        }
         const pageText = (pageEl?.querySelector(".textLayer")?.textContent || "").replace(/\s+/g, " ").trim();
         let context = text;
         if (pageText) {
@@ -572,6 +1377,8 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             slot.canvas.style.width = `${w}px`;
             slot.canvas.style.height = `${h}px`;
             slot.textLayer.innerHTML = "";
+            slot.annotLayer.innerHTML = "";
+            slot.viewport = undefined;
         }
         emitState();
         ensureVisiblePages();
@@ -603,9 +1410,37 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         pdfDoc = doc;
         const total = doc.numPages || 0;
         state = {page: 1, total, zoom: state.zoom || 1};
-        container.innerHTML = `<div class="syfe-pdfview" tabindex="0"><div class="syfe-pdfview__pages"></div></div>`;
+        container.innerHTML = `<div class="syfe-pdfview-shell">
+            <div class="syfe-pdfview-toolbar" role="toolbar" aria-label="PDF 标注工具">
+                <button class="b3-button b3-button--text is-active" data-pdf-tool="select" title="选择/阅读：点选标注，选中文本弹出查词与引用">选择</button>
+                <button class="b3-button b3-button--text" data-pdf-tool="highlight" title="选中文本后添加高亮标注">高亮</button>
+                <button class="b3-button b3-button--text" data-pdf-tool="underline" title="选中文本后添加下划线标注">下划线</button>
+                <button class="b3-button b3-button--text" data-pdf-tool="ink" title="按住鼠标自由绘制">画笔</button>
+                <button class="b3-button b3-button--text" data-pdf-tool="note" title="点击页面添加便签">便签</button>
+                <button class="b3-button b3-button--text" data-pdf-tool="freetext" title="拖拽或点击创建文本框">文本</button>
+                <button class="b3-button b3-button--text" data-pdf-tool="square" title="拖拽绘制矩形">矩形</button>
+                <button class="b3-button b3-button--text" data-pdf-tool="circle" title="拖拽绘制椭圆">椭圆</button>
+                <button class="b3-button b3-button--text" data-pdf-tool="line" title="拖拽绘制直线">直线</button>
+                <span class="syfe-pdfview-toolbar__sep"></span>
+                <input type="color" data-pdf-color value="#ffd400" title="标注颜色">
+                <select class="b3-select" data-pdf-width title="线宽">
+                    <option value="1">1</option>
+                    <option value="2" selected>2</option>
+                    <option value="3">3</option>
+                    <option value="5">5</option>
+                </select>
+                <button class="b3-button b3-button--outline" data-pdf-action="edit" disabled title="编辑选中标注的文字">编辑文字</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="delete" disabled title="删除选中标注">删除</button>
+                <span class="syfe-pdfview-toolbar__sep"></span>
+                <button class="b3-button" data-pdf-action="save" title="把标注写回原 PDF 文件">保存到 PDF</button>
+                <span class="syfe-pdfview-toolbar__status" data-pdf-status></span>
+            </div>
+            <div class="syfe-pdfview" tabindex="0"><div class="syfe-pdfview__pages"></div></div>
+        </div>`;
         viewerEl = container.querySelector(".syfe-pdfview") as HTMLElement;
         pagesEl = container.querySelector(".syfe-pdfview__pages") as HTMLElement;
+        toolbarEl = container.querySelector(".syfe-pdfview-toolbar") as HTMLElement;
+        statusEl = container.querySelector("[data-pdf-status]") as HTMLElement;
         const loadingEl = document.createElement("div");
         loadingEl.className = "syfe-pdf__loading syfe-pdfview__preparing";
         pagesEl.appendChild(loadingEl);
@@ -625,13 +1460,17 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             canvas.setAttribute("aria-label", `第 ${i} 页`);
             const textLayer = document.createElement("div");
             textLayer.className = "textLayer syfe-pdf-page__text";
+            const annotLayer = document.createElement("div");
+            annotLayer.className = "syfe-pdf-annot-layer";
             shell.appendChild(canvas);
             shell.appendChild(textLayer);
+            shell.appendChild(annotLayer);
             const slot: PageSlot = {
                 index: i,
                 shell,
                 canvas,
                 textLayer,
+                annotLayer,
                 baseWidth: baseViewport.width,
                 baseHeight: baseViewport.height,
                 token: 0,
@@ -643,7 +1482,16 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         loadingEl.remove();
         if (token !== loadToken || destroyed) return;
         slots = created;
-        for (const slot of slots) pagesEl.appendChild(slot.shell);
+        for (const slot of slots) {
+            pagesEl.appendChild(slot.shell);
+            slot.annotLayer.classList.toggle("is-draw", isDrawTool(currentTool));
+            slot.shell.classList.toggle("syfe-pdf-text-tool", isTextMarkTool(currentTool));
+            slot.annotLayer.classList.toggle("is-select-tool", currentTool === "select");
+        }
+        pagesEl.addEventListener("click", onPagesOverlayClick);
+        pagesEl.addEventListener("pointerdown", onPagesPointerDown);
+        bindPdfToolbar();
+        updateToolbarState();
 
         viewerEl.addEventListener("scroll", onViewerScroll, {passive: true});
         // 首次打开优先铺满可用宽度
@@ -684,6 +1532,17 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         try {
             const data = await readBinaryFile(path);
             if (token !== loadToken || destroyed) return;
+            try {
+                const libDoc = await PDFDocument.load(data, {ignoreEncryption: true, updateMetadata: false});
+                if (token !== loadToken || destroyed) return;
+                pdfLibDoc = libDoc;
+                annotations = readPdfAnnotations(libDoc).annotations;
+                pdfLibAvailable = true;
+            } catch {
+                pdfLibDoc = null;
+                pdfLibAvailable = false;
+                annotations = [];
+            }
             if (!pdfjs) {
                 const mod: any = await import("pdfjs-dist");
                 pdfjs = mod?.getDocument ? mod : (mod?.default || mod);
@@ -720,6 +1579,9 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             cancelLoading();
             document.removeEventListener("mousedown", onDocMouseDown, true);
             document.removeEventListener("mouseup", onDocMouseUp, true);
+            document.removeEventListener("pointermove", onDocPointerMove, true);
+            document.removeEventListener("pointerup", onDocPointerUp, true);
+            document.removeEventListener("pointercancel", onDocPointerUp, true);
         },
         reload() {
             void load();

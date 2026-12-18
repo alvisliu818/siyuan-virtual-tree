@@ -12404,6 +12404,157 @@ span.syfe-cm-properties__star {
     margin: 0 4px;
 }
 
+.syfe-pdfview-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+
+.syfe-pdfview-shell > .syfe-pdfview {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+}
+
+.syfe-pdfview-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 8px;
+    background: var(--b3-theme-surface);
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 12px;
+    flex: none;
+}
+
+.syfe-pdfview-toolbar .b3-button {
+    padding: 2px 7px;
+    font-size: 12px;
+    min-height: 22px;
+    line-height: 18px;
+}
+
+.syfe-pdfview-toolbar .b3-button.is-active {
+    background: var(--b3-theme-primary);
+    color: #fff;
+}
+
+.syfe-pdfview-toolbar__sep {
+    width: 1px;
+    height: 18px;
+    background: var(--b3-border-color);
+    margin: 0 3px;
+}
+
+.syfe-pdfview-toolbar input[type="color"] {
+    width: 26px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: none;
+    cursor: pointer;
+}
+
+.syfe-pdfview-toolbar select {
+    height: 22px;
+    padding: 0 4px;
+    font-size: 12px;
+}
+
+.syfe-pdfview-toolbar__status {
+    margin-left: auto;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.72;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.syfe-pdf-annot-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.syfe-pdf-annot-layer.is-draw {
+    pointer-events: auto;
+    cursor: crosshair;
+}
+
+.syfe-pdf-annot-layer.is-draw .syfe-pdf-annot,
+.syfe-pdf-annot-layer.is-draw .syfe-pdf-annot-vector {
+    pointer-events: none !important;
+}
+
+.syfe-pdf-text-tool .syfe-pdf-annot,
+.syfe-pdf-text-tool .syfe-pdf-annot-group {
+    pointer-events: none !important;
+}
+
+.syfe-pdf-annot-group {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+}
+
+.syfe-pdf-annot-vector {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    z-index: 1;
+    pointer-events: none;
+}
+
+.syfe-pdf-annot {
+    z-index: 2;
+}
+
+.syfe-pdf-annot.is-selected {
+    outline: 2px solid var(--b3-theme-primary, #4c8bff);
+    outline-offset: 1px;
+}
+
+.syfe-pdf-draw-preview {
+    position: absolute;
+    z-index: 4;
+    pointer-events: none;
+}
+
+.syfe-pdf-annot-editor {
+    position: fixed;
+    z-index: 10000;
+    width: 260px;
+    padding: 8px;
+    background: var(--b3-theme-surface);
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+    box-sizing: border-box;
+}
+
+.syfe-pdf-annot-editor__input {
+    width: 100%;
+    min-height: 76px;
+    resize: vertical;
+    box-sizing: border-box;
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.syfe-pdf-annot-editor__foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    margin-top: 6px;
+}
+
 .syfe-pdfview {
     height: 100%;
     overflow: auto;
