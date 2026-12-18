@@ -1,7 +1,8 @@
-// 快速切换（Obsidian omnisearch 的轻量版）
+// 快速切换（Obsidian switcher + omnisearch 的整合版）
 //
 // 默认按文件名/路径匹配；勾选「全文」后才会读取 Markdown 正文建立索引，
 // 正文命中按 **BM25** 打分（IDF + 文档长度归一），并按得分显示摘要片段。
+// 空查询按最近打开排序，右侧预览当前选中文件。
 // 不引入 MiniSearch：正文索引本来就有上限（≤300 篇），BM25 在这里几十行就够，
 // 多一个依赖反而拖慢启动。
 import {Dialog} from "siyuan";
@@ -13,12 +14,33 @@ import {loadMarkdownContentIndex, type MarkdownContentFile} from "../utils/markd
 import {buildBm25Corpus, bm25TermScore, type Bm25Corpus} from "../utils/bm25";
 import {cjkFallbackTerms} from "../utils/cjk-tokenize";
 import {isImageAiIndexPath, loadImageIndexEntries, loadImageIndexManifest, type ImageAiIndex} from "../api/image-index";
-import {querySQL} from "../api/file";
+import {querySQL, readTextFile} from "../api/file";
 import {rankByWeight, weightRulesFromSetting, type WeightRule} from "../utils/weight-rules";
 import {buildVectorCorpus, vectorQueryHits, vectorQueryTerms, type VectorCorpus} from "../utils/vector-search";
 
 const MAX_RESULTS = 60;
 const MAX_INDEX_FILES = 20000;
+const RECENT_KEY = "syfe-quick-switcher-recent-v1";
+const MAX_RECENT = 30;
+
+function loadRecentPaths(): string[] {
+    try {
+        const raw = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+        if (!Array.isArray(raw)) return [];
+        return raw.filter((p): p is string => typeof p === "string" && !!p).slice(0, MAX_RECENT);
+    } catch {
+        return [];
+    }
+}
+
+function rememberRecentPath(path: string): void {
+    try {
+        const next = [path, ...loadRecentPaths().filter(p => p !== path)].slice(0, MAX_RECENT);
+        localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    } catch {
+        // localStorage 不可用时静默跳过
+    }
+}
 
 // BM25 标准参数与权重:参数本身在 utils/bm25.ts,这里只决定它和文件名分怎么相加
 const CONTENT_BASE = 120;
@@ -394,7 +416,10 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
                 </label>
             </div>
             <div class="syfe-quick-switcher__meta">正在建立文件索引…</div>
-            <div class="syfe-quick-switcher__list" role="listbox"></div>
+            <div class="syfe-quick-switcher__body">
+                <div class="syfe-quick-switcher__list" role="listbox"></div>
+                <div class="syfe-quick-switcher__preview" aria-live="polite"></div>
+            </div>
         </div>`,
     });
     const input = dialog.element.querySelector<HTMLInputElement>(".syfe-quick-switcher__input")!;
@@ -402,11 +427,15 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
     const vectorToggle = dialog.element.querySelector<HTMLInputElement>(".syfe-quick-switcher__vector-toggle")!;
     const meta = dialog.element.querySelector<HTMLElement>(".syfe-quick-switcher__meta")!;
     const list = dialog.element.querySelector<HTMLElement>(".syfe-quick-switcher__list")!;
+    const preview = dialog.element.querySelector<HTMLElement>(".syfe-quick-switcher__preview")!;
 
     let files: QuickFile[] = [];
     let results: QuickResult[] = [];
     let active = 0;
     let ready = false;
+    let recentPaths = loadRecentPaths();
+    let previewToken = 0;
+    const previewCache = new Map<string, string>();
     let truncated = false;
     let contentMode = false;
     let contentReady = false;
@@ -424,18 +453,68 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
     let imageBuilding = false;
     let imageIndexCount = 0;
 
+    const previewHeader = (file: QuickResult) => `<div class="syfe-quick-switcher__preview-head">
+        <div class="syfe-quick-switcher__preview-name">${escapeHTML(file.name)}</div>
+        <div class="syfe-quick-switcher__preview-path">${escapeHTML(dirname(file.path))}</div>
+    </div>`;
+
+    const updatePreview = async (file?: QuickResult) => {
+        const token = ++previewToken;
+        if (!file) {
+            preview.innerHTML = `<div class="syfe-quick-switcher__preview-empty">选中文件后在这里预览</div>`;
+            return;
+        }
+        if (isImageFile(file.path)) {
+            const assetAt = file.path.indexOf("/assets/");
+            const url = encodeURI(assetAt >= 0 ? file.path.slice(assetAt) : file.path);
+            preview.innerHTML = `${previewHeader(file)}<img class="syfe-quick-switcher__preview-image" src="${escapeHTML(url)}" alt="">`;
+            return;
+        }
+        const ext = extname(file.path).toLowerCase();
+        if (ext !== ".md" && ext !== ".markdown" && ext !== ".txt") {
+            preview.innerHTML = `${previewHeader(file)}<div class="syfe-quick-switcher__preview-empty">${ext || "该类型"} 文件，暂无文本预览</div>`;
+            return;
+        }
+        const cached = previewCache.get(file.path);
+        if (cached !== undefined) {
+            preview.innerHTML = `${previewHeader(file)}<pre class="syfe-quick-switcher__preview-text">${escapeHTML(cached)}</pre>`;
+            return;
+        }
+        preview.innerHTML = `${previewHeader(file)}<div class="syfe-quick-switcher__preview-empty">读取中…</div>`;
+        try {
+            const raw = await readTextFile(file.path);
+            if (token !== previewToken || !preview.isConnected) return;
+            const body = String(raw || "")
+                .replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "")
+                .replace(/\r\n/g, "\n")
+                .trim();
+            const text = body.length > 2400 ? `${body.slice(0, 2400)}\n…` : body;
+            previewCache.set(file.path, text);
+            preview.innerHTML = `${previewHeader(file)}<pre class="syfe-quick-switcher__preview-text">${escapeHTML(text || "（空文件）")}</pre>`;
+        } catch (e) {
+            if (token !== previewToken) return;
+            preview.innerHTML = `${previewHeader(file)}<div class="syfe-quick-switcher__preview-empty">读取失败：${escapeHTML((e as Error)?.message || String(e))}</div>`;
+        }
+    };
+
     const setActive = (next: number) => {
-        if (!results.length) return;
+        if (!results.length) {
+            void updatePreview(undefined);
+            return;
+        }
         active = (next + results.length) % results.length;
         list.querySelectorAll<HTMLElement>(".syfe-quick-switcher__item").forEach((el, i) => {
             el.classList.toggle("is-active", i === active);
             if (i === active) el.scrollIntoView({block: "nearest"});
         });
+        void updatePreview(results[active]);
     };
 
     const openAt = (index: number) => {
         const file = results[index];
         if (!file) return;
+        rememberRecentPath(file.path);
+        recentPaths = loadRecentPaths();
         dialog.destroy();
         onOpen(file.path);
     };
@@ -463,7 +542,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
                 : "";
         meta.textContent = query
             ? `${results.length} 个结果 · ${files.length} 个文件${truncated ? "（索引已截断）" : ""}${contentSuffix}${imageSuffix}`
-            : `${files.length} 个文件${truncated ? "（索引已截断）" : ""} · 输入关键词开始筛选${contentSuffix}${imageSuffix}`;
+            : `${files.length} 个文件${truncated ? "（索引已截断）" : ""} · ${recentPaths.length ? "最近优先 · " : ""}输入关键词开始筛选${contentSuffix}${imageSuffix}`;
     };
 
     const startContentIndex = () => {
@@ -522,23 +601,31 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
             : useContent
                 ? rankFilesWithContent(files, contentByPath, corpus!, query, imageByPath, weightRules)
                 : rankFiles(files, query, imageByPath, weightRules);
-        active = 0;
+        // 空查询时把最近打开过的文件排在前面；输入关键词后仍按相关度。
+        if (!query && recentPaths.length) {
+            const rank = new Map(recentPaths.map((p, i) => [p, i]));
+            results.sort((a, b) => (rank.get(a.path) ?? 9999) - (rank.get(b.path) ?? 9999));
+        }
         updateMeta();
         if (!results.length) {
             list.innerHTML = `<div class="syfe-quick-switcher__empty">${imageOnly ? "没有匹配的图片" : "没有匹配的文件"}</div>`;
+            void updatePreview(undefined);
             return;
         }
+        const recentSet = new Set(recentPaths);
         list.innerHTML = results.map((file, i) => {
             const dir = dirname(file.path);
+            const recentBadge = !query && recentSet.has(file.path) ? '<span class="syfe-quick-switcher__badge syfe-quick-switcher__badge--recent">最近</span>' : "";
             return `<div class="syfe-quick-switcher__item${i === 0 ? " is-active" : ""}" data-index="${i}" role="option">
                 ${fileIconHTML(file.name)}
                 <div class="syfe-quick-switcher__main">
-                    <div class="syfe-quick-switcher__name">${escapeHTML(file.name)}${file.imageIndexed ? '<span class="syfe-quick-switcher__badge">AI 图片</span>' : ""}</div>
+                    <div class="syfe-quick-switcher__name">${escapeHTML(file.name)}${recentBadge}${file.imageIndexed ? '<span class="syfe-quick-switcher__badge">AI 图片</span>' : ""}</div>
                     <div class="syfe-quick-switcher__path">${escapeHTML(dir)}</div>
                     ${file.snippet ? `<div class="syfe-quick-switcher__snippet">${escapeHTML(file.snippet)}</div>` : ""}
                 </div>
             </div>`;
         }).join("");
+        setActive(0);
     };
 
     input.addEventListener("input", render);

@@ -1972,7 +1972,8 @@ export async function runDataviewJs(
             const rs = toList(items);
             push(`<ul class="syfe-dvjs-list${opts?.cls ? ` ${escAttr(opts.cls)}` : ""}">${rs.map(item => `<li>${renderValue(item)}</li>`).join("")}</ul>`);
         },
-        taskList: (tasks: any[], groupByFile?: boolean | string) => {
+        // 上游默认 groupByFile=true；显式传 false 才平铺。
+        taskList: (tasks: any[], groupByFile: boolean | string = true) => {
             const list: any[] = [];
             const flatten = (v: any) => {
                 if (v == null || typeof v === "string") {
@@ -1997,7 +1998,7 @@ export async function runDataviewJs(
                 const label = path ? linkHTML(path, String(text), line) : esc(text);
                 return `<li class="syfe-dvjs-task${done ? " is-done" : ""}"><span class="syfe-dvjs-check">${done ? "☑" : "☐"}</span>${label}</li>`;
             };
-            if (groupByFile === true) {
+            if (groupByFile !== false) {
                 const groups = new Map<string, any[]>();
                 for (const t of list) {
                     const path = String(t?.path || t?.file?.path || t?.link?.path || "");
@@ -2455,17 +2456,18 @@ export async function runDataviewJs(
     dv.view = async (viewPath: string, input?: any): Promise<boolean> => {
         const raw = String(viewPath || "").replace(/\\/g, "/").trim();
         if (!raw) return false;
-        const withView = (p: string) => /\.js$/i.test(p) ? [p] : [`${p}/view.js`, `${p}.js`];
+        const withView = (p: string) => /\.js$/i.test(p) ? [p] : [`${p}.js`, `${p}/view.js`];
         const candidates: string[] = [];
         if (raw.startsWith("/") || /^[A-Za-z]:\//.test(raw)) {
             candidates.push(...withView(raw));
         } else {
             const clean = raw.replace(/^\.\/+/, "");
-            candidates.push(...withView(`/data/${clean}`));
+            // 与上游一致：先按当前笔记所在目录解析，再回退到库根。
             if (options.currentPath) {
                 const base = String(options.currentPath).replace(/\\/g, "/").replace(/\/[^/]*$/, "");
                 candidates.push(...withView(`${base}/${clean}`));
             }
+            candidates.push(...withView(`/data/${clean}`));
         }
         let code = "";
         let used = "";
@@ -2485,8 +2487,33 @@ export async function runDataviewJs(
             return false;
         }
         try {
+            // 目录式视图（foo/view.js）允许同目录 view.css；只在复杂视图命中时加载。
+            if (/\/view\.js$/i.test(used)) {
+                const cssPath = used.replace(/view\.js$/i, "view.css");
+                try {
+                    const css = await readTextFile(cssPath);
+                    if (css && String(css).trim()) {
+                        const style = document.createElement("style");
+                        style.className = "syfe-dvjs-view-css";
+                        style.textContent = String(css) + `\n/*# sourceURL=${cssPath} */`;
+                        container.appendChild(style);
+                    }
+                } catch {
+                    // view.css 可选
+                }
+            }
             const AsyncViewFn = (new Function("return (async function(){}).constructor")()) as FunctionConstructor;
-            await new AsyncViewFn("dv", "input", "console", "app", "Notice", String(code).replace(/^\s*```(?:js|javascript)?\s*\n?|\n?```\s*$/g, ""))(dv, input, consoleProxy, appShim, DvNotice);
+            const ret = await new AsyncViewFn("dv", "input", "console", "app", "Notice", String(code).replace(/^\s*```(?:js|javascript)?\s*\n?|\n?```\s*$/g, ""))(dv, input, consoleProxy, appShim, DvNotice);
+            // 视图可以直接渲染；有返回值时按 renderValue 语义补渲染。
+            if (ret !== undefined && ret !== null) {
+                if (typeof ret === "string") {
+                    push(`<div class="syfe-dvjs-p">${esc(ret).replace(/\n/g, "<br>")}</div>`);
+                } else if (Array.isArray(ret)) {
+                    dv.list(ret);
+                } else {
+                    push(`<div class="syfe-dvjs-p">${renderValue(ret)}</div>`);
+                }
+            }
             return true;
         } catch (e) {
             push(`<div class="syfe-dvjs-empty">视图执行失败：${esc((e as Error)?.message || e)}</div>`);
@@ -2526,5 +2553,9 @@ export async function runDataviewJs(
     } finally {
         if (timer) window.clearTimeout(timer);
     }
-    return {html: container.innerHTML || `<div class="syfe-dvjs-empty">脚本执行完成，没有输出。</div>`, logs};
+    if (!container.innerHTML) {
+        push(`<div class="syfe-dvjs-empty">脚本执行完成，没有输出。</div>`);
+    }
+    // 返回 outerHTML 保留脚本对 dv.container 添加的 class/style，视图 CSS 才能正常作用。
+    return {html: container.outerHTML, logs};
 }

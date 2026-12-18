@@ -1,13 +1,15 @@
 // 文件属性：从 Obsidian file-props 模块迁移的 YAML frontmatter 编辑能力。
 // - 默认带出当前可见 Markdown 页签；
 // - 以 key/value 行编辑，保存时重写文件顶部 frontmatter；
-// - 注释/嵌套结构不在这里做完整 YAML 解析，保持原文本值写回。
+// - 复杂对象/数组可点「结构」进入嵌套属性树编辑。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
+import {parse as parseYaml} from "yaml";
 import {readTextFile, writeFile} from "../api/file";
 import {showOpenDialog} from "../utils/open-dialog";
 import {basename} from "../utils/path";
 import {extractFrontmatterLinks, openFrontmatterLink} from "../utils/frontmatter-links";
+import {openNestedPropertyDialog} from "./nested-property-field-dialog";
 
 interface PropRow {
     key: string;
@@ -59,7 +61,7 @@ export function openFilePropsDialog(plugin: Plugin): void {
     const dialog = new Dialog({
         title: "文件属性",
         content: `<div class="b3-dialog__content syfe-props">
-            <div class="syfe-props__hint">编辑 Markdown 顶部的 YAML frontmatter。保存会重写 frontmatter 区块；注释和复杂嵌套结构请谨慎使用。</div>
+            <div class="syfe-props__hint">编辑 Markdown 顶部的 YAML frontmatter。对象/数组点「结构」可逐层编辑；保存会重写 frontmatter 区块，注释与特殊排版不保留。</div>
             <div class="syfe-props__file">
                 <input class="b3-text-field fn__flex-1" id="syfe-props-path" placeholder="选择一个 Markdown 文件" />
                 <button class="b3-button b3-button--outline" id="syfe-props-pick">选择…</button>
@@ -131,6 +133,21 @@ export function openFilePropsDialog(plugin: Plugin): void {
             });
             refreshLinks();
             valueWrap.append(value, linksEl);
+            const struct = document.createElement("button");
+            struct.className = "b3-button b3-button--text syfe-props__struct";
+            struct.textContent = "结构";
+            struct.title = "用树形编辑器展开对象/数组";
+            struct.addEventListener("click", () => {
+                const propKey = field.key.trim();
+                if (!propKey) {
+                    showMessage("先填写属性名，再打开结构编辑器", 3000, "error");
+                    return;
+                }
+                openNestedPropertyDialog(propKey, field.value, (fragment) => {
+                    field.value = fragment;
+                    render();
+                });
+            });
             const del = document.createElement("button");
             del.className = "b3-button b3-button--text";
             del.textContent = "删除";
@@ -138,7 +155,7 @@ export function openFilePropsDialog(plugin: Plugin): void {
                 parsed.fields.splice(index, 1);
                 render();
             });
-            row.append(key, valueWrap, del);
+            row.append(key, valueWrap, struct, del);
             listEl.appendChild(row);
         });
     };
@@ -181,6 +198,13 @@ export function openFilePropsDialog(plugin: Plugin): void {
         }
         const rows = parsed.fields.filter(f => f.key.trim());
         const yaml = rows.map(f => `${f.key.trim()}: ${f.value}`).join("\n");
+        try {
+            parseYaml(yaml);
+        } catch (e) {
+            statusEl.textContent = `YAML 无效：${(e as Error)?.message || e}`;
+            showMessage(statusEl.textContent, 5000, "error");
+            return;
+        }
         const body = parsed.body.replace(/^\r?\n/, "");
         const out = `---\n${yaml}\n---\n${body}`;
         try {
