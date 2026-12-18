@@ -32,6 +32,8 @@ import {isMobileFrontend} from "../utils/platform";
 import {isExternalCallsDisabled, isRemoteHttpUrl, loadPrivacySettings, savePrivacySettings} from "../utils/privacy-settings";
 import {loadStartSearchEngine, saveStartSearchEngine, type StartSearchEngine} from "../utils/start-search-mode";
 import {cachedNoteIcon, iconFromIAL, noteIconHTML, readFileFrontmatterIcon, readFileFrontmatterTitle, rememberNoteIcon} from "../utils/note-icons";
+import {runDataviewJs} from "../utils/dataview-js";
+import {scanPropertyNotesCached} from "../utils/property-browser";
 
 interface DashTaskRow {
     text: string;
@@ -533,6 +535,8 @@ function scratchCardHTML(): string {
 
 // —— Hearth 收藏卡 / 时钟卡 / 保存查询卡 ——
 const DASH_QUERY_STORAGE = "syfe-dashboard-query-v1";
+const DASH_QUERY_LANG_KEY = "syfe-dash-query-lang-v1";
+const DASH_QUERY_COLS_KEY = "syfe-dash-query-colwidths-v1";
 const DASH_CALC_STORAGE = "syfe-dashboard-calc-v1";
 
 function readCalcText(): string {
@@ -635,11 +639,15 @@ interface DashQueryRow {
 
 interface DashQueryState {
     query: string;
+    lang: "dql" | "js";
     expandedFrom?: string;
     headers: string[];
     rows: DashQueryRow[];
     matched: number;
     error: string;
+    jsHtml?: string;
+    jsLogs?: string[];
+    scanned?: number;
 }
 
 let dashQueryResult: DashQueryState | null = null;
@@ -713,6 +721,67 @@ function writeDashQueryText(text: string): void {
     } catch {
         // localStorage 不可用时只在本次输入生效
     }
+}
+
+function readDashQueryLang(): "dql" | "js" {
+    try {
+        return localStorage.getItem(DASH_QUERY_LANG_KEY) === "js" ? "js" : "dql";
+    } catch {
+        return "dql";
+    }
+}
+
+function writeDashQueryLang(lang: "dql" | "js"): void {
+    try {
+        localStorage.setItem(DASH_QUERY_LANG_KEY, lang === "js" ? "js" : "dql");
+    } catch {
+        // localStorage 不可用时仅当前界面生效
+    }
+}
+
+function readDashQueryColWidths(): number[] | null {
+    try {
+        const raw = JSON.parse(localStorage.getItem(DASH_QUERY_COLS_KEY) || "null");
+        if (!Array.isArray(raw) || !raw.length) return null;
+        const widths = raw.map(w => Number(w)).map(w => Number.isFinite(w) && w >= 40 ? Math.round(w) : NaN);
+        return widths.every(Number.isFinite) ? widths : null;
+    } catch {
+        return null;
+    }
+}
+
+function saveDashQueryColWidths(widths: number[] | null): void {
+    try {
+        if (widths && widths.length) localStorage.setItem(DASH_QUERY_COLS_KEY, JSON.stringify(widths.map(w => Math.round(w))));
+        else localStorage.removeItem(DASH_QUERY_COLS_KEY);
+    } catch {
+        // localStorage 不可用时列宽仅当前界面生效
+    }
+}
+
+function dashQueryPlaceholder(lang: "dql" | "js"): string {
+    return lang === "js"
+        ? `如 dv.table(["文件", "标题"], dv.pages('"notes"').limit(10).map(p => [p.file.link, p.title]))`
+        : `如 TABLE title, updated FROM "notes" LIMIT 10`;
+}
+
+function syncDashQueryLangDom(root?: ParentNode): void {
+    const scope = root || document;
+    const lang = readDashQueryLang();
+    scope.querySelectorAll(".syfe-dash-query").forEach(node => {
+        const box = node as HTMLElement;
+        box.dataset.lang = lang;
+        const sel = box.querySelector("[data-dash-query-lang]") as HTMLSelectElement | null;
+        if (sel && sel.value !== lang) sel.value = lang;
+        const input = box.querySelector("[data-dash-query-input]") as HTMLTextAreaElement | null;
+        if (input) {
+            input.rows = lang === "js" ? 3 : 1;
+            input.placeholder = dashQueryPlaceholder(lang);
+            input.classList.toggle("syfe-dash-query-input--js", lang === "js");
+        }
+        const vars = box.querySelector(".syfe-dash-query-vars") as HTMLElement | null;
+        if (vars) vars.hidden = lang === "js";
+    });
 }
 
 const FAV_TITLE_PROP_KEY = "syfe-extra-favorites-title-prop-v1";
@@ -1161,34 +1230,57 @@ function ensureClockTicker(): void {
 function dashQueryStatusText(): string {
     if (dashQueryLoading) return "查询中…";
     const res = dashQueryResult;
-    if (!res) return "输入 Dataview 查询，回车或点运行";
+    if (!res) return "输入 DQL 或 DataviewJS 查询，Ctrl+Enter 运行";
     if (res.error) return `查询失败：${res.error}`;
-    const shown = Math.min(5, res.rows.length);
+    if (res.lang === "js") {
+        const logs = res.jsLogs?.length ? ` · ${res.jsLogs.length} 条日志` : "";
+        return `JS 执行完成 · 扫描 ${res.scanned ?? 0} 篇${logs}`;
+    }
+    const shown = res.rows.length;
     const expanded = res.expandedFrom ? ` · 已代入变量：${res.expandedFrom}` : "";
-    return `命中 ${res.matched} 条${res.matched > shown ? ` · 显示前 ${shown} 条` : ""}${expanded}`;
+    return `命中 ${res.matched} 条${shown < res.matched ? ` · 显示 ${shown} 条` : ""}${expanded}`;
 }
 
 function dashQueryRowsHTML(): string {
     const res = dashQueryResult;
-    if (!res || res.error || !res.rows.length) return "";
-    return `<div class="syfe-start__dash-list syfe-dash-query-rows">${res.rows.slice(0, 5).map((row, index) => {
-        const title = row.cells[0] || row.title || row.path;
-        const rest = row.cells.slice(1, 3).join(" · ");
-        return `<div class="syfe-start__dash-row" data-dash-action="dash-query-open" data-query-index="${index}" title="${esc(row.cells.join(" · ") || row.path)}">
-            <span class="syfe-start__dash-doc">${esc(title)}</span>
-            <span class="syfe-start__dash-time">${esc(rest)}</span>
-        </div>`;
-    }).join("")}</div>`;
+    if (!res || res.error) return "";
+    if (res.lang === "js") {
+        const html = res.jsHtml && res.jsHtml.trim() ? res.jsHtml : `<div class="syfe-start__dash-empty">脚本没有输出</div>`;
+        const logs = res.jsLogs?.length
+            ? `<details class="syfe-dash-query-logs"><summary>控制台输出（${res.jsLogs.length}）</summary><pre>${esc(res.jsLogs.join("\n"))}</pre></details>`
+            : "";
+        return `<div class="syfe-dash-query-js">${html}</div>${logs}`;
+    }
+    if (!res.rows.length) return `<div class="syfe-start__dash-empty">没有匹配结果</div>`;
+    const headers = res.headers.length ? res.headers : ["条目"];
+    let colCount = headers.length;
+    for (const row of res.rows) if (row.cells.length > colCount) colCount = row.cells.length;
+    const stored = readDashQueryColWidths();
+    const widths = stored && stored.length === colCount ? stored : null;
+    const totalWidth = widths ? widths.reduce((sum, w) => sum + w, 0) : 0;
+    const colgroup = widths ? `<colgroup>${widths.map(w => `<col style="width:${w}px">`).join("")}</colgroup>` : "";
+    const head = Array.from({length: colCount}, (_, i) =>
+        `<th><span class="syfe-dash-query-th-text">${esc(headers[i] || "")}</span><span class="syfe-dash-query-col-resizer" data-col-index="${i}" title="拖动调整列宽"></span></th>`).join("");
+    const body = res.rows.map((row, index) => `<tr data-dash-action="dash-query-open" data-query-index="${index}" title="${esc(row.title || row.path)}">${
+        Array.from({length: colCount}, (_, i) => `<td>${esc(row.cells[i] || "")}</td>`).join("")
+    }</tr>`).join("");
+    return `<div class="syfe-dash-query-tablewrap"><table class="syfe-dash-query-table${widths ? " is-manual" : ""}"${widths ? ` style="width:${totalWidth}px"` : ""}>${colgroup}<thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function dashQueryCardHTML(): string {
     const status = esc(dashQueryStatusText());
-    return `<div class="syfe-dash-query">
+    const lang = readDashQueryLang();
+    const placeholder = esc(dashQueryPlaceholder(lang));
+    return `<div class="syfe-dash-query" data-lang="${lang}">
         <div class="syfe-dash-query-bar">
-            <input class="b3-text-field syfe-dash-query-input" id="syfe-dash-query-input" data-dash-query-input placeholder='如 TABLE title, updated FROM "notes" LIMIT 10' value="${esc(readDashQueryText())}">
+            <select class="b3-select syfe-dash-query-lang" data-dash-query-lang title="查询语言">
+                <option value="dql"${lang === "dql" ? " selected" : ""}>DQL</option>
+                <option value="js"${lang === "js" ? " selected" : ""}>DataviewJS</option>
+            </select>
+            <textarea class="b3-text-field syfe-dash-query-input${lang === "js" ? " syfe-dash-query-input--js" : ""}" id="syfe-dash-query-input" data-dash-query-input rows="${lang === "js" ? 3 : 1}" placeholder="${placeholder}">${esc(readDashQueryText())}</textarea>
             <button type="button" class="b3-button b3-button--outline" data-dash-action="dash-query-run"${dashQueryLoading ? " disabled" : ""}>运行</button>
         </div>
-        <div class="syfe-extra-search__vars syfe-dash-query-vars">
+        <div class="syfe-extra-search__vars syfe-dash-query-vars"${lang === "js" ? " hidden" : ""}>
             <span class="syfe-start__dash-time">保存查询变量（每次运行自动代入）</span>
             ${([["today", "今天"], ["yesterday", "昨天"], ["tomorrow", "明天"], ["now", "现在"]] as const).map(([key, label]) =>
                 `<button type="button" class="syfe-extra-search__chip is-var" data-dash-action="dash-query-var" data-var="{{${key}}}" title="插入 {{${key}}}">${label}</button>`).join("")}
@@ -1199,54 +1291,78 @@ function dashQueryCardHTML(): string {
 }
 
 async function runDashboardQuery(plugin: any): Promise<void> {
-    const input = document.getElementById("syfe-dash-query-input") as HTMLInputElement | null;
-    const raw = input?.value ?? readDashQueryText();
-    const expanded = fillSearchQueryVariables(raw).trim();
-    const query = expanded;
+    const inputs = Array.from(document.querySelectorAll("[data-dash-query-input]")) as HTMLTextAreaElement[];
+    const activeInput = inputs.find(el => el === document.activeElement) || inputs[0] || null;
+    const raw = activeInput?.value ?? readDashQueryText();
     writeDashQueryText(raw);
-    const statusEl = document.getElementById("syfe-dash-query-status") as HTMLElement | null;
-    const resultEl = document.getElementById("syfe-dash-query-result") as HTMLElement | null;
-    const runBtn = document.querySelector('[data-dash-action="dash-query-run"]') as HTMLButtonElement | null;
+    const lang = readDashQueryLang();
+    const query = lang === "js" ? raw.trim() : fillSearchQueryVariables(raw).trim();
+    const expanded = lang === "dql" ? query : "";
+    const setStatus = (text: string) => document.querySelectorAll('[id="syfe-dash-query-status"]').forEach(el => { el.textContent = text; });
+    const setResult = (html: string) => document.querySelectorAll('[id="syfe-dash-query-result"]').forEach(el => { el.innerHTML = html; });
+    const setRunDisabled = (disabled: boolean) => document.querySelectorAll('[data-dash-action="dash-query-run"]').forEach(el => {
+        (el as HTMLButtonElement).disabled = disabled;
+    });
     if (!query) {
-        dashQueryResult = {query: "", headers: [], rows: [], matched: 0, error: "请输入查询"};
-        if (statusEl) statusEl.textContent = dashQueryStatusText();
-        if (resultEl) resultEl.innerHTML = "";
-        return;
-    }
-    if (typeof plugin?.runPropertyQuery !== "function") {
-        dashQueryResult = {query, expandedFrom: expanded !== raw.trim() ? expanded : undefined, headers: [], rows: [], matched: 0, error: "属性查询服务不可用"};
-        if (statusEl) statusEl.textContent = dashQueryStatusText();
-        if (resultEl) resultEl.innerHTML = "";
+        dashQueryResult = {query: "", lang, headers: [], rows: [], matched: 0, error: "请输入查询"};
+        setStatus(dashQueryStatusText());
+        setResult("");
         return;
     }
     dashQueryLoading = true;
-    if (runBtn) runBtn.disabled = true;
-    if (statusEl) statusEl.textContent = "查询中…";
-    if (resultEl) resultEl.innerHTML = "";
+    setRunDisabled(true);
+    setStatus(lang === "js" ? "扫描 frontmatter…" : "查询中…");
+    setResult("");
     try {
-        const result = await plugin.runPropertyQuery(query);
-        dashQueryResult = {
-            query,
-            expandedFrom: expanded !== raw.trim() ? expanded : undefined,
-            headers: Array.isArray(result?.headers) ? result.headers.map(String) : [],
-            rows: (Array.isArray(result?.rows) ? result.rows : []).slice(0, 5).map((row: any) => ({
-                cells: Array.isArray(row?.cells) ? row.cells.map(String) : [],
-                path: String(row?.note?.path || ""),
-                line: Number(row?.line) > 0 ? Number(row.line) : undefined,
-                title: String(row?.note?.title || ""),
-            })),
-            matched: Number(result?.matched) || 0,
-            error: "",
-        };
+        if (lang === "js") {
+            const scan = await scanPropertyNotesCached();
+            setStatus("执行 DataviewJS…");
+            const jsres = await runDataviewJs(query, scan, {timeoutMs: 8000});
+            dashQueryResult = {
+                query,
+                lang: "js",
+                headers: [],
+                rows: [],
+                matched: 0,
+                error: "",
+                jsHtml: jsres.html,
+                jsLogs: jsres.logs,
+                scanned: scan.scanned,
+            };
+        } else {
+            if (typeof plugin?.runPropertyQuery !== "function") {
+                dashQueryResult = {query, lang: "dql", expandedFrom: expanded !== raw.trim() ? expanded : undefined, headers: [], rows: [], matched: 0, error: "属性查询服务不可用"};
+            } else {
+                const result = await plugin.runPropertyQuery(query);
+                const headers = Array.isArray(result?.headers) ? result.headers.map(String) : [];
+                const rows = (Array.isArray(result?.rows) ? result.rows : []).map((row: any) => ({
+                    cells: Array.isArray(row?.cells) ? row.cells.map(String) : [],
+                    path: String(row?.note?.path || ""),
+                    line: Number(row?.line) > 0 ? Number(row.line) : undefined,
+                    title: String(row?.note?.title || ""),
+                }));
+                let colCount = headers.length || 1;
+                for (const row of rows) colCount = Math.max(colCount, row.cells.length);
+                const widths = readDashQueryColWidths();
+                if (widths && widths.length !== colCount) saveDashQueryColWidths(null);
+                dashQueryResult = {
+                    query,
+                    lang: "dql",
+                    expandedFrom: expanded !== raw.trim() ? expanded : undefined,
+                    headers,
+                    rows,
+                    matched: Number(result?.matched) || 0,
+                    error: "",
+                };
+            }
+        }
     } catch (e) {
-        dashQueryResult = {query, expandedFrom: expanded !== raw.trim() ? expanded : undefined, headers: [], rows: [], matched: 0, error: (e as Error)?.message || String(e)};
+        dashQueryResult = {query, lang, headers: [], rows: [], matched: 0, error: (e as Error)?.message || String(e)};
     } finally {
         dashQueryLoading = false;
-        if (runBtn) runBtn.disabled = false;
-        const statusEl2 = document.getElementById("syfe-dash-query-status") as HTMLElement | null;
-        if (statusEl2) statusEl2.textContent = dashQueryStatusText();
-        const resultEl2 = document.getElementById("syfe-dash-query-result") as HTMLElement | null;
-        if (resultEl2) resultEl2.innerHTML = dashQueryRowsHTML();
+        setRunDisabled(false);
+        setStatus(dashQueryStatusText());
+        setResult(dashQueryRowsHTML());
     }
 }
 
@@ -1974,7 +2090,7 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {
         key: "query",
         title: "保存的查询",
-        hint: "Dataview 查询卡，回车运行",
+        hint: "DQL / DataviewJS 查询卡，Ctrl+Enter 运行，表头可拖列宽",
         wide: true,
         body: () => dashQueryCardHTML(),
     },
@@ -3465,6 +3581,53 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
     });
     root.addEventListener("pointerup", cancelFolderLongPress);
     root.addEventListener("pointercancel", cancelFolderLongPress);
+    // 保存查询卡：拖动 DQL 表头右缘调整列宽，首次拖动冻结当前列宽并持久化。
+    root.addEventListener("pointerdown", (e: PointerEvent) => {
+        const handle = (e.target as HTMLElement | null)?.closest?.(".syfe-dash-query-col-resizer") as HTMLElement | null;
+        if (!handle) return;
+        const table = handle.closest("table.syfe-dash-query-table") as HTMLTableElement | null;
+        if (!table) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const ths = Array.from(table.querySelectorAll(":scope > thead > tr > th")) as HTMLElement[];
+        if (!ths.length) return;
+        const colIndex = Number(handle.dataset.colIndex || 0);
+        if (!Number.isInteger(colIndex) || colIndex < 0 || colIndex >= ths.length) return;
+        const widths = ths.map(th => Math.max(40, Math.round(th.getBoundingClientRect().width)));
+        table.classList.add("is-manual");
+        let colgroup = table.querySelector(":scope > colgroup") as HTMLElement | null;
+        if (!colgroup) {
+            colgroup = document.createElement("colgroup");
+            table.insertBefore(colgroup, table.firstChild);
+        }
+        const paintCols = () => {
+            colgroup!.innerHTML = widths.map(w => `<col style="width:${Math.round(w)}px">`).join("");
+            table.style.width = `${widths.reduce((sum, w) => sum + Math.round(w), 0)}px`;
+        };
+        paintCols();
+        const startX = e.clientX;
+        const startWidth = widths[colIndex] || 80;
+        let moved = false;
+        const onMove = (ev: PointerEvent) => {
+            const next = Math.max(40, Math.round(startWidth + ev.clientX - startX));
+            if (next === widths[colIndex]) return;
+            widths[colIndex] = next;
+            moved = true;
+            const col = colgroup!.querySelectorAll("col")[colIndex] as HTMLElement | undefined;
+            if (col) col.style.width = `${next}px`;
+            else paintCols();
+            table.style.width = `${widths.reduce((sum, w) => sum + Math.round(w), 0)}px`;
+        };
+        const onEnd = () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onEnd);
+            window.removeEventListener("pointercancel", onEnd);
+            if (moved) saveDashQueryColWidths(widths);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onEnd);
+        window.addEventListener("pointercancel", onEnd);
+    });
     root.addEventListener("input", (e: Event) => {
         const target = e.target as HTMLElement | null;
         if (handleFavoriteTitlePropInput(target)) return;
@@ -3493,7 +3656,7 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
             updateCalcResult(calcInput.value);
             return;
         }
-        const queryInput = target?.closest?.("[data-dash-query-input]") as HTMLInputElement | null;
+        const queryInput = target?.closest?.("[data-dash-query-input]") as HTMLTextAreaElement | null;
         if (queryInput) {
             writeDashQueryText(queryInput.value);
             return;
@@ -3637,11 +3800,18 @@ export function bindStartDashboardInput(root: HTMLElement, plugin?: any): void {
         }
         if (!target?.matches?.("[data-dash-query-input]")) return;
         if (e.key !== "Enter") return;
+        if (readDashQueryLang() === "js" && !(e.ctrlKey || e.metaKey)) return;
         e.preventDefault();
         void runDashboardQuery(plugin);
     });
     root.addEventListener("change", (e: Event) => {
         const target = e.target as HTMLElement | null;
+        const langSel = target?.closest?.("[data-dash-query-lang]") as HTMLSelectElement | null;
+        if (langSel) {
+            writeDashQueryLang(langSel.value === "js" ? "js" : "dql");
+            syncDashQueryLangDom(document);
+            return;
+        }
         const viewSel = target?.closest?.("[data-dash-view-select]") as HTMLSelectElement | null;
         if (viewSel) {
             const primary = viewSel.dataset.dashViewSelect || "";
@@ -4820,6 +4990,22 @@ function openDashWizardDialog(plugin: any): void {
 /** 「今日概览」内的点击：最近修改一行 → 打开对应文档。 */
 export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
     if (handleHearthExtraClick(e, plugin)) return true;
+    const dvOpen = (e.target as HTMLElement)?.closest?.("[data-dv-open]") as HTMLElement | null;
+    if (dvOpen) {
+        const path = dvOpen.dataset.dvOpen || "";
+        if (path) {
+            e.preventDefault();
+            e.stopPropagation();
+            const line = Number(dvOpen.dataset.dvLine || 0);
+            try {
+                if (line) plugin?.openFileAtLine?.(path, line);
+                else void plugin?.openFile?.(path);
+            } catch {
+                // ignore
+            }
+            return true;
+        }
+    }
     const actionEl = (e.target as HTMLElement).closest("[data-dash-action]") as HTMLElement | null;
     if (actionEl) {
         const action = actionEl.dataset.dashAction || "";
