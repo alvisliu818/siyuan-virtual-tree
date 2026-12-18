@@ -561,6 +561,45 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
         {value: "3", label: "高"},
     ], String(t.priority))));
 
+    // —— 工作计费（Momentum worklife task-tracker 任务报酬） ——
+    const workRow = checkboxRow("syfe-task-work", "工作计费任务（完成后计入工作收入）", !!t.isWorkTask);
+    const payWrap = el("div", "syfe-pl__formctrl syfe-pl__inline");
+    const payTypeSel = selectField<"hour" | "day">("syfe-task-paytype", [
+        {value: "hour", label: "按小时"},
+        {value: "day", label: "按天"},
+    ], t.paymentType === "day" ? "day" : "hour");
+    const rateInput = numberField("syfe-task-rate", t.rate || 0, 0, 1000000) as HTMLInputElement;
+    rateInput.step = "0.01";
+    rateInput.placeholder = "元/小时";
+    const otWrap = el("span", "syfe-pl__inline");
+    const otStartInput = numberField("syfe-task-otstart", t.overtimeStart || 0, 0, 24) as HTMLInputElement;
+    otStartInput.step = "0.5";
+    otStartInput.placeholder = "加班起算小时";
+    const otMultInput = numberField("syfe-task-otmult", t.overtimeMultiplier || 1, 0, 10) as HTMLInputElement;
+    otMultInput.step = "0.1";
+    otMultInput.placeholder = "倍率";
+    otWrap.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "超过"));
+    otWrap.appendChild(otStartInput);
+    otWrap.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "小时按"));
+    otWrap.appendChild(otMultInput);
+    otWrap.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "倍"));
+    payWrap.appendChild(payTypeSel);
+    payWrap.appendChild(rateInput);
+    payWrap.appendChild(otWrap);
+    const payRow = formRow("工作计费", payWrap, "按小时：用实际耗时（无则预估/日志），支持加班倍率；按天：完成即计一天单价；可在财务与任务分析中查看收入");
+    const syncPayUi = () => {
+        const on = !!(workRow.querySelector("input") as HTMLInputElement | null)?.checked;
+        payRow.style.display = on ? "" : "none";
+        const isHour = (payTypeSel as HTMLSelectElement).value === "hour";
+        otWrap.style.display = on && isHour ? "" : "none";
+        rateInput.placeholder = isHour ? "元/小时" : "元/天";
+    };
+    workRow.querySelector("input")?.addEventListener("change", syncPayUi);
+    payTypeSel.addEventListener("change", syncPayUi);
+    syncPayUi();
+    body.appendChild(formRow("工作计费", workRow));
+    body.appendChild(payRow);
+
     body.appendChild(formRow("关联目标", selectField("syfe-task-goal",
         [{value: "", label: "（不关联）"}].concat(getGoals("active").map(g => ({value: g.id, label: g.title}))),
         t.goalId || "")));
@@ -764,6 +803,16 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
                 } : undefined,
                 dependsOn: dependsOn.length ? dependsOn : undefined,
                 remindBefore: Math.max(0, Number(val(root, "syfe-task-remind-before")) || 0) || undefined,
+                isWorkTask: checked(root, "syfe-task-work") || undefined,
+                paymentType: checked(root, "syfe-task-work")
+                    ? (val(root, "syfe-task-paytype") === "day" ? "day" : "hour") as Task["paymentType"]
+                    : undefined,
+                rate: checked(root, "syfe-task-work") && Number(val(root, "syfe-task-rate")) > 0
+                    ? Number(val(root, "syfe-task-rate")) : undefined,
+                overtimeStart: checked(root, "syfe-task-work") && val(root, "syfe-task-paytype") !== "day" && Number(val(root, "syfe-task-otstart")) > 0
+                    ? Number(val(root, "syfe-task-otstart")) : undefined,
+                overtimeMultiplier: checked(root, "syfe-task-work") && val(root, "syfe-task-paytype") !== "day" && Number(val(root, "syfe-task-otmult")) > 1
+                    ? Number(val(root, "syfe-task-otmult")) : undefined,
             } as Partial<Task>;
             if (isNew) {
                 addTask(plugin, patch);

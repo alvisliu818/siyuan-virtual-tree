@@ -13,6 +13,8 @@ import {
     deleteSavingsBucket,
     getFinance,
     getSavingsBuckets,
+    getTasks,
+    getTimeLogs,
     recurringDatesInMonth,
     recurringMonthlyEquivalent,
     savingsBalance,
@@ -34,6 +36,8 @@ import {
 } from "../../utils/charts";
 import {RecurringItem, SavingsBucket} from "../types";
 import {generateFinanceInsights, parseExpenseWithAi} from "../planner-ai";
+import {collectMonthWorkEarnings} from "../task-pay";
+import {buildFinanceWorkbook, financeWorkbookFileName} from "../finance-excel";
 
 let currentMonth = yearMonthOf(todayKey());
 let financeInsights: {month: string; text: string; usedAi: boolean} | null = null;
@@ -135,6 +139,7 @@ export function renderFinance(ctx: ViewCtx): void {
     const balance = income - expense;
     const budget = finance.budgets[currentMonth] || 0;
     const budgetRatio = budget > 0 ? expense / budget : 0;
+    const monthWork = collectMonthWorkEarnings(getTasks(), getTimeLogs(), currentMonth);
 
     // 支出分类聚合
     const byCat = new Map<string, number>();
@@ -317,6 +322,7 @@ export function renderFinance(ctx: ViewCtx): void {
             <span class="fn__flex-1"></span>
             <span class="syfe-pl__small">今天 ${escapeHTML(formatCNFull(today))}</span>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export>导出 CSV</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export-xls title="多工作表 Excel（总览/明细/分类/每日/预算与储蓄/周期模板/工作计费）">导出 Excel</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-copy>复制月报</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-insights>✨ AI 分析</button>
         </div>
@@ -349,6 +355,14 @@ export function renderFinance(ctx: ViewCtx): void {
                     </div>`
         : `<div class="syfe-fin__cardsub">设置月预算后显示进度环</div>`}
             </div>
+        </div>
+
+        <div class="syfe-fin__workstrip" title="任务中勾选「工作计费」并设置时薪/日薪，完成后按完成日期计入本月工作收入">
+            <span class="syfe-fin__worklabel">💼 工作计费收入</span>
+            <b class="syfe-fin__workval">${escapeHTML(fmtMoney(monthWork.total))}</b>
+            <span class="syfe-pl__small">本月已完成 ${monthWork.doneCount} 项${monthWork.openCount ? ` · 待完成 ${monthWork.openCount} 项预计 ${escapeHTML(fmtMoney(monthWork.expectedOpen))}` : ""}</span>
+            <span class="fn__flex-1"></span>
+            <span class="syfe-pl__small">仅统计任务报酬，不计入上方收支流水${monthWork.rows.length ? ` · 最近：${escapeHTML(monthWork.rows[0].title)} ${escapeHTML(fmtMoney(monthWork.rows[0].amount))}` : ""}</span>
         </div>
 
         <div class="syfe-fin__panel syfe-fin__nw">
@@ -710,9 +724,35 @@ function bindFinanceEvents(ctx: ViewCtx): void {
         window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     });
 
+    // 导出 Excel（SpreadsheetML 多工作表）
+    q("[data-fin-export-xls]")?.addEventListener("click", () => {
+        const fin = getFinance();
+        const entries = fin.entries.filter(e => e.date.startsWith(currentMonth));
+        const work = collectMonthWorkEarnings(getTasks(), getTimeLogs(), currentMonth);
+        const xml = buildFinanceWorkbook({
+            monthKey: currentMonth,
+            monthLabel: monthTitle(currentMonth),
+            finance: fin,
+            monthEntries: entries,
+            work,
+        });
+        const blob = new Blob([xml], {type: "application/vnd.ms-excel;charset=utf-8"});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = financeWorkbookFileName(currentMonth);
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+        showMessage(`已导出财务 Excel 月报（7 个工作表）`, 1800, "info");
+    });
+
     // 复制月报
     q("[data-fin-copy]")?.addEventListener("click", () => {
         const finance = getFinance();
+        const monthWork = collectMonthWorkEarnings(getTasks(), getTimeLogs(), currentMonth);
         const entries = finance.entries.filter(e => e.date.startsWith(currentMonth));
         const income = entries.filter(e => e.kind === "income").reduce((s, e) => s + e.amount, 0);
         const expense = entries.filter(e => e.kind === "expense").reduce((s, e) => s + e.amount, 0);
@@ -728,6 +768,9 @@ function bindFinanceEvents(ctx: ViewCtx): void {
             `- 支出：${fmtMoney(expense)}`,
             `- 结余：${fmtMoney(income - expense)}`,
             budget > 0 ? `- 预算：${fmtMoney(budget)}（${Math.round((expense / budget) * 100)}%）` : "",
+            monthWork.total > 0 || monthWork.expectedOpen > 0
+                ? `- 工作计费收入：${fmtMoney(monthWork.total)}（已完成 ${monthWork.doneCount} 项${monthWork.openCount ? `，待完成预计 ${fmtMoney(monthWork.expectedOpen)}` : ""}）`
+                : "",
             "",
             "## 支出分类",
             ...[...byCat.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => `- ${name}：${fmtMoney(value)}`),
