@@ -34,10 +34,22 @@ export interface VersionOption {
     label: string;
 }
 
+const VERSION_KIND_LABEL: Record<string, string> = {
+    auto: "保存前",
+    manual: "手动",
+    autosave: "自动快照",
+    "pre-restore": "恢复前备份",
+};
+
+function versionShortLabel(v: {time: number; label?: string; kind?: string}): string {
+    const kind = v.kind && VERSION_KIND_LABEL[v.kind] ? VERSION_KIND_LABEL[v.kind] : "保存前";
+    return `${fmtTime(v.time)}${v.label ? ` · ${v.label}` : ` · ${kind}`}`;
+}
+
 export function versionOptions(path: string): VersionOption[] {
     const opts: VersionOption[] = [{id: "current", label: "当前内容"}];
     for (const v of getVersions(path)) {
-        opts.push({id: v.time, label: `${fmtTime(v.time)} · ${fmtSize(v.size)}`});
+        opts.push({id: v.time, label: `${versionShortLabel(v)} · ${fmtSize(v.size)}`});
     }
     return opts;
 }
@@ -61,7 +73,7 @@ export async function loadSide(path: string, id: SideId): Promise<string> {
 export function sideLabel(path: string, id: SideId): string {
     if (id === "current") return "当前内容";
     const v = getVersions(path).find(x => x.time === id);
-    return v ? fmtTime(v.time) : "已删除的版本";
+    return v ? versionShortLabel(v) : "已删除的版本";
 }
 
 // 算差异(两侧内容都在这里取,调用方不需要关心来源)

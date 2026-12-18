@@ -15,7 +15,9 @@ import {readDir, readTextFile} from "../api/file";
 import {conflictInfo, type ConflictFile} from "../utils/conflicts";
 import {openConflictMergeDialog} from "../components/conflict-merge-dialog";
 import {getModel} from "../editor/model-manager";
-import {FileVersion, getVersions, getVersionedPaths, clearVersions, deleteVersions} from "./file-versions";
+import {FileVersion, getVersions, getVersionedPaths, clearVersions, deleteVersions, exportVersions, importVersions, saveVersionNow, updateVersionLabel, toggleVersionFavorite} from "./file-versions";
+import {promptVersionLabel} from "./version-prompt";
+import {restoreContentToEditor, downloadVersionsJson} from "./version-actions";
 import {
     computeDiff,
     renderDiff,
@@ -33,7 +35,55 @@ import {openGitCommitDiffInVSCode} from "../utils/git-vscode";
 import {openContentDiffInVSCode} from "../utils/vscode-diff";
 
 function escapeHTML(s: string): string {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+const VERSION_KIND_LABEL: Record<string, string> = {
+    auto: "保存前",
+    manual: "手动",
+    autosave: "自动快照",
+    "pre-restore": "恢复前备份",
+};
+
+function kindLabelOf(v: FileVersion): string {
+    return VERSION_KIND_LABEL[v.kind || "auto"] || "保存前";
+}
+
+type VersionGroupBy = "none" | "day" | "week" | "month" | "year";
+const VERSION_GROUP_KEY = "syfe-ver-group-v1";
+
+function loadVersionGroupBy(): VersionGroupBy {
+    try {
+        const raw = localStorage.getItem(VERSION_GROUP_KEY);
+        if (raw === "day" || raw === "week" || raw === "month" || raw === "year") return raw;
+    } catch { /* ignore */ }
+    return "none";
+}
+
+function isoWeekOf(d: Date): {key: string; label: string} {
+    const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+    const dayNum = date.getUTCDay() || 7;
+    date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+    const week = Math.ceil((((date.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+    return {key: `${date.getUTCFullYear()}-W${String(week).padStart(2, "0")}`, label: `${date.getUTCFullYear()} 第 ${week} 周`};
+}
+
+function versionGroupOf(t: number, by: VersionGroupBy): {key: string; label: string} {
+    if (by === "none") return {key: "", label: ""};
+    const d = new Date(t);
+    const p = (n: number) => String(n).padStart(2, "0");
+    if (by === "day") {
+        const key = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+        return {key, label: key};
+    }
+    if (by === "week") return isoWeekOf(d);
+    if (by === "month") {
+        const key = `${d.getFullYear()}-${p(d.getMonth() + 1)}`;
+        return {key, label: key};
+    }
+    const key = String(d.getFullYear());
+    return {key, label: `${key} 年`};
 }
 
 function fmtTime(t: number): string {
@@ -69,11 +119,13 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     let gitPreview = "";
     let bulkMode = false;
     const bulkSel = new Set<number>();
+    let groupBy: VersionGroupBy = loadVersionGroupBy();
+    const collapsedGroups = new Set<string>();
 
     const dlg = new Dialog({
         title: `本地版本历史 · ${basename(path)}`,
         content: `<div class="b3-dialog__content syfe-ver" style="display:flex;flex-direction:column;height:100%;gap:8px;padding:12px 16px;box-sizing:border-box;">
-    <div class="syfe-ver__hint">每次保存时自动保留修改前的内容(最新 ${versions.length} 条)。恢复会写进编辑器但<b>不自动落盘</b>,确认无误后再保存；差异比较可在左/右下拉任选两个版本（或当前内容）。同目录冲突副本与 Git 历史也会列在左侧，可预览后合并 / 恢复。</div>
+    <div class="syfe-ver__hint" id="syfe-ver-hint"></div>
     <div class="syfe-ver__bulkbar" id="syfe-ver-bulkbar" style="display:none;align-items:center;gap:8px;flex-wrap:wrap;">
         <span id="syfe-ver-bulkinfo">已选 0 条</span>
         <button class="b3-button b3-button--text" id="syfe-ver-selectall" type="button">全选</button>
@@ -82,6 +134,17 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     </div>
     <div class="syfe-ver__body" style="display:flex;flex:1;min-height:0;gap:8px;">
         <div class="syfe-ver__left">
+            <div class="syfe-ver__toolbar">
+                <span class="syfe-ver__lb">分组</span>
+                <select class="b3-select" id="syfe-ver-group" title="按日期分组折叠历史版本">
+                    <option value="none">不分组</option>
+                    <option value="day">按天</option>
+                    <option value="week">按周</option>
+                    <option value="month">按月</option>
+                    <option value="year">按年</option>
+                </select>
+                <span class="syfe-ver__toolbar-count" id="syfe-ver-count"></span>
+            </div>
             <div id="syfe-ver-list" class="syfe-ver__list"></div>
             <div id="syfe-ver-conflicts" class="syfe-ver__conflicts"></div>
             <div id="syfe-ver-git" class="syfe-ver__conflicts"></div>
@@ -110,6 +173,10 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     </div>
     <div class="syfe-ver__footer">
         <button class="b3-button b3-button--cancel" id="syfe-ver-close">关闭</button>
+        <button class="b3-button b3-button--text" id="syfe-ver-save-now" type="button" title="把编辑器当前内容立即存为一条手动版本（可填标签）">保存当前版本</button>
+        <button class="b3-button b3-button--text" id="syfe-ver-export" type="button" title="把当前文件全部历史导出为 JSON">导出…</button>
+        <button class="b3-button b3-button--text" id="syfe-ver-import" type="button" title="从 JSON 文件导入历史版本并合并">导入…</button>
+        <input type="file" id="syfe-ver-import-file" accept=".json,application/json" style="display:none" />
         <button class="b3-button b3-button--text" id="syfe-ver-bulkbtn">批量删除…</button>
         <button class="b3-button b3-button--text" id="syfe-ver-clear">清空历史</button>
         <button class="b3-button b3-button--outline" id="syfe-ver-open-tab">在页签中打开比较</button>
@@ -121,6 +188,10 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     });
 
     const listEl = dlg.element.querySelector("#syfe-ver-list") as HTMLElement;
+    const hintEl = dlg.element.querySelector("#syfe-ver-hint") as HTMLElement;
+    const groupSel = dlg.element.querySelector("#syfe-ver-group") as HTMLSelectElement;
+    const countEl = dlg.element.querySelector("#syfe-ver-count") as HTMLElement;
+    groupSel.value = groupBy;
     const conflictsEl = dlg.element.querySelector("#syfe-ver-conflicts") as HTMLElement;
     const gitEl = dlg.element.querySelector("#syfe-ver-git") as HTMLElement;
     const previewEl = dlg.element.querySelector("#syfe-ver-preview") as HTMLElement;
@@ -181,17 +252,50 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     };
 
     const renderList = () => {
-        if (versions.length === 0) {
-            listEl.innerHTML = `<div class="syfe-ver__empty">暂无历史版本。编辑并保存一次后,这里会出现修改前的内容。</div>`;
-        } else {
-            listEl.innerHTML = versions.map((v, i) => `
-            <div class="syfe-ver-item${i === selected && !selectedConflict && !selectedGit && !bulkMode ? " syfe-ver-item--on" : ""}${bulkSel.has(v.time) ? " is-bulk-selected" : ""}" data-idx="${i}" data-time="${v.time}" style="display:flex;align-items:center;gap:8px;">
+        const favCount = versions.filter(v => v.favorite).length;
+        const manualCount = versions.filter(v => v.kind === "manual").length;
+        hintEl.innerHTML = `每次保存时自动保留修改前的内容（共 <b>${versions.length}</b> 条${favCount ? ` · 收藏 ${favCount}` : ""}${manualCount ? ` · 手动 ${manualCount}` : ""}）。恢复会写进编辑器但<b>不自动落盘</b>，并自动把恢复前内容存为「恢复前备份」；可保存当前版本、添加标签/收藏、按日期分组折叠、导入导出历史；同目录冲突副本与 Git 历史也会列在左侧。`;
+        countEl.textContent = `${versions.length} 条`;
+        const rowHTML = (v: FileVersion, i: number): string => `
+            <div class="syfe-ver-item${i === selected && !selectedConflict && !selectedGit && !bulkMode ? " syfe-ver-item--on" : ""}${bulkSel.has(v.time) ? " is-bulk-selected" : ""}${v.favorite ? " is-favorite" : ""}" data-idx="${i}" data-time="${v.time}" style="display:flex;align-items:center;gap:8px;">
                 ${bulkMode ? `<input type="checkbox" class="syfe-ver__bulkchk" data-bulk-time="${v.time}"${bulkSel.has(v.time) ? " checked" : ""} />` : ""}
-                <div style="flex:1;min-width:0;">
-                    <div>${fmtTime(v.time)}</div>
-                    <div class="syfe-ver-item__size">${fmtSize(v.size)}</div>
+                <div class="syfe-ver-item__main" style="flex:1;min-width:0;">
+                    <div class="syfe-ver-item__title" title="${escapeHTML(v.label || fmtTime(v.time))}">${v.favorite ? `<span class="syfe-ver-item__star" title="已收藏">★</span>` : ""}${v.label ? `<span class="syfe-ver-item__label">${escapeHTML(v.label)}</span>` : `<span>${fmtTime(v.time)}</span>`}</div>
+                    <div class="syfe-ver-item__size">${v.label ? `${fmtTime(v.time)} · ` : ""}<span class="syfe-ver-item__kind syfe-ver-item__kind--${escapeHTML(v.kind || "auto")}">${escapeHTML(kindLabelOf(v))}</span> · ${fmtSize(v.size)}</div>
                 </div>
-            </div>`).join("");
+                <div class="syfe-ver-item__actions">
+                    <button class="syfe-ver-item__icon${v.favorite ? " is-on" : ""}" type="button" data-ver-fav="${v.time}" title="${v.favorite ? "取消收藏" : "收藏（不随自动保留数淘汰）"}">${v.favorite ? "★" : "☆"}</button>
+                    <button class="syfe-ver-item__icon" type="button" data-ver-rename="${v.time}" title="重命名版本标签">✎</button>
+                </div>
+            </div>`;
+        if (versions.length === 0) {
+            listEl.innerHTML = `<div class="syfe-ver__empty">暂无历史版本。编辑并保存一次后,这里会出现修改前的内容；也可以点击底部「保存当前版本」立即创建一条。</div>`;
+        } else if (groupBy === "none") {
+            listEl.innerHTML = versions.map((v, i) => rowHTML(v, i)).join("");
+        } else {
+            const groups: Array<{key: string; label: string; rows: Array<{v: FileVersion; i: number}>}> = [];
+            const byKey = new Map<string, {key: string; label: string; rows: Array<{v: FileVersion; i: number}>}>();
+            versions.forEach((v, i) => {
+                const g = versionGroupOf(v.time, groupBy);
+                let entry = byKey.get(g.key);
+                if (!entry) {
+                    entry = {key: g.key, label: g.label, rows: []};
+                    byKey.set(g.key, entry);
+                    groups.push(entry);
+                }
+                entry.rows.push({v, i});
+            });
+            listEl.innerHTML = groups.map(g => {
+                const collapsed = collapsedGroups.has(g.key);
+                return `<div class="syfe-ver-group" data-group="${escapeHTML(g.key)}">
+                    <button class="syfe-ver-group__head" type="button" data-group-toggle="${escapeHTML(g.key)}">
+                        <span class="syfe-ver-group__arrow">${collapsed ? "▸" : "▾"}</span>
+                        <span class="syfe-ver-group__label">${escapeHTML(g.label)}</span>
+                        <span class="syfe-ver-group__count">${g.rows.length}</span>
+                    </button>
+                    <div class="syfe-ver-group__items"${collapsed ? " hidden" : ""}>${g.rows.map(r => rowHTML(r.v, r.i)).join("")}</div>
+                </div>`;
+            }).join("");
         }
         renderConflictList();
         renderGitList();
@@ -269,7 +373,54 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         }
     };
 
+    const refreshAfterMetaChange = () => {
+        versions = getVersions(path);
+        if (selected >= versions.length) selected = versions.length ? versions.length - 1 : -1;
+        renderList();
+        renderSelects();
+        if (view === "diff" && versions.length > 0) {
+            if (typeof leftId === "number" && !versions.some(v => v.time === leftId)) leftId = versions[0].time;
+            if (typeof rightId === "number" && !versions.some(v => v.time === rightId)) rightId = "current";
+            renderSelects();
+            void runDiff();
+        }
+    };
+
     listEl.addEventListener("click", (e: MouseEvent) => {
+        const groupBtn = (e.target as HTMLElement).closest("[data-group-toggle]") as HTMLElement | null;
+        if (groupBtn) {
+            e.stopPropagation();
+            const key = groupBtn.dataset.groupToggle || "";
+            if (collapsedGroups.has(key)) collapsedGroups.delete(key);
+            else collapsedGroups.add(key);
+            renderList();
+            return;
+        }
+        const favBtn = (e.target as HTMLElement).closest("[data-ver-fav]") as HTMLElement | null;
+        if (favBtn) {
+            e.stopPropagation();
+            const time = Number(favBtn.dataset.verFav);
+            const fav = toggleVersionFavorite(path, time);
+            if (fav !== null) {
+                showMessage(fav ? "已收藏该版本" : "已取消收藏", 2000, "info");
+                refreshAfterMetaChange();
+            }
+            return;
+        }
+        const renameBtn = (e.target as HTMLElement).closest("[data-ver-rename]") as HTMLElement | null;
+        if (renameBtn) {
+            e.stopPropagation();
+            const time = Number(renameBtn.dataset.verRename);
+            const current = versions.find(v => v.time === time);
+            void promptVersionLabel("重命名版本标签", current?.label || "", "版本标签（留空 = 清除标签）").then(label => {
+                if (label === null) return;
+                if (updateVersionLabel(path, time, label)) {
+                    refreshAfterMetaChange();
+                    showMessage(label.trim() ? `已重命名为「${label.trim()}」` : "已清除版本标签", 2200, "info");
+                }
+            });
+            return;
+        }
         const item = (e.target as HTMLElement).closest(".syfe-ver-item") as HTMLElement | null;
         if (!item) return;
         if (bulkMode) {
@@ -423,6 +574,101 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         })();
     });
 
+    groupSel.addEventListener("change", () => {
+        const val = groupSel.value;
+        groupBy = val === "day" || val === "week" || val === "month" || val === "year" ? val : "none";
+        try { localStorage.setItem(VERSION_GROUP_KEY, groupBy); } catch { /* ignore */ }
+        renderList();
+    });
+
+    (dlg.element.querySelector("#syfe-ver-save-now") as HTMLButtonElement).addEventListener("click", () => {
+        const btn = dlg.element.querySelector("#syfe-ver-save-now") as HTMLButtonElement;
+        if (btn.disabled) return;
+        btn.disabled = true;
+        void (async () => {
+            try {
+                const model = await getModel(path);
+                const label = await promptVersionLabel("保存当前版本", "手动保存", "版本标签（留空 = 手动保存）");
+                if (label === null) return;
+                const saved = saveVersionNow(path, model.getValue(), label.trim() || "手动保存");
+                if (!saved) {
+                    showMessage("版本控制已关闭（保留版本数为 0），请先在设置中启用", 3500, "info");
+                    return;
+                }
+                versions = getVersions(path);
+                selected = versions.findIndex(v => v.time === saved.time);
+                if (selected < 0) selected = 0;
+                bulkMode = false;
+                bulkSel.clear();
+                selectedConflict = "";
+                selectedGit = "";
+                diffToken = Symbol();
+                if (view === "diff") {
+                    leftId = saved.time;
+                    rightId = "current";
+                }
+                renderList();
+                renderPreview();
+                renderSelects();
+                if (view === "diff") void runDiff();
+                showMessage(`已保存当前版本：${saved.label || "手动保存"}`, 2600, "info");
+            } catch (err: any) {
+                showMessage(`保存当前版本失败：${err?.message || err}`, 4000, "error");
+            } finally {
+                btn.disabled = false;
+            }
+        })();
+    });
+
+    (dlg.element.querySelector("#syfe-ver-export") as HTMLButtonElement).addEventListener("click", () => {
+        if (!versions.length) {
+            showMessage("暂无历史版本可导出", 2500, "info");
+            return;
+        }
+        const payload = exportVersions(path);
+        const safeName = basename(path).replace(/[\\/:*?"<>|]+/g, "_");
+        downloadVersionsJson(`${safeName}.versions.json`, payload);
+        showMessage(`已导出 ${payload.versions.length} 条版本`, 2600, "info");
+    });
+
+    const importInput = dlg.element.querySelector("#syfe-ver-import-file") as HTMLInputElement;
+    (dlg.element.querySelector("#syfe-ver-import") as HTMLButtonElement).addEventListener("click", () => {
+        importInput.value = "";
+        importInput.click();
+    });
+    importInput.addEventListener("change", () => {
+        const file = importInput.files?.[0];
+        if (!file) return;
+        void (async () => {
+            try {
+                const text = await file.text();
+                const res = importVersions(path, text);
+                if (res.imported <= 0) {
+                    showMessage(res.skipped > 0 ? `没有导入新版本（${res.skipped} 条已存在或无效）` : "导入失败：不是有效的版本 JSON", 3500, "info");
+                    return;
+                }
+                versions = getVersions(path);
+                selected = 0;
+                bulkMode = false;
+                bulkSel.clear();
+                selectedConflict = "";
+                selectedGit = "";
+                diffToken = Symbol();
+                leftId = versions.length ? versions[0].time : "current";
+                rightId = "current";
+                renderList();
+                renderPreview();
+                renderSelects();
+                if (view === "diff") void runDiff();
+                showMessage(`已导入 ${res.imported} 条版本${res.skipped ? `，跳过 ${res.skipped} 条重复/无效` : ""}`, 3500, "info");
+            } catch (err: any) {
+                showMessage(`导入失败：${err?.message || err}`, 4000, "error");
+            } finally {
+                importInput.value = "";
+            }
+        })();
+    });
+
     (dlg.element.querySelector("#syfe-ver-close") as HTMLElement).addEventListener("click", () => dlg.destroy());
 
     (dlg.element.querySelector("#syfe-ver-open-tab") as HTMLElement).addEventListener("click", () => {
@@ -505,11 +751,9 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
                     const content = gitPreview && !gitPreview.startsWith("读取") && !gitPreview.startsWith("读取失败")
                         ? gitPreview
                         : await gitLocalFileAtCommit(gitHistory!.root, sha, gitHistory!.relPath);
-                    const model = await getModel(path);
-                    model.setValue(content);
+                    await restoreContentToEditor(path, content, {onRestore: opts?.onRestore});
                     dlg.destroy();
-                    showMessage(`已恢复为 Git 提交 ${short}(未保存),确认无误后请保存`, 3500, "info");
-                    opts?.onRestore?.();
+                    showMessage(`已恢复为 Git 提交 ${short}(未保存),确认无误后请保存；恢复前内容已存为备份版本`, 3800, "info");
                 } catch (err) {
                     showMessage(`恢复失败: ${err}`, 4000, "error");
                 }
@@ -521,13 +765,12 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
             showMessage("请先选择一个版本", 2500, "info");
             return;
         }
+        const restoreLabel = sideLabel(path, v.time);
         void (async () => {
             try {
-                const model = await getModel(path);
-                model.setValue(v.content);
+                const changed = await restoreContentToEditor(path, v.content, {onRestore: opts?.onRestore});
                 dlg.destroy();
-                showMessage(`已恢复为 ${sideLabel(path, v.time)}(未保存),确认无误后请保存`, 3500, "info");
-                opts?.onRestore?.();
+                showMessage(`已恢复为 ${restoreLabel}(未保存),确认无误后请保存${changed ? "；恢复前内容已存为备份版本" : ""}`, 3800, "info");
             } catch (err) {
                 showMessage(`恢复失败: ${err}`, 4000, "error");
             }
@@ -590,10 +833,7 @@ export function openLocalVersionHistoryPanel(
     initialView: "preview" | "diff" = "preview",
 ): void {
     if (!isDir) {
-        if (getVersions(path).length === 0) {
-            showMessage("该文件暂无本地历史版本；编辑并保存一次后会自动生成。", 3500, "info");
-            return;
-        }
+        // 没有历史也打开对话框:底部「保存当前版本」可直接创建第一条
         showVersionHistory(plugin, path, {initialView});
         return;
     }
@@ -680,7 +920,7 @@ export function openLocalVersionHistoryPanel(
                 ${bulkMode ? `<input type="checkbox" class="syfe-ver__bulkchk"${selected.has(p) ? " checked" : ""} />` : ""}
                 <div class="fn__flex-1" style="min-width:0;">
                     <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHTML(p)}">${escapeHTML(rel || basename(p))}</div>
-                    <div class="syfe-ver-item__size">${vs.length} 个版本 · 最近 ${latest ? fmtTime(latest) : "—"}</div>
+                    <div class="syfe-ver-item__size">${vs.length} 个版本 · 最近 ${latest ? fmtTime(latest) : "—"}${vs[0]?.label ? ` · ${escapeHTML(vs[0].label)}` : ""}${vs.some(v => v.favorite) ? " · ★" : ""}</div>
                 </div>
                 ${bulkMode ? "" : `<button class="b3-button b3-button--outline" data-act="preview" type="button">历史</button>
                 <button class="b3-button b3-button--outline" data-act="diff" type="button">比较</button>`}

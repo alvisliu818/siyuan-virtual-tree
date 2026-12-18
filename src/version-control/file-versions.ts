@@ -7,21 +7,35 @@
 //   大体积数据放配置里,一次设置保存就会被冲掉 —— 学 tags/tag-store.ts / open-with-store.ts
 //   用独立文件 + 内存缓存。
 //
-// 快照时机:由 model-manager 的 saveModel 在落盘**前**调用 recordVersion,把
-// 上次落盘的内容(lastSavedMap,即"修改前的磁盘内容")存为一条历史版本。
-// 所有走 saveModel 的文本文件(markdown 页签、代码页签、关闭确认的保存)自动覆盖。
+// 快照时机:
+//   - model-manager 的 saveModel 在落盘**前**调用 recordVersion,把上次落盘的内容
+//     (lastSavedMap,即"修改前的磁盘内容")存为一条历史版本;
+//   - 手动「保存当前版本」、恢复前自动备份、定时自动快照、关闭页签时快照都走同一存储。
 
 import type {Plugin} from "siyuan";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 
 const STORAGE_KEY = "file-versions.json";
-const DATA_VERSION = 1;
+const DATA_VERSION = 2;
 
-// 单条历史版本:修改前的完整内容
+export type FileVersionKind = "auto" | "manual" | "autosave" | "pre-restore";
+
+// 单条历史版本
 export interface FileVersion {
-    time: number;    // 快照时间(ms 时间戳)
-    size: number;    // 内容长度(字符数,粗略大小)
-    content: string; // 修改前的完整内容
+    time: number;          // 快照时间(ms 时间戳,同文件内唯一)
+    size: number;          // 内容长度(字符数,粗略大小)
+    content: string;       // 完整内容
+    label?: string;        // 自定义标签/名称
+    favorite?: boolean;    // 收藏(不受自动版本保留数淘汰)
+    kind?: FileVersionKind; // auto=保存前 / manual=手动 / autosave=定时 / pre-restore=恢复前备份
+}
+
+export interface FileVersionSaveOptions {
+    label?: string;
+    favorite?: boolean;
+    kind?: FileVersionKind;
+    force?: boolean;       // 即使与最新版本内容相同也保存
+    ignoreFilter?: boolean; // 跳过敏捷扩展名过滤(手动/恢复备份用)
 }
 
 interface FileVersionsData {
@@ -33,15 +47,61 @@ interface FileVersionsData {
 // 加载完成后下一次快照起正常 —— 插件 onload 极早,实际不会有窗口期问题
 let cached: FileVersionsData = {version: DATA_VERSION, files: {}};
 let saver: ((data: FileVersionsData) => Promise<void>) | null = null;
-// 每文件保留的历史条数;0 = 关闭版本控制(设置面板写入)
+// 每文件保留的自动历史条数;0 = 关闭版本控制(设置面板写入)
 let keepCount = 10;
+// 自动记录版本的文件扩展名白名单;null = 不限制(全部文本文件)
+let allowedExts: Set<string> | null = null;
+// 关闭页签时是否把未保存内容存成一条快照(设置面板写入)
+let snapshotOnClose = false;
 let persistTimer: number | undefined;
 
 // 总体积兜底:所有历史内容加起来超过这个值就丢最老的,
 // 防止大文件高频编辑把版本文件撑到几百 MB 拖垮思源同步
 const MAX_TOTAL_CHARS = 32 * 1024 * 1024;
 
-// 防抖落盘:一次保存动作(可能含多次快照)只 persist 一次,避免拖慢 UI
+function normalizeKind(raw: unknown): FileVersionKind {
+    if (raw === "manual" || raw === "autosave" || raw === "pre-restore") return raw;
+    return "auto";
+}
+
+function normalizeVersion(raw: any): FileVersion | null {
+    if (!raw || typeof raw !== "object") return null;
+    const content = typeof raw.content === "string" ? raw.content : "";
+    let time = Number(raw.time);
+    if (!Number.isFinite(time) || time <= 0) time = Date.now();
+    const v: FileVersion = {
+        time,
+        size: content.length,
+        content,
+        kind: normalizeKind(raw.kind),
+    };
+    const label = typeof raw.label === "string" ? raw.label.replace(/[\r\n]+/g, " ").trim().slice(0, 120) : "";
+    if (label) v.label = label;
+    if (raw.favorite === true) v.favorite = true;
+    return v;
+}
+
+function normalizeFiles(raw: any): Record<string, FileVersion[]> {
+    const files: Record<string, FileVersion[]> = {};
+    if (!raw || typeof raw !== "object") return files;
+    for (const [path, list] of Object.entries<any>(raw)) {
+        if (!path || !Array.isArray(list)) continue;
+        const seen = new Set<number>();
+        const out: FileVersion[] = [];
+        for (const item of list) {
+            const v = normalizeVersion(item);
+            if (!v) continue;
+            // 同文件 time 保证唯一(旧数据/导入数据可能撞车)
+            while (seen.has(v.time)) v.time += 1;
+            seen.add(v.time);
+            out.push(v);
+        }
+        out.sort((a, b) => b.time - a.time);
+        if (out.length) files[path] = out;
+    }
+    return files;
+}
+
 function persist(): void {
     if (!saver) return;
     if (persistTimer !== undefined) window.clearTimeout(persistTimer);
@@ -53,13 +113,112 @@ function persist(): void {
     }, 800);
 }
 
-// 当前全部历史的总字符数(算过一遍后顺手返回,避免再遍历一次)
+function isProtectedVersion(v: FileVersion): boolean {
+    return v.favorite === true || v.kind === "manual" || v.kind === "pre-restore";
+}
+
 function totalChars(): number {
     let total = 0;
     for (const list of Object.values(cached.files)) {
         for (const v of list) total += v.content.length;
     }
     return total;
+}
+
+function removeVersion(path: string, time: number): boolean {
+    const list = cached.files[path];
+    if (!list) return false;
+    const idx = list.findIndex(v => v.time === time);
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    if (!list.length) delete cached.files[path];
+    return true;
+}
+
+function enforceTotalLimit(): void {
+    let total = totalChars();
+    if (total <= MAX_TOTAL_CHARS) return;
+    const entries: Array<{path: string; v: FileVersion}> = [];
+    for (const [path, list] of Object.entries(cached.files)) {
+        for (const v of list) entries.push({path, v});
+    }
+    entries.sort((a, b) => a.v.time - b.v.time);
+    // 先丢最老的普通自动版本,再丢手动/备份/收藏,避免收藏项先被挤掉
+    for (const e of entries) {
+        if (total <= MAX_TOTAL_CHARS) break;
+        if (isProtectedVersion(e.v)) continue;
+        if (removeVersion(e.path, e.v.time)) total -= e.v.content.length;
+    }
+    for (const e of entries) {
+        if (total <= MAX_TOTAL_CHARS) break;
+        if (removeVersion(e.path, e.v.time)) total -= e.v.content.length;
+    }
+}
+
+function trimFile(path: string): void {
+    const list = cached.files[path];
+    if (!list || !list.length) return;
+    list.sort((a, b) => b.time - a.time);
+    if (keepCount <= 0) {
+        delete cached.files[path];
+        return;
+    }
+    let autoCount = 0;
+    const kept: FileVersion[] = [];
+    for (const v of list) {
+        if (isProtectedVersion(v)) {
+            kept.push(v);
+            continue;
+        }
+        if (autoCount < keepCount) {
+            autoCount++;
+            kept.push(v);
+        }
+    }
+    if (kept.length) cached.files[path] = kept;
+    else delete cached.files[path];
+}
+
+function nextTimeFor(path: string): number {
+    const list = cached.files[path] || [];
+    let max = 0;
+    for (const v of list) if (v.time > max) max = v.time;
+    return Math.max(Date.now(), max + 1);
+}
+
+function extOf(path: string): string {
+    const name = String(path || "").replace(/\\/g, "/").split("/").pop() || "";
+    const dot = name.lastIndexOf(".");
+    return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+function isAllowedForAuto(path: string): boolean {
+    if (!allowedExts) return true;
+    const ext = extOf(path);
+    if (ext === "md" || ext === "markdown") return true;
+    return allowedExts.has(ext);
+}
+
+function addVersion(path: string, content: string, opts: FileVersionSaveOptions = {}): FileVersion | null {
+    if (keepCount <= 0) return null;
+    const text = String(content ?? "");
+    const list = cached.files[path] || [];
+    const label = String(opts.label ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
+    if (!opts.force && list.length > 0 && list[0].content === text) return null;
+    const v: FileVersion = {
+        time: nextTimeFor(path),
+        size: text.length,
+        content: text,
+        kind: opts.kind || "auto",
+    };
+    if (label) v.label = label;
+    if (opts.favorite === true) v.favorite = true;
+    list.unshift(v);
+    cached.files[path] = list;
+    trimFile(path);
+    enforceTotalLimit();
+    persist();
+    return cached.files[path]?.find(x => x.time === v.time) || v;
 }
 
 // 插件 onload 时调用:接入持久化并加载历史数据
@@ -72,7 +231,8 @@ export async function initFileVersions(
         const raw = await loadLocalStateJsonMigrated(plugin, STORAGE_KEY);
         // 坑:文件从未保存过时 loadData 返回空串而不是 null,必须安全解析
         if (raw && typeof raw === "object" && raw.files && typeof raw.files === "object") {
-            cached = {version: DATA_VERSION, files: raw.files};
+            cached = {version: DATA_VERSION, files: normalizeFiles(raw.files)};
+            for (const path of Object.keys(cached.files)) trimFile(path);
         }
     } catch {
         // 首次使用/数据损坏:从空数据开始
@@ -81,45 +241,70 @@ export async function initFileVersions(
 
 // 设置每文件保留的历史条数(0=关闭并清空已有历史);设置面板保存时调用
 export function setVersionKeepCount(n: number): void {
-    keepCount = Math.max(0, Math.floor(n) || 0);
+    keepCount = Math.max(0, Math.floor(Number(n)) || 0);
     if (keepCount === 0 && Object.keys(cached.files).length > 0) {
         cached.files = {};
         persist();
     }
 }
 
+// 设置自动记录版本的文件扩展名白名单:逗号/分号/空白分隔;留空 = 全部文本文件
+export function setVersionAllowedExtensions(raw: string | null | undefined): void {
+    const parts = String(raw ?? "")
+        .split(/[,，;；\s]+/)
+        .map(s => s.trim().replace(/^\.+/, "").toLowerCase())
+        .filter(Boolean);
+    allowedExts = parts.length ? new Set(parts) : null;
+}
+
+// 关闭页签时是否把未保存内容存为版本快照
+export function setVersionSnapshotOnClose(value: boolean): void {
+    snapshotOnClose = value === true;
+}
+
+export function isVersionSnapshotOnClose(): boolean {
+    return snapshotOnClose;
+}
+
 // 记录"修改前"的版本。oldContent = 本次保存前磁盘上的内容。
 // 与上一条相同(连续重复保存,内容没变)不记录;keepCount=0 时忽略。
-export function recordVersion(path: string, oldContent: string): void {
-    if (keepCount <= 0) return;
-    const list = cached.files[path] || [];
-    if (list.length > 0 && list[0].content === oldContent) return;
-    list.unshift({time: Date.now(), size: oldContent.length, content: oldContent});
-    while (list.length > keepCount) list.pop();
-    cached.files[path] = list;
-    // 总体积兜底:超限后按时间从老到新丢,直到回到上限内
-    let total = totalChars();
-    if (total > MAX_TOTAL_CHARS) {
-        // 收集(路径,索引,时间),老的先丢
-        type Ent = {path: string; idx: number; time: number};
-        const ents: Ent[] = [];
-        for (const [p, l] of Object.entries(cached.files)) {
-            l.forEach((v, i) => ents.push({path: p, idx: i, time: v.time}));
-        }
-        ents.sort((a, b) => a.time - b.time);
-        for (const e of ents) {
-            if (total <= MAX_TOTAL_CHARS) break;
-            total -= cached.files[e.path][e.idx].content.length;
-            cached.files[e.path].splice(e.idx, 1);
-            if (cached.files[e.path].length === 0) delete cached.files[e.path];
-        }
-    }
+export function recordVersion(path: string, oldContent: string, opts: FileVersionSaveOptions = {}): boolean {
+    if (!path || keepCount <= 0) return false;
+    if (!opts.ignoreFilter && !opts.force && !isAllowedForAuto(path)) return false;
+    return addVersion(path, oldContent, opts) !== null;
+}
+
+// 手动保存当前内容为一条命名版本(不受自动保留数淘汰,但仍受总体积兜底)
+export function saveVersionNow(path: string, content: string, label = "手动保存"): FileVersion | null {
+    if (!path || keepCount <= 0) return null;
+    return addVersion(path, content, {kind: "manual", label: label || "手动保存", force: true, ignoreFilter: true});
+}
+
+// 重命名某条版本的标签(留空 = 清除标签)
+export function updateVersionLabel(path: string, time: number, label: string): boolean {
+    const list = cached.files[path];
+    const v = list?.find(x => x.time === time);
+    if (!v) return false;
+    const clean = String(label ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
+    if (clean) v.label = clean;
+    else delete v.label;
     persist();
+    return true;
+}
+
+// 切换收藏;收藏项不会按自动版本保留数淘汰
+export function toggleVersionFavorite(path: string, time: number): boolean | null {
+    const v = cached.files[path]?.find(x => x.time === time);
+    if (!v) return null;
+    v.favorite = !v.favorite;
+    if (!v.favorite) delete v.favorite;
+    persist();
+    return v.favorite === true;
 }
 
 // 某文件的历史版本(最新在前);返回副本,调用方改不动缓存
 export function getVersions(path: string): FileVersion[] {
-    return (cached.files[path] || []).slice();
+    return (cached.files[path] || []).map(v => ({...v}));
 }
 
 function normVersionPath(p: string): string {
@@ -178,6 +363,77 @@ export function deleteVersions(path: string, times: number[]): number {
     else delete cached.files[path];
     persist();
     return removed;
+}
+
+// 导出当前文件全部历史(可直接下载为 JSON)
+export function exportVersions(path: string): {
+    format: string;
+    version: number;
+    path: string;
+    exportedAt: string;
+    versions: FileVersion[];
+} {
+    return {
+        format: "siyuan-virtual-tree-file-versions",
+        version: 1,
+        path,
+        exportedAt: new Date().toISOString(),
+        versions: getVersions(path),
+    };
+}
+
+// 导入版本 JSON(支持 {versions:[...]} 或直接数组);合并去重后按时间倒序保存
+export function importVersions(
+    path: string,
+    raw: string | object | any[],
+): {imported: number; skipped: number} {
+    let data: any = raw;
+    if (typeof raw === "string") {
+        try {
+            data = JSON.parse(raw);
+        } catch {
+            return {imported: 0, skipped: 0};
+        }
+    }
+    const list: any[] = Array.isArray(data) ? data : (Array.isArray(data?.versions) ? data.versions : []);
+    if (!path || !list.length) return {imported: 0, skipped: 0};
+    const current = cached.files[path] || [];
+    const usedTimes = new Set(current.map(v => v.time));
+    const existingKeys = new Set(current.map(v => `${v.time}\u0000${v.content}`));
+    let maxTime = 0;
+    for (const v of current) if (v.time > maxTime) maxTime = v.time;
+    let imported = 0;
+    let skipped = 0;
+    for (const item of list) {
+        const v = normalizeVersion(item);
+        if (!v) {
+            skipped++;
+            continue;
+        }
+        // 导入条目默认按手动版本保留,避免被自动保留数立即淘汰
+        if (!item || typeof item !== "object" || item.kind == null) v.kind = "manual";
+        const key = `${v.time}\u0000${v.content}`;
+        if (existingKeys.has(key)) {
+            skipped++;
+            continue;
+        }
+        if (usedTimes.has(v.time)) {
+            v.time = Math.max(Date.now(), maxTime + 1);
+        }
+        usedTimes.add(v.time);
+        if (v.time > maxTime) maxTime = v.time;
+        current.push(v);
+        existingKeys.add(key);
+        imported++;
+    }
+    if (imported > 0) {
+        current.sort((a, b) => b.time - a.time);
+        cached.files[path] = current;
+        trimFile(path);
+        enforceTotalLimit();
+        persist();
+    }
+    return {imported, skipped};
 }
 
 // 供类型检查:与 Plugin 的 loadData/saveData 兼容

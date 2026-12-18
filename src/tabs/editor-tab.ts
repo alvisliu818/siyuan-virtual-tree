@@ -2,7 +2,7 @@ import {confirm, showMessage, Menu} from "siyuan";
 import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {autoConvertLinksForSave} from "../utils/links-auto";
 import {TAB_TYPE, MARKDOWN_TAB_TYPE, MOUNT_TREE_DOCK_TYPE, isMarkdownFile, isExcalidrawFile, isCanvasFile} from "../constants";
-import {basename, extname, dirname, joinPath} from "../utils/path";
+import {basename, extname, dirname, joinPath, isSydocPath} from "../utils/path";
 import {guardUnsavedClose} from "../utils/close-guard";
 import {applyFileTabHeadIcon, applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {renderPathSegments, showPathSwitchMenu, enableCrumbScroll} from "../components/path-crumbs";
@@ -37,6 +37,7 @@ import {
     reloadModel,
     onDidReloadModel,
     consumePendingReveal,
+    getCurrentContent,
 } from "../editor/model-manager";
 import {getGlobalDefaultChoice, kernelPythonOf} from "../utils/kernel/registry";
 import {shouldUseDocxPreview} from "../office/onlyoffice/settings";
@@ -56,6 +57,7 @@ import {openFileOnMobile} from "./mobile-open";
 import {revealInFileTree, showFileTreeMenu, findTreeRootEl, buildFileTreeActions} from "../components/file-tree";
 import {dispatchMountTreeEvent} from "../utils/mount-locate";
 import {showVersionHistory} from "../version-control/version-ui";
+import {isVersionSnapshotOnClose, recordVersion} from "../version-control/file-versions";
 import {openOdVersionDialog} from "../components/od-version-dialog";
 import {isOneDrivePath} from "../utils/onedrive-path";
 
@@ -639,6 +641,13 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
             return guardUnsavedClose(basename(path), saveThenClose, discardThenClose);
         },
         destroy(this: EditorTabInstance) {
+            // 关闭页签快照:销毁编辑器前把当前内容存成一条历史版本
+            try {
+                if (isVersionSnapshotOnClose() && this._path && !isSydocPath(this._path)) {
+                    const value = this._editor?.getValue() ?? getCurrentContent(this._path) ?? "";
+                    if (value.length > 0) recordVersion(this._path, value, {kind: "auto", label: "关闭页签时快照"});
+                }
+            } catch { /* 快照失败不影响关闭 */ }
             // 先摘 LSP:必须在 editor.dispose() 之前,
             // 因为注销逻辑要读 editor.getModel() 来清 marker
             try {

@@ -9,7 +9,7 @@ import {basename, dirname, sepFor, isSiyuanPath, isRemotePath, isSydocPath, docI
 import {getDocBlockDOM, sanitizeProtyleDOM} from "../api/block-io";
 import {EditorConfig} from "../types";
 import {createEditor, getCurrentMode, flashEditorLine} from "../editor/monaco";
-import {getModel, saveModel, markDirty, isDirty, consumePendingReveal, onDidReloadModel} from "../editor/model-manager";
+import {getModel, saveModel, markDirty, isDirty, consumePendingReveal, onDidReloadModel, setLiveContentProvider} from "../editor/model-manager";
 import {readBinaryFile} from "../api/file";
 import {nativeStat} from "../api/native-fs";
 import {createBacklinkPanel, navigateBacklink, BacklinkPanel} from "../components/backlink-panel";
@@ -35,6 +35,7 @@ import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {resolveCurrentViewMode} from "../utils/current-view";
 import {showVersionHistory} from "../version-control/version-ui";
+import {isVersionSnapshotOnClose, recordVersion} from "../version-control/file-versions";
 import {highlightMatches, clearFindHighlights, setCurrentFindHit} from "../components/markdown-find";
 // 剪贴板增强:阅读/实时预览态可连图一起复制,实时预览/源码态可粘贴图片文件落盘
 import {installMarkdownClipboard, getVditorLute, type MdClipboardHandle} from "../editor/md-clipboard";
@@ -998,6 +999,15 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 return;
             }
             this._path = path;
+            // 版本快照(定时/关闭页签)读取活动编辑面内容，避免 live 模式下 CM6 未同步到 model
+            setLiveContentProvider(path, () => {
+                if (this._mode === "live") {
+                    if (this._cm6) return this._cm6.getValue();
+                    if (this._structured) return this._structured.getValue();
+                    if (this._vditor) return getVditorValue(this);
+                }
+                return this._model?.getValue() ?? "";
+            });
             if (this.data?.preview) beginPreviewTab(this, path);
             // 定位用:虚拟文档树面板的「定位」按钮靠该属性识别当前打开的文件
             this.element.dataset.syfePath = path;
@@ -2305,6 +2315,19 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             return guardUnsavedClose(basename(path), saveThenClose, discardThenClose);
         },
         destroy(this: MarkdownTabInstance) {
+            // 关闭页签快照:销毁编辑面之前取当前可见内容(live 模式的 CM6 可能还没同步到 model)
+            try {
+                if (isVersionSnapshotOnClose() && this._path && !isSydocPath(this._path)) {
+                    const value = this._mode === "live"
+                        ? (this._cm6?.getValue()
+                            ?? this._structured?.getValue()
+                            ?? (this._vditor ? getVditorValue(this) : undefined)
+                            ?? this._model?.getValue()
+                            ?? "")
+                        : (this._model?.getValue() ?? "");
+                    if (value.length > 0) recordVersion(this._path, value, {kind: "auto", label: "关闭页签时快照"});
+                }
+            } catch { /* 快照失败不影响关闭 */ }
             if (this._autoSaveTimer) {
                 window.clearTimeout(this._autoSaveTimer);
                 this._autoSaveTimer = undefined;

@@ -4,7 +4,43 @@ import {nativeStat} from "../api/native-fs";
 import {getLanguageByPath} from "./monaco";
 import {isKernelPath, isSydocPath, docIdOfSydoc} from "../utils/path";
 import {exportDocMarkdown} from "../api/block-io";
-import {recordVersion} from "../version-control/file-versions";
+import {isVersionSnapshotOnClose, recordVersion} from "../version-control/file-versions";
+
+// 活动编辑面内容提供者:live 模式(CM6 / 结构化 / Vditor)的可编辑内容可能尚未同步到
+// Monaco model,定时快照与关闭页签快照需读取当前编辑面而不是旧的 model 内容。
+const liveContentProviders = new Map<string, () => string>();
+
+export function setLiveContentProvider(path: string, provider: (() => string) | null): void {
+    if (!path) return;
+    if (provider) liveContentProviders.set(path, provider);
+    else liveContentProviders.delete(path);
+}
+
+// 取文件当前内容:优先活动编辑面提供者,回退 Monaco model;都不存在返回 null
+export function getCurrentContent(path: string): string | null {
+    const provider = liveContentProviders.get(path);
+    if (provider) {
+        try {
+            const value = provider();
+            if (typeof value === "string") return value;
+        } catch {
+            // 编辑面已销毁或尚未就绪:回退 model
+        }
+    }
+    const model = models.get(path);
+    return model ? model.getValue() : null;
+}
+
+// 所有有未保存改动的文本模型(定时自动版本快照使用)
+export function getDirtyModelValues(): Array<{path: string; content: string}> {
+    const out: Array<{path: string; content: string}> = [];
+    for (const [path, dirty] of dirtyMap) {
+        if (!dirty) continue;
+        const content = getCurrentContent(path);
+        if (content !== null) out.push({path, content});
+    }
+    return out;
+}
 
 // path → Monaco 文本模型(同一文件多 Tab 共享)
 const models = new Map<string, monaco.editor.ITextModel>();
@@ -213,10 +249,17 @@ export async function reloadModel(path: string): Promise<boolean> {
     return true;
 }
 
-export function disposeModel(path: string): void {
+export function disposeModel(path: string, opts?: {silent?: boolean}): void {
     missingFileModels.delete(path);
     const model = models.get(path);
     if (model) {
+        // 关闭页签快照:把关闭时的当前内容留作一条历史版本(与上一条相同会自动跳过)
+        if (!opts?.silent && isVersionSnapshotOnClose() && !isSydocPath(path)) {
+            try {
+                const value = getCurrentContent(path);
+                if (value && value.length > 0) recordVersion(path, value, {kind: "auto", label: "关闭页签时快照"});
+            } catch { /* 快照失败不影响关闭 */ }
+        }
         model.dispose();
         models.delete(path);
         dirtyMap.delete(path);
@@ -226,6 +269,7 @@ export function disposeModel(path: string): void {
 }
 
 export function disposeAll(): void {
+    [...models.keys()].forEach(p => disposeModel(p, {silent: true}));
     models.forEach(m => m.dispose());
     models.clear();
     dirtyMap.clear();
