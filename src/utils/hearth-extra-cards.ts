@@ -39,6 +39,8 @@ import {parseTaskQuickText} from "../planner/planner-ai";
 import {goalProgress} from "../planner/stats";
 import {bindTimerTarget, pauseTimer, resetTimer, startTimer, stopAndRecord, timerSnapshot} from "../planner/timer";
 import {runDatacoreQuery, runDatacoreScript, dcListHTML, type DatacoreLanguage} from "./datacore-query";
+import {runDataviewJs, queryResultHTML} from "./dataview-js";
+import {runPropertyQuery} from "./property-query";
 import {
     PET_ACHIEVEMENTS,
     PET_DAILY_GOALS,
@@ -230,6 +232,10 @@ const LS = {
     datacoreLang: "syfe-extra-datacore-lang-v1",
     datacoreQuery: "syfe-extra-datacore-query-v1",
     datacorePageSize: "syfe-extra-datacore-page-v1",
+    dataviewLang: "syfe-extra-dataview-lang-v1",
+    dataviewQuery: "syfe-extra-dataview-query-v1",
+    pluginViewType: "syfe-extra-pluginview-type-v1",
+    pluginViewHideHeader: "syfe-extra-pluginview-hide-header-v1",
     leafView: "syfe-extra-leaf-view-v1",
     leafFile: "syfe-extra-leaf-file-v1",
     leafHideHeader: "syfe-extra-leaf-hide-header-v1",
@@ -2346,6 +2352,200 @@ function openPetConfigDialog(): void {
     });
 }
 
+// —— Dataview 卡片（Hearth「Dataview query」卡：DQL / DataviewJS，用本插件 Dataview 运行时渲染） ——
+
+function dataviewCardHTML(): string {
+    const lang = readLS(LS.dataviewLang, "query") === "js" ? "js" : "query";
+    const query = readLS(LS.dataviewQuery, "");
+    const placeholder = lang === "js"
+        ? "dv.pages(\"#project\")\n  .sort(p => p.file.mtime, \"desc\")\n  .limit(10)"
+        : "TABLE file.mtime AS 修改时间 FROM #project SORT file.mtime DESC LIMIT 10";
+    return `<div class="syfe-dc-card syfe-dvw-card">
+        <div class="syfe-extra-inline syfe-dc-bar">
+            <select class="b3-select" data-extra-field="dataviewLang">
+                <option value="query"${lang === "query" ? " selected" : ""}>DQL 查询</option>
+                <option value="js"${lang === "js" ? " selected" : ""}>DataviewJS</option>
+            </select>
+            <button class="b3-button b3-button--outline" data-extra-action="dataview-run">运行</button>
+        </div>
+        <textarea class="b3-text-field syfe-dc-input" data-extra-field="dataviewQuery" rows="3" spellcheck="false" placeholder="${escAttr(placeholder)}">${esc(query)}</textarea>
+        <div id="syfe-extra-dataview" class="syfe-dc-result syfe-dvw-result"><div class="syfe-start__dash-empty">输入 DQL 或 DataviewJS 后点击运行（Ctrl+Enter 快速运行）</div></div>
+    </div>`;
+}
+
+async function runDataviewCard(plugin: any, auto = false): Promise<void> {
+    const langEl = document.querySelector("[data-extra-field='dataviewLang']") as HTMLSelectElement | null;
+    const inputEl = document.querySelector("[data-extra-field='dataviewQuery']") as HTMLTextAreaElement | null;
+    const lang = langEl?.value === "js" ? "js" : (inputEl ? "query" : readLS(LS.dataviewLang, "query") === "js" ? "js" : "query");
+    const source = (inputEl?.value ?? readLS(LS.dataviewQuery, "")).trim();
+    if (inputEl) writeLS(LS.dataviewQuery, inputEl.value);
+    writeLS(LS.dataviewLang, lang);
+    const hosts = allById("syfe-extra-dataview");
+    if (!hosts.length) return;
+    const paint = (html: string) => hosts.forEach(h => { if (h.isConnected) h.innerHTML = html; });
+    if (!source) {
+        paint(`<div class="syfe-start__dash-empty">请输入 DQL 或 DataviewJS</div>`);
+        return;
+    }
+    if (!plugin || typeof plugin.scanProperties !== "function") {
+        paint(`<div class="syfe-start__dash-empty">属性索引服务不可用</div>`);
+        return;
+    }
+    if (!auto) paint(`<div class="syfe-start__dash-empty">运行中…</div>`);
+    try {
+        const scan = await plugin.scanProperties();
+        const scanned = Number(scan?.notes?.length) || 0;
+        if (lang === "js") {
+            const res = await runDataviewJs(source, scan, {timeoutMs: 8000});
+            const logs = res.logs?.length
+                ? `<details class="syfe-dwg-logs"><summary>控制台输出（${res.logs.length}）</summary><pre class="syfe-extra-pre">${esc(res.logs.join("\n"))}</pre></details>`
+                : "";
+            paint(`<div class="syfe-dc-meta">DataviewJS · 扫描 ${scanned} 篇</div>${res.html}${logs}`);
+            return;
+        }
+        const res = runPropertyQuery(source, scan);
+        const footer = `<div class="syfe-dc-meta">命中 ${Number(res?.matched) || 0} 条 · 扫描 ${scanned} 篇${res?.truncated ? " · 已截断" : ""}</div>`;
+        paint(`${footer}${queryResultHTML(res)}`);
+    } catch (e) {
+        paint(`<div class="syfe-dc-error">Dataview 运行失败：${esc((e as Error)?.message || e)}</div>`);
+    }
+}
+
+// —— 插件视图卡片（Hearth「Plugin view」：把任意侧栏 Dock 插件视图嵌入卡片） ——
+
+interface PluginViewInfo {
+    type: string;
+    title: string;
+}
+
+function collectPluginViews(): PluginViewInfo[] {
+    const out: PluginViewInfo[] = [];
+    const seen = new Set<string>();
+    const push = (type: string, title: string) => {
+        const t = String(type || "").trim();
+        if (!t || seen.has(t)) return;
+        seen.add(t);
+        out.push({type: t, title: title || t});
+    };
+    try {
+        // 优先列出本插件注册、可在卡片里实时挂载的 Dock 视图（带 init）。
+        const configs = ((window as any)?.syfePlugin?.__syfeDockConfigs || {}) as Record<string, any>;
+        for (const [type, cfg] of Object.entries(configs)) {
+            if (cfg && typeof cfg.init === "function") push(type, String(cfg.config?.title || cfg.title || type));
+        }
+    } catch { /* ignore */ }
+    try {
+        document.querySelectorAll<HTMLElement>(".dock__item[data-type]").forEach(item => {
+            const type = item.dataset.type || "";
+            const label = item.getAttribute("aria-label") || item.getAttribute("data-title")
+                || item.getAttribute("title") || item.querySelector("[aria-label]")?.getAttribute("aria-label")
+                || type;
+            push(type, label);
+        });
+    } catch { /* DOM 不可用 */ }
+    return out;
+}
+
+function pluginViewHTML(): string {
+    const saved = readLS(LS.pluginViewType, "");
+    const hide = readLS(LS.pluginViewHideHeader) === "1";
+    const views = collectPluginViews();
+    const opts = views.length
+        ? views.map(v => `<option value="${escAttr(v.type)}"${v.type === saved ? " selected" : ""}>${esc(v.title)}（${esc(v.type)}）</option>`).join("")
+        : `<option value="">暂无可用插件视图</option>`;
+    return `<div class="syfe-extra-leaf syfe-pview-card">
+        <div class="syfe-extra-inline syfe-leaf-cfg">
+            <select class="b3-select" data-extra-field="pluginViewType">${opts}</select>
+            <label class="syfe-extra-slide-interval"><input type="checkbox" data-extra-field="pluginViewHideHeader"${hide ? " checked" : ""}> 隐藏标题栏</label>
+            <button class="b3-button b3-button--outline" data-extra-action="pluginview-refresh">嵌入</button>
+            <button class="b3-button b3-button--outline" data-extra-action="pluginview-open">在侧栏打开</button>
+        </div>
+        <div id="syfe-extra-pluginview" class="syfe-pview-host"><div class="syfe-start__dash-empty">选择插件视图后点击「嵌入」</div></div>
+    </div>`;
+}
+
+function findDockPanelElement(type: string): HTMLElement | null {
+    if (!type) return null;
+    let best: HTMLElement | null = null;
+    let bestScore = -1;
+    try {
+        document.querySelectorAll<HTMLElement>(`[data-type="${CSS.escape(type)}"]`).forEach(el => {
+            if (el.classList.contains("dock__item")) return;
+            if (el.closest(".syfe-extra-leaf") || el.closest("#syfe-start")) return;
+            const html = el.innerHTML || "";
+            if (!html.trim()) return;
+            const rect = el.getBoundingClientRect();
+            const score = html.length + (rect.width > 0 && rect.height > 0 ? 100000 : 0);
+            if (score > bestScore) { bestScore = score; best = el; }
+        });
+    } catch { /* ignore */ }
+    return best;
+}
+
+function loadPluginView(): void {
+    const hosts = allById("syfe-extra-pluginview");
+    if (!hosts.length) return;
+    const sel = document.querySelector("[data-extra-field='pluginViewType']") as HTMLSelectElement | null;
+    const type = (sel?.value || readLS(LS.pluginViewType, "") || "").trim();
+    const hide = readLS(LS.pluginViewHideHeader) === "1";
+    const host = hosts[0];
+    // 卸载上一次挂载的嵌入式插件视图实例。
+    try {
+        const prev = (host as any).__syfePvInst;
+        if (prev?.cfg?.destroy) prev.cfg.destroy.call(prev.inst);
+    } catch { /* ignore */ }
+    (host as any).__syfePvInst = null;
+    if (!type) { host.innerHTML = `<div class="syfe-start__dash-empty">没有可嵌入的插件视图（侧栏 Dock 尚未注册）</div>`; return; }
+    const configs = ((window as any)?.syfePlugin?.__syfeDockConfigs || {}) as Record<string, any>;
+    const cfg = configs[type];
+    if (cfg && typeof cfg.init === "function") {
+        const mount = document.createElement("div");
+        mount.className = "syfe-pview-embed fn__flex-column fn__flex-1";
+        mount.dataset.pluginviewType = type;
+        host.innerHTML = "";
+        host.appendChild(mount);
+        const inst: any = {
+            element: mount,
+            data: cfg.data && typeof cfg.data === "object" ? {...cfg.data} : {},
+            config: cfg.config || {},
+            type,
+            plugin: (window as any).syfePlugin,
+        };
+        try {
+            cfg.init.call(inst);
+            (host as any).__syfePvInst = {cfg, inst};
+            if (hide) {
+                const head = mount.querySelector(".block__icons, .syfe-leaf-head");
+                if (head && mount.children.length > 1) head.remove();
+            }
+        } catch (e) {
+            host.innerHTML = `<div class="syfe-dc-error">挂载插件视图失败：${esc((e as Error)?.message || e)}</div>`;
+            return;
+        }
+        hosts.forEach(h => { if (h.isConnected && h !== host) h.innerHTML = host.innerHTML; });
+        return;
+    }
+    const panel = findDockPanelElement(type);
+    if (panel) {
+        let html = panel.innerHTML || "";
+        if (hide) {
+            try {
+                const tmp = document.createElement("div");
+                tmp.innerHTML = html;
+                const head = tmp.querySelector(".block__icons, .syfe-leaf-head, .syfe-recent__toolbar");
+                if (head && tmp.children.length > 1) head.remove();
+                html = tmp.innerHTML;
+            } catch { /* 保留原样 */ }
+        }
+        hosts.forEach(h => { if (h.isConnected) h.innerHTML = `<div class="syfe-pview-embed" data-pluginview-type="${escAttr(type)}">${html}</div>`; });
+        return;
+    }
+    hosts.forEach(h => {
+        if (!h.isConnected) return;
+        h.innerHTML = `<div class="syfe-start__dash-empty">该视图由外部插件/思源内置提供，无法直接挂载；点击「在侧栏打开」切到该面板，或选择本插件提供的视图（可实时嵌入）。</div>`;
+    });
+}
+
 // —— Datacore 卡片 ——
 
 function datacoreHTML(): string {
@@ -2709,7 +2909,9 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "music": return musicCardHTML();
         case "templates": return templatesHTML();
         case "pet": return petHTML();
+        case "dataview": return dataviewCardHTML();
         case "datacore": return datacoreHTML();
+        case "pluginview": return pluginViewHTML();
         case "operon": return operonCardHTML();
         case "leafview": return leafHTML();
         case "graph": return graphCardHTML();
@@ -3410,6 +3612,20 @@ export async function refreshHearthExtraCards(plugin: any): Promise<void> {
         if (host && host.dataset.autorun !== "1") {
             host.dataset.autorun = "1";
             void runDatacoreCard(plugin, true);
+        }
+    }
+    if (document.querySelector("#syfe-extra-dataview") && readLS(LS.dataviewQuery, "").trim()) {
+        const host = document.getElementById("syfe-extra-dataview");
+        if (host && host.dataset.autorun !== "1") {
+            host.dataset.autorun = "1";
+            void runDataviewCard(plugin, true);
+        }
+    }
+    if (document.querySelector("#syfe-extra-pluginview") && readLS(LS.pluginViewType, "").trim()) {
+        const host = document.getElementById("syfe-extra-pluginview");
+        if (host && host.dataset.autorun !== "1") {
+            host.dataset.autorun = "1";
+            loadPluginView();
         }
     }
     if (document.querySelector("#syfe-extra-operon")) ensureOperonTicker();
@@ -4322,6 +4538,10 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     else if (key === "datacoreLang") writeLS(LS.datacoreLang, field.value);
     else if (key === "datacoreQuery") writeLS(LS.datacoreQuery, field.value);
     else if (key === "datacorePageSize") writeLS(LS.datacorePageSize, field.value);
+    else if (key === "dataviewLang") writeLS(LS.dataviewLang, field.value);
+    else if (key === "dataviewQuery") writeLS(LS.dataviewQuery, field.value);
+    else if (key === "pluginViewType") writeLS(LS.pluginViewType, field.value);
+    else if (key === "pluginViewHideHeader") { writeLS(LS.pluginViewHideHeader, (field as HTMLInputElement).checked ? "1" : ""); if (document.querySelector("#syfe-extra-pluginview")) loadPluginView(); }
     else if (key === "leafView") { writeLS(LS.leafView, field.value); if (document.querySelector("#syfe-extra-leaf")) void loadLeafView(); }
     else if (key === "leafFile") writeLS(LS.leafFile, field.value);
     else if (key === "leafHideHeader") { writeLS(LS.leafHideHeader, (field as HTMLInputElement).checked ? "1" : ""); if (document.querySelector("#syfe-extra-leaf")) void loadLeafView(); }
@@ -4396,6 +4616,11 @@ export function handleHearthExtraKeydown(e: KeyboardEvent, plugin?: any): boolea
     if (target?.matches?.("[data-extra-field='datacoreQuery']") && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         void runDatacoreCard(plugin);
+        return true;
+    }
+    if (target?.matches?.("[data-extra-field='dataviewQuery']") && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        void runDataviewCard(plugin);
         return true;
     }
     return false;
@@ -5040,6 +5265,27 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     }
     if (action === "datacore-run") {
         void runDatacoreCard(plugin);
+        return true;
+    }
+    if (action === "dataview-run") {
+        void runDataviewCard(plugin);
+        return true;
+    }
+    if (action === "pluginview-refresh") {
+        const sel = document.querySelector("[data-extra-field='pluginViewType']") as HTMLSelectElement | null;
+        if (sel) writeLS(LS.pluginViewType, sel.value);
+        loadPluginView();
+        return true;
+    }
+    if (action === "pluginview-open") {
+        const sel = document.querySelector("[data-extra-field='pluginViewType']") as HTMLSelectElement | null;
+        const type = (sel?.value || readLS(LS.pluginViewType, "") || "").trim();
+        if (type) {
+            writeLS(LS.pluginViewType, type);
+            const item = document.querySelector(`.dock__item[data-type="${CSS.escape(type)}"]`) as HTMLElement | null;
+            if (item) item.click();
+            else showMessage(`未找到 Dock 项：${type}`, 2500, "error");
+        }
         return true;
     }
     if (action === "datacore-open") {

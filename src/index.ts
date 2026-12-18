@@ -1008,6 +1008,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private addDockOnce(cfg: any): void {
         const type = String(cfg?.type || "");
         if (type) {
+            // 记录原始 Dock 配置，供首页「插件视图」卡片把该侧栏视图重新挂载成一个内嵌实例。
+            try {
+                const registry = ((this as any).__syfeDockConfigs ||= {}) as Record<string, any>;
+                registry[type] = cfg;
+            } catch { /* ignore */ }
+        }
+        if (type) {
             // 思源的 dock 项 data-type 有两种形态:裸 type 与 <插件名><type>,都查一遍
             const sel = `.dock__item[data-type="${type}"], .dock__item[data-type="${this.name}${type}"]`;
             try {

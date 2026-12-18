@@ -463,14 +463,50 @@ function parseExLibraryCatalog(raw: string): ExRemoteLibraryEntry[] {
         }));
 }
 
-interface SavedExScript {name: string; code: string; source?: string}
+interface SavedExScript {name: string; code: string; source?: string; autostart?: boolean; startup?: boolean; group?: string}
+
+const EX_ONLOAD_ALLOW_KEY = "syfe-ex-onload-scripts-allowed-v1";
+let excalidrawStartupScriptsRan = false;
+
+/** 读取绘图 Markdown 文件 frontmatter 中的 excalidraw-onload-script（上游文件级 onload 脚本）。 */
+function extractOnloadScript(content: string): string {
+    const raw = String(content || "");
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
+    if (!fm) return "";
+    const lines = fm[1].split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const m = /^excalidraw-onload-script:\s*(.*)$/.exec(lines[i]);
+        if (!m) continue;
+        const value = m[1].trim();
+        if (value === "|" || value === ">" || value === "|-" || value === ">-") {
+            const block: string[] = [];
+            for (let j = i + 1; j < lines.length; j++) {
+                if (/^\s+\S/.test(lines[j]) || !lines[j].trim()) block.push(lines[j].replace(/^\s{2}/, ""));
+                else break;
+            }
+            return block.join("\n").trim();
+        }
+        if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+            return value.slice(1, -1).replace(/\\n/g, "\n").replace(/\\"/g, '"');
+        }
+        return value;
+    }
+    return "";
+}
 
 function loadSavedExScripts(): SavedExScript[] {
     try {
         const raw = JSON.parse(localStorage.getItem(EX_SCRIPT_LIB_KEY) || "[]");
         if (!Array.isArray(raw)) return [];
         return raw.filter((x: any) => x && typeof x.name === "string" && typeof x.code === "string")
-            .map((x: any) => ({name: x.name, code: x.code, source: typeof x.source === "string" ? x.source : undefined}));
+            .map((x: any) => ({
+                name: x.name,
+                code: x.code,
+                source: typeof x.source === "string" ? x.source : undefined,
+                autostart: x.autostart === true,
+                startup: x.startup === true,
+                group: typeof x.group === "string" ? x.group : undefined,
+            }));
     } catch {
         return [];
     }
@@ -685,6 +721,41 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 if (mode === "png" || mode === "both") void exportDrawing("png", true);
             };
 
+            // 打开绘图后的脚本自动化：启动脚本（每会话一次）→ 自动运行脚本（每次）→ 文件内 excalidraw-onload-script（需在脚本控制台显式允许）。
+            let runningAutoScripts = false;
+            const runScriptSafe = async (label: string, script: string) => {
+                if (!script.trim()) return;
+                try {
+                    setStatus(`自动运行：${label}`);
+                    await pendingRequest({type: "run-script", script}, 30000);
+                } catch (e) {
+                    showMessage(`自动脚本「${label}」执行失败：${(e as Error)?.message || e}`, 4200, "error");
+                } finally {
+                    setStatus(dirty ? "未保存" : "");
+                }
+            };
+            const runReadyAutomation = async () => {
+                if (runningAutoScripts) return;
+                runningAutoScripts = true;
+                try {
+                    await new Promise(resolve => window.setTimeout(resolve, 300));
+                    if (!ready) return;
+                    let saved = loadSavedExScripts();
+                    if (!excalidrawStartupScriptsRan) {
+                        excalidrawStartupScriptsRan = true;
+                        for (const s of saved.filter(x => x.startup === true)) await runScriptSafe(`启动脚本 ${s.name}`, s.code);
+                        saved = loadSavedExScripts();
+                    }
+                    for (const s of saved.filter(x => x.autostart === true)) await runScriptSafe(`自动运行 ${s.name}`, s.code);
+                    if (localStorage.getItem(EX_ONLOAD_ALLOW_KEY) === "1") {
+                        const onload = extractOnloadScript(latestContent);
+                        if (onload) await runScriptSafe("onload-script", onload);
+                    }
+                } finally {
+                    runningAutoScripts = false;
+                }
+            };
+
             const onMessage = (event: MessageEvent) => {
                 if (event.source !== iframe.contentWindow) return;
                 const msg = event.data;
@@ -716,6 +787,7 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     errorEl.hidden = true;
                     editButton.hidden = !viewMode;
                     if (readyTimer) window.clearTimeout(readyTimer);
+                    void runReadyAutomation();
                     return;
                 }
                 if (msg.type === "change") {
@@ -1120,6 +1192,9 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                             <select class="b3-select" data-script-saved-select></select>
                             <button class="b3-button b3-button--text" data-script-saved-load>填入</button>
                             <button class="b3-button b3-button--text" data-script-saved-del>删除</button>
+                            <button class="b3-button b3-button--text" data-script-autostart title="每次打开 Excalidraw 绘图时自动运行当前选中的脚本">⚡ 自动运行</button>
+                            <button class="b3-button b3-button--text" data-script-startup title="插件启动后首次打开绘图时运行一次当前选中的脚本">🚀 启动脚本</button>
+                            <label class="syfe-ex-script__onload"><input type="checkbox" data-script-onload-allow> 允许文件内 onload 脚本</label>
                             <input class="b3-text-field" data-script-save-name placeholder="脚本名称">
                             <button class="b3-button b3-button--text" data-script-save>保存当前</button>
                             <button class="b3-button b3-button--outline" data-script-online>在线脚本库</button>
@@ -1158,10 +1233,18 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                 let onlineLoaded = false;
                 const renderSaved = () => {
                     savedSelect.innerHTML = savedScripts.length
-                        ? savedScripts.map((s, i) => `<option value="${i}">${escapeHtml(s.name)}</option>`).join("")
+                        ? savedScripts.map((s, i) => `<option value="${i}">${escapeHtml(s.name)}${s.autostart ? " · ⚡自动" : ""}${s.startup ? " · 🚀启动" : ""}</option>`).join("")
                         : `<option value="">（暂无保存脚本）</option>`;
                 };
                 renderSaved();
+                const onloadAllowEl = root.querySelector("[data-script-onload-allow]") as HTMLInputElement | null;
+                if (onloadAllowEl) {
+                    onloadAllowEl.checked = localStorage.getItem(EX_ONLOAD_ALLOW_KEY) === "1";
+                    onloadAllowEl.addEventListener("change", () => {
+                        try { localStorage.setItem(EX_ONLOAD_ALLOW_KEY, onloadAllowEl.checked ? "1" : "0"); } catch { /* ignore */ }
+                        showMessage(onloadAllowEl.checked ? "已允许执行文件内 excalidraw-onload-script（仅对可信文件开启）" : "已禁用文件内 onload 脚本", 2500, "info");
+                    });
+                }
                 selectEl.addEventListener("change", () => {
                     inputEl.value = samples[Number(selectEl.value) || 0]?.code || "";
                 });
@@ -1184,12 +1267,31 @@ export function createExcalidrawTabConfig(plugin: IPluginForExcalidrawTab) {
                     renderSaved();
                     showMessage(`已删除脚本「${name}」`, 2000, "info");
                 });
+                root.querySelector("[data-script-autostart]")?.addEventListener("click", () => {
+                    const item = savedScripts[Number(savedSelect.value)];
+                    if (!item) { showMessage("请先保存并选中一个脚本", 2200, "info"); return; }
+                    item.autostart = !item.autostart;
+                    persistSavedExScripts(savedScripts);
+                    renderSaved();
+                    savedSelect.value = String(savedScripts.indexOf(item));
+                    showMessage(`「${item.name}」${item.autostart ? "已设为打开绘图时自动运行（⚡）" : "已取消自动运行"}`, 2400, "info");
+                });
+                root.querySelector("[data-script-startup]")?.addEventListener("click", () => {
+                    const item = savedScripts[Number(savedSelect.value)];
+                    if (!item) { showMessage("请先保存并选中一个脚本", 2200, "info"); return; }
+                    item.startup = !item.startup;
+                    persistSavedExScripts(savedScripts);
+                    renderSaved();
+                    savedSelect.value = String(savedScripts.indexOf(item));
+                    showMessage(`「${item.name}」${item.startup ? "已设为启动脚本（插件启动后首次打开绘图运行）" : "已取消启动脚本"}`, 2400, "info");
+                });
                 root.querySelector("[data-script-save]")?.addEventListener("click", () => {
                     const code = inputEl.value.trim();
                     if (!code) { showMessage("编辑框为空，没有可保存的脚本", 2200, "info"); return; }
                     const name = saveNameEl.value.trim() || `我的脚本 ${savedScripts.length + 1}`;
                     const existing = savedScripts.findIndex(s => s.name === name);
-                    const entry: SavedExScript = {name, code, source: "local"};
+                    const prev = existing >= 0 ? savedScripts[existing] : undefined;
+                    const entry: SavedExScript = {name, code, source: "local", autostart: prev?.autostart === true, startup: prev?.startup === true, group: prev?.group};
                     if (existing >= 0) savedScripts[existing] = entry; else savedScripts.push(entry);
                     persistSavedExScripts(savedScripts);
                     renderSaved();
