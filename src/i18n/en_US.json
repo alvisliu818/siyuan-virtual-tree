@@ -359,6 +359,13 @@
   "openConfigProfiles": "Config Profiles",
   "openNestedProperties": "Nested Properties",
   "openPdfCenter": "PDF Annotations & Citations",
+  "pdfCopySelectionRef": "PDF: Copy Selection Citation",
+  "pdfCopyPageLink": "PDF: Copy Current Page Link",
+  "pdfExtractActive": "PDF: Extract Current PDF Text",
+  "pdfNativeAnnotations": "PDF: Export Current PDF Native Annotations",
+  "pdfInsertNativeAnnotations": "PDF: Insert Native Annotations into Current Note",
+  "pdfReport": "PDF: Generate Vault Annotation Report",
+  "pdfReportActive": "PDF: Generate Current PDF Annotation Report",
   "openMetaBind": "Metadata Bind (Inline Field Form)",
   "openKanbanBoard": "Kanban Board (lanes / cards / archive)",
   "openUnifiedSearch": "Unified Search (Multi-source)"

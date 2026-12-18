@@ -33,6 +33,40 @@ function escapeHTML(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+/** 最近一次交互的 PDF 页签路径；命令面板在多个分栏时优先定位它。 */
+let lastActivePdfPath = "";
+
+export interface ActivePdfTabInfo {
+    path: string;
+    page: number;
+    selection: string;
+    tab: any;
+}
+
+/** 当前可见的 PDF 页签及其页码/最近选区。 */
+export function getActivePdfTab(plugin: IPluginForPdfTab): ActivePdfTabInfo | null {
+    const opened = (plugin.getOpenedTab?.()[PDF_TAB_TYPE] || []) as PdfTabInstance[];
+    const visible = opened.filter(inst => inst?.element?.isConnected && inst.element.offsetParent !== null);
+    if (!visible.length) return null;
+    const chosen = visible.find(inst => (inst.data?.path || inst._path) === lastActivePdfPath)
+        || visible.find(inst => inst.element.contains(document.activeElement))
+        || visible[0];
+    const path = chosen.data?.path || chosen._path || "";
+    if (!path) return null;
+    const state = chosen._viewer?.getState?.();
+    const picked = chosen._viewer?.getSelection?.();
+    return {
+        path,
+        page: state?.page || 1,
+        selection: picked?.text || "",
+        tab: chosen,
+    };
+}
+
+export function pdfPageLinkMarkdown(path: string, page: number): string {
+    return `[${basename(path)} 第 ${page} 页](${path}#page=${page})`;
+}
+
 export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; pdfPage?: number; pdfSelection?: string; pdfColor?: string }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
@@ -84,6 +118,9 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
             this.element.classList.add("syfe-pdf-tab");
             this.element.dataset.syfePath = path;
             this._path = path;
+            lastActivePdfPath = path;
+            this.element.addEventListener("pointerdown", () => { lastActivePdfPath = path; }, {passive: true});
+            this.element.addEventListener("focusin", () => { lastActivePdfPath = path; });
             if (this.data?.preview) beginPreviewTab(this, path);
 
             const name = basename(path);
@@ -183,8 +220,7 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
             });
             this.element.querySelector("[data-act='copy-page-link']")?.addEventListener("click", async () => {
                 const page = viewer.getState().page || 1;
-                const name = basename(path);
-                const md = `[${name} 第 ${page} 页](${path}#page=${page})`;
+                const md = pdfPageLinkMarkdown(path, page);
                 try {
                     await navigator.clipboard.writeText(md);
                     showMessage(`已复制第 ${page} 页链接`, 2500, "info");

@@ -21,6 +21,7 @@ export function openPdfExtractDialog(plugin: any, path: string, mode: "text" | "
                 <span>至</span>
                 <input class="b3-text-field" id="syfe-pdf-extract-to" type="number" min="1" placeholder="最后一页">
                 <span class="syfe-pdf-extract__hint">留空结束页则提取到末页；当前页 ${currentPage}</span>
+                <label class="syfe-pdf-extract__check"><input type="checkbox" id="syfe-pdf-extract-page-headings" checked /> 按页分节（## 第 N 页）</label>
             </div>` : ""}
             <textarea class="b3-text-field syfe-pdf-extract__out" id="syfe-pdf-extract-out" rows="14" placeholder="提取结果会显示在这里，可直接编辑后再保存或复制"></textarea>
             <div class="syfe-pl-ask__bar">
@@ -38,8 +39,17 @@ export function openPdfExtractDialog(plugin: any, path: string, mode: "text" | "
     const runBtn = q<HTMLButtonElement>("#syfe-pdf-extract-run")!;
     const saveBtn = q<HTMLButtonElement>("#syfe-pdf-extract-save")!;
     const notebookEl = q<HTMLSelectElement>("#syfe-pdf-extract-notebook")!;
-    let lastTitle = `${basename(path).replace(/\.[^.]+$/, "")} · ${mode === "text" ? "文本提取" : "原生批注"}`;
+    const pageHeadingsEl = q<HTMLInputElement>("#syfe-pdf-extract-page-headings");
     let ran = false;
+    const PAGE_HEADINGS_KEY = "syfe-pdf-include-page-headings";
+    try {
+        if (pageHeadingsEl) pageHeadingsEl.checked = localStorage.getItem(PAGE_HEADINGS_KEY) !== "0";
+    } catch { /* ignore */ }
+    pageHeadingsEl?.addEventListener("change", () => {
+        try { localStorage.setItem(PAGE_HEADINGS_KEY, pageHeadingsEl.checked ? "1" : "0"); } catch { /* ignore */ }
+        if (ran) void run();
+    });
+    let lastTitle = `${basename(path).replace(/\.[^.]+$/, "")} · ${mode === "text" ? "文本提取" : "原生批注"}`;
 
     void (async () => {
         try {
@@ -63,6 +73,7 @@ export function openPdfExtractDialog(plugin: any, path: string, mode: "text" | "
                 const toRaw = parseInt(q<HTMLInputElement>("#syfe-pdf-extract-to")?.value || "", 10);
                 const opts: any = {
                     fromPage: Number.isFinite(fromRaw) && fromRaw > 0 ? fromRaw : 1,
+                    includePageHeadings: pageHeadingsEl ? pageHeadingsEl.checked : true,
                     onProgress: (done: number, total: number) => { statusEl.textContent = `正在提取文本 ${done}/${total} 页…`; },
                 };
                 if (Number.isFinite(toRaw) && toRaw > 0) opts.toPage = toRaw;

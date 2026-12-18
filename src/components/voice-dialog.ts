@@ -3,7 +3,7 @@
 import {Dialog, showMessage} from "siyuan";
 import {
     tts, ttsSupported, loadVoiceSettings, saveVoiceSettings,
-    listVoices, normalizeVoiceSettings, type VoiceSettings, type TtsSnapshot,
+    listVoices, normalizeVoiceSettings, VOICE_SUMMARY_RATIOS, type VoiceSettings, type TtsSnapshot,
 } from "../voice/tts-engine";
 import {
     getCurrentNoteText, getSelectedText, speakText, enqueueText, summarizeTextForSpeech, stopVoice,
@@ -92,6 +92,10 @@ export function openVoiceDialog(plugin: any): void {
                         <input type="range" id="voice-volume" min="0" max="1" step="0.05" value="${settings.volume}"></label>
                     <label class="syfe-voice__field"><span>单段最大字数</span>
                         <input type="number" class="b3-text-field" id="voice-maxchars" min="40" max="800" step="10" value="${settings.maxSegmentChars}"></label>
+                    <label class="syfe-voice__field"><span>AI 摘要比例</span>
+                        <select class="b3-select" id="voice-summary-ratio">
+                            ${VOICE_SUMMARY_RATIOS.map(r => `<option value="${r}" ${r === settings.summaryRatio ? "selected" : ""}>原文的 ${r}%（${r <= 10 ? "极简" : r <= 20 ? "要点" : "较完整"}）</option>`).join("")}
+                        </select></label>
                     <label class="syfe-voice__field"><span>朗读语言</span>
                         <select class="b3-select" id="voice-lang">
                             <option value="auto">自动检测（中/英）</option>
@@ -223,6 +227,7 @@ export function openVoiceDialog(plugin: any): void {
         const volumeVal = dialog.element.querySelector("#voice-volume-val");
         if (volumeVal) volumeVal.textContent = `${Math.round(settings.volume * 100)}%`;
         $select("#voice-lang").value = settings.lang;
+        $select("#voice-summary-ratio").value = String(settings.summaryRatio);
         $select("#voice-edge-voice").value = settings.edgeVoice || "";
         $input("#voice-speak-title").checked = settings.speakTitle;
         $input("#voice-strip-syntax").checked = settings.stripSyntax;
@@ -297,6 +302,12 @@ export function openVoiceDialog(plugin: any): void {
     });
     $select("#voice-lang").addEventListener("change", () => {
         settings.lang = ($select("#voice-lang").value as VoiceSettings["lang"]) || "auto";
+        persistSettings();
+    });
+    $select("#voice-summary-ratio").addEventListener("change", () => {
+        settings.summaryRatio = Number($select("#voice-summary-ratio").value) || 20;
+        settings = normalizeVoiceSettings(settings);
+        $select("#voice-summary-ratio").value = String(settings.summaryRatio);
         persistSettings();
     });
     $select("#voice-name").addEventListener("change", () => {

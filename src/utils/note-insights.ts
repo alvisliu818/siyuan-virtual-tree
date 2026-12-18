@@ -38,7 +38,14 @@ export interface InsightParseOptions {
     tagLineText?: boolean;
 }
 
+export type InsightScope = "current" | "folder" | "vault";
+export type InsightKindFilter = "all" | InsightKind;
+
 export interface NoteInsightsSettings {
+    /** 打开面板时默认范围 */
+    defaultScope: InsightScope;
+    /** 打开面板时默认分类 */
+    defaultKind: InsightKindFilter;
     /** 当前活动文件或正文变化时自动刷新速览 */
     autoFollow: boolean;
     /** 把 frontmatter 的 tags 展示为属性标签并纳入标签统计 */
@@ -57,6 +64,8 @@ export interface NoteInsightsSettings {
 
 export function defaultNoteInsightsSettings(): NoteInsightsSettings {
     return {
+        defaultScope: "current",
+        defaultKind: "all",
         autoFollow: true,
         includeFrontmatterTags: true,
         folderRecursive: false,
@@ -76,7 +85,15 @@ function clampInt(raw: any, min: number, max: number, fallback: number): number 
 export function normalizeNoteInsightsSettings(raw: any): NoteInsightsSettings {
     const def = defaultNoteInsightsSettings();
     if (!raw || typeof raw !== "object") return def;
+    const defaultScope: InsightScope = raw.defaultScope === "folder" || raw.defaultScope === "vault"
+        ? raw.defaultScope
+        : "current";
+    const defaultKind: InsightKindFilter = raw.defaultKind === "all" || INSIGHT_KINDS.includes(raw.defaultKind)
+        ? raw.defaultKind
+        : "all";
     return {
+        defaultScope,
+        defaultKind,
         autoFollow: typeof raw.autoFollow === "boolean" ? raw.autoFollow : def.autoFollow,
         includeFrontmatterTags: typeof raw.includeFrontmatterTags === "boolean" ? raw.includeFrontmatterTags : def.includeFrontmatterTags,
         folderRecursive: typeof raw.folderRecursive === "boolean" ? raw.folderRecursive : def.folderRecursive,
@@ -369,6 +386,16 @@ export function filterInsights(items: InsightItem[], query: string): InsightItem
             .toLowerCase();
         return hay.includes(q);
     });
+}
+
+export function groupInsights<T extends InsightItem>(items: T[]): Array<{kind: InsightKind; items: T[]}> {
+    const grouped = new Map<InsightKind, T[]>();
+    for (const item of items) {
+        const bucket = grouped.get(item.kind);
+        if (bucket) bucket.push(item);
+        else grouped.set(item.kind, [item]);
+    }
+    return INSIGHT_KINDS.map(kind => ({kind, items: grouped.get(kind) ?? []})).filter(group => group.items.length > 0);
 }
 
 export function previewCode(code: string, maxLines: number): {text: string; truncated: boolean; lines: number} {

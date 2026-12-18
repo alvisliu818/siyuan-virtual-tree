@@ -10,6 +10,7 @@ import {
     INSIGHT_LABELS,
     defaultNoteInsightsSettings,
     filterInsights,
+    groupInsights,
     normalizeNoteInsightsSettings,
     parseInsights,
     previewCode,
@@ -76,6 +77,12 @@ export function openNoteInsightsDialog(plugin: any): void {
             </div>
             <div class="syfe-insights__settings" data-role="settings" hidden>
                 <div class="syfe-insights__settings-grid">
+                    <label class="syfe-insights__num"><span>默认范围</span><select class="b3-select" data-set="defaultScope">
+                        <option value="current">当前笔记</option><option value="folder">当前文件夹</option><option value="vault">全库</option>
+                    </select></label>
+                    <label class="syfe-insights__num"><span>默认分类</span><select class="b3-select" data-set="defaultKind">
+                        <option value="all">全部</option>${INSIGHT_KINDS.map(k => `<option value="${k}">${INSIGHT_LABELS[k]}</option>`).join("")}
+                    </select></label>
                     <label class="syfe-insights__check"><input type="checkbox" data-set="autoFollow" /> 自动跟随当前笔记（切换/编辑后刷新）</label>
                     <label class="syfe-insights__check"><input type="checkbox" data-set="includeFrontmatterTags" /> 包含 frontmatter 属性标签</label>
                     <label class="syfe-insights__check"><input type="checkbox" data-set="folderRecursive" /> 当前文件夹含子目录</label>
@@ -115,20 +122,20 @@ export function openNoteInsightsDialog(plugin: any): void {
     };
 
     const syncSettingsUi = (): void => {
-        settingsEl.querySelectorAll<HTMLInputElement>("[data-set]").forEach(input => {
+        settingsEl.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-set]").forEach(input => {
             const key = input.dataset.set as keyof NoteInsightsSettings;
             if (!key) return;
-            if (input.type === "checkbox") input.checked = Boolean(settings[key]);
+            if (input instanceof HTMLInputElement && input.type === "checkbox") input.checked = Boolean(settings[key]);
             else input.value = String(settings[key]);
         });
     };
 
     const readSettingsUi = (): void => {
         const next: any = {...settings};
-        settingsEl.querySelectorAll<HTMLInputElement>("[data-set]").forEach(input => {
+        settingsEl.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-set]").forEach(input => {
             const key = input.dataset.set as keyof NoteInsightsSettings;
             if (!key) return;
-            if (input.type === "checkbox") next[key] = input.checked;
+            if (input instanceof HTMLInputElement && input.type === "checkbox") next[key] = input.checked;
             else next[key] = input.value;
         });
         settings = normalizeNoteInsightsSettings(next);
@@ -209,7 +216,11 @@ export function openNoteInsightsDialog(plugin: any): void {
         }
         const renderLimit = Math.min(5000, Math.max(800, settings.maxItemsPerKind));
         const frag = document.createDocumentFragment();
-        for (const item of visibleItems.slice(0, renderLimit)) {
+        let rendered = 0;
+        const groups = kind === "all"
+            ? groupInsights(visibleItems)
+            : [{kind: kind as InsightKind, items: visibleItems}];
+        const appendRow = (item: ScopedInsight) => {
             const row = document.createElement("button");
             row.className = "syfe-insights__item";
             row.title = `${item.path} · 第 ${item.line} 行${item.heading ? ` · ${item.heading}` : ""}`;
@@ -231,6 +242,20 @@ export function openNoteInsightsDialog(plugin: any): void {
                 openMarkdownTab(plugin, item.path);
             });
             frag.appendChild(row);
+        };
+        for (const group of groups) {
+            if (rendered >= renderLimit) break;
+            if (kind === "all") {
+                const head = document.createElement("div");
+                head.className = "syfe-insights__grouphead";
+                head.textContent = `${INSIGHT_LABELS[group.kind]} · ${group.items.length} 条`;
+                frag.appendChild(head);
+            }
+            for (const item of group.items) {
+                if (rendered >= renderLimit) break;
+                appendRow(item);
+                rendered++;
+            }
         }
         listEl.appendChild(frag);
     };
@@ -417,6 +442,12 @@ export function openNoteInsightsDialog(plugin: any): void {
 
     void (async () => {
         settings = await loadInsightsSettings(plugin);
+        const latest = getVisibleMarkdownContent(plugin);
+        visiblePath = latest?.path && !/^[a-z]+:\/\//i.test(latest.path) ? latest.path : visiblePath;
+        if (settings.defaultScope === "vault") scope = "vault";
+        else if (settings.defaultScope === "folder") scope = visiblePath ? "folder" : "vault";
+        else scope = visiblePath ? "current" : "vault";
+        kind = settings.defaultKind;
         syncSettingsUi();
         render();
         void scan({preserveFilters: true});

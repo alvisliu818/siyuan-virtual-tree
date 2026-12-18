@@ -445,6 +445,8 @@
 .syfe-insights__num { display: flex; align-items: center; gap: 8px; }
 .syfe-insights__num span { flex: 0 0 110px; color: var(--b3-theme-on-surface-light); }
 .syfe-insights__num input { width: 90px; height: 26px; padding: 2px 6px; }
+.syfe-insights__num select { width: 120px; height: 26px; padding: 2px 6px; }
+.syfe-insights__grouphead { padding: 6px 4px 2px; font-size: 12px; font-weight: 600; color: var(--b3-theme-on-surface-light); }
 .syfe-insights__settings-foot { display: flex; align-items: center; gap: 8px; }
 .syfe-insights__settings-tip { flex: 1; font-size: 11px; color: var(--b3-theme-on-surface-light); }
 .syfe-insights__fmtags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }

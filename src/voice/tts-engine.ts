@@ -24,7 +24,11 @@ export interface VoiceSettings {
     includeLinks: boolean;
     includeFrontmatter: boolean;
     includeComments: boolean;
+    /** AI 概括后朗读的目标压缩比例（原文字数的百分比，参考 TTS Reader summaryRatio）。 */
+    summaryRatio: number;
 }
+
+export const VOICE_SUMMARY_RATIOS = [1, 5, 10, 20, 30, 40, 50] as const;
 
 export const VOICE_SETTINGS_KEY = "voice.json";
 
@@ -46,6 +50,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
     includeLinks: false,
     includeFrontmatter: false,
     includeComments: false,
+    summaryRatio: 20,
 };
 
 function clamp(n: number, min: number, max: number): number {
@@ -55,6 +60,10 @@ function clamp(n: number, min: number, max: number): number {
 export function normalizeVoiceSettings(raw: any): VoiceSettings {
     const src = typeof raw === "string" ? (() => { try { return JSON.parse(raw); } catch { return {}; } })() : (raw || {});
     const lang = src.lang === "zh-CN" || src.lang === "en-US" ? src.lang : "auto";
+    const requestedRatio = Number(src.summaryRatio);
+    const summaryRatio = (VOICE_SUMMARY_RATIOS as readonly number[]).includes(requestedRatio)
+        ? requestedRatio
+        : DEFAULT_VOICE_SETTINGS.summaryRatio;
     return {
         engine: src.engine === "edge" ? "edge" : "system",
         rate: clamp(Number(src.rate) || 1, 0.5, 2),
@@ -73,6 +82,7 @@ export function normalizeVoiceSettings(raw: any): VoiceSettings {
         includeLinks: src.includeLinks === true,
         includeFrontmatter: src.includeFrontmatter === true,
         includeComments: src.includeComments === true,
+        summaryRatio,
     };
 }
 
