@@ -26375,3 +26375,23 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .b3-theme-dark .syfe-git-sign--added { color: #4ade80; }
 .b3-theme-dark .syfe-git-sign--modified { color: #93c5fd; }
 .b3-theme-dark .syfe-git-sign--deleted { color: #fca5a5; }
+
+/* 0.6.162 间隔重复：FSRS / 设置 / 卡片操作 / 预测 */
+.syfe-srs__panel.syfe-srs__settings { max-height: 320px; }
+.syfe-srs__setgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.syfe-srs__setfield { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 11px; color: var(--b3-theme-on-surface-light); }
+.syfe-srs__setfield > input.b3-text-field,
+.syfe-srs__setfield > select.b3-select { height: 28px; font-size: 12px; }
+.syfe-srs__settext { font-size: 12px; line-height: 1.45; resize: vertical; min-height: 42px; }
+.syfe-srs__setcheck { flex-direction: row; align-items: center; gap: 6px; padding-top: 14px; color: var(--b3-theme-on-surface); }
+.syfe-srs__setcheck > input { margin: 0; }
+.syfe-srs__setactions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 10px; }
+.syfe-srs__secondary { margin-top: -4px; flex-wrap: wrap; }
+.syfe-srs__secondary .b3-button { font-size: 12px; padding: 2px 8px; opacity: .78; }
+.syfe-srs__secondary .b3-button:not(:disabled):hover { opacity: 1; }
+.syfe-srs__forecast { height: 58px; gap: 3px; overflow-x: auto; }
+.syfe-srs__forecastday { min-width: 20px; }
+.syfe-srs__infobox { width: 100%; margin-top: 6px; padding: 8px 10px; border: 1px dashed var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-background); font-size: 11px; text-align: left; }
+.syfe-srs__inforow { display: flex; justify-content: space-between; gap: 14px; padding: 2px 0; color: var(--b3-theme-on-surface-light); }
+.syfe-srs__inforow span:last-child { color: var(--b3-theme-on-surface); max-width: 68%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-srs__panel { max-height: 250px; }
