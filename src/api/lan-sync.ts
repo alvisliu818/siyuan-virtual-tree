@@ -47,6 +47,7 @@ import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanP
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask} from "../utils/lan-auto-switch";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
+import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
 type PluginWithConfig = Plugin & {config: any};
@@ -2857,6 +2858,10 @@ export interface SyncContentHooks {
     onDiscardedLocal?: (rel: string, dataBase64: string, size: number, note?: string) => void | Promise<void>;
     /** 用户确认删除本机前,留一份可恢复内容 */
     onLocalDelete?: (rel: string, dataBase64: string, size: number) => void | Promise<void>;
+    /** 记录本次同步中文本文件修改前/后内容(仅小文本,用于同步历史差异) */
+    onFileHistory?: (entry: LanHistoryFileEntry) => void | Promise<void>;
+    /** 是否还需要为该文件记录内容快照(已满/超出大小时返回 false,避免多余读取) */
+    canCaptureHistory?: (rel: string, size?: number) => boolean;
 }
 
 export interface ThreeWaySyncOptions {
@@ -3203,6 +3208,32 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         return deletedAt !== undefined && (!mtimeMs || mtimeMs <= deletedAt);
     };
 
+    const historyWanted = (rel: string, size?: number): boolean => {
+        if (preview || !contentHooks?.onFileHistory) return false;
+        if (typeof size === "number" && Number.isFinite(size) && size > LAN_HISTORY_MAX_SIDE_BYTES) return false;
+        try {
+            return contentHooks.canCaptureHistory ? contentHooks.canCaptureHistory(rel, size) : true;
+        } catch {
+            return false;
+        }
+    };
+    const pushFileHistory = async (entry: LanHistoryFileEntry): Promise<void> => {
+        if (preview || !contentHooks?.onFileHistory) return;
+        try {
+            await contentHooks.onFileHistory(entry);
+        } catch (e) {
+            console.warn("[siyuan-file-editor] 记录同步历史内容失败:", entry.rel, e);
+        }
+    };
+    const decodeHistoryText = (bytes: Uint8Array): string | undefined => {
+        try {
+            const text = new TextDecoder("utf-8", {fatal: true}).decode(bytes);
+            return text.includes("\u0000") ? undefined : text;
+        } catch {
+            return undefined;
+        }
+    };
+
     // 推送(本地读→远端写→按远端真实 mtime/size/hash 记基线)
     const doPush = async (rel: string, meta: FileMeta): Promise<void> => {
         // 本端是内核后端(手机)时扫描拿不到体积,推之前补一次 stat,否则分片/块协议都不会启用
@@ -3232,6 +3263,22 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const streaming = !!(remote.writeStream && localFs.readRange) && meta.size > TUNNEL_BLOCK_BYTES;
         // 大文件走分片上传:服务端先写临时文件,断开后凭 upload-status 从断点继续
         const streamable = !!(remote.writeRange && remote.uploadOffset && localFs.readRange) && meta.size > HASH_MAX_BYTES;
+        // 同步历史:只对小于快照上限的文本文件额外读一次远端旧内容,
+        // 内容仅暂存内存,整轮结束后由调用方写独立的 per-run 快照文件。
+        const historyCapture = !streaming && !streamable && historyWanted(rel, meta.size);
+        let historyRemoteExisted = false;
+        let historyBefore: string | undefined;
+        let fullBuf: {dataBase64: string; size: number; mtimeMs?: number} | undefined;
+        if (historyCapture) {
+            const oldRemote = remoteMap[rel];
+            historyRemoteExisted = !!oldRemote;
+            if (oldRemote && oldRemote.size <= LAN_HISTORY_MAX_SIDE_BYTES) {
+                try {
+                    const rb = await remote.read(rel);
+                    historyBefore = decodeHistoryText(base64ToBytes(rb.dataBase64));
+                } catch { /* 读不到旧远端内容就不带修改前快照 */ }
+            }
+        }
         if (streaming) {
             let lastPct = -1;
             try {
@@ -3299,12 +3346,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             if (!isMobileFrontend() && meta.size > LEGACY_READ_LIMIT) {
                 throw new Error(`对端不支持分片传输,「${rel}」超过 ${Math.round(LEGACY_READ_LIMIT / 1024 / 1024)}MB,无法整文件推送(请升级对端)`);
             }
-            const buf = await withRetry(() => localFs.read(localRoot, rel), signal);
-            debugLanPush(`read-ok\t${buf.size}\t${rel}`);
-            wr = await withRetry(() => remote.write(rel, buf.dataBase64, meta.mtimeMs), signal);
+            const fb = await withRetry(() => localFs.read(localRoot, rel), signal);
+            fullBuf = fb;
+            debugLanPush(`read-ok\t${fb.size}\t${rel}`);
+            wr = await withRetry(() => remote.write(rel, fb.dataBase64, meta.mtimeMs), signal);
             debugLanPush(`write-ok\t${wr?.size || 0}\t${rel}`);
             if (!localHash && meta.size <= HASH_MAX_BYTES) {
-                localHash = await sha256Hex(base64ToBytes(buf.dataBase64));
+                localHash = await sha256Hex(base64ToBytes(fb.dataBase64));
             }
         }
         report.pushed.push(rel);
@@ -3327,6 +3375,19 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(localHash ? {localHash} : {}),
             ...(wr?.hash ? {remoteHash: wr.hash} : {}),
         });
+        if (historyCapture && fullBuf) {
+            const afterText = decodeHistoryText(base64ToBytes(fullBuf.dataBase64));
+            if (afterText !== undefined) {
+                await pushFileHistory({
+                    rel,
+                    op: historyRemoteExisted ? "modified" : "added",
+                    ...(historyBefore !== undefined ? {before: historyBefore} : {}),
+                    after: afterText,
+                    ...(historyRemoteExisted && remoteMap[rel] ? {sizeBefore: remoteMap[rel].size} : {}),
+                    sizeAfter: meta.size,
+                });
+            }
+        }
         // 基线由 commit() 里的 800ms 防抖落盘。这里不再每个文件 await 一次:
         // 4MB 基线 × 6600 个文件会把渲染进程的 IO 队列彻底压满(260817 白屏的主因之一)。
         if (!preview && contentHooks?.onSyncedVersion && !streamable) {
@@ -3389,6 +3450,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         // 大文件走分片下载:先落 .lansync-part 断点文件,到齐后 rename 成正式文件。
         // 中途断网/退出时断点保留,下一次从 partSize 继续,不重下整个文件。
         const streamable = !!(remote.readRange && localFs.partSize && localFs.appendPart && localFs.commitPart && localFs.dropPart) && rmeta.size > HASH_MAX_BYTES;
+        const historyLocalMeta = local[rel];
+        const historyCapture = !streamable && historyWanted(rel, sizeKnown(rmeta.size) ? rmeta.size : undefined);
+        let historyBefore: string | undefined;
+        if (historyCapture && historyLocalMeta && historyLocalMeta.size <= LAN_HISTORY_MAX_SIDE_BYTES) {
+            try {
+                const lb = await localFs.read(localRoot, rel);
+                historyBefore = decodeHistoryText(base64ToBytes(lb.dataBase64));
+            } catch { /* 读不到本机旧内容就不带修改前快照 */ }
+        }
         if (streamable) {
             let offset = await localFs.partSize!(localRoot, rel, rmeta.size, rmeta.mtimeMs);
             if (!Number.isFinite(offset) || offset < 0 || offset > rmeta.size) {
@@ -3472,6 +3542,19 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(localHash ? {localHash} : {}),
             ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
         });
+        if (historyCapture && downloaded.length <= LAN_HISTORY_MAX_SIDE_BYTES) {
+            const afterText = decodeHistoryText(downloaded);
+            if (afterText !== undefined) {
+                await pushFileHistory({
+                    rel,
+                    op: historyLocalMeta ? "modified" : "added",
+                    ...(historyBefore !== undefined ? {before: historyBefore} : {}),
+                    after: afterText,
+                    ...(historyLocalMeta ? {sizeBefore: historyLocalMeta.size} : {}),
+                    sizeAfter: downloaded.length,
+                });
+            }
+        }
         // 基线由 commit() 防抖落盘;不再每个文件同步整份基线(见 doPush 注释)。
         if (!preview && contentHooks?.onSyncedVersion) {
             try {
@@ -3724,10 +3807,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             commit(rel, refresh(b, l));
                         } else {
                             try {
-                                if (!preview && contentHooks?.onLocalDelete) {
+                                let localBuf: {dataBase64: string} | undefined;
+                                if (!preview && (contentHooks?.onLocalDelete || contentHooks?.onFileHistory)) {
                                     try {
-                                        const localBuf = await localFs.read(localRoot, rel);
-                                        await contentHooks.onLocalDelete(rel, localBuf.dataBase64, l.size);
+                                        localBuf = await localFs.read(localRoot, rel);
+                                        if (contentHooks.onLocalDelete) {
+                                            await contentHooks.onLocalDelete(rel, localBuf.dataBase64, l.size);
+                                        }
                                     } catch (e) {
                                         console.warn("[siyuan-file-editor] 记录待删本机版本失败:", rel, e);
                                     }
@@ -3735,6 +3821,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                                 await localFs.remove(localRoot, rel);
                                 if (!preview) await addLanTombstone(plugin, taskId, rel, Date.now(), "local-delete");
                                 report.deletedLocal.push(rel);
+                                if (localBuf && historyWanted(rel, l.size)) {
+                                    const beforeText = decodeHistoryText(base64ToBytes(localBuf.dataBase64));
+                                    if (beforeText !== undefined) {
+                                        await pushFileHistory({rel, op: "deleted", before: beforeText, sizeBefore: l.size});
+                                    }
+                                }
                                 commit(rel, null);
                             } catch (e) {
                                 skipRel(rel, `删除本机失败: ${(e as Error)?.message || e}`);
@@ -3800,9 +3892,20 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     plan(rel, "deleteRemote", undefined, r, "本机已删除");
                     if (!preview) {
                         try {
+                            let deleteBefore: string | undefined;
+                            const captureDelete = historyWanted(rel, r.size);
+                            if (captureDelete && r.size <= LAN_HISTORY_MAX_SIDE_BYTES) {
+                                try {
+                                    const rb = await remote.read(rel);
+                                    deleteBefore = decodeHistoryText(base64ToBytes(rb.dataBase64));
+                                } catch { /* 读不到旧远端内容就不带修改前快照 */ }
+                            }
                             const remoteId = await remote.remove(rel);
                             if (!preview) await addLanTombstone(plugin, taskId, rel, Date.now(), "remote-delete");
                             report.deletedRemote.push(rel);
+                            if (captureDelete && deleteBefore !== undefined) {
+                                await pushFileHistory({rel, op: "deleted", before: deleteBefore, sizeBefore: r.size});
+                            }
                             commit(rel, null);
                             if (remoteId) await onRemoteDeleted?.(rel, String(remoteId));
                         } catch (e) {

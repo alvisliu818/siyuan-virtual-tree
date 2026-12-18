@@ -5,6 +5,7 @@ import type {Plugin} from "siyuan";
 import type {LanSyncReport, LanSyncTask} from "./lan-sync";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
+import {removeLanHistoryDocLocal} from "../utils/lan-history";
 import {lanSkipCategory, lanSkipCategoryLabel, normalizeSkipDetails} from "../utils/lan-skip-reason";
 
 const STORAGE_KEY = "lan-sync-runs.json";
@@ -158,12 +159,17 @@ async function saveRuns(plugin: Plugin, runs: LanSyncRunRecord[]): Promise<void>
     cachePlugin = plugin;
     const data: LanSyncRunStore = {version: 1, runs: cache};
     await saveLocalStateJson(STORAGE_KEY, data);
+    for (const evicted of runs.slice(MAX_RUNS)) {
+        void removeLanHistoryDocLocal(evicted.id).catch(() => undefined);
+    }
 }
 
 export async function recordLanSyncRun(
     plugin: Plugin,
     task: LanSyncTask,
     input: {
+        /** 与内容快照文件对应的运行 ID;缺省自动生成 */
+        id?: string;
         startedAt: number;
         preview: boolean;
         trigger?: LanSyncRunTrigger;
@@ -182,7 +188,7 @@ export async function recordLanSyncRun(
         skippedDetail: report?.skippedDetail,
     });
     const record: LanSyncRunRecord = {
-        id: idOf(),
+        id: input.id || idOf(),
         taskId: task.id,
         taskName: task.name || task.id,
         startedAt: input.startedAt,
@@ -223,7 +229,15 @@ export async function listLanSyncRuns(plugin: Plugin, taskId?: string): Promise<
 
 export async function clearLanSyncRuns(plugin: Plugin, taskId?: string): Promise<void> {
     const runs = await loadRuns(plugin);
+    const removed = taskId ? runs.filter(r => r.taskId === taskId) : runs.slice();
     await saveRuns(plugin, taskId ? runs.filter(r => r.taskId !== taskId) : []);
+    for (const run of removed) {
+        try {
+            await removeLanHistoryDocLocal(run.id);
+        } catch {
+            /* 快照清理失败不阻断清空记录 */
+        }
+    }
 }
 
 export function lanTriggerLabel(trigger: LanSyncRunTrigger): string {

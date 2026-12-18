@@ -32,6 +32,7 @@ import {OCR_ONE_SHOT_SOURCE, OCR_WORKER_SOURCE} from "../utils/ocr-scripts";
 import {getLanSyncState, isLanTaskRunning, markLanSyncEngineInDaemon, runLanSync} from "../api/lan-sync-runtime";
 import type {LanSyncTask} from "../api/lan-sync";
 import {clearDetailLog, detailEntries, seedDetailLogFromFile} from "../utils/lan-detail-log";
+import {lanHistoryFileName, type LanHistoryDoc} from "../utils/lan-history";
 import {UnifiedIndexService} from "./unified-index";
 import {synthesizeEdge} from "./edge-tts";
 
@@ -870,6 +871,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                 saveData: async () => undefined,
             };
             const originalRemoteUrl = String(task.remoteUrl || "").trim().replace(/\/+$/, "");
+            const historyRunId = String(body?.historyRunId || "");
             void (async () => {
                 try {
                     const report = await runLanSync(plugin, task, body?.preview === true, (msg: string) => {
@@ -880,6 +882,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                         forcePaths: Array.isArray(body?.forcePaths) ? body.forcePaths : undefined,
                         budgetMs: Number(body?.budgetMs) || undefined,
                         trigger: body?.trigger,
+                        historyRunId: historyRunId || undefined,
+                        onHistoryDoc: async (doc: LanHistoryDoc) => {
+                            if (body?.preview === true) return;
+                            const dir = path.join(args.workspace, "external", "siyuan-virtual-tree");
+                            await fs.promises.mkdir(dir, {recursive: true});
+                            await fs.promises.writeFile(path.join(dir, lanHistoryFileName(doc.runId)), JSON.stringify(doc), "utf8");
+                        },
                         signal: job.controller.signal,
                     });
                     job.report = report;
