@@ -61,10 +61,16 @@ export interface PropertyQuery {
     sorts?: Array<{field: string; desc: boolean}>;
     limit: number;
     raw: string;
-    /** GROUP BY 的字段或表达式；有值时按组出一行 */
+    /** GROUP BY 的显示标签（表达式或 AS 别名）；有值时按组出一行 */
     groupBy?: string;
-    /** FLATTEN 的字段；每个数组元素展开成一行 */
+    /** GROUP BY 简单字段名（GROUP BY field AS alias 时与标签分离） */
+    groupByField?: string;
+    /** GROUP BY 为函数/运算表达式时的原文（如 dateformat(due, "yyyy-MM")） */
+    groupByExpr?: string;
+    /** 第一条 FLATTEN（兼容旧调用方） */
     flatten?: {field: string; alias?: string};
+    /** 多条 FLATTEN 依次展开 */
+    flattens?: Array<{field: string; alias?: string}>;
     /** CALENDAR 使用的日期字段 */
     calendarField?: string;
     /** TABLE WITHOUT ID：显式声明不输出自动列（本实现本来就没有自动列，仅兼容语法） */
@@ -223,7 +229,9 @@ export function parsePropertyQuery(input: string): PropertyQuery {
     let sorts: Array<{field: string; desc: boolean}> = [];
     let limit = 200;
     let groupBy: string | undefined;
-    let flatten: PropertyQuery["flatten"];
+    let groupByField: string | undefined;
+    let groupByExpr: string | undefined;
+    let flattens: Array<{field: string; alias?: string}> = [];
     // FROM 支持组合表达式：`"notes" AND #book`、`"notes" -#private`、`(#a OR #b)`、
     // `[[某篇笔记]]` 等，截到下一个子句关键字为止（引号内的 WHERE 等不会误截）。
     const fromM = /\bFROM\s+/i.exec(rest);
@@ -233,15 +241,28 @@ export function parsePropertyQuery(input: string): PropertyQuery {
         const expr = (stop < 0 ? tail : tail.slice(0, stop)).trim();
         if (expr) from = expr;
     }
-    const flattenM = /\bFLATTEN\s+([\s\S]+?)(?=\s+\b(WHERE|GROUP\s+BY|SORT|LIMIT)\b|$)/i.exec(rest);
-    if (flattenM) {
+    const flattenRe = /\bFLATTEN\s+([\s\S]+?)(?=\s+\b(WHERE|FLATTEN|GROUP\s+BY|SORT|LIMIT)\b|$)/gi;
+    for (const flattenM of rest.matchAll(flattenRe)) {
         const item = flattenM[1].trim();
-        const as = /^(.+?)\s+AS\s+([\s\S]+)$/i.exec(item);
+        const as = /^([\s\S]+?)\s+AS\s+([\s\S]+)$/i.exec(item);
         const field = unquote((as ? as[1] : item).trim());
-        if (field) flatten = {field, alias: as ? unquote(as[2]) : undefined};
+        if (field) flattens.push({field, alias: as ? unquote(as[2]) : undefined});
     }
     const groupM = /\bGROUP\s+BY\s+([\s\S]+?)(?=\s+\b(FLATTEN|SORT|LIMIT)\b|$)/i.exec(rest);
-    if (groupM) groupBy = groupM[1].trim();
+    if (groupM) {
+        const groupRaw = groupM[1].trim();
+        const groupAs = /^([\s\S]+?)\s+AS\s+([\s\S]+)$/i.exec(groupRaw);
+        const groupKey = (groupAs ? groupAs[1] : groupRaw).trim();
+        const groupAlias = groupAs ? unquote(groupAs[2]) : "";
+        const groupKeyClean = unquote(groupKey);
+        if (groupKeyClean && looksLikeExpression(groupKeyClean)) {
+            groupByExpr = groupKeyClean;
+            groupBy = groupAlias || groupKeyClean;
+        } else if (groupKeyClean) {
+            groupByField = groupKeyClean;
+            groupBy = groupAlias || groupKeyClean;
+        }
+    }
     const whereM = /\bWHERE\s+([\s\S]+?)(?=\s+\b(FLATTEN|GROUP\s+BY|SORT|LIMIT)\b|$)/i.exec(rest);
     if (whereM) {
         whereExpr = whereM[1].trim();
@@ -260,7 +281,7 @@ export function parsePropertyQuery(input: string): PropertyQuery {
     const sort = sorts[0];
     const limitM = /\bLIMIT\s+(\d+)/i.exec(rest);
     if (limitM) limit = Math.max(1, Math.min(1000, Number(limitM[1]) || 200));
-    return {kind, fields, from, whereExpr, conditionGroups, sort, sorts, limit, raw, groupBy, flatten, calendarField, withoutId};
+    return {kind, fields, from, whereExpr, conditionGroups, sort, sorts, limit, raw, groupBy, groupByField, groupByExpr, flatten: flattens[0], flattens, calendarField, withoutId};
 }
 
 function fieldValue(note: PropertyNote, field: string): string {
@@ -547,11 +568,13 @@ function listValue(note: PropertyNote, field: string): string[] | null {
     return null;
 }
 
-function flattenNotes(notes: PropertyNote[], query: PropertyQuery): PropertyNote[] {
-    if (!query.flatten) return notes;
-    const {field, alias} = query.flatten;
+function flattenOnce(notes: PropertyNote[], spec: {field: string; alias?: string}): PropertyNote[] {
+    const {field, alias} = spec;
     return notes.flatMap(note => {
-        const items = listValue(note, field);
+        const items = listValue(note, field) ?? (() => {
+        const scalar = valueOf(note, field).trim();
+        return scalar ? [scalar] : null;
+    })();
         if (!items || !items.length) return [note];
         return items.map(item => ({
             ...note,
@@ -562,6 +585,13 @@ function flattenNotes(notes: PropertyNote[], query: PropertyQuery): PropertyNote
             },
         }));
     });
+}
+
+function flattenNotes(notes: PropertyNote[], query: PropertyQuery): PropertyNote[] {
+    const specs = query.flattens?.length ? query.flattens : query.flatten ? [query.flatten] : [];
+    let out = notes;
+    for (const spec of specs) out = flattenOnce(out, spec);
+    return out;
 }
 
 function dayKeyOf(value: string): string {
@@ -614,7 +644,36 @@ function aggregateForField(spec: AggregateSpec, notes: PropertyNote[]): string {
     return aggregateCell(spec, values);
 }
 
+/** GROUP BY 后 `rows` 是组内全部笔记：支持 length(rows)、rows.length、sum(rows.x)、average/avg/min/max/count(rows.x)。 */
+function aggregateRowsExpr(expr: string | undefined, notes: PropertyNote[]): string | null {
+    if (!expr) return null;
+    const e = String(expr).trim();
+    if (/^(?:length|count)\(\s*rows\s*\)$/i.test(e) || /^rows\.length$/i.test(e)) return String(notes.length);
+    const bare = /^rows\.([A-Za-z_][\w.-]*)$/i.exec(e);
+    if (bare) return notes.map(n => valueOf(n, bare[1])).filter(v => v !== "").join(", ");
+    const m = /^(sum|average|avg|mean|min|max|length|count)\(\s*rows\.([A-Za-z_][\w.-]*)\s*\)$/i.exec(e);
+    if (!m) return null;
+    const fn = m[1].toLowerCase();
+    const field = m[2];
+    const values = notes.map(n => valueOf(n, field)).filter(v => v !== "");
+    if (fn === "length" || fn === "count") return String(values.length);
+    if (fn === "sum" || fn === "average" || fn === "avg" || fn === "mean") {
+        const nums = values.map(v => numeric(v)).filter((v): v is number => v !== null);
+        if (!nums.length) return "";
+        const total = nums.reduce((a, b) => a + b, 0);
+        if (fn === "sum") return String(total);
+        const avg = total / nums.length;
+        return String(Math.round(avg * 10000) / 10000);
+    }
+    if (!values.length) return "";
+    return fn === "min"
+        ? values.reduce((a, b) => compare(a, b) <= 0 ? a : b)
+        : values.reduce((a, b) => compare(a, b) >= 0 ? a : b);
+}
+
 function cellForField(field: QueryField, notes: PropertyNote[]): string {
+    const rowsAgg = aggregateRowsExpr(field.expr || field.key, notes);
+    if (rowsAgg !== null) return rowsAgg;
     if (field.agg) return aggregateForField(field.agg, notes);
     const first = notes[0];
     if (!first) return "";
@@ -623,6 +682,21 @@ function cellForField(field: QueryField, notes: PropertyNote[]): string {
         return new Date(first.updatedMs).toLocaleString("zh-CN", {hour12: false});
     }
     return valueOf(first, field.key);
+}
+
+function groupKeyOf(note: PropertyNote, query: PropertyQuery): string {
+    if (query.groupByExpr) return toText(evalExpression(query.groupByExpr, exprContext(note))).trim();
+    return valueOf(note, query.groupByField || query.groupBy || "").trim();
+}
+
+function groupSortValue(fieldName: string, query: PropertyQuery, notes: PropertyNote[]): string {
+    const match = query.fields.find(f => f.key === fieldName || f.label === fieldName);
+    if (match) return cellForField(match, notes);
+    const rowsAgg = aggregateRowsExpr(fieldName, notes);
+    if (rowsAgg !== null) return rowsAgg;
+    const first = notes[0];
+    if (!first) return "";
+    return valueOf(first, fieldName);
 }
 
 /** 排序键可以是表达式列/别名，也可以是普通字段。 */
@@ -668,7 +742,7 @@ export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<type
     if (query.groupBy) {
         const buckets = new Map<string, PropertyNote[]>();
         for (const note of workingNotes) {
-            const key = valueOf(note, query.groupBy).trim();
+            const key = groupKeyOf(note, query);
             const list = buckets.get(key);
             if (list) list.push(note);
             else buckets.set(key, [note]);
@@ -676,11 +750,13 @@ export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<type
         const groups = Array.from(buckets.entries()).map(([key, notes]) => ({key, notes}));
         const sorts = activeSorts(query);
         if (sorts.length) {
-            const qFields = query.fields;
+            const isGroupKeySort = (name: string) => name === query.groupBy || name === query.groupByExpr || name === query.groupByField;
             groups.sort((a, b) => {
                 for (const s of sorts) {
-                    const sortField: QueryField = qFields.find(f => f.key === s.field || f.label === s.field) ?? {key: s.field, label: s.field};
-                    const c = compare(cellForField(sortField, a.notes), cellForField(sortField, b.notes));
+                    const c = compare(
+                        isGroupKeySort(s.field) ? a.key : groupSortValue(s.field, query, a.notes),
+                        isGroupKeySort(s.field) ? b.key : groupSortValue(s.field, query, b.notes),
+                    );
                     if (c !== 0) return s.desc ? -c : c;
                 }
                 return 0;
@@ -689,8 +765,8 @@ export function runPropertyQuery(input: string, scanned: Awaited<ReturnType<type
             groups.sort((a, b) => compare(a.key, b.key));
         }
         const headers = query.kind === "list"
-            ? [query.groupBy, "数量"]
-            : [query.groupBy, ...query.fields.map(f => f.label)];
+            ? [query.groupBy || "分组", "数量"]
+            : [query.groupBy || "分组", ...query.fields.map(f => f.label)];
         const rows = groups.slice(0, query.limit).map(group => ({
             note: group.notes[0],
             cells: query.kind === "list"
