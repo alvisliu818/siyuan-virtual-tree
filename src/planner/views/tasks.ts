@@ -369,7 +369,7 @@ function taskCardHTML(t: Task, mode: TasksMode): string {
                 ${listLabel ? `<span class="syfe-pl__metaitem">${escapeHTML(listLabel)}</span>` : ""}
                 ${t.priority >= 2 ? `<span class="syfe-pl__pri syfe-pl__pri--${t.priority}">${t.priority === 3 ? "高" : "中"}</span>` : ""}
                 ${sub.total ? `<span class="syfe-pl__metaitem">${barHTML(sub.done / sub.total, "var(--b3-theme-primary)", 4)} ${sub.done}/${sub.total}</span>` : ""}
-                ${t.recur ? `<span class="syfe-pl__metaitem" title="重复任务">↻</span>` : ""}
+                ${t.recur ? `<span class="syfe-pl__metaitem" title="重复任务${t.recur.until ? `（至 ${escapeHTML(t.recur.until)}）` : ""}">↻</span>` : ""}
                 ${timing ? `<span class="syfe-pl__timing">⏱ 计时中 ${escapeHTML(fmtDuration((Date.now() - (active?.startedAt || Date.now())) / 1000))}</span>` : spent ? `<span class="syfe-pl__metaitem" title="已投入时长">⏱ ${escapeHTML(spent)}</span>` : ""}
                 ${t.goalId ? `<span class="syfe-pl__metaitem" title="已关联目标">🎯</span>` : ""}
                 ${taskPayBadge(t)}

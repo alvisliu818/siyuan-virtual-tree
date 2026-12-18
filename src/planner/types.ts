@@ -98,6 +98,8 @@ export interface RecurRule {
     unit: "day" | "week" | "month" | "year";
     /** 仅 unit=week：生效的星期（0=周日…6=周六）；留空=每 every 周同一星期几 */
     weekdays?: number[];
+    /** 重复截止日期 YYYY-MM-DD：下一次日期晚于该日时不再生成（对应 Momentum 循环 until） */
+    until?: DateKey;
     /** done = 完成后按完成日顺延;due = 按原定截止日顺延(避免逾期任务越滚越后) */
     from: "done" | "due";
 }

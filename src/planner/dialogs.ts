@@ -29,6 +29,7 @@ import {
     deleteSubtask,
     deleteTask,
     deleteTaskList,
+    getFitness,
     getGoals,
     getLists,
     getProjects,
@@ -64,6 +65,7 @@ import {
     wirePickers,
 } from "./ui-common";
 import {todayKey, addDays, isValidKey} from "./dates";
+import {createWorkoutScheduleTasks, suggestSplitWeekdays} from "./fitness-schedule";
 
 // ==== 通用表单外壳 ====
 
@@ -696,6 +698,11 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
         {value: "done", label: "按完成日顺延"},
     ], t.recur?.from || "due"));
     const recurRow = formRow("重复", recurHost, "完成后自动生成下一次;截止日为空时该项不生效");
+    const recurUntilInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    recurUntilInput.type = "date";
+    recurUntilInput.id = "syfe-task-recur-until";
+    recurUntilInput.value = t.recur?.until || "";
+    const recurUntilRow = formRow("重复截止", recurUntilInput, "留空 = 一直重复；填写日期后，下一次日期晚于该日就不再生成（适合训练计划等有周期的任务）");
     const wdWrap = el("div", "syfe-pl__formctrl syfe-pl__inline");
     const wdOpts: Array<[number, string]> = [[1, "一"], [2, "二"], [3, "三"], [4, "四"], [5, "五"], [6, "六"], [0, "日"]];
     const curWds = new Set<number>(Array.isArray(t.recur?.weekdays) ? t.recur!.weekdays! : []);
@@ -714,6 +721,7 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
     const syncRecurUi = () => {
         const on = !!(recurEnabled.querySelector("input") as HTMLInputElement | null)?.checked;
         recurRow.style.display = on ? "" : "none";
+        recurUntilRow.style.display = on ? "" : "none";
         const unit = (recurUnitSel as HTMLSelectElement).value;
         wdRow.style.display = on && unit === "week" ? "" : "none";
     };
@@ -722,6 +730,7 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
     syncRecurUi();
     body.appendChild(formRow("重复", recurEnabled));
     body.appendChild(recurRow);
+    body.appendChild(recurUntilRow);
     body.appendChild(wdRow);
 
     const depWrap = el("div", "syfe-pl__formctrl");
@@ -779,6 +788,7 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
             const dependsOn = depSel ? Array.from(depSel.selectedOptions).map(o => o.value).filter(Boolean) : [];
             const tags = val(root, "syfe-task-tags")
                 .split(/[,，]/).map(x => x.trim()).filter(Boolean);
+            const recurUntilRaw = val(root, "syfe-task-recur-until");
             const patch = {
                 title,
                 note: (root.querySelector("#syfe-task-note") as HTMLTextAreaElement)?.value || "",
@@ -799,6 +809,7 @@ export function openTaskDialog(plugin: IPlannerPlugin, task?: Task, onDone?: () 
                     every: Math.max(1, Number(val(root, "syfe-task-recur-every")) || 1),
                     unit: recurUnit,
                     weekdays: recurUnit === "week" && recurWeekdays.length ? recurWeekdays : undefined,
+                    until: isValidKey(recurUntilRaw) ? recurUntilRaw : undefined,
                     from: val<"due" | "done">(root, "syfe-task-recur-from"),
                 } : undefined,
                 dependsOn: dependsOn.length ? dependsOn : undefined,
@@ -829,6 +840,89 @@ export function quickAddTask(plugin: IPlannerPlugin, title: string, listId?: str
     const name = (title || "").trim();
     if (!name) return null;
     return addTask(plugin, {title: name, listId: listId || INBOX_LIST_ID, due: todayKey()});
+}
+
+// ==== 训练计划排入任务（Momentum workout planBuilder） ====
+
+export function openWorkoutScheduleDialog(plugin: IPlannerPlugin): void {
+    const fitness = getFitness();
+    const body = el("div", "syfe-pl__form");
+    const splits = (fitness.splits || []).filter(s => (fitness.exercises || []).some(e => e.split === s.id));
+
+    const startInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    startInput.type = "date";
+    startInput.id = "syfe-wsched-start";
+    startInput.value = todayKey();
+    body.appendChild(formRow("开始日期", startInput, "每个训练日生成一条每周循环任务，首次截止日不早于开始日期"));
+
+    body.appendChild(formRow("计划周数", numberField("syfe-wsched-weeks", 4, 1, 52), "到结束日期（开始日 + 周数×7 − 1 天）后，循环任务完成时不再生成下一次"));
+    body.appendChild(formRow("标题前缀", textField("syfe-wsched-prefix", "健身训练", "如：减脂计划"), "生成任务标题「前缀 · 训练日 名称」，并自动打上 #健身 与训练日标签"));
+
+    const timeInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    timeInput.type = "time";
+    timeInput.id = "syfe-wsched-time";
+    body.appendChild(formRow("训练时间（可选）", timeInput, "留空则不设置日程开始时间"));
+    body.appendChild(formRow("每次预计时长（分钟）", numberField("syfe-wsched-minutes", 60, 1, 600)));
+
+    const projSel = selectField("syfe-wsched-project", [
+        {value: "", label: "不关联项目"},
+        ...getProjects(false).map(p => ({value: p.id, label: p.name})),
+    ], "");
+    body.appendChild(formRow("关联项目", projSel));
+
+    const wdWrap = el("div", "syfe-pl__formctrl");
+    const defaultWds = suggestSplitWeekdays(splits.length);
+    splits.forEach((s, i) => {
+        const row = el("div", "syfe-pl__inline syfe-wsched__row");
+        row.appendChild(el("span", "syfe-pl__formlabel syfe-wsched__label", `${s.id} · ${s.name}`));
+        const sel = selectField<string>(`syfe-wsched-wd-${i}`, WEEKDAY_LABELS.map((label, wd) => ({
+            value: String(wd),
+            label,
+        })), String(defaultWds[i] ?? 1));
+        row.appendChild(sel);
+        wdWrap.appendChild(row);
+    });
+    if (splits.length) {
+        wdWrap.appendChild(el("div", "syfe-pl__formhint", "默认按训练日数量平均分配：2 天=一/四，3 天=一/三/五，4 天=一/二/四/六；可逐个调整"));
+    } else {
+        wdWrap.appendChild(el("div", "syfe-pl__formhint", "当前训练计划还没有动作：请先在健身页添加动作或载入示例动作"));
+    }
+    body.appendChild(formRow("每周训练安排", wdWrap, "每个训练日只生成一条主任务，动作会作为子步骤（勾选清单）一并写入，后续循环自动复制同一套动作"));
+
+    formDialog({
+        title: "训练计划排入任务",
+        body,
+        onSave: (root) => {
+            if (!splits.length) {
+                showMessage("还没有可排入的训练动作，请先在健身页添加动作或载入示例动作", 2600, "error");
+                return false;
+            }
+            const startRaw = val(root, "syfe-wsched-start");
+            const startDate = isValidKey(startRaw) ? startRaw : todayKey();
+            const weeks = Math.max(1, Math.min(52, Math.round(Number(val(root, "syfe-wsched-weeks")) || 4)));
+            const weekdays: Record<string, number> = {};
+            splits.forEach((s, i) => {
+                const wd = Number(val(root, `syfe-wsched-wd-${i}`));
+                weekdays[s.id] = Number.isInteger(wd) && wd >= 0 && wd <= 6 ? wd : 1;
+            });
+            const timeRaw = val(root, "syfe-wsched-time");
+            const res = createWorkoutScheduleTasks(plugin, fitness, {
+                startDate,
+                weeks,
+                weekdays,
+                scheduledTime: /^\d{2}:\d{2}$/.test(timeRaw) ? timeRaw : undefined,
+                estimatedMinutes: Math.max(0, Number(val(root, "syfe-wsched-minutes")) || 0) || undefined,
+                projectId: val(root, "syfe-wsched-project") || undefined,
+                titlePrefix: val(root, "syfe-wsched-prefix") || "健身训练",
+            });
+            if (!res.created) {
+                showMessage("没有可排入的训练日", 2400, "error");
+                return false;
+            }
+            showMessage(`已创建 ${res.created} 条每周训练任务（${res.subtasks} 个动作子步骤），循环到 ${res.until} 结束`, 3200, "info");
+            return true;
+        },
+    });
 }
 
 // ==== 倒数日 ====
