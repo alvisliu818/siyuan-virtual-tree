@@ -88,7 +88,30 @@ import {createStartTabConfig, openStartTab, installNewTabHijack, updateStartTabT
 import {openDashboardCardQuickDialog, openDashboardCardFloating, listDashboardCardDefs, switchDashboardIndex, switchDashboardRelative} from "./tabs/start-dashboard";
 import {createJournalsTabConfig, openJournals, repairOrphanJournalsTabs} from "./tabs/journals-tab";
 import {JOURNALS_CONFIG_CHANGED_EVENT} from "./journals/view";
-import {createTerminalTabConfig, openTerminalTab, applyTerminalStatusBarVisibility} from "./tabs/terminal-tab";
+import {
+    createTerminalTabConfig,
+    openTerminalTab,
+    applyTerminalStatusBarVisibility,
+    applyTerminalAppearance,
+    openTerminalFindInActive,
+    openSaveActiveTerminalHistoryDialog,
+    getTerminalTestState,
+    openFindInActiveTerminalForTest,
+    stepFindInActiveTerminalForTest,
+    closeFindInActiveTerminalForTest,
+    saveActiveTerminalHistoryForTest,
+    selectActiveTerminalFromPluginForTest,
+} from "./tabs/terminal-tab";
+import {
+    initTerminalProfiles,
+    listTerminalProfiles,
+    saveTerminalProfiles,
+    loadTerminalHistoryDocument,
+    flushTerminalHistoryWrites,
+    resetTerminalHistoryCacheForTest,
+    resetTerminalProfilesCacheForTest,
+} from "./utils/terminal-profiles";
+import {openTerminalProfileDialog, openTerminalProfilePicker} from "./components/terminal-profile-dialog";
 import {createMountTreeTabConfig, openMountTreeTab} from "./tabs/mount-tree-tab";
 import {initDocProperties, destroyDocProperties, notifyDocPropertiesConfigChanged, createDocPropertiesDockConfig, getCurrentDocId} from "./doc-properties";
 import {registerBlockPlanner, destroyBlockPlanner} from "./block-planner";
@@ -221,6 +244,7 @@ import {openGitRepoDialog} from "./components/git-repo-dialog";
 import {createOnlyOfficeSettingsForm, openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {initCssSnippets, openCssSnippetsDialog, openCssSnippetSwitcher, createCssSnippet} from "./extensions/css-snippets";
+import {getLastCssEditorApi} from "./utils/css-editor";
 import {initTemplates, openTemplatesDialog, renderTemplateForQuickAdd} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
@@ -268,7 +292,7 @@ import {openEmptyDirsDialog} from "./components/empty-dirs-dialog";
 import {openVaultLintDialog} from "./components/vault-lint-dialog";
 import {openTriageDialog} from "./components/triage-dialog";
 import {openLinkConvertDialog} from "./components/link-convert-dialog";
-import {openDrawioDialog, openDrawioFilePreview} from "./components/drawio-dialog";
+import {findLegacyDrawioSvgFiles, migrateLegacyDrawioSvgFile, openDrawioDialog, openDrawioFilePreview, openLegacyDrawioMigrationDialog} from "./components/drawio-dialog";
 import {EMPTY_DRAWIO_XML, exportDrawioPng, exportDrawioSvg} from "./utils/drawio";
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
@@ -852,6 +876,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private siyuanWorkspacePathInput?: HTMLInputElement;
     private terminalShellSelect?: HTMLSelectElement;
     private terminalShowStatusBarInput?: HTMLInputElement;
+    private terminalFontSizeInput?: HTMLInputElement;
+    private terminalFontFamilyInput?: HTMLInputElement;
+    private terminalCursorStyleSelect?: HTMLSelectElement;
+    private terminalCursorBlinkInput?: HTMLInputElement;
+    private terminalScrollbackInput?: HTMLInputElement;
+    private terminalThemeSelect?: HTMLSelectElement;
+    private drawioPreviewClickSelect?: HTMLSelectElement;
+    private terminalRestoreHistoryInput?: HTMLInputElement;
     private colorThemeSelect?: HTMLSelectElement;
     private iconThemeSelect?: HTMLSelectElement;
     // 顶栏「扩展市场」图标:元素引用(显隐控制)+ 设置面板开关
@@ -1533,6 +1565,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             await initImapMailStore(this);
             await initOnlyOfficeSettings(this);
             await initCssSnippets(this);
+            await initTerminalProfiles();
             await initTemplates(this);
             await initSpacedRepetition(this);
             await initShellCommands(this);
@@ -1917,6 +1950,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "createDrawioDiagram",
             hotkey: "",
             callback: () => void this.createDrawioDiagram(),
+        });
+        this.addCommand({
+            langKey: "migrateDrawioSvg",
+            hotkey: "",
+            callback: () => void openLegacyDrawioMigrationDialog(),
         });
         this.addCommand({
             langKey: "openUnusedAttachments",
@@ -3010,6 +3048,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openTerminal",
             hotkey: "⌃`",
             callback: () => this.openTerminal(this.getFileTreeRoot()),
+        });
+        this.addCommand({
+            langKey: "openTerminalProfile",
+            hotkey: "",
+            callback: () => void openTerminalProfilePicker(this as any),
+        });
+        this.addCommand({
+            langKey: "terminalFind",
+            hotkey: "",
+            callback: () => {
+                if (!openTerminalFindInActive(this as any)) showMessage("没有打开的终端", 2200, "info");
+            },
+        });
+        this.addCommand({
+            langKey: "terminalSaveHistory",
+            hotkey: "",
+            callback: () => openSaveActiveTerminalHistoryDialog(this as any),
         });
 
         // 命令:打开习惯与目标面板(功能开关关闭时提示而不是静默)
@@ -5021,6 +5076,120 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             showMessage("请先打开并聚焦一个音视频页签", 2400, "info");
         }
         return res;
+    }
+
+    // 测试/诊断用:Draw.io 旧 SVG 扫描/迁移与预览点击行为
+    listLegacyDrawioSvgFilesForTest(): Promise<string[]> {
+        return findLegacyDrawioSvgFiles();
+    }
+
+    migrateLegacyDrawioSvgFileForTest(path: string): Promise<string> {
+        return migrateLegacyDrawioSvgFile(path);
+    }
+
+    openLegacyDrawioMigrationDialogForTest(): void {
+        void openLegacyDrawioMigrationDialog();
+    }
+
+    getDrawioPreviewClickActionForTest(): string {
+        return this.config?.drawioPreviewClickAction || "editor";
+    }
+
+    // 测试/诊断用:CSS 片段编辑器（语法高亮 / 补全 / Vim）
+    openCssSnippetsForTest(focusId?: string): void {
+        openCssSnippetsDialog(this, focusId);
+    }
+
+    getCssEditorStateForTest(): Record<string, any> | null {
+        const api = getLastCssEditorApi();
+        if (!api) return null;
+        const root = document.querySelector(".syfe-cssdlg .cm-editor");
+        const tokenSpans = root ? root.querySelectorAll(".cm-line span").length : 0;
+        const completionItems = document.querySelectorAll(".cm-tooltip-autocomplete li").length;
+        return {
+            text: api.getText(),
+            vimEnabled: api.isVimEnabled(),
+            mode: api.getMode(),
+            tokenSpans,
+            completionItems,
+            completionLabels: api.getCompletionLabels().slice(0, 10),
+        };
+    }
+
+    setCssEditorVimForTest(enabled: boolean): Record<string, any> | null {
+        const api = getLastCssEditorApi();
+        if (!api) return null;
+        api.setVimEnabled(enabled);
+        return this.getCssEditorStateForTest();
+    }
+
+    setCssEditorTextForTest(text: string): Record<string, any> | null {
+        const api = getLastCssEditorApi();
+        if (!api) return null;
+        api.setText(text);
+        return this.getCssEditorStateForTest();
+    }
+
+    pressCssEditorKeyForTest(key: string, opts?: Record<string, boolean>): Record<string, any> | null {
+        const api = getLastCssEditorApi();
+        if (!api) return null;
+        api.pressKey(key, opts || {});
+        return this.getCssEditorStateForTest();
+    }
+
+    openCssEditorCompletionForTest(): Record<string, any> | null {
+        const api = getLastCssEditorApi();
+        if (!api) return null;
+        api.openCompletion();
+        return this.getCssEditorStateForTest();
+    }
+
+    // 测试/诊断用:终端配置档案、历史、查找与外观
+    getTerminalProfilesForTest(): any[] {
+        return listTerminalProfiles();
+    }
+
+    saveTerminalProfilesForTest(profiles: any[]): Promise<any[]> {
+        return saveTerminalProfiles(profiles as any);
+    }
+
+    resetTerminalTestCaches(): void {
+        resetTerminalProfilesCacheForTest();
+        resetTerminalHistoryCacheForTest();
+    }
+
+    openTerminalForTest(profileId?: string, cwd?: string): void {
+        openTerminalTab(this as any, cwd, undefined, profileId);
+    }
+
+    getTerminalStateForTest(): Record<string, any> | null {
+        selectActiveTerminalFromPluginForTest(this as any);
+        return getTerminalTestState();
+    }
+
+    openFindInActiveTerminalForTest(query: string, caseSensitive = false): any {
+        selectActiveTerminalFromPluginForTest(this as any);
+        return openFindInActiveTerminalForTest(query, caseSensitive);
+    }
+
+    stepFindInActiveTerminalForTest(direction: "next" | "prev"): any {
+        return stepFindInActiveTerminalForTest(direction);
+    }
+
+    closeFindInActiveTerminalForTest(): any {
+        return closeFindInActiveTerminalForTest();
+    }
+
+    getTerminalHistoryForTest(): Promise<any> {
+        return loadTerminalHistoryDocument();
+    }
+
+    flushTerminalHistoryForTest(): Promise<void> {
+        return flushTerminalHistoryWrites();
+    }
+
+    saveActiveTerminalHistoryForTest(path: string): Promise<string> {
+        return saveActiveTerminalHistoryForTest(path);
     }
 
     // 测试/诊断用:读取当前媒体页签状态、播放偏好与核心工具
@@ -7280,6 +7449,69 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.terminalShowStatusBarInput.className = "b3-switch";
         addRow("terminal", "显示终端状态栏", "终端顶部的「目录 / 已连接 / PTY / 重启按钮」一行,默认隐藏以腾出终端空间;改动立即对已打开的终端生效。隐藏后重启按钮也不可用,关闭页签重开即可重启", this.terminalShowStatusBarInput);
 
+        const terminalProfilesBtn = document.createElement("button");
+        terminalProfilesBtn.className = "b3-button b3-button--outline";
+        terminalProfilesBtn.textContent = "管理终端配置…";
+        terminalProfilesBtn.addEventListener("click", () => {
+            void openTerminalProfileDialog(this as any, () => applyTerminalAppearance(this as any));
+        });
+        addRow("terminal", "终端配置档案", "为不同项目保存多套 shell、工作目录、启动参数、环境变量、字体与配色配置；可在命令面板「按配置打开终端」或底部终端「+」菜单中直接选用", terminalProfilesBtn);
+
+        const terminalPickerBtn = document.createElement("button");
+        terminalPickerBtn.className = "b3-button b3-button--outline";
+        terminalPickerBtn.textContent = "按配置打开终端…";
+        terminalPickerBtn.addEventListener("click", () => {
+            void openTerminalProfilePicker(this as any);
+        });
+        addRow("terminal", "打开配置终端", "选择一份终端配置档案立即打开终端页签并应用其外观", terminalPickerBtn);
+
+        this.terminalFontSizeInput = document.createElement("input");
+        this.terminalFontSizeInput.className = "b3-text-field";
+        this.terminalFontSizeInput.type = "number";
+        this.terminalFontSizeInput.min = "8";
+        this.terminalFontSizeInput.max = "48";
+        addRow("terminal", "终端字号", "终端字体大小，默认 14；在配置档案中单独设置时可覆盖", this.terminalFontSizeInput);
+
+        this.terminalFontFamilyInput = document.createElement("input");
+        this.terminalFontFamilyInput.className = "b3-text-field";
+        this.terminalFontFamilyInput.type = "text";
+        this.terminalFontFamilyInput.placeholder = "Menlo, Consolas, 'Courier New', monospace";
+        addRow("terminal", "终端字体", "CSS font-family 值，改动立即对已打开终端生效", this.terminalFontFamilyInput);
+
+        this.terminalCursorStyleSelect = document.createElement("select");
+        this.terminalCursorStyleSelect.className = "b3-select";
+        this.terminalCursorStyleSelect.innerHTML = `
+            <option value="block">方块</option>
+            <option value="underline">下划线</option>
+            <option value="bar">竖线</option>`;
+        addRow("terminal", "终端光标样式", "终端光标形状", this.terminalCursorStyleSelect);
+
+        this.terminalCursorBlinkInput = document.createElement("input");
+        this.terminalCursorBlinkInput.type = "checkbox";
+        this.terminalCursorBlinkInput.className = "b3-switch";
+        addRow("terminal", "终端光标闪烁", "是否让终端光标闪烁", this.terminalCursorBlinkInput);
+
+        this.terminalScrollbackInput = document.createElement("input");
+        this.terminalScrollbackInput.className = "b3-text-field";
+        this.terminalScrollbackInput.type = "number";
+        this.terminalScrollbackInput.min = "100";
+        this.terminalScrollbackInput.max = "100000";
+        addRow("terminal", "终端回滚行数", "终端保留的历史滚动缓冲区行数，默认 5000", this.terminalScrollbackInput);
+
+        this.terminalThemeSelect = document.createElement("select");
+        this.terminalThemeSelect.className = "b3-select";
+        this.terminalThemeSelect.innerHTML = `
+            <option value="dark">深色（默认）</option>
+            <option value="light">浅色</option>
+            <option value="solarized">Solarized Dark</option>
+            <option value="contrast">高对比度</option>`;
+        addRow("terminal", "终端配色", "终端 ANSI 配色主题，改动立即对已打开终端生效", this.terminalThemeSelect);
+
+        this.terminalRestoreHistoryInput = document.createElement("input");
+        this.terminalRestoreHistoryInput.type = "checkbox";
+        this.terminalRestoreHistoryInput.className = "b3-switch";
+        addRow("terminal", "保存并恢复终端历史", "关闭或重开同一配置/目录的终端时自动恢复上次回滚缓冲区文本；可在终端内右键保存历史为文件", this.terminalRestoreHistoryInput);
+
         // ---------- 外观 ----------
         this.colorThemeSelect = document.createElement("select");
         this.colorThemeSelect.className = "b3-select";
@@ -7374,6 +7606,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         cssSnippetsBtn.textContent = "管理 CSS 片段…";
         cssSnippetsBtn.addEventListener("click", () => openCssSnippetsDialog(this as any));
         addRow("appearance", "CSS 片段", "从 Obsidian css-editor 迁移的外观能力：新建/编辑/启用 CSS 片段，立即注入思源界面；只影响外观，不改文档内容", cssSnippetsBtn);
+
+        const drawioClickSelect = document.createElement("select");
+        drawioClickSelect.className = "b3-select fn__size200";
+        for (const [value, label] of [["editor", "打开 Draw.io 编辑器"], ["viewer", "打开只读预览器"], ["none", "不响应点击"]] as const) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            drawioClickSelect.appendChild(option);
+        }
+        drawioClickSelect.value = this.config?.drawioPreviewClickAction || "editor";
+        this.drawioPreviewClickSelect = drawioClickSelect;
+        addRow("appearance", "Draw.io 预览点击", "点击内嵌 Draw.io 预览图时的行为（.drawio / .dio / .drawio.svg 均适用）", drawioClickSelect);
+        const drawioMigrateBtn = document.createElement("button");
+        drawioMigrateBtn.className = "b3-button b3-button--outline";
+        drawioMigrateBtn.textContent = "迁移旧版 Draw.io SVG…";
+        drawioMigrateBtn.addEventListener("click", () => void openLegacyDrawioMigrationDialog());
+        addRow("appearance", "Draw.io SVG 迁移", "扫描内嵌 Draw.io 数据的旧式 .svg 文件，改名为 .drawio.svg（普通图片查看不变，仍可在 Draw.io 中编辑）", drawioMigrateBtn);
 
         // ---------- Office / OnlyOffice ----------
         // 旧版这里是「OnlyOffice 设置…」按钮，会再弹一个 Dialog；现在表单直接
@@ -7814,6 +8063,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.siyuanWorkspacePathInput) this.siyuanWorkspacePathInput.value = this.config.siyuanWorkspacePath;
         if (this.terminalShellSelect) this.terminalShellSelect.value = this.config.terminalShell || "auto";
         if (this.terminalShowStatusBarInput) this.terminalShowStatusBarInput.checked = this.config.terminalShowStatusBar === true;
+        if (this.terminalFontSizeInput) this.terminalFontSizeInput.value = String(this.config.terminalFontSize ?? 14);
+        if (this.terminalFontFamilyInput) this.terminalFontFamilyInput.value = this.config.terminalFontFamily || "Menlo, Consolas, 'Courier New', monospace";
+        if (this.terminalCursorStyleSelect) this.terminalCursorStyleSelect.value = this.config.terminalCursorStyle || "block";
+        if (this.terminalCursorBlinkInput) this.terminalCursorBlinkInput.checked = this.config.terminalCursorBlink !== false;
+        if (this.terminalScrollbackInput) this.terminalScrollbackInput.value = String(this.config.terminalScrollback ?? 5000);
+        if (this.terminalThemeSelect) this.terminalThemeSelect.value = this.config.terminalTheme || "dark";
+        if (this.terminalRestoreHistoryInput) this.terminalRestoreHistoryInput.checked = this.config.terminalRestoreHistory !== false;
         if (this.markdownModeSelect) this.markdownModeSelect.value = this.config.markdownDefaultMode || "live";
         if (this.markdownAutoSaveSelect) this.markdownAutoSaveSelect.value = String(this.config.markdownAutoSaveSeconds || 0);
         if (this.rememberScrollPositionInput) this.rememberScrollPositionInput.checked = this.config.rememberScrollPosition !== false;
@@ -8334,6 +8590,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             terminalShell: (this.terminalShellSelect?.value as string) || "auto",
             terminalServerUrl: (this.terminalServerUrlInput?.value || "").trim() || DEFAULT_TERMINAL_SERVER_URL,
             terminalShowStatusBar: this.terminalShowStatusBarInput?.checked ?? false,
+            terminalFontSize: Math.max(8, Math.min(48, parseInt(this.terminalFontSizeInput?.value || "14", 10) || 14)),
+            terminalFontFamily: (this.terminalFontFamilyInput?.value || "").trim() || "Menlo, Consolas, 'Courier New', monospace",
+            terminalCursorStyle: (this.terminalCursorStyleSelect?.value as "block" | "underline" | "bar") || "block",
+            terminalCursorBlink: this.terminalCursorBlinkInput?.checked ?? true,
+            terminalScrollback: Math.max(100, Math.min(100000, parseInt(this.terminalScrollbackInput?.value || "5000", 10) || 5000)),
+            terminalTheme: (this.terminalThemeSelect?.value as "dark" | "light" | "solarized" | "contrast") || "dark",
+            terminalRestoreHistory: this.terminalRestoreHistoryInput?.checked ?? true,
             siyuanWorkspacePath: (this.siyuanWorkspacePathInput?.value || "").trim(),
             colorTheme: this.colorThemeSelect?.value || "",
             iconTheme: this.iconThemeSelect?.value || "",
@@ -8343,6 +8606,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             markdownReadingEngine: "cm6",
             excalidrawEmbeds: this.config?.excalidrawEmbeds !== false,
             excalidrawAutoExport: this.config?.excalidrawAutoExport || "none",
+            drawioPreviewClickAction: (this.drawioPreviewClickSelect?.value as any) || this.config?.drawioPreviewClickAction || "editor",
             excalidrawNewFolder: this.config?.excalidrawNewFolder || "",
             cm6FoldAnywhere: this.cm6FoldAnywhereInput?.checked ?? true,
             gitLineAuthoring: this.gitLineAuthoringInput?.checked ?? this.config?.gitLineAuthoring ?? false,
@@ -8726,8 +8990,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.applyMarketTopBarIcon();
         // 编辑器设置(字体/换行/导航窗格……)对已打开的编辑器立即生效
         applyEditorOptions();
-        // 终端状态栏显隐立即对所有已打开的终端页签生效
+        // 终端状态栏显隐与外观立即对所有已打开的终端生效
         applyTerminalStatusBarVisibility(this as any);
+        applyTerminalAppearance(this as any);
         // 新标签页分区顺序 / 条目排序 / 速览卡片顺序:已打开的起始页立即重绘
         window.dispatchEvent(new CustomEvent(START_PAGE_CHANGED_EVENT));
         // 文档属性:文档内显隐重扫 + 所有面板按新 schema 重绘

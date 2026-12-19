@@ -616,11 +616,98 @@ function safeFileStem(name: string): string {
     return String(name || "diagram").replace(/[\\/:*?"<>|]+/g, "_").trim() || "diagram";
 }
 
+/** 判断是否为 Draw.io 文件路径（含 .drawio.svg 双格式）。 */
+export function isDrawioFilePath(path: string): boolean {
+    return /\.(drawio|dio|drawio\.svg)$/i.test(String(path || "").trim());
+}
+
+function decodeHtmlEntities(text: string): string {
+    return String(text || "")
+        .replace(/&quot;/g, "\"")
+        .replace(/&apos;/g, "'")
+        .replace(/&#39;/g, "'")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+        .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+        .replace(/&amp;/g, "&");
+}
+
+function encodeHtmlAttr(text: string): string {
+    return String(text || "")
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+}
+
+/** 从旧式 draw.io SVG（content="&lt;mxfile…&gt;"）里提取内嵌图 XML。 */
+export function extractDrawioXmlFromSvg(svgText: string): string | null {
+    const text = String(svgText || "");
+    if (!/<svg[\s>]/i.test(text)) return null;
+    const openTagMatch = /<svg\b[^>]*>/i.exec(text);
+    if (!openTagMatch) return null;
+    const openTag = openTagMatch[0];
+    const attrs = [
+        /\scontent\s*=\s*"([\s\S]*?)"/i,
+        /\scontent\s*=\s*'([\s\S]*?)'/i,
+        /\sdata-content\s*=\s*"([\s\S]*?)"/i,
+        /\sdata-content\s*=\s*'([\s\S]*?)'/i,
+    ];
+    for (const re of attrs) {
+        const m = re.exec(openTag);
+        if (!m) continue;
+        let xml = decodeHtmlEntities(m[1]).trim();
+        if (!xml) continue;
+        if (xml.includes("<mxfile")) return xml;
+        if (xml.includes("<mxGraphModel")) {
+            return `<mxfile host="siyuan-virtual-tree" agent="siyuan-virtual-tree"><diagram id="page-1" name="Page-1">${xml}</diagram></mxfile>`;
+        }
+    }
+    return null;
+}
+
+/** 从任意文件文本中读取 Draw.io XML（纯 XML 或 .drawio.svg 内嵌数据）。 */
+export function readDrawioXmlFromText(text: string): string {
+    const raw = String(text || "").trim();
+    if (!raw) return EMPTY_DRAWIO_XML;
+    if (/^<svg[\s>]/i.test(raw) || /<svg\b/i.test(raw)) {
+        const extracted = extractDrawioXmlFromSvg(raw);
+        if (extracted) return extracted;
+    }
+    return raw;
+}
+
+/** 生成 .drawio.svg：主体是普通 SVG 图片，content 属性保留可再编辑的图 XML。 */
+export async function buildDrawioSvgFile(xml: string): Promise<string> {
+    const diagram = await parseDrawioXml(xml);
+    const page = diagram.pages[0];
+    const rendered = renderDrawioPageSVG(page.xml, page.name, 0, diagram.pages.length);
+    const openTagEnd = rendered.svg.indexOf(">");
+    if (openTagEnd < 0) return rendered.svg;
+    const contentAttr = ` content="${encodeHtmlAttr(xml)}"`;
+    return `${rendered.svg.slice(0, openTagEnd)}${contentAttr}${rendered.svg.slice(openTagEnd)}`;
+}
+
+/** Draw.io 预览高度注释（紧邻代码块/嵌入原文的上一行）。 */
+export function parseDrawioViewerHeightComment(line: string): number | null {
+    const m = /^<!--\s*drawio-viewer:\s*height=(\d+)\s*-->$/i.exec(String(line || "").trim());
+    if (!m) return null;
+    const n = parseInt(m[1], 10);
+    if (!Number.isFinite(n)) return null;
+    return Math.max(120, Math.min(1200, n));
+}
+
+export function makeDrawioViewerHeightComment(height: number): string {
+    const n = Math.max(120, Math.min(1200, Math.round(Number(height) || 280)));
+    return `<!-- drawio-viewer: height=${n} -->`;
+}
+
 export async function exportDrawioSvg(path: string, pageIndex?: number): Promise<string[]> {
-    const xml = await readTextFile(path);
+    const xml = readDrawioXmlFromText(await readTextFile(path));
     const diagram = await parseDrawioXml(xml);
     const dir = dirname(path);
-    const stem = safeFileStem(basename(path).replace(/\.(drawio|dio)$/i, ""));
+    const stem = safeFileStem(basename(path).replace(/(\.drawio)?\.(drawio|dio|svg)$/i, ""));
     const targets: string[] = [];
     const pages = typeof pageIndex === "number"
         ? [diagram.pages[Math.min(diagram.pages.length - 1, Math.max(0, pageIndex))]]
@@ -638,10 +725,10 @@ export async function exportDrawioSvg(path: string, pageIndex?: number): Promise
 }
 
 export async function exportDrawioPng(path: string, pageIndex?: number): Promise<string[]> {
-    const xml = await readTextFile(path);
+    const xml = readDrawioXmlFromText(await readTextFile(path));
     const diagram = await parseDrawioXml(xml);
     const dir = dirname(path);
-    const stem = safeFileStem(basename(path).replace(/\.(drawio|dio)$/i, ""));
+    const stem = safeFileStem(basename(path).replace(/(\.drawio)?\.(drawio|dio|svg)$/i, ""));
     const targets: string[] = [];
     const pages = typeof pageIndex === "number"
         ? [diagram.pages[Math.min(diagram.pages.length - 1, Math.max(0, pageIndex))]]

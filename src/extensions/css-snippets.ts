@@ -4,6 +4,32 @@
 // - 不依赖第三方编辑器，设置对话框里直接编辑源码。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
+import {Compartment, EditorState} from "@codemirror/state";
+import {
+    EditorView,
+    drawSelection,
+    highlightActiveLine,
+    highlightActiveLineGutter,
+    keymap,
+    lineNumbers,
+} from "@codemirror/view";
+import {defaultKeymap, history, historyKeymap, indentWithTab} from "@codemirror/commands";
+import {
+    autocompletion,
+    closeBrackets,
+    closeBracketsKeymap,
+    completionKeymap,
+} from "@codemirror/autocomplete";
+import {
+    createCssEditorTestApi,
+    createCssVimExtension,
+    cssCompletionSource,
+    cssLanguage,
+    cssSyntaxHighlighting,
+    getLastCssEditorApi,
+    setLastCssEditorApi,
+    type CssVimState,
+} from "../utils/css-editor";
 
 export interface CssSnippet {
     id: string;
@@ -117,7 +143,13 @@ export function openCssSnippetsDialog(plugin: Plugin, focusId?: string): void {
                 <div class="syfe-cssdlg__edit">
                     <label class="syfe-cssdlg__row"><span>名称</span><input id="syfe-css-name" class="b3-text-field fn__flex-1" /></label>
                     <label class="syfe-cssdlg__row"><span>启用</span><input id="syfe-css-enabled" type="checkbox" class="b3-switch" /></label>
-                    <textarea id="syfe-css-code" class="b3-text-field fn__flex-1" spellcheck="false" placeholder="/* 例如：.protyle-wysiwyg { line-height: 1.8; } */"></textarea>
+                    <label class="syfe-cssdlg__row">
+                        <span>Vim 模式</span>
+                        <input id="syfe-css-vim" type="checkbox" class="b3-switch" />
+                        <span class="syfe-cssdlg__mode" id="syfe-css-mode">普通编辑</span>
+                        <span class="syfe-cssdlg__kbd-hint">Ctrl+Space 补全 · i 插入 · Esc 普通 · :w 保存</span>
+                    </label>
+                    <div id="syfe-css-editor" class="syfe-cssdlg__editor"></div>
                 </div>
             </div>
             <div class="syfe-cssdlg__actions">
@@ -132,32 +164,158 @@ export function openCssSnippetsDialog(plugin: Plugin, focusId?: string): void {
     const listEl = dialog.element.querySelector("#syfe-css-list") as HTMLElement;
     const nameEl = dialog.element.querySelector("#syfe-css-name") as HTMLInputElement;
     const enabledEl = dialog.element.querySelector("#syfe-css-enabled") as HTMLInputElement;
-    const codeEl = dialog.element.querySelector("#syfe-css-code") as HTMLTextAreaElement;
+    const vimEl = dialog.element.querySelector("#syfe-css-vim") as HTMLInputElement;
+    const modeEl = dialog.element.querySelector("#syfe-css-mode") as HTMLElement;
+    const editorHost = dialog.element.querySelector("#syfe-css-editor") as HTMLElement;
     const statusEl = dialog.element.querySelector("#syfe-css-status") as HTMLElement;
 
+    const VIM_PREF_KEY = "syfe-css-editor-vim-v1";
+    const readVimPref = (): boolean => {
+        try {
+            return localStorage.getItem(VIM_PREF_KEY) === "1";
+        } catch {
+            return false;
+        }
+    };
+    let currentCode = current?.code || "";
+    let vimEnabled = readVimPref();
+    const vimState: CssVimState = {enabled: vimEnabled, mode: "normal"};
+    const editableCompartment = new Compartment();
+    const vimCompartment = new Compartment();
+    let saveHandler: (() => void) | null = null;
+    const updateModeLabel = () => {
+        if (!modeEl) return;
+        modeEl.textContent = !vimEnabled ? "普通编辑" : vimState.mode === "insert" ? "-- INSERT --" : "-- NORMAL --";
+    };
+    const vimExtension = () => vimEnabled
+        ? createCssVimExtension({
+            state: vimState,
+            onModeChange: updateModeLabel,
+            onSave: () => saveHandler?.(),
+            onClose: () => dialog.destroy(),
+        })
+        : [];
+    const editorTheme = EditorView.theme({
+        "&": {
+            height: "100%",
+            fontSize: "13px",
+            backgroundColor: "var(--b3-theme-background)",
+            color: "var(--b3-theme-on-background)",
+        },
+        ".cm-scroller": {
+            overflow: "auto",
+            fontFamily: "var(--b3-font-family-code)",
+            lineHeight: "1.55",
+        },
+        ".cm-gutters": {
+            backgroundColor: "var(--b3-theme-surface)",
+            color: "var(--b3-theme-on-surface)",
+            borderRight: "1px solid var(--b3-border-color)",
+        },
+        ".cm-content": {padding: "6px 0"},
+        "&.cm-focused": {outline: "none"},
+        ".cm-activeLine": {backgroundColor: "var(--b3-list-hover)"},
+        ".cm-activeLineGutter": {backgroundColor: "var(--b3-list-hover)"},
+    });
     const persistCurrent = () => {
         if (!current) return;
         const item = list.find(s => s.id === current!.id);
         if (!item) return;
         item.name = nameEl.value.trim() || "未命名片段";
         item.enabled = enabledEl.checked;
-        item.code = codeEl.value;
+        item.code = currentCode;
         if (!item.updatedAt) item.updatedAt = Date.now();
     };
+    const editor = new EditorView({
+        state: EditorState.create({
+            doc: current?.code || "",
+            extensions: [
+                lineNumbers(),
+                highlightActiveLineGutter(),
+                highlightActiveLine(),
+                drawSelection(),
+                history(),
+                closeBrackets(),
+                editorTheme,
+                cssLanguage,
+                cssSyntaxHighlighting,
+                autocompletion({override: [cssCompletionSource], activateOnTyping: true}),
+                keymap.of([
+                    ...closeBracketsKeymap,
+                    ...defaultKeymap,
+                    ...historyKeymap,
+                    ...completionKeymap,
+                    indentWithTab,
+                ]),
+                EditorView.updateListener.of((update) => {
+                    if (!update.docChanged) return;
+                    currentCode = update.state.doc.toString();
+                    persistCurrent();
+                }),
+                editableCompartment.of(EditorView.editable.of(!!current)),
+                vimCompartment.of(vimExtension()),
+            ],
+        }),
+        parent: editorHost,
+    });
+    vimEl.checked = vimEnabled;
+    updateModeLabel();
+
+    const applyVimEnabled = (enabled: boolean) => {
+        vimEnabled = enabled;
+        vimState.enabled = enabled;
+        vimState.mode = "normal";
+        vimEl.checked = enabled;
+        try {
+            localStorage.setItem(VIM_PREF_KEY, enabled ? "1" : "0");
+        } catch {
+            // ignore
+        }
+        editor.dispatch({effects: vimCompartment.reconfigure(vimExtension())});
+        updateModeLabel();
+    };
+    vimEl.addEventListener("change", () => applyVimEnabled(vimEl.checked));
+
+    const testApi = createCssEditorTestApi({
+        view: editor,
+        getVimEnabled: () => vimEnabled,
+        setVimEnabled: (enabled: boolean) => applyVimEnabled(enabled),
+        getVimMode: () => vimEnabled ? vimState.mode : "insert",
+    });
+    setLastCssEditorApi(testApi);
+    const originalDestroy = dialog.destroy.bind(dialog);
+    (dialog as any).destroy = () => {
+        try {
+            if (getLastCssEditorApi() === testApi) setLastCssEditorApi(null);
+        } catch {
+            // ignore
+        }
+        try {
+            editor.destroy();
+        } catch {
+            // ignore
+        }
+        originalDestroy();
+    };
+
     const loadCurrent = () => {
         const disabled = !current;
         nameEl.disabled = disabled;
         enabledEl.disabled = disabled;
-        codeEl.disabled = disabled;
+        vimEl.disabled = disabled;
+        const nextCode = current ? current.code : "";
+        currentCode = nextCode;
+        if (editor.state.doc.toString() !== nextCode) {
+            editor.dispatch({changes: {from: 0, to: editor.state.doc.length, insert: nextCode}});
+        }
+        editor.dispatch({effects: editableCompartment.reconfigure(EditorView.editable.of(!disabled))});
         if (!current) {
             nameEl.value = "";
             enabledEl.checked = false;
-            codeEl.value = "";
             return;
         }
         nameEl.value = current.name;
         enabledEl.checked = current.enabled;
-        codeEl.value = current.code;
     };
     const renderList = () => {
         listEl.innerHTML = "";
@@ -185,7 +343,6 @@ export function openCssSnippetsDialog(plugin: Plugin, focusId?: string): void {
     };
     nameEl.addEventListener("input", persistCurrent);
     enabledEl.addEventListener("change", persistCurrent);
-    codeEl.addEventListener("input", persistCurrent);
     dialog.element.querySelector("#syfe-css-new")?.addEventListener("click", () => {
         persistCurrent();
         const item: CssSnippet = {id: newId(), name: "未命名片段", code: "", enabled: true, updatedAt: Date.now()};
@@ -202,7 +359,7 @@ export function openCssSnippetsDialog(plugin: Plugin, focusId?: string): void {
         current = list[0] || null;
         renderList();
     });
-    dialog.element.querySelector("#syfe-css-save")?.addEventListener("click", async () => {
+    const doSave = async () => {
         persistCurrent();
         statusEl.textContent = "保存中…";
         try {
@@ -213,7 +370,9 @@ export function openCssSnippetsDialog(plugin: Plugin, focusId?: string): void {
         } catch (e) {
             statusEl.textContent = `保存失败：${(e as Error)?.message || e}`;
         }
-    });
+    };
+    saveHandler = () => { void doSave(); };
+    dialog.element.querySelector("#syfe-css-save")?.addEventListener("click", () => { void doSave(); });
     dialog.element.querySelector("#syfe-css-cancel")?.addEventListener("click", () => dialog.destroy());
     renderList();
 }

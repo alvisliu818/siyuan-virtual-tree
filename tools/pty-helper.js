@@ -200,10 +200,13 @@ function createSession(msg) {
         }
         ptySessions.delete(sessionId);
     }
-    const {file, args} = resolveShell(msg.shell);
+    const resolved = resolveShell(msg.shell);
+    const file = resolved.file;
+    const extraArgs = Array.isArray(msg.extraArgs) ? msg.extraArgs.map(String) : [];
+    const args = resolved.args.concat(extraArgs);
     const cols = Number(msg.cols) || 80;
     const rows = Number(msg.rows) || 24;
-    const env = Object.assign({}, process.env, {
+    const env = Object.assign({}, process.env, msg.env && typeof msg.env === "object" ? msg.env : {}, {
         TERM: "xterm-256color",
         COLUMNS: String(cols),
         LINES: String(rows),

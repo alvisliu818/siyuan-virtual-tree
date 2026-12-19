@@ -10,6 +10,7 @@
 import {showMessage, Menu} from "siyuan";
 import {TERMINAL_DOCK_TYPE} from "../constants";
 import {createTerminalTabConfig, IPluginForTerminalTab} from "../tabs/terminal-tab";
+import {listTerminalProfiles} from "../utils/terminal-profiles";
 import {basename} from "../utils/path";
 import {listTerminalShellOptions} from "../utils/builtin-terminal";
 
@@ -184,6 +185,17 @@ const GLOBAL_SHELL_LABELS: Record<string, string> = {
 function openNewShellMenu(self: TerminalDockInstance, e: MouseEvent): void {
     const cwd = self.data?.cwd || "/data";
     const menu = new Menu("syfe-terminal-new");
+    const profiles = listTerminalProfiles();
+    if (profiles.length) {
+        for (const profile of profiles) {
+            menu.addItem({
+                icon: "iconTerminal",
+                label: `配置：${profile.name}`,
+                click: () => createPane(self, profile.cwd || cwd, profile.shell, profile.id),
+            });
+        }
+        menu.addSeparator();
+    }
     const globalId = self._plugin?.config?.terminalShell || "auto";
     menu.addItem({
         icon: "iconTerminal",
@@ -191,7 +203,6 @@ function openNewShellMenu(self: TerminalDockInstance, e: MouseEvent): void {
         click: () => createPane(self, cwd),
     });
     menu.addSeparator();
-    let added = 0;
     for (const opt of listTerminalShellOptions()) {
         if (opt.id === "auto" || !opt.available) continue;
         menu.addItem({
@@ -199,7 +210,6 @@ function openNewShellMenu(self: TerminalDockInstance, e: MouseEvent): void {
             label: opt.label,
             click: () => createPane(self, cwd, opt.id),
         });
-        added++;
     }
     // click 处理器里同步弹菜单,事件继续冒泡到 document 会被思源 globalClickHideMenu
     // 立即关闭(实测:菜单开了就被关)——必须掐断冒泡
@@ -208,16 +218,17 @@ function openNewShellMenu(self: TerminalDockInstance, e: MouseEvent): void {
     menu.open({x: Math.min(rect.left, window.innerWidth - 200), y: rect.bottom + 4});
 }
 
-function createPane(self: TerminalDockInstance, cwd: string, shellOverride?: string): void {
+function createPane(self: TerminalDockInstance, cwd: string, shellOverride?: string, profileId?: string): void {
     if (!self._panesEl) return;
     if (self._panes.length >= MAX_TERMINALS) {
         showMessage(`最多同时开 ${MAX_TERMINALS} 个终端`, 3000, "error");
         return;
     }
     const id = ++self._seq;
-    // 标题去重:同目录的第 2/3 个终端加序号;不同 shell 的终端以「 · shell」后缀区分
+    const profile = profileId ? listTerminalProfiles().find(p => p.id === profileId) : null;
+    // 标题去重:同目录的第 2/3 个终端加序号;配置档案用配置名,否则不同 shell 以「 · shell」后缀区分
     const shellSuffix = shellOverride ? ` · ${shellOverride}` : "";
-    const base = (basename(cwd) || cwd) + shellSuffix;
+    const base = profile?.name || (basename(cwd) || cwd) + shellSuffix;
     let title = base;
     let n = 2;
     while (self._panes.some((p) => p.title === title)) title = `${base} (${n++})`;
@@ -231,8 +242,8 @@ function createPane(self: TerminalDockInstance, cwd: string, shellOverride?: str
     if (prevActive) prevActive.el.classList.remove("syfe-terminal-dock__pane--active");
     self._activeId = id;
 
-    // 伪实例:终端 Tab 的 init/destroy/resize 只依赖 element 与 data.cwd/shell
-    const inst: any = {element: paneEl, data: {cwd, shell: shellOverride || ""}};
+    // 伪实例:终端 Tab 的 init/destroy/resize 只依赖 element 与 data.cwd/shell/profileId
+    const inst: any = {element: paneEl, data: {cwd, shell: shellOverride || "", profileId: profileId || ""}};
     try {
         self._tab.init.call(inst);
     } catch (e) {

@@ -2,14 +2,19 @@
 // 1) 在线编辑器（embed.diagrams.net postMessage）打开/写回 .drawio，也支持编辑代码块内联 XML；
 // 2) 离线交互预览：多页切换、缩放、平移、适应窗口、全屏、导出 SVG/PNG。
 import {Dialog, showMessage} from "siyuan";
-import {readTextFile, writeFile} from "../api/file";
-import {basename} from "../utils/path";
+import {lsNotebooks, readDir, readTextFile, renameFile, writeFile} from "../api/file";
+import {isNativeFsAvailable, nativeReadDir, nativeReadTextFile} from "../api/native-fs";
+import {getWorkspacePath, toSystemPath} from "../utils/system-path";
+import {basename, joinPath} from "../utils/path";
 import {
     EMPTY_DRAWIO_XML,
+    buildDrawioSvgFile,
     exportDrawioPng,
     exportDrawioSvg,
+    extractDrawioXmlFromSvg,
     findDrawioPageIndex,
     parseDrawioXml,
+    readDrawioXmlFromText,
     renderDrawioPageSVG,
     type DrawioSvgResult,
 } from "../utils/drawio";
@@ -28,14 +33,18 @@ export function openDrawioDialog(path: string): void {
         load: async () => {
             let xml = "";
             try {
-                xml = await readTextFile(path);
+                xml = readDrawioXmlFromText(await readTextFile(path));
             } catch {
                 xml = "";
             }
             return xml.trim() ? xml : EMPTY_DRAWIO_XML;
         },
         save: async (xml) => {
-            await writeFile(path, xml);
+            if (/\.drawio\.svg$/i.test(path)) {
+                await writeFile(path, await buildDrawioSvgFile(xml));
+            } else {
+                await writeFile(path, xml);
+            }
             showMessage(`Draw.io 已保存：${path}`, 2500, "info");
         },
         fileName: basename(path),
@@ -253,8 +262,8 @@ export function openDrawioPreviewDialog(opts: DrawioPreviewOptions): void {
 
     const load = async () => {
         try {
-            const raw = typeof opts.xml === "function" ? opts.xml() : opts.xml;
-            scrollXml = raw ?? (opts.path ? await readTextFile(opts.path) : "");
+            scrollXml = opts.xml ? (typeof opts.xml === "function" ? opts.xml() : opts.xml) : "";
+            if (!scrollXml && opts.path) scrollXml = readDrawioXmlFromText(await readTextFile(opts.path));
             const diagram = await parseDrawioXml(scrollXml);
             pages = diagram.pages.map(p => ({name: p.name, xml: p.xml}));
             pageSelect.innerHTML = "";
@@ -360,6 +369,168 @@ export function openDrawioPreviewDialog(opts: DrawioPreviewOptions): void {
     window.addEventListener("resize", resizeHandler);
 
     void load();
+}
+
+/** 把一个旧式含 Draw.io 数据的 .svg 迁移为 .drawio.svg（保留原地内容，仅重命名）。 */
+export async function migrateLegacyDrawioSvgFile(path: string): Promise<string> {
+    const raw = await readTextFile(path);
+    if (!extractDrawioXmlFromSvg(raw)) {
+        throw new Error("该 SVG 未嵌入 Draw.io 图形数据");
+    }
+    if (/\.drawio\.svg$/i.test(path)) return path;
+    const dest = path.replace(/\.svg$/i, ".drawio.svg");
+    await renameFile(path, dest);
+    return dest;
+}
+
+const DRAWIO_SCAN_SKIP_DIRS = new Set([
+    ".git", "node_modules", ".siyuan", "trash", "temp", "widgets", "plugins",
+    "storage", "history", "emojis", "snippets", "templates", "public",
+    "backups", ".cache", "coverage", "dist", "build", "icons", "themes", "media",
+]);
+
+/** 扫描工作空间内含 Draw.io 数据的旧式 .svg 文件。 */
+export async function findLegacyDrawioSvgFiles(maxFiles = 2000): Promise<string[]> {
+    const candidates: string[] = [];
+    // 桌面端直接走原生 fs 扫 /data：思源内核 /api/file/readDir 在遍历顶层 /data 时可能长时间阻塞，
+    // 原生 fs 不受此影响，也能覆盖不在笔记本列表里的自定义目录；移动端等无 Node 环境回退到内核 API + 笔记本根目录
+    const wsPath = getWorkspacePath();
+    const useNativeFs = !!wsPath && isNativeFsAvailable();
+    const listDir = async (dir: string) => {
+        if (useNativeFs) return nativeReadDir(toSystemPath(dir, wsPath));
+        return readDir(dir);
+    };
+    const readText = async (path: string) => {
+        if (useNativeFs) return nativeReadTextFile(toSystemPath(path, wsPath));
+        return readTextFile(path);
+    };
+    let frontier: string[] = [];
+    if (useNativeFs) {
+        frontier = ["/data"];
+    } else {
+        try {
+            const notebooks = await lsNotebooks();
+            frontier = notebooks.map((nb: any) => nb?.id ? `/data/${nb.id}` : "").filter(Boolean);
+        } catch {
+            frontier = [];
+        }
+    }
+    let dirs = 0;
+    const maxDirs = 3000;
+    while (frontier.length && dirs < maxDirs && candidates.length < maxFiles) {
+        const batch = frontier.splice(0, 8);
+        dirs += batch.length;
+        const results = await Promise.all(batch.map(async (dir) => {
+            try {
+                return {dir, entries: await listDir(dir)};
+            } catch {
+                return {dir, entries: [] as Array<{name: string; isDir: boolean}>};
+            }
+        }));
+        for (const {dir, entries} of results) {
+            if (!Array.isArray(entries)) continue;
+            for (const entry of entries) {
+                if (!entry?.name) continue;
+                const full = joinPath(dir, entry.name);
+                if (entry.isDir) {
+                    if (entry.name.startsWith(".") || DRAWIO_SCAN_SKIP_DIRS.has(entry.name.toLowerCase())) continue;
+                    frontier.push(full);
+                } else if (/\.svg$/i.test(entry.name) && !/\.drawio\.svg$/i.test(entry.name)) {
+                    candidates.push(full);
+                    if (candidates.length >= maxFiles) break;
+                }
+            }
+        }
+    }
+    const found: string[] = [];
+    for (const path of candidates) {
+        try {
+            const text = await readText(path);
+            if (extractDrawioXmlFromSvg(text)) found.push(path);
+        } catch {
+            // 读不到的跳过
+        }
+    }
+    return found;
+}
+
+/** 一键迁移旧式 Draw.io SVG：列出扫描结果并批量改名为 .drawio.svg。 */
+export async function openLegacyDrawioMigrationDialog(onDone?: () => void): Promise<void> {
+    const loadingDialog = new Dialog({
+        title: "迁移旧版 Draw.io SVG",
+        content: `<div class="b3-dialog__content"><div class="b3-label__text">正在扫描内嵌 Draw.io 数据的 .svg 文件…</div></div>`,
+    });
+    let files: string[] = [];
+    try {
+        files = await findLegacyDrawioSvgFiles();
+    } catch (e: any) {
+        loadingDialog.destroy();
+        showMessage(`扫描失败：${e?.message || e}`, 3000, "error");
+        return;
+    }
+    loadingDialog.destroy();
+    if (!files.length) {
+        showMessage("没有找到可迁移的旧版 Draw.io SVG", 2600, "info");
+        return;
+    }
+    const dialog = new Dialog({
+        title: "迁移旧版 Draw.io SVG",
+        content: `<div class="b3-dialog__content syfe-drawio-migrate">
+            <div class="b3-label__text">以下 SVG 内嵌了 Draw.io 图形数据，将改名为 .drawio.svg（普通图片查看不变，同时可在 Draw.io 中继续编辑）。</div>
+            <div class="syfe-drawio-migrate__list">
+                ${files.map((p, i) => `<label class="syfe-drawio-migrate__row"><input type="checkbox" checked data-migrate-index="${i}"><span>${esc(p)}</span></label>`).join("")}
+            </div>
+        </div>
+        <div class="b3-dialog__action">
+            <button class="b3-button b3-button--cancel" data-migrate-action="cancel">取消</button>
+            <button class="b3-button b3-button--text" data-migrate-action="run">迁移选中</button>
+        </div>`,
+        width: "min(720px, 92vw)",
+        height: "min(520px, 80vh)",
+    });
+    const status = document.createElement("div");
+    status.className = "b3-label__text";
+    dialog.element.querySelector(".b3-dialog__action")?.prepend(status);
+    dialog.element.addEventListener("click", async (e) => {
+        const action = (e.target as HTMLElement)?.closest("[data-migrate-action]") as HTMLElement | null;
+        if (!action) return;
+        if (action.dataset.migrateAction === "cancel") {
+            dialog.destroy();
+            return;
+        }
+        if (action.dataset.migrateAction !== "run") return;
+        const checks = Array.from(dialog.element.querySelectorAll("[data-migrate-index]")) as HTMLInputElement[];
+        const targets = checks.filter(c => c.checked).map(c => files[Number(c.dataset.migrateIndex)]);
+        if (!targets.length) {
+            showMessage("请至少选择一个文件", 2000, "info");
+            return;
+        }
+        action.setAttribute("disabled", "true");
+        let ok = 0;
+        const failed: string[] = [];
+        for (const path of targets) {
+            status.textContent = `正在迁移：${basename(path)}…`;
+            try {
+                await migrateLegacyDrawioSvgFile(path);
+                ok++;
+            } catch (err: any) {
+                failed.push(`${path}: ${err?.message || err}`);
+            }
+        }
+        if (failed.length) {
+            status.textContent = `已迁移 ${ok} 个，失败 ${failed.length} 个`;
+            showMessage(`部分迁移失败：${failed[0]}`, 4000, "error");
+            action.removeAttribute("disabled");
+        } else {
+            dialog.destroy();
+            showMessage(`已迁移 ${ok} 个文件为 .drawio.svg`, 2800, "info");
+        }
+        try {
+            onDone?.();
+        } catch {
+            // ignore
+        }
+    });
 }
 
 /** 打开文件预览：支持 #Page-Name 锚点。 */

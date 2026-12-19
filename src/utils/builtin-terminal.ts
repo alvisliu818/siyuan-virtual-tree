@@ -433,6 +433,14 @@ function ensureSharedHelper(): SharedHelper | null {
 }
 
 // 启动内置终端会话
+export interface BuiltinTerminalOptions {
+    /** 追加到 shell 默认参数之后的启动参数（配置档案） */
+    extraArgs?: string[];
+    /** 追加/覆盖的环境变量（配置档案） */
+    env?: Record<string, string>;
+}
+
+// 启动内置终端会话
 // shell: shell 别名(cmd/powershell/pwsh/auto)或绝对路径
 // cwd: 系统绝对路径(工作目录)
 // cols/rows: 终端尺寸
@@ -442,6 +450,7 @@ export function spawnBuiltinTerminal(
     cwd: string,
     cols: number,
     rows: number,
+    options: BuiltinTerminalOptions = {},
 ): BuiltinTerminalSession {
     const req = getNativeRequire();
     if (!req) {
@@ -461,10 +470,17 @@ export function spawnBuiltinTerminal(
     }
 
     const resolved = resolveShell(shell, req);
-    const {cmd, args} = resolved;
+    const {cmd, args: defaultArgs} = resolved;
+    const extraArgs = Array.isArray(options.extraArgs) ? options.extraArgs.map(String) : [];
+    const args = [...defaultArgs, ...extraArgs];
 
     // 环境变量:TERM 让 shell/子程序输出真彩色与交互式控制序列
-    const env = {...(window as any).process?.env};
+    const env: Record<string, string | undefined> = {...(window as any).process?.env};
+    if (options.env) {
+        for (const [k, v] of Object.entries(options.env)) {
+            if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) env[k] = String(v);
+        }
+    }
     env.COLUMNS = String(cols);
     env.LINES = String(rows);
     env.TERM = "xterm-256color";
@@ -484,7 +500,16 @@ export function spawnBuiltinTerminal(
                 // helper 可能已退出(exit 回调会触发)
             }
         };
-        sendMsg({type: "create", sessionId, cwd: workDir, cols, rows, shell});
+        sendMsg({
+            type: "create",
+            sessionId,
+            cwd: workDir,
+            cols,
+            rows,
+            shell,
+            extraArgs,
+            env: options.env || {},
+        });
         return {
             backend: "pty",
             write(data: string): void {
@@ -518,7 +543,7 @@ export function spawnBuiltinTerminal(
                 cols,
                 rows,
                 cwd: workDir,
-                env,
+                env: env as Record<string, string>,
             });
             const ptyListeners: {data?: (d: string) => void; exit?: (c: number) => void} = {};
             proc.onData((d: string) => {
