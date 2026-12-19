@@ -44,12 +44,14 @@ let values: Record<string, string> = {};
 let customVars: Record<string, string> = {};
 let applied = new Set<string>();
 let saver: ((data: any) => Promise<void>) | null = null;
+let pluginRef: Plugin | null = null;
 let saveTimer: number | undefined;
 
 // ===== CSS 片段 @settings =====
 let cssValues: Record<string, string | boolean> = {};
 let cssSections: StyleSettingSection[] = [];
 let cssErrors: string[] = [];
+let cssWarnings: string[] = [];
 let cssSourceNames: string[] = [];
 let cssApplyState: {classes: Set<string>; vars: Set<string>} = {classes: new Set(), vars: new Set()};
 
@@ -82,34 +84,91 @@ export async function refreshCssStyleSettings(extraSources: StyleSettingSource[]
         const result = scanStyleSettingSources(sources);
         cssSections = result.sections;
         cssErrors = result.errors;
+        cssWarnings = result.warnings || [];
         cssSourceNames = result.sources;
     } catch (e) {
         cssSections = [];
         cssErrors = [`扫描 @settings 失败：${(e as Error)?.message || e}`];
+        cssWarnings = [];
         cssSourceNames = [];
     }
     applyCssStyleSettings();
+    syncCssToggleCommands();
     return cssSections;
+}
+
+/** 为 class-toggle addCommand:true 的设置注册「切换 xxx」动态命令。 */
+function syncCssToggleCommands(): void {
+    const host: any = pluginRef;
+    if (!host || !Array.isArray(host.commands)) return;
+    for (let i = host.commands.length - 1; i >= 0; i--) {
+        if (host.commands[i]?.__syfeStyleToggle) host.commands.splice(i, 1);
+    }
+    const seen = new Set<string>();
+    for (const section of cssSections) {
+        for (const def of section.settings) {
+            if (def.type !== "class-toggle" || !def.addCommand) continue;
+            const langKey = `syfeCssToggle:${section.id}:${def.id}`;
+            if (seen.has(langKey)) continue;
+            seen.add(langKey);
+            try {
+                host.addCommand({
+                    langKey,
+                    langText: `切换样式开关：${def.title}`,
+                    hotkey: "",
+                    callback: () => {
+                        const current = getCssStyleSettingValue(def);
+                        setCssStyleSettingValue(def, current !== true);
+                    },
+                });
+                const added = Array.isArray(host.commands)
+                    ? host.commands.filter((c: any) => c?.langKey === langKey).pop()
+                    : null;
+                if (added) added.__syfeStyleToggle = true;
+            } catch (e) {
+                console.warn("[syfe-style] 注册 class-toggle 命令失败:", e);
+            }
+        }
+    }
 }
 
 export function getCssStyleSettingSections(): StyleSettingSection[] {
     return cssSections;
 }
 
-export function getCssStyleSettingMeta(): {errors: string[]; sources: string[]} {
-    return {errors: [...cssErrors], sources: [...cssSourceNames]};
+export function getCssStyleSettingMeta(): {errors: string[]; warnings: string[]; sources: string[]} {
+    return {errors: [...cssErrors], warnings: [...cssWarnings], sources: [...cssSourceNames]};
 }
 
-export function getCssStyleSettingValue(def: StyleSettingDef): string | boolean {
-    return resolveStyleSettingValue(def, cssValues);
+export function getCssStyleSettingValue(def: StyleSettingDef, modifier?: "light" | "dark"): string | boolean {
+    return resolveStyleSettingValue(def, cssValues, modifier);
 }
 
-export function setCssStyleSettingValue(def: StyleSettingDef, value: string | boolean): void {
-    const key = settingSlotKey(def);
+export function setCssStyleSettingValue(def: StyleSettingDef, value: string | boolean, modifier?: "light" | "dark"): void {
+    const baseKey = settingSlotKey(def);
     if (def.type === "class-toggle") {
-        cssValues[key] = value === true;
+        cssValues[baseKey] = value === true;
+    } else if (def.type === "variable-themed-color") {
+        const mode = modifier === "dark" ? "dark" : "light";
+        cssValues[`${baseKey}::${mode}`] = String(value ?? "");
     } else {
-        cssValues[key] = String(value ?? "");
+        cssValues[baseKey] = String(value ?? "");
+    }
+    applyCssStyleSettings();
+    scheduleSave();
+}
+
+/** 恢复单条设置默认值；themed color 可只重置浅色 / 深色通道。 */
+export function resetCssStyleSettingValue(def: StyleSettingDef, modifier?: "light" | "dark"): void {
+    const baseKey = settingSlotKey(def);
+    if (def.type === "variable-themed-color") {
+        if (modifier) delete cssValues[`${baseKey}::${modifier}`];
+        else {
+            delete cssValues[`${baseKey}::light`];
+            delete cssValues[`${baseKey}::dark`];
+        }
+    } else {
+        delete cssValues[baseKey];
     }
     applyCssStyleSettings();
     scheduleSave();
@@ -128,6 +187,45 @@ export function resetCssStyleSettings(): void {
     cssValues = {};
     applyCssStyleSettings();
     scheduleSave();
+}
+
+/** 导出当前 @settings 配置（JSON 对象，可直接复制 / 下载）。 */
+export function exportCssStyleSettings(): Record<string, string | boolean> {
+    return {...cssValues};
+}
+
+/** 导入配置：与现有设置合并（同名覆盖、新键追加），兼容 Obsidian 导出的 @@ 分隔键。 */
+export function importCssStyleSettings(input: unknown): {imported: number; ignored: number} {
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+        throw new Error("配置必须是 JSON 对象");
+    }
+    let imported = 0;
+    let ignored = 0;
+    for (const [rawKey, rawValue] of Object.entries(input as Record<string, unknown>)) {
+        if (!rawKey) {
+            ignored++;
+            continue;
+        }
+        let key = rawKey;
+        if (!key.includes("::") && key.includes("@@")) {
+            key = key.split("@@").join("::");
+        }
+        if (typeof rawValue === "boolean") {
+            cssValues[key] = rawValue;
+            imported++;
+        } else if (typeof rawValue === "number" && Number.isFinite(rawValue)) {
+            cssValues[key] = String(rawValue);
+            imported++;
+        } else if (typeof rawValue === "string") {
+            cssValues[key] = rawValue;
+            imported++;
+        } else {
+            ignored++;
+        }
+    }
+    applyCssStyleSettings();
+    scheduleSave();
+    return {imported, ignored};
 }
 
 export function getStyleValue(key: string): string {
@@ -186,6 +284,7 @@ function scheduleSave(): void {
 }
 
 export async function initStyleSettings(plugin: Plugin): Promise<void> {
+    pluginRef = plugin;
     saver = (data: any) => plugin.saveData(STORAGE_KEY, data);
     values = {};
     customVars = {};
