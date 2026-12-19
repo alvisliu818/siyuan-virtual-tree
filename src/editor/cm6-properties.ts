@@ -9,6 +9,7 @@
 //
 // 注意:这三个项目是 Obsidian 生态插件,无法直接安装进思源;这里复刻的是它们的
 // 交互/展示语义,且不引入任何第三方依赖。所有值输出一律走 textContent,防注入。
+import {normalizeFrontmatterLinkTarget, parseFrontmatterLinks} from "../utils/frontmatter-links";
 
 export type PropertyFieldType =
     | "auto"
@@ -390,7 +391,8 @@ function inferFieldType(key: string, item: {value: string; cont: string[]}): Pro
     if (/^(?:rating|score|评分|星级)$/i.test(key)) return "rating";
     if (/^(?:progress|进度)$/i.test(key)) return "progress";
     if (DEFAULT_OPTIONS_BY_KEY[key] || DEFAULT_OPTIONS_BY_KEY[lower]) return "select";
-    if (/^https?:\/\//i.test(text) || /^mailto:/i.test(text) || /^\[\[[^\]]+\]\]$/.test(text)) return "link";
+    if (/^https?:\/\//i.test(text) || /^mailto:/i.test(text) || /^\[\[[^\]]+\]\]$/.test(text)
+        || /^\[[^\]]*\]\([^)\n]+\)$/.test(text)) return "link";
     if (/^-?\d+(?:\.\d+)?$/.test(text) && !/^0\d+/.test(text)) return "number";
     return "text";
 }
@@ -803,6 +805,34 @@ export function createPropertiesElement(lines: string[], options: PropertiesElem
         input.focus();
     };
 
+    const renderInlineFrontmatterLinks = (raw: string): DocumentFragment | null => {
+        const tokens = parseFrontmatterLinks(raw);
+        if (!tokens.length) return null;
+        const frag = document.createDocumentFragment();
+        let last = 0;
+        for (const token of tokens) {
+            if (token.start > last) frag.appendChild(document.createTextNode(raw.slice(last, token.start)));
+            const a = document.createElement("a");
+            a.className = "syfe-cm-properties__link";
+            a.href = "javascript:void(0)";
+            a.textContent = token.label;
+            a.title = token.target;
+            a.dataset.target = token.target;
+            a.dataset.syntax = token.syntax || "markdown";
+            a.addEventListener("click", (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const openTarget = token.kind === "file" ? normalizeFrontmatterLinkTarget(token.target) : token.target;
+                if (options.onOpenLink) options.onOpenLink(openTarget);
+                else if (token.kind === "external") window.open(token.target, "_blank", "noopener,noreferrer");
+            });
+            frag.appendChild(a);
+            last = token.end;
+        }
+        if (last < raw.length) frag.appendChild(document.createTextNode(raw.slice(last)));
+        return frag;
+    };
+
     const renderValue = (
         item: Extract<PropertiesItem, {kind: "prop"}>,
         type: PropertyFieldType,
@@ -1000,7 +1030,29 @@ export function createPropertiesElement(lines: string[], options: PropertiesElem
                     chip.className = "syfe-cm-properties__chip";
                     chip.dataset.value = v;
                     const label = document.createElement("span");
-                    label.textContent = type === "tags" ? `#${v.replace(/^#+/, "")}` : v;
+                    const chipTokens = type === "tags" ? [] : parseFrontmatterLinks(v);
+                    const wholeLink = chipTokens.length === 1 && chipTokens[0].start === 0 && chipTokens[0].end === v.length
+                        ? chipTokens[0] : null;
+                    if (wholeLink) {
+                        const a = document.createElement("a");
+                        a.className = "syfe-cm-properties__link";
+                        a.href = "javascript:void(0)";
+                        a.textContent = wholeLink.label;
+                        a.title = wholeLink.target;
+                        a.dataset.target = wholeLink.target;
+                        a.dataset.syntax = wholeLink.syntax || "markdown";
+                        a.addEventListener("click", (e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const openTarget = wholeLink.kind === "file"
+                                ? normalizeFrontmatterLinkTarget(wholeLink.target) : wholeLink.target;
+                            if (options.onOpenLink) options.onOpenLink(openTarget);
+                            else if (wholeLink.kind === "external") window.open(wholeLink.target, "_blank", "noopener,noreferrer");
+                        });
+                        label.appendChild(a);
+                    } else {
+                        label.textContent = type === "tags" ? `#${v.replace(/^#+/, "")}` : v;
+                    }
                     chip.appendChild(label);
                     if (editable) {
                         const x = document.createElement("button");
@@ -1038,34 +1090,24 @@ export function createPropertiesElement(lines: string[], options: PropertiesElem
 
         if (type === "link") {
             if (text) {
-                const link = document.createElement("a");
-                link.className = "syfe-cm-properties__link";
-                const wiki = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(text);
-                if (/^https?:\/\//i.test(text) || /^mailto:/i.test(text)) {
+                const inlineLinks = renderInlineFrontmatterLinks(text);
+                if (inlineLinks) {
+                    const wrap = document.createElement("span");
+                    wrap.className = "syfe-cm-properties__links";
+                    wrap.appendChild(inlineLinks);
+                    valueEl.appendChild(wrap);
+                } else if (/^https?:\/\//i.test(text) || /^mailto:/i.test(text)) {
+                    const link = document.createElement("a");
+                    link.className = "syfe-cm-properties__link";
                     link.href = text;
                     link.target = "_blank";
                     link.rel = "noreferrer noopener";
                     link.textContent = text;
-                } else if (wiki) {
-                    link.href = "javascript:void(0)";
-                    link.textContent = wiki[2] || wiki[1];
-                    link.title = wiki[1];
-                    link.addEventListener("click", (e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        options.onOpenLink?.(wiki[1]);
-                    });
+                    if (!editable) link.style.pointerEvents = "auto";
+                    valueEl.appendChild(link);
                 } else {
-                    link.href = "javascript:void(0)";
-                    link.textContent = text;
-                    link.addEventListener("click", (e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        options.onOpenLink?.(text);
-                    });
+                    valueEl.textContent = text;
                 }
-                if (!editable) link.style.pointerEvents = "auto";
-                valueEl.appendChild(link);
             } else {
                 valueEl.textContent = "";
             }
@@ -1081,6 +1123,16 @@ export function createPropertiesElement(lines: string[], options: PropertiesElem
         }
 
         // text / number
+        if (type === "text") {
+            const inlineLinks = renderInlineFrontmatterLinks(text);
+            if (inlineLinks) {
+                const wrap = document.createElement("span");
+                wrap.className = "syfe-cm-properties__links";
+                wrap.appendChild(inlineLinks);
+                valueEl.appendChild(wrap);
+                return;
+            }
+        }
         valueEl.textContent = text;
         if (type === "number") valueEl.classList.add("is-number");
     };

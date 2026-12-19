@@ -9690,6 +9690,37 @@ textarea.syfe-cm-properties__input {
     border-bottom-style: solid;
 }
 
+.syfe-cm-properties__links {
+    display: inline;
+    line-height: 1.7;
+    word-break: break-word;
+}
+
+/* frontmatter-markdown-links:源码态/属性值内的可点击链接 */
+.syfe-cm-fm-link-wrap {
+    display: inline;
+}
+
+.syfe-cm-fm-link {
+    color: var(--b3-theme-primary);
+    text-decoration: none;
+    border-bottom: 1px dotted var(--b3-theme-primary);
+    border-radius: 2px;
+    padding: 0 2px;
+    cursor: pointer;
+}
+
+.syfe-cm-fm-link:hover {
+    border-bottom-style: solid;
+    background-color: color-mix(in srgb, var(--b3-theme-primary) 12%, transparent);
+}
+
+.syfe-cm-fm-link.is-source {
+    border-bottom-style: dashed;
+    background-color: color-mix(in srgb, var(--b3-theme-primary) 10%, transparent);
+    cursor: text;
+}
+
 /* Pretty Properties:复选框开关 */
 .syfe-cm-properties__switch {
     position: relative;

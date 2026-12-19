@@ -1432,7 +1432,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     // 可选：保存时按链接转换设置自动转换（默认关闭；结构化内核通过 setValue 重建文档）
                     if (self._model) {
                         try {
-                            const converted = await autoConvertLinksForSave(path, self._model.getValue());
+                            const converted = await autoConvertLinksForSave(path, self._model.getValue(), silent);
                             if (converted !== null) {
                                 if (self._mode === "live" && self._cm6) {
                                     self._cm6.setValue(converted);
