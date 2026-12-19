@@ -481,8 +481,8 @@ function renderTaskTabRows(today: string): string {
     }
     const rowHTML = (label: string, active: string, attr: string, allCount: number, values: Array<{key: string; label: string; count: number}>) =>
         `<div class="syfe-md-tabrow" data-md-tabrow="${attr}"><span class="syfe-md-tabrow__label">${label}</span>` +
-        `<button type="button" class="syfe-md-tab${active === "" ? " is-active" : ""}" data-md-${attr}-filter="">全部 <em>${allCount}</em></button>` +
-        values.map(v => `<button type="button" class="syfe-md-tab${active === v.key ? " is-active" : ""}" data-md-${attr}-filter="${escapeHTML(v.key)}">${escapeHTML(v.label)} <em>${v.count}</em></button>`).join("") +
+        `<button type="button" class="syfe-md-tasks__tab${active === "" ? " is-active" : ""}" data-md-${attr}-filter="">全部 <em>${allCount}</em></button>` +
+        values.map(v => `<button type="button" class="syfe-md-tasks__tab${active === v.key ? " is-active" : ""}" data-md-${attr}-filter="${escapeHTML(v.key)}">${escapeHTML(v.label)} <em>${v.count}</em></button>`).join("") +
         `</div>`;
     const rows: string[] = [];
     if (tagList.length) {
