@@ -13,7 +13,7 @@ import {readTextFile, writeBinaryFile, writeFile, mkdir} from "../api/file";
 import {httpRequest} from "../api/http";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
-import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {openSiyuanDocById} from "../components/siyuan-new-doc";
@@ -285,7 +285,7 @@ export function openExcalidrawTab(plugin: IPluginForExcalidrawTab, path: string,
         return;
     }
     const opened = plugin.getOpenedTab()[EXCALIDRAW_TAB_TYPE] || [];
-    const matches = (isAlwaysNewTab() || opts?.forceNewTab) ? [] : opened.filter((c: any) => c?.data?.path === path);
+    const matches = findReusableTabs(opened, path, opts);
     if (matches.length) {
         const elsewhere = wantsSplitOpen(opts) ? pickTabOutsideActiveWnd(matches) : null;
         if (!wantsSplitOpen(opts) || elsewhere) {

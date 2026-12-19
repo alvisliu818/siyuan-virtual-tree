@@ -1,20 +1,25 @@
-// 页签打开设置(open-tab-settings 的最小版)
-// alwaysNewTab:打开文件不再聚焦已有同路径页签,而是新建。
+// 页签打开设置(open-tab-settings 的思源功能版)
+// alwaysNewTab:打开文件默认新建页签。
+// preventDuplicateTabs:已有同路径页签时直接切换过去，而不是重复打开（默认开启）。
+// deduplicateAcrossTabGroups:去重时跨分屏/标签组查找已有页签（默认开启）。
 // previewTabs:文件树单击先开预览页签(标题斜体),再点另一个文件时替换;
 // 双击或与页签交互后常驻。Markdown/代码/图片/音视频/PDF/Office/Notebook 都适用。
 // newTabPlacement:新页签放在末尾 / 开头 / 当前页签之后 / 固定页签之后。
+// modClickBehavior:Ctrl/Cmd/中键点击行为（默认 / 新页签 / 右侧分栏 / 允许重复 / 普通页签）。
 // tabMaxWidth:标签页按标题内容自适应宽度，只设最大宽度（默认 320px，0 = 不限）。
 // 标签栏溢出时滚轮横向滚动。
 import type {Plugin} from "siyuan";
 
 const STORAGE_KEY = "open-tab.json";
 export type NewTabPlacement = "end" | "start" | "afterCurrent" | "afterPinned";
-export type ModClickBehavior = "default" | "newTab" | "splitRight";
+export type ModClickBehavior = "default" | "newTab" | "splitRight" | "allowDuplicate" | "noPreview";
 const DEFAULT_TAB_MAX_WIDTH = 320;
 const MAX_TAB_MAX_WIDTH = 2000;
 
 let alwaysNewTab = false;
 let previewTabs = false;
+let preventDuplicateTabs = true;
+let deduplicateAcrossTabGroups = true;
 let newTabPlacement: NewTabPlacement = "end";
 let modClickBehavior: ModClickBehavior = "default";
 let modClickBackground = false;
@@ -27,12 +32,24 @@ function clampTabMaxWidth(value: unknown): number {
     return Math.min(MAX_TAB_MAX_WIDTH, Math.max(1, n));
 }
 
+function isModClickBehavior(value: unknown): value is ModClickBehavior {
+    return value === "default" || value === "newTab" || value === "splitRight" || value === "allowDuplicate" || value === "noPreview";
+}
+
 export function isAlwaysNewTab(): boolean {
     return alwaysNewTab;
 }
 
 export function isPreviewTabs(): boolean {
     return previewTabs;
+}
+
+export function isPreventDuplicateTabs(): boolean {
+    return preventDuplicateTabs;
+}
+
+export function isDeduplicateAcrossTabGroups(): boolean {
+    return deduplicateAcrossTabGroups;
 }
 
 export function getNewTabPlacement(): NewTabPlacement {
@@ -54,6 +71,8 @@ export function getTabMaxWidth(): number {
 interface OpenTabState {
     alwaysNewTab: boolean;
     previewTabs: boolean;
+    preventDuplicateTabs: boolean;
+    deduplicateAcrossTabGroups: boolean;
     newTabPlacement: NewTabPlacement;
     modClickBehavior: ModClickBehavior;
     modClickBackground: boolean;
@@ -64,15 +83,19 @@ async function saveState(plugin: Plugin, patch: Partial<OpenTabState>): Promise<
     const next: OpenTabState = {
         alwaysNewTab,
         previewTabs,
+        preventDuplicateTabs,
+        deduplicateAcrossTabGroups,
         newTabPlacement,
         modClickBehavior,
         modClickBackground,
         tabMaxWidth,
         ...patch,
     };
-    await plugin.saveData(STORAGE_KEY, {version: 6, ...next});
+    await plugin.saveData(STORAGE_KEY, {version: 7, ...next});
     alwaysNewTab = next.alwaysNewTab;
     previewTabs = next.previewTabs;
+    preventDuplicateTabs = next.preventDuplicateTabs;
+    deduplicateAcrossTabGroups = next.deduplicateAcrossTabGroups;
     newTabPlacement = next.newTabPlacement;
     modClickBehavior = next.modClickBehavior;
     modClickBackground = next.modClickBackground;
@@ -107,6 +130,8 @@ function installTabWheelScroll(): void {
 export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
     alwaysNewTab = false;
     previewTabs = false;
+    preventDuplicateTabs = true;
+    deduplicateAcrossTabGroups = true;
     newTabPlacement = "end";
     modClickBehavior = "default";
     modClickBackground = false;
@@ -116,10 +141,14 @@ export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
         const src = typeof raw === "string" ? JSON.parse(raw) : raw;
         alwaysNewTab = src?.alwaysNewTab === true;
         previewTabs = src?.previewTabs === true;
+        // v6 及更早版本没有独立去重开关：总是新开页签的历史用户保持“总是新建”，
+        // 其他用户默认开启同路径去重（与现有行为一致）。
+        preventDuplicateTabs = typeof src?.preventDuplicateTabs === "boolean" ? src.preventDuplicateTabs : !alwaysNewTab;
+        deduplicateAcrossTabGroups = src?.deduplicateAcrossTabGroups !== false;
         if (src?.newTabPlacement === "start" || src?.newTabPlacement === "afterCurrent" || src?.newTabPlacement === "afterPinned") {
             newTabPlacement = src.newTabPlacement;
         }
-        if (src?.modClickBehavior === "newTab" || src?.modClickBehavior === "splitRight") {
+        if (isModClickBehavior(src?.modClickBehavior)) {
             modClickBehavior = src.modClickBehavior;
         }
         modClickBackground = src?.modClickBackground === true;
@@ -129,6 +158,8 @@ export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
     } catch {
         alwaysNewTab = false;
         previewTabs = false;
+        preventDuplicateTabs = true;
+        deduplicateAcrossTabGroups = true;
         newTabPlacement = "end";
         modClickBehavior = "default";
         modClickBackground = false;
@@ -153,6 +184,14 @@ export async function setAlwaysNewTab(plugin: Plugin, value: boolean): Promise<v
 
 export async function setPreviewTabs(plugin: Plugin, value: boolean): Promise<void> {
     await saveState(plugin, {previewTabs: value});
+}
+
+export async function setPreventDuplicateTabs(plugin: Plugin, value: boolean): Promise<void> {
+    await saveState(plugin, {preventDuplicateTabs: value});
+}
+
+export async function setDeduplicateAcrossTabGroups(plugin: Plugin, value: boolean): Promise<void> {
+    await saveState(plugin, {deduplicateAcrossTabGroups: value});
 }
 
 export async function setNewTabPlacement(plugin: Plugin, value: NewTabPlacement): Promise<void> {

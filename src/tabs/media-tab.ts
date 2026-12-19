@@ -41,7 +41,7 @@ import {
     type MediaPrefs,
 } from "../utils/media-prefs";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
-import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 // 分屏记笔记:把当前时间戳链接插进可见的 Markdown 页签光标处(快捷键可在设置里改)
@@ -109,7 +109,7 @@ export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { 
         return;
     }
     const opened = plugin.getOpenedTab()[MEDIA_TAB_TYPE] || [];
-    const matches = (isAlwaysNewTab() || opts?.forceNewTab) ? [] : opened.filter((c: any) => c?.data?.path === path);
+    const matches = findReusableTabs(opened, path, opts);
     if (matches.length) {
         // 分栏请求时优先聚焦「活动分屏之外」的已有页签(文档与文件已同屏,不堆页签);
         // 全在活动分屏(聚焦会盖住文档)且要求分栏 → 落到 openTab 新开分栏

@@ -15,7 +15,7 @@ import {readDir, readTextFile, writeFile} from "../api/file";
 import {openPdf} from "../utils/pdf-extract";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
-import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 
@@ -1919,7 +1919,7 @@ export function openCanvasTab(plugin: IPluginForCanvasTab, path: string, opts?: 
         return;
     }
     const opened = plugin.getOpenedTab()[CANVAS_TAB_TYPE] || [];
-    const matches = (isAlwaysNewTab() || opts?.forceNewTab) ? [] : opened.filter((c: any) => c?.data?.path === path);
+    const matches = findReusableTabs(opened, path, opts);
     if (matches.length) {
         const elsewhere = wantsSplitOpen(opts) ? pickTabOutsideActiveWnd(matches) : null;
         if (!wantsSplitOpen(opts) || elsewhere) {
