@@ -29562,3 +29562,80 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-fpb-prop-row { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 2px 0; }
 .syfe-fpb__val { flex: 1; min-width: 0; color: var(--b3-theme-on-surface-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 720px) { .syfe-fpb-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ===== 插件管理器（better-manager 按功能并入） ===== */
+.syfe-pm { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.syfe-pm__shell { flex: 1; min-height: 0; display: grid; grid-template-columns: 212px minmax(0, 1fr) 326px; border: 1px solid var(--b3-border-color); border-radius: 6px; overflow: hidden; background: var(--b3-theme-background); }
+.syfe-pm__side { min-height: 0; overflow-y: auto; border-right: 1px solid var(--b3-border-color); padding: 8px 6px; background: var(--b3-theme-surface); }
+.syfe-pm__main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.syfe-pm__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid var(--b3-border-color); }
+.syfe-pm__search { flex: 1 1 180px; min-width: 140px; height: 30px; padding: 0 8px; }
+.syfe-pm__count { color: var(--b3-theme-on-surface-light); font-size: 12px; white-space: nowrap; }
+.syfe-pm__batch { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+.syfe-pm__list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px; }
+.syfe-pm__row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 8px; border-radius: 5px; cursor: pointer; border: 1px solid transparent; }
+.syfe-pm__row:hover { background: var(--b3-list-hover); }
+.syfe-pm__row.is-current { background: var(--b3-theme-primary-lightest, var(--b3-list-hover)); border-color: var(--b3-theme-primary-lighter, var(--b3-border-color)); }
+.syfe-pm__row.is-off .syfe-pm__avatar, .syfe-pm__row.is-off .syfe-pm__rowbody { opacity: .72; }
+.syfe-pm__check { margin-top: 6px; flex: none; }
+.syfe-pm__avatar { width: 32px; height: 32px; flex: none; border-radius: 7px; background: var(--b3-theme-surface-lighter); display: flex; align-items: center; justify-content: center; overflow: hidden; font-size: 17px; }
+.syfe-pm__icon { width: 100%; height: 100%; object-fit: cover; }
+.syfe-pm__iconfallback { line-height: 1; }
+.syfe-pm__rowbody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.syfe-pm__rowtitle { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+.syfe-pm__name { font-weight: 600; overflow-wrap: anywhere; }
+.syfe-pm__orig { font-size: 11px; color: var(--b3-theme-on-surface-light); }
+.syfe-pm__self { font-size: 10px; padding: 0 5px; border-radius: 8px; background: var(--b3-theme-primary-lightest, var(--b3-theme-surface-lighter)); color: var(--b3-theme-primary); }
+.syfe-pm__meta { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 11px; color: var(--b3-theme-on-surface-light); }
+.syfe-pm__rowdesc { font-size: 12px; color: var(--b3-theme-on-surface-light); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.45; }
+.syfe-pm__badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.syfe-pm__badge { font-size: 10px; line-height: 16px; padding: 0 5px; border: 1px solid var(--b3-border-color); border-radius: 8px; white-space: nowrap; }
+.syfe-pm__badge.is-muted { color: var(--b3-theme-on-surface-light); border-color: transparent; background: var(--b3-theme-surface-lighter); }
+.syfe-pm__rowright { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; padding-left: 4px; }
+.syfe-pm__state { font-size: 11px; white-space: nowrap; }
+.syfe-pm__state.is-on { color: var(--b3-theme-primary); }
+.syfe-pm__state.is-off { color: var(--b3-theme-on-surface-light); }
+.syfe-pm__switch { position: relative; width: 30px; height: 17px; border-radius: 9px; border: 1px solid var(--b3-border-color); background: var(--b3-theme-surface-lighter); padding: 0; cursor: pointer; transition: background .15s, border-color .15s; }
+.syfe-pm__switch::after { content: ""; position: absolute; top: 1px; left: 1px; width: 13px; height: 13px; border-radius: 50%; background: var(--b3-theme-on-surface-light); transition: transform .15s; }
+.syfe-pm__switch.is-on { background: var(--b3-theme-primary); border-color: var(--b3-theme-primary); }
+.syfe-pm__switch.is-on::after { transform: translateX(13px); background: #fff; }
+.syfe-pm__switch:disabled { opacity: .45; cursor: not-allowed; }
+.syfe-pm__empty { padding: 30px 12px; text-align: center; color: var(--b3-theme-on-surface-light); }
+.syfe-pm__empty--error { color: var(--b3-theme-error, #d64545); }
+.syfe-pm__detail { min-height: 0; overflow-y: auto; border-left: 1px solid var(--b3-border-color); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.syfe-pm__detailempty { margin: auto; padding: 20px; text-align: center; color: var(--b3-theme-on-surface-light); line-height: 1.6; }
+.syfe-pm__detailhead { display: flex; flex-direction: column; gap: 3px; }
+.syfe-pm__detailtitle { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.syfe-pm__detailsub { font-size: 11px; color: var(--b3-theme-on-surface-light); }
+.syfe-pm__detailactions { display: flex; flex-wrap: wrap; gap: 6px; }
+.syfe-pm__field { display: flex; flex-direction: column; gap: 4px; }
+.syfe-pm__fieldlabel { font-weight: 600; font-size: 12px; }
+.syfe-pm__fielddesc { font-size: 11px; color: var(--b3-theme-on-surface-light); line-height: 1.45; }
+.syfe-pm__input { width: 100%; box-sizing: border-box; min-height: 30px; }
+.syfe-pm__note { min-height: 76px; resize: vertical; padding: 6px 8px; line-height: 1.5; font-family: inherit; }
+.syfe-pm__readonly { font-size: 12px; color: var(--b3-theme-on-surface-light); line-height: 1.55; overflow-wrap: anywhere; }
+.syfe-pm__detailfooter { margin-top: auto; padding-top: 8px; border-top: 1px dashed var(--b3-border-color); }
+.syfe-pm__statusbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; }
+.syfe-pm__hint { font-size: 11px; color: var(--b3-theme-on-surface-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pm__sidehead { display: flex; align-items: center; justify-content: space-between; padding: 8px 6px 4px; font-size: 11px; color: var(--b3-theme-on-surface-light); font-weight: 600; }
+.syfe-pm__nav { display: flex; align-items: center; gap: 6px; padding: 5px 7px; border-radius: 4px; cursor: pointer; line-height: 1.4; }
+.syfe-pm__nav:hover { background: var(--b3-list-hover); }
+.syfe-pm__nav.is-active { background: var(--b3-theme-primary-lightest, var(--b3-list-hover)); color: var(--b3-theme-primary); font-weight: 600; }
+.syfe-pm__navlabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pm__navcount { font-size: 11px; color: var(--b3-theme-on-surface-light); }
+.syfe-pm__dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.syfe-pm__mini { border: none; background: transparent; color: var(--b3-theme-on-surface-light); cursor: pointer; padding: 0 3px; line-height: 16px; font-size: 12px; border-radius: 3px; flex: none; }
+.syfe-pm__mini:hover { background: var(--b3-theme-surface-lighter); color: var(--b3-theme-on-background); }
+.syfe-pm__plus { font-size: 14px; }
+.syfe-pm__sideempty { padding: 2px 8px 4px; font-size: 11px; color: var(--b3-theme-on-surface-light); }
+.syfe-pm__opt { display: flex; align-items: center; gap: 6px; padding: 4px 7px; font-size: 12px; cursor: pointer; }
+.syfe-pm__sidestat { margin-top: 8px; padding: 8px 7px; border-top: 1px solid var(--b3-border-color); font-size: 11px; color: var(--b3-theme-on-surface-light); line-height: 1.6; }
+@media (max-width: 900px) {
+  .syfe-pm__shell { grid-template-columns: 170px minmax(0, 1fr); }
+  .syfe-pm__detail { grid-column: 1 / -1; border-left: none; border-top: 1px solid var(--b3-border-color); max-height: 260px; }
+}
+@media (max-width: 640px) {
+  .syfe-pm__shell { grid-template-columns: 1fr; }
+  .syfe-pm__side { border-right: none; border-bottom: 1px solid var(--b3-border-color); max-height: 180px; }
+  .syfe-pm__detail { border-top: 1px solid var(--b3-border-color); }
+}

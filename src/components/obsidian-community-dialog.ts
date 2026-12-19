@@ -22,6 +22,7 @@ import {
     updateCommunityClone,
 } from "../api/obsidian-community";
 import {openExternalUrl} from "../utils/link-mount";
+import {openPluginManagerDialog} from "./plugin-manager-dialog";
 import {fetchObsidianReadme, renderObsidianReadme} from "../utils/obsidian-readme";
 import {isMobileFrontend} from "../utils/platform";
 import {
@@ -88,6 +89,7 @@ export function openObsidianCommunityDialog(plugin: any, initialSource: MarketSo
                     <option value="name">按名称</option>
                 </select>
                 <button class="b3-button b3-button--outline" id="syfe-occ-refresh">刷新目录</button>
+                <button class="b3-button b3-button--outline" id="syfe-occ-manager" title="管理已安装插件：分组、标签、备注、别名与批量启停">插件管理器</button>
                 <button class="b3-button b3-button--cancel" id="syfe-occ-close">关闭</button>
             </div>
             <div class="syfe-occ__clonebar">
@@ -500,6 +502,7 @@ export function openObsidianCommunityDialog(plugin: any, initialSource: MarketSo
         })();
     });
     q("#syfe-occ-refresh").addEventListener("click", () => void load(true));
+    q("#syfe-occ-manager").addEventListener("click", () => openPluginManagerDialog(plugin));
     q("#syfe-occ-close").addEventListener("click", () => dialog.destroy());
     q("#syfe-occ-savedir").addEventListener("click", async () => {
         settings.cloneDir = cloneDirEl.value.trim();

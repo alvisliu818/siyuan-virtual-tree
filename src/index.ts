@@ -231,6 +231,7 @@ import {openFileDiffPicker, openFileDiffDialog} from "./diff/diff-dialog";
 import {registerScriptMenu} from "./utils/script-menu";
 import {openAdvancedUriDialog, installAdvancedUriLinkHandler} from "./utils/advanced-uri";
 import {openObsidianCommunityDialog} from "./components/obsidian-community-dialog";
+import {openPluginManagerDialog} from "./components/plugin-manager-dialog";
 import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog, copyRuntimeSummary, initRuntimeStatus, disposeRuntimeStatus} from "./extensions/diagnostics";
@@ -2134,6 +2135,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "siyuanBazaar",
             hotkey: "",
             callback: () => openObsidianCommunityDialog(this as any, "siyuan"),
+        });
+        // 命令:插件管理器(better-manager 按功能并入:分组/标签/备注/显示名/搜索/批量启停)
+        this.addCommand({
+            langKey: "pluginManager",
+            hotkey: "",
+            callback: () => openPluginManagerDialog(this as any),
         });
                 // 命令:新建 Excalidraw 绘图（落到文件树根目录）
         this.addCommand({
@@ -5985,6 +5992,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         bazaarBtn.textContent = "打开思源集市…";
         bazaarBtn.addEventListener("click", () => openObsidianCommunityDialog(this as any, "siyuan"));
         addRow("tools", "思源集市", "参考 Obsidian 社区插件市场功能，在插件内直接浏览思源官方集市目录（stage/plugins.json，7 天缓存，断网用旧缓存）：按名称/作者/说明/关键词/仓库搜索，按 Star 数/更新时间/名称排序，详情显示版本、Star、更新时间、安装体积、最低思源版本与关键词并渲染 README；支持标签/备注/筛选与 git clone --depth 1 克隆源码到本机", bazaarBtn);
+
+        const pmBtn = document.createElement("button");
+        pmBtn.className = "b3-button b3-button--outline";
+        pmBtn.textContent = "打开插件管理器…";
+        pmBtn.addEventListener("click", () => openPluginManagerDialog(this as any));
+        addRow("tools", "插件管理器（已安装插件）", "从 obsidian-my-obsidian better-manager 按功能并入：读取思源已安装插件列表，支持按全部/已启用/已停用筛选、搜索名称/id/作者/备注，自定义分组与标签（新建/重命名/删除，按分组或标签筛选）、自定义显示名、备注、批量启用/停用（可选批量前确认），列表可切换是否显示插件描述；分组/标签/备注保存在本插件 plugin-manager.json，启停直接调用思源插件入口并由思源持久化，不读写其他插件的数据文件；当前插件自身不可被停用", pmBtn);
 
         
         const newDrawingBtn = document.createElement("button");
