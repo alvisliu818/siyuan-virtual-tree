@@ -1,6 +1,8 @@
 {
   "compareFiles": "Compare Files...",
   "globalSearch": "Global Search",
+  "scrollViewTop": "Scroll: To top of current tab",
+  "scrollViewBottom": "Scroll: To bottom of current tab",
   "gitBlameLineAuthoringToggle": "Git: Toggle line author information",
   "gitEditorSignsToggle": "Git: Toggle editor change signs (hunks)",
   "gitSignsNextHunk": "Git: Go to next change hunk",

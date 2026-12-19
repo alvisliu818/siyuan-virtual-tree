@@ -123,6 +123,18 @@ export interface EditorConfig {
     scrollingLineLength: string;
     scrollingScrollbarMode: "default" | "auto" | "hidden";
     scrollingFileTreeHorizontal: boolean;
+    /** scrolling：代码块不折行并横向滚动（编辑/阅读/原生文档代码块） */
+    scrollingCodeBlockScroll: boolean;
+    /** scrolling：行内/块级公式在自身容器内横向滚动，不撑宽整页 */
+    scrollingMathJaxScroll: boolean;
+    /** scrolling：在顶栏显示「回到顶部 / 跳到底部」快捷按钮（命令面板始终可用） */
+    scrollingRibbonButtons: boolean;
+    /** scrolling remember file state：重新打开文件时的定位方式 */
+    scrollingRestoreMode: "top" | "bottom" | "cursor" | "scroll";
+    /** scrolling remember file state：最多记住多少个文件的位置，0 表示不限制 */
+    scrollingRememberLimit: number;
+    /** scrolling remember file state：超过上限时保留最旧记录（默认保留最近使用） */
+    scrollingRememberKeepOldest: boolean;
     // CM6 实时预览顶部常驻格式工具条(Obsidian editing-toolbar 最小版)
     cm6FormatToolbar: boolean;
     /** CM6 Git 行作者信息(obsidian-git Line Authoring):行尾显示作者首字母与提交日期，点击复制提交哈希 */
@@ -595,6 +607,12 @@ export const DEFAULT_CONFIG: EditorConfig = {
     scrollingLineLength: "760px",
     scrollingScrollbarMode: "default",
     scrollingFileTreeHorizontal: false,
+    scrollingCodeBlockScroll: false,
+    scrollingMathJaxScroll: false,
+    scrollingRibbonButtons: false,
+    scrollingRestoreMode: "cursor",
+    scrollingRememberLimit: 2000,
+    scrollingRememberKeepOldest: false,
     cm6FormatToolbar: false,      // CM6 顶部格式工具条默认关,避免占编辑高度
     gitLineAuthoring: false,      // Git 行作者信息默认关,按需在设置/命令面板开启
     gitEditorSigns: false,        // Git 编辑区变更标记默认关,按需开启

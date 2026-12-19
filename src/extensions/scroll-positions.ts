@@ -9,14 +9,29 @@ const STORAGE_KEY = "scroll-positions.json";
 const MAX_ENTRIES = 2000;
 const SAVE_DELAY = 800;
 
-interface PositionEntry {
+export interface ScrollPositionEntry {
     line: number;
+    scrollTop?: number;
     updatedAt: number;
 }
 
-let positions: Record<string, PositionEntry> = {};
+let positions: Record<string, ScrollPositionEntry> = {};
+let maxEntries = MAX_ENTRIES;
+let keepOldest = false;
 let saver: ((data: string) => Promise<void>) | null = null;
 let saveTimer: number | undefined;
+
+/** 应用 Obsidian scrolling 位置记忆配置：0 表示不限制条数；超限时默认淘汰最久未用，可改为保留最旧。 */
+export function applyScrollPositionConfig(limit: number | undefined, keepOldestEntries?: boolean): void {
+    const next = typeof limit === "number" && Number.isFinite(limit) ? Math.floor(limit) : MAX_ENTRIES;
+    maxEntries = next <= 0 ? 0 : Math.min(50000, next);
+    keepOldest = keepOldestEntries === true;
+    prune();
+}
+
+export function getScrollPositionCount(): number {
+    return Object.keys(positions).length;
+}
 
 export async function initScrollPositions(plugin: Plugin): Promise<void> {
     // 存到全局库外根 <外部根>/<工作空间>/scrolling/scroll-positions.json；
@@ -34,8 +49,13 @@ export async function initScrollPositions(plugin: Plugin): Promise<void> {
             if (src && typeof src === "object") {
                 for (const [path, entry] of Object.entries(src as Record<string, any>)) {
                     const line = Number(entry?.line);
+                    const top = Number(entry?.scrollTop);
                     if (path && Number.isFinite(line) && line > 0) {
-                        positions[path] = {line: Math.floor(line), updatedAt: Number(entry?.updatedAt) || 0};
+                        positions[path] = {
+                            line: Math.floor(line),
+                            ...(Number.isFinite(top) && top >= 0 ? {scrollTop: Math.max(0, Math.round(top))} : {}),
+                            updatedAt: Number(entry?.updatedAt) || 0,
+                        };
                     }
                 }
             }
@@ -50,14 +70,34 @@ export function getScrollLine(path: string): number | null {
     return entry && entry.line > 0 ? entry.line : null;
 }
 
-export function rememberScrollLine(path: string, line: number): void {
-    if (!path || !Number.isFinite(line) || line <= 0) return;
-    const next = Math.floor(line);
+export function getScrollPosition(path: string): ScrollPositionEntry | null {
+    const entry = positions[path];
+    if (!entry) return null;
+    return {
+        line: entry.line,
+        ...(entry.scrollTop !== undefined ? {scrollTop: entry.scrollTop} : {}),
+        updatedAt: entry.updatedAt,
+    };
+}
+
+export function rememberScrollPosition(path: string, line: number, scrollTop?: number): void {
+    if (!path || (line <= 0 && !(scrollTop !== undefined && scrollTop > 0))) return;
+    const nextLine = Number.isFinite(line) && line > 0 ? Math.floor(line) : 1;
+    const nextTop = scrollTop !== undefined && Number.isFinite(scrollTop) && scrollTop >= 0
+        ? Math.round(scrollTop) : undefined;
     const old = positions[path];
-    if (old && old.line === next) return;
-    positions[path] = {line: next, updatedAt: Date.now()};
+    if (old && old.line === nextLine && old.scrollTop === nextTop) return;
+    positions[path] = {
+        line: nextLine,
+        ...(nextTop !== undefined ? {scrollTop: nextTop} : {}),
+        updatedAt: Date.now(),
+    };
     prune();
     scheduleSave();
+}
+
+export function rememberScrollLine(path: string, line: number): void {
+    rememberScrollPosition(path, line, positions[path]?.scrollTop);
 }
 
 export function clearScrollLine(path: string): void {
@@ -67,10 +107,14 @@ export function clearScrollLine(path: string): void {
 }
 
 function prune(): void {
+    if (!maxEntries) return;
     const keys = Object.keys(positions);
-    if (keys.length <= MAX_ENTRIES) return;
+    if (keys.length <= maxEntries) return;
+    // 默认保留最近使用的位置，淘汰最旧；keepOldest 时反过来保留最早的位置。
     keys.sort((a, b) => (positions[a].updatedAt || 0) - (positions[b].updatedAt || 0));
-    for (let i = 0; i < keys.length - MAX_ENTRIES; i++) delete positions[keys[i]];
+    const dropCount = keys.length - maxEntries;
+    const targets = keepOldest ? keys.slice(-dropCount) : keys.slice(0, dropCount);
+    for (const key of targets) delete positions[key];
 }
 
 function scheduleSave(): void {

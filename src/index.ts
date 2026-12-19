@@ -42,6 +42,7 @@ import {createMarkdownTabConfig, openMarkdownTab, insertMarkdownIntoVisibleTab, 
 import {runHoverEditorCommand} from "./editor/cm6-hover-editor";
 import {buildSyncEmbedSnippet, requestSyncEmbedsRefresh} from "./editor/cm6-sync-embeds";
 import {applyScrollingPreferences} from "./utils/scrolling-prefs";
+import {scrollActiveViewTo} from "./editor/cm6-scrolling";
 import {syncCm6StyleVars, getActiveCm6View} from "./editor/cm6-markdown";
 import {setGitLineAuthoringEnabled, toggleGitLineAuthoring} from "./editor/cm6-git-blame";
 import {
@@ -918,6 +919,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private messageBadgeUnsubscribe?: () => void;
     // 顶栏「习惯与目标」图标(显隐跟随 plannerEnabled)
     private plannerTopBarIconEl?: HTMLElement;
+    // 顶栏滚动快捷按钮（回到顶部 / 跳到底部；显隐跟随 scrollingRibbonButtons）
+    private scrollTopTopBarIconEl?: HTMLElement;
+    private scrollBottomTopBarIconEl?: HTMLElement;
     // 顶栏「OneDrive 同步」图标:点击弹出同步任务快捷菜单
     private odTopBarIconEl?: HTMLElement;
     private odSyncOnStartupInput?: HTMLInputElement;
@@ -969,6 +973,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private scrollingLineLengthInput?: HTMLInputElement;
     private scrollingScrollbarModeSelect?: HTMLSelectElement;
     private scrollingFileTreeHorizontalInput?: HTMLInputElement;
+    private scrollingCodeBlockScrollInput?: HTMLInputElement;
+    private scrollingMathJaxScrollInput?: HTMLInputElement;
+    private scrollingRibbonButtonsInput?: HTMLInputElement;
+    private scrollingRestoreModeSelect?: HTMLSelectElement;
+    private scrollingRememberLimitInput?: HTMLInputElement;
+    private scrollingRememberKeepOldestInput?: HTMLInputElement;
     private cm6FormatToolbarInput?: HTMLInputElement;
     private cm6GutterOpacityInput?: HTMLInputElement;
     private cm6HighlightActiveLineInput?: HTMLInputElement;
@@ -2929,6 +2939,20 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openMessagesTab(this as any),
         });
         this.addCommand({
+            langKey: "scrollViewTop",
+            hotkey: "",
+            callback: () => {
+                if (!scrollActiveViewTo("top")) showMessage("当前页签没有可滚动的区域", 2000, "info");
+            },
+        });
+        this.addCommand({
+            langKey: "scrollViewBottom",
+            hotkey: "",
+            callback: () => {
+                if (!scrollActiveViewTo("bottom")) showMessage("当前页签没有可滚动的区域", 2000, "info");
+            },
+        });
+        this.addCommand({
             langKey: "openDictionary",
             hotkey: "",
             callback: () => openDictDialog("", "", this as any),
@@ -3601,6 +3625,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.applyMessageBadge();
         this.messageBadgeUnsubscribe = subscribeMessageCenter(() => this.applyMessageBadge());
 
+        // 顶栏滚动快捷按钮（scrolling quick commands）：回到顶部 / 跳到底部
+        this.scrollTopTopBarIconEl = this.addTopBar({
+            icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>`,
+            title: "回到顶部",
+            position: "right",
+            callback: () => {
+                if (!scrollActiveViewTo("top")) showMessage("当前页签没有可滚动的区域", 2000, "info");
+            },
+        });
+        this.scrollBottomTopBarIconEl = this.addTopBar({
+            icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>`,
+            title: "跳到底部",
+            position: "right",
+            callback: () => {
+                if (!scrollActiveViewTo("bottom")) showMessage("当前页签没有可滚动的区域", 2000, "info");
+            },
+        });
+        this.scrollTopTopBarIconEl.classList.add("syfe-scroll-topbar");
+        this.scrollBottomTopBarIconEl.classList.add("syfe-scroll-topbar");
+        this.applyScrollTopBarIcons();
+
         // 顶栏图标:OneDrive 云同步。点击弹出任务快捷菜单(立即同步/预览/管理/账号)
         this.odTopBarIconEl = this.addTopBar({
             icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18h10a4 4 0 0 0 .7-7.94A6 6 0 0 0 6.2 9.2 4.4 4.4 0 0 0 7 18Z"/><path d="M9.5 14.2 12 11.7l2.5 2.5"/><path d="M12 11.7V17"/></svg>`,
@@ -3657,6 +3702,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private applyPlannerTopBarIcon(): void {
         if (!this.plannerTopBarIconEl) return;
         this.plannerTopBarIconEl.style.display = this.config.plannerEnabled === false ? "none" : "";
+    }
+
+    // 顶栏滚动快捷按钮显隐跟随配置(立即生效)
+    private applyScrollTopBarIcons(): void {
+        const show = this.config.scrollingRibbonButtons === true;
+        if (this.scrollTopTopBarIconEl) this.scrollTopTopBarIconEl.style.display = show ? "" : "none";
+        if (this.scrollBottomTopBarIconEl) this.scrollBottomTopBarIconEl.style.display = show ? "" : "none";
     }
 
     // 顶栏消息中心角标:按未读数同步;0 时移除角标。
@@ -4007,6 +4059,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.applyMarketTopBarIcon();
         // settings.json 在编辑器里保存后图标显隐跟着变(上面 applyUserSettingsToConfig 已先同步 config)
         registerSettingsChangedHandler(() => this.applyMarketTopBarIcon());
+        registerSettingsChangedHandler(() => this.applyScrollTopBarIcons());
+        this.applyScrollTopBarIcons();
         // 版本控制保留条数以**磁盘配置**为准 —— onload 里那次跑在 loadConfig 之前,
         // 拿到的是 DEFAULT_CONFIG 的值,改设置后不重启也不会生效,必须在这里补一次
         this.applyVersionControlSettings();
@@ -6366,7 +6420,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.rememberScrollPositionInput = document.createElement("input");
         this.rememberScrollPositionInput.type = "checkbox";
         this.rememberScrollPositionInput.className = "b3-switch";
-        addRow("openFiles", "记住光标位置", "关闭再打开 Markdown 时回到上次光标行(CM6 编辑/阅读态)；只记录行号,不记录像素,默认开启", this.rememberScrollPositionInput);
+        addRow("openFiles", "记住光标/滚动位置", "关闭再打开 Markdown 时按下方「位置恢复方式」回到上次位置（CM6 编辑/阅读态），默认开启", this.rememberScrollPositionInput);
+
+        this.scrollingRestoreModeSelect = document.createElement("select");
+        this.scrollingRestoreModeSelect.className = "b3-select";
+        this.scrollingRestoreModeSelect.innerHTML = `
+            <option value="top">打开时到顶部</option>
+            <option value="bottom">打开时到底部</option>
+            <option value="cursor">恢复上次光标行</option>
+            <option value="scroll">恢复上次滚动位置</option>`;
+        addRow("openFiles", "位置恢复方式", "Obsidian scrolling remember file state：重新打开 Markdown 时到顶部 / 到底部 / 回上次光标行 / 回上次像素滚动位置", this.scrollingRestoreModeSelect);
+
+        this.scrollingRememberLimitInput = document.createElement("input");
+        this.scrollingRememberLimitInput.type = "number";
+        this.scrollingRememberLimitInput.min = "0";
+        this.scrollingRememberLimitInput.max = "50000";
+        this.scrollingRememberLimitInput.step = "1";
+        this.scrollingRememberLimitInput.className = "b3-text-field";
+        this.scrollingRememberLimitInput.style.width = "110px";
+        this.scrollingRememberLimitInput.placeholder = "2000（0=不限）";
+        addRow("openFiles", "记住位置文件上限", "最多记住多少个文件的光标/滚动位置；0 表示不限制（上限 50000）", this.scrollingRememberLimitInput);
+
+        this.scrollingRememberKeepOldestInput = document.createElement("input");
+        this.scrollingRememberKeepOldestInput.type = "checkbox";
+        this.scrollingRememberKeepOldestInput.className = "b3-switch";
+        addRow("openFiles", "超限时保留最旧位置", "开启后超过文件上限时保留最早记录、淘汰最新记录；关闭则保留最近使用的位置", this.scrollingRememberKeepOldestInput);
 
         // 全局阅读模式:Markdown 默认只读打开(优先级高于上面的默认模式)
         this.globalReadingModeInput = document.createElement("input");
@@ -6552,6 +6630,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.scrollingFileTreeHorizontalInput.type = "checkbox";
         this.scrollingFileTreeHorizontalInput.className = "b3-switch";
         addRow("openFiles", "文件树横向滚动", "虚拟文档树过长文件名不折行，可横向滚动查看完整路径", this.scrollingFileTreeHorizontalInput);
+
+        this.scrollingCodeBlockScrollInput = document.createElement("input");
+        this.scrollingCodeBlockScrollInput.type = "checkbox";
+        this.scrollingCodeBlockScrollInput.className = "b3-switch";
+        addRow("openFiles", "代码块横向滚动", "Obsidian scrolling：代码块不折行，超长代码在代码块内横向滚动（CM6 编辑/阅读、原生文档与预览代码块），不撑宽整页", this.scrollingCodeBlockScrollInput);
+
+        this.scrollingMathJaxScrollInput = document.createElement("input");
+        this.scrollingMathJaxScrollInput.type = "checkbox";
+        this.scrollingMathJaxScrollInput.className = "b3-switch";
+        addRow("openFiles", "数学公式横向滚动", "Obsidian scrolling：超长行内公式与块级公式在自身容器内横向滚动，不撑宽整页", this.scrollingMathJaxScrollInput);
+
+        this.scrollingRibbonButtonsInput = document.createElement("input");
+        this.scrollingRibbonButtonsInput.type = "checkbox";
+        this.scrollingRibbonButtonsInput.className = "b3-switch";
+        addRow("openFiles", "顶栏滚动按钮", "Obsidian scrolling quick commands：在顶栏显示「回到顶部 / 跳到底部」两个快捷按钮；命令面板中的滚动命令始终可用", this.scrollingRibbonButtonsInput);
 
         // CM6 顶部格式工具条(editing-toolbar 最小版)
         this.cm6FormatToolbarInput = document.createElement("input");
@@ -8636,6 +8729,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.markdownModeSelect) this.markdownModeSelect.value = this.config.markdownDefaultMode || "live";
         if (this.markdownAutoSaveSelect) this.markdownAutoSaveSelect.value = String(this.config.markdownAutoSaveSeconds || 0);
         if (this.rememberScrollPositionInput) this.rememberScrollPositionInput.checked = this.config.rememberScrollPosition !== false;
+        if (this.scrollingRestoreModeSelect) this.scrollingRestoreModeSelect.value = this.config.scrollingRestoreMode || "cursor";
+        if (this.scrollingRememberLimitInput) this.scrollingRememberLimitInput.value = String(this.config.scrollingRememberLimit ?? 2000);
+        if (this.scrollingRememberKeepOldestInput) this.scrollingRememberKeepOldestInput.checked = this.config.scrollingRememberKeepOldest === true;
         if (this.markdownEditorSelect) this.markdownEditorSelect.value = "cm6";
         if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = "cm6";
                 if (this.cm6FoldAnywhereInput) this.cm6FoldAnywhereInput.checked = this.config.cm6FoldAnywhere !== false;
@@ -8668,6 +8764,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.scrollingLineLengthInput) this.scrollingLineLengthInput.value = this.config.scrollingLineLength || "760px";
         if (this.scrollingScrollbarModeSelect) this.scrollingScrollbarModeSelect.value = this.config.scrollingScrollbarMode || "default";
         if (this.scrollingFileTreeHorizontalInput) this.scrollingFileTreeHorizontalInput.checked = this.config.scrollingFileTreeHorizontal === true;
+        if (this.scrollingCodeBlockScrollInput) this.scrollingCodeBlockScrollInput.checked = this.config.scrollingCodeBlockScroll === true;
+        if (this.scrollingMathJaxScrollInput) this.scrollingMathJaxScrollInput.checked = this.config.scrollingMathJaxScroll === true;
+        if (this.scrollingRibbonButtonsInput) this.scrollingRibbonButtonsInput.checked = this.config.scrollingRibbonButtons === true;
         if (this.cm6FormatToolbarInput) this.cm6FormatToolbarInput.checked = this.config.cm6FormatToolbar === true;
         if (this.cm6GutterOpacityInput) this.cm6GutterOpacityInput.value = String(this.config.cm6GutterOpacity ?? 0.4);
         if (this.cm6HighlightActiveLineInput) this.cm6HighlightActiveLineInput.checked = this.config.cm6HighlightActiveLine === true;
@@ -9226,6 +9325,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 return v === "auto" || v === "hidden" ? v : "default";
             })(),
             scrollingFileTreeHorizontal: this.scrollingFileTreeHorizontalInput?.checked ?? this.config?.scrollingFileTreeHorizontal ?? false,
+            scrollingCodeBlockScroll: this.scrollingCodeBlockScrollInput?.checked ?? this.config?.scrollingCodeBlockScroll ?? false,
+            scrollingMathJaxScroll: this.scrollingMathJaxScrollInput?.checked ?? this.config?.scrollingMathJaxScroll ?? false,
+            scrollingRibbonButtons: this.scrollingRibbonButtonsInput?.checked ?? this.config?.scrollingRibbonButtons ?? false,
             cm6FormatToolbar: this.cm6FormatToolbarInput?.checked ?? false,
             // 这两项只在「代码编辑器 / settings.json」里配置,旧版面板无控件;
             // 保存时从生效值回写,避免整份 config 重建把它们抹回默认值
@@ -9367,6 +9469,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             closeUnsavedAction: ((this.closeUnsavedSelect?.value || "ask") as "ask" | "discard" | "save"),
             markdownAutoSaveSeconds: Number(this.markdownAutoSaveSelect?.value || 0) || 0,
             rememberScrollPosition: this.rememberScrollPositionInput?.checked ?? true,
+            scrollingRestoreMode: (() => {
+                const v = this.scrollingRestoreModeSelect?.value ?? this.config?.scrollingRestoreMode ?? "cursor";
+                return v === "top" || v === "bottom" || v === "scroll" || v === "cursor" ? v : "cursor";
+            })(),
+            scrollingRememberLimit: Math.max(0, Math.min(50000, parseInt(this.scrollingRememberLimitInput?.value ?? String(this.config?.scrollingRememberLimit ?? 2000), 10) || 0)),
+            scrollingRememberKeepOldest: this.scrollingRememberKeepOldestInput?.checked ?? this.config?.scrollingRememberKeepOldest ?? false,
             takeoverSplitOpen: this.takeoverSplitOpenInput?.checked ?? false,
             treeBacklinkIcon: this.treeBacklinkIconInput?.checked ?? true,
             fakeDocBreadcrumbEnabled: this.fakeDocBreadcrumbEnabledInput?.checked ?? true,
@@ -9587,6 +9695,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.applyConfiguredThemes();
         // 顶栏「扩展市场」图标显隐立即生效
         this.applyMarketTopBarIcon();
+        // 顶栏滚动快捷按钮显隐立即生效
+        this.applyScrollTopBarIcons();
         // 编辑器设置(字体/换行/导航窗格……)对已打开的编辑器立即生效
         applyEditorOptions();
         // 终端状态栏显隐与外观立即对所有已打开的终端生效

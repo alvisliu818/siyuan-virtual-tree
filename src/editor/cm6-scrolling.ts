@@ -129,3 +129,100 @@ export function cm6ReadingScrollShortcuts() {
         }
     });
 }
+
+function isVisibleElement(el: HTMLElement): boolean {
+    if (!el.isConnected) return false;
+    if (el.getClientRects().length === 0) return false;
+    const style = getComputedStyle(el);
+    return style.display !== "none" && style.visibility !== "hidden";
+}
+
+function isScrollableY(el: HTMLElement): boolean {
+    if (!isVisibleElement(el) || el.clientHeight < 40) return false;
+    if (el.scrollHeight <= el.clientHeight + 1) return false;
+    const overflowY = getComputedStyle(el).overflowY;
+    return overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay";
+}
+
+/** 当前页签主滚动容器：优先焦点所在编辑器，其次主区域面积最大的纵向滚动区。 */
+export function findActiveScrollContainer(): HTMLElement | null {
+    if (typeof document === "undefined") return null;
+    const active = document.activeElement as HTMLElement | null;
+    const focusedEditor = active?.closest?.(".cm-editor") as HTMLElement | null;
+    if (focusedEditor && !focusedEditor.closest(".syfe-cm-codeblock")) {
+        const scroller = focusedEditor.querySelector<HTMLElement>(":scope > .cm-scroller");
+        if (scroller && isScrollableY(scroller)) return scroller;
+    }
+
+    // 主区域优先取 .layout__center；.layout-tab-container 可能是思源原生空页签容器，
+    // 位于 DOM 更靠前但内部没有自定义 .syfe-md-tab，不能先于 .layout__center 命中。
+    const center = Array.from(document.querySelectorAll<HTMLElement>(".layout__center"))
+        .find(isVisibleElement)
+        || Array.from(document.querySelectorAll<HTMLElement>(".layout-tab-container"))
+            .find(isVisibleElement)
+        || null;
+    const scope: ParentNode = center ?? document.body;
+    const preferred = [
+        ".item--focus .syfe-md__content > .cm-editor > .cm-scroller",
+        ".item--focus .protyle-content",
+        ".item--focus .pdf-viewer-container",
+        ".syfe-md__content > .cm-editor > .cm-scroller",
+        ".syfe-md__content .vditor-ir",
+        ".syfe-md__content .vditor-wysiwyg",
+        ".syfe-md__content .vditor-reset",
+        ".protyle-content",
+        ".pdf-viewer-container",
+    ];
+    for (const selector of preferred) {
+        const candidates = Array.from(scope.querySelectorAll<HTMLElement>(selector));
+        for (const el of candidates) {
+            if (!el.closest(".syfe-cm-codeblock") && isScrollableY(el)) return el;
+        }
+    }
+
+    let best: HTMLElement | null = null;
+    let bestScore = -1;
+    const nodes = Array.from(scope.querySelectorAll<HTMLElement>("*"));
+    for (const el of nodes) {
+        if (el.closest(".syfe-cm-codeblock, .syfe-hover-editor, .b3-menu, .b3-dialog")) continue;
+        if (!isScrollableY(el)) continue;
+        const rect = el.getBoundingClientRect();
+        const score = Math.max(0, rect.width) * Math.max(0, rect.height);
+        if (score > bestScore) {
+            best = el;
+            bestScore = score;
+        }
+    }
+    return best;
+}
+
+/** 顶层命令「回到顶部 / 跳到底部」：作用于当前活动页签的滚动容器。 */
+export function scrollActiveViewTo(position: "top" | "bottom", smooth = true): boolean {
+    const scroller = findActiveScrollContainer();
+    if (!scroller) return false;
+    const start = scroller.scrollTop;
+    const targetOf = () => position === "top" ? 0 : Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const target = position === "top" ? 0 : Math.max(0, scroller.scrollHeight);
+    try {
+        scroller.scrollTo({top: target, behavior: smooth ? "smooth" : "auto"});
+    } catch {
+        scroller.scrollTop = target;
+    }
+    const settle = () => {
+        if (!scroller.isConnected) return;
+        const want = targetOf();
+        if (Math.abs(scroller.scrollTop - want) > 2) scroller.scrollTop = want;
+    };
+    if (!smooth) {
+        settle();
+        return true;
+    }
+    // 窗口/虚拟桌面不可见时浏览器可能不执行平滑滚动动画：
+    // 120ms 内完全没有移动就直接直达目标；800ms 后再兜底一次最终落点（长文档/动态高度）。
+    setTimeout(() => {
+        if (!scroller.isConnected) return;
+        if (Math.abs(scroller.scrollTop - start) <= 1) settle();
+    }, 120);
+    setTimeout(settle, 800);
+    return true;
+}
