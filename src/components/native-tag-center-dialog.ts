@@ -10,6 +10,8 @@ import {
     listDocsForNativeTag,
     renameNativeTag,
     openOrCreateNativeTagPage,
+    syncNativeTagPage,
+    createNativeNoteWithTag,
     normalizeTag,
     searchNativeDocs,
     type NativeTagDoc,
@@ -24,8 +26,22 @@ interface TagMeta {
     group?: string;
 }
 
+interface TagGroupRule {
+    name: string;
+    color?: string;
+    patterns: string[];
+}
+
+interface TagPageSettings {
+    pageFolder?: string;
+    newNoteFolder?: string;
+    autoRefresh?: boolean;
+}
+
 interface MetaStore {
     tags: Record<string, TagMeta>;
+    groupRules?: TagGroupRule[];
+    settings?: TagPageSettings;
 }
 
 const TAG_COLORS = [
@@ -39,7 +55,110 @@ function escapeHTML(s: string): string {
 
 function normalizeMeta(raw: any): MetaStore {
     const tags = raw && typeof raw === "object" && raw.tags && typeof raw.tags === "object" ? raw.tags : {};
-    return {tags};
+    const out: MetaStore = {tags};
+    if (Array.isArray(raw?.groupRules)) {
+        const rules: TagGroupRule[] = [];
+        for (const r of raw.groupRules) {
+            if (!r || typeof r !== "object") continue;
+            const name = String(r.name || "").trim();
+            const patterns = Array.isArray(r.patterns)
+                ? r.patterns.map((p: any) => String(p || "").trim()).filter(Boolean)
+                : String(r.patterns || "").split(/[,，]/).map(s => s.trim()).filter(Boolean);
+            if (!name || !patterns.length) continue;
+            const color = typeof r.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(r.color.trim()) ? r.color.trim() : undefined;
+            rules.push({name, color, patterns});
+        }
+        if (rules.length) out.groupRules = rules;
+    }
+    if (raw?.settings && typeof raw.settings === "object") {
+        const settings: TagPageSettings = {};
+        if (typeof raw.settings.pageFolder === "string" && raw.settings.pageFolder.trim()) settings.pageFolder = raw.settings.pageFolder.trim();
+        if (typeof raw.settings.newNoteFolder === "string" && raw.settings.newNoteFolder.trim()) settings.newNoteFolder = raw.settings.newNoteFolder.trim();
+        if (typeof raw.settings.autoRefresh === "boolean") settings.autoRefresh = raw.settings.autoRefresh;
+        if (Object.keys(settings).length) out.settings = settings;
+    }
+    return out;
+}
+
+function tagPatternRegex(pattern: string): RegExp | null {
+    const p = pattern.trim();
+    if (!p) return null;
+    if (p.length > 2 && p.startsWith("/") && p.endsWith("/")) {
+        try { return new RegExp(p.slice(1, -1)); } catch { return null; }
+    }
+    const escaped = p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+    try { return new RegExp(`^${escaped}$`); } catch { return null; }
+}
+
+function matchesTagPattern(tag: string, pattern: string): boolean {
+    const p = pattern.trim();
+    if (!p) return false;
+    const re = tagPatternRegex(p);
+    if (!re) return false;
+    if (re.test(tag)) return true;
+    // 纯名称规则同时匹配其子标签：project → project、project/子标签
+    if (!p.includes("*") && !(p.length > 2 && p.startsWith("/") && p.endsWith("/")) && tag.startsWith(`${p}/`)) return true;
+    return false;
+}
+
+function resolveTagMeta(tag: string, meta: MetaStore): {color: string; group: string; own: TagMeta} {
+    const own = meta.tags[tag] || {};
+    let group = own.group || "";
+    let color = own.color || "";
+    for (const rule of meta.groupRules || []) {
+        if (!rule.patterns.some(p => matchesTagPattern(tag, p))) continue;
+        if (!group) group = rule.name;
+        if (!color && rule.color) color = rule.color;
+        if (group && color) break;
+    }
+    return {color: color || TAG_COLORS[0], group, own};
+}
+
+function formatGroupRulesText(rules: TagGroupRule[]): string {
+    return rules.map(r => `${r.name} | ${r.color || ""} | ${r.patterns.join(", ")}`).join("\n");
+}
+
+function parseGroupRulesText(text: string): TagGroupRule[] {
+    const rules: TagGroupRule[] = [];
+    for (const rawLine of String(text || "").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("//")) continue;
+        const parts = line.split(/\s*[|｜]\s*/);
+        let name = "";
+        let color = "";
+        let patternText = "";
+        if (parts.length >= 3) {
+            name = parts[0].trim();
+            color = parts[1].trim();
+            patternText = parts.slice(2).join(",");
+        } else if (parts.length === 2) {
+            if (/^#[0-9a-fA-F]{3,8}$/.test(parts[1].trim())) {
+                name = parts[0].trim();
+                color = parts[1].trim();
+            } else {
+                name = parts[0].trim();
+                patternText = parts[1];
+            }
+        } else {
+            const m = /^(\S+)\s+(.*)$/.exec(line);
+            if (!m) continue;
+            name = m[1];
+            patternText = m[2];
+        }
+        if (!name) continue;
+        if (color && !/^#[0-9a-fA-F]{3,8}$/.test(color)) {
+            throw new Error(`分组「${name}」的颜色格式无效：${color}（应为 #RRGGBB，可留空）`);
+        }
+        const patterns = patternText.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+        if (!patterns.length) continue;
+        for (const p of patterns) {
+            if (p.length > 2 && p.startsWith("/") && p.endsWith("/")) {
+                try { new RegExp(p.slice(1, -1)); } catch { throw new Error(`分组「${name}」的正则表达式无效：${p}`); }
+            }
+        }
+        rules.push({name, color: color || undefined, patterns});
+    }
+    return rules;
 }
 
 function openTagPage(docId: string): void {
@@ -321,6 +440,7 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
                 <button class="b3-button b3-button--outline" data-act="refresh">刷新</button>
                 <button class="b3-button b3-button--outline" data-act="quick-tag">快速打标签</button>
                 <button class="b3-button b3-button--outline" data-act="new-page">新建/打开标签页</button>
+                <button class="b3-button b3-button--outline" data-act="rules" title="通配符/正则标签分组规则与标签页目录设置">分组规则</button>
             </div>
             <div class="syfe-nativetag__status" data-role="status"></div>
             <div class="syfe-nativetag__list" data-role="list"></div>
@@ -340,43 +460,48 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
     };
 
     const renderGroupOptions = () => {
-        const groups = Array.from(new Set(Object.values(meta.tags).map(m => m.group).filter(Boolean))) as string[];
+        const groups = new Set<string>();
+        for (const m of Object.values(meta.tags)) if (m.group) groups.add(m.group);
+        for (const r of meta.groupRules || []) if (r.name) groups.add(r.name);
+        const groupList = Array.from(groups);
         const current = groupFilter;
-        groupEl.innerHTML = `<option value="">全部分组</option>` + groups.map(g =>
+        groupEl.innerHTML = `<option value="">全部分组</option>` + groupList.map(g =>
             `<option value="${escapeHTML(g)}"${g === current ? " selected" : ""}>${escapeHTML(g)}</option>`).join("");
-        if (current && !groups.includes(current)) groupFilter = "";
+        if (current && !groupList.includes(current)) groupFilter = "";
     };
 
     const renderList = () => {
         const kw = query.trim().toLowerCase();
         const filtered = stats.filter(s => {
             if (kw && !s.name.toLowerCase().includes(kw)) return false;
-            const g = meta.tags[s.name]?.group || "";
-            if (groupFilter && g !== groupFilter) return false;
+            const m = resolveTagMeta(s.name, meta);
+            if (groupFilter && m.group !== groupFilter) return false;
             return true;
         });
-        statusEl.textContent = busy ? "处理中…" : `共 ${stats.length} 个原生标签，当前显示 ${filtered.length} 个`;
+        statusEl.textContent = busy ? "处理中…" : `共 ${stats.length} 个原生标签，当前显示 ${filtered.length} 个${meta.groupRules?.length ? ` · ${meta.groupRules.length} 条分组规则` : ""}`;
         if (!filtered.length) {
             listEl.innerHTML = `<div class="syfe-nativetag__empty">${stats.length ? "没有匹配的标签" : "工作区里还没有原生 #标签#；可在文档正文输入 #标签# 或在文档标签面板添加"}</div>`;
             return;
         }
         const ordered = sortTagTree(filtered);
         listEl.innerHTML = ordered.map(s => {
-            const m = meta.tags[s.name] || {};
-            const color = m.color || TAG_COLORS[0];
+            const m = resolveTagMeta(s.name, meta);
+            const color = m.color;
             const depth = (s.name.match(/\//g) || []).length;
             const indent = depth > 0 ? ` style="padding-left:${depth * 18}px;"` : "";
+            const ruleMatched = !m.own.group && !m.own.color && (m.group || m.color !== TAG_COLORS[0]);
             return `<div class="syfe-nativetag__row" data-tag="${escapeHTML(s.name)}" data-depth="${depth}"${indent}>
                 <span class="syfe-nativetag__dot" style="background:${escapeHTML(color)}"></span>
                 <button class="syfe-nativetag__name" data-act="open-page" title="打开/创建标签页">${depth > 0 ? "↳ " : ""}#${escapeHTML(s.name)}</button>
                 <span class="syfe-nativetag__count" title="${s.count} 次引用 / ${s.docCount} 篇文档">${s.docCount} 篇</span>
-                ${m.group ? `<span class="syfe-nativetag__group">${escapeHTML(m.group)}</span>` : ""}
+                ${m.group ? `<span class="syfe-nativetag__group"${ruleMatched ? ` title="由分组规则匹配"` : ""}>${escapeHTML(m.group)}</span>` : ""}
                 <span class="fn__flex-1"></span>
                 <span class="syfe-nativetag__act" data-act="docs" title="查看关联文档">文档</span>
                 <span class="syfe-nativetag__act" data-act="rename" title="重命名标签">重命名</span>
                 <span class="syfe-nativetag__act" data-act="merge" title="合并到另一个标签">合并</span>
                 <input class="syfe-nativetag__color" type="color" data-act="color" value="${escapeHTML(color)}" title="标签颜色" />
                 <span class="syfe-nativetag__act" data-act="group" title="设置分组">分组</span>
+                <span class="syfe-nativetag__act" data-act="sync-page" title="刷新标签页关联文档">同步</span>
             </div>`;
         }).join("");
     };
@@ -398,7 +523,14 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
 
     const doOpenPage = async (tag: string) => {
         try {
-            const docId = await openOrCreateNativeTagPage(tag);
+            const folder = meta.settings?.pageFolder || undefined;
+            let docId = "";
+            if (meta.settings?.autoRefresh) {
+                const res = await syncNativeTagPage(tag, {folder});
+                docId = res.docId;
+            } else {
+                docId = await openOrCreateNativeTagPage(tag, {folder});
+            }
             openTagPage(docId);
             showMessage(`已打开标签页 #${tag}`, 2000, "info");
             dialog.destroy();
@@ -408,12 +540,97 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
         }
     };
 
+    const doSyncPage = async (tag: string) => {
+        busy = true;
+        renderList();
+        try {
+            const res = await syncNativeTagPage(tag, {folder: meta.settings?.pageFolder || undefined});
+            if (res.created) showMessage(`已为 #${tag} 新建并同步标签页（${res.docs.length} 篇关联文档）`, 2800, "info");
+            else if (res.changed) showMessage(`已刷新 #${tag} 标签页（${res.docs.length} 篇关联文档）`, 2600, "info");
+            else showMessage(`#${tag} 标签页关联文档已是最新（${res.docs.length} 篇）`, 2400, "info");
+            onChanged?.();
+        } catch (e) {
+            showMessage(`刷新标签页失败：${(e as Error)?.message || e}`, 5000, "error");
+        } finally {
+            busy = false;
+            renderList();
+        }
+    };
+
+    const doNewNote = async (tag: string) => {
+        try {
+            const docId = await createNativeNoteWithTag(tag, {folder: meta.settings?.newNoteFolder || undefined});
+            openTagPage(docId);
+            showMessage(`已新建笔记并添加标签 #${tag}`, 2600, "info");
+            onChanged?.();
+        } catch (e) {
+            showMessage(`新建带标签笔记失败：${(e as Error)?.message || e}`, 5000, "error");
+        }
+    };
+
+    const openRulesDialog = () => {
+        const rulesText = formatGroupRulesText(meta.groupRules || []);
+        const d = new Dialog({
+            title: "标签分组规则与标签页目录",
+            width: "580px",
+            content: `<div class="b3-dialog__content">
+                <div class="b3-form__label" style="display:block;margin-bottom:4px;">分组规则（每行一条：组名 | 颜色(可空) | 模式1, 模式2）</div>
+                <textarea class="b3-text-field fn__block" data-role="rules" spellcheck="false" style="height:150px;font-family:var(--b3-font-family-code);resize:vertical;" placeholder="project | #3498db | project, work/*&#10;daily |  | /^daily\\//">${escapeHTML(rulesText)}</textarea>
+                <div class="syfe-quicktag__hint">模式支持精确标签（同时匹配其子标签）、通配符 <code>work/*</code> 与正则 <code>/^daily\\//</code>；单个标签手动设置的颜色/分组优先于规则。示例：project | #3498db | project, work/*</div>
+                <div class="b3-form__label" style="display:block;margin:10px 0 4px;">标签页目录（留空使用默认 /标签页）</div>
+                <input class="b3-text-field fn__block" data-role="page-folder" value="${escapeHTML(meta.settings?.pageFolder || "")}" placeholder="/标签页" />
+                <div class="b3-form__label" style="display:block;margin:10px 0 4px;">「新建带此标签的笔记」存放目录（留空使用默认 /笔记）</div>
+                <input class="b3-text-field fn__block" data-role="note-folder" value="${escapeHTML(meta.settings?.newNoteFolder || "")}" placeholder="/笔记" />
+                <label style="display:flex;align-items:center;gap:6px;margin-top:12px;font-size:13px;">
+                    <input type="checkbox" data-role="auto-refresh"${meta.settings?.autoRefresh ? " checked" : ""} /> 打开已有标签页前自动刷新关联文档列表
+                </label>
+                <div class="syfe-quicktag__hint">刷新/同步只更新「关联文档」标记区内的引用列表，不会改动你在标签页里写的其他正文。</div>
+            </div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
+                <button class="b3-button" data-act="save">保存</button>
+            </div>`,
+        });
+        const rootEl = d.element;
+        rootEl.addEventListener("click", (ev) => {
+            const act = (ev.target as HTMLElement).dataset.act;
+            if (act === "cancel") { d.destroy(); return; }
+            if (act !== "save") return;
+            const rulesEl = rootEl.querySelector('[data-role="rules"]') as HTMLTextAreaElement;
+            let rules: TagGroupRule[];
+            try {
+                rules = parseGroupRulesText(rulesEl.value);
+            } catch (e) {
+                showMessage((e as Error)?.message || String(e), 4000, "error");
+                return;
+            }
+            const pageFolder = (rootEl.querySelector('[data-role="page-folder"]') as HTMLInputElement).value.trim();
+            const noteFolder = (rootEl.querySelector('[data-role="note-folder"]') as HTMLInputElement).value.trim();
+            const autoRefresh = (rootEl.querySelector('[data-role="auto-refresh"]') as HTMLInputElement).checked;
+            if (rules.length) meta.groupRules = rules; else delete meta.groupRules;
+            const settings: TagPageSettings = {};
+            if (pageFolder) settings.pageFolder = pageFolder;
+            if (noteFolder) settings.newNoteFolder = noteFolder;
+            if (autoRefresh) settings.autoRefresh = true;
+            if (Object.keys(settings).length) meta.settings = settings; else delete meta.settings;
+            void saveMeta().then(() => {
+                renderGroupOptions();
+                renderList();
+                showMessage(`已保存 ${rules.length} 条分组规则`, 2400, "info");
+                d.destroy();
+            });
+        });
+    };
+
     const showDocs = async (tag: string) => {
         detailEl.style.display = "";
+        detailEl.dataset.tag = tag;
         detailEl.innerHTML = `<div class="syfe-nativetag__detailhead">#${escapeHTML(tag)} 关联文档</div><div class="syfe-nativetag__emptylines">加载中…</div>`;
         try {
             const docs = await listDocsForNativeTag(tag);
             detailEl.innerHTML = `<div class="syfe-nativetag__detailhead">#${escapeHTML(tag)} 关联文档（${docs.length}）
+                <button class="b3-button b3-button--text" data-act="sync-page" data-tag="${escapeHTML(tag)}" title="刷新标签页中的关联文档列表">刷新标签页</button>
+                <button class="b3-button b3-button--text" data-act="new-note" data-tag="${escapeHTML(tag)}" title="新建一篇带此标签的笔记并打开">新建带此标签的笔记</button>
                 <button class="b3-button b3-button--text" data-act="close-detail">关闭</button></div>
                 ${docs.length ? docs.map(d => `<button class="syfe-nativetag__doc" data-act="open-doc" data-id="${escapeHTML(d.rootId)}" title="${escapeHTML(d.hpath || "")}">${escapeHTML(d.title)}</button>`).join("")
                     : `<div class="syfe-nativetag__empty">该标签匹配到的文档块不在 blocks 表中，可能刚写入尚未落库，请稍后刷新</div>`}`;
@@ -424,8 +641,10 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
 
     dialog.element.addEventListener("click", (ev) => {
         const t = ev.target as HTMLElement;
-        const act = t.dataset.act;
+        const actEl = t.closest("[data-act]") as HTMLElement | null;
+        const act = actEl?.getAttribute("data-act") || t.dataset.act || "";
         if (act === "refresh") { void load(); return; }
+        if (act === "rules") { openRulesDialog(); return; }
         if (act === "quick-tag") {
             openQuickTagDialog(plugin, () => { onChanged?.(); void load(); });
             return;
@@ -440,7 +659,18 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
         }
         if (act === "close-detail") { detailEl.style.display = "none"; return; }
         if (act === "open-doc") {
-            if (t.dataset.id) openTagPage(t.dataset.id);
+            const id = actEl?.dataset.id || t.dataset.id;
+            if (id) openTagPage(id);
+            return;
+        }
+        if (act === "sync-page") {
+            const tag = actEl?.dataset.tag || t.closest("[data-tag]")?.getAttribute("data-tag") || "";
+            if (tag) void doSyncPage(tag);
+            return;
+        }
+        if (act === "new-note") {
+            const tag = actEl?.dataset.tag || t.closest("[data-tag]")?.getAttribute("data-tag") || "";
+            if (tag) void doNewNote(tag);
             return;
         }
         const row = t.closest("[data-tag]") as HTMLElement | null;
@@ -483,7 +713,8 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
             return;
         }
         if (act === "group") {
-            promptInput(`设置 #${tag} 分组`, "分组名（留空清除）", meta.tags[tag]?.group || "", (value) => {
+            const initialGroup = meta.tags[tag]?.group || resolveTagMeta(tag, meta).group || "";
+            promptInput(`设置 #${tag} 分组`, "分组名（留空清除显式分组；分组规则仍会生效）", initialGroup, (value) => {
                 const next = value.trim();
                 if (!meta.tags[tag]) meta.tags[tag] = {};
                 if (next) meta.tags[tag].group = next;

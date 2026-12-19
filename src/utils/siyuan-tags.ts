@@ -284,24 +284,16 @@ function safeDocTitle(tag: string): string {
     return `标签页 · #${tag}#`.replace(/[\\/:*?"<>|#]/g, "_");
 }
 
-// 打开或创建该标签的思源标签页（一篇真实文档：列出关联文档引用 + 留白给用户写整理）
-export async function openOrCreateNativeTagPage(tag: string): Promise<string> {
-    const name = normalizeTag(tag);
-    if (!name) throw new Error("标签名为空");
-    const title = safeDocTitle(name);
-    const found = await querySQL(
-        `SELECT id FROM blocks WHERE type = 'd' AND content = '${esc(title)}' LIMIT 1`);
-    if (Array.isArray(found) && found[0]?.id) return String(found[0].id);
+export const TAG_PAGE_DOCS_START = "<!-- syfe:tag-docs:start -->";
+export const TAG_PAGE_DOCS_END = "<!-- syfe:tag-docs:end -->";
 
-    const docs = await listDocsForNativeTag(name);
-    const lines: string[] = [
-        `# ${title}`,
-        "",
-        `> 由虚拟文档树按原生标签 #${name}# 自动创建；点击下方文档引用可跳转。`,
-        "",
-        "## 关联文档",
-        "",
-    ];
+function normalizeTagPageFolder(raw?: string): string {
+    const s = String(raw || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    return s ? `/${s}` : "/标签页";
+}
+
+function buildTagDocsBlock(docs: NativeTagDoc[]): string {
+    const lines: string[] = [TAG_PAGE_DOCS_START];
     if (docs.length) {
         for (const d of docs) {
             lines.push(`- ((${d.rootId} "${(d.title || "").replace(/"/g, "'")}"))`);
@@ -309,21 +301,203 @@ export async function openOrCreateNativeTagPage(tag: string): Promise<string> {
     } else {
         lines.push("- （暂无关联文档）");
     }
-    lines.push("", "## 笔记与整理", "", "");
+    lines.push(TAG_PAGE_DOCS_END);
+    return lines.join("\n");
+}
+
+async function findNativeTagPageId(tag: string): Promise<string> {
+    const title = safeDocTitle(tag);
+    const found = await querySQL(
+        `SELECT id FROM blocks WHERE type = 'd' AND content = '${esc(title)}' LIMIT 1`);
+    return Array.isArray(found) && found[0]?.id ? String(found[0].id) : "";
+}
+
+export interface TagPageOptions {
+    /** 标签页存放目录，默认 /标签页 */
+    folder?: string;
+}
+
+/** 打开或创建该标签的思源标签页（一篇真实文档：列出关联文档引用 + 留白给用户写整理） */
+export async function openOrCreateNativeTagPage(tag: string, opts?: TagPageOptions): Promise<string> {
+    const name = normalizeTag(tag);
+    if (!name) throw new Error("标签名为空");
+    const title = safeDocTitle(name);
+    const existing = await findNativeTagPageId(name);
+    if (existing) return existing;
+
+    const docs = await listDocsForNativeTag(name);
+    const lines: string[] = [
+        `> 由虚拟文档树按原生标签「${name}」自动创建；点击下方文档引用可跳转。`,
+        "",
+        "## 关联文档",
+        "",
+        buildTagDocsBlock(docs),
+        "",
+        "## 笔记与整理",
+        "",
+        "",
+    ];
     const markdown = lines.join("\n");
 
     const nb: any = await post("/api/notebook/lsNotebooks", {});
     const notebooks = Array.isArray(nb?.notebooks) ? nb.notebooks : [];
     const opened = notebooks.find((n: any) => !n.closed) || notebooks[0];
     if (!opened?.id) throw new Error("没有可用笔记本，无法创建标签页");
+    const folder = normalizeTagPageFolder(opts?.folder);
     const created: any = await post("/api/filetree/createDocWithMd", {
         notebook: opened.id,
-        path: `/标签页/${title}`,
+        path: `${folder}/${title}`,
         markdown,
         listDocTree: true,
     });
     const docId = String(created || "");
     if (!docId) throw new Error("创建标签页失败");
+    return docId;
+}
+
+export interface SysTagPageResult {
+    docId: string;
+    docs: NativeTagDoc[];
+    changed: boolean;
+    created: boolean;
+}
+
+function buildTagDocsListMarkdown(docs: NativeTagDoc[]): string {
+    const lines: string[] = [];
+    if (docs.length) {
+        for (const d of docs) {
+            lines.push(`- ((${d.rootId} "${(d.title || "").replace(/"/g, "'")}"))`);
+        }
+    } else {
+        lines.push("- （暂无关联文档）");
+    }
+    return lines.join("\n");
+}
+
+/** 只更新标签页文档中的「关联文档」列表块，保留用户其余正文；返回是否有改动 */
+async function updateTagDocsBlocks(docId: string, docs: NativeTagDoc[]): Promise<boolean> {
+    const children: any = await post("/api/block/getChildBlocks", {id: docId});
+    if (!Array.isArray(children) || !children.length) {
+        // 空文档直接追加完整段落
+        await post("/api/block/appendBlock", {
+            parentID: docId,
+            dataType: "markdown",
+            data: `## 关联文档\n\n${TAG_PAGE_DOCS_START}\n\n${buildTagDocsListMarkdown(docs)}\n\n${TAG_PAGE_DOCS_END}`,
+        });
+        return true;
+    }
+    const mdOf = (b: any): string => String(b?.markdown || "");
+    const listMd = buildTagDocsListMarkdown(docs);
+    const findIdx = (pred: (b: any) => boolean): number => children.findIndex(pred);
+    const startIdx = findIdx(b => mdOf(b).includes(TAG_PAGE_DOCS_START));
+    const endIdx = findIdx(b => mdOf(b).includes(TAG_PAGE_DOCS_END));
+
+    const replaceListInRange = async (range: any[], previousID: string): Promise<boolean> => {
+        const listBlocks = range.filter((b: any) => b?.type === "l");
+        if (listBlocks.length) {
+            let changed = false;
+            const first = listBlocks[0];
+            if (mdOf(first).trim() !== listMd.trim()) {
+                await post("/api/block/updateBlock", {id: first.id, dataType: "markdown", data: listMd});
+                changed = true;
+            }
+            for (const extra of listBlocks.slice(1)) {
+                await post("/api/block/deleteBlock", {id: extra.id});
+                changed = true;
+            }
+            return changed;
+        }
+        await post("/api/block/insertBlock", {dataType: "markdown", data: listMd, previousID});
+        return true;
+    };
+
+    // 1) 有成对标记：只替换两个标记之间的列表块
+    if (startIdx >= 0 && endIdx >= 0) {
+        if (startIdx === endIdx) {
+            const b = children[startIdx];
+            const md = mdOf(b);
+            const sPos = md.indexOf(TAG_PAGE_DOCS_START);
+            const ePos = md.indexOf(TAG_PAGE_DOCS_END, sPos + TAG_PAGE_DOCS_START.length);
+            if (sPos >= 0 && ePos >= 0) {
+                const nextMd = `${md.slice(0, sPos)}${TAG_PAGE_DOCS_START}\n\n${listMd}\n\n${TAG_PAGE_DOCS_END}${md.slice(ePos + TAG_PAGE_DOCS_END.length)}`;
+                if (nextMd !== md) {
+                    await post("/api/block/updateBlock", {id: b.id, dataType: "markdown", data: nextMd});
+                    return true;
+                }
+                return false;
+            }
+        }
+        if (endIdx > startIdx) {
+            return replaceListInRange(children.slice(startIdx + 1, endIdx), children[startIdx].id);
+        }
+        // 标记顺序异常：退回到只替换标记区后的第一个列表块，避免破坏文档
+        return replaceListInRange(children.slice(startIdx + 1, endIdx > 0 ? endIdx : children.length), children[startIdx].id);
+    }
+
+    // 2) 兼容旧版无标记标签页：定位「## 关联文档」标题后的列表块
+    const headingIdx = children.findIndex(b => {
+        const md = mdOf(b).trim();
+        if (/^#{2,6}\s*关联文档\s*$/.test(md)) return true;
+        return b?.type === "h" && String(b?.content || "").trim() === "关联文档";
+    });
+    if (headingIdx >= 0) {
+        let stop = headingIdx + 1;
+        while (stop < children.length) {
+            const md = mdOf(children[stop]).trim();
+            const isHeading = children[stop]?.type === "h" || /^#{1,6}\s+/.test(md);
+            if (isHeading) break;
+            stop++;
+        }
+        return replaceListInRange(children.slice(headingIdx + 1, stop), children[headingIdx].id);
+    }
+
+    // 3) 完全没有关联文档区：追加在文末
+    const last = children[children.length - 1];
+    await post("/api/block/insertBlock", {
+        dataType: "markdown",
+        previousID: last.id,
+        data: `## 关联文档\n\n${TAG_PAGE_DOCS_START}\n\n${listMd}\n\n${TAG_PAGE_DOCS_END}`,
+    });
+    return true;
+}
+
+/** 读取标签页文档块结构，用最新关联文档列表替换文档标记区/「关联文档」列表，用户自己的正文保持不变 */
+export async function syncNativeTagPage(tag: string, opts?: TagPageOptions): Promise<SysTagPageResult> {
+    const name = normalizeTag(tag);
+    if (!name) throw new Error("标签名为空");
+    let docId = await findNativeTagPageId(name);
+    if (!docId) {
+        docId = await openOrCreateNativeTagPage(name, opts);
+        const docs0 = (await listDocsForNativeTag(name)).filter(d => d.rootId !== docId);
+        return {docId, docs: docs0, changed: false, created: true};
+    }
+    const docs = (await listDocsForNativeTag(name)).filter(d => d.rootId !== docId);
+    const changed = await updateTagDocsBlocks(docId, docs);
+    return {docId, docs, changed, created: false};
+}
+
+/** 新建一篇带指定原生标签的笔记文档并返回其块 id */
+export async function createNativeNoteWithTag(tag: string, opts?: {folder?: string; title?: string}): Promise<string> {
+    const name = normalizeTag(tag);
+    if (!name) throw new Error("标签名为空");
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    const baseTitle = (opts?.title || `未命名笔记 ${stamp}`).replace(/[\\/:*?"<>|]/g, "_").trim() || `未命名笔记 ${stamp}`;
+    const nb: any = await post("/api/notebook/lsNotebooks", {});
+    const notebooks = Array.isArray(nb?.notebooks) ? nb.notebooks : [];
+    const opened = notebooks.find((n: any) => !n.closed) || notebooks[0];
+    if (!opened?.id) throw new Error("没有可用笔记本，无法新建笔记");
+    const folder = opts?.folder ? normalizeTagPageFolder(opts.folder) : "/笔记";
+    const markdown = `#${name}#\n\n`;
+    const created: any = await post("/api/filetree/createDocWithMd", {
+        notebook: opened.id,
+        path: `${folder}/${baseTitle}`,
+        markdown,
+        listDocTree: true,
+    });
+    const docId = String(created || "");
+    if (!docId) throw new Error("新建笔记失败");
     return docId;
 }
 
