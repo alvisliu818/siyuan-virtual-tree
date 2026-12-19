@@ -245,7 +245,7 @@ import {createOnlyOfficeSettingsForm, openOnlyOfficeSettingsDialog} from "./comp
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {initCssSnippets, openCssSnippetsDialog, openCssSnippetSwitcher, createCssSnippet} from "./extensions/css-snippets";
 import {getLastCssEditorApi} from "./utils/css-editor";
-import {initTemplates, openTemplatesDialog, renderTemplateForQuickAdd} from "./extensions/templates";
+import {initTemplates, openTemplatesDialog, renderTemplateForQuickAdd, replaceTemplatesInActiveFile, jumpToNextCursorLocation, createNoteFromTemplateInteractive} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
 import {
@@ -2008,6 +2008,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openTemplates",
             hotkey: "",
             callback: () => void openTemplatesDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "templaterReplaceInFile",
+            hotkey: "",
+            callback: () => void replaceTemplatesInActiveFile(this as any),
+        });
+        this.addCommand({
+            langKey: "templaterJumpCursor",
+            hotkey: "",
+            callback: () => void jumpToNextCursorLocation(this as any),
+        });
+        this.addCommand({
+            langKey: "templaterCreateFromTemplate",
+            hotkey: "",
+            callback: () => void createNoteFromTemplateInteractive(this as any),
         });
         this.addCommand({
             langKey: "openSpacedRepetition",

@@ -116,8 +116,10 @@ export interface MarkdownTabInstance {
     _applyFileRef?: (ref: FileRef) => void;
     // 剪贴板增强(阅读态连图复制 / 粘贴图片落盘)
     _clipboard?: MdClipboardHandle;
-    // 外部(媒体页签 Shift+K 打时间戳)把 Markdown 片段插入光标处；第二个参数是模板光标落点偏移
-    _insertMarkdown?: (md: string, cursorOffset?: number) => boolean;
+    // 外部(媒体页签 Shift+K 打时间戳)把 Markdown 片段插入光标处；第二个参数是模板光标落点偏移，第三个是多个模板光标偏移
+    _insertMarkdown?: (md: string, cursorOffset?: number, cursorOffsets?: number[]) => boolean;
+    /** 在当前笔记的模板多光标位置之间循环跳转（Templater jump-to-next-cursor-location） */
+    _jumpTemplateCursor?: () => boolean;
     // 外部(Shell 命令输出到当前笔记顶部/底部)整篇替换；结构化编辑面不支持时返回 false
     _replaceMarkdown?: (md: string) => boolean;
     // 配置加载完成后按当前配置重进当前模式(布局恢复时序补偿;引擎没挂错是 no-op)
@@ -899,11 +901,18 @@ export function insertMarkdownIntoVisibleTab(
     md: string,
 ): boolean {
     const TPL_CURSOR_MARKER = "\uE000SYFE_CURSOR\uE000";
-    const markerIdx = md.indexOf(TPL_CURSOR_MARKER);
-    const cleanMd = md.split(TPL_CURSOR_MARKER).join("");
-    const cursorOffset = markerIdx >= 0
-        ? md.slice(0, markerIdx).split(TPL_CURSOR_MARKER).join("").length
-        : undefined;
+    // 支持多个 tp.file.cursor() 标记：正文移除全部标记，同时记录每个标记在正文里的偏移
+    const parts = md.split(TPL_CURSOR_MARKER);
+    const cleanMd = parts.join("");
+    const cursorOffsets: number[] = [];
+    if (parts.length > 1) {
+        let acc = 0;
+        for (let i = 0; i < parts.length - 1; i++) {
+            acc += parts[i].length;
+            cursorOffsets.push(acc);
+        }
+    }
+    const cursorOffset = cursorOffsets.length ? cursorOffsets[0] : undefined;
     const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
     for (const inst of opened as MarkdownTabInstance[]) {
         const el = inst?.element;
@@ -911,10 +920,27 @@ export function insertMarkdownIntoVisibleTab(
         try {
             const ok = cursorOffset === undefined
                 ? inst._insertMarkdown?.(cleanMd)
-                : inst._insertMarkdown?.(cleanMd, cursorOffset);
+                : inst._insertMarkdown?.(cleanMd, cursorOffset, cursorOffsets);
             if (ok) return true;
         } catch {
             // 单个页签插入失败,继续尝试下一个可见页签
+        }
+    }
+    return false;
+}
+
+/** 在当前可见 Markdown 页签的模板光标位之间循环跳转（Templater jump-to-next-cursor-location）。 */
+export function jumpToNextTemplateCursor(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+): boolean {
+    const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
+    for (const inst of opened as MarkdownTabInstance[]) {
+        const el = inst?.element;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        try {
+            if (inst._jumpTemplateCursor?.()) return true;
+        } catch {
+            // 当前页签不支持时继续尝试下一个可见页签
         }
     }
     return false;
@@ -2223,15 +2249,18 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             // 阅读 / 实时预览态:Vditor 自带的 copy 只写 Markdown、text/html 置空,
             // 图片跟不过去 —— md-clipboard 在 capture 阶段接管,补写内联了 data URI 的富文本。
             // 光标处插入 Markdown(live → vditor,source → Monaco);reading 只读返回 false
-            const insertMd = (md: string, cursorOffset?: number): boolean => {
+            const insertMd = (md: string, cursorOffset?: number, cursorOffsets?: number[]): boolean => {
                 // 结构化内核编辑面:插到光标处
                 if (self._mode === "live" && self._structured) {
                     return typeof cursorOffset === "number"
                         ? (self._structured as any).insertAtCursor(md, cursorOffset)
                         : self._structured.insertAtCursor(md);
                 }
-                // CM6 编辑面:直接插到光标处
+                // CM6 编辑面:直接插到光标处；带多个模板光标偏移时走多光标记录路径
                 if (self._mode === "live" && self._cm6) {
+                    if (Array.isArray(cursorOffsets) && cursorOffsets.length > 0 && typeof (self._cm6 as any).insertTemplateAtCursor === "function") {
+                        return (self._cm6 as any).insertTemplateAtCursor(md, cursorOffsets);
+                    }
                     return self._cm6.insertAtCursor(md, cursorOffset);
                 }
                 if (self._mode === "live" && self._vditor) {
@@ -2269,12 +2298,22 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 return false;
             };
             // 供外部(媒体页签 Shift+K 打时间戳)调用:插入 + 打脏标记 + 刷新面包屑
-            self._insertMarkdown = (md: string, cursorOffset?: number) => {
-                if (!insertMd(md, cursorOffset)) return false;
+            self._insertMarkdown = (md: string, cursorOffset?: number, cursorOffsets?: number[]) => {
+                if (!insertMd(md, cursorOffset, cursorOffsets)) return false;
                 markDirty(path, true);
                 updateDirtyUI(true);
                 self._hcrumbsHandle?.refresh();
                 return true;
+            };
+            self._jumpTemplateCursor = () => {
+                try {
+                    if (self._mode === "live" && self._cm6 && typeof (self._cm6 as any).jumpTemplateCursor === "function") {
+                        return !!(self._cm6 as any).jumpTemplateCursor();
+                    }
+                } catch {
+                    // ignore
+                }
+                return false;
             };
             // 整篇替换：仅阅读/结构化编辑面之外的模式可靠；结构化块的 schema 不接受裸文本整篇替换。
             self._replaceMarkdown = (md: string): boolean => {

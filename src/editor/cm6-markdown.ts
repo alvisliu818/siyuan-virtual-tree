@@ -174,6 +174,10 @@ export interface Cm6MarkdownHandle {
     getCaret(): {text: string; line: number; column: number; offset: number};
     /** 插入 Markdown 到光标处(媒体页签时间戳 / 图片粘贴落盘)；cursorOffset 指定插入后光标落点(模板光标) */
     insertAtCursor(md: string, cursorOffset?: number): boolean;
+    /** 插入含多个 tp.file.cursor() 标记的模板：正文去掉标记后插入，记录所有绝对光标位供 jumpTemplateCursor 循环跳转 */
+    insertTemplateAtCursor?(md: string, cursorOffsets: number[]): boolean;
+    /** 在当前文档的模板光标位之间循环跳转；没有待跳转位置返回 false */
+    jumpTemplateCursor?(): boolean;
     /** 整行替换（任务中心「切换当前行」等命令用）；只读或越界返回 false */
     replaceLine(line: number, text: string): boolean;
     /** 跳到某行并置中(搜索跳转 / ?line= 链接);focus=false 不抢焦点 */
@@ -1344,6 +1348,8 @@ export function createCm6MarkdownEditor(
         // ignore:不影响编辑/阅读功能,后续 requestMeasure 仍会重试
     }
     window.setTimeout(() => view.requestMeasure(), 250);
+    let templateCursorStops: number[] = [];
+    let templateCursorIndex = 0;
 
     return {
         getValue: () => view.state.doc.toString(),
@@ -1380,6 +1386,43 @@ export function createCm6MarkdownEditor(
                     changes: {from: pos, insert: md},
                     selection: {anchor: pos + caret},
                     scrollIntoView: true,
+                });
+                view.focus();
+                return true;
+            } catch {
+                return false;
+            }
+        },
+        insertTemplateAtCursor(md: string, cursorOffsets: number[]): boolean {
+            if (readOnly) return false;
+            try {
+                const sel = view.state.selection.main;
+                const pos = sel.from;
+                const offsets = Array.isArray(cursorOffsets) ? cursorOffsets.slice() : [];
+                const first = offsets.length ? Math.max(0, Math.min(md.length, offsets[0])) : md.length;
+                view.dispatch({
+                    changes: {from: sel.from, to: sel.to, insert: md},
+                    selection: {anchor: pos + first},
+                    scrollIntoView: true,
+                });
+                templateCursorStops = offsets.map(off => pos + Math.max(0, Math.min(md.length, off)));
+                templateCursorIndex = 0;
+                view.focus();
+                return true;
+            } catch {
+                return false;
+            }
+        },
+        jumpTemplateCursor(): boolean {
+            if (!templateCursorStops.length) return false;
+            try {
+                templateCursorIndex = (templateCursorIndex + 1) % templateCursorStops.length;
+                const len = view.state.doc.length;
+                const stop = templateCursorStops[templateCursorIndex];
+                const target = Math.max(0, Math.min(len, stop));
+                view.dispatch({
+                    selection: {anchor: target},
+                    effects: EditorView.scrollIntoView(target, {y: "center"}),
                 });
                 view.focus();
                 return true;

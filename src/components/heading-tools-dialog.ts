@@ -11,6 +11,7 @@ import {
     DEFAULT_SPLIT_OPTIONS,
     buildSplitChildContent,
     buildSplitIndexContent,
+    cleanInheritedFrontmatter,
     expandHeadingLinks,
     extractSection,
     mergeFolderTree,
@@ -27,6 +28,92 @@ import {
 } from "../utils/heading-tools";
 
 type TabKey = "split" | "merge" | "expand";
+
+const HEADING_SETTINGS_KEY = "heading-tools.json";
+
+/** 与 Obsidian heading-tools 设置页对齐的持久化默认值（拆分/合并共 12 项）。 */
+export interface HeadingToolsSettings {
+    splitLevel: number;
+    splitAction: "index" | "keep";
+    splitFolder: string;
+    splitKeep: boolean;
+    splitNormalize: boolean;
+    splitInherit: boolean;
+    splitPrefix: boolean;
+    mergeMode: "files" | "heading" | "folder";
+    mergeLevel: number;
+    mergeOutputFolder: string;
+    mergeTitle: boolean;
+    mergeSource: boolean;
+    mergeDemote: boolean;
+    mergeTrash: boolean;
+}
+
+export const DEFAULT_HEADING_SETTINGS: HeadingToolsSettings = {
+    splitLevel: 2,
+    splitAction: "index",
+    splitFolder: "",
+    splitKeep: true,
+    splitNormalize: true,
+    splitInherit: true,
+    splitPrefix: true,
+    mergeMode: "files",
+    mergeLevel: 1,
+    mergeOutputFolder: "",
+    mergeTitle: true,
+    mergeSource: true,
+    mergeDemote: true,
+    mergeTrash: false,
+};
+
+function clampHeadingLevel(v: any, fallback: number): number {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n >= 1 && n <= 6 ? n : fallback;
+}
+
+export async function loadHeadingToolsSettings(plugin: any): Promise<HeadingToolsSettings> {
+    try {
+        const raw = await plugin?.loadData?.(HEADING_SETTINGS_KEY);
+        const src = typeof raw === "string" ? (raw.trim() ? JSON.parse(raw) : {}) : (raw || {});
+        const d = DEFAULT_HEADING_SETTINGS;
+        return {
+            splitLevel: clampHeadingLevel(src.splitLevel, d.splitLevel),
+            splitAction: src.splitAction === "keep" ? "keep" : "index",
+            splitFolder: String(src.splitFolder || "").trim(),
+            splitKeep: typeof src.splitKeep === "boolean" ? src.splitKeep : d.splitKeep,
+            splitNormalize: typeof src.splitNormalize === "boolean" ? src.splitNormalize : d.splitNormalize,
+            splitInherit: typeof src.splitInherit === "boolean" ? src.splitInherit : d.splitInherit,
+            splitPrefix: typeof src.splitPrefix === "boolean" ? src.splitPrefix : d.splitPrefix,
+            mergeMode: src.mergeMode === "heading" || src.mergeMode === "folder" ? src.mergeMode : "files",
+            mergeLevel: clampHeadingLevel(src.mergeLevel, d.mergeLevel),
+            mergeOutputFolder: String(src.mergeOutputFolder || "").trim(),
+            mergeTitle: typeof src.mergeTitle === "boolean" ? src.mergeTitle : d.mergeTitle,
+            mergeSource: typeof src.mergeSource === "boolean" ? src.mergeSource : d.mergeSource,
+            mergeDemote: typeof src.mergeDemote === "boolean" ? src.mergeDemote : d.mergeDemote,
+            mergeTrash: typeof src.mergeTrash === "boolean" ? src.mergeTrash : d.mergeTrash,
+        };
+    } catch {
+        return {...DEFAULT_HEADING_SETTINGS};
+    }
+}
+
+async function saveHeadingToolsSettings(plugin: any, settings: HeadingToolsSettings): Promise<void> {
+    try {
+        await plugin?.saveData?.(HEADING_SETTINGS_KEY, JSON.stringify(settings));
+    } catch (e) {
+        console.warn("[syfe-heading-tools] 保存设置失败:", e);
+    }
+}
+
+/** 去掉标题行与 HTML 注释后仍有正文，才算有「前言」需要单独成篇（同上游 hasIntroText）。 */
+function hasIntroText(intro: string): boolean {
+    return intro
+        .split(/\r?\n/)
+        .filter(line => !/^#{1,6}\s+/.test(line))
+        .join("\n")
+        .replace(/<!--[\s\S]*?-->/g, "")
+        .trim().length > 0;
+}
 
 function esc(s: string): string {
     return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
@@ -127,7 +214,7 @@ export function openHeadingToolsDialog(plugin: any, initialTab: TabKey = "split"
                     </select></label>
                     <label class="syfe-headingtools__field"><span>原笔记处理</span><select class="b3-select" data-role="split-action">
                         <option value="index">改为拆分索引</option>
-                        <option value="keep">保持原样</option>
+                        <option value="keep">保持原样并另存索引</option>
                     </select></label>
                     <label class="syfe-headingtools__field"><span>输出目录（留空 = 源文件所在目录）</span><input class="b3-text-field" data-role="split-folder" placeholder="可选"></label>
                 </div>
@@ -155,6 +242,7 @@ export function openHeadingToolsDialog(plugin: any, initialTab: TabKey = "split"
                         ${[1,2,3,4,5,6].map(n => `<option value="${n}" ${n === 1 ? "selected" : ""}>H${n}</option>`).join("")}
                     </select></label>
                     <label class="syfe-headingtools__field"><span>输出文件</span><input class="b3-text-field" data-role="merge-output" placeholder="合并结果 .md 路径"></label>
+                    <label class="syfe-headingtools__field"><span>默认输出目录（留空 = 源文件同目录）</span><input class="b3-text-field" data-role="merge-folder-out" placeholder="可选"></label>
                 </div>
                 <div data-role="merge-files-wrap">
                     <div class="syfe-headingtools__label">源文件（每行一个路径，按顺序合并）</div>
@@ -255,6 +343,7 @@ export function openHeadingToolsDialog(plugin: any, initialTab: TabKey = "split"
             const outDir = normalizePath(splitFolderEl.value.trim() || dirname(sourcePath));
             const taken = await listDirNames(outDir);
             const sourceName = sourceDisplayName(sourcePath);
+            const sourceBase = basename(sourcePath).replace(/\.md$/i, "");
             const sourceFm = splitFrontmatter(text).raw;
             const links: Array<{heading: string; link: string}> = [];
             for (let i = 0; i < result.sections.length; i++) {
@@ -271,14 +360,47 @@ export function openHeadingToolsDialog(plugin: any, initialTab: TabKey = "split"
                 await writeFile(filePath, child);
                 links.push({heading: section.heading, link: filePath.replace(/\.md$/i, "")});
             }
+            // 第一个目标标题之前若有正文（去掉标题行/注释后仍非空），按上游行为单独生成「前言」笔记并排在索引最前。
+            if (result.intro.trim() && hasIntroText(result.intro)) {
+                const introBase = `${options.prefixWithIndex ? "00-" : ""}前言`;
+                const introPath = joinPath(outDir, uniqueName(introBase, taken));
+                const introContent = [
+                    options.inheritFrontmatter ? cleanInheritedFrontmatter(sourceFm, sourceName) : "",
+                    result.intro.trim(),
+                    `> 来源：[[${sourceName}]]`,
+                ].filter(Boolean).join("\n\n");
+                await writeFile(introPath, `${introContent}\n`);
+                links.unshift({heading: "前言", link: introPath.replace(/\.md$/i, "")});
+            }
             const action = q<HTMLSelectElement>('[data-role="split-action"]').value;
+            const indexContent = buildSplitIndexContent(text, links, sourceName);
+            let indexPath = sourcePath;
             if (action === "index") {
-                const indexContent = buildSplitIndexContent(text, links, sourceName);
                 await writeFile(sourcePath, indexContent);
+            } else {
+                indexPath = joinPath(outDir, uniqueName(`${sourceBase} 索引`, taken));
+                await writeFile(indexPath, indexContent);
             }
             plugin.refreshFileTrees?.();
-            splitStatusEl.textContent = `已生成 ${links.length} 篇子笔记 → ${outDir}`;
-            showMessage(`拆分完成：生成 ${links.length} 篇子笔记${action === "index" ? "，原笔记已改为索引" : ""}`, 4000, "info");
+            await saveHeadingToolsSettings(plugin, {
+                ...DEFAULT_HEADING_SETTINGS,
+                splitLevel: level,
+                splitAction: action === "keep" ? "keep" : "index",
+                splitFolder: splitFolderEl.value.trim(),
+                splitKeep: options.keepHeading,
+                splitNormalize: options.normalizeHeadingLevel,
+                splitInherit: options.inheritFrontmatter,
+                splitPrefix: options.prefixWithIndex,
+                mergeMode: mergeModeEl.value as HeadingToolsSettings["mergeMode"],
+                mergeLevel: Number(q<HTMLSelectElement>('[data-role="merge-level"]').value) || 1,
+                mergeOutputFolder: q<HTMLInputElement>('[data-role="merge-folder-out"]').value.trim(),
+                mergeTitle: q<HTMLInputElement>('[data-role="merge-title"]').checked,
+                mergeSource: q<HTMLInputElement>('[data-role="merge-source"]').checked,
+                mergeDemote: q<HTMLInputElement>('[data-role="merge-demote"]').checked,
+                mergeTrash: q<HTMLInputElement>('[data-role="merge-trash"]').checked,
+            });
+            splitStatusEl.textContent = `已生成 ${links.length} 篇子笔记 → ${outDir}` + (action === "index" ? "，原笔记已改为索引" : `，索引已另存为 ${basename(indexPath)}`);
+            showMessage(`拆分完成：生成 ${links.length} 篇子笔记${action === "index" ? "，原笔记已改为索引" : "，已生成独立索引"}`, 4000, "info");
         } catch (e) {
             splitStatusEl.textContent = `拆分失败：${(e as Error)?.message || e}`;
             showMessage(splitStatusEl.textContent, 5000, "error");
@@ -348,6 +470,7 @@ export function openHeadingToolsDialog(plugin: any, initialTab: TabKey = "split"
             let content = "";
             let sourcePaths: string[] = [];
             let defaultOut = "";
+            const outputFolder = normalizePath(q<HTMLInputElement>('[data-role="merge-folder-out"]').value.trim());
             if (mergeModeEl.value === "folder") {
                 const folder = normalizePath(mergeFolderEl.value.trim());
                 if (!folder) {
@@ -356,7 +479,7 @@ export function openHeadingToolsDialog(plugin: any, initialTab: TabKey = "split"
                 }
                 const tree = await collectFolderTree(folder);
                 content = mergeFolderTree(tree, options);
-                defaultOut = joinPath(dirname(folder), `${basename(folder)}-merged.md`);
+                defaultOut = joinPath(outputFolder || dirname(folder), `${basename(folder)}-merged.md`);
             } else {
                 const paths = mergeFilesEl.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
                 if (!paths.length) {
@@ -365,16 +488,20 @@ export function openHeadingToolsDialog(plugin: any, initialTab: TabKey = "split"
                 }
                 const sources = await readSources(paths);
                 const mode = mergeModeEl.value;
+                // 与上游一致：按同名标题合并固定以 H2 聚合，不使用「标题级别」下拉（它只作用于普通文件合并）。
                 content = mode === "heading"
-                    ? mergeNotesByHeading(sources, Math.max(2, options.headingLevel), options)
+                    ? mergeNotesByHeading(sources, 2, options)
                     : mergeNotesByFile(sources, options);
                 sourcePaths = sources.map(s => s.path);
-                defaultOut = joinPath(dirname(paths[0]), `${mode === "heading" ? "merged-heading" : "merged"}-${Date.now().toString(36)}.md`);
+                defaultOut = joinPath(outputFolder || dirname(paths[0]), `${mode === "heading" ? "merged-heading" : "merged"}-${Date.now().toString(36)}.md`);
             }
             const outPath = normalizePath(mergeOutputEl.value.trim() || defaultOut);
             if (!outPath) {
                 showMessage("无法确定输出路径，请手动填写", 3000, "error");
                 return;
+            }
+            try { await mkdir(dirname(outPath)); } catch {
+                // 目录已存在时忽略
             }
             await writeFile(outPath, content);
             if (q<HTMLInputElement>('[data-role="merge-trash"]').checked && sourcePaths.length) {
@@ -387,6 +514,22 @@ export function openHeadingToolsDialog(plugin: any, initialTab: TabKey = "split"
                     }
                 }
             }
+            await saveHeadingToolsSettings(plugin, {
+                splitLevel: Number(q<HTMLSelectElement>('[data-role="split-level"]').value) || 2,
+                splitAction: q<HTMLSelectElement>('[data-role="split-action"]').value === "keep" ? "keep" : "index",
+                splitFolder: splitFolderEl.value.trim(),
+                splitKeep: q<HTMLInputElement>('[data-role="split-keep"]').checked,
+                splitNormalize: q<HTMLInputElement>('[data-role="split-normalize"]').checked,
+                splitInherit: q<HTMLInputElement>('[data-role="split-inherit"]').checked,
+                splitPrefix: q<HTMLInputElement>('[data-role="split-prefix"]').checked,
+                mergeMode: mergeModeEl.value as HeadingToolsSettings["mergeMode"],
+                mergeLevel: options.headingLevel,
+                mergeOutputFolder: q<HTMLInputElement>('[data-role="merge-folder-out"]').value.trim(),
+                mergeTitle: options.titleFromFilename,
+                mergeSource: options.addSourceLink,
+                mergeDemote: options.demoteSourceHeadings,
+                mergeTrash: q<HTMLInputElement>('[data-role="merge-trash"]').checked,
+            });
             plugin.refreshFileTrees?.();
             mergeStatusEl.textContent = `已合并写入 ${outPath}`;
             showMessage(`合并完成：${outPath}`, 4000, "info");
@@ -472,6 +615,25 @@ export function openHeadingToolsDialog(plugin: any, initialTab: TabKey = "split"
     q<HTMLButtonElement>('[data-act="expand-preview"]').addEventListener("click", () => void runExpand(false));
     q<HTMLButtonElement>('[data-act="expand-run"]').addEventListener("click", () => void runExpand(true));
     if (!basename(initialPath)) splitStatusEl.textContent = "先选择或填写要拆分的 Markdown 文件";
+
+    // 回填持久化的设置（同上游 heading-tools 设置页：修改一次后，下次打开和快捷命令都沿用）
+    void loadHeadingToolsSettings(plugin).then(saved => {
+        q<HTMLSelectElement>('[data-role="split-level"]').value = String(saved.splitLevel);
+        q<HTMLSelectElement>('[data-role="split-action"]').value = saved.splitAction;
+        splitFolderEl.value = saved.splitFolder;
+        q<HTMLInputElement>('[data-role="split-keep"]').checked = saved.splitKeep;
+        q<HTMLInputElement>('[data-role="split-normalize"]').checked = saved.splitNormalize;
+        q<HTMLInputElement>('[data-role="split-inherit"]').checked = saved.splitInherit;
+        q<HTMLInputElement>('[data-role="split-prefix"]').checked = saved.splitPrefix;
+        mergeModeEl.value = saved.mergeMode;
+        q<HTMLSelectElement>('[data-role="merge-level"]').value = String(saved.mergeLevel);
+        q<HTMLInputElement>('[data-role="merge-folder-out"]').value = saved.mergeOutputFolder;
+        q<HTMLInputElement>('[data-role="merge-title"]').checked = saved.mergeTitle;
+        q<HTMLInputElement>('[data-role="merge-source"]').checked = saved.mergeSource;
+        q<HTMLInputElement>('[data-role="merge-demote"]').checked = saved.mergeDemote;
+        q<HTMLInputElement>('[data-role="merge-trash"]').checked = saved.mergeTrash;
+        refreshMergeMode();
+    });
 }
 
 // ===== 命令面板快捷动作（对应 heading-tools mergeActiveFolder / expandActiveLinks）=====
@@ -494,9 +656,20 @@ export async function mergeActiveFolderQuick(plugin: any): Promise<void> {
             showMessage("这个文件夹里没有 Markdown 笔记", 3000, "info");
             return;
         }
-        const content = mergeFolderTree(tree, DEFAULT_MERGE_OPTIONS);
-        const parent = normalizePath(dirname(folder)) || "/data";
-        const outPath = joinPath(parent, `${basename(folder)}-merged-${Date.now().toString(36)}.md`);
+        const saved = await loadHeadingToolsSettings(plugin);
+        const options: MergeOptions = {
+            ...DEFAULT_MERGE_OPTIONS,
+            headingLevel: saved.mergeLevel,
+            titleFromFilename: saved.mergeTitle,
+            addSourceLink: saved.mergeSource,
+            demoteSourceHeadings: saved.mergeDemote,
+        };
+        const content = mergeFolderTree(tree, options);
+        const outDir = normalizePath(saved.mergeOutputFolder || dirname(folder)) || "/data";
+        try { await mkdir(outDir); } catch {
+            // 目录已存在时忽略
+        }
+        const outPath = joinPath(outDir, `${basename(folder)}-merged-${Date.now().toString(36)}.md`);
         await writeFile(outPath, content);
         plugin.refreshFileTrees?.();
         showMessage(`已把 ${basename(folder)} 合并为 ${outPath}`, 4000, "info");
