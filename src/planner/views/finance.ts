@@ -5,6 +5,7 @@ import {ViewCtx} from "../context";
 import {
     addBudgetPlanCategory,
     addBudgetPlanSavings,
+    addBankCard,
     addFinanceEntry,
     addFinanceExpenseCategory,
     addFinanceIncomeCategory,
@@ -12,12 +13,14 @@ import {
     addRecurringItem,
     addSavingsBucket,
     addSavingsContribution,
+    adjustBankCardSwipe,
     applyRecurringToMonth,
     budgetPlanBalance,
     budgetPlanUnallocated,
     copyPreviousBudgetPlan,
     deleteBudgetPlanCategory,
     deleteBudgetPlanSavings,
+    deleteBankCard,
     deleteFinanceEntry,
     deleteFinanceExpenseCategory,
     deleteFinanceIncomeCategory,
@@ -25,15 +28,20 @@ import {
     deleteRecurringItem,
     deleteSavingsBucket,
     getBudgetPlan,
+    getBankCards,
+    getBankCardSettings,
     getFinance,
     getProjects,
     getSavingsBuckets,
     getTasks,
     getTimeLogs,
+    markBankCardActive,
+    markBankCardRepaid,
     recurringDatesInMonth,
     recurringMonthlyEquivalent,
     savingsBalance,
     seedRecurringTemplate,
+    syncBankTasks,
     setBudgetPlanIncome,
     setBudgetPlanRules,
     setFinanceBudget,
@@ -42,14 +50,25 @@ import {
     setFinanceStartingBalance,
     updateBudgetPlanCategory,
     updateBudgetPlanSavings,
+    updateBankCard,
+    updateBankCardSettings,
     updateFinanceExpenseCategory,
     updateFinanceIncomeSource,
     updateRecurringItem,
     updateSavingsBucket,
 } from "../store";
-import {addMonths, formatCNFull, todayKey, yearMonthOf} from "../dates";
+import {addDays, addMonths, diffDays, formatCNFull, todayKey, yearMonthOf} from "../dates";
 import {emptyState, escapeHTML} from "../ui-common";
-import {DEFAULT_INCOME_CATEGORIES, FinanceData, FinanceEntry, FinanceIncomeMode, FinanceKind} from "../types";
+import {BankCard, BankCardKind, BankFeeCycle, DEFAULT_INCOME_CATEGORIES, FinanceData, FinanceEntry, FinanceIncomeMode, FinanceKind, Task} from "../types";
+import {
+    bankCardActiveDue,
+    bankCardCycleInfo,
+    bankCardRepaymentDue,
+    bankDailyPlanLine,
+    buildBankSwipePlan,
+    normalizeMonthDay,
+    rollBankCardCycles,
+} from "../bank-cards";
 import {fmtDuration} from "../task-time";
 import {
     donutChartSVG,
@@ -96,6 +115,10 @@ let bucketEditId: string | null = null;
 let bucketContribId: string | null = null;
 let recurringForm: {id: string | null} | null = null;
 const recurringOpenWeeks = new Set<number>([1]);
+// 银行卡管理（信用卡还款 / 免年费总任务 / 储蓄卡活跃账户）
+let bankForm: {id: string | null; kind: BankCardKind} | null = null;
+let bankPlanOpen = true;
+let bankHelpOpen = false;
 
 const BUCKET_COLORS = ["#2f9e44", "#f59e0b", "#8b5cf6", "#e64980", "#0c8599", "#eab308"];
 const REC_WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
@@ -443,6 +466,256 @@ function workAnalyticsHTML(month: string, finance: FinanceData, tasks: ReturnTyp
     </div>`;
 }
 
+function bankStatusText(daysLeft: number): string {
+    if (daysLeft < 0) return `已逾期 ${-daysLeft} 天`;
+    if (daysLeft === 0) return "今天";
+    return `还有 ${daysLeft} 天`;
+}
+
+function bankCycleRowHTML(card: BankCard, cycle: BankFeeCycle, label: string, today: string): string {
+    const info = bankCardCycleInfo(card, cycle, today);
+    const isOverdue = info.remaining > 0 && info.dueDate < today;
+    const pct = info.required > 0 ? Math.min(100, Math.round((info.done / info.required) * 100)) : 0;
+    const doneFlag = info.required <= 0 ? "免年费/不跟踪" : info.remaining <= 0 ? "已达标 ✓" : `还差 ${info.remaining} 笔`;
+    return `<div class="syfe-bank__cycle${isOverdue ? " is-overdue" : ""}">
+        <div class="syfe-bank__cyclehead">
+            <b>${escapeHTML(label)}</b>
+            <span class="syfe-pl__small">${escapeHTML(info.dueDate)} 收取${isOverdue ? " · 已过收取日" : ""}</span>
+            <span class="syfe-bank__cycleprog">${info.required > 0 ? `${info.done}/${info.required} 笔` : "无需任务"} · ${escapeHTML(doneFlag)}</span>
+        </div>
+        ${info.required > 0 ? `<div class="syfe-bank__track"><i style="width:${pct}%"></i></div>
+        <div class="syfe-bank__actions">
+            <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-bank-swipe-id="${escapeHTML(card.id)}" data-bank-swipe-cycle="${cycle}" data-bank-swipe-action="inc">+1 笔</button>
+            <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-bank-swipe-id="${escapeHTML(card.id)}" data-bank-swipe-cycle="${cycle}" data-bank-swipe-action="dec">-1</button>
+            ${info.remaining > 0
+        ? `<button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-bank-swipe-id="${escapeHTML(card.id)}" data-bank-swipe-cycle="${cycle}" data-bank-swipe-action="done">标记达标</button>`
+        : `<button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-bank-swipe-id="${escapeHTML(card.id)}" data-bank-swipe-cycle="${cycle}" data-bank-swipe-action="reset">重开</button>`}
+        </div>` : ""}
+    </div>`;
+}
+
+function bankPanelHTML(tasks: Task[], today: string): string {
+    const cards = getBankCards();
+    const settings = getBankCardSettings();
+    const plan = buildBankSwipePlan(cards, settings, today);
+    const creditCards = cards.filter(c => c.kind === "credit");
+    const debitCards = cards.filter(c => c.kind === "debit");
+    const editing = bankForm?.id ? cards.find(c => c.id === bankForm!.id) || null : null;
+    const formKind: BankCardKind = editing ? editing.kind : (bankForm?.kind || "credit");
+
+    const cardPriorityMap = new Map<string, number>();
+    for (const o of plan.obligations) {
+        if (!cardPriorityMap.has(o.cardId) || o.priority < cardPriorityMap.get(o.cardId)!) cardPriorityMap.set(o.cardId, o.priority);
+    }
+
+    const cardRowHTML = (c: BankCard): string => {
+        const isCredit = c.kind === "credit";
+        const prio = cardPriorityMap.get(c.id);
+        let body = "";
+        if (isCredit) {
+            const repayDue = c.repaymentDay ? bankCardRepaymentDue(c, today) : undefined;
+            const repayDays = repayDue ? diffDays(today, repayDue) : 0;
+            const repayTask = c.repaymentTaskId ? tasks.find(t => t.id === c.repaymentTaskId) : undefined;
+            body = `<div class="syfe-bank__meta">
+                <span>账单日 每月 <b>${c.billDay ?? "—"}</b> 日</span>
+                <span>还款日 每月 <b>${c.repaymentDay ?? "—"}</b> 日</span>
+                ${repayDue ? `<span>下次还款 <b class="${repayDays < 0 ? "syfe-bank__danger" : ""}">${escapeHTML(repayDue)}</b>（${escapeHTML(bankStatusText(repayDays))}）</span>` : `<span class="syfe-pl__small">未设置还款日</span>`}
+                ${c.annualFeeAmount ? `<span>年费 <b>${escapeHTML(fmtMoney(c.annualFeeAmount))}</b> 元/年</span>` : ""}
+                ${c.annualFeeMonthDay ? `<span>年费日 每年 <b>${escapeHTML(c.annualFeeMonthDay)}</b></span>` : ""}
+                ${repayDue ? `<button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-bank-repaid="${escapeHTML(c.id)}" title="记录已还款并推进到下一个还款日">记一次还款</button>` : ""}
+            </div>
+            <div class="syfe-pl__small">${repayTask
+        ? `还款任务：${repayTask.status === "done" ? "已完成" : repayTask.due ? `待还至 ${escapeHTML(repayTask.due)}` : "待办"} · 提前 ${c.repaymentLeadDays ?? 3} 天提醒`
+        : "还款任务将在保存/同步后生成"}</div>
+            ${c.annualFeeMonthDay
+        ? `<div class="syfe-bank__cycles">
+                ${bankCycleRowHTML(c, "current", "本期年费", today)}
+                ${bankCycleRowHTML(c, "next", "下一年年费", today)}
+            </div>`
+        : `<div class="syfe-pl__small">未设置年费收取日：不生成免年费任务（终身免年费可留空）。</div>`}`;
+        } else {
+            const due = bankCardActiveDue(c, today);
+            const daysLeft = diffDays(today, due);
+            const activityTask = c.activityTaskId ? tasks.find(t => t.id === c.activityTaskId) : undefined;
+            const interval = Math.max(1, Math.round(Number(c.activityIntervalDays) || 90));
+            body = `<div class="syfe-bank__meta">
+                <span>活跃周期 每 <b>${interval}</b> 天</span>
+                <span>上次活跃 <b>${escapeHTML(c.lastActiveDate || "未记录")}</b></span>
+                <span>下次到期 <b class="${daysLeft < 0 ? "syfe-bank__danger" : ""}">${escapeHTML(due)}</b>（${escapeHTML(bankStatusText(daysLeft))}）</span>
+                <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-bank-active="${escapeHTML(c.id)}" title="记录今天完成一次主动交易，并顺延到下一周期">记一次活跃</button>
+            </div>
+            ${c.activityAction ? `<div class="syfe-pl__small">活跃动作：${escapeHTML(c.activityAction)}</div>` : ""}
+            ${c.managementFeeNote ? `<div class="syfe-pl__small">管理费/余额提示：${escapeHTML(c.managementFeeNote)}</div>` : ""}
+            <div class="syfe-pl__small">${activityTask
+        ? `活跃任务：${activityTask.status === "done" ? "已完成" : activityTask.due ? `下次 ${escapeHTML(activityTask.due)}` : "待办"}`
+        : "活跃任务将在保存/同步后生成"}</div>`;
+        }
+        return `<div class="syfe-bank__card" data-bank-card="${escapeHTML(c.id)}">
+            <div class="syfe-bank__cardhead">
+                <span class="syfe-bank__kind ${isCredit ? "is-credit" : "is-debit"}">${isCredit ? "信用卡" : "储蓄卡"}</span>
+                <b>${escapeHTML(c.bankName)}</b>
+                <span class="syfe-bank__cardname">${escapeHTML(c.cardName)}</span>
+                ${c.note ? `<span class="syfe-pl__small">${escapeHTML(c.note)}</span>` : ""}
+                <span class="fn__flex-1"></span>
+                ${prio ? `<span class="syfe-bank__prio" title="按年费收取日从早到晚排序，P1 优先">P${prio}</span>` : ""}
+                <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-bank-edit="${escapeHTML(c.id)}">编辑</button>
+                <button type="button" class="b3-button b3-button--text syfe-pl__minibtn syfe-pl__danger" data-bank-del="${escapeHTML(c.id)}">删除</button>
+            </div>
+            ${body}
+        </div>`;
+    };
+
+    const editBill = editing?.billDay ?? 10;
+    const editRepay = editing?.repaymentDay ?? 20;
+    const editRepayLead = editing?.repaymentLeadDays ?? 3;
+    const editFeeAmount = editing?.annualFeeAmount ?? "";
+    const editFeeDate = editing ? (editing.annualFeeMonthDay || "") : "03-15";
+    const editCurReq = editing?.currentRequired ?? 6;
+    const editCurDone = editing?.currentDone ?? 0;
+    const editNextReq = editing?.nextRequired ?? 6;
+    const editNextDone = editing?.nextDone ?? 0;
+    const editInterval = editing?.activityIntervalDays ?? 90;
+    const editLastActive = editing?.lastActiveDate || today;
+    const editAction = editing?.activityAction || "发生 1 笔主动交易（消费 / 转账 / 缴费）";
+    const editFeeNote = editing?.managementFeeNote || "";
+
+    const formHTML = bankForm ? `<div class="syfe-bank__form">
+        <div class="syfe-bank__formtitle">${editing ? `编辑银行卡：${escapeHTML(editing.bankName)} ${escapeHTML(editing.cardName)}` : "添加银行卡"}</div>
+        <div class="syfe-fin__inlineform">
+            <label class="syfe-pl__small">类型
+                <select class="b3-select" id="syfe-bank-kind" ${editing ? "disabled" : ""}>
+                    <option value="credit"${formKind === "credit" ? " selected" : ""}>信用卡</option>
+                    <option value="debit"${formKind === "debit" ? " selected" : ""}>储蓄卡</option>
+                </select>
+            </label>
+            <input class="b3-text-field" id="syfe-bank-bank" placeholder="银行名称，如 招商银行" value="${escapeHTML(editing?.bankName || "")}">
+            <input class="b3-text-field" id="syfe-bank-name" placeholder="卡片别名或尾号（不存完整卡号）" value="${escapeHTML(editing?.cardName || "")}">
+            <input class="b3-text-field syfe-fin__flex" id="syfe-bank-note" placeholder="备注（可选）" value="${escapeHTML(editing?.note || "")}">
+        </div>
+        <div class="syfe-bank__fields" data-bank-kind-fields="credit" style="display:${formKind === "credit" ? "" : "none"}">
+            <div class="syfe-fin__inlineform">
+                <label class="syfe-pl__small">账单日（1-31）<input class="b3-text-field syfe-bank__num" id="syfe-bank-bill" type="number" min="1" max="31" value="${editBill}"></label>
+                <label class="syfe-pl__small">还款日（1-31）<input class="b3-text-field syfe-bank__num" id="syfe-bank-repay-day" type="number" min="1" max="31" value="${editRepay}"></label>
+                <label class="syfe-pl__small">还款提前提醒（天）<input class="b3-text-field syfe-bank__num" id="syfe-bank-repay-lead" type="number" min="0" max="60" value="${editRepayLead}"></label>
+                <label class="syfe-pl__small">年费金额（元/年）<input class="b3-text-field syfe-bank__num" id="syfe-bank-fee-amount" type="number" min="0" step="0.01" placeholder="可选" value="${editFeeAmount}"></label>
+                <label class="syfe-pl__small">年费收取日（MM-DD）<input class="b3-text-field syfe-bank__num" id="syfe-bank-fee-date" type="text" placeholder="如 03-15，留空不跟踪" value="${escapeHTML(editFeeDate)}"></label>
+            </div>
+            <div class="syfe-fin__inlineform">
+                <label class="syfe-pl__small">本期免年费需刷笔数 <input class="b3-text-field syfe-bank__num" id="syfe-bank-cur-req" type="number" min="0" max="999" value="${editCurReq}"></label>
+                <label class="syfe-pl__small">本期已刷 <input class="b3-text-field syfe-bank__num" id="syfe-bank-cur-done" type="number" min="0" max="999" value="${editCurDone}"></label>
+                <label class="syfe-pl__small">下一年需刷笔数 <input class="b3-text-field syfe-bank__num" id="syfe-bank-next-req" type="number" min="0" max="999" value="${editNextReq}"></label>
+                <label class="syfe-pl__small">下一年已刷 <input class="b3-text-field syfe-bank__num" id="syfe-bank-next-done" type="number" min="0" max="999" value="${editNextDone}"></label>
+            </div>
+            <div class="syfe-pl__small">「本期年费」按下一个年费收取日滚动计算；0 笔表示该年免年费/不跟踪。只保存卡片别名或尾号，不保存完整卡号。</div>
+        </div>
+        <div class="syfe-bank__fields" data-bank-kind-fields="debit" style="display:${formKind === "debit" ? "" : "none"}">
+            <div class="syfe-fin__inlineform">
+                <label class="syfe-pl__small">活跃周期（天）<input class="b3-text-field syfe-bank__num" id="syfe-bank-interval" type="number" min="1" max="3650" value="${editInterval}"></label>
+                <label class="syfe-pl__small">上次活跃日期 <input class="b3-text-field" id="syfe-bank-last-active" type="date" value="${escapeHTML(editLastActive)}"></label>
+                <input class="b3-text-field syfe-fin__flex" id="syfe-bank-action" placeholder="活跃动作说明" value="${escapeHTML(editAction)}">
+            </div>
+            <div class="syfe-fin__inlineform">
+                <input class="b3-text-field syfe-fin__flex" id="syfe-bank-fee-note" placeholder="管理费/余额提示（可选），如：季日均余额低于 500 元收 3 元/季；代发工资账户免收" value="${escapeHTML(editFeeNote)}">
+            </div>
+            <div class="syfe-pl__small">建议每 3 个月至少 1 笔主动交易，避免长期无交易被暂停非柜面业务或转睡眠账户；周期天数可按银行规则调整。</div>
+        </div>
+        <div class="syfe-fin__inlineform">
+            <button type="button" class="b3-button b3-button--outline" id="syfe-bank-save">${editing ? "保存修改" : "添加银行卡"}</button>
+            <button type="button" class="b3-button b3-button--text" id="syfe-bank-cancel">取消</button>
+        </div>
+    </div>` : "";
+
+    const planHTML = `<div class="syfe-bank__plan">
+        <div class="syfe-bank__planhead">
+            <b>多卡免年费总任务</b>
+            ${plan.totalRemaining > 0
+        ? `<span class="syfe-bank__badge">${plan.obligations.length} 项待刷 · ${plan.totalRemaining} 笔</span>`
+        : `<span class="syfe-bank__badge is-ok">全部达标</span>`}
+            <span class="fn__flex-1"></span>
+            <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" id="syfe-bank-plan-toggle">${bankPlanOpen ? "收起拆分" : "展开拆分"}</button>
+        </div>
+        ${plan.totalRemaining > 0 ? `<div class="syfe-bank__planstats">
+            <div><span>剩余总笔数</span><b>${plan.totalRemaining} 笔</b></div>
+            <div><span>每天计划</span><b>${plan.dailySwipeLimit} 笔</b></div>
+            <div><span>预计需要</span><b>${plan.requiredDays} 天</b></div>
+            <div><span>预计完成日</span><b>${escapeHTML(plan.completionDate || "—")}</b></div>
+            <div><span>提前 ${plan.reminderLeadDays} 天提醒</span><b>${escapeHTML(plan.reminderDate || "—")}${plan.reminderPast ? " · 已到提醒窗口" : ""}</b></div>
+        </div>
+        ${plan.riskCount > 0 ? `<div class="syfe-bank__warn">⚠ 按每天 ${plan.dailySwipeLimit} 笔拆分，有 ${plan.riskCount} 项可能赶不上年费收取日；可提高每日刷卡次数或调整开始日期。</div>` : ""}
+        ${bankPlanOpen ? `<div class="syfe-bank__obs">
+            ${plan.obligations.map(o => `<div class="syfe-bank__ob${o.risk ? " is-risk" : ""}">
+                <span class="syfe-bank__prio">P${o.priority}</span>
+                <span class="syfe-bank__obname">${escapeHTML(o.bankName)} ${escapeHTML(o.cardName)}</span>
+                <span class="syfe-pl__small">${escapeHTML(o.cycleLabel)} · ${escapeHTML(o.dueDate)} 收取（${o.overdue ? "已过收取日" : `还有 ${o.daysLeft} 天`}）</span>
+                <span class="fn__flex-1"></span>
+                <span class="syfe-bank__obremain">剩 ${o.remaining}/${o.required} 笔</span>
+                ${o.plannedFinishDate ? `<span class="syfe-pl__small">计划 ${escapeHTML(o.plannedFinishDate)} 完成</span>` : ""}
+                ${o.risk ? `<span class="syfe-bank__risk">⚠ 晚 ${o.riskDays} 天</span>` : ""}
+            </div>`).join("")}
+        </div>
+        <div class="syfe-bank__daily">
+            <div class="syfe-bank__dailylabel">每日刷卡拆分（按优先级 P1→P${plan.obligations.length} 自动分配，显示前 14 天）</div>
+            <div class="syfe-bank__dailygrid">
+                ${plan.dailyPlans.slice(0, 14).map(d => `<div class="syfe-bank__day${d.date === today ? " is-today" : ""}">
+                    <b>${escapeHTML(d.date.slice(5))}${d.date === today ? " 今天" : ""}</b>
+                    <span>${escapeHTML(bankDailyPlanLine(d))}</span>
+                    <em>${d.total} 笔</em>
+                </div>`).join("")}
+                ${plan.dailyPlans.length > 14 ? `<div class="syfe-bank__day syfe-bank__day--more">… 还有 ${plan.dailyPlans.length - 14} 天，完整拆分见同步后的总任务说明</div>` : ""}
+            </div>
+        </div>` : ""}
+        <div class="syfe-pl__small">提醒复用规划器任务提醒：总任务截止日 ${escapeHTML(plan.completionDate || "—")}，提前 ${plan.reminderLeadDays} 天提醒（${escapeHTML(plan.reminderDate || "—")}）。</div>`
+        : `<div class="syfe-fin__empty">暂无待刷免年费的信用卡。添加信用卡并填写年费收取日与免刷笔数后，会自动按年费收取日排序并拆分每日刷卡计划。</div>`}
+    </div>`;
+
+    const settingsHTML = `<div class="syfe-bank__settings">
+        <label class="syfe-pl__small">每天刷卡次数 <input class="b3-text-field syfe-bank__num" id="syfe-bank-daily" type="number" min="1" max="99" value="${plan.dailySwipeLimit}"></label>
+        <label class="syfe-pl__small">提前提醒（天）<input class="b3-text-field syfe-bank__num" id="syfe-bank-lead" type="number" min="0" max="365" value="${plan.reminderLeadDays}"></label>
+        <label class="syfe-pl__small">计划开始日 <input class="b3-text-field" id="syfe-bank-start" type="date" value="${escapeHTML(plan.startDate)}"></label>
+        <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-bank-settings-save">保存设置</button>
+        <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-bank-sync" title="按当前银行卡与设置重新同步规划器任务">🔄 同步任务</button>
+        <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" id="syfe-bank-help-toggle">${bankHelpOpen ? "收起规则参考" : "规则参考"}</button>
+    </div>`;
+
+    const helpHTML = bankHelpOpen ? `<div class="syfe-bank__help">
+        <b>年费与免年费</b>
+        <ul>
+            <li>多数银行信用卡激活后按年收取年费：以激活后首个（或次个）账单日为年费收取记账日，此后每年在相同月份账单日扣收；年费周期以上一个年费日到下一个年费日前一天计算。</li>
+            <li>常见减免为「刷满 N 笔免当年/次年年费」，部分银行同时要求消费金额（如满 N 笔且满 X 元）或按积分/刚性年费处理；首年免年费与次年刷卡达标规则可能不同。</li>
+            <li>免年费笔数通常只统计消费/计积分交易，存款、取现、转账一般不计入，退货会扣减已累计笔数；具体以发卡行最新公告和账单为准。</li>
+        </ul>
+        <b>账单与还款</b>
+        <ul>
+            <li>账单日与还款日间隔由发卡行固定（例如账单日后第 19 天、或每月 28 日等）；建议在到期前 2~3 天检查自动还款与账户余额。</li>
+            <li>不少银行提供约 3 天还款宽限期，但并非所有卡都有；逾期可能产生利息/违约金，以发卡行规则为准。</li>
+        </ul>
+        <b>储蓄卡活跃账户</b>
+        <ul>
+            <li>长期无主动交易可能被限制：连续约 6 个月无交易可能暂停非柜面业务，长期无交易且低余额可能转为睡眠账户；可每季度至少做 1 笔主动交易（消费、转账、缴费）。</li>
+            <li>小额账户管理费常见于季日均余额低于 300~500 元的账户（约 3 元/季）；多数银行每人在同一家银行可申请 1 个账户免年费和小额账户管理费，唯一账户通常自动免；代发工资、退休金、社保、公积金等账户常见免收。</li>
+            <li>不同银行与地区规则差异较大，部分银行已取消小额账户管理费；请以发卡行最新服务价目表为准。</li>
+        </ul>
+    </div>` : "";
+
+    const cardsHTML = cards.length
+        ? `<div class="syfe-bank__list">${creditCards.map(cardRowHTML).join("")}${debitCards.map(cardRowHTML).join("")}</div>`
+        : emptyState("还没有银行卡", "点击右上角「＋ 添加银行卡」录入信用卡或储蓄卡，系统会自动生成还款、免年费与活跃账户任务");
+
+    const nextDebts = debitCards.map(c => bankCardActiveDue(c, today)).sort()[0];
+    return `<div class="syfe-fin__panel syfe-fin__bank">
+        <div class="syfe-fin__panelhead">💳 银行卡管理
+            <span class="syfe-pl__small">信用卡 ${creditCards.length} 张 · 储蓄卡 ${debitCards.length} 张 · 免年费待刷 ${plan.totalRemaining} 笔${nextDebts ? ` · 最近活跃到期 ${escapeHTML(nextDebts)}` : ""}</span>
+            <span class="fn__flex-1"></span>
+            <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" id="syfe-bank-add-toggle">${bankForm ? "收起表单" : "＋ 添加银行卡"}</button>
+        </div>
+        ${formHTML}
+        ${planHTML}
+        ${settingsHTML}
+        ${helpHTML}
+        ${cardsHTML}
+    </div>`;
+}
+
 export function renderFinance(ctx: ViewCtx): void {
     const {plugin, container} = ctx;
     const finance = getFinance();
@@ -746,6 +1019,8 @@ export function renderFinance(ctx: ViewCtx): void {
         </div>
 
         ${budgetPlanHTML(currentMonth, finance, income, byCat)}
+
+        ${bankPanelHTML(tasks, today)}
 
         <div class="syfe-fin__panel syfe-fin__nw">
             <div class="syfe-fin__panelhead">净资产 <span class="syfe-pl__small">初始余额 + 累计收入 − 累计支出</span></div>
@@ -1668,6 +1943,206 @@ function bindFinanceEvents(ctx: ViewCtx): void {
                 if (recurringForm?.id === id) recurringForm = null;
                 renderFinance(ctx);
                 showMessage("已删除周期项", 1600, "info");
+            });
+        }
+    });
+
+    // ==== 银行卡管理事件 ====
+    const bankRoot = container.querySelector(".syfe-fin__bank");
+    bankRoot?.addEventListener("click", (ev) => {
+        const t = ev.target as HTMLElement;
+        if (t.closest("#syfe-bank-add-toggle")) {
+            bankForm = bankForm ? null : {id: null, kind: "credit"};
+            renderFinance(ctx);
+            if (bankForm) container.querySelector(".syfe-bank__form")?.scrollIntoView({block: "nearest", behavior: "smooth"});
+            return;
+        }
+        if (t.closest("#syfe-bank-cancel")) {
+            bankForm = null;
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("#syfe-bank-help-toggle")) {
+            bankHelpOpen = !bankHelpOpen;
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("#syfe-bank-plan-toggle")) {
+            bankPlanOpen = !bankPlanOpen;
+            renderFinance(ctx);
+            return;
+        }
+        if (t.closest("#syfe-bank-save")) {
+            const val = (sel: string) => (container.querySelector(sel) as HTMLInputElement | HTMLSelectElement | null)?.value || "";
+            const kind: BankCardKind = bankForm?.kind || (val("#syfe-bank-kind") === "debit" ? "debit" : "credit");
+            const bankName = val("#syfe-bank-bank").trim();
+            const cardName = val("#syfe-bank-name").trim();
+            const note = val("#syfe-bank-note").trim();
+            if (!bankName || !cardName) {
+                showMessage("请填写银行名称和卡片别名/尾号", 2200, "error");
+                return;
+            }
+            const payload: Partial<BankCard> = {kind, bankName, cardName, note};
+            if (kind === "credit") {
+                const billDay = Math.round(Number(val("#syfe-bank-bill")));
+                const repaymentDay = Math.round(Number(val("#syfe-bank-repay-day")));
+                if (!Number.isFinite(billDay) || billDay < 1 || billDay > 31) {
+                    showMessage("账单日请输入 1~31 的数字", 2200, "error");
+                    return;
+                }
+                if (!Number.isFinite(repaymentDay) || repaymentDay < 1 || repaymentDay > 31) {
+                    showMessage("还款日请输入 1~31 的数字", 2200, "error");
+                    return;
+                }
+                const leadRaw = Number(val("#syfe-bank-repay-lead"));
+                const lead = Number.isFinite(leadRaw) ? Math.max(0, Math.min(60, Math.round(leadRaw))) : 3;
+                const feeAmountRaw = Number(val("#syfe-bank-fee-amount"));
+                const feeDateRaw = val("#syfe-bank-fee-date").trim();
+                let feeMonthDay = "";
+                if (feeDateRaw) {
+                    const md = normalizeMonthDay(feeDateRaw);
+                    if (!md) {
+                        showMessage("年费收取日格式应为 MM-DD，例如 03-15；留空表示不跟踪年费", 2600, "error");
+                        return;
+                    }
+                    feeMonthDay = md;
+                }
+                const curReqRaw = Number(val("#syfe-bank-cur-req"));
+                const curDoneRaw = Number(val("#syfe-bank-cur-done"));
+                const nextReqRaw = Number(val("#syfe-bank-next-req"));
+                const nextDoneRaw = Number(val("#syfe-bank-next-done"));
+                const curReq = Number.isFinite(curReqRaw) ? Math.max(0, Math.min(999, Math.round(curReqRaw))) : 0;
+                const nextReq = Number.isFinite(nextReqRaw) ? Math.max(0, Math.min(999, Math.round(nextReqRaw))) : 0;
+                payload.billDay = billDay;
+                payload.repaymentDay = repaymentDay;
+                payload.repaymentLeadDays = lead;
+                payload.annualFeeAmount = Number.isFinite(feeAmountRaw) && feeAmountRaw > 0 ? feeAmountRaw : undefined;
+                payload.annualFeeMonthDay = feeMonthDay;
+                payload.currentRequired = curReq;
+                payload.currentDone = Number.isFinite(curDoneRaw) ? Math.max(0, Math.min(curReq, Math.round(curDoneRaw))) : 0;
+                payload.nextRequired = nextReq;
+                payload.nextDone = Number.isFinite(nextDoneRaw) ? Math.max(0, Math.min(nextReq, Math.round(nextDoneRaw))) : 0;
+            } else {
+                const intervalRaw = Number(val("#syfe-bank-interval"));
+                const interval = Math.round(intervalRaw);
+                if (!Number.isFinite(interval) || interval < 1 || interval > 3650) {
+                    showMessage("活跃周期请输入 1~3650 天", 2200, "error");
+                    return;
+                }
+                const lastActive = val("#syfe-bank-last-active");
+                payload.activityIntervalDays = interval;
+                if (/^\d{4}-\d{2}-\d{2}$/.test(lastActive)) payload.lastActiveDate = lastActive;
+                payload.activityAction = val("#syfe-bank-action").trim() || "发生 1 笔主动交易（消费 / 转账 / 缴费）";
+                payload.managementFeeNote = val("#syfe-bank-fee-note").trim();
+            }
+            const wasEdit = !!bankForm?.id;
+            const saved = wasEdit ? updateBankCard(plugin, bankForm!.id!, payload) : addBankCard(plugin, payload);
+            if (!saved) {
+                showMessage("保存银行卡失败，请检查填写内容", 2200, "error");
+                return;
+            }
+            syncBankTasks(plugin);
+            bankForm = null;
+            renderFinance(ctx);
+            showMessage(wasEdit ? "银行卡已更新，关联任务已同步" : "已添加银行卡，关联任务已生成", 1800, "info");
+            return;
+        }
+        const swipeBtn = t.closest("[data-bank-swipe-id]") as HTMLElement | null;
+        if (swipeBtn) {
+            const id = swipeBtn.dataset.bankSwipeId || "";
+            const cycle: BankFeeCycle = swipeBtn.dataset.bankSwipeCycle === "next" ? "next" : "current";
+            const actionRaw = swipeBtn.dataset.bankSwipeAction || "inc";
+            const action: "inc" | "dec" | "done" | "reset" = actionRaw === "dec" ? "dec" : actionRaw === "done" ? "done" : actionRaw === "reset" ? "reset" : "inc";
+            const card = adjustBankCardSwipe(plugin, id, cycle, action);
+            if (!card) return;
+            syncBankTasks(plugin);
+            renderFinance(ctx);
+            const req = cycle === "current" ? card.currentRequired : card.nextRequired;
+            const done = cycle === "current" ? card.currentDone : card.nextDone;
+            showMessage(action === "reset"
+                ? "已重开该期免年费进度"
+                : req > 0 && done >= req
+                    ? "该期免年费已达标 ✓ 总任务已自动更新"
+                    : `已更新刷卡进度：${done}/${req} 笔`, 1700, "info");
+            return;
+        }
+        const repaidBtn = t.closest("[data-bank-repaid]") as HTMLElement | null;
+        if (repaidBtn) {
+            if (markBankCardRepaid(plugin, repaidBtn.dataset.bankRepaid || "")) {
+                syncBankTasks(plugin);
+                renderFinance(ctx);
+                showMessage("已记录本次还款，下次还款任务已顺延", 1800, "info");
+            }
+            return;
+        }
+        const activeBtn = t.closest("[data-bank-active]") as HTMLElement | null;
+        if (activeBtn) {
+            if (markBankCardActive(plugin, activeBtn.dataset.bankActive || "")) {
+                syncBankTasks(plugin);
+                renderFinance(ctx);
+                showMessage("已记录本次活跃，下次活跃任务已顺延", 1800, "info");
+            }
+            return;
+        }
+        const editBtn = t.closest("[data-bank-edit]") as HTMLElement | null;
+        if (editBtn) {
+            const card = getBankCards().find(c => c.id === editBtn.dataset.bankEdit);
+            if (!card) return;
+            bankForm = {id: card.id, kind: card.kind};
+            renderFinance(ctx);
+            container.querySelector(".syfe-bank__form")?.scrollIntoView({block: "nearest", behavior: "smooth"});
+            return;
+        }
+        const delBtn = t.closest("[data-bank-del]") as HTMLElement | null;
+        if (delBtn) {
+            const id = delBtn.dataset.bankDel || "";
+            const card = getBankCards().find(c => c.id === id);
+            if (!card) return;
+            confirm("删除银行卡", `确定删除“${card.bankName} ${card.cardName}”？关联的还款/活跃任务会一并删除。`, () => {
+                deleteBankCard(plugin, id);
+                syncBankTasks(plugin);
+                if (bankForm?.id === id) bankForm = null;
+                renderFinance(ctx);
+                showMessage("已删除银行卡", 1600, "info");
+            });
+            return;
+        }
+        if (t.closest("#syfe-bank-settings-save")) {
+            const daily = Math.round(Number((container.querySelector("#syfe-bank-daily") as HTMLInputElement | null)?.value || 0));
+            const lead = Math.round(Number((container.querySelector("#syfe-bank-lead") as HTMLInputElement | null)?.value || 0));
+            const startVal = (container.querySelector("#syfe-bank-start") as HTMLInputElement | null)?.value || todayKey();
+            if (!Number.isFinite(daily) || daily < 1 || daily > 99) {
+                showMessage("每天刷卡次数请输入 1~99", 2200, "error");
+                return;
+            }
+            if (!Number.isFinite(lead) || lead < 0 || lead > 365) {
+                showMessage("提前提醒天数请输入 0~365", 2200, "error");
+                return;
+            }
+            updateBankCardSettings(plugin, {
+                dailySwipeLimit: daily,
+                reminderLeadDays: lead,
+                planStartDate: /^\d{4}-\d{2}-\d{2}$/.test(startVal) ? startVal : todayKey(),
+            });
+            syncBankTasks(plugin);
+            renderFinance(ctx);
+            showMessage(`计划设置已保存：每天 ${daily} 笔，提前 ${lead} 天提醒`, 1900, "info");
+            return;
+        }
+        if (t.closest("#syfe-bank-sync")) {
+            const s = syncBankTasks(plugin);
+            renderFinance(ctx);
+            showMessage(`任务已同步：新建 ${s.created}、更新 ${s.updated}、完成 ${s.completed}；免年费待刷 ${s.pendingSwipes} 笔`, 2600, "info");
+        }
+    });
+    bankRoot?.addEventListener("change", (ev) => {
+        const target = ev.target as HTMLElement;
+        if (target.id === "syfe-bank-kind") {
+            const val = (target as HTMLSelectElement).value === "debit" ? "debit" : "credit";
+            if (bankForm) bankForm.kind = val;
+            const form = container.querySelector(".syfe-bank__form");
+            form?.querySelectorAll<HTMLElement>("[data-bank-kind-fields]").forEach(el => {
+                el.style.display = el.dataset.bankKindFields === val ? "" : "none";
             });
         }
     });

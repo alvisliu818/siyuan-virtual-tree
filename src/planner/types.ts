@@ -542,6 +542,82 @@ export interface FinanceData {
     expenseCategories: FinanceExpenseCategory[];
     /** YYYY-MM -> 月度预算分配计划（Momentum FinanceTracker Budget tab） */
     budgetPlans: Record<string, MonthBudgetPlan>;
+    /** 银行卡管理：信用卡还款 / 免年费刷卡 / 储蓄卡活跃账户任务（按功能并入财务） */
+    bankCards: BankCard[];
+    bankSettings: BankCardSettings;
+}
+
+export type BankCardKind = "credit" | "debit";
+export type BankFeeCycle = "current" | "next";
+
+export interface BankCard {
+    id: string;
+    kind: BankCardKind;
+    /** 发卡行 / 银行名称 */
+    bankName: string;
+    /** 卡片别名或尾号（只存显示名，不存完整卡号） */
+    cardName: string;
+    note: string;
+    // —— 信用卡 ——
+    /** 账单日（每月 1~31，按目标月最后一天钳制） */
+    billDay?: number;
+    /** 还款日（每月 1~31，按目标月最后一天钳制） */
+    repaymentDay?: number;
+    /** 还款提前几天提醒（缺省 3 天） */
+    repaymentLeadDays?: number;
+    /** 最近一次已还款日期 */
+    lastRepaymentDate?: DateKey;
+    /** 下一次还款到期日（任务完成后顺延，不随后续日期重算覆盖） */
+    nextRepaymentDue?: DateKey;
+    /** 年费金额（元/年，仅展示） */
+    annualFeeAmount?: number;
+    /** 年费收取日 MM-DD（每年同月同日循环） */
+    annualFeeMonthDay?: string;
+    /** 本期年费收取日（下一个年费日，按年滚动） */
+    currentCycleDue?: DateKey;
+    /** 下一年年费收取日 */
+    nextCycleDue?: DateKey;
+    /** 本期免年费需刷笔数（0=免年费/不跟踪） */
+    currentRequired: number;
+    /** 本期已刷笔数 */
+    currentDone: number;
+    /** 下一年免年费需刷笔数 */
+    nextRequired: number;
+    /** 下一年已刷笔数 */
+    nextDone: number;
+    // —— 储蓄卡 ——
+    /** 保持活跃周期天数（缺省 90 天） */
+    activityIntervalDays?: number;
+    /** 上次主动交易日期 */
+    lastActiveDate?: DateKey;
+    /** 下次活跃任务到期日 */
+    nextActiveDue?: DateKey;
+    /** 活跃动作说明 */
+    activityAction?: string;
+    /** 管理费/余额要求备注（仅展示与提示） */
+    managementFeeNote?: string;
+    // —— 关联的规划器任务 ——
+    repaymentTaskId?: string;
+    activityTaskId?: string;
+    createdAt: number;
+    updatedAt: number;
+}
+
+export interface BankCardSettings {
+    /** 每天计划刷卡次数（用于拆分多卡免年费总任务） */
+    dailySwipeLimit: number;
+    /** 总任务预计完成日前几天提醒 */
+    reminderLeadDays: number;
+    /** 拆分计划起始日（默认今天） */
+    planStartDate?: DateKey;
+    /** 银行卡任务所在清单 id */
+    taskListId?: string;
+    /** 多卡免年费总任务 id */
+    masterTaskId?: string;
+}
+
+export function createDefaultBankCardSettings(): BankCardSettings {
+    return {dailySwipeLimit: 6, reminderLeadDays: 2};
 }
 
 export function createDefaultSavingsBuckets(): SavingsBucket[] {
@@ -855,6 +931,7 @@ export function createDefaultData(): PlannerData {
             version: 1, entries: [], budgets: {}, startingBalance: 0,
             buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
             manualIncomeSources: [], incomeCategories: DEFAULT_INCOME_CATEGORIES.slice(), expenseCategories: [], budgetPlans: {},
+            bankCards: [], bankSettings: createDefaultBankCardSettings(),
         },
         fitness: createDefaultFitnessData(),
         nutrition: createDefaultNutritionData(),
