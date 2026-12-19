@@ -8,7 +8,7 @@ import {createDocWithMd, lsNotebooks, querySQL, getBlockAttrs, setBlockAttrs, ge
 import {buildSyfeContent, ensureSyfeAssociation} from "../api/syfe-link";
 import {isMobileFrontend} from "../utils/platform";
 import {addMountItem} from "../mount-tree";
-import {joinPath} from "../utils/path";
+import {joinPath, isSyFilePath, isSiyuanSyFilePath, syDocIdFromPath} from "../utils/path";
 
 // 文件主名:去最后一个扩展名(".lock" 这类点开头隐藏文件整名保留)
 export function fileBaseName(p: string): string {
@@ -306,6 +306,24 @@ export function openSiyuanDocById(id: string, app?: any): void {
         }
     }
     openDocByProtocol(id);
+}
+
+/**
+ * .sy 是思源原生文档格式(JSON 块树),只能由思源自己的编辑器读写;
+ * 本插件的 Monaco / Markdown / CM6 编辑栈一律不直接打开或改写它。
+ * 命中时若是当前工作空间的原生文档，按文档 id 交给思源原生编辑器打开；
+ * 否则提示用户改用思源编辑器，或改用 .md 文件进行插件内编辑。
+ * 返回 true 表示已拦截该路径(调用方不要再继续打开文本编辑器)。
+ */
+export function openNativeSiyuanForSyPath(plugin: any, rawPath: string): boolean {
+    if (!isSyFilePath(rawPath)) return false;
+    const docId = syDocIdFromPath(rawPath);
+    if (docId && isSiyuanSyFilePath(rawPath)) {
+        openSiyuanDocById(docId, plugin?.app);
+        return true;
+    }
+    showMessage(".sy 是思源原生文档，请用思源自己的编辑器打开；如需在本插件中直接编辑，请使用 .md 文件", 4500, "info");
+    return true;
 }
 
 export interface CreatedDocLink {

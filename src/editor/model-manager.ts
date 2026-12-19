@@ -1,8 +1,9 @@
 import * as monaco from "monaco-editor";
+import {showMessage} from "siyuan";
 import {readTextFile, writeFile} from "../api/file";
 import {nativeStat} from "../api/native-fs";
 import {getLanguageByPath} from "./monaco";
-import {isKernelPath, isSydocPath, docIdOfSydoc} from "../utils/path";
+import {isKernelPath, isSydocPath, docIdOfSydoc, isSyFilePath} from "../utils/path";
 import {exportDocMarkdown} from "../api/block-io";
 import {isVersionSnapshotOnClose, recordVersion} from "../version-control/file-versions";
 
@@ -80,6 +81,10 @@ function uriForPath(path: string): monaco.Uri {
 
 // 获取或创建模型;不存在则从文件加载内容
 export function getModel(path: string): Promise<monaco.editor.ITextModel> {
+    // .sy 是思源原生文档(JSON 块树),绝不能由本插件的文本编辑器直接打开/改写
+    if (isSyFilePath(path)) {
+        return Promise.reject(new Error(".sy 是思源原生文档，请使用思源自己的编辑器打开；插件内编辑请改用 .md 文件"));
+    }
     const existing = models.get(path);
     if (existing) return Promise.resolve(existing);
     // 同一路径正在加载:直接复用同一个 promise,避免并发 createModel 撞车
@@ -187,6 +192,11 @@ export async function saveModel(path: string): Promise<void> {
         markDirty(path, false);
         return;
     }
+    if (isSyFilePath(path)) {
+        markDirty(path, false);
+        showMessage(".sy 是思源原生文档，不能由本插件直接保存；请使用思源自己的编辑器，或改用 .md 文件", 4000, "error");
+        return;
+    }
     const model = models.get(path);
     if (!model) return;
     const value = model.getValue();
@@ -219,6 +229,7 @@ export async function saveModel(path: string): Promise<void> {
 // 返回是否真的重载成功:读盘失败时保持原样(并保留 missingFileModels 标记,
 // 下次再打开仍能重试),调用方据此决定要不要提示「已重新加载」。
 export async function reloadModel(path: string): Promise<boolean> {
+    if (isSyFilePath(path)) return false;
     const model = models.get(path);
     if (!model) return false;
     let content = "";
@@ -254,7 +265,7 @@ export function disposeModel(path: string, opts?: {silent?: boolean}): void {
     const model = models.get(path);
     if (model) {
         // 关闭页签快照:把关闭时的当前内容留作一条历史版本(与上一条相同会自动跳过)
-        if (!opts?.silent && isVersionSnapshotOnClose() && !isSydocPath(path)) {
+        if (!opts?.silent && isVersionSnapshotOnClose() && !isSydocPath(path) && !isSyFilePath(path)) {
             try {
                 const value = getCurrentContent(path);
                 if (value && value.length > 0) recordVersion(path, value, {kind: "auto", label: "关闭页签时快照"});

@@ -123,7 +123,7 @@ import {
 // 自定义快捷键:录入(hotkeyFromEvent)+ 规范化/显示
 import {normalizeHotkeyText, formatHotkey, hotkeyFromEvent} from "./utils/hotkey";
 import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile, createDocWithMd, mkdir} from "./api/file";
-import {basename, normalizePath} from "./utils/path";
+import {basename, normalizePath, isSyFilePath} from "./utils/path";
 import {isMobileFrontend} from "./utils/platform";
 import {disposeScreenAwake, getScreenAwakeMode, initScreenAwake, setManualScreenAwake} from "./utils/screen-awake";
 import {isDetachedSiYuanWindow} from "./utils/window-role";
@@ -4419,6 +4419,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     // 打开 Markdown 编辑 Tab(双模式:所见即所得/源码)
     openMarkdown(path: string, mode?: MarkdownMode): void {
+        // .sy 是思源原生文档，不能由本插件 Markdown 编辑器编辑：走统一的原生编辑器路由
+        if (isSyFilePath(path)) {
+            openFileTab(this as any, path);
+            return;
+        }
         void addRecent(this as any, path);
         openMarkdownTab(this as any, path, mode);
     }
