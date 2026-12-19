@@ -74,14 +74,37 @@ import {
     TaskMailLink,
     TaskStatus,
     TaskWebLink,
+    TimeBlock,
+    TimeBlockOrigin,
+    TimeBlockStatus,
+    TimeCycleBlock,
+    TimeCyclePlan,
+    TimeDayPlan,
+    TimeFlowLog,
+    TimeFlowResult,
+    TimeFlowState,
     TimeLog,
+    TimeManagementData,
+    TimeWeekBlock,
+    createDefaultTimeManagementData,
     WeightData,
     WeightEntry,
     WeightGoal,
     WorkoutExerciseLog,
     WorkoutSession,
 } from "./types";
-import {addDays, addYears, diffDays, isValidKey, todayKey} from "./dates";
+import {addDays, addYears, diffDays, isValidKey, todayKey, weekdayOf} from "./dates";
+import {
+    cycleInfoForDate,
+    pickNextPendingBlock,
+    sortBlocksByStart,
+    slotMinutes,
+    normalizeClock,
+    parseClock,
+    TIME_COLORS,
+    weekBlocksForWeekday,
+    weekDateKeys,
+} from "./time-management";
 import {
     bankCardActiveDue,
     bankDailyPlanLine,
@@ -1120,6 +1143,186 @@ function normalizeYmdKey(v: any): string {
     return iso ? `${iso[1]}-${iso[2]}-${iso[3]}` : "";
 }
 
+function sanitizeTimeManagement(raw: any): TimeManagementData {
+    const out = createDefaultTimeManagementData();
+    if (!raw || typeof raw !== "object") return out;
+    out.autoFlow = raw.autoFlow !== false;
+    const colorAt = (v: any, idx: number) => {
+        const s = typeof v === "string" && /^#[0-9a-fA-F]{3,8}$/.test(v.trim()) ? v.trim() : "";
+        return s || TIME_COLORS[idx % TIME_COLORS.length];
+    };
+    const cleanTitle = (v: any, fallback: string) => (typeof v === "string" ? v.trim().slice(0, 120) : "") || fallback;
+    const cleanNote = (v: any) => typeof v === "string" ? v.trim().slice(0, 500) : "";
+    const cleanTaskId = (v: any) => typeof v === "string" && v.trim() ? v.trim().slice(0, 80) : undefined;
+
+    // 日计划
+    if (raw.dayPlans && typeof raw.dayPlans === "object") {
+        for (const [dk, planRaw] of Object.entries(raw.dayPlans)) {
+            if (!isValidKey(dk) || !planRaw || typeof planRaw !== "object") continue;
+            const pr = planRaw as any;
+            const blocks: TimeBlock[] = [];
+            const seen = new Set<string>();
+            const arr = Array.isArray(pr.blocks) ? pr.blocks : [];
+            for (let i = 0; i < arr.length && i < 400; i++) {
+                const b = arr[i];
+                if (!b || typeof b !== "object") continue;
+                const id = typeof b.id === "string" && b.id.trim() ? b.id.trim().slice(0, 80) : newId("tb");
+                if (seen.has(id)) continue;
+                seen.add(id);
+                const start = normalizeClock(b.start, i % 2 === 0 ? "09:00" : "10:00");
+                const end = normalizeClock(b.end, "10:00");
+                const statusArr: TimeBlockStatus[] = ["pending", "doing", "done", "skipped"];
+                const status = statusArr.includes(b.status) ? b.status : "pending";
+                const originArr: TimeBlockOrigin[] = ["manual", "week", "cycle"];
+                const origin = originArr.includes(b.origin) ? b.origin : "manual";
+                blocks.push({
+                    id,
+                    title: cleanTitle(b.title, "未命名时间段"),
+                    note: cleanNote(b.note),
+                    color: colorAt(b.color, i),
+                    start,
+                    end,
+                    taskId: cleanTaskId(b.taskId),
+                    flowNext: b.flowNext !== false,
+                    origin,
+                    originId: typeof b.originId === "string" && b.originId ? b.originId.slice(0, 100) : undefined,
+                    status,
+                    startedAt: Number.isFinite(Number(b.startedAt)) && Number(b.startedAt) > 0 ? Number(b.startedAt) : undefined,
+                    completedAt: Number.isFinite(Number(b.completedAt)) && Number(b.completedAt) > 0 ? Number(b.completedAt) : undefined,
+                });
+            }
+            out.dayPlans[dk] = {
+                date: dk,
+                blocks,
+                note: cleanNote(pr.note) || undefined,
+                updatedAt: num(pr.updatedAt, Date.now()),
+            };
+        }
+    }
+
+    // 周计划模板
+    if (Array.isArray(raw.weekBlocks)) {
+        const seen = new Set<string>();
+        for (let i = 0; i < raw.weekBlocks.length && i < 400; i++) {
+            const b = raw.weekBlocks[i];
+            if (!b || typeof b !== "object") continue;
+            const id = typeof b.id === "string" && b.id.trim() ? b.id.trim().slice(0, 80) : newId("wk");
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const wds = Array.isArray(b.weekdays)
+                ? Array.from(new Set<number>(b.weekdays.map((x: any) => Number(x)).filter((n: number) => Number.isInteger(n) && n >= 0 && n <= 6)))
+                : [];
+            if (!wds.length) continue;
+            wds.sort((a, b2) => a - b2);
+            out.weekBlocks.push({
+                id,
+                weekdays: wds,
+                title: cleanTitle(b.title, "未命名周计划"),
+                note: cleanNote(b.note),
+                color: colorAt(b.color, i),
+                start: normalizeClock(b.start, "09:00"),
+                end: normalizeClock(b.end, "10:00"),
+                taskId: cleanTaskId(b.taskId),
+                flowNext: b.flowNext !== false,
+            });
+        }
+    }
+
+    // 周期计划
+    if (Array.isArray(raw.cycles)) {
+        const seenPlan = new Set<string>();
+        let pc = 0;
+        for (const cp of raw.cycles) {
+            if (!cp || typeof cp !== "object") continue;
+            const id = typeof cp.id === "string" && cp.id.trim() ? cp.id.trim().slice(0, 80) : newId("cy");
+            if (seenPlan.has(id)) continue;
+            seenPlan.add(id);
+            const periodDays = Math.min(366, Math.max(1, Math.round(num(cp.periodDays, 30))));
+            const blocks: TimeCycleBlock[] = [];
+            const seenBlk = new Set<string>();
+            const arr = Array.isArray(cp.blocks) ? cp.blocks : [];
+            for (let i = 0; i < arr.length && i < 500; i++) {
+                const b = arr[i];
+                if (!b || typeof b !== "object") continue;
+                const bid = typeof b.id === "string" && b.id.trim() ? b.id.trim().slice(0, 80) : newId("cb");
+                if (seenBlk.has(bid)) continue;
+                seenBlk.add(bid);
+                const di = Math.min(periodDays, Math.max(1, Math.round(num(b.dayIndex, 1))));
+                blocks.push({
+                    id: bid,
+                    dayIndex: di,
+                    title: cleanTitle(b.title, "未命名周期安排"),
+                    note: cleanNote(b.note),
+                    color: colorAt(b.color, i),
+                    start: normalizeClock(b.start, "09:00"),
+                    end: normalizeClock(b.end, "10:00"),
+                    taskId: cleanTaskId(b.taskId),
+                    flowNext: b.flowNext !== false,
+                });
+            }
+            out.cycles.push({
+                id,
+                name: cleanTitle(cp.name, "未命名周期计划"),
+                icon: typeof cp.icon === "string" && cp.icon.trim() ? cp.icon.trim().slice(0, 8) : "🔁",
+                color: colorAt(cp.color, pc),
+                periodDays,
+                startDate: isValidKey(cp.startDate) ? cp.startDate : todayKey(),
+                blocks,
+                note: cleanNote(cp.note),
+                archived: !!cp.archived,
+                order: num(cp.order, pc),
+                createdAt: num(cp.createdAt, Date.now()),
+            });
+            pc++;
+        }
+        out.cycles = normalizeOrder(out.cycles);
+    }
+
+    // 流动记录
+    if (Array.isArray(raw.flowLogs)) {
+        const arr = raw.flowLogs.slice(-1000);
+        for (let i = 0; i < arr.length; i++) {
+            const l = arr[i];
+            if (!l || typeof l !== "object") continue;
+            const startedAt = num(l.startedAt, 0);
+            const endedAt = num(l.endedAt, startedAt);
+            if (!(startedAt > 0)) continue;
+            const results: TimeFlowResult[] = ["done", "skipped", "stopped"];
+            const result = results.includes(l.result) ? l.result : "done";
+            out.flowLogs.push({
+                id: typeof l.id === "string" && l.id ? l.id : newId("tf"),
+                date: isValidKey(l.date) ? l.date : todayKey(),
+                blockId: typeof l.blockId === "string" && l.blockId ? l.blockId : undefined,
+                title: cleanTitle(l.title, "时间段"),
+                color: colorAt(l.color, i),
+                startedAt,
+                endedAt: Math.max(startedAt, endedAt),
+                plannedSec: Math.max(0, Math.round(num(l.plannedSec, 0))),
+                durationSec: Math.max(0, Math.round(num(l.durationSec, Math.max(0, (endedAt - startedAt) / 1000)))),
+                result,
+                auto: l.auto === true || undefined,
+            });
+        }
+    }
+
+    // 正在进行的流转：必须能在 dayPlans 中找到对应块，否则丢弃
+    if (raw.flow && typeof raw.flow === "object") {
+        const f = raw.flow as any;
+        const date = isValidKey(f.date) ? f.date : "";
+        const blockId = typeof f.blockId === "string" ? f.blockId : "";
+        const plan = date ? out.dayPlans[date] : undefined;
+        const block = plan?.blocks.find(b => b.id === blockId);
+        const startedAt = num(f.startedAt, 0);
+        if (block && startedAt > 0) {
+            block.status = "doing";
+            block.startedAt = startedAt;
+            block.completedAt = undefined;
+            out.flow = {date, blockId, startedAt, auto: f.auto === true || undefined} satisfies TimeFlowState;
+        }
+    }
+    return out;
+}
+
 function sanitize(raw: any): PlannerData {
     const def = createDefaultData();
     if (!raw || typeof raw !== "object") return def;
@@ -1156,6 +1359,7 @@ function sanitize(raw: any): PlannerData {
         fitness: sanitizeFitness(raw.fitness),
         nutrition: sanitizeNutrition(raw.nutrition),
         studies: sanitizeStudies(raw.studies),
+        timeManagement: sanitizeTimeManagement(raw.timeManagement),
         notified: sanitizeNotified(raw.notified),
         notificationHistory: sanitizeNotificationHistory(raw.notificationHistory),
         googleTasksSync: sanitizeGoogleTasksSync(raw.googleTasksSync),
@@ -1260,6 +1464,10 @@ export function hasAnyData(): boolean {
         || (cached.nutrition?.plans || []).some(p => p.items.length > 0)
         || (cached.studies?.cards?.length || 0) > 0
         || (cached.studies?.topics?.length || 0) > 0
+        || Object.keys(cached.timeManagement?.dayPlans || {}).length > 0
+        || (cached.timeManagement?.weekBlocks?.length || 0) > 0
+        || (cached.timeManagement?.cycles?.length || 0) > 0
+        || (cached.timeManagement?.flowLogs?.length || 0) > 0
         || (cached.weight?.entries?.length || 0) > 0
         || cached.timeLogs.length > 0
         || cached.projects.length > 0
@@ -4072,4 +4280,658 @@ export function resetPlanner(p: IPlannerPlugin): void {
     mutate(() => {
         cached = createDefaultData();
     }, {kind: "reset"});
+}
+
+// ==== 时间管理（时间线 / 日计划 / 周计划 / 周期计划 / 流转流动） ====
+
+export interface TimeBlockInput {
+    title?: string;
+    note?: string;
+    color?: string;
+    start?: string;
+    end?: string;
+    taskId?: string;
+    flowNext?: boolean;
+}
+
+export interface TimeWeekBlockInput extends TimeBlockInput {
+    weekdays?: number[];
+}
+
+export interface TimeCycleBlockInput extends TimeBlockInput {
+    dayIndex?: number;
+}
+
+function ensureTimeManagement(): TimeManagementData {
+    if (!cached.timeManagement) cached.timeManagement = createDefaultTimeManagementData();
+    return cached.timeManagement;
+}
+
+function ensureDayPlan(tm: TimeManagementData, date: string): TimeDayPlan {
+    let plan = tm.dayPlans[date];
+    if (!plan) {
+        plan = {date, blocks: [], updatedAt: Date.now()};
+        tm.dayPlans[date] = plan;
+    }
+    if (!Array.isArray(plan.blocks)) plan.blocks = [];
+    return plan;
+}
+
+function cleanTimeTitle(v: any, fallback: string): string {
+    const s = typeof v === "string" ? v.trim().slice(0, 120) : "";
+    return s || fallback;
+}
+
+function cleanTimeNote(v: any): string {
+    return typeof v === "string" ? v.trim().slice(0, 500) : "";
+}
+
+function cleanTimeColor(v: any, fallbackIdx = 0): string {
+    const s = typeof v === "string" ? v.trim() : "";
+    return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : TIME_COLORS[fallbackIdx % TIME_COLORS.length];
+}
+
+function cleanTaskRef(v: any): string | undefined {
+    return typeof v === "string" && v.trim() ? v.trim().slice(0, 80) : undefined;
+}
+
+function pushTimeFlowLog(tm: TimeManagementData, log: TimeFlowLog): void {
+    tm.flowLogs.push(log);
+    if (tm.flowLogs.length > 1000) tm.flowLogs = tm.flowLogs.slice(-1000);
+}
+
+/** 把时间段的实际用时回填到关联任务（TimeLog + spentSec），让待办计时与时间线真正绑定 */
+function creditTaskTimeInternal(taskId: string | undefined, date: string, startedAt: number, endedAt: number, durationSec: number): void {
+    if (!taskId || !(durationSec > 0)) return;
+    const task = cached.tasks.find(t => t.id === taskId);
+    if (!task) return;
+    task.spentSec = Math.round((task.spentSec || 0) + durationSec);
+    task.updatedAt = endedAt;
+    cached.timeLogs.push({
+        id: newId("tl"),
+        taskId,
+        taskTitle: task.title,
+        projectId: task.projectId,
+        startTime: startedAt,
+        endTime: endedAt,
+        duration: durationSec,
+        date,
+    });
+    if (cached.timeLogs.length > 500) cached.timeLogs = cached.timeLogs.slice(-500);
+}
+
+/** 把当前正在进行的流转暂停：记录 stopped 日志并把该时间段退回待开始 */
+function pauseActiveInternal(tm: TimeManagementData, now: number): TimeFlowLog | null {
+    const f = tm.flow;
+    if (!f) return null;
+    const plan = tm.dayPlans[f.date];
+    const block = plan?.blocks.find(b => b.id === f.blockId);
+    const startedAt = f.startedAt || now;
+    const durationSec = Math.max(0, Math.round((now - startedAt) / 1000));
+    let log: TimeFlowLog | null = null;
+    if (block) {
+        const plannedSec = slotMinutes(block.start, block.end) * 60;
+        log = {
+            id: newId("tf"),
+            date: f.date,
+            blockId: block.id,
+            title: block.title,
+            color: block.color,
+            startedAt,
+            endedAt: now,
+            plannedSec,
+            durationSec,
+            result: "stopped",
+            auto: f.auto,
+        };
+        pushTimeFlowLog(tm, log);
+        creditTaskTimeInternal(block.taskId, f.date, startedAt, now, durationSec);
+        block.status = "pending";
+        delete block.startedAt;
+        delete block.completedAt;
+    }
+    tm.flow = null;
+    return log;
+}
+
+function activateTimeBlock(tm: TimeManagementData, date: string, block: TimeBlock, now: number, auto: boolean): TimeFlowState {
+    block.status = "doing";
+    block.startedAt = now;
+    delete block.completedAt;
+    tm.flow = {date, blockId: block.id, startedAt: now, auto: auto || undefined};
+    return tm.flow;
+}
+
+/** 完成/跳过当前段后，根据行为链与自动流转开关接续下一待开始段 */
+function autoFlowNextInternal(tm: TimeManagementData, date: string, currentId: string, now: number): TimeBlock | null {
+    if (!tm.autoFlow) return null;
+    const plan = tm.dayPlans[date];
+    const current = plan?.blocks.find(b => b.id === currentId);
+    if (!plan || !current || !current.flowNext) return null;
+    const next = pickNextPendingBlock(plan.blocks, currentId);
+    if (!next) return null;
+    activateTimeBlock(tm, date, next, now, true);
+    return next;
+}
+
+export function getTimeManagement(): TimeManagementData {
+    return ensureTimeManagement();
+}
+
+export function setTimeAutoFlow(p: IPlannerPlugin, on: boolean): void {
+    mutate(() => {
+        ensureTimeManagement().autoFlow = !!on;
+    }, {kind: "time-settings"});
+}
+
+export function getDayTimePlan(date: string): TimeDayPlan | null {
+    return ensureTimeManagement().dayPlans[date] || null;
+}
+
+export function addTimeBlock(p: IPlannerPlugin, date: string, input: TimeBlockInput): TimeBlock {
+    const d = isValidKey(date) ? date : todayKey();
+    let created: TimeBlock | null = null;
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const plan = ensureDayPlan(tm, d);
+        const start = normalizeClock(input.start, "09:00");
+        const end = normalizeClock(input.end, "10:00");
+        const block: TimeBlock = {
+            id: newId("tb"),
+            title: cleanTimeTitle(input.title, "未命名时间段"),
+            note: cleanTimeNote(input.note),
+            color: cleanTimeColor(input.color, plan.blocks.length),
+            start,
+            end,
+            taskId: cleanTaskRef(input.taskId),
+            flowNext: input.flowNext !== false,
+            origin: "manual",
+            status: "pending",
+        };
+        plan.blocks.push(block);
+        plan.updatedAt = Date.now();
+        created = block;
+    }, {kind: "time-block-add", date: d});
+    return created!;
+}
+
+export function updateTimeBlock(p: IPlannerPlugin, date: string, id: string, patch: Partial<TimeBlockInput>): void {
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const plan = tm.dayPlans[date];
+        const block = plan?.blocks.find(b => b.id === id);
+        if (!plan || !block) return;
+        if (patch.title !== undefined) block.title = cleanTimeTitle(patch.title, block.title);
+        if (patch.note !== undefined) block.note = cleanTimeNote(patch.note);
+        if (patch.color !== undefined) block.color = cleanTimeColor(patch.color, 0);
+        if (patch.start !== undefined) block.start = normalizeClock(patch.start, block.start);
+        if (patch.end !== undefined) block.end = normalizeClock(patch.end, block.end);
+        if (patch.taskId !== undefined) block.taskId = cleanTaskRef(patch.taskId);
+        if (patch.flowNext !== undefined) block.flowNext = !!patch.flowNext;
+        plan.updatedAt = Date.now();
+    }, {kind: "time-block-update", date, id});
+}
+
+export function toggleTimeBlockFlow(p: IPlannerPlugin, date: string, id: string): boolean {
+    let next = false;
+    mutate(() => {
+        const plan = ensureTimeManagement().dayPlans[date];
+        const block = plan?.blocks.find(b => b.id === id);
+        if (!plan || !block) return;
+        block.flowNext = !block.flowNext;
+        next = block.flowNext;
+        plan.updatedAt = Date.now();
+    }, {kind: "time-block-flow", date, id});
+    return next;
+}
+
+export function deleteTimeBlock(p: IPlannerPlugin, date: string, id: string): void {
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const plan = tm.dayPlans[date];
+        if (!plan) return;
+        const target = plan.blocks.find(b => b.id === id);
+        if (!target) return;
+        if (tm.flow && tm.flow.date === date && tm.flow.blockId === id) {
+            pauseActiveInternal(tm, Date.now());
+        }
+        plan.blocks = plan.blocks.filter(b => b.id !== id);
+        plan.updatedAt = Date.now();
+    }, {kind: "time-block-delete", date, id});
+}
+
+/** 开始某个时间段；若另一段正在进行会先暂停并记录 stopped 日志 */
+export function startTimeBlock(p: IPlannerPlugin, date: string, id: string): boolean {
+    let ok = false;
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const plan = ensureDayPlan(tm, date);
+        const block = plan.blocks.find(b => b.id === id);
+        if (!block || block.status === "done") return;
+        const now = Date.now();
+        if (tm.flow && tm.flow.date === date && tm.flow.blockId === id) {
+            ok = true;
+            return;
+        }
+        if (tm.flow) pauseActiveInternal(tm, now);
+        activateTimeBlock(tm, date, block, now, false);
+        plan.updatedAt = now;
+        ok = true;
+    }, {kind: "time-block-start", date, id});
+    return ok;
+}
+
+/** 完成某段并记入实际流动日志；从进行中的段完成时按行为链自动流转到下一段 */
+export function completeTimeBlock(p: IPlannerPlugin, date: string, id: string): {block: TimeBlock; next: TimeBlock | null; log: TimeFlowLog | null} | null {
+    let result: {block: TimeBlock; next: TimeBlock | null; log: TimeFlowLog | null} | null = null;
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const plan = tm.dayPlans[date];
+        const block = plan?.blocks.find(b => b.id === id);
+        if (!plan || !block || block.status === "done") return;
+        const now = Date.now();
+        const wasActive = !!(tm.flow && tm.flow.date === date && tm.flow.blockId === id);
+        if (tm.flow && !wasActive) pauseActiveInternal(tm, now);
+        const startedAt = wasActive ? (tm.flow!.startedAt || block.startedAt || now) : (block.startedAt || now);
+        const durationSec = wasActive ? Math.max(0, Math.round((now - startedAt) / 1000)) : (block.startedAt ? Math.max(0, Math.round((now - block.startedAt) / 1000)) : 0);
+        const log: TimeFlowLog = {
+            id: newId("tf"),
+            date,
+            blockId: block.id,
+            title: block.title,
+            color: block.color,
+            startedAt,
+            endedAt: now,
+            plannedSec: slotMinutes(block.start, block.end) * 60,
+            durationSec,
+            result: "done",
+            auto: wasActive ? tm.flow?.auto : undefined,
+        };
+        block.status = "done";
+        block.startedAt = startedAt;
+        block.completedAt = now;
+        if (wasActive) tm.flow = null;
+        pushTimeFlowLog(tm, log);
+        creditTaskTimeInternal(block.taskId, date, startedAt, now, durationSec);
+        plan.updatedAt = now;
+        const next = wasActive ? autoFlowNextInternal(tm, date, id, now) : null;
+        result = {block, next, log};
+    }, {kind: "time-block-complete", date, id});
+    return result;
+}
+
+export function skipTimeBlock(p: IPlannerPlugin, date: string, id: string): {block: TimeBlock; next: TimeBlock | null} | null {
+    let result: {block: TimeBlock; next: TimeBlock | null} | null = null;
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const plan = tm.dayPlans[date];
+        const block = plan?.blocks.find(b => b.id === id);
+        if (!plan || !block || block.status === "done") return;
+        const now = Date.now();
+        const wasActive = !!(tm.flow && tm.flow.date === date && tm.flow.blockId === id);
+        if (tm.flow && !wasActive) pauseActiveInternal(tm, now);
+        if (wasActive) {
+            const startedAt = tm.flow!.startedAt || block.startedAt || now;
+            const durationSec = Math.max(0, Math.round((now - startedAt) / 1000));
+            pushTimeFlowLog(tm, {
+                id: newId("tf"),
+                date,
+                blockId: block.id,
+                title: block.title,
+                color: block.color,
+                startedAt,
+                endedAt: now,
+                plannedSec: slotMinutes(block.start, block.end) * 60,
+                durationSec,
+                result: "skipped",
+                auto: tm.flow?.auto,
+            });
+            creditTaskTimeInternal(block.taskId, date, startedAt, now, durationSec);
+            tm.flow = null;
+        }
+        block.status = "skipped";
+        delete block.startedAt;
+        block.completedAt = undefined;
+        plan.updatedAt = now;
+        const next = wasActive ? autoFlowNextInternal(tm, date, id, now) : null;
+        result = {block, next};
+    }, {kind: "time-block-skip", date, id});
+    return result;
+}
+
+/** 暂停当前流转：把时间段退回待开始并记一条 stopped 流动记录 */
+export function pauseTimeFlow(p: IPlannerPlugin): void {
+    if (!cached.timeManagement?.flow) return;
+    mutate(() => {
+        pauseActiveInternal(ensureTimeManagement(), Date.now());
+    }, {kind: "time-flow-pause"});
+}
+
+/** 把已完成/已跳过的时间段重置回待开始 */
+export function reopenTimeBlock(p: IPlannerPlugin, date: string, id: string): void {
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const plan = tm.dayPlans[date];
+        const block = plan?.blocks.find(b => b.id === id);
+        if (!plan || !block) return;
+        if (tm.flow && tm.flow.date === date && tm.flow.blockId === id) tm.flow = null;
+        block.status = "pending";
+        delete block.startedAt;
+        delete block.completedAt;
+        plan.updatedAt = Date.now();
+    }, {kind: "time-block-reopen", date, id});
+}
+
+function appendTemplateBlock(plan: TimeDayPlan, src: {id: string; title: string; note: string; color: string; start: string; end: string; taskId?: string; flowNext: boolean}, origin: TimeBlockOrigin, originId: string): boolean {
+    if (plan.blocks.some(b => b.origin === origin && b.originId === originId)) return false;
+    plan.blocks.push({
+        id: newId("tb"),
+        title: src.title,
+        note: src.note,
+        color: src.color,
+        start: src.start,
+        end: src.end,
+        taskId: src.taskId,
+        flowNext: src.flowNext !== false,
+        origin,
+        originId,
+        status: "pending",
+    });
+    return true;
+}
+
+function applyWeekTemplateDateInternal(tm: TimeManagementData, date: string): number {
+    const sources = weekBlocksForWeekday(tm.weekBlocks, weekdayOf(date));
+    if (!sources.length) return 0;
+    const plan = ensureDayPlan(tm, date);
+    let added = 0;
+    for (const b of sortBlocksByStart(sources)) {
+        if (appendTemplateBlock(plan, b, "week", b.id)) added++;
+    }
+    if (added) plan.updatedAt = Date.now();
+    return added;
+}
+
+/** 把周计划模板中该星期几的条目套用到某一天（按模板 id 去重，不会重复添加） */
+export function applyWeekTemplateToDate(p: IPlannerPlugin, date: string): number {
+    let added = 0;
+    mutate(() => {
+        added = applyWeekTemplateDateInternal(ensureTimeManagement(), date);
+    }, {kind: "time-template-week", date});
+    return added;
+}
+
+/** 把周计划模板套用到 anchor 所在的整周（按天、按模板 id 去重） */
+export function applyWeekTemplateToWeek(p: IPlannerPlugin, anchor: string, weekStart: 0 | 1): number {
+    let added = 0;
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        for (const d of weekDateKeys(anchor, weekStart)) {
+            added += applyWeekTemplateDateInternal(tm, d);
+        }
+    }, {kind: "time-template-week-all", date: anchor});
+    return added;
+}
+
+export function addWeekTimeBlock(p: IPlannerPlugin, input: TimeWeekBlockInput): TimeWeekBlock {
+    let created: TimeWeekBlock | null = null;
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const wds = Array.isArray(input.weekdays)
+            ? Array.from(new Set<number>(input.weekdays.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6))).sort((a, b) => a - b)
+            : [];
+        const block: TimeWeekBlock = {
+            id: newId("wk"),
+            weekdays: wds.length ? wds : [weekdayOf(todayKey())],
+            title: cleanTimeTitle(input.title, "未命名周计划"),
+            note: cleanTimeNote(input.note),
+            color: cleanTimeColor(input.color, tm.weekBlocks.length),
+            start: normalizeClock(input.start, "09:00"),
+            end: normalizeClock(input.end, "10:00"),
+            taskId: cleanTaskRef(input.taskId),
+            flowNext: input.flowNext !== false,
+        };
+        tm.weekBlocks.push(block);
+        created = block;
+    }, {kind: "time-week-add"});
+    return created!;
+}
+
+export function updateWeekTimeBlock(p: IPlannerPlugin, id: string, patch: Partial<TimeWeekBlockInput>): void {
+    mutate(() => {
+        const block = ensureTimeManagement().weekBlocks.find(b => b.id === id);
+        if (!block) return;
+        if (patch.title !== undefined) block.title = cleanTimeTitle(patch.title, block.title);
+        if (patch.note !== undefined) block.note = cleanTimeNote(patch.note);
+        if (patch.color !== undefined) block.color = cleanTimeColor(patch.color, 0);
+        if (patch.start !== undefined) block.start = normalizeClock(patch.start, block.start);
+        if (patch.end !== undefined) block.end = normalizeClock(patch.end, block.end);
+        if (patch.taskId !== undefined) block.taskId = cleanTaskRef(patch.taskId);
+        if (patch.flowNext !== undefined) block.flowNext = !!patch.flowNext;
+        if (patch.weekdays !== undefined) {
+            const wds = Array.from(new Set<number>(patch.weekdays.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6))).sort((a, b) => a - b);
+            if (wds.length) block.weekdays = wds;
+        }
+    }, {kind: "time-week-update", id});
+}
+
+export function deleteWeekTimeBlock(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        tm.weekBlocks = tm.weekBlocks.filter(b => b.id !== id);
+    }, {kind: "time-week-delete", id});
+}
+
+export function addTimeCycle(p: IPlannerPlugin, input: Partial<Pick<TimeCyclePlan, "name" | "icon" | "color" | "periodDays" | "startDate" | "note">>): TimeCyclePlan {
+    let created: TimeCyclePlan | null = null;
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const plan: TimeCyclePlan = {
+            id: newId("cy"),
+            name: cleanTimeTitle(input.name, "新周期计划"),
+            icon: typeof input.icon === "string" && input.icon.trim() ? input.icon.trim().slice(0, 8) : "🔁",
+            color: cleanTimeColor(input.color, tm.cycles.length),
+            periodDays: Math.min(366, Math.max(1, Math.round(Number(input.periodDays) || 30))),
+            startDate: isValidKey(input.startDate || "") ? input.startDate! : todayKey(),
+            blocks: [],
+            note: cleanTimeNote(input.note),
+            archived: false,
+            order: nextOrder(tm.cycles),
+            createdAt: Date.now(),
+        };
+        tm.cycles.push(plan);
+        created = plan;
+    }, {kind: "time-cycle-add"});
+    return created!;
+}
+
+export function updateTimeCycle(p: IPlannerPlugin, id: string, patch: Partial<Pick<TimeCyclePlan, "name" | "icon" | "color" | "periodDays" | "startDate" | "note" | "archived">>): void {
+    mutate(() => {
+        const plan = ensureTimeManagement().cycles.find(c => c.id === id);
+        if (!plan) return;
+        if (patch.name !== undefined) plan.name = cleanTimeTitle(patch.name, plan.name);
+        if (patch.icon !== undefined) plan.icon = (typeof patch.icon === "string" && patch.icon.trim() ? patch.icon.trim().slice(0, 8) : plan.icon);
+        if (patch.color !== undefined) plan.color = cleanTimeColor(patch.color, 0);
+        if (patch.periodDays !== undefined) {
+            const days = Math.min(366, Math.max(1, Math.round(Number(patch.periodDays) || plan.periodDays)));
+            plan.periodDays = days;
+            for (const b of plan.blocks) b.dayIndex = Math.min(days, Math.max(1, b.dayIndex));
+        }
+        if (patch.startDate !== undefined && isValidKey(patch.startDate)) plan.startDate = patch.startDate;
+        if (patch.note !== undefined) plan.note = cleanTimeNote(patch.note);
+        if (patch.archived !== undefined) plan.archived = !!patch.archived;
+    }, {kind: "time-cycle-update", id});
+}
+
+export function deleteTimeCycle(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        tm.cycles = normalizeOrder(tm.cycles.filter(c => c.id !== id));
+    }, {kind: "time-cycle-delete", id});
+}
+
+export function addCycleTimeBlock(p: IPlannerPlugin, planId: string, input: TimeCycleBlockInput): TimeCycleBlock | null {
+    let created: TimeCycleBlock | null = null;
+    mutate(() => {
+        const plan = ensureTimeManagement().cycles.find(c => c.id === planId);
+        if (!plan) return;
+        const block: TimeCycleBlock = {
+            id: newId("cb"),
+            dayIndex: Math.min(plan.periodDays, Math.max(1, Math.round(Number(input.dayIndex) || 1))),
+            title: cleanTimeTitle(input.title, "未命名周期安排"),
+            note: cleanTimeNote(input.note),
+            color: cleanTimeColor(input.color, plan.blocks.length),
+            start: normalizeClock(input.start, "09:00"),
+            end: normalizeClock(input.end, "10:00"),
+            taskId: cleanTaskRef(input.taskId),
+            flowNext: input.flowNext !== false,
+        };
+        plan.blocks.push(block);
+        created = block;
+    }, {kind: "time-cycle-block-add", planId});
+    return created;
+}
+
+export function updateCycleTimeBlock(p: IPlannerPlugin, planId: string, blockId: string, patch: Partial<TimeCycleBlockInput>): void {
+    mutate(() => {
+        const plan = ensureTimeManagement().cycles.find(c => c.id === planId);
+        const block = plan?.blocks.find(b => b.id === blockId);
+        if (!plan || !block) return;
+        if (patch.title !== undefined) block.title = cleanTimeTitle(patch.title, block.title);
+        if (patch.note !== undefined) block.note = cleanTimeNote(patch.note);
+        if (patch.color !== undefined) block.color = cleanTimeColor(patch.color, 0);
+        if (patch.start !== undefined) block.start = normalizeClock(patch.start, block.start);
+        if (patch.end !== undefined) block.end = normalizeClock(patch.end, block.end);
+        if (patch.taskId !== undefined) block.taskId = cleanTaskRef(patch.taskId);
+        if (patch.flowNext !== undefined) block.flowNext = !!patch.flowNext;
+        if (patch.dayIndex !== undefined) {
+            block.dayIndex = Math.min(plan.periodDays, Math.max(1, Math.round(Number(patch.dayIndex) || block.dayIndex)));
+        }
+    }, {kind: "time-cycle-block-update", planId, blockId});
+}
+
+export function deleteCycleTimeBlock(p: IPlannerPlugin, planId: string, blockId: string): void {
+    mutate(() => {
+        const plan = ensureTimeManagement().cycles.find(c => c.id === planId);
+        if (!plan) return;
+        plan.blocks = plan.blocks.filter(b => b.id !== blockId);
+    }, {kind: "time-cycle-block-delete", planId, blockId});
+}
+
+function applyCycleDateInternal(tm: TimeManagementData, planId: string, date: string): number {
+    const plan = tm.cycles.find(c => c.id === planId);
+    if (!plan) return 0;
+    const info = cycleInfoForDate(plan, date);
+    const sources = plan.blocks.filter(b => b.dayIndex === info.dayIndex);
+    if (!sources.length) return 0;
+    const dayPlan = ensureDayPlan(tm, date);
+    let added = 0;
+    for (const b of sortBlocksByStart(sources)) {
+        if (appendTemplateBlock(dayPlan, b, "cycle", `${plan.id}:${b.id}`)) added++;
+    }
+    if (added) dayPlan.updatedAt = Date.now();
+    return added;
+}
+
+/** 把周期计划在 date 所在周期日（第 X 天）的安排套用到当天时间线 */
+export function applyCyclePlanToDate(p: IPlannerPlugin, planId: string, date: string): number {
+    let added = 0;
+    mutate(() => {
+        added = applyCycleDateInternal(ensureTimeManagement(), planId, date);
+    }, {kind: "time-template-cycle", planId, date});
+    return added;
+}
+
+/** 把周期计划当前一整轮的安排套用到周期内每一天 */
+export function applyCyclePlanToCurrentCycle(p: IPlannerPlugin, planId: string, anchor: string): {added: number; days: number} {
+    let added = 0;
+    let days = 0;
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const plan = tm.cycles.find(c => c.id === planId);
+        if (!plan) return;
+        const info = cycleInfoForDate(plan, anchor);
+        for (let i = 0; i < plan.periodDays; i++) {
+            const d = addDays(info.cycleStart, i);
+            const n = applyCycleDateInternal(tm, planId, d);
+            if (n > 0) {
+                added += n;
+                days++;
+            }
+        }
+    }, {kind: "time-template-cycle-all", planId});
+    return {added, days};
+}
+
+/** 把 fromDate 的全部时间段复制到 toDate（新块均为待开始） */
+export function copyTimeDayPlan(p: IPlannerPlugin, fromDate: string, toDate: string): number {
+    let count = 0;
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const src = tm.dayPlans[fromDate];
+        if (!src || !src.blocks.length) return;
+        const dst = ensureDayPlan(tm, toDate);
+        for (const b of sortBlocksByStart(src.blocks)) {
+            dst.blocks.push({
+                id: newId("tb"),
+                title: b.title,
+                note: b.note,
+                color: b.color,
+                start: b.start,
+                end: b.end,
+                taskId: b.taskId,
+                flowNext: b.flowNext !== false,
+                origin: "manual",
+                status: "pending",
+            });
+            count++;
+        }
+        dst.updatedAt = Date.now();
+    }, {kind: "time-day-copy", fromDate, toDate});
+    return count;
+}
+
+/** 把 fromDate 未完成（待开始/已跳过）的时间段流动到 toDate，已存在同名同时段的不重复添加 */
+export function flowUnfinishedToDate(p: IPlannerPlugin, fromDate: string, toDate: string): number {
+    let count = 0;
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        const src = tm.dayPlans[fromDate];
+        if (!src || !src.blocks.length) return;
+        const unfinished = sortBlocksByStart(src.blocks.filter(b => b.status !== "done"));
+        if (!unfinished.length) return;
+        const dst = ensureDayPlan(tm, toDate);
+        for (const b of unfinished) {
+            if (dst.blocks.some(x => x.start === b.start && x.end === b.end && x.title === b.title)) continue;
+            dst.blocks.push({
+                id: newId("tb"),
+                title: b.title,
+                note: b.note,
+                color: b.color,
+                start: b.start,
+                end: b.end,
+                taskId: b.taskId,
+                flowNext: b.flowNext !== false,
+                origin: "manual",
+                status: "pending",
+            });
+            count++;
+        }
+        dst.updatedAt = Date.now();
+    }, {kind: "time-day-flow-over", fromDate, toDate});
+    return count;
+}
+
+export function deleteTimeFlowLog(p: IPlannerPlugin, id: string): void {
+    mutate(() => {
+        const tm = ensureTimeManagement();
+        tm.flowLogs = tm.flowLogs.filter(l => l.id !== id);
+    }, {kind: "time-flow-log-delete", id});
+}
+
+export function clearTimeFlowLogs(p: IPlannerPlugin): void {
+    if (!ensureTimeManagement().flowLogs.length) return;
+    mutate(() => {
+        ensureTimeManagement().flowLogs = [];
+    }, {kind: "time-flow-log-clear"});
 }
