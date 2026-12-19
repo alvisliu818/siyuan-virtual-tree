@@ -19,8 +19,16 @@ export interface HoverEditorOptions {
 interface HoverCard {
     el: HTMLElement;
     pinned: boolean;
+    rawUrl: string;
+    minimize: () => void;
+    restore: () => void;
+    snap: (position: HoverSnapPosition) => void;
+    toggleBounce: () => boolean;
+    dock: () => void;
     close: () => void;
 }
+
+export type HoverSnapPosition = "left" | "right" | "top" | "bottom" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
 function esc(value: string): string {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -164,6 +172,37 @@ export function renderHoverMarkdown(md: string): string {
 }
 
 let globalCard: HoverCard | null = null;
+let activeHoverHost: {open: (rawUrl: string) => Promise<void>} | null = null;
+
+export type HoverEditorCommandAction =
+    | "open-current" | "minimize" | "restore" | "bounce" | "dock"
+    | "snap-left" | "snap-right" | "snap-top" | "snap-bottom"
+    | "snap-top-left" | "snap-top-right" | "snap-bottom-left" | "snap-bottom-right";
+
+/** 命令面板入口：向当前悬浮编辑窗派发最小化/还原/吸附/抖动/停靠等动作。 */
+export async function runHoverEditorCommand(action: string, currentPath?: string): Promise<boolean> {
+    const act = String(action || "").trim();
+    if (act === "open-current") {
+        if (!activeHoverHost || !currentPath) return false;
+        await activeHoverHost.open(currentPath);
+        return true;
+    }
+    const card = globalCard;
+    if (!card) return false;
+    if (act === "minimize") { card.minimize(); return true; }
+    if (act === "restore") { card.restore(); return true; }
+    if (act === "bounce") { card.toggleBounce(); return true; }
+    if (act === "dock") { card.dock(); return true; }
+    if (act.startsWith("snap-")) {
+        const pos = act.slice(5);
+        const allowed: HoverSnapPosition[] = ["left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right"];
+        if (allowed.includes(pos as HoverSnapPosition)) {
+            card.snap(pos as HoverSnapPosition);
+            return true;
+        }
+    }
+    return false;
+}
 
 export function attachHoverEditor(opts: HoverEditorOptions): () => void {
     let showTimer: number | undefined;
@@ -182,7 +221,23 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         globalCard = null;
     };
 
-    const openCard = async (rawUrl: string, anchor: HTMLElement) => {
+    const anchorRectOf = (anchor: HTMLElement | null): DOMRect => {
+        if (anchor && typeof anchor.getBoundingClientRect === "function") return anchor.getBoundingClientRect();
+        const andwidth = 280;
+        return {
+            left: Math.max(8, (window.innerWidth - andwidth) / 2),
+            right: Math.max(8, (window.innerWidth - andwidth) / 2) + andwidth,
+            top: Math.min(180, window.innerHeight / 4),
+            bottom: Math.min(180, window.innerHeight / 4) + 24,
+            width: andwidth,
+            height: 24,
+            x: Math.max(8, (window.innerWidth - andwidth) / 2),
+            y: Math.min(180, window.innerHeight / 4),
+            toJSON: () => ({}),
+        } as DOMRect;
+    };
+
+    const openCard = async (rawUrl: string, anchor: HTMLElement | null) => {
         if (disposed) return;
         const fromPath = opts.getPath();
         if (!fromPath) return;
@@ -196,6 +251,7 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             <span class="syfe-hoveredit__title" data-role="title">链接预览</span>
             <span class="syfe-hoveredit__status" data-role="status"></span>
             <button class="syfe-hoveredit__btn" data-act="mode" hidden>预览</button>
+            <button class="syfe-hoveredit__btn" data-act="minimize" title="最小化 / 还原">–</button>
             <button class="syfe-hoveredit__btn" data-act="pin" title="固定悬浮窗">固定</button>
             <button class="syfe-hoveredit__btn" data-act="open" title="在完整页签中打开">打开</button>
             <button class="syfe-hoveredit__btn syfe-hoveredit__btn--close" data-act="close" title="关闭 (Esc)">×</button>
@@ -217,7 +273,7 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             cardEl.classList.add("has-custom-size");
             const rect0 = cardEl.getBoundingClientRect();
             const h0 = rect0.height || Math.min(420, vh - 24);
-            const anchorRect = anchor.getBoundingClientRect();
+            const anchorRect = anchorRectOf(anchor);
             const left0 = Number.isFinite(savedGeom.left) ? savedGeom.left! : Math.max(8, anchorRect.left);
             const top0 = Number.isFinite(savedGeom.top) ? savedGeom.top! : anchorRect.bottom + 8;
             cardEl.style.left = `${Math.round(clampValue(left0, 8, vw - width - 8))}px`;
@@ -238,15 +294,119 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         let lastValue = "";
         let anchorText = "";
         let pointerCleanup: (() => void) | null = null;
+        let minimized = false;
+        let bounced = false;
+        let preMinHeight = "";
+
+        const q = <T extends HTMLElement>(sel: string) => cardEl.querySelector(sel) as T;
+        const titleEl = q<HTMLElement>('[data-role="title"]');
+        const statusEl = q<HTMLElement>('[data-role="status"]');
+        const bodyEl = q<HTMLElement>('[data-role="body"]');
+        const modeBtn = q<HTMLButtonElement>('[data-act="mode"]');
+        const pinBtn = q<HTMLButtonElement>('[data-act="pin"]');
+        const minimizeBtn = q<HTMLButtonElement>('[data-act="minimize"]');
+
+        const setStatus = (text: string, error = false) => {
+            statusEl.textContent = text;
+            statusEl.classList.toggle("is-error", error);
+        };
+
+        const restore = () => {
+            if (closed || !minimized) return;
+            minimized = false;
+            cardEl.classList.remove("is-minimized");
+            if (preMinHeight) cardEl.style.height = preMinHeight;
+            preMinHeight = "";
+            minimizeBtn.textContent = "–";
+            minimizeBtn.title = "最小化";
+            position();
+            setStatus("已还原悬浮窗");
+        };
+
+        const minimize = () => {
+            if (closed || minimized) return;
+            minimized = true;
+            preMinHeight = cardEl.style.height;
+            cardEl.classList.add("is-minimized");
+            cardEl.style.height = "";
+            minimizeBtn.textContent = "↺";
+            minimizeBtn.title = "还原";
+            setStatus("已最小化");
+        };
+
+        const snap = (which: HoverSnapPosition) => {
+            if (closed) return;
+            if (minimized) restore();
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            const margin = 8;
+            const colW = clampValue(Math.round((vw - margin * 3) / 2.8), 340, 560);
+            const rowH = clampValue(Math.round((vh - margin * 3) * 0.62), 280, 720);
+            const halfW = Math.max(320, Math.round(vw - margin * 2));
+            const halfH = Math.max(220, Math.round((vh - margin * 2) * 0.42));
+            let left = margin;
+            let top = margin;
+            let width = colW;
+            let height = rowH;
+            const corner = which.includes("-");
+            const horizontal = which === "left" || which === "right";
+            const vertical = which === "top" || which === "bottom";
+            if (horizontal) {
+                width = colW;
+                height = Math.max(220, vh - margin * 2);
+                left = which === "left" ? margin : vw - width - margin;
+                top = margin;
+            } else if (vertical) {
+                width = halfW;
+                height = halfH;
+                left = margin;
+                top = which === "top" ? margin : vh - height - margin;
+            } else if (corner) {
+                width = colW;
+                height = rowH;
+                left = which.endsWith("left") ? margin : vw - width - margin;
+                top = which.startsWith("top") ? margin : vh - height - margin;
+            }
+            cardEl.classList.add("has-custom-size", "is-snapped");
+            cardEl.style.width = `${Math.round(width)}px`;
+            cardEl.style.height = `${Math.round(height)}px`;
+            cardEl.style.left = `${Math.round(left)}px`;
+            cardEl.style.top = `${Math.round(top)}px`;
+            hasCustomGeometry = true;
+            saveHoverGeometry(cardEl);
+            const labels: Record<HoverSnapPosition, string> = {
+                left: "左侧", right: "右侧", top: "顶部", bottom: "底部",
+                "top-left": "左上角", "top-right": "右上角", "bottom-left": "左下角", "bottom-right": "右下角",
+            };
+            setStatus(`已吸附到${labels[which]}`);
+        };
+
+        const toggleBounce = (): boolean => {
+            if (closed) return false;
+            bounced = !bounced;
+            cardEl.classList.toggle("is-bouncing", bounced);
+            setStatus(bounced ? "已开启抖动提示" : "已关闭抖动提示");
+            return bounced;
+        };
 
         const card: HoverCard = {
             el: cardEl,
+            rawUrl,
             get pinned() { return pinned; },
             set pinned(v: boolean) { pinned = v; },
+            minimize,
+            restore,
+            snap,
+            toggleBounce,
+            dock: () => {
+                if (closed) return;
+                opts.onOpen?.(rawUrl);
+                card.close();
+            },
             close: () => {
                 if (closed) return;
                 closed = true;
-                if (hasCustomGeometry) saveHoverGeometry(cardEl);
+                if (hasCustomGeometry && !minimized) saveHoverGeometry(cardEl);
                 pointerCleanup?.();
                 pointerCleanup = null;
                 if (saveTimer) window.clearTimeout(saveTimer);
@@ -257,18 +417,6 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             },
         };
         globalCard = card;
-
-        const q = <T extends HTMLElement>(sel: string) => cardEl.querySelector(sel) as T;
-        const titleEl = q<HTMLElement>('[data-role="title"]');
-        const statusEl = q<HTMLElement>('[data-role="status"]');
-        const bodyEl = q<HTMLElement>('[data-role="body"]');
-        const modeBtn = q<HTMLButtonElement>('[data-act="mode"]');
-        const pinBtn = q<HTMLButtonElement>('[data-act="pin"]');
-
-        const setStatus = (text: string, error = false) => {
-            statusEl.textContent = text;
-            statusEl.classList.toggle("is-error", error);
-        };
 
         const position = () => {
             const vw = window.innerWidth;
@@ -283,7 +431,7 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
                 cardEl.style.top = `${Math.round(clampValue(rect.top, 8, vh - Math.max(220, h) - 8))}px`;
                 return;
             }
-            const rect = anchor.getBoundingClientRect();
+            const rect = anchorRectOf(anchor);
             const w = Math.min(560, vw - 24);
             cardEl.style.width = `${w}px`;
             const h = Math.min(cardEl.offsetHeight || 420, vh - 24);
@@ -370,7 +518,7 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         const onDocDown = (ev: MouseEvent) => {
             const t = ev.target as Node | null;
             if (!t) return;
-            if (cardEl.contains(t) || anchor.contains(t)) return;
+            if (cardEl.contains(t) || anchor?.contains(t)) return;
             if (!pinned) card.close();
         };
         document.addEventListener("mousedown", onDocDown, true);
@@ -381,6 +529,10 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         cardEl.addEventListener("focusout", scheduleHide);
 
         q<HTMLButtonElement>('[data-act="close"]').addEventListener("click", () => card.close());
+        minimizeBtn.addEventListener("click", () => {
+            if (minimized) restore();
+            else minimize();
+        });
         pinBtn.addEventListener("click", () => {
             pinned = !pinned;
             cardEl.classList.toggle("is-pinned", pinned);
@@ -541,8 +693,9 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
 
         // 先摆到链接附近，加载完再按真实高度修正位置；已保存过位置则保留自定义几何
         if (!hasCustomGeometry) {
-            cardEl.style.left = `${Math.min(Math.max(8, anchor.getBoundingClientRect().left), window.innerWidth - 580)}px`;
-            cardEl.style.top = `${anchor.getBoundingClientRect().bottom + 8}px`;
+            const ar = anchorRectOf(anchor);
+            cardEl.style.left = `${Math.min(Math.max(8, ar.left), window.innerWidth - 580)}px`;
+            cardEl.style.top = `${ar.bottom + 8}px`;
         }
 
         try {
@@ -659,6 +812,9 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         }
     };
 
+    const host = {open: (url: string) => openCard(url, null)};
+    activeHoverHost = host;
+
     opts.container.addEventListener("mouseover", onMouseOver);
     opts.container.addEventListener("mouseout", onMouseOut);
 
@@ -668,6 +824,7 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         cancelHide();
         opts.container.removeEventListener("mouseover", onMouseOver);
         opts.container.removeEventListener("mouseout", onMouseOut);
+        if (activeHoverHost === host) activeHoverHost = null;
         if (globalCard) closeGlobal();
     };
 }

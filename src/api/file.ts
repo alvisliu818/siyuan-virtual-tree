@@ -41,6 +41,8 @@ import {
     nativeWriteBinaryFile,
     nativeWriteFile,
 } from "./native-fs";
+import {isNativeFsAvailable} from "./native-fs";
+import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {isLibraryPath} from "../utils/library-path";
 import {libraryListDir, libraryRemove, libraryRename, redirectLibraryPath} from "./library";
 import {getMergeSources, isMergePath, joinMergeSourcePath, mergePathOf, mergeRelOf, mergeUidOf} from "../utils/merge-mount";
@@ -110,6 +112,25 @@ function postJSONViaXHR<T = any>(url: string, data: any): Promise<T> {
             reject(e instanceof Error ? e : new Error(String(e)));
         }
     });
+}
+
+// 内核 /api/file/readDir 在并发请求过多时会卡死整个目录接口（实测 30 并发仅 10 个返回，随后
+// 所有 readDir 永久超时）。这里全局串行排队，并合并同一路径的并发请求，保证多面板同时扫描也稳定。
+let kernelReadDirTail: Promise<unknown> = Promise.resolve();
+const kernelReadDirInflight = new Map<string, Promise<any>>();
+function kernelReadDirQueued(kernelPath: string): Promise<any> {
+    const existing = kernelReadDirInflight.get(kernelPath);
+    if (existing) return existing;
+    const run = () => postJSONViaXHR<any>("/api/file/readDir", {path: kernelPath});
+    const p = kernelReadDirTail.then(run, run);
+    kernelReadDirTail = p.then(() => undefined, () => undefined);
+    kernelReadDirInflight.set(kernelPath, p);
+    p.then(() => {
+        if (kernelReadDirInflight.get(kernelPath) === p) kernelReadDirInflight.delete(kernelPath);
+    }, () => {
+        if (kernelReadDirInflight.get(kernelPath) === p) kernelReadDirInflight.delete(kernelPath);
+    });
+    return p;
 }
 
 // 读取内核文件正文：同样走 XHR，避免内嵌 fetch 包装在批量扫描时永久挂起。
@@ -391,8 +412,23 @@ export async function readDir(path: string): Promise<DirEntry[]> {
         return readAssetsDirFromSQL();
     }
     if (!isKernelPath(path)) return nativeReadDir(path);
+    // 桌面端直接用原生 fs 列工作空间目录：比内核 /api/file/readDir 快得多，也绕开内核
+    // 目录接口在连续/并发请求约 20 次后整体死锁的问题（3.9 Windows 实测）。移动端无 Node 时回落内核。
+    if (isNativeFsAvailable()) {
+        const ws = getWorkspacePath();
+        if (ws) {
+            try {
+                return await nativeReadDir(toSystemPath(path, ws));
+            } catch (e) {
+                // 路径不存在等情况保持与内核接口一致的拒绝语义，避免调用方把错误当空目录
+                throw e;
+            }
+        }
+    }
     // 内核 /api/file/readDir 需要 JSON body 提供 path；部分内核在 URL 带 `?path=` 时会一直挂起，这里只走 body（XHR 避免 fetch 缓存问题）
-    const data = await postJSONViaXHR<any>("/api/file/readDir", {path});
+    // SiYuan 3.9 Windows 对根目录 `/data`（不带尾斜杠）的 readDir 会卡住不返回，加尾斜杠可立即返回。
+    const kernelPath = path.replace(/\\/g, "/").replace(/\/+$/, "") === "/data" ? "/data/" : path;
+    const data = await kernelReadDirQueued(kernelPath);
     // 情况1:data 本身是数组
     if (Array.isArray(data)) return data;
     // 情况2:data.entries 是数组(注意:若 data 是数组,data.entries 会是 Array.prototype.entries 函数)

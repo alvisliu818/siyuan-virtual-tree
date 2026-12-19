@@ -38,7 +38,8 @@ import {createEditorTabConfig, openFileTab} from "./tabs/editor-tab";
 import {createImageTabConfig, openImageTab} from "./tabs/image-tab";
 import {createOfficeTabConfig, openOfficeTab} from "./tabs/office-tab";
 import {createDocxPreviewTabConfig, openDocxPreviewTab} from "./tabs/docx-preview-tab";
-import {createMarkdownTabConfig, openMarkdownTab, insertMarkdownIntoVisibleTab, getVisibleMarkdownSelection, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
+import {createMarkdownTabConfig, openMarkdownTab, insertMarkdownIntoVisibleTab, getVisibleMarkdownContent, getVisibleMarkdownSelection, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
+import {runHoverEditorCommand} from "./editor/cm6-hover-editor";
 import {buildSyncEmbedSnippet, requestSyncEmbedsRefresh} from "./editor/cm6-sync-embeds";
 import {applyScrollingPreferences} from "./utils/scrolling-prefs";
 import {syncCm6StyleVars, getActiveCm6View} from "./editor/cm6-markdown";
@@ -447,6 +448,7 @@ import {openHeadingToolsDialog, mergeActiveFolderQuick, expandActiveHeadingLinks
 import {openNoteInsightsDialog} from "./components/note-insights-dialog";
 import {openMaterialIconDialog} from "./components/material-icon-dialog";
 import {openRelatedNotesDialog, openRandomRelatedNote} from "./components/related-notes-dialog";
+import {buildSmartConnectionsCodeblock} from "./editor/cm6-smart-connections";
 import {
     tableAlignColumnCommand,
     tableDeleteColumn,
@@ -480,7 +482,7 @@ import {openPdfExtractDialog} from "./components/pdf-extract-dialog";
 import {extractPdfNativeAnnotations, renderPdfNativeAnnotationBlock} from "./utils/pdf-extract";
 import {buildPdfCitation, normalizePdfCitationFormat} from "./utils/pdf-studio";
 import {openMetaBindDialog} from "./components/meta-bind-dialog";
-import {openKanbanBoardDialog} from "./components/kanban-board-dialog";
+import {openKanbanBoardDialog, createKanbanBoardDialog, convertActiveNoteToKanban, archiveActiveKanban} from "./components/kanban-board-dialog";
 import {openUnifiedSearchDialog} from "./components/unified-search-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
 import {emitBacklinkRefreshAll} from "./utils/backlink-events";
@@ -2489,6 +2491,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ["canvasSelectConnectedEdges", "select-connected-edges"],
             ["canvasSelectIncomingEdges", "select-incoming-edges"],
             ["canvasSelectOutgoingEdges", "select-outgoing-edges"],
+            ["canvasPinPdfPage", "pin-pdf-page"],
+            ["canvasAnnotatePdf", "annotate-pdf"],
         ];
         for (const [langKey, action] of canvasPaletteCommands) {
             this.addCommand({
@@ -2913,6 +2917,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => void openRandomRelatedNote(this as any),
         });
         this.addCommand({
+            langKey: "insertSmartConnectionsBlock",
+            hotkey: "",
+            callback: () => {
+                const snippet = buildSmartConnectionsCodeblock({limit: 5, show_score: true, show_snippet: true});
+                if (!insertMarkdownIntoVisibleTab(this as any, `\n${snippet}`)) {
+                    showMessage("请先打开可编辑的 Markdown 页签", 2600, "info");
+                    return;
+                }
+                showMessage("已插入 smart-connections 代码块", 2200, "info");
+            },
+        });
+        this.addCommand({
             langKey: "tableFormat",
             hotkey: "",
             callback: () => runTableCommand(view => tableFormatCommand(view)),
@@ -3121,6 +3137,81 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => void openKanbanBoardDialog(this),
         });
+        this.addCommand({
+            langKey: "kanbanNewBoard",
+            hotkey: "",
+            callback: () => createKanbanBoardDialog(this),
+        });
+        this.addCommand({
+            langKey: "kanbanConvertEmpty",
+            hotkey: "",
+            callback: () => void convertActiveNoteToKanban(this),
+        });
+        this.addCommand({
+            langKey: "kanbanArchiveDone",
+            hotkey: "",
+            callback: () => void archiveActiveKanban(this),
+        });
+        this.addCommand({
+            langKey: "kanbanAddLane",
+            hotkey: "",
+            callback: () => void openKanbanBoardDialog(this, undefined, {action: "add-lane"}),
+        });
+        this.addCommand({
+            langKey: "kanbanViewBoard",
+            hotkey: "",
+            callback: () => void openKanbanBoardDialog(this, undefined, {action: "view-board"}),
+        });
+        this.addCommand({
+            langKey: "kanbanViewTable",
+            hotkey: "",
+            callback: () => void openKanbanBoardDialog(this, undefined, {action: "view-table"}),
+        });
+        this.addCommand({
+            langKey: "kanbanViewList",
+            hotkey: "",
+            callback: () => void openKanbanBoardDialog(this, undefined, {action: "view-list"}),
+        });
+        this.addCommand({
+            langKey: "kanbanSettings",
+            hotkey: "",
+            callback: () => void openKanbanBoardDialog(this, undefined, {action: "settings"}),
+        });
+        const runHoverAction = (action: string) => {
+            const visible = action === "open-current" ? getVisibleMarkdownContent(this as any) : null;
+            const path = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
+            if (action === "open-current" && !path) {
+                showMessage("请先打开一篇 Markdown 笔记", 2600, "info");
+                return;
+            }
+            void runHoverEditorCommand(action, path || undefined).then(ok => {
+                if (!ok) {
+                    showMessage(action === "open-current" ? "当前页签未挂载悬停编辑器" : "当前没有打开的悬浮编辑窗", 2600, "info");
+                }
+            });
+        };
+        const hoverPaletteCommands: Array<[string, string]> = [
+            ["hoverOpenCurrent", "open-current"],
+            ["hoverMinimize", "minimize"],
+            ["hoverRestore", "restore"],
+            ["hoverBounce", "bounce"],
+            ["hoverDock", "dock"],
+            ["hoverSnapLeft", "snap-left"],
+            ["hoverSnapRight", "snap-right"],
+            ["hoverSnapTop", "snap-top"],
+            ["hoverSnapBottom", "snap-bottom"],
+            ["hoverSnapTopLeft", "snap-top-left"],
+            ["hoverSnapTopRight", "snap-top-right"],
+            ["hoverSnapBottomLeft", "snap-bottom-left"],
+            ["hoverSnapBottomRight", "snap-bottom-right"],
+        ];
+        for (const [langKey, action] of hoverPaletteCommands) {
+            this.addCommand({
+                langKey,
+                hotkey: "",
+                callback: () => runHoverAction(action),
+            });
+        }
         this.addCommand({
             langKey: "openUnifiedSearch",
             hotkey: "",

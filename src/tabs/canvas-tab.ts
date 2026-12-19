@@ -2672,9 +2672,9 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 }
             };
 
-            const insertPdfPagesAsNodes = async (source: CanvasNode) => {
-                if (readOnly || !/\.pdf$/i.test(source.file || "")) return;
-                const target = resolveCanvasFilePath(path, source.file || "");
+            const insertPdfPagesForFile = async (file: string) => {
+                if (readOnly || !/\.pdf$/i.test(file)) return;
+                const target = resolveCanvasFilePath(path, file);
                 if (!target) return;
                 showMessage("正在解析 PDF 页面…", 1600, "info");
                 try {
@@ -2713,7 +2713,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             y: Math.round(y),
                             width: d.w,
                             height: d.h,
-                            file: source.file,
+                            file: file,
                             subpath: `#page=${i + 1}&pinned=true`,
                         };
                         y += d.h + gap;
@@ -2728,6 +2728,11 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 } catch (e) {
                     showMessage(`导入 PDF 页面失败：${(e as Error)?.message || e}`, 4200, "error");
                 }
+            };
+
+            const insertPdfPagesAsNodes = async (source: CanvasNode) => {
+                if (readOnly || !/\.pdf$/i.test(source.file || "")) return;
+                await insertPdfPagesForFile(source.file || "");
             };
 
             const renderNodes = () => {
@@ -5187,6 +5192,43 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     }
                     pullCommandBusy = true;
                     void pullBacklinksToCanvas().finally(() => { pullCommandBusy = false; });
+                },
+                "pin-pdf-page": () => {
+                    const node = requireSingleSelectedNode("请先选中一个 PDF 页面节点");
+                    if (!node) return;
+                    if (node.type !== "file" || !/\.pdf$/i.test(node.file || "")) {
+                        showMessage("请先选中一个 PDF 文件节点", 2200, "info");
+                        return;
+                    }
+                    const pageNum = pdfPageNumberFromSubpath(node.subpath);
+                    if (!pageNum) {
+                        showMessage("该 PDF 节点没有页码（#page=N），无法固定", 2600, "info");
+                        return;
+                    }
+                    if (pdfSubpathPinned(node.subpath)) {
+                        showMessage(`第 ${pageNum} 页已经固定`, 2000, "info");
+                        return;
+                    }
+                    node.subpath = pdfSubpathWithPinned(node.subpath, true);
+                    markDirty();
+                    renderAll();
+                    showMessage(`已固定 PDF 第 ${pageNum} 页`, 2000, "info");
+                },
+                "annotate-pdf": () => {
+                    if (readOnly) {
+                        showMessage("只读模式下不能向画布导入 PDF 批注页面", 2400, "info");
+                        return;
+                    }
+                    void (async () => {
+                        const picked = await pickCanvasFile(dirname(path));
+                        if (!picked) return;
+                        const resolved = resolveCanvasFilePath(path, picked);
+                        if (!resolved || !/\.pdf$/i.test(resolved)) {
+                            showMessage("请选择 PDF 文件", 2200, "info");
+                            return;
+                        }
+                        await insertPdfPagesForFile(picked);
+                    })();
                 },
             };
 

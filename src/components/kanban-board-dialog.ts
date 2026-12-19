@@ -3,8 +3,8 @@
 // 看板/列表/表格视图、日期时间令牌、卡片复制/归档/新建笔记、泳道排序与归档。
 import {Dialog, showMessage} from "siyuan";
 import {mkdir, readTextFile, writeFile} from "../api/file";
-import {dirname, normalizePath} from "../utils/path";
-import {getVisibleMarkdownContent, replaceVisibleMarkdown} from "../tabs/markdown-tab";
+import {dirname, extname, normalizePath} from "../utils/path";
+import {getVisibleMarkdownContent, openMarkdownTab, replaceVisibleMarkdown} from "../tabs/markdown-tab";
 import {promptDialog} from "./file-tree";
 import {resolveWikilink} from "../utils/wikilink";
 import {listTemplatesForQuickAdd, renderTemplateForQuickAdd} from "../extensions/templates";
@@ -22,8 +22,10 @@ import {
     isKanbanArchiveLane,
     isKanbanCompleteMarker,
     isKanbanLaneComplete,
+    isKanbanMarkdown,
     matchesKanbanCardFilter,
     moveKanbanLane,
+    parseKanbanBoard,
     parseKanbanCardDates,
     resolveKanbanCardTriggers,
     serializeKanbanBoard,
@@ -96,7 +98,147 @@ function safeNoteTitle(cardText: string, settings: KanbanBoardSettings): string 
     return text.slice(0, 60).replace(/[\\/:*?"<>|]/g, "_").trim() || "未命名卡片";
 }
 
-export async function openKanbanBoardDialog(plugin: any, initialPath?: string): Promise<void> {
+export type KanbanDialogAction = "add-lane" | "settings" | "archive" | "view-board" | "view-table" | "view-list";
+
+/** 新建看板使用的标准 Markdown 看板模板（纯 .md，不涉及 .sy）。 */
+export function createKanbanBoardTemplate(): string {
+    const board = ensureKanbanBoard("");
+    board.hasKanbanFrontmatter = true;
+    board.lanes = DEFAULT_LANES.map(title => ({title, wipLimit: null, items: []}));
+    return serializeKanbanBoard(board);
+}
+
+function formatKanbanStamp(date = new Date()): string {
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}`;
+}
+
+/** 新建看板对话框：输入路径后写入标准 .md 看板并打开编辑对话框。 */
+export function createKanbanBoardDialog(plugin: any): void {
+    const defaultPath = `/data/看板-${formatKanbanStamp()}.md`;
+    const dialog = new Dialog({
+        title: "新建 Kanban 看板",
+        width: "560px",
+        content: `<div class="b3-dialog__content">
+            <div class="syfe-kanban__hint">将创建一个带 kanban-plugin frontmatter 的 Markdown 文件（不修改 .sy 文档）。</div>
+            <input class="b3-text-field fn__block" data-role="kanban-new-path" value="${esc(defaultPath)}" placeholder="/data/我的看板.md" />
+        </div>
+        <div class="b3-dialog__action">
+            <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
+            <button class="b3-button b3-button--text" data-act="confirm">创建看板</button>
+        </div>`,
+    });
+    const root = dialog.element;
+    const input = root.querySelector('[data-role="kanban-new-path"]') as HTMLInputElement;
+    let busy = false;
+    const confirm = async () => {
+        if (busy) return;
+        let path = normalizePath(String(input.value || "").trim());
+        if (!path) {
+            showMessage("请填写看板文件路径", 2200, "info");
+            input.focus();
+            return;
+        }
+        if (!extname(path)) path += ".md";
+        if (!/\.md$/i.test(path)) {
+            showMessage("看板文件请使用 .md 扩展名", 2400, "info");
+            input.focus();
+            return;
+        }
+        busy = true;
+        try {
+            let exists = false;
+            try {
+                await readTextFile(path);
+                exists = true;
+            } catch { /* 不存在 */ }
+            if (exists) {
+                showMessage("目标文件已存在，请换一个路径", 2800, "info");
+                busy = false;
+                return;
+            }
+            const dir = dirname(path);
+            if (dir && dir !== "/" && path.startsWith("/data/")) {
+                try { await mkdir(dir); } catch { /* 已存在 */ }
+            }
+            await writeFile(path, createKanbanBoardTemplate());
+            dialog.destroy();
+            openMarkdownTab(plugin, path);
+            showMessage("已创建看板文件", 2200, "info");
+            void openKanbanBoardDialog(plugin, path);
+        } catch (e) {
+            busy = false;
+            showMessage(`创建看板失败：${(e as Error)?.message || e}`, 3800, "error");
+        }
+    };
+    root.querySelector('[data-act="confirm"]')?.addEventListener("click", () => void confirm());
+    root.querySelector('[data-act="cancel"]')?.addEventListener("click", () => dialog.destroy());
+    input.addEventListener("keydown", e => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            void confirm();
+        }
+    });
+    window.setTimeout(() => { input.focus(); input.select(); }, 0);
+}
+
+/** 把当前空 Markdown 笔记转为 Kanban 看板（对应 Obsidian Kanban 的 Convert empty note）。 */
+export async function convertActiveNoteToKanban(plugin: any): Promise<boolean> {
+    const visible = getVisibleMarkdownContent(plugin);
+    const path = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? normalizePath(visible.path) : "";
+    if (!path) {
+        showMessage("请先打开一篇空 Markdown 笔记", 2600, "info");
+        return false;
+    }
+    const body = String(visible?.text || "").replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "").trim();
+    if (body) {
+        showMessage("当前笔记不是空笔记，不能直接转为看板", 2800, "info");
+        return false;
+    }
+    const text = createKanbanBoardTemplate();
+    try {
+        await writeFile(path, text);
+        replaceVisibleMarkdown(plugin, text);
+        showMessage("已把空笔记转为 Kanban 看板", 2400, "info");
+        await openKanbanBoardDialog(plugin, path);
+        return true;
+    } catch (e) {
+        showMessage(`转为看板失败：${(e as Error)?.message || e}`, 3800, "error");
+        return false;
+    }
+}
+
+/** 归档当前看板所有已完成卡片（对应 Obsidian Kanban 的 Archive completed cards）。 */
+export async function archiveActiveKanban(plugin: any): Promise<number> {
+    const visible = getVisibleMarkdownContent(plugin);
+    const path = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? normalizePath(visible.path) : "";
+    if (!path || !visible?.text) {
+        showMessage("请先打开一个 Kanban 看板笔记", 2600, "info");
+        return 0;
+    }
+    if (!isKanbanMarkdown(visible.text)) {
+        showMessage("当前笔记不是 Kanban 看板（缺少 kanban-plugin frontmatter）", 2800, "info");
+        return 0;
+    }
+    const board = parseKanbanBoard(visible.text);
+    const moved = archiveDoneKanbanCards(board);
+    if (!moved) {
+        showMessage("没有已完成卡片可归档", 2200, "info");
+        return 0;
+    }
+    const text = serializeKanbanBoard(board);
+    try {
+        await writeFile(path, text);
+        replaceVisibleMarkdown(plugin, text);
+        showMessage(`已归档 ${moved} 张已完成卡片`, 2400, "info");
+        return moved;
+    } catch (e) {
+        showMessage(`归档失败：${(e as Error)?.message || e}`, 3800, "error");
+        return 0;
+    }
+}
+
+export async function openKanbanBoardDialog(plugin: any, initialPath?: string, opts: {action?: KanbanDialogAction} = {}): Promise<void> {
     const visible = getVisibleMarkdownContent(plugin);
     const visiblePath = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? normalizePath(visible.path) : "";
     let path = normalizePath(initialPath || visiblePath || "");
@@ -826,4 +968,33 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string): 
     });
 
     await load(path);
+
+    const action = opts.action;
+    if (action === "view-board" || action === "view-table" || action === "view-list") {
+        viewMode = action.slice(5) as KanbanViewMode;
+        saveViewMode(path, viewMode);
+        viewEl.value = viewMode;
+        renderBoard();
+        setStatus(`已切换为${viewMode === "table" ? "表格" : viewMode === "list" ? "列表" : "看板"}视图`);
+    } else if (action === "add-lane") {
+        const name = await promptDialog("新增分组", "新分组");
+        if (name && name.trim()) {
+            board.lanes.push({title: name.trim(), wipLimit: null, items: []});
+            dirty = true;
+            renderBoard();
+            const inputs = lanesEl.querySelectorAll<HTMLInputElement>(".syfe-kanban__lanetitle");
+            inputs[inputs.length - 1]?.focus();
+        }
+    } else if (action === "archive") {
+        const moved = archiveDoneKanbanCards(board);
+        if (!moved) {
+            showMessage("没有已完成卡片可归档", 2200, "info");
+        } else {
+            dirty = true;
+            renderBoard();
+            showMessage(`已归档 ${moved} 张已完成卡片`, 2400, "info");
+        }
+    } else if (action === "settings") {
+        openSettingsDialog();
+    }
 }
