@@ -1876,6 +1876,13 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     mediaEmbed: true,
                     excalidrawEmbeds: plugin.config.excalidrawEmbeds !== false,
                     codeEmbeds: plugin.config.codeEmbeds !== false,
+                    codeTagSearch: plugin.config.codeTagSearch !== false,
+                    codeHoverPreview: plugin.config.codeHoverPreview !== false,
+                    codeShowPathInEmbed: plugin.config.codeShowPathInEmbed !== false,
+                    onOpenCodeAtLine: (p: string, line: number) => {
+                        if (line > 1) setPendingRef(p, {path: p, line});
+                        openFileTab(plugin, p);
+                    },
                     tracetimeBlocks: plugin.config.tracetimeBlocks !== false,
                     logseqBlocks: true,
                     onOpenLogseqBlock: (p: string, line: number) => {
@@ -2011,6 +2018,13 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     mediaEmbed: true,
                     excalidrawEmbeds: plugin.config.excalidrawEmbeds !== false,
                     codeEmbeds: plugin.config.codeEmbeds !== false,
+                    codeTagSearch: plugin.config.codeTagSearch !== false,
+                    codeHoverPreview: plugin.config.codeHoverPreview !== false,
+                    codeShowPathInEmbed: plugin.config.codeShowPathInEmbed !== false,
+                    onOpenCodeAtLine: (p: string, line: number) => {
+                        if (line > 1) setPendingRef(p, {path: p, line});
+                        openFileTab(plugin, p);
+                    },
                     tracetimeBlocks: plugin.config.tracetimeBlocks !== false,
                     logseqBlocks: true,
                     onOpenLogseqBlock: (p: string, line: number) => {

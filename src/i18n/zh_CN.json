@@ -182,6 +182,7 @@
   "openWorkflowManager": "AI 工作流",
   "openVaultLog": "库变更日志",
   "openCodeSymbols": "代码符号搜索",
+    "importCodeProject": "导入代码项目",
   "saveAllOpenFiles": "保存所有打开的文件",
   "openTracetime": "文件用时统计",
   "openDuplicateAttachments": "查找重复附件",

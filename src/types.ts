@@ -91,6 +91,16 @@ export interface EditorConfig {
     cm6ChineseWordSelect: boolean;
     /** 代码/文本文件只读嵌入（code-link 按功能实现） */
     codeEmbeds: boolean;
+    /** code-link：代码链接后输入触发符号补全 */
+    codeTagSearch: boolean;
+    /** code-link：普通代码链接悬停代码预览 */
+    codeHoverPreview: boolean;
+    /** code-link：代码嵌入底部显示路径与符号层级 */
+    codeShowPathInEmbed: boolean;
+    /** code-link：导入项目在工作区 data 下的目录名 */
+    codeImportFolder: string;
+    /** code-link：复制导入项目时遵循 .gitignore */
+    codeImportRespectGitignore: boolean;
     /** 块级最后编辑时间标签（tracetime 按功能实现） */
     tracetimeBlocks: boolean;
     cm6CenteredCursor: boolean;
@@ -559,6 +569,11 @@ export const DEFAULT_CONFIG: EditorConfig = {
     hoverEditor: true,            // 链接悬停编辑窗默认开
     cm6ChineseWordSelect: true,   // 双击中文按词选择默认开
     codeEmbeds: true,             // 代码文件嵌入预览默认开
+    codeTagSearch: true,          // 代码链接后符号补全默认开
+    codeHoverPreview: true,       // 普通代码链接悬停预览默认开
+    codeShowPathInEmbed: true,    // 代码嵌入底部路径/符号层级默认开
+    codeImportFolder: "projects", // 导入代码项目默认目录
+    codeImportRespectGitignore: true,
     tracetimeBlocks: true,        // 块级编辑时间标签默认开
     cm6CenteredCursor: false,     // 居中光标(打字机模式)默认关,避免抢滚动
     syncEmbedsEditable: true,

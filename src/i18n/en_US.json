@@ -182,6 +182,7 @@
   "openWorkflowManager": "AI workflows",
   "openVaultLog": "Vault change log",
   "openCodeSymbols": "Code symbol search",
+    "importCodeProject": "Import code project",
   "saveAllOpenFiles": "Save all open files",
   "openTracetime": "File time tracking",
   "openDuplicateAttachments": "Find duplicate attachments",

@@ -736,6 +736,200 @@ function send(res: http.ServerResponse, status: number, payload: any): void {
     res.end(body);
 }
 
+// ===== code-link：项目导入（目录联接/符号链接或复制） =====
+const CODE_IMPORT_SKIP = new Set([".git", ".svn", ".hg", "node_modules", ".DS_Store"]);
+
+function cleanCodeImportFolder(raw: unknown): string {
+    const value = String(raw ?? "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!value) return "projects";
+    const parts = value.split("/").filter(Boolean);
+    if (!parts.length) return "projects";
+    if (parts.some(p => p === "." || p === ".." || p.trim() !== p || /[<>:"|?*\u0000-\u001f]/.test(p))) {
+        throw new Error("导入目录不合法");
+    }
+    return parts.join("/");
+}
+
+function globToRegExp(glob: string): RegExp {
+    let out = "^";
+    const src = glob.replace(/\\/g, "/");
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (ch === "*") {
+            if (src[i + 1] === "*") {
+                i++;
+                if (src[i + 1] === "/") {
+                    i++;
+                    out += "(?:.*/)?";
+                } else {
+                    out += ".*";
+                }
+            } else {
+                out += "[^/]*";
+            }
+        } else if (ch === "?") {
+            out += "[^/]";
+        } else if (ch === "[") {
+            const end = src.indexOf("]", i + 1);
+            if (end > i) {
+                out += src.slice(i, end + 1);
+                i = end;
+            } else {
+                out += "\\[";
+            }
+        } else {
+            out += ch.replace(/[.+^${}()|\\]/g, "\\$&");
+        }
+    }
+    out += "$";
+    return new RegExp(out);
+}
+
+interface GitignoreRule {
+    neg: boolean;
+    dirOnly: boolean;
+    re: RegExp;
+}
+
+function parseGitignore(source: string): GitignoreRule[] {
+    const out: GitignoreRule[] = [];
+    for (const rawLine of source.split(/\r?\n/)) {
+        let line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        let neg = false;
+        if (line.startsWith("!")) {
+            neg = true;
+            line = line.slice(1);
+        }
+        const dirOnly = line.endsWith("/");
+        if (dirOnly) line = line.replace(/\/+$/, "");
+        line = line.replace(/^\/+/, "");
+        if (!line) continue;
+        try {
+            out.push({neg, dirOnly, re: globToRegExp(line)});
+        } catch {
+            // 无法解析的单条规则不影响导入
+        }
+    }
+    return out;
+}
+
+function matchesGitignore(rel: string, isDir: boolean, rules: GitignoreRule[]): boolean {
+    let ignored = false;
+    const norm = rel.replace(/\\/g, "/");
+    const base = norm.split("/").pop() || "";
+    for (const rule of rules) {
+        if (rule.dirOnly && !isDir) continue;
+        const matched = rule.re.test(norm) || (!rule.re.source.slice(1).includes("/") && rule.re.test(base));
+        if (matched) ignored = !rule.neg;
+    }
+    return ignored;
+}
+
+function copyProjectTree(srcRoot: string, destRoot: string, respectGitignore: boolean): number {
+    let rules: GitignoreRule[] = [];
+    if (respectGitignore) {
+        try {
+            const gi = path.join(srcRoot, ".gitignore");
+            if (fs.existsSync(gi)) rules = parseGitignore(fs.readFileSync(gi, "utf8"));
+        } catch {
+            rules = [];
+        }
+    }
+    let files = 0;
+    const walk = (srcDir: string, destDir: string, depth: number) => {
+        if (depth > 64) return;
+        fs.mkdirSync(destDir, {recursive: true});
+        let entries: fs.Dirent[];
+        try {
+            entries = fs.readdirSync(srcDir, {withFileTypes: true});
+        } catch {
+            return;
+        }
+        for (const entry of entries) {
+            if (CODE_IMPORT_SKIP.has(entry.name)) continue;
+            const full = path.join(srcDir, entry.name);
+            const rel = path.relative(srcRoot, full).replace(/\\/g, "/");
+            let isDir = entry.isDirectory();
+            let isFile = entry.isFile();
+            if (entry.isSymbolicLink()) {
+                try {
+                    const st = fs.statSync(full);
+                    isDir = st.isDirectory();
+                    isFile = st.isFile();
+                } catch {
+                    continue;
+                }
+                if (isDir) continue; // 避免符号链接目录成环
+            }
+            if (respectGitignore && matchesGitignore(rel, isDir, rules)) continue;
+            if (isDir) {
+                walk(full, path.join(destDir, entry.name), depth + 1);
+            } else if (isFile) {
+                if (files >= 200000) throw new Error("项目文件过多（超过 200000 个），已中止导入");
+                fs.mkdirSync(destDir, {recursive: true});
+                fs.copyFileSync(full, path.join(destDir, entry.name));
+                files++;
+            }
+        }
+    };
+    walk(srcRoot, destRoot, 0);
+    return files;
+}
+
+function importCodeProject(body: any): any {
+    if (!args.workspace) throw new Error("守护进程未提供工作区路径");
+    const sourceRaw = String(body?.source || "").trim();
+    if (!sourceRaw) throw new Error("缺少项目目录");
+    if (!path.isAbsolute(sourceRaw)) throw new Error("项目目录必须是绝对路径");
+    const source = path.resolve(sourceRaw);
+    let st: fs.Stats;
+    try {
+        st = fs.statSync(source);
+    } catch {
+        throw new Error(`项目目录不存在：${source}`);
+    }
+    if (!st.isDirectory()) throw new Error("所选路径不是目录");
+    const folder = cleanCodeImportFolder(body?.importFolder);
+    const root = path.resolve(args.workspace, "data");
+    const projectName = path.basename(source);
+    if (!projectName || projectName === "." || projectName === "..") throw new Error("无法获取项目名称");
+    const dest = path.resolve(root, folder, projectName);
+    const relToRoot = path.relative(root, dest);
+    if (!relToRoot || relToRoot.startsWith("..") || path.isAbsolute(relToRoot)) {
+        throw new Error("导入目标不在工作区 data 目录内");
+    }
+    if (fs.existsSync(dest)) {
+        throw new Error(`项目已存在：/data/${folder}/${projectName}`);
+    }
+    fs.mkdirSync(path.dirname(dest), {recursive: true});
+    const mode = body?.mode === "copy" ? "copy" : "link";
+    let usedMode: "link" | "copy" = mode;
+    let files: number | null = null;
+    let fallback = false;
+    if (mode === "link") {
+        try {
+            fs.symlinkSync(source, dest, process.platform === "win32" ? "junction" : "dir");
+        } catch (e) {
+            // Windows 无权限或跨盘等场景回退复制，保证功能可用
+            usedMode = "copy";
+            fallback = true;
+            files = copyProjectTree(source, dest, body?.respectGitignore !== false);
+        }
+    } else {
+        files = copyProjectTree(source, dest, body?.respectGitignore !== false);
+    }
+    return {
+        ok: true,
+        path: `/data/${folder}/${projectName}`,
+        dataPath: dest,
+        source,
+        mode: usedMode,
+        fallback,
+        files,
+    };
+}
+
 function health(): any {
     return {
         ok: true,
@@ -837,6 +1031,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         if (route === "/unified-index/index-paths" && req.method === "POST") {
             const body = await readBody(req);
             return send(res, 200, await unifiedIndex.indexPaths(body));
+        }
+        if (route === "/code-link/import" && req.method === "POST") {
+            const body = await readBody(req);
+            try {
+                return send(res, 200, importCodeProject(body));
+            } catch (e) {
+                return send(res, 400, {ok: false, error: (e as Error)?.message || String(e)});
+            }
         }
         if (route === "/lan-sync/run" && req.method === "POST") {
             const body = await readBody(req);
