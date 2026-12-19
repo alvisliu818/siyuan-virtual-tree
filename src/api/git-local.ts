@@ -631,6 +631,11 @@ export async function gitLocalCheckout(root: string, branch: string, create = fa
     await runGit(root, ["checkout", branch], {timeout: 60000});
 }
 
+/** 只读执行任意 Git 子命令（不经 shell，供参考资源管理等读取上游历史使用）。 */
+export async function gitLocalRead(root: string, args: string[], timeout = 15000): Promise<string> {
+    return runGit(root, args, {timeout, readOnly: true});
+}
+
 export async function gitLocalLog(root: string, opts: {limit?: number; path?: string} = {}): Promise<GitLogEntry[]> {
     const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
     const args = ["log", `-n${limit}`, "--date=iso", "--pretty=format:%H%x00%h%x00%an%x00%ad%x00%s%x00%P"];

@@ -6591,7 +6591,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         rrBtn.className = "b3-button b3-button--outline";
         rrBtn.textContent = "打开参考资源管理…";
         rrBtn.addEventListener("click", () => openReferenceResourcesDialog(this as any));
-        addRow("tools", "参考资源管理", "集中管理本插件开发中参考过的 Obsidian 插件、思源插件与其他资料：内置 obsidian-my-obsidian 98 个子功能模块与已参考思源插件目录，支持按全部/收藏/已并入/参考中/待参考/已排除、类型（Obsidian 插件/思源插件/其他资料）与标签筛选，按名称/来源 id/作者/说明/备注搜索；可新建、编辑、删除、收藏、批量改状态/加标签/收藏/删除，记录类型、来源标识、对应功能/并入位置、作者、版本、许可证、参考链接、本地路径、描述、备注；支持从 Obsidian 参考库与思源插件目录扫描同步（按来源 id 合并，只补全空字段、更新版本与本地路径，不覆盖状态/标签/备注/收藏/对应功能，新扫描资源按默认状态入库）、恢复内置目录、打开参考链接、打开本地目录、复制路径、JSON 导出下载/复制与按 id 合并导入；数据保存在本插件 reference-resources.json，不读写其他插件数据文件；桌面端可用本地扫描与打开目录", rrBtn);
+        addRow("tools", "参考资源管理", "集中管理本插件开发中参考过的 Obsidian 插件、思源插件与其他资料：内置 obsidian-my-obsidian 98 个子功能模块与已参考思源插件目录，支持按全部/收藏/已并入/参考中/待参考/已排除、任务类型、类型（Obsidian 插件/思源插件/其他资料）与标签筛选，按名称/来源 id/任务类型/参考版本与提交/功能/备注搜索；可新建、编辑、删除、收藏、批量改状态/加标签/收藏/删除；参考档案记录任务类型、参考完成时间（设为已并入时自动记录）、已参考功能、未参考功能、参考时上游版本与 Git 提交，并可按参考提交或完成时间读取本地参考目录 Git 历史，自动发现参考之后的新提交、新功能与新版本；支持记录上游基线、单条/全部扫描参考后更新、从 Obsidian 参考库与思源插件目录扫描同步（按来源 id 合并，只补全空字段、更新版本与本地路径，不覆盖参考档案）、恢复内置目录、打开参考链接、打开本地目录、复制路径、JSON 导出下载/复制与按 id 合并导入；数据保存在本插件 reference-resources.json，不读写其他插件数据文件；桌面端可用本地扫描、Git 历史检测与打开目录", rrBtn);
 
         
         const newDrawingBtn = document.createElement("button");
