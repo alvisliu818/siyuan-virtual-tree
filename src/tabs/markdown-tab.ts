@@ -43,7 +43,7 @@ import {highlightMatches, clearFindHighlights, setCurrentFindHit} from "../compo
 import {installMarkdownClipboard, getVditorLute, type MdClipboardHandle} from "../editor/md-clipboard";
 // CM6 编辑面(设置「Markdown 编辑器 = CM6」时的实时预览/编辑面)
 import {createCm6MarkdownEditor, type Cm6MarkdownHandle} from "../editor/cm6-markdown";
-import {getScrollLine, rememberScrollLine} from "../extensions/scroll-positions";
+import {getScrollPosition, rememberScrollPosition} from "../extensions/scroll-positions";
 import {createStructuredEditor, type StructuredHandle} from "../editor/structured";
 import {createPropertiesElement} from "../editor/cm6-render";
 // vditor 与思源共用 window.Lute,且 vditor 那份缺 SetTabs —— 详见 utils/lute-guard 的说明
@@ -62,6 +62,71 @@ import {openNativeSiyuanForSyPath} from "../components/siyuan-new-doc";
 
 // 编辑模式
 export type MarkdownMode = "live" | "source" | "reading";
+
+function findCm6Scroller(host: HTMLElement): HTMLElement | null {
+    return host.querySelector<HTMLElement>(":scope > .cm-editor > .cm-scroller");
+}
+
+/** scrolling remember file state：滚动时记录像素位置与当前行（按路径去抖落盘）。 */
+function attachCm6ScrollRecorder(
+    host: HTMLElement,
+    path: string,
+    plugin: IPluginForMarkdownTab,
+    getLine: () => number,
+): void {
+    const scroller = findCm6Scroller(host);
+    if (!scroller) return;
+    let timer = 0;
+    scroller.addEventListener("scroll", () => {
+        if (plugin.config.rememberScrollPosition === false) return;
+        if (timer) return;
+        // 用 setTimeout 节流而不是 rAF：窗口被遮挡/最小化或位于非活动虚拟桌面时
+        // requestAnimationFrame 会被暂停，滚动位置会完全记不下来。
+        timer = window.setTimeout(() => {
+            timer = 0;
+            if (!scroller.isConnected) return;
+            const line = getLine() || 1;
+            rememberScrollPosition(path, line, scroller.scrollTop);
+        }, 150);
+    }, {passive: true});
+}
+
+/** 按配置的定位模式恢复：top / bottom / cursor(上次光标行) / scroll(上次像素位置)。 */
+function restoreCm6ScrollPosition(
+    host: HTMLElement,
+    cm: Cm6MarkdownHandle,
+    plugin: IPluginForMarkdownTab,
+    path: string,
+    isCurrent: () => boolean,
+): void {
+    if (plugin.config.rememberScrollPosition === false) return;
+    const saved = getScrollPosition(path);
+    if (!saved) return;
+    const mode = plugin.config.scrollingRestoreMode || "cursor";
+    if (mode === "top") return;
+    const scroller = findCm6Scroller(host);
+    const apply = (): void => {
+        if (!isCurrent() || !host.isConnected) return;
+        if (mode === "bottom") {
+            if (scroller) scroller.scrollTop = scroller.scrollHeight;
+            return;
+        }
+        if (mode === "scroll" && saved.scrollTop !== undefined && scroller) {
+            scroller.scrollTop = saved.scrollTop;
+            return;
+        }
+        cm.revealLine(saved.line, false);
+    };
+    setTimeout(apply, 300);
+    if (mode === "bottom" || (mode === "scroll" && saved.scrollTop !== undefined)) {
+        // 图片/富渲染/代码卡异步测量完成后内容高度会变化，补一次落点。
+        setTimeout(() => {
+            if (!isCurrent() || !scroller?.isConnected) return;
+            if (mode === "bottom") scroller.scrollTop = scroller.scrollHeight;
+            else if (saved.scrollTop !== undefined) scroller.scrollTop = saved.scrollTop;
+        }, 800);
+    }
+}
 
 // 插件接口
 export interface IPluginForMarkdownTab {
@@ -1924,7 +1989,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         self._hcrumbsHandle?.refresh();
                         if (plugin.config.rememberScrollPosition !== false) {
                             const line = self._cm6?.currentLine();
-                            if (line) rememberScrollLine(path, line);
+                            if (line) rememberScrollPosition(path, line, findCm6Scroller(self._contentEl!)?.scrollTop);
                         }
                     },
                     // 右键行号复制行链接(与渲染态行号槽 installMdLineGutter 同一格式)
@@ -1953,6 +2018,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 });
                 self._cm6 = cm;
                 self._hcrumbsHandle?.refresh();
+                attachCm6ScrollRecorder(self._contentEl!, path, plugin, () => self._cm6?.currentLine() ?? 1);
                 // 搜索结果跳转 / 链接位置:行号直跳,标题锚点换算成行(与 Monaco 源码态同款)
                 let revealLine = reveal !== undefined ? reveal : consumePendingReveal(path);
                 if (reveal === undefined) {
@@ -1970,8 +2036,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     setTimeout(() => doReveal(true), 300);
                     setTimeout(() => doReveal(false), 1100);
                 } else if (plugin.config.rememberScrollPosition !== false) {
-                    const lastLine = getScrollLine(path);
-                    if (lastLine) setTimeout(() => { if (self._cm6 === cm) cm.revealLine(lastLine, false); }, 300);
+                    restoreCm6ScrollPosition(self._contentEl!, cm, plugin, path, () => self._cm6 === cm);
                 }
             };
 
@@ -2070,12 +2135,13 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     onCursor: () => {
                         if (plugin.config.rememberScrollPosition !== false) {
                             const line = self._cm6?.currentLine();
-                            if (line) rememberScrollLine(path, line);
+                            if (line) rememberScrollPosition(path, line, findCm6Scroller(self._contentEl!)?.scrollTop);
                         }
                     },
                 });
                 self._cm6 = cm;
                 self._hcrumbsHandle?.refresh();
+                attachCm6ScrollRecorder(self._contentEl!, path, plugin, () => self._cm6?.currentLine() ?? 1);
                 // 链接带来的位置(行号 / 标题锚点换算成行):滚动定位,不抢焦点
                 const ref = consumePendingRef(path);
                 if (ref) {
@@ -2085,8 +2151,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         setTimeout(() => { if (self._cm6 === cm) cm.revealLine(line, false); }, 300);
                     }
                 } else if (plugin.config.rememberScrollPosition !== false) {
-                    const lastLine = getScrollLine(path);
-                    if (lastLine) setTimeout(() => { if (self._cm6 === cm) cm.revealLine(lastLine, false); }, 300);
+                    restoreCm6ScrollPosition(self._contentEl!, cm, plugin, path, () => self._cm6 === cm);
                 }
             };
 

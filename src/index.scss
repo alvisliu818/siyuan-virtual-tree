@@ -8866,6 +8866,70 @@ html.syfe-scroll-tree-horizontal .syfe-tree__label {
     text-overflow: clip;
 }
 
+/* scrolling CodeBlockFeature: 代码块不折行，长行在代码块内横向滚动 */
+html.syfe-scroll-code-blocks .syfe-cm-codeblock-body {
+    white-space: pre;
+    overflow-x: auto;
+}
+
+html.syfe-scroll-code-blocks .syfe-cm-codeblock .cm-content,
+html.syfe-scroll-code-blocks .syfe-cm-codeblock .cm-line,
+html.syfe-scroll-code-blocks .cm-codeblock-content {
+    white-space: pre !important;
+    overflow-x: auto;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+html.syfe-scroll-code-blocks .syfe-md__content pre,
+html.syfe-scroll-code-blocks .vditor-reset pre,
+html.syfe-scroll-code-blocks .b3-typography pre,
+html.syfe-scroll-code-blocks .protyle-wysiwyg pre,
+html.syfe-scroll-code-blocks .hljs {
+    white-space: pre !important;
+    overflow-x: auto;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+/* scrolling MathJaxFeature: 超长行内/块级公式在自身容器内横向滚动 */
+html.syfe-scroll-mathjax .syfe-cm-inline-math,
+html.syfe-scroll-mathjax .syfe-cm-math-inline,
+html.syfe-scroll-mathjax .syfe-cm-quote-math,
+html.syfe-scroll-mathjax .cm-math-inline {
+    display: inline-block;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    vertical-align: middle;
+    white-space: nowrap;
+}
+
+html.syfe-scroll-mathjax .syfe-cm-math,
+html.syfe-scroll-mathjax .cm-math-block {
+    overflow-x: auto;
+    overflow-y: hidden;
+    max-width: 100%;
+    white-space: nowrap;
+}
+
+html.syfe-scroll-mathjax .katex-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+    max-width: 100%;
+    white-space: nowrap;
+}
+
+html.syfe-scroll-mathjax .b3-typography .katex,
+html.syfe-scroll-mathjax .vditor-reset .katex,
+html.syfe-scroll-mathjax .protyle-wysiwyg .katex {
+    display: inline-block;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    vertical-align: middle;
+}
+
 /* ===== CM6 / Vditor 的 Excalidraw 嵌入预览 ===== */
 .syfe-excalidraw-embed {
     display: flex;

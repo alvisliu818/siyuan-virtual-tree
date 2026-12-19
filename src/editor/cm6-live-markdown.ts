@@ -12,6 +12,7 @@ import {EditorView, ViewPlugin} from "@codemirror/view";
 import {
     blockMathField,
     calloutPlugin,
+    clearMathCache,
     codeBlockField,
     codePreviewPlugin,
     darkEditorTheme,
@@ -57,8 +58,10 @@ function isDarkTheme(): boolean {
 
 // KaTeX 就绪后强制各编辑器重建一次装饰(initMathRenderer 是异步的)
 const katexRefreshSlot = new Compartment();
+const mathExtensions = [mathPlugin, blockMathField];
 const liveViews = new Set<EditorView>();
 let katexInitStarted = false;
+let katexReady = false;
 
 function initSharedKatex(): void {
     if (katexInitStarted) return;
@@ -66,9 +69,14 @@ function initSharedKatex(): void {
     void loadCm6Katex().then((katex) => {
         if (!katex) return;
         return initMathRenderer(katex).then(() => {
+            // 首个编辑器可能在 KaTeX 就绪前已把 "KaTeX not found" 错误结果写入 mathCache；
+            // MathWidget.eq 只比较源码/块级标记，单纯 reconfigure 空扩展不会替换旧 DOM。
+            // 清缓存后重新挂载 mathPlugin/blockMathField，确保公式 widget 全部重建。
+            clearMathCache();
+            katexReady = true;
             for (const view of liveViews) {
                 try {
-                    view.dispatch({effects: katexRefreshSlot.reconfigure([])});
+                    view.dispatch({effects: katexRefreshSlot.reconfigure(mathExtensions)});
                 } catch {
                     // 视图已销毁等场景忽略
                 }
@@ -125,7 +133,7 @@ export function cm6LiveMarkdownExtensions(opts: Cm6LiveMarkdownOptions): Extensi
     }
 
     return [
-        katexRefreshSlot.of([]),
+        katexRefreshSlot.of(katexReady ? mathExtensions : []),
         liveViewTracker,
         markdownModeFacet.of(mode),
         editorInteractions,
@@ -134,8 +142,6 @@ export function cm6LiveMarkdownExtensions(opts: Cm6LiveMarkdownOptions): Extensi
         calloutPlugin,
         footnotePlugin,
         theme,
-        mathPlugin,
-        blockMathField,
         codeBlockField({interaction: opts.readOnly ? "auto" : "inline"}),
         codePreviewPlugin(buildDiagramRenderers()),
         tableEditorPlugin(),

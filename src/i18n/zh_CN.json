@@ -1,6 +1,8 @@
 {
   "compareFiles": "比较两个文件…",
   "globalSearch": "全局搜索",
+  "scrollViewTop": "滚动：回到当前页签顶部",
+  "scrollViewBottom": "滚动：跳到当前页签底部",
   "gitBlameLineAuthoringToggle": "Git: 切换行作者信息",
   "gitEditorSignsToggle": "Git: 切换编辑区变更标记",
   "gitSignsNextHunk": "Git: 跳到下一个变更 Hunk",
