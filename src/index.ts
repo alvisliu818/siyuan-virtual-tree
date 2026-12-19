@@ -120,7 +120,7 @@ import {createTagDockConfig} from "./dock/tag-dock";
 import {createSearchTabConfig, openSearchTab} from "./components/search-panel";
 import {loadConfig, saveConfig, getIndexFilterText, isRenameDeletePathIgnored, getRenameDeleteScopeFilter} from "./utils/config";
 import {rewriteLinksInContent, collectLinkRewritesBatch} from "./utils/link-rewrite";
-import {isCleanupAttachmentPath, planDeleteCleanup} from "./utils/delete-cleanup";
+import {isCleanupAttachmentPath, planDeleteCleanup, planAttachmentTravel, applyAttachmentTravelMoves, cleanupEmptyFoldersForSeeds, applyDeleteCleanup} from "./utils/delete-cleanup";
 import {DEFAULT_SYNC_IGNORE_PATH} from "./utils/sync-defaults";
 import {showOpenDialog} from "./utils/open-dialog";
 import {DEFAULT_EXTERNAL_STORAGE_ROOT} from "./utils/external-storage";
@@ -988,6 +988,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private newTabShowPlannerInput?: HTMLInputElement;
     private newTabShowDashboardInput?: HTMLInputElement;
     private deleteCleanupInput?: HTMLInputElement;
+    private emptyFolderBehaviorSelect?: HTMLSelectElement;
+    private deleteEmptyNoteFoldersInput?: HTMLInputElement;
+    private shouldRenameAttachmentFolderInput?: HTMLInputElement;
+    private shouldRenameAttachmentFilesInput?: HTMLInputElement;
+    private shouldDeleteConflictingAttachmentsInput?: HTMLInputElement;
+    private shouldRescueSharedAttachmentsInput?: HTMLInputElement;
+    private rescueSharedAttachmentModeSelect?: HTMLSelectElement;
+    private notePrioritiesInput?: HTMLTextAreaElement;
     private renameDeleteScopeIncludeInput?: HTMLInputElement;
     private renameDeleteScopeExcludeInput?: HTMLInputElement;
     private deleteCleanupAttachmentEndingsInput?: HTMLInputElement;
@@ -5363,6 +5371,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return collectLinkRewritesBatch(mappings);
     }
 
+    attachmentTravelPlanForTest(mappings: {oldPath: string; newPath: string}[]): Promise<any> {
+        return planAttachmentTravel(mappings);
+    }
+
+    applyAttachmentTravelMovesForTest(moves: {oldPath: string; newPath: string}[]): Promise<any> {
+        return applyAttachmentTravelMoves(moves);
+    }
+
+    cleanupEmptyFoldersForSeedsForTest(seeds: string[]): Promise<number> {
+        return cleanupEmptyFoldersForSeeds(seeds);
+    }
+
+    applyDeleteCleanupForTest(plan: any, picked?: {attachments?: string[]; folders?: string[]; rescue?: Array<[string, string]>}): Promise<any> {
+        const p = picked ? {
+            attachments: picked.attachments ? new Set(picked.attachments) : undefined,
+            folders: picked.folders ? new Set(picked.folders) : undefined,
+            rescue: picked.rescue ? new Map(picked.rescue) : undefined,
+        } : undefined;
+        return applyDeleteCleanup(plan, p);
+    }
+
     // 测试/诊断用:终端配置档案、历史、查找与外观
     getTerminalProfilesForTest(): any[] {
         return listTerminalProfiles();
@@ -6394,6 +6423,64 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.deleteCleanupInput.type = "checkbox";
         this.deleteCleanupInput.className = "b3-switch";
         addRow("openFiles", "删除后清理", "从 Obsidian advanced-rename-and-delete-handler 迁移：删除一篇 Markdown 笔记后，弹一次确认，把它独占的附件（还有别的笔记在用的绝不删）和因此变空的文件夹一起移入回收站。默认开，每次都要你点确认；关掉后删除不再有额外弹窗", this.deleteCleanupInput);
+
+        this.emptyFolderBehaviorSelect = document.createElement("select");
+        this.emptyFolderBehaviorSelect.className = "b3-select";
+        for (const [value, label] of [
+            ["keep", "保留空文件夹"],
+            ["delete", "删除变空的目录"],
+            ["delete-with-parents", "删除变空目录及其空父目录（默认）"],
+        ] as const) {
+            const opt = document.createElement("option");
+            opt.value = value;
+            opt.textContent = label;
+            this.emptyFolderBehaviorSelect.appendChild(opt);
+        }
+        addRow("openFiles", "空文件夹行为", "从 advanced-rename-and-delete-handler 迁移：删除/移动后留下空目录时的处理。保留 = 什么都不删；删除 = 只删本次变空的附件/笔记目录；删除并递归空父目录 = 继续向上删空父目录（默认，保持本插件原有删除清理行为）。只作用于确认后的清理或移动留下的旧目录，不会扫描或改动其他空目录", this.emptyFolderBehaviorSelect);
+
+        this.deleteEmptyNoteFoldersInput = document.createElement("input");
+        this.deleteEmptyNoteFoldersInput.type = "checkbox";
+        this.deleteEmptyNoteFoldersInput.className = "b3-switch";
+        addRow("openFiles", "同时删除变空的笔记目录", "开启时空文件夹行为也作用于被删/被移走笔记自己所在的文件夹；关闭则只处理附件所在目录，笔记自己的目录保留（默认开，保持原有删除清理行为）", this.deleteEmptyNoteFoldersInput);
+
+        this.shouldRenameAttachmentFolderInput = document.createElement("input");
+        this.shouldRenameAttachmentFolderInput.type = "checkbox";
+        this.shouldRenameAttachmentFolderInput.className = "b3-switch";
+        addRow("openFiles", "重命名/移动时附件随迁", "从 advanced-rename-and-delete-handler 迁移：重命名或移动笔记时，把它独占的附件（仍被别的笔记/思源文档引用的共享附件不搬）一起搬到按当前附件定位模板/文件夹规则算出的新附件目录，并同步更新链接；关闭后附件保持原目录（默认开）", this.shouldRenameAttachmentFolderInput);
+
+        this.shouldRenameAttachmentFilesInput = document.createElement("input");
+        this.shouldRenameAttachmentFilesInput.type = "checkbox";
+        this.shouldRenameAttachmentFilesInput.className = "b3-switch";
+        addRow("openFiles", "附件随笔记改名", "从 advanced-rename-and-delete-handler 迁移：随迁附件文件名同步跟新笔记名——优先用附件管理的「收录命名模板」渲染；未配置时把文件名里的旧笔记名前缀替换成新笔记名（保留扩展名与剩余后缀）；关闭则只搬目录不改文件名。默认关", this.shouldRenameAttachmentFilesInput);
+
+        this.shouldDeleteConflictingAttachmentsInput = document.createElement("input");
+        this.shouldDeleteConflictingAttachmentsInput.type = "checkbox";
+        this.shouldDeleteConflictingAttachmentsInput.className = "b3-switch";
+        addRow("openFiles", "附件撞名时替换目标", "从 advanced-rename-and-delete-handler 迁移：随迁附件/改名后的附件在目标位置已有同名文件时，开启 = 先把目标旧文件移入回收站再搬入（⚠️ 旧文件被覆盖，可从回收站恢复）；关闭 = 自动给随迁附件加 -1/-2 后缀保留两边。默认关", this.shouldDeleteConflictingAttachmentsInput);
+
+        this.shouldRescueSharedAttachmentsInput = document.createElement("input");
+        this.shouldRescueSharedAttachmentsInput.type = "checkbox";
+        this.shouldRescueSharedAttachmentsInput.className = "b3-switch";
+        addRow("openFiles", "共享附件转交", "从 advanced-rename-and-delete-handler 迁移：删除笔记后，某附件仍被别的笔记引用时绝不删除，并可转交到仍在引用它的笔记的附件目录（按当前附件定位模板计算），同时更新引用它的链接；关闭则保持原位。默认关", this.shouldRescueSharedAttachmentsInput);
+
+        this.notePrioritiesInput = document.createElement("textarea");
+        this.notePrioritiesInput.className = "b3-text-field fn__block";
+        this.notePrioritiesInput.rows = 3;
+        this.notePrioritiesInput.placeholder = "每行一条，越靠前优先级越高；如 notes/、.md、/^journal\\//、property:type=project";
+        addRow("openFiles", "共享附件接收笔记优先级", "多个笔记都引用同一共享附件时，按此列表选出唯一接收笔记。每行一条，支持：路径/目录前缀（notes/ 或某篇笔记路径）、.md 结尾、/正则/、property:key 或 property:key=value（匹配 Markdown frontmatter；多条命中时最具体/最长的一条生效，同长按靠前者）。留空或并列时交给下一项设置处理", this.notePrioritiesInput);
+
+        this.rescueSharedAttachmentModeSelect = document.createElement("select");
+        this.rescueSharedAttachmentModeSelect.className = "b3-select";
+        for (const [value, label] of [
+            ["prompt", "在删除清理对话框里选择接收笔记"],
+            ["skip", "保持原位，不询问"],
+        ] as const) {
+            const opt = document.createElement("option");
+            opt.value = value;
+            opt.textContent = label;
+            this.rescueSharedAttachmentModeSelect.appendChild(opt);
+        }
+        addRow("openFiles", "多个候选笔记无法决定时", "优先级列表为空、没有命中或并列时：prompt 在删除清理对话框里列出仍在引用它的笔记让你选择转交给谁；skip 直接保持原位不打扰", this.rescueSharedAttachmentModeSelect);
 
         const renameDeleteInput = (placeholder: string): HTMLInputElement => {
             const input = document.createElement("input");
@@ -8359,6 +8446,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.startTabTitleInput) this.startTabTitleInput.value = this.config.startTabTitle || "";
         if (this.scriptMenuFolderInput) this.scriptMenuFolderInput.value = this.config.scriptMenuFolder || "scripts/obsidian";
         if (this.deleteCleanupInput) this.deleteCleanupInput.checked = this.config.deleteCleanup !== false;
+        if (this.emptyFolderBehaviorSelect) this.emptyFolderBehaviorSelect.value = this.config.emptyFolderBehavior || DEFAULT_CONFIG.emptyFolderBehavior || "delete-with-parents";
+        if (this.deleteEmptyNoteFoldersInput) this.deleteEmptyNoteFoldersInput.checked = this.config.deleteEmptyNoteFolders !== false;
+        if (this.shouldRenameAttachmentFolderInput) this.shouldRenameAttachmentFolderInput.checked = this.config.shouldRenameAttachmentFolder !== false;
+        if (this.shouldRenameAttachmentFilesInput) this.shouldRenameAttachmentFilesInput.checked = this.config.shouldRenameAttachmentFiles === true;
+        if (this.shouldDeleteConflictingAttachmentsInput) this.shouldDeleteConflictingAttachmentsInput.checked = this.config.shouldDeleteConflictingAttachments === true;
+        if (this.shouldRescueSharedAttachmentsInput) this.shouldRescueSharedAttachmentsInput.checked = this.config.shouldRescueSharedAttachments === true;
+        if (this.rescueSharedAttachmentModeSelect) this.rescueSharedAttachmentModeSelect.value = this.config.rescueSharedAttachmentMode === "skip" ? "skip" : "prompt";
+        if (this.notePrioritiesInput) this.notePrioritiesInput.value = this.config.notePriorities ?? "";
         if (this.renameDeleteScopeIncludeInput) this.renameDeleteScopeIncludeInput.value = this.config.renameDeleteScopeInclude ?? DEFAULT_CONFIG.renameDeleteScopeInclude ?? "";
         if (this.renameDeleteScopeExcludeInput) this.renameDeleteScopeExcludeInput.value = this.config.renameDeleteScopeExclude ?? DEFAULT_CONFIG.renameDeleteScopeExclude ?? "";
         if (this.deleteCleanupAttachmentEndingsInput) this.deleteCleanupAttachmentEndingsInput.value = this.config.deleteCleanupAttachmentEndings ?? DEFAULT_CONFIG.deleteCleanupAttachmentEndings ?? "";
@@ -8920,6 +9015,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             openHomeOnStartup: this.openHomeOnStartupInput?.checked ?? false,
             startTabTitle: (this.startTabTitleInput?.value || "").trim(),
             deleteCleanup: this.deleteCleanupInput?.checked ?? true,
+            emptyFolderBehavior: (this.emptyFolderBehaviorSelect?.value === "keep" || this.emptyFolderBehaviorSelect?.value === "delete" || this.emptyFolderBehaviorSelect?.value === "delete-with-parents") ? this.emptyFolderBehaviorSelect.value : "delete-with-parents",
+            deleteEmptyNoteFolders: this.deleteEmptyNoteFoldersInput?.checked ?? true,
+            shouldRenameAttachmentFolder: this.shouldRenameAttachmentFolderInput?.checked ?? true,
+            shouldRenameAttachmentFiles: this.shouldRenameAttachmentFilesInput?.checked ?? false,
+            shouldDeleteConflictingAttachments: this.shouldDeleteConflictingAttachmentsInput?.checked ?? false,
+            shouldRescueSharedAttachments: this.shouldRescueSharedAttachmentsInput?.checked ?? false,
+            rescueSharedAttachmentMode: this.rescueSharedAttachmentModeSelect?.value === "skip" ? "skip" : "prompt",
+            notePriorities: this.notePrioritiesInput?.value ?? "",
             renameDeleteScopeInclude: (this.renameDeleteScopeIncludeInput?.value || "").trim(),
             renameDeleteScopeExclude: (this.renameDeleteScopeExcludeInput?.value || "").trim(),
             deleteCleanupAttachmentEndings: (this.deleteCleanupAttachmentEndingsInput?.value || "").trim(),

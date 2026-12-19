@@ -148,6 +148,22 @@ export interface EditorConfig {
     openHomeOnStartup: boolean;      // 启动思源时自动打开新标签页(HOME 页)
     startTabTitle: string;           // 新标签页页签标题;空 = 默认「新标签页」
     deleteCleanup: boolean;          // 删除 Markdown 笔记后询问清理它独占的附件与变空的文件夹
+    /** 删除/移动后空文件夹处理：keep 保留 / delete 只删列表中的空目录 / delete-with-parents 递归删空父目录（默认，保持旧行为） */
+    emptyFolderBehavior: "keep" | "delete" | "delete-with-parents";
+    /** 空文件夹处理是否也作用于被删/被移走笔记自己所在的文件夹（关闭则只处理附件目录） */
+    deleteEmptyNoteFolders: boolean;
+    /** 重命名/移动笔记时是否让独占附件跟随到笔记的新附件目录（按附件定位模板/文件夹规则计算） */
+    shouldRenameAttachmentFolder: boolean;
+    /** 重命名/移动笔记时是否同步重命名随迁附件文件（按收录命名模板，否则把文件名里的旧笔记名前缀替换成新笔记名） */
+    shouldRenameAttachmentFiles: boolean;
+    /** 随迁附件在目标位置撞到同名文件时：开启 = 把目标旧文件移入回收站后覆盖，关闭 = 自动给随迁附件加 -1 后缀 */
+    shouldDeleteConflictingAttachments: boolean;
+    /** 删除笔记后，仍被其他笔记引用的共享附件是否转交给仍在引用它的笔记 */
+    shouldRescueSharedAttachments: boolean;
+    /** 共享附件有多个候选笔记时，Note priorities 无法选出唯一赢家后的处理：prompt 在清理对话框里让用户选 / skip 保持原位 */
+    rescueSharedAttachmentMode: "prompt" | "skip";
+    /** 共享附件转交时选择适配笔记的优先列表：每行一条，支持目录/文件名前缀、.md 结尾、/正则/、property:key[=value]；越靠前优先级越高 */
+    notePriorities: string;
     /** 重命名/删除处理器作用范围：只处理命中包含规则（留空=全部）且未命中排除规则的路径，逗号或换行分隔 */
     renameDeleteScopeInclude: string;
     renameDeleteScopeExclude: string;
@@ -580,6 +596,14 @@ export const DEFAULT_CONFIG: EditorConfig = {
     openHomeOnStartup: true,         // 启动自动打开 HOME 页:默认开
     startTabTitle: "",               // 新标签页页签标题:默认空 = 「新标签页」
     deleteCleanup: true,             // 删除后询问清理独占附件:默认开,永远是一次显式确认
+    emptyFolderBehavior: "delete-with-parents",
+    deleteEmptyNoteFolders: true,
+    shouldRenameAttachmentFolder: true,
+    shouldRenameAttachmentFiles: false,
+    shouldDeleteConflictingAttachments: false,
+    shouldRescueSharedAttachments: false,
+    rescueSharedAttachmentMode: "prompt",
+    notePriorities: "",
     renameDeleteScopeInclude: "",
     renameDeleteScopeExclude: "",
     deleteCleanupAttachmentEndings: ".excalidraw.md",

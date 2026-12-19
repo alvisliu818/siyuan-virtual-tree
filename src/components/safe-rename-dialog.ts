@@ -3,7 +3,8 @@
 import {Dialog, showMessage} from "siyuan";
 import {basename, dirname, joinPath} from "../utils/path";
 import {renameFile} from "../api/file";
-import {collectLinkRewrites, applyLinkRewrites, type RewriteSource} from "../utils/link-rewrite";
+import {collectLinkRewritesBatch, applyLinkRewrites, type RewriteSource} from "../utils/link-rewrite";
+import {planAttachmentTravel, applyAttachmentTravelMoves, rollbackAttachmentTravelMoves, type AttachmentTravelMove} from "../utils/delete-cleanup";
 import {isRenameDeletePathIgnored} from "../utils/config";
 
 function escapeHTML(s: string): string {
@@ -103,8 +104,12 @@ export function openSafeRenameDialog(path: string, onDone?: (newPath: string) =>
         statusEl.textContent = "扫描中…";
         listEl.innerHTML = `<div class="syfe-orphan__empty">正在扫描挂载根下的 Markdown…</div>`;
         try {
-            sources = await collectLinkRewrites(path, newPath);
+            const travel = await planAttachmentTravel([{oldPath: path, newPath}]);
+            sources = await collectLinkRewritesBatch([{oldPath: path, newPath}, ...travel.moves]);
             render();
+            if (travel.moves.length) {
+                statusEl.textContent = `${statusEl.textContent}；另有 ${travel.moves.length} 个独占附件随笔记移动`;
+            }
             applyBtn.disabled = false;
         } catch (e) {
             statusEl.textContent = `扫描失败：${(e as Error)?.message || e}`;
@@ -127,15 +132,38 @@ export function openSafeRenameDialog(path: string, onDone?: (newPath: string) =>
         applyBtn.disabled = true;
         scanBtn.disabled = true;
         statusEl.textContent = "正在重命名…";
+        let movedAttachments: AttachmentTravelMove[] = [];
+        let renamed = false;
         try {
-            await renameFile(path, newPath);
-            statusEl.textContent = "正在更新引用…";
-            const result = await applyLinkRewrites(sources);
-            if (result.errors.length) {
-                showMessage(`重命名完成,但有 ${result.errors.length} 个文件更新失败`, 6000, "error");
-                console.warn("[siyuan-file-editor] 安全重命名部分失败:", result.errors);
+            const ignored = isRenameDeletePathIgnored(path) || isRenameDeletePathIgnored(newPath);
+            if (ignored) {
+                await renameFile(path, newPath);
+                renamed = true;
+                showMessage("已重命名", 2500, "info");
             } else {
-                showMessage(`已重命名,更新 ${result.files} 个文件、${result.links} 处引用`, 3000, "info");
+                const travel = await planAttachmentTravel([{oldPath: path, newPath}]);
+                if (travel.moves.length) {
+                    statusEl.textContent = `正在移动 ${travel.moves.length} 个随笔记附件…`;
+                    const moved = await applyAttachmentTravelMoves(travel.moves);
+                    movedAttachments = moved.moved;
+                    if (moved.errors.length) console.warn("[siyuan-file-editor] 部分附件随笔记移动失败:", moved.errors);
+                }
+                // 附件先搬走，再按「笔记新路径 + 已成功搬走的附件路径」在移动前重扫一次引用,
+                // 这样预览/改动同时覆盖笔记与附件的新位置。
+                const freshSources = await collectLinkRewritesBatch([{oldPath: path, newPath}, ...movedAttachments]);
+                sources = freshSources;
+                statusEl.textContent = "正在重命名…";
+                await renameFile(path, newPath);
+                renamed = true;
+                statusEl.textContent = "正在更新引用…";
+                const result = await applyLinkRewrites(freshSources);
+                if (result.errors.length) {
+                    showMessage(`重命名完成,但有 ${result.errors.length} 个文件更新失败`, 6000, "error");
+                    console.warn("[siyuan-file-editor] 安全重命名部分失败:", result.errors);
+                } else {
+                    const movedNote = movedAttachments.length ? `，${movedAttachments.length} 个附件随笔记移动` : "";
+                    showMessage(`已重命名,更新 ${result.files} 个文件、${result.links} 处引用${movedNote}`, 3000, "info");
+                }
             }
             dialog.destroy();
             try {
@@ -144,6 +172,7 @@ export function openSafeRenameDialog(path: string, onDone?: (newPath: string) =>
                 // 刷新失败不影响重命名结果
             }
         } catch (e) {
+            if (!renamed && movedAttachments.length) await rollbackAttachmentTravelMoves(movedAttachments);
             statusEl.textContent = `重命名失败：${(e as Error)?.message || e}`;
             showMessage(statusEl.textContent, 5000, "error");
             applyBtn.disabled = false;
