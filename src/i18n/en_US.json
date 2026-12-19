@@ -67,6 +67,8 @@
   "srsStats": "Spaced Repetition: Statistics",
   "srsSettings": "Spaced Repetition: Settings",
   "openPlanner": "Open Habits & Goals Planner",
+  "taskNew": "Task Center: New Task",
+  "taskRefresh": "Task Center: Refresh",
   "taskToggleCurrent": "Task: Toggle Current Line Complete",
   "taskCycleCurrent": "Task: Cycle Current Line Status",
   "taskDueTodayCurrent": "Task: Set Current Task Due Today",

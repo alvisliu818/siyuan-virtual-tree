@@ -391,8 +391,8 @@ export async function readDir(path: string): Promise<DirEntry[]> {
         return readAssetsDirFromSQL();
     }
     if (!isKernelPath(path)) return nativeReadDir(path);
-    // 内核 /api/file/readDir 需要 JSON body 提供 path；同时把 path 放进 query，避免部分客户端/内核组合下只带 body 时请求长时间挂起
-    const data = await postJSONViaXHR<any>(`/api/file/readDir?path=${encodeURIComponent(path)}`, {path});
+    // 内核 /api/file/readDir 需要 JSON body 提供 path；部分内核在 URL 带 `?path=` 时会一直挂起，这里只走 body（XHR 避免 fetch 缓存问题）
+    const data = await postJSONViaXHR<any>("/api/file/readDir", {path});
     // 情况1:data 本身是数组
     if (Array.isArray(data)) return data;
     // 情况2:data.entries 是数组(注意:若 data 是数组,data.entries 会是 Array.prototype.entries 函数)

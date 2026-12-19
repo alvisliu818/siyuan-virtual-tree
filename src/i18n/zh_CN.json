@@ -67,6 +67,8 @@
   "srsStats": "间隔重复：查看统计",
   "srsSettings": "间隔重复：打开设置",
   "openPlanner": "打开习惯与目标面板",
+  "taskNew": "任务中心：新建任务",
+  "taskRefresh": "任务中心：刷新",
   "taskToggleCurrent": "任务：切换当前行完成状态",
   "taskCycleCurrent": "任务：循环当前行状态",
   "taskDueTodayCurrent": "任务：当前任务设为今天到期",
