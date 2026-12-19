@@ -83,15 +83,20 @@ interface SavedFile {
 }
 
 interface Store {
-    v: 1;
+    v: 2;
     files: Record<string, SavedFile>;
     backups: Record<string, SavedBlock[]>;
 }
 
+interface RememberedBlockTime {
+    t: number;
+    c: number;
+}
+
 let pluginRef: any = null;
-let store: Store = {v: 1, files: {}, backups: {}};
+let store: Store = {v: 2, files: {}, backups: {}};
 const runtime = new Map<string, TraceBlock[]>();
-const history = new Map<string, number>();
+const history = new Map<string, RememberedBlockTime>();
 const pending = new Map<string, string>();
 let noteTimer = 0;
 let flushTimer = 0;
@@ -269,9 +274,9 @@ export function parseMarkdownBlocks(text: string): RawBlock[] {
 
 // ===== 时间迁移 =====
 
-function remember(hash: string, t: number): void {
+function remember(hash: string, t: number, c: number): void {
     if (history.size >= HISTORY_LIMIT) history.clear();
-    history.set(hash, t);
+    history.set(hash, {t, c});
 }
 
 function prevFromSaved(saved: SavedBlock[] | undefined): SavedBlock[] {
@@ -298,22 +303,30 @@ function reconcile(prev: SavedBlock[], raw: RawBlock[], now: number): TraceBlock
             break;
         }
         if (t === null) {
+            // 撤销/重做或内容恢复：先命中历史里的旧 hash，避免被指纹分支误判为新编辑。
+            const remembered = history.get(block.hash);
+            if (remembered) {
+                t = remembered.t;
+                c = remembered.c;
+            }
+        }
+        if (t === null) {
             for (let i = 0; i < prev.length; i++) {
                 if (used[i]) continue;
                 if (prev[i].p === block.prefix && prev[i].s === block.suffix) {
                     used[i] = true;
                     // 指纹相同但全文 hash 变了 = 这个块被改过：创建时间沿用，
-                    // 最后编辑时间刷新；同时记住旧 hash，撤销后能还原旧时间。
-                    remember(prev[i].h, prev[i].t);
-                    t = prev[i].t;
-                    c = now;
+                    // 最后编辑时间刷新；同时记住旧 hash 的两个时间，撤销后能还原。
+                    remember(prev[i].h, prev[i].t, prev[i].c);
+                    t = now;
+                    c = prev[i].c;
                     break;
                 }
             }
         }
         if (t === null) {
-            const remembered = history.get(block.hash);
-            t = remembered !== undefined ? remembered : now;
+            t = now;
+            c = now;
         }
         out.push({
             from: block.from,
@@ -322,10 +335,10 @@ function reconcile(prev: SavedBlock[], raw: RawBlock[], now: number): TraceBlock
             prefix: block.prefix,
             suffix: block.suffix,
             t,
-            c: c === null ? (history.get(block.hash) ?? t) : c,
+            c: c === null ? t : c,
         });
     }
-    for (const block of out) remember(block.hash, block.t);
+    for (const block of out) remember(block.hash, block.t, block.c);
     return out;
 }
 
@@ -360,26 +373,38 @@ function scheduleFlush(): void {
 
 export async function initTracetimeBlocks(plugin: Plugin): Promise<void> {
     pluginRef = plugin;
-    store = {v: 1, files: {}, backups: {}};
+    store = {v: 2, files: {}, backups: {}};
     try {
         const raw = await plugin.loadData(STORAGE_KEY);
         const src = typeof raw === "string" ? JSON.parse(raw) : raw;
         if (src && typeof src === "object") {
+            const legacy = Number((src as any).v || 1) < 2;
+            const readBlocks = (list: any): SavedBlock[] => {
+                const clean = prevFromSaved(list).filter(b => b && typeof b.h === "string");
+                return clean.map(b => {
+                    const t = Number(b.t) || 0;
+                    const c = Number(b.c) || 0;
+                    // v1 的字段语义相反（t=创建时间，c=最后修改时间）：迁移时交换。
+                    return legacy
+                        ? {...b, t: c || t, c: t || c}
+                        : {...b, t: t || c, c: c || t};
+                });
+            };
             for (const [path, file] of Object.entries(src.files || {})) {
-                const blocks = prevFromSaved((file as any)?.blocks).filter(b => b && typeof b.h === "string");
+                const blocks = readBlocks((file as any)?.blocks);
                 if (!path || !blocks.length) continue;
                 store.files[path] = {len: Number((file as any)?.len) || 0, blocks};
             }
             for (const [path, blocks] of Object.entries(src.backups || {})) {
-                const clean = prevFromSaved(blocks as any).filter(b => b && typeof b.h === "string");
+                const clean = readBlocks(blocks);
                 if (path && clean.length) store.backups[path] = clean;
             }
         }
     } catch {
-        store = {v: 1, files: {}, backups: {}};
+        store = {v: 2, files: {}, backups: {}};
     }
     for (const [path, file] of Object.entries(store.files)) {
-        for (const b of file.blocks) remember(b.h, b.t);
+        for (const b of file.blocks) remember(b.h, b.t, b.c);
     }
 }
 
@@ -441,7 +466,7 @@ export function reindexTracetime(path: string, text: string): void {
 
 export async function clearTracetimeBlocks(): Promise<void> {
     runtime.clear();
-    store = {v: 1, files: {}, backups: {}};
+    store = {v: 2, files: {}, backups: {}};
     history.clear();
     pending.clear();
     if (pluginRef) await pluginRef.saveData(STORAGE_KEY, store);

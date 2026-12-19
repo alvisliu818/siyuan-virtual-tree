@@ -54,6 +54,7 @@ import {cm6DrawioEmbed} from "./cm6-drawio";
 import {cm6CanvasEmbed} from "./cm6-canvas-embed";
 import {cm6CodeEmbed, cm6CodeLinkHover, codeTagCompletionSource} from "./cm6-code-embed";
 import {cm6TracetimeLabels} from "./cm6-tracetime";
+import {cm6VaultLogDiff} from "./cm6-vault-log-diff";
 import {cm6MediaPlaylist} from "./cm6-media-playlist";
 import {cm6ChineseWordSelect} from "./cm6-chinese-word";
 import {cm6LogseqBlocks} from "./cm6-logseq";
@@ -133,6 +134,10 @@ export interface Cm6MarkdownOptions {
     onOpenCodeAtLine?: (path: string, line: number) => void;
     /** 块级最后编辑时间标签（tracetime）；需要 currentPath */
     tracetimeBlocks?: boolean;
+    /** 库变更日志：编辑区行级增删改标记（vault-log）；需要 currentPath 与 plugin */
+    vaultLogDiff?: boolean;
+    /** 点击库变更行首标记时打开实时对比 */
+    onOpenVaultLogDiff?: (path: string) => void;
     /** Logseq 风格 TODO / ((块引用)) / {{embed}}（md-editor 最小版） */
     logseqBlocks?: boolean;
     /** Logseq 块引用跨文件命中后打开文件（path, 1-based line） */
@@ -1240,6 +1245,14 @@ export function createCm6MarkdownEditor(
             // 块级最后编辑时间标签（右侧 gutter 式 overlay）
             ...(opts.tracetimeBlocks && opts.currentPath
                 ? [cm6TracetimeLabels({path: opts.currentPath})]
+                : []),
+            // 库变更日志：当前编辑内容 vs 打点基线（Git HEAD / 记录）的行级标记
+            ...(opts.vaultLogDiff && !readOnly && opts.currentPath && opts.plugin
+                ? [cm6VaultLogDiff({
+                    path: opts.currentPath,
+                    plugin: opts.plugin,
+                    onOpenDiff: opts.onOpenVaultLogDiff,
+                })]
                 : []),
             // MyST 指令和 sync 一样要先于通用代码块渲染接管
             ...(opts.mystDirectives && opts.currentPath

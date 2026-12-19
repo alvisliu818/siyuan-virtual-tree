@@ -7,7 +7,10 @@ import {
     diffLines,
     formatVaultLogMarkdown,
     formatVaultLogTime,
+    getVaultLogBaseline,
     loadVaultLog,
+    loadVaultLogDiff,
+    readVaultLogText,
     recordVaultLog,
     restoreVaultLogFile,
     summarizeVaultLog,
@@ -18,6 +21,8 @@ import {
     type VaultLogRecord,
     type VaultLogSettings,
 } from "../utils/vault-log";
+import {basename} from "../utils/path";
+import {openContentDiffInVSCode} from "../utils/vscode-diff";
 
 function escapeHTML(s: string): string {
     return s.replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
@@ -30,12 +35,12 @@ function matchQuery(p: string, q: string): boolean {
     return p.replace(/\\/g, "/").toLowerCase().includes(q);
 }
 
-function pathList(record: VaultLogRecord, paths: string[], kind: "added" | "modified" | "deleted", title: string, diffEnabled: boolean): string {
+function pathList(record: VaultLogRecord, paths: string[], kind: "added" | "modified" | "deleted", title: string, diffEnabled: boolean, baselineMode: "record" | "git"): string {
     const cls = kind === "added" ? "is-add" : kind === "deleted" ? "is-del" : "is-mod";
     return `<div class="syfe-vlog__group">
         <div class="syfe-vlog__group-title ${cls}">${title} ${paths.length}</div>
         ${paths.map(p => {
-            const hasDiff = diffEnabled && !!record.diffs?.[p];
+            const hasDiff = diffEnabled && (!!record.diffs?.[p] || (baselineMode === "git" && (kind === "modified" || kind === "deleted")));
             const diffAttrs = hasDiff ? ` data-diff-record="${escapeHTML(record.id)}" data-diff-path="${escapeHTML(p)}"` : "";
             return `<div class="syfe-vlog__pathrow">
                 <button class="syfe-vlog__path ${cls}" data-path="${escapeHTML(p)}"${hasDiff ? ` data-diff-open-record="${escapeHTML(record.id)}" data-diff-open-path="${escapeHTML(p)}"` : ""} title="${escapeHTML(p)}">${escapeHTML(p)}</button>
@@ -58,7 +63,7 @@ function filterRecord(r: VaultLogRecord, q: string, kind: LogKind): {show: boole
     return {show: added.length + modified.length + deleted.length + renamed.length > 0, added, modified, deleted, renamed};
 }
 
-function renderRecords(records: VaultLogRecord[], q: string, kind: LogKind, diffEnabled: boolean): string {
+function renderRecords(records: VaultLogRecord[], q: string, kind: LogKind, diffEnabled: boolean, baselineMode: "record" | "git"): string {
     if (!records.length) return `<div class="syfe-orphan__empty">还没有记录。点「立即记录」建立第一份全库快照。</div>`;
     let shown = 0;
     const html = records.map(r => {
@@ -67,9 +72,9 @@ function renderRecords(records: VaultLogRecord[], q: string, kind: LogKind, diff
         shown++;
         const n = f.added.length + f.modified.length + f.deleted.length + f.renamed.length;
         const body = [
-            f.added.length ? pathList(r, f.added, "added", "新增", diffEnabled) : "",
-            f.modified.length ? pathList(r, f.modified, "modified", "修改", diffEnabled) : "",
-            f.deleted.length ? pathList(r, f.deleted, "deleted", "删除", diffEnabled) : "",
+            f.added.length ? pathList(r, f.added, "added", "新增", diffEnabled, baselineMode) : "",
+            f.modified.length ? pathList(r, f.modified, "modified", "修改", diffEnabled, baselineMode) : "",
+            f.deleted.length ? pathList(r, f.deleted, "deleted", "删除", diffEnabled, baselineMode) : "",
             f.renamed.length ? `<div class="syfe-vlog__group">
                 <div class="syfe-vlog__group-title is-mod">重命名 ${f.renamed.length}</div>
                 ${f.renamed.map(x => `<div class="syfe-vlog__pathrow"><button class="syfe-vlog__path is-mod" data-path="${escapeHTML(x.to)}" title="${escapeHTML(x.from)} → ${escapeHTML(x.to)}">${escapeHTML(x.from)} → ${escapeHTML(x.to)}</button></div>`).join("")}
@@ -130,17 +135,19 @@ function settingsHtml(s: VaultLogSettings): string {
             <label>点击修改文件时
                 <select class="b3-select" data-vlog-setting="diffOpenWith">
                     <option value="dialog" ${s.diffOpenWith === "dialog" ? "selected" : ""}>打开内置对比</option>
+                    <option value="vscode" ${s.diffOpenWith === "vscode" ? "selected" : ""}>VS Code 并排对比（桌面端）</option>
                     <option value="file" ${s.diffOpenWith === "file" ? "selected" : ""}>直接打开文件</option>
                 </select>
             </label>
         </div>`;
 }
 
-export async function openVaultLogDiffDialog(plugin: any, record: VaultLogRecord, path: string, entry: VaultLogDiffEntry): Promise<void> {
+export async function openVaultLogDiffDialog(plugin: any, record: VaultLogRecord, path: string, entry: VaultLogDiffEntry, baseline: "record" | "git" = "record"): Promise<void> {
     let onlyChanges = false;
     let restored = false;
     const ld = diffLines(entry.before, entry.after);
     const baseName = path.split("/").pop() || path;
+    const baselineLabel = baseline === "git" ? "Git HEAD" : "上次库记录时点";
     const dialog = new Dialog({
         title: `库记录对比 · ${baseName}`,
         width: "960px",
@@ -179,10 +186,12 @@ export async function openVaultLogDiffDialog(plugin: any, record: VaultLogRecord
                 <pre class="syfe-vlog__difftext">${escapeHTML(row.text || " ")}</pre>
             </div>`;
         }).join("") : `<div class="syfe-orphan__empty">${onlyChanges ? "没有行级改动" : "（无文本内容）"}</div>`;
-        footEl.textContent = `${triggerLabel(record.trigger)} · ${formatVaultLogTime(record.at)} · 保存的基线为「上次记录时点」${record.diffs?.[path]?.kind === "added" ? "（文件为新增）" : record.diffs?.[path]?.kind === "deleted" ? "（文件已删除）" : ""}`;
+        footEl.textContent = record.id === "current"
+            ? `当前编辑实时对比 · 基线为「${baselineLabel}」${entry.kind === "added" ? "（文件为新增）" : entry.kind === "deleted" ? "（文件已删除）" : ""}`
+            : `${triggerLabel(record.trigger)} · ${formatVaultLogTime(record.at)} · 对比基线为「${baselineLabel}」${record.diffs?.[path]?.kind === "added" ? "（文件为新增）" : record.diffs?.[path]?.kind === "deleted" ? "（文件已删除）" : ""}`;
         const noRestore = entry.kind === "added" || restored;
         restoreBtn.disabled = noRestore;
-        restoreBtn.textContent = restored ? "已还原" : "还原为变更前";
+        restoreBtn.textContent = restored ? "已还原" : `还原为${baseline === "git" ? " Git HEAD" : "变更前"}`;
         restoreBtn.title = entry.kind === "added" ? "新增文件没有变更前内容可还原" : "";
         void modCount;
     };
@@ -197,19 +206,70 @@ export async function openVaultLogDiffDialog(plugin: any, record: VaultLogRecord
     });
     restoreBtn.addEventListener("click", async () => {
         if (entry.kind === "added" || restored) return;
-        if (!window.confirm(`把 ${baseName} 还原为本次记录前的文本内容？当前修改会被覆盖。`)) return;
+        if (!window.confirm(`把 ${baseName} 还原为${baseline === "git" ? " Git HEAD" : "本次记录前"}的文本内容？当前修改会被覆盖。`)) return;
         restoreBtn.disabled = true;
         try {
             await restoreVaultLogFile(path, entry.before);
             restored = true;
             paint();
-            footEl.textContent = `已还原 ${baseName} 为变更前内容；请重新记录一次以更新快照。`;
-            showMessage("已还原为变更前内容", 3000, "info");
+            footEl.textContent = `已还原 ${baseName} 为${baseline === "git" ? " Git HEAD" : "变更前"}内容；请重新记录一次以更新快照。`;
+            showMessage(`已还原为${baseline === "git" ? " Git HEAD" : "变更前"}内容`, 3000, "info");
         } catch (e) {
             restoreBtn.disabled = false;
             showMessage(`还原失败：${e instanceof Error ? e.message : String(e)}`, 4000, "error");
         }
     });
+}
+
+async function openVaultLogDiffInVSCode(record: VaultLogRecord, path: string, entry: VaultLogDiffEntry, baseline: "record" | "git"): Promise<void> {
+    try {
+        await openContentDiffInVSCode({
+            fileName: basename(path) || "file.txt",
+            leftContent: entry.before,
+            rightContent: entry.after,
+            leftLabel: baseline === "git" ? "Git HEAD" : "变更前",
+            rightLabel: "当前",
+        });
+    } catch (e) {
+        showMessage(`用 VS Code 打开对比失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
+    }
+    void record;
+}
+
+/** 打开当前笔记相对库记录/Git HEAD 基线的实时对比（CM6 行标记点击入口）。 */
+export async function openVaultLogCurrentDiffDialog(plugin: any, path: string, currentText?: string): Promise<void> {
+    const data = await loadVaultLog(plugin);
+    const base = await getVaultLogBaseline(plugin, path, {data});
+    if (!base) {
+        showMessage("当前文件没有可用的库记录对比基线（先在库变更日志中记录一次，或确认 Git HEAD 中存在该文件）", 4200, "info");
+        return;
+    }
+    let after: string;
+    if (typeof currentText === "string") {
+        after = currentText;
+    } else {
+        try {
+            after = await readVaultLogText(path);
+        } catch {
+            after = "";
+        }
+    }
+    if (base.content === after) {
+        showMessage("当前文件与基线一致，没有差异", 2600, "info");
+        return;
+    }
+    const kind = after ? "modified" : "deleted";
+    const record: VaultLogRecord = {
+        id: "current",
+        at: Date.now(),
+        trigger: "manual",
+        total: 0,
+        added: [],
+        modified: [path],
+        deleted: [],
+        renamed: [],
+    };
+    await openVaultLogDiffDialog(plugin, record, path, {kind, before: base.content, after}, base.source);
 }
 
 export async function openVaultLogDialog(plugin: any): Promise<void> {
@@ -278,7 +338,7 @@ export async function openVaultLogDialog(plugin: any): Promise<void> {
             <span class="syfe-vlog__chip is-mod">累计重命名 ${summary.renamed}</span>
             <span class="syfe-vlog__chip">共 ${summary.records} 条记录</span>`;
         enabledEl.checked = data.settings.enabled;
-        listEl.innerHTML = renderRecords(data.records, query.trim().toLowerCase(), kind, data.settings.diffEnabled !== false);
+        listEl.innerHTML = renderRecords(data.records, query.trim().toLowerCase(), kind, data.settings.diffEnabled !== false, data.settings.diffBaseline === "git" ? "git" : "record");
         paintSettings();
     };
     paint();
@@ -310,6 +370,7 @@ export async function openVaultLogDialog(plugin: any): Promise<void> {
         settingsSaveChain = settingsSaveChain.then(async () => {
             try {
                 data = await updateVaultLogSettings(plugin, patch);
+                paint();
                 statusEl.textContent = `设置已保存：${key}`;
             } catch (e) {
                 statusEl.textContent = `设置保存失败：${e instanceof Error ? e.message : String(e)}`;
@@ -386,14 +447,28 @@ export async function openVaultLogDialog(plugin: any): Promise<void> {
         })();
     });
 
-    const openDiff = (recordId: string, path: string) => {
+    const openDiff = async (recordId: string, path: string, useVSCode = false) => {
         const record = data.records.find(r => r.id === recordId);
-        const entry = record?.diffs?.[path];
-        if (!record || !entry) {
-            showMessage("这条记录没有保存可用的文本差异", 2500, "info");
+        if (!record) {
+            showMessage("找不到这条库记录", 2500, "info");
             return;
         }
-        void openVaultLogDiffDialog(plugin, record, path, entry);
+        let resolved: Awaited<ReturnType<typeof loadVaultLogDiff>> = null;
+        try {
+            resolved = await loadVaultLogDiff(plugin, path, record, data);
+        } catch (e) {
+            showMessage(`读取对比基线失败：${e instanceof Error ? e.message : String(e)}`, 4200, "error");
+            return;
+        }
+        if (!resolved) {
+            showMessage("这条记录没有可用的文本差异（Git HEAD 不可用时会回退到记录时保存的差异）", 3200, "info");
+            return;
+        }
+        if (useVSCode) {
+            await openVaultLogDiffInVSCode(record, path, resolved.entry, resolved.baseline);
+            return;
+        }
+        await openVaultLogDiffDialog(plugin, record, path, resolved.entry, resolved.baseline);
     };
     listEl.addEventListener("click", (ev) => {
         const target = ev.target as HTMLElement;
@@ -401,7 +476,7 @@ export async function openVaultLogDialog(plugin: any): Promise<void> {
         if (diffBtn) {
             ev.preventDefault();
             ev.stopPropagation();
-            openDiff(diffBtn.dataset.diffRecord || "", diffBtn.dataset.diffPath || "");
+            void openDiff(diffBtn.dataset.diffRecord || "", diffBtn.dataset.diffPath || "", false);
             return;
         }
         const openBtn = target.closest("[data-open-path]") as HTMLElement | null;
@@ -412,15 +487,12 @@ export async function openVaultLogDialog(plugin: any): Promise<void> {
             return;
         }
         const diffPathBtn = target.closest("[data-diff-open-record]") as HTMLElement | null;
-        if (diffPathBtn && data.settings.diffOpenWith === "dialog") {
+        if (diffPathBtn && (data.settings.diffOpenWith === "dialog" || data.settings.diffOpenWith === "vscode")) {
             ev.preventDefault();
             const recId = diffPathBtn.dataset.diffOpenRecord || "";
             const path = diffPathBtn.dataset.diffOpenPath || "";
-            const record = data.records.find(r => r.id === recId);
-            if (record?.diffs?.[path]) {
-                openDiff(recId, path);
-                return;
-            }
+            void openDiff(recId, path, data.settings.diffOpenWith === "vscode");
+            return;
         }
         const pathEl = target.closest("[data-path]") as HTMLElement | null;
         if (!pathEl) return;

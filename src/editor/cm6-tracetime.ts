@@ -111,7 +111,7 @@ export function cm6TracetimeLabels(opts: {path: string}): Extension {
                     const contentRight = view.contentDOM.getBoundingClientRect().right - editorRect.left;
                     const right = Math.max(8, Math.min(contentRight, editorRect.width) - 8);
                     labels.push({
-                        text: formatTraceBlockTime(b.c, settings),
+                        text: formatTraceBlockTime(b.t, settings),
                         top: top + (coords.bottom - coords.top) / 2,
                         right,
                     });
