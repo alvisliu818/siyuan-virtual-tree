@@ -9,6 +9,7 @@ import {exportDrawioPng, exportDrawioSvg} from "../utils/drawio";
 import {isAttachmentFile} from "../extensions/attachment-sidecar";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
 import {isImportMdSourceAssetEnabled, isDeleteCleanupEnabled, isRenameDeletePathIgnored} from "../utils/config";
+import {collectLinkRewritesBatch, applyLinkRewrites, type LinkPathMapping} from "../utils/link-rewrite";
 import {buildCustomMenuEntries} from "../utils/custom-menu";
 import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelPath, isRemotePath} from "../utils/path";
 import {toPasteableUrl, toMarkdownFileLink, getWorkspacePath, toSystemPath} from "../utils/system-path";
@@ -703,18 +704,71 @@ async function createSiyuanDocLink(dir: string, actions: IFileTreeActions, rootE
     showMessage(`${verb}思源文档「${created.title}」并生成 ${created.fileName}`, 4000, "info");
 }
 
+const MOVE_REWRITE_MAX_FILES = 500;
+
+// 收集移动/重命名涉及的路径映射：单文件一条；文件夹递归收集所有文件(含附件，
+// 这样指向文件夹里图片/绘图的链接也能跟着改)，限制数量避免超大目录树卡死。
+async function collectMoveMappings(oldPath: string, newPath: string, isDir: boolean): Promise<LinkPathMapping[]> {
+    if (!isDir) return [{oldPath, newPath}];
+    const out: LinkPathMapping[] = [];
+    const joinSegments = (base: string, rel: string): string => rel.split("/").filter(Boolean).reduce((acc, seg) => joinPath(acc, seg), base);
+    const walk = async (dir: string, relDir: string, depth: number): Promise<void> => {
+        if (depth > 12 || out.length >= MOVE_REWRITE_MAX_FILES) return;
+        let entries: any[];
+        try { entries = await readDir(dir); } catch { return; }
+        if (!Array.isArray(entries)) return;
+        for (const en of entries) {
+            if (!en?.name || out.length >= MOVE_REWRITE_MAX_FILES) break;
+            const childRel = relDir ? `${relDir}/${en.name}` : en.name;
+            if (en.isDir) {
+                await walk(joinPath(dir, en.name), childRel, depth + 1);
+            } else {
+                out.push({oldPath: joinPath(dir, en.name), newPath: joinSegments(newPath, childRel)});
+            }
+        }
+    };
+    await walk(oldPath, "", 0);
+    return out;
+}
+
+// 先收集引用改写计划，再执行真实的移动/重命名，最后写回引用；扫描失败不阻断移动本身。
+async function movePathWithReferenceUpdates(path: string, newPath: string, isDir: boolean, doMove: () => Promise<void>): Promise<{files: number; links: number; errors: string[]}> {
+    let sources: Awaited<ReturnType<typeof collectLinkRewritesBatch>> = [];
+    try {
+        const mappings = await collectMoveMappings(path, newPath, isDir);
+        if (mappings.length > 0) sources = await collectLinkRewritesBatch(mappings);
+    } catch (e) {
+        console.warn("[siyuan-file-editor] 收集移动引用改写计划失败:", e);
+    }
+    await doMove();
+    if (!sources.length) return {files: 0, links: 0, errors: []};
+    try {
+        return await applyLinkRewrites(sources);
+    } catch (e) {
+        return {files: 0, links: 0, errors: [String((e as Error)?.message || e)]};
+    }
+}
+
 // 重命名
 export async function renameEntry(path: string, rootEl: HTMLElement | null, rootPath: string): Promise<void> {
     const oldName = basename(path);
     const newName = await promptDialog("重命名", oldName);
     if (!newName || newName === oldName) return;
+    const oldPath = path;
     const newPath = joinPath(dirname(path), newName);
     try {
-        await renameFile(path, newPath);
-        showMessage("重命名成功", 2000, "info");
-        await refreshPath(rootEl, dirname(path), rootPath);
+        let isDir = false;
+        try {
+            const siblings = await readDir(dirname(path));
+            isDir = !!(siblings || []).find((en: any) => en?.name === oldName)?.isDir;
+        } catch { /* 检测失败按单文件处理 */ }
+        const applied = await movePathWithReferenceUpdates(oldPath, newPath, isDir, async () => {
+            await renameFile(oldPath, newPath);
+        });
+        showMessage(applied.links > 0 ? `重命名成功，已更新 ${applied.links} 处引用` : "重命名成功", 2500, "info");
+        await refreshPath(rootEl, dirname(oldPath), rootPath);
         await refreshPath(rootEl, dirname(newPath), rootPath);
-        await syncDirToggleInParent(rootEl, dirname(path), rootPath);
+        await syncDirToggleInParent(rootEl, dirname(oldPath), rootPath);
         await syncDirToggleInParent(rootEl, dirname(newPath), rootPath);
         notifyFilesChanged();
     } catch (e) {
@@ -733,9 +787,16 @@ function moveCopyEntry(path: string, isDir: boolean, mode: "move" | "copy", root
         onPick: (destDir) => {
             void (async () => {
                 const run = async () => {
-                    if (mode === "move") await moveEntry(path, destDir, isDir);
-                    else await copyEntry(path, destDir, isDir);
-                    showMessage(`${verb}完成`, 2000, "info");
+                    if (mode === "move") {
+                        const newPath = joinPath(destDir, name);
+                        const applied = await movePathWithReferenceUpdates(path, newPath, isDir, async () => {
+                            await moveEntry(path, destDir, isDir);
+                        });
+                        showMessage(applied.links > 0 ? `${verb}完成，已更新 ${applied.links} 处引用` : `${verb}完成`, 2500, "info");
+                    } else {
+                        await copyEntry(path, destDir, isDir);
+                        showMessage(`${verb}完成`, 2000, "info");
+                    }
                     await refreshPath(rootEl, dirname(path), rootPath);
                     await refreshPath(rootEl, destDir, rootPath);
                     await syncDirToggleInParent(rootEl, dirname(path), rootPath);
