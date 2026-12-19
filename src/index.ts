@@ -44,6 +44,8 @@ import {buildSyncEmbedSnippet, requestSyncEmbedsRefresh} from "./editor/cm6-sync
 import {applyScrollingPreferences} from "./utils/scrolling-prefs";
 import {scrollActiveViewTo} from "./editor/cm6-scrolling";
 import {syncCm6StyleVars, getActiveCm6View} from "./editor/cm6-markdown";
+import {isTextToolDialog, openTextToolDialog, runTextToolOnView, type EditorTextToolId} from "./editor/cm6-text-tools";
+import {toggleEditingToolbarVisibility} from "./editor/cm6-format-toolbar";
 import {setGitLineAuthoringEnabled, toggleGitLineAuthoring} from "./editor/cm6-git-blame";
 import {
     setGitSignsEnabled,
@@ -617,6 +619,19 @@ function runTableCommand(run: (view: any) => boolean): void {
         return;
     }
     if (!run(view)) showMessage("当前光标不在 Markdown 表格内", 2800, "info");
+}
+
+function runEditorTextToolCommand(tool: EditorTextToolId): void {
+    const view = getActiveCm6View();
+    if (!view) {
+        showMessage("请先在 Markdown 编辑器中打开一篇笔记", 3000, "info");
+        return;
+    }
+    if (isTextToolDialog(tool)) {
+        void openTextToolDialog(view, tool);
+        return;
+    }
+    runTextToolOnView(view, tool);
 }
 
 function runTableFormulaCommand(): void {
@@ -2102,6 +2117,38 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "editingToolbarConfig",
             hotkey: "",
             callback: () => openEditingToolbarConfigDialog(this as any),
+        });
+        const textToolCommands: Array<[string, EditorTextToolId]> = [
+            ["textToolPlainText", "plainText"],
+            ["textToolInsertBlankLines", "insertBlankLines"],
+            ["textToolRemoveBlankLines", "removeBlankLines"],
+            ["textToolSplitLines", "splitLines"],
+            ["textToolSmartSymbols", "smartSymbols"],
+            ["textToolDedupeLines", "dedupeLines"],
+            ["textToolTrimLineEnds", "trimLineEnds"],
+            ["textToolCompressSpaces", "compressSpaces"],
+            ["textToolRemoveWhitespace", "removeAllWhitespace"],
+            ["textToolRenumberList", "renumberList"],
+            ["textToolNumberLines", "numberLines"],
+            ["textToolExtractBetween", "extractBetween"],
+            ["textToolMergeLines", "mergeLines"],
+            ["textToolListToTable", "listToTable"],
+            ["textToolTableToList", "tableToList"],
+            ["textToolToggleInlineMath", "toggleInlineMath"],
+            ["textToolCycleList", "cycleList"],
+            ["textToolClearFormat", "clearFormat"],
+        ];
+        for (const [langKey, tool] of textToolCommands) {
+            this.addCommand({
+                langKey,
+                hotkey: "",
+                callback: () => runEditorTextToolCommand(tool),
+            });
+        }
+        this.addCommand({
+            langKey: "textToolToggleVisibility",
+            hotkey: "",
+            callback: () => toggleEditingToolbarVisibility(this as any),
         });
         this.addCommand({
             langKey: "openTemplates",

@@ -27441,6 +27441,11 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-cm-formatbar__btn.is-customcmd { border: 1px dashed var(--b3-border-color); font-size: 11px; min-width: 24px; }
 .syfe-cm-formatbar__btn.is-aicmd { font-size: 11px; padding: 0 5px; }
 .syfe-cm-formatbar__palette--menu { flex-direction: column; flex-wrap: nowrap; width: 186px; max-height: 330px; overflow: auto; }
+.syfe-cm-formatbar__palette--tools { width: 224px; max-height: 390px; }
+.syfe-cm-formatbar__menu-group { padding: 4px 8px 2px; color: var(--b3-theme-on-surface-variant, var(--b3-theme-on-surface)); font-size: 11px; font-weight: 600; opacity: .68; letter-spacing: .03em; }
+.syfe-cm-formatbar__menu-sep { height: 1px; margin: 4px 4px; background: var(--b3-border-color); opacity: .7; }
+.syfe-cm-formatbar__btn.is-texttool { font-weight: 600; }
+.syfe-text-tool-dialog .syfe-text-tool-field__label { color: var(--b3-theme-on-background); font-size: 12px; font-weight: 500; }
 .syfe-cm-formatbar__menu-item { display: block; width: 100%; padding: 5px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--b3-theme-on-background); font-size: 12px; text-align: left; cursor: pointer; white-space: nowrap; }
 .syfe-cm-formatbar__menu-item:hover { background: var(--b3-list-hover, rgba(128, 128, 128, .14)); }
 .syfe-ai-ghost { display: inline-flex; align-items: baseline; gap: 6px; opacity: .62; pointer-events: none; white-space: pre-wrap; color: var(--b3-theme-on-surface); }
