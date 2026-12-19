@@ -11,13 +11,15 @@
 //   - 触发方式：manual/startup/daily/midnight/period/quit
 import {readDir, readTextFile, writeFile} from "../api/file";
 import {isNativeFsAvailable, nativeReadTextFile} from "../api/native-fs";
+import {findRepoRoot, gitLocalFileAt} from "../api/git-local";
 import {getNativeRequire} from "./native-require";
 import {getWorkspacePath, toSystemPath} from "./system-path";
 import {normPath} from "./wikilink";
-import {extname, joinPath} from "./path";
+import {dirname, extname, joinPath} from "./path";
 
 export const VAULT_LOG_KEY = "vault-log.json";
 export const VAULT_LOG_CONTENT_KEY = "vault-log-content.json";
+export const VAULT_LOG_EVENT = "syfe:vault-log-changed";
 
 const SKIP_NAMES = new Set([
     ".git", ".siyuan", "node_modules", "plugins", "storage", "temp", "trash",
@@ -84,7 +86,7 @@ export interface VaultLogSettings {
     ignoreOfficeLocks: boolean;
     diffEnabled: boolean;
     diffBaseline: "record" | "git";
-    diffOpenWith: "dialog" | "file";
+    diffOpenWith: "dialog" | "vscode" | "file";
 }
 
 export interface VaultLogWatermarks {
@@ -418,7 +420,7 @@ function sanitizeSettings(raw: any): VaultLogSettings {
         ignoreOfficeLocks: src.ignoreOfficeLocks !== false,
         diffEnabled: src.diffEnabled !== false,
         diffBaseline: src.diffBaseline === "git" ? "git" : "record",
-        diffOpenWith: src.diffOpenWith === "file" ? "file" : "dialog",
+        diffOpenWith: src.diffOpenWith === "file" ? "file" : src.diffOpenWith === "vscode" ? "vscode" : "dialog",
     };
 }
 
@@ -486,6 +488,16 @@ export async function loadVaultLog(host: VaultLogHost): Promise<VaultLogData> {
     }
 }
 
+/** 通知已打开的界面（库日志面板、编辑器行装点）基线/记录已变化。 */
+export function notifyVaultLogChanged(): void {
+    if (typeof window === "undefined") return;
+    try {
+        window.dispatchEvent(new CustomEvent(VAULT_LOG_EVENT));
+    } catch {
+        // 忽略非浏览器环境
+    }
+}
+
 export async function saveVaultLog(host: VaultLogHost, data: VaultLogData): Promise<void> {
     data.records = data.records.slice(0, MAX_RECORDS);
     await host.saveData(VAULT_LOG_KEY, data);
@@ -535,6 +547,97 @@ async function captureContentBaseline(host: VaultLogHost, files: Record<string, 
         }));
     }
     await saveContentStore(host, {at: now, files: out});
+}
+
+function relativePathInRepo(root: string, absPath: string): string | null {
+    const normRoot = String(root || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const normFile = String(absPath || "").replace(/\\/g, "/");
+    if (!normRoot || !normFile) return null;
+    const prefix = `${normRoot.toLowerCase()}/`;
+    if (!normFile.toLowerCase().startsWith(prefix)) return null;
+    const rel = normFile.slice(normRoot.length + 1);
+    return rel || null;
+}
+
+/** 读取文件在仓库 HEAD 的内容；非 Git 仓库、未跟踪或桌面端不可用时返回 null。 */
+export async function readVaultLogGitHeadContent(path: string): Promise<{content: string; root: string; relPath: string} | null> {
+    try {
+        const sysPath = toSystemPath(path, getWorkspacePath());
+        // findRepoRoot 的 cwd 必须是目录；直接传文件路径在 Windows 上会先失败并等待
+        // git 超时，再回退父目录，导致编辑器差异刷新/点击对比明显卡顿。
+        const root = await findRepoRoot(dirname(sysPath));
+        if (!root) return null;
+        const relPath = relativePathInRepo(root, sysPath);
+        if (!relPath) return null;
+        const content = await gitLocalFileAt(root, "HEAD", relPath);
+        if (!content) return null;
+        return {content, root, relPath};
+    } catch {
+        return null;
+    }
+}
+
+/** 读取当前文件文本（不存在时抛出，由调用方判定删除）。 */
+export async function readVaultLogText(path: string): Promise<string> {
+    return await readLogTextFile(path);
+}
+
+export interface VaultLogBaseline {
+    content: string;
+    source: "git" | "record";
+}
+
+/** 按当前设置取某文件的对比基线：Git HEAD（可用时）或上次库记录内容基线。 */
+export async function getVaultLogBaseline(
+    host: VaultLogHost,
+    path: string,
+    options: {data?: VaultLogData; allowGit?: boolean} = {},
+): Promise<VaultLogBaseline | null> {
+    const data = options.data || await loadVaultLog(host);
+    if (data.settings.diffEnabled === false) return null;
+    if (options.allowGit !== false && data.settings.diffBaseline === "git") {
+        const head = await readVaultLogGitHeadContent(path);
+        if (head) return {content: head.content, source: "git"};
+    }
+    const store = await loadContentStore(host);
+    const entry = store.files[path];
+    if (!entry) return null;
+    return {content: entry.content, source: "record"};
+}
+
+export interface VaultLogResolvedDiff {
+    entry: VaultLogDiffEntry;
+    baseline: "git" | "record";
+}
+
+/** 解析一条文件差异：Git HEAD 不可用或未跟踪时回退到该记录保存的内容。 */
+export async function loadVaultLogDiff(
+    host: VaultLogHost,
+    path: string,
+    record?: VaultLogRecord,
+    data?: VaultLogData,
+): Promise<VaultLogResolvedDiff | null> {
+    const logData = data || await loadVaultLog(host);
+    if (logData.settings.diffEnabled === false) return null;
+    if (logData.settings.diffBaseline === "git") {
+        const head = await readVaultLogGitHeadContent(path);
+        if (head) {
+            let after = "";
+            let exists = true;
+            try {
+                after = await readLogTextFile(path);
+            } catch {
+                exists = false;
+            }
+            if (!exists) {
+                return {entry: {kind: "deleted", before: head.content, after: ""}, baseline: "git"};
+            }
+            return {entry: {kind: "modified", before: head.content, after}, baseline: "git"};
+        }
+    }
+    const entry = record?.diffs?.[path];
+    if (!entry) return null;
+    return {entry, baseline: "record"};
 }
 
 async function buildRecordDiffs(changes: {added: string[]; modified: string[]; deleted: string[]}, store: VaultLogContentStore): Promise<Record<string, VaultLogDiffEntry>> {
@@ -604,12 +707,14 @@ async function recordInternal(host: VaultLogHost, trigger: VaultLogTrigger, opti
         data.latest = {at, files: scan.files};
         await saveVaultLog(host, data);
         await captureContentBaseline(host, scan.files);
+        notifyVaultLogChanged();
         return {record, data, truncated: scan.truncated};
     }
     data.records.unshift(record);
     data.latest = {at, files: scan.files};
     await saveVaultLog(host, data);
     await captureContentBaseline(host, scan.files);
+    notifyVaultLogChanged();
     let reminder: string | undefined;
     if (data.settings.remind && hasPrev && changeCount(record) > 0) {
         const renamePart = record.renamed.length ? ` · 重命名 ${record.renamed.length}` : "";
@@ -772,6 +877,7 @@ export async function updateVaultLogSettings(host: VaultLogHost, patch: Partial<
     const data = await loadVaultLog(host);
     data.settings = sanitizeSettings({...data.settings, ...patch});
     await saveVaultLog(host, data);
+    notifyVaultLogChanged();
     return data;
 }
 
@@ -779,6 +885,7 @@ export async function clearVaultLogRecords(host: VaultLogHost): Promise<void> {
     const data = await loadVaultLog(host);
     data.records = [];
     await saveVaultLog(host, data);
+    notifyVaultLogChanged();
 }
 
 export function formatVaultLogTime(at: number): string {
@@ -968,4 +1075,5 @@ export function diffLines(before: string, after: string): LineDiff {
 /** 还原文件为变更前内容（由对比弹窗在用户确认后调用）。 */
 export async function restoreVaultLogFile(path: string, content: string): Promise<void> {
     await writeFile(path, content);
+    notifyVaultLogChanged();
 }

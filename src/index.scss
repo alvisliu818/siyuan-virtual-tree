@@ -31136,6 +31136,33 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-vlog__diffrow.is-ctx { opacity: .8; }
 .syfe-vlog__difffoot { flex: none; font-size: 11px; opacity: .58; }
 
+/* 0.6.254 vault-log 编辑器行级差异标记（+ 新增 / ~ 修改 / − 删除） */
+.syfe-vlog-sign {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 13px;
+    height: 14px;
+    padding: 0 2px;
+    margin-right: 4px;
+    border-radius: 3px;
+    font-family: var(--b3-font-family-code, monospace);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 14px;
+    vertical-align: 1px;
+    cursor: pointer;
+    user-select: none;
+}
+.syfe-vlog-sign--add { color: #15803d; background: rgba(34, 197, 94, 0.18); }
+.syfe-vlog-sign--mod { color: #1d4ed8; background: rgba(59, 130, 246, 0.18); }
+.syfe-vlog-sign--del { color: #b91c1c; background: rgba(239, 68, 68, 0.16); }
+.syfe-vlog-sign:hover { filter: brightness(0.95); outline: 1px solid currentColor; }
+.cm-line.syfe-vlog-line--add { background-color: rgba(34, 197, 94, 0.07) !important; box-shadow: inset 3px 0 0 rgba(34, 197, 94, 0.75); }
+.cm-line.syfe-vlog-line--mod { background-color: rgba(59, 130, 246, 0.07) !important; box-shadow: inset 3px 0 0 rgba(59, 130, 246, 0.75); }
+.cm-line.syfe-vlog-line--del { background-color: rgba(239, 68, 68, 0.06) !important; box-shadow: inset 3px 0 0 rgba(239, 68, 68, 0.7); }
+.cm-line.syfe-vlog-line--mod.syfe-vlog-line--add { box-shadow: inset 3px 0 0 rgba(34, 197, 94, 0.75); }
+
 /* 0.6.230 advanced-tables 悬浮表格控制工具条 */
 .syfe-table-controls {
     position: fixed;

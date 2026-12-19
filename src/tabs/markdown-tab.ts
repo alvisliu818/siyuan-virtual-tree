@@ -50,6 +50,7 @@ import {createPropertiesElement} from "../editor/cm6-render";
 import {ensureSiyuanLute} from "../utils/lute-guard";
 import {colorizeCached, flushActiveBlock, onMonacoThemeChanged, setEditingKey, unmountBlockEditor} from "../editor/monaco-block";
 import {openNativeSiyuanForSyPath} from "../components/siyuan-new-doc";
+import {openVaultLogCurrentDiffDialog} from "../components/vault-log-dialog";
 
 // Markdown 编辑 Tab:对齐 Obsidian 的三态编辑器
 // - live    实时预览:Vditor ir(即时渲染)或 CM6 源码态富渲染,可编辑
@@ -1922,6 +1923,10 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     centeredCursor: plugin.config.cm6CenteredCursor === true,
                     formatToolbar: plugin.config.cm6FormatToolbar === true && isMarkdownFile(path),
                     plugin,
+                    vaultLogDiff: true,
+                    onOpenVaultLogDiff: (p: string) => {
+                        void openVaultLogCurrentDiffDialog(plugin, p, self._cm6?.getValue());
+                    },
                     syncEmbeds: true,
                     syncEmbedSettings: {
                         editable: plugin.config.syncEmbedsEditable !== false,

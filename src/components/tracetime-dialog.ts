@@ -196,7 +196,7 @@ export function openTracetimeDialog(plugin: any): void {
         }
         const blocks = getTracetimeBlocks(doc.path);
         const preview = blocks.length
-            ? `最新：${formatTraceBlockTime(Math.max(...blocks.map(b => b.c)), settings)}`
+            ? `最新：${formatTraceBlockTime(Math.max(...blocks.map(b => b.t)), settings)}`
             : "尚无记录";
         currentEl.textContent = `当前文件：${doc.path} · ${blocks.length} 个块 · ${preview}`;
     };
