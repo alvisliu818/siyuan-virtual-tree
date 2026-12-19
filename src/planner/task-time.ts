@@ -235,6 +235,8 @@ export function buildPlannerIcs(tasks: Task[], countdowns: Countdown[]): string 
         lines.push(`SUMMARY:${icsEscape(t.title)}`);
         if (t.note) lines.push(`DESCRIPTION:${icsEscape(t.note)}`);
         if (t.projectId) lines.push(`CATEGORIES:${icsEscape(t.projectId)}`);
+        lines.push("X-PLANNER-TASK:TRUE");
+        lines.push(`X-PLANNER-STATUS:${t.status === "done" ? "done" : "todo"}`);
         lines.push(`STATUS:${t.status === "done" ? "CONFIRMED" : "TENTATIVE"}`);
         lines.push("END:VEVENT");
     }
@@ -249,8 +251,214 @@ export function buildPlannerIcs(tasks: Task[], countdowns: Countdown[]): string 
         lines.push(`DTEND;VALUE=DATE:${icsDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`)}`);
         lines.push(`SUMMARY:${icsEscape(`${c.kind === "until" ? "倒数日" : "纪念日"} · ${c.title}`)}`);
         if (c.note) lines.push(`DESCRIPTION:${icsEscape(c.note)}`);
+        lines.push(`X-PLANNER-COUNTDOWN:${c.kind === "since" ? "since" : "until"}`);
+        if (c.repeatYearly) lines.push("RRULE:FREQ=YEARLY");
         lines.push("END:VEVENT");
     }
     lines.push("END:VCALENDAR", "");
     return lines.join("\r\n");
+}
+
+// ==== ICS 导入（参考仓库 life ical.ts / calendar importIcs 按功能并入） ====
+// 宽容解析第三方 .ics：只取 VEVENT 的 UID / SUMMARY / DTSTART / DTEND /
+// DESCRIPTION / RRULE / STATUS 与自定义倒数日标记；支持折行、UTC 转本地、
+// 全天与定时事件；无法识别的属性直接忽略。
+
+export interface ParsedPlannerIcsEvent {
+    uid: string;
+    summary: string;
+    /** YYYY-MM-DD */
+    date: string;
+    /** HH:MM；空字符串表示全天 */
+    time: string;
+    /** HH:MM；空字符串表示未提供结束时间 */
+    endTime: string;
+    description: string;
+    yearly: boolean;
+    countdown: boolean;
+    countdownKind: "until" | "since";
+    done: boolean;
+    estimatedMinutes?: number;
+}
+
+export interface ParsedPlannerIcs {
+    events: ParsedPlannerIcsEvent[];
+    skippedNoDate: number;
+    skippedCancelled: number;
+}
+
+function pad2(n: number): string {
+    return String(n).padStart(2, "0");
+}
+
+/** 展开 RFC 5545 折行：以空格/制表符开头的行接到上一行。 */
+export function unfoldIcsLines(text: string): string[] {
+    const raw = String(text || "").replace(/^\uFEFF/, "").split(/\r?\n/);
+    const out: string[] = [];
+    for (const line of raw) {
+        if ((line.startsWith(" ") || line.startsWith("\t")) && out.length) {
+            out[out.length - 1] += line.slice(1);
+        } else {
+            out.push(line);
+        }
+    }
+    return out;
+}
+
+export function unescapeIcsText(text: string): string {
+    return String(text || "")
+        .replace(/\\n/gi, "\n")
+        .replace(/\\,/g, ",")
+        .replace(/\\;/g, ";")
+        .replace(/\\\\/g, "\\");
+}
+
+function validIcsDate(y: number, m: number, d: number): boolean {
+    if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+/** DTSTART/DTEND 值 → { date, time }；支持 20261204 / 20261204T090000 / 带 Z 的 UTC（转本地）。 */
+export function parseIcsDateValue(raw: string): { date: string; time: string } | null {
+    const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?)?(Z)?$/.exec(String(raw || "").trim());
+    if (!m) return null;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (!validIcsDate(y, mo, d)) return null;
+    if (!m[4]) return {date: `${m[1]}-${m[2]}-${m[3]}`, time: ""};
+    const hh = Number(m[4]);
+    const mm = Number(m[5]);
+    if (hh > 23 || mm > 59) return null;
+    if (m[7] === "Z") {
+        const dt = new Date(Date.UTC(y, mo - 1, d, hh, mm));
+        return {
+            date: `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`,
+            time: `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`,
+        };
+    }
+    return {date: `${m[1]}-${m[2]}-${m[3]}`, time: `${pad2(hh)}:${pad2(mm)}`};
+}
+
+interface IcsRawEvent {
+    uid: string;
+    summary: string;
+    start?: {date: string; time: string};
+    end?: {date: string; time: string};
+    description: string;
+    yearly: boolean;
+    plannerCountdown: string;
+    lifeDday: boolean;
+    plannerStatus: string;
+    status: string;
+}
+
+/** 解析 .ics 文本中的 VEVENT（不处理 VTODO/VALARM）。 */
+export function parsePlannerIcs(text: string): ParsedPlannerIcs {
+    const lines = unfoldIcsLines(text);
+    const raws: IcsRawEvent[] = [];
+    let current: IcsRawEvent | null = null;
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (/^BEGIN:VEVENT$/i.test(trimmed)) {
+            current = {
+                uid: "",
+                summary: "",
+                description: "",
+                yearly: false,
+                plannerCountdown: "",
+                lifeDday: false,
+                plannerStatus: "",
+                status: "",
+            };
+            continue;
+        }
+        if (/^END:VEVENT$/i.test(trimmed)) {
+            if (current) raws.push(current);
+            current = null;
+            continue;
+        }
+        if (!current) continue;
+        const idx = line.indexOf(":");
+        if (idx < 0) continue;
+        const rawName = line.slice(0, idx);
+        const name = rawName.split(";")[0].toUpperCase();
+        const value = line.slice(idx + 1);
+        if (name === "UID") current.uid = value.trim();
+        else if (name === "SUMMARY") current.summary = unescapeIcsText(value);
+        else if (name === "DESCRIPTION") current.description = unescapeIcsText(value);
+        else if (name === "DTSTART") {
+            const parsed = parseIcsDateValue(value);
+            if (parsed) current.start = parsed;
+        } else if (name === "DTEND") {
+            const parsed = parseIcsDateValue(value);
+            if (parsed) current.end = parsed;
+        } else if (name === "RRULE") {
+            if (/FREQ=YEARLY/i.test(value)) current.yearly = true;
+        } else if (name === "X-PLANNER-COUNTDOWN") current.plannerCountdown = value.trim().toLowerCase();
+        else if (name === "X-PLANNER-STATUS") current.plannerStatus = value.trim().toLowerCase();
+        else if (name === "X-LIFE-DDAY" && /TRUE/i.test(value)) current.lifeDday = true;
+        else if (name === "STATUS") current.status = value.trim().toUpperCase();
+    }
+
+    const events: ParsedPlannerIcsEvent[] = [];
+    let skippedNoDate = 0;
+    let skippedCancelled = 0;
+    for (let i = 0; i < raws.length; i++) {
+        const r = raws[i];
+        if (r.status === "CANCELLED") {
+            skippedCancelled++;
+            continue;
+        }
+        if (!r.start?.date) {
+            skippedNoDate++;
+            continue;
+        }
+        let summary = (r.summary || "").trim();
+        let countdown = r.lifeDday || !!r.plannerCountdown || /^countdown-/i.test(r.uid);
+        let countdownKind: "until" | "since" = r.plannerCountdown === "since" ? "since" : "until";
+        const untilPrefix = /^倒数日\s*·\s*/;
+        const sincePrefix = /^纪念日\s*·\s*/;
+        if (untilPrefix.test(summary)) {
+            countdown = true;
+            countdownKind = "until";
+            summary = summary.replace(untilPrefix, "");
+        } else if (sincePrefix.test(summary)) {
+            countdown = true;
+            countdownKind = "since";
+            summary = summary.replace(sincePrefix, "");
+        }
+        if (!summary) summary = "（无标题）";
+        const time = r.start.time || "";
+        let endTime = "";
+        let estimatedMinutes: number | undefined;
+        if (time && r.end?.time && r.end.date === r.start.date) {
+            endTime = r.end.time;
+            if (endTime <= time) endTime = "";
+        }
+        if (time && endTime) {
+            const [sh, sm] = time.split(":").map(Number);
+            const [eh, em] = endTime.split(":").map(Number);
+            const mins = (eh * 60 + em) - (sh * 60 + sm);
+            if (mins > 0) estimatedMinutes = Math.min(24 * 60, mins);
+        }
+        const done = r.plannerStatus === "done" || r.status === "COMPLETED";
+        // 倒数日即便带时间也不占用日程时段；title/date 足够表达
+        events.push({
+            uid: r.uid || `imported-${i}`,
+            summary,
+            date: r.start.date,
+            time: countdown ? "" : time,
+            endTime: countdown ? "" : endTime,
+            description: r.description || "",
+            yearly: r.yearly,
+            countdown,
+            countdownKind,
+            done,
+            estimatedMinutes,
+        });
+    }
+    events.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || a.summary.localeCompare(b.summary));
+    return {events, skippedNoDate, skippedCancelled};
 }

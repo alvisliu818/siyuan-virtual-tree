@@ -185,3 +185,18 @@ export function habitChip(habit: Habit): string {
         <span class="syfe-pl__chiptext">${escapeHTML(habit.icon)} ${escapeHTML(habit.name)}</span>
     </span>`;
 }
+
+/** 读取用户选择的本地文本文件：优先 UTF-8，出现替换符时回退 GBK（兼容 Excel 另存的 CSV）。 */
+export async function readLocalTextFile(file: File): Promise<string> {
+    const buf = await file.arrayBuffer();
+    let text = new TextDecoder("utf-8").decode(buf);
+    if (text.includes("\uFFFD")) {
+        try {
+            const alt = new TextDecoder("gbk").decode(buf);
+            if (alt && !alt.includes("\uFFFD")) text = alt;
+        } catch {
+            // 环境不支持 gbk 时保留 UTF-8 结果
+        }
+    }
+    return text.replace(/^\uFEFF/, "");
+}

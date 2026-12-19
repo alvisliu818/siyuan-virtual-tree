@@ -1,6 +1,6 @@
 // 财务月报 Excel 导出（Momentum worklife finance monthSummaryExcel 按功能并入）：
 // 生成 SpreadsheetML 2003 (.xls) 多工作表工作簿，无第三方依赖，Excel / LibreOffice / WPS 可直接打开。
-import {FinanceData, FinanceEntry, RecurringItem, SavingsBucket} from "./types";
+import {FinanceData, FinanceEntry, FinanceKind, RecurringItem, SavingsBucket} from "./types";
 import type {MonthWorkEarnings} from "./task-pay";
 import {incomeModeLabel, type MonthIncomeBreakdown} from "./finance-income";
 
@@ -832,4 +832,204 @@ export function financeWorkbookFileName(monthKey: string): string {
 
 export function financeYearWorkbookFileName(year: number | string): string {
     return `finance-${year}.xls`;
+}
+
+// ==== 记账 CSV 导入导出（参考仓库 life ledgerCsv.ts / ledger importCsv 按功能并入） ====
+// 列固定为 日期 / 收支 / 分类 / 金额 / 备注；导出带中文表头（全量备份）。
+// 导入兼容：中文或英文表头、无表头、UTF-8 BOM、Excel CRLF/引号/单元格内换行、
+// 中英文收支写法（收入/支出、income/expense、+/-）、货币符号与千分位、YYYY/M/D 日期。
+
+export const FINANCE_CSV_HEADER = ["日期", "收支", "分类", "金额", "备注"] as const;
+
+function csvQuoteCell(value: unknown): string {
+    const text = String(value ?? "");
+    if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+    return text;
+}
+
+/** 全部流水 → CSV 文本（按日期、创建时间排序，带中文表头，不含 BOM；调用方按需加 BOM）。 */
+export function entriesToFinanceCsv(entries: FinanceEntry[]): string {
+    const sorted = [...entries].sort((a, b) =>
+        a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0) || a.id.localeCompare(b.id));
+    const rows: string[][] = [[...FINANCE_CSV_HEADER]];
+    for (const e of sorted) {
+        rows.push([
+            e.date,
+            e.kind === "income" ? "收入" : "支出",
+            e.category,
+            String(e.amount),
+            e.note ?? "",
+        ]);
+    }
+    return rows.map((cells) => cells.map(csvQuoteCell).join(",")).join("\r\n") + "\r\n";
+}
+
+export interface FinanceCsvParseResult {
+    entries: Array<{date: string; kind: FinanceKind; category: string; amount: number; note: string}>;
+    /** 跳过的行：起始行号 + 原因 */
+    skipped: Array<{line: number; reason: string}>;
+}
+
+interface CsvRow {
+    cells: string[];
+    line: number;
+}
+
+/** 按 RFC 4180 风格切分整段 CSV，支持引号内逗号/换行与 "" 转义；返回每行起始行号。 */
+export function parseCsvText(text: string): CsvRow[] {
+    const src = String(text || "").replace(/^\uFEFF/, "");
+    const rows: CsvRow[] = [];
+    let cells: string[] = [];
+    let cell = "";
+    let inQuotes = false;
+    let line = 1;
+    let rowLine = 1;
+    let rowHasContent = false;
+    const pushRow = () => {
+        cells.push(cell);
+        cell = "";
+        if (rowHasContent || cells.some((c) => c.trim().length > 0)) {
+            rows.push({cells, line: rowLine});
+        }
+        cells = [];
+        rowHasContent = false;
+    };
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (inQuotes) {
+            if (ch === '"') {
+                if (src[i + 1] === '"') {
+                    cell += '"';
+                    i++;
+                } else {
+                    inQuotes = false;
+                }
+            } else {
+                if (ch === "\n") line++;
+                cell += ch;
+            }
+            continue;
+        }
+        if (ch === '"') {
+            inQuotes = true;
+            rowHasContent = true;
+        } else if (ch === ",") {
+            cells.push(cell);
+            cell = "";
+            rowHasContent = true;
+        } else if (ch === "\r") {
+            if (src[i + 1] === "\n") i++;
+            pushRow();
+            line++;
+            rowLine = line;
+        } else if (ch === "\n") {
+            pushRow();
+            line++;
+            rowLine = line;
+        } else {
+            cell += ch;
+            if (!/\s/.test(ch)) rowHasContent = true;
+        }
+    }
+    if (cell.length > 0 || cells.length > 0 || rowHasContent) pushRow();
+    return rows.map((r) => ({cells: r.cells.map((c) => c.trim()), line: r.line}));
+}
+
+function normalizeFinanceCsvDate(raw: string): string | null {
+    const s = String(raw || "").trim();
+    let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\s|T|$)/.exec(s);
+    if (!m) {
+        m = /^(\d{4})年(\d{1,2})月(\d{1,2})日?$/.exec(s);
+    }
+    if (!m) return null;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (y < 1900 || y > 2200 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    const dt = new Date(y, mo - 1, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+    return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+const CSV_KIND_IN = /^(in|income|收入|收|入账|\+)$/i;
+const CSV_KIND_OUT = /^(out|expense|支出|支|出账|消费|-)$/i;
+
+export function parseFinanceCsvAmount(raw: string): number | null {
+    const cleaned = String(raw || "")
+        .trim()
+        .replace(/[¥￥$€£,\s]/g, "")
+        .replace(/(元|块)$/, "");
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    if (!Number.isFinite(n)) return null;
+    return Math.round(Math.abs(n) * 100) / 100;
+}
+
+/** 解析记账 CSV 文本为待入账流水；异常行进入 skipped（带行号与原因）。 */
+export function parseFinanceCsv(text: string): FinanceCsvParseResult {
+    const rows = parseCsvText(text);
+    const entries: FinanceCsvParseResult["entries"] = [];
+    const skipped: FinanceCsvParseResult["skipped"] = [];
+    if (!rows.length) return {entries, skipped};
+
+    let dateIdx = 0;
+    let kindIdx = 1;
+    let categoryIdx = 2;
+    let amountIdx = 3;
+    let noteIdx = 4;
+    let startRow = 0;
+    const head = rows[0].cells.map((c) => c.trim().toLowerCase());
+    const hasHeader = head.some((c) => /^(日期|date|时间)$/.test(c)) && head.some((c) => /^(金额|amount)$/.test(c));
+    if (hasHeader) {
+        const find = (...names: string[]) => head.findIndex((c) => names.includes(c));
+        dateIdx = find("日期", "date", "时间");
+        kindIdx = find("收支", "类型", "type", "kind");
+        categoryIdx = find("分类", "category");
+        amountIdx = find("金额", "amount");
+        noteIdx = find("备注", "note", "说明", "memo");
+        startRow = 1;
+    }
+    const maxIdx = Math.max(dateIdx, kindIdx, categoryIdx, amountIdx, noteIdx);
+
+    for (let i = startRow; i < rows.length; i++) {
+        const row = rows[i];
+        const cells = row.cells;
+        if (cells.length <= maxIdx) {
+            skipped.push({line: row.line, reason: `列数不足 ${maxIdx + 1}`});
+            continue;
+        }
+        const dateRaw = cells[dateIdx] ?? "";
+        const kindRaw = (cells[kindIdx] ?? "").trim();
+        const categoryRaw = cells[categoryIdx] ?? "";
+        const amountRaw = cells[amountIdx] ?? "";
+        const noteRaw = cells[noteIdx] ?? "";
+
+        const date = normalizeFinanceCsvDate(dateRaw);
+        if (!date) {
+            skipped.push({line: row.line, reason: `日期格式不对：${dateRaw}`});
+            continue;
+        }
+        const kind: FinanceKind | null = CSV_KIND_IN.test(kindRaw) ? "income" : CSV_KIND_OUT.test(kindRaw) ? "expense" : null;
+        if (!kind) {
+            skipped.push({line: row.line, reason: `收支只能写 收入/支出 或 income/expense：${kindRaw}`});
+            continue;
+        }
+        const amount = parseFinanceCsvAmount(amountRaw);
+        if (amount === null) {
+            skipped.push({line: row.line, reason: `金额不是数字：${amountRaw}`});
+            continue;
+        }
+        if (amount <= 0) {
+            skipped.push({line: row.line, reason: `金额必须大于 0：${amountRaw}`});
+            continue;
+        }
+        entries.push({
+            date,
+            kind,
+            category: categoryRaw.trim().slice(0, 30) || "其他",
+            amount,
+            note: noteRaw.slice(0, 200),
+        });
+    }
+    return {entries, skipped};
 }
