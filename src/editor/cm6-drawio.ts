@@ -3,14 +3,13 @@
 // 代码块可直接在在线编辑器里改完后写回 fence。
 import {EditorState, StateField, type Extension, type Range} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
-import {readTextFile} from "../api/file";
 import {basename, dirname} from "../utils/path";
 import {resolveWikilink} from "../utils/wikilink";
 import {
     makeDrawioViewerHeightComment,
     parseDrawioXml,
     parseDrawioViewerHeightComment,
-    readDrawioXmlFromText,
+    readDrawioXmlFromPath,
     renderDrawioPageSVG,
 } from "../utils/drawio";
 import {
@@ -35,7 +34,7 @@ const ANY_FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const EMBED_LINE = /^\s*!\[\[([^\]|#\n]+?)(?:#([^\]|\n]+))?(?:\|[^\]]*)?\]\]\s*$/;
 
 function isDrawioTarget(target: string): boolean {
-    return /\.(drawio|dio|drawio\.svg)$/i.test(String(target || "").trim());
+    return /\.(drawio|dio|drawio\.svg|drawio\.png)$/i.test(String(target || "").trim());
 }
 
 function readViewerHeight(view: EditorView, blockFrom: number): number | null {
@@ -317,7 +316,7 @@ class DrawioWidget extends WidgetType {
                 if (this.cancelled || !wrap.isConnected) return;
                 if (!resolved?.path) throw new Error("找不到文件");
                 resolvedPath = resolved.path;
-                xml = readDrawioXmlFromText(await readTextFile(resolved.path));
+                xml = await readDrawioXmlFromPath(resolved.path);
             } catch (e) {
                 if (this.cancelled || !wrap.isConnected) return;
                 const stage = document.createElement("div");

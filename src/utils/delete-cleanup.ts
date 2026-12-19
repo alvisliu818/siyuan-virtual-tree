@@ -31,6 +31,7 @@ import {
     shouldDeleteConflictingAttachments,
 } from "./config";
 import {getAttachmentLocationSettings, renderAttachmentTemplate, resolveAttachmentFolder} from "./attachment-location";
+import {getOriginalAttachmentName, moveAttachmentOriginalName} from "./attachment-original-names";
 import {collectLinkRewritesBatch, applyLinkRewrites} from "./link-rewrite";
 
 export interface CleanupAttachment {
@@ -459,6 +460,7 @@ export async function applyDeleteCleanup(
                 const sources = await collectLinkRewritesBatch([{oldPath: item.path, newPath: targetPath}]);
                 await ensureDataDir(targetDir);
                 await renameFile(item.path, targetPath);
+                moveAttachmentOriginalName(item.path, targetPath);
                 result.rescued++;
                 try {
                     const applied = await applyLinkRewrites(sources);
@@ -508,14 +510,14 @@ function stripNoteExtension(name: string): string {
 }
 
 /** 按当前附件名模板/笔记名规则算出随笔记改名后的附件文件名；不改名时返回原名。 */
-function renamedAttachmentFileName(fileName: string, oldNotePath: string, newNotePath: string): string {
+function renamedAttachmentFileName(fileName: string, oldNotePath: string, newNotePath: string, oldAttachmentPath = ""): string {
     if (!shouldRenameAttachmentFiles()) return fileName;
     const oldStem = stripNoteExtension(basename(oldNotePath));
     const newStem = stripNoteExtension(basename(newNotePath));
     const settings = getAttachmentLocationSettings();
     if (settings.collectedNameTemplate) {
         try {
-            const rendered = basename(renderAttachmentTemplate(settings.collectedNameTemplate, {notePath: newNotePath, fileName, originalFileName: fileName})).trim();
+            const rendered = basename(renderAttachmentTemplate(settings.collectedNameTemplate, {notePath: newNotePath, fileName, originalFileName: getOriginalAttachmentName(oldAttachmentPath || fileName, fileName)})).trim();
             if (rendered && rendered !== fileName) {
                 return extname(rendered) ? rendered : rendered + extname(fileName);
             }
@@ -593,7 +595,7 @@ export async function planAttachmentTravel(mappings: {oldPath: string; newPath: 
                 : oldResolved;
             const newDir = dataFolderAbs(targetFolderResolved);
             const sameDir = normPath(newDir) === oldDirNorm;
-            const desiredName = renamedAttachmentFileName(fileName, note.oldPath, note.newPath);
+            const desiredName = renamedAttachmentFileName(fileName, note.oldPath, note.newPath, att);
             if (sameDir && desiredName === fileName) continue;
             let shared = false;
             try {
@@ -656,6 +658,7 @@ export async function applyAttachmentTravelMoves(moves: AttachmentTravelMove[]):
                 try { await deleteToTrash(m.newPath, false); } catch { /* 目标本来就不存在 */ }
             }
             await renameFile(m.oldPath, m.newPath);
+            moveAttachmentOriginalName(m.oldPath, m.newPath);
             moved.push(m);
         } catch (e) {
             errors.push(`${basename(m.oldPath)}: ${(e as Error)?.message || e}`);
@@ -667,6 +670,6 @@ export async function applyAttachmentTravelMoves(moves: AttachmentTravelMove[]):
 /** 主操作失败时把已搬走的附件尽量搬回原处。 */
 export async function rollbackAttachmentTravelMoves(moved: AttachmentTravelMove[]): Promise<void> {
     for (const m of [...(moved || [])].reverse()) {
-        try { await renameFile(m.newPath, m.oldPath); } catch { /* 尽力回滚 */ }
+        try { await renameFile(m.newPath, m.oldPath); moveAttachmentOriginalName(m.newPath, m.oldPath); } catch { /* 尽力回滚 */ }
     }
 }

@@ -13,6 +13,11 @@ import {
     resolveAttachmentFolder,
     type AttachmentTemplateContext,
 } from "./attachment-location";
+import {
+    getOriginalAttachmentName,
+    moveAttachmentOriginalName,
+    forgetAttachmentOriginalName,
+} from "./attachment-original-names";
 
 export interface OrganizeAttachmentItem {
     /** 原附件系统路径 */
@@ -349,6 +354,7 @@ export function organizeMarkdownAttachments(
             const ctx: AttachmentTemplateContext = {
                 ...baseCtx,
                 fileName,
+                originalFileName: getOriginalAttachmentName(srcAbs, fileName),
                 attachmentSize: Number(st.size) || 0,
                 attachmentCreated: Math.round(Number(st.birthtimeMs || st.ctimeMs || 0)),
                 attachmentModified: Math.round(Number(st.mtimeMs || 0)),
@@ -413,8 +419,10 @@ export function organizeMarkdownAttachments(
                             fs.copyFileSync(srcAbs, targetPath);
                             fs.unlinkSync(srcAbs);
                         }
+                        moveAttachmentOriginalName(srcAbs, targetPath);
                     } else if (fs.existsSync(srcAbs)) {
                         fs.unlinkSync(srcAbs);
+                        forgetAttachmentOriginalName(srcAbs);
                     }
                 } catch (e) {
                     entry.status = "error";

@@ -14,10 +14,12 @@ import {
     extractDrawioXmlFromSvg,
     findDrawioPageIndex,
     parseDrawioXml,
-    readDrawioXmlFromText,
+    readDrawioXmlFromPath,
     renderDrawioPageSVG,
+    writeDrawioXmlToPath,
     type DrawioSvgResult,
 } from "../utils/drawio";
+import {getDrawioPngExportScale} from "../utils/config";
 
 const EMBED_URL = "https://embed.diagrams.net/?embed=1&proto=json&spin=1&libraries=1&noSaveBtn=0&noExitBtn=1&lang=zh";
 const ALLOWED_ORIGINS = new Set(["https://embed.diagrams.net", "https://www.drawio.com", "https://app.diagrams.net"]);
@@ -26,25 +28,21 @@ function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/** 在线 Draw.io 编辑器：写回指定文件。 */
+/** 在线 Draw.io 编辑器：写回指定文件（含 .drawio / .drawio.svg / .drawio.png）。 */
 export function openDrawioDialog(path: string): void {
     openDrawioEditor({
         title: `Draw.io：${basename(path)}`,
         load: async () => {
             let xml = "";
             try {
-                xml = readDrawioXmlFromText(await readTextFile(path));
+                xml = await readDrawioXmlFromPath(path);
             } catch {
                 xml = "";
             }
             return xml.trim() ? xml : EMPTY_DRAWIO_XML;
         },
         save: async (xml) => {
-            if (/\.drawio\.svg$/i.test(path)) {
-                await writeFile(path, await buildDrawioSvgFile(xml));
-            } else {
-                await writeFile(path, xml);
-            }
+            await writeDrawioXmlToPath(path, xml);
             showMessage(`Draw.io 已保存：${path}`, 2500, "info");
         },
         fileName: basename(path),
@@ -263,7 +261,7 @@ export function openDrawioPreviewDialog(opts: DrawioPreviewOptions): void {
     const load = async () => {
         try {
             scrollXml = opts.xml ? (typeof opts.xml === "function" ? opts.xml() : opts.xml) : "";
-            if (!scrollXml && opts.path) scrollXml = readDrawioXmlFromText(await readTextFile(opts.path));
+            if (!scrollXml && opts.path) scrollXml = await readDrawioXmlFromPath(opts.path);
             const diagram = await parseDrawioXml(scrollXml);
             pages = diagram.pages.map(p => ({name: p.name, xml: p.xml}));
             pageSelect.innerHTML = "";
@@ -326,7 +324,7 @@ export function openDrawioPreviewDialog(opts: DrawioPreviewOptions): void {
     dialog.element.querySelector("#syfe-drawio-export-png")?.addEventListener("click", async () => {
         if (!opts.path || !current) return;
         try {
-            const files = await exportDrawioPng(opts.path, currentIndex);
+            const files = await exportDrawioPng(opts.path, currentIndex, getDrawioPngExportScale());
             showMessage(`已导出 PNG：${files.join("、")}`, 3500, "info");
         } catch (e) {
             showMessage(`导出 PNG 失败：${(e as Error)?.message || e}`, 4500, "error");

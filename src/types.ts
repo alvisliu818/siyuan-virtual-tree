@@ -83,6 +83,14 @@ export interface EditorConfig {
     excalidrawAutoExport: "none" | "svg" | "png" | "pdf" | "both" | "all";
     /** 点击 Draw.io 内嵌预览时的行为：打开编辑器 / 打开只读预览器 / 无动作 */
     drawioPreviewClickAction?: "editor" | "viewer" | "none";
+    /** Draw.io 新建图表保存位置：工作空间 data 根 / 当前笔记同目录 / 固定目录 */
+    drawioNewLocation?: "root" | "current" | "fixed";
+    /** Draw.io 新建图表格式：.drawio 纯 XML / .drawio.svg / .drawio.png 双格式 */
+    drawioNewFormat?: "drawio" | "svg" | "png";
+    /** Draw.io 固定目录（data 下相对路径，新建位置=固定目录时使用） */
+    drawioFixedFolder?: string;
+    /** Draw.io 导出 PNG 的倍率（1–4，默认 2） */
+    drawioPngExportScale?: number;
     excalidrawNewFolder: string;
     cm6FoldAnywhere: boolean;
     /** 链接悬停编辑悬浮窗（hover-editor 按功能实现） */
@@ -589,6 +597,10 @@ export const DEFAULT_CONFIG: EditorConfig = {
     excalidrawEmbeds: true,
     excalidrawAutoExport: "none",
     drawioPreviewClickAction: "editor",
+    drawioNewLocation: "root",
+    drawioNewFormat: "drawio",
+    drawioFixedFolder: "",
+    drawioPngExportScale: 2,
     excalidrawNewFolder: "",
     cm6FoldAnywhere: true,        // CM6 任意位置折叠默认开
     hoverEditor: true,            // 链接悬停编辑窗默认开

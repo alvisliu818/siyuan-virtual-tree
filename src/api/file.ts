@@ -1,4 +1,5 @@
 import {getAttachmentUploadDir} from "../utils/attachment-location";
+import {recordAttachmentOriginalName} from "../utils/attachment-original-names";
 import {DirEntry} from "../types";
 import {isKernelPath, joinPath, basename, isSyFilePath} from "../utils/path";
 import {isBaiduPath} from "../utils/baidu-path";
@@ -621,6 +622,8 @@ export async function uploadAsset(fileName: string, data: ArrayBuffer | Blob, as
     const first = json?.data?.succFiles?.[0];
     const url = first?.path || first?.url || Object.values(json?.data?.succMap || {})[0] || "";
     if (!url) throw new Error("上传资源失败:内核未返回资源路径");
+    // 记住附件首次进入工作区时的文件名，供 {{originalAttachmentFileName}} 与整理命名使用
+    recordAttachmentOriginalName(String(url), fileName);
     return String(url);
 }
 

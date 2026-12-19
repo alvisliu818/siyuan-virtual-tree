@@ -1,7 +1,7 @@
 // Draw.io (diagrams.net) 本地能力：解析 mxfile/mxGraphModel XML、离线 SVG 渲染、
 // 交互预览数据与 SVG/PNG 导出。渲染器覆盖常见流程图/架构图图元（矩形、圆角、
 // 椭圆、菱形、三角形、泳道、文本、直线/折线/曲线边与箭头），不依赖在线 viewer。
-import {readTextFile, writeBinaryFile, writeFile} from "../api/file";
+import {readBinaryFile, readTextFile, writeBinaryFile, writeFile} from "../api/file";
 import {basename, dirname, joinPath} from "../utils/path";
 
 export interface DrawioPage {
@@ -616,9 +616,14 @@ function safeFileStem(name: string): string {
     return String(name || "diagram").replace(/[\\/:*?"<>|]+/g, "_").trim() || "diagram";
 }
 
-/** 判断是否为 Draw.io 文件路径（含 .drawio.svg 双格式）。 */
+/** 判断是否为 Draw.io 文件路径（含 .drawio.svg / .drawio.png 双格式）。 */
 export function isDrawioFilePath(path: string): boolean {
-    return /\.(drawio|dio|drawio\.svg)$/i.test(String(path || "").trim());
+    return /\.(drawio|dio|drawio\.svg|drawio\.png)$/i.test(String(path || "").trim());
+}
+
+/** 是否为图片双格式（.drawio.svg / .drawio.png）。 */
+export function isDualFormatDrawioPath(path: string): boolean {
+    return /\.drawio\.(svg|png)$/i.test(String(path || "").trim());
 }
 
 function decodeHtmlEntities(text: string): string {
@@ -689,6 +694,197 @@ export async function buildDrawioSvgFile(xml: string): Promise<string> {
     return `${rendered.svg.slice(0, openTagEnd)}${contentAttr}${rendered.svg.slice(openTagEnd)}`;
 }
 
+// ---------------------------------------------------------------------------
+// 双格式 PNG（.drawio.png）：标准 PNG 图片 + tEXt 块（keyword=mxfile，URI 编码 XML）
+// 与 drawio 本体 / VS Code drawio 扩展的 xmlpng 格式互通。
+// ---------------------------------------------------------------------------
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const PNG_TEXT_KEYWORD = "mxfile";
+// 1×1 透明 PNG（不含文本块），新建 .drawio.png 时作为占位图，首次编辑器保存后替换为真实导出图。
+const EMPTY_PNG_BASE64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+function base64ToBytes(base64: string): Uint8Array {
+    const bin = atob(base64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+}
+
+function latin1Encode(text: string): Uint8Array {
+    const out = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 0xff;
+    return out;
+}
+
+function latin1Decode(bytes: Uint8Array, start: number, end: number): string {
+    let s = "";
+    for (let i = start; i < end; i++) s += String.fromCharCode(bytes[i]);
+    return s;
+}
+
+function pngCrc32(bytes: Uint8Array): number {
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+        crc ^= bytes[i];
+        for (let j = 0; j < 8; j++) {
+            crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+        }
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+}
+
+function isPngBytes(u8: Uint8Array): boolean {
+    if (u8.length < PNG_SIGNATURE.length + 12) return false;
+    for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+        if (u8[i] !== PNG_SIGNATURE[i]) return false;
+    }
+    return true;
+}
+
+function readU32(u8: Uint8Array, off: number): number {
+    return ((u8[off] << 24) | (u8[off + 1] << 16) | (u8[off + 2] << 8) | u8[off + 3]) >>> 0;
+}
+
+function writeU32(u8: Uint8Array, off: number, value: number): void {
+    u8[off] = (value >>> 24) & 0xff;
+    u8[off + 1] = (value >>> 16) & 0xff;
+    u8[off + 2] = (value >>> 8) & 0xff;
+    u8[off + 3] = value & 0xff;
+}
+
+function makePngMxfileChunk(xml: string): Uint8Array {
+    const value = encodeURIComponent(String(xml ?? ""));
+    const keyword = latin1Encode(PNG_TEXT_KEYWORD);
+    const valueBytes = latin1Encode(value);
+    const dataLen = keyword.length + 1 + valueBytes.length;
+    const chunk = new Uint8Array(12 + dataLen);
+    writeU32(chunk, 0, dataLen);
+    for (let i = 0; i < 4; i++) chunk[4 + i] = "tEXt".charCodeAt(i);
+    chunk.set(keyword, 8);
+    chunk[8 + keyword.length] = 0;
+    chunk.set(valueBytes, 8 + keyword.length + 1);
+    writeU32(chunk, 8 + dataLen, pngCrc32(chunk.subarray(4, 8 + dataLen)));
+    return chunk;
+}
+
+/** 从 .drawio.png 二进制里提取内嵌的 mxfile XML。 */
+export function extractDrawioXmlFromPng(data: ArrayBuffer | Uint8Array): string | null {
+    const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (!isPngBytes(u8)) return null;
+    let off = PNG_SIGNATURE.length;
+    while (off + 12 <= u8.length) {
+        const len = readU32(u8, off);
+        const type = latin1Decode(u8, off + 4, off + 8);
+        const dataStart = off + 8;
+        const dataEnd = dataStart + len;
+        if (dataEnd + 4 > u8.length) break;
+        if (type === "tEXt") {
+            let nul = -1;
+            for (let i = dataStart; i < dataEnd; i++) {
+                if (u8[i] === 0) { nul = i; break; }
+            }
+            if (nul > dataStart && latin1Decode(u8, dataStart, nul) === PNG_TEXT_KEYWORD) {
+                const raw = latin1Decode(u8, nul + 1, dataEnd);
+                try {
+                    return decodeURIComponent(raw);
+                } catch {
+                    return raw;
+                }
+            }
+        }
+        off = dataEnd + 4;
+    }
+    return null;
+}
+
+/** 用一张 1×1 透明 PNG 承载 Diagram XML，生成可识别的初始 .drawio.png。 */
+export function buildInitialDrawioPng(xml: string): Uint8Array {
+    const base = base64ToBytes(EMPTY_PNG_BASE64);
+    const chunk = makePngMxfileChunk(xml);
+    const iendStart = base.length - 12;
+    const out = new Uint8Array(base.length + chunk.length);
+    out.set(base.subarray(0, iendStart), 0);
+    out.set(chunk, iendStart);
+    out.set(base.subarray(iendStart), iendStart + chunk.length);
+    return out;
+}
+
+/** 替换已有 PNG 中的 mxfile XML（去掉旧块后在 IEND 前写入新块）。 */
+export function replaceDrawioXmlInPng(data: ArrayBuffer | Uint8Array, xml: string): Uint8Array | null {
+    const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (!isPngBytes(u8)) return null;
+    const kept: Array<{start: number; end: number; type: string}> = [];
+    let off = PNG_SIGNATURE.length;
+    while (off + 12 <= u8.length) {
+        const len = readU32(u8, off);
+        const type = latin1Decode(u8, off + 4, off + 8);
+        const end = off + 12 + len;
+        if (end > u8.length) return null;
+        const isOldMxfile = type === "tEXt"
+            && latin1Decode(u8, off + 8, off + 8 + PNG_TEXT_KEYWORD.length + 1) === PNG_TEXT_KEYWORD + "\0";
+        if (!isOldMxfile) kept.push({start: off, end, type});
+        off = end;
+    }
+    const iend = kept.find(k => k.type === "IEND");
+    const chunk = makePngMxfileChunk(xml);
+    let keptLen = 0;
+    for (const k of kept) {
+        if (k === iend) continue;
+        keptLen += k.end - k.start;
+    }
+    const out = new Uint8Array(PNG_SIGNATURE.length + keptLen + chunk.length + (iend ? 12 : 0));
+    let cursor = 0;
+    for (let i = 0; i < PNG_SIGNATURE.length; i++) out[cursor++] = PNG_SIGNATURE[i];
+    for (const k of kept) {
+        if (k === iend) continue;
+        out.set(u8.subarray(k.start, k.end), cursor);
+        cursor += k.end - k.start;
+    }
+    out.set(chunk, cursor);
+    cursor += chunk.length;
+    if (iend) {
+        out.set(u8.subarray(iend.start, iend.end), cursor);
+    }
+    return out;
+}
+
+/** 生成 .drawio.png：离线渲染第一页为 PNG，并把图 XML 写入 tEXt(mxfile) 块。 */
+export async function buildDrawioPngFile(xml: string): Promise<Uint8Array> {
+    try {
+        const diagram = await parseDrawioXml(xml);
+        const page = diagram.pages[0];
+        const rendered = renderDrawioPageSVG(page.xml, page.name, 0, diagram.pages.length);
+        const pixels = await svgToPngBytes(rendered.svg, rendered.width, rendered.height, 2);
+        return replaceDrawioXmlInPng(pixels, xml) || buildInitialDrawioPng(xml);
+    } catch {
+        return buildInitialDrawioPng(xml);
+    }
+}
+
+/** 读取任意 Draw.io 路径（纯 XML / .drawio.svg / .drawio.png）里的图 XML。 */
+export async function readDrawioXmlFromPath(path: string): Promise<string> {
+    if (/\.drawio\.png$/i.test(path)) {
+        const raw = await readBinaryFile(path);
+        return extractDrawioXmlFromPng(raw)?.trim() || EMPTY_DRAWIO_XML;
+    }
+    return readDrawioXmlFromText(await readTextFile(path));
+}
+
+/** 写回任意 Draw.io 路径：.drawio.svg 重建带 content 的 SVG；.drawio.png 替换内嵌块。 */
+export async function writeDrawioXmlToPath(path: string, xml: string): Promise<void> {
+    if (/\.drawio\.svg$/i.test(path)) {
+        await writeFile(path, await buildDrawioSvgFile(xml));
+        return;
+    }
+    if (/\.drawio\.png$/i.test(path)) {
+        // 重新渲染像素并内嵌最新 XML，保证图片预览与图数据同步
+        await writeBinaryFile(path, await buildDrawioPngFile(xml));
+        return;
+    }
+    await writeFile(path, xml);
+}
+
 /** Draw.io 预览高度注释（紧邻代码块/嵌入原文的上一行）。 */
 export function parseDrawioViewerHeightComment(line: string): number | null {
     const m = /^<!--\s*drawio-viewer:\s*height=(\d+)\s*-->$/i.exec(String(line || "").trim());
@@ -704,10 +900,10 @@ export function makeDrawioViewerHeightComment(height: number): string {
 }
 
 export async function exportDrawioSvg(path: string, pageIndex?: number): Promise<string[]> {
-    const xml = readDrawioXmlFromText(await readTextFile(path));
+    const xml = await readDrawioXmlFromPath(path);
     const diagram = await parseDrawioXml(xml);
     const dir = dirname(path);
-    const stem = safeFileStem(basename(path).replace(/(\.drawio)?\.(drawio|dio|svg)$/i, ""));
+    const stem = safeFileStem(basename(path).replace(/(?:\.drawio)?\.(?:drawio|dio|svg|png)$/i, ""));
     const targets: string[] = [];
     const pages = typeof pageIndex === "number"
         ? [diagram.pages[Math.min(diagram.pages.length - 1, Math.max(0, pageIndex))]]
@@ -724,11 +920,12 @@ export async function exportDrawioSvg(path: string, pageIndex?: number): Promise
     return targets;
 }
 
-export async function exportDrawioPng(path: string, pageIndex?: number): Promise<string[]> {
-    const xml = readDrawioXmlFromText(await readTextFile(path));
+export async function exportDrawioPng(path: string, pageIndex?: number, scale = 2): Promise<string[]> {
+    const xml = await readDrawioXmlFromPath(path);
     const diagram = await parseDrawioXml(xml);
     const dir = dirname(path);
-    const stem = safeFileStem(basename(path).replace(/(\.drawio)?\.(drawio|dio|svg)$/i, ""));
+    const stem = safeFileStem(basename(path).replace(/(?:\.drawio)?\.(?:drawio|dio|svg|png)$/i, ""));
+    const exportScale = Math.max(1, Math.min(4, Math.round(Number(scale) || 2)));
     const targets: string[] = [];
     const pages = typeof pageIndex === "number"
         ? [diagram.pages[Math.min(diagram.pages.length - 1, Math.max(0, pageIndex))]]
@@ -737,7 +934,7 @@ export async function exportDrawioPng(path: string, pageIndex?: number): Promise
         const page = pages[i];
         const index = typeof pageIndex === "number" ? pageIndex : i;
         const rendered = renderDrawioPageSVG(page.xml, page.name, index, diagram.pages.length);
-        const bytes = await svgToPngBytes(rendered.svg, rendered.width, rendered.height, 2);
+        const bytes = await svgToPngBytes(rendered.svg, rendered.width, rendered.height, exportScale);
         const suffix = diagram.pages.length > 1 ? `-${safeFileStem(page.name)}` : "";
         const dest = joinPath(dir, `${stem}${suffix}.png`);
         await writeBinaryFile(dest, bytes);

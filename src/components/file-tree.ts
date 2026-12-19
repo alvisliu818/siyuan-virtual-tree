@@ -8,7 +8,7 @@ import {openDrawioDialog, openDrawioFilePreview, openLegacyDrawioMigrationDialog
 import {exportDrawioPng, exportDrawioSvg} from "../utils/drawio";
 import {isAttachmentFile} from "../extensions/attachment-sidecar";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
-import {isImportMdSourceAssetEnabled, isDeleteCleanupEnabled, isRenameDeletePathIgnored, shouldDeleteEmptyNoteFolders} from "../utils/config";
+import {getDrawioPngExportScale, isImportMdSourceAssetEnabled, isDeleteCleanupEnabled, isRenameDeletePathIgnored, shouldDeleteEmptyNoteFolders} from "../utils/config";
 import {collectLinkRewritesBatch, applyLinkRewrites, type LinkPathMapping} from "../utils/link-rewrite";
 import {planAttachmentTravel, applyAttachmentTravelMoves, rollbackAttachmentTravelMoves, cleanupEmptyFoldersForSeeds, type AttachmentTravelMove} from "../utils/delete-cleanup";
 import {appendCustomMenuItems} from "../utils/custom-menu";
@@ -1474,7 +1474,7 @@ export function showFileTreeMenu(
                 }),
             });
         }
-        if (!isDir && /\.(drawio|dio|drawio\.svg)$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path)) {
+        if (!isDir && /\.(drawio|dio|drawio\.svg|drawio\.png)$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path)) {
             menu.addItem({
                 icon: "iconDraw",
                 label: "预览 Draw.io…",
@@ -1502,7 +1502,7 @@ export function showFileTreeMenu(
                 label: "导出为 PNG",
                 click: async () => {
                     try {
-                        const files = await exportDrawioPng(path);
+                        const files = await exportDrawioPng(path, undefined, getDrawioPngExportScale());
                         showMessage(`已导出 PNG：${files.join("、")}`, 3500, "info");
                     } catch (e) {
                         showMessage(`导出 PNG 失败：${(e as Error)?.message || e}`, 4500, "error");
