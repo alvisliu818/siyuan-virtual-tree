@@ -30550,3 +30550,208 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
     background: rgba(255, 140, 0, .16);
     box-shadow: inset 0 0 0 1px rgba(255, 140, 0, .55);
 }
+
+/* 0.6.231 Material 文件图标设置对话框 */
+.syfe-mfi {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.syfe-mfi__hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    background: var(--b3-theme-surface);
+    border: 1px solid var(--b3-border-color);
+}
+.syfe-mfi__sub,
+.syfe-mfi__tip,
+.syfe-mfi__hint {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    opacity: .78;
+}
+.syfe-mfi__hero-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+.syfe-mfi__status {
+    font-size: 12px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--b3-theme-background);
+    border: 1px solid var(--b3-border-color);
+}
+.syfe-mfi__status.is-active {
+    color: var(--b3-theme-primary);
+    border-color: var(--b3-theme-primary);
+}
+.syfe-mfi__section {
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--b3-border-color);
+}
+.syfe-mfi__section-title {
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+.syfe-mfi__checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+}
+.syfe-mfi__checks label,
+.syfe-mfi__check-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+}
+.syfe-mfi__check-line {
+    margin-bottom: 8px;
+}
+.syfe-mfi__rules {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 170px;
+    overflow: auto;
+}
+.syfe-mfi__rule {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px;
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+}
+.syfe-mfi__rule-icon,
+.syfe-mfi__picked-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+}
+.syfe-mfi__rule-icon img,
+.syfe-mfi__picked-icon img {
+    width: 18px;
+    height: 18px;
+    object-fit: contain;
+}
+.syfe-mfi__rule-ext {
+    font-family: monospace;
+    font-weight: 600;
+}
+.syfe-mfi__rule-key {
+    color: var(--b3-theme-on-surface);
+    opacity: .78;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-mfi__rules-foot {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 8px;
+}
+.syfe-mfi__empty {
+    padding: 10px;
+    text-align: center;
+    color: var(--b3-theme-on-surface);
+    opacity: .7;
+}
+.syfe-mfi__editor {
+    margin-top: 8px;
+    padding: 10px;
+    border-radius: 8px;
+    background: var(--b3-theme-surface);
+    border: 1px solid var(--b3-border-color);
+}
+.syfe-mfi__editor-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    margin-bottom: 8px;
+}
+.syfe-mfi__editor-head label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.syfe-mfi__editor-head input {
+    width: 160px;
+}
+.syfe-mfi__picked {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+.syfe-mfi__search {
+    width: 100%;
+    box-sizing: border-box;
+    margin-bottom: 4px;
+}
+.syfe-mfi__picker-meta {
+    font-size: 12px;
+    opacity: .72;
+    margin-bottom: 6px;
+}
+.syfe-mfi__picker {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    gap: 5px;
+    max-height: 220px;
+    overflow: auto;
+    padding: 2px;
+}
+.syfe-mfi__pick {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 6px;
+    border-radius: 6px;
+    border: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-background);
+    cursor: pointer;
+    min-width: 0;
+    text-align: left;
+}
+.syfe-mfi__pick img {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    object-fit: contain;
+}
+.syfe-mfi__pick span {
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-mfi__pick:hover {
+    border-color: var(--b3-theme-primary);
+}
+.syfe-mfi__pick.is-selected {
+    border-color: var(--b3-theme-primary);
+    box-shadow: 0 0 0 1px var(--b3-theme-primary) inset;
+}
+.syfe-mfi__editor-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 8px;
+}
+.syfe-mfi__hint {
+    line-height: 1.5;
+}

@@ -461,6 +461,7 @@
   "openNoteInsights": "笔记速览（高亮/加粗/代码/引述/标签）",
   "openNoteInsightsCurrent": "查看当前笔记速览",
   "openRelatedNotes": "相关笔记",
+  "openMaterialIconSettings": "Material 文件图标：配置应用范围与自定义规则…",
   "openRandomRelatedNote": "随机打开一条相关笔记",
   "tableFormat": "表格：格式化当前表格",
   "tableFormatAll": "表格：格式化文档内全部表格",

@@ -443,6 +443,7 @@ import {
 } from "./utils/editing-toolbar-config";
 import {openHeadingToolsDialog, mergeActiveFolderQuick, expandActiveHeadingLinksQuick} from "./components/heading-tools-dialog";
 import {openNoteInsightsDialog} from "./components/note-insights-dialog";
+import {openMaterialIconDialog} from "./components/material-icon-dialog";
 import {openRelatedNotesDialog, openRandomRelatedNote} from "./components/related-notes-dialog";
 import {
     tableAlignColumnCommand,
@@ -503,7 +504,7 @@ import {clearAllGrammars} from "./extensions/grammar-loader";
 import {clearAllThemes, applyThemeByPreference, getLoadedThemes} from "./extensions/theme-loader";
 import {clearAllSnippets} from "./extensions/snippet-loader";
 import {clearAllLsp} from "./extensions/lsp-loader";
-import {clearAllIconThemes, getIconThemesWithMissingIcons, getLoadedIconThemes, activateIconThemeByPreference, ICON_THEME_CHANGED_EVENT} from "./extensions/icon-theme-loader";
+import {clearAllIconThemes, getIconThemesWithMissingIcons, getLoadedIconThemes, activateIconThemeByPreference, loadMaterialIconSettings, ICON_THEME_CHANGED_EVENT} from "./extensions/icon-theme-loader";
 import {setCloseUnsavedAction} from "./utils/close-guard";
 import {registerPythonLsp, disposePythonLsp, setupBlockSemanticBridge} from "./utils/python-lsp-bridge";
 import {disposePythonKernel} from "./utils/python-kernel";
@@ -1340,6 +1341,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // editing-toolbar 扩展配置提前载入缓存，工具条与配置浮层共享同一份内存态
         try {
             await loadEditingToolbarConfig(this as any);
+        } catch { /* 首次运行无配置 */ }
+        // Material 文件图标配置提前载入，首屏文件树/页签图标即按用户规则渲染
+        try {
+            await loadMaterialIconSettings(this as any);
         } catch { /* 首次运行无配置 */ }
         // 全局库外存储根目录接入运行态数据、版本历史、滚动位置与插件回收站
         configureLocalStateStorage(this);
@@ -2882,6 +2887,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openRelatedNotes",
             hotkey: "",
             callback: () => openRelatedNotesDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openMaterialIconSettings",
+            hotkey: "",
+            callback: () => openMaterialIconDialog(this as any),
         });
         this.addCommand({
             langKey: "openRandomRelatedNote",
@@ -5889,7 +5899,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             const iconThemes = getLoadedIconThemes();
             const cur = this.config.iconTheme;
             this.iconThemeSelect.innerHTML = [
-                `<option value="">自动(使用第一个图标主题)</option>`,
+                `<option value="">自动(优先扩展主题，无则内置 Material)</option>`,
                 `<option value="__none__">思源内置图标</option>`,
                 ...iconThemes.map(t => `<option value="${escapeAttr(t.extensionId)}">${escapeText(t.label)}</option>`),
             ].join("");
@@ -7681,8 +7691,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         this.iconThemeSelect = document.createElement("select");
         this.iconThemeSelect.className = "b3-select";
-        this.iconThemeSelect.innerHTML = `<option value="">自动(使用第一个图标主题)</option>`;
-        addRow("appearance", "图标主题", "文件树与 Tab 的文件/文件夹图标。安装图标类扩展(如 Material Icon Theme)后可在此选择,保存后立即生效", this.iconThemeSelect);
+        this.iconThemeSelect.innerHTML = `<option value="">自动(优先扩展主题，无则内置 Material)</option>`;
+        addRow("appearance", "图标主题", "文件树与 Tab 的文件/文件夹图标。安装图标类扩展后可在此选择，也可使用内置 Material Icon Theme；保存后立即生效", this.iconThemeSelect);
+
+        const materialIconBtn = document.createElement("button");
+        materialIconBtn.className = "b3-button b3-button--outline";
+        materialIconBtn.textContent = "Material 文件图标…";
+        materialIconBtn.addEventListener("click", () => openMaterialIconDialog(this as any));
+        addRow("appearance", "Material 文件图标", "Obsidian material-icon-theme 按功能合入：内置 1126 个 Material 图标并跟随明暗配色；可分别控制文件/文件夹/标签页图标，自定义扩展名规则与图标选择器，设置保存在 material-icon-theme.json", materialIconBtn);
 
         // 顶栏「扩展市场」图标显隐
         this.marketTopBarIconInput = document.createElement("input");
